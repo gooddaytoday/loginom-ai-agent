@@ -84,6 +84,71 @@ export const canvasPortsServiceVisibilityOp = {
   inspectInstruction: 'Inspect the original operation_id and the current scenario before another toggle.',
 };
 
+const addAction = 'studio.canvas.ports.add_output';
+const addInput = { ...identity, node_id: id, expected_output_count: { ...integer, maximum: 800 } };
+
+export const canvasPortsAddOutputOp = {
+  tool: {
+    name: 'dock_canvas_ports_add_output',
+    description: 'Click Output_Add once to add one table output to the named node, given its current table output count. Returns the new port ID and native suffix without saving. See references/studio/canvas-ports-actions.md.',
+    inputSchema: studioObjectSchema({ operation_id: id, ...addInput }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  action: {
+    action_key: addAction, revision: '1', capability: addAction, timeout_ms: 15_000,
+    output_schema: studioObjectSchema({
+      ...identity, node_id: id, port_id: id,
+      suffix: { type: 'string', pattern: '^Output_Data-[0-9]+$', maxLength: 80 }, package_saved: { const: false },
+    }),
+  },
+  enabled: ({ userProfile }) => userProfile,
+  connectionGuard: 'in-receipt',
+  prepare: prepareStudioScenario,
+  browserCode: task => makeStudioBrowserCode(runAddOutput, task, canvasPortsSurface, makeStudioReceipt, addAction),
+  validateReceipt({ parameters }, outcome) {
+    if (outcome.status === 'SUCCEEDED' && (!outcome.effect_possible
+      || ['document_id', 'workflow_id', 'node_id'].some(key => outcome.output[key] !== parameters[key])))
+      throw Error('The added output belongs to a different node');
+  },
+  uncertainCode: 'CANVAS_ADD_OUTPUT_UNCONFIRMED',
+  inspectInstruction: 'Inspect the original operation and current outputs before issuing another command.',
+};
+
+async function runAddOutput(page, task, runtime, poll, evaluate, surface, receipt, actionKey) {
+  const { node_id, expected_output_count, ...scope } = task.parameters;
+  const observe = phase => evaluate(page, task, runtime, surface,
+    { addOutput: { operationId: task.operationId, nodeId: node_id, phase } });
+  const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
+  let attempted = false;
+  try {
+    const before = await poll(page, task.deadline, () => observe('bind'), { label: 'owned Output_Add' });
+    if (!before.point || before.outputs.length !== expected_output_count)
+      throw Error('Output_Add is unreachable or the output count changed');
+    attempted = true;
+    await page.mouse.click(before.point.x, before.point.y);
+    const added = await poll(page, task.deadline, async () => {
+      const after = await observe('verify');
+      if (!after) return null;
+      const newPorts = after.ports.filter(port => !before.ports.some(previous => same(port, previous)));
+      if (!newPorts.length) return null;
+      const [port] = newPorts;
+      if (newPorts.length !== 1 || !after.outputs.some(candidate => same(candidate, port))
+        || !same(after.ports.filter(candidate => !same(candidate, port)), before.ports)
+        || !same(after.links, before.links) || !same(after.nodes, before.nodes))
+        throw Error('Unexpected canvas change after Output_Add');
+      return port;
+    }, { label: 'exactly one new table output' });
+    return receipt(task, { actionKey, status: 'SUCCEEDED', effectPossible: true,
+      output: { ...scope, node_id, port_id: added.port_id, suffix: added.suffix } });
+  } catch {
+    return receipt(task, { actionKey, status: attempted ? 'AMBIGUOUS' : 'NOT_APPLIED', effectPossible: attempted,
+      code: attempted ? 'CANVAS_ADD_OUTPUT_UNCONFIRMED' : 'CANVAS_ADD_OUTPUT_UNAVAILABLE',
+      message: 'Studio did not verify the requested addition.' });
+  } finally {
+    await observe('release').catch(() => undefined);
+  }
+}
+
 async function runServiceVisibility(page, task, runtime, poll, evaluate, surface, receipt, actionKey) {
   const { parameters } = task;
   const observe = () => evaluate(page, task, runtime, surface, { layer: parameters.layer });
@@ -128,9 +193,11 @@ async function runCanvasPortsRead(page, task, runtime, poll, evaluate, surface, 
   }
 }
 
-function canvasPortsSurface(rt, { layer } = {}) {
+async function canvasPortsSurface(rt, { layer, addOutput } = {}) {
   const { need, requireSession, exact, one, visible, classifyOverlays } = rt;
-  const { prefix, model, app, prep } = requireSession({ writable: Boolean(layer) });
+  const { prefix, model, app, prep } = requireSession({ writable: Boolean(layer || addOutput) });
+  const bindings = addOutput && (prep.canvasAddOutputs ??= new Map());
+  if (addOutput?.phase === 'release') return bindings.delete(addOutput.operationId);
   const diagram = model?.FDiagram;
   const graph = diagram?.FmxGraph;
   const root = one(exact(prefix + ';ModelForm;cmpDiagram'), 'active scenario canvas');
@@ -145,6 +212,20 @@ function canvasPortsSurface(rt, { layer } = {}) {
   const links = diagram.FLinks?.FCollection;
   need(Array.isArray(nodes) && nodes.length <= 200 && Array.isArray(links) && links.length <= 400,
     'The native graph inventory is unavailable');
+  if (addOutput?.phase === 'bind') {
+    const owner = one(nodes.filter(node => node.FGuid === addOutput.nodeId), 'output owner');
+    const data = owner?.data;
+    need(data && owner.FLocked === false, 'An editable output owner is required');
+    const status = await data.Status;
+    const current = requireSession();
+    need(Number.isInteger(status) && status >= 0 && status < 4 && current.model === model
+      && model.FDiagram === diagram && diagram.FmxGraph === graph && graph.container === root
+      && diagram.FNodes.FCollection === nodes && diagram.FLinks.FCollection === links
+      && nodes.includes(owner) && owner.data === data && owner.FLocked === false && model.ReadOnly !== true
+      && !graph.isMouseDown && !graph.isEditing?.() && !graph.connectionHandler?.first
+      && !model.FCreateDraggedNodeStarted && !model.FDraggingOverGraph && !model.FDraggedNode
+      && !classifyOverlays({ prep }).hasBlockingOverlay, 'The output owner is active, busy or has changed');
+  }
   const validId = value => typeof value === 'string' && /^[A-Za-z0-9_.:{}-]{1,128}$/.test(value);
   const knownNodes = new Set();
   const knownPorts = new Map();
@@ -200,6 +281,33 @@ function canvasPortsSurface(rt, { layer } = {}) {
       target_node_id: to.node_id, target_port_id: to.port_id,
     };
   });
+  if (addOutput) {
+    const { phase, operationId, nodeId } = addOutput;
+    const owner = nodes.find(node => node.FGuid === nodeId);
+    need(owner?.data && owner.FLocked === false && model.ReadOnly !== true, 'An editable output owner is required');
+    const slots = [...knownPorts].filter(([port, info]) => port.parent === owner && info.direction === 'output'
+      && info.subtype === 10 && info.suffix === 'Output_Add' && info.port_id === null && !port.data);
+    if (!slots.length && phase === 'verify') return null;
+    const slot = one(slots, 'Output_Add');
+    need(slot, 'Output_Add is unavailable');
+    const element = graph.view.getState(slot[0].FCell)?.shape?.node;
+    need(element?.getAttribute('data-tid')?.startsWith(prefix + ';Graph;'), 'Output_Add is not on the active canvas');
+    const outputs = [...knownPorts].filter(([port, info]) => port.parent === owner && info.direction === 'output'
+      && info.subtype === 1 && validId(info.port_id));
+    if (outputs.some(([port, info]) => !port.data || !/^Output_Data-\d+$/.test(info.suffix ?? ''))) {
+      if (phase === 'verify') return null;
+      throw Error('The native table outputs are unavailable');
+    }
+    const candidate = { model, graph, owner, data: owner.data, cell: slot[0].FCell };
+    if (phase === 'bind') bindings.set(operationId, candidate);
+    else {
+      const bound = bindings.get(operationId);
+      need(bound && Object.keys(candidate).every(key => candidate[key] === bound[key]), 'The output owner changed');
+    }
+    const identity = ({ node_id, port_id, direction, subtype, suffix }) => ({ node_id, port_id, direction, subtype, suffix });
+    return { point: phase === 'bind' ? rt.hitPoint(element) : null, ports: ports.map(identity),
+      links: edges, nodes: [...knownNodes], outputs: outputs.map(([, port]) => identity(port)) };
+  }
   if (layer) {
     const name = layer === 'parents' ? 'btnShowDerivedNodes' : 'btnShowReferenceNodes';
     const toolbar = one(exact(prefix + ';ModelForm;tlbModel'));

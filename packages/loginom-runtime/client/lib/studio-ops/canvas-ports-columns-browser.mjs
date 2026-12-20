@@ -1,6 +1,6 @@
-export async function columnsSurface(rt, { operationId, parameters, step, detail }) {
+export async function columnsSurface(rt, { operationId, parameters, step, detail }, treeOperation) {
   const { requireSession, need, one, exact, inside, native, hitPoint, classifyOverlays, readCompleteStoreRows } = rt;
-  const tree = parameters.mode === 'inspect_tree';
+  const tree = typeof treeOperation === 'function';
   const { prep, app, model, active, workflow, prefix, prepare } = requireSession({ allowNested: true });
   const records = prep.canvasColumns ??= new Map();
   const saved = records.get(operationId);
@@ -69,13 +69,17 @@ export async function columnsSurface(rt, { operationId, parameters, step, detail
     if (!confirm) return null;
     return step === 'closed' ? 'confirm' : hitPoint(confirm.yesButton);
   }
-  if (['editor_input', 'edit_apply', 'editor_cancel'].includes(step)) {
+  if (['editor_name', 'editor_input', 'edit_apply', 'editor_cancel'].includes(step)) {
     const editorTid = 'EditTuneColumnDefForm';
     const editor = one(exact(editorTid));
     if (!editor) return null;
     const component = native(editor);
-    need(saved.editRecord && component?.Controller?.Records?.length === 1
-      && component.Controller.Records[0] === saved.editRecord
+    const editorRecords = component?.Controller?.Records;
+    const creating = parameters.mode === 'add_field' || parameters.mode === 'clone_field';
+    need(Array.isArray(editorRecords) && (creating
+      ? saved.newFieldIssued && editorRecords.length <= 1
+        && editorRecords.every(record => record === saved.editRecord || !saved.targetRecords.includes(record))
+      : saved.editRecord && editorRecords.length === 1 && editorRecords[0] === saved.editRecord)
       && (!saved.editor || saved.editor === editor)
       && !classifyOverlays({ prep, ownedWizard: wizard, expectedModal: editor }).hasBlockingOverlay,
       'The field editor belongs to another record');
@@ -83,13 +87,36 @@ export async function columnsSurface(rt, { operationId, parameters, step, detail
     const element = key => inside(editor, editorTid + ';' + key);
     const button = key => native(element(key)) && hitPoint(element(key));
     if (step === 'editor_cancel') return button('btnCancel');
-    need(native(element('edtName'))?.getValue?.() === parameters.field, 'The editor field name changed');
+    const name = native(element('edtName'));
+    if (!creating) need(name?.getValue?.() === parameters.field, 'The editor field name changed');
     const field = native(element('edtDisplayName'));
-    if (step === 'edit_apply') return field?.getValue?.() === parameters.label ? button('btnApply') : null;
-    const input = field?.inputEl?.dom;
+    if (step === 'edit_apply') {
+      if (!creating) return field?.getValue?.() === parameters.label ? button('btnApply') : null;
+      const { name: fieldName, label, type, kind, usage } = parameters.new_field;
+      const fields = [['cbxDataType', type], ['cbxDataKind', kind], ['cbxUsageType', usage]];
+      const matches = fields.every(([key, value]) => {
+        const control = native(element(key));
+        return typeof control?.getValue === 'function' && (control.getValue() ?? null) === value;
+      });
+      return matches && name?.getValue?.() === fieldName && field?.getValue?.() === label ? button('btnApply') : null;
+    }
+    const input = (step === 'editor_name' ? name : field)?.inputEl?.dom;
     return input?.id && editor.contains(input) && !input.readOnly && hitPoint(input)
       ? '[id=' + JSON.stringify(input.id) + ']:visible' : null;
   }
+  if (step === 'create_all_yes' || step === 'create_all_no') {
+    if (!saved.createAllIssued || overlay.dialogs.length !== 1) return null;
+    const dialog = overlay.dialogs[0];
+    const message = inside(dialog, 'msgbox;cnt;cnt') ?? inside(dialog, 'msgbox;cnt;cnt;cmp') ?? dialog;
+    if (!rt.text(message).includes('Вы действительно хотите создать выходные столбцы для всех входных?')
+      || classifyOverlays({ prep, ownedWizard: wizard, expectedModal: dialog }).hasBlockingOverlay) return null;
+    const yes = step === 'create_all_yes';
+    const control = inside(dialog, 'msgbox;tlb;' + (yes ? 'yes' : 'no'));
+    return rt.text(control) === (yes ? 'Да' : 'Нет') ? hitPoint(control) : null;
+  }
+  if (tree && (step.startsWith('json_') || step.startsWith('tree_editor_')))
+    return treeOperation(rt, { parameters, step, detail, saved, wizard, wizardTid, prep, overlay });
+
   if (overlay.hasBlockingOverlay) {
     if (saved.editor && overlay.foreignDialogs.length === 1 && overlay.foreignDialogs[0] === saved.editor) return null;
     need(!overlay.foreignDialogs.length && !overlay.menus.length, 'The wizard is covered by another dialog');
@@ -102,41 +129,7 @@ export async function columnsSurface(rt, { operationId, parameters, step, detail
     return point;
   }
 
-  if (tree) {
-    const base = wizardTid + ';TuneDataTreeInputPortWizard';
-    const form = inside(wizard, base);
-    if (!form) return null;
-    const auto = native(inside(form, base + ';btnAutoSync'));
-    const readTree = side => {
-      const component = native(inside(form, base + ';trp' + side + 'Tree;tree'));
-      const store = component?.getStore?.();
-      if (!store || store.isLoading?.() !== false || store.getRemoteFilter?.() === true || store.isFiltered?.() === true)
-        return null;
-      const root = store.getRoot?.();
-      if (!Array.isArray(root?.childNodes) || root.childNodes.length > 1 || store.isLoaded?.() === false) return null;
-      const rows = [];
-      const seen = new Set();
-      const visit = (record, owner, parent, depth) => {
-        need(record?.isModel && record.parentNode === owner && Array.isArray(record.childNodes) && depth <= 32
-          && !seen.has(record) && rows.length < 200 && (record.isLeaf?.() === true || record.isLoaded?.() !== false), 'Incomplete tree structure');
-        const d = record.data;
-        need(typeof d?.Name === 'string' && d.Name.length > 0 && d.Name.length <= 240
-          && typeof d.DisplayName === 'string' && d.DisplayName.length <= 240
-          && typeof d.IsContainer === 'boolean' && typeof d.IsArray === 'boolean'
-          && (d.IsContainer || [1, 2, 3, 4, 5, 6].includes(d.DataType)), 'Unverified tree field');
-        seen.add(record);
-        const index = rows.length;
-        rows.push({ name: d.Name, label: d.DisplayName, parent, type: d.IsContainer ? null : d.DataType,
-          array: d.IsArray, container: d.IsContainer });
-        for (const child of record.childNodes) visit(child, record, index, depth + 1);
-      };
-      for (const record of root.childNodes) visit(record, root, null, 0);
-      return rows;
-    };
-    const source = readTree('Source');
-    const target = readTree('Target');
-    return source && target ? { source, target, auto_sync: typeof auto?.pressed === 'boolean' ? auto.pressed : null } : null;
-  }
+  if (tree) return treeOperation(rt, { parameters, step, detail, saved, wizard, wizardTid, prep, overlay });
 
   const names = ['TuneDataSourceMappingWizard', 'TuneDataSourceInputPortWizard'];
   const form = one(names.map(name => inside(wizard, wizardTid + ';' + name)).filter(Boolean), 'table input page');
@@ -156,11 +149,39 @@ export async function columnsSurface(rt, { operationId, parameters, step, detail
     }
     return null;
   }
-  const grid = side => native(one([...form.querySelectorAll(
-    '[data-tid=' + JSON.stringify(base + ';grd' + side + 'Columns;tbl') + ']')], side + ' grid'));
-  const sourceStore = grid('Source')?.getStore?.();
+  const grid = side => {
+    const tid = base + ';grd' + side + 'Columns';
+    return [tid, tid + ';tbl'].map(path => native(inside(form, path))).find(component => component?.getStore);
+  };
+  const sourceGrid = grid('Source');
+  const sourceStore = sourceGrid?.getStore?.();
   const targetGrid = grid('Target');
   const targetStore = targetGrid?.getStore?.();
+  const viewOf = grid => grid?.getView?.() ?? grid;
+  const rowElement = (grid, record) => {
+    const view = viewOf(grid);
+    const element = view?.getNode?.(record);
+    return element && view.getRecord?.(element) === record && form.contains(element) ? element : null;
+  };
+  if (step === 'filter_state' || step === 'clear_filter') {
+    const field = inside(form, base + ';TargetFilter');
+    const value = native(field)?.getValue?.();
+    if (typeof value !== 'string') return null;
+    if (step === 'clear_filter') {
+      if (value !== parameters.filter) return null;
+      const clear = inside(field, base + ';TargetFilter;trg_ClearFilterTrigger');
+      return hitPoint(clear);
+    }
+    if (targetStore?.isLoading?.() === true || targetStore?.getRemoteFilter?.() === true) return null;
+    const collection = targetStore?.getData?.();
+    const visible = collection?.items;
+    const full = collection?.getSource?.()?.items ?? visible;
+    const selected = targetGrid?.getSelectionModel?.()?.getSelection?.();
+    if (!Array.isArray(visible) || !Array.isArray(full) || !Array.isArray(selected)
+      || visible.length !== targetStore.getCount() || selected.some(record => !full.includes(record))) return null;
+    return { value, visible: visible.map(row => row.data.Name),
+      selected: full.filter(record => selected.includes(record)).map(row => row.data.Name) };
+  }
   if ((hasSource && !sourceStore) || !targetStore) return null;
   rt.need(sourceStore !== targetStore, 'The two grids must have distinct stores');
   const source = hasSource ? readCompleteStoreRows(sourceStore) : { complete: true, items: [] };
@@ -194,30 +215,150 @@ export async function columnsSurface(rt, { operationId, parameters, step, detail
     auto_sync: typeof auto?.pressed === 'boolean' ? auto.pressed : null,
   };
   if (step === 'read') return snapshot;
-  need(JSON.stringify(snapshot) === JSON.stringify(detail), 'The schemas changed before the gesture');
+  const comparable = step === 'drop_fields' && parameters.mode === 'retarget_fields'
+    && snapshot.source.some(row => row.name === parameters.source_field && row.connected_to === null)
+    ? { ...snapshot,
+      source: snapshot.source.map(row => row.name === parameters.source_field
+        ? { ...row, connected_to: parameters.previous_field } : row),
+      target: snapshot.target.map(row => row.name === parameters.previous_field && row.connected_to === null
+        ? { ...row, connected_to: parameters.source_field } : row) }
+    : snapshot;
+  need(JSON.stringify(comparable) === JSON.stringify(step === 'range_select' ? detail.snapshot : detail), 'The schemas changed before the gesture');
   const button = (owner, tid) => {
     const element = inside(owner, tid);
     return native(element) && hitPoint(element);
   };
+  if (step === 'filter_input' || step === 'range_select') {
+    need(native(inside(form, base + ';rbTable'))?.getValue?.() === true, 'Table view is required');
+    const field = native(inside(form, base + ';TargetFilter'));
+    need(field?.getValue?.() === '', 'An empty target filter is required before selection');
+    if (step === 'filter_input') {
+      const input = field?.inputEl?.dom;
+      return input?.id && form.contains(input) && !input.readOnly && hitPoint(input)
+        ? '[id=' + JSON.stringify(input.id) + ']:visible' : null;
+    }
+    const row = one(target.items.filter(r => r.data.Name === detail.name), 'target range endpoint');
+    const element = row && rowElement(targetGrid, row);
+    if (!element) return null;
+    const tid = ';colName_' + detail.name;
+    return hitPoint(one([element, ...element.querySelectorAll('[data-tid]')].filter(el =>
+      el.getAttribute('data-tid')?.endsWith(tid) && rt.visible(el)), 'table field cell'));
+  }
   if (step === 'done') return button(wizard, wizardTid + ';btnDone');
   if (step === 'toggle_sync') return button(form, base + ';btnAutoSyncThroughColumns');
   if (step === 'clear_links' || step === 'auto_link') {
     const names = step === 'clear_links' ? ['btnClearLinks', 'btnTargetClearLinks'] : ['btnAutoLink', 'btnTargetAutoLink'];
     return one(names.map(name => button(form, base + ';' + name)).filter(Boolean), 'mapping toolbar control');
   }
+  if (['hover_link', 'drag_endpoint', 'drag_fields', 'drop_fields'].includes(step)) {
+    need(native(inside(form, base + ';rbLinks'))?.getValue?.() === true, 'Links view is required');
+    const cell = (records, grid, name, prefix) => {
+      const row = one(records.items.filter(record => record.data.Name === name), 'mapping field');
+      const element = row && rowElement(grid, row);
+      if (!element) return null;
+      const tid = prefix + name;
+      const matches = el => el.getAttribute('data-tid')?.split(';').at(-1) === tid;
+      return one([element, ...element.querySelectorAll('[data-tid]')].filter(el => matches(el) && rt.visible(el)),
+        'mapping field cell');
+    };
+    const to = hitPoint(cell(target, targetGrid, parameters.field, 'colDisplayName_'));
+    if (step === 'drop_fields') return to;
+    const sourceCell = cell(source, sourceGrid, parameters.source_field, 'colSourceName_');
+    if (step === 'drag_fields') {
+      const from = hitPoint(sourceCell);
+      return from && to ? { from, to } : null;
+    }
+    const previousCell = cell(target, targetGrid, parameters.previous_field, 'colDisplayName_');
+    const draw = one(rt.all('[data-tid]', form).filter(el => el.getAttribute('data-tid').endsWith(';draw'))
+      .flatMap(el => el.tagName.toLowerCase() === 'svg' ? [el] : rt.all('svg', el)), 'link drawing');
+    if (!sourceCell || !previousCell || !draw || !to) return null;
+    const left = sourceCell.getBoundingClientRect(), right = previousCell.getBoundingClientRect();
+    const paths = rt.all('path', draw);
+    const screen = (path, distance) => {
+      const matrix = path.getScreenCTM?.();
+      if (!matrix) return null;
+      const { x, y } = path.getPointAtLength(distance);
+      return { x: matrix.a * x + matrix.c * y + matrix.e, y: matrix.b * x + matrix.d * y + matrix.f };
+    };
+    const nearPort = (point, box, x) => point && Math.abs(point.x - x) <= box.height
+      && point.y >= box.y && point.y <= box.y + box.height;
+    const line = one(paths.flatMap(path => {
+      const length = path.getTotalLength?.();
+      if (!length || !path.getPointAtLength) return [];
+      const ends = [screen(path, 0), screen(path, length)];
+      for (const [from, end] of [ends, [...ends].reverse()]) {
+        if (nearPort(from, left, left.x + left.width) && nearPort(end, right, right.x) && from.x < end.x)
+          return [{ path, length, end }];
+      }
+      return [];
+    }), 'line for the existing pair');
+    if (!line) return null;
+    if (step === 'hover_link') {
+      return [.5, .65, .35].map(ratio => screen(line.path, line.length * ratio))
+        .find(point => point && line.path.contains(document.elementFromPoint(point.x, point.y)));
+    }
+    const from = one(paths.filter(path => path !== line.path).flatMap(path => {
+      const box = path.getBoundingClientRect();
+      const point = hitPoint(path);
+      return point && Math.max(box.width, box.height) <= right.height / 2
+        && Math.abs(point.x - line.end.x) <= box.width && Math.abs(point.y - line.end.y) <= box.height
+        ? [point] : [];
+    }), 'hovered right endpoint');
+    return from ? { from, to } : null;
+  }
+  if (step === 'resort_links') {
+    need(native(inside(form, base + ';rbLinks'))?.getValue?.() === true, 'Links view is required');
+    return button(form, base + ';btnResortLinks');
+  }
+  if (step === 'create_all_outputs') {
+    need(native(inside(form, base + ';rbLinks'))?.getValue?.() === true, 'Links view is required');
+    const point = button(form, base + ';btnCreateMappingToAll');
+    if (point) saved.createAllIssued = true;
+    return point;
+  }
+  if (step === 'select_source' || step === 'create_output') {
+    need(native(inside(form, base + ';rbLinks'))?.getValue?.() === true, 'Links view is required');
+    const row = one(source.items.filter(r => r.data.Name === parameters.field), 'source field');
+    need(row && row.data.ConnectedRecord == null, 'The source field is already assigned');
+    if (step === 'select_source') {
+      return hitPoint(rowElement(sourceGrid, row));
+    }
+    const selected = sourceGrid.getSelectionModel?.()?.getSelection?.();
+    need(selected?.length === 1 && selected[0] === row, 'The selected source field changed');
+    return button(form, base + ';btnCreateMapping');
+  }
+  if (step === 'add_field') {
+    const point = button(form, base + ';btnAddMappingColumn');
+    if (point) {
+      saved.newFieldIssued = true;
+      saved.targetRecords = target.items;
+    }
+    return point;
+  }
   const row = one(target.items.filter(r => r.data.Name === parameters.field), 'target field');
   if (step === 'select') {
-    const element = targetGrid.getNode?.(row);
-    return element && targetGrid.getRecord?.(element) === row && form.contains(element) ? hitPoint(element) : null;
+    return hitPoint(rowElement(targetGrid, row));
   }
-  if (step === 'edit' || step === 'move_field') {
+  if (['edit', 'clone_field', 'move_field', 'delete_field'].includes(step)) {
     const selections = targetGrid.getSelectionModel?.()?.getSelection?.();
     need(selections?.length === 1 && selections[0] === row, 'The selected field changed');
+    if (step === 'delete_field') {
+      const element = rowElement(targetGrid, row);
+      const active = document.activeElement;
+      return Boolean(native(inside(form, base + ';rbLinks'))?.getValue?.() === true
+        && active && element?.contains(active) && !active.matches('input,textarea,[contenteditable="true"]'));
+    }
     if (step === 'move_field') {
       return button(form, base + (parameters.direction === 'up' ? ';btnMoveMappingColumnUp' : ';btnMoveMappingColumnDown'));
     }
-    const point = button(form, base + ';btnEditMappingColumn');
-    if (point) saved.editRecord = row;
+    const point = button(form, base + (step === 'clone_field' ? ';btnCloneMappingColumn' : ';btnEditMappingColumn'));
+    if (point) {
+      saved.editRecord = row;
+      if (step === 'clone_field') {
+        saved.newFieldIssued = true;
+        saved.targetRecords = target.items;
+      }
+    }
     return point;
   }
   return null;

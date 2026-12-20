@@ -8,15 +8,16 @@ const input={...identity,operation_id:{type:'string',pattern:'^[A-Za-z0-9_.:-]{1
 const output={...identity,link_guid:id,source_node_guid:id,source_port_guid:id,
   previous_target_node_guid:id,previous_target_port_guid:id,target_port_guid:id,package_saved:{const:false}};
 const shape=(properties,required=Object.keys(properties))=>({type:'object',additionalProperties:false,properties,required});
+const replacement=shape({link_guid:id,occupied_link_guid:id});
 
 export const scenarioLinkRetargetOp={
   tool:{
     name:'dock_scenario_link_retarget',
-    description:'Move the target end of one existing table link in the prepared scenario, preserving its GUID. Give link_guid or all four current endpoint fields. Choose a free input by target_node_guid with target_port (port GUID, native token, or index), port_index (zero-based native index), or port_name (exact display name). Does not save. Inspect the original operation if uncertain.',
-    inputSchema:shape({...input,link_guid:id,...endpoints,target_port:port,port_index:index,port_name:id},Object.keys(input)),
+    description:'Move the target of an existing table link, preserving its GUID. Give link_guid or all four current endpoint fields. Choose the input by target_node_guid and target_port, port_index, or port_name. A busy input requires replace_occupied with link_guid and occupied_link_guid. Does not save. See references/studio/canvas-ports-retarget.md.',
+    inputSchema:shape({...input,link_guid:id,...endpoints,target_port:port,port_index:index,port_name:id,replace_occupied:replacement},Object.keys(input)),
     annotations:{readOnlyHint:false,destructiveHint:true,idempotentHint:true,openWorldHint:false},
   },
-  action:{action_key:actionKey,revision:'1',capability:actionKey,timeout_ms:30_000,output_schema:shape(output)},
+  action:{action_key:actionKey,revision:'1',capability:actionKey,timeout_ms:30_000,output_schema:shape({...output,replaced_link_guid:id},Object.keys(output))},
   enabled:({userProfile})=>userProfile,
   connectionGuard:'in-receipt',
   prepare(request,{studioWorkspace}) {
@@ -27,13 +28,17 @@ export const scenarioLinkRetargetOp={
       || !state.loginom_account || state.package_ref?.read_only!==false)
       throw Error('A matching editable prepared scenario is required');
     const {operation_id,link_guid,source_node_guid,source_port,current_target_node_guid,current_target_port,
-      target_port,port_index,port_name,...ids}=request;
+      target_port,port_index,port_name,replace_occupied,...ids}=request;
+    if (replace_occupied && ((link_guid && link_guid!==replace_occupied.link_guid)
+      || replace_occupied.link_guid===replace_occupied.occupied_link_guid))
+      throw Error('Replacement requires two distinct and consistent link GUIDs');
+    const movingGuid=replace_occupied?.link_guid??link_guid;
     const tuple=[source_node_guid,source_port,current_target_node_guid,current_target_port];
-    if (link_guid ? tuple.some(value=>value!==undefined) : tuple.some(value=>value===undefined))
+    if (movingGuid ? tuple.some(value=>value!==undefined) : tuple.some(value=>value===undefined))
       throw Error('Supply either link_guid or all four current endpoint fields');
     if ([target_port,port_index,port_name].filter(value=>value!==undefined).length!==1)
       throw Error('Supply exactly one target port selector');
-    const parameters={...ids,link_guid,source_node_guid,source_port,current_target_node_guid,current_target_port,
+    const parameters={...ids,link_guid:movingGuid,replace_occupied,source_node_guid,source_port,current_target_node_guid,current_target_port,
       target_port:target_port??port_index,port_name};
     const url=new URL(loginomUrl);
     const checkpoint={sourceOperation:prepared.operation_id,sessionId:metadata.sessionId,account:state.loginom_account,
@@ -49,7 +54,8 @@ export const scenarioLinkRetargetOp={
       link_guid:p.link_guid,source_node_guid:p.source_node_guid,previous_target_node_guid:p.current_target_node_guid,
       source_port_guid:explicitGuid(p.source_port),previous_target_port_guid:explicitGuid(p.current_target_port),
       target_port_guid:explicitGuid(p.target_port)};
-    if (!outcome.effect_possible || Object.entries(expected).some(([key,value])=>value!==undefined && outcome.output[key]!==value))
+    if (!outcome.effect_possible || outcome.output.replaced_link_guid!==p.replace_occupied?.occupied_link_guid
+      || Object.entries(expected).some(([key,value])=>value!==undefined && outcome.output[key]!==value))
       throw Error('The retarget receipt differs from the admitted endpoints');
   },
   uncertainCode:'SCENARIO_LINK_RETARGET_UNCONFIRMED',
@@ -112,6 +118,7 @@ async function retargetLink(page,task,bind,actionKey) {
     const code=String(failure?.message).match(/\bSCENARIO_RETARGET_[A-Z_]+\b/)?.[0]??'SCENARIO_LINK_RETARGET_UNCONFIRMED';
     const message={
       SCENARIO_RETARGET_OCCUPIED:'The requested input is occupied.',
+      SCENARIO_RETARGET_REPLACEMENT_MISMATCH:'The named link is not the sole occupant of the requested input.',
       SCENARIO_RETARGET_INCOMPATIBLE:'The selected ports are not compatible unlocked table ports.',
       SCENARIO_RETARGET_CYCLE:'The requested input would create a cycle.',
       SCENARIO_RETARGET_LINK_NOT_UNIQUE:'The current link could not be uniquely resolved.',
@@ -277,7 +284,15 @@ async function bindRetarget(task) {
   const cachedValidation=()=>diagram.FValidatedConnectionsCache?.FCache?.[from.FCell.id]?.[target.FCell.id];
   if (cachedValidation()===false) throw Error('SCENARIO_RETARGET_INCOMPATIBLE');
   const occupied=()=>target.FCell.edges?.length || diagram.FLinks.FCollection.some(edge=>edge.FTargetPort===target);
-  if (occupied()) throw Error('SCENARIO_RETARGET_OCCUPIED');
+  const displaced=p.replace_occupied && initial.links.find(edge=>edge.FGuid===p.replace_occupied.occupied_link_guid);
+  const displacedCell=displaced?.FCell,displacedSource=displaced?.FSourcePort;
+  const occupantMatches=()=>displaced && displaced!==link && diagram.FLinks.FCollection.includes(displaced)
+    && displaced.FGuid===p.replace_occupied.occupied_link_guid && displaced.FCell===displacedCell
+    && displaced.FSourcePort===displacedSource && displaced.FTargetPort===target && target.FCell.edges?.length===1
+    && target.FCell.edges[0]===displaced.FCell
+    && diagram.FLinks.FCollection.every(edge=>edge===displaced || edge.FTargetPort!==target);
+  if (p.replace_occupied && !occupantMatches()) throw Error('SCENARIO_RETARGET_REPLACEMENT_MISMATCH');
+  if (!displaced && occupied()) throw Error('SCENARIO_RETARGET_OCCUPIED');
   const downstream=new Set([targetNode.FGuid]);
   for (const id of downstream)
     for (const [edge,source,,destination] of initial.linkState)
@@ -290,8 +305,9 @@ async function bindRetarget(task) {
   const comparableNodes=rows=>rows.map(row=>autoLabelNodes.has(row[0]) && row[1]==='bg-vendor-icon-joindata'
     ?row.slice(0,-1):row);
   const before=serialize([initial.nodeState,initial.linkState]);
-  const expected=serialize([comparableNodes(initial.nodeState),initial.linkState.map(row=>row[0]===link.FGuid
-    ?[row[0],row[1],row[2],targetNode.FGuid,target.FGuid]:row)]);
+  const expectedLinks=initial.linkState.filter(row=>row[0]!==displaced?.FGuid).map(row=>row[0]===link.FGuid
+    ?[row[0],row[1],row[2],targetNode.FGuid,target.FGuid]:row);
+  const expected=serialize([comparableNodes(initial.nodeState),expectedLinks]);
   const unchanged=()=>{
     const {nodeState,linkState}=snapshot();
     return serialize([nodeState,linkState])===before;
@@ -303,12 +319,14 @@ async function bindRetarget(task) {
     && root.scrollLeft===scrollX && root.scrollTop===scrollY;
   const output={document_id:p.document_id,workflow_id:p.workflow_id,link_guid:link.FGuid,
     source_node_guid:from.parent.FGuid,source_port_guid:from.FGuid,previous_target_node_guid:old.parent.FGuid,
-    previous_target_port_guid:old.FGuid,target_node_guid:targetNode.FGuid,target_port_guid:target.FGuid,package_saved:false};
+    previous_target_port_guid:old.FGuid,target_node_guid:targetNode.FGuid,target_port_guid:target.FGuid,package_saved:false,
+    ...(displaced && {replaced_link_guid:displaced.FGuid})};
   function readback(deadline) {
     if (!context({reading:true,deadline})) return null;
     const {nodeState,linkState}=snapshot();
     if (serialize([nodeState,linkState])===before) return {status:'NOT_APPLIED'};
     if (serialize([comparableNodes(nodeState),linkState])!==expected) throw Error('SCENARIO_RETARGET_UNEXPECTED_DELTA');
+    if (displaced && (displacedSource.FCell.edges?.includes(displacedCell) || target.FCell.edges?.length!==1)) return null;
     return {status:'SUCCEEDED',output};
   }
   const inspect=deadline=>viewportRestored() ? readback(deadline) : null;
@@ -320,7 +338,7 @@ async function bindRetarget(task) {
     if (!context({dragging,reading:dragging})) return false;
     if (!unchanged() || !diagram.FLinks.FCollection.includes(link) || link.FCell!==cell
       || link.FSourcePort!==from || link.FTargetPort!==old || !nativePorts(targetNode).includes(target)
-      || occupied() || cachedValidation()===false)
+      || (displaced ? !occupantMatches() : occupied()) || cachedValidation()===false)
       throw Error('SCENARIO_RETARGET_GRAPH_CHANGED');
     return true;
   }

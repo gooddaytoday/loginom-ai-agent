@@ -80,7 +80,11 @@ async function fixture(t,variant) {
     }
     const original=edge(request.link_guid,out,old);
     const links=[original,edge('other-link',out,other)];
-    if (variant==='occupied') links.push(edge('occupant',out,target));
+    if (variant==='occupied') {
+      const owner=node('occupant-source','Occupant source',430,185);
+      nodes.push(owner);
+      links.push(edge('occupant',port(owner,'Output_Data-0','occupant-out',1,1,'Output'),target));
+    }
     if (variant==='cycle') {
       const downstream=port(nodes[2],'Output_Data-0','new-out',1,1,'Output');
       const intermediate=port(nodes[3],'Output_Data-0','other-out',1,1,'Output');
@@ -137,6 +141,13 @@ async function fixture(t,variant) {
       const destination=ports.find(port=>port.FCell===handler.marker.validState?.cell);
       if (!destination || event.target!==states.get(destination.FCell).shape.node || variant==='ignored-mouse-up') return;
       events.push('drop');
+      const displaced=links.find(link=>link.FTargetPort===destination);
+      if (displaced) {
+        for (const port of [displaced.FSourcePort,destination])
+          port.FCell.edges=port.FCell.edges.filter(cell=>cell!==displaced.FCell);
+        states.get(displaced.FCell).shape.node.remove();
+        links.splice(links.indexOf(displaced),1);
+      }
       original.FTargetPort.FCell.edges=[];
       destination.FCell.edges.push(original.FCell);
       original.FTargetPort=destination;
@@ -425,6 +436,31 @@ test('SCN-29 scopes an explicit port GUID to its specified node',async t=>{
   const {port_index,...ids}=request;
   const outcome=await f.run({...ids,target_port:'new-in'});
   assert.equal(outcome.status,'SUCCEEDED',JSON.stringify(outcome));
+  assert.deepEqual(await f.state(),{...before,events:['select','bend-down','drop'],
+    links:[['original-link','out','new-in'],before.links[1]]});
+});
+
+test('SCNC-78 refuses a named replacement that does not occupy the requested input',async t=>{
+  const f=await fixture(t,'occupied');
+  const before=await f.state();
+  const outcome=await f.run({...request,replace_occupied:{
+    link_guid:'original-link',occupied_link_guid:'other-link',
+  }});
+  assert.equal(outcome.status,'NOT_APPLIED',JSON.stringify(outcome));
+  assert.equal(outcome.error.code,'SCENARIO_RETARGET_REPLACEMENT_MISMATCH');
+  assert.equal(outcome.effect_possible,false);
+  assert.deepEqual(await f.state(),before);
+});
+
+test('SCNC-78 replaces only the named occupant and preserves the independent branch',async t=>{
+  const f=await fixture(t,'occupied');
+  const before=await f.state();
+  const outcome=await f.run({...request,replace_occupied:{
+    link_guid:'original-link',occupied_link_guid:'occupant',
+  }});
+  assert.equal(outcome.status,'SUCCEEDED',JSON.stringify(outcome));
+  assert.equal(outcome.output.replaced_link_guid,'occupant');
+  assert.equal(outcome.output.package_saved,false);
   assert.deepEqual(await f.state(),{...before,events:['select','bend-down','drop'],
     links:[['original-link','out','new-in'],before.links[1]]});
 });

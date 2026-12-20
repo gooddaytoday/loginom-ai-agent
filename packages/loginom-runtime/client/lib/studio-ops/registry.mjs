@@ -33,6 +33,8 @@ import {connectionRestWizardOp} from './connection-rest-wizard.mjs';
 import {connectionXsdWizardOp} from './connection-xsd-wizard.mjs';
 import {scenarioPortsOrderOp} from './scenario-ports-order.mjs';
 import {canvasPortsReadOp, canvasPortsServiceVisibilityOp} from './canvas-ports-read.mjs';
+import {canvasPortsSelectOp} from './canvas-ports-select.mjs';
+import {canvasPortsAddOutputOp} from './canvas-ports-read.mjs';
 import {canvasPortsColumnsOp, canvasPortsTreeOp} from './canvas-ports-columns.mjs';
 import {scenarioVariableReadOp} from './scenario-variable-read.mjs';
 import {variablesMappingOp} from './variables-mapping.mjs';
@@ -109,6 +111,8 @@ export const STUDIO_OPS = Object.freeze([
   canvasPortsServiceVisibilityOp,
   canvasPortsColumnsOp,
   canvasPortsTreeOp,
+  canvasPortsAddOutputOp,
+  canvasPortsSelectOp,
   scenarioVariableReadOp,
   variablesMappingOp,
   variablesScenarioLinkOp,

@@ -142,6 +142,17 @@ test('SCNC-97 reads identical pairs in both representations and closes the wizar
   assert.deepEqual(ui.gestures, ['open', 'table', 'links', 'close']);
 });
 
+test('SCNC-98 verifies a Shift range and Ctrl toggle, preserving that selection under a filter', async () => {
+  const ui = mappingFixture({ filterSelection: true });
+  const result = await ui.run('dock_canvas_ports_columns', { node_id: 'sort', port_id: 'input',
+    mode: 'check_filter_selection', range_start: 'Item', range_end: 'Price', toggle_field: 'Qty',
+    filter: 'Price', expected_visible: ['Price'] });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(result.output.filtered_selection, { visible: ['Price'], selected: ['Item', 'Price'] });
+  assert.deepEqual(result.output.columns.target.map(row => row.name), ['Item', 'Qty', 'Price']);
+  assert.deepEqual(ui.gestures, ['open', 'table', 'filter', 'clear-filter', 'close']);
+});
+
 test('SCNC-115 applies an explicit autosync setting and confirms the same assignments after reopening', async () => {
   const ui = mappingFixture();
   const result = await ui.run('dock_canvas_ports_columns', {
@@ -169,6 +180,111 @@ test('SCNC-110 clears only links after matching both definitions and the disable
       initial.output.columns[side].map(row => ({ ...row, connected_to: null })));
   }
   assert.equal(ui.gestures.filter(action => action === 'clear').length, 1);
+});
+
+test('SCNC-99/101 adds a field with confirmed native defaults and clones a field without copying its pair', async () => {
+  const ui = mappingFixture();
+  const scope = { node_id: 'sort', port_id: 'input', disposition: 'apply' };
+  const definition = { label: 'New label', type: 4, kind: 1, usage: 0, required: false };
+  const added = await ui.run('dock_canvas_ports_columns', { ...scope, mode: 'add_field',
+    new_field: { ...definition, name: 'Extra' } });
+  assert.equal(added.status, 'SUCCEEDED', JSON.stringify(added));
+  const clone = await ui.run('dock_canvas_ports_columns', { ...scope, mode: 'clone_field',
+    field: 'Qty', new_field: { ...definition, name: 'Qty2', label: 'Copy' }, operation_id: 'clone' });
+  assert.equal(clone.status, 'SUCCEEDED', JSON.stringify(clone));
+  assert.deepEqual(clone.output.columns.target.map(row => [row.name, row.label, row.connected_to]), [
+    ['Item', 'Item', 'Item'], ['Qty', 'Qty', 'Qty'], ['Price', 'Price', 'Price'],
+    ['Extra', 'New label', null], ['Qty2', 'Copy', null],
+  ]);
+});
+
+test('SCNC-103 deletes only the named mapping, disables autosync and verifies the reopened schema', async () => {
+  const ui = mappingFixture();
+  const scope = { node_id: 'sort', port_id: 'input' };
+  const initial = await ui.run('dock_canvas_ports_columns', { ...scope, mode: 'inspect' });
+  const result = await ui.run('dock_canvas_ports_columns', { ...scope, operation_id: 'remove-qty',
+    mode: 'delete_field', field: 'Qty', expected: initial.output.columns, disposition: 'apply' });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.columns.auto_sync, false);
+  assert.deepEqual(result.output.columns.target.map(row => [row.name, row.connected_to]), [
+    ['Item', 'Item'], ['Price', 'Price'],
+  ]);
+  assert.deepEqual(result.output.columns.source.map(row => [row.name, row.connected_to]), [
+    ['Item', 'Item'], ['Qty', null], ['Price', 'Price'],
+  ]);
+  assert.equal(ui.gestures.filter(action => action === 'delete').length, 1);
+});
+
+test('SCNC-104 creates one output for the named unpaired source and leaves other pairs intact', async () => {
+  const ui = mappingFixture({ missingQty: true, autosync: false });
+  const result = await ui.run('dock_canvas_ports_columns', { node_id: 'sort', port_id: 'input',
+    mode: 'create_output', field: 'Qty', disposition: 'apply' });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(result.output.columns.target.map(row => [row.name, row.connected_to]), [
+    ['Item', 'Item'], ['Price', 'Price'], ['Qty', 'Qty'],
+  ]);
+  assert.equal(ui.gestures.filter(action => action === 'create').length, 1);
+});
+
+test('SCNC-105 declines or confirms creation of missing outputs without dropping a local field', async () => {
+  const ui = mappingFixture({ missingQty: true, extra: true, autosync: false });
+  const scope = { node_id: 'sort', port_id: 'input' };
+  const initial = await ui.run('dock_canvas_ports_columns', { ...scope, mode: 'inspect' });
+  const args = { ...scope, mode: 'create_all_outputs', expected: initial.output.columns };
+  const declined = await ui.run('dock_canvas_ports_columns', { ...args, operation_id: 'decline', disposition: 'cancel' });
+  assert.equal(declined.status, 'SUCCEEDED', JSON.stringify(declined));
+  assert.deepEqual(declined.output.columns, initial.output.columns);
+  const applied = await ui.run('dock_canvas_ports_columns', { ...args, operation_id: 'approve', disposition: 'apply' });
+  assert.equal(applied.status, 'SUCCEEDED', JSON.stringify(applied));
+  assert.deepEqual(applied.output.columns.target.map(row => [row.name, row.connected_to]), [
+    ['Item', 'Item'], ['Price', 'Price'], ['Extra', null], ['Qty', 'Qty'],
+  ]);
+  assert.deepEqual(ui.gestures.filter(action => ['yes', 'no'].includes(action)), ['no', 'yes']);
+});
+
+test('SCNC-108/109 links only two free fields and refuses moving an already paired source by its row', async () => {
+  const ui = mappingFixture({ linked: false, autosync: false });
+  const args = { node_id: 'sort', port_id: 'input', mode: 'link_fields',
+    source_field: 'Item', field: 'Item', disposition: 'apply' };
+  const result = await ui.run('dock_canvas_ports_columns', args);
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(result.output.columns.target.map(row => row.connected_to), ['Item', null, null]);
+  const rejected = await ui.run('dock_canvas_ports_columns', { ...args, field: 'Qty', operation_id: 'refuse-paired' });
+  assert.equal(rejected.status, 'NOT_APPLIED');
+  assert.equal(ui.gestures.filter(action => action === 'drag-pair').length, 1);
+});
+
+test('SCNC-248 drags the revealed endpoint, waits for its new pair and supports the reverse move', async () => {
+  const ui = mappingFixture({ linked: false, autosync: false, svgRetarget: true });
+  const scope = { node_id: 'sort', port_id: 'input', disposition: 'apply' };
+  const pair = await ui.run('dock_canvas_ports_columns', { ...scope, mode: 'link_fields',
+    source_field: 'Item', field: 'Item' });
+  assert.equal(pair.status, 'SUCCEEDED');
+  const args = { ...scope, mode: 'retarget_fields', source_field: 'Item' };
+  const moved = await ui.run('dock_canvas_ports_columns', { ...args, operation_id: 'move-end',
+    previous_field: 'Item', field: 'Qty' });
+  assert.equal(moved.status, 'SUCCEEDED', JSON.stringify(moved));
+  assert.deepEqual(moved.output.columns.target.map(row => row.connected_to), [null, 'Item', null]);
+  const returned = await ui.run('dock_canvas_ports_columns', { ...args, operation_id: 'return-end',
+    previous_field: 'Qty', field: 'Item' });
+  assert.equal(returned.status, 'SUCCEEDED', JSON.stringify(returned));
+  assert.deepEqual(returned.output.columns.target.map(row => row.connected_to), ['Item', null, null]);
+  assert.equal(ui.gestures.filter(action => action === 'drag-endpoint').length, 2);
+});
+
+test('SCNC-111 reorders fully paired destinations in source order without changing the links', async () => {
+  const ui = mappingFixture();
+  const scope = { node_id: 'sort', port_id: 'input' };
+  const moved = await ui.run('dock_canvas_ports_columns', { ...scope, mode: 'move_field', field: 'Price',
+    direction: 'up', disposition: 'apply' });
+  assert.equal(moved.status, 'SUCCEEDED');
+  const result = await ui.run('dock_canvas_ports_columns', { ...scope, operation_id: 'resort',
+    mode: 'resort_links', disposition: 'apply' });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(result.output.columns.target.map(row => [row.name, row.connected_to]), [
+    ['Item', 'Item'], ['Qty', 'Qty'], ['Price', 'Price'],
+  ]);
+  assert.equal(ui.gestures.filter(action => action === 'resort').length, 1);
 });
 
 test('SCNC-112 adds matching unused pairs and leaves a second request unchanged', async () => {
@@ -203,6 +319,69 @@ test('SCNC-135 opens the selected tree input and reads its root, typed descendan
   assert.deepEqual(ui.gestures, ['open', 'close']);
 });
 
+test('SCNC-131 enables tree autosync and confirms the same tree after reopening the mapping page', async () => {
+  const ui = mappingFixture({ tree: true, autosync: false, treeMapping: true });
+  const result = await ui.run('dock_canvas_ports_tree', { node_id: 'sort', port_id: 'input',
+    mode: 'set_tree_auto_sync', enabled: true, disposition: 'apply' });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.tree.auto_sync, true);
+  assert.deepEqual(result.output.tree.target.map(r => [r.name, r.parent, r.type]), [
+    ['root', null, null], ['Qty', 0, 4],
+  ]);
+  assert.deepEqual(ui.gestures, ['open', 'tree_autosync', 'done', 'open', 'close']);
+});
+
+test('SCNC-123/124 appends a container child and an array sibling using the bound tree editor', async () => {
+  const ui = mappingFixture({ tree: true, treeMapping: true, treeAdd: true, autosync: false });
+  const scope = { node_id: 'sort', port_id: 'input', mode: 'add_tree_node', disposition: 'apply' };
+  const branch = await ui.run('dock_canvas_ports_tree', { ...scope, node_path: ['root'], relation: 'child',
+    new_node: { name: 'Branch', label: 'Branch', type: null, array: false, container: true } });
+  assert.equal(branch.status, 'SUCCEEDED', JSON.stringify(branch));
+  const peer = await ui.run('dock_canvas_ports_tree', { ...scope, operation_id: 'tree-peer',
+    node_path: ['root', 'Branch'], relation: 'sibling',
+    new_node: { name: 'Peer', label: 'Peer', type: 4, array: true, container: false } });
+  assert.equal(peer.status, 'SUCCEEDED', JSON.stringify(peer));
+  assert.deepEqual(peer.output.tree.target.map(r => [r.name, r.parent, r.type, r.array, r.container]), [
+    ['root', null, null, false, true], ['Qty', 0, 4, false, false],
+    ['Branch', 0, null, false, true], ['Peer', 0, 4, true, false],
+  ]);
+  assert.equal(ui.gestures.filter(action => action === 'tree-add').length, 2);
+});
+
+test('SCNC-125 waits for the tree order as well as native indices, preserving the moved siblings and subtrees', async () => {
+  const ui = mappingFixture({ tree: true, treeMapping: true, treeSiblings: true });
+  const result = await ui.run('dock_canvas_ports_tree', { node_id: 'sort', port_id: 'input',
+    mode: 'move_tree_node', node_path: ['root', 'Peer'], direction: 'up', disposition: 'apply' });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(result.output.tree.target.map(r => [r.name, r.parent, r.index]), [
+    ['root', null, -1], ['Peer', 0, 0], ['Branch', 0, 1], ['Qty', 2, 0],
+  ]);
+  assert.deepEqual(ui.gestures, ['open', 'move-index', 'move-order', 'done', 'open', 'close']);
+});
+
+test('SCNC-128 imports a JSON string only after matching the old schema and verifies the replacement', async () => {
+  const ui = mappingFixture({ tree: true, treeMapping: true, autosync: false, jsonImport: true });
+  const scope = { node_id: 'sort', port_id: 'input' };
+  const initial = await ui.run('dock_canvas_ports_tree', { ...scope, mode: 'inspect_tree' });
+  assert.equal(initial.status, 'SUCCEEDED');
+  const expected_target = [['root', null, null, false, true], ['values', 0, null, true, true],
+    ['Qty', 1, 4, false, false], ['Name', 1, 5, false, false]]
+    .map(([name, parent, type, array, container]) => ({ name, label: name, parent, type, array, container }));
+  const args = { ...scope, mode: 'replace_tree_from_json', json: '{"values":[{"Qty":3,"Name":"x"}]}',
+    expected_target, disposition: 'apply' };
+  const stale = await ui.run('dock_canvas_ports_tree', { ...args, operation_id: 'stale',
+    expected: { ...initial.output.tree, auto_sync: true } });
+  assert.equal(stale.status, 'NOT_APPLIED');
+  assert.equal(ui.gestures.includes('json'), false);
+  const applied = await ui.run('dock_canvas_ports_tree', { ...args, operation_id: 'json',
+    expected: initial.output.tree });
+  assert.equal(applied.status, 'SUCCEEDED', JSON.stringify(applied));
+  assert.deepEqual(applied.output.tree.target.map(r => [r.name, r.parent, r.type, r.array]), [
+    ['root', null, null, false], ['values', 0, null, true], ['Qty', 1, 4, false], ['Name', 1, 5, false],
+  ]);
+  assert.equal(ui.gestures.filter(action => action === 'json').length, 1);
+});
+
 test('SCNC-102 moves one selected field and preserves linked peers', async () => {
   const ui = mappingFixture();
   const result = await ui.run('dock_canvas_ports_columns', { node_id: 'sort', port_id: 'input',
@@ -220,7 +399,7 @@ test('A running or active node is refused before a port wizard can deactivate it
   assert.deepEqual(ui.gestures, []);
 });
 
-function mappingFixture({ autosync = true, linked = true, hasSource = true, tree = false, status = 2 } = {}) {
+function mappingFixture({ autosync = true, linked = true, hasSource = true, tree = false, status = 2, missingQty = false, extra = false, treeMapping = false, svgRetarget = false, treeSiblings = false, jsonImport = false, filterSelection = false, treeAdd = false } = {}) {
   const ui = fixture();
   const graphModel = ui.controller.FController;
   const port = ui.addPort('sort', 'input', tree ? 'Input_DataTree-0' : 'Input_Data-0', 0, tree ? 2 : 1);
@@ -231,17 +410,28 @@ function mappingFixture({ autosync = true, linked = true, hasSource = true, tree
   const socket = graphModel.FDiagram.FmxGraph.view.getState(port.FCell).shape.node;
   const prefix = ui.workspaceContext.studioWorkspace.metadata.workflowRef.prefix;
   const wizardTid = prefix + ';WizrdMCF';
-  const base = wizardTid + (tree ? ';TuneDataTreeInputPortWizard'
+  const base = wizardTid + (tree ? treeMapping ? ';TuneDataTreeMappingWizard' : ';TuneDataTreeInputPortWizard'
     : hasSource ? ';TuneDataSourceMappingWizard' : ';TuneDataSourceInputPortWizard');
   const gestures = [];
   let wizard;
   let mode = 'links';
   let appliedSync = autosync;
-  let appliedPairs = linked;
+  let targetSiblings = ['Branch', 'Peer'];
+  let imported = false;
+  let addedTree = [];
+  let appliedPairs = linked ? new Map(['Item', 'Qty', 'Price'].map(name => [name, name])) : new Map();
   let appliedLabels = { Item: 'Item', Qty: 'Qty', Price: 'Price' };
+  if (extra) appliedLabels.Extra = 'Extra';
   const fieldIds = Object.keys(appliedLabels);
+  if (missingQty) {
+    delete appliedLabels.Qty;
+    appliedPairs.delete('Qty');
+  }
 
   const handlers = new Map();
+  const cells = new Map();
+  const curves = new Map();
+  const handles = new Map();
   const addControl = (parent, tid, x, y, handler, ext = {}) => {
     const element = ui.addElement(parent, 'button', { tid, ext });
     element.rect = { x, y, width: 40, height: 20 };
@@ -267,77 +457,320 @@ function mappingFixture({ autosync = true, linked = true, hasSource = true, tree
       FModelSocket: {}, FView: { el: { dom: wizard } },
     });
     if (tree) {
+      let selection;
+      let targetRoot, draftImported = imported;
+      let loadJson, createChild, newNodes = [...addedTree];
       for (const side of ['Source', 'Target']) {
         const owner = { childNodes: [] };
         const root = { isModel: true, parentNode: owner, childNodes: [], data: {
-          Name: 'root', DisplayName: 'root', IsArray: false, IsContainer: true,
+          Name: 'root', DisplayName: 'root', IsArray: false, IsContainer: true, Index: -1,
         } };
         owner.childNodes.push(root);
-        root.childNodes.push({ isModel: true, parentNode: root, childNodes: [], data: {
-          Name: 'Qty', DisplayName: 'Qty', IsArray: false, IsContainer: false, DataType: 4,
-        } });
+        const child = (parent, name, index) => {
+          const branch = name === 'Branch';
+          const record = { isModel: true, parentNode: parent, childNodes: [], data: {
+            Name: name, DisplayName: name, IsArray: name === 'Peer', IsContainer: branch, DataType: 4, Index: index,
+          } };
+          parent.childNodes.push(record);
+          return record;
+        };
+        if (side === 'Target') {
+          createChild = child;
+          const buildJson = () => {
+            root.childNodes = [];
+            const values = child(root, 'values', 0);
+            Object.assign(values.data, { IsArray: true, IsContainer: true });
+            child(values, 'Qty', 0);
+            child(values, 'Name', 1).data.DataType = 5;
+          };
+          loadJson = buildJson;
+          if (imported) buildJson();
+          else if (treeSiblings) {
+            targetRoot = root;
+            targetSiblings.forEach((name, index) => {
+              const record = child(root, name, index);
+              if (name === 'Branch') child(record, 'Qty', 0);
+            });
+          } else child(root, 'Qty', 0);
+          if (treeAdd) {
+            targetRoot = root;
+            for (const data of addedTree) Object.assign(child(root, data.Name, root.childNodes.length).data, data);
+          }
+        } else child(root, 'Qty', 0);
+        const rows = new Map();
         const store = { isLoading: () => false, isLoaded: () => true, getRoot: () => owner };
-        ui.addElement(form, 'div', { tid: base + ';trp' + side + 'Tree;tree', ext: { getStore: () => store } });
+        const view = { getNode: record => rows.get(record), getRecord: el => [...rows].find(([, row]) => row === el)?.[0] };
+        const panel = ui.addElement(form, 'div', { tid: base + ';trp' + side + 'Tree;tree', ext: {
+          getStore: () => store, getView: () => view,
+          getSelectionModel: () => ({ getSelection: () => selection ? [selection] : [] }),
+        } });
+        const listed = treeAdd ? [root, ...root.childNodes] : root.childNodes;
+        for (const [index, record] of listed.entries()) {
+          const tid = base + ';colTargetNode_0>root>' + record.data.Name + ';TreeText';
+          rows.set(record, addControl(panel, tid, side === 'Source' ? 350 : 410, 40 + index * 30,
+            () => { selection = record; }));
+        }
       }
-      addControl(form, base + ';btnAutoSync', 260, 145, null, { pressed: appliedSync });
+      if (treeAdd) {
+        const openEditor = relation => {
+          assert.equal(selection, relation === 'child' ? targetRoot : targetRoot.childNodes.at(-1));
+          const tid = 'EditDataTreeNodeDefForm';
+          const dialog = ui.addElement(ui.document.body, 'div', { tid, className: 'x-window', ext: {} });
+          const values = {};
+          for (const [key, x] of [['edtName', 520], ['edtDisplayName', 565]]) {
+            const field = ui.addElement(dialog, 'div', { tid: tid + ';' + key, ext: { getValue: () => values[key] } });
+            const input = ui.addElement(field, 'input', { attrs: { id: key } });
+            input.rect = { x, y: 120, width: 40, height: 20 };
+            ui.components.get(field.id).inputEl = { dom: input };
+          }
+          ui.page.locator = selector => ({ fill: async text => {
+            values[selector.includes('edtName') ? 'edtName' : 'edtDisplayName'] = text;
+          } });
+          const type = ui.addElement(dialog, 'div', { tid: tid + ';cbxDataType', ext: { getValue: () => 4 } });
+          for (const [key, x] of [['chbIsArray', 515], ['chbIsContainer', 565]]) {
+            const field = ui.addElement(dialog, 'div', { tid: tid + ';' + key, ext: { getValue: () => !!values[key] } });
+            addControl(field, tid + ';' + key + ';DisplayEl', x, 205, () => {
+              values[key] = !values[key];
+              if (key === 'chbIsContainer') ui.components.get(type.id).disabled = values[key];
+            });
+          }
+          addControl(dialog, tid + ';btnApply', 570, 245, () => {
+            const data = createChild(targetRoot, values.edtName, targetRoot.childNodes.length).data;
+            Object.assign(data, { DisplayName: values.edtDisplayName, IsArray: !!values.chbIsArray,
+              IsContainer: !!values.chbIsContainer });
+            newNodes.push(data);
+            gestures.push('tree-add');
+            dialog.remove();
+          });
+          addControl(dialog, tid + ';btnCancel', 620, 245, () => dialog.remove());
+        };
+        addControl(form, base + ';btnAddChild', 480, 200, () => openEditor('child'));
+        addControl(form, base + ';btnAddSibling', 530, 200, () => openEditor('sibling'));
+      }
+      if (treeSiblings) addControl(form, base + ';btnMoveUp', 440, 190, () => {
+        const index = targetRoot.childNodes.indexOf(selection);
+        assert.ok(index > 0);
+        const previous = targetRoot.childNodes[index - 1];
+        selection.data.Index--;
+        previous.data.Index++;
+        gestures.push('move-index');
+        ui.page.waitForTimeout = async () => {
+          targetRoot.childNodes.sort((a, b) => a.data.Index - b.data.Index);
+          if (!gestures.includes('move-order')) gestures.push('move-order');
+        };
+      });
+      if (jsonImport) addControl(form, base + ';btnLoadByXSD', 500, 220, () => {
+        const menu = ui.addElement(ui.document.body, 'div', { className: 'x-menu' });
+        addControl(menu, base + ';mniLoadByJSON', 520, 245, () => {
+          menu.remove();
+          const tid = wizardTid + ';JSONLoadingDialog';
+          const dialog = ui.addElement(ui.document.body, 'div', { tid, className: 'x-window', ext: {} });
+          let value = '';
+          addControl(dialog, tid + ';pnlSource;t.br;tb-1', 535, 260, () => {
+            const field = ui.addElement(dialog, 'div', { tid: tid + ';txtJSONText', ext: { getValue: () => value } });
+            const textarea = ui.addElement(field, 'textarea', { attrs: { id: 'json-source' } });
+            textarea.rect = { x: 550, y: 306, width: 40, height: 20 };
+            ui.components.get(field.id).inputEl = { dom: textarea };
+            ui.page.locator = () => ({ fill: async text => { value = text; } });
+          });
+          addControl(dialog, tid + ';btnApply', 570, 370, () => {
+            assert.deepEqual(JSON.parse(value), { values: [{ Qty: 3, Name: 'x' }] });
+            loadJson();
+            draftImported = true;
+            gestures.push('json');
+            dialog.remove();
+          });
+          addControl(dialog, tid + ';btnCancel', 620, 370, () => dialog.remove());
+        });
+      });
+      const control = addControl(form, base + ';btnAutoSync', 260, 145, () => {
+        const button = ui.components.get(control.id);
+        button.pressed = !button.pressed;
+        gestures.push('tree_autosync');
+      }, { pressed: appliedSync });
+      addControl(wizard, wizardTid + ';btnDone', 240, 90, () => {
+        appliedSync = ui.components.get(control.id).pressed;
+        imported = draftImported;
+        addedTree = newNodes;
+        if (targetRoot) targetSiblings = targetRoot.childNodes.map(record => record.data.Name);
+        gestures.push('done');
+        close();
+      });
       addControl(wizard, wizardTid + ';btnClose', 180, 90, () => { gestures.push('close'); close(); });
       return;
     }
     const makeRows = labels => Object.entries(labels).map(([name, label], index) => ({ isModel: true, data: {
-      ID: fieldIds.indexOf(name), Index: index, Name: name, DisplayName: label, DataType: index === 0 ? 5 : 4,
+      ID: fieldIds.indexOf(name), Index: index, Name: name, DisplayName: label, DataType: name === 'Item' ? 5 : 4,
       DataKind: 1, Required: false, UsageType: 0, Broken: false, ReverseBroken: false,
     } }));
     const sources = makeRows({ Item: 'Item', Qty: 'Qty', Price: 'Price' });
     const targets = makeRows(appliedLabels);
-    if (hasSource && appliedPairs) sources.forEach(source => {
-      const target = targets.find(row => row.data.Name === source.data.Name);
+    if (hasSource) sources.filter(row => appliedPairs.has(row.data.Name)).forEach(source => {
+      const target = targets.find(row => row.data.Name === appliedPairs.get(source.data.Name));
       source.data.ConnectedRecord = target;
       target.data.ConnectedRecord = source;
     });
-    let selected;
+    let selected, selectedSource;
+    let selectedTargets = [];
+    let modifier;
+    let filter = '';
+    ui.page.keyboard = {
+      down: async key => { modifier = key; },
+      up: async key => { assert.equal(key, modifier); modifier = undefined; },
+      press: async key => {
+        assert.equal(key, 'Delete');
+        assert.ok(targets.includes(selected));
+        targets.splice(targets.indexOf(selected), 1);
+        const source = selected.data.ConnectedRecord;
+        if (source) source.data.ConnectedRecord = null;
+        ui.components.get(auto.id).pressed = false;
+        gestures.push('delete');
+      },
+    };
     for (const [side, rows] of [['Source', sources], ['Target', targets]]) {
       if (side === 'Source' && !hasSource) continue;
       const rowElements = new Map();
       const grid = ui.addElement(form, 'div', { tid: base + ';grd' + side + 'Columns;tbl',
-        ext: { getStore: () => ui.makeStore(rows), getNode: row => rowElements.get(row),
+        ext: { getStore: () => {
+          const visible = side === 'Target' && filter ? rows.filter(row => row.data.Name.includes(filter)) : rows;
+          const store = ui.makeStore(visible);
+          if (side === 'Target' && filter) {
+            store.getData = () => ({ items: visible, getSource: () => ({ items: rows }) });
+          }
+          return store;
+        }, getNode: row => rowElements.get(row),
           getRecord: el => rows.find(row => rowElements.get(row) === el),
-          getSelectionModel: () => ({ getSelection: () => selected ? [selected] : [] }) } });
-      if (side === 'Target') rows.forEach((row, i) => rowElements.set(row,
-        addControl(grid, base + ';colDisplayName_' + row.data.Name, 380, 40 + i * 30, () => { selected = row; })));
+          getSelectionModel: () => ({ getSelection: () => side === 'Target' ? selectedTargets : [selectedSource].filter(Boolean) }) } });
+      rows.forEach((row, i) => {
+        const target = side === 'Target';
+        const tid = base + (target ? filterSelection ? ';colName_' : ';colDisplayName_' : ';colSourceName_') + row.data.Name;
+        const element = addControl(grid, tid, target ? 380 : svgRetarget ? 40 : 500, 40 + i * 30, () => {
+          if (target) {
+            if (modifier === 'Shift') {
+              const anchor = rows.indexOf(selected);
+              selectedTargets = rows.slice(Math.min(i, anchor), Math.max(i, anchor) + 1);
+            } else if (modifier === 'Control') {
+              selectedTargets = selectedTargets.includes(row) ? selectedTargets.filter(record => record !== row)
+                : [...selectedTargets, row];
+            } else selectedTargets = [row];
+            selected = row;
+          } else selectedSource = row;
+          ui.document.activeElement = element;
+        });
+        rowElements.set(row, element);
+        cells.set(element, { row, target });
+      });
 
     }
+    if (svgRetarget) {
+      const draw = ui.addElement(form, 'svg', { tid: base + ';draw' });
+      draw.rect = { x: 90, y: 30, width: 280, height: 110 };
+      for (const [element, { row, target }] of cells) {
+        if (target || !form.contains(element) || !row.data.ConnectedRecord) continue;
+        const to = [...cells].find(([el, cell]) => form.contains(el) && cell.row === row.data.ConnectedRecord)[0];
+        const fromY = element.rect.y + 10, toY = to.rect.y + 10;
+        const path = ui.addElement(draw, 'path');
+        path.rect = { x: 215, y: (fromY + toY) / 2 - 4, width: 30, height: 8 };
+        path.getTotalLength = () => 280;
+        path.getPointAtLength = distance => ({ x: 90 + distance, y: fromY + (toY - fromY) * distance / 280 });
+        path.getScreenCTM = () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 });
+        curves.set(path, () => {
+          if ([...handles.keys()].some(el => draw.contains(el))) return;
+          const handle = ui.addElement(draw, 'path');
+          handle.rect = { x: 366, y: toY - 4, width: 8, height: 8 };
+          handles.set(handle, { row, endpoint: true, height: toY });
+        });
+      }
+    }
     for (const [name, x] of [['links', 160], ['table', 220]]) {
-      addControl(form, base + ';rb' + (name === 'links' ? 'Links' : 'Table'), x, 40,
+      addControl(form, base + ';rb' + (name === 'links' ? 'Links' : 'Table'), x, svgRetarget ? 10 : 40,
         () => { gestures.push(name); mode = name; }, { getValue: () => mode === name });
     }
-    addControl(form, base + ';btnEditMappingColumn', 330, 120, () => {
+    const openEditor = operation => {
       const dialog = ui.addElement(ui.document.body, 'div', { tid: 'EditTuneColumnDefForm', className: 'x-window',
-        ext: { Controller: { Records: [selected] } } });
-      let value = selected.data.DisplayName;
+        ext: { Controller: { Records: operation === 'add' ? [] : [selected] } } });
+      let value = operation === 'add' ? '' : selected.data.DisplayName;
+      let technical = operation === 'add' ? '' : selected.data.Name + (operation === 'clone' ? '2' : '');
       const name = ui.addElement(dialog, 'div', { tid: 'EditTuneColumnDefForm;edtName',
-        ext: { getValue: () => selected.data.Name } });
+        ext: { getValue: () => technical } });
       name.rect = { x: 510, y: 120, width: 40, height: 20 };
       const field = ui.addElement(dialog, 'div', { tid: 'EditTuneColumnDefForm;edtDisplayName',
         ext: { getValue: () => value } });
       const input = ui.addElement(field, 'input', { attrs: { id: 'target-label' } });
       input.rect = { x: 530, y: 140, width: 40, height: 20 };
       ui.components.get(field.id).inputEl = { dom: input };
-      ui.page.locator = () => ({ fill: async label => { value = label; } });
+      const nameInput = ui.addElement(name, 'input', { attrs: { id: 'target-name' } });
+      nameInput.rect = name.rect;
+      ui.components.get(name.id).inputEl = { dom: nameInput };
+      for (const [key, val] of [['cbxDataType', 4], ['cbxDataKind', 1], ['cbxUsageType', 0]])
+        ui.addElement(dialog, 'div', { tid: 'EditTuneColumnDefForm;' + key, ext: { getValue: () => val } });
+      ui.page.locator = selector => ({ fill: async label => {
+        if (selector.includes('target-name')) technical = label;
+        else value = label;
+      } });
       addControl(dialog, 'EditTuneColumnDefForm;btnApply', 570, 190, () => {
-        selected.data.DisplayName = value;
-        gestures.push('edit');
+        if (operation === 'edit') selected.data.DisplayName = value;
+        else {
+          if (!fieldIds.includes(technical)) fieldIds.push(technical);
+          targets.push(...makeRows({ [technical]: value }));
+        }
+        gestures.push(operation);
         dialog.remove();
       });
       addControl(dialog, 'EditTuneColumnDefForm;btnCancel', 620, 190, () => dialog.remove());
-    });
+    };
+    addControl(form, base + ';btnEditMappingColumn', 330, 120, () => openEditor('edit'));
+    addControl(form, base + ';btnAddMappingColumn', 480, 160, () => openEditor('add'));
+    addControl(form, base + ';btnCloneMappingColumn', 530, 160, () => openEditor('clone'));
     const auto = addControl(form, base + ';btnAutoSyncThroughColumns', 260, 145, () => {
       const component = ui.components.get(auto.id);
       component.pressed = !component.pressed;
       gestures.push('autosync');
     }, { pressed: appliedSync });
+    addControl(form, base + ';btnCreateMapping', 480, 210, () => {
+      assert.ok(sources.includes(selectedSource));
+      assert.ok(!selectedSource.data.ConnectedRecord);
+      const output = { isModel: true, data: { ...selectedSource.data, ConnectedRecord: selectedSource } };
+      selectedSource.data.ConnectedRecord = output;
+      targets.push(output);
+      gestures.push('create');
+    });
+    addControl(form, base + ';btnCreateMappingToAll', 480, 250, () => {
+      const dialog = ui.addElement(ui.document.body, 'div', { tid: 'msgbox', className: 'x-window' });
+      ui.addElement(dialog, 'div', { tid: 'msgbox;cnt;cnt',
+        text: 'Вы действительно хотите создать выходные столбцы для всех входных?' });
+      addControl(dialog, 'msgbox;tlb;yes', 520, 285, () => {
+        for (const source of sources.filter(row => !row.data.ConnectedRecord)) {
+          const output = { isModel: true, data: { ...source.data, ConnectedRecord: source } };
+          source.data.ConnectedRecord = output;
+          targets.push(output);
+        }
+        gestures.push('yes');
+        dialog.remove();
+      }, { text: 'Да' }).textContent = 'Да';
+      addControl(dialog, 'msgbox;tlb;no', 570, 285, () => {
+        gestures.push('no');
+        dialog.remove();
+      }).textContent = 'Нет';
+    });
+    if (filterSelection) {
+      const field = ui.addElement(form, 'div', { tid: base + ';TargetFilter', ext: { getValue: () => filter } });
+      const entry = ui.addElement(field, 'input', { attrs: { id: 'target-filter' } });
+      entry.rect = { x: 540, y: 180, width: 40, height: 20 };
+      ui.components.get(field.id).inputEl = { dom: entry };
+      ui.page.locator = () => ({ fill: async value => { filter = value; gestures.push('filter'); } });
+      addControl(field, base + ';TargetFilter;trg_ClearFilterTrigger', 595, 180, () => {
+        filter = '';
+        gestures.push('clear-filter');
+      });
+    }
     addControl(form, base + ';btnClearLinks', 260, 185, () => {
       gestures.push('clear');
       [...sources, ...targets].forEach(row => { row.data.ConnectedRecord = null; });
+    });
+    addControl(form, base + ';btnResortLinks', 430, 250, () => {
+      targets.sort((a, b) => sources.indexOf(a.data.ConnectedRecord) - sources.indexOf(b.data.ConnectedRecord));
+      gestures.push('resort');
     });
     addControl(form, base + ';btnAutoLink', 260, 210, () => {
       gestures.push('autolink');
@@ -357,16 +790,108 @@ function mappingFixture({ autosync = true, linked = true, hasSource = true, tree
     addControl(wizard, wizardTid + ';btnDone', 240, 90, () => {
       gestures.push('done');
       appliedSync = ui.components.get(auto.id).pressed;
-      appliedPairs = sources.some(row => row.data.ConnectedRecord);
+      appliedPairs = new Map(sources.filter(row => row.data.ConnectedRecord)
+        .map(row => [row.data.Name, row.data.ConnectedRecord.data.Name]));
       appliedLabels = Object.fromEntries(targets.map(r => [r.data.Name, r.data.DisplayName]));
       close();
     });
   };
   handlers.set(socket, open);
-  ui.page.mouse = { click: async (x, y) => {
-    const handler = handlers.get(ui.document.elementFromPoint(x, y));
-    assert.ok(handler, 'click must target an owned control');
-    handler();
-  } };
+  let pointed, from;
+  ui.page.mouse = {
+    click: async (x, y) => {
+      const handler = handlers.get(ui.document.elementFromPoint(x, y));
+      assert.ok(handler, 'click must target an owned control');
+      handler();
+    },
+    move: async (x, y) => {
+      const element = ui.document.elementFromPoint(x, y);
+      curves.get(element)?.();
+      pointed = cells.get(element) ?? handles.get(element);
+    },
+    down: async () => { from = pointed; },
+    up: async () => {
+      if (from && !from.target && pointed?.target) {
+        const old = from.row.data.ConnectedRecord;
+        const source = from.row, target = pointed.row;
+        if (old) old.data.ConnectedRecord = null;
+        source.data.ConnectedRecord = null;
+        const connect = () => {
+          target.data.ConnectedRecord = source;
+          source.data.ConnectedRecord = target;
+        };
+        if (from.endpoint) {
+          ui.page.waitForTimeout = async () => connect();
+          gestures.push('drag-endpoint');
+        } else {
+          connect();
+          gestures.push('drag-pair');
+        }
+      }
+      from = null;
+    },
+  };
   return { ...ui, gestures };
 }
+
+test('SCNC-80 clicks Output_Add once and confirms one new native table output', async () => {
+  const ui = fixture();
+  const first = ui.addPort('script', 'first', 'Output_Data-0', 1, 1);
+  first.parent.FLocked = false;
+  first.parent.data = { Status: 2 };
+  first.data = {};
+  const button = ui.addPort('script', null, 'Output_Add', 1, 10);
+  const graph = ui.controller.FController.FDiagram.FmxGraph;
+  const drawing = graph.view.getState(button.FCell).shape.node;
+  drawing.rect.x += 120;
+  let clicks = 0;
+  ui.page.mouse = { click: async (x, y) => {
+    assert.equal(ui.document.elementFromPoint(x, y), drawing);
+    assert.equal(++clicks, 1);
+    const newPort = ui.addPort('script', 'added', 'Output_Data-1', 1, 1);
+    newPort.data = {};
+    graph.view.getState(newPort.FCell).shape.node.rect.x += 60;
+  } };
+  const args = { node_id: 'script', expected_output_count: 1 };
+  const result = await ui.run('dock_canvas_ports_add_output', args);
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.port_id, 'added');
+  assert.equal(result.output.suffix, 'Output_Data-1');
+  assert.equal(result.output.package_saved, false);
+  assert.deepEqual(await ui.run('dock_canvas_ports_add_output', args), result);
+  const stale = await ui.run('dock_canvas_ports_add_output', { ...args, operation_id: 'stale-add' });
+  assert.equal(stale.status, 'NOT_APPLIED');
+  assert.equal(clicks, 1);
+});
+
+test('SCNC-75 verifies ordered Ctrl selection of a normal port and its node', async () => {
+  const ui = fixture();
+  const port = ui.addPort('script', 'table', 'Output_Data-0', 1, 1);
+  const { FmxGraph: graph } = ui.controller.FController.FDiagram;
+  const root = graph.container;
+  const nodeShape = ui.addElement(root, 'div', { tid: 'MF;TF-1;Graph;script' });
+  nodeShape.rect.x += 130;
+  const portShape = graph.view.getState(port.FCell).shape.node;
+  const getState = graph.view.getState;
+  graph.view.getState = cell => cell === port.parent.FCell ? { shape: { node: nodeShape } } : getState(cell);
+  let modifier, selection = [];
+  graph.getSelectionCells = () => selection;
+  ui.page.keyboard = {
+    down: async key => { modifier = key; },
+    up: async key => { assert.equal(key, modifier); modifier = undefined; },
+  };
+  ui.page.mouse = { click: async (x, y) => {
+    const drawing = ui.document.elementFromPoint(x, y);
+    const cell = drawing === portShape ? port.FCell : port.parent.FCell;
+    assert.ok([nodeShape, portShape].includes(drawing));
+    selection = modifier === 'Control' ? [...selection, cell] : [cell];
+  } };
+  const args = { node_id: 'script', port_id: 'table', modifier: 'Control' };
+  const first = await ui.run('dock_canvas_ports_select', { ...args, order: 'port_then_node' });
+  assert.equal(first.status, 'SUCCEEDED', JSON.stringify(first));
+  assert.deepEqual(first.output.selection, ['port', 'node']);
+  const second = await ui.run('dock_canvas_ports_select', { ...args, order: 'node_then_port', operation_id: 'select-reverse' });
+  assert.equal(second.status, 'SUCCEEDED', JSON.stringify(second));
+  assert.deepEqual(second.output.selection, ['node', 'port']);
+  assert.equal(modifier, undefined);
+});
