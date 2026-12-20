@@ -386,7 +386,8 @@ test('Reopening refuses to adopt a graph changed after cancellation settled', as
   };
   const result = await changeMappingSync(ui, 'cancel');
   assert.equal(result.status, 'AMBIGUOUS');
-  assert.equal(result.cleanup_complete, false);
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(result.effect_possible, false);
   assert.deepEqual(ui.gestures, ['open', 'autosync', 'close']);
 });
 
@@ -579,6 +580,36 @@ test('Owned wizard and graph masks can settle after four seconds within the orig
   }
 });
 
+test('Done can settle after the draft deadline and still verify the reopened mapping', async t => {
+  t.mock.timers.enable({ apis: ['Date'] });
+  const ui = mappingFixture({ delays: { open: 20_000, edit: 5_000, finish: 6_000 } });
+  ui.page.waitForTimeout = async ms => t.mock.timers.tick(ms);
+  const started = Date.now();
+  const result = await ui.run('dock_canvas_ports_columns', { node_id: 'sort', port_id: 'input',
+    mode: 'set_label', field: 'Qty', label: 'Units', disposition: 'apply' });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(result.output.columns.target[1].label, 'Units');
+  assert.ok(Date.now() - started >= 31_000 && Date.now() - started < 35_000);
+  assert.deepEqual(ui.gestures, ['open', 'edit', 'done', 'open', 'close']);
+});
+
+test('A reopen timeout before clicking reports the already closed wizard', async t => {
+  t.mock.timers.enable({ apis: ['Date'] });
+  for (const disposition of ['apply', 'cancel']) await t.test(disposition, async () => {
+    const ui = mappingFixture({ delays: { reopen: 36_000 } });
+    ui.page.waitForTimeout = async ms => t.mock.timers.tick(ms);
+    const started = Date.now();
+    const result = await ui.run('dock_canvas_ports_columns', { node_id: 'sort', port_id: 'input',
+      mode: 'set_label', field: 'Qty', label: 'Units', disposition });
+    assert.equal(result.cleanup_complete, true, JSON.stringify(result));
+    assert.equal(result.status, disposition === 'apply' ? 'AMBIGUOUS' : 'NOT_APPLIED');
+    assert.equal(result.effect_possible, disposition === 'apply');
+    assert.equal(Date.now() - started, 35_000);
+    assert.deepEqual(ui.gestures, ['open', 'edit', disposition === 'apply' ? 'done' : 'close']);
+  });
+});
+
 test('Done stops at the original deadline or at a foreign graph mask without repeating the gesture', async t => {
   t.mock.timers.enable({ apis: ['Date'] });
   for (const foreign of [false, true]) {
@@ -637,6 +668,20 @@ test('SCNC-112 adds matching unused pairs and leaves a second request unchanged'
   assert.deepEqual(second.output.columns, first.output.columns);
   assert.equal(second.effect_possible, false);
   assert.equal(ui.gestures.filter(action => action === 'autolink').length, 1);
+});
+
+test('SCNC-112 pairs exact names before considering an overlapping label', async () => {
+  const ui = mappingFixture({
+    autosync: false, linked: false, targetOverrides: { Price: { DisplayName: 'Qty' } },
+  });
+  const result = await ui.run('dock_canvas_ports_columns', {
+    node_id: 'sort', port_id: 'input', mode: 'auto_link', disposition: 'apply',
+  });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(result.output.columns.target.map(row => [row.name, row.label, row.connected_to]), [
+    ['Item', 'Item', 'Item'], ['Qty', 'Qty', 'Qty'], ['Price', 'Qty', 'Price'],
+  ]);
+  assert.deepEqual(ui.gestures, ['open', 'autolink', 'done', 'open', 'close']);
 });
 
 test('SCNC-112 refuses mixed exact and unsupported automatic matches before clicking', async t => {
@@ -809,11 +854,16 @@ function mappingFixture({ autosync = true, linked = true, hasSource = true, tree
     maskUntil.set(element, Date.now() + duration);
   };
   const evaluate = ui.page.evaluate;
+  let portVisibleAt = 0;
   ui.page.evaluate = expression => {
     for (const [element, until] of maskUntil) {
       if (Date.now() < until) continue;
       element.classList.remove('bg-mask-message');
       maskUntil.delete(element);
+    }
+    if (portVisibleAt && Date.now() >= portVisibleAt) {
+      socket.style.visibility = '';
+      portVisibleAt = 0;
     }
     return evaluate(expression);
   };
@@ -868,6 +918,10 @@ function mappingFixture({ autosync = true, linked = true, hasSource = true, tree
     root.style.display = '';
     if (gestures.includes('edit') && gestures.filter(action => action === 'open').length === 1)
       maskFor(delays.foreign ? foreignMask : graphForm, delays.finish);
+    if (delays.reopen) {
+      socket.style.visibility = 'hidden';
+      portVisibleAt = Date.now() + delays.reopen;
+    }
   };
   const requestClose = () => {
     gestures.push('close');

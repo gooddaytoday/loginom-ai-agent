@@ -16,8 +16,7 @@ export function validatePortWizardReceipt({ parameters }, outcome) {
 export async function runColumns(page, task, runtime, poll, evaluate, surface, receipt, actionKey, moveTree, filterSelection, treeAddition, treeSurface) {
   const { parameters } = task;
   // Reserve time to cancel the owned dialog and close the wizard after a work timeout.
-  const workDeadline = task.deadline - 5000;
-  let deadline = workDeadline;
+  let deadline = task.deadline - 5000;
   const tree = typeof moveTree === 'function';
   const remaining = () => {
     const ms = deadline - Date.now();
@@ -48,7 +47,7 @@ export async function runColumns(page, task, runtime, poll, evaluate, surface, r
     await wait('view_is', 'links');
   };
   let open = false;
-  let reopenPending = false;
+  let reopenRefused = false;
   let commitPending = false;
   let closePending = false;
   let effectPossible = false;
@@ -59,9 +58,12 @@ export async function runColumns(page, task, runtime, poll, evaluate, surface, r
   let filteredSelection;
   let failure;
   const enter = async step => {
-    reopenPending = step === 'reopen';
-    const point = await wait(step);
-    reopenPending = false;
+    const point = await wait(step).catch(error => {
+      // A graph or port verification failure leaves the result unconfirmed.
+      reopenRefused = step === 'reopen' && Date.now() < deadline;
+      throw error;
+    });
+    remaining();
     open = true;
     await page.mouse.click(point.x, point.y, { clickCount: 2 });
     return wait('read');
@@ -289,23 +291,25 @@ export async function runColumns(page, task, runtime, poll, evaluate, surface, r
         const float = 3, integer = 4, variant = 6;
         const sameText = (left, right) => left.toUpperCase() === right.toUpperCase()
           || left.toLowerCase() === right.toLowerCase();
+        const compatible = (source, target) => source.type === target.type || target.type === variant
+          || (source.type === integer && target.type === float);
+        const pairError = 'Automatic linking may create a non-exact or ambiguous field pair';
         const freeSources = before.source.filter(row => row.connected_to === null);
         const freeTargets = before.target.filter(row => row.connected_to === null);
+        const exactNames = new Set();
         for (const source of freeSources) {
           for (const target of freeTargets) {
-            if (source.name === target.name && source.type === target.type) continue;
-            const compatible = source.type === target.type || target.type === variant
-              || (source.type === integer && target.type === float);
-            if (compatible && (sameText(source.name, target.name) || sameText(source.label, target.label)))
-              throw Error('Automatic linking may create a non-exact or ambiguous field pair');
+            if (!compatible(source, target) || !sameText(source.name, target.name)) continue;
+            if (source.name !== target.name || source.type !== target.type) throw Error(pairError);
+            exactNames.add(source.name);
           }
         }
-        const ready = (row, peer) => row.connected_to === null && peer?.connected_to === null && row.type === peer.type;
-        const pair = (rows, peers) => {
-          const byName = new Map(peers.map(row => [row.name, row]));
-          return rows.map(row => ready(row, byName.get(row.name)) ? { ...row, connected_to: row.name } : row);
-        };
-        draft = { ...before, source: pair(before.source, before.target), target: pair(before.target, before.source) };
+        const remainingSources = freeSources.filter(row => !exactNames.has(row.name));
+        const remainingTargets = freeTargets.filter(row => !exactNames.has(row.name));
+        if (remainingSources.some(source => remainingTargets.some(target =>
+          compatible(source, target) && sameText(source.label, target.label)))) throw Error(pairError);
+        const pair = rows => rows.map(row => exactNames.has(row.name) ? { ...row, connected_to: row.name } : row);
+        draft = { ...before, source: pair(before.source), target: pair(before.target) };
         if (!same(before, draft)) await click('auto_link', before);
       } else {
         if (typeof before.auto_sync !== 'boolean') throw Error('Autosync is unavailable on this input');
@@ -330,7 +334,7 @@ export async function runColumns(page, task, runtime, poll, evaluate, surface, r
         } else {
           await leave();
         }
-        deadline = workDeadline;
+        // Both close paths switch to the full deadline before confirming the graph.
         const reopened = await enter('reopen');
         if (!same(reopened, verified)) throw Error('The reopened column mapping differs from the expected mapping');
       }
@@ -351,12 +355,12 @@ export async function runColumns(page, task, runtime, poll, evaluate, surface, r
       failure ??= error;
     }
   }
-  const cleanupComplete = !open && !reopenPending;
+  const cleanupComplete = !open;
   if (cleanupComplete) await observe('release').catch(() => undefined);
+  const unconfirmed = !cleanupComplete || effectPossible || reopenRefused;
   if (failure) return receipt(task, {
-    actionKey, status: !cleanupComplete || effectPossible ? 'AMBIGUOUS' : 'NOT_APPLIED', cleanupComplete, effectPossible,
-    code: (tree ? 'CANVAS_TREE_' : 'CANVAS_COLUMNS_')
-      + (!cleanupComplete || effectPossible ? 'UNCONFIRMED' : 'UNAVAILABLE'),
+    actionKey, status: unconfirmed ? 'AMBIGUOUS' : 'NOT_APPLIED', cleanupComplete, effectPossible,
+    code: (tree ? 'CANVAS_TREE_' : 'CANVAS_COLUMNS_') + (unconfirmed ? 'UNCONFIRMED' : 'UNAVAILABLE'),
     message: 'Studio did not confirm the requested input wizard operation.',
   });
   const { field, source_field, previous_field, node_path, relation, new_node, new_field, label, direction, enabled, expected, json, expected_target,
