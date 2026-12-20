@@ -572,6 +572,7 @@ test('derived output excludes two rows and restores one linked source without ch
   const both = await runBrowser({...input,change:'inspect'},page,5000);
   assert.equal(both.output.link_count,0);
   assert.equal(both.output.excluded_count,2);
+  await page.evaluate(()=>{globalThis.testRetainTargetTotal = true;});
   const restored = await runBrowser({...input,change:'restore',name:'SrcC'},page,5000);
   assert.equal(restored.status,'SUCCEEDED',JSON.stringify(restored));
   assert.equal(restored.output.excluded_count,1);
@@ -625,6 +626,112 @@ for (const kind of ['automatic','manual','inherited','excluded']) test(
       assert.equal(sync.cleanup_complete,true);
       assert.deepEqual(await page.evaluate(()=>globalThis.testGestures),['open','sync','close wizard']);
     }
+  },
+);
+
+for (const occupied of [true,false]) test(
+  `derived output sync validates removal of a stale automatic row with a ${occupied?'busy':'free'} namesake source`, {
+    skip:!existsSync(browserPath),
+  }, async t => {
+    const page = await openNativeVariablesPage(t,'derived');
+    await page.evaluate(occupied=>{
+      globalThis.testDerivedSyncAmount = {occupied};
+      globalThis.testSyncDrops = 'Amount';
+      globalThis.testRetainTargetTotal = true;
+    },occupied);
+    const result = await runBrowser({kind:'derived_output',port:0,port_guid:'derived-port',change:'sync'},page,5000);
+    if (occupied) {
+      assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+      assert.deepEqual(result.output.links,[
+        {name:'SrcC',source:'SrcC'},{name:'Keep',source:'Keep'},{name:'Manual',source:'AMOUNT'},
+      ]);
+      assert.equal(result.output.link_count,3);
+      assert.equal(result.output.autosync,true);
+    } else {
+      assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+      assert.equal(result.cleanup_complete,true);
+      assert.match(result.error.message,/removed a protected output/);
+    }
+    assert.deepEqual(await page.evaluate(()=>globalThis.testGestures),
+      occupied?['open','sync','done','open','close wizard']:['open','sync','close wizard']);
+  },
+);
+
+for (const [type,label,accepted] of [[3,'real',true],[6,'Variant',true],[5,'string',false]]) test(
+  `derived output sync validates an unchanged integer to ${label} link`, {
+    skip:!existsSync(browserPath),
+  }, async t => {
+    const page = await openNativeVariablesPage(t,'derived');
+    await page.evaluate(type=>{
+      globalThis.testDerivedSyncAmount = {occupied:true,type};
+      globalThis.testSyncDrops = 'Amount';
+    },type);
+    const result = await runBrowser({kind:'derived_output',port:0,port_guid:'derived-port',change:'sync'},page,5000);
+    if (accepted) {
+      assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+      assert.deepEqual(result.output.links,[
+        {name:'SrcC',source:'SrcC'},{name:'Keep',source:'Keep'},{name:'Manual',source:'AMOUNT'},
+      ]);
+      assert.equal(result.output.autosync,true);
+    } else {
+      assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+      assert.equal(result.cleanup_complete,true);
+      assert.match(result.error.message,/changed an existing output definition or link/);
+    }
+    assert.deepEqual(await page.evaluate(()=>globalThis.testGestures),
+      accepted?['open','sync','done','open','close wizard']:['open','sync','close wizard']);
+  },
+);
+
+for (const [scope,input,name,remaining] of [
+  ['scenario',{kind:'scenario'},'Drop','Keep'],
+  ['input',{kind:'mapping',port:0},'ToC','SrcC'],
+  ['derived',{kind:'derived_output',port:0,port_guid:'derived-port'},'SrcC','Keep'],
+]) test(`a complete ${scope} target store can retain the pre-deletion total`, {
+  skip:!existsSync(browserPath),
+}, async t => {
+  const page = await openNativeVariablesPage(t,scope);
+  if (scope==='scenario') {
+    for (const name of ['Drop','Keep']) {
+      const added = await runBrowser({...input,change:'upsert',name,type:'string',value:'qa'},page,5000);
+      assert.equal(added.status,'SUCCEEDED',JSON.stringify(added));
+    }
+  }
+  await page.evaluate(()=>{globalThis.testRetainTargetTotal = true;});
+  const removed = await runBrowser({...input,change:'remove',name},page,3500);
+  assert.equal(removed.status,'SUCCEEDED',JSON.stringify(removed));
+  assert.equal(removed.output.changed,true);
+  const gestures = await page.evaluate(()=>globalThis.testGestures);
+  assert.deepEqual(gestures.slice(-5),['open','remove','done','open','close wizard']);
+  if (scope==='scenario') {
+    assert.deepEqual(await page.evaluate(()=>globalThis.testLocalRows),[['Keep',5,'qa']]);
+  } else {
+    const observed = await runBrowser({...input,change:'inspect',name:remaining},page,5000);
+    assert.equal(observed.status,'SUCCEEDED',JSON.stringify(observed));
+    assert.equal(observed.output.target_count,1);
+    assert.deepEqual(observed.output.links,[{name:remaining,source:remaining}]);
+    assert.equal(observed.output.autosync,false);
+  }
+});
+
+for (const state of ['partial','filtered','unloaded','paged','remote','buffered']) test(
+  `a historical total cannot admit a ${state} target store after removal`, {
+    skip:!existsSync(browserPath),
+  }, async t => {
+    const page = await openNativeVariablesPage(t,'derived');
+    await page.evaluate(state=>{
+      globalThis.testRetainTargetTotal = true;
+      globalThis.testTargetStoreAfterRemove = state;
+    },state);
+    const input = {kind:'derived_output',port:0,port_guid:'derived-port'};
+    const removed = await runBrowser({...input,change:'remove',name:'SrcC'},page,3500);
+    assert.equal(removed.status,'NOT_APPLIED',JSON.stringify(removed));
+    assert.equal(removed.effect_possible,false);
+    assert.equal(removed.cleanup_complete,true);
+    assert.deepEqual(await page.evaluate(()=>globalThis.testGestures),['open','remove','close wizard']);
+    const observed = await runBrowser({...input,change:'inspect'},page,5000);
+    assert.equal(observed.status,'SUCCEEDED',JSON.stringify(observed));
+    assert.equal(observed.output.target_count,2);
   },
 );
 
@@ -1101,6 +1208,7 @@ function nativeVariablesFixture(scope) {
   const submodel = scope===true;
   const local = submodel || scope==='scenario';
   const derived = scope==='derived';
+  const input = scope==='input';
   const prefix = 'MF;TF-1';
   const wizardTid = prefix+';WizrdMCF';
   const formTid = wizardTid+';'+(local?'VariablesEditValuesWizard':derived?'DerivedVariablesOutputSocketWizard':'TuneVariablesMappingWizard');
@@ -1117,10 +1225,12 @@ function nativeVariablesFixture(scope) {
   const src = {isModel:true,data:variable('SrcC',0,20)};
   const keep = {isModel:true,data:variable('Keep',1,30)};
   const other = {isModel:true,data:{...variable('Other',3,20),DisplayName:'ставка'}};
+  const amount = {isModel:true,data:variable('AMOUNT',6,20)};
   const longSources = Array.from({length:12},(_,i)=>({isModel:true,data:variable('Source'+i,i,20)}));
-  let connected = derived;
+  let connected = derived || input;
   let derivedAuto = true;
   if (derived) stored = [src,keep].map(source=>({...source.data,GroupField:'',Required:false,UsageType:0,ConnectedRecord:source}));
+  if (input) stored = [{...src.data,ConnectedRecord:src},variable('ToC',1,10)];
   const make = (parent,tid,text='',tag='div') => {
     const element = document.createElement(tag);
     element.id = 'fixture-'+components.size;
@@ -1163,7 +1273,7 @@ function nativeVariablesFixture(scope) {
   const body = make(canvas,bodyTid,local?'Переменные сценария':'Filter','button');
   const node = {FGuid:'node',FLocked:false,data:{},FCell:{},FIconCls:local?'bg-vendor-icon-modelvariables':'bg-vendor-icon-filter'};
   const endpoint = {FGuid:local?'submodel-port-4':derived?'derived-port':'control-port',FCell:{parent:node.FCell},FType:local||derived?1:0,
-    FSubType:local||derived?3:4,FPortIndex:local?4:0,parent:node,data:{}};
+    FSubType:local||derived||input?3:4,FPortIndex:local?4:0,parent:node,data:{}};
   node.FPorts = [{FCollection:[endpoint]}];
   let port, alternateShape;
   if (local) {
@@ -1181,6 +1291,10 @@ function nativeVariablesFixture(scope) {
   }
   if (derived) {
     port = make(canvas,bodyTid+';Output_Var-0','Выходные переменные','button');
+    port.oncontextmenu = openMenu;
+  }
+  if (input) {
+    port = make(canvas,bodyTid+';Input_Var-0','Входные переменные','button');
     port.oncontextmenu = openMenu;
   }
   const graph = {
@@ -1248,6 +1362,14 @@ function nativeVariablesFixture(scope) {
     });
   }
   function openWizard() {
+    const syncAmount = globalThis.testDerivedSyncAmount;
+    if (derived && syncAmount && !globalThis.testDerivedSyncSeeded) {
+      globalThis.testDerivedSyncSeeded = true;
+      stored.push({...variable('Amount',4,55),OriginType:0,IsDerived:false,Required:false,
+        GroupField:'',Broken:true,ConnectedRecord:{data:variable('MissingSource',5,55)}});
+      if (syncAmount.occupied) stored.push({...variable('Manual',7,20),DataType:syncAmount.type??type,
+        GroupField:'',ConnectedRecord:amount});
+    }
     if (derived && globalThis.testDerivedSyncRow && !globalThis.testDerivedSyncSeeded) {
       globalThis.testDerivedSyncSeeded = true;
       const kind = globalThis.testDerivedSyncRow;
@@ -1307,6 +1429,7 @@ function nativeVariablesFixture(scope) {
     const sources = derived?(globalThis.testMissingOutputSource?[keep]:[src,keep])
       :globalThis.testLongTargetFilter?longSources.slice():globalThis.testAutoRelink || globalThis.testExtraSource?[src,keep]:[src];
     if (derived && globalThis.testDerivedSyncRow) sources.push(other);
+    if (derived && globalThis.testDerivedSyncAmount) sources.push(amount);
     if (globalThis.testAutoLinkLabels) {
       keep.data.DisplayName = 'Ставка';
       const target = stored.find(row=>row.Name==='ToC');
@@ -1325,7 +1448,7 @@ function nativeVariablesFixture(scope) {
           sourceGrid.style.display = 'block';
         });
       }
-      autoButton = native(make(form,formTid+';btnAutoSyncThroughColumns'),{pressed:derived?derivedAuto:!globalThis.testManualSync});
+      autoButton = native(make(form,formTid+';btnAutoSyncThroughColumns'),{pressed:derived||input?derivedAuto:!globalThis.testManualSync});
       sourceGrid = make(form,formTid+';grdSourceColumns');
       if (!derived) sourceGrid.style.display = 'none';
       const sourceRows = new Map();
@@ -1406,7 +1529,7 @@ function nativeVariablesFixture(scope) {
         const remove = () => {
           rendered.delete(rowElement);
           rowElement.remove();
-          if (derived && data.GroupField==='') autoButton.pressed = false;
+          if (input || derived && data.GroupField==='') autoButton.pressed = false;
         };
         if (!globalThis.testConfirmRemove) return remove();
         const dialog = make(document.body,'msgbox','Подтвердить Вы действительно хотите удалить строку?');
@@ -1440,6 +1563,8 @@ function nativeVariablesFixture(scope) {
           }
           if (derived) {
             for (const source of sources) {
+              // The Amount fixture exercises validation of the draft after dropping the target.
+              if (source===amount) continue;
               if (![...rendered.values()].some(record=>record.data.Name===source.data.Name))
                 renderRow({...source.data,OriginType:0,GroupField:'',Required:false,ConnectedRecord:source});
             }
@@ -1465,6 +1590,19 @@ function nativeVariablesFixture(scope) {
     }
     const targetStore = {isLoaded:()=>true,isLoading:()=>false,getCount:()=>targetRows().length,
       getData:()=>({items:targetRows(),getSource:()=>({items:[...rendered.values()]})})};
+    if (globalThis.testRetainTargetTotal) {
+      const state = () => rendered.size<stored.length?globalThis.testTargetStoreAfterRemove:null;
+      const rows = () => state()==='filtered'?[]:targetRows();
+      Object.assign(targetStore,{
+        getCount:()=>rows().length+Number(state()==='partial'),
+        getData:()=>({items:rows(),getSource:()=>({items:[...rendered.values()]})}),
+        getTotalCount:()=>stored.length,
+        getProxy:()=>({$className:state()==='remote'?'Ext.data.proxy.Ajax':'bg.ext.CollectionProxy',enablePaging:state()==='paged'}),
+        isFiltered:()=>true,getRemoteFilter:()=>false,isLoaded:()=>state()!=='unloaded',
+        complete:true,loadCount:derived?4:1,
+      });
+      Object.defineProperty(targetStore,'isBufferedStore',{get:()=>state()==='buffered'?true:undefined});
+    }
     native(grid,{
       getStore:()=>targetStore,
       getView:()=>({getNode:record=>[...rendered].find(([,candidate])=>candidate===record)?.[0],getRecord:element=>rendered.get(element)}),
@@ -1575,7 +1713,7 @@ function nativeVariablesFixture(scope) {
     button(root,wizardTid+';btnDone','Готово',()=>{
       gestures.push('done');
       stored=[...rendered.values()].map(({data})=>data);
-      if (derived) derivedAuto = autoButton.pressed;
+      if (derived || input) derivedAuto = autoButton.pressed;
       if (local) globalThis.testLocalRows=stored.map(data=>[data.Name,data.DataType,data.DisplayValue]);
       if (globalThis.testLockAfterDone) {
         node.FLocked = true;

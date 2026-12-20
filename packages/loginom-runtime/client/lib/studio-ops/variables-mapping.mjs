@@ -1050,15 +1050,27 @@ function inspectVariablesMapping({task,step,detail},studio,observeFilter) {
   const records = component => {
     const store = component?.getStore();
     if (!store || store.isLoading()) return null;
-    if (derivedOutput && !studio.readCompleteStoreRows(store,{maxItems:128}).complete) return null;
     const data = store.getData();
-    const rows = data.items;
-    const full = data.getSource?.()?.items;
-    owned(!store.isBufferedStore && store.getRemoteFilter?.()!==true
+    const rows = data?.items;
+    const full = data?.getSource?.()?.items;
+    const total = store.getTotalCount?.();
+    const proxy = store.getProxy?.();
+    // CollectionProxy retains the last loaded total after a local target deletion.
+    const staleLocalTotal = component===grid && Number.isSafeInteger(total) && total>rows?.length
+      && proxy?.$className==='bg.ext.CollectionProxy' && proxy.enablePaging===false
+      && store.getRemoteFilter?.()===false && store.isLoaded?.()===true
+      && store.complete===true && store.loadCount>=1 && Array.isArray(full);
+    if (derivedOutput) {
+      const inventory = studio.readCompleteStoreRows(store,{maxItems:128});
+      if (!inventory.complete && !(inventory.reason==='store_count_or_limit' && staleLocalTotal)) return null;
+    }
+    owned(!store.isBufferedStore && store.getRemoteFilter?.()!==true && proxy?.enablePaging!==true
       && Array.isArray(rows) && rows.length===store.getCount() && rows.length<=128
-      && (typeof store.getTotalCount!=='function' || store.getTotalCount()<=rows.length)
+      && (staleLocalTotal || typeof store.getTotalCount!=='function' || total<=rows.length)
       && (full || store.isFiltered?.()!==true)
-      && (!full || full.length===rows.length && full.every(row=>rows.includes(row))),'A complete unfiltered variable inventory is required');
+      && (!full || Array.isArray(full) && full.length===rows.length
+        && new Set(full).size===rows.length && full.every(row=>rows.includes(row))),
+    'A complete unfiltered variable inventory is required');
     owned(rows.every(r=>r.isModel && (Number.isSafeInteger(r.data.ID) || typeof r.data.ID==='string' && r.data.ID.length<=128)
       && typeof r.data.Name==='string' && r.data.Name.length>0 && r.data.Name.length<=128
       && [1,2,3,4,5,6].includes(r.data.DataType))

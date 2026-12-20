@@ -12,8 +12,11 @@ export function checkDerivedVariableOutput(change,before,after,old,need) {
       if (prior) {
         const {source,...definition} = row;
         const {source:previous,...priorDefinition} = prior;
+        const sourceType = before.sources.find(item=>item.name===source)?.type;
+        const compatible = sourceType===row.type || previous && sourceType!==undefined &&
+          (row.type===6 || sourceType===4 && row.type===3);
         need(same(definition,priorDefinition) && (!previous || source===previous)
-          && (!source || before.sources.some(item=>item.name===source && item.type===row.type)),
+          && (!source || compatible),
         'Synchronization changed an existing output definition or link');
         existing.delete(row.name);
       } else {
@@ -22,9 +25,11 @@ export function checkDerivedVariableOutput(change,before,after,old,need) {
         'Synchronization added an output without a compatible source');
       }
     }
+    const linkedSources = new Set(before.rows.map(row=>row.source));
     const obsolete = row=>row.origin===0 && row.derived===false && row.required===false && row.group==='' &&
       (!row.source || row.broken===true && !before.sources.some(source=>source.name===row.source)) &&
-      !before.sources.some(source=>source.type===row.type && source.name.toUpperCase()===row.name.toUpperCase());
+      !before.sources.some(source=>!linkedSources.has(source.name) &&
+        source.type===row.type && source.name.toUpperCase()===row.name.toUpperCase());
     need([...existing.values()].every(obsolete) && before.autosync===after.autosync,
       'Synchronization removed a protected output or changed its mode');
     return;
