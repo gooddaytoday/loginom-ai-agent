@@ -152,7 +152,7 @@ function studio(options = {}) {
       FCell: { geometry: { x: (x - originX) / scale, y: (250 - originY) / scale, width: 72, height: 40 } },
       data: { SourceNode: source } };
     node.FPorts = [{ FCollection: ports.map((port, index) => {
-      const drawing = el(canvas, prefix + ';Graph;' + id + ';' + port);
+      const drawing = el(canvas, prefix + ';Graph;' + (options.graphLabels?.[id] ?? id) + ';' + port);
       drawing.rect = { x, y: 250 + index * 30, width: 18, height: 18 };
       return { parent: node, FCell: { id: id + '-' + index, drawing } };
     }) }];
@@ -184,12 +184,6 @@ function studio(options = {}) {
     ? makeNode('import-2', 'bg-vendor-icon-dbimport', ['Input_Connection-0', 'Output_Data-0'], null, 340)
     : null;
   if (secondImport) addEdge('sqlite-import-2', ports(source)[0], ports(secondImport)[0]);
-  if (options.privateTid) {
-    const privateAlias = 'ref' + options.privateTid;
-    ports(source)[0].FCell.drawing.setAttribute('data-tid', prefix + ';Graph;' + privateAlias + ';Output_Connection-0');
-    graphLinks[0].FCell.drawing.setAttribute('data-tid',
-      prefix + ';Graph;' + privateAlias + '|Output_Connection-0|import|Input_Connection-0');
-  }
   const restoreReference = n => {
     n.data.SourceNode = copy.data.Data;
     const { drawing } = ports(n)[0].FCell;
@@ -372,7 +366,7 @@ function studio(options = {}) {
   const importProperties = [property('Тип строки запроса', 'Таблица'), property('Пароль', 'example')];
   const secondImportProperties = [
     property('Тип строки запроса', 'SQL запрос'),
-    property('Тайм-аут импорта (с)', '30'),
+    property('Тайм-аут импорта (с)', options.importTimeout ?? '30'),
     property('Игнорировать ошибки', 'Нет'),
     property('Строка запроса', 'SELECT hidden_value FROM sample'),
     property('Неизвестное поле', 'private fixture value'),
@@ -982,18 +976,66 @@ test('cycle 8 / 03 cleanup stops before deleting a reference restored by the pre
   assert.equal(f.graphNodes.find(n => n.FGuid === 'z-ref')?.data.SourceNode, f.copy.data.Data);
 });
 
-test('cycle 8 / 04 a private path or UNC in a link tid is never returned or logged', async () => {
-  for (const privateTid of ['/user/private-fixture/demo.db', '\\\\example.invalid\\share\\demo.db', 'PrivateFixture']) {
-    const f = studio({ privateTid, account: 'user' });
-    f.original.data.ConnectionPath = '/user/PrivateFixture/demo.db';
+test('inspection, linking and replacement accept Studio 7.4.2 graph edge and port TIDs', async () => {
+  const f = studio({ graphLabels: {
+    ref: '↶SQLite@0', copy: '↶SQLite@1', import: 'Импорт из базы данных', export: 'Экспорт в базу данных (2)',
+  } });
+  f.original.data.ConnectionPath = 'SQLite';
+  const inspection = await f.run({ action: 'inspect_references' });
+  assert.equal(inspection.status, 'SUCCEEDED', inspection.error?.message);
+  assert.equal(inspection.output.references.find(r => r.node_id === 'ref').consumers[0].link_tid,
+    'MF;TF-1;Graph;↶SQLite@0|Output_Connection-0|Импорт из базы данных|Input_Connection-0');
+
+  const linked = await f.run({ action: 'link_reference', source_node_id: 'ref', target_node_id: 'export' });
+  assert.equal(linked.status, 'SUCCEEDED', linked.error?.message);
+  assert.equal(linked.output.link_tid,
+    'MF;TF-1;Graph;↶SQLite@0|Output_Connection-0|Экспорт в базу данных (2)|Input_Connection-0');
+  const replaced = await f.run({ action: 'replace_reference', replacement_node_id: 'copy', target_node_id: 'import' });
+  assert.equal(replaced.status, 'SUCCEEDED', replaced.error?.message);
+  assert.equal(replaced.output.link_tid,
+    'MF;TF-1;Graph;↶SQLite@1|Output_Connection-0|Импорт из базы данных|Input_Connection-0');
+  for (const result of [inspection, linked, replaced]) assert.equal(result.output.package_saved, false);
+});
+
+test('private SQLite path segments may coincide with native connection port names', async t => {
+  for (const label of ['SQLite', '↶SQLite']) {
+    await t.test(label, async () => {
+      const f = studio({ graphLabels: { ref: label }, account: 'user' });
+      f.graphNodes.find(node => node.FGuid === 'ref').FLabel.FRawValue = label;
+      f.original.data.ConnectionPath = '/user/Connection/sample.db';
+      const inspected = await f.run({ action: 'inspect_references' });
+      assert.equal(inspected.status, 'SUCCEEDED', inspected.error?.message);
+      const reference = inspected.output.references.find(r => r.node_id === 'ref');
+      assert.equal(reference.canvas_label, label);
+      assert.equal(reference.consumers[0].link_tid,
+        `MF;TF-1;Graph;${label}|Output_Connection-0|import|Input_Connection-0`);
+      const linked = await f.run({ action: 'link_reference', source_node_id: 'ref', target_node_id: 'export' });
+      assert.equal(linked.status, 'SUCCEEDED', linked.error?.message);
+      assert.equal(linked.output.package_saved, false);
+      assert.doesNotMatch(JSON.stringify([inspected, linked]), /sample\.db/);
+    });
+  }
+});
+
+test('private paths, card path segments and secrets in graph node labels fail closed', async () => {
+  for (const [node, privateTid] of [
+    ['ref', '/user/Connection/sample.db'],
+    ['import', '\\\\example.invalid\\share\\sample.db'],
+    ['ref', 'Connection'],
+    ['import', 'Connection'],
+    ['import', 'token=fixture'],
+  ]) {
+    const f = studio({ graphLabels: { [node]: privateTid }, account: 'user' });
+    f.original.data.ConnectionPath = '/user/Connection/sample.db';
     const inspection = await f.run({ action: 'inspect_references' });
     const mutation = await f.run({ action: 'replace_reference', target_node_id: 'import', replacement_node_id: 'copy' });
     for (const result of [inspection, mutation]) {
+      assert.equal(result.status, 'NOT_APPLIED');
+      assert.equal(result.error.code, 'SQLITE_MANAGE_PREFLIGHT');
+      assert.equal(result.effect_possible, false);
       assert.ok(!JSON.stringify(result).includes(JSON.stringify(privateTid).slice(1, -1)));
       assert.ok(!JSON.stringify(op().redactForLog(result)).includes(JSON.stringify(privateTid).slice(1, -1)));
     }
-    assert.equal(mutation.status, 'NOT_APPLIED');
-    assert.equal(mutation.effect_possible, false);
     assert.equal(f.removeCount, 0);
   }
 });
@@ -1077,6 +1119,18 @@ test('cycle 8 / 10 waits for the selected import and returns only allowed proper
     { name: 'Тайм-аут импорта (с)', value: '30' },
     { name: 'Игнорировать ошибки', value: 'Нет' },
   ]);
+});
+
+test('import property inspection returns the signed default timeout and filters arbitrary text', async t => {
+  for (const [importTimeout, value] of [['-1', '-1'], ['secret', null]]) {
+    await t.test(importTimeout, async () => {
+      const f = studio({ staleInspector: true, importTimeout });
+      const result = await f.run({ action: 'inspect_references', inspect_node_id: 'import-2' });
+      assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+      assert.deepEqual(result.output.properties[0].values.find(p => p.name === 'Тайм-аут импорта (с)'),
+        { name: 'Тайм-аут импорта (с)', value });
+    });
+  }
 });
 
 test('cycle 8 / 11 rejects missing, empty or mismatched properties and cancelled deletions with graph effects', async () => {

@@ -40,11 +40,30 @@ export function openSqliteManagement(task, runtime, guid, sensitive, access) {
     return { database, mode_hint: 'file', database_basename, ...(database === null ? { database_redacted: true } : {}) };
   };
   const safeLinkTid = (value, path = '') => {
-    if (typeof value !== 'string' || !/^[\p{L}\p{N}_.:;|-]+$/u.test(value) || sensitive(value)) return false;
+    if (typeof value !== 'string') return false;
+    const marker = ';Graph;';
+    const index = value.indexOf(marker);
+    if (index < 0) return false;
+    const prefixEnd = index + marker.length;
+    const graphPrefix = value.slice(0, prefixEnd);
+    if (!/^[A-Za-z0-9_.:;-]+;Graph;$/.test(graphPrefix) || sensitive(graphPrefix)) return false;
+
     const normalized = normalizePathText(path);
-    if (!normalized.includes('/') || databaseFields(path).database !== null) return true;
-    const text = value.toLowerCase();
-    return !normalized.split('/').filter(Boolean).some(part => text.includes(part));
+    const privateParts = normalized.includes('/') && databaseFields(path).database === null
+      ? normalized.split('/').filter(Boolean) : [];
+    const safeNode = label => label.trim() !== '' && /^[\p{L}\p{N} ↶@_.()-]+$/u.test(label)
+      && !label.includes('..') && safeLabel(label) !== null
+      && !privateParts.some(part => label.toLowerCase().includes(part));
+    const nativePort = /^(?:Output|Input)_[A-Za-z0-9_-]+$/;
+    const body = value.slice(prefixEnd);
+    const parts = body.split('|');
+    if (parts.length === 4) {
+      const [src, output, dst, input] = parts;
+      return nativePort.test(output) && nativePort.test(input) && safeNode(src) && safeNode(dst);
+    }
+    const separator = body.lastIndexOf(';');
+    return parts.length === 1 && separator > 0 && nativePort.test(body.slice(separator + 1))
+      && safeNode(body.slice(0, separator));
   };
   const idOf = async value => guid(value) ?? guid(await value?.Guid) ?? guid(await value?.FConnectionNode?.Guid);
   const enabled = el => el && ui.visible(el) && !el.disabled && !ui.native(el)?.disabled
@@ -647,7 +666,7 @@ export function openSqliteManagement(task, runtime, guid, sensitive, access) {
         'Бинарное сравнение строковых уникальных значений': booleans,
       } : {
         'Тип строки запроса': /^(?:Таблица|Таблица\/представление|Выбор таблицы|Запрос|SQL(?:[ -]запрос)?)$/i,
-        'Тайм-аут импорта (с)': /^\d+$/,
+        'Тайм-аут импорта (с)': /^-?\d+$/,
         'Игнорировать ошибки': booleans,
         'Извлекать всё': booleans,
         'Формировать метки полей из описаний': booleans,
