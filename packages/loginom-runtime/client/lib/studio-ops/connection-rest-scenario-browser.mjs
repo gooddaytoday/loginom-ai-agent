@@ -14,7 +14,7 @@ export function restUrlCredentials(secretField) {
 export async function runRestScenario(page, task, runtime, poll, _evaluate, surface, wizardAction, wizardSurface, receipt, guid, createRedactor, urlCredentials, spec, secrets) {
   const p = task.parameters;
   const { action, document_id, workflow_id } = p;
-  let browser, effect = false, output, error, clean = false, recovering = false;
+  let browser, effect = false, output, error, clean = false, recovering = false, paletteRestored = true;
   const cleanupReserve = 7000;
   const deadline = (waitForWizard = false) => {
     const cutoff = task.deadline - (recovering ? 0 : cleanupReserve);
@@ -76,6 +76,7 @@ export async function runRestScenario(page, task, runtime, poll, _evaluate, surf
         throw failure;
       });
     }
+    let added = false;
     try {
       const opening = await wait('expandPalette');
       if (opening.header) {
@@ -92,12 +93,28 @@ export async function runRestScenario(page, task, runtime, poll, _evaluate, surf
       const menu = await wait('paletteMenu', command);
       effect = true;
       await page.mouse.click(menu.x, menu.y);
+      const node = await wait('added', { before, id, command });
+      await wait('placeAdded', node.node_id);
+      added = true;
+      return node;
     } finally {
-      await read('restorePaletteAnimation');
+      try {
+        try {
+          const cutoff = Math.min(Date.now() + 4500, task.deadline);
+          const restore = () => read('restorePalette', !added);
+          const state = await poll(page, cutoff, restore, { label: 'restorePalette' });
+          if (state.header) {
+            await page.mouse.click(state.header.x, state.header.y);
+            await poll(page, cutoff, async () => await restore() === true, { label: 'restorePalette' });
+          }
+        } finally {
+          await read('finishPaletteRestore');
+        }
+      } catch {
+        paletteRestored = false;
+        if (added) throw Error('REST_PALETTE_RESTORE_UNCONFIRMED');
+      }
     }
-    const node = await wait('added', { before, id, command });
-    await wait('placeAdded', node.node_id);
-    return node;
   }
 
   async function nodeMenu(id, name, changes = false) {
@@ -337,7 +354,7 @@ export async function runRestScenario(page, task, runtime, poll, _evaluate, surf
           await page.mouse.click(close.x, close.y);
         }
         await toScenario();
-        clean = true;
+        clean = paletteRestored;
       } catch { clean = false; }
     } else clean = true;
   } finally {
@@ -570,10 +587,13 @@ export function openRestScenario(task, runtime, guid, createRedactor, urlCredent
   };
 
   const versions = new Map();
-  let paletteRecord, refreshedPaletteRecord, paletteAnimation, wizardNode, wizardData, pendingDelete, openedMenu, closeArmed, setupBox, listed;
+  let paletteRecord, refreshedPaletteRecord, paletteState, paletteAnimation;
+  let wizardNode, wizardData, pendingDelete, openedMenu, closeArmed, setupBox, listed;
   let commandPending = false, commandFailed = false, invokedCommand;
   const palette = () => model.Items?.pnlConnections;
   const isCollapsed = value => value === true || (typeof value === 'string' && value.length > 0);
+  const validCollapsed = value => value === false || isCollapsed(value);
+  const paletteHeader = (key, root) => root && hit(exact(prefix + ';ModelForm;' + key + ';p.h;p.t', root));
   async function paletteRows() {
     const tree = palette();
     const store = tree?.getStore?.(), root = store?.getRoot?.();
@@ -582,7 +602,15 @@ export function openRestScenario(task, runtime, guid, createRedactor, urlCredent
     const group = ui.one(root.childNodes.filter(record => ['Текущий модуль', 'Текущий_модуль'].includes(
       record.data?.text ?? record.data?.Title ?? ui.text(within(render?.getNode(record), 'TreeText')))), 'current module');
     if (!group) return null;
-    if (!group.isExpanded()) { group.expand(false); return null; }
+    // The target row belongs directly to this group, so ensureVisible has no other parents to expand.
+    for (const parent of [root, group]) {
+      if (parent.isExpanded()) continue;
+      if (!paletteState.parents.includes(parent)) {
+        paletteState.parents.push(parent);
+        parent.expand(false);
+      }
+      return null;
+    }
     if (group.isLoading?.() || group.data?.loaded === false) return null;
     const records = [...group.childNodes];
     const rows = await Promise.all(records.map(async record => {
@@ -622,22 +650,48 @@ export function openRestScenario(task, runtime, guid, createRedactor, urlCredent
   };
   const nodeIdle = async (node, data) => await data?.Locked === false && node.FLocked !== true && !modelFormQueueBusy();
 
+  function hideOpenedMenu(menus) {
+    if (!openedMenu || menus.length !== 1 || menus[0] !== openedMenu.el?.dom) return false;
+    openedMenu.hide();
+    return true;
+  }
+
   return async (phase, value) => {
-    if (phase === 'restorePaletteAnimation') {
-      if (paletteAnimation) paletteAnimation.layout.animate = paletteAnimation.animate;
-      paletteAnimation = undefined;
-      return true;
+    if (phase === 'finishPaletteRestore') {
+      try {
+        if (paletteAnimation) paletteAnimation.layout.animate = paletteAnimation.animate;
+        return true;
+      } finally {
+        paletteAnimation = paletteState = undefined;
+      }
     }
+    if (phase === 'restorePalette' && !paletteState) return true;
     const { view, active, where } = guard(), root = view?.FView?.el?.dom;
     const normal = globalThis.Ext.Msg;
     const overlays = ui.classifyOverlays();
     if (phase === 'at') return where === value;
     if (phase === 'quiet') return !commandPending && !overlays.hasBlockingOverlay && Boolean(where);
-    if (phase === 'dismiss') {
-      if (openedMenu && overlays.menus.length === 1 && overlays.menus[0] === openedMenu.el?.dom) {
-        openedMenu.hide();
-        return null;
+    if (phase === 'restorePalette') {
+      if (value && hideOpenedMenu(overlays.menus)) return null;
+      const { accordion, section, activeKey, activeSection, accordionCollapsed, sectionCollapsed, parents } = paletteState;
+      if (where !== 'scenario' || overlays.hasBlockingOverlay || view.Items?.pnlVendorsAccordeon !== accordion ||
+        view.Items?.pnlConnectionsContainer !== section || (activeSection && view.Items[activeKey] !== activeSection)) return null;
+      for (const parent of parents.toReversed()) {
+        if (parent.isExpanded()) parent.collapse(false);
       }
+      if (activeSection && isCollapsed(activeSection.collapsed)) {
+        const header = paletteHeader(activeKey, root);
+        return header && { header };
+      }
+      if (isCollapsed(sectionCollapsed) && section.collapsed === false) section.collapse(null, false);
+      if (isCollapsed(accordionCollapsed) && accordion.collapsed === false) accordion.collapse(null, false);
+      return validCollapsed(accordion.collapsed) && validCollapsed(section.collapsed) &&
+        isCollapsed(accordion.collapsed) === isCollapsed(accordionCollapsed) &&
+        isCollapsed(section.collapsed) === isCollapsed(sectionCollapsed) &&
+        (!activeSection || activeSection.collapsed === false) && parents.every(parent => !parent.isExpanded());
+    }
+    if (phase === 'dismiss') {
+      if (hideOpenedMenu(overlays.menus)) return null;
       if (pendingDelete && normal?.cfg && normal.cfg !== pendingDelete.cfg &&
         message(normal) === pendingDelete.message && (!pendingDelete.view || boxTitle(normal) === 'Удаление подключения') &&
         modalClear(root, normal, pendingDelete.view && root))
@@ -759,20 +813,27 @@ export function openRestScenario(task, runtime, guid, createRedactor, urlCredent
       return guard().where === 'scenario' ? bindings : null;
     }
     if (phase === 'expandPalette' || phase === 'paletteVisible') {
-      const accordion = model.Items?.pnlVendorsAccordeon;
-      const section = model.Items?.pnlConnectionsContainer;
-      const layout = accordion?.getLayout?.();
-      if (phase === 'expandPalette' && !paletteAnimation && layout?.animate === true) {
-        paletteAnimation = { layout, animate: layout.animate };
-        layout.animate = false;
+      const items = model.Items;
+      const accordion = items?.pnlVendorsAccordeon, section = items?.pnlConnectionsContainer;
+      if (!validCollapsed(accordion?.collapsed) || !validCollapsed(section?.collapsed)) return null;
+      if (phase === 'expandPalette' && !paletteState) {
+        const activeKey = ['pnlVendorsContainer', 'pnlDerivedVendorsContainer', 'pnlConnectionsContainer']
+          .find(key => items[key]?.collapsed === false);
+        paletteState = { accordion, section, activeKey, activeSection: items[activeKey],
+          accordionCollapsed: accordion.collapsed, sectionCollapsed: section.collapsed, parents: [] };
+        const layout = accordion.getLayout?.();
+        if (layout) {
+          paletteAnimation = { layout, animate: layout.animate };
+          layout.animate = false;
+        }
       }
-      if (phase === 'expandPalette' && isCollapsed(accordion?.collapsed)) accordion.expand(false);
-      if (accordion?.collapsed !== false) return null;
-      if (phase === 'expandPalette' && isCollapsed(section?.collapsed)) {
-        const header = root && hit(exact(prefix + ';ModelForm;pnlConnectionsContainer;p.h;p.t', root));
+      if (phase === 'expandPalette' && isCollapsed(accordion.collapsed)) accordion.expand(false);
+      if (accordion.collapsed !== false) return null;
+      if (phase === 'expandPalette' && isCollapsed(section.collapsed)) {
+        const header = paletteHeader('pnlConnectionsContainer', root);
         return header && { header };
       }
-      return section?.collapsed === false && ui.visible(palette()?.el?.dom);
+      return section.collapsed === false && ui.visible(palette()?.el?.dom);
     }
     if (phase === 'paletteRow') {
       const rows = await paletteRows();

@@ -62,6 +62,7 @@ test('rejects credentials in derived base URL queries and fragments before dispa
 function scenarioFixture(readOnly = false, twoCards = false, {
   lockOnSwitch = false, derivedUrl = 'https://example.invalid/items', responseType = '*/*', dragTarget,
   referenceTargetUnavailable = false, paletteOutsideModule = false, animatedPalette = false, noPaletteRow = false,
+  accordionCollapsed = 'left', paletteGroupCollapsed = false, missingPaletteCommand = false, restorePaletteBlocked = false,
   addedSource = connectionId, blockedPlacement = false, palettePosition, placementObstacle, immovablePlacement = false,
   unrelatedOrphan = false, deleteWithoutDialog = false, derivedDependencies = false, deletedInputLink,
   dragFailure,
@@ -173,16 +174,40 @@ function scenarioFixture(readOnly = false, twoCards = false, {
   if (twoCards) records.push({ data: { Data: { Guid: otherId }, Title: 'Second REST card',
     ConnectionPath: '', GeneratedTitle: false, ConnectionStatus: 0, Deletable: true, IconCls: restIcon } });
   const paletteRecord = { data: { modelNode: { Guid: Promise.resolve(connectionId) } } };
-  const paletteGroup = { data: { text: 'Текущий модуль', loaded: false }, childNodes: [], isExpanded: () => true };
-  const otherPaletteGroup = { data: { text: 'Другой модуль' }, childNodes: [] };
-  const paletteRoot = { data: { loaded: false }, childNodes: [paletteGroup, otherPaletteGroup] };
   const layout = { animate: true };
-  const accordion = { collapsed: 'left', getLayout: () => layout, expand() { this.collapsed = false; } };
+  let groupExpanded = !paletteGroupCollapsed, paletteMenuOpen = false;
+  const paletteGroup = {
+    data: { text: 'Текущий модуль', loaded: false }, childNodes: [], isExpanded: () => groupExpanded,
+    expand() { groupExpanded = true; },
+    collapse() {
+      assert.equal(layout.animate, false);
+      groupExpanded = false;
+    },
+  };
+  const otherPaletteGroup = { data: { text: 'Другой модуль' }, childNodes: [] };
+  const paletteRoot = { data: { loaded: false }, childNodes: [paletteGroup, otherPaletteGroup], isExpanded: () => true };
+  const accordion = {
+    collapsed: accordionCollapsed, getLayout: () => layout, expand() { this.collapsed = false; },
+    collapse() {
+      assert.equal(layout.animate, false);
+      this.collapsed = 'left';
+    },
+  };
+  const vendors = { collapsed: false };
   const section = { collapsed: 'top', expand() {} };
+  const vendorHeaderClicks = [];
   let paletteTick = 0, paletteRow, paletteSelection = [];
+  if (!restorePaletteBlocked) add(prefix + ';ModelForm;pnlVendorsContainer;p.h;p.t', 'Компоненты', () => {
+    assert.equal(paletteMenuOpen, false);
+    vendorHeaderClicks.push(layout.animate);
+    vendors.collapsed = false;
+    section.collapsed = 'top';
+    paletteElement.style.display = 'none';
+  }, {}, modelRoot);
   add(prefix + ';ModelForm;pnlConnectionsContainer;p.h;p.t', 'Подключения', () => {
     assert.equal(accordion.collapsed, false);
     if (animatedPalette) assert.equal(layout.animate, false);
+    vendors.collapsed = 'top';
     section.collapsed = false;
     paletteElement.style.display = '';
     paletteTick = 1;
@@ -198,15 +223,21 @@ function scenarioFixture(readOnly = false, twoCards = false, {
         if (options?.button !== 'right') { paletteSelection = [paletteRecord]; return; }
         assert.equal(options?.button, 'right');
         paletteSelection = [paletteRecord];
-        const menu = add('palette-menu', '', null, { hide: () => menu.remove() });
+        const closeMenu = () => {
+          paletteMenuOpen = false;
+          menu.remove();
+        };
+        const menu = add('palette-menu', '', null, { hide: closeMenu });
+        paletteMenuOpen = true;
         menu.classList.add('x-menu');
+        if (missingPaletteCommand) return;
         add('palette-menu;mniAddConnectionInheritedNode', '', () => {
           const added = makeNode(new InheritedNode(), 'derived-new', 'Derived', restIcon, [[0, 3], [1, 6]]);
           added.GetData = () => ({ Vendor: Promise.resolve({ type: vendorInterface, Guid: Promise.resolve(addedSource) }) });
           added.FCell.geometry.x = reference.FCell.geometry.x;
           Object.assign(added.FCell.geometry, palettePosition);
           nodes.push(added);
-          menu.remove();
+          closeMenu();
         }, {}, menu);
       }, {}, paletteElement);
       if (animatedPalette) {
@@ -220,7 +251,7 @@ function scenarioFixture(readOnly = false, twoCards = false, {
     },
   };
   const paletteStore = { getRoot: () => paletteRoot, isLoading: () => paletteTick === 2 };
-  model.Items = { pnlVendorsAccordeon: accordion, pnlConnectionsContainer: section, pnlConnections: {
+  model.Items = { pnlVendorsAccordeon: accordion, pnlVendorsContainer: vendors, pnlConnectionsContainer: section, pnlConnections: {
     el: { dom: paletteElement }, getStore: () => paletteStore, getView: () => paletteView,
     getSelectionModel: () => ({ getSelection: () => paletteSelection }),
   } };
@@ -566,7 +597,9 @@ function scenarioFixture(readOnly = false, twoCards = false, {
   };
   const runtime = createActionRuntime({ ...f.workspaceContext, pinned: { actions: new Map(), selectors: new Map() },
     now: () => clock, execute: code => runInNewContext(code, { Date: globals.Date })(page), onRecord: record => journal.push(record) });
-  return { runtime, journal, clickedReferences, otherId, layout, confirmations: () => confirmations, setupCalls: () => setupCalls,
+  return { runtime, journal, clickedReferences, otherId, layout, accordion, vendors, section, vendorHeaderClicks,
+    paletteGroup, menuOpen: () => paletteMenuOpen,
+    confirmations: () => confirmations, setupCalls: () => setupCalls,
     now: () => clock, addedGeometry: () => nodes.find(node => node.FGuid === 'derived-new')?.FCell.geometry,
     onScenario: () => controller.Node.data.node === workflow, targetMoved: () => targetMoved, releases: () => releases };
 }
@@ -579,6 +612,47 @@ test('adds a derived node after the Studio connections accordion opens and the p
     node_id: 'derived-new', node_kind: 'derived', connection_id: connectionId, has_control_variables_port: true, package_saved: false,
   });
   assert.equal(f.onScenario(), true);
+});
+
+test('restores the Components section before re-enabling animation after add_derived', async () => {
+  const f = scenarioFixture(false, false, { accordionCollapsed: false, animatedPalette: true });
+  const result = await f.runtime.runStudioOp(op(), { ...scope, action: 'add_derived', connection_id: connectionId });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(f.vendorHeaderClicks, [false]);
+  assert.equal(f.vendors.collapsed, false);
+  assert.equal(f.section.collapsed, 'top');
+  assert.equal(f.layout.animate, true);
+});
+
+test('collapses the accordion and current module again when they started collapsed', async () => {
+  const f = scenarioFixture(false, false, { paletteGroupCollapsed: true });
+  const result = await f.runtime.runStudioOp(op(), { ...scope, action: 'add_derived', connection_id: connectionId });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(f.accordion.collapsed, 'left');
+  assert.equal(f.paletteGroup.isExpanded(), false);
+  assert.equal(f.layout.animate, true);
+});
+
+test('dismisses the palette menu and restores Components after a command timeout', async () => {
+  const f = scenarioFixture(false, false, { accordionCollapsed: false, missingPaletteCommand: true });
+  const result = await f.runtime.runStudioOp(op(), { ...scope, action: 'add_derived', connection_id: connectionId });
+  assert.partialDeepStrictEqual(result, { status: 'NOT_APPLIED', cleanup_complete: true,
+    error: { code: 'REST_TIMEOUT_PALETTE_MENU' } });
+  assert.equal(f.menuOpen(), false);
+  assert.deepEqual(f.vendorHeaderClicks, [false]);
+  assert.equal(f.vendors.collapsed, false);
+  assert.equal(f.layout.animate, true);
+});
+
+test('reports incomplete cleanup when the Components header cannot be restored', async () => {
+  for (const missingPaletteCommand of [false, true]) {
+    const f = scenarioFixture(false, false, { accordionCollapsed: false, missingPaletteCommand, restorePaletteBlocked: true });
+    const result = await f.runtime.runStudioOp(op(), { ...scope, action: 'add_derived', connection_id: connectionId });
+    assert.partialDeepStrictEqual(result, { status: 'AMBIGUOUS', cleanup_complete: false,
+      error: { code: missingPaletteCommand ? 'REST_TIMEOUT_PALETTE_MENU' : 'REST_PALETTE_RESTORE_UNCONFIRMED' } });
+    assert.equal(f.menuOpen(), false);
+    assert.equal(f.layout.animate, true);
+  }
 });
 
 test('stabilizes palette geometry and restores accordion animation on success and timeout', async () => {
