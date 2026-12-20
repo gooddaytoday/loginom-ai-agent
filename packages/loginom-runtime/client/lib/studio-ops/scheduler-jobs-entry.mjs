@@ -1,6 +1,6 @@
 export function schedulerEntry(ui, {stage, task, prep, prepared, card, app, dismissOk}) {
   const {need, all, one, native, visible, hitPoint, classifyOverlays, text} = ui;
-  const {entry_source: source, node_guid} = task.parameters;
+  const {entry_source: source, command, node_guid, node_name} = task.parameters;
   const tab = card.tab.el.dom;
   const guid = value => String(value ?? '').replace(/[{}]/g, '').toLowerCase();
   const point = el => {
@@ -57,8 +57,12 @@ export function schedulerEntry(ui, {stage, task, prep, prepared, card, app, dism
   if (stage === 'target' && tab === state.schedulerTab && tab !== state.sourceTab) return null;
   need(tab === state.sourceTab, 'The contextual scheduler source tab changed');
   const menu = one(overlays.menus, 'scheduler entry menu');
-  need(!overlays.dialogs.length && !overlays.blockingMasks.length &&
+  const checkingEditor = stage === 'check_node';
+  const expectedDialogs = checkingEditor ? modal && state.modal === modal && !overlays.foreignDialogs.length :
+    !overlays.dialogs.length;
+  need(expectedDialogs && !overlays.blockingMasks.length &&
     (stage === 'menu' || !menu), 'Studio is busy before opening the add-task menu');
+  if (stage === 'menu' && !menu) return null;
 
   const pkg = prepared.packageNode;
   const bySuffix = (root, suffix) => one(all('[data-tid]', root).filter(el =>
@@ -72,6 +76,8 @@ export function schedulerEntry(ui, {stage, task, prep, prepared, card, app, dism
   let target;
   let record;
   let grid;
+  let graph;
+  let nodeName;
   let itemTid = 'mn;btnAddSchedulerJob';
   if (source === 'storage') {
     need(task.packagePath && model?.constructor?.name === 'FileStorageForm', 'Open the prepared package folder in Files');
@@ -117,24 +123,27 @@ export function schedulerEntry(ui, {stage, task, prep, prepared, card, app, dism
       const row = el.closest('.x-grid-item');
       const entry = view?.getRecord?.(row);
       let node = entry?.data?.node;
-      const matches = !node_guid ? node === pkg :
-        guid(node?.ModelNode?.GlobalNodeID ?? node?.FModelNode?.GlobalNodeID ?? node?.Guid) === guid(node_guid);
+      const nodeGuid = node?.ModelNode?.GlobalNodeID ?? node?.FModelNode?.GlobalNodeID ?? node?.Guid ?? node?.FGuid;
+      const matches = node_guid ? guid(nodeGuid) === guid(node_guid) : node === pkg;
       for (let depth = 0; node && node !== pkg && depth < 32; depth++) node = node.ParentNode;
       return matches && node === pkg && rowOf(grid, entry) === row;
     }), 'prepared Navigator target');
     record = target && view.getRecord(target.closest('.x-grid-item'));
-    if (node_guid) itemTid = 'mn;btnAddSchedulerJobByNode';
+    if (node_guid) {
+      nodeName = target?.textContent;
+      itemTid = 'mn;btnAddSchedulerJobByNode';
+    }
   }
   if (source === 'canvas_node') {
     ui.requireSession({writable: false});
     const diagram = model instanceof app.ModelForm && model.FDiagram;
-    const graph = diagram?.FmxGraph;
+    graph = diagram?.FmxGraph;
     const canvas = graph?.container;
     const nodes = diagram?.FNodes?.FCollection;
     need(visible(canvas) && canvas.getAttribute('data-tid').endsWith(';ModelForm;cmpDiagram') &&
       Array.isArray(nodes), 'The prepared canvas is unavailable');
     const node = one(nodes.filter(node => guid(node.FGuid) === guid(node_guid)), 'prepared canvas node');
-    if (stage === 'target' && graph.getSelectionCells?.()?.length) graph.clearSelection();
+    nodeName = node?.FLabel?.FRawValue;
     const shape = node && graph.view?.getState?.(node.FCell)?.shape?.node;
     need(visible(shape) && canvas.contains(shape), 'The exact canvas node is not rendered');
     target = shape.matches('rect') ? shape : one(all('rect', shape), 'canvas node body');
@@ -142,8 +151,11 @@ export function schedulerEntry(ui, {stage, task, prep, prepared, card, app, dism
   }
 
   need(visible(target) && (!grid || grid.getStore?.()?.isLoading?.() === false), 'The contextual scheduler target is unavailable');
+  if (command === 'create' && node_guid && nodeName !== node_name) return {nodeNameMismatch: true};
+  if (checkingEditor) return {};
   const selection = grid?.getSelectionModel?.();
   if (stage === 'target') {
+    if (graph?.getSelectionCells?.()?.length) graph.clearSelection();
     if (grid) {
       need(selection && record, 'Cannot select the contextual scheduler target');
       selection.select(record, false);
@@ -152,7 +164,6 @@ export function schedulerEntry(ui, {stage, task, prep, prepared, card, app, dism
     state.record = record;
     return {point: point(target)};
   }
-  if (!menu) return null;
   need(state.target === target && state.record === record &&
     (!grid || selection?.getSelection?.().length === 1 && selection.getSelection()[0] === record),
   'The contextual selection changed before opening the scheduler editor');

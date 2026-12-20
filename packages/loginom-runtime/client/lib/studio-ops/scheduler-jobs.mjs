@@ -287,15 +287,25 @@ async function runSchedulerEditor({task, page, read, wait, succeed, result, addi
   const writing = ['create', 'edit'].includes(command);
   const target = adding ? null : output.items[0];
   const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
+  const nodeNameMismatch = 'The node name does not match the requested GUID';
+  const refuseNodeName = () => result({status: 'NOT_APPLIED', code: 'SCHEDULER_ADDRESS_REFUSED',
+    message: nodeNameMismatch});
 
   let opened = false;
   let applied = false;
   let draftEnabled;
   try {
     if (contextual) {
-      const {point} = await wait('entry:target', 'addressed context row or node');
-      await page.mouse.click(point.x, point.y, {button: 'right'});
+      const source = await wait('entry:target', 'addressed context row or node');
+      if (source.nodeNameMismatch) return refuseNodeName();
+      await page.mouse.click(source.point.x, source.point.y, {button: 'right'});
       const menu = await wait('entry:menu', 'addressed scheduler menu entry');
+      if (menu.nodeNameMismatch) {
+        await page.keyboard.press('Escape');
+        await activateScheduler();
+        if (!same(before, await read('inventory'))) throw Error('A refused entry changed the scheduler inventory');
+        return refuseNodeName();
+      }
       if (menu.missingDraft) {
         await page.keyboard.press('Escape');
         return await refusedEntry({draft: true, message: 'A draft package has no add-task entry in the Packages list.'});
@@ -369,6 +379,8 @@ async function runSchedulerEditor({task, page, read, wait, succeed, result, addi
     draftEnabled = draft.main.enabled;
     const expected = {properties: draft, inventory: before};
     await read('editor:check', expected);
+    if (contextual && node_guid && (await read('entry:check_node')).nodeNameMismatch)
+      throw Error(nodeNameMismatch);
     applied = true;
     await read('editor:apply', expected);
     const outcome = await wait('apply_result', 'scheduler Apply result');
