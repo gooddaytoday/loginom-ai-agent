@@ -213,7 +213,7 @@ export async function xsdScenarioSurface(rt,args) {
         && component.title==='Ошибка' && component.iconCls==='bg-icon-info-negative','XSD_SCENARIO_UNCONFIRMED');
       const caption = inside(toast,'toast;cnt;cnt;cmp'), messages = inside(toast,'toast;cnt;cnt;MessagesView');
       const close = inside(toast,'toast;p.h;close');
-      if (label && text(caption)) need(text(caption)===label+':','XSD_SCENARIO_UNCONFIRMED');
+      if (label && text(caption)) need(text(caption)===(label+':').replace(/\s+/g,' ').trim(),'XSD_SCENARIO_UNCONFIRMED');
       if (messages) need(messages.classList.contains('bg-error-messages'),'XSD_SCENARIO_UNCONFIRMED');
       if (!errorProved || !text(caption) || !text(messages) || !enabled(close)) return null;
       const expected = await exceptionMessages(failure.exception);

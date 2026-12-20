@@ -1431,7 +1431,7 @@ function errorToast(ui,label,message,onClose) {
   return toast;
 }
 
-for (const fault of [null,'delayed','hidden','caption','message','multiple','stale','old','modal','mask']) {
+for (const fault of [null,'double-space label','delayed','hidden','caption','message','multiple','stale','old','modal','mask']) {
   test(`XSD-245 verifies execution and only dismisses a fresh owned toast (${fault??'valid'})`,async t=>{
     t.mock.timers.enable({apis:['Date']});
     const ui = scenario();
@@ -1441,10 +1441,11 @@ for (const fault of [null,'delayed','hidden','caption','message','multiple','sta
       if (polls===3) reveal?.();
       t.mock.timers.tick(wait);
     };
-    const show = (label='derived',message=activationFailure)=>errorToast(ui,label,message,()=>{clicks++;});
+    const label = fault==='double-space label'?'Схема  заказа':'derived';
+    const show = (caption=label,message=activationFailure)=>errorToast(ui,caption,message,()=>{clicks++;});
     const old = fault==='old'?show():null;
     if (old) old.style.display='none';
-    const {node} = wizard(ui,false,(_node,leave)=>{
+    const {node,settings} = wizard(ui,false,(_node,leave)=>{
       leave();
       if (!['stale','delayed'].includes(fault)) time++;
       if (old) {
@@ -1456,7 +1457,7 @@ for (const fault of [null,'delayed','hidden','caption','message','multiple','sta
         ui.button(box,'msgbox;tlb;ok','OK',()=>{clicks++;box.remove();});
         return;
       }
-      const toast = show(fault==='caption'?'Other node':'derived',fault==='message'?'Other error':activationFailure);
+      const toast = show(fault==='caption'?'Other node':label,fault==='message'?'Other error':activationFailure);
       if (fault==='delayed') {
         const close = toast.querySelectorAll('[data-tid="toast;p.h;close"]')[0];
         close.style.display = 'none';
@@ -1466,17 +1467,18 @@ for (const fault of [null,'delayed','hidden','caption','message','multiple','sta
       if (fault==='multiple') show();
       if (fault==='mask') ui.addElement(ui.document.body,'div',{className:'x-mask-msg'});
     });
+    if (fault==='double-space label') Object.assign(settings,{label_mode:'custom',title:label});
+    node.FLabel.FRawValue = label;
     activationError(ui,node,()=>time,()=>fault!=='delayed' || polls>=2);
     const result = await run(ui,'update_node',{node_id:'derived',finish:'execute',
       settings:{files:[{path:'%MissingPeer%.xsd',path_mode:'relative'}]}});
-    if (fault && !['delayed','hidden'].includes(fault)) {
+    if (fault && !['double-space label','delayed','hidden'].includes(fault)) {
       assert.partialDeepStrictEqual(result,{status:'AMBIGUOUS',cleanup_complete:false});
       assert.equal(clicks,0);
       assert.ok(ui.document.querySelectorAll('.x-window').length);
     } else {
-      assert.partialDeepStrictEqual(result,{status:'SUCCEEDED',cleanup_complete:true,
+      assert.partialDeepStrictEqual({...result,close_clicks:clicks},{status:'SUCCEEDED',cleanup_complete:true,close_clicks:1,
         output:{output_status:{value:0,name:'configured'}}});
-      assert.equal(clicks,1);
       assert.equal(ui.document.querySelectorAll('.x-window').length,fault==='hidden'?1:0);
       if (fault==='delayed') assert.ok(polls>=3);
     }
