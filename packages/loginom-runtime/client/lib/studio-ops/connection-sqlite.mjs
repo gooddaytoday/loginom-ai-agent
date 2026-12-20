@@ -30,6 +30,20 @@ const numericInput=range=>({oneOf:[{...range,type:'number'},{type:'string',enum:
 export const sqlitePatch={...sqliteSettings,required:[],properties:{...properties,
   cache_size:numericInput(properties.cache_size),timeout:numericInput(properties.timeout)}};
 
+export function sqliteValue(value, mode, allowEmpty=false, allowRelative=false) {
+  if (typeof value!=='string' || value.length>512) return false;
+  if (allowEmpty && (value==='' || mode!=='file' && /^ +$/.test(value))) return true;
+  if (value.trim()!==value || !value) return false;
+  // The Studio list exposes the path without the memory flag.
+  const absolute = value.startsWith('/');
+  const memoryId = value===':memory:' || /^[\p{L}\p{N}_.! -]+$/u.test(value) || /^[A-Za-z0-9/_.]+$/.test(value);
+  if (mode==='memory') return !absolute && memoryId;
+  if (mode===undefined && !absolute && memoryId) return true;
+  const segment = part => /^[\p{L}\p{N}_. -]+$/u.test(part)
+    && part!=='.' && part!=='..' && part.trim()===part;
+  return (absolute || allowRelative) && value.slice(absolute?1:0).split('/').every(segment);
+}
+
 function expectedPatch(settings) {
   const result={...settings};
   if (typeof result.encrypted==='boolean') result.login_prompt=result.encrypted;
@@ -83,7 +97,8 @@ export function sqliteCode() {
   return `{source:${JSON.stringify(source)},configure:${configureSqlite},expectedPatch:${expectedPatch},effects:${sqliteEffects},receiptSettings:${sqliteReceiptSettings},submit:${submitSqlite},cancelPrompt:${cancelSqlitePrompt}}`;
 }
 
-async function submitSqlite({page,phase,initial,settings,target,gesture,surfaceCode,inspect,wait,read,location,stage,beforeDispatch}) {
+async function submitSqlite({page,phase,initial,settings,target,gesture,surfaceCode,inspect,wait,read,location,stage,beforeDispatch,dedicated=false,
+  capture=(name,value)=>page.evaluateHandle(surfaceCode(name,value))}) {
   const testing=phase==='sqliteTest';
   const removingEncryption=initial.encrypted && !settings.encrypted;
   const args={target,settings,phase,removingEncryption};
@@ -91,18 +106,21 @@ async function submitSqlite({page,phase,initial,settings,target,gesture,surfaceC
     let opening;
     try {
       await gesture(phase,args,{mutation:true,beforeClick:async selector=>{
-        opening=await page.evaluateHandle(surfaceCode('sqliteOpening',{...args,selector}));
+        opening=await capture('sqliteOpening',{...args,selector});
         if (!await opening.evaluate(value=>!!value)) throw Error('SQLite action ownership changed');
         beforeDispatch?.();
       }});
       if (testing) stage('sqlite_result');
       const result=await wait(async()=>{
+        if (dedicated && phase!=='sqliteFinish' && await inspect('sqlitePasswordPrompt',args,opening)) return 'prompt';
         if (!testing) {
-          if (await location()==='list') return 'list';
-          if (phase==='sqliteFinish' && await inspect('sqliteWarning',{target})) return 'warning';
-          if (phase==='sqliteFinish' && !removingEncryption) return null;
+          if (await location()==='list' && (!dedicated || await inspect('quiet') &&
+            (phase!=='sqliteConnect' || await inspect('sqliteConnected',{target})))) return 'list';
+          if ((phase==='sqliteFinish' || dedicated && phase==='sqliteConnect') &&
+            await inspect('sqliteWarning',{target})) return 'warning';
+          if (phase==='sqliteFinish' && !removingEncryption && !dedicated) return null;
         }
-        if (phase!=='sqliteFinish' && settings.encrypted && await inspect('sqlitePasswordPrompt',args,opening)) return 'prompt';
+        if (phase!=='sqliteFinish' && settings.encrypted && !dedicated && await inspect('sqlitePasswordPrompt',args,opening)) return 'prompt';
         return inspect('sqliteDialog',args,opening);
       });
       if (result==='prompt') {
@@ -113,8 +131,15 @@ async function submitSqlite({page,phase,initial,settings,target,gesture,surfaceC
       if (typeof result==='string') return result;
       if (result.kind==='policy' && !mayRetry) throw Error('SQLite password prompt policy still blocks the change');
       await gesture('sqliteDialog',{...args,result},{opening});
-      await wait(read);
-      if (result.kind!=='policy') return {test_passed:result.kind==='passed',tested_settings:settings};
+      if (dedicated && phase==='sqliteConnect' && await location()==='list') {
+        await wait(async()=>await location()==='list' && await inspect('quiet'));
+      } else {
+        await wait(read);
+      }
+      if (result.kind!=='policy') {
+        return {test_passed:result.kind==='passed',tested_settings:settings,
+          ...(result.diagnostic && {diagnostic:result.diagnostic,policy_warning_seen:!mayRetry})};
+      }
     } finally { await opening?.dispose(); }
   }
 }
@@ -127,22 +152,35 @@ async function cancelSqlitePrompt({args,opening,wait,gesture,inspect}) {
 }
 
 async function configureSqlite({page,patch,initial,read,wait,remaining,safeDatabase,control,stage,
-  picker,refresh,gesture,inspect,target,surfaceCode}) {
-  if (picker!=='cancel' && !safeDatabase(patch.database??initial.database,patch.mode??initial.mode,true))
+  picker,refresh,gesture,inspect,target,surfaceCode,dedicated=false,
+  capture=(name,value)=>page.evaluateHandle(surfaceCode(name,value))}) {
+  if (picker!=='cancel' && !safeDatabase(patch.database??initial.database,patch.mode??initial.mode,true,dedicated))
     throw Error('SQLite mode and database differ');
   const expected=this.expectedPatch(patch);
   // Studio commits the address before it updates the automatic label.
   const titleReady=settings=>settings.label_mode!=='auto' || settings.title===(settings.database || 'SQLite');
   let settings=initial;
   // Apply the label mode before editing a custom title.
-  for (const key of [...Object.keys(initial).filter(key=>key!=='title'),'title']) {
+  const deferred=Object.hasOwn(patch,'single_session');
+  const keys=[...Object.keys(initial).filter(key=>key!=='title' && (!deferred || key!=='single_session')),'title'];
+  if (deferred && patch.single_session) {
+    // ClearPoolOnDeactivate must be set before the toggle, BusyTimeout after it.
+    keys.push('single_session',...keys.splice(keys.indexOf('timeout'),1));
+  }
+  if (deferred && !patch.single_session) {
+    keys.unshift('single_session');
+    // Studio disables BusyTimeout as soon as single-session mode is turned off.
+    if (initial.single_session && Object.hasOwn(expected,'timeout'))
+      keys.unshift(...keys.splice(keys.indexOf('timeout'),1));
+  }
+  for (const key of keys) {
     if (key==='database' && picker) {
       stage('sqlite_picker');
       let opening;
       const args={target,kind:'picker'};
       try {
         await gesture('sqlitePicker',args,{beforeClick:async selector=>{
-          opening=await page.evaluateHandle(surfaceCode('sqlitePickerOpening',{...args,selector}));
+          opening=await capture('sqlitePickerOpening',{...args,selector});
           if (!await opening.evaluate(value=>!!value)) throw Error('Picker changed');
         }});
         const input=await wait(()=>inspect('sqlitePickerDialog',{...args,control:'name'},opening));
@@ -165,7 +203,7 @@ async function configureSqlite({page,patch,initial,read,wait,remaining,safeDatab
         }
       } catch (error) {
         const cancel={...args,control:'cancel'};
-        if (picker==='open' && opening && await inspect('sqlitePickerDialog',cancel,opening)) {
+        if ((dedicated || picker==='open') && opening && await inspect('sqlitePickerDialog',cancel,opening)) {
           await gesture('sqlitePickerDialog',cancel,{opening});
           await wait(read);
         }
@@ -190,8 +228,19 @@ async function configureSqlite({page,patch,initial,read,wait,remaining,safeDatab
       }
     } else {
       const text=String(patch[key]);
-      await locator.fill(typeof patch[key]==='number'?text.replace('.',item.decimalSeparator??'.'):text,options());
-      await locator.press('Tab',options());
+      const validation=dedicated && ['timeout','cache_size'].includes(key) ? await capture('armValidation',{target,key}) : null;
+      try {
+        await locator.fill(typeof patch[key]==='number'?text.replace('.',item.decimalSeparator??'.'):text,options());
+        await locator.press('Tab',options());
+        if (validation) {
+          const outcome=await wait(async()=>await inspect('fieldValidation',{key},validation) ? 'dialog'
+            : (await read())?.[key]===expected[key] ? 'ok' : null);
+          if (outcome==='dialog') {
+            await gesture('fieldValidation',{key},{opening:validation});
+            throw Object.assign(Error('SQLite field validation failed'),{sqliteCode:'SQLITE_WIZARD_VALIDATION'});
+          }
+        }
+      } finally { await validation?.dispose(); }
     }
     settings=await wait(async()=>{
       const current=await read();
@@ -201,6 +250,7 @@ async function configureSqlite({page,patch,initial,read,wait,remaining,safeDatab
     });
   }
   if (refresh) {
+    if (dedicated && settings.label_mode==='auto') return settings;
     if (settings.label_mode!=='custom') throw Error('Only a custom title can be refreshed');
     stage('sqlite_refresh_title');
     await gesture('sqliteRefresh',{target});
@@ -215,6 +265,7 @@ async function configureSqlite({page,patch,initial,read,wait,remaining,safeDatab
 
 function sqliteSurface({task,phase,args,field,native,selector,exact,opening,wizard,windows,view,card,errorBox,fields,runtime,safeDatabase}) {
   const ui=runtime(task);
+  const errorInstance=()=>globalThis.bg.ext.errormessage?.ErrorMsg?.FInstance;
   if (phase==='sqliteRefresh') return selector(field('fldLabel;trg_trgReturnDefaultConnectionTitle'));
   if (phase==='sqlitePicker' || phase==='sqlitePickerOpening') {
     const id=selector(field('pedDatabasePath;ValueControl;trg_picker'));
@@ -246,6 +297,7 @@ function sqliteSurface({task,phase,args,field,native,selector,exact,opening,wiza
       if (!opening.prompt) {
         opening.prompt=prompt;
         opening.promptError=errorBox()?.cfg;
+        opening.promptInfo=errorInstance()?.FErrorMessageInfo;
       }
       return opening.prompt===prompt?selector(cancel):null;
     }
@@ -262,6 +314,27 @@ function sqliteSurface({task,phase,args,field,native,selector,exact,opening,wiza
         return opening.picker===picker && opening.input===input?selector(el):null;
       }
       if (picker!==opening.picker || input!==opening.input) return null;
+      if (task.sqliteWizard && args.control==='inspect') {
+        const filter=native(exact('OpenDialogForm;cbxFileType'));
+        const path=native(exact('OpenDialogForm;cbbPathKind'));
+        const grid=exact('OpenDialogForm;pnlFileStorage');
+        const filter_value=filter?.getValue?.(), filter_label=filter?.getRawValue?.(), path_kind=path?.getRawValue?.();
+        if (!grid || !dialog.contains(grid) || ![filter_value,filter_label,path_kind].every(v=>typeof v==='string')) return null;
+        const gridCmp=native(grid), gridStore=gridCmp?.getStore?.();
+        if (!gridStore || gridStore.isLoading?.() || gridStore.isLoaded?.() === false) return null;
+        const gridView=gridCmp.getView?.();
+        const visible_files=ui.all('[data-tid*=";colName_"]',grid).flatMap(cell=>{
+          const name=ui.text(cell);
+          if (!name || name==='.' || name==='..' || /[\/\\]/u.test(name)) return [];
+          const row=gridView?.findItemByChild?.(cell) ?? cell.closest('[data-recordid]');
+          const record=row && gridView?.getRecord?.(row);
+          const entryType=record?.data?.Type ?? record?.data?.type;
+          if (entryType===1 || entryType===2 || record?.data?.IsDirectory===true) return [];
+          const type=/\.([a-z0-9]+)$/iu.exec(name)?.[1]?.toLowerCase() ?? '';
+          return [{name,type}];
+        }).sort((a,b)=>a.name.localeCompare(b.name));
+        return {filter_value,filter_label,path_kind,visible_files};
+      }
       const cancel=args.control==='cancel';
       const button=exact('OpenDialogForm;'+(cancel?'btnCancel':'btnOpen'));
       if (!cancel && (el.value!==task.parameters.settings.database || input.getValue()!==el.value)) return null;
@@ -269,32 +342,77 @@ function sqliteSurface({task,phase,args,field,native,selector,exact,opening,wiza
     }
     const passed=dialog===globalThis.Ext.Msg?.el?.dom;
     const box=passed?globalThis.Ext.Msg:errorBox();
-    const message=box?.msg?.el?.dom, ok=box?.msgButtons?.ok, button=ok?.el?.dom;
+    const instance=task.sqliteWizard && !passed ? errorInstance() : null;
+    const info=instance?.FErrorMessageInfo;
+    const banner=box?.msg?.el?.dom, messages=instance?.FMessages?.el?.dom;
+    const message=instance && !ui.visible(banner) ? messages : banner;
+    const ok=box?.msgButtons?.ok, button=ok?.el?.dom;
     if (box?.el?.dom!==dialog || native(dialog)!==box || !box.cfg || box.cfg===(passed?opening.prior:opening.error)
+      || instance && (!info || info===opening.errorInfo)
       || box.cfg.title!==(passed?'Тестирование соединения':'Loginom '+task.build)
-      || !dialog.contains(message) || !dialog.contains(button) || native(button)!==ok || ok.disabled!==false
+      || !dialog.contains(message) || instance && !ui.visible(message)
+      || !dialog.contains(button) || native(button)!==ok || ok.disabled!==false
       || button.textContent.trim()!=='OK' || !/^msgbox(?:-\d+)?;tlb;ok$/.test(button.getAttribute('data-tid'))) return null;
-    const detail=dialog.textContent.replace(/\s+/gu,' ').trim();
+    const detail=instance ? ui.text(message) + (messages!==message && dialog.contains(messages) && ui.visible(messages)
+      ? ' ' + ui.text(messages) : '') : dialog.textContent.replace(/\s+/gu,' ').trim();
     const testing=args.phase==='sqliteTest';
+    const connectFailed=task.sqliteWizard && args.phase==='sqliteConnect' && !passed;
     const cancelled=args.passwordCancelled && opening.prompt && !passed && box.cfg!==opening.promptError
-      && (!testing || message.textContent.trim()==='Тестирование соединения') && /Подключение прервано/iu.test(detail);
+      && (!instance || info!==opening.promptInfo)
+      && (!testing || ui.text(banner)==='Тестирование соединения') && /Подключение прервано/iu.test(detail);
     if (args.passwordCancelled && !cancelled) return null;
     const policy=!cancelled && args.removingEncryption && !passed &&
       /(?:нельзя|запрещено|запрещается|запрет(?: на)?|не допускается|не разрешено) отключ(?:ать|ить|ение) запроса? пароля|отключение запроса пароля (?:запрещено|не допускается|не разрешено)/iu.test(detail);
-    if (!cancelled && !policy && (!testing || message.textContent.trim()!==
-      (passed?'Тестирование соединения прошло успешно':'Тестирование соединения'))) return null;
+    const validation=task.sqliteWizard && /Значение не может быть отрицательным|не может быть больше 2073600|свойства ["«]CacheSize["»].*диапазон/iu.test(detail);
+    if (!cancelled && !policy && !validation && !connectFailed && (!testing ||
+      ui.text(banner)!==(passed?'Тестирование соединения прошло успешно':'Тестирование соединения') &&
+      !(instance && !ui.visible(banner)))) return null;
     const id=selector(button);
     if (!id) return null;
     const kind=cancelled?'cancelled':policy?'policy':passed?'passed':'failed';
     if (!args.result) {
       opening.resultConfig=box.cfg;
-      return {selector:id,kind};
+      opening.resultInfo=info;
+      if (!task.sqliteWizard) return {selector:id,kind};
+      const message=passed?'Тестирование соединения прошло успешно'
+        : /file is not a database/iu.test(detail)?'file is not a database'
+        : /unable to open database file|cannot open|no such file|не удалось открыть|не найден|not exist|not found/iu.test(detail)?'Database file is unavailable'
+        : /Не указана строка подключения/iu.test(detail)?'Не указана строка подключения'
+        : /CacheSize/iu.test(detail)?'CacheSize is outside the supported range'
+        : validation?'BusyTimeout is outside the supported range':'SQLite connection failed';
+      return {selector:id,kind,diagnostic:{message,has_technical_details:Boolean(dialog.querySelector('[data-tid$=";btnDetais"]'))}};
     }
-    return args.result.selector===id && args.result.kind===kind && box.cfg===opening.resultConfig?id:null;
+    return args.result.selector===id && args.result.kind===kind && box.cfg===opening.resultConfig && info===opening.resultInfo?id:null;
   }
-  if (phase==='sqliteWarning') return field('btnDone')?.textContent.trim()==='Всё равно продолжить'?'warning':null;
+  if (phase==='sqliteWarning') return field('btnDone')?.textContent.trim()==='Всё равно продолжить' &&
+    (!task.sqliteWizard || field('btnError')) ? 'warning' : null;
   const editor=name=>name.startsWith('fld') || name.startsWith('cbx')?name:'ped'+name+';ValueControl';
   const component=name=>native(field(editor(name)));
+  if (phase==='sqliteWizardState') {
+    const rows=[...wizard.querySelectorAll('[data-tid]')].flatMap(el=>{
+      const match=/;SQLiteUniDACDBConnectionWizard(?:;cntParams)?;(ped[A-Za-z]+)$/.exec(el.getAttribute('data-tid'));
+      return match ? [[match[1],el,el.getBoundingClientRect()]] : [];
+    });
+    if (!rows.length) return null;
+    const visible_fields=rows.filter(([,el,r])=>ui.visible(el) && r.width>0 && r.height>0).map(([name])=>name);
+    const hidden_fields=rows.filter(([,,r])=>r.width===0 && r.height===0).map(([name])=>name);
+    const one=name=>rows.find(([key])=>name===key)?.[1];
+    const spinner=name=>Boolean(one(name) && ['up','down'].every(direction=>ui.all('.x-form-spinner-'+direction,one(name)).length>0));
+    const container=field('SQLiteUniDACDBConnectionWizard;cntParams');
+    const form=field('SQLiteUniDACDBConnectionWizard');
+    const scroll=[container,form].find(el=>el?.scrollHeight>el?.clientHeight) ?? container ?? form;
+    if (!scroll) return null;
+    const scroll_height=scroll.scrollHeight, client_height=scroll.clientHeight;
+    const address=one('pedDatabasePath'), error=field('btnError');
+    const hint=address?.matches('[data-qtip]')?address:address?.querySelector('[data-qtip]');
+    return {visible_fields,hidden_fields,spinners:{cache_size:spinner('pedPragmaCacheSize'),timeout:spinner('pedBusyTimeout')},
+      database_hint:hint?.getAttribute('data-qtip')??'',has_picker:Boolean(field('pedDatabasePath;ValueControl;trg_picker')),
+      variable_editors_available:ui.all('[data-tid$=";VariableControl"]',wizard)
+        .filter(el=>native(el)?.disabled===false).length,
+      scroll:{scroll_height,client_height,has_scroll:scroll_height>client_height},
+      warning:{visible:Boolean(error),tooltip:error?.getAttribute('data-qtip')==='Не указана строка подключения'
+        ? 'Не указана строка подключения':'',done_label:ui.text(field('btnDone'))}};
+  }
   if (phase==='sqliteEnabled') {
     const enabled=cmp=>cmp?.disabled===false && !cmp.readOnly;
     return {without_client:enabled(component('WithoutClient')),clear_pool:enabled(component('ClearPoolOnDeactivate')),
@@ -357,7 +475,7 @@ function sqliteSurface({task,phase,args,field,native,selector,exact,opening,wiza
   if (typeof mode!=='boolean' || typeof database!=='string') return null;
   const settings={mode:mode?'memory':'file',database,title:value('fldLabel'),comment:value('fldDescription'),
     cache_size:number('PragmaCacheSize'),timeout:number('BusyTimeout'),without_client:value('WithoutClient')};
-  if (!safeDatabase(database,undefined,true,task.parameters.action==='set_active')) return null;
+  if (!safeDatabase(database,undefined,true,task.parameters.action==='set_active' || task.sqliteWizard)) return null;
   for (const [key,name] of Object.entries(fields.flags)) settings[key]=value(name);
   settings.login_prompt=login_prompt;
   for (const [key,[name,options]] of Object.entries(fields.choices)) {
@@ -375,13 +493,14 @@ function sqliteSurface({task,phase,args,field,native,selector,exact,opening,wiza
     const accept=action==='sqliteAcceptEmpty';
     const finish=action==='sqliteFinish' || accept;
     if (!secureFlags || !Object.keys(settings).every(k=>args.settings[k]===settings[k])
-      || accept && (!task.parameters.accept_empty || database!=='')) return null;
+      || accept && (database!=='' || !task.parameters.accept_empty)) return null;
     const button=field(finish?'btnDone':action==='sqliteConnect'?'btnExecute':'btnTestConnection');
     if (native(button)?.disabled!==false || finish
       && button.textContent.trim()!==(accept?'Всё равно продолжить':'Готово')) return null;
     const id=selector(button);
     if (phase!=='sqliteOpening') return id;
-    return id && id===args.selector?{wizard,view,card,prior:globalThis.Ext.Msg?.cfg,error:errorBox()?.cfg}:null;
+    return id && id===args.selector?{wizard,view,card,prior:globalThis.Ext.Msg?.cfg,error:errorBox()?.cfg,
+      errorInfo:errorInstance()?.FErrorMessageInfo}:null;
   }
   return settings;
 }
