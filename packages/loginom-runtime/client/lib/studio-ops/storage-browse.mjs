@@ -1,6 +1,6 @@
 import {requireStorageDestination, storageDirectories} from '../storage-policy.mjs';
 import {
-  STUDIO_ID_SCHEMA, studioObjectSchema, makeStudioBrowserCode, makeStudioReceipt,
+  STUDIO_ID_SCHEMA, studioObjectSchema, makeStudioBrowserCode, makeStudioVerifyCode, makeStudioReceipt,
 } from './shared-browser.mjs';
 import {readStorageFavorites, storageFavoritesCommand} from './storage-browse-favorites.mjs';
 import {storageBrowseModel} from './storage-browse-model.mjs';
@@ -29,7 +29,11 @@ const columns = {
 };
 const direction = {enum: ['ASC', 'DESC', null]};
 
+const browserArgs = [storageBrowseModel, readStorageFavorites, storageFavoritesCommand, storageBrowseCommand,
+  storageBrowseMenu, storageBrowseColumn, storageBrowseShare, makeStudioReceipt];
+
 export const storageBrowseOp = {
+  mutates_package: false,
   tool: {
     name: 'dock_storage_browse',
     description: 'Browse assigned Studio Files and Favorites, including exact-path bookmarks. See references/studio/storage-browse.md.',
@@ -122,11 +126,15 @@ export const storageBrowseOp = {
     const checkpoint = {
       sourceOperation: source.operation_id, documentId: binding.document_id, sessionId: binding.session_id,
       origin: binding.origin, pathname: url.pathname, build: binding.loginom_build, account: binding.loginom_account,
-      workflowRef: {tab_tid: parameters.tab_tid},
+      workflowRef: {
+        tab_tid: parameters.tab_tid,
+        prefix: 'MF;TF' + (parameters.tab_tid.match(/;tb(-\d+)?$/)?.[1] ?? ''),
+      },
     };
     return {parameters, checkpoint, browserTask: {...checkpoint, roots, parameters, columns, key, packagePath}};
   },
-  browserCode: task => makeStudioBrowserCode(runStorageBrowse, task, storageBrowseModel, readStorageFavorites, storageFavoritesCommand, storageBrowseCommand, storageBrowseMenu, storageBrowseColumn, storageBrowseShare, makeStudioReceipt),
+  browserCode: task => makeStudioBrowserCode(runStorageBrowse, task, ...browserArgs),
+  verifyCode: task => makeStudioVerifyCode(runStorageBrowse, task, ...browserArgs),
   validateReceipt(operation, outcome) {
     if (outcome.status !== 'SUCCEEDED') return;
     const {document_id, tab_tid, directory, complete, entry_count, entries, package_saved} = outcome.output;
@@ -185,38 +193,46 @@ async function runStorageBrowse(page, task, runtime, poll, _evaluate, model, rea
     };
     let started = verify;
     try {
-      const attempt = verify ? globalThis.__loginomDockPreparationV1?.storageBrowseAttempt : null;
+      const prep = globalThis.__loginomDockPreparationV1;
+      const attempt = verify ? prep?.storageBrowseAttempt ?? prep?.storageBrowseVerified : null;
       const expectedModal = attempt?.id === task.operationId ? attempt.plan.dialog?.() : null;
       const current = model(ui, task, readFavorites, expectedModal);
+      const context = {card: current.card, form: current.form, directory: current.directory};
       if (verify) {
         ui.need(attempt?.id === task.operationId && attempt.workspace === current.workspace
-          && (changesTab || attempt.card === current.card), 'The Files tab changed');
+          && attempt.prepared === current.prepared, 'The Files preparation changed');
         if (current.busy) return null;
-        if (!changesTab)
-          ui.need(current.form === attempt.form
-            && [attempt.directory, attempt.plan.destination].includes(current.directory), 'The Files address changed');
-        if (attempt.plan.advance?.(current, expectedModal)) return null;
-        if (!attempt.plan.verified(current)) return null;
+        if (attempt.verified) {
+          const prior = attempt.verified;
+          ui.need(prior.card === current.card && prior.form === current.form
+            && prior.directory === current.directory, 'The verified Files view changed');
+        } else if (!changesTab) {
+          ui.need(attempt.card === current.card && current.form === attempt.form
+            && [attempt.directory, attempt.plan.destination].includes(current.directory), 'The Files tab or address changed');
+        }
+        if (!task.verifyOnly && attempt.plan.advance?.(current, expectedModal)) return null;
+        if (expectedModal || (attempt.plan.perform && !attempt.plan.verified(current))) return null;
+        const result = output(current, attempt.plan.result?.(current) ?? attempt.plan.details);
+        current.prep.storageBrowseVerified = {...attempt, verified: context};
         delete current.prep.storageBrowseAttempt;
-        return {output: output(current, attempt.plan.result?.(current) ?? attempt.plan.details)};
+        return {output: result, started: !!attempt.plan.perform};
       }
       ui.need(!current.busy && current.tabTid === request.tab_tid
         && (request.command === 'open' || current.directory === request.directory),
         'Expected an idle Files tab at the exact requested directory');
-      if (request.command === 'inspect') return {output: output(current)};
-      if (request.command === 'favorites') {
-        ui.need(current.favorites, 'The active Favorites model is unavailable');
-        return {output: output(current)};
-      }
       ui.need(!current.prep.storageBrowseAttempt, 'A previous Files gesture is unverified');
+      if (request.command === 'favorites') ui.need(current.favorites, 'The active Favorites model is unavailable');
       const handlers = {favorites_open: favoritesCommand, favorite_add: favoritesCommand, favorite_remove: favoritesCommand,
         favorite_go: favoritesCommand, favorite_clear_cancel: favoritesCommand, context: menu, cancel_service: menu,
         column, share};
-      const handler = handlers[request.command] ?? command;
-      const plan = handler(ui, current, request, task, readFavorites);
-      if (!plan.perform) return {output: output(current, plan.details)};
-      current.prep.storageBrowseAttempt = {id: task.operationId, card: current.card, workspace: current.workspace,
-        form: current.form, directory: current.directory, plan};
+      const readOnly = ['inspect', 'favorites'].includes(request.command);
+      const plan = readOnly ? {} : (handlers[request.command] ?? command)(ui, current, request, task, readFavorites);
+      const reservation = {id: task.operationId, prepared: current.prepared, workspace: current.workspace, ...context, plan};
+      if (!plan.perform) {
+        current.prep.storageBrowseVerified = {...reservation, verified: context};
+        return {output: output(current, plan.details)};
+      }
+      current.prep.storageBrowseAttempt = reservation;
       started = true;
       plan.perform();
       return {started};
@@ -232,11 +248,18 @@ async function runStorageBrowse(page, task, runtime, poll, _evaluate, model, rea
   };
   let effectPossible = false;
   try {
-    effectPossible = !['inspect', 'favorites', 'full_paths'].includes(task.parameters.command);
-    const initial = await step(false);
-    effectPossible = initial.started === true;
-    const result = initial.failed || !effectPossible
-      ? initial : await poll(page, task.deadline, () => step(true), {label: 'verified Files state'});
+    effectPossible = task.verifyOnly ? !task.verifyNoOp && !task.verifyCleanupOnly
+      : !['inspect', 'favorites', 'full_paths'].includes(task.parameters.command);
+    let result;
+    if (task.verifyOnly) {
+      result = await poll(page, task.deadline, () => step(true), {label: 'verified Files state'});
+      effectPossible = result.started === true;
+    } else {
+      const initial = await step(false);
+      effectPossible = initial.started === true;
+      result = initial.failed || !effectPossible
+        ? initial : await poll(page, task.deadline, () => step(true), {label: 'verified Files state'});
+    }
     if (result.output) return receipt(task, {actionKey: task.key, status: 'SUCCEEDED',
       effectPossible, output: result.output});
   } catch {

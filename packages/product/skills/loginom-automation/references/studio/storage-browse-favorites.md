@@ -5,7 +5,7 @@ exact active `tab_tid` for every call. Use the tab ID returned by a successful n
 
 | Command | Parameters and verified result |
 | --- | --- |
-| `favorites_open` | From Files, pass the current `directory`. From the prepared scenario, omit it. Opens the exact Favorites entry using the Files tree or the shell Navigator. |
+| `favorites_open` | From Files, pass the current `directory`. From the prepared scenario, omit it. Opens the exact Favorites entry in the active Files tree or the shell Navigator. Expands the matching Files branch only when its native record is collapsed. |
 | `favorites` | Omit `directory`. Reads the active Favorites mode and returns only assigned entries with verified `name`, full `path` and `kind`. Folder paths end in `/`. |
 | `favorites_view` | Omit `directory`. Set `view` to `tile` or `table`. Checks the same roster of paths and identities after switching. |
 | `favorite_add` | First read Favorites, then use `open` to open Files from that tab and navigate to the exact source directory. Supply the Files `directory` and exact `path`. Requires the same complete Favorites store and one mounted file or folder row. Returns to Favorites and reports `added` or `already_present`. |

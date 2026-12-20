@@ -51,11 +51,26 @@ export function readStorageFavorites(ui, prefix, allowed, retained) {
 
 export function storageFavoritesCommand(ui, before, request, task, readFavorites) {
   const {need, one, exact, control, native, text} = ui;
-  const suffix = ';MapTreeForm;colNavigation_Сервер>Файлы>Избранное;TreeText';
-  const treeEntry = state => (state.directory === undefined ? null : one(exact(state.filesTid + suffix)))
-    ?? one(exact('MF' + suffix));
-  const usable = element => element && text(element) === 'Избранное'
-    && !element.closest('.x-item-disabled,[aria-disabled="true"]');
+  const treeTid = (before.form ? before.filesTid : 'MF') + ';MapTreeForm';
+  const branchTid = treeTid + ';colNavigation_Сервер>Файлы';
+  const treeEntry = () => one(exact(branchTid + '>Избранное;TreeText'));
+  const usable = element => element && !element.closest('.x-item-disabled,[aria-disabled="true"]');
+  const collapsedExpander = () => {
+    const expander = one(exact(branchTid + ';TreeExpander'));
+    if (!expander) return null;
+    const store = native(one(exact(treeTid + ';tree')))?.getStore?.();
+    const root = store?.getRoot?.();
+    need(store?.$className === 'bg.app.MapTreeStore' && typeof root?.cascadeBy === 'function',
+      'The Files branch is unverified');
+    const branches = [];
+    root.cascadeBy(node => {
+      if (node.get?.('text') === 'Файлы' && node.parentNode?.get?.('text') === 'Сервер') branches.push(node);
+    });
+    const branch = one(branches, 'Files branch');
+    const expanded = branch?.isExpanded?.();
+    need(typeof expanded === 'boolean' && usable(expander), 'The Files expander is unavailable');
+    return expanded ? null : expander;
+  };
   const preservesTabs = state => before.tabs.every(tab => tab.isConnected) && state.prepared.tab === before.prepared.tab;
 
   const sameRoster = (current, baseline, except = null, sizeDelta = 0) => current && baseline
@@ -156,10 +171,13 @@ export function storageFavoritesCommand(ui, before, request, task, readFavorites
 
   if (before.favorites) return {};
   need(before.preparedWorkflow || before.directory !== undefined, 'Files or the prepared scenario is required');
-  const entry = treeEntry(before);
+  const entry = treeEntry();
+  const expander = entry ? null : collapsedExpander();
   const toolbar = 'MF;cntMain;tlbMainToolbar';
-  const navigator = entry ? null : control(one(exact(toolbar)), toolbar + ';btnNavigator');
-  need(entry ? usable(entry) : !native(navigator).isDisabled?.(), 'The Favorites tree entry is unavailable');
+  const navigator = entry || expander || before.form || one(exact(treeTid + ';tree'))
+    ? null : control(one(exact(toolbar)), toolbar + ';btnNavigator');
+  need(entry ? usable(entry) && text(entry) === 'Избранное'
+    : expander || navigator && !native(navigator).isDisabled?.(), 'The Favorites tree entry is unavailable');
   const add = request.command === 'favorite_add';
   const normalized = add ? request.path.replace(/\/$/, '') : null;
   const target = add ? before.rows?.find(({entry}) => entry.path === normalized && entry.kind !== 'parent'
@@ -193,26 +211,46 @@ export function storageFavoritesCommand(ui, before, request, task, readFavorites
     need(fileScope() && !ui.classifyOverlays().hasBlockingOverlay, 'The Files context changed after adding the bookmark');
   };
   let opened = false;
+  let expanded = false;
+  const open = target => {
+    const isFavorite = element => usable(element) && text(element) === 'Избранное';
+    need(isFavorite(target), 'The Favorites tree entry is unavailable');
+    if (add && !duplicate) {
+      addBookmark();
+      need(treeEntry() === target && isFavorite(target), 'The Favorites tree entry changed after adding the bookmark');
+    }
+    opened = true;
+    target.click();
+  };
+  const expand = target => {
+    expanded = true;
+    target.click();
+  };
+  const visitTree = () => {
+    const target = treeEntry();
+    if (target) open(target);
+    else if (!expanded) {
+      const control = collapsedExpander();
+      if (control) expand(control);
+    }
+  };
+  let openedView;
   return {
     perform() {
-      if (add && !duplicate) addBookmark();
       if (navigator) navigator.click();
-      else {
-        opened = true;
-        entry.click();
-      }
+      else visitTree();
     },
     advance(state) {
-      if (opened) return;
-      need(state.card === before.card && state.directory === before.directory && preservesTabs(state),
-        'The source tab changed while opening Navigator');
-      const target = treeEntry(state);
-      if (!target) return;
-      need(usable(target), 'The Favorites tree entry is unavailable');
-      opened = true;
-      target.click();
+      if (opened) {
+        openedView ??= state.favorites?.view;
+        return;
+      }
+      need(state.card === before.card && state.controller === before.controller && state.form === before.form
+        && state.directory === before.directory && preservesTabs(state), 'The source tab changed while opening Favorites');
+      visitTree();
     },
-    verified: state => opened && !!state.favorites && preservesTabs(state) && (!add
+    verified: state => opened && !!state.favorites && (!openedView || state.favorites.view === openedView)
+      && preservesTabs(state) && (!add
       || sameRoster(state.favorites, baseline, null, duplicate ? 0 : 1)
         && state.favorites.byPath.get(normalized)?.entry.path === request.path),
     ...(add ? {details: {bookmark_result: duplicate ? 'already_present' : 'added'}} : {}),

@@ -76,8 +76,17 @@ function storageFixture() {
     ...f.workspaceContext, getStorageBinding: () => binding,
     pinned: {actions: new Map(), selectors: new Map()},
     execute: async code => {
+      if (code.includes('function workspaceUi')) return {
+        status: 'SUCCEEDED', action_key: 'workspace.observe', action_revision: '1',
+        operation_id: 'observe-files', phase: 'observed', effect_possible: false, error: null, trace: [],
+        output: {origin: new URL(loginomUrl).origin, loginom_build: '7.4.2', authenticated: true,
+          workflow_ref: {tab_tid: tabTid, prefix}, ui: {elements: []}},
+      };
       const outcome = await Function('page', 'return (' + code + ')(page)')(f.page);
-      if (loseReply && !code.includes('"receipt_read":true')) throw Error('Fixture reply lost');
+      if (loseReply && !code.includes('"receipt_read":true')) {
+        loseReply = false;
+        throw Error('Fixture reply lost');
+      }
       return outcome;
     },
   });
@@ -127,7 +136,7 @@ test('refresh proves a new load and removes a stale selection without deleting a
   f.loseReply();
   const result = await f.run('refresh');
   assert.equal(result.status, 'AMBIGUOUS');
-  const inspected = await f.runtime.inspect('browse-1');
+  const inspected = await f.runtime.inspect({operationId: 'browse-1'});
   const outcome = inspected.output.outcome;
   assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(inspected));
   assert.equal(outcome.effect_possible, true);
@@ -334,6 +343,10 @@ test('returns from Files to the prepared scenario without closing either tab', a
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
   assert.equal(result.output.tab_tid, f.tab.getAttribute('data-tid'));
   assert.equal(result.output.directory, null);
+  assert.equal(result.effect_possible, true);
+  const alreadyThere = await f.run('return', {directory: undefined, tab_tid: result.output.tab_tid});
+  assert.equal(alreadyThere.status, 'NOT_APPLIED');
+  assert.equal(alreadyThere.effect_possible, false);
   assert.equal(f.tab.isConnected, true);
   assert.equal(filesTab.isConnected, true);
 });
@@ -430,15 +443,27 @@ test('opens Favorites from the prepared scenario through Navigator and returns t
   f.tab.click = () => activate(f.card, f.tab);
   const toolbar = f.addElement(f.document.body, 'div', {tid: 'MF;cntMain;tlbMainToolbar'});
   const navigator = f.addElement(toolbar, 'button', {tid: 'MF;cntMain;tlbMainToolbar;btnNavigator', ext: {}});
+  let expansions = 0;
   navigator.click = () => {
-    const favorite = f.addElement(f.document.body, 'span', {
-      tid: 'MF;MapTreeForm;colNavigation_Сервер>Файлы>Избранное;TreeText', text: 'Избранное',
-    });
-    favorite.click = () => activate(active, activeTab);
+    const treeTid = 'MF;MapTreeForm';
+    const branch = treeTid + ';colNavigation_Сервер>Файлы';
+    const server = {get: () => 'Сервер'};
+    const files = {parentNode: server, get: () => 'Файлы', isExpanded: () => expansions > 0};
+    const store = {$className: 'bg.app.MapTreeStore', getRoot: () => ({cascadeBy: visit => visit(files)})};
+    f.addElement(f.document.body, 'div', {tid: treeTid + ';tree', ext: {getStore: () => store}});
+    const expander = f.addElement(f.document.body, 'span', {tid: branch + ';TreeExpander'});
+    expander.click = () => {
+      expansions++;
+      const favorite = f.addElement(f.document.body, 'span', {
+        tid: branch + '>Избранное;TreeText', text: 'Избранное',
+      });
+      favorite.click = () => activate(active, activeTab);
+    };
   };
   const opened = await f.run('favorites_open', {directory: undefined, tab_tid: scenarioTid});
   assert.equal(opened.status, 'SUCCEEDED', JSON.stringify(opened));
   assert.equal(opened.output.tab_tid, tabTid);
+  assert.equal(expansions, 1);
   const returned = await f.run('return', {directory: undefined});
   assert.equal(returned.status, 'SUCCEEDED', JSON.stringify(returned));
   assert.equal(returned.output.tab_tid, scenarioTid);
@@ -497,7 +522,7 @@ test('removes just the exact bookmark after explicit confirmation and preserves 
   f.loseReply();
   const result = await f.run('favorite_remove', {directory: undefined, path, confirm: true});
   assert.equal(result.status, 'AMBIGUOUS');
-  const inspected = await f.runtime.inspect('browse-2');
+  const inspected = await f.runtime.inspect({operationId: 'browse-2'});
   const outcome = inspected.output.outcome;
   assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(inspected));
   assert.equal(outcome.cleanup_complete, true);
@@ -565,10 +590,26 @@ test('adds an exact Files row once and verifies the Favorites roster after reope
     active.Controller.FController = form;
   };
   activateFiles();
-  const tree = f.addElement(f.document.body, 'span', {
-    tid: filesTid + ';MapTreeForm;colNavigation_Сервер>Файлы>Избранное;TreeText', text: 'Избранное',
+  const treeTid = filesTid + ';MapTreeForm';
+  const branch = treeTid + ';colNavigation_Сервер>Файлы';
+  let expanded = false;
+  let expansions = 0;
+  const server = {get: () => 'Сервер'};
+  const files = {parentNode: server, get: () => 'Файлы', isExpanded: () => expanded};
+  const store = {$className: 'bg.app.MapTreeStore', getRoot: () => ({cascadeBy: visit => visit(files)})};
+  f.addElement(f.formEl, 'div', {tid: treeTid + ';tree', ext: {getStore: () => store}});
+  const shell = f.addElement(f.document.body, 'span', {
+    tid: 'MF;MapTreeForm;colNavigation_Сервер>Файлы>Избранное;TreeText', text: 'Избранное',
   });
-  tree.click = favorites.activate;
+  let shellClicks = 0;
+  shell.click = () => { shellClicks++; };
+  const expander = f.addElement(f.formEl, 'span', {tid: branch + ';TreeExpander'});
+  expander.click = () => {
+    expansions++;
+    expanded = true;
+    const tree = f.addElement(f.formEl, 'span', {tid: branch + '>Избранное;TreeText', text: 'Избранное'});
+    tree.click = favorites.activate;
+  };
   const cell = f.grid.children[0].children[0];
   cell.rect = {x: 400, y: 80, width: 120, height: 28};
   cell.click = () => {
@@ -577,6 +618,7 @@ test('adds an exact Files row once and verifies the Favorites roster after reope
   };
   let adds = 0;
   favoriteMenu(f, cell, 'btnAddToFavorites', 'Добавить в избранное', () => {
+    assert.equal(expanded, true);
     adds++;
     const record = {data: {id: 100, Title: name, Description: path, Data: {data: {qtip: path}}, IconCls: 'bg-icon-file-txt'}};
     for (const model of [favorites.store.getData(), favorites.store.getData().getSource()]) model.items.push(record);
@@ -592,7 +634,79 @@ test('adds an exact Files row once and verifies the Favorites roster after reope
   assert.equal(duplicate.status, 'SUCCEEDED', JSON.stringify(duplicate));
   assert.equal(duplicate.output.bookmark_result, 'already_present');
   assert.equal(duplicate.output.favorites.count, 21);
+  assert.equal(expansions, 1);
+  assert.equal(shellClicks, 0);
   assert.equal(adds, 1);
+});
+
+test('an acknowledged but unverified bookmark add recovers only after its original roster settles', async () => {
+  const f = storageFixture();
+  const active = f.main.Items.Workspace.getActiveTab();
+  const form = active.Controller.FController;
+  const path = f.item.data.FilePath;
+  const prior = directory + '/Sub/' + name;
+  const favorites = mountFavorites(f, [prior]);
+  assert.equal((await f.run('favorites', {directory: undefined})).status, 'SUCCEEDED');
+  favorites.root.style.display = 'none';
+  f.formEl.style.display = '';
+  active.Controller.FController = form;
+  let opens = 0;
+  const tree = f.addElement(f.formEl, 'span', {
+    tid: filesTid + ';MapTreeForm;colNavigation_Сервер>Файлы>Избранное;TreeText', text: 'Избранное',
+  });
+  tree.click = () => { opens++; favorites.activate(); };
+  const cell = f.grid.children[0].children[0];
+  cell.rect = {x: 400, y: 80, width: 120, height: 28};
+  cell.click = () => f.selection.splice(0, f.selection.length, f.item);
+  let adds = 0;
+  favoriteMenu(f, cell, 'btnAddToFavorites', 'Добавить в избранное', () => { adds++; });
+  f.page.waitForTimeout = () => { throw Error('Fixture polling window ended'); };
+
+  const result = await f.run('favorite_add', {path});
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.error.code, 'STORAGE_BROWSE_UNCONFIRMED');
+  assert.equal(result.effect_possible, true);
+  assert.equal(result.cleanup_complete, false);
+  assert.equal(adds, 1);
+  assert.equal(opens, 1);
+  await assert.rejects(() => f.run('favorites', {directory: undefined}), /pending Dock operation/);
+
+  const id = result.operation_id;
+  const inspected = await f.runtime.inspect({operationId: id});
+  assert.deepEqual(inspected.output.recovery_options, ['accept_observed_state']);
+  const observation = await f.runtime.observe({scope: 'roots'});
+  assert.equal(observation.status, 'SUCCEEDED', JSON.stringify(observation));
+  const recover = recoveryOperationId => f.runtime.recover(id, {
+    strategy: 'accept_observed_state', observationId: observation.output.observation_id, recoveryOperationId,
+  });
+  await assert.rejects(() => recover('before-result'));
+  assert.equal(f.runtime.hasUnsettledWork(), true);
+
+  const record = {data: {id: 100, Title: name, Description: path, Data: {data: {qtip: path}}, IconCls: 'bg-icon-file-txt'}};
+  for (const model of [favorites.store.getData(), favorites.store.getData().getSource()]) model.items.push(record);
+  favorites.store.getCount = () => 2;
+  favorites.store.getTotalCount = () => 2;
+
+  const originalSession = f.main.FMapTree.FServerConnection.Session;
+  f.main.FMapTree.FServerConnection.Session = {};
+  await assert.rejects(() => recover('foreign-session'));
+  assert.equal(f.runtime.hasUnsettledWork(), true);
+  f.main.FMapTree.FServerConnection.Session = originalSession;
+  f.prep.id = 'foreign-document';
+  await assert.rejects(() => recover('foreign-document'));
+  assert.equal(f.runtime.hasUnsettledWork(), true);
+  f.prep.id = f.workspaceContext.studioWorkspace.metadata.workspacePreparation.state.document_id;
+
+  const verified = await recover('proved-original');
+  assert.equal(verified.status, 'SUCCEEDED');
+  assert.equal(verified.operation_id, id);
+  assert.equal(verified.cleanup_complete, true);
+  assert.equal(verified.output.bookmark_result, 'added');
+  assert.deepEqual(verified.output.favorites.entries.map(entry => entry.path), [prior, path]);
+  assert.equal(f.runtime.hasUnsettledWork(), false);
+  assert.equal((await f.run('favorites', {directory: undefined})).status, 'SUCCEEDED');
+  assert.equal(adds, 1);
+  assert.equal(opens, 1);
 });
 
 test('opens the Favorites background confirmation and cancels without changing the roster', async () => {
