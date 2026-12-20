@@ -212,11 +212,27 @@ function fixture({lostReply = false, occupied = false, filtered = false, wrongPa
     runtime, events, directories, files, sourceActive: () => f.main.Items.Workspace.getActiveTab() === f.card};
 }
 
+test('registered FileStore operations explicitly declare that they leave the package unmodified', () => {
+  for (const [tool, action] of [
+    ['dock_storage_create_directory', 'storage.create_directory'],
+    ['dock_storage_copy_to', 'storage.copy_to'],
+    ['dock_storage_move_file', 'storage.move_file'],
+    ['dock_storage_rename_file', 'storage.rename_file'],
+    ['dock_storage_delete_files', 'storage.delete_files'],
+    ['dock_storage_download_zip', 'storage.download_zip'],
+  ]) {
+    const operation = findStudioOp(tool);
+    assert.equal(operation?.action.action_key, action, tool);
+    assert.equal(operation.mutates_package, false, action);
+  }
+});
+
 test('STORAGE-66 creates exactly one directory in the bound Files folder', async () => {
   const f = fixture();
   const result = await f.run();
   assert.equal(result.status, 'SUCCEEDED', result.error?.message);
   assert.deepEqual(result.output, {path: request.path, parent, created: true, package_saved: false});
+  assert.equal(result.effect_possible, true);
   assert.deepEqual(f.events, ['open', 'submit']);
   assert.deepEqual([...f.directories], [parent, existingDirectory, request.path]);
   assert.deepEqual(await f.run(), result);
@@ -289,6 +305,7 @@ test('STORAGE-92 renames one regular file, verifies the bytes and leaves its nei
   const result = await f.run(args, 'dock_storage_rename_file');
   assert.equal(result.status, 'SUCCEEDED', result.error?.message);
   assert.deepEqual(result.output, {paths: [path], destination, applied: true, package_saved: false});
+  assert.equal(result.effect_possible, true);
   assert.deepEqual([...f.files], [destination]);
   assert.deepEqual([...f.directories], [parent, existingDirectory]);
   assert.deepEqual(await f.run(args, 'dock_storage_rename_file'), result);
@@ -319,6 +336,7 @@ test('STORAGE-169 moves one regular file between two exact folders with verified
   const result = await f.run({operation_id: 'move-one', path, directory: existingDirectory}, 'dock_storage_move_file');
   assert.equal(result.status, 'SUCCEEDED', result.error?.message);
   assert.deepEqual(result.output, {paths: [path], destination, applied: true, package_saved: false});
+  assert.equal(result.effect_possible, true);
   assert.deepEqual([...f.files], [destination]);
   assert.deepEqual(f.events, ['move']);
   assert.ok(f.sourceActive());
@@ -355,6 +373,7 @@ test('STORAGE-134 publishes only an intact ZIP of the exact selected file in the
   const result = await f.run(args, 'dock_storage_download_zip');
   assert.equal(result.status, 'SUCCEEDED', result.error?.message);
   assert.equal(result.output.relative_path, 'storage-zips/kept.zip');
+  assert.equal(result.effect_possible, true);
   assert.deepEqual(await readFile(join(artifactRoot, result.output.relative_path)), archive);
   assert.deepEqual(f.events, ['download-zip', 'delete-download']);
   assert.deepEqual(await f.run(args, 'dock_storage_download_zip'), result);
@@ -383,6 +402,7 @@ test('STORAGE-164 requires both authoritative inventories for copy and refuses m
   assert.equal(result.status, 'SUCCEEDED', result.error?.message);
   const destination = existingDirectory + '/kept.csv';
   assert.deepEqual(result.output, {source: args.path, destination, bytes: 1, bytes_verified: true});
+  assert.equal(result.effect_possible, true);
   assert.deepEqual([...f.files], [args.path, destination]);
   assert.ok(f.sourceActive());
   const collision = await f.run({...args, operation_id: 'strict-copy-conflict'}, 'dock_storage_copy_to');

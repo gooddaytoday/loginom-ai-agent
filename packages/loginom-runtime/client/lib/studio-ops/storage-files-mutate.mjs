@@ -34,6 +34,7 @@ function fileChangeOp(kind, properties, description) {
     },
     enabled: ({userProfile, config}) => userProfile && Boolean(config.storageDirectories),
     connectionGuard: 'in-receipt',
+    mutates_package: false,
     prepare(request, context) {
       const session = prepareStorageFiles(context);
       const exact = path => {

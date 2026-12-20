@@ -35,6 +35,7 @@ export const storageFilesZipOp = {
   },
   enabled: ({userProfile, config}) => userProfile && Boolean(config.storageDirectories),
   connectionGuard: 'in-receipt',
+  mutates_package: false,
   prepare(request, context) {
     const session = prepareStorageFiles(context);
     const selected = request.paths.map(value => requireStorageDestination(value, session.binding.directories, 'inputs'));

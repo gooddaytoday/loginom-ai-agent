@@ -31,6 +31,7 @@ export const storageFilesCreateDirectoryOp = {
   },
   enabled: ({userProfile, config}) => userProfile && Boolean(config.storageDirectories),
   connectionGuard: 'in-receipt',
+  mutates_package: false,
   prepare(request, context) {
     const session = prepareStorageFiles(context);
     const {binding} = session;
