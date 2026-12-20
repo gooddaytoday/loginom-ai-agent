@@ -21,7 +21,7 @@ const records = [
 ];
 
 function fixture({lostReply = false, occupied = false, filtered = false, wrongParent = false,
-  race = false, noServerResult = false, foreignDialog = false, activeUpload = false, splitFolders = false, artifactRoot, archive, driftAfterCopy = false} = {}) {
+  race = false, noServerResult = false, foreignDialog = false, activeUpload = false, splitFolders = false, sourceInSubfolder = false, sourceSize = 1, destinationSize = 0, artifactRoot, archive, archiveEventName = 'kept.zip', failArchiveClick = false, changeArchiveReceipt, driftAfterCopy = false, mkdirDrift} = {}) {
   const f = createStudioFixture({tabTid: 'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1'});
   const binding = {
     origin: f.globals.location.origin, loginom_build: '7.4.2', session_id: 'sess-1',
@@ -30,11 +30,27 @@ function fixture({lostReply = false, occupied = false, filtered = false, wrongPa
   };
   const directories = new Set([parent, existingDirectory]);
   if (occupied) directories.add(request.path);
-  const files = new Set([parent + '/kept.csv']);
-  const fileBytes = Uint8Array.of(42);
+  const sourceParent = sourceInSubfolder ? existingDirectory : parent;
+  const destinationParent = sourceInSubfolder ? parent : existingDirectory;
+  const files = new Set([sourceParent + '/kept.csv']);
+  const destinationNeighbor = destinationParent + '/neighbor.txt';
+  let byte = 42;
+  let pendingNeighbor = false;
+  const sizeOf = path => path === destinationNeighbor ? destinationSize : sourceSize;
+  if (destinationSize) files.add(destinationNeighbor);
   let loadCount = 1;
-  const rows = [...records];
-  const destinationRows = [{isModel: true, data: {Type: 2, FileName: '..', FilePath: parent + '/'}}];
+  const rows = sourceInSubfolder
+    ? [
+      {isModel: true, data: {Type: 2, FileName: '..', FilePath: parent + '/'}},
+      {isModel: true, data: {...records[2].data, FilePath: sourceParent + '/kept.csv'}},
+    ]
+    : [...records];
+  const destinationRows = sourceInSubfolder
+    ? records.slice(0, 2)
+    : [{isModel: true, data: {Type: 2, FileName: '..', FilePath: parent + '/'}}];
+  if (destinationSize) destinationRows.push({isModel: true, data: {
+    Type: 0, FileName: 'neighbor.txt', FilePath: destinationNeighbor, Size: destinationSize, ReadOnly: false,
+  }});
   const events = [];
   const root = f.addElement(f.document.body, 'div', {tid: 'MF;TF-1;FileStorageForm'});
   const render = () => {
@@ -72,7 +88,7 @@ function fixture({lostReply = false, occupied = false, filtered = false, wrongPa
   }
   f.controller.FController = Object.assign(new FileStorageForm(), {
     FView: {el: {dom: root}},
-    FFileSenderManager: Object.assign(new FileSenderManager(), {CurrentDirectory: (wrongParent ? '/operator/other' : parent) + '/'}),
+    FFileSenderManager: Object.assign(new FileSenderManager(), {CurrentDirectory: (wrongParent ? '/operator/other' : sourceParent) + '/'}),
   });
   if (splitFolders) {
     const destinationRoot = f.addElement(f.document.body, 'div', {tid: 'MF;TF-2;FileStorageForm'});
@@ -81,7 +97,7 @@ function fixture({lostReply = false, occupied = false, filtered = false, wrongPa
       FView: {el: {dom: destinationRoot}},
       FFileSenderManager: new FileSenderManager(),
     })}, tab: {el: {dom: tab}}};
-    destinationCard.Controller.FController.FFileSenderManager.CurrentDirectory = existingDirectory + '/';
+    destinationCard.Controller.FController.FFileSenderManager.CurrentDirectory = destinationParent + '/';
     f.addElement(destinationRoot, 'div', {tid: 'MF;TF-2;FileStorageForm;pnlFileStorage;tbl', ext: {
       getStore: () => ({...f.makeStore(destinationRows), getRange: () => [...destinationRows], $className: 'bg.filedialog.FileStore', loadCount}),
     }});
@@ -116,11 +132,16 @@ function fixture({lostReply = false, occupied = false, filtered = false, wrongPa
     f.addElement(prompt, 'button', {tid: 'msgbox;tlb;cancel', text: 'Отмена',
       ext: {isDisabled: () => false}}).click = () => {
       events.push('cancel');
+      if (mkdirDrift === 'after-cancel') {
+        files.add(parent + '/new-neighbor.txt');
+        pendingNeighbor = true;
+      }
       prompt.remove();
     };
     f.addElement(prompt, 'button', {tid: 'msgbox;tlb;ok', text: 'OK',
       ext: {isDisabled: () => false}}).click = () => {
       events.push('submit');
+      if (mkdirDrift === 'after-submit') byte++;
       loadCount++;
       const path = parent + '/' + field.value;
       if (!noServerResult) directories.add(path);
@@ -128,11 +149,16 @@ function fixture({lostReply = false, occupied = false, filtered = false, wrongPa
       prompt.remove();
     };
     if (race) files.add(request.path);
+    if (mkdirDrift === 'before-confirmation') byte++;
   };
   if (foreignDialog) f.showErrorDialog();
   f.addElement(root, 'button', {tid: 'MF;TF-1;FileStorageForm;btnRefresh',
     text: 'Обновить', ext: {isDisabled: () => false}}).click = () => {
     loadCount++;
+    if (pendingNeighbor) {
+      rows.push({isModel: true, data: {Type: 0, FileName: 'new-neighbor.txt', FilePath: parent + '/new-neighbor.txt'}});
+      pendingNeighbor = false;
+    }
   };
   f.globals.bg.TBGFileOpenMode = {fomRead: 0};
   f.globals.bg.TBGShareFileMode = {sfmShareDenyWrite: 2};
@@ -141,8 +167,8 @@ function fixture({lostReply = false, occupied = false, filtered = false, wrongPa
   nativeSession.get_FileStorage = async () => ({
     FileExists: async path => files.has(path),
     DirectoryExists: async path => directories.has(path),
-    GetFileInfo: path => files.has(path) ? {Size: fileBytes.length, Time: new Date(7)} : null,
-    OpenFile: path => files.has(path) ? {ReadBuffer: bytes => bytes.set(fileBytes)} : null,
+    GetFileInfo: path => files.has(path) ? {Size: sizeOf(path), Time: new Date(7)} : null,
+    OpenFile: path => files.has(path) ? {ReadBuffer: bytes => bytes.fill(byte)} : null,
     CopyFile(from, to, overwrite) {
       assert.equal(overwrite, false);
       events.push('copy');
@@ -183,13 +209,14 @@ function fixture({lostReply = false, occupied = false, filtered = false, wrongPa
           className: 'x-menu', ext: {$className: 'Ext.menu.Menu'}});
         f.addElement(menu, 'button', {tid: 'MF;TF-1;FileStorageForm;btnDownload;mn;mniDownloadAsArchive',
           ext: {isDisabled: () => false}}).click = () => {
+          if (failArchiveClick) throw Error('Menu activation failed');
           events.push('download-zip');
           menu.remove();
         };
       }, getMenu: () => f.components.get(menu?.id)}});
   }
   const page = {...f.page, waitForEvent: () => ({
-    suggestedFilename: () => 'kept.zip',
+    suggestedFilename: () => archiveEventName,
     createReadStream: async () => Readable.from([archive]),
     saveAs: path => writeFile(path, archive),
     failure: async () => null,
@@ -203,8 +230,12 @@ function fixture({lostReply = false, occupied = false, filtered = false, wrongPa
     getStorageBinding: () => binding,
     ...f.workspaceContext,
     execute: async code => {
-      const result = await runInNewContext(code)(page);
-      if (lostReply && !code.includes('"receipt_read":true')) throw Error('Reply lost');
+      const result = structuredClone(await runInNewContext(code)(page));
+      if (code.includes('"receipt_read":true')) {
+        if (result.output?.receipt?.phase === 'downloaded') changeArchiveReceipt?.(result.output.receipt);
+      } else if (lostReply) {
+        throw Error('Reply lost');
+      }
       return result;
     },
   });
@@ -418,4 +449,132 @@ test('STORAGE-164 requires both authoritative inventories for copy and refuses m
   assert.equal(ambiguous.cleanup_complete, false);
   assert.deepEqual(await drift.run(args, 'dock_storage_copy_to'), ambiguous);
   assert.deepEqual(drift.events, ['copy']);
+});
+
+test('copies and moves a file from a subfolder into the assigned inputs root only', async () => {
+  const path = existingDirectory + '/kept.csv';
+  for (const [tool, method] of [['dock_storage_copy_to', 'copy'], ['dock_storage_move_file', 'move']]) {
+    const f = fixture({splitFolders: true, sourceInSubfolder: true});
+    await assert.rejects(() => f.run({operation_id: method + '-outside', path, directory: '/elsewhere'}, tool));
+    const file = await f.run({operation_id: method + '-not-a-folder', path, directory: path}, tool);
+    assert.equal(file.status, 'NOT_APPLIED');
+    assert.equal(file.effect_possible, false);
+    assert.deepEqual(f.events, []);
+
+    const result = await f.run({operation_id: method + '-to-root', path, directory: parent}, tool);
+    assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+    assert.equal(result.output.destination, parent + '/kept.csv');
+    assert.equal(f.files.has(path), method === 'copy');
+    assert.deepEqual(f.events, [method]);
+    assert.ok(f.sourceActive());
+  }
+});
+
+test('refuses copy and move before writing if the expected destination exceeds the readback budget', async () => {
+  const MiB = 1024 * 1024;
+  for (const [tool, method] of [['dock_storage_copy_to', 'copy'], ['dock_storage_move_file', 'move']]) {
+    const f = fixture({splitFolders: true, sourceSize: 3 * MiB, destinationSize: 6 * MiB});
+    const args = {operation_id: method + '-budget', path: parent + '/kept.csv', directory: existingDirectory};
+    const refused = await f.run(args, tool);
+    assert.equal(refused.status, 'NOT_APPLIED', refused.error?.message);
+    assert.equal(refused.effect_possible, false);
+    assert.equal(refused.cleanup_complete, true);
+    assert.deepEqual(f.events, []);
+    assert.ok(f.sourceActive());
+    assert.equal((await f.run({...args, operation_id: method + '-budget-next'}, tool)).status, 'NOT_APPLIED');
+
+    const within = fixture({splitFolders: true, sourceSize: 3 * MiB, destinationSize: 5 * MiB});
+    const result = await within.run(args, tool);
+    assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+    assert.deepEqual(within.events, [method]);
+  }
+});
+
+test('directory creation and cancellation verify fresh server neighbors and never repeat submission', async () => {
+  for (const [mkdirDrift, mode, status, events] of [
+    ['after-cancel', 'cancel', 'NOT_APPLIED', ['open', 'cancel']],
+    ['before-confirmation', 'create', 'NOT_APPLIED', ['open', 'cancel']],
+    ['after-submit', 'create', 'AMBIGUOUS', ['open', 'submit']],
+  ]) {
+    const f = fixture({mkdirDrift});
+    const args = {...request, mode};
+    const result = await f.run(args);
+    assert.equal(result.status, status, mkdirDrift);
+    assert.equal(result.effect_possible, mkdirDrift === 'after-submit');
+    assert.equal(result.cleanup_complete, false);
+    assert.deepEqual(await f.run(args), result);
+    assert.deepEqual(f.events, events);
+  }
+});
+
+test('ZIP inspect recovers only the original staged archive without a second download or delivery', async t => {
+  const artifactRoot = await mkdtemp(join(tmpdir(), 'storage-zip-receipt-'));
+  t.after(() => rm(artifactRoot, {recursive: true, force: true}));
+  const archive = singleFileZip('kept.csv', Buffer.of(42));
+  const args = {operation_id: 'lost-zip', paths: [parent + '/kept.csv']};
+  const exportDir = join(artifactRoot, 'storage-zips');
+  let alterReceipt;
+  const f = fixture({artifactRoot, archive, lostReply: true, changeArchiveReceipt: receipt => alterReceipt?.(receipt)});
+  const first = await f.run(args, 'dock_storage_download_zip');
+  assert.equal(first.status, 'AMBIGUOUS');
+  assert.equal(first.effect_possible, true);
+  assert.equal(first.cleanup_complete, false);
+  const [staging] = await readdir(exportDir);
+  assert.match(staging ?? '', /^\.tmp-/);
+  assert.deepEqual(await readFile(join(exportDir, staging, 'download.zip')), archive);
+  for (const change of [
+    receipt => { receipt.output.downloadBinding = 'a'.repeat(64); },
+    receipt => { receipt.output.entries[0].name = 'foreign.csv'; },
+    receipt => { receipt.output.entries[0].size = -1; },
+  ]) {
+    alterReceipt = change;
+    const rejected = await f.runtime.inspect({operationId: args.operation_id});
+    assert.equal(rejected.output.outcome?.error?.code, 'RECONCILIATION_FAILED');
+    assert.deepEqual(await readdir(exportDir), [staging]);
+  }
+  alterReceipt = null;
+  const recovered = await f.runtime.inspect({operationId: args.operation_id});
+  const result = recovered.output.outcome;
+  assert.equal(result?.status, 'SUCCEEDED', result?.error?.message);
+  assert.equal(result.cleanup_complete, true);
+  assert.deepEqual(await readdir(exportDir), ['kept.zip']);
+  const delivered = join(artifactRoot, result.output.relative_path);
+  assert.deepEqual(await readFile(delivered), archive);
+  await writeFile(delivered, 'user-kept');
+  assert.deepEqual(await f.run(args, 'dock_storage_download_zip'), result);
+  await f.runtime.inspect({operationId: args.operation_id});
+  assert.equal(await readFile(delivered, 'utf8'), 'user-kept');
+  assert.deepEqual(f.events, ['download-zip', 'delete-download']);
+});
+
+test('ZIP inspect refuses a damaged staged archive and cleans its own staging directory', async t => {
+  const artifactRoot = await mkdtemp(join(tmpdir(), 'storage-zip-damaged-'));
+  t.after(() => rm(artifactRoot, {recursive: true, force: true}));
+  const archive = singleFileZip('kept.csv', Buffer.of(42));
+  const args = {operation_id: 'damaged-zip', paths: [parent + '/kept.csv']};
+  const exportDir = join(artifactRoot, 'storage-zips');
+  const f = fixture({artifactRoot, archive, lostReply: true});
+  assert.equal((await f.run(args, 'dock_storage_download_zip')).status, 'AMBIGUOUS');
+  const [staging] = await readdir(exportDir);
+  assert.match(staging ?? '', /^\.tmp-/);
+  await writeFile(join(exportDir, staging, 'download.zip'), archive.subarray(0, -1));
+  await writeFile(join(exportDir, 'unrelated.zip'), 'unrelated');
+  const inspected = await f.runtime.inspect({operationId: args.operation_id});
+  assert.equal(inspected.output.outcome?.status, 'NOT_APPLIED');
+  assert.equal(inspected.output.outcome.cleanup_complete, true);
+  assert.deepEqual(await readdir(exportDir), ['unrelated.zip']);
+  assert.deepEqual(f.events, ['download-zip', 'delete-download']);
+});
+
+test('ZIP leaves downloads untouched after a failed click or a filename mismatch', async t => {
+  for (const options of [{failArchiveClick: true}, {archiveEventName: 'other.zip'}]) {
+    const artifactRoot = await mkdtemp(join(tmpdir(), 'storage-zip-unmatched-'));
+    t.after(() => rm(artifactRoot, {recursive: true, force: true}));
+    const archive = singleFileZip('kept.csv', Buffer.of(42));
+    const f = fixture({artifactRoot, archive, ...options});
+    const result = await f.run({operation_id: 'unmatched-zip', paths: [parent + '/kept.csv']}, 'dock_storage_download_zip');
+    assert.equal(result.status, 'AMBIGUOUS');
+    assert.deepEqual(f.events, options.failArchiveClick ? [] : ['download-zip']);
+    assert.deepEqual(await readdir(join(artifactRoot, 'storage-zips')), []);
+  }
 });

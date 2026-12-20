@@ -71,6 +71,7 @@ export function storageFilesReadback(rt, {files, storage, parent, guard, until, 
   async function snapshot() {
     guard();
     const stamp = inventory();
+    const remainingEntries = files().maxItems - files().store().getCount();
     const rows = new Map();
     let budget = maxBytes;
     need(await storage().DirectoryExists(parent()) === true, 'The source parent is unavailable');
@@ -90,7 +91,7 @@ export function storageFilesReadback(rt, {files, storage, parent, guard, until, 
     }
     guard();
     need(stamp === inventory(), 'The Files inventory changed during verification');
-    return {rows, stamp};
+    return {rows, stamp, remainingEntries, remainingBytes: budget};
   }
 
   function sameEntry(a, b) {

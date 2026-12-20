@@ -57,16 +57,21 @@ export const storageFilesZipOp = {
     const exportDir = join(artifactDir, 'storage-zips');
     const tempDir = join(exportDir, '.tmp-' + hash(sessionId + ':' + request.operation_id).slice(0, 16));
     const tempDownloadPath = join(tempDir, 'download.zip');
+    const downloadBinding = hash(JSON.stringify([session, request.operation_id, selected, fileName]));
     return {
       parameters: {paths: selected}, checkpoint: {parent, fileName},
-      browserTask: {...session, paths: selected, parent, fileName, tempDownloadPath},
+      browserTask: {...session, paths: selected, parent, fileName, tempDownloadPath, downloadBinding},
       exportPaths: {artifactDir, exportDir, tempDir, tempDownloadPath, fileName},
     };
   },
   browserCode: task => makeStudioBrowserCode(runZip, task, zipSurface, storageFilesSession,
     storageFilesTable, storageFilesReadback, makeStudioReceipt, actionKey, uncertainCode, maxZipBytes),
   beforeExecute: beforeCubeExport,
-  cleanup: cleanupCubeExport,
+  cleanup(operation) {
+    // The browser may have staged the ZIP before its reply was lost.
+    if (!operation.transportUncertain) return cleanupCubeExport(operation);
+  },
+  validateDownload,
   finalize: finalizeZip,
   validateReceipt(operation, outcome) {
     if (outcome.status !== 'SUCCEEDED') return;
@@ -97,10 +102,10 @@ async function runZip(page, task, runtime, _poll, _evaluate, surface, session, t
     ]);
     if (downloadResult.status !== 'fulfilled') throw downloadResult.reason;
     const download = downloadResult.value;
+    if (click.status !== 'fulfilled' || click.value !== true || download.suggestedFilename() !== task.fileName) {
+      throw Error('Unexpected archive download');
+    }
     try {
-      if (click.status !== 'fulfilled' || click.value !== true || download.suggestedFilename() !== task.fileName) {
-        throw Error('Unexpected archive download');
-      }
       const stream = await download.createReadStream();
       let size = 0;
       for await (const chunk of stream) {
@@ -113,7 +118,7 @@ async function runZip(page, task, runtime, _poll, _evaluate, surface, session, t
     const after = await page.evaluate(script('verify'));
     if (JSON.stringify(before) !== JSON.stringify(after)) throw Error('The server folder changed during the download');
     return receipt(task, {actionKey, status: 'SUCCEEDED', phase: 'downloaded', effectPossible: true,
-      output: {entries: before.entries, fileName: task.fileName}});
+      output: {entries: before.entries, fileName: task.fileName, downloadBinding: task.downloadBinding}});
   } catch {
     return receipt(task, {actionKey, status: attempted ? 'AMBIGUOUS' : 'NOT_APPLIED', effectPossible: attempted,
       cleanupComplete: false, code, message: 'Inspect the original archive download before continuing.'});
@@ -207,12 +212,28 @@ async function zipSurface(task, runtime, session, table, readback, command) {
   }
 }
 
+function validateDownload(operation, outcome) {
+  const {fileName, entries, downloadBinding, package_saved} = outcome.output ?? {};
+  const {paths} = operation.parameters;
+  if (outcome.status !== 'SUCCEEDED' || outcome.phase !== 'downloaded' || outcome.operation_id !== operation.id
+    || outcome.action_key !== actionKey || outcome.action_revision !== operation.action.revision
+    || outcome.effect_possible !== true || outcome.cleanup_complete !== true || outcome.error !== null
+    || package_saved !== false || fileName !== operation.checkpoint.fileName
+    || downloadBinding !== operation.browserTask.downloadBinding || Object.keys(outcome.output).length !== 4
+    || !Array.isArray(entries) || entries.length !== paths.length || entries.some((entry, index) =>
+      !entry || Object.keys(entry).length !== 3 || entry.name !== posix.basename(paths[index])
+      || !Number.isSafeInteger(entry.size) || entry.size < 0
+      || typeof entry.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(entry.sha256))
+    || entries.reduce((total, entry) => total + entry.size, 0) > 8 * 1024 * 1024) throw Error(uncertainCode);
+}
+
 async function finalizeZip(operation, outcome) {
   const {exportPaths: paths, checkpoint, parameters} = operation;
   if (outcome.status !== 'SUCCEEDED') {
     await cleanupCubeExport(operation, {settled: outcome.cleanup_complete});
     return outcome;
   }
+  validateDownload(operation, outcome);
   const verified = () => ({...outcome, phase: 'verified', output: operation.verifiedZip});
   if (operation.verifiedZip) return verified();
 
@@ -229,12 +250,6 @@ async function finalizeZip(operation, outcome) {
     return {...outcome, status: 'NOT_APPLIED', phase: 'preconditions', effect_possible: false, output: {},
       error: {code: 'STORAGE_ZIP_REFUSED', message: 'The downloaded ZIP could not be published at the verified destination.'}};
   };
-  if (outcome.phase !== 'downloaded' || outcome.output.fileName !== checkpoint.fileName || !outcome.effect_possible
-    || !outcome.cleanup_complete || outcome.output.entries?.length !== parameters.paths.length
-    || outcome.output.entries.some((entry, index) => entry.name !== posix.basename(parameters.paths[index])
-      || !Number.isSafeInteger(entry.size) || entry.size < 0 || entry.size > 8 * 1024 * 1024
-      || !/^[0-9a-f]{64}$/.test(entry.sha256))) return refusal();
-
   const destination = join(paths.exportDir, checkpoint.fileName);
   let published;
   try {

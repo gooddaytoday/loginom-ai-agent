@@ -4,6 +4,7 @@ import {
   makeStudioBrowserCode, makeStudioReceipt, studioObjectSchema,
 } from './shared-browser.mjs';
 import {prepareStorageFiles, storageFilesSession} from './storage-files-session.mjs';
+import {storageFilesReadback} from './storage-files-readback.mjs';
 import {storageFilesTable} from './storage-files-table.mjs';
 
 const actionKey = 'storage.create_directory';
@@ -51,7 +52,7 @@ export const storageFilesCreateDirectoryOp = {
     };
   },
   browserCode: task => makeStudioBrowserCode(runCreateDirectory, task,
-    createDirectoryInFiles, storageFilesSession, storageFilesTable, makeStudioReceipt, actionKey, uncertainCode, inspectInstruction),
+    createDirectoryInFiles, storageFilesSession, storageFilesTable, storageFilesReadback, makeStudioReceipt, actionKey, uncertainCode, inspectInstruction),
   validateReceipt(operation, outcome) {
     const created = operation.parameters.mode === 'create';
     if (outcome.status === 'SUCCEEDED'
@@ -64,8 +65,8 @@ export const storageFilesCreateDirectoryOp = {
   inspectInstruction,
 };
 
-async function runCreateDirectory(page, task, runtime, _poll, _evaluate, create, session, table, receipt, actionKey, uncertainCode, message) {
-  const result = await page.evaluate(`(${create.toString()})(${JSON.stringify(task)},${runtime.toString()},${session.toString()},${table.toString()})`);
+async function runCreateDirectory(page, task, runtime, _poll, _evaluate, create, session, table, readback, receipt, actionKey, uncertainCode, message) {
+  const result = await page.evaluate(`(${create.toString()})(${JSON.stringify(task)},${runtime.toString()},${session.toString()},${table.toString()},${readback.toString()})`);
   if (result.verified) {
     return receipt(task, {actionKey, status: 'SUCCEEDED', effectPossible: result.submitted,
       output: {path: task.path, parent: task.parent, created: result.submitted}});
@@ -76,22 +77,23 @@ async function runCreateDirectory(page, task, runtime, _poll, _evaluate, create,
     message: result.submitted ? message : result.reason});
 }
 
-async function createDirectoryInFiles(task, runtime, session, table) {
+async function createDirectoryInFiles(task, runtime, session, table, readback) {
   const rt = runtime(task);
   const {parent, path, name} = task;
   const {need, one, all, inside, native, control, text, classifyOverlays} = rt;
   const {guard: guardSession, prep, main, conn} = session(rt, task);
-  const {guard, root, prefix, store, contents: readContents} = table(rt, main, parent, guardSession);
+  const files = table(rt, main, parent, guardSession);
+  const {guard, root, prefix, store, contents} = files;
   const end = task.deadline - 1200;
-  let before, storage, prompt, attempted = false, submitted = false, cancelAttempted = false;
-
-  function contents({waiting = false} = {}) {
-    return readContents(waiting)?.map(({data: row}) => [row.FileName, row.Type, row.Size, row.Time, row.ReadOnly]);
-  }
-
-  function inventory(rows) {
-    return JSON.stringify(rows.map(row => JSON.stringify(row)).sort());
-  }
+  let before, storage, prompt, attempted = false, submitted = false, cancelAttempted = false, releaseError = false;
+  const {refresh, snapshot, inventory, matches} = readback(rt, {
+    files: () => files, storage: () => storage, parent: () => parent, until: waitFor,
+    guard() {
+      guard();
+      need(quiet(!submitted && !cancelAttempted ? prompt : null), 'An unrelated Studio overlay appeared');
+    },
+    releaseFailed: () => { releaseError = true; },
+  });
 
   async function serverPath() {
     guard();
@@ -142,15 +144,16 @@ async function createDirectoryInFiles(task, runtime, session, table) {
   }
 
   try {
-    before = contents();
-    const generation = store().loadCount;
-    need(Number.isSafeInteger(generation) && generation > 0, 'The Files load generation is unavailable');
+    guard();
     need(quiet(), 'Another Studio dialog, menu or loading mask is active');
     storage = await conn.Session.get_FileStorage();
+    await refresh();
+    before = await snapshot();
+    const generation = store().loadCount;
     const existing = await serverPath();
-    need(!existing.file && !existing.directory && !before.some(row => row[0] === name),
-      'The requested name is already in use');
-    need(quiet() && inventory(contents()) === inventory(before), 'The Files context changed before opening the prompt');
+    need(!existing.file && !existing.directory && !before.rows.has(path), 'The requested name is already in use');
+    need(task.mode === 'cancel' || before.remainingEntries > 0, 'The expected parent exceeds the inventory limit');
+    need(quiet() && inventory() === before.stamp, 'The Files context changed before opening the prompt');
     const create = control(root, prefix + ';btnCreateDirectory', 'Создать каталог');
     need(native(create).isDisabled?.() === false, 'Create Directory is unavailable');
     attempted = true;
@@ -169,9 +172,11 @@ async function createDirectoryInFiles(task, runtime, session, table) {
       && typeof cmp?.setValue === 'function', 'The directory name input is unavailable or contains a previous value');
     cmp.setValue(name);
 
+    const current = await snapshot();
     const latest = await serverPath();
     confirmOwner();
-    need(!latest.file && !latest.directory && inventory(contents()) === inventory(before),
+    need(!latest.file && !latest.directory && inventory() === before.stamp && current.stamp === before.stamp
+      && matches(before.rows, current.rows),
       'The destination or Files inventory changed before confirmation');
     need(field.value === name && cmp.isValid?.() === true, 'Studio did not accept the exact directory name');
     if (task.mode === 'cancel') {
@@ -180,9 +185,11 @@ async function createDirectoryInFiles(task, runtime, session, table) {
         guard();
         return quiet();
       });
-      const after = await serverPath();
-      need(!after.file && !after.directory && quiet() && inventory(contents()) === inventory(before),
-        'The unchanged server paths and parent inventory could not be confirmed after Cancel');
+      await refresh();
+      const after = await snapshot();
+      const target = await serverPath();
+      need(!target.file && !target.directory && quiet() && inventory() === after.stamp && after.stamp === before.stamp
+        && matches(before.rows, after.rows), 'The unchanged server paths and parent contents could not be confirmed after Cancel');
       return {verified: true, submitted: false};
     }
     const ok = control(prompt, 'msgbox;tlb;ok');
@@ -191,7 +198,6 @@ async function createDirectoryInFiles(task, runtime, session, table) {
     submitted = true;
     ok.click();
     await waitFor(() => {
-      const rows = contents({waiting: true});
       if (activePrompt() === prompt && quiet(prompt)) return null;
       if (!quiet()) {
         const {foreignDialogs, errorDialogs, menus} = classifyOverlays({prep});
@@ -199,20 +205,19 @@ async function createDirectoryInFiles(task, runtime, session, table) {
           && foreignDialogs.every(el => el.closest('.x-hidden-offsets')), 'Studio reported an unconfirmed creation');
         return null;
       }
-      if (!rows || !(store().loadCount > generation) || !rows.some(row => row[0] === name)) return null;
-      need(rows.some(row => row[0] === name && row[1] === 1)
-        && inventory(rows.filter(row => row[0] !== name)) === inventory(before),
-        'The settled Files inventory differs from the requested addition');
-      return true;
+      return store().loadCount > generation
+        && contents(true)?.some(({data}) => data.FilePath === path + '/' && data.Type === 1);
     });
-    const after = await serverPath();
-    const finalRows = contents();
-    need(quiet() && after.directory && !after.file && finalRows.some(row => row[0] === name && row[1] === 1)
-      && inventory(finalRows.filter(row => row[0] !== name)) === inventory(before),
-      'The exact created directory and its parent inventory could not be confirmed');
+    await refresh();
+    const after = await snapshot();
+    const target = await serverPath();
+    const added = after.rows.get(path);
+    after.rows.delete(path);
+    need(quiet() && inventory() === after.stamp && target.directory && !target.file && added?.type === 1
+      && matches(before.rows, after.rows), 'The exact created directory and its parent contents could not be confirmed');
     return {verified: true, submitted: true};
   } catch (error) {
-    let clean = !attempted;
+    let clean = !attempted && !releaseError;
     if (attempted) {
       try {
         if (!submitted && !cancelAttempted && prompt && activePrompt() === prompt && quiet(prompt)) {
@@ -220,9 +225,12 @@ async function createDirectoryInFiles(task, runtime, session, table) {
         }
         // Read back both paths even after an error. An absent path after a
         // submitted gesture is insufficient to rule out a delayed write.
+        await waitFor(() => quiet());
+        await refresh();
+        const final = await snapshot();
         await serverPath();
-        const finalRows = contents();
-        clean = !submitted && quiet() && inventory(finalRows) === inventory(before);
+        clean = !submitted && !releaseError && quiet() && inventory() === final.stamp
+          && final.stamp === before.stamp && matches(before.rows, final.rows);
       } catch {
         clean = false;
       }

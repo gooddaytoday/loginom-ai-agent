@@ -37,8 +37,8 @@ function fileChangeOp(kind, properties, description) {
     mutates_package: false,
     prepare(request, context) {
       const session = prepareStorageFiles(context);
-      const exact = path => {
-        const admitted = requireStorageDestination(path, session.binding.directories, 'inputs');
+      const exact = (path, directory = false) => {
+        const admitted = requireStorageDestination(path, session.binding.directories, 'inputs', {directory});
         if (/^\/(?:common|temp)(?:\/|$)/i.test(admitted) || admitted.split('/').some(part => part.startsWith('.'))
           || /[:*"<>|]/.test(admitted)) throw Error('Use an unambiguous personal inputs path');
         return admitted;
@@ -60,7 +60,7 @@ function fileChangeOp(kind, properties, description) {
         if (posix.extname(destination).toLowerCase() !== posix.extname(paths[0]).toLowerCase()
           || destination.toLowerCase() === paths[0].toLowerCase()) throw Error('Keep the file extension and use a distinct name');
       }
-      const directory = kind === 'move_file' || copy ? exact(request.directory) : parent;
+      const directory = kind === 'move_file' || copy ? exact(request.directory, true) : parent;
       if (kind === 'move_file' || copy) {
         if (directory.toLowerCase() === parent.toLowerCase()) throw Error('Use a distinct destination folder');
         destination = regular(directory + '/' + posix.basename(paths[0]));
@@ -257,6 +257,8 @@ async function changeFilesInBrowser(task, runtime, session, table, readback) {
       return {applied: false, clean, code: copy ? 'STORAGE_COPY_DESTINATION_EXISTS' : 'STORAGE_FILE_DESTINATION_EXISTS',
         reason: 'The destination name is already in use'};
     }
+    need(!crossFolder || destinationBefore.remainingEntries > 0 && source.size <= destinationBefore.remainingBytes,
+      'The expected destination exceeds the file verification budget');
     const current = await snapshot();
     const method = copy ? 'CopyFile' : 'MoveFile';
     need(typeof storage[method] === 'function' && await storage.DirectoryExists(directory) === true

@@ -1,5 +1,6 @@
 export function storageFilesTable(rt, main, parent, guardSession) {
   const {need, inside, native, readCompleteStoreRows} = rt;
+  const maxItems = 10_000;
   const card = main?.Items?.Workspace?.getActiveTab?.();
   const form = card?.Controller?.FController;
   const sender = form?.FFileSenderManager;
@@ -32,7 +33,6 @@ export function storageFilesTable(rt, main, parent, guardSession) {
   function contents(waiting = false) {
     const fileStore = store();
     if (waiting && fileStore.isLoading?.() === true) return null;
-    const maxItems = 10_000;
     const observed = readCompleteStoreRows(fileStore, {maxItems});
     const data = fileStore.getData?.();
     // Native FileStore exposes loadCount; it need not publish a complete flag.
@@ -67,5 +67,5 @@ export function storageFilesTable(rt, main, parent, guardSession) {
     });
   }
 
-  return {guard, root, prefix, view, store, contents};
+  return {guard, root, prefix, view, store, contents, maxItems};
 }
