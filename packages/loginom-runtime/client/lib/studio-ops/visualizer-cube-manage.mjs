@@ -71,14 +71,16 @@ const codes = [
   'CUBE_EXPORT_FAILED', 'CUBE_EXPORT_INTERRUPTED', 'CUBE_EXPORT_INVALID_SIGNATURE',
   'CUBE_EXPORT_FILE_NAME_INVALID', 'CUBE_EXPORT_FORMAT_INVALID', 'CUBE_EXPORT_DIRECTORY_INVALID',
   'CUBE_REPORT_GROUP_INVALID', 'CUBE_REPORT_GROUP_NOT_FOUND', 'CUBE_REPORT_GROUP_CONFLICT',
-  'CUBE_REPORT_NOT_FOUND', uncertain,
+  'CUBE_REPORT_NOT_FOUND', 'CUBE_REPORT_SHARED_AXES', uncertain,
 ];
 
 const inputSchema = shape({
   operation_id, ...identity, action:{enum:actions}, view_guid, view_guids:{...guids,minItems:1},
   name:{type:'string',minLength:1,maxLength:200}, format, file_name:{type:'string',pattern:cubeExportFilePattern},
   target_node_id:node_id, target_output_port:output_port,
-  transpose:{...bool,default:false}, max_rows, max_cols,
+  transpose:{...bool,default:false,description:'Swap the shared axes of the report and its source Cube.'},
+  preserve_source_axes:{...bool,description:'Set true if the source Cube axes must stay unchanged. Refuses transpose before any browser action.'},
+  max_rows, max_cols,
   group_path:groupPath, create_groups:{...bool,default:true}, return_to_scenario:{...bool,default:true},
 }, ['operation_id', ...Object.keys(identity), 'action']);
 
@@ -92,12 +94,14 @@ export const visualizerCubeManageOp={
       'card_paste(target_node_id,target_output_port).',
       'report_add, report_show, report_rename(name), report_delete, report_reload (group_path, up to 12 names).',
       'report_open opens the placed Cube report (group_path), returning axes and a bounded matrix (max_rows, max_cols).',
-      'Set transpose: true to swap the axes of the open report.',
+      'Before calling report_open with transpose: true, tell the user that Studio swaps the axes of both the report and its source Cube with the same view_guid.',
+      'After the warning, proceed with an explicitly requested transpose.',
+      'If the user asks to keep the source axes unchanged, refuse to transpose. preserve_source_axes: true rejects transpose: true with CUBE_REPORT_SHARED_AXES.',
       'create_groups and return_to_scenario default true. No Save.',
       'export(format=xlsx/html,file_name,25 MiB,artifacts/cube-exports).',
       codes.join(', '),
     ].join(' '),
-    inputSchema:{...inputSchema,description:'transpose, max_rows and max_cols apply to report_open. Refusals: '+codes.join(', ')},
+    inputSchema:{...inputSchema,description:'transpose, preserve_source_axes, max_rows and max_cols apply to report_open. Refusals: '+codes.join(', ')},
     annotations:{readOnlyHint:false,destructiveHint:true,idempotentHint:false,openWorldHint:false},
   },
   action:{action_key:actionKey,revision:'1',capability:actionKey,timeout_ms:75_000,
@@ -113,7 +117,8 @@ export const visualizerCubeManageOp={
       name:action.endsWith('_rename'),format:action==='export',file_name:action==='export',
       target_node_id:action==='card_paste',target_output_port:action==='card_paste',
       group_path:action.startsWith('report_'),create_groups:action==='report_add',
-      transpose:action==='report_open',max_rows:action==='report_open',max_cols:action==='report_open',
+      transpose:action==='report_open',preserve_source_axes:action==='report_open',
+      max_rows:action==='report_open',max_cols:action==='report_open',
       view_guids:multi,view_guid:!['cards_list','card_paste','card_delete_all'].includes(action),
     };
     for (const [field,applies] of Object.entries(allowed))
@@ -131,6 +136,8 @@ export const visualizerCubeManageOp={
       normalized.group_path??=[];
     }
     if (action==='report_open') {
+      if (request.transpose && request.preserve_source_axes)
+        throw Error('CUBE_REPORT_SHARED_AXES: Transposing the report also changes the source Cube axes.');
       normalized.transpose??=false;
       normalized.max_rows??=max_rows.default;
       normalized.max_cols??=max_cols.default;

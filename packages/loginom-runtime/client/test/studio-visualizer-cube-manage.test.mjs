@@ -305,26 +305,50 @@ test('nested report lifecycle works after intermediate placements are removed', 
   await f.refuse({action:'report_show', group_path}, 'CUBE_REPORT_NOT_FOUND');
 });
 
-test('report_open reads and transposes the placed Cube independently of its source', async t => {
+test('report_open refuses transpose when the source axes must be preserved', async t => {
+  const f = await fixture(t);
+  const group_path = ['Weekly'];
+  await f.success({action:'report_add', view_guid:first, group_path});
+  const request = {action:'report_open', view_guid:first, group_path};
+  const reportBefore = await f.success({...request, return_to_scenario:false});
+  const sourceBefore = structuredClone(f.sourceAxes);
+  const browserCalls = f.browserCalls();
+
+  await assert.rejects(f.run({...request, transpose:true, preserve_source_axes:true}), /CUBE_REPORT_SHARED_AXES/);
+  assert.equal(f.browserCalls(), browserCalls);
+  assert.equal(f.atReportView(), true);
+  assert.deepEqual(f.sourceAxes, sourceBefore);
+
+  const reportAfter = await f.success({...request, preserve_source_axes:true});
+  assert.deepEqual(reportAfter.axes, reportBefore.axes);
+  assert.deepEqual(reportAfter.matrix, reportBefore.matrix);
+});
+
+test('report_open reads and transposes the shared layout of the report and its source', async t => {
   const f = await fixture(t);
   const group_path = ['Cube smoke', 'Weekly'];
   await f.success({action:'report_add', view_guid:first, group_path});
   const request = {action:'report_open', view_guid:first, group_path, max_rows:1, max_cols:1};
   const opened = await f.success({...request, return_to_scenario:false});
   assert.equal(f.atReportView(), true);
-  assert.deepEqual(opened.axes, {rows:['Region'],columns:[],filters:['Year']});
+  assert.deepEqual(opened.axes, {rows:['Region'],columns:['Period'],filters:['Year']});
   assert.equal(opened.matrix.rows_total, 2);
   assert.equal(opened.matrix.rows_truncated, true);
   assert.equal(opened.matrix.rows[0].parts[0].caption, 'East');
   assert.equal(opened.matrix.cells[0][0].numeric_value, 80);
+  assert.deepEqual(f.sourceAxes, opened.axes);
   const transposed = await f.success({...request, transpose:true});
-  assert.deepEqual(transposed.axes, {rows:[],columns:['Region'],filters:['Year']});
+  assert.equal(transposed.view_guid, first);
+  assert.deepEqual(transposed.axes, {rows:['Period'],columns:['Region'],filters:['Year']});
   assert.equal(transposed.matrix.cols_total, 2);
   assert.equal(transposed.matrix.cols_truncated, true);
   assert.equal(transposed.matrix.columns[0].parts[0].caption, 'East');
   assert.equal(transposed.matrix.cells[0][0].numeric_value, 80);
-  assert.deepEqual(f.sourceAxes, {rows:['Region'],columns:[],filters:['Year']});
+  assert.deepEqual(f.sourceAxes, transposed.axes);
   assert.equal(f.atGraph(), true);
+  const reopened = await f.success(request);
+  assert.deepEqual(reopened.axes, transposed.axes);
+  assert.deepEqual(reopened.matrix, transposed.matrix);
 });
 
 test('report_reload refuses the disabled Studio command and closes its menu', async t => {
@@ -484,8 +508,8 @@ async function fixture(t,options={}) {
     async QueryInterface() { return null; }
   }
   class CubeView {}
-  const sourceAxes={rows:['Region'],columns:[],filters:['Year']};
-  const sourceRows=new Map([[first,{name:'Sales',port:0,node:'source'}]]);
+  const sourceRows=new Map([[first,{name:'Sales',port:0,node:'source',
+    axes:{rows:['Region'],columns:['Period'],filters:['Year']}}]]);
   if (options.otherCard) sourceRows.set(other,{name:'Sales',port:0,node:'source',chart:true});
   const clipboardBuffer=(ids,Cut)=>({Cut,Nodes:ids.map(id=>({
     id,
@@ -759,30 +783,33 @@ async function fixture(t,options={}) {
       }},
     ]);
   }
-  function openReportCube(group) {
+  function openReportCube(group,id) {
     reportRoot.remove();
     reportRoot=el(body,prefix+';ReportsView');
     const root=el(reportRoot,prefix+';ReportsView;CubeView');
     const viewer=Object.assign(new CubeView(),{FStatus:3,FView:dom(root)});
-    let axes={...sourceAxes};
+    const source=sourceRows.get(id);
     const collection=names=>({
       get_Count:()=>names.length,
       getItem:i=>({get_SourceName:()=>names[i]}),
     });
     function update() {
+      const {axes}=source;
       viewer.FCachedCubeView={RowsDimensions:collection(axes.rows),ColsDimensions:collection(axes.columns),
         FreeDimensions:collection(axes.filters)};
-      const regions=[[{Caption:'East'}],[{Caption:'West'}]], summary=[[{Caption:'Sales'}]];
+      const regions=[[{Caption:'East'}],[{Caption:'West'}]], periods=[[{Caption:'Q1'}]];
+      const regionsOnRows=axes.rows.includes('Region');
       viewer.FPivotGrid={
-        FRowHeadersRaw:axes.rows.length?regions:summary,
-        FColHeadersRaw:axes.columns.length?regions:summary,
-        FCellRawData:axes.rows.length?[[80],[32]]:[[80,32]],
+        FRowHeadersRaw:regionsOnRows?regions:periods,
+        FColHeadersRaw:regionsOnRows?periods:regions,
+        FCellRawData:regionsOnRows?[[80],[32]]:[[80,32]],
       };
       viewer.FStatus=4;
     }
     pendingStudioUpdates.push(update);
     el(root,root.getAttribute('data-tid')+';btnTranspose',()=>{
-      axes={...axes,rows:axes.columns,columns:axes.rows};
+      const {rows,columns,filters}=source.axes;
+      source.axes={rows:columns,columns:rows,filters};
       pendingStudioUpdates.push(update);
     });
     controller.Node.data.node=Object.assign(new ReportViewTreeNode(),{ParentNode:group});
@@ -803,7 +830,7 @@ async function fixture(t,options={}) {
     for (const id of group.entries) {
       const reportId='report-'+id;
       const card=el(reportRoot,reportsTid+';ReportAnalyticCard-'+seq,options=>{
-        if (options?.clickCount===2) openReportCube(group);
+        if (options?.clickCount===2) openReportCube(group,id);
       });
       const name=sourceRows.get(id).name;
       model.FReportCards[reportId]={
@@ -908,7 +935,8 @@ async function fixture(t,options={}) {
   };
   return {run,success,refuse,runtime,artifacts,browserCall:()=>interruptedCall,browserCalls:()=>browserCalls,downloads:()=>downloaded,
     downloadDeletes:()=>downloadDeletes,atGraph:()=>controller.FController===scenario,
-    sourceAxes,atReportView:()=>controller.FController instanceof ReportsView,
+    get sourceAxes() { return sourceRows.get(first).axes; },
+    atReportView:()=>controller.FController instanceof ReportsView,
     atViews:()=>controller.FController instanceof ViewsForm,hasOpenMenu:()=>menus.length>0,
     showActivationMask() {
       const mask=el(body,undefined,undefined,{className:'x-mask-msg'});
