@@ -1,4 +1,4 @@
-import {canvasNodeIds, canvasOperation} from './canvas-nodes-browser.mjs';
+import {canvasCommandState, canvasNodeIds, canvasOperation} from './canvas-nodes-browser.mjs';
 import {layoutInventory} from './canvas-nodes-layout.mjs';
 
 export const canvasNodesDeleteOp = canvasOperation({
@@ -9,19 +9,19 @@ export const canvasNodesDeleteOp = canvasOperation({
     if (!node_ids || node_ids.length < 2) throw Error('Supply at least two explicit selected user node IDs');
   },
   output:{deleted_node_ids:canvasNodeIds, removed_incident_link_ids:canvasNodeIds},
-  runner:runDelete, extras:[deleteSurface, layoutInventory],
+  runner:runDelete, extras:[deleteSurface, layoutInventory, canvasCommandState],
 });
 
-async function runDelete(page, task, runtime, poll, _evaluate, surface, receipt, readDelete, inventory) {
+async function runDelete(page, task, runtime, poll, _evaluate, surface, receipt, readDelete, inventory, commandState) {
   const {action, node_ids, ...ids} = task.parameters;
   const targets = new Set(node_ids);
   const read = step => page.evaluate(
-    `(${readDelete})((${runtime})(${JSON.stringify(task)}),${JSON.stringify({task, step})},${surface},${inventory})`,
+    `(${readDelete})((${runtime})(${JSON.stringify(task)}),${JSON.stringify({task, step})},${surface},${inventory},${commandState})`,
   );
   let clicked = false;
   try {
     const before = await read('start');
-    if (!before?.point) throw Error('The group deletion command is unavailable');
+    if (!before?.point && !before?.keyboard) throw Error('The group deletion command is unavailable');
     const [nodes, links, notes] = JSON.parse(before.graph.topology);
     const incident = ([, from, to]) => targets.has(from[0]) || targets.has(to[0]);
     const removed = links.filter(incident).map(([id]) => id);
@@ -32,8 +32,16 @@ async function runDelete(page, task, runtime, poll, _evaluate, surface, receipt,
       positions:before.graph.positions.filter(node => !targets.has(node.node_id)),
       topology:JSON.stringify([nodes.filter(([id]) => !targets.has(id)), links.filter(link => !incident(link)), notes]),
     } : before.graph;
-    clicked = true;
-    await page.mouse.click(before.point.x, before.point.y);
+    if (before.keyboard) {
+      const current = await read('start');
+      if (!current?.keyboard || JSON.stringify(current.graph) !== JSON.stringify(before.graph))
+        throw Error('The graph, selection or focus changed before Delete');
+      clicked = true;
+      await page.keyboard.press('Delete');
+    } else {
+      clicked = true;
+      await page.mouse.click(before.point.x, before.point.y);
+    }
     const confirmation = await poll(page, task.deadline, () => read('dialog'), {label:'exact group deletion confirmation'});
     if (JSON.stringify(confirmation.graph) !== JSON.stringify(before.graph))
       throw Error('The graph changed while opening the group confirmation');
@@ -59,7 +67,7 @@ async function runDelete(page, task, runtime, poll, _evaluate, surface, receipt,
   }
 }
 
-function deleteSurface(rt, {task, step}, surface, inventory) {
+function deleteSurface(rt, {task, step}, surface, inventory, commandState) {
   const {node_ids, action} = task.parameters;
   let dialog = null;
   let point = null;
@@ -92,6 +100,16 @@ function deleteSurface(rt, {task, step}, surface, inventory) {
     rt.need(selected && !graph.positions.some(node => node_ids.includes(node.node_id) && (node.locked || node.system)),
       'The requested selection must contain only the exact unlocked user nodes');
   }
-  if (step === 'start') point = state.point('btnRemoveSelected');
-  return {point, graph};
+  if (step !== 'start') return {point, graph};
+  point = state.point('btnRemoveSelected');
+  const {canvas, form} = state;
+  if (point || document.activeElement !== canvas) return {point, graph};
+  const base = form.getAttribute('data-tid');
+  const controls = form.querySelectorAll('[data-tid=' + JSON.stringify(base + ';btnRemoveSelected') + ']');
+  const hidden = rt.one([...controls], 'group deletion command');
+  const cmp = rt.native(hidden);
+  const keyboard = Boolean(cmp && !rt.visible(hidden) && hidden.matches('a.x-btn.x-toolbar-item') &&
+    commandState(hidden, cmp) === 'available' && hidden.getAttribute('data-qtip') === 'Удалить выбранное... (Delete)' &&
+    hidden.parentElement?.closest('[data-tid]')?.getAttribute('data-tid') === base + ';tlbModel');
+  return {keyboard, graph};
 }

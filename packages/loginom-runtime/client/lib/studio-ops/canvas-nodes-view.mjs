@@ -1,3 +1,4 @@
+import {inspectorPanel, inspectorRecords} from './canvas-nodes-inspector.mjs';
 import {studioObjectSchema} from './shared-browser.mjs';
 import {canvasNodeIds, canvasOperation} from './canvas-nodes-browser.mjs';
 
@@ -27,14 +28,14 @@ export const canvasNodesViewOp = canvasOperation({
       toolbar.map(name => [name, {enum:['available', 'disabled', 'unavailable']}]),
     )),
   },
-  runner:runView, extras:[viewSurface, toolbar, viewButtons],
+  runner:runView, extras:[viewSurface, toolbar, viewButtons, inspectorPanel, inspectorRecords],
 });
 
-async function runView(page, task, runtime, poll, _evaluate, canvasSurface, receipt, viewSurface, toolbar, viewButtons) {
+async function runView(page, task, runtime, poll, _evaluate, canvasSurface, receipt, viewSurface, toolbar, viewButtons, panelState, recordsFor) {
   const {action, node_ids, ...ids} = task.parameters;
   const finish = (status, rest) => receipt(task, {actionKey:task.key, status, ...rest});
   const read = (apply = false) => page.evaluate(
-    `(${viewSurface})((${runtime})(${JSON.stringify(task)}),${JSON.stringify({task, toolbar, viewButtons, apply})},${canvasSurface})`,
+    `(${viewSurface})((${runtime})(${JSON.stringify(task)}),${JSON.stringify({task, toolbar, viewButtons, apply})},${canvasSurface},${panelState},${recordsFor})`,
   );
   const toggleInspector = action === 'show_inspector' || action === 'hide_inspector';
   let clicked = false;
@@ -70,7 +71,18 @@ async function runView(page, task, runtime, poll, _evaluate, canvasSurface, rece
         }, {label:'requested scenario view'});
       }
     }
-    const {point, canSelect, inspector, ...output} = state;
+    if ((action === 'show_inspector' || action === 'inspect') && state.inspectorPending) {
+      const [nodeId] = state.selected_node_ids;
+      state = await poll(page, task.deadline, async () => {
+        const next = await read();
+        if (!next) return null;
+        if (!next.selection_known || next.selected_node_ids.length !== 1 || next.selected_node_ids[0] !== nodeId ||
+          !next.inspectorOpen)
+          throw Error('The active inspector or selected node changed');
+        return next.inspector === 'node_selected' || next.inspector === 'node_locked' ? next : null;
+      }, {label:'the selected node’s property tree'});
+    }
+    const {point, canSelect, inspector, inspectorOpen, inspectorPending, ...output} = state;
     return finish('SUCCEEDED', {effectPossible:clicked, output:{...ids, ...output, inspector:inspector ?? 'selection_unknown'}});
   } catch (error) {
     return finish(clicked ? 'AMBIGUOUS' : 'NOT_APPLIED', {
@@ -81,7 +93,7 @@ async function runView(page, task, runtime, poll, _evaluate, canvasSurface, rece
   }
 }
 
-function viewSurface(runtime, {task, toolbar, viewButtons, apply}, surface) {
+function viewSurface(runtime, {task, toolbar, viewButtons, apply}, surface, panelState, recordsFor) {
   const state = surface(runtime, task);
   if (!state) return null;
   const {view, readOnly, control, point, graph, model, canvas} = state;
@@ -120,27 +132,18 @@ function viewSurface(runtime, {task, toolbar, viewButtons, apply}, surface) {
   }));
   const known = Boolean(graphSelection && selected.length === cells.length);
   const ownNode = known && selected.length === 1 ? byCell.get(cells[0]) : null;
-  const toggle = runtime.native(control('btnTogglePropInspector'));
-  const panel = control('PropertyInspector');
-  const owner = model.FPropertyInspector;
-  const ownedPanel = owner?.FView?.el?.dom;
+  const panel = panelState(runtime, state);
   let inspector = null;
-  if ((!toggle || toggle.pressed === false) && !panel && !runtime.visible(ownedPanel)) {
+  if (panel?.open === false) {
     inspector = 'closed';
-  } else if (toggle?.pressed === true && panel && panel === ownedPanel) {
-    const tree = control('PropertyInspector;trpInspector');
-    const stub = control('PropertyInspector;cntStubView');
-    const label = control('PropertyInspector;lblStubView');
-    const treeVisible = Boolean(panel.contains(tree) && runtime.native(tree));
-    const stubVisible = Boolean(panel.contains(stub) && stub.contains(label) && runtime.native(stub) && runtime.native(label));
-    if (treeVisible !== stubVisible) {
-      inspector = !known ? 'selection_unknown' : !ownNode ? 'no_selected_node' :
-        ownNode.FLocked === true || ownNode.FRunning === true ? 'node_locked' :
-        treeVisible && ownNode.data && owner.FModelNode === ownNode.data ? 'node_selected' : 'selection_unknown';
-    }
+  } else if (panel?.open && Boolean(panel.tree) !== panel.stub) {
+    inspector = !known ? 'selection_unknown' : !ownNode ? 'no_selected_node' :
+      ownNode.FLocked === true || ownNode.FRunning === true ? 'node_locked' :
+      recordsFor(panel, ownNode) ? 'node_selected' : 'selection_unknown';
   }
+  const inspectorPending = Boolean(ownNode && inspector === 'selection_unknown' && (panel.stub || action === 'show_inspector'));
   return {
-    view, read_only:readOnly, commands, selected_node_ids:selected, inspector,
+    view, read_only:readOnly, commands, selected_node_ids:selected, inspector, inspectorOpen:panel?.open === true, inspectorPending,
     selection_known:known, node_revealed:nodeRevealed, canSelect:Boolean(canSelect),
     point:Object.hasOwn(viewButtons, action) ? point(viewButtons[action]) : null,
   };

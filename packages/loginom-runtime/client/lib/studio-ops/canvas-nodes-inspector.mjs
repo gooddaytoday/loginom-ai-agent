@@ -16,14 +16,14 @@ export const canvasNodesInspectorOp = canvasOperation({
       property:{type:'string'}, value:{type:['string', 'null']}, depth:{type:'integer', minimum:0},
     })},
   },
-  runner:runInspector, extras:[readInspector],
+  runner:runInspector, extras:[readInspector, inspectorPanel, inspectorRecords],
 });
 
-async function runInspector(page, task, runtime, poll, _evaluate, surface, receipt, readInspector) {
+async function runInspector(page, task, runtime, poll, _evaluate, surface, receipt, readInspector, panelState, recordsFor) {
   const {action, branch, ...ids} = task.parameters;
   const read = apply => page.evaluate(
     '(' + readInspector + ')((' + runtime + ')(' + JSON.stringify(task) + '),' +
-      JSON.stringify({task, apply}) + ',' + surface + ')',
+      JSON.stringify({task, apply}) + ',' + surface + ',' + panelState + ',' + recordsFor + ')',
   );
   let effect = false;
   try {
@@ -46,7 +46,7 @@ async function runInspector(page, task, runtime, poll, _evaluate, surface, recei
   }
 }
 
-function readInspector(rt, {task, apply}, surface) {
+function readInspector(rt, {task, apply}, surface, panelState, recordsFor) {
   const state = surface(rt, task);
   if (!state) return null;
   rt.need(state.view === 'graph', 'Select one node in the prepared graph');
@@ -55,16 +55,11 @@ function readInspector(rt, {task, apply}, surface) {
   const node = rt.one((nodes ?? []).filter(node => node.FGuid === task.parameters.node_id), 'inspector node');
   const cells = graph.getSelectionCells();
   rt.need(node?.data && cells.length === 1 && cells[0] === node.FCell, 'The requested node is not the sole selection');
-  const element = control('PropertyInspector;trpInspector');
-  const tree = rt.native(element);
-  rt.need(tree, 'Open the property inspector first');
-  const store = tree.getStore?.();
-  if (node.FLocked === true || node.FRunning === true || element.closest('.x-masked') ||
-    model.FPropertyInspector?.FModelNode !== node.data || store?.isLoading?.() !== false) return null;
-  const root = tree.getRootNode?.() ?? store.getRoot?.();
-  const records = store.getRange?.();
-  if (!root || typeof node.FLabel?.FRawValue !== 'string' || root.data?.text !== node.FLabel.FRawValue ||
-    !Array.isArray(records) || !records.includes(root) || records.length !== store.getCount?.()) return null;
+  const panel = panelState(rt, state);
+  rt.need(panel?.open && (panel.tree || panel.stub), 'Open the property inspector in the active form first');
+  const ready = recordsFor(panel, node);
+  if (!ready) return null;
+  const {root, records} = ready;
 
   const prefix = 'PropertyInspector;trpInspector;headercontainer;';
   const columns = ['text', 'DisplayValue'].map(name => rt.text(control(prefix + name)));
@@ -97,4 +92,31 @@ function readInspector(rt, {task, apply}, surface) {
     return {property:text, value:DisplayValue == null ? null : String(DisplayValue), depth};
   });
   return {columns, rows, expanded};
+}
+
+export function inspectorPanel(rt, {control, model}) {
+  const toggle = rt.native(control('btnTogglePropInspector'));
+  const panel = control('PropertyInspector');
+  const owner = model.FPropertyInspector;
+  const ownedPanel = owner?.FView?.el?.dom;
+  if ((!toggle || toggle.pressed === false) && !panel && !rt.visible(ownedPanel)) return {open:false};
+  if (toggle?.pressed !== true || !panel || panel !== ownedPanel) return null;
+  const element = control('PropertyInspector;trpInspector');
+  const stub = control('PropertyInspector;cntStubView');
+  const label = control('PropertyInspector;lblStubView');
+  const tree = panel.contains(element) ? rt.native(element) : null;
+  const stubVisible = Boolean(panel.contains(stub) && stub.contains(label) && rt.native(stub) && rt.native(label));
+  return {open:true, tree, stub:stubVisible, owner, element};
+}
+
+export function inspectorRecords({tree, stub, element, owner}, node) {
+  if (!tree || stub || node.FLocked === true || node.FRunning === true || element.closest('.x-masked') ||
+    !node.data || owner.FModelNode !== node.data) return null;
+  const store = tree.getStore?.();
+  if (store?.isLoading?.() !== false) return null;
+  const root = tree.getRootNode?.() ?? store.getRoot?.();
+  const records = store.getRange?.();
+  if (!root || typeof node.FLabel?.FRawValue !== 'string' || root.data?.text !== node.FLabel.FRawValue ||
+    !Array.isArray(records) || !records.includes(root) || records.length !== store.getCount?.()) return null;
+  return {root, records};
 }

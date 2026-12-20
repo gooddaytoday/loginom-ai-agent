@@ -69,6 +69,31 @@ export function canvasSurface(runtime, task, {allowMenus = false, allowEditor = 
   return {model, form, graph, canvas, list, view, readOnly:pkg.ReadOnly !== false, control, point, overlays};
 }
 
+export function canvasNodeBody(rt, {graph, canvas}, node, shape) {
+  if (!node.FCell || !rt.visible(shape) || !canvas.contains(shape)) return null;
+  const tid = shape.getAttribute('data-tid');
+  const vertex = tid?.includes(';Graph;') ? rt.inside(canvas, tid + ';Vertex') : null;
+  const cell = node.FCell;
+  const frame = canvas.getBoundingClientRect();
+  const body = shape.getBoundingClientRect();
+  const samples = [0.5, 0.1, 0.9, 0.25, 0.75];
+  const points = samples.flatMap(dx => samples.map(dy => ({
+    x:body.x + body.width * dx, y:body.y + body.height * dy,
+  })));
+  const hits = ({x, y}) => {
+    const hit = document.elementFromPoint(x, y);
+    if (!hit || !canvas.contains(hit)) return false;
+    const native = graph.getCellAt?.(x - frame.x + canvas.scrollLeft, y - frame.y + canvas.scrollTop);
+    if (native === cell && shape.contains(hit) && hit.closest('[data-tid]')?.getAttribute('data-tid') ===
+      shape.closest('[data-tid]')?.getAttribute('data-tid')) return true;
+    // Studio renders the Vertex overlay beside the shape, with its own native child cell.
+    return Boolean(hit === vertex && vertex.matches('rect') && native?.parent === cell &&
+      native !== node.FLabel?.FCell && native !== node.FOrderInputPort?.FCell && native !== node.FOrderOutputPort?.FCell &&
+      !node.FPorts?.some(group => group.FCollection.some(port => port.FCell === native)));
+  };
+  return {points, hits};
+}
+
 export function canvasCommandState(element, cmp) {
   if (!element) return 'unavailable';
   const disabled = element.disabled || cmp?.isDisabled?.() || cmp?.disabled || element.closest(

@@ -86,23 +86,39 @@ function inspectPort(rt, {task, phase}, surface, inventory) {
   const owned = native => native.FType === direction && native.FSubType !== 10 &&
     native.parent === node && native.FCell?.parent === node.FCell;
   let bound = drawing && rt.one(peers.filter(native => owned(native) && shape(native.FCell) === drawing), 'observed port');
-  if (!editing) {
-    const {prepare} = rt.requireSession({writable:false});
-    const identities = prepare.nodeTargetPortIdentities;
-    const recorded = rt.one(peers.filter(native => identities?.get(native)?.tid === portTid), 'prepared port');
-    if (recorded) {
-      const saved = identities.get(recorded);
-      const current = shape(recorded.FCell);
-      rt.need(owned(recorded) && saved.graph === graph && saved.node === node && saved.cell === recorded.FCell &&
-        saved.guid === recorded.FGuid && saved.data === recorded.data && saved.nodeTid === tid &&
-        saved.type === direction && saved.subtype === recorded.FSubType &&
-        rt.visible(current) && canvas.contains(current) &&
-        (drawing ? drawing === current && bound === recorded : current.getAttribute('data-tid') === null),
-        'The prepared port identity changed');
-      bound = recorded;
-    }
+  const {prepare} = rt.requireSession({writable:editing});
+  const identities = prepare.nodeTargetPortIdentities;
+  const recorded = rt.one(peers.filter(native => identities?.get(native)?.tid === portTid), 'prepared port');
+  const original = editing && phase !== 'start' ? prepare.canvasNodePortLabel : null;
+  if (editing && phase !== 'start') {
+    rt.need(original?.operationId === task.operationId && original.nodeData === node.data &&
+      original.tid === portTid && peers.includes(original.port), 'The original port binding changed');
   }
+  const matches = (saved, native) => owned(native) && saved.graph === graph && saved.node === node &&
+    saved.cell === native.FCell && saved.guid === native.FGuid && saved.data === native.data &&
+    saved.nodeTid === tid && saved.type === native.FType && saved.subtype === native.FSubType;
+  if (recorded) {
+    rt.need(matches(identities.get(recorded), recorded) && (!drawing || bound === recorded),
+      'The prepared port identity changed');
+  }
+  if (original) {
+    rt.need(matches(original, original.port) && (!drawing || bound === original.port) &&
+      (!recorded || recorded === original.port), 'The original port binding changed');
+  }
+  bound = original?.port ?? recorded ?? bound;
   rt.need(bound?.data && bound.FGuid && typeof bound.FDisplayName === 'string', 'The port label is unavailable');
+  const current = shape(bound.FCell);
+  rt.need(rt.visible(current) && canvas.contains(current) &&
+    (drawing ? drawing === current : current.getAttribute('data-tid') === null),
+    'The exact port drawing is unavailable');
+  if (editing || !drawing) {
+    rt.need(peers.filter(port => port.FCell === bound.FCell || port.FGuid === bound.FGuid ||
+      shape(port.FCell) === current).length === 1, 'The port drawing is ambiguous');
+    const box = canvas.getBoundingClientRect();
+    const rect = current.getBoundingClientRect();
+    rt.need(graph.getCellAt?.(rect.x - box.x + canvas.scrollLeft + rect.width / 2,
+      rect.y - box.y + canvas.scrollTop + rect.height / 2) === bound.FCell, 'The exact port is not reachable');
+  }
   const connected = links.flatMap(link => {
     const from = link.FSourcePort;
     const to = link.FTargetPort;
@@ -117,8 +133,18 @@ function inspectPort(rt, {task, phase}, surface, inventory) {
   if (!editing) return {output};
   rt.need(!node.FRunning && !node.FLocked, 'The port owner is locked');
   const stamp = JSON.stringify(inventory(rt, model.FDiagram, null));
-  if (phase === 'start') return {output, stamp, point:rt.hitPoint(drawing)};
-  if (phase === 'settled') return {output, stamp};
+  if (phase === 'start') {
+    const point = rt.hitPoint(current);
+    if (point) prepare.canvasNodePortLabel = {
+      operationId:task.operationId, graph, node, nodeData:node.data, nodeTid:tid, port:bound, tid:portTid,
+      cell:bound.FCell, guid:bound.FGuid, data:bound.data, type:bound.FType, subtype:bound.FSubType,
+    };
+    return {output, stamp, point};
+  }
+  if (phase === 'settled') {
+    delete prepare.canvasNodePortLabel;
+    return {output, stamp};
+  }
   const cells = graph.getSelectionCells();
   rt.need(cells.length === 1 && cells[0] === bound.FCell, 'The selected port changed');
   if (phase === 'selected') return {output, stamp};

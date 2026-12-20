@@ -188,8 +188,8 @@ test('SCNC-11/12 replaces graph selection and returns command availability from 
   assert.equal(clear.output.commands.btnSetup, 'disabled');
 });
 
-function inspectorFixture() {
-  const studio = graphFixture();
+function inspectorFixture(options) {
+  const studio = graphFixture(options);
   const {control, handlers, form, addElement, base, components, controller} = studio;
   const model = controller.FController;
   const tid = base + ';PropertyInspector';
@@ -258,7 +258,7 @@ test('SCNC-18 confirms the inspector panel after the toggle changes and keeps re
 });
 
 test('SCNC-19 reads inspector state across a change of selected node', async () => {
-  const {run, model, tree, stub, label, showStub, toggle, a, b} = inspectorFixture();
+  const {run, model, tree, stub, label, showStub, toggle, a, b, components} = inspectorFixture();
   a.data = {};
   b.data = {};
   toggle.pressed = true;
@@ -266,6 +266,10 @@ test('SCNC-19 reads inspector state across a change of selected node', async () 
   stub.style.display = label.style.display = 'none';
   tree.style.display = '';
   model.FDiagram.SelectItems([a], []);
+  const root = {data:{text:'a'}};
+  components.get(tree.id).getStore = () => ({
+    getRoot:() => root, isLoading:() => false, getRange:() => [root], getCount:() => 1,
+  });
   model.FPropertyInspector.FModelNode = a.data;
   const inspect = async (id, inspector, selected) => {
     const result = await run('view', {action:'inspect'}, 'inspector-' + id);
@@ -276,6 +280,7 @@ test('SCNC-19 reads inspector state across a change of selected node', async () 
   await inspect('first-node', 'node_selected', ['a']);
   model.FDiagram.SelectItems([b], []);
   await inspect('stale-tree', 'selection_unknown', ['b']);
+  root.data.text = 'b';
   model.FPropertyInspector.FModelNode = b.data;
   await inspect('second-node', 'node_selected', ['b']);
   b.FLocked = true;
@@ -283,6 +288,72 @@ test('SCNC-19 reads inspector state across a change of selected node', async () 
   await inspect('locked-node', 'node_locked', ['b']);
   model.FDiagram.SelectItems([], []);
   await inspect('empty-selection', 'no_selected_node', []);
+});
+
+test('SCNC-19 waits for the selected node’s property tree after the owned placeholder', async t => {
+  for (const [tool, action] of [['view', 'show_inspector'], ['view', 'inspect'], ['inspector', 'read']]) {
+    await t.test(action, async () => {
+      const {run, a, b, model, tree, stub, label, showStub, toggle, page, clicks, components, addElement} =
+        inspectorFixture();
+      a.data = {};
+      b.data = {};
+      model.FDiagram.SelectItems([a], []);
+      model.FPropertyInspector.FModelNode = b.data;
+      if (action !== 'show_inspector') {
+        toggle.pressed = true;
+        showStub();
+      }
+      const root = {data:{text:'b'}};
+      const tid = tree.getAttribute('data-tid');
+      Object.assign(components.get(tree.id), {getStore:() => ({
+        getRoot:() => root, isLoading:() => false, getRange:() => [root], getCount:() => 1,
+      })});
+      addElement(tree, 'div', {tid:tid + ';headercontainer;text', text:'Свойство'});
+      addElement(tree, 'div', {tid:tid + ';headercontainer;DisplayValue', text:'Значение'});
+      let polls = 0;
+      page.waitForTimeout = async () => {
+        if (++polls === 1) {
+          tree.style.display = '';
+          stub.style.display = label.style.display = 'none';
+          model.FPropertyInspector.FModelNode = a.data;
+        }
+        if (polls === 2) root.data.text = 'a';
+        assert.ok(polls <= 2);
+      };
+      const result = await run(tool, tool === 'view' ? {action} : {action, node_id:'a'});
+      assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+      assert.equal(polls, 2);
+      if (tool === 'view') assert.equal(result.output.inspector, 'node_selected');
+      else assert.deepEqual(result.output.rows, [{property:'a', value:null, depth:0}]);
+      assert.equal(clicks.length, action === 'show_inspector' ? 1 : 0);
+    });
+  }
+});
+
+test('SCNC-19 refuses a closed or foreign inspector and stops waiting when selection changes', async t => {
+  for (const mode of ['closed', 'foreign', 'changed selection']) {
+    await t.test(mode, async () => {
+      const {run, a, b, model, showStub, toggle, document, addElement, page, clicks} = inspectorFixture();
+      a.data = {};
+      model.FDiagram.SelectItems([a], []);
+      if (mode !== 'closed') {
+        showStub();
+        toggle.pressed = true;
+      }
+      if (mode === 'foreign') model.FPropertyInspector.FView = {el:{dom:addElement(document.body, 'div')}};
+      let polls = 0;
+      page.waitForTimeout = async () => {
+        polls += 1;
+        model.FDiagram.SelectItems([b], []);
+        assert.equal(mode, 'changed selection');
+        assert.equal(polls, 1);
+      };
+      const result = await run('inspector', {action:'read', node_id:'a'});
+      assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+      assert.equal(polls, mode === 'changed selection' ? 1 : 0);
+      assert.deepEqual(clicks, []);
+    });
+  }
 });
 
 test('SCNC-18 refuses a visible inspector that belongs to a different form before any toggle', async () => {
@@ -337,6 +408,84 @@ test('SCNC-27 filters the standard component palette and can restore visible row
   const cleared = await run('palette', {action:'clear'}, 'clear-palette');
   assert.equal(cleared.status, 'SUCCEEDED', JSON.stringify(cleared));
   assert.deepEqual(cleared.output.visible_components, ['Калькулятор', 'Сортировка']);
+});
+
+function vertexFixture(hitMode = 'vertex') {
+  const studio = graphFixture();
+  const {a, b, controller, graph, canvas, document, addElement} = studio;
+  controller.FController.FDiagram.SelectItems([a], []);
+  canvas.rect = {x:324, y:100, width:1110, height:794};
+  Object.assign(a.FCell.geometry, {x:512, y:112, width:56, height:76});
+  const tid = 'MF;TF-1;Graph;a';
+  const shape = addElement(canvas, 'g', {tid});
+  shape.rect = {x:836, y:212, width:56, height:76};
+  addElement(shape, 'rect', {tid}).rect = shape.rect;
+  const vertex = addElement(canvas, 'rect', {tid:tid + ';Vertex'});
+  vertex.rect = {x:838.5, y:214.5, width:52, height:72};
+  const vertexCell = {parent:hitMode === 'foreign vertex' ? b.FCell : a.FCell};
+  if (hitMode === 'port cell') a.FPorts = [{FCollection:[{FCell:vertexCell}]}];
+  if (hitMode === 'label cell') a.FLabel.FCell = vertexCell;
+  if (hitMode === 'duplicate vertex') addElement(canvas, 'rect', {tid:tid + ';Vertex'}).rect = vertex.rect;
+  const controls = addElement(canvas, 'rect', {tid:tid + ';NodesControls'});
+  controls.rect = hitMode === 'controls only' ? shape.rect : {x:838.5, y:224.5, width:52, height:52};
+  for (const [name, x, y] of [['Launch',838,224], ['Setting',866,224], ['Visualizers',838,252], ['Actions',866,252]])
+    addElement(canvas, 'image', {tid:tid + ';' + name}).rect = {x, y, width:24, height:24};
+  graph.view = {scale:1, getState:cell => cell === a.FCell ? {shape:{node:shape}} : null};
+  graph.getCellAt = (x, y) => {
+    const hit = document.elementFromPoint(x + canvas.rect.x, y + canvas.rect.y);
+    if (hit === vertex) return vertexCell;
+    if (hit === controls) return {parent:a.FCell};
+    return b.FCell;
+  };
+  return {...studio, vertex, tid};
+}
+
+test('SCNC-36 drags from the exposed Vertex when Studio controls cover the node body', async t => {
+  for (const mode of ['vertex', 'foreign vertex', 'controls only', 'port cell', 'label cell', 'duplicate vertex']) {
+    await t.test(mode, async () => {
+      const {run, a, graph, document, page, vertex} = vertexFixture(mode);
+      let pointer, pressedAt;
+      let presses = 0, releases = 0;
+      page.mouse.move = async (x, y) => { pointer = {x, y}; };
+      page.mouse.down = async () => {
+        presses += 1;
+        pressedAt = pointer;
+        assert.equal(document.elementFromPoint(pointer.x, pointer.y), vertex);
+        assert.equal(graph.getSelectionCells()[0], a.FCell);
+        assert.deepEqual(pointer, {x:864, y:219.6});
+      };
+      page.mouse.up = async () => {
+        releases += 1;
+        a.FCell.geometry.x += pointer.x - pressedAt.x;
+        a.FCell.geometry.y += pointer.y - pressedAt.y;
+      };
+      const result = await run('layout', {action:'move_node', node_ids:['a'], x:525, y:131});
+      const succeeds = mode === 'vertex';
+      assert.equal(result.status, succeeds ? 'SUCCEEDED' : 'NOT_APPLIED', JSON.stringify(result));
+      assert.equal(presses, succeeds ? 1 : 0);
+      assert.equal(releases, presses);
+      assert.equal(a.FCell.geometry.x, succeeds ? 528 : 512);
+      assert.equal(a.FCell.geometry.y, succeeds ? 128 : 112);
+    });
+  }
+});
+
+test('SCNC-17 opens only the owned context menu from a confirmed Vertex outside NodesControls', async () => {
+  const {run, controller, document, addElement, handlers, page, clicks, vertex, tid} = vertexFixture();
+  const menu = addElement(document.body, 'div', {className:'x-menu'});
+  menu.style.display = 'none';
+  controller.FController.FNodeContextMenu = {el:{dom:menu}};
+  handlers.set(vertex, ({button}) => {
+    assert.equal(button, 'right');
+    menu.style.display = '';
+  });
+  page.keyboard = {press:async key => {
+    assert.equal(key, 'Escape');
+    menu.style.display = 'none';
+  }};
+  const result = await run('commands', {action:'inspect', node_id:'a'});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(clicks, [tid + ';Vertex']);
 });
 
 test('SCNC-36 releases the mouse once after pressing and verifies successful drags', async t => {
@@ -571,22 +720,23 @@ test('SCNC-37 aligns horizontal centers with different node heights and keeps co
 });
 
 test('SCNC-22/24 waits for the selected node to own the inspector and returns its rows and columns', async () => {
-  const {run, a, b, controller, form, addElement, base, page} = graphFixture({readOnly:true});
-  const model = controller.FController;
+  const {run, a, b, model, tree, stub, label, showStub, toggle, addElement, components, page} = inspectorFixture({readOnly:true});
+  toggle.pressed = true;
+  showStub();
+  stub.style.display = label.style.display = 'none';
+  tree.style.display = '';
   a.data = {};
   b.data = {};
   model.FDiagram.SelectItems([b], []);
-  model.FPropertyInspector = {FModelNode:a.data};
+  model.FPropertyInspector.FModelNode = a.data;
   const root = {data:{text:'a', node:{}}};
   const locale = {data:{text:'Локаль', DisplayValue:'Russian (Russia)'}, parentNode:root};
   let loading = true;
   const store = {
     isLoading:() => loading, getRange:() => [root, locale], getCount:() => 2,
   };
-  const tid = base + ';PropertyInspector;trpInspector';
-  const tree = addElement(form, 'div', {tid, ext:{
-    getStore:() => store, getRootNode:() => root,
-  }});
+  const tid = tree.getAttribute('data-tid');
+  Object.assign(components.get(tree.id), {getStore:() => store, getRootNode:() => root});
   addElement(tree, 'div', {tid:tid + ';headercontainer;text', text:'Свойство'});
   addElement(tree, 'div', {tid:tid + ';headercontainer;DisplayValue', text:'Значение'});
   let polls = 0;
@@ -607,12 +757,34 @@ test('SCNC-22/24 waits for the selected node to own the inspector and returns it
   ]);
 });
 
-for (const action of ['cancel', 'delete']) {
-  test('SCNC-69/70 handles the exact group confirmation for ' + action, async () => {
-    const {run, a, b, controller, graph, control, document, addElement, handlers, clicks, base, links} = graphFixture();
+for (const [action, source] of [
+  ['cancel', 'toolbar'], ['delete', 'toolbar'], ['cancel', 'keyboard'], ['cancel', 'foreign focus'],
+  ['cancel', 'disabled keyboard command'], ['cancel', 'selection changed before Delete'],
+]) {
+  test('SCNC-69/70 handles the exact group confirmation for ' + action + ' via ' + source, async () => {
+    const {run, a, b, controller, graph, control, document, addElement, handlers, clicks, base, links, canvas, form, page} = graphFixture();
     const c = controller.FController.FDiagram.FNodes.FCollection[2];
     controller.FController.FDiagram.SelectItems([a, c]);
-    const button = control('btnRemoveSelected');
+    const button = source === 'toolbar' ? control('btnRemoveSelected') : addElement(
+      addElement(form, 'div', {tid:base + ';tlbModel'}), 'a', {
+        tid:base + ';btnRemoveSelected', className:'x-btn x-toolbar-item',
+        attrs:{'data-qtip':'Удалить выбранное... (Delete)'}, ext:{disabled:source === 'disabled keyboard command'},
+      },
+    );
+    let keys = 0;
+    if (source !== 'toolbar') {
+      button.style.display = 'none';
+      document.activeElement = source === 'foreign focus' ? addElement(form, 'input') : canvas;
+      if (source === 'selection changed before Delete') {
+        let reads = 0;
+        graph.getSelectionCells = () => ++reads === 1 ? [a.FCell, c.FCell] : [b.FCell, c.FCell];
+      }
+      page.keyboard = {press:async key => {
+        assert.equal(key, 'Delete');
+        keys += 1;
+        handlers.get(button)();
+      }};
+    }
     const dialog = addElement(document.body, 'div', {className:'x-message-box', ext:{getTitle:() => 'Loginom 7.4.2'}});
     dialog.style.display = 'none';
     addElement(dialog, 'div', {tid:'msgbox;cnt;cnt', text:'Удалить выделенные объекты?\n• Узлы: 2'});
@@ -631,11 +803,22 @@ for (const action of ['cancel', 'delete']) {
     });
     handlers.set(no, () => dialog.remove());
     const result = await run('delete_selection', {action, node_ids:['a', 'c']});
+    if (source !== 'toolbar' && source !== 'keyboard') {
+      assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+      assert.equal(result.effect_possible, false);
+      assert.equal(keys, 0);
+      assert.deepEqual(clicks, []);
+      return;
+    }
     assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
     const deleting = action === 'delete';
     assert.deepEqual(result.output.deleted_node_ids, deleting ? ['a', 'c'] : []);
     assert.deepEqual(result.output.removed_incident_link_ids, deleting ? ['ab'] : []);
-    assert.deepEqual(clicks, [base + ';btnRemoveSelected', deleting ? 'msgbox;tlb;yes' : 'msgbox;tlb;no']);
+    assert.equal(keys, source === 'keyboard' ? 1 : 0);
+    assert.deepEqual(clicks, [
+      ...(source === 'toolbar' ? [base + ';btnRemoveSelected'] : []),
+      deleting ? 'msgbox;tlb;yes' : 'msgbox;tlb;no',
+    ]);
     assert.deepEqual(graph.getSelectionCells(), deleting ? [] : [a.FCell, c.FCell]);
     if (!deleting) assert.equal(links[0].FTargetPort.parent, b);
   });
@@ -757,7 +940,10 @@ test('SCNC-54/55 inspects a redrawn port only through its exact prepared identit
         prepReceipt.nodeTargetPortIdentities = identities;
       }
       original.remove();
+      canvas.rect = {x:300, y:100, width:800, height:600};
       const redrawn = addElement(canvas, 'g', {tid:mode === 'different TID' ? nodeTid + ';Output_Data-1' : null});
+      redrawn.rect = {x:700, y:210, width:30, height:20};
+      graph.getCellAt = (x, y) => x === 415 && y === 120 ? port.FCell : null;
       const claimed = mode === 'claimed TID' ? addElement(canvas, 'g', {tid}) : null;
       const impostor = {...port, FGuid:'other', FCell:{parent:a.FCell}};
       if (claimed) a.FPorts[0].FCollection.push(impostor);
@@ -771,8 +957,6 @@ test('SCNC-54/55 inspects a redrawn port only through its exact prepared identit
       if (mode === 'redrawn') {
         assert.equal(result.output.port_id, port.FGuid);
         assert.equal(result.output.label, 'Продажи');
-        const cancel = await run('port_label', {action:'cancel', node_id:'a', port:'Output_Data-0'});
-        assert.equal(cancel.status, 'NOT_APPLIED', JSON.stringify(cancel));
       }
       assert.deepEqual(clicks, []);
     });
@@ -942,6 +1126,7 @@ test('SCNC-17 reports a disabled scheduler entry without executing it', async ()
   const drawing = addElement(canvas, 'g', {tid:base + ';Graph;a'});
   drawing.rect = {x:700, y:150, width:64, height:50};
   graph.view = {getState:cell => cell === a.FCell ? {shape:{node:drawing}} : null};
+  graph.getCellAt = () => a.FCell;
   const info = addElement(drawing, 'g', {tid:base + ';Graph;a;Info'});
   info.rect = {x:770, y:150, width:16, height:16};
   const overlappingNode = addElement(canvas, 'g', {tid:base + ';Graph;c'});
@@ -969,11 +1154,14 @@ test('SCNC-17 reports a disabled scheduler entry without executing it', async ()
 
 
 test('SCNC-21 expands the exact property branch and reads the new visible rows', async () => {
-  const {run, a, controller, form, addElement, base} = graphFixture();
-  const model = controller.FController;
+  const {run, a, model, tree, stub, label, showStub, toggle, addElement, components} = inspectorFixture();
+  toggle.pressed = true;
+  showStub();
+  stub.style.display = label.style.display = 'none';
+  tree.style.display = '';
   a.data = {};
   model.FDiagram.SelectItems([a], []);
-  model.FPropertyInspector = {FModelNode:a.data};
+  model.FPropertyInspector.FModelNode = a.data;
   const root = {data:{text:'a'}};
   const branch = {data:{text:'Входные порты'}, parentNode:root};
   const leaf = {data:{text:'Источник', DisplayValue:'DataSource'}, parentNode:branch};
@@ -981,10 +1169,10 @@ test('SCNC-21 expands the exact property branch and reads the new visible rows',
   branch.isExpanded = () => expanded;
   branch.expand = () => { expanded = true; };
   const getRange = () => expanded ? [root, branch, leaf] : [root, branch];
-  const tid = base + ';PropertyInspector;trpInspector';
-  const tree = addElement(form, 'div', {tid, ext:{getStore:() => ({
+  const tid = tree.getAttribute('data-tid');
+  components.get(tree.id).getStore = () => ({
     getRoot:() => root, isLoading:() => false, getRange, getCount:() => getRange().length,
-  })}});
+  });
   addElement(tree, 'div', {tid:tid + ';headercontainer;text', text:'Свойство'});
   addElement(tree, 'div', {tid:tid + ';headercontainer;DisplayValue', text:'Значение'});
   const result = await run('inspector', {action:'expand', node_id:'a', branch:['Входные порты']});
@@ -993,36 +1181,64 @@ test('SCNC-21 expands the exact property branch and reads the new visible rows',
 });
 
 
-test('SCNC-54 cancels the exact port label dialog and preserves the model label', async () => {
-  const {run, a, graph, canvas, document, addElement, page, handlers, base, links} = graphFixture();
-  const native = links[0].FSourcePort;
-  links.pop();
-  Object.assign(native, {FType:1, FSubType:1, FCell:{parent:a.FCell}, data:{}, FDisplayName:'Выход'});
-  a.FPorts = [{FCollection:[native]}];
-  const tid = base + ';Graph;a';
-  const owner = addElement(canvas, 'g', {tid});
-  const port = addElement(owner, 'g', {tid:tid + ';Output_Data-0'});
-  port.rect = {x:700, y:210, width:30, height:20};
-  graph.view = {getState:cell => ({shape:{node:cell === a.FCell ? owner : port}})};
-  graph.getSelectionCells = () => [];
-  handlers.set(port, () => { graph.getSelectionCells = () => [native.FCell]; });
-  page.keyboard = {press:async key => {
-    assert.equal(key, 'F2');
-    const dialog = addElement(document.body, 'div', {className:'x-message-box',
-      ext:{getTitle:() => 'Редактирование метки порта'}});
-    const field = addElement(dialog, 'input', {tid:'msgbox;cnt;cnt;txt'});
-    field.value = 'Выход';
-    document.activeElement = field;
-    addElement(dialog, 'button', {tid:'msgbox;tlb;ok', ext:{}, text:'ОК'});
-    const cancel = addElement(dialog, 'button', {tid:'msgbox;tlb;cancel', ext:{}, text:'Отмена'});
-    cancel.rect = {x:760, y:210, width:45, height:20};
-    handlers.set(cancel, () => dialog.remove());
-  }};
-  const result = await run('port_label', {action:'cancel', node_id:'a', port:'Output_Data-0'});
-  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
-  assert.equal(result.output.label, 'Выход');
-  assert.equal(result.output.editor_value, 'Выход');
-});
+for (const mode of ['tagged', 'previously redrawn', 'redrawn during cancel', 'unbound', 'foreign hit', 'duplicate cell']) {
+  test('SCNC-54 cancels only the exact port label dialog for a ' + mode + ' port', async () => {
+    const {run, a, b, graph, canvas, document, addElement, page, handlers, base, links, prepReceipt, clicks} = graphFixture();
+    const native = links[0].FSourcePort;
+    links.pop();
+    Object.assign(native, {FType:1, FSubType:1, FCell:{parent:a.FCell}, data:{}, FDisplayName:'Выход'});
+    a.FPorts = [{FCollection:[native]}];
+    const tid = base + ';Graph;a';
+    const owner = addElement(canvas, 'g', {tid});
+    const portTid = tid + ';Output_Data-0';
+    if (mode === 'previously redrawn' || mode === 'foreign hit' || mode === 'duplicate cell') {
+      prepReceipt.nodeTargetPortIdentities = new WeakMap([[native, {
+        graph, node:a, cell:native.FCell, guid:native.FGuid, data:native.data, nodeTid:tid, type:1, subtype:1, tid:portTid,
+      }]]);
+    }
+    if (mode === 'duplicate cell') a.FPorts[0].FCollection.push({...native, FGuid:'other'});
+    canvas.rect = {x:324, y:100, width:1110, height:794};
+    const rect = {x:700, y:210, width:30, height:20};
+    owner.rect = {x:650, y:200, width:50, height:60};
+    let port = addElement(canvas, 'image', {tid:mode === 'tagged' || mode === 'redrawn during cancel' ? portTid : null});
+    port.rect = rect;
+    graph.view = {getState:cell => ({shape:{node:cell === a.FCell ? owner : port}})};
+    graph.getCellAt = (x, y) => x === 391 && y === 120 && mode !== 'foreign hit' ? native.FCell : b.FCell;
+    graph.getSelectionCells = () => [];
+    handlers.set(port, () => { graph.getSelectionCells = () => [native.FCell]; });
+    let keys = 0;
+    page.keyboard = {press:async key => {
+      assert.equal(key, 'F2');
+      keys += 1;
+      if (mode === 'redrawn during cancel') {
+        port.remove();
+        port = addElement(canvas, 'image');
+        port.rect = rect;
+      }
+      const dialog = addElement(document.body, 'div', {className:'x-message-box',
+        ext:{getTitle:() => 'Редактирование метки порта'}});
+      const field = addElement(dialog, 'input', {tid:'msgbox;cnt;cnt;txt'});
+      field.value = 'Выход';
+      document.activeElement = field;
+      addElement(dialog, 'button', {tid:'msgbox;tlb;ok', ext:{}, text:'ОК'});
+      const cancel = addElement(dialog, 'button', {tid:'msgbox;tlb;cancel', ext:{}, text:'Отмена'});
+      cancel.rect = {x:760, y:210, width:45, height:20};
+      handlers.set(cancel, () => dialog.remove());
+    }};
+    const result = await run('port_label', {action:'cancel', node_id:'a', port:'Output_Data-0'});
+    if (mode === 'unbound' || mode === 'foreign hit' || mode === 'duplicate cell') {
+      assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+      assert.deepEqual(clicks, []);
+      assert.equal(keys, 0);
+      return;
+    }
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(keys, 1);
+    assert.deepEqual(clicks, [mode === 'previously redrawn' ? null : portTid, 'msgbox;tlb;cancel']);
+    assert.equal(result.output.label, 'Выход');
+    assert.equal(result.output.editor_value, 'Выход');
+  });
+}
 
 test('SCNC-29 reads the exact component menu again after changing a favorite', async () => {
   const {run, base, form, document, addElement, handlers, components, page, clicks} = graphFixture();

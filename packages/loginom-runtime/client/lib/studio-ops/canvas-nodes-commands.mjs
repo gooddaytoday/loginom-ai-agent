@@ -1,4 +1,4 @@
-import {canvasCommandState, canvasOperation} from './canvas-nodes-browser.mjs';
+import {canvasCommandState, canvasNodeBody, canvasOperation} from './canvas-nodes-browser.mjs';
 import {STUDIO_ID_SCHEMA, studioObjectSchema} from './shared-browser.mjs';
 
 const buttons = ['Setting', 'Visualizers', 'Actions', 'Info'];
@@ -15,14 +15,14 @@ export const canvasNodesCommandsOp = canvasOperation({
     node_id:STUDIO_ID_SCHEMA, scheduler:availability,
     node_buttons:studioObjectSchema(Object.fromEntries(buttons.map(name => [name, availability]))),
   },
-  runner:runCommands, extras:[commandsSurface, buttons, canvasCommandState],
+  runner:runCommands, extras:[commandsSurface, buttons, canvasCommandState, canvasNodeBody],
 });
 
-async function runCommands(page, task, runtime, poll, _evaluate, surface, receipt, readCommands, buttons, commandState) {
+async function runCommands(page, task, runtime, poll, _evaluate, surface, receipt, readCommands, buttons, commandState, nodeBody) {
   const {action, ...ids} = task.parameters;
   const read = phase => page.evaluate(
     '(' + readCommands + ')((' + runtime + ')(' + JSON.stringify(task) + '),' +
-      JSON.stringify({task, phase, buttons}) + ',' + surface + ',' + commandState + ')',
+      JSON.stringify({task, phase, buttons}) + ',' + surface + ',' + commandState + ',' + nodeBody + ')',
   );
   let clicked = false;
   try {
@@ -44,7 +44,7 @@ async function runCommands(page, task, runtime, poll, _evaluate, surface, receip
   }
 }
 
-function commandsSurface(rt, {task, phase, buttons}, surface, commandState) {
+function commandsSurface(rt, {task, phase, buttons}, surface, commandState, nodeBody) {
   const state = surface(rt, task, {allowMenus:phase === 'menu'});
   if (!state || state.view !== 'graph') return null;
   const {model, graph, canvas, overlays} = state;
@@ -65,8 +65,9 @@ function commandsSurface(rt, {task, phase, buttons}, surface, commandState) {
     const item = rt.inside(menu, 'mn;mniAddSchedulerJobByNode');
     return {scheduler:rt.native(item) ? availability(item) : 'unavailable'};
   }
+  const body = commandState(drawing, rt.native(drawing)) === 'available' ? nodeBody(rt, state, node, drawing) : null;
   return {
-    point:rt.hitPoint(drawing),
+    point:body?.points.find(body.hits),
     node_buttons:Object.fromEntries(buttons.map(name => [name, availability(rt.inside(canvas, tid + ';' + name))])),
   };
 }

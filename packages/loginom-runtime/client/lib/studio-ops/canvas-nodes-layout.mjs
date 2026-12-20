@@ -1,4 +1,4 @@
-import {canvasNodeIds, canvasOperation} from './canvas-nodes-browser.mjs';
+import {canvasNodeBody, canvasNodeIds, canvasOperation} from './canvas-nodes-browser.mjs';
 import {STUDIO_ID_SCHEMA, studioObjectSchema} from './shared-browser.mjs';
 
 const alignment = {
@@ -40,13 +40,13 @@ export const canvasNodesLayoutOp = canvasOperation({
     if (node_ids.length < (Object.hasOwn(alignment, action) ? 2 : 1) || new Set(node_ids).size !== node_ids.length)
       throw Error('Supply distinct node IDs (at least two for alignment)');
   },
-  runner:runLayout, extras:[layoutSurface, layoutInventory, menuActions, alignment],
+  runner:runLayout, extras:[layoutSurface, layoutInventory, menuActions, alignment, canvasNodeBody],
 });
 
-async function runLayout(page, task, runtime, poll, _evaluate, surface, receipt, readLayout, inventory, menuActions, alignment) {
+async function runLayout(page, task, runtime, poll, _evaluate, surface, receipt, readLayout, inventory, menuActions, alignment, nodeBody) {
   const {action, node_ids, x, y, ...ids} = task.parameters;
   const read = (step, before) => page.evaluate(
-    `(${readLayout})((${runtime})(${JSON.stringify(task)}),${JSON.stringify({task, step, before, menuActions, movedTo})},${surface},${inventory})`,
+    `(${readLayout})((${runtime})(${JSON.stringify(task)}),${JSON.stringify({task, step, before, menuActions, movedTo})},${surface},${inventory},${nodeBody})`,
   );
   const finish = (status, rest) => receipt(task, {actionKey:task.key, status, ...rest});
   const targets = new Set(node_ids ?? []);
@@ -143,7 +143,7 @@ async function runLayout(page, task, runtime, poll, _evaluate, surface, receipt,
   }
 }
 
-function layoutSurface(rt, {task, step, before, menuActions, movedTo}, surface, inventory) {
+function layoutSurface(rt, {task, step, before, menuActions, movedTo}, surface, inventory, nodeBody) {
   let selectedOrOpened = false;
   try {
     const state = surface(rt, task, {allowMenus:step === 'menu'});
@@ -171,16 +171,13 @@ function layoutSurface(rt, {task, step, before, menuActions, movedTo}, surface, 
       if (cells.length !== 1 || cells[0] !== cell || !Number.isFinite(scale) || scale <= 0 ||
         graph.connectionHandler?.first || position.locked || position.system) return null;
       const shape = graph.view.getState(cell)?.shape?.node;
-      if (!rt.visible(shape) || !canvas.contains(shape)) return null;
+      const body = nodeBody(rt, state, node, shape);
+      if (!body) return null;
       const box = canvas.getBoundingClientRect();
       const insideCanvas = point => point.x > box.x + 8 && point.x < box.x + box.width - 8 &&
         point.y > box.y + 8 && point.y < box.y + box.height - 8;
       const planAt = from => {
-        if (!insideCanvas(from)) return null;
-        const hit = document.elementFromPoint(from.x, from.y);
-        if (!shape.contains(hit) || hit.closest('[data-tid]') !== shape.closest('[data-tid]') ||
-          graph.getCellAt?.(from.x - box.x + canvas.scrollLeft, from.y - box.y + canvas.scrollTop) !== cell)
-          return null;
+        if (!insideCanvas(from) || !body.hits(from)) return null;
         const to = {x:from.x + (movedTo.x - position.x) * scale, y:from.y + (movedTo.y - position.y) * scale};
         return insideCanvas(to) && canvas.contains(document.elementFromPoint(to.x, to.y)) ? {from, to} : null;
       };
@@ -191,11 +188,8 @@ function layoutSurface(rt, {task, step, before, menuActions, movedTo}, surface, 
         if (JSON.stringify(plan) === JSON.stringify(previous.plan)) return plan;
         if (step === 'check') return null;
       }
-      const body = shape.getBoundingClientRect();
-      const samples = [0.5, 0.1, 0.9, 0.25, 0.75];
-      // NodesControls can cover the center after hover; only sample the original native body.
-      for (const dx of samples) for (const dy of samples) {
-        const plan = planAt({x:body.x + body.width * dx, y:body.y + body.height * dy});
+      for (const point of body.points) {
+        const plan = planAt(point);
         if (!plan) continue;
         prepare.canvasNodeMove = {op:task.operationId, graph, node, cell, shape, plan};
         return plan;
