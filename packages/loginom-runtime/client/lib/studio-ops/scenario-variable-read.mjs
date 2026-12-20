@@ -10,7 +10,9 @@ const cell=object({
  value:{oneOf:[{type:'boolean'},{type:'number'},{type:'string'},{const:null}]},precision:{type:'string'},
  cell_type:{type:'string'},representation:{type:'string'},decimal:{type:'string'},timezone:{type:'string'},non_finite:{type:'string'},
 },['type','is_null','value','precision']);
-const variable=object({name,source_port:{enum:[3,4]},cell});
+const variable=object({name,source_port:{enum:[3,4]},cell,metadata:object({
+ display_name:{type:'string',maxLength:5000},description:{type:'string',maxLength:5000},
+},[])},['name','source_port','cell']);
 const output=object({
  document_id:id,workflow_id:id,port:{enum:[0,3,4]},package_saved:{const:false},
  variables:{type:'array',minItems:1,maxItems:16,items:variable},
@@ -19,10 +21,11 @@ const output=object({
 export const scenarioVariableReadOp={
  tool:{
   name:'dock_scenario_variable_read',
-  description:'Read exact variable names in the prepared module scenario. Port 0 resolves local first and package second. Port 3 is package variables and package metadata. Port 4 is local variables. Pass document_id, workflow_id, port and 1–16 names. System and session variables are unavailable. May activate the built-in scenario variables node. Never saves.',
+  description:'Read exact variable names in the prepared module scenario. Port 0 resolves local first and package second. Port 3 is package variables and package metadata. Port 4 is local variables. Pass document_id, workflow_id, port and 1–16 names. Use include_metadata for available row labels and descriptions. System and session variables are unavailable. May activate the built-in scenario variables node. Never saves.',
   inputSchema:object({
    operation_id:{type:'string',pattern:'^[A-Za-z0-9_.:-]{1,128}$'},document_id:id,workflow_id:id,
    port:{type:'integer',minimum:0,maximum:4},names:{type:'array',maxItems:16,items:name},
+   include_metadata:{type:'boolean'},
   },['operation_id','document_id','workflow_id','port']),
   annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false},
  },
@@ -39,8 +42,8 @@ export const scenarioVariableReadOp={
   const url=new URL(loginomUrl);
   const checkpoint={sourceOperation:source.operation_id,documentId:state.document_id,workflowRef,sessionId:metadata.sessionId,
    account:state.loginom_account,readOnly:state.package_ref.read_only,origin:url.origin,pathname:url.pathname};
-  const {port,names}=request,plan=scenarioVariableReadPlan(port,names);
-  return {parameters:{port,plan},checkpoint,browserTask:{...checkpoint,port,plan,actionKey}};
+  const {port,names,include_metadata=false}=request,plan=scenarioVariableReadPlan(port,names);
+  return {parameters:{port,plan,include_metadata},checkpoint,browserTask:{...checkpoint,port,plan,include_metadata,actionKey}};
  },
  browserCode:task=>`(${readScenarioVariables.toString()})(page,${JSON.stringify(task)},${bindScenarioVariables.toString()},${JSON.stringify({decode:decodePortCell.toString(),variant:variantCapability})})`,
  validateReceipt({parameters,checkpoint},outcome){
@@ -48,7 +51,8 @@ export const scenarioVariableReadOp={
   const {port,plan}=parameters,actual=outcome.output;
   if(!plan||actual.port!==port||actual.document_id!==checkpoint.documentId||actual.workflow_id!==checkpoint.workflowRef.workflow_id
    ||actual.variables.length!==plan.names.length
-   ||actual.variables.some((row,i)=>row.name.toLowerCase()!==plan.names[i]||!plan.ports.includes(row.source_port)))
+   ||actual.variables.some((row,i)=>row.name.toLowerCase()!==plan.names[i]||!plan.ports.includes(row.source_port)
+    ||(!parameters.include_metadata && row.metadata!==undefined)))
    throw Error('Scenario variable receipt differs from the admitted read');
  },
  redactForLog(outcome){
@@ -503,7 +507,15 @@ function bindScenarioVariables(task){
    catch{fail('value_decode');}
    if(!decoded.cell||decoded.limitations.length)fail('value_decode');
    const {native, ...cell}=decoded.cell;
-   return {name:row.name,source_port:i,cell};
+   const variable={name:row.name,source_port:i,cell};
+   if(task.include_metadata){
+    const metadata={};
+    for(const [key,value] of [['display_name',data.DisplayName],['description',data.Description]]){
+     if(typeof value==='string' && value.length<=5000)metadata[key]=value;
+    }
+    if(Object.keys(metadata).length)variable.metadata=metadata;
+   }
+   return variable;
   })};
  };
  return {inspect:async args=>{

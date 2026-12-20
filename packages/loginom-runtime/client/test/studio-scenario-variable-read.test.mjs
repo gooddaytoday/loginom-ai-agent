@@ -133,6 +133,15 @@ test('addressed scenario reads preserve scope and exclude sensitive values from 
  assert.equal(first.dirty,true);
  assert.equal(first.openPreviews,0);
  assert.equal(first.valueReads.includes('Unrequested'),false);
+ const annotated=await runtime.runStudioOp(op,{
+  operation_id:'read-metadata',document_id:'doc',workflow_id:'wf',port:0,names:['Shared','PkgOnly'],include_metadata:true,
+ });
+ assert.equal(annotated.status,'SUCCEEDED',JSON.stringify(annotated.error));
+ assert.deepEqual(annotated.output.variables.map(({source_port,metadata})=>[source_port,metadata]),[
+  [4,{display_name:'Shared',description:'FixtureLocalDescription'}],
+  [3,{display_name:'PkgOnly'}],
+ ]);
+ assert.doesNotMatch(JSON.stringify(journal),/FixtureLocalDescription/);
  packageRef.read_only=true;
  await page.evaluate(fixture,{ref,second:true,overlay:true});
  assert.deepEqual(await values(0,['Shared','PkgOnly']),[['Shared',3,'pkg'],['PkgOnly',3,'Example']]);
@@ -515,6 +524,7 @@ function fixture({ref,second=false,packageValue='pkg',stalePreview=false,shadowe
   stepSession:{connection:conn,nativeSession:session,account:conn.UserName}};
  globalThis.__loginomDockPreparationV1={id:'doc',document,receipts:new Map([['prepare',receipt]])};
  const rows=index=>records[index].map(([name,value,type=5],i)=>({isModel:true,data:{ID:100+i,Index:i,Name:name,DisplayName:name,DataType:type,
+  ...(index===4&&name==='Shared'?{Description:'FixtureLocalDescription'}:{}),
   ValueIsNull:value===null,
   get ValueVariant(){
    audit.valueReads.push(name);

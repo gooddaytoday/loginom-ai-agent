@@ -1,3 +1,6 @@
+import {studioBrowserRuntime} from './shared-browser.mjs';
+import {observeMappingFilter} from './variables-mapping-filter.mjs';
+
 const actionKey = 'studio.variables.mapping';
 const id = {type:'string',pattern:'^[A-Za-z0-9_.:-]{1,128}$'};
 const name = {type:'string',pattern:'^[A-Za-z_][A-Za-z0-9_]{0,127}$'};
@@ -6,29 +9,49 @@ const shape = (properties, required=Object.keys(properties)) => ({type:'object',
 const scalar = [{type:'boolean'},{type:'number'},{type:'string',maxLength:4096}];
 const valueSchema = {oneOf:[...scalar,{const:null},shape({type:{enum:Object.keys(types).slice(0,5)},value:{oneOf:scalar}})]};
 const identity = {document_id:id,workflow_id:id,node_id:id};
-const kind = {enum:['submodel','control','mapping']};
-const change = {enum:['upsert','show','default','add','remove','link','clear_links']};
+const kind = {enum:['scenario','submodel','control','mapping']};
+const change = {enum:['upsert','rename','show','hide','default','add','remove','cancel_remove',
+  'link','clear_links','auto_link','sync','set_autosync','inspect','find']};
 const port = {oneOf:[{type:'integer',minimum:0,maximum:99},{const:'control'}]};
 const observedName = {type:'string',minLength:1,maxLength:128};
+const count = {type:'integer',minimum:0,maximum:128};
+const dataType = {enum:Object.values(types)};
+const side = {enum:['source','target']};
+const targetProperties = {
+  origin_type:{type:'integer'},usage_type:{type:'integer'},default_usage_type:{type:'integer'},
+  required:{type:'boolean'},derived:{type:'boolean'},broken:{type:'boolean'},reverse_broken:{type:'boolean'},
+  description:{type:'string',maxLength:1000},
+};
+const targetSchema = shape({name:observedName,display_name:{type:'string',maxLength:5000},type:dataType,
+  source:{oneOf:[observedName,{const:null}]},...targetProperties},['name','display_name','type','source']);
 const maxReportedLinks = 12;
+const localChanges = {upsert:['name','type','value'],rename:['name','new_name'],remove:['name'],cancel_remove:['name']};
 const fields = {
-  submodel:{upsert:['name','type','value'],remove:['name']},
-  control:{show:[],default:['name','type','value']},
-  mapping:{add:['port','name','type','value'],remove:['port','name'],link:['port','name','source'],clear_links:['port']},
+  scenario:localChanges,
+  submodel:localChanges,
+  control:{show:[],hide:[],default:['name','type','value']},
+  mapping:{add:['port','name','type','value'],remove:['port','name'],cancel_remove:['port','name'],
+    link:['port','name','source'],clear_links:['port'],
+    sync:['port'],auto_link:['port'],set_autosync:['port','enabled'],inspect:['port'],find:['port','side','query']},
 };
 
 export const variablesMappingOp = {
   tool:{
     name:'dock_variables_mapping',
-    description:'Edit submodel-local user variables, reveal a control port, set an unlinked control default, or edit the output rows and links of a variable input mapping wizard. Use IDs from dock_prepare and dock_workspace_observe. For mapping, pass the native Input_Var index or control. Inspect the original operation_id when the result is uncertain.',
-    inputSchema:shape({operation_id:id,...identity,kind,change,port,name,source:name,type:{enum:Object.keys(types)},value:valueSchema},
+    description:'Edit root scenario or submodel-local user variables, show or hide a control port, set an unlinked control default, or inspect and edit variable input mappings. Use IDs from dock_prepare and dock_workspace_observe. For mapping, pass the native Input_Var index or control. Inspect the original operation_id when the result is uncertain.',
+    inputSchema:shape({operation_id:id,...identity,kind,change,port,name,new_name:name,source:name,
+      type:{enum:Object.keys(types)},value:valueSchema,enabled:{type:'boolean'},side,query:{type:'string',minLength:1,maxLength:128}},
       ['operation_id',...Object.keys(identity),'kind','change']),
     annotations:{readOnlyHint:false,destructiveHint:true,idempotentHint:true,openWorldHint:false},
   },
   action:{
     action_key:actionKey,revision:'1',capability:actionKey,timeout_ms:30_000,
-    output_schema:shape({...identity,kind,change,port_guid:id,changed:{type:'boolean'},name,source:{oneOf:[name,{const:null}]},
+    output_schema:shape({...identity,kind,change,port_guid:id,changed:{type:'boolean'},name,new_name:name,source:{oneOf:[name,{const:null}]},
       autosync:{type:'boolean'},links:{type:'array',maxItems:maxReportedLinks,items:shape({name:observedName,source:observedName})}, link_count:{type:'integer',minimum:0,maximum:128},
+      target:targetSchema,target_count:count,source_count:count,links_available:{type:'boolean'},
+      side,match_count:count,matches:{type:'array',maxItems:maxReportedLinks,items:shape({
+        name:observedName,display_name:{type:'string',maxLength:5000},
+      })},
       auto_relinked:{type:'boolean'},requested_state_reached:{type:'boolean'}},
       [...Object.keys(identity),'kind','change','port_guid','changed']),
   },
@@ -46,13 +69,16 @@ export const variablesMappingOp = {
     const allowed = Object.hasOwn(fields,request.kind) && Object.hasOwn(fields[request.kind],request.change)
       ? fields[request.kind][request.change] : null;
     const {operation_id,...parameters} = request;
-    if (!allowed || Object.keys(parameters).some(key=>!Object.hasOwn(identity,key) && !['kind','change',...allowed].includes(key))
+    const optional = request.change==='inspect'?['name']:[];
+    if (!allowed || Object.keys(parameters).some(key=>!Object.hasOwn(identity,key) && !['kind','change',...allowed,...optional].includes(key))
       || allowed.some(key=>!Object.hasOwn(parameters,key)))
       throw Error('Supply the fields required for the selected variable change. Use explicit null for NULL.');
-    if (['name','source'].some(key=>Object.hasOwn(parameters,key) && !/^[A-Za-z_][A-Za-z0-9_]{0,127}(?![\s\S])/.test(parameters[key])))
+    if (['name','source','new_name'].some(key=>Object.hasOwn(parameters,key) && !/^[A-Za-z_][A-Za-z0-9_]{0,127}(?![\s\S])/.test(parameters[key])))
       throw Error('Use a Latin variable Name starting with a letter or underscore');
     if (allowed.includes('value') && (!Object.hasOwn(types,parameters.type) || !matchesValue(parameters.type,parameters.value)))
       throw Error('The value must match the declared variable type');
+    if (parameters.change==='find' && (!parameters.query.trim() || /[\u0000-\u001f]/u.test(parameters.query)))
+      throw Error('Enter a nonblank single-line label fragment');
     // JSON serializes negative zero as zero. Keep the requested value canonical.
     if (Object.is(parameters.value,-0)) parameters.value = 0;
     if (parameters.type==='variant' && Object.is(parameters.value?.value,-0))
@@ -62,13 +88,27 @@ export const variablesMappingOp = {
       workflowRef:state.workflow_ref, origin, pathname, build:state.target.loginom_build};
     return {parameters,checkpoint,browserTask:{...checkpoint,parameters,types,actionKey,maxReportedLinks}};
   },
-  browserCode: task => `(${runVariablesMapping.toString()})(page,${JSON.stringify(task)},${inspectVariablesMapping.toString()})`,
+  browserCode: task => `(${runVariablesMapping.toString()})(page,${JSON.stringify(task)},
+    input => (${inspectVariablesMapping.toString()})(input,(${studioBrowserRuntime.toString()})(input.task),${observeMappingFilter.toString()}))`,
   verifyCode(task) {
     return `async page => ${this.browserCode({...task,verifyOnly:true})}`;
   },
   validateReceipt({parameters},outcome) {
-    if (outcome.status==='SUCCEEDED' && [...Object.keys(identity),'kind','change','name'].some(key=>outcome.output[key]!==parameters[key]))
+    if (outcome.status==='SUCCEEDED' && ([...Object.keys(identity),'kind','change','name','new_name'].some(key=>outcome.output[key]!==parameters[key])
+      || parameters.change==='set_autosync' && outcome.output.autosync!==parameters.enabled))
       throw Error('The verified variable operation differs from the admitted request');
+    if (outcome.status==='SUCCEEDED' && parameters.change==='inspect'
+      && (outcome.output.changed || outcome.output.target?.name.toUpperCase()!==parameters.name?.toUpperCase()))
+      throw Error('The inspected target differs from the admitted request');
+    if (outcome.status==='SUCCEEDED' && parameters.change==='find'
+      && (outcome.output.changed || outcome.output.side!==parameters.side || !outcome.output.matches
+        || outcome.output.matches.length!==Math.min(outcome.output.match_count,maxReportedLinks)))
+      throw Error('The filter receipt differs from the admitted request');
+  },
+  redactForLog(outcome) {
+    if (!['inspect','find'].includes(outcome.output?.change)) return outcome;
+    const {target,links,name,matches,...output} = outcome.output;
+    return {...outcome,output};
   },
   uncertainCode:'VARIABLE_MAPPING_UNCONFIRMED',
   inspectInstruction:'Inspect the original operation_id. If recovery is offered, observe the prepared workflow and use accept_observed_state for that same operation.',
@@ -94,19 +134,25 @@ function matchesValue(type,value) {
 }
 
 async function runVariablesMapping(page,task,inspect) {
-  const {kind,change,name,source,type,value,document_id,workflow_id,node_id} = task.parameters;
+  const {kind,change,name,new_name,source,type,value,enabled,document_id,workflow_id,node_id} = task.parameters;
+  const visibilityChange = change==='show' || change==='hide';
+  const automatic = change==='set_autosync';
+  const synchronization = automatic || change==='sync' || change==='auto_link';
+  const wantedVisible = change==='show';
   const proofKey = Symbol.for('loginom-dock.variables-mapping-proof.v1');
   let effect = false;
   let started = false;
   let cleanup = true;
   let portGuid;
   let before;
+  let draft;
+  let matches;
   let donePending = false;
   // Keep time for closing owned surfaces inside the original browser deadline.
   let deadline = task.deadline-Math.min(5000,Math.floor((task.deadline-Date.now())/2));
   const surfaces = ['graph','editor','node','port','deactivate','confirm_remove','confirm_clear_links','wizard','cancel_wizard'];
   const captureProof = changed => {
-    page[proofKey] = {operationId:task.operationId,sessionId:task.sessionId,portGuid,before,changed};
+    page[proofKey] = {operationId:task.operationId,sessionId:task.sessionId,portGuid,before,draft,matches,changed};
   };
   const observe = (step,detail) => page.evaluate(inspect,{task,step,detail});
   const wait = async (step,detail) => {
@@ -122,7 +168,7 @@ async function runVariablesMapping(page,task,inspect) {
   const require = (condition,message) => {if (!condition) throw Error(message);};
   const click = async (step,detail,options={}) => {
     const point = await wait(step,detail);
-    if (step==='show' || step==='done') {
+    if (step==='show' || step==='hide' || step==='done') {
       captureProof(true);
       effect = true;
     }
@@ -140,11 +186,13 @@ async function runVariablesMapping(page,task,inspect) {
   };
   const inventory = async () => {
     const end = Math.min(deadline,Date.now()+4000);
-    let previous;
+    let previous, since;
     while (Date.now()<end) {
       const next = await observe('inventory');
-      if (next && JSON.stringify(next)===JSON.stringify(previous)) return next;
-      previous = next;
+      if (!next || !same(next,previous)) {
+        previous = next;
+        since = Date.now();
+      } else if (Date.now()-since>=(synchronization?200:0)) return next;
       await page.waitForTimeout(60);
     }
     throw Error('The variable inventory did not settle');
@@ -159,7 +207,7 @@ async function runVariablesMapping(page,task,inspect) {
     if (kind==='mapping') {
       const linksMode = await wait('links_mode_active');
       if (linksMode==='unavailable') {
-        require(change!=='link' && change!=='clear_links','There is no connected variable source to configure links');
+        require(!['link','clear_links','sync','auto_link'].includes(change),'There is no connected variable source to configure links');
       } else if (!linksMode) await click('links_mode');
     }
     return inventory();
@@ -200,12 +248,15 @@ async function runVariablesMapping(page,task,inspect) {
   const success = (changed,details={}) => {
     if (!task.verifyOnly) page[proofKey].confirmed = true;
     return result('SUCCEEDED',null,{
-      document_id,workflow_id,node_id,kind,change,port_guid:portGuid,changed,...(name?{name}:{}),...details,
+      document_id,workflow_id,node_id,kind,change,port_guid:portGuid,changed,
+      ...(name?{name}:{}),...(new_name?{new_name}:{}),...details,
     });
   };
   const isMapping = kind==='mapping';
   const same = (left,right) => JSON.stringify(left)===JSON.stringify(right);
+  const withoutIds = ({rows,...inventory}) => ({...inventory,rows:rows.map(({id,...row})=>row)});
   const targetRow = state => state.rows.find(row=>row.name.toUpperCase()===name?.toUpperCase());
+  const renamedLabel = old => old.label===old.name?new_name:old.label;
   const links = state => state.rows.flatMap(row=>row.source?[{name:row.name,source:row.source}]:[]);
   const mappingOutput = state => {
     const actual = links(state);
@@ -219,6 +270,19 @@ async function runVariablesMapping(page,task,inspect) {
       details.auto_relinked = details.link_count>0;
       details.requested_state_reached = !details.auto_relinked;
     }
+    if (change==='inspect') {
+      const target = targetRow(state);
+      if (target) details.target = {name:target.name,display_name:target.label,type:target.type,source:target.source,...target.properties};
+      details.source_count = state.sources.length;
+      details.target_count = state.rows.length;
+      details.links_available = state.linksAvailable;
+      if (!state.autosyncAvailable) delete details.autosync;
+    }
+    if (change==='find') {
+      details.side = task.parameters.side;
+      details.match_count = matches.length;
+      details.matches = matches.slice(0,task.maxReportedLinks);
+    }
     return success(changed,details);
   };
   const civil = text => text.length===19?text+'.000':text;
@@ -230,12 +294,11 @@ async function runVariablesMapping(page,task,inspect) {
     return value;
   };
   const wanted = type===undefined ? undefined : canonical(type,value);
-  const setValue = async old => {
+  const editRow = async old => {
     const edit = Boolean(old);
     if (edit) await click('row',{name:old.name});
     await click(edit?'edit':'add',old?.name);
     const editor = await wait('editor',old?.name);
-    require(!editor.disabled,'The type or value of this variable is locked');
     const fill = async (key,text,options) => {
       const {field} = await wait(key,options);
       const input = page.locator(field);
@@ -247,6 +310,14 @@ async function runVariablesMapping(page,task,inspect) {
       await input.fill(text,{timeout:fieldTimeout()});
       await input.press('Tab',{timeout:fieldTimeout()});
     };
+    if (change==='rename') {
+      await fill('name',new_name);
+      await fill('label',renamedLabel(old));
+      await click('apply',{name:new_name,type:old.type,isNull:old.value===null});
+      await untilSurface(['wizard']);
+      return;
+    }
+    require(!editor.disabled,'The type or value of this variable is locked');
     if (!edit) {
       await fill('name',name);
       await fill('label',name);
@@ -286,6 +357,24 @@ async function runVariablesMapping(page,task,inspect) {
       await wait('clear_links_state');
     }
   };
+  const findLabels = async state => {
+    const {query} = task.parameters;
+    const fill = async (step,value) => {
+      const input = page.locator(await wait(step,query));
+      require(await input.count()===1,'The label filter is not unique');
+      const timeout = () => {
+        require(Date.now()<deadline,'The variable filter deadline expired');
+        return Math.min(1500,Math.max(1,deadline-Date.now()));
+      };
+      await input.fill(value,{timeout:timeout()});
+      await input.press('Tab',{timeout:timeout()});
+    };
+    await fill('filter_field',query);
+    matches = await wait('filter_results',query);
+    await fill('clear_filter_field','');
+    await wait('filter_results','');
+    require(same(await inventory(),state),'The original variable inventory changed after clearing the filter');
+  };
   const dragLink = async (fromName,toName) => {
     const from = await wait('link_start',{name:fromName});
     await page.mouse.move(from.x,from.y);
@@ -306,6 +395,40 @@ async function runVariablesMapping(page,task,inspect) {
       return definition;
     };
     const inventoryChanged = 'The output inventory changed beyond its links';
+    if (change==='rename') {
+      const expected = before.rows.map(row=>identity(row===old?{...row,name:new_name,label:renamedLabel(old)}:row));
+      require(same(snapshot.rows.map(identity),expected),'The renamed variable or one of its neighbors changed');
+      return;
+    }
+    if (synchronization) {
+      require(snapshot.autosync===(automatic?enabled:before.autosync) && same(snapshot.sources,before.sources),
+        'The sources or automatic synchronization setting changed');
+      if (readback) {
+        require(draft && same(withoutIds(snapshot),withoutIds(draft)),
+          'The synchronized mappings changed after reopening');
+        return;
+      }
+      if (automatic && !enabled) {
+        require(same(snapshot.rows,before.rows),inventoryChanged);
+        return;
+      }
+      const byName = new Map(snapshot.rows.map(row=>[row.name,row]));
+      for (const previous of before.rows) {
+        const row = byName.get(previous.name);
+        require(row && same(comparable(row),comparable(previous)),inventoryChanged);
+        if (change==='auto_link' && row.source!==previous.source) {
+          require(!previous.source && row.source?.toUpperCase()===row.name.toUpperCase()
+            && snapshot.sources.some(source=>source.name===row.source && source.type===row.type),
+            'Automatic linking changed a previous pair or linked incompatible Names');
+        }
+        if (!row.source && !previous.source) require(same(row.value,previous.value),'An unlinked variable value changed');
+        byName.delete(row.name);
+      }
+      require((change!=='auto_link' || byName.size===0) &&
+        [...byName.values()].every(row=>snapshot.sources.some(source=>source.name===row.source && source.type===row.type)),
+        'Synchronization added a target without a matching source');
+      return;
+    }
     if (change==='link') {
       const remaining = new Map(snapshot.rows.map(row=>[row.name.toUpperCase(),row]));
       for (const previous of before.rows) {
@@ -360,7 +483,7 @@ async function runVariablesMapping(page,task,inspect) {
     if (task.verifyOnly) {
       require(proof?.operationId===task.operationId && proof.sessionId===task.sessionId
         && proof.changed===!task.verifyNoOp && proof.portGuid,'The original variable port proof is unavailable');
-      ({portGuid,before} = proof);
+      ({portGuid,before,draft} = proof);
       effect = proof.changed;
     } else {
       delete page[proofKey];
@@ -368,9 +491,10 @@ async function runVariablesMapping(page,task,inspect) {
     await wait('start',task.verifyOnly?portGuid:undefined);
     started = true;
     if (task.verifyOnly) {
-      if (change==='show') {
-        const target = await wait('target');
-        require(target.visible && target.guid===portGuid,'The original control port is unavailable');
+      if (visibilityChange) {
+        const target = await wait('target',wantedVisible);
+        require(target.guid===portGuid && (wantedVisible || same(target.edges,before.edges)),
+          'The original control port or its graph changed');
         return success(effect);
       }
       const after = await open();
@@ -379,49 +503,76 @@ async function runVariablesMapping(page,task,inspect) {
         if (change==='clear_links' && !proof.confirmed)
           require(!links(after).length,'The original link clear could not be confirmed');
       } else {
-        const withoutIds = ({rows,...inventory}) => ({...inventory,rows:rows.map(({id,...row})=>row)});
         require(same(withoutIds(before),withoutIds(after)),'The original variable inventory changed');
+        if (change==='find') {
+          await findLabels(after);
+          require(same(matches,proof.matches),'The original label search results changed');
+        }
       }
       await close();
       return confirmed(after,effect);
     }
-    if (change==='show') {
-      const before = await wait('target');
+    if (visibilityChange) {
+      before = await wait('target');
       portGuid = before.guid;
-      if (!before.visible) {
+      const changed = before.visible!==wantedVisible;
+      if (changed) {
         const label = await observe('dismiss_hover');
         if (label) await page.mouse.click(label.x,label.y);
         await click('node_menu',null,{button:'right'});
-        await click('show');
+        await click(change);
         await untilSurface(['graph']);
-        const after = await wait('target');
-        require(after.visible && after.guid===portGuid,'The control port did not become visible');
+        const after = await wait('target',wantedVisible);
+        require(after.guid===portGuid && (wantedVisible || same(after.edges,before.edges)),
+          'The original control port or its graph changed');
       } else captureProof(false);
-      return success(!before.visible);
+      return success(changed);
     }
     before = await open();
+    if (automatic) require(await wait('autosync_state')===before.autosync,'The automatic synchronization setting changed');
     const old = targetRow(before);
+    if (change==='inspect' || change==='find') {
+      if (change==='inspect' && name) require(old,'The requested variable is unavailable');
+      if (change==='find') await findLabels(before);
+      await close();
+      captureProof(false);
+      return confirmed(before,false);
+    }
     if (change==='default') {
       require(old && old.source===null && old.type===task.types[type],
         'An existing unlinked control variable of the requested type is required');
     }
     if (change==='add') require(!old,'An output variable already uses this Name');
+    if (change==='rename') require(old && !before.rows.some(row=>row!==old && row.name.toUpperCase()===new_name.toUpperCase()),
+      'Renaming requires an existing variable and a free new Name');
     if (change==='link')
       require(old && before.sources.some(row=>row.name===source),'A unique source and target are required');
     const unchanged = change==='remove'&&!old || change==='clear_links'&&!links(before).length
       || change==='link'&&old.source===source
+      || automatic && before.autosync===enabled
+      || change==='rename' && old.name===new_name
       || ['upsert','default'].includes(change) && old?.type===task.types[type] && same(old.value,wanted);
     if (unchanged) {
       await close();
       captureProof(false);
       return confirmed(before,false);
     }
-    if (change==='remove') {
+    if (change==='remove' || change==='cancel_remove') {
+      require(old,'The requested variable is unavailable');
       await click('row',{name:old.name});
       await click('remove',{name:old.name});
       if (await untilSurface(['wizard','confirm_remove'])==='confirm_remove') {
-        await click('confirm_remove');
+        await click(change==='cancel_remove'?'decline':'confirm_remove');
         await untilSurface(['wizard']);
+      }
+      if (change==='cancel_remove') {
+        await close();
+        deadline = task.deadline-Math.min(5000,Math.floor((task.deadline-Date.now())/2));
+        const after = await open();
+        require(same(withoutIds(before),withoutIds(after)),'The original inventory changed after cancellation');
+        await close();
+        captureProof(false);
+        return confirmed(after,false);
       }
     } else if (change==='link') {
       if (old.source || before.rows.some(row=>row.source===source)) {
@@ -433,12 +584,21 @@ async function runVariablesMapping(page,task,inspect) {
       await dragLink(source,old.name);
     } else if (change==='clear_links') {
       await clearLinks();
+    } else if (change==='sync' || change==='auto_link') {
+      await click(change);
+    } else if (automatic) {
+      await click('set_autosync',before.autosync);
     } else {
-      await setValue(old);
+      await editRow(old);
     }
 
-    const draft = await inventory();
+    draft = await inventory();
     check(before,draft,false);
+    if (synchronization && same(before,draft)) {
+      await close();
+      captureProof(false);
+      return confirmed(before,false);
+    }
     await click('done');
     await untilSurface(['graph']);
     donePending = false;
@@ -465,8 +625,8 @@ async function runVariablesMapping(page,task,inspect) {
   }
 }
 
-function inspectVariablesMapping({task,step,detail}) {
-  const {kind,port:ordinal,document_id,node_id,workflow_id} = task.parameters;
+function inspectVariablesMapping({task,step,detail},studio,observeFilter) {
+  const {kind,change,port:ordinal,document_id,node_id,workflow_id} = task.parameters;
   const {prefix,tab_tid} = task.workflowRef;
   const bg = globalThis.bg;
   const app = bg?.app;
@@ -479,16 +639,10 @@ function inspectVariablesMapping({task,step,detail}) {
   const workflow = receipt?.nodeTargetWorkflowNode??receipt?.stepWorkflowNode;
   const main = app?.Application?.FInstance?.FMainForm;
   const connection = main?.FMapTree?.FServerConnection;
-  const visible = el => el?.isConnected && el.checkVisibility({checkVisibilityCSS:true});
-  const all = selector => [...document.querySelectorAll(selector)].filter(visible);
-  const exact = tid => all('[data-tid='+JSON.stringify(tid)+']');
+  const {visible,all,exact,native,isInfoToast} = studio;
   const unique = matches => {
     owned(matches.length<=1,'Several matching Studio controls are visible');
     return matches[0];
-  };
-  const native = el => {
-    const component = el && globalThis.Ext?.getCmp(el.id);
-    return component?.el?.dom===el?component:null;
   };
   const disabled = el => el?.disabled || el?.readOnly || el?.getAttribute('aria-disabled')==='true'
     || !!el?.closest('.x-item-disabled,.x-btn-disabled,.x-menu-item-disabled') || native(el)?.disabled===true;
@@ -518,25 +672,30 @@ function inspectVariablesMapping({task,step,detail}) {
   const card = main.Items.Workspace.getActiveTab();
   const model = card?.Controller?.FController;
   const active = card?.Controller?.Node?.data?.node;
-  const local = kind==='submodel';
+  const local = kind==='submodel' || kind==='scenario';
   const control = kind==='control' || ordinal==='control';
   const belongsTo = (candidate,ancestor) => {
     for (let n=candidate,depth=0;n && depth<32;n=n.ParentNode,depth++) if (n===ancestor) return true;
     return false;
   };
   owned(belongsTo(workflow,receipt.packageNode),'The workflow no longer belongs to the prepared package');
-  if (local) {
+  if (kind==='submodel') {
     // Overflow can suppress breadcrumbs. Native ancestry and the enter receipt
     // pin the child even when its builtin shares the parent's GUID and label.
     owned(receipt.navigationParentWorkflow && receipt.navigationParentWorkflow!==workflow
       && belongsTo(workflow.ParentNode,receipt.navigationParentWorkflow),'Enter the submodel with dock_prepare first');
   }
   const graph = model instanceof app.ModelForm && active===workflow ? model.FDiagram.FmxGraph : null;
+  if (kind==='scenario') {
+    owned(!receipt.navigationParentWorkflow && (!graph || model.FDiagram.FIsSubmodel!==true),
+      'Prepare the root module scenario first');
+  }
   const canvas = graph?.container;
   if (graph && unique(exact(prefix+';ModelForm;cmpDiagram'))!==canvas) return null;
   const wizardRoot = prefix+';WizrdMCF';
   const formTid = wizardRoot+';'+(local?'VariablesEditValuesWizard':'TuneVariablesMappingWizard');
-  const dialog = unique(all('[role="dialog"],[role="alertdialog"],.x-window,.bg-dialog,.x-message-box'));
+  const dialog = unique(all('[role="dialog"],[role="alertdialog"],.x-window,.bg-dialog,.x-message-box')
+    .filter(el=>!isInfoToast(el) || el.classList.contains('bg-notify-msg-color-warning')));
   const menu = unique(exact('mn'));
   const wrapper = unique(exact(wizardRoot));
   const owner = receipts?.get(task.operationId);
@@ -588,6 +747,7 @@ function inspectVariablesMapping({task,step,detail}) {
     const nodes = model.FDiagram.FNodes.FCollection;
     owned(Array.isArray(nodes) && nodes.length<=200,'The prepared graph exceeds the node inventory bound');
     const node = unique(nodes.filter(node=>node.FGuid===node_id));
+    if (node?.FLocked===true && owner.guid && (!owner.node || owner.node===node)) return null;
     owned(node && node.FLocked===false && node.FRunning!==true && (!local || node.FIconCls==='bg-vendor-icon-modelvariables'),
       'The requested unlocked native variable node is unavailable');
     const state = cell => graph.view.getState(cell)?.shape?.node;
@@ -612,10 +772,19 @@ function inspectVariablesMapping({task,step,detail}) {
     owned(local || !drawing || state(endpoint.FCell)===drawing,'The rendered variable port has another owner');
     if (owner.guid) owned(owner.guid===endpoint.FGuid,'The native variable port identity changed');
 
+    const graphLinks = () => {
+      const edges = model.FDiagram.FLinks?.FCollection;
+      owned(Array.isArray(edges) && edges.length<=400
+        && edges.every(edge=>edge.FGuid && edge.FSourcePort?.FGuid && edge.FTargetPort?.FGuid),
+        'The original graph links are unavailable');
+      owned(!endpoint.FCell?.edges?.length && !edges.some(edge=>edge.FTargetPort===endpoint),
+        'Disconnect the control port before hiding it');
+      return edges.map(edge=>[edge.FGuid,edge.FSourcePort.FGuid,edge.FTargetPort.FGuid]);
+    };
     if (step==='target') {
       owned(!menu,'A Studio context menu is already open');
-      if (owner.showIssued && !drawing) return null;
-      return {visible:!!drawing,guid:endpoint.FGuid};
+      if (typeof detail==='boolean' && !!drawing!==detail) return null;
+      return {visible:!!drawing,guid:endpoint.FGuid,...(change==='hide'?{edges:graphLinks()}:{})};
     }
     if (step==='dismiss_hover') {
       owned(!menu,'A Studio context menu is already open');
@@ -627,7 +796,7 @@ function inspectVariablesMapping({task,step,detail}) {
     if (step==='node_menu' || step==='port_menu') {
       owned(!menu,'A Studio context menu is already open');
       const bodyMenu = step==='node_menu';
-      owned(!bodyMenu || control && !drawing,'The hidden control port is already visible');
+      owned(!bodyMenu || control && !!drawing===(change==='hide'),'The control port visibility changed');
       const p = point(bodyMenu?body:drawing,(x,y,hit)=>cellAt(x,y)
         ===(bodyMenu?node.FCell:endpoint.FCell) && (!bodyMenu || hit.closest('[data-tid]')===body));
       if (!p) return null;
@@ -644,10 +813,10 @@ function inspectVariablesMapping({task,step,detail}) {
       if (p) owner.open = true;
       return p;
     }
-    if (step==='show' && actual==='node') {
-      const p = point(inside(menu,'mn;mniShowControlVariablesPort'));
-      if (p) owner.showIssued = true;
-      return p;
+    if ((step==='show' || step==='hide') && actual==='node') {
+      owned(step===change && !!drawing===(step==='hide'),'The control port visibility changed');
+      if (step==='hide') graphLinks();
+      return point(inside(menu,step==='hide'?'mn;mniHideControlVariablesPort':'mn;mniShowControlVariablesPort'));
     }
     throw Error('Unexpected variable port menu action');
   }
@@ -722,7 +891,7 @@ function inspectVariablesMapping({task,step,detail}) {
       owned(!detail || nameField.getValue()===detail,'The variable editor selected a different Name');
       return {type:combo.getValue(),isNull:nullBox.getValue(),disabled:locked()};
     }
-    owned(!locked(),'The type or value of this variable is locked');
+    owned(change==='rename' || !locked(),'The type or value of this variable is locked');
     if (step==='type_picker') return point(editorElement('cbxDataType;trg_picker'));
     if (step==='type_choice') return pickerOption(combo.picker,detail,combo.valueField);
     if (step==='toggle_null') return point(nullBox.displayEl?.dom);
@@ -744,8 +913,9 @@ function inspectVariablesMapping({task,step,detail}) {
         ? point(editorElement(key+';DisplayEl')) : null;
     }
     if (step==='apply') {
-      owned(nameField.getValue()===detail && combo.getValue()===task.types[task.parameters.type]
-        && nullBox.getValue()===(task.parameters.value===null),'The variable editor changed before Apply');
+      const expected = change==='rename'?detail:{name:detail,type:task.types[task.parameters.type],isNull:task.parameters.value===null};
+      owned(nameField.getValue()===expected.name && combo.getValue()===expected.type
+        && nullBox.getValue()===expected.isNull,'The variable editor changed before Apply');
       return button(dialog,editorTid+';btnApply');
     }
     const fieldInput = key => {
@@ -782,7 +952,10 @@ function inspectVariablesMapping({task,step,detail}) {
     const data = store.getData();
     const rows = data.items;
     const full = data.getSource?.()?.items;
-    owned(!store.isBufferedStore && Array.isArray(rows) && rows.length===store.getCount() && rows.length<=128
+    owned(!store.isBufferedStore && store.getRemoteFilter?.()!==true
+      && Array.isArray(rows) && rows.length===store.getCount() && rows.length<=128
+      && (typeof store.getTotalCount!=='function' || store.getTotalCount()<=rows.length)
+      && (full || store.isFiltered?.()!==true)
       && (!full || full.length===rows.length && full.every(row=>rows.includes(row))),'A complete unfiltered variable inventory is required');
     owned(rows.every(r=>r.isModel && (Number.isSafeInteger(r.data.ID) || typeof r.data.ID==='string' && r.data.ID.length<=128)
       && typeof r.data.Name==='string' && r.data.Name.length>0 && r.data.Name.length<=128
@@ -791,6 +964,11 @@ function inspectVariablesMapping({task,step,detail}) {
       && new Set(rows.map(r=>r.data.Name.toUpperCase())).size===rows.length,'The variable inventory has ambiguous Names or IDs');
     return rows;
   };
+  if (['filter_field','filter_results','clear_filter_field'].includes(step)) {
+    const source = task.parameters.side==='source';
+    const field = native(formControl(source?'SourceFilter':'TargetFilter'));
+    return observeFilter({owner,field,grid:source?sourceGrid:grid,records,point,step,query:detail});
+  }
   const rows = records(grid);
   if (!rows) return null;
   const sources = hasLinksMode ? records(sourceGrid) : [];
@@ -825,15 +1003,40 @@ function inspectVariablesMapping({task,step,detail}) {
       && (connected==null || typeof connected.data?.Name==='string' && connected.data.Name.length>0 && connected.data.Name.length<=128
         && (kind!=='mapping' || sources.includes(connected))),
       'The native variable row or its link is unavailable');
-    return {id:data.ID,name:data.Name,label:data.DisplayName,type:data.DataType,
-      value:data.ValueIsNull || connected!=null?null:encode(data.DisplayValue,data.DataType),source:connected?.data.Name??null,
+    const observed = {id:data.ID,name:data.Name,label:data.DisplayName,type:data.DataType,source:connected?.data.Name??null};
+    if (change==='inspect') {
+      const integers = [
+        ['origin_type',data.OriginType],['usage_type',data.UsageType],['default_usage_type',data.DefaultUsageType],
+      ];
+      const flags = [
+        ['required',data.Required],['derived',data.IsDerived],['broken',data.Broken],['reverse_broken',data.ReverseBroken],
+      ];
+      const properties = Object.fromEntries([...integers.filter(([,value])=>Number.isSafeInteger(value)),
+        ...flags.filter(([,value])=>typeof value==='boolean')]);
+      if (typeof data.Description==='string' && data.Description.length<=1000) properties.description = data.Description;
+      return {...observed,properties};
+    }
+    return {...observed,
+      value:change==='find' || data.ValueIsNull || connected!=null?null:encode(data.DisplayValue,data.DataType),
       metadata:[data.Description,data.UsageType,data.Required,data.IsDerived,data.Hidden,data.Readonly]};
   };
   const auto = native(formControl('btnAutoSyncThroughColumns'));
   if (step==='inventory') {
     if (hasLinksMode && (typeof auto?.pressed!=='boolean' || radio?.getValue()!==true)) return null;
     return {rows:rows.map(target),sources:sources.map(({data})=>({name:data.Name,type:data.DataType})),
-      autosync:auto?.pressed??false};
+      autosync:auto?.pressed??false,...(change==='inspect'?{linksAvailable:hasLinksMode,autosyncAvailable:typeof auto?.pressed==='boolean'}:{})};
+  }
+  if (step==='autosync_state') return typeof auto?.pressed==='boolean'?auto.pressed:null;
+  if (step==='sync' || step==='set_autosync' || step==='auto_link') {
+    if (hasLinksMode && radio?.getValue()!==true || typeof auto?.pressed!=='boolean') return null;
+    if (step==='set_autosync') {
+      owned(auto.pressed===detail,'The automatic synchronization setting changed');
+      return point(auto.el.dom);
+    }
+    const key = step==='sync'?'btnSyncThroughColumns':'btnAutoLink';
+    const buttons = [key,'tlbTarget;'+key].map(key=>formControl(key)).filter(Boolean);
+    const el = unique(buttons);
+    return el && native(el)?point(el):null;
   }
   if (step==='clear_links_state') return rows.every(row=>row.data.ConnectedRecord==null)?'cleared':null;
   if (step==='clear_links' || step==='clear_links_diagnostics') {

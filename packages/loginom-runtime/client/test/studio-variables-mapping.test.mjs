@@ -16,6 +16,7 @@ import {createActionRuntime} from '../lib/executor.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
 import {closeManagedResources} from '../../src/managed-resources-close.mjs';
 import {createBundledSkillFixture} from './support/bundled-skill-fixture.mjs';
+import {createStudioFixture} from './support/studio-fixture.mjs';
 
 const request = {operation_id:'edit', document_id:'doc', workflow_id:'flow', node_id:'node'};
 const studioWorkspace = {
@@ -103,6 +104,8 @@ function variablePage({rows=[],sources=[],auto=false,hidden=false,relinks={},loc
           if (linkDisablesAutosync) auto=false;
         });
         case 'clear_links': return control('clear_links',()=>{for(const r of wizard)r.source=null;});
+        case 'autosync_state': return auto;
+        case 'set_autosync': return control('set_autosync',()=>{auto=!auto;});
         case 'clear_links_state': return wizard.every(r=>!r.source)?'cleared':null;
         case 'remove': return control('remove',()=>{
           wizard=wizard.filter(r=>r.name!==detail.name);
@@ -429,6 +432,173 @@ test('CLI recovers interrupted readback after '+(clear?'clearing links that Stud
 });
 
 const browserPath = process.env.LOGINOM_DOCK_TEST_BROWSER || chromium.executablePath();
+
+test('a prepared root scenario can add and remove a NULL local override', {
+  skip:!existsSync(browserPath),
+}, async t => {
+  const page = await openNativeVariablesPage(t,'scenario');
+  await page.evaluate(()=>{globalThis.testLockAfterDone=true;});
+  const input = {kind:'scenario',name:'Override'};
+  const added = await runBrowser({...input,change:'upsert',type:'string',value:null},page,5000);
+  assert.equal(added.status,'SUCCEEDED',JSON.stringify(added));
+  assert.deepEqual(await page.evaluate(()=>globalThis.testLocalRows),[['Override',5,null]]);
+  const removed = await runBrowser({...input,change:'remove'},page,5000);
+  assert.equal(removed.status,'SUCCEEDED',JSON.stringify(removed));
+  assert.deepEqual(await page.evaluate(()=>globalThis.testLocalRows),[]);
+});
+
+test('renaming a local variable releases its old Name without changing its NULL', {
+  skip:!existsSync(browserPath),
+}, async t => {
+  const page = await openNativeVariablesPage(t,'scenario');
+  const input = {kind:'scenario',name:'Override'};
+  assert.equal((await runBrowser({...input,change:'upsert',type:'string',value:null},page)).status,'SUCCEEDED');
+  const renamed = await runBrowser({...input,change:'rename',new_name:'LocalOnly'},page);
+  assert.equal(renamed.status,'SUCCEEDED',JSON.stringify(renamed));
+  assert.deepEqual(await page.evaluate(()=>globalThis.testLocalRows),[['LocalOnly',5,null]]);
+  assert.equal((await runBrowser({...input,change:'remove'},page)).output.changed,false);
+});
+
+test('hiding an unconnected control port preserves its defaults when it is shown again', {
+  skip:!existsSync(browserPath),
+}, async t => {
+  const page = await openNativeVariablesPage(t);
+  const control = change => runBrowser({kind:'control',change},page);
+  const shown = await control('show');
+  assert.equal(shown.status,'SUCCEEDED',JSON.stringify(shown));
+  const hidden = await control('hide');
+  assert.equal(hidden.status,'SUCCEEDED',JSON.stringify(hidden));
+  assert.equal(hidden.output.port_guid,shown.output.port_guid);
+  assert.equal((await control('hide')).output.changed,false);
+  assert.equal((await control('show')).status,'SUCCEEDED');
+  const unchanged = await runBrowser({kind:'control',change:'default',name:'Threshold',type:'integer',value:10},page);
+  assert.equal(unchanged.status,'SUCCEEDED',JSON.stringify(unchanged));
+  assert.equal(unchanged.output.changed,false);
+  assert.deepEqual(await page.evaluate(()=>globalThis.testGestures),
+    ['show','hide','show','open','close wizard']);
+});
+
+test('one-shot synchronization reads back native pairs without enabling autosync', {
+  skip:!existsSync(browserPath),
+}, async t => {
+  const page = await openNativeVariablesPage(t);
+  assert.equal((await runBrowser({kind:'control',change:'show'},page)).status,'SUCCEEDED');
+  await page.evaluate(()=>{
+    globalThis.testConnectedSource = true;
+    globalThis.testExtraSource = true;
+    globalThis.testManualSync = true;
+  });
+  const result = await runBrowser({kind:'mapping',port:'control',change:'sync'},page,5000);
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.autosync,false);
+  assert.deepEqual(result.output.links,[{name:'SrcC',source:'SrcC'},{name:'Keep',source:'Keep'}]);
+  assert.deepEqual(await page.evaluate(()=>globalThis.testGestures),
+    ['show','open','sync','done','open','close wizard']);
+});
+
+test('native auto-link restores same-name pairs without adding targets or changing autosync', {
+  skip:!existsSync(browserPath),
+}, async t => {
+  const page = await openNativeVariablesPage(t);
+  assert.equal((await runBrowser({kind:'control',change:'show'},page)).status,'SUCCEEDED');
+  await page.evaluate(()=>{
+    globalThis.testConnectedSource = true;
+    globalThis.testExtraSource = true;
+    globalThis.testAutoLink = true;
+  });
+  const result = await runBrowser({kind:'mapping',port:'control',change:'auto_link'},page,5000);
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.autosync,true);
+  assert.deepEqual(result.output.links,[{name:'SrcC',source:'SrcC'},{name:'Keep',source:'Keep'}]);
+  assert.deepEqual(await page.evaluate(()=>globalThis.testGestures),
+    ['show','open','auto link','done','open','close wizard']);
+});
+
+test('mapping inspection reports an addressed target and its source without applying the wizard', {
+  skip:!existsSync(browserPath),
+}, async t => {
+  const page = await openNativeVariablesPage(t);
+  assert.equal((await runBrowser({kind:'control',change:'show'},page)).status,'SUCCEEDED');
+  await page.evaluate(()=>{globalThis.testConnectedSource=true;});
+  const result = await runBrowser({kind:'mapping',port:'control',change:'inspect',name:'srcc'},page);
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.target,{name:'SrcC',display_name:'SrcC',type:4,source:'SrcC',origin_type:1});
+  assert.equal(result.output.source_count,1);
+  assert.equal(result.output.target_count,2);
+  assert.equal(result.output.changed,false);
+  assert.deepEqual(await page.evaluate(()=>globalThis.testGestures),['show','open','close wizard']);
+});
+
+test('mapping inspection distinguishes hidden Links mode from an empty link list', {
+  skip:!existsSync(browserPath),
+}, async t => {
+  const page = await openNativeVariablesPage(t);
+  assert.equal((await runBrowser({kind:'control',change:'show'},page)).status,'SUCCEEDED');
+  await page.evaluate(()=>{globalThis.testHiddenLinks=true;});
+  const result = await runBrowser({kind:'mapping',port:'control',change:'inspect'},page);
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.links_available,false);
+  assert.equal(result.output.target_count,1);
+  assert.equal(result.output.autosync,undefined);
+  assert.deepEqual(result.output.links,[]);
+});
+
+test('mapping commands refuse a read-only prepared package before dispatch', () => {
+  const {workspaceContext} = createStudioFixture({documentId:'doc',workflowId:'flow',readOnly:true});
+  const op = findStudioOp('dock_variables_mapping');
+  assert.throws(()=>op.prepare({...request,kind:'control',change:'hide'},workspaceContext),/writable workflow/);
+});
+
+test('cancelling removal declines the port prompt and verifies the row and its neighbor', {
+  skip:!existsSync(browserPath),
+}, async t => {
+  const page = await openNativeVariablesPage(t);
+  assert.equal((await runBrowser({kind:'control',change:'show'},page)).status,'SUCCEEDED');
+  await page.evaluate(()=>{
+    globalThis.testConnectedSource = true;
+    globalThis.testConfirmRemove = true;
+  });
+  const result = await runBrowser({kind:'mapping',port:'control',change:'cancel_remove',name:'ToC'},page,5000);
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.changed,false);
+  assert.equal(result.output.autosync,true);
+  assert.deepEqual(result.output.links,[{name:'SrcC',source:'SrcC'}]);
+  assert.deepEqual(await page.evaluate(()=>globalThis.testGestures),
+    ['show','open','remove','decline remove','close wizard','open','close wizard']);
+});
+
+test('searching the native source filter matches its label and restores the original pairs', {
+  skip:!existsSync(browserPath),
+}, async t => {
+  const page = await openNativeVariablesPage(t);
+  assert.equal((await runBrowser({kind:'control',change:'show'},page)).status,'SUCCEEDED');
+  await page.evaluate(()=>{
+    globalThis.testConnectedSource = true;
+    globalThis.testExtraSource = true;
+    globalThis.testSourceFilter = true;
+  });
+  const result = await runBrowser({kind:'mapping',port:'control',change:'find',side:'source',query:'еТк'},page,5000);
+  const gestures = await page.evaluate(()=>globalThis.testGestures);
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify({result,gestures}));
+  assert.equal(result.output.match_count,1);
+  assert.deepEqual(result.output.matches,[{name:'SrcC',display_name:'Метка источника'}]);
+  assert.deepEqual(result.output.links,[{name:'SrcC',source:'SrcC'}]);
+  assert.deepEqual(gestures,['show','open','filter','clear filter','close wizard']);
+});
+
+test('disabling autosync preserves the pairs and a second call is a no-op', async () => {
+  const rows = [row('Keep',4,'10','Keep'),row('Local',4,'20')];
+  const ui = variablePage({rows,sources:[{name:'Keep',type:4}],auto:true});
+  const input = {kind:'mapping',port:0,change:'set_autosync',enabled:false};
+  const applied = await runBrowser(input,ui.page);
+  assert.equal(applied.status,'SUCCEEDED',JSON.stringify(applied));
+  assert.equal(applied.output.autosync,false);
+  assert.deepEqual(applied.output.links,[{name:'Keep',source:'Keep'}]);
+  assert.deepEqual(ui.rows,rows);
+  assert.equal((await runBrowser(input,ui.page)).output.changed,false);
+  assert.equal(ui.gestures.filter(action=>action==='set_autosync').length,1);
+  assert.equal(ui.gestures.filter(action=>action==='done').length,1);
+});
 
 test('the native browser guard rejects parent scope and cancels an x-item-disabled control editor', {
   skip:!existsSync(browserPath),
@@ -768,20 +938,22 @@ async function openNativeVariablesPage(t,submodel=false) {
   return page;
 }
 
-function nativeVariablesFixture(submodel) {
+function nativeVariablesFixture(scope) {
+  const submodel = scope===true;
+  const local = submodel || scope==='scenario';
   const prefix = 'MF;TF-1';
   const wizardTid = prefix+';WizrdMCF';
-  const formTid = wizardTid+';'+(submodel?'VariablesEditValuesWizard':'TuneVariablesMappingWizard');
-  const editorTid = submodel?'EditVariableForm':'EditTuneVariableForm';
+  const formTid = wizardTid+';'+(local?'VariablesEditValuesWizard':'TuneVariablesMappingWizard');
+  const editorTid = local?'EditVariableForm':'EditTuneVariableForm';
   document.body.dataset.tid = 'MF';
   const components = new Map();
   const gestures = globalThis.testGestures = [];
-  globalThis.testLockEditor = !submodel;
+  globalThis.testLockEditor = !local;
   globalThis.testLocalRows = [];
   globalThis.testParentRows = [['ParentOnly',5,'parent']];
-  const type = submodel?5:4;
+  const type = local?5:4;
   const variable = (Name,ID,DisplayValue) => ({ID,Name,DisplayName:Name,DataType:type,DisplayValue,ValueIsNull:false,OriginType:1});
-  let stored = submodel?[]:[variable('Threshold',0,10)];
+  let stored = local?[]:[variable('Threshold',0,10)];
   const src = {isModel:true,data:variable('SrcC',0,20)};
   const keep = {isModel:true,data:variable('Keep',1,30)};
   let connected = false;
@@ -823,14 +995,14 @@ function nativeVariablesFixture(submodel) {
   const tab = make(document.body,'tab');
   tab.classList.add('x-tab-active');
   const canvas = make(document.body,prefix+';ModelForm;cmpDiagram');
-  const bodyTid = prefix+';Graph;'+(submodel?'Переменные_сценария':'Filter');
-  const body = make(canvas,bodyTid,submodel?'Переменные сценария':'Filter','button');
-  const node = {FGuid:'node',FLocked:false,data:{},FCell:{},FIconCls:submodel?'bg-vendor-icon-modelvariables':'bg-vendor-icon-filter'};
-  const endpoint = {FGuid:submodel?'submodel-port-4':'control-port',FCell:{parent:node.FCell},FType:submodel?1:0,
-    FSubType:submodel?3:4,FPortIndex:submodel?4:0,parent:node,data:{}};
+  const bodyTid = prefix+';Graph;'+(local?'Переменные_сценария':'Filter');
+  const body = make(canvas,bodyTid,local?'Переменные сценария':'Filter','button');
+  const node = {FGuid:'node',FLocked:false,data:{},FCell:{},FIconCls:local?'bg-vendor-icon-modelvariables':'bg-vendor-icon-filter'};
+  const endpoint = {FGuid:local?'submodel-port-4':'control-port',FCell:{parent:node.FCell},FType:local?1:0,
+    FSubType:local?3:4,FPortIndex:local?4:0,parent:node,data:{}};
   node.FPorts = [{FCollection:[endpoint]}];
   let port, alternateShape;
-  if (submodel) {
+  if (local) {
     const portTid = bodyTid+';Output_Var-4';
     const parentGraph = make(document.body,prefix+';ParentGraph');
     make(make(parentGraph,bodyTid),portTid,'Parent port').oncontextmenu = event => {
@@ -853,7 +1025,8 @@ function nativeVariablesFixture(submodel) {
     },
     getSelectionCells:()=>[node.FCell],
   };
-  const model = Object.assign(new ModelForm(),{FDiagram:{FIsSubmodel:submodel,FNodes:{FCollection:[node]},FmxGraph:graph}});
+  const model = Object.assign(new ModelForm(),{FDiagram:{FIsSubmodel:submodel,FNodes:{FCollection:[node]},
+    FLinks:{FCollection:[]},FmxGraph:graph}});
   const controller = {FController:model,Node:{data:{node:workflow}}};
   const app = {
     Version:'7.4.2',ModelForm,WizardTreeNode,ModelNodeTreeNode,ModelInputPortsTreeNode,ModelOutputPortsTreeNode,ModelServiceNodeTreeNode,ModelPortTreeNode,
@@ -871,6 +1044,14 @@ function nativeVariablesFixture(submodel) {
     event.preventDefault();
     const menu = make(document.body,'mn');
     model.FNodeContextMenu = native(menu,{});
+    if (port?.isConnected) {
+      button(menu,'mn;mniHideControlVariablesPort','Скрыть порт управляющих переменных',()=>{
+        gestures.push('hide');
+        menu.remove();
+        port.remove();
+      });
+      return;
+    }
     button(menu,'mn;mniShowControlVariablesPort','Показать порт управляющих переменных',()=>{
       gestures.push('show');
       menu.remove();
@@ -915,9 +1096,9 @@ function nativeVariablesFixture(submodel) {
   }
   function renderWizard(root) {
     const form = make(root,formTid);
-    const nodeTree = Object.assign(submodel?new ModelServiceNodeTreeNode():new ModelNodeTreeNode(),
+    const nodeTree = Object.assign(local?new ModelServiceNodeTreeNode():new ModelNodeTreeNode(),
       {ParentNode:workflow,FGuid:node.FGuid,FModelNode:node.data});
-    const group = Object.assign(submodel?new ModelOutputPortsTreeNode():new ModelInputPortsTreeNode(),{ParentNode:nodeTree});
+    const group = Object.assign(local?new ModelOutputPortsTreeNode():new ModelInputPortsTreeNode(),{ParentNode:nodeTree});
     const portTree = Object.assign(new ModelPortTreeNode(),{ParentNode:group,FModelNodePort:endpoint.data});
     controller.Node.data.node = Object.assign(new WizardTreeNode(),{ParentNode:portTree});
     if (submodel) make(make(form,formTid+';colTargetDelete'),'').classList.add('x-mask');
@@ -931,9 +1112,12 @@ function nativeVariablesFixture(submodel) {
     if (globalThis.testConnectedSource && !connected) {
       connected = true;
       stored = [{...src.data,ConnectedRecord:src},variable('ToC',1,10)];
+      if (globalThis.testAutoLink) stored.push(variable('Keep',2,31));
       if (globalThis.testAutoRelink) stored.push({...variable('Keep',2,31),ConnectedRecord:keep},variable('Unlinked',3,42));
     }
+    if (globalThis.testSourceFilter) src.data.DisplayName = 'Метка источника';
     const sources = globalThis.testAutoRelink || globalThis.testExtraSource?[src,keep]:[src];
+    let filteredSources = sources;
     let linksMode = false, dragged, sourceGrid, linksToggle;
     if (connected) {
       const radio = make(form,formTid+';rbLinks');
@@ -942,7 +1126,7 @@ function nativeVariablesFixture(submodel) {
         linksMode = true;
         sourceGrid.style.display = 'block';
       });
-      native(make(form,formTid+';btnAutoSyncThroughColumns'),{pressed:true});
+      native(make(form,formTid+';btnAutoSyncThroughColumns'),{pressed:!globalThis.testManualSync});
       sourceGrid = make(form,formTid+';grdSourceColumns');
       sourceGrid.style.display = 'none';
       const sourceRows = new Map();
@@ -955,8 +1139,22 @@ function nativeVariablesFixture(submodel) {
         cell.classList.add('x-grid-cell');
         cell.onpointerdown = ()=>{dragged=record;};
       }
+      if (globalThis.testSourceFilter) {
+        const field = make(form,formTid+';SourceFilter');
+        const input = make(field,formTid+';SourceFilter;InputEl','','input');
+        native(field,{inputEl:{dom:input},getValue:()=>input.value});
+        input.addEventListener('change',()=>{
+          setTimeout(()=>{
+            gestures.push(input.value?'filter':'clear filter');
+            filteredSources = sources.filter(({data})=>data.DisplayName.toLowerCase().includes(input.value.toLowerCase()));
+          },100);
+        });
+      }
+      const sourceStore = {isLoading:()=>false,getCount:()=>filteredSources.length,getData:()=>({
+        items:filteredSources,getSource:()=>({items:sources}),
+      })};
       native(sourceGrid,{
-        getStore:()=>({isLoading:()=>false,getCount:()=>sources.length,getData:()=>({items:sources})}),
+        getStore:()=>sourceStore,
         getView:()=>({getNode:record=>sourceRows.get(record),getRecord:element=>sources.find(record=>sourceRows.get(record)===element)}),
       });
     }
@@ -986,14 +1184,41 @@ function nativeVariablesFixture(submodel) {
       const cell = make(rowElement,formTid+';colTargetDelete_'+data.Name);
       make(cell,formTid+';deleteIcon','','img').onclick = () => {
         gestures.push('remove');
-        rendered.delete(rowElement);
-        rowElement.remove();
+        const remove = () => {
+          rendered.delete(rowElement);
+          rowElement.remove();
+        };
+        if (!globalThis.testConfirmRemove) return remove();
+        const dialog = make(document.body,'msgbox','Подтвердить Вы действительно хотите удалить строку?');
+        dialog.setAttribute('role','alertdialog');
+        button(dialog,'msgbox;tlb;yes','Да',()=>{remove();dialog.remove();});
+        button(dialog,'msgbox;tlb;no','Нет',()=>{
+          gestures.push('decline remove');
+          dialog.remove();
+        });
       };
     };
     for (const data of stored) {
       const restored = globalThis.testAutoRelink && sources.find(record=>record.data.Name===data.Name
         && !stored.some(row=>row.ConnectedRecord===record));
       renderRow({...data,ConnectedRecord:data.ConnectedRecord??(restored || null)});
+    }
+    if (globalThis.testManualSync) {
+      button(form,formTid+';btnSyncThroughColumns','Синхронизировать',()=>{
+        gestures.push('sync');
+        const mask = make(form,formTid+';grdTargetColumns;tbl;loadmask','Загрузка');
+        mask.classList.add('x-mask-msg');
+        setTimeout(()=>{
+          renderRow({...variable('Keep',2,30),ConnectedRecord:keep});
+          mask.remove();
+        },150);
+      });
+    }
+    if (globalThis.testAutoLink) {
+      button(form,formTid+';btnAutoLink','Связать автоматически',()=>{
+        gestures.push('auto link');
+        for (const {data} of rendered.values()) data.ConnectedRecord = sources.find(record=>record.data.Name===data.Name)??null;
+      });
     }
     native(grid,{
       getStore:()=>({isLoading:()=>false,getCount:()=>rendered.size,getData:()=>({items:[...rendered.values()]})}),
@@ -1061,17 +1286,21 @@ function nativeVariablesFixture(submodel) {
       };
       const typeField = field('cbxDataType',type);
       if (globalThis.testLockEditor) typeField.el.dom.classList.add('x-item-disabled');
-      field('cbxNullValue',false);
+      let isNull = edit && record.data.ValueIsNull;
+      const nullBox = field('cbxNullValue',false);
+      nullBox.getValue = ()=>isNull;
+      nullBox.displayEl = {dom:button(nullBox.el.dom,editorTid+';cbxNullValue;DisplayEl','NULL',()=>{isNull=!isNull;})};
       const name = inputField(modal,'edtName',edit?record.data.Name:'');
       const label = inputField(modal,'edtDisplayName',edit?record.data.DisplayName:'');
       button(modal,editorTid+';btnCancel','Отмена',()=>{gestures.push('cancel editor');modal.remove();clearMask?.();});
       const panel = make(modal,editorTid+';pgcValue');
-      const input = inputField(panel,'pgcValue;'+(submodel?'txt':'Int64Field'),edit?String(record.data.DisplayValue):'');
+      const input = inputField(panel,'pgcValue;'+(local?'txt':'Int64Field'),edit?String(record.data.DisplayValue):'');
       if (clearMask) input.style.display='none';
       button(modal,editorTid+';btnApply','Применить',()=>{
         gestures.push('apply');
         const id = edit ? record.data.ID : Math.max(-1,...[...rendered.values()].map(({data})=>data.ID))+1;
-        renderRow({...variable(name.value,id,submodel?input.value:Number(input.value)),DisplayName:label.value});
+        renderRow({...variable(name.value,id,isNull?null:local?input.value:Number(input.value)),
+          DisplayName:label.value,ValueIsNull:isNull});
         modal.remove();
       });
     };
@@ -1101,7 +1330,11 @@ function nativeVariablesFixture(submodel) {
     button(root,wizardTid+';btnDone','Готово',()=>{
       gestures.push('done');
       stored=[...rendered.values()].map(({data})=>data);
-      if (submodel) globalThis.testLocalRows=stored.map(data=>[data.Name,data.DataType,data.DisplayValue]);
+      if (local) globalThis.testLocalRows=stored.map(data=>[data.Name,data.DataType,data.DisplayValue]);
+      if (globalThis.testLockAfterDone) {
+        node.FLocked = true;
+        setTimeout(()=>{node.FLocked=false;},180);
+      }
       returnToGraph();
     });
     button(root,'Save','Save',()=>gestures.push('unexpected save'));

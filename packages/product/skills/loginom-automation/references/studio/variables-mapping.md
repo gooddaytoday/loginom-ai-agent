@@ -8,14 +8,24 @@ settings in the current package session. Save and Save As are separate operation
 
 | Scope | Arguments beyond the IDs |
 | --- | --- |
+| Local variables in a root module | `kind: "scenario"`, `change: "upsert"`, `name`, `type`, `value` |
 | Local variables inside a prepared submodel (VAR-17) | `kind: "submodel"`, `change: "upsert"`, `name`, `type`, `value` |
-| Delete one local variable (VAR-17) | `kind: "submodel"`, `change: "remove"`, `name` |
+| Delete one local variable | `kind: "scenario"` or `"submodel"`, `change: "remove"`, `name` |
+| Rename one local variable | `kind: "scenario"` or `"submodel"`, `change: "rename"`, `name`, `new_name` |
 | Reveal a hidden control port (VAR-13) | `kind: "control"`, `change: "show"` |
+| Hide a disconnected control port | `kind: "control"`, `change: "hide"` |
 | Set a control default (VAR-13) | `kind: "control"`, `change: "default"`, `name`, `type`, `value` |
 | Add one output row (VAR-19) | `kind: "mapping"`, `change: "add"`, `port`, `name`, `type`, `value` |
 | Remove one output row (VAR-19) | `kind: "mapping"`, `change: "remove"`, `port`, `name` |
 | Link a source to one existing output row (VAR-19) | `kind: "mapping"`, `change: "link"`, `port`, target `name`, input `source` |
 | Clear every link in the port wizard (VAR-19) | `kind: "mapping"`, `change: "clear_links"`, `port` |
+
+See [inspection, search, synchronization and cancellation](variables-mapping-controls.md).
+
+For `kind: "scenario"`, prepare the root module and target its built-in
+«Переменные сценария». Both local scopes edit only port 4. A rename keeps
+the type, value and custom label. A label equal to the old Name follows the
+new Name. The new Name must be free, ignoring case.
 
 For VAR-17, use `dock_prepare` with `graph_navigation.direction: "enter"` and
 the observed submodel node reference. Observe the child graph and target its
@@ -34,6 +44,9 @@ For VAR-13, target the node that owns `Input_ControlVar`. If needed, reveal
 it first with `show`. Use `default` for an existing unlinked variable and
 supply its current type. A linked variable or locked type/value editor
 produces a refusal before any value is written.
+Use `hide` on a disconnected control port. To verify a retained default after
+showing it again, issue `default` with that exact type and value and check
+`changed: false`.
 
 For VAR-19, pass the native index from the observed `Input_Var-N` drawing, or
 `"control"` for a visible `Input_ControlVar`. The output rows are the right
