@@ -1,0 +1,223 @@
+export function storageBrowseCommand(ui, before, request, task) {
+  const {need, control} = ui;
+  const {store, formEl, filesTid} = before;
+  if (request.command === 'favorites_view') {
+    const favorites = before.favorites;
+    need(favorites && ['tile', 'table'].includes(request.view), 'An explicit Favorites view is required');
+    if (favorites.mode === request.view) return {};
+    const button = control(favorites.root, favorites.tid + (request.view === 'tile' ? ';btnTile' : ';btnTable'));
+    return {
+      perform: () => button.click(),
+      verified: after => after.favorites?.root === favorites.root && after.favorites.mode === request.view
+        && after.favorites.ids.length === favorites.ids.length
+        && favorites.ids.every(id => after.favorites.ids.includes(id)),
+    };
+  }
+  if (request.command === 'open') {
+    need(before.preparedWorkflow || before.directory !== undefined, 'Files requires the prepared workflow or a verified Files tab');
+    const toolbarTid = 'MF;cntMain;tlbMainToolbar';
+    const toolbar = ui.one(ui.exact(toolbarTid));
+    const button = control(toolbar, toolbarTid + ';btnFilestorage');
+    const sourceTab = before.tab;
+    return {
+      perform: () => button.click(),
+      verified: after => sourceTab.isConnected && after.prepared.tab.isConnected
+        && after.tab !== sourceTab && after.directory === '/' && !before.tabs.includes(after.tab)
+        && before.tabs.every(tab => tab.isConnected),
+    };
+  }
+  if (request.command === 'return') {
+    const target = before.prepared.tab;
+    need(before.directory !== undefined && before.tab !== target && ui.visible(target)
+      && !target.closest('.x-item-disabled,[aria-disabled="true"]'), 'The prepared scenario tab is unavailable');
+    return {
+      perform: () => target.click(),
+      verified: after => after.tab === target && after.preparedWorkflow && before.tab.isConnected,
+    };
+  }
+  if (request.command === 'refresh') {
+    const button = control(formEl, filesTid + ';btnRefresh');
+    const loadCount = store.loadCount;
+    need(Number.isSafeInteger(loadCount), 'Missing Files load generation');
+    return {
+      perform: () => button.click(),
+      verified: after => {
+        if (after.store !== store || store.loadCount <= loadCount) return false;
+        const prior = new Map(before.entries.map(entry => [entry.path, entry]));
+        return after.entries.every(entry => {
+          const previous = prior.get(entry.path);
+          return entry.selected === (previous?.selected ?? false) && entry.checked === (previous?.checked ?? false);
+        });
+      },
+    };
+  }
+  if (request.command === 'check_all') {
+    need(before.directory !== '/' && typeof request.checked === 'boolean', 'Check all requires an assigned folder');
+    const order = JSON.stringify(before.entries.map(entry => entry.path));
+    const sorters = JSON.stringify(before.sorters);
+    if (before.entries.every(entry => entry.checked === request.checked)) return {};
+    need(request.checked === !before.entries.some(entry => entry.checked), 'Clear the partial checkbox group first');
+    const header = control(formEl, filesTid + ';colCheck');
+    const icon = ui.one(ui.all('.bg-gridheader-checker-icon', header));
+    need(icon, 'The header checker is unavailable');
+    return {
+      perform: () => icon.click(),
+      verified: after => after.entries.every(entry => entry.checked === request.checked)
+        && JSON.stringify(after.entries.map(entry => entry.path)) === order
+        && JSON.stringify(after.sorters) === sorters,
+    };
+  }
+  if (request.command === 'sort') {
+    const header = before.headers.find(item => item.column === request.column);
+    need(header?.first && control(formEl, header.element.getAttribute('data-tid')) === header.element,
+      'The requested sort column is hidden or unavailable');
+    const label = ui.one(ui.all('.x-column-header-text-inner', header.element));
+    need(label && !label.closest('.bg-gridheader-checker-icon'), 'The sort label is unavailable');
+    const direction = header.direction === 'ASC' ? 'DESC' : header.direction === 'DESC' ? 'ASC' : header.first;
+    const checked = before.entries.filter(entry => entry.checked).map(entry => entry.path);
+    return {
+      perform: () => label.click(),
+      verified: after => after.headers.some(item => item.column === header.column && item.direction === direction)
+        && after.sorters.some(sorter => sorter.property === header.property && sorter.direction === direction)
+        && after.entries.filter(entry => entry.checked).length === checked.length
+        && after.entries.every(entry => entry.checked === checked.includes(entry.path)),
+    };
+  }
+  const exactRow = before.rows?.find(row => row.entry.name === request.name && before.entries.includes(row.entry));
+  if (request.command === 'open_package') {
+    need(exactRow?.cell && exactRow.entry.kind === 'file' && exactRow.entry.path === task.packagePath
+      && !exactRow.cell.closest('.x-item-disabled,[aria-disabled="true"]'),
+    'The exact LGP file is not visibly bound to the assigned package path');
+    return {
+      perform: () => exactRow.cell.dispatchEvent(new MouseEvent('dblclick', {bubbles: true})),
+      verified: after => after.activePackage && (!before.packageMatch || after.activePackage === before.packageMatch)
+        && before.packages.every(pkg => after.packages.includes(pkg))
+        && before.tabs.every(tab => tab.isConnected) && after.prepared.tab === before.prepared.tab,
+      result: after => ({package_ref: {
+        path: task.packagePath, read_only: after.activePackage.ReadOnly, already_open: before.packageMatch !== null,
+      }}),
+    };
+  }
+  if (request.command === 'full_paths') {
+    const targets = request.name !== undefined
+      ? (exactRow ? [exactRow.entry] : [])
+      : before.rows.filter(row => row.entry.selected).map(row => row.entry);
+    need(targets.length > 0 && targets.every(entry => before.allowed(entry.path))
+      && (request.name !== undefined || before.rows.every(row => !row.entry.checked || targets.includes(row.entry))),
+    'The exact selected paths must be within assigned directories');
+    return {details: {full_paths: targets.map(entry => entry.path + (entry.kind === 'file' ? '' : '/')).join('\n')}};
+  }
+  const select = (row, details, range = null) => {
+    need(row?.cell && !row.cell.closest('.x-item-disabled,[aria-disabled="true"]'), 'The exact row is not rendered');
+    return {
+      details,
+      perform: () => range
+        ? row.cell.dispatchEvent(new MouseEvent('click', {bubbles: true, shiftKey: true}))
+        : row.cell.click(),
+      verified: after => {
+        const picked = after.entries.filter(entry => entry.selected).map(entry => entry.path);
+        const focused = after.entries.some(entry => entry.path === row.entry.path && entry.kind === row.entry.kind && entry.focused);
+        return focused && (range ? picked.length === range.length && range.every(path => picked.includes(path))
+          : picked.length === 1 && picked[0] === row.entry.path && !after.entries.some(entry => entry.checked));
+      },
+    };
+  };
+  if (request.command === 'select') return select(exactRow);
+  if (request.command === 'search') {
+    need(typeof request.query === 'string' && !/[\x00-\x1f\x7f]/.test(request.query), 'An explicit search prefix is required');
+    const query = request.query.toLocaleLowerCase('ru-RU');
+    const rows = before.rows.filter(row => before.entries.includes(row.entry));
+    const matches = query ? rows.filter(row => row.entry.kind !== 'parent'
+      && row.entry.name.toLocaleLowerCase('ru-RU').startsWith(query)) : [];
+    const details = {matches: matches.map(row => row.entry.path)};
+    if (!matches.length) return {details};
+    const focused = rows.findIndex(row => row.entry.focused);
+    const target = matches.find(row => rows.indexOf(row) >= focused) ?? matches[0];
+    return target.entry.focused && target.entry.selected ? {details} : select(target, details);
+  }
+  if (request.command === 'check') {
+    need(exactRow?.node && typeof request.checked === 'boolean' && before.directory !== '/', 'An exact mounted row is required');
+    if (exactRow.entry.checked === request.checked) return {};
+    const icon = ui.one(ui.all('.x-grid-checkcolumn', exactRow.node));
+    need(icon && !icon.closest('.x-item-disabled,.x-grid-checkcolumn-disabled,[aria-disabled="true"]')
+      && icon.classList.contains('x-grid-checkcolumn-checked') === exactRow.entry.checked,
+    'The row checkbox differs from its record');
+    const expected = before.entries.filter(entry => entry === exactRow.entry ? request.checked : entry.checked)
+      .map(entry => entry.path);
+    return {
+      perform: () => icon.click(),
+      verified: after => {
+        const checked = after.entries.filter(entry => entry.checked).map(entry => entry.path);
+        return checked.length === expected.length && expected.every(path => checked.includes(path));
+      },
+    };
+  }
+  if (request.command === 'range' || request.command === 'move') {
+    need(before.directory !== '/', 'Selection movement requires an assigned folder');
+    const rows = before.rows;
+    const index = rows.findIndex(row => row.entry.focused);
+    if (!rows.length) return {};
+    if (request.command === 'range') {
+      need(index >= 0 && exactRow && rows[index].entry.selected
+        && rows.filter(row => row.entry.selected).length === 1,
+      'The range requires one focused and selected anchor and an exact endpoint');
+      const target = rows.indexOf(exactRow);
+      const range = rows.slice(Math.min(index, target), Math.max(index, target) + 1).map(row => row.entry.path);
+      return select(exactRow, {}, range);
+    }
+    const last = rows.length - 1;
+    const target = {
+      first: 0, last, previous: Math.max(index - 1, 0), next: Math.min(index + 1, last),
+    }[request.movement];
+    need(Number.isInteger(target), 'An explicit movement is required');
+    return target === index && rows[target].entry.selected ? {} : select(rows[target]);
+  }
+  if (request.command === 'navigate') {
+    const {destination} = request;
+    need(destination !== before.directory && (destination === '/' || before.allowed(destination)),
+      'The destination is outside the assigned directories');
+    const loadCount = store.loadCount;
+    need(Number.isSafeInteger(loadCount), 'Missing Files load generation');
+    const ancestor = destination === '/' || before.directory.startsWith(destination + '/');
+    const button = ancestor ? before.crumbs[destination === '/' ? 0 : destination.slice(1).split('/').length] : null;
+    const row = before.rows.find(row => row.entry.path === destination && row.entry.kind === 'folder');
+    const direct = !ancestor && !row && task.roots.includes(destination);
+    const switcher = direct ? ui.one(ui.all('.navigation-panel-btn-switch', before.bar)) : null;
+    if (ancestor) {
+      need(button && control(before.bar, button.getAttribute('data-tid')) === button,
+        'The destination breadcrumb is unverified');
+    } else if (direct) {
+      need(switcher && !switcher.closest('.x-item-disabled,[aria-disabled="true"]'), 'The address editor is unavailable');
+    } else {
+      need(row?.cell && !row.cell.closest('.x-item-disabled,[aria-disabled="true"]'),
+        'The assigned child directory is not rendered');
+    }
+    const enterAddress = () => {
+      switcher.click();
+      const editor = ui.one(ui.all('[data-tid]', before.bar).filter(element =>
+        element.getAttribute('data-tid').endsWith(';inputItem')));
+      const input = editor ? ui.one(ui.all('input', editor)) : null;
+      const checkEditor = () => need(input && ui.visible(input) && !input.disabled && !input.readOnly
+        && ui.native(editor)?.isXType?.('combobox') && before.workspace.getActiveTab() === before.card
+        && before.card.Controller === before.controller && before.controller.FController === before.form
+        && !ui.classifyOverlays().hasBlockingOverlay, 'The Files address input is unverified');
+      checkEditor();
+      const separator = String.fromCharCode(92);
+      input.value = separator + 'Файлы' + destination.replaceAll('/', separator);
+      input.dispatchEvent(new Event('input', {bubbles: true}));
+      checkEditor();
+      input.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13,
+        which: 13, bubbles: true, cancelable: true}));
+    };
+    return {
+      destination,
+      perform: () => {
+        if (ancestor) button.click();
+        else if (direct) enterAddress();
+        else row.cell.dispatchEvent(new MouseEvent('dblclick', {bubbles: true}));
+      },
+      verified: after => after.directory === destination && (after.store !== store || store.loadCount > loadCount),
+    };
+  }
+  throw Error('Unsupported Files command');
+}

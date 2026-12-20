@@ -1,0 +1,205 @@
+import {requireStorageDestination, storageDirectories} from '../storage-policy.mjs';
+import {
+  STUDIO_ID_SCHEMA, studioObjectSchema, makeStudioBrowserCode, makeStudioReceipt,
+} from './shared-browser.mjs';
+import {storageBrowseModel} from './storage-browse-model.mjs';
+import {storageBrowseCommand} from './storage-browse-commands.mjs';
+import {storageBrowseMenu, storageBrowseColumn, storageBrowseShare} from './storage-browse-menu.mjs';
+
+const key = 'storage.browse';
+const string = {type: 'string', minLength: 1, maxLength: 1024};
+const bool = {type: 'boolean'};
+const entry = studioObjectSchema({
+  path: string, name: string, kind: {enum: ['file', 'folder', 'parent']},
+  rendered: bool, selected: bool, checked: bool, focused: bool,
+  read_only: {type: ['boolean', 'null']}, size_bytes: {type: ['integer', 'null']},
+  file_type: {type: ['string', 'null']}, modified_at: {type: ['string', 'null']},
+});
+
+const columns = {
+  checked: ['colCheck', 'Checked', 'ASC'],
+  name: ['colName', null, 'ASC'],
+  type: ['colFileType', 'FileType', 'ASC'],
+  size: ['colSize', 'Size', 'DESC'],
+  modified: ['colLastChangeDate', 'Time', 'DESC'],
+  read_only: ['colReadOnly', 'ReadOnly', 'DESC'],
+  path: ['colFilePath', 'FilePath', 'ASC'],
+  delete: ['colDelete', null, null],
+};
+const direction = {enum: ['ASC', 'DESC', null]};
+
+export const storageBrowseOp = {
+  tool: {
+    name: 'dock_storage_browse',
+    description: 'Inspect the active Studio Files tab and its complete ordered model. See references/studio/storage-browse.md.',
+    inputSchema: studioObjectSchema({
+      operation_id: STUDIO_ID_SCHEMA, command: {enum: ['inspect', 'open', 'refresh', 'select', 'navigate', 'check_all', 'search', 'check', 'range', 'move', 'sort', 'return', 'favorites', 'favorites_view', 'open_package', 'full_paths', 'context', 'cancel_service', 'column', 'share']}, tab_tid: string, directory: string,
+      name: string, destination: string, checked: bool, query: {type: 'string', maxLength: 255},
+      group: bool, visible: bool, service: {enum: ['publish', 'job']},
+      view: {enum: ['tile', 'table']},
+      column: {enum: Object.keys(columns).filter(column => column !== 'delete')},
+      movement: {enum: ['first', 'last', 'previous', 'next']},
+    }, ['operation_id', 'command', 'tab_tid']),
+    annotations: {readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false},
+  },
+  action: {action_key: key, revision: '1', capability: key, timeout_ms: 10000,
+    output_schema: studioObjectSchema({
+      document_id: string, tab_tid: string, directory: {type: ['string', 'null']}, complete: bool,
+      entry_count: {type: 'integer'}, entries: {type: 'array', items: entry}, package_saved: bool,
+      sorters: {type: 'array', items: studioObjectSchema({property: {type: ['string', 'null']}, direction})},
+      columns: {type: 'array', items: studioObjectSchema({column: {enum: Object.keys(columns)}, direction})},
+      favorites: studioObjectSchema({view: {enum: ['tile', 'table']}, count: {type: 'integer'}}),
+      tree: {type: 'array', items: studioObjectSchema({path: string, expanded: bool, leaf: bool})},
+      share: studioObjectSchema({absolute: {type: 'string'}, relative: {type: ['string', 'null']}}),
+      menu: {type: 'array', items: studioObjectSchema({command: string, label: {type: 'string'}, enabled: bool})},
+      service_cancelled: {enum: ['publish', 'job']},
+      full_paths: {type: 'string'},
+      controls: {type: 'array', items: studioObjectSchema({control: string, enabled: bool})},
+      package_ref: studioObjectSchema({path: string, read_only: bool, already_open: bool}),
+      matches: {type: 'array', items: string},
+    }, ['document_id', 'tab_tid', 'directory', 'complete', 'entry_count', 'entries', 'sorters', 'columns', 'package_saved']),
+  },
+  enabled: ({userProfile}) => userProfile,
+  connectionGuard: 'in-receipt',
+  prepare(request, {getStorageBinding, studioWorkspace}) {
+    const binding = getStorageBinding();
+    const metadata = studioWorkspace?.metadata;
+    const source = metadata?.workspacePreparation;
+    const state = source?.state;
+    const {operation_id, ...parameters} = request;
+    const url = studioWorkspace?.loginomUrl ? new URL(studioWorkspace.loginomUrl) : null;
+    if (!binding?.document_id || !source?.operation_id || !metadata.workspaceReady || state?.status !== 'READY'
+      || binding.document_id !== state.document_id || binding.session_id !== metadata.sessionId
+      || binding.origin !== url?.origin || binding.loginom_account !== state.loginom_account
+      || binding.loginom_build !== '7.4.2' || binding.loginom_build !== state.target?.loginom_build)
+      throw Error('A matching prepared Studio storage binding is required');
+    const dirs = storageDirectories(binding.directories);
+    const roots = [...new Set(Object.values(dirs))];
+    function admitDirectory(path) {
+      if (path === '/') return;
+      const admitted = Object.keys(dirs).some(purpose => {
+        try {
+          requireStorageDestination(path, dirs, purpose, {directory: true});
+          return !/^\/(?:common|temp)(?:\/|$)/i.test(path);
+        } catch { return false; }
+      });
+      if (!admitted) throw Error('The Files directory is outside the assigned directories');
+    }
+    if (['favorites', 'favorites_view'].includes(parameters.command)) {
+      if (parameters.directory !== undefined) throw Error('Favorites has no current Files directory');
+    } else admitDirectory(parameters.directory);
+    if (parameters.command === 'open' && parameters.directory !== '/')
+      throw Error('Open Files expects the root destination /');
+    if (parameters.command === 'navigate') admitDirectory(parameters.destination);
+    if (parameters.command === 'cancel_service' && !['publish', 'job'].includes(parameters.service))
+      throw Error('Choose an explicit service form to open and cancel');
+    const packagePath = ['open_package', 'cancel_service'].includes(parameters.command)
+      ? requireStorageDestination(parameters.directory + '/' + parameters.name, dirs, 'packages') : null;
+    if (packagePath && (parameters.name.includes('/') || !/\.lgp$/i.test(parameters.name)))
+      throw Error('Supply one exact package file name in the assigned packages directory');
+    const checkpoint = {
+      sourceOperation: source.operation_id, documentId: binding.document_id, sessionId: binding.session_id,
+      origin: binding.origin, pathname: url.pathname, build: binding.loginom_build, account: binding.loginom_account,
+      workflowRef: {tab_tid: parameters.tab_tid},
+    };
+    return {parameters, checkpoint, browserTask: {...checkpoint, roots, parameters, columns, key, packagePath}};
+  },
+  browserCode: task => makeStudioBrowserCode(runStorageBrowse, task, storageBrowseModel, storageBrowseCommand, storageBrowseMenu, storageBrowseColumn, storageBrowseShare, makeStudioReceipt),
+  validateReceipt(operation, outcome) {
+    if (outcome.status !== 'SUCCEEDED') return;
+    const {document_id, tab_tid, directory, complete, entry_count, entries, package_saved} = outcome.output;
+    const request = operation.parameters;
+    const changesTab = ['open', 'return'].includes(request.command);
+    const expectedDirectory = ['return', 'open_package'].includes(request.command) ? null
+      : request.command === 'navigate' ? request.destination : request.directory ?? null;
+    if (document_id !== operation.checkpoint.documentId || (request.command !== 'open_package' && (tab_tid === request.tab_tid) === changesTab)
+      || directory !== expectedDirectory || !complete || entry_count !== entries.length || package_saved)
+      throw Error('Storage browse receipt differs from the admitted view');
+    if (request.command === 'open_package' && outcome.output.package_ref?.path !== operation.browserTask.packagePath)
+      throw Error('Storage package receipt differs from the admitted path');
+  },
+  redactForLog(record) {
+    if (record.status === 'SUCCEEDED') return {...record, output: {
+      complete: record.output.complete, entry_count: record.output.entry_count, package_saved: record.output.package_saved,
+    }};
+    if (record.parameters) return {...record, parameters: {command: record.parameters.command}, checkpoint: null};
+    return record;
+  },
+  uncertainCode: 'STORAGE_BROWSE_UNCONFIRMED',
+  inspectInstruction: 'Inspect the same storage operation ID before further action.',
+};
+
+async function runStorageBrowse(page, task, runtime, poll, _evaluate, model, command, menu, column, share, receipt) {
+  function probe(ui, task, model, command, menu, column, share, verify) {
+    const request = task.parameters;
+    const changesTab = ['open', 'return', 'open_package'].includes(request.command);
+    const output = (state, details = {}) => ({
+      document_id: task.documentId, tab_tid: state.tabTid, directory: state.directory ?? null, complete: true,
+      entry_count: state.entries?.length ?? 0, entries: state.entries ?? [],
+      sorters: state.sorters ?? [], columns: (state.headers ?? []).map(({column, direction}) => ({column, direction})),
+      ...(state.favorites ? {favorites: {view: state.favorites.mode, count: state.favorites.ids.length}} : {}),
+      ...(state.tree ? {tree: state.tree} : {}),
+      ...(state.controls ? {controls: state.controls} : {}),
+      ...details,
+    });
+    let started = verify;
+    try {
+      const current = model(ui, task);
+      if (verify) {
+        const attempt = current.prep.storageBrowseAttempt;
+        ui.need(attempt?.id === task.operationId && attempt.workspace === current.workspace
+          && (changesTab || attempt.card === current.card), 'The Files tab changed');
+        if (current.busy) return null;
+        if (!changesTab)
+          ui.need(current.form === attempt.form
+            && [attempt.directory, attempt.plan.destination].includes(current.directory), 'The Files address changed');
+        if (!attempt.plan.verified(current)) return null;
+        delete current.prep.storageBrowseAttempt;
+        return {output: output(current, attempt.plan.result?.(current) ?? attempt.plan.details)};
+      }
+      ui.need(!current.busy && current.tabTid === request.tab_tid
+        && (request.command === 'open' || current.directory === request.directory),
+        'Expected an idle Files tab at the exact requested directory');
+      if (request.command === 'inspect') return {output: output(current)};
+      if (request.command === 'favorites') {
+        ui.need(current.favorites, 'The active Favorites model is unavailable');
+        return {output: output(current)};
+      }
+      ui.need(!current.prep.storageBrowseAttempt, 'A previous Files gesture is unverified');
+      const handler = ['context', 'cancel_service'].includes(request.command) ? menu
+        : request.command === 'column' ? column : request.command === 'share' ? share : command;
+      const plan = handler(ui, current, request, task);
+      if (!plan.perform) return {output: output(current, plan.details)};
+      current.prep.storageBrowseAttempt = {id: task.operationId, card: current.card, workspace: current.workspace,
+        form: current.form, directory: current.directory, plan};
+      started = true;
+      plan.perform();
+      return {started};
+    } catch {
+      return {failed: true, started};
+    }
+  }
+
+  const step = verify => {
+    const serialized = JSON.stringify(task);
+    const args = ['(' + runtime + ')(' + serialized + ')', serialized, model, command, menu, column, share, verify];
+    return page.evaluate('(' + probe + ')(' + args.join(',') + ')');
+  };
+  let effectPossible = false;
+  try {
+    effectPossible = !['inspect', 'favorites', 'full_paths'].includes(task.parameters.command);
+    const initial = await step(false);
+    effectPossible = initial.started === true;
+    const result = initial.failed || !effectPossible
+      ? initial : await poll(page, task.deadline, () => step(true), {label: 'verified Files state'});
+    if (result.output) return receipt(task, {actionKey: task.key, status: 'SUCCEEDED',
+      effectPossible, output: result.output});
+  } catch {
+    // A disconnected evaluation can lose its response after dispatching the gesture.
+  }
+  return receipt(task, {actionKey: task.key, effectPossible, cleanupComplete: !effectPossible,
+    status: effectPossible ? 'AMBIGUOUS' : 'NOT_APPLIED',
+    code: effectPossible ? 'STORAGE_BROWSE_UNCONFIRMED' : 'STORAGE_BROWSE_PRECONDITION',
+    message: effectPossible ? 'The Files gesture was not verified. Inspect this operation before continuing.'
+      : 'The exact tab, address, model or control could not be verified.'});
+}
