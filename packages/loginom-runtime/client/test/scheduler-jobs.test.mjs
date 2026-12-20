@@ -17,6 +17,10 @@ function job(Guid, UserName = 'analyst') {
 
 function scheduler(records, {loaded = true, packagePath = null} = {}) {
   const fixture = createStudioFixture({packagePath});
+  const evaluate = fixture.page.evaluate;
+  fixture.page.evaluate = async (code, arg) => typeof code === 'string'
+    ? structuredClone(await runInNewContext(code, fixture.globals))
+    : evaluate(code, arg);
   const {addElement, document, main, card, makeStore, tab} = fixture;
   const panel = addElement(document.body, 'div', {tid: prefix,
     ext: {$className: 'bg.app.scheduler.view.SchedulerForm'}});
@@ -614,8 +618,11 @@ const entryCases = [
   ['canvas_node', 'mn;mniAddSchedulerJobByNode'],
 ];
 
-function mockContext(fixture, source, itemTid, {outcome, path, nodeGuid, treeGuidField = 'Guid', onOpen, onApply}) {
+function mockContext(fixture, source, itemTid, {
+  outcome, path, nodeGuid, nodeName = 'Node', nodeLabel = 'Node', treeGuidField = 'Guid', onOpen, onApply,
+}) {
   const {document, addElement, card, main, pkg, components} = fixture;
+  const nodeModel = {Name: Promise.resolve(nodeName)};
   fixture.tab.click();
   const nativeRow = (container, data, {cellTid} = {}) => {
     const record = {data};
@@ -645,10 +652,10 @@ function mockContext(fixture, source, itemTid, {outcome, path, nodeGuid, treeGui
     const form = addElement(document.body, 'div', {tid: 'MF;MapTreeForm',
       ext: {$className: 'bg.app.view.MapTreeForm'}});
     const tree = addElement(form, 'div', {tid: 'MF;MapTreeForm;tree', ext: {}});
-    const node = nodeGuid ? {[treeGuidField]: nodeGuid, ParentNode: pkg} : pkg;
-    const label = nodeGuid ? 'Node' : 'example';
+    const node = nodeGuid ? {[treeGuidField]: nodeGuid, ParentNode: pkg, ModelNode: Promise.resolve(nodeModel)} : pkg;
+    const label = nodeGuid ? nodeLabel : 'example';
     const target = nativeRow(tree, {node}, {
-      cellTid: 'MF;MapTreeForm;colNavigation_Сервер>Пакеты>example' + (nodeGuid ? '>Node' : '') + ';TreeText',
+      cellTid: 'MF;MapTreeForm;colNavigation_Сервер>Пакеты>example' + (nodeGuid ? '>' + label : '') + ';TreeText',
     });
     target.textContent = label;
   }
@@ -665,7 +672,7 @@ function mockContext(fixture, source, itemTid, {outcome, path, nodeGuid, treeGui
     let selected = [cell];
     const graph = {container: canvas, getSelectionCells: () => selected, clearSelection: () => { selected = []; },
       view: {getState: target => target === cell ? {shape: {node: shape}} : null}};
-    const node = {FGuid: nodeGuid, FCell: cell, FLabel: {FRawValue: 'Node'}};
+    const node = {FGuid: nodeGuid, FCell: cell, FLabel: {FRawValue: nodeLabel}, data: nodeModel};
     card.Controller.FController.FDiagram = {FmxGraph: graph, FNodes: {FCollection: [node]}};
   }
   const schedulerButton = addElement(document.body, 'button', {tid: 'MF;cntMain;tlbMainToolbar;btnScheduler', ext: {}});
@@ -698,7 +705,7 @@ function mockContext(fixture, source, itemTid, {outcome, path, nodeGuid, treeGui
       menu.remove();
       if (outcome === 'editor') {
         add.click();
-        onOpen?.();
+        onOpen?.(nodeModel);
       }
       if (outcome === 'permission') schedulerMessage(fixture, 'У текущего пользователя отсутствуют права на пакетное выполнение');
       if (outcome === 'warning') schedulerMessage(fixture, 'Перед добавлением задачи необходимо сохранить пакет', {warning: true});
@@ -766,74 +773,72 @@ for (const [source, tid] of [
   ['canvas_node', 'mn;mniAddSchedulerJobByNode'],
   ['package_tree', 'mn;btnAddSchedulerJobByNode'],
 ]) {
-  test(`refuses contextual create with a stale node name from ${source} before Apply`, async () => {
+  for (const [nodeLabel, nodeName] of [['JavaScript', ''], ['JS Label', 'TechNode1']]) {
+    test(`creates from ${source} with technical node name ${JSON.stringify(nodeName)} and verifies persistence`, async () => {
+      const path = '/analyst/example.lgp';
+      const fixture = scheduler([], {packagePath: path});
+      const bind = bindRows(fixture);
+      const {editor, fired} = mockContext(fixture, source, tid, {
+        outcome: 'editor', path, nodeGuid: otherGuid, nodeLabel, nodeName, treeGuidField: 'FGuid', onApply(modal) {
+          const row = job(ownGuid);
+          Object.assign(row.data, {Caption: 'Node job', Enabled: true, NodeGuid: otherGuid, NodeKey: otherGuid, NodeName: nodeName});
+          fixture.root.childNodes.push(row);
+          bind(row);
+          modal.remove();
+        },
+      });
+      const persisted = mockEditor(fixture, undefined, {cbxPackageFileName: path, edtCaption: 'Node job',
+        edtNodeKey: otherGuid}, 'Edit');
+      fixture.document.querySelectorAll('[data-tid="' + prefix + ';btnEdit"]')[0].rect.x = 920;
+      const result = await run(fixture, 'create', {entry_source: source, package_path: path,
+        node_guid: otherGuid, node_name: nodeName, caption: 'Node job'});
+      assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+      assert.equal(result.output.affected[0].node_guid, otherGuid);
+      assert.equal(result.output.affected[0].node_name, nodeName);
+      assert.deepEqual(fired, [tid]);
+      assert.equal(editor.applied(), 1);
+      assert.equal(persisted.applied(), 0);
+    });
+  }
+
+  for (const [nodeLabel, nodeName] of [['JavaScript', ''], ['JS Label', 'TechNode1'], ['Node', null]]) {
+    test(`refuses contextual create from ${source} using the visible label "${nodeLabel}" before the menu`, async () => {
+      const path = '/analyst/example.lgp';
+      const fixture = scheduler([], {packagePath: path});
+      const {editor, contextClicks} = mockContext(fixture, source, tid, {
+        outcome: 'editor', path, nodeGuid: otherGuid, nodeLabel, nodeName, onApply(modal) {
+          const row = job(ownGuid);
+          Object.assign(row.data, {NodeKey: otherGuid, NodeGuid: otherGuid, NodeName: nodeName ?? '', Enabled: true});
+          fixture.root.childNodes.push(row);
+          modal.remove();
+        },
+      });
+      const receipt = await run(fixture, 'create', {entry_source: source, package_path: path,
+        node_guid: otherGuid, node_name: nodeLabel});
+      assert.deepEqual({status: receipt.status, possible: receipt.effect_possible, clean: receipt.cleanup_complete,
+        clicks: contextClicks(), applies: editor.applied(), jobs: fixture.root.childNodes.length},
+      {status: 'NOT_APPLIED', possible: false, clean: true, clicks: 0, applies: 0, jobs: 0});
+    });
+  }
+
+  test(`cancels the owned editor when the technical node name from ${source} changes after entry`, async () => {
     const path = '/analyst/example.lgp';
     const fixture = scheduler([], {packagePath: path});
-    const {editor, contextClicks} = mockContext(fixture, source, tid, {
-      outcome: 'editor', path, nodeGuid: otherGuid, onApply(modal) {
-        const row = job(ownGuid);
-        Object.assign(row.data, {NodeKey: otherGuid, NodeGuid: otherGuid, NodeName: 'Node', Enabled: true});
-        fixture.root.childNodes.push(row);
-        modal.remove();
+    const {editor, fired} = mockContext(fixture, source, tid, {
+      outcome: 'editor', path, nodeGuid: otherGuid, onOpen(model) {
+        model.Name = Promise.resolve('Renamed');
       },
     });
     const receipt = await run(fixture, 'create', {entry_source: source, package_path: path,
-      node_guid: otherGuid, node_name: 'Stale name'});
-    assert.deepEqual({status: receipt.status, possible: receipt.effect_possible, clean: receipt.cleanup_complete,
-      clicks: contextClicks(), applies: editor.applied(), jobs: fixture.root.childNodes.length},
-    {status: 'NOT_APPLIED', possible: false, clean: true, clicks: 0, applies: 0, jobs: 0});
-  });
-}
-
-test('cancels the owned editor when the canvas node name changes after entry', async () => {
-  const path = '/analyst/example.lgp';
-  const fixture = scheduler([], {packagePath: path});
-  const tid = 'mn;mniAddSchedulerJobByNode';
-  const {editor, fired} = mockContext(fixture, 'canvas_node', tid, {
-    outcome: 'editor', path, nodeGuid: otherGuid, onOpen() {
-      const [node] = fixture.card.Controller.FController.FDiagram.FNodes.FCollection;
-      node.FLabel.FRawValue = 'Renamed';
-    },
-  });
-  const receipt = await run(fixture, 'create', {entry_source: 'canvas_node', package_path: path,
-    node_guid: otherGuid, node_name: 'Node', caption: 'Node job'});
-  assert.equal(receipt.status, 'NOT_APPLIED', JSON.stringify(receipt.error));
-  assert.equal(receipt.error.code, 'SCHEDULER_EDITOR_REFUSED');
-  assert.equal(receipt.effect_possible, false);
-  assert.equal(receipt.cleanup_complete, true);
-  assert.deepEqual(fired, [tid]);
-  assert.equal(editor.applied(), 0);
-  assert.deepEqual(fixture.root.childNodes, []);
-  assert.equal(fixture.document.querySelectorAll('[data-tid="MF;ModalWindow_JobEditor"]').length, 0);
-});
-
-for (const [source, tid, label] of [
-  ['canvas_node', 'mn;mniAddSchedulerJobByNode', 'an addressed canvas node'],
-  ['package_tree', 'mn;btnAddSchedulerJobByNode', 'a Navigator node identified by FGuid'],
-]) {
-  test(`creates from ${label} and reopens its persisted definition`, async () => {
-    const path = '/analyst/example.lgp';
-    const fixture = scheduler([], {packagePath: path});
-    const bind = bindRows(fixture);
-    const {editor, fired} = mockContext(fixture, source, tid, {
-      outcome: 'editor', path, nodeGuid: otherGuid, treeGuidField: 'FGuid', onApply(modal) {
-        const row = job(ownGuid);
-        Object.assign(row.data, {Caption: 'Node job', Enabled: true, NodeGuid: otherGuid, NodeKey: otherGuid, NodeName: 'Node'});
-        fixture.root.childNodes.push(row);
-        bind(row);
-        modal.remove();
-      },
-    });
-    const persisted = mockEditor(fixture, undefined, {cbxPackageFileName: path, edtCaption: 'Node job',
-      edtNodeKey: otherGuid}, 'Edit');
-    fixture.document.querySelectorAll('[data-tid="' + prefix + ';btnEdit"]')[0].rect.x = 920;
-    const result = await run(fixture, 'create', {entry_source: source, package_path: path,
       node_guid: otherGuid, node_name: 'Node', caption: 'Node job'});
-    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
-    assert.equal(result.output.affected[0].node_guid, otherGuid);
+    assert.equal(editor.applied(), 0);
+    assert.equal(receipt.status, 'NOT_APPLIED', JSON.stringify(receipt.error));
+    assert.equal(receipt.error.code, 'SCHEDULER_EDITOR_REFUSED');
+    assert.equal(receipt.effect_possible, false);
+    assert.equal(receipt.cleanup_complete, true);
     assert.deepEqual(fired, [tid]);
-    assert.equal(editor.applied(), 1);
-    assert.equal(persisted.applied(), 0);
+    assert.deepEqual(fixture.root.childNodes, []);
+    assert.equal(fixture.document.querySelectorAll('[data-tid="MF;ModalWindow_JobEditor"]').length, 0);
   });
 }
 

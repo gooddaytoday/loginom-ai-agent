@@ -1,4 +1,4 @@
-export function schedulerEntry(ui, {stage, task, prep, prepared, card, app, dismissOk}) {
+export async function schedulerEntry(ui, {stage, task, prep, prepared, card, app, dismissOk}) {
   const {need, all, one, native, visible, hitPoint, classifyOverlays, text} = ui;
   const {entry_source: source, command, node_guid, node_name} = task.parameters;
   const tab = card.tab.el.dom;
@@ -130,7 +130,11 @@ export function schedulerEntry(ui, {stage, task, prep, prepared, card, app, dism
     }), 'prepared Navigator target');
     record = target && view.getRecord(target.closest('.x-grid-item'));
     if (node_guid) {
-      nodeName = target?.textContent;
+      if (command === 'create') {
+        const sourceNode = record?.data?.node;
+        const modelNode = await sourceNode?.ModelNode;
+        nodeName = (await modelNode?.Name) ?? (await sourceNode?.FModelNode?.Name) ?? (await sourceNode?.Name);
+      }
       itemTid = 'mn;btnAddSchedulerJobByNode';
     }
   }
@@ -143,7 +147,7 @@ export function schedulerEntry(ui, {stage, task, prep, prepared, card, app, dism
     need(visible(canvas) && canvas.getAttribute('data-tid').endsWith(';ModelForm;cmpDiagram') &&
       Array.isArray(nodes), 'The prepared canvas is unavailable');
     const node = one(nodes.filter(node => guid(node.FGuid) === guid(node_guid)), 'prepared canvas node');
-    nodeName = node?.FLabel?.FRawValue;
+    if (command === 'create') nodeName = await node?.data?.Name;
     const shape = node && graph.view?.getState?.(node.FCell)?.shape?.node;
     need(visible(shape) && canvas.contains(shape), 'The exact canvas node is not rendered');
     target = shape.matches('rect') ? shape : one(all('rect', shape), 'canvas node body');
@@ -151,7 +155,8 @@ export function schedulerEntry(ui, {stage, task, prep, prepared, card, app, dism
   }
 
   need(visible(target) && (!grid || grid.getStore?.()?.isLoading?.() === false), 'The contextual scheduler target is unavailable');
-  if (command === 'create' && node_guid && nodeName !== node_name) return {nodeNameMismatch: true};
+  if (command === 'create' && node_guid && (typeof nodeName !== 'string' || nodeName !== node_name))
+    return {nodeNameMismatch: true};
   if (checkingEditor) return {};
   const selection = grid?.getSelectionModel?.();
   if (stage === 'target') {
