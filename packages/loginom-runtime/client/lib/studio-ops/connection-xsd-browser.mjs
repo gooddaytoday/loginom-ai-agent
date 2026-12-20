@@ -250,7 +250,7 @@ export function xsdSurface(task, runtime, guid, statuses) {
     if (phase === 'picker') return Boolean(pickerOwned && !boxEl && allowed(picker));
 
     const inPicker = pickerOwned && !boxEl && allowed(picker);
-    if (phase === 'pickerDirectory') return inPicker ? fileForm.FFilePath ?? null : null;
+    if (phase === 'pickerDirectory') return inPicker ? fileForm.Controller?.FFilePath ?? fileForm.Controller?.FilePath ?? fileForm.FFilePath ?? null : null;
     const wizardReady = wizard && quiet;
     const field = name => fileFields.includes(name) && inPicker ? ui.native(within(picker, name))
       : wizardFields.includes(name) && wizardReady ? ui.native(within(wizard, name)) : null;

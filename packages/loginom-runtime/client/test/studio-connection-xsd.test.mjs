@@ -34,7 +34,8 @@ function xsdFixture({ cards = [], saved = false, foreign, scenarioNodes = [], su
   delayedPath = 0, deferredToolbar = false,
   addLock = 0, pickerOpenDelay = 0, pickerCloseDelay = 0, wizardOverlay,
   removeFault, offscreenFiles = false, loseDoneReply = false, updating,
-  pickerDirectory = '/fixture', wrongSubmittedPath, duplicateAfterHide = false,
+  pickerDirectory = '/fixture', pickerController = { FFilePath: pickerDirectory },
+  wrongSubmittedPath, duplicateAfterHide = false,
   activationDelay = 0, activationLock = false, wrongPressed = false, foreignError = false, deactivateMasks = 0,
   wrongDeleteText = false, nativeSelectionOrder = false, resetMask = false, rollbackDrift = false,
   lifecycleResult, pickerInitialName } = {}) {
@@ -402,7 +403,7 @@ function xsdFixture({ cards = [], saved = false, foreign, scenarioNodes = [], su
     picker.style.display = '';
     let open = true;
     cmp(picker).isVisible = () => open;
-    cmp(picker).FFilePath = pickerDirectory;
+    cmp(picker).Controller = pickerController;
     activePicker = cmp(picker);
     wizard.classList.add('bg-mask-message');
     const mask = el(body, null, '', { className: 'x-mask' });
@@ -677,6 +678,22 @@ for (const [saved, path_mode, directory, variable, allowed] of [
       assert.equal(records.length, 0);
       assert.ok(!gestures.some(tid => /;(btnOpen|btnDone)$/.test(tid)));
     }
+  });
+}
+
+for (const [field, pickerController] of [
+  ['FFilePath', { FFilePath: '/fixture' }],
+  ['FilePath', { get FilePath() { return '/fixture'; } }],
+]) {
+  test(`XSD-166 and sameFile in mode=1 use the picker Controller.${field}`, async () => {
+    const { run, gestures } = xsdFixture({ saved: true, pickerController, pickerInitialName: 'a.xsd',
+      cards: [{ files: ['a.xsd'] }] });
+    const updated = await run('update', { connection_id: id(1), file_ops: [
+      { op: 'edit', index: 0, path: './a.xsd', path_mode: 'relative' },
+      { op: 'add', path: '%PackageFilePath%/schema.xsd', path_mode: 'relative' },
+    ] });
+    assert.deepEqual(updated.settings.files, ['a.xsd', '%PackageFilePath%/schema.xsd']);
+    assert.equal(gestures.filter(tid => tid === 'OpenDialogForm;btnOpen').length, 2);
   });
 }
 
