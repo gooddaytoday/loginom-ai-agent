@@ -36,10 +36,13 @@ async function runView(page, task, runtime, poll, _evaluate, canvasSurface, rece
   const read = (apply = false) => page.evaluate(
     `(${viewSurface})((${runtime})(${JSON.stringify(task)}),${JSON.stringify({task, toolbar, viewButtons, apply})},${canvasSurface})`,
   );
+  const toggleInspector = action === 'show_inspector' || action === 'hide_inspector';
   let clicked = false;
   try {
     let state = await read();
     if (!state) throw Error('The active scenario view is blocked or unavailable');
+    if ((toggleInspector || action === 'inspect') && state.inspector === null)
+      throw Error('The property inspector state is unconfirmed');
     if (action === 'select_nodes' || action === 'reveal_node') {
       if (!state.canSelect) throw Error('The requested graph selection is unavailable');
       const confirmed = next => next?.selection_known &&
@@ -54,8 +57,9 @@ async function runView(page, task, runtime, poll, _evaluate, canvasSurface, rece
         }, {label:'requested node selection'});
       }
     } else if (action !== 'inspect') {
-      const confirmed = next => next && (action === 'show_inspector' ? next.inspector !== 'closed' :
-        action === 'hide_inspector' ? next.inspector === 'closed' : next.view === action);
+      const confirmed = next => next && (toggleInspector
+        ? next.inspector !== null && (next.inspector !== 'closed') === (action === 'show_inspector')
+        : next.view === action);
       if (!confirmed(state)) {
         if (!state.point) throw Error('The requested scenario view button is unavailable');
         clicked = true;
@@ -66,8 +70,8 @@ async function runView(page, task, runtime, poll, _evaluate, canvasSurface, rece
         }, {label:'requested scenario view'});
       }
     }
-    const {point, canSelect, ...output} = state;
-    return finish('SUCCEEDED', {effectPossible:clicked, output:{...ids, ...output}});
+    const {point, canSelect, inspector, ...output} = state;
+    return finish('SUCCEEDED', {effectPossible:clicked, output:{...ids, ...output, inspector:inspector ?? 'selection_unknown'}});
   } catch (error) {
     return finish(clicked ? 'AMBIGUOUS' : 'NOT_APPLIED', {
       effectPossible:clicked, cleanupComplete:!clicked,
@@ -116,10 +120,24 @@ function viewSurface(runtime, {task, toolbar, viewButtons, apply}, surface) {
   }));
   const known = Boolean(graphSelection && selected.length === cells.length);
   const ownNode = known && selected.length === 1 ? byCell.get(cells[0]) : null;
-  let inspector = 'closed';
-  if (runtime.native(control('PropertyInspector;trpInspector'))) {
-    inspector = !known ? 'selection_unknown' : !ownNode ? 'no_selected_node' :
-      ownNode.FLocked === true || ownNode.FRunning === true ? 'node_locked' : 'node_selected';
+  const toggle = runtime.native(control('btnTogglePropInspector'));
+  const panel = control('PropertyInspector');
+  const owner = model.FPropertyInspector;
+  const ownedPanel = owner?.FView?.el?.dom;
+  let inspector = null;
+  if ((!toggle || toggle.pressed === false) && !panel && !runtime.visible(ownedPanel)) {
+    inspector = 'closed';
+  } else if (toggle?.pressed === true && panel && panel === ownedPanel) {
+    const tree = control('PropertyInspector;trpInspector');
+    const stub = control('PropertyInspector;cntStubView');
+    const label = control('PropertyInspector;lblStubView');
+    const treeVisible = Boolean(panel.contains(tree) && runtime.native(tree));
+    const stubVisible = Boolean(panel.contains(stub) && stub.contains(label) && runtime.native(stub) && runtime.native(label));
+    if (treeVisible !== stubVisible) {
+      inspector = !known ? 'selection_unknown' : !ownNode ? 'no_selected_node' :
+        ownNode.FLocked === true || ownNode.FRunning === true ? 'node_locked' :
+        treeVisible && ownNode.data && owner.FModelNode === ownNode.data ? 'node_selected' : 'selection_unknown';
+    }
   }
   return {
     view, read_only:readOnly, commands, selected_node_ids:selected, inspector,

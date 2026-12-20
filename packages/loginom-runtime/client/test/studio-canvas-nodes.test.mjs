@@ -188,18 +188,116 @@ test('SCNC-11/12 replaces graph selection and returns command availability from 
   assert.equal(clear.output.commands.btnSetup, 'disabled');
 });
 
-test('SCNC-05/18/19 opens the inspector without reporting a stale deleted node from its tree', async () => {
-  const {run, control, handlers, form, addElement, base} = graphFixture();
-  const tree = addElement(form, 'div', {tid:base + ';PropertyInspector;trpInspector', ext:{}});
+function inspectorFixture() {
+  const studio = graphFixture();
+  const {control, handlers, form, addElement, base, components, controller} = studio;
+  const model = controller.FController;
+  const tid = base + ';PropertyInspector';
+  const panel = addElement(form, 'div', {tid, ext:{}});
+  const tree = addElement(panel, 'div', {tid:tid + ';trpInspector', ext:{}});
   tree.textContent = 'Удалённый калькулятор';
-  tree.style.display = 'none';
-  const button = control('btnTogglePropInspector', {disabled:false});
-  handlers.set(button, () => { tree.style.display = ''; });
+  const stub = addElement(panel, 'div', {tid:tid + ';cntStubView', ext:{}});
+  const label = addElement(stub, 'div', {tid:tid + ';lblStubView', ext:{},
+    text:'Выделите узел, чтобы посмотреть его свойства'});
+  const button = control('btnTogglePropInspector', {disabled:false, pressed:false});
+  const toggle = components.get(button.id);
+  const showStub = () => {
+    panel.style.display = stub.style.display = label.style.display = '';
+    tree.style.display = 'none';
+  };
+  const hide = () => { panel.style.display = tree.style.display = stub.style.display = label.style.display = 'none'; };
+  model.FPropertyInspector = {FView:components.get(panel.id)};
+  hide();
+  handlers.set(button, () => {
+    toggle.pressed = !toggle.pressed;
+    if (toggle.pressed) showStub();
+    else hide();
+  });
+  return {...studio, model, panel, tree, stub, label, button, toggle, showStub, hide};
+}
+
+test('SCNC-18 opens the inspector with the empty-selection stub and a hidden tree', async () => {
+  const {run, clicks, base, tree} = inspectorFixture();
   const result = await run('view', {action:'show_inspector'});
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
   assert.equal(result.output.inspector, 'no_selected_node');
   assert.deepEqual(result.output.selected_node_ids, []);
   assert.doesNotMatch(JSON.stringify(result), /Удалённый калькулятор/);
+  assert.equal(tree.checkVisibility(), false);
+  assert.deepEqual(clicks, [base + ';btnTogglePropInspector']);
+});
+
+test('SCNC-18 confirms the inspector panel after the toggle changes and keeps repeated toggles idempotent', async () => {
+  const {run, clicks, base, page, panel, showStub, hide, button, toggle, handlers} = inspectorFixture();
+  let polls = 0;
+  handlers.set(button, () => { toggle.pressed = !toggle.pressed; });
+  page.waitForTimeout = async () => {
+    polls += 1;
+    if (toggle.pressed) showStub();
+    else hide();
+  };
+  const show = await run('view', {action:'show_inspector'});
+  const inspect = await run('view', {action:'inspect'});
+  const showAgain = await run('view', {action:'show_inspector'}, 'inspector-show-again');
+  for (const result of [show, inspect, showAgain]) {
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(result.output.inspector, 'no_selected_node');
+  }
+  assert.equal(showAgain.effect_possible, false);
+  assert.equal(polls, 1);
+  const hidden = await run('view', {action:'hide_inspector'});
+  const hideAgain = await run('view', {action:'hide_inspector'}, 'inspector-hide-again');
+  for (const result of [hidden, hideAgain]) {
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(result.output.inspector, 'closed');
+  }
+  assert.equal(panel.checkVisibility(), false);
+  assert.equal(hideAgain.effect_possible, false);
+  assert.equal(polls, 2);
+  assert.deepEqual(clicks, Array(2).fill(base + ';btnTogglePropInspector'));
+});
+
+test('SCNC-19 reads inspector state across a change of selected node', async () => {
+  const {run, model, tree, stub, label, showStub, toggle, a, b} = inspectorFixture();
+  a.data = {};
+  b.data = {};
+  toggle.pressed = true;
+  showStub();
+  stub.style.display = label.style.display = 'none';
+  tree.style.display = '';
+  model.FDiagram.SelectItems([a], []);
+  model.FPropertyInspector.FModelNode = a.data;
+  const inspect = async (id, inspector, selected) => {
+    const result = await run('view', {action:'inspect'}, 'inspector-' + id);
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(result.output.inspector, inspector);
+    assert.deepEqual(result.output.selected_node_ids, selected);
+  };
+  await inspect('first-node', 'node_selected', ['a']);
+  model.FDiagram.SelectItems([b], []);
+  await inspect('stale-tree', 'selection_unknown', ['b']);
+  model.FPropertyInspector.FModelNode = b.data;
+  await inspect('second-node', 'node_selected', ['b']);
+  b.FLocked = true;
+  showStub();
+  await inspect('locked-node', 'node_locked', ['b']);
+  model.FDiagram.SelectItems([], []);
+  await inspect('empty-selection', 'no_selected_node', []);
+});
+
+test('SCNC-18 refuses a visible inspector that belongs to a different form before any toggle', async () => {
+  const {run, model, document, addElement, showStub, toggle, clicks} = inspectorFixture();
+  showStub();
+  toggle.pressed = true;
+  const otherForm = addElement(document.body, 'div');
+  model.FPropertyInspector.FView = {el:{dom:addElement(otherForm, 'div')}};
+  for (const action of ['inspect', 'show_inspector', 'hide_inspector']) {
+    const result = await run('view', {action});
+    assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+    assert.equal(result.error.code, 'CANVAS_NODES_PREFLIGHT');
+    assert.equal(result.effect_possible, false);
+  }
+  assert.deepEqual(clicks, []);
 });
 
 test('SCNC-07 changes the scale by one native outline step and reads back both slider and graph scale', async () => {
