@@ -11,7 +11,9 @@ import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
 import {Server} from '@modelcontextprotocol/sdk/server/index.js';
 import {CallToolRequestSchema,ListToolsRequestSchema} from '@modelcontextprotocol/sdk/types.js';
 import {createArtifactStore} from '../lib/artifacts.mjs';
-import {createBridge} from '../lib/bridge.mjs';
+import {actionReply,createBridge} from '../lib/bridge.mjs';
+import {boundedUserToolReply} from '../lib/user-response-budget.mjs';
+import {compactActionResult} from '../lib/user-results.mjs';
 import {createActionRuntime} from '../lib/executor.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
 import {closeManagedResources} from '../../src/managed-resources-close.mjs';
@@ -496,7 +498,46 @@ test('one-shot synchronization reads back native pairs without enabling autosync
     ['show','open','sync','done','open','close wizard']);
 });
 
-test('native auto-link restores same-name pairs without adding targets or changing autosync', {
+test('sync replaces an orphaned automatic target and preserves its manual neighbor on reopen', {
+  skip:!existsSync(browserPath),
+}, async t => {
+  const page = await openNativeVariablesPage(t);
+  assert.equal((await runBrowser({kind:'control',change:'show'},page)).status,'SUCCEEDED');
+  await page.evaluate(()=>{
+    globalThis.testConnectedSource = true;
+    globalThis.testExtraSource = true;
+    globalThis.testManualSync = true;
+    globalThis.testSyncDrops = 'Orphan';
+  });
+  const result = await runBrowser({kind:'mapping',port:'control',change:'sync'},page,5000);
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.links,[{name:'SrcC',source:'SrcC'},{name:'Keep',source:'Keep'}]);
+  const neighbor = await runBrowser({kind:'mapping',port:'control',change:'inspect',name:'ToC'},page,5000);
+  assert.equal(neighbor.output.target?.description,'ручная цель');
+  assert.equal(neighbor.output.target?.source,null);
+  assert.equal(neighbor.output.target_count,3);
+});
+
+for (const inherited of [false,true]) {
+  test('sync refuses to remove a '+(inherited?'derived':'manual')+' target with Required=false', {
+    skip:!existsSync(browserPath),
+  }, async t => {
+    const page = await openNativeVariablesPage(t);
+    assert.equal((await runBrowser({kind:'control',change:'show'},page)).status,'SUCCEEDED');
+    await page.evaluate(inherited=>{
+      globalThis.testConnectedSource = true;
+      globalThis.testExtraSource = true;
+      globalThis.testManualSync = true;
+      globalThis.testSyncDrops = 'ToC';
+      globalThis.testSyncNeighborDerived = inherited;
+    },inherited);
+    const result = await runBrowser({kind:'mapping',port:'control',change:'sync'},page,5000);
+    assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+    assert.deepEqual(await page.evaluate(()=>globalThis.testGestures),['show','open','sync','close wizard']);
+  });
+}
+
+test('native Links toolbar auto-link prefers a compatible Name before case-insensitive label matches without adding targets or changing autosync', {
   skip:!existsSync(browserPath),
 }, async t => {
   const page = await openNativeVariablesPage(t);
@@ -505,13 +546,59 @@ test('native auto-link restores same-name pairs without adding targets or changi
     globalThis.testConnectedSource = true;
     globalThis.testExtraSource = true;
     globalThis.testAutoLink = true;
+    globalThis.testTargetAutoLink = true;
+    globalThis.testAutoLinkLabels = true;
   });
   const result = await runBrowser({kind:'mapping',port:'control',change:'auto_link'},page,5000);
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
   assert.equal(result.output.autosync,true);
-  assert.deepEqual(result.output.links,[{name:'SrcC',source:'SrcC'},{name:'Keep',source:'Keep'}]);
+  assert.deepEqual(result.output.links,[{name:'SrcC',source:'SrcC'},{name:'ToC',source:'Other'},{name:'KEEP',source:'Keep'}]);
   assert.deepEqual(await page.evaluate(()=>globalThis.testGestures),
     ['show','open','auto link','done','open','close wizard']);
+});
+
+test('derived output excludes two rows and restores one linked source without changing the other exclusion', {
+  skip:!existsSync(browserPath),
+}, async t => {
+  const page = await openNativeVariablesPage(t,'derived');
+  const input = {kind:'derived_output',port:0,port_guid:'derived-port'};
+  const inspect = await runBrowser({...input,change:'inspect'},page,5000);
+  assert.equal(inspect.status,'SUCCEEDED',JSON.stringify(inspect));
+  assert.equal(inspect.output.link_count,2);
+  for (const name of ['SrcC','Keep']) {
+    const excluded = await runBrowser({...input,change:'exclude',name},page,5000);
+    assert.equal(excluded.status,'SUCCEEDED',JSON.stringify(excluded));
+  }
+  const both = await runBrowser({...input,change:'inspect'},page,5000);
+  assert.equal(both.output.link_count,0);
+  assert.equal(both.output.excluded_count,2);
+  const restored = await runBrowser({...input,change:'restore',name:'SrcC'},page,5000);
+  assert.equal(restored.status,'SUCCEEDED',JSON.stringify(restored));
+  assert.equal(restored.output.excluded_count,1);
+  assert.deepEqual(restored.output.links,[{name:'SrcC',source:'SrcC'}]);
+  assert.equal(await page.evaluate(()=>globalThis.testGestures.includes('unexpected save')),false);
+});
+
+test('derived output refuses restore without a source and can independently remove and sync an unused row', {
+  skip:!existsSync(browserPath),
+}, async t => {
+  const page = await openNativeVariablesPage(t,'derived');
+  const input = {kind:'derived_output',port:0,port_guid:'derived-port'};
+  const request = {...input,name:'SrcC'};
+  const removed = await runBrowser({...request,change:'remove'},page,5000);
+  assert.equal(removed.status,'SUCCEEDED',JSON.stringify(removed));
+  assert.equal(removed.output.autosync,false);
+  const synced = await runBrowser({...input,change:'sync'},page,5000);
+  assert.equal(synced.status,'SUCCEEDED',JSON.stringify(synced));
+  assert.equal(synced.output.link_count,2);
+  assert.equal(synced.output.autosync,false);
+  assert.equal((await runBrowser({...request,change:'exclude'},page,5000)).status,'SUCCEEDED');
+  await page.evaluate(()=>{globalThis.testMissingOutputSource = true;});
+  const refused = await runBrowser({...request,change:'restore'},page,5000);
+  assert.equal(refused.status,'NOT_APPLIED',JSON.stringify(refused));
+  const readback = await runBrowser({...request,change:'inspect'},page,5000);
+  assert.equal(readback.output.target?.group,'Исключенные');
+  assert.equal(readback.output.excluded_count,1);
 });
 
 test('mapping inspection reports an addressed target and its source without applying the wizard', {
@@ -584,6 +671,27 @@ test('searching the native source filter matches its label and restores the orig
   assert.deepEqual(result.output.matches,[{name:'SrcC',display_name:'Метка источника'}]);
   assert.deepEqual(result.output.links,[{name:'SrcC',source:'SrcC'}]);
   assert.deepEqual(gestures,['show','open','filter','clear filter','close wizard']);
+});
+
+test('target label search fits the public MCP reply with complete Cyrillic matches and adjacent links', {
+  skip:!existsSync(browserPath),
+}, async t => {
+  const page = await openNativeVariablesPage(t);
+  assert.equal((await runBrowser({kind:'control',change:'show'},page)).status,'SUCCEEDED');
+  await page.evaluate(()=>{
+    globalThis.testConnectedSource = true;
+    globalThis.testLongTargetFilter = true;
+  });
+  const result = await runBrowser({kind:'mapping',port:'control',change:'find',side:'target',query:'Ставка'},page,5000);
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+  const delivered = compactActionResult(result);
+  const reply = boundedUserToolReply({...actionReply(delivered,{userProfile:true}),structuredContent:delivered});
+  assert.equal(reply.isError,undefined);
+  assert.equal(result.output.match_count,12);
+  assert.equal(result.output.matches_truncated,true);
+  assert.ok(result.output.matches.length>0 && result.output.matches.length<12);
+  assert.equal(result.output.links.length,12);
+  assert.ok(result.output.matches.every(match=>match.display_name.length===1000));
 });
 
 test('disabling autosync preserves the pairs and a second call is a no-op', async () => {
@@ -928,7 +1036,7 @@ test('VAR-17 dismisses its port menu when port 4 disappears before the wizard op
 async function openNativeVariablesPage(t,submodel=false) {
   const browser = await chromium.launch({executablePath:browserPath,headless:true});
   t.after(()=>browser.close());
-  const page = await browser.newPage({viewport:{width:1280,height:720}});
+  const page = await browser.newPage({viewport:{width:1280,height:1000}});
   await page.route(studioWorkspace.loginomUrl,route=>route.fulfill({
     contentType:'text/html',
     body:'<!doctype html><meta charset="UTF-8"><body></body>',
@@ -941,9 +1049,10 @@ async function openNativeVariablesPage(t,submodel=false) {
 function nativeVariablesFixture(scope) {
   const submodel = scope===true;
   const local = submodel || scope==='scenario';
+  const derived = scope==='derived';
   const prefix = 'MF;TF-1';
   const wizardTid = prefix+';WizrdMCF';
-  const formTid = wizardTid+';'+(local?'VariablesEditValuesWizard':'TuneVariablesMappingWizard');
+  const formTid = wizardTid+';'+(local?'VariablesEditValuesWizard':derived?'DerivedVariablesOutputSocketWizard':'TuneVariablesMappingWizard');
   const editorTid = local?'EditVariableForm':'EditTuneVariableForm';
   document.body.dataset.tid = 'MF';
   const components = new Map();
@@ -956,7 +1065,11 @@ function nativeVariablesFixture(scope) {
   let stored = local?[]:[variable('Threshold',0,10)];
   const src = {isModel:true,data:variable('SrcC',0,20)};
   const keep = {isModel:true,data:variable('Keep',1,30)};
-  let connected = false;
+  const other = {isModel:true,data:{...variable('Other',3,20),DisplayName:'ставка'}};
+  const longSources = Array.from({length:12},(_,i)=>({isModel:true,data:variable('Source'+i,i,20)}));
+  let connected = derived;
+  let derivedAuto = true;
+  if (derived) stored = [src,keep].map(source=>({...source.data,GroupField:'',Required:false,UsageType:0,ConnectedRecord:source}));
   const make = (parent,tid,text='',tag='div') => {
     const element = document.createElement(tag);
     element.id = 'fixture-'+components.size;
@@ -998,8 +1111,8 @@ function nativeVariablesFixture(scope) {
   const bodyTid = prefix+';Graph;'+(local?'Переменные_сценария':'Filter');
   const body = make(canvas,bodyTid,local?'Переменные сценария':'Filter','button');
   const node = {FGuid:'node',FLocked:false,data:{},FCell:{},FIconCls:local?'bg-vendor-icon-modelvariables':'bg-vendor-icon-filter'};
-  const endpoint = {FGuid:local?'submodel-port-4':'control-port',FCell:{parent:node.FCell},FType:local?1:0,
-    FSubType:local?3:4,FPortIndex:local?4:0,parent:node,data:{}};
+  const endpoint = {FGuid:local?'submodel-port-4':derived?'derived-port':'control-port',FCell:{parent:node.FCell},FType:local||derived?1:0,
+    FSubType:local||derived?3:4,FPortIndex:local?4:0,parent:node,data:{}};
   node.FPorts = [{FCollection:[endpoint]}];
   let port, alternateShape;
   if (local) {
@@ -1013,6 +1126,10 @@ function nativeVariablesFixture(scope) {
     port = make(canvas,portTid,'Переменные пользователя','button');
     // mxGraph can retain the TID on a different SVG than the current shape.
     alternateShape = make(canvas,'', 'Alternate renderer');
+    port.oncontextmenu = openMenu;
+  }
+  if (derived) {
+    port = make(canvas,bodyTid+';Output_Var-0','Выходные переменные','button');
     port.oncontextmenu = openMenu;
   }
   const graph = {
@@ -1082,7 +1199,7 @@ function nativeVariablesFixture(scope) {
   function openWizard() {
     canvas.style.display='none';
     const root = make(document.body,wizardTid);
-    controller.FController = Object.assign(new WizardModelComponentForm(),{FView:{el:{dom:root}},FModelSocket:{}});
+    controller.FController = Object.assign(new WizardModelComponentForm(),{FView:{el:{dom:root}},...(derived?{FModelEnginePort:{}}:{FModelSocket:{}})});
     if (submodel) {
       const loading = make(root,wizardTid+';loading','Загрузка');
       loading.classList.add('x-mask-msg');
@@ -1098,7 +1215,7 @@ function nativeVariablesFixture(scope) {
     const form = make(root,formTid);
     const nodeTree = Object.assign(local?new ModelServiceNodeTreeNode():new ModelNodeTreeNode(),
       {ParentNode:workflow,FGuid:node.FGuid,FModelNode:node.data});
-    const group = Object.assign(local?new ModelOutputPortsTreeNode():new ModelInputPortsTreeNode(),{ParentNode:nodeTree});
+    const group = Object.assign(local||derived?new ModelOutputPortsTreeNode():new ModelInputPortsTreeNode(),{ParentNode:nodeTree});
     const portTree = Object.assign(new ModelPortTreeNode(),{ParentNode:group,FModelNodePort:endpoint.data});
     controller.Node.data.node = Object.assign(new WizardTreeNode(),{ParentNode:portTree});
     if (submodel) make(make(form,formTid+';colTargetDelete'),'').classList.add('x-mask');
@@ -1112,23 +1229,44 @@ function nativeVariablesFixture(scope) {
     if (globalThis.testConnectedSource && !connected) {
       connected = true;
       stored = [{...src.data,ConnectedRecord:src},variable('ToC',1,10)];
-      if (globalThis.testAutoLink) stored.push(variable('Keep',2,31));
+      if (globalThis.testLongTargetFilter) stored = [...longSources.map((source,i)=>({
+        ...variable('Target'+i,i,20),DisplayName:'Ставка'+'я'.repeat(994),ConnectedRecord:source,
+      })),variable('Unmatched',12,10)];
+      if (globalThis.testAutoLink) stored.push(variable(globalThis.testAutoLinkLabels?'KEEP':'Keep',2,31));
+      if (globalThis.testSyncDrops) {
+        stored[1].Description = 'ручная цель';
+        stored[1].Required = false;
+        stored[1].IsDerived = globalThis.testSyncNeighborDerived===true;
+        stored[1].GroupField = '';
+        stored.push({...variable('Orphan',3,55),OriginType:0,IsDerived:false,Required:false,
+          GroupField:'',Broken:true,ConnectedRecord:{data:variable('MissingSource',4,55)}});
+      }
       if (globalThis.testAutoRelink) stored.push({...variable('Keep',2,31),ConnectedRecord:keep},variable('Unlinked',3,42));
     }
     if (globalThis.testSourceFilter) src.data.DisplayName = 'Метка источника';
-    const sources = globalThis.testAutoRelink || globalThis.testExtraSource?[src,keep]:[src];
+    const sources = derived?(globalThis.testMissingOutputSource?[keep]:[src,keep])
+      :globalThis.testLongTargetFilter?longSources.slice():globalThis.testAutoRelink || globalThis.testExtraSource?[src,keep]:[src];
+    if (globalThis.testAutoLinkLabels) {
+      keep.data.DisplayName = 'Ставка';
+      const target = stored.find(row=>row.Name==='ToC');
+      target.DisplayName = 'Ставка';
+      target.DataType = 3;
+      sources.push(other);
+    }
     let filteredSources = sources;
-    let linksMode = false, dragged, sourceGrid, linksToggle;
+    let linksMode = false, dragged, sourceGrid, linksToggle, autoButton;
     if (connected) {
-      const radio = make(form,formTid+';rbLinks');
-      native(radio,{getValue:()=>linksMode});
-      linksToggle = button(radio,formTid+';rbLinks;DisplayEl','Связи',()=>{
-        linksMode = true;
-        sourceGrid.style.display = 'block';
-      });
-      native(make(form,formTid+';btnAutoSyncThroughColumns'),{pressed:!globalThis.testManualSync});
+      if (!derived) {
+        const radio = make(form,formTid+';rbLinks');
+        native(radio,{getValue:()=>linksMode});
+        linksToggle = button(radio,formTid+';rbLinks;DisplayEl','Связи',()=>{
+          linksMode = true;
+          sourceGrid.style.display = 'block';
+        });
+      }
+      autoButton = native(make(form,formTid+';btnAutoSyncThroughColumns'),{pressed:derived?derivedAuto:!globalThis.testManualSync});
       sourceGrid = make(form,formTid+';grdSourceColumns');
-      sourceGrid.style.display = 'none';
+      if (!derived) sourceGrid.style.display = 'none';
       const sourceRows = new Map();
       for (const record of sources) {
         const name = record.data.Name;
@@ -1150,7 +1288,7 @@ function nativeVariablesFixture(scope) {
           },100);
         });
       }
-      const sourceStore = {isLoading:()=>false,getCount:()=>filteredSources.length,getData:()=>({
+      const sourceStore = {isLoaded:()=>true,isLoading:()=>false,getCount:()=>filteredSources.length,getData:()=>({
         items:filteredSources,getSource:()=>({items:sources}),
       })};
       native(sourceGrid,{
@@ -1160,11 +1298,30 @@ function nativeVariablesFixture(scope) {
     }
     const grid = make(form,formTid+';grdTargetColumns');
     const rendered = new Map();
+    let targetQuery = '';
+    if (globalThis.testLongTargetFilter) {
+      sourceGrid.style.maxHeight = grid.style.maxHeight = '175px';
+      sourceGrid.style.overflow = grid.style.overflow = 'auto';
+      const field = make(form,formTid+';TargetFilter');
+      const input = make(field,formTid+';TargetFilter;InputEl','','input');
+      native(field,{inputEl:{dom:input},getValue:()=>input.value});
+      const filter = () => {targetQuery=input.value;};
+      input.addEventListener('change',filter);
+      button(field,formTid+';TargetFilter;trg_ClearFilterTrigger','Очистить',()=>{
+        input.value='';
+        filter();
+      });
+    }
+    const targetRows = () => [...rendered.values()].filter(({data})=>data.DisplayName.toLowerCase().includes(targetQuery.toLowerCase()));
     let selected = [];
     const renderRow = data => {
       for (const [element,record] of rendered) if (record.data.ID===data.ID) {
         rendered.delete(element);
         element.remove();
+      }
+      if (derived) {
+        delete data.ValueIsNull;
+        delete data.DisplayValue;
       }
       const record = {isModel:true,data};
       const rowElement = make(grid,formTid+';row_'+data.Name,data.Name);
@@ -1182,11 +1339,13 @@ function nativeVariablesFixture(scope) {
         gestures.push('drag link');
       };
       const cell = make(rowElement,formTid+';colTargetDelete_'+data.Name);
-      make(cell,formTid+';deleteIcon','','img').onclick = () => {
+      make(cell,formTid+';deleteIcon','',derived?'div':'img').className = derived?'x-action-col-icon':'';
+      cell.firstChild.onclick = () => {
         gestures.push('remove');
         const remove = () => {
           rendered.delete(rowElement);
           rowElement.remove();
+          if (derived && data.GroupField==='') autoButton.pressed = false;
         };
         if (!globalThis.testConfirmRemove) return remove();
         const dialog = make(document.body,'msgbox','Подтвердить Вы действительно хотите удалить строку?');
@@ -1203,25 +1362,50 @@ function nativeVariablesFixture(scope) {
         && !stored.some(row=>row.ConnectedRecord===record));
       renderRow({...data,ConnectedRecord:data.ConnectedRecord??(restored || null)});
     }
-    if (globalThis.testManualSync) {
+    if (derived) button(form,formTid+';btnAddMappingToExcluded','Добавить в исключенные',()=>{
+      const record = selected[0];
+      if (!record || record.data.GroupField) return;
+      Object.assign(record.data,{GroupField:'Исключенные',OriginType:0,ConnectedRecord:null});
+    });
+    if (derived || globalThis.testManualSync) {
       button(form,formTid+';btnSyncThroughColumns','Синхронизировать',()=>{
         gestures.push('sync');
         const mask = make(form,formTid+';grdTargetColumns;tbl;loadmask','Загрузка');
         mask.classList.add('x-mask-msg');
         setTimeout(()=>{
-          renderRow({...variable('Keep',2,30),ConnectedRecord:keep});
+          for (const [element,record] of rendered) if (record.data.Name===globalThis.testSyncDrops) {
+            rendered.delete(element);
+            element.remove();
+          }
+          if (derived) {
+            for (const source of sources) {
+              if (![...rendered.values()].some(record=>record.data.Name===source.data.Name))
+                renderRow({...source.data,OriginType:0,GroupField:'',Required:false,ConnectedRecord:source});
+            }
+          } else renderRow({...variable('Keep',2,30),ConnectedRecord:keep});
           mask.remove();
         },150);
       });
     }
     if (globalThis.testAutoLink) {
-      button(form,formTid+';btnAutoLink','Связать автоматически',()=>{
+      if (globalThis.testTargetAutoLink) {
+        const hidden = button(form,formTid+';btnAutoLink','Связать автоматически',()=>gestures.push('wrong auto link'));
+        hidden.style.display = 'none';
+      }
+      const key = globalThis.testTargetAutoLink?'tlbTarget;btnTargetAutoLink':'btnAutoLink';
+      button(form,formTid+';'+key,'Связать автоматически',()=>{
         gestures.push('auto link');
-        for (const {data} of rendered.values()) data.ConnectedRecord = sources.find(record=>record.data.Name===data.Name)??null;
+        for (const {data} of rendered.values()) data.ConnectedRecord ??= sources.find(record=>record.data.Name.toUpperCase()===data.Name.toUpperCase())??null;
+        if (globalThis.testAutoLinkLabels) {
+          const target = [...rendered.values()].find(record=>record.data.Name==='ToC');
+          target.data.ConnectedRecord = sources.find(record=>record.data.Name==='Other');
+        }
       });
     }
+    const targetStore = {isLoaded:()=>true,isLoading:()=>false,getCount:()=>targetRows().length,
+      getData:()=>({items:targetRows(),getSource:()=>({items:[...rendered.values()]})})};
     native(grid,{
-      getStore:()=>({isLoading:()=>false,getCount:()=>rendered.size,getData:()=>({items:[...rendered.values()]})}),
+      getStore:()=>targetStore,
       getView:()=>({getNode:record=>[...rendered].find(([,candidate])=>candidate===record)?.[0],getRecord:element=>rendered.get(element)}),
       getSelectionModel:()=>({getSelection:()=>selected}),
     });
@@ -1330,6 +1514,7 @@ function nativeVariablesFixture(scope) {
     button(root,wizardTid+';btnDone','Готово',()=>{
       gestures.push('done');
       stored=[...rendered.values()].map(({data})=>data);
+      if (derived) derivedAuto = autoButton.pressed;
       if (local) globalThis.testLocalRows=stored.map(data=>[data.Name,data.DataType,data.DisplayValue]);
       if (globalThis.testLockAfterDone) {
         node.FLocked = true;

@@ -20,7 +20,8 @@ settings in the current package session. Save and Save As are separate operation
 | Link a source to one existing output row (VAR-19) | `kind: "mapping"`, `change: "link"`, `port`, target `name`, input `source` |
 | Clear every link in the port wizard (VAR-19) | `kind: "mapping"`, `change: "clear_links"`, `port` |
 
-See [inspection, search, synchronization and cancellation](variables-mapping-controls.md).
+See [inspection, search, synchronization, input and derived output mapping](variables-mapping-workflows.md).
+Use the [variable link operation](variables-scenario-link.md) for connections between nodes.
 
 For `kind: "scenario"`, prepare the root module and target its built-in
 «Переменные сценария». Both local scopes edit only port 4. A rename keeps

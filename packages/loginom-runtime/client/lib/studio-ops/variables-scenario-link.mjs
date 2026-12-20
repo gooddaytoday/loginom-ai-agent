@@ -1,0 +1,288 @@
+import {NODE_TYPES} from '../node-contracts.mjs';
+import {samePlacementGraph} from '../node-placement.mjs';
+import {readGraph} from '../node-target-browser.mjs';
+import {
+  STUDIO_ID_SCHEMA as id, studioObjectSchema as shape, prepareStudioScenario,
+  makeStudioReceipt, makeStudioBrowserCode, makeStudioVerifyCode,
+} from './shared-browser.mjs';
+
+const actionKey = 'studio.variables.scenario_link';
+const identity = {document_id:id,workflow_id:id};
+const change = {enum:['connect','replace','remove','cancel_remove']};
+const endpoint = {source_port_guid:id,target_port_guid:id};
+const output = shape({...identity,...endpoint,change,link_guid:id,previous_link_guid:id,
+  changed:{type:'boolean'},package_saved:{const:false}},
+[...Object.keys(identity),...Object.keys(endpoint),'change','link_guid','changed','package_saved']);
+
+export const variablesScenarioLinkOp = {
+  tool:{
+    name:'dock_variables_scenario_link',
+    description:'Connect a free variable or control input, replace its source explicitly, or remove or cancel removal of one variable link in the prepared graph. Use observed native port GUIDs. Replace requires the previous source port GUID. An existing native link GUID can also be supplied as a guard. Inspect the same operation if uncertain.',
+    inputSchema:shape({operation_id:id,...identity,...endpoint,change,link_guid:id,previous_source_port_guid:id},
+      ['operation_id',...Object.keys(identity),...Object.keys(endpoint),'change']),
+    annotations:{readOnlyHint:false,destructiveHint:true,idempotentHint:true,openWorldHint:false},
+  },
+  action:{action_key:actionKey,revision:'1',capability:actionKey,timeout_ms:30_000,output_schema:output},
+  enabled:({userProfile})=>userProfile,
+  connectionGuard:'in-receipt',
+  prepare(request,context) {
+    if (request.link_guid && request.change==='connect' ||
+      Boolean(request.previous_source_port_guid)!==(request.change==='replace') ||
+      request.previous_source_port_guid===request.source_port_guid)
+      throw Error('Supply a different, observed previous source port for replacement. Connect requires a free input.');
+    return prepareStudioScenario(request,context,{extraTask:{types:NODE_TYPES}});
+  },
+  browserCode:task=>makeStudioBrowserCode(run,task,inspect,readGraph,samePlacementGraph,makeStudioReceipt,actionKey),
+  verifyCode:task=>makeStudioVerifyCode(run,task,inspect,readGraph,samePlacementGraph,makeStudioReceipt,actionKey),
+  validateReceipt({parameters:p},outcome) {
+    if (outcome.status!=='SUCCEEDED') return;
+    const o = outcome.output;
+    if ([...Object.keys(identity),...Object.keys(endpoint),'change'].some(key=>o[key]!==p[key]) ||
+      o.changed!==(p.change!=='cancel_remove') ||
+      (p.change==='replace' ? !o.previous_link_guid || o.link_guid===o.previous_link_guid ||
+        p.link_guid && o.previous_link_guid!==p.link_guid
+        : p.link_guid && o.link_guid!==p.link_guid))
+      throw Error('The confirmed variable link differs from the admitted request');
+  },
+  uncertainCode:'VARIABLE_SCENARIO_LINK_UNCONFIRMED',
+  inspectInstruction:'Inspect the same operation_id and observe the prepared graph before any further changes.',
+};
+
+async function run(page,task,runtime,poll,evaluate,inspect,readGraph,sameGraph,receipt,actionKey) {
+  const p = task.parameters;
+  const dropping = ['connect','replace'].includes(p.change);
+  const cancel = p.change==='cancel_remove';
+  const proofKey = Symbol.for('loginom-dock.variables-scenario-link-proof.v1');
+  const deadline = task.deadline-500;
+  let previous;
+  const view = phase=>evaluate(page,task,runtime,inspect,{phase,task,previous});
+  const wait = phase=>poll(page,deadline,()=>view(phase),{label:phase});
+  const read = ()=>readGraph(page,{...task,track_link_guids:true,
+    request:{document_id:p.document_id,workflow_ref:task.workflowRef}});
+  const neighbors = graph=>{
+    const {variable_links=[],...rest} = graph;
+    return {...rest,variable_links:variable_links.filter(link=>link.target_port_guid!==p.target_port_guid)};
+  };
+  let attempted = !!task.verifyOnly, held = false;
+  try {
+    let proof = page[proofKey];
+    if (!task.verifyOnly) {
+      const before = await read();
+      const old = (before.variable_links??[]).filter(link=>link.target_port_guid===p.target_port_guid);
+      if (p.change==='connect' ? old.length!==0 : old.length!==1 || !old[0].native_link_guid ||
+        old[0].source_port_guid!==(p.previous_source_port_guid??p.source_port_guid) ||
+        p.link_guid && old[0].native_link_guid!==p.link_guid)
+        throw Error('The previous rendered link differs from the admitted request');
+      previous = old[0]?.native_link_guid;
+      const points = await wait('bind');
+      proof = {operation:task.operationId,before,previous};
+      page[proofKey] = proof;
+      attempted = true;
+      if (dropping) {
+        await page.mouse.move(points.from.x,points.from.y);
+        await wait('start');
+        await page.mouse.down();
+        held = true;
+        await page.mouse.move(points.to.x,points.to.y,{steps:10});
+        await wait('drop');
+        await page.mouse.up();
+        held = false;
+      } else {
+        await page.mouse.click(points.x,points.y);
+        await wait('toolbar');
+        await wait('confirm');
+      }
+    }
+    if (proof?.operation!==task.operationId) throw Error('The original graph proof is unavailable');
+    const linkGuid = await wait('verify');
+    const after = await read();
+    if (!sameGraph(neighbors(proof.before),neighbors(after))) throw Error('A neighboring node, port or edge changed');
+    const current = (after.variable_links??[]).filter(link=>link.target_port_guid===p.target_port_guid);
+    const expected = dropping || cancel;
+    if (current.length!==Number(expected) || expected && (current[0].native_link_guid!==linkGuid ||
+      current[0].source_port_guid!==p.source_port_guid)) throw Error('The rendered variable link differs from the native result');
+    return receipt(task,{actionKey,status:'SUCCEEDED',effectPossible:!cancel,output:{
+      document_id:p.document_id,workflow_id:p.workflow_id,source_port_guid:p.source_port_guid,
+      target_port_guid:p.target_port_guid,change:p.change,link_guid:linkGuid,changed:!cancel,
+      ...(p.change==='replace'?{previous_link_guid:proof.previous}:{}),
+    }});
+  } catch {
+    // Escape only a drag still owned by this diagram. Inspection never repeats a gesture.
+    if (held && await view('cancel_drag').catch(()=>false)) {
+      await page.keyboard.press('Escape').catch(()=>{});
+      if (await view('release_cancelled_drag').catch(()=>false)) await page.mouse.up().catch(()=>{});
+    }
+    return receipt(task,{actionKey,status:attempted?'AMBIGUOUS':'NOT_APPLIED',effectPossible:attempted,
+      cleanupComplete:!attempted,code:attempted?'VARIABLE_SCENARIO_LINK_UNCONFIRMED':'VARIABLE_SCENARIO_LINK_REFUSED',
+      message:attempted?'Inspect the original variable link operation.':'The addressed ports or existing link could not be verified.'});
+  }
+}
+
+function inspect(studio,{phase,task,previous}) {
+  const {need,requireSession,exact,one,hitPoint,text,native,visible,classifyOverlays} = studio;
+  const {prep,prepare,model,app,prefix} = requireSession();
+  const p = task.parameters;
+  const diagram = model?.FDiagram;
+  const graph = diagram?.FmxGraph;
+  const canvas = one(exact(prefix+';ModelForm;cmpDiagram'));
+  const navigation = studio.all('[data-tid^='+JSON.stringify(prefix+';cnrNaviMode;b.s_')+']');
+  need(model instanceof app.ModelForm && canvas===graph?.container &&
+    navigation.length===task.workflowRef.navigation_path.length &&
+    navigation.every((el,i)=>el.getAttribute('data-tid')===task.workflowRef.navigation_path[i].tid
+      && text(el)===task.workflowRef.navigation_path[i].label),'The prepared graph changed');
+  const dialog = phase==='confirm'?one(classifyOverlays({prep}).dialogs):null;
+  const overlays = classifyOverlays({prep,expectedModal:dialog,ownedWizard:one(exact(prefix+';ModelForm'))});
+  if (overlays.hasBlockingOverlay && (['verify','toolbar'].includes(phase) || dialog)) return null;
+  need(!overlays.hasBlockingOverlay && !exact('mn').length,'The graph is blocked');
+  if (phase==='confirm' && !dialog) return null;
+  need(!model.FCreateDraggedNodeStarted && !model.FDraggingOverGraph && !model.FDraggedNode &&
+    (['drop','cancel_drag'].includes(phase) || !graph.isMouseDown),'The graph is busy');
+
+  const nodes = diagram.FNodes?.FCollection, edges = diagram.FLinks?.FCollection;
+  need(Array.isArray(nodes) && nodes.length<=200 && Array.isArray(edges) && edges.length<=400,'The graph inventory is unavailable');
+  const ports = new Map(), nodeIds = new Set(), edgeIds = new Set();
+  for (const node of nodes) {
+    need(node.FGuid && !nodeIds.has(node.FGuid) && node.FCell && Array.isArray(node.FPorts)
+      && node.FPorts.length<=16,'An unbound or ambiguous node');
+    nodeIds.add(node.FGuid);
+    for (const group of node.FPorts) {
+      need(Array.isArray(group.FCollection) && group.FCollection.length<=100,'The port inventory is unavailable');
+      for (const port of group.FCollection) {
+        if (port.FSubType===10 && !port.FGuid) continue;
+        need(port.FGuid && !ports.has(port.FGuid) && port.parent===node &&
+          port.FCell?.parent===node.FCell,'An unbound or ambiguous port');
+        ports.set(port.FGuid,port);
+      }
+    }
+  }
+  const state = edges.map(edge=>{
+    const from = edge.FSourcePort, to = edge.FTargetPort, cell = edge.FCell;
+    need(edge.FGuid && !edgeIds.has(edge.FGuid) && cell?.id && from && to &&
+      ports.get(from.FGuid)===from && ports.get(to.FGuid)===to &&
+      cell.source===from.FCell && cell.target===to.FCell &&
+      from.FCell.edges?.includes(cell) && to.FCell.edges?.includes(cell),'An unbound or ambiguous link');
+    edgeIds.add(edge.FGuid);
+    return [edge.FGuid,cell.id,from.FGuid,to.FGuid];
+  }).sort((a,b)=>a[0].localeCompare(b[0]));
+  const source = ports.get(p.source_port_guid), target = ports.get(p.target_port_guid);
+  const oldSource = ports.get(p.previous_source_port_guid??p.source_port_guid);
+  need(source?.FType===1 && source.FSubType===3 && oldSource?.FType===1 && oldSource.FSubType===3 &&
+    target?.FType===0 && [3,4].includes(target.FSubType),'The addressed ports are not variable flow endpoints');
+  const incoming = edges.filter(edge=>edge.FTargetPort===target);
+  const original = prep.variablesScenarioLink;
+  const same = (left,right)=>JSON.stringify(left)===JSON.stringify(right);
+  const neighbors = state.filter(edge=>edge[3]!==target.FGuid);
+  const shape = cell=>graph.view.getState(cell)?.shape?.node;
+
+  if (phase!=='bind')
+    need(original?.operation===task.operationId && original.graph===graph && original.source===source &&
+      original.target===target && original.oldSource===oldSource,'The original link binding was lost');
+
+  const dragging = ['replace','connect'].includes(p.change);
+  if (phase==='verify') {
+    need(original.issued && same(neighbors,original.neighbors),'A neighboring native edge changed');
+    if (p.change==='cancel_remove') {
+      need(same(state,original.state) && incoming[0]===original.edge,'Cancellation changed the graph');
+      return original.edge.FGuid;
+    }
+    if (same(state,original.state)) return null;
+    need(!original.edge || !edges.includes(original.edge) && !canvas.contains(original.drawing) &&
+      !graph.getModel?.().contains(original.edge.FCell),'The old link still exists');
+    if (!dragging) {
+      need(incoming.length===0,'The removed input still has a source');
+      return original.edge.FGuid;
+    }
+    const edge = incoming[0];
+    need(incoming.length===1 && edge.FSourcePort===source &&
+      (!original.edge || edge.FGuid!==original.edge.FGuid && edge.FCell.id!==original.edge.FCell.id),'The expected replacement was not observed');
+    return canvas.contains(shape(edge.FCell))?edge.FGuid:null;
+  }
+
+  const edge = incoming[0];
+  need(p.change==='connect'?incoming.length===0:
+    incoming.length===1 && edge.FGuid===(phase==='bind'?previous:original.edge.FGuid) && edge.FSourcePort===oldSource,'The input occupancy or prior source changed');
+  if (phase!=='bind') need(same(state,original.state) && edge===original.edge,'The original graph changed');
+  const drawing = edge && shape(edge.FCell);
+  const portDrawing = port=>{
+    const body = shape(port.parent.FCell);
+    const token = port.FSubType===4?'Input_ControlVar':(port.FType?'Output':'Input')+'_Var-'+port.FPortIndex;
+    const bodyTid = body?.getAttribute('data-tid');
+    const known = prepare.nodeTargetPortIdentities?.get(port);
+    const bound = known?.graph===graph && known.node===port.parent && known.cell===port.FCell &&
+      known.guid===port.FGuid && known.nodeTid===bodyTid;
+    const tid = bound?known.tid:bodyTid+';'+token;
+    const el = one(exact(tid,canvas));
+    const builtin = port.parent.FIconCls==='bg-vendor-icon-modelvariables';
+    need(canvas.contains(body) && el && (el===shape(port.FCell) || bound) &&
+      (!builtin || /;Output_Var-[034]$/.test(tid)),'A rendered variable port has a different or unsupported owner');
+    return el;
+  };
+  const from = portDrawing(source), to = portDrawing(target);
+  portDrawing(oldSource);
+  const point = (el,port)=>{
+    const hit = hitPoint(el);
+    if (!hit) return null;
+    const box = canvas.getBoundingClientRect();
+    return graph.getCellAt(hit.x-box.x+canvas.scrollLeft,hit.y-box.y+canvas.scrollTop)===port.FCell?hit:null;
+  };
+
+  if (phase==='bind') {
+    need(![source,target,oldSource].some(port=>port.parent.FLocked || port.parent.FRunning),'A port owner is busy');
+    if (dragging) {
+      const visited = new Set([target.parent]);
+      for (const node of visited)
+        for (const candidate of edges)
+          if (candidate!==edge && candidate.FSourcePort.parent===node) visited.add(candidate.FTargetPort.parent);
+      need(!visited.has(source.parent),'The requested connection would form a cycle');
+      need(edge || edges.length<400,'The native link inventory is full');
+    }
+    let points;
+    if (dragging) {
+      points = {from:point(from,source),to:point(to,target)};
+      need(points.from && points.to,'The variable ports are not reachable');
+    } else {
+      need(canvas.contains(drawing) && edge.FCell.edge===true,'The exact edge is not rendered');
+      const curves = [drawing,...drawing.querySelectorAll('path')];
+      for (const curve of curves) {
+        const matrix = curve.getScreenCTM?.();
+        if (!matrix || typeof curve.getTotalLength!=='function') continue;
+        for (const fraction of [.5,.25,.75]) {
+          const pt = curve.getPointAtLength(curve.getTotalLength()*fraction);
+          const hit = new DOMPoint(pt.x,pt.y).matrixTransform(matrix);
+          if (drawing.contains(document.elementFromPoint(hit.x,hit.y))) { points = {x:hit.x,y:hit.y}; break; }
+        }
+        if (points) break;
+      }
+      need(points,'The exact edge is not reachable');
+    }
+    prep.variablesScenarioLink = {operation:task.operationId,graph,source,target,oldSource,edge,drawing,state,neighbors,points};
+    return points;
+  }
+  if (phase==='start') return same(point(from,source),original.points.from);
+  if (phase==='cancel_drag') return !original.issued && graph.isMouseDown===true;
+  if (phase==='release_cancelled_drag')
+    return !original.issued && graph.isMouseDown===false && !graph.connectionHandler?.first;
+  if (phase==='drop') {
+    need(same(point(to,target),original.points.to),'The focused drop target moved');
+    original.issued = true;
+    return true;
+  }
+  const selected = graph.getSelectionCells();
+  need(selected.length===1 && selected[0]===edge.FCell && visible(drawing),'The selected object is not the addressed link');
+  if (phase==='toolbar') {
+    const button = one(exact(prefix+';ModelForm;btnRemoveSelected'));
+    const toolbar = one(exact(prefix+';ModelForm;tlbModel'));
+    need(toolbar?.contains(button) && native(button) && hitPoint(button),'The owned remove command is unavailable');
+    original.prompt = true;
+    button.click();
+    return true;
+  }
+  const message = one(exact('msgbox;cnt;cnt;cmp',dialog));
+  const cancel = p.change==='cancel_remove';
+  const answer = one(exact('msgbox;tlb;'+(cancel?'no':'yes'),dialog));
+  need(original.prompt && text(message)==='Удалить выделенную связь?' && text(answer)===(cancel?'Нет':'Удалить') &&
+    native(answer) && hitPoint(answer),'The exact single-link confirmation is unavailable');
+  original.issued = true;
+  answer.click();
+  return true;
+}

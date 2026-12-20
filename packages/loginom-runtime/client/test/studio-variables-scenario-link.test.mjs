@@ -1,0 +1,190 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {runInNewContext} from 'node:vm';
+import {validateActionParameters} from '../lib/action-catalog.mjs';
+import {findStudioOp} from '../lib/studio-ops/registry.mjs';
+import {createStudioFixture} from './support/studio-fixture.mjs';
+
+function linkFixture({control=false,free=false,interruptDrop=false}={}) {
+  const ui = createStudioFixture();
+  const {workspaceContext,page,document,addElement,globals,controller} = ui;
+  globals.DOMPoint = class {
+    constructor(x,y) { Object.assign(this,{x,y}); }
+    matrixTransform() { return this; }
+  };
+  const ref = workspaceContext.studioWorkspace.metadata.workflowRef;
+  ref.navigation_path = [];
+  workspaceContext.studioWorkspace.metadata.workspacePreparation.state.workflow_ref = ref;
+  const canvas = addElement(document.body,'div',{tid:ref.prefix+';ModelForm;cmpDiagram'});
+  canvas.rect = {x:0,y:0,width:900,height:700};
+  canvas.scrollLeft = canvas.scrollTop = 0;
+  const elements = new Map(), nodes = [], links = [], events = [];
+  const draw = (tid,x,y,options={}) => {
+    const element = addElement(canvas,'g',{tid,...options});
+    element.rect = {x,y,width:18,height:18};
+    return element;
+  };
+  function endpoint(id,x,y,type,index,subtype=3) {
+    const key = ref.prefix+';Graph;'+id;
+    const nodeCell = {geometry:{x,y}};
+    const node = {FGuid:id,FCell:nodeCell,FLocked:false,data:{},FIconCls:'fixture'};
+    const label = {parent:node,FCell:{parent:nodeCell},FRawValue:id};
+    const portCell = {parent:nodeCell,visible:true,edges:[]};
+    const port = {FGuid:id+'-port',FType:type,FSubType:subtype,FPortIndex:index,FCell:portCell,parent:node,data:{}};
+    const token = subtype===4?'Input_ControlVar':(type?'Output':'Input')+'_Var-'+index;
+    node.FLabel = label;
+    node.FPorts = [{FCollection:[port]}];
+    elements.set(nodeCell,draw(key,x,y));
+    elements.set(portCell,draw(key+';'+token,x+20,y));
+    port.token = token;
+    nodes.push(node);
+    return port;
+  }
+  function edge(id,from,to,y) {
+    const cell = {id:id+'-cell',edge:true,source:from.FCell,target:to.FCell};
+    const link = {FGuid:id,FCell:cell,FSourcePort:from,FTargetPort:to};
+    const shape = draw(ref.prefix+';Graph;'+[from.parent.FGuid,from.token,to.parent.FGuid,to.token].join('|'),200,y);
+    shape.getTotalLength = ()=>10;
+    shape.getScreenCTM = ()=>({});
+    shape.getPointAtLength = ()=>({x:209,y:y+9});
+    elements.set(cell,shape);
+    for (const port of [from,to]) port.FCell.edges.push(cell);
+    links.push(link);
+    return link;
+  }
+  function remove(link) {
+    links.splice(links.indexOf(link),1);
+    elements.get(link.FCell).remove();
+    elements.delete(link.FCell);
+    for (const port of [link.FSourcePort,link.FTargetPort])
+      port.FCell.edges.splice(port.FCell.edges.indexOf(link.FCell),1);
+  }
+  const old = endpoint('old',40,100,1,4);
+  const next = endpoint('next',40,200,1,0);
+  const target = endpoint('target',400,200,0,0,control?4:3);
+  const neighbor = endpoint('neighbor',400,300,0,0);
+  const current = free?null:edge('current',old,target,150);
+  edge('other',old,neighbor,250);
+  let selected = [];
+  const graph = {container:canvas,view:{getState:cell=>({shape:{node:elements.get(cell)}})},
+    getCellAt(x,y) {
+      const hit = document.elementFromPoint(x,y);
+      return [...elements].find(([,el])=>el===hit)?.[0];
+    },
+    getSelectionCells:()=>selected};
+  Object.assign(controller.FController,{FDiagram:{FNodes:{FCollection:nodes},FLinks:{FCollection:links},FmxGraph:graph},
+    FCreateDraggedNodeStarted:false,FDraggingOverGraph:false});
+  const toolbar = addElement(document.body,'div',{tid:ref.prefix+';ModelForm;tlbModel'});
+  toolbar.rect = {x:610,y:95,width:200,height:45};
+  const removeButton = addElement(toolbar,'button',{tid:ref.prefix+';ModelForm;btnRemoveSelected',ext:{}});
+  removeButton.rect = {x:620,y:100,width:120,height:28};
+  removeButton.click = ()=>{
+    events.push('open prompt');
+    const {mask,dialog,yesButton} = ui.showCloseConfirm(null);
+    const message = dialog.children[0];
+    message.setAttribute('data-tid','msgbox;cnt;cnt;cmp');
+    message.textContent = 'Удалить выделенную связь?';
+    yesButton.textContent = 'Удалить';
+    yesButton.rect = {x:21,y:30,width:28,height:10};
+    const no = addElement(dialog,'button',{tid:'msgbox;tlb;no',text:'Нет',ext:{}});
+    no.rect = {x:52,y:30,width:28,height:10};
+    const close = ()=>{
+      mask.remove();
+      dialog.remove();
+    };
+    no.click = ()=>{events.push('cancel');close();};
+    yesButton.click = ()=>{
+      events.push('remove');
+      remove(current);
+      selected = [];
+      close();
+    };
+  };
+  target.data.defaultValue = 17;
+  let down;
+  page.mouse = {
+    async click(x,y) {
+      selected = [graph.getCellAt(x,y)];
+    },
+    async move(x,y) { page.pointer = [x,y]; },
+    async down() { down = graph.getCellAt(...page.pointer); },
+    async up() {
+      if (down===next.FCell && graph.getCellAt(...page.pointer)===target.FCell) {
+        if (current) remove(current);
+        edge('replaced',next,target,150);
+        events.push('replace');
+        if (interruptDrop) throw Error('browser reply lost after pointer release');
+      }
+    },
+  };
+  async function run(fields,verifyOnly=false) {
+    const op = findStudioOp('dock_variables_scenario_link');
+    assert.ok(op);
+    const request = {operation_id:'link',document_id:'doc-1',workflow_id:'wf-1',...fields};
+    validateActionParameters(op.tool.inputSchema,request);
+    const {browserTask,parameters} = op.prepare(request,workspaceContext);
+    const task = {...browserTask,operationId:'link',deadline:Date.now()+2400};
+    const code = verifyOnly?'('+op.verifyCode(task)+')(page)':op.browserCode(task);
+    const result = await runInNewContext(code,{page});
+    if (result.status==='SUCCEEDED') {
+      validateActionParameters(op.action.output_schema,result.output);
+      op.validateReceipt({parameters},result);
+    }
+    return result;
+  }
+  return {run,events,links,target};
+}
+
+const replacement = {change:'replace',link_guid:'current',target_port_guid:'target-port',
+  previous_source_port_guid:'old-port',source_port_guid:'next-port'};
+
+test('Dock replaces the identified occupied variable input and keeps the second consumer', async () => {
+  const fixture = linkFixture();
+  const result = await fixture.run(replacement);
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.link_guid,'replaced');
+  assert.deepEqual(fixture.events,['replace']);
+  assert.deepEqual(fixture.links.map(link=>[link.FGuid,link.FTargetPort.FGuid]),[
+    ['other','neighbor-port'],['replaced','target-port'],
+  ]);
+});
+
+
+test('Dock refuses a stale prior source before dragging', async () => {
+  const fixture = linkFixture();
+  const result = await fixture.run({...replacement,previous_source_port_guid:'neighbor-port'});
+  assert.equal(result.status,'NOT_APPLIED');
+  assert.deepEqual(fixture.events,[]);
+});
+
+for (const change of ['cancel_remove','remove']) {
+  test('Dock '+change+' uses the exact single-link prompt and preserves the control input default', async () => {
+    const fixture = linkFixture({control:true});
+    const cancel = change==='cancel_remove';
+    const result = await fixture.run({change,target_port_guid:'target-port',source_port_guid:'old-port'});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.equal(result.output.changed,!cancel);
+    assert.deepEqual(fixture.events,['open prompt',cancel?'cancel':'remove']);
+    assert.deepEqual(fixture.links.map(link=>link.FGuid),cancel?['current','other']:['other']);
+    assert.equal(fixture.target.data.defaultValue,17);
+  });
+}
+
+test('Dock connects a free input and refuses the same request when the input is occupied', async () => {
+  const request = {change:'connect',source_port_guid:'next-port',target_port_guid:'target-port'};
+  const free = linkFixture({free:true});
+  assert.equal((await free.run(request)).status,'SUCCEEDED');
+  const occupied = linkFixture();
+  assert.equal((await occupied.run(request)).status,'NOT_APPLIED');
+  assert.deepEqual(occupied.events,[]);
+});
+
+test('inspecting an interrupted replacement proves the original result without another drag', async () => {
+  const fixture = linkFixture({interruptDrop:true});
+  assert.equal((await fixture.run(replacement)).status,'AMBIGUOUS');
+  const verified = await fixture.run(replacement,true);
+  assert.equal(verified.status,'SUCCEEDED',JSON.stringify(verified));
+  assert.equal(verified.output.previous_link_guid,'current');
+  assert.equal(verified.output.link_guid,'replaced');
+  assert.deepEqual(fixture.events,['replace']);
+});
