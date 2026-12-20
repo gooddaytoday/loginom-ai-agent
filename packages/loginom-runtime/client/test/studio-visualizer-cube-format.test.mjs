@@ -27,6 +27,30 @@ test('read lists each display and only dimensions on the axes', async () => {
   assert.equal(ui.applies(), 0);
 });
 
+test('read waits for the first Cube render before clicking Format once', async () => {
+  const ui = activeCube({ initialRenderPending: true });
+  const result = await ui.run({ action: 'read', view_guid: ui.view, return_to_scenario: false });
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.deepEqual(result.output.facts.map(({ fact, display }) => [fact, display]), [['Amount', 0], ['Amount', 1]]);
+  assert.deepEqual(result.output.dimensions.map(({ name }) => name), ['Period', 'Region', 'Day']);
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(result.output.returned_to_scenario, false);
+  assert.equal(result.output.package_saved, false);
+  assert.deepEqual(ui.formatClicks, ['ready']);
+  assert.equal(ui.cancels(), 1);
+  assert.equal(ui.applies(), 0);
+});
+
+test('read opens the format dialog on an initialized Cube with an empty matrix', async () => {
+  const ui = activeCube({ emptyMatrix: true });
+  const result = await ui.run({ action: 'read' });
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.equal(result.output.dimensions[0].name, 'Period');
+  assert.deepEqual(ui.formatClicks, ['ready']);
+  assert.equal(ui.cancels(), 1);
+  assert.equal(ui.applies(), 0);
+});
+
 test('read waits for a temporary mask before resolving the Cube target', async () => {
   const ui = activeCube({ initialMaskMs: 160 });
   const result = await ui.run({ action: 'read' });
@@ -61,11 +85,14 @@ const mask = '-0.0"p";(0.0)"n"';
 const invalidMask = '0;0;0;0;0';
 
 test('read opens and closes the format dialog on a paused Cube', async () => {
-  const ui = activeCube({ paused: true });
+  const ui = activeCube({ paused: true, initialRenderPending: true });
   const result = await ui.run({ action: 'read' });
   assert.equal(result.status, 'SUCCEEDED', result.error?.message);
   assert.equal(result.output.facts[0].fact, 'Amount');
   assert.equal(result.output.returned_to_scenario, true);
+  assert.deepEqual(ui.formatClicks, ['pending']);
+  assert.equal(ui.cancels(), 1);
+  assert.equal(ui.applies(), 0);
 });
 
 test('the format dialog exposes Apply through the pause mask but blocks a foreign mask', async () => {
@@ -370,7 +397,7 @@ function activeCube({
   wrongColour = false, singleFact = false, rejectMaskOnServer = false, emptyDimensionMask = false,
   exponentialFact = false, periodFormat = {}, sparseFactRows = false, initialMaskMs = 0, paused = false,
   scroll = null, regionMask = false, dateGridMask = false, delayDatePresetsOnReopen = false,
-  renumberFactsOnReopen = false, factType = 4, russianSample = false,
+  renumberFactsOnReopen = false, factType = 4, russianSample = false, initialRenderPending = false, emptyMatrix = false,
 } = {}) {
   const fixture = createStudioFixture();
   const { controller, document, globals, workflow, workspaceContext, prepReceipt, addElement } = fixture;
@@ -573,6 +600,8 @@ function activeCube({
   const grid = {
     Elements: { CellsContentEl: cells, RowHeaderTableEl: headers, ColHeaderTableEl: columnHeaders },
     FCellStoreVersion: 0, FRowHeaderStoreVersion: 0, FColHeaderStoreVersion: 0,
+    FCasesStoreVersion: initialRenderPending ? -1 : 2,
+    FCellsRenderMode: initialRenderPending ? 3 : 0,
     FromRow: scroll ? 1 : 0, FromCol: scroll ? 1 : 0,
     FCellEls: scroll ? [[]] : [[], []],
   };
@@ -608,21 +637,33 @@ function activeCube({
       grid.FCellRawData = grid.FCellRawData.slice(grid.FromRow).map(row => row.slice(grid.FromCol));
     }
   };
-  paint();
-  let applies = 0, dialogOpens = 0;
+  if (initialRenderPending || emptyMatrix) {
+    grid.FCellEls = [];
+    grid.FCellRawData = [];
+    panel.View = undefined;
+  } else paint();
+  let applies = 0, dialogOpens = 0, cancels = 0;
+  const formatClicks = [];
   const openFormat = () => {
     dialogOpens++;
+    panel.View = dom(dialog);
     tabs.forEach(tab => tab.open(delayDatePresetsOnReopen && dialogOpens === 2,
       renumberFactsOnReopen && dialogOpens > 1));
     dialog.style.display = '';
   };
-  btn(cube, cubeTid + ';btnFormatCube', 200, openFormat);
+  btn(cube, cubeTid + ';btnFormatCube', 200, () => {
+    formatClicks.push(initialRenderPending ? 'pending' : 'ready');
+    if (!initialRenderPending || paused) openFormat();
+  });
   const close = () => {
     dialog.style.display = 'none';
     dialog.querySelectorAll('.x-mask').forEach(mask => mask.remove());
   };
   close();
-  btn(dialog, dialogTid + ';btnCancel', 250, close);
+  btn(dialog, dialogTid + ';btnCancel', 250, () => {
+    cancels++;
+    close();
+  });
   btn(dialog, dialogTid + ';btnApply', 300, () => {
     applies++;
     tabs.forEach(tab => tab.apply());
@@ -656,6 +697,13 @@ function activeCube({
     waitForTimeout: async ms => {
       time += ms;
       if (time - startedAt >= initialMaskMs) initialMask?.remove();
+      if (initialRenderPending && !paused) {
+        initialRenderPending = false;
+        grid.FCasesStoreVersion = 2;
+        grid.FCellsRenderMode = 0;
+        grid.FCellEls = [[], []];
+        paint();
+      }
       finishDatePresetLoad?.();
       finishDatePresetLoad = undefined;
     },
@@ -685,8 +733,10 @@ function activeCube({
     node_id: node.FGuid, output_port: 'Output_Data-0', ...args,
   });
   return {
+    view, formatClicks,
     applies: () => applies,
     dialogOpens: () => dialogOpens,
+    cancels: () => cancels,
     displayFormatWrites,
     elapsed: () => time - startedAt,
     run(args) {

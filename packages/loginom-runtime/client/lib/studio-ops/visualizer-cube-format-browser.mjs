@@ -22,8 +22,12 @@ export async function cubeFormatSurface({ base, root, clear, isPauseMask, rt, ta
   const nameOf = async dim => await dim.get_SourceName() || await dim.get_Name();
   const cache = base.FCachedCubeView;
   if (step === 'format_closed') return !owned && clear();
-  if (step === 'format_open') return clear() && base.FStatus === 4 && grid && cache
-    ? rt.hitPoint(control(root, 'btnFormatCube')) : null;
+  if (step === 'format_open') {
+    if (!clear() || base.FStatus !== 4 || !grid || !cache) return null;
+    // Studio can drop the locked handler call while the active grid is still initializing.
+    if (!cache.FSuspendUpdate && grid.FCasesStoreVersion === -1 && grid.FCellsRenderMode === 3) return null;
+    return rt.hitPoint(control(root, 'btnFormatCube'));
+  }
   if (step === 'format_render') {
     if (!clear() || base.FStatus !== 4) return null;
     const after = generation();
