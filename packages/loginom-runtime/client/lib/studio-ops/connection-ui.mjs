@@ -26,11 +26,11 @@ const array = (items, maxItems = 200) => ({ type: 'array', items, maxItems });
 const field = enumeration(...Object.keys(fields));
 const direction = enumeration('asc', 'desc');
 const viewMode = enumeration('tiles', 'table');
-const groupBy = enumeration('none', 'group', 'label');
+const groupBy = enumeration('none', 'group');
 const guid = STUDIO_GUID_SCHEMA;
 const sort = studioObjectSchema({ field, direction });
 const scope = { document_id: STUDIO_ID_SCHEMA, workflow_id: STUDIO_ID_SCHEMA, action: enumeration(...Object.keys(actions)) };
-const view = { view_mode: viewMode, tree_visible: boolean, group_by: enumeration(...groupBy.enum, 'other'),
+const view = { view_mode: viewMode, tree_visible: boolean, group_by: enumeration(...groupBy.enum, 'label', 'other'),
   sort: { oneOf: [studioObjectSchema({ field: string, direction }), { const: null }] } };
 const labelFields = { label: { type: 'string', maxLength: 5000 }, label_redacted: { const: true } };
 const connection = {
@@ -54,7 +54,7 @@ const outputFor = {
   inspect_properties: {
     connection_id: guid, properties: array(studioObjectSchema({
       name: string, depth: { type: 'integer', minimum: 0 }, type: string,
-      value: { oneOf: [{ type: 'string' }, { type: 'number' }, boolean, { const: null }] }, value_redacted: { const: true },
+      value: { oneOf: [{ type: 'string' }, boolean, { const: null }] }, value_redacted: { const: true },
     }, ['name', 'depth', 'type']), 400),
   },
   configure_view: { ...view, ...inventory, groups: array(studioObjectSchema({ ...labelFields, collapsed: boolean }, ['collapsed'])) },
@@ -90,6 +90,26 @@ function sensitive(value) {
     || /(?:pass(?:word|wd)?|pwd|token|secret|(?:api|access|private)[ _-]?key|authorization|парол[ья]|токен|секрет|ключ|connection\s*string|строка\s*подключения)\s*[:=]|bearer\s+\S/iu.test(value);
 }
 
+function safePropertyValue(names, value) {
+  const known = /^(?:управляющие переменные|controlvariables|required|обязательный|enabled|включено)$/iu;
+  return names.length > 0 && names.every(name => typeof name === 'string' && known.test(name.trim()))
+    && (value === null || typeof value === 'boolean'
+      || (typeof value === 'string' && /^(?:true|false|да|нет)$/iu.test(value)));
+}
+
+function safeProperties(rows) {
+  if (!Array.isArray(rows) || !rows.length) return false;
+  const path = [];
+  return rows.every(row => {
+    const { name, type, depth, value_redacted: redacted } = row;
+    if (!Number.isInteger(depth) || depth < 0 || depth > path.length
+      || [name, type].some(text => typeof text !== 'string' || sensitive(text) || /\p{Cc}/u.test(text))) return false;
+    path.splice(depth, path.length, row);
+    return redacted === true ? !Object.hasOwn(row, 'value')
+      : path.every(entry => !entry.value_redacted && safePropertyValue([entry.name], entry.value));
+  });
+}
+
 export const connectionUiOp = {
   tool: {
     name: 'dock_connection_ui',
@@ -123,7 +143,8 @@ export const connectionUiOp = {
       inspect_properties: one('connection_id', 'label'),
       add_derived: one('connection_id', 'label'),
       repair_reference: has('node_id') && one('target_connection_id', 'target_label'),
-      configure_view: Object.keys(args).length > 0 && !(has('collapsed_groups') && has('expand_all_groups')),
+      configure_view: Object.keys(args).length > 0 && !(has('collapsed_groups') && has('expand_all_groups'))
+        && (!has('group_by') || groupBy.enum.includes(args.group_by)),
       search: has('scope') && has('query'),
       filter: has('clear_all') ? Object.keys(args).length === 1 : has('field') && has('enabled'),
     }[action] !== false;
@@ -144,7 +165,7 @@ export const connectionUiOp = {
     return { ...prepared, parameters: { document_id, workflow_id, action } };
   },
   browserCode(task) {
-    return makeStudioBrowserCode(runConnectionUi, task, bindConnectionUi, makeStudioReceipt, normalizeGuid, sensitive, fields);
+    return makeStudioBrowserCode(runConnectionUi, task, bindConnectionUi, makeStudioReceipt, normalizeGuid, sensitive, fields, safePropertyValue);
   },
   validateReceipt({ parameters: p, browserTask }, outcome) {
     if (outcome.status !== 'SUCCEEDED') return;
@@ -162,8 +183,16 @@ export const connectionUiOp = {
       || (args.connection_id && (o.connection_id ?? o.source_connection_id) !== normalizeGuid(args.connection_id))
       || (args.node_id && o.node_id !== normalizeGuid(args.node_id))
       || (args.target_connection_id && o.target_connection_id !== normalizeGuid(args.target_connection_id))
+      || (p.action === 'configure_view' && (args.view_mode && args.view_mode !== o.view_mode
+        || args.group_by && args.group_by !== o.group_by || args.tree_visible !== undefined && args.tree_visible !== o.tree_visible
+        || (args.sort === 'reset' ? o.sort !== null : args.sort && (o.sort?.field !== args.sort.field
+          || o.sort?.direction !== args.sort.direction))))
+      || (p.action === 'filter' && (args.clear_all ? o.filters.some(filter => filter.enabled || filter.active)
+        : !o.filters.some(filter => filter.field === args.field && filter.enabled === args.enabled)))
+      || (p.action === 'repair_reference' && o.consumers_preserved !== true)
+      || (p.action === 'inspect_properties' && !safeProperties(o.properties))
       || (p.action === 'create_blank' && (o.provider_name !== args.provider_name || o.status !== 'untested' || o.active
-        || (args.label && o.label !== args.label)))) {
+        || (args.label && (o.label !== args.label || o.generated_title !== false))))) {
       throw Error('Connection UI receipt does not match the admitted request');
     }
   },

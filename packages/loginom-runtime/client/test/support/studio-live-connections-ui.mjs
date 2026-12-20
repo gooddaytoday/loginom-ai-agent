@@ -34,8 +34,11 @@ export async function smokeConnectionsUi() {
       view_mode: 'table', tree_visible: false, sort: { field: 'label', direction: 'desc' },
     }, { view_mode: 'table', tree_visible: false, sort: { field: 'label', direction: 'desc' } });
     assert.deepEqual(sorted.visible_connections.map(row => row.connection_id), [backup.connection_id, primary.connection_id]);
-    await step('collapse-by-label', 'configure_view', { group_by: 'label', collapsed_groups: ['StudioBeta'] },
-      { group_by: 'label', visible_count: 1 });
+    await step('reenter-after-view', 'inspect_workbench', {},
+      { view_mode: 'table', tree_visible: false, sort: { field: 'label', direction: 'desc' } });
+    await step('collapse-by-group', 'configure_view', { group_by: 'group', collapsed_groups: [backup.group] },
+      { group_by: 'group', visible_count: 0 });
+    await step('reenter-after-grouping', 'inspect_workbench', {}, { group_by: 'group' });
     const found = await step('search-collapsed', 'search', { scope: 'label', query: 'StudioBeta' },
       { matched: true, hidden_in_collapsed_group: true });
     if (found.selected_connection_id !== undefined) assert.equal(found.selected_connection_id, backup.connection_id);
@@ -44,6 +47,9 @@ export async function smokeConnectionsUi() {
     await step('apply-filter', 'filter', { field: 'label', enabled: true, value: 'StudioAlpha' },
       { total_count: 2, visible_count: 1, hidden_count: 1 });
     await step('clear-filter', 'filter', { clear_all: true }, { total_count: 2, visible_count: 2, hidden_count: 0 });
+    const cleared = await step('reenter-after-clear', 'inspect_workbench', {},
+      { total_count: 2, visible_count: 2, hidden_count: 0 });
+    assert.ok(cleared.filters.every(filter => !filter.enabled && !filter.active));
     const initial = await step('inspect-scenario', 'inspect_scenario_connections', {}, { references: [], derived_nodes: [] });
     assert.deepEqual(new Set(initial.palette.map(row => row.connection_id)), new Set([primary.connection_id, backup.connection_id]));
     const derived = await step('add-derived', 'add_derived', { connection_id: backup.connection_id },

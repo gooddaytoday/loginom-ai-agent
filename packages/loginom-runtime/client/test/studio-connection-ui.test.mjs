@@ -15,12 +15,15 @@ test('Dock admits connection workbench inspection on a read-only prepared scenar
   assert.doesNotThrow(() => op().prepare({ ...request, action: 'inspect_workbench' }, workspaceContext));
   assert.throws(() => op().prepare({ ...request, action: 'create_blank', provider_name: 'SQLite' }, workspaceContext),
     /writable/);
+  assert.throws(() => op().prepare({ ...request, action: 'configure_view', group_by: 'label' }, workspaceContext),
+    /selected connection UI action/);
 });
 
 const id = n => 'd0000000-0000-4000-8000-' + String(n).padStart(12, '0');
 const provider = 'ClickHouse', icon = 'bg-vendor-icon-clickhouseconnection';
 
-function workbenchFixture({ readOnly = false, initial = [], filters = {}, remoteFilter = false } = {}) {
+function workbenchFixture({ readOnly = false, initial = [], filters = {}, remoteFilter = false, propertyRows, restoreFilterFails = false, nativeRename = false,
+  restoreFiltersOnEntry = false, asyncInspector = false, ignoreSort = false } = {}) {
   const f = createStudioFixture({ readOnly });
   const { document, globals, pkg, workflow, controller, components } = f;
   const model = controller.FController;
@@ -30,7 +33,7 @@ function workbenchFixture({ readOnly = false, initial = [], filters = {}, remote
   const connections = {}, module = { ParentNode: pkg, FWorkflowNode: workflow, FConnectionsNode: connections };
   workflow.ParentNode = module;
   model.FDiagram = { FNodes: { FCollection: [] }, FLinks: { FCollection: [] } };
-  const handlers = new Map(), journal = [], clicks = [];
+  const handlers = new Map(), journal = [], clicks = [], pending = [];
   const el = (parent, tid, text, ext, className) => f.addElement(parent, 'div', { tid, text, ext, className });
   const cmp = element => components.get(element.id);
   const control = (parent, tid, caption, fn, native = {}) => {
@@ -42,7 +45,6 @@ function workbenchFixture({ readOnly = false, initial = [], filters = {}, remote
   const root = el(body, base);
   const listBackground = control(root, base + ';ListView', '', opts => {
     assert.equal(opts.button, 2);
-    assert.equal(picked[0], storeRecords[1], 'the inspector background menu preserves the target selection');
     openBackgroundMenu();
   });
   class ConnectionsViewWizard {}
@@ -57,17 +59,22 @@ function workbenchFixture({ readOnly = false, initial = [], filters = {}, remote
   };
   const enterModule = () => navigate(module, { FView: { el: { dom: moduleRoot } } });
   control(body, prefix + ';cnrNaviMode;b.s_0', 'Module', enterModule, { _node: { data: { node: module } } });
-  control(moduleRoot, prefix + ';ListView;headercontainer;title_1', 'Подключения', () => navigate(connections, view));
+  control(moduleRoot, prefix + ';ListView;headercontainer;title_1', 'Подключения', () => {
+    if (restoreFiltersOnEntry) {
+      for (const setting of Object.values(filters)) setting.enabled = setting.text !== '';
+    }
+    navigate(connections, view);
+  });
   control(moduleRoot, prefix + ';ListView;headercontainer;title_2', 'Scenario', () => navigate(workflow, model));
 
   const storeRecords = [], rowNodes = new Map(), rowRecords = new Map();
   const fieldFor = { 'Группа': 'Group', 'Метка': 'Title', 'Путь подключения': 'ConnectionPath' };
   const options = Object.keys(fieldFor);
-  let picked = [], sorter, grouped;
+  let picked = [], sorter, grouped, exposureDisabled = false;
   const groupHeaders = new Map(), collapsed = new Set();
   const getVisible = () => {
     const visible = storeRecords.filter(record => Object.entries(filters).every(([caption, setting]) =>
-      !setting.enabled || (setting.text !== '' && record.data[fieldFor[caption]].toLowerCase().includes(setting.text.toLowerCase()))));
+      exposureDisabled || !setting.enabled || (setting.text !== '' && record.data[fieldFor[caption]].toLowerCase().includes(setting.text.toLowerCase()))));
     return sorter ? [...visible].sort((a, b) => String(a.data[sorter.property]).localeCompare(String(b.data[sorter.property]))
       * (sorter.direction === 'DESC' ? -1 : 1)) : visible;
   };
@@ -76,7 +83,8 @@ function workbenchFixture({ readOnly = false, initial = [], filters = {}, remote
       IconCls: icon, Group: group, ConnectionPath: path, GeneratedTitle: generated, ConnectionStatus: status } };
     storeRecords.push(record);
     const row = control(listBackground, 'row-' + storeRecords.length, title, opts => {
-      picked = [record];
+      if (nativeRename && opts.button !== 'right') pending.push(() => { picked = [record]; });
+      else picked = [record];
       if (opts.button === 'right') openCardMenu(record);
     });
     rowNodes.set(record, row);
@@ -85,13 +93,22 @@ function workbenchFixture({ readOnly = false, initial = [], filters = {}, remote
   };
   initial.forEach(addCard);
   const source = { getRange: () => storeRecords.slice(), getCount: () => storeRecords.length };
+  const nativeFilter = {
+    getDisabled: () => exposureDisabled,
+    setDisabled(disabled) {
+      if (!disabled && restoreFilterFails === 'throw') throw Error('Filter restore failed');
+      if (!disabled && restoreFilterFails) return;
+      exposureDisabled = disabled;
+    },
+  };
   const store = {
     getRange: getVisible, getCount: () => getVisible().length,
     getData: () => ({ items: getVisible(), getSource: () => ({ items: storeRecords }) }),
     isLoading: () => false, isLoaded: () => false, complete: false, isFiltered: () => getVisible().length !== storeRecords.length,
     getRemoteFilter: () => remoteFilter,
-    sort: (property, direction) => { sorter = { property, direction }; },
+    sort: (property, direction) => { if (!ignoreSort) sorter = { property, direction }; },
     getSorters: () => ({ items: sorter ? [{ getProperty: () => sorter.property, getDirection: () => sorter.direction }] : [] }),
+    getFilters: () => ({ items: Object.values(filters).some(setting => setting.enabled) ? [nativeFilter] : [] }),
     getGrouper: () => grouped && { getProperty: () => grouped },
     getGroups: () => ({ items: [...new Set(getVisible().map(record => record.data[grouped]))].sort().map(key => ({
       getGroupKey: () => key, items: getVisible().filter(record => record.data[grouped] === key),
@@ -119,6 +136,8 @@ function workbenchFixture({ readOnly = false, initial = [], filters = {}, remote
     el: { dom: listBackground }, getView: () => ({ el: { dom: listBackground },
       getNode: record => rowNodes.get(record), getRecord: row => rowRecords.get(row),
       findFeature: () => ({ isExpanded: key => !collapsed.has(key) }),
+      getNodes: () => (grouped ? store.getGroups().items.filter(group => !collapsed.has(group.getGroupKey()))
+        .flatMap(group => group.items) : getVisible()).map(record => rowNodes.get(record)),
     }),
     getSelectionModel: () => ({ deselectAll: () => { picked = []; }, select: records => { picked = records; } }),
   };
@@ -129,7 +148,7 @@ function workbenchFixture({ readOnly = false, initial = [], filters = {}, remote
   const family = { data: { text: 'Хранилища данных' }, isLoaded: () => false, isExpanded: () => familyExpanded, expand() {
     catalogExpansion.push(treeView.animate);
     familyExpanded = true;
-  } };
+  }, collapse() { familyExpanded = false; } };
   const leaf = { data: { text: provider, iconCls: icon }, parentNode: family, isLeaf: () => true };
   const treeRoot = { childNodes: [family], isLoaded: () => false,
     cascadeBy: visit => (familyExpanded ? [treeRoot, family, leaf] : [treeRoot, family]).forEach(visit) };
@@ -143,14 +162,31 @@ function workbenchFixture({ readOnly = false, initial = [], filters = {}, remote
   view.Items = { pnlConnectionsTree: cmp(catalog) };
 
   const rename = record => {
-    const release = el(body, 'msgbox', 'Метка:', { cfg: { title: 'Переименование подключения', message: 'Метка:' } }, 'x-window');
+    const box = nativeRename ? { title: 'Переименование подключения', msg: { el: { dom: { textContent: 'Метка:' } } } }
+      : { cfg: { title: 'Переименование подключения', message: 'Метка:' } };
+    const tid = nativeRename ? 'msgbox-1' : 'msgbox';
+    const release = el(body, tid, 'Метка:', box, 'x-window');
     globals.Ext.Msg = cmp(release);
-    const field = control(release, 'msgbox;cnt;cnt;txt', '', null);
-    control(release, 'msgbox;tlb;ok', 'OK', () => {
+    if (nativeRename) {
+      root.classList.add('bg-mask-message');
+      view.FView[queue].IsEmpty = false;
+    }
+    const field = control(release, tid + (nativeRename ? ';field' : ';cnt;cnt;txt'), '', null);
+    const close = () => {
+      release.remove();
+      root.classList.remove('bg-mask-message');
+      view.FView[queue].IsEmpty = true;
+    };
+    const ok = control(release, tid + ';tlb;ok', 'OK', () => {
       record.data.Title = field.value;
       record.data.GeneratedTitle = false;
-      release.remove();
+      close();
     });
+    const cancel = control(release, tid + ';tlb;cancel', 'Отмена', close);
+    if (nativeRename) {
+      globals.Ext.Msg.textField = { inputEl: { dom: field } };
+      globals.Ext.Msg.getButton = name => cmp(name === 'ok' ? ok : cancel);
+    }
   };
   const inspector = () => root.querySelectorAll('[data-tid=' + JSON.stringify(base + ';PropertyInspector;trpInspector') + ']')[0];
   const openCardMenu = record => {
@@ -162,8 +198,15 @@ function workbenchFixture({ readOnly = false, initial = [], filters = {}, remote
     const menu = el(body, 'mn', '', {}, 'x-menu');
     control(menu, 'mn;btnShowDescription', 'Инспектор свойств', () => {
       menu.remove();
-      if (inspector()) return inspector().remove();
-      const names = [
+      if (inspector()) {
+        const panel = inspector();
+        if (!asyncInspector) return panel.remove();
+        view.FView[queue].IsEmpty = false;
+        picked = [];
+        pending.push(() => { panel.remove(); view.FView[queue].IsEmpty = true; });
+        return;
+      }
+      const names = propertyRows ?? [
         { text: 'Подключение', Value: 'sensitive-placeholder' },
         { text: 'Управляющие переменные', Value: true },
       ];
@@ -181,12 +224,17 @@ function workbenchFixture({ readOnly = false, initial = [], filters = {}, remote
   control(root, base + ';btnMedium', 'Tiles', () => { cmp(table).pressed = false; });
   toolbar('btnGroupConnections', () => {
     view.ListView.isGrouping = !view.ListView.isGrouping;
-    if (view.ListView.isGrouping) store.group('Group');
+    store.group(view.ListView.isGrouping ? 'Group' : null);
   });
   toolbar('btnShowVendors', () => { catalog.style.display = catalog.style.display ? '' : 'none'; });
-  toolbar('btnSortConnections', null, { showMenu: () => {
-    const menu = el(body, base + ';tbrActions;btnSortConnections;mn', '', {}, 'x-menu');
-    control(menu, menu.getAttribute('data-tid') + ';mn.i', 'Сброс сортировки', () => { sorter = undefined; menu.remove(); });
+  let sortMenu;
+  toolbar('btnSortConnections', null, { getMenu: () => sortMenu, showMenu: () => {
+    const menu = el(body, base + ';tbrActions;btnSortConnections;menu', '', {}, 'x-menu');
+    sortMenu = cmp(menu);
+    control(menu, menu.getAttribute('data-tid') + ';reset', 'Сброс сортировки', () => {
+      sorter = { property: 'DefaultOrder', direction: 'ASC' };
+      menu.remove();
+    });
   } });
 
   let remembered = { filter: 'Группа', search: 'Везде' };
@@ -239,7 +287,7 @@ function workbenchFixture({ readOnly = false, initial = [], filters = {}, remote
       const dispatch = runInNewContext(code, globals);
       return { evaluate: async (fn, arg) => structuredClone(await fn(dispatch, arg)), dispose: async () => {} };
     },
-    async waitForTimeout(ms) { tick += ms; },
+    async waitForTimeout(ms) { tick += ms; pending.shift()?.(); },
     mouse: { async click(x, y, { button }) {
       assert.equal(button, 'right');
       await handlers.get(document.elementFromPoint(x, y))({ button });
@@ -279,11 +327,15 @@ function workbenchFixture({ readOnly = false, initial = [], filters = {}, remote
   const runtime = createActionRuntime({ ...f.workspaceContext, pinned: { actions: new Map(), selectors: new Map() },
     now: () => tick, execute: code => runInNewContext(code, { Date: globals.Date })(page), onRecord: record => journal.push(record) });
   return { ...f, journal, clicks, model, records: storeRecords, catalog, catalogExpansion, view, filters, el, cmp, handlers, control, navigate,
-    async run(action, args = {}) {
+    selection: () => picked.slice(), select: records => { picked = records; }, inspector, family,
+    tableMode: () => cmp(table).pressed,
+    async run(action, args = {}, { cleanup = true } = {}) {
       const outcome = await runtime.runStudioOp(op(), { ...request, operation_id: 'ui-' + ++index, action, ...args });
-      assert.equal(outcome.cleanup_complete, true, JSON.stringify(outcome));
-      assert.equal(controller.Node.data.node, workflow);
-      assert.equal(document.querySelectorAll('.x-window,.x-menu').filter(el => el.checkVisibility()).length, 0);
+      if (cleanup) {
+        assert.equal(outcome.cleanup_complete, true, JSON.stringify(outcome));
+        assert.equal(controller.Node.data.node, workflow);
+        assert.equal(document.querySelectorAll('.x-window,.x-menu').filter(el => el.checkVisibility()).length, 0);
+      }
       assert.ok(!clicks.some(tid => /btnSave|btnConnect|btnTestConnection/.test(tid)));
       return outcome;
     },
@@ -319,12 +371,10 @@ const sensitiveLabels = ['Auth = demo', 'key: abc', 'user:pass@host', 'srv-db:db
 
 test('redacts sensitive manual labels across workbench receipts', async () => {
   const f = workbenchFixture({ initial: sensitiveLabels.map(title => ({ title, generated: false })) });
-  const configured = await f.run('configure_view', { group_by: 'label' });
-  assert.equal(configured.status, 'SUCCEEDED', JSON.stringify(configured));
-  for (const row of [...configured.output.visible_connections, ...configured.output.groups]) {
-    assert.equal(row.label_redacted, true, 'sensitive label is redacted');
-    assert.equal(Object.hasOwn(row, 'label'), false);
-  }
+  const result = await f.run('inspect_workbench');
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.ok(result.output.visible_connections.every(row => row.label_redacted && row.label === undefined));
+  assert.doesNotMatch(JSON.stringify([result, f.journal]), /Auth = demo|key: abc|user:pass@host|srv-db:db/);
 });
 
 test('rejects a successful receipt carrying an unredacted sensitive label', async () => {
@@ -403,14 +453,14 @@ test('confirms sorting with the direction key before the field key', async () =>
 });
 
 test('configures table ordering and reports a found card in a collapsed group', async () => {
-  const f = workbenchFixture({ initial: [{ title: 'Gamma' }, { title: 'Alpha' }, { title: 'Beta' }] });
+  const f = workbenchFixture({ initial: ['Gamma', 'Alpha', 'Beta'].map(title => ({ title, group: title })) });
   const result = await f.run('configure_view', { view_mode: 'table', tree_visible: false,
     sort: { field: 'label', direction: 'desc' } });
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
   assert.equal(result.output.tree_visible, false);
   assert.deepEqual(result.output.visible_connections.map(row => row.label), ['Gamma', 'Beta', 'Alpha']);
 
-  const grouped = await f.run('configure_view', { group_by: 'label', collapsed_groups: ['Beta'] });
+  const grouped = await f.run('configure_view', { group_by: 'group', collapsed_groups: ['Beta'] });
   assert.equal(grouped.status, 'SUCCEEDED', JSON.stringify(grouped));
   assert.deepEqual(grouped.output.groups.map(group => [group.label, group.collapsed]),
     [['Alpha', false], ['Beta', true], ['Gamma', false]]);
@@ -427,8 +477,8 @@ test('configures table ordering and reports a found card in a collapsed group', 
 });
 
 test('reports the hidden first search match when a later match is visible', async () => {
-  const f = workbenchFixture({ initial: [{ title: 'Beta archive' }, { title: 'Beta live' }] });
-  const grouped = await f.run('configure_view', { group_by: 'label', collapsed_groups: ['Beta archive'] });
+  const f = workbenchFixture({ initial: [{ title: 'Beta archive', group: 'Archive' }, { title: 'Beta live', group: 'Live' }] });
+  const grouped = await f.run('configure_view', { group_by: 'group', collapsed_groups: ['Archive'] });
   assert.equal(grouped.status, 'SUCCEEDED', JSON.stringify(grouped));
   assert.deepEqual(grouped.output.visible_connections.map(row => row.label), ['Beta live']);
 
@@ -438,7 +488,84 @@ test('reports the hidden first search match when a later match is visible', asyn
   assert.equal(Object.hasOwn(found.output, 'selected_connection_id'), false);
 });
 
-function scenarioFixture({ duplicate = false, derivedPosition, onePage = false, sourceId } = {}) {
+test('redacts inspector values when any internal property name is sensitive', async () => {
+  const f = workbenchFixture({ initial: [{}, {}], propertyRows: [
+    { text: 'Управляющие переменные', Name: 'Password', Value: true },
+  ] });
+  const result = await f.run('inspect_properties', { connection_id: id(2) });
+  assert.equal(result.status, 'SUCCEEDED');
+  assert.deepEqual(result.output.properties, [
+    { name: 'Управляющие переменные', depth: 0, type: 'section', value_redacted: true },
+  ]);
+});
+
+test('redacts sensitive and unknown inspector numbers and rejects them at the receipt boundary', async () => {
+  const f = workbenchFixture({ initial: [{}, {}], propertyRows: [
+    { text: 'Параметр', PropertyName: 'SecretCode', Value: 7 },
+    { text: 'Неизвестный параметр', Value: 8 },
+  ] });
+  const action = 'inspect_properties', args = { connection_id: id(2) };
+  const result = await f.run(action, args);
+  assert.equal(result.status, 'SUCCEEDED');
+  const prepared = op().prepare({ ...request, action, ...args }, f.workspaceContext);
+  const forged = { ...result, output: { ...result.output, properties: [
+    { name: 'Неизвестный параметр', depth: 0, type: 'section', value: 8 },
+  ] } };
+  assert.throws(() => op().validateReceipt(prepared, forged), /receipt/);
+  assert.ok(result.output.properties.every(row => row.value_redacted && !Object.hasOwn(row, 'value')));
+});
+
+test('does not confirm inspector cleanup when the exposed filter fails to return', async () => {
+  const f = workbenchFixture({ initial: [{ title: 'Shown' }, { title: 'Hidden' }],
+    filters: { 'Метка': { enabled: true, text: 'Shown' } }, restoreFilterFails: true });
+  const result = await f.run('inspect_properties', { connection_id: id(2) }, { cleanup: false });
+  assert.equal(result.cleanup_complete, false);
+  assert.notEqual(result.status, 'SUCCEEDED');
+});
+
+test('restores inspector and earlier selection independently of filter cleanup', async () => {
+  const f = workbenchFixture({ initial: [{ title: 'Shown' }, { title: 'Hidden' }],
+    filters: { 'Метка': { enabled: true, text: 'Shown' } }, restoreFilterFails: 'throw', asyncInspector: true });
+  f.select([f.records[0]]);
+  await f.run('inspect_properties', { connection_id: id(2) }, { cleanup: false });
+  assert.equal(f.inspector(), undefined);
+  assert.deepEqual(f.selection(), [f.records[0]]);
+
+  const tiles = workbenchFixture({ initial: [{}], ignoreSort: true });
+  const result = await tiles.run('configure_view', { sort: { field: 'label', direction: 'desc' } });
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(tiles.tableMode(), false);
+});
+
+test('reports the possible effect of entering table mode before a group lookup fails', async () => {
+  const f = workbenchFixture({ initial: [{}] });
+  const result = await f.run('configure_view', { view_mode: 'table', collapsed_groups: ['missing'] });
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.effect_possible, true);
+});
+
+test('clears filter text when disabling it and when clearing all filters', async () => {
+  for (const args of [{ clear_all: true }, { field: 'label', enabled: false }]) {
+    const f = workbenchFixture({ initial: [{ title: 'Shown' }, { title: 'Hidden' }],
+      filters: { 'Метка': { enabled: true, text: 'Shown' } }, restoreFiltersOnEntry: true });
+    assert.equal((await f.run('filter', args)).status, 'SUCCEEDED');
+    assert.deepEqual(f.filters['Метка'], { enabled: false, text: '' });
+    assert.equal((await f.run('inspect_workbench')).output.visible_count, 2);
+  }
+});
+
+test('renames a blank card through the owned numbered message box while the parent queue is locked', async () => {
+  const f = workbenchFixture({ initial: [{}], nativeRename: true });
+  f.select([f.records[0]]);
+  const result = await f.run('create_blank', { provider_name: provider, label: 'Manual card' }, { cleanup: false });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.partialDeepStrictEqual(result.output, { connection_id: id(2), generated_title: false, label: 'Manual card' });
+  assert.deepEqual(f.selection(), [f.records[0]]);
+});
+
+function scenarioFixture({ duplicate = false, derivedPosition, onePage = false, sourceId,
+  foreignWizard = false, removeLinkOnReadback = false, derivedSource = id(1), wizardGroup = 'Текущий модуль',
+  nodeMenuTid = 'mn', genericPorts = false, invalidPaletteGuid } = {}) {
   const f = workbenchFixture();
   const { model, workflow, globals, document, el, cmp, control, navigate } = f;
   const prefix = f.workspaceContext.studioWorkspace.metadata.workflowRef.prefix, body = document.body;
@@ -451,19 +578,29 @@ function scenarioFixture({ duplicate = false, derivedPosition, onePage = false, 
     isCellMovable: () => true, moveCells: ([cell], dx, dy) => { cell.geometry.x += dx; cell.geometry.y += dy; },
   };
   globals.bg.IBGReferenceNodeComponent = {};
-  globals.safeCast = async component => component.reference ? component : null;
-  let refSource = sourceId ? { Guid: sourceId } : null, selectedNode;
-  const addNode = (number, { ref = false, derived = false } = {}) => {
-    const component = ref ? { reference: true, Engine: { get ReferencedNode() { return refSource; } } } : {};
-    const data = { Component: component }, cell = { geometry: { x: 64, y: 64, width: 40, height: 20 } };
-    const node = { FGuid: id(number), FCell: cell, GetData: () => data, FModelNode: data };
+  const connectionSource = Guid => ({ Guid });
+  globals.bg.IBGVendorInfo = {};
+  const referenceType = globals.bg.IBGReferenceNodeComponent, vendorType = globals.bg.IBGVendorInfo;
+  globals.safeCast = async (value, type) => type === referenceType && value.reference || type === vendorType && value.vendor
+    ? value : null;
+  let refSource = sourceId ? connectionSource(sourceId) : null, selectedNode, finished = false;
+  class GenericInputNode {}
+  class GenericOutputNode {}
+  globals.mx = { node: { GenericInputNode, GenericOutputNode } };
+  const addNode = (number, { ref = false, derived = false, type } = {}) => {
+    const component = ref ? { reference: true, Engine: { get ReferencedNode() {
+      if (!finished || !removeLinkOnReadback) return refSource;
+      return Promise.resolve().then(() => { links.splice(0); return refSource; });
+    } } } : {};
+    const data = { Component: component, Vendor: derived && !type ? { vendor: true, Guid: derivedSource } : undefined }, cell = { geometry: { x: 64, y: 64, width: 40, height: 20 } };
+    const node = Object.assign(type ? new type() : {}, { FGuid: id(number), FCell: cell, GetData: () => data, FModelNode: data });
     const shape = f.addElement(canvas, 'g');
     shape.rect = { x: 210 + (number - 50) * 55, y: 210, width: 40, height: 20 };
     f.handlers.set(shape, () => {
       selectedNode = node;
-      const menu = el(body, 'mn', '', {}, 'x-menu');
+      const menu = el(body, nodeMenuTid, '', {}, 'x-menu');
       model.FNodeContextMenu = cmp(menu);
-      control(menu, 'mn;mniSetupNode', 'Настроить', () => { menu.remove(); openWizard(node); });
+      control(menu, nodeMenuTid + ';mniSetupNode', 'Настроить', () => { menu.remove(); openWizard(node); });
     });
     shapes.set(cell, shape);
     node.FPorts = [{ FCollection: (derived ? ['Output_Connection-0', 'Input_Var-0'] : ref ? ['Output_Connection-0'] : [])
@@ -480,6 +617,10 @@ function scenarioFixture({ duplicate = false, derivedPosition, onePage = false, 
   const ref = addNode(50, { ref: true }), consumer = addNode(51);
   links.push({ FGuid: id(52), FSourcePort: { parent: ref, FPortIndex: 0 }, FTargetPort: { parent: consumer, FPortIndex: 1 } });
 
+  if (genericPorts) {
+    addNode(54, { derived: true, type: GenericInputNode });
+    addNode(55, { derived: true, type: GenericOutputNode });
+  }
   let paletteSelection = [];
   const treeAnimation = [];
   const accordion = { collapsed: 'left', expand() { this.collapsed = false; }, collapse() { this.collapsed = 'left'; } };
@@ -488,7 +629,7 @@ function scenarioFixture({ duplicate = false, derivedPosition, onePage = false, 
   function treeAt(parent, tid, includeOther, contextMenu) {
     const panel = el(parent, tid, '', {});
     const render = { animate: true };
-    const current = { data: { text: 'Текущий модуль' },
+    const current = { data: { text: includeOther ? 'Текущий модуль' : wizardGroup },
       expand() { treeAnimation.push(render.animate); this.expanded = true; },
       collapse() { treeAnimation.push(render.animate); this.expanded = false; },
       isExpanded() { return this.expanded ?? false; } };
@@ -497,6 +638,7 @@ function scenarioFixture({ duplicate = false, derivedPosition, onePage = false, 
       ConnectionPath: '', checked: false, leaf: true }, parentNode, isLeaf: () => true });
     const first = card(current, 1);
     const cards = duplicate || !includeOther ? [first, card(current, 2)] : [first];
+    if (includeOther && invalidPaletteGuid !== undefined) cards.push(card(current, invalidPaletteGuid));
     const external = card(other, 3);
     const root = { childNodes: includeOther ? [current, other] : [current] };
     current.cascadeBy = fn => [current, ...cards].forEach(fn);
@@ -545,19 +687,20 @@ function scenarioFixture({ duplicate = false, derivedPosition, onePage = false, 
     let nextClicked = false;
     const close = () => { root.remove(); navigate(workflow, model); };
     control(root, tid + ';btnClose', 'Закрыть', close);
-    if (!onePage) control(root, tid + ';btnNext', 'Далее', () => {
+    control(root, tid + ';btnNext', 'Далее', () => {
       assert.equal(tree.getChecked().length, 1);
       nextClicked = true;
       tree.el.dom.remove();
-    });
+    }, { disabled: onePage });
     control(root, tid + ';btnDone', 'Готово', () => {
       assert.equal(nextClicked, !onePage);
       const [checked] = tree.getChecked();
       assert.equal(tree.getChecked().length, 1);
-      refSource = { Guid: checked.data.node.Guid };
+      refSource = connectionSource(checked.data.node.Guid);
+      finished = true;
       close();
     });
-    navigate(active, form);
+    if (!foreignWizard) navigate(active, form);
   }
   return { ...f, treeAnimation, currentClosed: () => accordion.collapsed === 'left' && section.collapsed, nodeCount: () => nodes.length };
 }
@@ -613,6 +756,53 @@ test('leaves a reference untouched when a different element covers the node shap
   assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
   assert.equal(result.effect_possible, false);
   assert.equal((await f.run('inspect_scenario_connections')).output.references[0].source_connection_id, id(1));
+});
+
+test('does not click a foreign reference wizard with an identical tree', async () => {
+  const f = scenarioFixture({ duplicate: true, foreignWizard: true, sourceId: id(1) });
+  const result = await f.run('repair_reference', { node_id: id(50), target_connection_id: id(2) }, { cleanup: false });
+  assert.notEqual(result.status, 'SUCCEEDED');
+  assert.equal(result.effect_possible, false);
+  assert.ok(!f.clicks.some(tid => /btnDone|btnNext|TreeCheckbox|btnClose/.test(tid)));
+});
+
+test('refuses to confirm consumers if a link is removed during reference readback', async () => {
+  const f = scenarioFixture({ duplicate: true, removeLinkOnReadback: true, sourceId: id(1) });
+  const result = await f.run('repair_reference', { node_id: id(50), target_connection_id: id(2) });
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.output.consumers_preserved, undefined);
+});
+
+test('does not move the newly added node when the native vendor GUID differs', async () => {
+  const f = scenarioFixture({ derivedSource: id(2), derivedPosition: { x: 0, y: 0 } });
+  const result = await f.run('add_derived', { connection_id: id(1) });
+  assert.equal(result.status, 'AMBIGUOUS');
+  const node = f.model.FDiagram.FNodes.FCollection.find(node => node.FGuid === id(53));
+  assert.deepEqual([node.FCell.geometry.x, node.FCell.geometry.y], [0, 0]);
+});
+
+test('repairs through Done with Next disabled and without a current-module group in the wizard', async () => {
+  await assertReferenceRepair(scenarioFixture({ duplicate: true, onePage: true, wizardGroup: 'Модуль' }));
+});
+
+test('opens the actual node context menu when its tag ends with mnuNode', async () => {
+  await assertReferenceRepair(scenarioFixture({ duplicate: true, nodeMenuTid: 'ModelForm;mnuNode' }));
+});
+
+test('excludes generic input and output nodes from derived connections even when ports match', async () => {
+  const f = scenarioFixture({ genericPorts: true });
+  const result = await f.run('inspect_scenario_connections');
+  assert.equal(result.status, 'SUCCEEDED');
+  assert.deepEqual(result.output.derived_nodes, []);
+});
+
+test('fails inventory when palette leaves have duplicate or unavailable GUIDs', async () => {
+  for (const invalidPaletteGuid of [1, 'unavailable']) {
+    const f = scenarioFixture({ invalidPaletteGuid });
+    const result = await f.run('inspect_scenario_connections');
+    assert.equal(result.status, 'NOT_APPLIED');
+    assert.equal(result.error.code, 'CONNECTION_PALETTE_IDENTITIES');
+  }
 });
 
 async function assertReferenceRepair(f) {
