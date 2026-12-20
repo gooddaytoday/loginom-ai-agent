@@ -1,4 +1,4 @@
-export function readStorageFavorites(ui, prefix, allowed, retained) {
+export function readStorageFavorites(ui, prefix, allowed, retained, surfaceOnly = false) {
   const {need, one, exact, inside, native, visible} = ui;
   const tid = retained?.tid ?? prefix + ';FavoritesForm';
   const root = retained?.root ?? one(exact(tid));
@@ -6,6 +6,11 @@ export function readStorageFavorites(ui, prefix, allowed, retained) {
   const list = retained?.list ?? inside(root, tid + ';cntTile;ListView;tbl');
   const view = native(list);
   const store = view?.getStore?.();
+  if (surfaceOnly) {
+    return view?.$className === 'Ext.view.Table' && store
+      && typeof view.getNode === 'function' && typeof view.getRecord === 'function'
+      ? {root, list, view, store} : null;
+  }
   let mode = retained?.mode;
   if (retained) {
     need(list?.isConnected && root.contains(list) && view === retained.view && store === retained.store,
@@ -206,15 +211,22 @@ export function storageFavoritesCommand(ui, before, request, task, readFavorites
     need(!duplicate || duplicate.entry.path === request.path, 'The bookmark path has an ambiguous type');
   }
   const addBookmark = () => {
+    const {record} = target;
+    const fileScope = () => {
+      const current = before.form.FFileSenderManager.CurrentDirectory;
+      return before.workspace.getActiveTab() === before.card && before.card.Controller === before.controller
+        && before.controller.FController === before.form
+        && (current === '/' ? current : current?.replace(/\/$/, '')) === before.directory;
+    };
+    need(fileScope() && before.view.getStore() === before.store
+      && before.view.getRecord(target.node) === record && record.data.FilePath === request.path,
+    'The Files row changed before adding the bookmark');
     target.cell.click();
-    const fileScope = () => before.workspace.getActiveTab() === before.card && before.card.Controller === before.controller
-      && before.controller.FController === before.form
-      && before.form.FFileSenderManager.CurrentDirectory.replace(/\/$/, '') === before.directory;
     const validSelection = () => {
       const selected = before.view.getSelectionModel?.()?.getSelection?.();
       const model = ui.readCompleteStoreRows(before.store, {maxItems: 10000});
       return fileScope() && before.view.getStore() === before.store && model.complete
-        && selected?.length === 1 && before.view.getRecord(target.node) === selected[0]
+        && selected?.length === 1 && selected[0] === record && before.view.getRecord(target.node) === record
         && selected[0].data.FilePath === request.path && model.items.includes(selected[0])
         && model.items.every(record => record === selected[0] || record.data.Checked === false)
         && sameRoster(readFavorites(ui, before.prefix, before.allowed, previous.view), baseline);
@@ -223,6 +235,9 @@ export function storageFavoritesCommand(ui, before, request, task, readFavorites
     need(fileScope() && !ui.classifyOverlays().hasBlockingOverlay, 'The Files context changed after adding the bookmark');
   };
   let opened = false;
+  let openedCard;
+  let openedTab;
+  let boundSurface;
   let expanded = false;
   const open = target => {
     const isFavorite = element => usable(element) && text(element) === 'Избранное';
@@ -233,6 +248,10 @@ export function storageFavoritesCommand(ui, before, request, task, readFavorites
     }
     opened = true;
     target.click();
+    if (!add) {
+      openedCard = before.workspace.getActiveTab();
+      openedTab = openedCard?.tab?.el?.dom;
+    }
   };
   const expand = target => {
     expanded = true;
@@ -246,6 +265,7 @@ export function storageFavoritesCommand(ui, before, request, task, readFavorites
       if (control) expand(control);
     }
   };
+  const matchesGesture = state => opened && state.card === openedCard && state.tab === openedTab && preservesTabs(state);
   let openedView;
   return {
     perform() {
@@ -254,17 +274,29 @@ export function storageFavoritesCommand(ui, before, request, task, readFavorites
     },
     advance(state) {
       if (opened) {
-        openedView ??= state.favorites?.view;
+        if (add) openedView ??= state.favorites?.view;
         return;
       }
       need(state.card === before.card && state.controller === before.controller && state.form === before.form
         && state.directory === before.directory && preservesTabs(state), 'The source tab changed while opening Favorites');
       visitTree();
     },
-    verified: state => opened && !!state.favorites && (!openedView || state.favorites.view === openedView)
-      && preservesTabs(state) && (!add
-      || sameRoster(state.favorites, baseline, null, duplicate ? 0 : 1)
-        && state.favorites.byPath.get(normalized)?.entry.path === request.path),
+    recoveryTarget(state) {
+      if (add || !matchesGesture(state)) return false;
+      const surface = state.favorites ?? state.favoritesSurface;
+      if (!surface || surface.view.$className !== 'Ext.view.Table') return false;
+      boundSurface = surface;
+      return true;
+    },
+    verified(state) {
+      const current = state.favorites;
+      if (!opened || !current || !preservesTabs(state)) return false;
+      if (!add) return matchesGesture(state) && !!boundSurface
+        && current.root === boundSurface.root && current.list === boundSurface.list
+        && current.view === boundSurface.view && current.store === boundSurface.store;
+      return (!openedView || current.view === openedView) && sameRoster(current, baseline, null, duplicate ? 0 : 1)
+        && current.byPath.get(normalized)?.entry.path === request.path;
+    },
     ...(add ? {details: {bookmark_result: duplicate ? 'already_present' : 'added'}} : {}),
   };
 }

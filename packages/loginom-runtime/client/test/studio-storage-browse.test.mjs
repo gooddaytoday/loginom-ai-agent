@@ -14,13 +14,13 @@ const prefix = 'MF;TF-2';
 const filesTid = prefix + ';FileStorageForm';
 const name = 'Данные (2).csv';
 
-function storageFixture() {
+function storageFixture(assignedDirectories = {inputs: directory, packages: '/test-user/packages', exports: '/test-user/exports'}) {
   const f = createStudioFixture({tabTid: workspaceTabs + '-1'});
   const {metadata, loginomUrl} = f.workspaceContext.studioWorkspace;
   const binding = createStorageBinding({
     sessionId: metadata.sessionId, origin: new URL(loginomUrl).origin, build: '7.4.2',
     documentId: metadata.workspacePreparation.state.document_id, account: 'analyst',
-    directories: {inputs: directory, packages: '/test-user/packages', exports: '/test-user/exports'},
+    directories: assignedDirectories,
   });
   const put = (tid, options = {}, parent = f.document.body) => f.addElement(parent, 'div', {tid, ...options});
   f.tab.classList.remove('x-tab-active');
@@ -260,7 +260,7 @@ function setupFilesOpen(f) {
     f.store.getTotalCount = () => 0;
     f.grid.children[0].style.display = 'none';
   };
-  return {filesCard, filesTab, clicks: () => clicks,
+  return {filesCard, filesTab, button, clicks: () => clicks,
     open: () => f.run('open', {directory: '/', tab_tid: f.tab.getAttribute('data-tid')})};
 }
 
@@ -342,6 +342,25 @@ test('recovers a late Files open from its destination observation without clicki
   assert.equal(f.runtime.hasUnsettledWork(), false);
 });
 
+test('does not confirm a Files tab that appears after the open gesture returned', async () => {
+  const f = storageFixture();
+  const {open, button} = setupFilesOpen(f);
+  const showFiles = button.click;
+  let clicks = 0;
+  button.click = () => {
+    clicks++;
+    f.page.waitForTimeout = () => {
+      showFiles();
+      f.page.waitForTimeout = () => { throw Error('Fixture polling window ended'); };
+    };
+  };
+  const result = await open();
+  const recover = await observeRecovery(f, result, tabTid);
+  await assert.rejects(() => recover('unbound-open'), /Observe the original module tab/);
+  assert.equal(f.runtime.hasUnsettledWork(), true);
+  assert.equal(clicks, 1);
+});
+
 test('a Studio operation without a recovery predicate still requires the source tab and prefix', async () => {
   const ui = modulePage({lostClick: true});
   const source = ui.metadata.workflowRef;
@@ -414,6 +433,66 @@ test('prefix searches case-insensitively and reset preserves the current focus',
   assert.equal(reset.status, 'SUCCEEDED');
   assert.equal(reset.output.entries.find(entry => entry.focused).name, name);
   assert.equal(reset.effect_possible, false);
+  assert.equal(clicks, 1);
+});
+
+for (const mode of ['offscreen target', 'recycled row', 'replaced model']) test(
+  'search in the virtualized Files table: ' + mode, async () => {
+  const f = storageFixture();
+  const view = f.globals.Ext.getCmp(f.grid.id);
+  const target = f.folder;
+  f.item.data.Checked = true;
+  f.selection.push(f.item);
+  f.position.record = f.item;
+  let scrolls = 0;
+  let clicks = 0;
+  view.ownerGrid = {
+    getView: () => view,
+    getStore: () => f.store,
+    ensureVisible(record, options) {
+      scrolls++;
+      assert.equal(record, target);
+      assert.equal(options.select, false);
+      assert.equal(options.focus, false);
+      f.page.waitForTimeout = () => {
+        if (scrolls !== 1 || clicks) throw Error('Unexpected search polling');
+        const replacement = {...target, data: {...target.data}};
+        if (mode === 'replaced model') {
+          for (const model of [f.store.getData(), f.store.getData().getSource()]) model.items[1] = replacement;
+        }
+        const rendered = mode === 'replaced model' ? replacement : target;
+        const cell = f.render(rendered);
+        if (mode === 'recycled row') {
+          const getRecord = view.getRecord;
+          view.getRecord = row => row === cell.parentElement ? f.item : getRecord(row);
+          f.grid.children[0].style.display = 'none';
+        }
+        cell.click = () => {
+          clicks++;
+          f.selection.splice(0, f.selection.length, rendered);
+          f.position.record = rendered;
+          f.item.data.Checked = false;
+        };
+        options.callback(true, target, cell.parentElement);
+        f.page.waitForTimeout = () => {
+          if (!clicks) throw Error('Fixture polling window ended');
+          f.page.waitForTimeout = () => { throw Error('Fixture polling window ended'); };
+        };
+      };
+    },
+  };
+  const result = await f.run('search', {query: target.data.FileName});
+  assert.equal(scrolls, 1, JSON.stringify(result));
+  if (mode !== 'offscreen target') {
+    assert.equal(result.status, 'AMBIGUOUS');
+    assert.equal(clicks, 0);
+    return;
+  }
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(result.output.matches, [target.data.FilePath.slice(0, -1)]);
+  assert.deepEqual(result.output.entries.filter(entry => entry.focused).map(entry => entry.name), ['Sub']);
+  assert.deepEqual(result.output.entries.filter(entry => entry.selected).map(entry => entry.name), ['Sub']);
+  assert.ok(result.output.entries.every(entry => !entry.checked));
   assert.equal(clicks, 1);
 });
 
@@ -493,6 +572,7 @@ function mountFavorites(f, paths) {
   const nodes = new Map();
   const selection = [];
   const list = f.addElement(root, 'div', {tid: tid + ';cntTile;ListView;tbl', ext: {
+    $className: 'Ext.view.Table',
     getStore: () => store, getNode: record => nodes.get(record),
     getRecord: node => [...nodes].find(([, el]) => el === node)?.[0],
     getSelectionModel: () => ({getSelection: () => selection}),
@@ -552,7 +632,8 @@ test('opens Favorites through the exact Files tree entry when the shell entry is
   assert.equal(result.output.favorites.entries[0].path, directory + '/Same.txt');
 });
 
-test('opens Favorites from the prepared scenario through Navigator and returns to the scenario', async () => {
+for (const mode of ['ready', 'bound but masked', 'unbound before expiry']) test(
+  'opens Favorites from the prepared scenario: ' + mode, async () => {
   const f = storageFixture();
   const active = f.main.Items.Workspace.getActiveTab();
   const activeTab = active.tab.el.dom;
@@ -570,6 +651,8 @@ test('opens Favorites from the prepared scenario through Navigator and returns t
   const toolbar = f.addElement(f.document.body, 'div', {tid: 'MF;cntMain;tlbMainToolbar'});
   const navigator = f.addElement(toolbar, 'button', {tid: 'MF;cntMain;tlbMainToolbar;btnNavigator', ext: {}});
   let expansions = 0;
+  let favoritesClicks = 0;
+  let mask;
   navigator.click = () => {
     const treeTid = 'MF;MapTreeForm';
     const branch = treeTid + ';colNavigation_Сервер>Файлы';
@@ -583,10 +666,78 @@ test('opens Favorites from the prepared scenario through Navigator and returns t
       const favorite = f.addElement(f.document.body, 'span', {
         tid: branch + '>Избранное;TreeText', text: 'Избранное',
       });
-      favorite.click = () => activate(active, activeTab);
+      favorite.click = () => {
+        favoritesClicks++;
+        if (mode !== 'unbound before expiry') activate(active, activeTab);
+        if (mode !== 'ready') {
+          mask = holdTransition(f);
+          const expire = f.page.waitForTimeout;
+          f.page.waitForTimeout = () => { f.page.waitForTimeout = expire; };
+        }
+      };
     };
   };
-  const opened = await f.run('favorites_open', {directory: undefined, tab_tid: scenarioTid});
+  let opened = await f.run('favorites_open', {directory: undefined, tab_tid: scenarioTid});
+  if (mode === 'unbound before expiry') {
+    activate(active, activeTab);
+    mask.remove();
+    const recover = await observeRecovery(f, opened, tabTid);
+    await assert.rejects(() => recover('unbound-favorites'), /Observe the original module tab/);
+    assert.equal(favoritesClicks, 1);
+    assert.equal(f.runtime.hasUnsettledWork(), true);
+    return;
+  }
+  if (mode === 'bound but masked') {
+    const recover = await observeRecovery(f, opened, tabTid);
+    const originalId = opened.operation_id;
+    mask.remove();
+
+    const foreign = f.addElement(f.document.body, 'div', {tid: workspaceTabs + '-3'});
+    activate({...active, tab: {el: {dom: foreign}}}, foreign);
+    const foreignObservation = await f.runtime.observe({scope: 'roots'});
+    await assert.rejects(() => recover('foreign-favorites-observation', foreignObservation), /Observe the original module tab/);
+    foreign.remove();
+    const tab = active.tab;
+    activeTab.remove();
+    const replacement = f.addElement(f.document.body, 'div', {tid: tabTid});
+    active.tab = {el: {dom: replacement}};
+    activate(active, replacement);
+    await assert.rejects(() => recover('same-tid-favorites-replacement'), /does not prove/);
+    replacement.remove();
+    active.tab = tab;
+    f.document.body.appendChild(activeTab);
+    activate(active, activeTab);
+
+    const previousDocument = f.prep.id;
+    f.prep.id = 'foreign-document';
+    await assert.rejects(() => recover('foreign-favorites-document'), /does not prove/);
+    f.prep.id = previousDocument;
+    const connection = f.main.FMapTree.FServerConnection;
+    const previousSession = connection.Session;
+    connection.Session = {};
+    await assert.rejects(() => recover('foreign-favorites-session'), /does not prove/);
+    connection.Session = previousSession;
+
+    const receipts = f.prep.receipts;
+    const [prepareId, prepared] = [...receipts].find(([, receipt]) => receipt.phase === 'verified');
+    receipts.set(prepareId, {...prepared});
+    await assert.rejects(() => recover('foreign-favorites-preparation'), /does not prove/);
+    receipts.set(prepareId, prepared);
+
+    const view = f.globals.Ext.getCmp(favorites.list.id);
+    const getStore = view.getStore;
+    const otherStore = f.makeStore(favorites.records);
+    view.getStore = () => otherStore;
+    await assert.rejects(() => recover('foreign-favorites-store'), /does not prove/);
+    view.getStore = getStore;
+    assert.equal(f.runtime.hasUnsettledWork(), true);
+    opened = await recover('recover-favorites');
+    assert.equal(opened.operation_id, originalId);
+    assert.equal(opened.cleanup_complete, true);
+    assert.deepEqual(opened.output.favorites?.entries.map(entry => entry.path), [directory + '/Same.txt']);
+    assert.equal(f.runtime.hasUnsettledWork(), false);
+  }
+  assert.equal(favoritesClicks, 1);
   assert.equal(opened.status, 'SUCCEEDED', JSON.stringify(opened));
   assert.equal(opened.output.tab_tid, tabTid);
   assert.equal(expansions, 1);
@@ -594,6 +745,37 @@ test('opens Favorites from the prepared scenario through Navigator and returns t
   assert.equal(returned.status, 'SUCCEEDED', JSON.stringify(returned));
   assert.equal(returned.output.tab_tid, scenarioTid);
   assert.equal(activeTab.isConnected, true);
+});
+
+test('changing the Favorites view cannot recover from another Favorites tab', async () => {
+  const f = storageFixture();
+  const sourceCard = f.main.Items.Workspace.getActiveTab();
+  const sourceTab = sourceCard.tab.el.dom;
+  const path = directory + '/Same.txt';
+  const original = mountFavorites(f, [path]);
+  const otherTid = workspaceTabs + '-3';
+  const otherTab = f.addElement(f.document.body, 'div', {tid: otherTid, className: 'x-tab'});
+  const otherCard = {Controller: {FController: {}}, tab: {el: {dom: otherTab}}};
+  let clicks = 0;
+  let mask;
+  original.tiles.click = () => {
+    clicks++;
+    sourceTab.classList.remove('x-tab-active');
+    otherTab.classList.add('x-tab-active');
+    f.main.Items.Workspace.getActiveTab = () => otherCard;
+    original.root.style.display = 'none';
+    const other = mountFavorites(f, [path]);
+    for (const element of [other.root, other.list, other.table, other.tiles]) {
+      element.setAttribute('data-tid', element.getAttribute('data-tid').replace(prefix, 'MF;TF-3'));
+    }
+    mask = holdTransition(f);
+  };
+  const result = await f.run('favorites_view', {directory: undefined, view: 'tile'});
+  const recover = await observeRecovery(f, result, otherTid);
+  mask.remove();
+  await assert.rejects(() => recover('no-cross-tab-view-change'), /Observe the original module tab/);
+  assert.equal(f.runtime.hasUnsettledWork(), true);
+  assert.equal(clicks, 1);
 });
 
 function favoriteMenu(f, target, suffix, label, action) {
@@ -625,12 +807,20 @@ function favoritePrompt(f, message, yes, no, approve, reject = () => {}) {
   return box;
 }
 
-test('removes just the exact bookmark after explicit confirmation and preserves its namesake', async () => {
+for (const filename of ['Same.txt', 'Same #1.txt']) test(
+  'removes just the exact bookmark after explicit confirmation: ' + filename, async () => {
   const f = storageFixture();
-  const path = directory + '/Sub/Same.txt';
-  const namesake = directory + '/Same.txt';
+  const path = directory + '/Sub/' + filename;
+  const namesake = directory + '/' + filename;
   const favorites = mountFavorites(f, [namesake, path, '/common/Same.txt']);
   const target = favorites.records[1];
+  if (filename.includes('#')) {
+    for (const invalid of [directory + '#/Sub/' + filename, '/outside/' + filename, directory + '/../' + filename,
+      directory + '/%2e%2e/' + filename, 'https://example.test' + path, path + '/', '/' + filename]) {
+      await assert.rejects(() => f.run('favorite_remove', {directory: undefined, path: invalid, confirm: true}));
+    }
+    assert.deepEqual(favorites.selection, []);
+  }
   let removed = 0;
   favoriteMenu(f, favorites.nodes.get(target), 'btnDelete', 'Убрать из избранного', () => {
     favoritePrompt(f, 'Вы действительно хотите убрать выбранные элементы из "Избранного"?', 'Убрать', 'Нет', () => {
@@ -651,7 +841,7 @@ test('removes just the exact bookmark after explicit confirmation and preserves 
   f.loseReply();
   const result = await f.run('favorite_remove', {directory: undefined, path, confirm: true});
   assert.equal(result.status, 'AMBIGUOUS');
-  const inspected = await f.runtime.inspect({operationId: 'browse-2'});
+  const inspected = await f.runtime.inspect({operationId: result.operation_id});
   const outcome = inspected.output.outcome;
   assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(inspected));
   assert.equal(outcome.cleanup_complete, true);
@@ -705,12 +895,34 @@ test('missing Favorites target is kept by default and can be removed explicitly'
   assert.equal(removed.output.favorites.count, 0);
 });
 
-test('adds an exact Files row once and verifies the Favorites roster after reopening', async () => {
-  const f = storageFixture();
+for (const mode of ['file', 'file with #', 'root folder', 'changed root folder']) test(
+  'adds only the exact Files entry and verifies the Favorites roster: ' + mode, async () => {
+  const root = mode.endsWith('folder');
+  const f = storageFixture(root ? {inputs: '/analyst', packages: '/analyst', exports: '/analyst'} : undefined);
+  const targetDirectory = root ? '/' : directory;
+  let cell = f.grid.children[0].children[0];
+  if (root) {
+    const {open} = setupFilesOpen(f);
+    assert.equal((await open()).status, 'SUCCEEDED');
+    Object.assign(f.item.data, {FileName: 'analyst', FilePath: '/analyst/', Type: 1});
+    for (const model of [f.store.getData(), f.store.getData().getSource()]) model.items.push(f.item);
+    f.store.getCount = () => 1;
+    f.store.getTotalCount = () => 1;
+    cell = f.render(f.item);
+  }
+  if (mode === 'file with #') {
+    const filename = 'Данные #2.csv';
+    Object.assign(f.item.data, {FileName: filename, FilePath: directory + '/' + filename});
+    cell.setAttribute('data-tid', filesTid + ';colName_Данные_#2.csv');
+    cell.textContent = filename;
+    await assert.rejects(() => f.run('favorite_add', {path: directory + '/../' + filename}));
+    assert.deepEqual(f.selection, []);
+  }
   const active = f.main.Items.Workspace.getActiveTab();
   const form = active.Controller.FController;
   const path = f.item.data.FilePath;
-  const prior = [directory + '/Sub/' + name, ...Array.from({length: 19}, (_, i) => directory + '/item-' + i + '.txt')];
+  const parent = root ? '/analyst' : directory;
+  const prior = [parent + '/Sub/' + (root ? name : f.item.data.FileName), ...Array.from({length: 19}, (_, i) => parent + '/item-' + i + '.txt')];
   const favorites = mountFavorites(f, prior);
   assert.equal((await f.run('favorites', {directory: undefined})).status, 'SUCCEEDED');
   const activateFiles = () => {
@@ -739,27 +951,34 @@ test('adds an exact Files row once and verifies the Favorites roster after reope
     const tree = f.addElement(f.formEl, 'span', {tid: branch + '>Избранное;TreeText', text: 'Избранное'});
     tree.click = favorites.activate;
   };
-  const cell = f.grid.children[0].children[0];
   cell.rect = {x: 400, y: 80, width: 120, height: 28};
   cell.click = () => {
     f.selection.splice(0, f.selection.length, f.item);
     f.position.record = f.item;
+    if (mode === 'changed root folder') f.item.data.FilePath = '/analyst/Sub/';
   };
   let adds = 0;
   favoriteMenu(f, cell, 'btnAddToFavorites', 'Добавить в избранное', () => {
     assert.equal(expanded, true);
     adds++;
-    const record = {data: {id: 100, Title: name, Description: path, Data: {data: {qtip: path}}, IconCls: 'bg-icon-file-txt'}};
+    const record = {data: {id: 100, Title: f.item.data.FileName, Description: path,
+      Data: {data: {qtip: path}}, IconCls: root ? 'listviewform-image-folder-shortcut' : 'bg-icon-file-txt'}};
     for (const model of [favorites.store.getData(), favorites.store.getData().getSource()]) model.items.push(record);
     favorites.store.getCount = () => 21;
     favorites.store.getTotalCount = () => 21;
   });
-  const result = await f.run('favorite_add', {path});
+  const result = await f.run('favorite_add', {path, directory: targetDirectory});
+  if (mode === 'changed root folder') {
+    assert.equal(result.status, 'AMBIGUOUS');
+    assert.equal(adds, 0);
+    assert.equal(favorites.store.getCount(), 20);
+    return;
+  }
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
   assert.equal(result.output.bookmark_result, 'added');
   assert.deepEqual(result.output.favorites.entries.map(entry => entry.path), [...prior, path]);
   activateFiles();
-  const duplicate = await f.run('favorite_add', {path});
+  const duplicate = await f.run('favorite_add', {path, directory: targetDirectory});
   assert.equal(duplicate.status, 'SUCCEEDED', JSON.stringify(duplicate));
   assert.equal(duplicate.output.bookmark_result, 'already_present');
   assert.equal(duplicate.output.favorites.count, 21);
@@ -920,8 +1139,8 @@ test('switches Favorites from table to tiles and preserves the complete bookmark
   assert.equal(result.effect_possible, true);
 });
 
-for (const late of [false, true]) test(late ? 'recovers a late LGP activation without another double click'
-  : 'activates the exact already-open LGP without replacing the prepared scenario', async () => {
+for (const mode of ['ready', 'bound but masked', 'appears after expiry']) test(
+  'opens an LGP only with proof from the original gesture: ' + mode, async () => {
   const f = storageFixture();
   const filesTab = f.main.Items.Workspace.getActiveTab().tab.el.dom;
   const path = '/test-user/packages/sales.lgp';
@@ -939,21 +1158,35 @@ for (const late of [false, true]) test(late ? 'recovers a late LGP activation wi
   const pkg = Object.assign(new app.PackageTreeNode(), {PackageFileName: path, ReadOnly: true});
   const node = Object.assign(new app.WorkFlowTreeNode(), {ParentNode: pkg});
   const scenario = {tab: {el: {dom: otherTab}}, Controller: {Node: {data: {node}}, FController: new app.ModelForm()}};
-  const nodes = [f.pkg, pkg];
-  f.main.FMapTree.PackageNodes = {Count: nodes.length, Items: i => nodes[i]};
+  const nodes = mode === 'appears after expiry' ? [f.pkg] : [f.pkg, pkg];
+  f.main.FMapTree.PackageNodes = {get Count() { return nodes.length; }, Items: i => nodes[i]};
   f.globals.MouseEvent = class { constructor(type) { this.type = type; } };
   let clicks = 0;
   let mask;
-  cell.dispatchEvent = event => {
-    clicks++;
-    assert.equal(event.type, 'dblclick');
+  const activate = () => {
     filesTab.classList.remove('x-tab-active');
     otherTab.classList.add('x-tab-active');
     f.main.Items.Workspace.getActiveTab = () => scenario;
-    if (late) mask = holdTransition(f);
+  };
+  cell.dispatchEvent = event => {
+    clicks++;
+    assert.equal(event.type, 'dblclick');
+    if (mode !== 'appears after expiry') activate();
+    if (mode !== 'ready') mask = holdTransition(f);
   };
   let result = await f.run('open_package', {directory: '/test-user/packages', name: 'sales.lgp'});
-  if (late) {
+  if (mode === 'appears after expiry') {
+    assert.equal(result.output.recovery_tab, undefined);
+    nodes.push(pkg);
+    activate();
+    mask.remove();
+    const recover = await observeRecovery(f, result, workspaceTabs + '-3');
+    await assert.rejects(() => recover('unbound-package'), /Observe the original module tab/);
+    assert.equal(f.runtime.hasUnsettledWork(), true);
+    assert.equal(clicks, 1);
+    return;
+  }
+  if (mode === 'bound but masked') {
     const recover = await observeRecovery(f, result, workspaceTabs + '-3');
     mask.remove();
     result = await recover('recover-package');

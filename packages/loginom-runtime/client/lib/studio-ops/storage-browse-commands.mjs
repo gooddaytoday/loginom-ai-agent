@@ -24,7 +24,8 @@ export function storageBrowseCommand(ui, before, request, task) {
     const sourceTab = before.tab;
     let openedCard;
     let openedTab;
-    const openedFiles = after => sourceTab.isConnected && after.prepared.tab.isConnected
+    const openedFiles = after => after.card === openedCard && after.tab === openedTab && !!after.form
+      && sourceTab.isConnected && after.prepared.tab.isConnected
       && after.tab !== sourceTab && !before.tabs.includes(after.tab)
       && before.tabs.every(tab => tab.isConnected);
     return {
@@ -33,7 +34,7 @@ export function storageBrowseCommand(ui, before, request, task) {
         openedCard = before.workspace.getActiveTab();
         openedTab = openedCard?.tab?.el?.dom;
       },
-      recoveryTarget: after => after.card === openedCard && after.tab === openedTab && !!after.form && openedFiles(after),
+      recoveryTarget: openedFiles,
       verified: after => openedFiles(after) && after.directory === '/',
     };
   }
@@ -163,7 +164,42 @@ export function storageBrowseCommand(ui, before, request, task) {
     if (!matches.length) return {details};
     const focused = rows.findIndex(row => row.entry.focused);
     const target = matches.find(row => rows.indexOf(row) >= focused) ?? matches[0];
-    return target.entry.focused && target.entry.selected ? {details} : select(target, details);
+    if (target.entry.focused && target.entry.selected) return {details};
+    if (target.cell) return select(target, details);
+
+    const {view, grid} = before;
+    const panel = view.ownerGrid;
+    need(panel?.getView?.() === view && panel.getStore?.() === store
+      && typeof panel.ensureVisible === 'function', 'The native Files grid cannot reveal the search target');
+    const index = before.rows.indexOf(target);
+    const loadCount = store.loadCount;
+    const sameModel = after => after.grid === grid && after.view === view && after.store === store
+      && after.directory === before.directory && store.loadCount === loadCount
+      && after.rows.length === before.rows.length
+      && after.rows.every((row, i) => row.record === before.rows[i].record
+        && row.entry.path === before.rows[i].entry.path && row.entry.kind === before.rows[i].entry.kind);
+    let renderedNode;
+    let selection;
+    return {
+      details,
+      perform() {
+        panel.ensureVisible(target.record, {animate: false, select: false, focus: false,
+          callback(success, record, node) {
+            if (success && record === target.record) renderedNode = node;
+          }});
+      },
+      advance(after) {
+        need(sameModel(after), 'The Files model changed during search');
+        if (selection || !renderedNode) return false;
+        const row = after.rows[index];
+        need(row.node === renderedNode && grid.contains(row.node) && view.getRecord(row.node) === target.record,
+          'The native search row changed');
+        selection = select(row);
+        selection.perform();
+        return true;
+      },
+      verified: after => !!selection && sameModel(after) && selection.verified(after),
+    };
   }
   if (request.command === 'check') {
     need(exactRow?.node && typeof request.checked === 'boolean' && before.directory !== '/', 'An exact mounted row is required');

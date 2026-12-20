@@ -1,4 +1,4 @@
-import {requireStorageDestination, storageDirectories} from '../storage-policy.mjs';
+import {requireStorageDestination, storageDirectories, storagePath} from '../storage-policy.mjs';
 import {
   STUDIO_ID_SCHEMA, studioObjectSchema, makeStudioBrowserCode, makeStudioVerifyCode, makeStudioReceipt,
 } from './shared-browser.mjs';
@@ -112,7 +112,15 @@ export const storageBrowseOp = {
       && (parameters.confirm !== undefined || parameters.path !== undefined)) throw Error('Clear workflow only permits cancellation');
     if (['favorite_add', 'favorite_remove', 'favorite_go'].includes(parameters.command)) {
       if (!parameters.path || parameters.path === '/') throw Error('Choose one exact bookmark path');
-      admitDirectory(parameters.path.replace(/\/$/, ''));
+      const split = parameters.path.lastIndexOf('/');
+      const name = parameters.path.slice(split + 1);
+      if (parameters.command !== 'favorite_go' && name.includes('#')) {
+        // Admit the parent and exact native filename independently. Keep the requested path intact.
+        admitDirectory(parameters.path.slice(0, split));
+        storagePath('/' + name.replaceAll('#', 'x'));
+      } else {
+        admitDirectory(parameters.path.replace(/\/$/, ''));
+      }
       if (parameters.command === 'favorite_remove' && typeof parameters.confirm !== 'boolean')
         throw Error('Choose whether to confirm or cancel bookmark removal');
     }
@@ -136,7 +144,7 @@ export const storageBrowseOp = {
   browserCode: task => makeStudioBrowserCode(runStorageBrowse, task, ...browserArgs),
   verifyCode: task => makeStudioVerifyCode(runStorageBrowse, task, ...browserArgs),
   matchesRecoveryObservation(snapshot, _source, operation) {
-    if (!['open', 'return', 'open_package'].includes(operation.parameters.command)) return;
+    if (!['open', 'return', 'open_package', 'favorites_open'].includes(operation.parameters.command)) return;
     const target = operation.outcome?.output?.recovery_tab;
     return !!target && snapshot.workflow_ref?.tab_tid === target.tab_tid && snapshot.workflow_ref.prefix === target.prefix;
   },
@@ -157,6 +165,7 @@ export const storageBrowseOp = {
       throw Error('Storage browse receipt differs from the admitted view');
     const containsPath = favorites?.entries.some(entry => entry.path === request.path);
     if ((favorites && favorites.count !== favorites.entries.length)
+      || (request.command === 'favorites_open' && !favorites)
       || (request.command === 'favorite_add' && (!['added', 'already_present'].includes(result) || !containsPath))
       || (request.command === 'favorite_remove'
         && (result !== (request.confirm ? 'removed' : 'cancelled') || containsPath !== !request.confirm))
@@ -212,6 +221,8 @@ async function runStorageBrowse(page, task, runtime, poll, _evaluate, model, rea
         // Retain native objects from the original gesture. Recovery can only read this binding.
         if (!task.verifyOnly && !attempt.transition && attempt.plan.recoveryTarget?.(current))
           attempt.transition = transition;
+        if (task.verifyOnly && request.command === 'favorites_open' && attempt.plan.perform)
+          ui.need(attempt.transition, 'No Favorites surface was bound by the opening gesture');
         if (attempt.transition)
           ui.need(Object.keys(transition).every(key => transition[key] === attempt.transition[key]),
             'The bound transition target changed');

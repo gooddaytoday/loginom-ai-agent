@@ -62,6 +62,10 @@ export function storageBrowseModel(ui, task, readFavorites, expectedModal) {
     Object.assign(scope, {packages, packageMatch: matches[0] ?? null, activePackage});
   }
 
+  if (busy && task.parameters.command === 'favorites_open') {
+    const favoritesSurface = readFavorites(ui, prefix, allowed, null, true);
+    if (favoritesSurface && !one(exact(filesTid))) return {...scope, allowed, favoritesSurface};
+  }
   if (!busy) {
     const favorites = readFavorites(ui, prefix, allowed);
     if (favorites) {
@@ -139,7 +143,7 @@ export function storageBrowseModel(ui, task, readFavorites, expectedModal) {
       size_bytes: Number.isSafeInteger(data.Size) && data.Size >= 0 ? data.Size : null,
       file_type: typeof data.FileType === 'string' ? data.FileType : null,
       modified_at: timestamp && Number.isFinite(timestamp.getTime()) ? timestamp.toISOString() : null};
-    return {entry, cell, node};
+    return {entry, cell, node, record};
   });
 
   const nativeSorters = store.getSorters?.()?.getRange?.();
