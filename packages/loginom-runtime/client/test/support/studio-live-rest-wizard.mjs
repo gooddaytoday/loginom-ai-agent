@@ -8,6 +8,7 @@ import { BUNDLED_CATALOG_RELEASES, pinActionCatalog } from '../../lib/action-cat
 import { journalCopy } from '../../lib/execution-journal.mjs';
 import { createActionRuntime } from '../../lib/executor.mjs';
 import { createCandidateNodeSupport } from '../../lib/node-support.mjs';
+import { createNodeTargetBrowserAdapter } from '../../lib/node-target-browser.mjs';
 import { makePackageCleanupCode } from '../../lib/package-cleanup.mjs';
 import { createTextRedactor } from '../../lib/redact.mjs';
 import { findStudioOp } from '../../lib/studio-ops/registry.mjs';
@@ -218,8 +219,9 @@ function parseMockURL(value) {
 
 async function mockMatrix(context, harness, mockURL) {
   const { rest, manage, passed, wizardTest } = harness;
-  const { state } = context;
-  const { runtime } = createHarness(context, { pinned: await loadPinned(), nodeSupport: true });
+  const { page, state, execute } = context;
+  const pinned = await loadPinned();
+  const { runtime } = createHarness(context, { pinned, nodeSupport: true });
   const base = { document_id: state.document_id, workflow_ref: state.workflow_ref, contract_revision: '1.0.0',
     inputs: [], mappings: [], finish: 'execute', budgets: { configure_ms: 120_000, execute_ms: 30_000, total_ms: 180_000 } };
   const id = 'REST-mock';
@@ -266,12 +268,12 @@ async function mockMatrix(context, harness, mockURL) {
   const binding = (name, field = name) => ({ name, field });
   const bindings = names => names.map(name => binding(name));
   const scalar = cell => cell?.decimal ?? cell?.value;
-  async function get(id, ref, query_parameters, input, name = label) {
+  async function get(id, ref, query_parameters, inputSource) {
     console.log('CASE', id);
     const result = await runtime.runNodeApply({ ...base, operation_id: id, mode: 'request', read,
-      inputs: input ? [{ source: source.output.node, output: 0, input: 0 }] : [],
+      inputs: inputSource ? [{ source: inputSource, output: 0, input: 0 }] : [],
       target: ref ? { kind: 'existing', type, ref } : { kind: 'new', type, label: id },
-      parameters: query_parameters ? { connection: { name }, query_parameters } : {},
+      parameters: query_parameters ? { connection: { name: label }, query_parameters } : {},
     });
     if (result.status !== 'SUCCEEDED') {
       const { code, message } = result.error ?? {};
@@ -293,7 +295,7 @@ async function mockMatrix(context, harness, mockURL) {
   const fixed = new URL(mockURL);
   fixed.search = '?b=two&a=one&q=A%20B%26%2B';
   await rest('REST-140-url', 'update', { ...a, settings: { base_url: fixed.href } }, { settings: { base_url: fixed.href } });
-  const direct = await get('REST-140', null, [], false);
+  const direct = await get('REST-140', null, []);
   assert.deepEqual([...direct.url.searchParams], [['b', 'two'], ['a', 'one'], ['q', 'A B&+']]);
 
   const abq = ['a', 'b', 'q'], baq = ['b', 'a', 'q'];
@@ -301,14 +303,25 @@ async function mockMatrix(context, harness, mockURL) {
     ...a, settings: { url_parameters: typed(names), ...extra }, allow_deactivate: true,
   }, { settings: { url_parameters: typed(names) } });
   await setOrder('REST-147-seed', abq, { base_url: mockURL });
-  const query = await get('REST-147-before', null, bindings(abq), true);
+  const query = await get('REST-147-before', null, bindings(abq), source.output.node);
+  const graphReader = createNodeTargetBrowserAdapter({
+    execute, origin: new URL(page.url()).origin, build: compatibility.loginom_build, pinned,
+  });
+  const graph = await graphReader.observe({ document_id: base.document_id, workflow_ref: base.workflow_ref },
+    Date.now() + 15_000);
+  const tableInput = graph.links.filter(link => link.target === query.ref.node_id && link.input === 0);
+  assert.equal(tableInput.length, 1, 'Expected one table link at REST input 0');
+  assert.equal(tableInput[0].output, 0, 'Expected REST input 0 to use encoder output 0');
+  const encoder = graph.nodes.find(node => node.ref.node_id === tableInput[0].source);
+  assert.ok(encoder?.type === 'programming.javascript' && encoder.ref.node_id !== source.output.node.node_id,
+    'Expected the generated JavaScript encoder at REST input 0');
   await setOrder('REST-147-down', baq);
   const reordered = await get('REST-147-after', query.ref);
   assert.equal(reordered.url.search, query.url.search);
   assert.deepEqual([...reordered.url.searchParams.keys()], abq);
 
   const crossed = [binding('b', 'a'), binding('a', 'b'), binding('q')];
-  const cross = await get('REST-153', query.ref, crossed, true);
+  const cross = await get('REST-153', query.ref, crossed, encoder.ref);
   assert.equal(cross.url.searchParams.get('q'), 'A B&+');
   assert.equal(cross.url.searchParams.get('a'), 'two');
   assert.equal(cross.url.searchParams.get('b'), 'one');
@@ -319,7 +332,7 @@ async function mockMatrix(context, harness, mockURL) {
   assert.equal(up.url.search, cross.url.search);
   assert.equal(down.url.search, cross.url.search);
 
-  const restored = await get('REST-269', query.ref, bindings(baq), true);
+  const restored = await get('REST-269', query.ref, bindings(baq), encoder.ref);
   assert.equal(restored.url.searchParams.get('a'), 'one');
   assert.equal(restored.url.searchParams.get('b'), 'two');
   assert.equal(restored.url.searchParams.get('q'), 'A B&+');
@@ -328,14 +341,14 @@ async function mockMatrix(context, harness, mockURL) {
   const template = path + '/:first/:second';
   const params = ['first', 'second'];
   await setOrder('REST-264-replace', params, { base_url: template, url_param_mode: 'replace', extract_url_params: true });
-  const replaced = await get('REST-149-before', query.ref, [binding('first', 'a'), binding('second', 'b')], true);
+  const replaced = await get('REST-149-before', query.ref, [binding('first', 'a'), binding('second', 'b')], encoder.ref);
   await setOrder('REST-149-down', ['second', 'first']);
   const replacedAgain = await get('REST-149-after', query.ref);
   assert.equal(replaced.url.pathname, new URL(path + '/one/two').pathname);
   assert.equal(replacedAgain.url.pathname, replaced.url.pathname);
   await setOrder('REST-150-clear', [], { base_url: mockURL, extract_url_params: true });
   await setOrder('REST-150-query', baq, { url_param_mode: 'query' });
-  const remapped = await get('REST-264-266', query.ref, bindings(baq), true);
+  const remapped = await get('REST-264-266', query.ref, bindings(baq), encoder.ref);
   assert.equal(remapped.url.search, restored.url.search);
 }
 
@@ -430,7 +443,7 @@ if (import.meta.main) {
       console.log(JSON.stringify(await runLive(context => draftMatrix(context, mockURL))));
     }
   } catch (error) {
-    console.error('Studio REST wizard matrix failed', error.name);
+    console.error('Studio REST wizard matrix failed', error.name, createTextRedactor().text(error.message ?? '', true));
     process.exitCode = 1;
   }
 }
