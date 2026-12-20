@@ -418,6 +418,74 @@ test('Dock reports the full matrix dimensions when Studio loads only the first c
   assert.equal(matrix.cells_truncated, true);
 });
 
+for (const mode of ['ScrollToCell', 'ScrollToIdx', 'DOM']) {
+  test(`Dock waits for an off-screen matrix window after ${mode} pivot scrolling`, async () => {
+    const ui = await activeCube();
+    ui.dataSource.RowHeaderStore = { ItemsCount: 40 };
+    ui.dataSource.ColHeaderStore = { ItemsCount: 30 };
+    const moves = [];
+    const scroll = (col, row) => {
+      moves.push([col, row]);
+      Object.assign(ui.grid, { FromRow: row, FromCol: col });
+      ui.onScrollTick(() => Object.assign(ui.grid, {
+        FRowHeadersRaw: [[{ Caption: 'Row ' + row }]],
+        FColHeadersRaw: [[{ Caption: 'Col ' + col }]],
+        FCellRawData: [[125]],
+        FCellEls: [[{ textContent: '125 ₽' }]],
+      }));
+    };
+    if (mode !== 'DOM') ui.grid[mode] = scroll;
+    else {
+      const pane = ui.addPivotScroller();
+      pane.dispatchEvent = event => {
+        assert.equal(event.type, 'scroll');
+        assert.equal(pane.scrollTop, 200);
+        assert.equal(pane.scrollLeft, 150);
+        scroll(pane.scrollLeft / 10, pane.scrollTop / 10);
+      };
+      ui.grid.FCellEls = [[pane.querySelectorAll('td')[0]]];
+    }
+    const result = await ui.run({ action: 'read', row_offset: 20, col_offset: 15, max_rows: 1, max_cols: 1 });
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+    assert.deepEqual(moves, [[15, 20]]);
+    assert.equal(result.output.matrix.rows[0].parts[0].caption, 'Row 20');
+    assert.equal(result.output.matrix.columns[0].parts[0].caption, 'Col 15');
+    assert.equal(result.output.matrix.cells[0][0].numeric_value, 125);
+  });
+}
+
+test('Dock reads R141–R150 through the Studio pivot scroller', async () => {
+  const ui = await activeCube();
+  ui.dataSource.RowHeaderStore = { ItemsCount: 161 };
+  ui.dataSource.ColHeaderStore = { ItemsCount: 1 };
+  const { scroller, inner, makeCell } = ui.addVirtualPivot();
+  const render = from => {
+    const rows = Array.from({ length: 28 }, (_, i) => from + i + 1);
+    ui.grid.FRowHeadersRaw = rows.map(row => [{ Caption: 'R' + row }]);
+    ui.grid.FCellRawData = rows.map(row => [String(row * 10)]);
+    ui.grid.FCellEls = rows.map(row => [makeCell((row * 10).toLocaleString('ru-RU'))]);
+  };
+  Object.assign(ui.grid, { FromRow: 0, FromCol: 0, FColHeadersRaw: [[{ Caption: 'Amount' }]], SetScrollPos() {} });
+  render(0);
+  scroller.dispatchEvent = event => {
+    assert.equal(event.type, 'scroll');
+    ui.grid.FromRow = Math.round(scroller.scrollTop * 133 / 3479);
+    ui.onScrollTick(() => render(ui.grid.FromRow));
+  };
+  const result = await ui.run({ action: 'read', row_offset: 140, max_rows: 10, max_cols: 1 });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  const { matrix } = result.output;
+  assert.deepEqual(matrix.rows.map(row => row.parts[0]?.caption),
+    Array.from({ length: 10 }, (_, i) => 'R' + (141 + i)));
+  for (const [i, [cell]] of matrix.cells.entries()) {
+    const value = (141 + i) * 10;
+    assert.equal(cell.value_kind, 'number');
+    assert.equal(cell.raw, String(value));
+    assert.equal(cell.text, value.toLocaleString('ru-RU'));
+  }
+  assert.equal(inner.scrollTop, 0);
+});
+
 test('Dock reads the scrolled matrix window at absolute row and column coordinates', async () => {
   const ui = await activeCube();
   ui.dataSource.RowHeaderStore = { ItemsCount: 4 };
@@ -1227,6 +1295,16 @@ async function activeCube(extraFields = [], expandedRowHeaders, refreshPivot) {
       output_port: 'Output_Data-0', return_to_scenario: false, ...patch,
     });
   };
+  let scrollTick;
+  const style = globals.getComputedStyle;
+  globals.getComputedStyle = el => ({ ...style(el), overflowX: el.style.overflow, overflowY: el.style.overflow });
+  globals.Event = Event;
+  globals.setTimeout = callback => {
+    const tick = scrollTick;
+    scrollTick = undefined;
+    tick?.();
+    callback();
+  };
   return {
     run, view, transforms, dependencyChecks, cache, rows, filters, inactiveFilters, sort, grid, edits, casePositions,
     dataSource: base.FPivotDataSource, hierarchyMenus,
@@ -1234,6 +1312,24 @@ async function activeCube(extraFields = [], expandedRowHeaders, refreshPivot) {
     pauseMask: () => pauseMask, pauseToggles: () => pauseToggles,
     addMask: () => addElement(document.body, 'div', { className: 'x-mask x-border-box' }),
     onNextWait: callback => { onNextWait = callback; },
+    onScrollTick: callback => { scrollTick = callback; },
+    addPivotScroller: () => {
+      const pane = addElement(cube, 'div', { tid: cubeTid + ';cmpPivotGrid' });
+      addElement(pane, 'td');
+      pane.style.overflow = 'auto';
+      return Object.assign(pane, { scrollTop: 0, scrollLeft: 0,
+        clientHeight: 10, scrollHeight: 400, clientWidth: 10, scrollWidth: 300 });
+    },
+    addVirtualPivot: () => {
+      const pane = addElement(cube, 'div', { tid: cubeTid + ';cmpPivotGrid' });
+      const scroller = addElement(pane, 'div', { className: 'bg-viewers-cube-pivot-cells-scroller' });
+      const inner = addElement(pane, 'div', { className: 'bg-viewers-cube-pivot-cells' });
+      scroller.style.overflow = 'auto';
+      inner.style.overflow = 'hidden';
+      Object.assign(scroller, { scrollTop: 0, clientHeight: 700, scrollHeight: 4179 });
+      Object.assign(inner, { scrollTop: 0, clientHeight: 700, scrollHeight: 722, dispatchEvent() {} });
+      return { scroller, inner, makeCell: text => addElement(inner, 'td', { text }) };
+    },
     addGhostChip: () => addElement(cube, 'div', { tid: cubeTid + ';tlbColDimReciever;Ghost;btnCaption' }),
     accepted: () => confirmations, now: () => time,
   };

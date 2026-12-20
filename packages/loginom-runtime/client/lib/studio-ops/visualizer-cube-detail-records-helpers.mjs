@@ -1,24 +1,37 @@
 // Functions below run inside the authenticated Studio document.
-export function resolveDetailCell(grid, q, normalize, totals) {
+export function cubeSelectionAddress(grid, selection) {
+  if (!Number.isSafeInteger(selection?.x) || selection.x < 0
+    || !Number.isSafeInteger(selection?.y) || selection.y < 0) return null;
+  // Studio stores the intersection and the displayed subfunction separately.
+  const { RowIdx, ColIdx } = typeof grid.GetSelectionPos === 'function'
+    ? grid.GetSelectionPos(selection) : { RowIdx: selection.y, ColIdx: selection.x };
+  return Number.isSafeInteger(RowIdx) && RowIdx >= 0 && Number.isSafeInteger(ColIdx) && ColIdx >= 0
+    ? { row_index: RowIdx, col_index: ColIdx } : null;
+}
+
+export function resolveDetailCell(grid, q, normalize, totals = {}) {
   const fromRow = grid.FromRow ?? 0, fromCol = grid.FromCol ?? 0;
   const cells = grid.FCellEls;
   const rendered = (row, col) => Boolean(cells?.[row - fromRow]?.[col - fromCol]);
   const missing = { refusal: 'CUBE_CELL_NOT_FOUND' };
   if (q.cell) return rendered(q.cell.row_index, q.cell.col_index) ? q.cell : missing;
   const path = q.cell_path;
-  const axis = (headers, wanted, from, visible, total) => {
+  const axis = (headers, wanted, from, visible, total = 0) => {
     const origin = total <= headers.length && headers.length >= from + visible ? 0 : from;
     return headers.flatMap((parts, index) => {
-      const names = parts.filter(part => part.Level >= 0 || !part.CaseNode && (part.Caption || part.Total));
-      return names.length === wanted.length && names.every((part, i) =>
-        part.Caption === wanted[i] || normalize(part.HeaderID) === wanted[i]) ? [{ parts, index: index + origin }] : [];
+      const names = parts.filter(part => part.Level >= 0 || part.Caption || part.Total);
+      const matches = names => names.length === wanted.length && names.every((part, i) =>
+        part.Caption === wanted[i] || String(normalize(part.HeaderID) ?? '') === wanted[i]);
+      // Accept the complete layout path and the existing path that omits the leaf fact caption.
+      return matches(names) || matches(names.filter(part => part.Level >= 0 || !part.CaseNode))
+        ? [{ parts, index: index + origin }] : [];
     });
   };
   const rows = axis(grid.FRowHeadersRaw ?? [], path.row_path, fromRow, cells?.length ?? 0, totals.rows);
-  const cols = axis(grid.FColHeadersRaw ?? [], path.col_path, fromCol, cells?.[0]?.length ?? 0, totals.cols);
+  const cols = axis(grid.FColHeadersRaw ?? [], path.col_path, fromCol, cells?.[0]?.length ?? grid.FColumnWidths?.length ?? 0, totals.cols);
   const fact = ({ CaseNode: node }) => node && (path.fact === undefined || node.CaseName === path.fact)
-    && (path.agg === undefined || (node.FunctionType ?? node.Type) === path.agg)
-    && (path.display === undefined || node.DisplayFunctionType === path.display);
+    && (path.agg === undefined || (node.DisplayFunctionType ?? node.FunctionType) === path.agg)
+    && (path.display === undefined || (node.Type ?? node.SubFunctionType) === path.display);
   const withFact = ['fact', 'agg', 'display'].some(k => path[k] !== undefined);
   let result;
   for (const row of rows) {

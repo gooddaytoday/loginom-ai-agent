@@ -22,8 +22,12 @@ export async function cubeFormatSurface({ base, root, clear, isPauseMask, rt, ta
   const nameOf = async dim => await dim.get_SourceName() || await dim.get_Name();
   const cache = base.FCachedCubeView;
   if (step === 'format_closed') return !owned && clear();
-  if (step === 'format_open') return clear() && base.FStatus === 4 && grid && cache
-    ? rt.hitPoint(control(root, 'btnFormatCube')) : null;
+  if (step === 'format_open') {
+    if (!clear() || base.FStatus !== 4 || !grid || !cache) return null;
+    // Studio can drop the locked handler call while the active grid is still initializing.
+    if (!cache.FSuspendUpdate && grid.FCasesStoreVersion === -1 && grid.FCellsRenderMode === 3) return null;
+    return rt.hitPoint(control(root, 'btnFormatCube'));
+  }
   if (step === 'format_render') {
     if (!clear() || base.FStatus !== 4) return null;
     const after = generation();
@@ -98,7 +102,7 @@ export async function cubeFormatSurface({ base, root, clear, isPauseMask, rt, ta
     return rows;
   }
 
-  const { index, ...identity } = arg.row ?? arg;
+  const { index, sample_value, ...identity } = arg.row ?? arg;
   const record = rt.one(shown.filter(record => record.data.Index === index), 'Cube format item');
   if (!record || record.data.DataType !== identity.data_type) return null;
   const selection = table.getSelectionModel();
@@ -147,7 +151,7 @@ export async function cubeFormatSurface({ base, root, clear, isPauseMask, rt, ta
       date_format: date && enabled && !customMode ? dateFormat ?? null : null,
       ...Object.fromEntries(Object.entries(numbers)
         .map(([key, cmp]) => [key, numeric && enabled && !customMode ? value(cmp) : null])),
-      sample_result: await sample(),
+      sample_result: await sample(sample_value),
     };
   }
   const { patch } = arg;
@@ -186,21 +190,42 @@ export async function cubeFormatSurface({ base, root, clear, isPauseMask, rt, ta
     if (key !== 'exponential' && !set(numbers[key], patch[key])) return invalid;
   }
   if (patch.exponential === true && !set(numbers.exponential, true)) return invalid;
-  if (hasFormat && (raw.isValid() !== true || await sample() === null)) return invalid;
+  if (hasFormat && (raw.isValid() !== true || await sample(task.parameters.sample_value) === null)) return invalid;
   // Flush this row into the dialog's local store before selecting any other target.
   editor.ApplyChanges();
   selection.deselectAll();
   return { staged: true };
 
-  async function sample() {
-    if ((!numeric && !date) || raw.isValid?.() === false || !value(items.edtSampleSource)) return null;
-    // The sample field's change callback is async. Await a preview of this exact mask.
+  async function sample(sampleValue) {
+    if ((!numeric && !date) || raw.isValid?.() === false) return null;
+    const source = items.edtSampleSource;
+    const requested = sampleValue === undefined ? null : String(sampleValue);
+    if (requested !== null && disabled(source)) return null;
+    const mask = value(raw) ?? '';
+    let result;
     try {
-      await editor.TestDisplayFormat(value(raw) ?? '');
+      if (numeric && task.parameters.apply === false && requested !== null
+        && /^[+-]?(?:\d*[.,]\d+(?:e[+-]?\d+)?|\d+e[+-]?\d+)$/i.test(requested)) {
+        // Use the editor's native formatter with the Studio locale and a fractional sample type.
+        // OnSampleChange would send the target's Integer type and reject the fraction.
+        const decimal = editor.GetSample?.(2)?.match(/([.,])\d+(?:e[+-]?\d+)?$/i)?.[1]
+          ?? globalThis.Ext?.util?.Format?.decimalSeparator;
+        const localized = decimal === ',' ? requested.replace('.', ',')
+          : decimal === '.' ? requested.replace(',', '.') : requested;
+        result = await editor.FFormatController.TestDisplayFormat(localized, mask, type.dtFloat);
+      } else {
+        if (requested !== null) {
+          source.setValue(requested);
+          if (value(source) !== requested || source.isValid?.() === false) return null;
+        }
+        if (!value(source)) return null;
+        // The sample field's change callback is async. Await a preview of this exact mask.
+        await editor.TestDisplayFormat(mask);
+        result = value(items.edtSampleResult);
+      }
     } catch {
       return null;
     }
-    const result = value(items.edtSampleResult);
     return !masked() && result != null && result !== '' ? String(result) : null;
   }
 

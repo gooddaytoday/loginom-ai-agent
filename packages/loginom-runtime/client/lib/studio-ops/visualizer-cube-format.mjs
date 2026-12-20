@@ -39,6 +39,8 @@ const refusals = [
 
 const inputSchema = studioObjectSchema({
   ...identity, ...navigation, action: { enum: ['read', 'configure'] }, targets,
+  apply: { ...bool, default: true, description: 'Configure only. False previews the draft and cancels.' },
+  sample_value: { oneOf: [name, { type: 'number' }], description: 'Configure only. Studio sample input for each target.' },
 }, [...Object.keys(CUBE_IDENTITY_SCHEMA), 'operation_id', 'action']);
 inputSchema.description = 'Configure requires targets. Refusals: ' + refusals.join(', ');
 const readFields = {
@@ -49,14 +51,15 @@ const readFields = {
 };
 const outputSchema = studioObjectSchema({
   ...CUBE_IDENTITY_SCHEMA, view_guid: CUBE_VIEW_GUID_SCHEMA, port_guid: CUBE_VIEW_GUID_SCHEMA,
-  returned_to_scenario: bool, package_saved: { const: false },
+  returned_to_scenario: bool, package_saved: { const: false }, applied: bool,
   facts: array(studioObjectSchema({ ...readFields, ...factKey })),
   dimensions: array(studioObjectSchema({ ...readFields, dimension: name })),
   rendered: array(studioObjectSchema({
     target_type: { enum: ['fact', 'dimension'] }, name, text, negative_red: nullable(bool),
     agg: integer, display: integer,
   }, ['target_type', 'name', 'text', 'negative_red'])),
-});
+}, ['document_id', 'workflow_id', 'node_id', 'output_port', 'view_guid', 'port_guid',
+  'returned_to_scenario', 'package_saved', 'facts', 'dimensions', 'rendered']);
 const surface = `(rt,state) => (${createCubeSurface})(rt,state,ctx => (${cubeFormatSurface})(ctx))`;
 const args = [surface, openCubeCard, selectCubeCard, makeStudioReceipt, boundCubeReceipt,
   USER_PREVIEW_WIRE_BUDGET, formatTargetKey, expectedCubeFormat];
@@ -97,6 +100,8 @@ export const visualizerCubeFormatOp = {
       'action=read lists facts (fact, agg, display; use Studio enum IDs from read), axis dimensions, and sample_result.',
       'action=configure takes targets with target_type=fact and fact/agg/display, or target_type=dimension and dimension.',
       'Settings: ' + Object.keys(settings).join(', ') + '. custom_format: null or reset_custom_format: true restores the standard format.',
+      'Configure accepts sample_value (nonempty string or number) for each target. apply defaults to true.',
+      'With apply=false, facts and dimensions show the draft and sample_result, applied is false, and rendered is empty.',
       'Only numeric and date elements support formatting. Facts alone accept align and negative_red (numeric only).',
       'Studio 7.4.2 reports format_enabled: true for individual numeric and date targets. Requesting false returns CUBE_FORMAT_UNSUPPORTED.',
       'return_to_scenario defaults to true. package_saved is always false.',
@@ -114,7 +119,10 @@ export const visualizerCubeFormatOp = {
     if ((request.action === 'configure') !== Boolean(request.targets)) {
       throw Error(invalid + ' (configure requires targets)');
     }
-    return prepareStudioScenario({ return_to_scenario: true, ...request },
+    if (request.action === 'read' && (request.apply !== undefined || request.sample_value !== undefined)) {
+      throw Error(invalid + ' (apply and sample_value require configure)');
+    }
+    return prepareStudioScenario({ return_to_scenario: true, apply: true, ...request },
       context, { extraTask: { key, uncertain, invalid } });
   },
   browserCode: task => makeStudioBrowserCode(runCubeFormat, task, ...args),
@@ -125,9 +133,11 @@ export const visualizerCubeFormatOp = {
     if (receipt.phase !== 'verified' || !receipt.cleanup_complete || out.package_saved !== false
       || Object.keys(CUBE_IDENTITY_SCHEMA).some(key => q[key] !== out[key])
       || q.view_guid && q.view_guid !== out.view_guid || out.returned_to_scenario !== q.return_to_scenario
+      || q.targets && typeof out.applied !== 'boolean'
+      || q.apply === false && (out.applied || out.rendered.length)
       || q.targets?.some(target => ![...out.facts, ...out.dimensions].some(row =>
-        formatTargetKey(row) === formatTargetKey(target))
-        || !out.rendered.some(row => row.target_type === target.target_type && (row.target_type === 'fact'
+        formatTargetKey(row) === formatTargetKey(target) && (q.sample_value === undefined || row.sample_result !== null))
+        || q.apply !== false && !out.rendered.some(row => row.target_type === target.target_type && (row.target_type === 'fact'
           ? row.name === target.fact && row.agg === target.agg && row.display === target.display
           : row.name === target.dimension)))) throw Error(uncertain);
   },
@@ -172,11 +182,14 @@ async function runCubeFormat(page, task, runtime, poll, evaluate, surface, open,
     stage = failed;
     return result(changed ? 'AMBIGUOUS' : 'NOT_APPLIED', changed ? task.uncertain : code);
   };
-  const read = async () => {
+  const read = async (patches) => {
     const rows = [];
     for (const target_type of ['fact', 'dimension']) {
       const inventory = await wait('format_list', target_type);
-      for (const row of inventory) rows.push(await wait('format_row', row));
+      for (const row of inventory) {
+        const sample_value = patches?.has(targetKey(row)) ? q.sample_value : undefined;
+        rows.push(await wait('format_row', { ...row, sample_value }));
+      }
     }
     return rows;
   };
@@ -186,6 +199,7 @@ async function runCubeFormat(page, task, runtime, poll, evaluate, surface, open,
     return {
       document_id, workflow_id, node_id, output_port, port_guid: port, view_guid: view,
       returned_to_scenario: q.return_to_scenario, rendered,
+      ...(q.action === 'configure' ? { applied: changed } : {}),
       facts: formats.filter(row => row.fact !== undefined),
       dimensions: formats.filter(row => row.dimension !== undefined),
     };
@@ -241,27 +255,43 @@ async function runCubeFormat(page, task, runtime, poll, evaluate, surface, open,
           Object.entries(row).filter(([field]) => field !== 'sample_result' && field !== 'index'));
         return Object.entries(values).every(([field, value]) => actual[field] === value);
       });
-      const staged = await read();
+      const staged = await read(patches);
       if (staged.some(row => {
         const requested = patches.get(targetKey(row))?.format_enabled;
         return requested !== undefined && requested !== row.format_enabled;
       })) return await refuse('CUBE_FORMAT_UNSUPPORTED');
-      if (!matches(staged)) return await refuse(task.invalid);
+      if (!matches(staged) || q.sample_value !== undefined && staged.some(row =>
+        patches.has(targetKey(row)) && row.sample_result === null)) return await refuse(task.invalid);
       bound(result('SUCCEEDED', null, output(staged, [])), null, budget);
-      const proof = await wait('format_render_baseline', q.targets);
-      if (proof.refusal) return await refuse(proof.refusal);
-      const same = staged.every(row => before.some(previous => targetKey(previous) === targetKey(row)
-        && Object.keys(row).every(field => field === 'sample_result' || row[field] === previous[field])));
-      if (same) await close();
-      else {
-        await click('format_apply', proof.versions);
-        await wait('format_closed');
-        modal = false;
+      const unchanged = rows => rows.length === before.length && before.every(previous => {
+        const row = rows.find(candidate => targetKey(previous) === targetKey(candidate));
+        return row && Object.keys(previous).every(field =>
+          field === 'sample_result' || field === 'index' || row[field] === previous[field]);
+      });
+      if (q.apply === false) {
+        await close();
+        await click('format_open');
+        if (!unchanged(await read())) {
+          changed = true;
+          return await refuse(task.uncertain);
+        }
+        rows = staged;
+      } else {
+        const proof = await wait('format_render_baseline', q.targets);
+        if (proof.refusal) return await refuse(proof.refusal);
+        const same = unchanged(staged);
+        if (same) await close();
+        else {
+          await click('format_apply', proof.versions);
+          await wait('format_closed');
+          modal = false;
+        }
+        rendered = await wait('format_render', { targets: q.targets, before: same ? null : proof, settings: staged });
+        await click('format_open');
+        rows = await read(patches);
+        if (!matches(rows) || q.sample_value !== undefined && rows.some(row =>
+          patches.has(targetKey(row)) && row.sample_result === null)) return await refuse(task.uncertain);
       }
-      rendered = await wait('format_render', { targets: q.targets, before: same ? null : proof, settings: staged });
-      await click('format_open');
-      rows = await read();
-      if (!matches(rows)) return await refuse(task.uncertain);
     }
     await close();
     const success = bound(result('SUCCEEDED', null, output(rows, rendered)), null, budget);

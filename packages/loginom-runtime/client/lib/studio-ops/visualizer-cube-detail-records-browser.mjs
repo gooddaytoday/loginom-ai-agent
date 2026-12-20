@@ -1,4 +1,4 @@
-export async function detailRecordsSurface(ctx, resolveCell, normalize, readPage, editSort, editFields, search, editFormat, formatKeys) {
+export async function detailRecordsSurface(ctx, resolveCell, normalize, readPage, editSort, editFields, search, editFormat, formatKeys, reveal, selectionAddress) {
   const { base, root, clear, isPauseMask, rt, task, step, arg } = ctx;
   const { all, one, native, visible, hitPoint, classifyOverlays, readCompleteStoreRows, need } = rt;
   const q = task.parameters, cube = base.FPivotGrid, detail = base.FDetailingController;
@@ -35,20 +35,23 @@ export async function detailRecordsSurface(ctx, resolveCell, normalize, readPage
     && tag(panel).startsWith(cubeTag + ';') && tag(panel).endsWith(form ? ';EmbeddedBrowseForm' : ';EmbeddedBrowseView') ? panel : null;
   const toolbar = end(scope, form ? 'tlbTop' : 'tbrBrowseViewTop');
   const coords = detail.FCoords;
-  const cell = coords && Number.isSafeInteger(coords.x) && coords.x >= 0 && Number.isSafeInteger(coords.y) && coords.y >= 0
-    ? { row_index: coords.y, col_index: coords.x } : null;
+  const pivotSelection = cube.FSelection ?? coords;
+  const selectedCell = selectionAddress(cube, pivotSelection);
+  // A display change within the same intersection can keep the existing detail slice.
+  const sameSlice = coords && coords.x === pivotSelection?.x && coords.y === pivotSelection?.y;
+  const cell = sameSlice ? selectedCell : null;
   const sameCell = (left, right) => left?.row_index === right?.row_index && left?.col_index === right?.col_index;
   const element = address => cube.FCellEls?.[address.row_index - (cube.FromRow ?? 0)]?.[address.col_index - (cube.FromCol ?? 0)];
-  const selected = el => cube.FSelectedEl === el || el?.classList?.contains('bg-viewers-cube-pivot-cell-item-selected');
-  const pivotSelection = cube.FSelection;
-  const selectedCell = Number.isSafeInteger(pivotSelection?.x) && pivotSelection.x >= 0
-    && Number.isSafeInteger(pivotSelection?.y) && pivotSelection.y >= 0
-    ? { row_index: pivotSelection.y, col_index: pivotSelection.x } : cell;
+  const selected = el => el && root.contains(el)
+    && (cube.FSelectedEl === el || el.classList?.contains('bg-viewers-cube-pivot-cell-item-selected'));
   const rowsTotal = base.FPivotDataSource?.RowHeaderStore?.ItemsCount;
   const colsTotal = base.FPivotDataSource?.ColHeaderStore?.ItemsCount;
-  const resolve = () => resolveCell(cube, q, normalize, { rows: rowsTotal, cols: colsTotal });
+  const totals = { rows: rowsTotal, cols: colsTotal };
+  const resolve = () => resolveCell(cube, q, normalize, totals);
   const clean = () => clear() && !overlays().hasBlockingOverlay;
 
+  const revealAddress = (address, restoring = false) => reveal(cube, root, address, totals, null, clean,
+    task.deadline - (restoring ? 0 : 5000));
   const editorName = kind => kind === 'sort' ? 'BrowseSorting' : 'BrowseFormat';
   const dialog = kind => one(overlays().dialogs.filter(el => tag(el) === cubeTag + ';ModalWindow_' + editorName(kind)));
   const menuPoint = (owner, suffix) => {
@@ -92,7 +95,14 @@ export async function detailRecordsSurface(ctx, resolveCell, normalize, readPage
   if (step === 'resolve_cell') {
     if (!clean()) return null;
     if (!q.cell && !q.cell_path) return { cell: null };
-    if (rowsTotal > 0 && colsTotal > 0 && !(cube.FCellEls?.length > 0 && cube.FCellEls[0]?.length > 0)) return null;
+    if (q.cell && !element(q.cell) && !await revealAddress(q.cell)) {
+      if (!clean()) return null;
+      if (!cube.FCellEls?.[0]?.length && q.cell.row_index < rowsTotal && q.cell.col_index < colsTotal) {
+        return { rendering: true };
+      }
+      return { refusal: 'CUBE_CELL_NOT_FOUND' };
+    }
+    if (!clean() || q.cell_path && rowsTotal > 0 && colsTotal > 0 && !cube.FCellEls?.[0]?.length) return null;
     const address = resolve();
     return address.refusal ? address : { cell: address };
   }
@@ -113,13 +123,17 @@ export async function detailRecordsSurface(ctx, resolveCell, normalize, readPage
   if (step === 'mode_ready') return clean() && panelMode === arg && !detail.FDetailingTypeDirty;
   if (step === 'selection_state') {
     if (!clean() || arg && !sameCell(selectedCell, arg.cell)) return null;
-    if (selectedCell && mode && enabled && (detail.FCoordsDirty || !sameCell(cell, selectedCell))) return null;
+    if (selectedCell && mode && enabled && (detail.FCoordsDirty || !sameSlice)) return null;
     if (!selectedCell || !enabled || !mode) return { cell: selectedCell, record_index: null, page: null };
   }
   if (step === 'select_cell' || step === 'restore_cell') {
     if (!clean()) return null;
+    if (step === 'select_cell' && (!enabled || !mode)) return null;
+    if (!element(arg) && (q.cell || step === 'restore_cell') && !await revealAddress(arg, step === 'restore_cell')) {
+      return clean() ? { refusal: 'CUBE_CELL_NOT_FOUND' } : null;
+    }
+    if (!clean()) return null;
     if (step === 'select_cell') {
-      if (!enabled || !mode) return null;
       const target = resolve();
       if (target.refusal) return target;
       if (!sameCell(target, arg)) return null;
@@ -132,13 +146,15 @@ export async function detailRecordsSurface(ctx, resolveCell, normalize, readPage
   }
   if ((step === 'detail_ready' || step === 'snapshot') && clean()) {
     if (enabled === false) return { enabled, mode: null, cell: null };
-    if (enabled && !cell && end(root, 'pnlDetailing;StubView;lblStubView'))
+    if (enabled && !arg && !cell && end(root, 'pnlDetailing;StubView;lblStubView'))
       return q.action === 'read' || q.action === 'configure' && !Object.keys(flagNames()).some(k => k in q) && !q.display_mode
         ? { enabled, mode, cell, flags: {}, rows_total: 0, rows_truncated: false } : cellRequired;
   }
   if (!enabled) return step === 'detail_ready' ? disabled : null;
+  const applied = manager?.AppliedState ?? manager?.FAppliedState;
   if (!scope || !toolbar || browse?.FStatus !== 4 || detail.FCoordsDirty || detail.FShowDirty || detail.FDetailingTypeDirty
-    || (form && manager.FAppliedState && manager.FAppliedState.Status !== 4) || manager.FDisposed) return null;
+    || (form && applied && applied.Status !== 4) || manager.FDisposed
+    || (Number.isSafeInteger(detail.FVersion) && applied?.Version !== detail.FVersion)) return null;
   const flagIds = flagNames();
   const flags = Object.fromEntries(Object.entries(flagIds).map(([key, id]) => [key, cmp(toolbar, id)?.pressed]));
   const grid = cmp(scope, form ? 'grdDataDetail' : 'grdData');
@@ -281,8 +297,7 @@ export async function detailRecordsSurface(ctx, resolveCell, normalize, readPage
   if (step === 'export_state') return cell && (!arg || sameCell(cell, arg)) ? { enabled, mode, cell } : null;
   if (!page || !grid) return null;
   if (step === 'detail_ready' || step === 'snapshot') {
-    if (!cell || arg && (!sameCell(cell, arg) || !selected(element(arg))
-      || cube.FSelection && (cube.FSelection.x !== arg.col_index || cube.FSelection.y !== arg.row_index))) return null;
+    if (!cell || arg && (!sameCell(cell, arg) || !selected(element(arg)))) return null;
     if (step === 'detail_ready' && arg?.restoring) return clean();
     if (Object.values(flags).some(value => typeof value !== 'boolean')) return null;
     if (form && (q.page || q.row_offset !== undefined || q.wrap_headers !== undefined) || !form && q.display_mode)

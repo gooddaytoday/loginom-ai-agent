@@ -36,17 +36,21 @@ test('Cube detail addresses a unique subtotal by exact header identity and disti
     { refusal: 'CUBE_CELL_NOT_FOUND' });
 });
 
-test('Cube detail matches a merged dimension and fact with the native aggregation type', async () => {
+test('Cube detail matches a merged dimension and both native displays of a fact', async () => {
   const { resolveCubeDetailCell } = await import('../lib/studio-ops/visualizer-cube-detail-stats.mjs');
   const grid = {
-    FRowHeadersRaw: [[{ Caption: 'A', Level: 0, CaseNode: { CaseName: 'Amount', Type: 0, DisplayFunctionType: 1 } }]],
+    FRowHeadersRaw: [0, 1].map(Type => [
+      { Caption: 'A', Level: 0, CaseNode: { CaseName: 'Amount', Type, DisplayFunctionType: 1 } },
+    ]),
     FColHeadersRaw: [[{ Caption: 'Total', Level: 0, Total: true }]],
-    FCellEls: [[{}]],
+    FCellEls: [[{}], [{}]],
   };
-  const cell_path = { row_path: ['A'], col_path: ['Total'], fact: 'Amount', agg: 0, display: 1 };
-  assert.deepEqual(resolveCubeDetailCell(grid, { cell_path }, normalizeCubeHeaderId), { row_index: 0, col_index: 0 });
-  assert.deepEqual(resolveCubeDetailCell(grid, { cell_path: { ...cell_path, agg: 1 } }, normalizeCubeHeaderId),
-    { refusal: 'CUBE_CELL_NOT_FOUND' });
+  const cell_path = { row_path: ['A'], col_path: ['Total'], fact: 'Amount', agg: 1 };
+  for (const display of [0, 1]) {
+    assert.deepEqual(resolveCubeDetailCell(grid, { cell_path: { ...cell_path, display } }, normalizeCubeHeaderId),
+      { row_index: display, col_index: 0 });
+  }
+  assert.deepEqual(resolveCubeDetailCell(grid, { cell_path }, normalizeCubeHeaderId), { refusal: 'CUBE_CELL_AMBIGUOUS' });
 });
 
 test('Detail row count keeps zero distinct from a missing or inconsistent Studio result', async () => {
@@ -472,6 +476,27 @@ test('the typed operation waits for the selected statistics and reads native val
       }
     });
   }
+  await t.test('scrolls to an off-screen statistics cell before clicking', async () => {
+    const original = grid.FCellEls;
+    grid.FromRow = 0;
+    grid.FCellEls = [[null]];
+    const moves = [];
+    grid.ScrollToCell = (col, row) => {
+      moves.push([col, row]);
+      grid.FromRow = row;
+      grid.FCellEls = original;
+    };
+    try {
+      const result = await runtime.runStudioOp(op, { ...readRequest, cell: coordinates, operation_id: 'scroll-stats' });
+      assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+      assert.deepEqual(result.output.cell, coordinates);
+      assert.deepEqual(moves, [[1, 1]]);
+    } finally {
+      delete grid.ScrollToCell;
+      grid.FromRow = 1;
+      grid.FCellEls = original;
+    }
+  });
   const cell_path = { row_path: ['South'], col_path: ['Amount'] };
   for (const viewportHeaders of [false, true]) {
     if (viewportHeaders) {
@@ -490,6 +515,76 @@ test('the typed operation waits for the selected statistics and reads native val
     }
     assert.equal(cellClicks, before + 2);
   }
+  await t.test('reads statistics for the horizontal share by full path and coordinates', async t => {
+    const pivot = { ...grid };
+    const originalCoords = det.FCoords;
+    const originalStatus = det.FVersion;
+    const total = base.FPivotDataSource;
+    const share = cell;
+    const sum = controls[1];
+    const originalClick = click.get(share);
+    const originalSumClick = click.get(sum);
+    Object.assign(grid, {
+      FromRow: 0, FromCol: 0, FCellEls: [[sum, share]],
+      FRowHeadersRaw: [[{ Caption: 'North', Level: 0 }, { Caption: 'A', Level: 1 }]],
+      FColHeadersRaw: ['Значение', '% по горизонтали'].map((Caption, Type) => [
+        { Caption: 'Amount', Level: -1 }, { Caption: 'Сумма', Level: -2 },
+        { Caption, Level: -3, CaseNode: { CaseName: 'Amount', DisplayFunctionType: 0, Type } },
+      ]),
+      GetSelectionPos: ({ x, y, SubFunctionIdx }) => ({ ColIdx: x * 2 + SubFunctionIdx, RowIdx: y }),
+    });
+    base.FPivotDataSource = { RowHeaderStore: { ItemsCount: 1 }, ColHeaderStore: { ItemsCount: 2 } };
+    const intersection = { x: 0, y: 0, SubFunctionIdx: 0 };
+    const previous = manager.FAppliedState;
+    const previousCount = st.FRowCount;
+    const previousLabel = label.textContent;
+    const previousStore = st.FStatisticsStore;
+    try {
+      for (const [display, element] of [sum, share].entries()) click.set(element, () => {
+        grid.FSelection = { ...intersection, SubFunctionIdx: display };
+        grid.FSelectedEl = element;
+        det.FCoords = intersection;
+        det.FVersion = 2;
+        manager.FState = manager.FAppliedState = { Status: 4, Version: 2 };
+        st.FRowCount = 1;
+        label.textContent = 'Кол-во строк данных: 1';
+        st.FStatisticsStore = makeStore([{ data: { Name: 'Amount', HasSimpleStatistics: true, Min: 12, Mean: 12 } }]);
+      });
+      const path = { row_path: ['North', 'A'], col_path: ['Amount', 'Сумма'], fact: 'Amount', agg: 0 };
+      for (const [id, display, address] of [
+        ['sum', 0, { cell_path: { ...path, display: 0 } }],
+        ['full-share', 1, { cell_path: { ...path, col_path: [...path.col_path, '% по горизонтали'], display: 1 } }],
+        ['coordinates-share', 1, { cell: { row_index: 0, col_index: 1 } }],
+      ]) {
+        await t.test(id, async () => {
+          controller.Node.data.node = viewsNode;
+          controller.FController = viewsModel;
+          const result = await runtime.runStudioOp(op, { ...readRequest, ...address, operation_id: id });
+          assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+          assert.deepEqual(result.output.cell, { row_index: 0, col_index: display });
+          assert.equal(result.output.row_count, 1);
+          assert.equal(result.output.field_stats[0].values.Min, 12);
+        });
+      }
+    } finally {
+      delete grid.GetSelectionPos;
+      delete grid.FSelection;
+      delete grid.FSelectedEl;
+      Object.assign(grid, pivot);
+      controller.Node.data.node = viewsNode;
+      controller.FController = viewsModel;
+      delete det.FVersion;
+      if (originalStatus !== undefined) det.FVersion = originalStatus;
+      det.FCoords = originalCoords;
+      base.FPivotDataSource = total;
+      manager.FState = manager.FAppliedState = previous;
+      st.FRowCount = previousCount;
+      label.textContent = previousLabel;
+      st.FStatisticsStore = previousStore;
+      click.set(share, originalClick);
+      click.set(sum, originalSumClick);
+    }
+  });
   const expectRefusal = async (overrides, code) => {
     const refused = await runtime.runStudioOp(op, { ...request, ...overrides });
     assert.equal(refused.status, 'NOT_APPLIED', JSON.stringify(refused));

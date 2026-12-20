@@ -758,6 +758,25 @@ async function filterCube({
   } };
 }
 
+test('mask preview returns up to 100 typed checked members and leaves the active filter intact', async () => {
+  const values = [null, ...Array.from({ length: 101 }, (_, index) => index)];
+  const names = values.map(value => value === null ? '<null>' : String(value));
+  const ui = await filterCube({ names, values, dataType: 1 });
+  await ui.run({ action: 'dimension_values', dimension: 'Region', set_values: [0] });
+  const result = await ui.run({ action: 'dimension_mask', dimension: 'Region', pattern: 'absent',
+    condition: 'not_equals', mask_action: 'check', apply: false });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.deepEqual(result.output.mask, {
+    applied: false, checked_count: 102, total: 102, checked_items_truncated: true,
+    checked_items: values.slice(0, 100).map((value, index) => ({
+      index, label: names[index], value, is_null: value === null,
+    })),
+  });
+  const read = await ui.run({ action: 'read', dimension: 'Region' });
+  assert.equal(read.status, 'SUCCEEDED', JSON.stringify(read.error));
+  assert.deepEqual(read.output.values.items.filter(item => item.checked).map(item => item.value), [0]);
+});
+
 test('mask preview and application use the native 8×4 relation and action enums', async () => {
   const ui = await filterCube();
   const conditions = [

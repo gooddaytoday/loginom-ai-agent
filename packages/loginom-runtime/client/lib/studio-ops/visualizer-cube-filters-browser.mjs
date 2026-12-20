@@ -280,7 +280,16 @@ export async function cubeFiltersSurface(
     const after = state();
     const changed = ctrl.FChangedCount > 0 || Object.keys(before).some(key => before[key] !== after[key]);
     const items = verifiedItems ?? (masked || (changed && targetType === 0) ? (await readMembers()).items : []);
-    const preview = masked ? { checked_count: items.filter(item => item.checked).length, total: items.length } : null;
+    let preview = null;
+    if (masked) {
+      const checked = items.filter(item => item.checked);
+      preview = { checked_count: checked.length, total: items.length };
+      if (q.apply === false) {
+        preview.checked_items = checked.slice(0, settings.maskPreviewLimit).map(({ index, label, value }) =>
+          ({ index, label, value, is_null: value === null }));
+        preview.checked_items_truncated = checked.length > preview.checked_items.length;
+      }
+    }
     if (changed && q.apply !== false) prep().cubeFilterEdit = {
       operation: task.operationId, proof: { ...after, marks: targetType === 0 ? marks(items) : null },
     };

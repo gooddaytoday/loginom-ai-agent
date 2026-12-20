@@ -5,8 +5,9 @@ import {
   CUBE_COMMON_REFUSALS, CUBE_IDENTITY_SCHEMA, CUBE_VIEW_GUID_SCHEMA, boundCubeReceipt,
   createCubeSurface, openCubeCard, selectCubeCard,
 } from './visualizer-cube-common.mjs';
-import { normalizeCubeHeaderId } from './visualizer-cube-layout-helpers.mjs';
+import { normalizeCubeHeaderId, revealCubeCell } from './visualizer-cube-layout-helpers.mjs';
 import { cubeDetailStatsSurface } from './visualizer-cube-detail-stats-browser.mjs';
+import { cubeSelectionAddress, resolveDetailCell } from './visualizer-cube-detail-records-helpers.mjs';
 import { USER_PREVIEW_WIRE_BUDGET } from '../user-preview-budget.mjs';
 
 const key = 'visualizer.cube_detail_stats';
@@ -80,46 +81,7 @@ const output = studioObjectSchema({
   ...Object.keys(settings), 'splitter_height', 'field_stats', 'field_stats_truncated',
   'warnings', 'returned_to_scenario', 'package_saved']);
 
-// Serialized with the Cube surface. Match captions and normalized header IDs literally.
-export function resolveCubeDetailCell(grid, request, normalizeHeaderId, totals) {
-  const fromRow = grid.FromRow ?? 0, fromCol = grid.FromCol ?? 0;
-  const cells = grid.FCellEls;
-  const available = (row, col) => Boolean(cells?.[row - fromRow]?.[col - fromCol]);
-  if (request.cell) {
-    const { row_index, col_index } = request.cell;
-    return available(row_index, col_index) ? { row_index, col_index } : { refusal: 'CUBE_CELL_NOT_FOUND' };
-  }
-
-  const path = request.cell_path;
-  const matches = (headers, wanted) => {
-    const parts = headers.filter(part => part.Level >= 0 || (!part.CaseNode && (part.Caption || part.Total)));
-    return parts.length === wanted.length && parts.every((part, index) =>
-      part.Caption === wanted[index] || String(normalizeHeaderId(part.HeaderID) ?? '') === wanted[index]);
-  };
-  const intersect = (headers, wanted, from, visible, storeCount = 0) => {
-    // Raw headers may cover the whole axis or just the current viewport.
-    const start = storeCount <= headers.length && headers.length >= from + visible ? 0 : from;
-    return headers.flatMap((parts, index) => matches(parts, wanted) ? [{ parts, index: start + index }] : []);
-  };
-  const rows = intersect(grid.FRowHeadersRaw ?? [], path.row_path, fromRow, cells?.length ?? 0, totals?.rows);
-  const columns = intersect(grid.FColHeadersRaw ?? [], path.col_path, fromCol,
-    cells?.[0]?.length ?? grid.FColumnWidths?.length ?? 0, totals?.cols);
-  const filterFact = path.fact !== undefined || path.agg !== undefined || path.display !== undefined;
-  const matchesFact = ({ CaseNode: fact }) => fact
-    && (path.fact === undefined || fact.CaseName === path.fact)
-    && (path.agg === undefined || (fact.FunctionType ?? fact.Type) === path.agg)
-    && (path.display === undefined || fact.DisplayFunctionType === path.display);
-  let result;
-  for (const row of rows) {
-    for (const col of columns) {
-      if (!available(row.index, col.index)) continue;
-      if (filterFact && !row.parts.some(matchesFact) && !col.parts.some(matchesFact)) continue;
-      if (result) return { refusal: 'CUBE_CELL_AMBIGUOUS' };
-      result = { row_index: row.index, col_index: col.index };
-    }
-  }
-  return result ?? { refusal: 'CUBE_CELL_NOT_FOUND' };
-}
+export { resolveDetailCell as resolveCubeDetailCell };
 
 export function readCubeDetailRowCount(label, modelCount) {
   const match = /^Кол-во строк данных:\s*(\d+|\d{1,3}(?:[ \u00a0\u202f]\d{3})+)$/u.exec(label.trim());
@@ -130,7 +92,7 @@ export function readCubeDetailRowCount(label, modelCount) {
 }
 
 const surface = `(rt,state) => (${createCubeSurface})(rt,state,ctx =>
-  (${cubeDetailStatsSurface})(ctx,${resolveCubeDetailCell},${normalizeCubeHeaderId},${readCubeDetailRowCount}))`;
+  (${cubeDetailStatsSurface})(ctx,${resolveDetailCell},${normalizeCubeHeaderId},${readCubeDetailRowCount},${revealCubeCell},${cubeSelectionAddress}))`;
 const extras = [surface, openCubeCard, selectCubeCard, makeStudioReceipt, boundCubeReceipt,
   trimDetailStats, USER_PREVIEW_WIRE_BUDGET];
 

@@ -30,6 +30,64 @@ test('reads a native page of 50,000 rows and distinguishes a NULL record from an
   assert.deepEqual(empty.rows, []);
 });
 
+test('finds both displays of the same fact by cell_path', async () => {
+  const f = fixture();
+  for (const display of [0, 1]) {
+    const output = await f.success({ action: 'read', cell_path: {
+      row_path: ['duplicate'], col_path: ['Total'], fact: 'Amount', agg: 1, display,
+    } });
+    assert.deepEqual(output.cell, { row_index: display, col_index: 0 });
+  }
+});
+
+for (const byPath of [true, false]) {
+  test('reads the horizontal share in Table by ' + (byPath ? 'path' : 'coordinates'), async () => {
+    const f = fixture(1, undefined, true, { horizontalShare: true });
+    const sum = await f.success({ action: 'read', cell_path: {
+      row_path: ['North', 'A'], col_path: ['Amount', 'Сумма'], fact: 'Amount', agg: 0, display: 0,
+    } });
+    assert.deepEqual(sum.cell, { row_index: 0, col_index: 0 });
+    const address = byPath ? { cell_path: {
+      row_path: ['North', 'A'], col_path: ['Amount', 'Сумма'], fact: 'Amount', agg: 0, display: 1,
+    } } : { cell: { row_index: 0, col_index: 1 } };
+    const share = await f.success({ action: 'read', ...address });
+    assert.deepEqual(share.cell, { row_index: 0, col_index: 1 });
+    assert.deepEqual(share.rows, [['North', 'A', '12', '07.02.2025']]);
+    const full = await f.success({ action: 'read', cell_path: {
+      row_path: ['North', 'A'], col_path: ['Amount', 'Сумма', '% по горизонтали'], fact: 'Amount', agg: 0, display: 1,
+    } });
+    assert.deepEqual(full.cell, share.cell);
+    assert.deepEqual(full.rows, share.rows);
+    assert.deepEqual(f.gestures().filter(id => id.startsWith('pivot_')), ['pivot_0_1']);
+    await f.refuse({ action: 'read', cell_path: {
+      row_path: ['North', 'A'], col_path: ['Amount', 'Сумма', 'Несуществующее'], fact: 'Amount', agg: 0, display: 1,
+    } }, 'CUBE_CELL_NOT_FOUND');
+  });
+}
+
+test('refuses detail actions without enabling a disabled panel implicitly', async t => {
+  const artifacts = await mkdtemp(join(tmpdir(), 'cube-detail-'));
+  t.after(() => rm(artifacts, { recursive: true, force: true }));
+  const f = fixture(4, artifacts);
+  await f.success({ action: 'configure', enabled: false });
+  const before = f.gestures();
+  for (const action of [{ action: 'sort', clear: true }, { action: 'format', columns: [{ column: 'Group', visible: false }] }, { action: 'format' },
+    { action: 'search', query: 'A' }, { action: 'navigate', step: 'first' }, { action: 'export', format: 'html' }]) {
+    await f.refuse(action, 'CUBE_DETAIL_DISABLED');
+  }
+  assert.deepEqual(f.gestures(), before);
+});
+
+test('scrolls through the Studio pivot scroller to detail R146 and refuses row 800', async () => {
+  const f = fixture(4, undefined, true, { offscreen: true });
+  const cell = { row_index: 145, col_index: 0 };
+  const result = await f.success({ action: 'read', cell });
+  assert.deepEqual(result.cell, cell);
+  assert.deepEqual(result.rows, [['1460', 'R146']]);
+  await f.refuse({ action: 'read', cell: { row_index: 800, col_index: 0 } }, 'CUBE_CELL_NOT_FOUND');
+  assert.deepEqual(f.gestures().filter(id => id.startsWith('pivot_')), ['pivot_145_0']);
+});
+
 test('waits for the nonempty Cube grid to render before reading a target cell', async () => {
   const f = fixture(4, undefined, true, { fromScenario: true, delayGridRender: true });
   const cell = { row_index: 1, col_index: 0 };
@@ -341,7 +399,7 @@ const workbook = new URL('../../../../docs/node-development/nodes/imports-excel/
 function fixture(total = 50_001, artifacts, nativeExportIds = true,
   { disconnect = false, expectNativeGoto = false, oversized = false, loseFirstFindClick = false,
     delaySearchColumn = false, searchStartedWith, fromScenario = false,
-    formFormatFixture = false, formFormatDisabled = false, delayGridRender = false } = {}) {
+    formFormatFixture = false, formFormatDisabled = false, delayGridRender = false, offscreen = false, horizontalShare = false } = {}) {
   const f = createStudioFixture();
   const { globals, document, addElement, components, controller, workflow, workspaceContext, makeStore } = f;
   const { metadata } = workspaceContext.studioWorkspace;
@@ -370,20 +428,60 @@ function fixture(total = 50_001, artifacts, nativeExportIds = true,
   };
   const detail = { FDetailingType: 0, FViewManagers: [] };
   const pivot = {
-    FRowHeadersRaw: [[{ Caption: 'duplicate', Level: 0, HeaderID: { DW0: 1, DW1: 2, DW2: 3, DW3: 4 } }],
-      [{ Caption: 'duplicate', Level: 0 }]],
+    FRowHeadersRaw: [[{ Caption: 'duplicate', Level: 0, HeaderID: { DW0: 1, DW1: 2, DW2: 3, DW3: 4 },
+      CaseNode: { CaseName: 'Amount', DisplayFunctionType: 1, Type: 0 } }],
+      [{ Caption: 'duplicate', Level: 0, CaseNode: { CaseName: 'Amount', DisplayFunctionType: 1, Type: 1 } }]],
     FColHeadersRaw: [[{ Caption: 'Total', Level: 0, Total: true }], [{ Caption: 'West', Level: 0 }]],
   };
+  if (horizontalShare) {
+    pivot.FRowHeadersRaw = [['North', 'A'], ['South', 'A']].map(parts =>
+      parts.map((Caption, Level) => ({ Caption, Level })));
+    pivot.FColHeadersRaw = ['Значение', '% по горизонтали'].map((Caption, Type) => [
+      { Caption: 'Amount', Level: -1 }, { Caption: 'Сумма', Level: -2 },
+      { Caption, Level: -3, CaseNode: { CaseName: 'Amount', DisplayFunctionType: 0, Type } },
+    ]);
+    pivot.GetSelectionPos = ({ x, y, SubFunctionIdx }) => ({ ColIdx: x * 2 + SubFunctionIdx, RowIdx: y });
+    detail.FVersion = 2;
+  }
+  const browseVersion = { Version: 2, Status: 4 };
+  let staleBrowse = false;
   let position = 0, pageIndex = 0, count = total, loads = 0;
-  const cells = [0, 1].map(row => [0, 1].map(col => control(root, 'pivot_' + row + '_' + col, {}, () => {
-    pivot.FSelectedEl = pivot.FCellEls[row][col];
+  const pane = offscreen ? addElement(root, 'div', { tid: cubeTid + ';cmpPivotGrid' }) : root;
+  const inner = offscreen ? addElement(pane, 'div', { className: 'bg-viewers-cube-pivot-cells' }) : root;
+  const cells = Array.from({ length: offscreen ? 161 : 2 }, (_, row) =>
+    (offscreen ? [0] : [0, 1]).map(col => control(inner, 'pivot_' + row + '_' + col, {}, () => {
+    pivot.FSelectedEl = pivot.FCellEls[row - (pivot.FromRow ?? 0)][col];
+    if (horizontalShare) {
+      pivot.FSelection = { x: 0, y: row, SubFunctionIdx: col };
+      // The detail slice keeps the previous display when the caseless coordinates agree.
+      staleBrowse = true;
+      return;
+    }
     detail.FCoords = pivot.FSelection = { x: col, y: row };
-    count = col ? 0 : total;
+    count = offscreen ? 1 : col ? 0 : total;
     pageIndex = position = 0;
     loads++;
   }).el.dom));
-  pivot.FCellEls = cells;
+  pivot.FCellEls = offscreen ? cells.slice(0, 28) : cells;
+  if (offscreen) {
+    const scroller = addElement(pane, 'div', { className: 'bg-viewers-cube-pivot-cells-scroller' });
+    Object.assign(scroller, { scrollTop: 0, clientHeight: 700, scrollHeight: 4179 });
+    Object.assign(inner, { scrollTop: 0, clientHeight: 700, scrollHeight: 722, dispatchEvent() {} });
+    scroller.style.overflowY = 'auto';
+    inner.style.overflowY = 'hidden';
+    const style = globals.getComputedStyle;
+    globals.getComputedStyle = el => ({ ...style(el), overflowY: el.style.overflowY });
+    globals.Event = Event;
+    let render;
+    globals.setTimeout = callback => { render?.(); render = undefined; callback(); };
+    pivot.SetScrollPos = () => {};
+    scroller.dispatchEvent = () => {
+      pivot.FromRow = Math.round(scroller.scrollTop * 133 / 3479);
+      render = () => { pivot.FCellEls = cells.slice(pivot.FromRow, pivot.FromRow + 28); };
+    };
+  }
   detail.FCoords = pivot.FSelection = { x: 0, y: 0 };
+  if (horizontalShare) detail.FCoords.SubFunctionIdx = 0;
   pivot.FSelectedEl = pivot.FCellEls[0][0];
   const enable = control(root, 'btnDetailing', { pressed: true }, () => { enable.pressed = !enable.pressed; });
   const type = control(root, 'btnDetailingType', {}, () => { type.menu.el.dom.style.display = 'block'; });
@@ -398,6 +496,13 @@ function fixture(total = 50_001, artifacts, nativeExportIds = true,
   type.menu.hide();
   const columns = [{ Name: 'Amount', DisplayName: 'Сумма', InGrid: true, InDetail: true, Index: 0, DataType: 3 },
     { Name: 'Group', DisplayName: 'Группа', InGrid: !formFormatFixture, InDetail: true, Index: 1, DataType: 5 }];
+  if (horizontalShare) {
+    columns[0].Index = 2;
+    columns.push(
+      { Name: 'Region', DisplayName: 'Регион', InGrid: true, Index: 0, DataType: 5 },
+      { Name: 'Day', DisplayName: 'Дата', InGrid: true, Index: 3, DataType: 2 },
+    );
+  }
   const columnStore = makeStore(columns.map(data => ({ data })));
   const localStore = records => ({
     ...makeStore(records), getRange: () => [...records], indexOf: row => records.indexOf(row),
@@ -412,6 +517,14 @@ function fixture(total = 50_001, artifacts, nativeExportIds = true,
     get totalCount() { return Math.min(50_000, Math.max(0, count - pageIndex * 50_000)); },
     getAt(i) {
       if (i < 0 || i >= this.totalCount) return null;
+      if (horizontalShare) return { data: {
+        $RowIndex: i, Amount: { ValueText: staleBrowse ? '99' : '12' }, Group: { ValueText: 'A' },
+        Region: { ValueText: 'North' }, Day: { ValueText: '07.02.2025' },
+      } };
+      if (offscreen) {
+        const row = detail.FCoords.y + 1;
+        return { data: { $RowIndex: i, Amount: { ValueText: String(row * 10) }, Group: { ValueText: 'R' + row } } };
+      }
       const index = i + pageIndex * 50_000;
       return { data: { $RowIndex: index, Amount: index ? { ValueText: String(index + 1) } : { HorizontalAlignment: 2, Style: 2 },
         Group: { ValueText: 'A' } } };
@@ -480,7 +593,12 @@ function fixture(total = 50_001, artifacts, nativeExportIds = true,
           position = move();
         });
     } else {
-      detail.FViewManagers.push({ FController: browse });
+      detail.FViewManagers.push({
+        FController: browse,
+        get FAppliedState() {
+          if (horizontalShare) return staleBrowse ? { ...browseVersion, Version: 1 } : browseVersion;
+        },
+      });
       addSort(toolbar, browse);
       addFormat(toolbar);
       addSearch(toolbar, rootView, browse);
@@ -663,7 +781,7 @@ function fixture(total = 50_001, artifacts, nativeExportIds = true,
   class ViewsForm {}
   const view = Object.assign(new CubeView(), { FStatus: 4, FView: { el: { dom: root } },
     FPivotGrid: pivot, FDetailingController: detail,
-    FPivotDataSource: { RowHeaderStore: { ItemsCount: 2 }, ColHeaderStore: { ItemsCount: 2 } } });
+    FPivotDataSource: { RowHeaderStore: { ItemsCount: cells.length }, ColHeaderStore: { ItemsCount: cells[0].length } } });
   const active = { ParentNode: workflow, FGuid: node.FGuid, FModelNode: node.data };
   const viewsModel = Object.assign(new ViewsForm(), {
     FView: { el: { dom: views } }, FModelNode: node.data, FActiveViewGuid: guid,
@@ -717,6 +835,10 @@ function fixture(total = 50_001, artifacts, nativeExportIds = true,
       return structuredClone(await runInNewContext(source, globals));
     },
     waitForTimeout(ms) {
+      if (horizontalShare && staleBrowse && stage === 'detail_ready') {
+        staleBrowse = false;
+        return;
+      }
       if (stage === 'resolve_cell' && delayGridRender && !pivot.FCellEls.length) {
         pivot.FCellEls = cells;
         return;
