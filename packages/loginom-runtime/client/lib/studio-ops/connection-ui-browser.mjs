@@ -129,10 +129,14 @@ export async function runConnectionUi(page, task, runtime, poll, _evaluate, bind
         await button('btnShowVendors', { edit: true });
       }
       if (args.group_by !== undefined) {
-        const { group_by } = await until('inventory');
+        let { group_by } = await until('inventory');
         if (group_by !== args.group_by && group_by !== 'none') {
           await button('btnGroupConnections', { edit: true });
-          await until('verifyGrouping', 'none');
+          if (group_by === 'label') group_by = await until('afterLabelGrouping', args.group_by);
+          else {
+            await until('verifyGrouping', 'none');
+            group_by = 'none';
+          }
         }
         if (group_by !== args.group_by && args.group_by === 'group') {
           await button('btnGroupConnections', { edit: true });
@@ -714,7 +718,7 @@ export function bindConnectionUi(task, runtime, guid, sensitive, fields, safePro
     const modal = where === 'list' && renameArmed
       && (box !== renameArmed.box || box?.cfg !== renameArmed.cfg || !renameArmed.visible)
       && msgTitle === 'Переименование подключения' && msgText === 'Метка:'
-      && /^msgbox(?:-\d+)?$/.test(tid(boxRoot) ?? '') && ui.native(boxRoot) === box && ui.visible(boxRoot) ? boxRoot : null;
+      && ui.native(boxRoot) === box && ui.visible(boxRoot) ? boxRoot : null;
     if (modal) {
       ui.need(!renameOwner || renameOwner.cfg === box.cfg && renameOwner.box === box && renameOwner.root === modal,
         'Rename dialog was replaced');
@@ -751,16 +755,20 @@ export function bindConnectionUi(task, runtime, guid, sensitive, fields, safePro
       if (value === 'search' || value === 'filter') armed = value;
       return true;
     }
+    const messageControl = (dialog, name) => {
+      const pattern = new RegExp('^msgbox(?:-\\d+)?;' + name + '$');
+      return ui.one(ui.all('[data-tid]', dialog).filter(el => pattern.test(tid(el))));
+    };
     const messageButton = (dialog, name) => {
       const el = (box?.getButton?.(name) ?? box?.msgButtons?.[name])?.el?.dom
-        ?? ending(dialog, ';tlb;' + name);
+        ?? messageControl(dialog, 'tlb;' + name);
       return el && dialog.contains(el) ? selector(el) : null;
     };
     if (command === 'closeConfirm') {
       if (!closeRequest || closeRequest !== wizardRoot
         || overlay.dialogs.length !== 1 || overlay.menus.length) return null;
       const [dialog] = overlay.dialogs;
-      if (dialog !== boxRoot || ui.native(dialog) !== box || !/^msgbox(?:-\d+)?$/.test(tid(dialog) ?? '')
+      if (dialog !== boxRoot || ui.native(dialog) !== box
         || !String(msgText ?? ui.text(dialog)).includes('Вы действительно хотите закрыть мастер настройки?')) return null;
       const verified = ui.classifyOverlays({ prep, ownedWizard: wizardRoot, expectedModal: dialog });
       if (verified.foreignDialogs.length || verified.blockingMasks.some(mask => !isOwnedMask(mask))) return null;
@@ -791,7 +799,7 @@ export function bindConnectionUi(task, runtime, guid, sensitive, fields, safePro
     if (['renameField', 'renameApply', 'renameCancel'].includes(command)) {
       if (!modal || overlay.foreignDialogs.length || overlay.menus.length || blocks.length) return null;
       if (command === 'renameCancel') return messageButton(modal, 'cancel') ?? messageButton(modal, 'no');
-      const field = box.textField?.inputEl?.dom ?? ending(modal, ';cnt;cnt;txt');
+      const field = box.textField?.inputEl?.dom ?? messageControl(modal, 'cnt;cnt;txt');
       const input = ui.native(field)?.inputEl?.dom ?? field?.querySelector?.('input') ?? field;
       if (!input || !modal.contains(input)) return null;
       if (command === 'renameField') return selector(input);
@@ -1107,6 +1115,16 @@ export function bindConnectionUi(task, runtime, guid, sensitive, fields, safePro
     }
     if (command === 'viewMode') return viewState(view, list, store).view_mode === value;
     if (command === 'verifyGrouping') return viewState(view, list, store).group_by === value;
+    if (command === 'afterLabelGrouping') {
+      if (store.getGrouper?.()?.getProperty?.() === fields.label) {
+        list.isGrouping = value === 'group';
+        if (list.isGrouping) store.group(fields.group);
+        else store.clearGrouping();
+        return null;
+      }
+      const { group_by } = viewState(view, list, store);
+      return group_by === 'none' || group_by === value ? group_by : null;
+    }
     if (command === 'openSortMenu') {
       if (!sortButton?.showMenu || sortButton.disabled) return null;
       sortMenuButton = sortButton;
@@ -1193,6 +1211,15 @@ export function bindConnectionUi(task, runtime, guid, sensitive, fields, safePro
       if (!exposure) return true;
       if (exposure.store !== store) return null;
       const { group, filters, visible } = exposure;
+      if (group) {
+        const currentGroup = state.groups.find(item => item.key === group.key);
+        if (!currentGroup?.collapsed) {
+          currentGroup?.feature?.collapse?.(group.key);
+          return null;
+        }
+        // Confirm the group before a restored filter can hide it.
+        exposure.group = null;
+      }
       let restored = true;
       for (const filter of filters) {
         try {
@@ -1201,17 +1228,16 @@ export function bindConnectionUi(task, runtime, guid, sensitive, fields, safePro
           restored = false;
         }
       }
-      const currentGroup = group && state.groups.find(item => item.key === group.key);
-      if (currentGroup && !currentGroup.collapsed) currentGroup.feature?.collapse?.(group.key);
       const originalRows = rows => creation ? rows.filter(id => id !== targetId) : rows;
       if (!restored || filters.some(filter => !(store.getFilters?.()?.items ?? []).includes(filter) || filter.getDisabled?.() !== false)
-        || (group && !currentGroup?.collapsed)
+        || !jsonEqual(originalRows(filtered.map(record => ids.get(record))), originalRows(exposure.filtered))
         || !jsonEqual(originalRows(state.ordered.map(record => ids.get(record))), originalRows(visible))) return null;
       exposure = null;
       return true;
     }
     if (command === 'exposeCard') {
-      exposure ??= { store, filters: [], group: null, visible: state.ordered.map(record => ids.get(record)) };
+      exposure ??= { store, filters: [], group: null,
+        visible: state.ordered.map(record => ids.get(record)), filtered: filtered.map(record => ids.get(record)) };
       if (!filtered.includes(target)) {
         const active = (store.getFilters?.()?.items ?? []).filter(filter => filter.getDisabled?.() === false);
         if (!active.length || exposure.filters.length || active.some(filter => !filter.setDisabled))
@@ -1276,7 +1302,7 @@ export function bindConnectionUi(task, runtime, guid, sensitive, fields, safePro
       const selectedMatch = candidates.includes(record);
       const hiddenMatch = records.length === 0 && candidates.length > 0 && hidden(candidates[0]);
       if (!selectedMatch && !hiddenMatch && candidates.length) return null;
-      const id = ids.get(record);
+      const id = selectedMatch ? ids.get(record) : null;
       return { matched: selectedMatch || hiddenMatch, ...(id ? { selected_connection_id: id } : {}),
         hidden_in_collapsed_group: hiddenMatch || Boolean(record && hidden(record)),
         visible_count: state.output.visible_count,

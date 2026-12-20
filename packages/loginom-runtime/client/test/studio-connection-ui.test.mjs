@@ -110,6 +110,7 @@ function workbenchFixture({ readOnly = false, initial = [], filters = {}, remote
     getSorters: () => ({ items: sorter ? [{ getProperty: () => sorter.property, getDirection: () => sorter.direction }] : [] }),
     getFilters: () => ({ items: Object.values(filters).some(setting => setting.enabled) ? [nativeFilter] : [] }),
     getGrouper: () => grouped && { getProperty: () => grouped },
+    clearGrouping: () => store.group(null),
     getGroups: () => ({ items: [...new Set(getVisible().map(record => record.data[grouped]))].sort().map(key => ({
       getGroupKey: () => key, items: getVisible().filter(record => record.data[grouped] === key),
     })) }),
@@ -135,7 +136,11 @@ function workbenchFixture({ readOnly = false, initial = [], filters = {}, remote
     getColumns: () => [{ dataIndex: 'ConnectionPath' }],
     el: { dom: listBackground }, getView: () => ({ el: { dom: listBackground },
       getNode: record => rowNodes.get(record), getRecord: row => rowRecords.get(row),
-      findFeature: () => ({ isExpanded: key => !collapsed.has(key) }),
+      findFeature: () => ({
+        isExpanded: key => !collapsed.has(key),
+        expand: key => collapsed.delete(key),
+        collapse: key => collapsed.add(key),
+      }),
       getNodes: () => (grouped ? store.getGroups().items.filter(group => !collapsed.has(group.getGroupKey()))
         .flatMap(group => group.items) : getVisible()).map(record => rowNodes.get(record)),
     }),
@@ -165,7 +170,7 @@ function workbenchFixture({ readOnly = false, initial = [], filters = {}, remote
     const box = nativeRename ? { title: 'Переименование подключения', msg: { el: { dom: { textContent: 'Метка:' } } } }
       : { cfg: { title: 'Переименование подключения', message: 'Метка:' } };
     const tid = nativeRename ? 'msgbox-1' : 'msgbox';
-    const release = el(body, tid, 'Метка:', box, 'x-window');
+    const release = el(body, null, 'Метка:', box, 'x-window');
     globals.Ext.Msg = cmp(release);
     if (nativeRename) {
       root.classList.add('bg-mask-message');
@@ -224,7 +229,7 @@ function workbenchFixture({ readOnly = false, initial = [], filters = {}, remote
   control(root, base + ';btnMedium', 'Tiles', () => { cmp(table).pressed = false; });
   toolbar('btnGroupConnections', () => {
     view.ListView.isGrouping = !view.ListView.isGrouping;
-    store.group(view.ListView.isGrouping ? 'Group' : null);
+    if (grouped !== 'Title') store.group(view.ListView.isGrouping ? 'Group' : null);
   });
   toolbar('btnShowVendors', () => { catalog.style.display = catalog.style.display ? '' : 'none'; });
   let sortMenu;
@@ -418,7 +423,10 @@ test('clears all applied filters and searches the restored list without echoing 
   assert.equal(search.output.matched, true);
   assert.equal(search.output.selected_connection_id, id(2));
   assert.equal(search.effect_possible, false);
-  assert.equal((await f.run('search', { scope: 'label', query: 'missing' })).output.matched, false);
+  const miss = await f.run('search', { scope: 'label', query: 'missing' });
+  assert.equal(miss.status, 'SUCCEEDED', JSON.stringify(miss));
+  assert.equal(miss.output.matched, false);
+  assert.equal(Object.hasOwn(miss.output, 'selected_connection_id'), false);
   assert.doesNotMatch(JSON.stringify(f.journal), /Second|missing/);
 });
 
@@ -476,6 +484,22 @@ test('configures table ordering and reports a found card in a collapsed group', 
   assert.partialDeepStrictEqual(ungrouped.output, { view_mode: 'tiles', group_by: 'none', groups: [] });
 });
 
+for (const group_by of ['none', 'group']) {
+  test('exits label grouping for ' + group_by + ' when the toolbar leaves the Title grouper', async () => {
+    const f = workbenchFixture({ initial: [{ title: 'First', group: 'Local' }] });
+    f.view.Store.group('Title');
+    f.view.ListView.isGrouping = true;
+    const before = await f.run('inspect_workbench');
+    assert.equal(before.output.group_by, 'label');
+
+    const result = await f.run('configure_view', { group_by });
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(result.output.group_by, group_by);
+    assert.equal(f.view.Store.getGrouper()?.getProperty(), group_by === 'group' ? 'Group' : undefined);
+    assert.equal(f.view.ListView.isGrouping, group_by === 'group');
+  });
+}
+
 test('reports the hidden first search match when a later match is visible', async () => {
   const f = workbenchFixture({ initial: [{ title: 'Beta archive', group: 'Archive' }, { title: 'Beta live', group: 'Live' }] });
   const grouped = await f.run('configure_view', { group_by: 'group', collapsed_groups: ['Archive'] });
@@ -513,6 +537,25 @@ test('redacts sensitive and unknown inspector numbers and rejects them at the re
   ] } };
   assert.throws(() => op().validateReceipt(prepared, forged), /receipt/);
   assert.ok(result.output.properties.every(row => row.value_redacted && !Object.hasOwn(row, 'value')));
+});
+
+test('restores a collapsed group before reapplying a filter that hides it', async () => {
+  const f = workbenchFixture({ initial: [{ title: 'Shown', group: 'Live' }, { title: 'Hidden', group: 'Archive' }] });
+  const grouped = await f.run('configure_view', { group_by: 'group', collapsed_groups: ['Archive'] });
+  assert.equal(grouped.status, 'SUCCEEDED');
+  const filtered = await f.run('filter', { field: 'label', enabled: true, value: 'Shown' });
+  assert.equal(filtered.status, 'SUCCEEDED');
+
+  const result = await f.run('inspect_properties', { connection_id: id(2) });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(f.inspector(), undefined);
+  const restored = await f.run('inspect_workbench');
+  assert.deepEqual(restored.output.filters, filtered.output.filters);
+  assert.deepEqual(restored.output.visible_connections, filtered.output.visible_connections);
+
+  await f.run('filter', { clear_all: true });
+  const unfiltered = await f.run('configure_view', { group_by: 'group' });
+  assert.deepEqual(unfiltered.output.groups.map(group => [group.label, group.collapsed]), [['Archive', true], ['Live', false]]);
 });
 
 test('does not confirm inspector cleanup when the exposed filter fails to return', async () => {
@@ -554,7 +597,7 @@ test('clears filter text when disabling it and when clearing all filters', async
   }
 });
 
-test('renames a blank card through the owned numbered message box while the parent queue is locked', async () => {
+test('renames a blank card through a numbered message box without a root data-tid while the parent queue is locked', async () => {
   const f = workbenchFixture({ initial: [{}], nativeRename: true });
   f.select([f.records[0]]);
   const result = await f.run('create_blank', { provider_name: provider, label: 'Manual card' }, { cleanup: false });
@@ -565,7 +608,7 @@ test('renames a blank card through the owned numbered message box while the pare
 
 function scenarioFixture({ duplicate = false, derivedPosition, onePage = false, sourceId,
   foreignWizard = false, removeLinkOnReadback = false, derivedSource = id(1), wizardGroup = 'Текущий модуль',
-  nodeMenuTid = 'mn', genericPorts = false, invalidPaletteGuid } = {}) {
+  nodeMenuTid = 'mn', genericPorts = false, invalidPaletteGuid, confirmWizardClose = false } = {}) {
   const f = workbenchFixture();
   const { model, workflow, globals, document, el, cmp, control, navigate } = f;
   const prefix = f.workspaceContext.studioWorkspace.metadata.workflowRef.prefix, body = document.body;
@@ -686,12 +729,18 @@ function scenarioFixture({ duplicate = false, derivedPosition, onePage = false, 
     const { tree } = treeAt(root, tid + ';ReferenceNodeComponentWizard;pnlNodesTree', false, () => {});
     let nextClicked = false;
     const close = () => { root.remove(); navigate(workflow, model); };
-    control(root, tid + ';btnClose', 'Закрыть', close);
+    control(root, tid + ';btnClose', 'Закрыть', () => {
+      if (!confirmWizardClose) return close();
+      const message = 'Вы действительно хотите закрыть мастер настройки?';
+      const dialog = el(body, null, message, { cfg: { message } }, 'x-window');
+      globals.Ext.Msg = cmp(dialog);
+      control(dialog, 'msgbox-1;tlb;yes', 'Да', () => { dialog.remove(); close(); });
+    });
     control(root, tid + ';btnNext', 'Далее', () => {
       assert.equal(tree.getChecked().length, 1);
       nextClicked = true;
       tree.el.dom.remove();
-    }, { disabled: onePage });
+    }, { disabled: onePage || confirmWizardClose });
     control(root, tid + ';btnDone', 'Готово', () => {
       assert.equal(nextClicked, !onePage);
       const [checked] = tree.getChecked();
@@ -699,7 +748,7 @@ function scenarioFixture({ duplicate = false, derivedPosition, onePage = false, 
       refSource = connectionSource(checked.data.node.Guid);
       finished = true;
       close();
-    });
+    }, { disabled: confirmWizardClose });
     if (!foreignWizard) navigate(active, form);
   }
   return { ...f, treeAnimation, currentClosed: () => accordion.collapsed === 'left' && section.collapsed, nodeCount: () => nodes.length };
@@ -755,6 +804,14 @@ test('leaves a reference untouched when a different element covers the node shap
   const result = await f.run('repair_reference', { node_id: id(50), target_connection_id: id(2) });
   assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
   assert.equal(result.effect_possible, false);
+  assert.equal((await f.run('inspect_scenario_connections')).output.references[0].source_connection_id, id(1));
+});
+
+test('confirms closing its reference wizard through a message box without a root data-tid', async () => {
+  const f = scenarioFixture({ duplicate: true, sourceId: id(1), confirmWizardClose: true });
+  const result = await f.run('repair_reference', { node_id: id(50), target_connection_id: id(2) });
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.ok(f.clicks.includes('msgbox-1;tlb;yes'));
   assert.equal((await f.run('inspect_scenario_connections')).output.references[0].source_connection_id, id(1));
 });
 
