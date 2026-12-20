@@ -15,6 +15,7 @@ import {actionReply,createBridge} from '../lib/bridge.mjs';
 import {boundedUserToolReply} from '../lib/user-response-budget.mjs';
 import {compactActionResult} from '../lib/user-results.mjs';
 import {createActionRuntime} from '../lib/executor.mjs';
+import {validateActionParameters} from '../lib/action-catalog.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
 import {closeManagedResources} from '../../src/managed-resources-close.mjs';
 import {createBundledSkillFixture} from './support/bundled-skill-fixture.mjs';
@@ -70,6 +71,23 @@ test('the builtin submodel port applies changes once and reopens for readback', 
   assert.equal(ui.gestures.some(action=>/save/i.test(action)),false);
 });
 
+test('date writes refuse fractional seconds before acting and preserve valid seconds', async () => {
+  const ui = variablePage();
+  const base = {kind:'scenario',change:'upsert',name:'When',type:'datetime'};
+  const date = '2024-02-29T03:04:05';
+  for (const value of [date+'.123','2026-02-31T03:04:05']) {
+    await assert.rejects(runBrowser({...base,value},ui.page),/declared variable type/);
+    await assert.rejects(runBrowser({...base,type:'variant',value:{type:'datetime',value}},ui.page),/declared variable type/);
+  }
+  assert.deepEqual(ui.gestures,[]);
+  for (const value of [date,date+'.000']) {
+    const result = await runBrowser({...base,value},ui.page);
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.deepEqual(ui.rows,[row('When',2,date+'.000')]);
+  }
+  assert.equal(ui.gestures.filter(action=>action==='done').length,1);
+});
+
 function row(name,type,value,source=null) {
   return {id:name,name,label:name,type,value,source,metadata:[null,false]};
 }
@@ -87,6 +105,7 @@ function variablePage({rows=[],sources=[],auto=false,hidden=false,relinks={},loc
       switch (step) {
         case 'start': return true;
         case 'release': return true;
+        case 'closed_wizard': return !wizard?true:null;
         case 'target': return {guid:'port',visible:!hidden};
         case 'dismiss_hover': return null;
         case 'node_menu': return control('node_menu',()=>{menu='node';});
@@ -148,7 +167,10 @@ function variablePage({rows=[],sources=[],auto=false,hidden=false,relinks={},loc
     locator(field) {
       return {
         async count() {return 1;},
-        async fill(value) {gestures.push('fill '+field);editor[field]=value;},
+        async fill(value) {
+          gestures.push('fill '+field);
+          editor[field] = field==='value' && editor.type===2 && value.length===19 ? value+'.000' : value;
+        },
         async press() {},
       };
     },
@@ -607,6 +629,24 @@ test('derived output refuses restore without a source and can independently remo
   assert.equal(readback.output.excluded_count,1);
 });
 
+for (const scope of ['derived-socket','calculator','replacement']) {
+  test('VARS-140 removes and resynchronizes a derived row in '+scope, {
+    skip:!existsSync(browserPath),
+  }, async t => {
+    const page = await openNativeVariablesPage(t,scope);
+    const input = {kind:'derived_output',port:0,port_guid:'derived-port'};
+    const refused = await runBrowser({...input,port_guid:'foreign',change:'inspect'},page);
+    assert.equal(refused.status,'NOT_APPLIED',JSON.stringify(refused));
+    assert.deepEqual(await page.evaluate(()=>globalThis.testGestures),[]);
+    const removed = await runBrowser({...input,change:'remove',name:'SrcC'},page,5000);
+    assert.equal(removed.status,'SUCCEEDED',JSON.stringify(removed));
+    const synced = await runBrowser({...input,change:'sync'},page,5000);
+    assert.equal(synced.status,'SUCCEEDED',JSON.stringify(synced));
+    assert.equal(synced.output.autosync,false);
+    assert.deepEqual(synced.output.links,[{name:'Keep',source:'Keep'},{name:'SrcC',source:'SrcC'}]);
+  });
+}
+
 for (const kind of ['automatic','manual','inherited','excluded']) test(
   'derived output sync '+(kind==='automatic'?'removes the stale automatic row':'preserves a protected '+kind+' row'), {
     skip:!existsSync(browserPath),
@@ -793,6 +833,28 @@ test('mapping inspection distinguishes hidden Links mode from an empty link list
   assert.deepEqual(result.output.links,[]);
 });
 
+for (const change of ['inspect','find']) {
+  test('VARS-128/133 '+change+' reports a broken pair alongside the healthy link', {
+    skip:!existsSync(browserPath),
+  }, async t => {
+    const page = await openNativeVariablesPage(t,'input');
+    await page.evaluate(()=>{globalThis.testBrokenMapping=true;});
+    const base = {kind:'mapping',port:0};
+    const filter = change==='inspect'?{name:'ToC'}:{side:'target',query:'toc'};
+    const result = await runBrowser({...base,change,...filter},page,5000);
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    validateActionParameters(findStudioOp('dock_variables_mapping').action.output_schema,result.output);
+    assert.deepEqual(result.output.links,[
+      {name:'SrcC',source:'SrcC'}, {name:'ToC',source:'MissingSource',broken:true},
+    ]);
+    if (change==='inspect') assert.equal(result.output.target.broken,true);
+    else assert.deepEqual(result.output.matches,[{name:'ToC',display_name:'ToC'}]);
+    const write = await runBrowser({...base,change:'remove',name:'ToC'},page,5000);
+    assert.equal(write.status,'NOT_APPLIED',JSON.stringify(write));
+    assert.deepEqual(await page.evaluate(()=>globalThis.testGestures.filter(action=>/remove|done|save/.test(action))),[]);
+  });
+}
+
 test('mapping commands refuse a read-only prepared package before dispatch', () => {
   const {workspaceContext} = createStudioFixture({documentId:'doc',workflowId:'flow',readOnly:true});
   const op = findStudioOp('dock_variables_mapping');
@@ -817,6 +879,30 @@ test('cancelling removal declines the port prompt and verifies the row and its n
     ['show','open','remove','decline remove','close wizard','open','close wizard']);
 });
 
+for (const overlay of ['toast','msgbox','blocking']) {
+  test('VARS-139 handles a warning toast with '+overlay, {
+    skip:!existsSync(browserPath),
+  }, async t => {
+    const page = await openNativeVariablesPage(t,'input');
+    await page.evaluate(overlay=>{
+      globalThis.testRemoveWarning=overlay;
+      globalThis.testConfirmRemove=overlay!=='toast';
+    },overlay);
+    const cancel = overlay==='msgbox';
+    const result = await runBrowser({kind:'mapping',port:0,change:cancel?'cancel_remove':'remove',name:'ToC'},page,5000);
+    const gestures = await page.evaluate(()=>globalThis.testGestures);
+    if (overlay==='blocking') {
+      assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+      assert.equal(result.cleanup_complete,false);
+      assert.deepEqual(gestures,['open','remove']);
+      return;
+    }
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.equal(result.output.changed,!cancel);
+    assert.deepEqual(gestures,['open','remove',cancel?'decline remove':'done',...(cancel?['close wizard']:[]),'open','close wizard']);
+  });
+}
+
 test('searching the native source filter matches its label and restores the original pairs', {
   skip:!existsSync(browserPath),
 }, async t => {
@@ -835,6 +921,46 @@ test('searching the native source filter matches its label and restores the orig
   assert.deepEqual(result.output.matches,[{name:'SrcC',display_name:'Метка источника'}]);
   assert.deepEqual(result.output.links,[{name:'SrcC',source:'SrcC'}]);
   assert.deepEqual(gestures,['show','open','filter','clear filter','close wizard']);
+});
+
+test('VARS-122 find returns after the owned node unlocks, then inspect succeeds immediately', {
+  skip:!existsSync(browserPath),
+}, async t => {
+  const page = await openNativeVariablesPage(t,'input');
+  await page.evaluate(()=>{globalThis.testLockAfterClose='transient'; globalThis.testSourceFilter=true;});
+  const base = {kind:'mapping',port:0};
+  const find = await runBrowser({...base,change:'find',side:'source',query:'еТк'},page,5000);
+  const next = await runBrowser({...base,change:'inspect',name:'SrcC'},page);
+  assert.equal(find.status,'SUCCEEDED',JSON.stringify(find));
+  assert.equal(next.status,'SUCCEEDED',JSON.stringify(next));
+  assert.deepEqual(find.output.matches,[{name:'SrcC',display_name:'Метка источника'}]);
+  assert.deepEqual(await page.evaluate(()=>globalThis.testGestures.filter(action=>/open|close|done|save/.test(action))),
+    ['open','close wizard','open','close wizard']);
+});
+
+for (const state of ['locked','node','port','controller']) {
+  test('VARS-122 cannot confirm cleanup if close leaves '+state, {
+    skip:!existsSync(browserPath),
+  }, async t => {
+    const page = await openNativeVariablesPage(t,'input');
+    await page.evaluate(state=>{globalThis.testLockAfterClose=state;},state);
+    const result = await runBrowser({kind:'mapping',port:0,change:'inspect'},page,2400);
+    assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+    assert.equal(result.cleanup_complete,false);
+    assert.deepEqual(await page.evaluate(()=>globalThis.testGestures),['open','close wizard']);
+  });
+}
+
+test('VARS-122 refuses an initially locked node without opening a wizard', {
+  skip:!existsSync(browserPath),
+}, async t => {
+  const page = await openNativeVariablesPage(t,'input');
+  await page.evaluate(()=>globalThis.testLockNode());
+  const result = await runBrowser({kind:'mapping',port:0,change:'inspect'},page);
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.match(result.error.message,/requested unlocked native variable node/);
+  assert.equal(result.cleanup_complete,true);
+  assert.deepEqual(await page.evaluate(()=>globalThis.testGestures),[]);
 });
 
 test('target label search fits the public MCP reply with complete Unicode matches and adjacent links', {
@@ -1224,11 +1350,13 @@ async function openNativeVariablesPage(t,submodel=false) {
 function nativeVariablesFixture(scope) {
   const submodel = scope===true;
   const local = submodel || scope==='scenario';
-  const derived = scope==='derived';
+  const engineOutput = scope==='calculator' || scope==='replacement';
+  const derived = scope==='derived' || scope==='derived-socket' || engineOutput;
   const input = scope==='input';
   const prefix = 'MF;TF-1';
   const wizardTid = prefix+';WizrdMCF';
-  const formTid = wizardTid+';'+(local?'VariablesEditValuesWizard':derived?'DerivedVariablesOutputSocketWizard':'TuneVariablesMappingWizard');
+  const formTid = wizardTid+';'+(local?'VariablesEditValuesWizard':engineOutput?'DerivedVariablesMappingEngineOutputPortWizard':
+    derived?'DerivedVariablesOutputSocketWizard':'TuneVariablesMappingWizard');
   const editorTid = local?'EditVariableForm':'EditTuneVariableForm';
   document.body.dataset.tid = 'MF';
   const components = new Map();
@@ -1286,12 +1414,15 @@ function nativeVariablesFixture(scope) {
   const tab = make(document.body,'tab');
   tab.classList.add('x-tab-active');
   const canvas = make(document.body,prefix+';ModelForm;cmpDiagram');
-  const bodyTid = prefix+';Graph;'+(local?'Переменные_сценария':'Filter');
+  const nodeLabel = scope==='calculator'?'Калькулятор_(переменные)':scope==='replacement'?'Замена_(переменные)':
+    local?'Переменные_сценария':'Filter';
+  const bodyTid = prefix+';Graph;'+nodeLabel;
   const body = make(canvas,bodyTid,local?'Переменные сценария':'Filter','button');
   const node = {FGuid:'node',FLocked:false,data:{},FCell:{},FIconCls:local?'bg-vendor-icon-modelvariables':'bg-vendor-icon-filter'};
   const endpoint = {FGuid:local?'submodel-port-4':derived?'derived-port':'control-port',FCell:{parent:node.FCell},FType:local||derived?1:0,
     FSubType:local||derived||input?3:4,FPortIndex:local?4:0,parent:node,data:{}};
   node.FPorts = [{FCollection:[endpoint]}];
+  globalThis.testLockNode = ()=>{node.FLocked=true;};
   let port, alternateShape;
   if (local) {
     const portTid = bodyTid+';Output_Var-4';
@@ -1398,7 +1529,7 @@ function nativeVariablesFixture(scope) {
     }
     canvas.style.display='none';
     const root = make(document.body,wizardTid);
-    controller.FController = Object.assign(new WizardModelComponentForm(),{FView:{el:{dom:root}},...(derived?{FModelEnginePort:{}}:{FModelSocket:{}})});
+    controller.FController = Object.assign(new WizardModelComponentForm(),{FView:{el:{dom:root}},...(derived && scope!=='derived-socket'?{FModelEnginePort:{}}:{FModelSocket:{}})});
     if (submodel) {
       const loading = make(root,wizardTid+';loading','Загрузка');
       loading.classList.add('x-mask-msg');
@@ -1441,6 +1572,11 @@ function nativeVariablesFixture(scope) {
           GroupField:'',Broken:true,ConnectedRecord:{data:variable('MissingSource',4,55)}});
       }
       if (globalThis.testAutoRelink) stored.push({...variable('Keep',2,31),ConnectedRecord:keep},variable('Unlinked',3,42));
+    }
+    if (input && globalThis.testBrokenMapping) {
+      const row = stored.find(row=>row.Name==='ToC');
+      row.Broken = true;
+      row.ConnectedRecord = {data:variable('MissingSource',4,55)};
     }
     if (globalThis.testSourceFilter) src.data.DisplayName = 'Метка источника';
     const sources = derived?(globalThis.testMissingOutputSource?[keep]:[src,keep])
@@ -1500,7 +1636,7 @@ function nativeVariablesFixture(scope) {
     const grid = make(form,formTid+';grdTargetColumns');
     const rendered = new Map();
     let targetQuery = '';
-    if (globalThis.testLongTargetFilter) {
+    if (globalThis.testLongTargetFilter || globalThis.testBrokenMapping) {
       sourceGrid.style.maxHeight = grid.style.maxHeight = '175px';
       sourceGrid.style.overflow = grid.style.overflow = 'auto';
       const field = make(form,formTid+';TargetFilter');
@@ -1548,8 +1684,15 @@ function nativeVariablesFixture(scope) {
           rowElement.remove();
           if (input || derived && data.GroupField==='') autoButton.pressed = false;
         };
+        if (globalThis.testRemoveWarning) {
+          const toast = make(document.body,'toast-1','Переменная используется');
+          toast.className = 'x-window bg-notify-msg-color-warning';
+          native(toast,{$className:'Ext.window.Toast',modal:false});
+        }
         if (!globalThis.testConfirmRemove) return remove();
-        const dialog = make(document.body,'msgbox','Подтвердить Вы действительно хотите удалить строку?');
+        const blocking = globalThis.testRemoveWarning==='blocking';
+        const dialog = make(document.body,'msgbox',blocking?'Ошибка Блокировка':'Подтвердить Вы действительно хотите удалить строку?');
+        dialog.className = 'x-message-box'+(blocking?' bg-notify-msg-color-warning':'');
         dialog.setAttribute('role','alertdialog');
         button(dialog,'msgbox;tlb;yes','Да',()=>{remove();dialog.remove();});
         button(dialog,'msgbox;tlb;no','Нет',()=>{
@@ -1714,6 +1857,17 @@ function nativeVariablesFixture(scope) {
     };
     button(root,wizardTid+';btnClose','Закрыть',()=>{
       gestures.push('close wizard');
+      const state = globalThis.testLockAfterClose;
+      if (state) {
+        globalThis.testLockAfterClose=null;
+        node.FLocked=true;
+        if (state==='transient') setTimeout(()=>{node.FLocked=false;},500);
+        returnToGraph();
+        if (state==='node') model.FDiagram.FNodes.FCollection=[{...node,FLocked:false}];
+        if (state==='port') node.FPorts[0].FCollection=[{...endpoint}];
+        if (state==='controller') controller.FController=Object.assign(new ModelForm(),{FDiagram:model.FDiagram});
+        return;
+      }
       if (!globalThis.testTimeoutEditor) return returnToGraph();
       const clearMask = backdrop();
       const dialog = make(document.body,'msgbox','Подтвердить Вы действительно хотите закрыть мастер настройки?');

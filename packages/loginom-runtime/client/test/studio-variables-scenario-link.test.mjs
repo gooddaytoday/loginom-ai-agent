@@ -6,7 +6,8 @@ import {createActionRuntime} from '../lib/executor.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
 import {createStudioFixture} from './support/studio-fixture.mjs';
 
-function linkFixture({control=false,free=false,interruptDrop=false,validation='ready'}={}) {
+function linkFixture({control=false,free=false,interruptDrop=false,validation='ready',
+  oldDrawing,changeNeighbor=false}={}) {
   const ui = createStudioFixture();
   const {workspaceContext,page,document,addElement,globals,controller} = ui;
   globals.DOMPoint = class {
@@ -53,12 +54,18 @@ function linkFixture({control=false,free=false,interruptDrop=false,validation='r
     links.push(link);
     return link;
   }
+  let pendingDrawing;
   function remove(link) {
     links.splice(links.indexOf(link),1);
-    elements.get(link.FCell).remove();
-    elements.delete(link.FCell);
+    const undraw = ()=>{
+      elements.get(link.FCell).remove();
+      elements.delete(link.FCell);
+    };
+    if (link===current && oldDrawing) pendingDrawing = undraw;
+    else undraw();
     for (const port of [link.FSourcePort,link.FTargetPort])
       port.FCell.edges.splice(port.FCell.edges.indexOf(link.FCell),1);
+    if (link===current && changeNeighbor) remove(links.find(edge=>edge.FGuid==='other'));
   }
   const old = endpoint('old',40,100,1,4);
   const next = endpoint('next',40,200,1,0);
@@ -72,7 +79,9 @@ function linkFixture({control=false,free=false,interruptDrop=false,validation='r
       const hit = document.elementFromPoint(x,y);
       return [...elements].find(([,el])=>el===hit)?.[0];
     },
-    getSelectionCells:()=>selected};
+    getSelectionCells:()=>selected,
+    getModel:()=>({contains:cell=>links.some(link=>link.FCell===cell)}),
+  };
   const compatibility = {[neighbor.FCell.id]:true};
   const delegation = {FMouseDown:false};
   graph.connectionHandler = {marker:{}};
@@ -132,6 +141,11 @@ function linkFixture({control=false,free=false,interruptDrop=false,validation='r
     if (graph.isMouseDown && validation==='cancelled') clearDrag();
     if (graph.isMouseDown && validation==='foreign') graph.connectionHandler = {...handler};
     await wait.call(page,ms);
+    if (pendingDrawing && oldDrawing==='delayed') {
+      pendingDrawing();
+      pendingDrawing = null;
+      events.push('old SVG removed');
+    }
   };
   page.mouse = {
     async click(x,y) {
@@ -220,6 +234,34 @@ for (const change of ['cancel_remove','remove']) {
     assert.equal(fixture.target.data.defaultValue,17);
   });
 }
+
+const removal = {change:'remove',link_guid:'current',target_port_guid:'target-port',source_port_guid:'old-port'};
+
+for (const request of [removal,replacement]) {
+  test('Dock waits for the old SVG after native link '+request.change, async () => {
+    const ui = linkFixture({oldDrawing:'delayed'});
+    const result = await ui.run(request);
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.deepEqual(ui.events, request.change==='remove'
+      ? ['open prompt','remove','old SVG removed'] : ['replace','old SVG removed']);
+    assert.deepEqual(ui.links.map(link=>link.FGuid),request.change==='remove'?['other']:['other','replaced']);
+  });
+}
+
+test('Dock refuses a graph with a neighboring change while the old SVG is visible', async () => {
+  const ui = linkFixture({oldDrawing:'delayed',changeNeighbor:true});
+  const result = await ui.run(removal);
+  assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+  assert.deepEqual(ui.events,['open prompt','remove']);
+});
+
+test('Dock cannot confirm removal with the old SVG still visible at the deadline', async () => {
+  const ui = linkFixture({oldDrawing:'stuck'});
+  const result = await ui.run(removal,false,1300);
+  assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+  assert.equal(result.cleanup_complete,false);
+  assert.deepEqual(ui.events,['open prompt','remove']);
+});
 
 test('Dock connects a free input and refuses the same request when the input is occupied', async () => {
   const request = {change:'connect',source_port_guid:'next-port',target_port_guid:'target-port'};

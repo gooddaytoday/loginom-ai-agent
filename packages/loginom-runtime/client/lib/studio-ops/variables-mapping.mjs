@@ -25,6 +25,7 @@ const targetProperties = {
 };
 const targetSchema = shape({name:observedName,display_name:{type:'string',maxLength:5000},type:dataType,
   source:{oneOf:[observedName,{const:null}]},...targetProperties},['name','display_name','type','source']);
+const linkSchema = shape({name:observedName,source:observedName,broken:{const:true}},['name','source']);
 const maxReportedLinks = 12;
 const localChanges = {upsert:['name','type','value'],rename:['name','new_name'],remove:['name'],cancel_remove:['name']};
 const fields = {
@@ -50,7 +51,7 @@ export const variablesMappingOp = {
   action:{
     action_key:actionKey,revision:'1',capability:actionKey,timeout_ms:30_000,
     output_schema:shape({...identity,kind,change,port_guid:id,changed:{type:'boolean'},name,new_name:name,source:{oneOf:[name,{const:null}]},
-      autosync:{type:'boolean'},links:{type:'array',maxItems:maxReportedLinks,items:shape({name:observedName,source:observedName})}, link_count:{type:'integer',minimum:0,maximum:128},
+      autosync:{type:'boolean'},links:{type:'array',maxItems:maxReportedLinks,items:linkSchema}, link_count:{type:'integer',minimum:0,maximum:128},
       target:targetSchema,target_count:count,source_count:count,excluded_count:count,links_available:{type:'boolean'},
       side,match_count:count,matches_truncated:{type:'boolean'},matches:{type:'array',maxItems:maxReportedLinks,items:shape({
         name:observedName,display_name:{type:'string',maxLength:5000},
@@ -130,7 +131,8 @@ function matchesValue(type,value) {
       && value!=='-0' && BigInt(value)>=-(2n**63n) && BigInt(value)<2n**63n;
     case 'real': return Number.isFinite(value);
     case 'datetime': {
-      if (typeof value!=='string' || !/^(?!0000)\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?(?![\s\S])/.test(value)) return false;
+      // The native datetimefield accepts seconds. A zero fraction is lossless.
+      if (typeof value!=='string' || !/^(?!0000)\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.000)?(?![\s\S])/.test(value)) return false;
       const d = new Date(value+'Z');
       return Number.isFinite(+d) && d.toISOString()===(value.length===19?value+'.000Z':value+'Z');
     }
@@ -165,7 +167,7 @@ async function runVariablesMapping(page,task,inspect,checkOutput) {
   };
   const observe = (step,detail) => page.evaluate(inspect,{task,step,detail});
   const wait = async (step,detail) => {
-    const end = Math.min(deadline,Date.now()+4000);
+    const end = step==='closed_wizard'?deadline:Math.min(deadline,Date.now()+4000);
     while (Date.now()<end) {
       const result = await observe(step,detail);
       if (result!==null) return result;
@@ -252,6 +254,7 @@ async function runVariablesMapping(page,task,inspect,checkOutput) {
       surface = await untilSurface(['graph']);
     }
     require(surface==='graph','The original prepared graph could not be confirmed');
+    await wait('closed_wizard');
     if (derivedOutput && originalEdges)
       require(same(originalEdges,(await wait('target')).edges),'The original graph edges changed');
   };
@@ -273,7 +276,10 @@ async function runVariablesMapping(page,task,inspect,checkOutput) {
   const withoutIds = ({rows,...inventory}) => ({...inventory,rows:rows.map(({id,...row})=>row)});
   const targetRow = state => state.rows.find(row=>row.name.toUpperCase()===name?.toUpperCase());
   const renamedLabel = old => old.label===old.name?new_name:old.label;
-  const links = state => state.rows.flatMap(row=>row.source?[{name:row.name,source:row.source}]:[]);
+  const links = state => state.rows.flatMap(row=>row.source?[{
+    name:row.name,source:row.source,
+    ...((change==='inspect' || change==='find') && row.broken===true?{broken:true}:{}),
+  }]:[]);
   const mappingOutput = state => {
     const actual = links(state);
     return {autosync:state.autosync,links:actual.slice(0,task.maxReportedLinks),link_count:actual.length};
@@ -788,9 +794,11 @@ function inspectVariablesMapping({task,step,detail},studio,observeFilter) {
   const canvas = graph?.container;
   if (graph && unique(exact(prefix+';ModelForm;cmpDiagram'))!==canvas) return null;
   const wizardRoot = prefix+';WizrdMCF';
-  const formTid = wizardRoot+';'+(local?'VariablesEditValuesWizard':derivedOutput?'DerivedVariablesOutputSocketWizard':'TuneVariablesMappingWizard');
+  const engineForm = wizardRoot+';DerivedVariablesMappingEngineOutputPortWizard';
+  const formTids = derivedOutput ? [wizardRoot+';DerivedVariablesOutputSocketWizard',engineForm]
+    : [wizardRoot+';'+(local?'VariablesEditValuesWizard':'TuneVariablesMappingWizard')];
   const dialog = unique(all('[role="dialog"],[role="alertdialog"],.x-window,.bg-dialog,.x-message-box')
-    .filter(el=>!isInfoToast(el) || el.classList.contains('bg-notify-msg-color-warning')));
+    .filter(el=>!isInfoToast(el)));
   const menu = unique(exact('mn'));
   const wrapper = unique(exact(wizardRoot));
   const owner = receipts?.get(task.operationId);
@@ -842,6 +850,16 @@ function inspectVariablesMapping({task,step,detail},studio,observeFilter) {
     const nodes = model.FDiagram.FNodes.FCollection;
     owned(Array.isArray(nodes) && nodes.length<=200,'The prepared graph exceeds the node inventory bound');
     const node = unique(nodes.filter(node=>node.FGuid===node_id));
+    if (step==='closed_wizard') {
+      if (menu) return null;
+      if (!owner.wizard) return true;
+      owned(model===owner.model && graph===owner.graph && node===owner.node && node.data===owner.nodeData
+        && node.FPorts.some(group=>group.FCollection.includes(owner.port))
+        && owner.port.parent===node && owner.port.data===owner.portData && owner.port.FGuid===owner.guid,
+        'The original variable node, port or diagram changed during closing');
+      // Studio can restore the canvas while it still holds the wizard's node lock.
+      return node.FLocked===false && node.FRunning!==true ? true : null;
+    }
     if (node?.FLocked===true && owner.guid && (!owner.node || owner.node===node)) return null;
     owned(node && node.FLocked===false && node.FRunning!==true && (!local || node.FIconCls==='bg-vendor-icon-modelvariables'),
       'The requested unlocked native variable node is unavailable');
@@ -903,8 +921,8 @@ function inspectVariablesMapping({task,step,detail},studio,observeFilter) {
       const p = point(bodyMenu?body:drawing,(x,y,hit)=>cellAt(x,y)
         ===(bodyMenu?node.FCell:endpoint.FCell) && (!bodyMenu || hit.closest('[data-tid]')===body));
       if (!p) return null;
-      Object.assign(owner,{node,port:endpoint,guid:endpoint.FGuid,nodeData:node.data,portData:endpoint.data,menu:bodyMenu?'node':'port',
-        open:false,wizard:null,enginePort:null,editor:null,closing:false,removing:false,clearing:false});
+      Object.assign(owner,{model,graph,node,port:endpoint,guid:endpoint.FGuid,nodeData:node.data,portData:endpoint.data,menu:bodyMenu?'node':'port',
+        open:false,wizard:null,wizardPort:null,editor:null,closing:false,removing:false,clearing:false});
       return p;
     }
     if (!menu) return null;
@@ -924,13 +942,16 @@ function inspectVariablesMapping({task,step,detail},studio,observeFilter) {
     throw Error('Unexpected variable port menu action');
   }
 
-  const form = inside(wrapper,formTid);
+  const form = unique(formTids.map(tid=>inside(wrapper,tid)).filter(Boolean));
   if (!form) return null;
+  const formTid = form.getAttribute('data-tid');
+  const wizardPort = !derivedOutput ? model?.FModelSocket
+    : formTid===engineForm ? model?.FModelEnginePort : model?.FModelEnginePort??model?.FModelSocket;
   const portTree = active?.ParentNode;
   const group = portTree?.ParentNode;
   const nodeTree = group?.ParentNode;
   owned(owner.open && model?.constructor?.name==='WizardModelComponentForm'
-    && model.FView?.el?.dom===wrapper && (derivedOutput?model.FModelEnginePort:model.FModelSocket) && !model.FModelNode
+    && model.FView?.el?.dom===wrapper && wizardPort && !model.FModelNode
     && active instanceof app.WizardTreeNode && portTree instanceof app.ModelPortTreeNode
     && group instanceof (local || derivedOutput?app.ModelOutputPortsTreeNode:app.ModelInputPortsTreeNode)
     && nodeTree instanceof (local?app.ModelServiceNodeTreeNode:app.ModelNodeTreeNode)
@@ -938,8 +959,8 @@ function inspectVariablesMapping({task,step,detail},studio,observeFilter) {
     && portTree.FModelNodePort===owner.portData && owner.port.parent===owner.node && owner.port.data===owner.portData && owner.port.FGuid===owner.guid
     && (!owner.wizard || owner.wizard===model),'The opened wizard belongs to another port');
   if (derivedOutput) {
-    owned(!owner.enginePort || owner.enginePort===model.FModelEnginePort,'The owned output wizard engine port changed');
-    owner.enginePort = model.FModelEnginePort;
+    owned(!owner.wizardPort || owner.wizardPort===wizardPort,'The owned output wizard port changed');
+    owner.wizardPort = wizardPort;
   }
   owner.wizard = model;
   const formControl = key => inside(form,formTid+';'+key);
@@ -962,7 +983,7 @@ function inspectVariablesMapping({task,step,detail},studio,observeFilter) {
     return null;
   }
   if (!dialog && step==='close') {
-    if (!unmasked()) return null;
+    if (owner.closing || !unmasked()) return null;
     const p = button(wrapper,wizardRoot+';btnClose');
     if (p) owner.closing = true;
     return p;
@@ -1129,7 +1150,7 @@ function inspectVariablesMapping({task,step,detail},studio,observeFilter) {
       && (!local || data.OriginType===1 && connected==null)
       && (connected==null || typeof connected.data?.Name==='string' && connected.data.Name.length>0 && connected.data.Name.length<=128
         && (kind!=='mapping' && !derivedOutput || sources.includes(connected)
-          || ['sync','set_autosync'].includes(change) && data.Broken===true)),
+          || ['inspect','find','sync','set_autosync'].includes(change) && data.Broken===true)),
       'The native variable row or its link is unavailable');
     const observed = {id:data.ID,name:data.Name,label:data.DisplayName,type:data.DataType,source:connected?.data.Name??null};
     if (derivedOutput) owned(['','Исключенные'].includes(data.GroupField) && [0,1].includes(data.OriginType)
@@ -1145,7 +1166,7 @@ function inspectVariablesMapping({task,step,detail},studio,observeFilter) {
       const properties = Object.fromEntries([...integers.filter(([,value])=>Number.isSafeInteger(value)),
         ...flags.filter(([,value])=>typeof value==='boolean')]);
       if (typeof data.Description==='string' && data.Description.length<=1000) properties.description = data.Description;
-      return {...observed,properties:{...properties,...(derivedOutput?{group:data.GroupField}:{})},
+      return {...observed,broken:data.Broken,properties:{...properties,...(derivedOutput?{group:data.GroupField}:{})},
         ...(derivedOutput?{group:data.GroupField}:{})};
     }
     if (derivedOutput) return {...observed,group:data.GroupField,origin:data.OriginType,
@@ -1154,6 +1175,7 @@ function inspectVariablesMapping({task,step,detail},studio,observeFilter) {
 
     return {...observed,
       value:change==='find' || data.ValueIsNull || connected!=null?null:encode(data.DisplayValue,data.DataType),
+      ...(change==='find'?{broken:data.Broken}:{}),
       ...(['sync','set_autosync','auto_link'].includes(change)?{
         origin:data.OriginType,derived:data.IsDerived,required:data.Required,group:data.GroupField,
         defaultUsage:data.DefaultUsageType,broken:data.Broken,reverseBroken:data.ReverseBroken,

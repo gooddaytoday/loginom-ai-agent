@@ -209,16 +209,17 @@ function inspect(studio,{phase,task,previous,position}) {
       return original.edge.FGuid;
     }
     if (same(state,original.state)) return null;
-    need(!original.edge || !edges.includes(original.edge) && !canvas.contains(original.drawing) &&
-      !graph.getModel?.().contains(original.edge.FCell),'The old link still exists');
+    need(!original.edge || !edges.includes(original.edge) &&
+      !graph.getModel?.().contains(original.edge.FCell),'The old native link still exists');
+    const oldDrawingVisible = original.edge && canvas.contains(original.drawing);
     if (!dragging) {
       need(incoming.length===0,'The removed input still has a source');
-      return original.edge.FGuid;
+      return oldDrawingVisible?null:original.edge.FGuid;
     }
     const edge = incoming[0];
     need(incoming.length===1 && edge.FSourcePort===source &&
       (!original.edge || edge.FGuid!==original.edge.FGuid && edge.FCell.id!==original.edge.FCell.id),'The expected replacement was not observed');
-    return canvas.contains(shape(edge.FCell))?edge.FGuid:null;
+    return !oldDrawingVisible && canvas.contains(shape(edge.FCell))?edge.FGuid:null;
   }
 
   const edge = incoming[0];
