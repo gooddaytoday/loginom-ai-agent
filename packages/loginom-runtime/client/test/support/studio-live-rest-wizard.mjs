@@ -5,9 +5,11 @@ import { isIP } from 'node:net';
 import { runInNewContext } from 'node:vm';
 import { safeStudioLogin } from '../../../../../scripts/studio-capabilities/studio-safe-login.mjs';
 import { BUNDLED_CATALOG_RELEASES, pinActionCatalog } from '../../lib/action-catalog.mjs';
+import { journalCopy } from '../../lib/execution-journal.mjs';
 import { createActionRuntime } from '../../lib/executor.mjs';
 import { createCandidateNodeSupport } from '../../lib/node-support.mjs';
 import { makePackageCleanupCode } from '../../lib/package-cleanup.mjs';
+import { createTextRedactor } from '../../lib/redact.mjs';
 import { findStudioOp } from '../../lib/studio-ops/registry.mjs';
 import { makeWorkspacePrepareCode } from '../../lib/workspace.mjs';
 import { runLive } from './studio-live.mjs';
@@ -33,7 +35,7 @@ function createHarness({ page, state, execute }, { operationId = 'prepare', pinn
     studioWorkspace: { metadata, loginomUrl }, execute, targetOrigin, targetBuild,
     pinned: pinned ?? { actions: new Map(), selectors: new Map() },
     ...(nodeSupport && { ...createCandidateNodeSupport({ targetOrigin, targetBuild }), allowCandidate: true,
-      getPreparationReceipt: () => state, onRecord: async record => record,
+      getPreparationReceipt: () => state, onRecord: async record => journalCopy(record),
       getNodeContractPins: () => ({ ...pinned.pins, skillRevision: 'live', loginomProfile: pinned.compatibility }) }),
   });
   const passed = [];
@@ -271,7 +273,11 @@ async function mockMatrix(context, harness, mockURL) {
       target: ref ? { kind: 'existing', type, ref } : { kind: 'new', type, label: id },
       parameters: query_parameters ? { connection: { name }, query_parameters } : {},
     });
-    assert.equal(result.status, 'SUCCEEDED', result.error?.code);
+    if (result.status !== 'SUCCEEDED') {
+      const { code, message } = result.error ?? {};
+      const diagnostic = createTextRedactor().text([code, message].filter(Boolean).join('\n'), true);
+      assert.equal(result.status, 'SUCCEEDED', diagnostic || undefined);
+    }
     assert.equal(result.output.package_saved, false);
     assert.equal(result.output.cleanup_complete, true);
     const [body, transport] = result.output.output.ports;
