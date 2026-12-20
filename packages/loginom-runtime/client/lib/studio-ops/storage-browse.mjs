@@ -112,14 +112,16 @@ export const storageBrowseOp = {
       && (parameters.confirm !== undefined || parameters.path !== undefined)) throw Error('Clear workflow only permits cancellation');
     if (['favorite_add', 'favorite_remove', 'favorite_go'].includes(parameters.command)) {
       if (!parameters.path || parameters.path === '/') throw Error('Choose one exact bookmark path');
-      const split = parameters.path.lastIndexOf('/');
-      const name = parameters.path.slice(split + 1);
-      if (parameters.command !== 'favorite_go' && name.includes('#')) {
-        // Admit the parent and exact native filename independently. Keep the requested path intact.
-        admitDirectory(parameters.path.slice(0, split));
-        storagePath('/' + name.replaceAll('#', 'x'));
+      const bookmarkPath = parameters.path.replace(/\/$/, '');
+      const split = bookmarkPath.lastIndexOf('/');
+      const name = bookmarkPath.slice(split + 1);
+      if (name.includes('#')) {
+        // Check the assigned parent and allow # only in the final native name during validation.
+        const parent = bookmarkPath.slice(0, split);
+        admitDirectory(parent);
+        storagePath(parent + '/' + name.replaceAll('#', 'x'));
       } else {
-        admitDirectory(parameters.path.replace(/\/$/, ''));
+        admitDirectory(bookmarkPath);
       }
       if (parameters.command === 'favorite_remove' && typeof parameters.confirm !== 'boolean')
         throw Error('Choose whether to confirm or cancel bookmark removal');

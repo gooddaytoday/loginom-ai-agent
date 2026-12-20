@@ -45,8 +45,9 @@ grant a new writable scenario binding. Save, Save As, file changes, profile clea
 submission and task launch are outside this tool's permissions.
 
 For a missing or ambiguous acknowledgment, call `dock_operation_inspect` with the original
-`operation_id`. If it offers `accept_observed_state`, observe the original tab with
-`dock_workspace_observe`. Call `dock_operation_recover` with the original `operation_id`, that
+`operation_id`. If it offers `accept_observed_state`, use `dock_workspace_observe` on the bound
+target tab from `output.outcome.output.recovery_tab` in the inspect reply, or on the original tab
+if that field is absent. Call `dock_operation_recover` with the original `operation_id`, that
 `observation_id`, a new `recovery_operation_id`, and `strategy: "accept_observed_state"`. This
 checks the original result in the bound Studio session without dispatching a gesture. A foreign
 context, unfinished dialog, unproven result, or observation on a different tab leaves the

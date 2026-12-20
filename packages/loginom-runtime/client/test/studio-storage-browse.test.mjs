@@ -269,7 +269,9 @@ async function observeRecovery(f, result, destinationTid) {
   assert.equal(result.effect_possible, true);
   assert.equal(result.cleanup_complete, false);
   const inspected = await f.runtime.inspect({operationId: result.operation_id});
+  assert.equal(inspected.output.operation_id, result.operation_id);
   assert.deepEqual(inspected.output.recovery_options, ['accept_observed_state']);
+  assert.deepEqual(inspected.output.outcome.output?.recovery_tab, result.output?.recovery_tab);
   const observation = await f.runtime.observe({scope: 'roots'});
   assert.equal(observation.output.workflow_ref.tab_tid, destinationTid);
   return (recoveryOperationId, observed = observation) => f.runtime.recover(result.operation_id, {
@@ -807,7 +809,7 @@ function favoritePrompt(f, message, yes, no, approve, reject = () => {}) {
   return box;
 }
 
-for (const filename of ['Same.txt', 'Same #1.txt']) test(
+for (const filename of ['Same.txt', 'Same #1.txt', 'Отчёты #2/']) test(
   'removes just the exact bookmark after explicit confirmation: ' + filename, async () => {
   const f = storageFixture();
   const path = directory + '/Sub/' + filename;
@@ -816,10 +818,18 @@ for (const filename of ['Same.txt', 'Same #1.txt']) test(
   const target = favorites.records[1];
   if (filename.includes('#')) {
     for (const invalid of [directory + '#/Sub/' + filename, '/outside/' + filename, directory + '/../' + filename,
-      directory + '/%2e%2e/' + filename, 'https://example.test' + path, path + '/', '/' + filename]) {
+      directory + '/%2e%2e/' + filename, 'https://example.test' + path, path.replace(/\/$/, '') + '//',
+      '/' + filename, '//' + filename, directory + '/%23' + filename, directory + '/\x01' + filename,
+      directory + '/' + 'x'.repeat(1024) + filename]) {
       await assert.rejects(() => f.run('favorite_remove', {directory: undefined, path: invalid, confirm: true}));
     }
     assert.deepEqual(favorites.selection, []);
+    for (const mismatch of [path.toLowerCase(), path.endsWith('/') ? path.slice(0, -1) : path + '/']) {
+      const refused = await f.run('favorite_remove', {directory: undefined, path: mismatch, confirm: true});
+      assert.equal(refused.status, 'NOT_APPLIED');
+      assert.equal(refused.effect_possible, false);
+      assert.deepEqual(favorites.selection, []);
+    }
   }
   let removed = 0;
   favoriteMenu(f, favorites.nodes.get(target), 'btnDelete', 'Убрать из избранного', () => {
@@ -849,13 +859,21 @@ for (const filename of ['Same.txt', 'Same #1.txt']) test(
   assert.equal(removed, 1);
 });
 
-test('going to an exact file bookmark verifies its parent and reports the actual focus', async () => {
+for (const filename of [name, 'Данные #2.csv']) test(
+  'going to an exact file bookmark verifies its parent and reports the actual focus: ' + filename, async () => {
   const f = storageFixture();
   const active = f.main.Items.Workspace.getActiveTab();
   const form = active.Controller.FController;
-  const path = f.item.data.FilePath;
-  const favorites = mountFavorites(f, [directory + '/Sub/' + name, path]);
+  const path = directory + '/' + filename;
+  const cell = f.grid.children[0].children[0];
+  Object.assign(f.item.data, {FileName: filename, FilePath: path});
+  cell.setAttribute('data-tid', filesTid + ';colName_' + filename.replace(/\s/g, '_'));
+  cell.textContent = filename;
+  const favorites = mountFavorites(f, [directory + '/Sub/' + filename, path]);
+  let moves = 0;
   favoriteMenu(f, favorites.nodes.get(favorites.records[1]), 'mn.i-1', 'Перейти', () => {
+    moves++;
+    assert.deepEqual(favorites.selection, [favorites.records[1]]);
     favorites.root.style.display = 'none';
     f.formEl.style.display = '';
     f.selection.push(f.folder);
@@ -867,12 +885,49 @@ test('going to an exact file bookmark verifies its parent and reports the actual
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
   assert.equal(result.output.directory, directory);
   assert.equal(result.output.bookmark_result, 'navigated');
+  assert.ok(result.output.entries.some(entry => entry.path === path && entry.kind === 'file'));
   assert.equal(result.output.entries.find(entry => entry.focused).path, directory + '/Sub');
+  assert.equal(moves, 1);
 });
 
-test('missing Favorites target is kept by default and can be removed explicitly', async () => {
+test('going to an exact folder bookmark with # verifies the folder address among namesakes', async () => {
   const f = storageFixture();
-  const path = directory + '/Missing.txt';
+  const folderName = 'Отчёты #2';
+  const destination = directory + '/' + folderName;
+  const path = destination + '/';
+  const active = f.main.Items.Workspace.getActiveTab();
+  const form = active.Controller.FController;
+  const favorites = mountFavorites(f, [directory + '/Sub/' + folderName + '/', path]);
+  const target = favorites.records[1];
+  let moves = 0;
+  favoriteMenu(f, favorites.nodes.get(target), 'mn.i-1', 'Перейти', () => {
+    moves++;
+    assert.deepEqual(favorites.selection, [target]);
+    favorites.root.style.display = 'none';
+    f.formEl.style.display = '';
+    active.Controller.FController = form;
+    f.sender.CurrentDirectory = path;
+    const crumb = f.addElement(f.bar, 'button', {tid: prefix + ';cnrNaviMode;b.s_Сервер>Файлы>test-user>inputs>' + folderName});
+    f.addElement(crumb, 'span', {text: folderName, className: 'x-btn-inner-default-toolbar-small'});
+    f.parent.data.FilePath = directory + '/';
+    for (const model of [f.store.getData(), f.store.getData().getSource()]) model.items.splice(1);
+    f.store.getCount = () => 1;
+    f.store.getTotalCount = () => 1;
+    f.store.loadCount++;
+    f.grid.children[0].style.display = 'none';
+  });
+  const result = await f.run('favorite_go', {directory: undefined, path});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.bookmark_result, 'navigated');
+  assert.equal(result.output.directory, destination);
+  assert.deepEqual(result.output.entries.map(entry => [entry.path, entry.kind]), [[directory, 'parent']]);
+  assert.equal(moves, 1);
+});
+
+for (const filename of ['Missing #2.txt', 'Отчёты #2/']) test(
+  'missing Favorites target is kept by default and can be removed explicitly: ' + filename, async () => {
+  const f = storageFixture();
+  const path = directory + '/' + filename;
   const favorites = mountFavorites(f, [path]);
   const target = favorites.records[0];
   const message = 'Не удалось найти файл "' + path + '".\nВозможно, он был переименован, перемещен или удален.\n\nВы хотите удалить его из списка избранных?';
@@ -888,16 +943,17 @@ test('missing Favorites target is kept by default and can be removed explicitly'
   const kept = await f.run('favorite_go', {directory: undefined, path});
   assert.equal(kept.status, 'SUCCEEDED', JSON.stringify(kept));
   assert.equal(kept.output.bookmark_result, 'missing_kept');
-  assert.equal(kept.output.favorites.count, 1);
+  assert.deepEqual(kept.output.favorites.entries.map(entry => entry.path), [path]);
   const removed = await f.run('favorite_go', {directory: undefined, path, on_missing: 'remove'});
   assert.equal(removed.status, 'SUCCEEDED', JSON.stringify(removed));
   assert.equal(removed.output.bookmark_result, 'missing_removed');
   assert.equal(removed.output.favorites.count, 0);
 });
 
-for (const mode of ['file', 'file with #', 'root folder', 'changed root folder']) test(
+for (const mode of ['file', 'file with #', 'folder with #', 'root folder', 'changed root folder']) test(
   'adds only the exact Files entry and verifies the Favorites roster: ' + mode, async () => {
   const root = mode.endsWith('folder');
+  const folder = root || mode === 'folder with #';
   const f = storageFixture(root ? {inputs: '/analyst', packages: '/analyst', exports: '/analyst'} : undefined);
   const targetDirectory = root ? '/' : directory;
   let cell = f.grid.children[0].children[0];
@@ -910,10 +966,10 @@ for (const mode of ['file', 'file with #', 'root folder', 'changed root folder']
     f.store.getTotalCount = () => 1;
     cell = f.render(f.item);
   }
-  if (mode === 'file with #') {
-    const filename = 'Данные #2.csv';
-    Object.assign(f.item.data, {FileName: filename, FilePath: directory + '/' + filename});
-    cell.setAttribute('data-tid', filesTid + ';colName_Данные_#2.csv');
+  if (mode.endsWith('#')) {
+    const filename = folder ? 'Отчёты #2' : 'Данные #2.csv';
+    Object.assign(f.item.data, {FileName: filename, FilePath: directory + '/' + filename + (folder ? '/' : ''), Type: folder ? 1 : 0});
+    cell.setAttribute('data-tid', filesTid + ';colName_' + filename.replace(/\s/g, '_'));
     cell.textContent = filename;
     await assert.rejects(() => f.run('favorite_add', {path: directory + '/../' + filename}));
     assert.deepEqual(f.selection, []);
@@ -922,7 +978,8 @@ for (const mode of ['file', 'file with #', 'root folder', 'changed root folder']
   const form = active.Controller.FController;
   const path = f.item.data.FilePath;
   const parent = root ? '/analyst' : directory;
-  const prior = [parent + '/Sub/' + (root ? name : f.item.data.FileName), ...Array.from({length: 19}, (_, i) => parent + '/item-' + i + '.txt')];
+  const namesake = root ? name : f.item.data.FileName + (folder ? '/' : '');
+  const prior = [parent + '/Sub/' + namesake, ...Array.from({length: 19}, (_, i) => parent + '/item-' + i + '.txt')];
   const favorites = mountFavorites(f, prior);
   assert.equal((await f.run('favorites', {directory: undefined})).status, 'SUCCEEDED');
   const activateFiles = () => {
@@ -962,7 +1019,7 @@ for (const mode of ['file', 'file with #', 'root folder', 'changed root folder']
     assert.equal(expanded, true);
     adds++;
     const record = {data: {id: 100, Title: f.item.data.FileName, Description: path,
-      Data: {data: {qtip: path}}, IconCls: root ? 'listviewform-image-folder-shortcut' : 'bg-icon-file-txt'}};
+      Data: {data: {qtip: path}}, IconCls: folder ? 'listviewform-image-folder-shortcut' : 'bg-icon-file-txt'}};
     for (const model of [favorites.store.getData(), favorites.store.getData().getSource()]) model.items.push(record);
     favorites.store.getCount = () => 21;
     favorites.store.getTotalCount = () => 21;
