@@ -7,7 +7,7 @@ import {
 } from './visualizer-cube-common.mjs';
 import { normalizeCubeHeaderId, revealCubeCell } from './visualizer-cube-layout-helpers.mjs';
 import { cubeDetailStatsSurface } from './visualizer-cube-detail-stats-browser.mjs';
-import { cubeSelectionAddress, resolveDetailCell as resolveCubeDetailCell } from './visualizer-cube-detail-records-helpers.mjs';
+import { cubeSelectionAddress, resolveDetailCell } from './visualizer-cube-detail-records-helpers.mjs';
 import { USER_PREVIEW_WIRE_BUDGET } from '../user-preview-budget.mjs';
 
 const key = 'visualizer.cube_detail_stats';
@@ -81,7 +81,7 @@ const output = studioObjectSchema({
   ...Object.keys(settings), 'splitter_height', 'field_stats', 'field_stats_truncated',
   'warnings', 'returned_to_scenario', 'package_saved']);
 
-export { resolveCubeDetailCell };
+export { resolveDetailCell as resolveCubeDetailCell };
 
 export function readCubeDetailRowCount(label, modelCount) {
   const match = /^Кол-во строк данных:\s*(\d+|\d{1,3}(?:[ \u00a0\u202f]\d{3})+)$/u.exec(label.trim());
@@ -92,7 +92,7 @@ export function readCubeDetailRowCount(label, modelCount) {
 }
 
 const surface = `(rt,state) => (${createCubeSurface})(rt,state,ctx =>
-  (${cubeDetailStatsSurface})(ctx,${resolveCubeDetailCell},${normalizeCubeHeaderId},${readCubeDetailRowCount},${revealCubeCell},${cubeSelectionAddress}))`;
+  (${cubeDetailStatsSurface})(ctx,${resolveDetailCell},${normalizeCubeHeaderId},${readCubeDetailRowCount},${revealCubeCell},${cubeSelectionAddress}))`;
 const extras = [surface, openCubeCard, selectCubeCard, makeStudioReceipt, boundCubeReceipt,
   trimDetailStats, USER_PREVIEW_WIRE_BUDGET];
 
