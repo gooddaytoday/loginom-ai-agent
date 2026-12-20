@@ -101,10 +101,20 @@ export const storageBrowseOp = {
       });
       if (!admitted) throw Error('The Files directory is outside the assigned directories');
     }
+    function admitNativeName(path) {
+      const split = path?.lastIndexOf('/') ?? -1;
+      const name = path?.slice(split + 1);
+      if (!name?.includes('#')) return admitDirectory(path);
+
+      // Allow # only in the final native name under an assigned parent.
+      const parent = path.slice(0, split);
+      admitDirectory(parent);
+      storagePath(parent + '/' + name.replaceAll('#', 'x'));
+    }
     if (['favorites', 'favorites_view', 'favorite_remove', 'favorite_go', 'favorite_clear_cancel'].includes(parameters.command)) {
       if (parameters.directory !== undefined) throw Error('Favorites has no current Files directory');
     } else if (parameters.directory !== undefined || !['favorites_open', 'return'].includes(parameters.command)) {
-      admitDirectory(parameters.directory);
+      admitNativeName(parameters.directory);
     }
     if (parameters.command === 'open' && parameters.directory !== '/')
       throw Error('Open Files expects the root destination /');
@@ -112,17 +122,7 @@ export const storageBrowseOp = {
       && (parameters.confirm !== undefined || parameters.path !== undefined)) throw Error('Clear workflow only permits cancellation');
     if (['favorite_add', 'favorite_remove', 'favorite_go'].includes(parameters.command)) {
       if (!parameters.path || parameters.path === '/') throw Error('Choose one exact bookmark path');
-      const bookmarkPath = parameters.path.replace(/\/$/, '');
-      const split = bookmarkPath.lastIndexOf('/');
-      const name = bookmarkPath.slice(split + 1);
-      if (name.includes('#')) {
-        // Check the assigned parent and allow # only in the final native name during validation.
-        const parent = bookmarkPath.slice(0, split);
-        admitDirectory(parent);
-        storagePath(parent + '/' + name.replaceAll('#', 'x'));
-      } else {
-        admitDirectory(bookmarkPath);
-      }
+      admitNativeName(parameters.path.replace(/\/$/, ''));
       if (parameters.command === 'favorite_remove' && typeof parameters.confirm !== 'boolean')
         throw Error('Choose whether to confirm or cancel bookmark removal');
     }

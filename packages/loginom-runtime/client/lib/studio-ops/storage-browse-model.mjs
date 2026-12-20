@@ -177,9 +177,12 @@ export function storageBrowseModel(ui, task, readFavorites, expectedModal) {
 
   let tree;
   if (task.parameters.command === 'inspect') {
-    const element = one(exact(prefix + ';MapTreeForm;tree')) ?? one(exact('MF;MapTreeForm;tree'));
-    const treeStore = native(element)?.getStore?.();
-    if (treeStore?.$className === 'bg.app.MapTreeStore') {
+    const localTree = one(exact(filesTid + ';MapTreeForm;tree'));
+    need(!localTree || formEl.contains(localTree), 'The Files tree is outside the active form');
+    const element = localTree ?? one(exact('MF;MapTreeForm;tree'));
+    if (element) {
+      const treeStore = native(element)?.getStore?.();
+      need(treeStore?.$className === 'bg.app.MapTreeStore', 'The Files tree store is unverified');
       const root = treeStore.getRoot?.();
       need(typeof root?.cascadeBy === 'function', 'The Files tree model is unverified');
       tree = [];

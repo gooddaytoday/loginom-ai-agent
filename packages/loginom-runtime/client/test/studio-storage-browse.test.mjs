@@ -890,7 +890,7 @@ for (const filename of [name, 'Данные #2.csv']) test(
   assert.equal(moves, 1);
 });
 
-test('going to an exact folder bookmark with # verifies the folder address among namesakes', async () => {
+test('continues in the exact Files directory returned by a folder bookmark with #', async () => {
   const f = storageFixture();
   const folderName = 'Отчёты #2';
   const destination = directory + '/' + folderName;
@@ -899,6 +899,10 @@ test('going to an exact folder bookmark with # verifies the folder address among
   const form = active.Controller.FController;
   const favorites = mountFavorites(f, [directory + '/Sub/' + folderName + '/', path]);
   const target = favorites.records[1];
+  const parentCrumb = f.bar.children.at(-1);
+  const fileCell = f.grid.children[0].children[0];
+  const subPath = destination + '/' + name;
+  let crumb;
   let moves = 0;
   favoriteMenu(f, favorites.nodes.get(target), 'mn.i-1', 'Перейти', () => {
     moves++;
@@ -907,20 +911,118 @@ test('going to an exact folder bookmark with # verifies the folder address among
     f.formEl.style.display = '';
     active.Controller.FController = form;
     f.sender.CurrentDirectory = path;
-    const crumb = f.addElement(f.bar, 'button', {tid: prefix + ';cnrNaviMode;b.s_Сервер>Файлы>test-user>inputs>' + folderName});
+    crumb = f.addElement(f.bar, 'button', {tid: prefix + ';cnrNaviMode;b.s_Сервер>Файлы>test-user>inputs>' + folderName});
     f.addElement(crumb, 'span', {text: folderName, className: 'x-btn-inner-default-toolbar-small'});
     f.parent.data.FilePath = directory + '/';
-    for (const model of [f.store.getData(), f.store.getData().getSource()]) model.items.splice(1);
-    f.store.getCount = () => 1;
-    f.store.getTotalCount = () => 1;
+    f.item.data.FilePath = subPath;
+    for (const model of [f.store.getData(), f.store.getData().getSource()]) model.items.splice(1, 1);
+    f.store.getCount = () => 2;
+    f.store.getTotalCount = () => 2;
     f.store.loadCount++;
-    f.grid.children[0].style.display = 'none';
   });
+  for (const invalid of [destination + '/Other #3/', directory + '/../' + folderName + '/']) {
+    await assert.rejects(() => f.run('favorite_go', {directory: undefined, path: invalid}),
+      /outside the assigned directories/);
+  }
+  for (const mismatch of [destination, path.toLowerCase()]) {
+    const refused = await f.run('favorite_go', {directory: undefined, path: mismatch});
+    assert.equal(refused.status, 'NOT_APPLIED');
+    assert.equal(refused.effect_possible, false);
+  }
+  assert.deepEqual(favorites.selection, []);
+  assert.equal(moves, 0);
+
   const result = await f.run('favorite_go', {directory: undefined, path});
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
   assert.equal(result.output.bookmark_result, 'navigated');
   assert.equal(result.output.directory, destination);
-  assert.deepEqual(result.output.entries.map(entry => [entry.path, entry.kind]), [[directory, 'parent']]);
+  assert.deepEqual(result.output.entries.map(entry => [entry.path, entry.kind]), [
+    [directory, 'parent'], [subPath, 'file'],
+  ]);
+  const current = ({output}) => ({directory: output.directory, tab_tid: output.tab_tid});
+  const inspected = await f.run('inspect', current(result));
+  assert.equal(inspected.status, 'SUCCEEDED', JSON.stringify(inspected));
+  assert.equal(inspected.output.directory, destination);
+  assert.equal(inspected.output.complete, true);
+
+  const refresh = f.addElement(f.formEl, 'button', {tid: filesTid + ';btnRefresh', ext: {}});
+  let refreshes = 0;
+  refresh.click = () => { refreshes++; f.store.loadCount++; };
+  for (const invalid of ['/outside/' + folderName, directory + '/../' + folderName, destination + '/Child',
+    directory + '/%2e%2e/' + folderName, destination + '/']) {
+    await assert.rejects(() => f.run('refresh', {...current(inspected), directory: invalid}),
+      /outside the assigned directories/);
+  }
+  const wrongAddress = await f.run('refresh', {...current(inspected), directory: destination + '0'});
+  assert.equal(wrongAddress.status, 'NOT_APPLIED');
+  assert.equal(wrongAddress.effect_possible, false);
+  assert.equal(refreshes, 0);
+
+  f.loseReply();
+  const lost = await f.run('refresh', current(inspected));
+  assert.equal(lost.status, 'AMBIGUOUS');
+  const receipt = await f.runtime.inspect({operationId: lost.operation_id});
+  const refreshed = receipt.output.outcome;
+  assert.equal(refreshed.status, 'SUCCEEDED', JSON.stringify(receipt));
+  assert.deepEqual(current(refreshed), current(inspected));
+  assert.equal(refreshed.output.complete, true);
+  assert.equal(refreshes, 1);
+
+  let selections = 0;
+  fileCell.click = () => {
+    selections++;
+    f.selection.push(f.item);
+    f.position.record = f.item;
+  };
+  const selectionArgs = {...current(refreshed), name};
+  for (const [field, value] of [['FilePath', directory + '/Sub/' + name], ['FileName', 'Replacement.csv'], ['Type', 2]]) {
+    const prior = f.item.data[field];
+    f.item.data[field] = value;
+    const refused = await f.run('select', selectionArgs);
+    assert.equal(refused.status, 'NOT_APPLIED');
+    assert.equal(refused.effect_possible, false);
+    f.item.data[field] = prior;
+  }
+  const count = f.store.getTotalCount;
+  f.store.getTotalCount = () => 3;
+  assert.equal((await f.run('select', selectionArgs)).status, 'NOT_APPLIED');
+  f.store.getTotalCount = count;
+  assert.equal(selections, 0);
+  const selected = await f.run('select', selectionArgs);
+  assert.equal(selected.status, 'SUCCEEDED', JSON.stringify(selected));
+  assert.deepEqual(selected.output.entries.filter(entry => entry.selected && entry.focused)
+    .map(entry => [entry.path, entry.kind]), [[subPath, 'file']]);
+  assert.equal(selections, 1);
+
+  let ascents = 0;
+  parentCrumb.click = () => {
+    ascents++;
+    crumb.remove();
+    f.sender.CurrentDirectory = directory + '/';
+    f.parent.data.FilePath = '/test-user/';
+    f.item.data.FilePath = directory + '/' + name;
+    f.store.loadCount++;
+    f.selection.length = 0;
+    delete f.position.record;
+  };
+  const parent = await f.run('navigate', {...current(selected), destination: directory});
+  assert.equal(parent.status, 'SUCCEEDED', JSON.stringify(parent));
+  assert.equal(parent.output.directory, directory);
+  assert.equal(ascents, 1);
+
+  let returns = 0;
+  f.tab.click = () => {
+    returns++;
+    active.tab.el.dom.classList.remove('x-tab-active');
+    f.tab.classList.add('x-tab-active');
+    f.formEl.style.display = 'none';
+    f.main.Items.Workspace.getActiveTab = () => f.card;
+  };
+  const returned = await f.run('return', current(parent));
+  assert.equal(returned.status, 'SUCCEEDED', JSON.stringify(returned));
+  assert.equal(returned.output.tab_tid, f.tab.getAttribute('data-tid'));
+  assert.equal(returned.output.package_saved, false);
+  assert.equal(returns, 1);
   assert.equal(moves, 1);
 });
 
@@ -1439,7 +1541,21 @@ test('opens the exact scheduler form and submits only its Cancel control', async
   assert.equal(cancels, 1);
 });
 
-test('reports only assigned tree directories when reading the root table', async () => {
+function mountFilesTree(f, container, tid, names) {
+  const record = (text, parentNode = null, leaf = false) => ({get: key => key === 'text' ? text : null,
+    isExpanded: () => !leaf, isLeaf: () => leaf, parentNode});
+  const server = record('Сервер');
+  const files = record('Файлы', server);
+  const own = record('test-user', files);
+  const input = record('inputs', own);
+  const children = names.map(name => record(name, input, true));
+  const foreign = record('unassigned', files);
+  server.cascadeBy = visitor => [server, files, own, input, ...children, foreign].forEach(visitor);
+  return f.addElement(container, 'div', {tid,
+    ext: {getStore: () => ({$className: 'bg.app.MapTreeStore', getRoot: () => server})}});
+}
+
+for (const source of ['active Files', 'both trees', 'global navigator']) test('reports only assigned loaded tree directories from ' + source, async () => {
   const f = storageFixture();
   f.sender.CurrentDirectory = '/';
   for (const crumb of f.bar.children.slice(1)) crumb.remove();
@@ -1447,20 +1563,36 @@ test('reports only assigned tree directories when reading the root table', async
   f.store.getCount = () => 0;
   f.store.getTotalCount = () => 0;
   f.grid.children[0].style.display = 'none';
-  const record = (text, parentNode = null) => ({get: key => key === 'text' ? text : null,
-    isExpanded: () => true, isLeaf: () => false, parentNode});
-  const server = record('Сервер');
-  const files = record('Файлы', server);
-  const own = record('test-user', files);
-  const input = record('inputs', own);
-  const foreign = record('unassigned', files);
-  server.cascadeBy = visitor => [server, files, own, input, foreign].forEach(visitor);
-  f.addElement(f.document.body, 'div', {tid: 'MF;MapTreeForm;tree',
-    ext: {getStore: () => ({$className: 'bg.app.MapTreeStore', getRoot: () => server})}});
+  const hasLocalTree = source !== 'global navigator';
+  if (hasLocalTree) mountFilesTree(f, f.formEl, filesTid + ';MapTreeForm;tree', ['Local']);
+  const global = mountFilesTree(f, f.document.body, 'MF;MapTreeForm;tree', ['Global']);
+  if (source === 'active Files') global.style.display = 'none';
+  const otherForm = f.addElement(f.document.body, 'div', {tid: 'MF;TF-3;FileStorageForm'});
+  mountFilesTree(f, otherForm, 'MF;TF-3;FileStorageForm;MapTreeForm;tree', ['Other tab']);
   const report = await f.run('inspect', {directory: '/'});
   assert.equal(report.status, 'SUCCEEDED', JSON.stringify(report));
-  assert.deepEqual(report.output.tree, [{path: directory, expanded: true, leaf: false}]);
+  assert.equal(report.effect_possible, false);
+  assert.equal(report.output.tab_tid, tabTid);
+  assert.deepEqual(report.output.tree, [
+    {path: directory, expanded: true, leaf: false},
+    {path: directory + (hasLocalTree ? '/Local' : '/Global'), expanded: false, leaf: true},
+  ]);
   assert.equal(JSON.stringify(report.output).includes('unassigned'), false);
+});
+
+for (const invalid of ['duplicate controls', 'wrong owner', 'wrong store', 'duplicate paths']) test(
+  'refuses an unverified active Files tree with ' + invalid, async () => {
+  const f = storageFixture();
+  const tid = filesTid + ';MapTreeForm;tree';
+  mountFilesTree(f, f.document.body, 'MF;MapTreeForm;tree', ['Global']);
+  const tree = mountFilesTree(f, invalid === 'wrong owner' ? f.document.body : f.formEl, tid,
+    invalid === 'duplicate paths' ? ['Local', 'Local'] : ['Local']);
+  if (invalid === 'duplicate controls') mountFilesTree(f, f.formEl, tid, ['Duplicate']);
+  if (invalid === 'wrong store') f.components.get(tree.id).getStore = () => f.store;
+  const result = await f.run('inspect');
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.effect_possible, false);
+  assert.equal(result.output.tree, undefined);
 });
 
 test('row mark changes one Checked flag while movement follows ordered records', async () => {
