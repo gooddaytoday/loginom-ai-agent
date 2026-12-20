@@ -25,7 +25,7 @@ export async function smokeConnectionManagement() {
     const card = (id, action, args, expected) => step(id, 'dock_connection_card', { action, ...args }, expected);
     const manage = (id, action, args, expected, code) => step(id, 'dock_connection_manage', { action, ...args }, expected, code);
     const create = (index, label) => card('create-' + index, 'create',
-      { mode: 'memory', label, database: 'BatchSmoke' + index }, { active: false, package_saved: false });
+      { mode: 'memory', label, database: 'BatchSmoke' + index }, { active: false });
     const first = await create(1, 'Batch smoke first');
     const second = await create(2, 'Batch smoke second');
     const neighbor = await create(3, 'Batch smoke neighbor');
@@ -67,6 +67,7 @@ export async function smokeConnectionManagement() {
       await manage('refuse-unavailable-name', 'set_access', named, {}, 'CONNECTION_PUBLIC_NAME_UNAVAILABLE');
     }
 
+    await manage('rename-first-for-reference', 'rename', { ...target, new_label: 'Batch smoke first ref' }, { generated_title: false });
     const reference = await card('reference', 'add_reference', target, { port: 'Output_Connection-0' });
     await manage('refuse-consumed-pair', 'batch_delete', { ...pair, confirm_delete: true }, {}, 'CONNECTION_HAS_CONSUMERS');
     const deleted = await manage('force-delete-pair', 'batch_delete', { ...pair, confirm_delete: true, force_delete: true },
