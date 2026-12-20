@@ -1,9 +1,9 @@
 # Studio Files and Favorites
 
-Use `loginom_dock_storage_browse` in the prepared Studio 7.4.2 session. Every call takes an
+Use `dock_storage_browse` in the prepared Studio 7.4.2 session. Every call takes an
 `operation_id`, a `command`, and the exact active `tab_tid` from the last successful observation.
 Files commands take the exact current `directory`. `open` takes `/` as its destination.
-Favorites commands start on the active Favorites page and omit `directory`.
+Open Favorites with `favorites_open`. Use the returned active tab ID for subsequent calls. See [Favorites](storage-browse-favorites.md).
 
 File paths are virtual Studio paths. Use the directories assigned during preparation. The Files
 root can be inspected, with entries restricted to assigned paths. Moving to a parent outside those
@@ -12,11 +12,12 @@ directories is refused. To enter a nested assigned root, use `navigate` with tha
 
 | Command | Parameters and result |
 | --- | --- |
-| `open` | Open Files from the prepared scenario or an observed Files tab. Returns the new Files tab at `/`. |
+| `open` | Open Files from the prepared scenario, Files or Favorites. Returns the new Files tab at `/`. |
 | `inspect` | Read the complete model in native table order. Returns typed names, paths, sizes, times, read-only status, visible columns, sorters and available controls. The optional `tree` reports loaded assigned nodes of the visible navigator. |
 | `navigate` | Supply `destination`. Enters a rendered exact child folder, returns through a visible ancestor breadcrumb, or enters a configured root through the address field. |
 | `refresh` | Re-read the same directory. Requires a new load generation and checks retained selection and marks against the new model. |
 | `select` | Supply exact `name`. Select and focus that single rendered row. |
+| `extend` | Supply exact `name` from one focused, selected, unmarked anchor. Ctrl-click adds the target, marks both and focuses the new row. |
 | `check` | Supply exact `name` and boolean `checked`. Change that row's mark. |
 | `check_all` | Supply boolean `checked`. The native header checker includes the parent row. For a partial group, request `false` first and then `true` if needed. |
 | `range` | From one focused and selected anchor, supply the rendered endpoint `name`. The range follows current table order and includes both ends. |
@@ -26,10 +27,8 @@ directories is refused. To enter a nested assigned root, use `navigate` with tha
 | `column` | Supply `column` and boolean `visible`. Set visibility through the Columns submenu. The last visible column stays available. |
 | `context` | Supply `name` for one rendered row, `group: true` for the verified group, or omit both for the table background. Returns observed menu commands and closes the menu. |
 | `full_paths` | Supply exact `name` or use the verified current selection. Returns text in table order, with LF between paths and trailing slash on folders. |
-| `favorites` | Read the current view and count of the complete Favorites model. |
-| `favorites_view` | Supply `view` as `tile` or `table`. Checks that bookmark identities are retained. |
 | `open_package` | Supply the exact `.lgp` `name` in the assigned packages directory. Returns the active tab and the package's verified path, read-only status and whether it was already open. |
-| `return` | From Files, reactivate the prepared scenario tab. Both tabs stay open. |
+| `return` | From Files or Favorites, reactivate the prepared scenario tab. Both tabs stay open. |
 | `cancel_service` | With a single exact LGP already selected, supply `name` and `service` as `publish` or `job`. Verifies the package field and uses the form's cancel control. |
 | `share` | Read the current Files page's absolute and relative Share fields and close the popup. At the root only the absolute field is visible. |
 

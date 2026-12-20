@@ -1,0 +1,220 @@
+export function readStorageFavorites(ui, prefix, allowed, retained) {
+  const {need, one, exact, inside, native, visible} = ui;
+  const tid = retained?.tid ?? prefix + ';FavoritesForm';
+  const root = retained?.root ?? one(exact(tid));
+  if (!root) return null;
+  const list = retained?.list ?? inside(root, tid + ';cntTile;ListView;tbl');
+  const view = native(list);
+  const store = view?.getStore?.();
+  let mode = retained?.mode;
+  if (retained) {
+    need(list?.isConnected && root.contains(list) && view === retained.view && store === retained.store,
+      'The observed Favorites store is no longer available');
+  } else {
+    const tile = native(inside(root, tid + ';btnTile'));
+    const table = native(inside(root, tid + ';btnTable'));
+    const tiles = root.classList.contains('bg-listview-tiles') || list?.classList.contains('bg-listview-tiles')
+      || ui.all('.bg-listview-tiles', root).length > 0;
+    need(tile?.pressed === tiles && table?.pressed === !tiles, 'The Favorites view mode is unverified');
+    mode = tiles ? 'tile' : 'table';
+  }
+  const records = ui.readCompleteStoreRows(store, {maxItems: 10000});
+  need(records.complete && typeof view.getNode === 'function' && typeof view.getRecord === 'function',
+    'The complete bookmark store is unverified');
+
+  const byPath = new Map();
+  const ids = new Set();
+  for (const record of records.items) {
+    const {id, Title: name, Description: path, Data, IconCls} = record.data ?? {};
+    need((typeof id === 'string' || Number.isSafeInteger(id)) && !ids.has(id)
+      && typeof path === 'string' && path.length <= 1024 && path.startsWith('/') && path === Data?.data?.qtip,
+    'Bookmark identity or exact path is unverified');
+    const folder = path.endsWith('/');
+    const normalized = folder ? path.slice(0, -1) : path;
+    need(name === normalized.split('/').at(-1) && !!name && !byPath.has(normalized)
+      && typeof IconCls === 'string' && IconCls.split(/\s+/).includes('listviewform-image-folder-shortcut') === folder,
+    'Bookmark name, type or unique path is unverified');
+    const node = view.getNode(record);
+    if (visible(node)) {
+      need(list.contains(node) && view.getRecord(node) === record && record.internalId != null
+        && node.getAttribute('data-recordid') === String(record.internalId),
+      'A visible bookmark differs from its record');
+    }
+    const scoped = allowed(normalized);
+    ids.add(id);
+    byPath.set(normalized, {id, record, node, scoped, normalized, entry: {name, path, kind: folder ? 'folder' : 'file'}});
+  }
+
+  return {root, tid, list, view, store, byPath, mode,
+    entries: [...byPath.values()].filter(row => row.scoped).map(row => row.entry)};
+}
+
+export function storageFavoritesCommand(ui, before, request, task, readFavorites) {
+  const {need, one, exact, control, native, text} = ui;
+  const suffix = ';MapTreeForm;colNavigation_Сервер>Файлы>Избранное;TreeText';
+  const treeEntry = state => (state.directory === undefined ? null : one(exact(state.filesTid + suffix)))
+    ?? one(exact('MF' + suffix));
+  const usable = element => element && text(element) === 'Избранное'
+    && !element.closest('.x-item-disabled,[aria-disabled="true"]');
+  const preservesTabs = state => before.tabs.every(tab => tab.isConnected) && state.prepared.tab === before.prepared.tab;
+
+  const sameRoster = (current, baseline, except = null, sizeDelta = 0) => current && baseline
+    && current.byPath.size === baseline.byPath.size + sizeDelta
+    && [...baseline.byPath].every(([path, row]) => {
+      const retained = current.byPath.get(path);
+      return path === except ? !retained : retained?.id === row.id && retained.entry.path === row.entry.path;
+    });
+  const clickMenu = (target, validate, findItem) => {
+    const point = ui.hitPoint(target);
+    need(point && validate() && !ui.classifyOverlays().hasBlockingOverlay, 'The context target changed');
+    target.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true, button: 2,
+      clientX: point.x, clientY: point.y}));
+    const menu = one(exact('mn'));
+    const component = native(menu);
+    const overlays = ui.classifyOverlays();
+    need(component?.$className === 'Ext.menu.Menu' && overlays.menus.length === 1 && overlays.menus[0] === menu
+      && !overlays.dialogs.length && !overlays.blockingMasks.length, 'The context menu is unverified');
+    try {
+      const item = findItem(menu);
+      need(item && control(menu, item.getAttribute('data-tid')) === item && !native(item).isDisabled?.() && validate(),
+        'The selected context action is unavailable');
+      item.click();
+    } finally {
+      if (ui.visible(menu) && native(menu) === component) component.hide();
+    }
+  };
+
+  if (['favorite_remove', 'favorite_go', 'favorite_clear_cancel'].includes(request.command)) {
+    const clear = request.command === 'favorite_clear_cancel';
+    const go = request.command === 'favorite_go';
+    const remove = go ? request.on_missing === 'remove' : !clear && request.confirm === true;
+    const favorites = before.favorites;
+    const target = clear ? null : favorites?.byPath.get(request.path.replace(/\/$/, ''));
+    const element = clear ? favorites?.list : target?.node;
+    need(ui.hitPoint(element) && (clear || target?.scoped && target.entry.path === request.path
+      && (go && !remove || target.record.data.Deletable === true)),
+    'The exact removable bookmark is not mounted');
+    const destination = go ? request.path.slice(0, request.path.lastIndexOf('/')) : null;
+    need(!go || before.allowed(destination), 'The bookmark destination is outside the assigned directories');
+    const isolatedTarget = () => {
+      const current = readFavorites(ui, before.prefix, before.allowed);
+      const selection = favorites.view.getSelectionModel?.()?.getSelection?.();
+      return current?.view === favorites.view && sameRoster(current, favorites)
+        && (clear || current.byPath.get(target.normalized)?.node === target.node && selection?.length === 1
+          && selection[0] === target.record);
+    };
+    let answered = false;
+    return {
+      perform() {
+        if (clear) {
+          const point = ui.hitPoint(element);
+          need(point && !document.elementFromPoint?.(point.x, point.y)?.closest('[data-recordid]'),
+            'The Favorites background is not reachable');
+        } else element.click();
+        clickMenu(element, () => isolatedTarget() && before.workspace.getActiveTab() === before.card
+          && before.card.Controller === before.controller, menu => go
+          ? one(['mn;mn.i', 'mn;mn.i-1', 'mn;mn.i-2'].map(tid => ui.inside(menu, tid))
+            .filter(element => text(element) === 'Перейти'))
+          : clear ? one([ui.inside(menu, 'mn;mn.i')].filter(item => /^Очистить избранное(?:…|\.\.\.)?$/i.test(text(item))))
+            : control(menu, 'mn;btnDelete', 'Убрать из избранного'));
+      },
+      dialog() {
+        if (answered) return null;
+        const box = one(exact('msgbox'));
+        const component = native(box);
+        const title = component?.getTitle?.() ?? text(ui.inside(box, 'msgbox;p.h;p.t'));
+        const message = text(ui.inside(box, 'msgbox;cnt;cnt;cmp'));
+        const expected = go
+          ? 'Не удалось найти файл "' + request.path + '". Возможно, он был переименован, перемещен или удален. Вы хотите удалить его из списка избранных?'
+          : 'Вы действительно хотите убрать выбранные элементы из "Избранного"?';
+        return component?.$className === 'Ext.window.MessageBox' && title === 'Loginom 7.4.2'
+          && (clear ? /очистить.+избранное/i.test(message) : message === expected.replace(/\s+/g, ' ')) ? box : null;
+      },
+      advance(state, dialog) {
+        if (!dialog) return false;
+        need(state.card === before.card && state.favorites?.root === favorites.root && isolatedTarget(),
+          'The bookmark confirmation context changed');
+        control(dialog, 'msgbox;tlb;yes', clear ? 'Очистить' : go ? 'Удалить' : 'Убрать');
+        control(dialog, 'msgbox;tlb;no', go ? 'Оставить' : 'Нет');
+        const button = control(dialog, remove ? 'msgbox;tlb;yes' : 'msgbox;tlb;no');
+        need(!native(button).isDisabled?.(), 'The bookmark confirmation button is disabled');
+        answered = true;
+        button.click();
+        return true;
+      },
+      verified: state => {
+        if (answered) return state.card === before.card && state.favorites?.root === favorites.root
+          && sameRoster(state.favorites, favorites, remove ? target.normalized : null, remove ? -1 : 0);
+        return go && preservesTabs(state) && state.directory === destination
+          && (target.entry.kind === 'folder' || state.entries.some(entry => entry.kind === 'file' && entry.path === request.path));
+      },
+      result: () => ({bookmark_result: go
+        ? (answered ? (remove ? 'missing_removed' : 'missing_kept') : 'navigated')
+        : (remove ? 'removed' : 'cancelled')}),
+    };
+  }
+
+  if (before.favorites) return {};
+  need(before.preparedWorkflow || before.directory !== undefined, 'Files or the prepared scenario is required');
+  const entry = treeEntry(before);
+  const toolbar = 'MF;cntMain;tlbMainToolbar';
+  const navigator = entry ? null : control(one(exact(toolbar)), toolbar + ';btnNavigator');
+  need(entry ? usable(entry) : !native(navigator).isDisabled?.(), 'The Favorites tree entry is unavailable');
+  const add = request.command === 'favorite_add';
+  const normalized = add ? request.path.replace(/\/$/, '') : null;
+  const target = add ? before.rows?.find(({entry}) => entry.path === normalized && entry.kind !== 'parent'
+    && request.path === entry.path + (entry.kind === 'folder' ? '/' : '')) : null;
+  const previous = before.prep.storageBrowseFavorites;
+  let baseline;
+  let duplicate;
+  if (add) {
+    need(target?.cell && before.allowed(normalized) && ui.hitPoint(target.cell)
+      && previous?.prepared === before.prepared, 'Observe the Favorites roster and the exact Files row first');
+    baseline = readFavorites(ui, before.prefix, before.allowed, previous.view);
+    need(sameRoster(baseline, previous.view), 'The previously observed Favorites roster changed');
+    duplicate = baseline.byPath.get(normalized);
+    need(!duplicate || duplicate.entry.path === request.path, 'The bookmark path has an ambiguous type');
+  }
+  const addBookmark = () => {
+    target.cell.click();
+    const fileScope = () => before.workspace.getActiveTab() === before.card && before.card.Controller === before.controller
+      && before.controller.FController === before.form
+      && before.form.FFileSenderManager.CurrentDirectory.replace(/\/$/, '') === before.directory;
+    const validSelection = () => {
+      const selected = before.view.getSelectionModel?.()?.getSelection?.();
+      const model = ui.readCompleteStoreRows(before.store, {maxItems: 10000});
+      return fileScope() && before.view.getStore() === before.store && model.complete
+        && selected?.length === 1 && before.view.getRecord(target.node) === selected[0]
+        && selected[0].data.FilePath === request.path && model.items.includes(selected[0])
+        && model.items.every(record => record === selected[0] || record.data.Checked === false)
+        && sameRoster(readFavorites(ui, before.prefix, before.allowed, previous.view), baseline);
+    };
+    clickMenu(target.cell, validSelection, menu => control(menu, 'mn;btnAddToFavorites', 'Добавить в избранное'));
+    need(fileScope() && !ui.classifyOverlays().hasBlockingOverlay, 'The Files context changed after adding the bookmark');
+  };
+  let opened = false;
+  return {
+    perform() {
+      if (add && !duplicate) addBookmark();
+      if (navigator) navigator.click();
+      else {
+        opened = true;
+        entry.click();
+      }
+    },
+    advance(state) {
+      if (opened) return;
+      need(state.card === before.card && state.directory === before.directory && preservesTabs(state),
+        'The source tab changed while opening Navigator');
+      const target = treeEntry(state);
+      if (!target) return;
+      need(usable(target), 'The Favorites tree entry is unavailable');
+      opened = true;
+      target.click();
+    },
+    verified: state => opened && !!state.favorites && preservesTabs(state) && (!add
+      || sameRoster(state.favorites, baseline, null, duplicate ? 0 : 1)
+        && state.favorites.byPath.get(normalized)?.entry.path === request.path),
+    ...(add ? {details: {bookmark_result: duplicate ? 'already_present' : 'added'}} : {}),
+  };
+}

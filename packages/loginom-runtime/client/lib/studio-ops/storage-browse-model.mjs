@@ -1,4 +1,4 @@
-export function storageBrowseModel(ui, task) {
+export function storageBrowseModel(ui, task, readFavorites, expectedModal) {
   const {need, all, one, inside, exact, native, visible} = ui;
   const prep = globalThis.__loginomDockPreparationV1;
   const app = globalThis.bg?.app;
@@ -28,8 +28,8 @@ export function storageBrowseModel(ui, task) {
       /^MF;cntMain;cntWorkspace;Workspace;t\.br;tb(?:-\d+)?$/.test(el.getAttribute('data-tid'))).length === 1,
   'The active workspace tab is unverified');
 
-  const overlays = ui.classifyOverlays({prep});
-  need(overlays.dialogs.length === 0 && overlays.menus.length === 0, 'Another Studio dialog or menu is open');
+  const overlays = ui.classifyOverlays({prep, expectedModal});
+  need(overlays.foreignDialogs.length === 0 && overlays.menus.length === 0, 'Another Studio dialog or menu is open');
   const busy = overlays.blockingMasks.length > 0 || all('.bg-mask-slow').length > 0;
   const prefix = 'MF;TF' + (match[1] ?? '');
   const filesTid = prefix + ';FileStorageForm';
@@ -43,6 +43,8 @@ export function storageBrowseModel(ui, task) {
       === (prepared.nodeTargetWorkflowNode ?? prepared.stepWorkflowNode)};
   const normalize = path => path === '/' ? path : path?.replace(/\/$/, '');
   const allowed = path => typeof path === 'string'
+    && path.startsWith('/') && !/[\\\x00-\x1f\x7f]/.test(path)
+    && path.slice(1).split('/').every(part => part && part !== '.' && part !== '..')
     && !/^\/(?:common|temp)(?:\/|$)/i.test(path)
     && task.roots.some(root => path === root || path.startsWith(root + '/'));
   if (task.parameters.command === 'open_package') {
@@ -60,23 +62,12 @@ export function storageBrowseModel(ui, task) {
     Object.assign(scope, {packages, packageMatch: matches[0] ?? null, activePackage});
   }
 
-  if (!busy && ['favorites', 'favorites_view'].includes(task.parameters.command)) {
-    const tid = prefix + ';FavoritesForm';
-    const root = one(exact(tid));
-    const list = inside(root, tid + ';cntTile;ListView;tbl');
-    const tile = inside(root, tid + ';btnTile');
-    const table = inside(root, tid + ';btnTable');
-    const tilePressed = native(tile)?.pressed;
-    const tablePressed = native(table)?.pressed;
-    const tiles = root?.classList.contains('bg-listview-tiles')
-      || list?.classList.contains('bg-listview-tiles') || !!all('.bg-listview-tiles', root ?? document).length;
-    const records = ui.readCompleteStoreRows(native(list)?.getStore?.(), {maxItems: 10000});
-    need(root && records.complete && tilePressed === !!tiles && tablePressed === !tiles,
-      'The Favorites view or complete bookmark store is unverified');
-    const ids = records.items.map(record => record.data?.id);
-    need(ids.every(id => typeof id === 'string' || Number.isSafeInteger(id)) && new Set(ids).size === ids.length,
-      'Bookmark identities are ambiguous');
-    return {...scope, favorites: {root, tid, ids, mode: tiles ? 'tile' : 'table'}};
+  if (!busy) {
+    const favorites = readFavorites(ui, prefix, allowed);
+    if (favorites) {
+      need(!one(exact(filesTid)), 'Files and Favorites are both visible in the active tab');
+      return {...scope, allowed, favorites};
+    }
   }
 
   if (form?.constructor?.name !== 'FileStorageForm') return {...scope, allowed};
@@ -134,8 +125,13 @@ export function storageBrowseModel(ui, task) {
     paths.add(path);
     const node = rendered.get(record);
     const tid = filesTid + ';colName_' + name.replace(/\s/g, '_').replaceAll(',', '');
-    const cell = node ? inside(node, tid) : null;
-    need(cell ? cell.textContent.trim() === name : !node || !nameHeader, 'A visible name cell differs from its record');
+    const nativeCell = node ? one(all('td.x-grid-cell-colName', node)) : null;
+    const taggedCell = inside(node, tid);
+    need(!nativeCell || !taggedCell || nativeCell === taggedCell, 'The Files name cell is ambiguous');
+    const cell = nativeCell ?? taggedCell;
+    const label = cell?.textContent.trim();
+    need(cell ? label === name || (cell === nativeCell && !label) : !node || !nameHeader,
+      'A visible name cell differs from its record');
     const timestamp = typeof data.Time === 'string' || typeof data.Time === 'number' || data.Time instanceof Date
       ? new Date(data.Time) : null;
     const entry = {path, name, kind, rendered: !!node, selected: selected.includes(record),

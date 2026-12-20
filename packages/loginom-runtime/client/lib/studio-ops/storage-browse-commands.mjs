@@ -9,12 +9,15 @@ export function storageBrowseCommand(ui, before, request, task) {
     return {
       perform: () => button.click(),
       verified: after => after.favorites?.root === favorites.root && after.favorites.mode === request.view
-        && after.favorites.ids.length === favorites.ids.length
-        && favorites.ids.every(id => after.favorites.ids.includes(id)),
+        && after.favorites.byPath.size === favorites.byPath.size
+        && [...favorites.byPath].every(([path, row]) => {
+          const retained = after.favorites.byPath.get(path);
+          return retained?.id === row.id && retained.entry.path === row.entry.path;
+        }),
     };
   }
   if (request.command === 'open') {
-    need(before.preparedWorkflow || before.directory !== undefined, 'Files requires the prepared workflow or a verified Files tab');
+    need(before.preparedWorkflow || before.directory !== undefined || before.favorites, 'Files requires the prepared workflow or a verified Files tab');
     const toolbarTid = 'MF;cntMain;tlbMainToolbar';
     const toolbar = ui.one(ui.exact(toolbarTid));
     const button = control(toolbar, toolbarTid + ';btnFilestorage');
@@ -28,7 +31,7 @@ export function storageBrowseCommand(ui, before, request, task) {
   }
   if (request.command === 'return') {
     const target = before.prepared.tab;
-    need(before.directory !== undefined && before.tab !== target && ui.visible(target)
+    need((before.directory !== undefined || before.favorites) && before.tab !== target && ui.visible(target)
       && !target.closest('.x-item-disabled,[aria-disabled="true"]'), 'The prepared scenario tab is unavailable');
     return {
       perform: () => target.click(),
@@ -123,6 +126,21 @@ export function storageBrowseCommand(ui, before, request, task) {
     };
   };
   if (request.command === 'select') return select(exactRow);
+  if (request.command === 'extend') {
+    const anchor = before.rows.filter(({entry}) => entry.selected);
+    need(exactRow?.cell && exactRow.entry.kind !== 'parent'
+      && !exactRow.cell.closest('.x-item-disabled,[aria-disabled="true"]')
+      && anchor.length === 1 && anchor[0] !== exactRow && anchor[0].entry.kind !== 'parent'
+      && anchor[0].entry.focused && before.allowed(anchor[0].entry.path)
+      && before.rows.every(({entry}) => !entry.checked), 'Extend requires a single focused and unmarked anchor');
+    const paths = [anchor[0].entry.path, exactRow.entry.path];
+    return {
+      perform: () => exactRow.cell.dispatchEvent(new MouseEvent('click', {bubbles: true, ctrlKey: true})),
+      verified: after => after.rows.every(({entry}) => entry.selected === paths.includes(entry.path)
+        && entry.checked === paths.includes(entry.path) && entry.focused === (entry.path === exactRow.entry.path))
+        && paths.every(path => after.rows.some(({entry}) => entry.path === path)),
+    };
+  }
   if (request.command === 'search') {
     need(typeof request.query === 'string' && !/[\x00-\x1f\x7f]/.test(request.query), 'An explicit search prefix is required');
     const query = request.query.toLocaleLowerCase('ru-RU');

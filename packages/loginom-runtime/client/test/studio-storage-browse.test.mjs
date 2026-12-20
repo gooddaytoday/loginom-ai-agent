@@ -155,6 +155,40 @@ test('selects by exact row identity and reports selection, checks and focus sepa
   assert.equal(clicks, 1);
 });
 
+test('selects a native name cell whose label is supplied by the bound FileStore record', async () => {
+  const f = storageFixture();
+  const cell = f.grid.children[0].children[0];
+  cell.tagName = 'TD';
+  cell.textContent = '';
+  cell.click = () => {
+    f.selection.push(f.item);
+    f.position.record = f.item;
+  };
+  const result = await f.run('select', {name});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.entries.find(entry => entry.focused).path, f.item.data.FilePath);
+});
+
+test('extends one selection with Ctrl-click, marks both rows and moves focus', async () => {
+  const f = storageFixture();
+  const child = f.render(f.folder);
+  f.selection.push(f.item);
+  f.position.record = f.item;
+  f.globals.MouseEvent = class { constructor(type, options) { Object.assign(this, {type}, options); } };
+  child.dispatchEvent = event => {
+    assert.equal(event.type, 'click');
+    assert.equal(event.ctrlKey, true);
+    f.selection.push(f.folder);
+    f.item.data.Checked = true;
+    f.folder.data.Checked = true;
+    f.position.record = f.folder;
+  };
+  const result = await f.run('extend', {name: 'Sub'});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(result.output.entries.filter(entry => entry.selected).map(entry => [entry.name, entry.checked, entry.focused]),
+    [['Sub', true, true], [name, true, false]]);
+});
+
 test('enters only the exact child folder and verifies the new address in the same tab', async () => {
   const f = storageFixture();
   const child = f.render(f.folder);
@@ -304,16 +338,299 @@ test('returns from Files to the prepared scenario without closing either tab', a
   assert.equal(filesTab.isConnected, true);
 });
 
-test('switches Favorites from table to tiles and preserves the complete bookmark model', async () => {
+function mountFavorites(f, paths) {
+  const active = f.main.Items.Workspace.getActiveTab();
+  const tid = prefix + ';FavoritesForm';
+  const root = f.addElement(f.document.body, 'div', {tid});
+  const records = paths.map((path, index) => {
+    const folder = path.endsWith('/');
+    const Title = path.replace(/\/$/, '').split('/').at(-1);
+    return {internalId: 'fav-record-' + index, data: {
+      id: index + 1, Title, Description: path, Data: {data: {qtip: path}}, Deletable: true,
+      IconCls: folder ? 'listviewform-image-folder-shortcut' : 'bg-icon-file-txt',
+    }};
+  });
+  const store = f.makeStore(records);
+  const nodes = new Map();
+  const selection = [];
+  const list = f.addElement(root, 'div', {tid: tid + ';cntTile;ListView;tbl', ext: {
+    getStore: () => store, getNode: record => nodes.get(record),
+    getRecord: node => [...nodes].find(([, el]) => el === node)?.[0],
+    getSelectionModel: () => ({getSelection: () => selection}),
+  }});
+  for (const record of records) {
+    const node = f.addElement(list, 'div', {text: record.data.Title});
+    node.setAttribute('data-recordid', record.internalId);
+    node.rect = {x: 300, y: 30 + 40 * nodes.size, width: 120, height: 28};
+    node.click = () => selection.splice(0, selection.length, record);
+    nodes.set(record, node);
+  }
+  const table = f.addElement(root, 'button', {tid: tid + ';btnTable', ext: {pressed: true}});
+  const tiles = f.addElement(root, 'button', {tid: tid + ';btnTile', ext: {pressed: false}});
+  const activate = () => {
+    active.Controller.FController = {};
+    f.formEl.style.display = 'none';
+    root.style.display = '';
+  };
+  activate();
+  return {root, store, records, nodes, selection, list, table, tiles, activate};
+}
+
+test('reads exact scoped bookmark paths and distinguishes equal titles', async () => {
+  const f = storageFixture();
+  const paths = [directory + '/Same.txt', directory + '/Sub/Same.txt', directory + '/Sub/', '/common/Same.txt'];
+  const favorites = mountFavorites(f, paths);
+  const result = await f.run('favorites', {directory: undefined});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(result.output.favorites, {
+    view: 'table', count: 3, entries: [
+      {name: 'Same.txt', path: paths[0], kind: 'file'},
+      {name: 'Same.txt', path: paths[1], kind: 'file'},
+      {name: 'Sub', path: paths[2], kind: 'folder'},
+    ],
+  });
+  favorites.records[0].data.Data.data.qtip = paths[1];
+  const mismatch = await f.run('favorites', {directory: undefined});
+  assert.equal(mismatch.status, 'NOT_APPLIED');
+});
+
+test('opens Favorites through the exact Files tree entry when the shell entry is also visible', async () => {
   const f = storageFixture();
   const active = f.main.Items.Workspace.getActiveTab();
-  active.Controller.FController = {};
-  const root = f.addElement(f.document.body, 'div', {tid: prefix + ';FavoritesForm'});
-  const model = f.makeStore([{data: {id: 'synthetic-favorite-1'}}, {data: {id: 'synthetic-favorite-2'}}]);
-  const list = f.addElement(root, 'div', {tid: prefix + ';FavoritesForm;cntTile;ListView;tbl',
-    ext: {getStore: () => model}});
-  const table = f.addElement(root, 'button', {tid: prefix + ';FavoritesForm;btnTable', ext: {pressed: true}});
-  const tiles = f.addElement(root, 'button', {tid: prefix + ';FavoritesForm;btnTile', ext: {pressed: false}});
+  const form = active.Controller.FController;
+  const favorites = mountFavorites(f, [directory + '/Same.txt']);
+  favorites.root.style.display = 'none';
+  active.Controller.FController = form;
+  f.formEl.style.display = '';
+  const key = ';MapTreeForm;colNavigation_Сервер>Файлы>Избранное;TreeText';
+  const global = f.addElement(f.document.body, 'span', {tid: 'MF' + key, text: 'Избранное'});
+  const local = f.addElement(f.document.body, 'span', {tid: prefix + ';FileStorageForm' + key, text: 'Избранное'});
+  global.click = () => assert.fail('The shell entry must not shadow the Files tree');
+  local.click = favorites.activate;
+  const result = await f.run('favorites_open');
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.directory, null);
+  assert.equal(result.output.favorites.entries[0].path, directory + '/Same.txt');
+});
+
+test('opens Favorites from the prepared scenario through Navigator and returns to the scenario', async () => {
+  const f = storageFixture();
+  const active = f.main.Items.Workspace.getActiveTab();
+  const activeTab = active.tab.el.dom;
+  const favorites = mountFavorites(f, [directory + '/Same.txt']);
+  const scenarioTid = f.tab.getAttribute('data-tid');
+  const activate = (card, tab) => {
+    f.main.Items.Workspace.getActiveTab = () => card;
+    activeTab.classList.remove('x-tab-active');
+    f.tab.classList.remove('x-tab-active');
+    tab.classList.add('x-tab-active');
+    favorites.root.style.display = tab === f.tab ? 'none' : '';
+  };
+  activate(f.card, f.tab);
+  f.tab.click = () => activate(f.card, f.tab);
+  const toolbar = f.addElement(f.document.body, 'div', {tid: 'MF;cntMain;tlbMainToolbar'});
+  const navigator = f.addElement(toolbar, 'button', {tid: 'MF;cntMain;tlbMainToolbar;btnNavigator', ext: {}});
+  navigator.click = () => {
+    const favorite = f.addElement(f.document.body, 'span', {
+      tid: 'MF;MapTreeForm;colNavigation_Сервер>Файлы>Избранное;TreeText', text: 'Избранное',
+    });
+    favorite.click = () => activate(active, activeTab);
+  };
+  const opened = await f.run('favorites_open', {directory: undefined, tab_tid: scenarioTid});
+  assert.equal(opened.status, 'SUCCEEDED', JSON.stringify(opened));
+  assert.equal(opened.output.tab_tid, tabTid);
+  const returned = await f.run('return', {directory: undefined});
+  assert.equal(returned.status, 'SUCCEEDED', JSON.stringify(returned));
+  assert.equal(returned.output.tab_tid, scenarioTid);
+  assert.equal(activeTab.isConnected, true);
+});
+
+function favoriteMenu(f, target, suffix, label, action) {
+  f.globals.MouseEvent = class { constructor(type) { this.type = type; } };
+  const menu = f.addElement(f.document.body, 'div', {tid: 'mn', className: 'x-menu',
+    ext: {$className: 'Ext.menu.Menu', hide: () => { menu.style.display = 'none'; }}});
+  menu.style.display = 'none';
+  const item = f.addElement(menu, 'button', {tid: 'mn;' + suffix, text: label, ext: {}});
+  target.dispatchEvent = event => {
+    assert.equal(event.type, 'contextmenu');
+    menu.style.display = '';
+  };
+  item.click = () => {
+    menu.style.display = 'none';
+    action();
+  };
+}
+
+function favoritePrompt(f, message, yes, no, approve, reject = () => {}) {
+  const box = f.addElement(f.document.body, 'div', {tid: 'msgbox', className: 'x-message-box',
+    ext: {$className: 'Ext.window.MessageBox', getTitle: () => 'Loginom 7.4.2'}});
+  f.addElement(box, 'div', {tid: 'msgbox;cnt;cnt;cmp', text: message});
+  for (const [key, label, callback] of [['yes', yes, approve], ['no', no, reject]]) {
+    const button = f.addElement(box, 'button', {tid: 'msgbox;tlb;' + key, text: label, ext: {}});
+    button.click = () => { box.remove(); callback(); };
+  }
+}
+
+test('removes just the exact bookmark after explicit confirmation and preserves its namesake', async () => {
+  const f = storageFixture();
+  const path = directory + '/Sub/Same.txt';
+  const namesake = directory + '/Same.txt';
+  const favorites = mountFavorites(f, [namesake, path, '/common/Same.txt']);
+  const target = favorites.records[1];
+  let removed = 0;
+  favoriteMenu(f, favorites.nodes.get(target), 'btnDelete', 'Убрать из избранного', () => {
+    favoritePrompt(f, 'Вы действительно хотите убрать выбранные элементы из "Избранного"?', 'Убрать', 'Нет', () => {
+      assert.deepEqual(favorites.selection, [target]);
+      for (const model of [favorites.store.getData(), favorites.store.getData().getSource()]) model.items.splice(1, 1);
+      favorites.store.getCount = () => 2;
+      favorites.store.getTotalCount = () => 2;
+      favorites.nodes.get(target).remove();
+      favorites.selection.length = 0;
+      removed++;
+    });
+  });
+  const cancelled = await f.run('favorite_remove', {directory: undefined, path, confirm: false});
+  assert.equal(cancelled.status, 'SUCCEEDED', JSON.stringify(cancelled));
+  assert.equal(cancelled.output.bookmark_result, 'cancelled');
+  assert.equal(cancelled.output.favorites.count, 2);
+  assert.equal(removed, 0);
+  f.loseReply();
+  const result = await f.run('favorite_remove', {directory: undefined, path, confirm: true});
+  assert.equal(result.status, 'AMBIGUOUS');
+  const inspected = await f.runtime.inspect('browse-2');
+  const outcome = inspected.output.outcome;
+  assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(inspected));
+  assert.equal(outcome.cleanup_complete, true);
+  assert.deepEqual(outcome.output.favorites.entries.map(entry => entry.path), [namesake]);
+  assert.equal(removed, 1);
+});
+
+test('going to an exact file bookmark verifies its parent and reports the actual focus', async () => {
+  const f = storageFixture();
+  const active = f.main.Items.Workspace.getActiveTab();
+  const form = active.Controller.FController;
+  const path = f.item.data.FilePath;
+  const favorites = mountFavorites(f, [directory + '/Sub/' + name, path]);
+  favoriteMenu(f, favorites.nodes.get(favorites.records[1]), 'mn.i-1', 'Перейти', () => {
+    favorites.root.style.display = 'none';
+    f.formEl.style.display = '';
+    f.selection.push(f.folder);
+    f.position.record = f.folder;
+    f.store.loadCount++;
+    active.Controller.FController = form;
+  });
+  const result = await f.run('favorite_go', {directory: undefined, path});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.directory, directory);
+  assert.equal(result.output.bookmark_result, 'navigated');
+  assert.equal(result.output.entries.find(entry => entry.focused).path, directory + '/Sub');
+});
+
+test('missing Favorites target is kept by default and can be removed explicitly', async () => {
+  const f = storageFixture();
+  const path = directory + '/Missing.txt';
+  const favorites = mountFavorites(f, [path]);
+  const target = favorites.records[0];
+  const message = 'Не удалось найти файл "' + path + '".\nВозможно, он был переименован, перемещен или удален.\n\nВы хотите удалить его из списка избранных?';
+  favoriteMenu(f, favorites.nodes.get(target), 'mn.i-1', 'Перейти', () => {
+    favoritePrompt(f, message, 'Удалить', 'Оставить', () => {
+      for (const model of [favorites.store.getData(), favorites.store.getData().getSource()]) model.items.length = 0;
+      favorites.store.getCount = () => 0;
+      favorites.store.getTotalCount = () => 0;
+      favorites.nodes.get(target).remove();
+      favorites.selection.length = 0;
+    });
+  });
+  const kept = await f.run('favorite_go', {directory: undefined, path});
+  assert.equal(kept.status, 'SUCCEEDED', JSON.stringify(kept));
+  assert.equal(kept.output.bookmark_result, 'missing_kept');
+  assert.equal(kept.output.favorites.count, 1);
+  const removed = await f.run('favorite_go', {directory: undefined, path, on_missing: 'remove'});
+  assert.equal(removed.status, 'SUCCEEDED', JSON.stringify(removed));
+  assert.equal(removed.output.bookmark_result, 'missing_removed');
+  assert.equal(removed.output.favorites.count, 0);
+});
+
+test('adds an exact Files row once and verifies the Favorites roster after reopening', async () => {
+  const f = storageFixture();
+  const active = f.main.Items.Workspace.getActiveTab();
+  const form = active.Controller.FController;
+  const path = f.item.data.FilePath;
+  const prior = [directory + '/Sub/' + name, ...Array.from({length: 19}, (_, i) => directory + '/item-' + i + '.txt')];
+  const favorites = mountFavorites(f, prior);
+  assert.equal((await f.run('favorites', {directory: undefined})).status, 'SUCCEEDED');
+  const activateFiles = () => {
+    favorites.root.style.display = 'none';
+    f.formEl.style.display = '';
+    active.Controller.FController = form;
+  };
+  activateFiles();
+  const tree = f.addElement(f.document.body, 'span', {
+    tid: filesTid + ';MapTreeForm;colNavigation_Сервер>Файлы>Избранное;TreeText', text: 'Избранное',
+  });
+  tree.click = favorites.activate;
+  const cell = f.grid.children[0].children[0];
+  cell.rect = {x: 400, y: 80, width: 120, height: 28};
+  cell.click = () => {
+    f.selection.splice(0, f.selection.length, f.item);
+    f.position.record = f.item;
+  };
+  let adds = 0;
+  favoriteMenu(f, cell, 'btnAddToFavorites', 'Добавить в избранное', () => {
+    adds++;
+    const record = {data: {id: 100, Title: name, Description: path, Data: {data: {qtip: path}}, IconCls: 'bg-icon-file-txt'}};
+    for (const model of [favorites.store.getData(), favorites.store.getData().getSource()]) model.items.push(record);
+    favorites.store.getCount = () => 21;
+    favorites.store.getTotalCount = () => 21;
+  });
+  const result = await f.run('favorite_add', {path});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.bookmark_result, 'added');
+  assert.deepEqual(result.output.favorites.entries.map(entry => entry.path), [...prior, path]);
+  activateFiles();
+  const duplicate = await f.run('favorite_add', {path});
+  assert.equal(duplicate.status, 'SUCCEEDED', JSON.stringify(duplicate));
+  assert.equal(duplicate.output.bookmark_result, 'already_present');
+  assert.equal(duplicate.output.favorites.count, 21);
+  assert.equal(adds, 1);
+});
+
+test('opens the Favorites background confirmation and cancels without changing the roster', async () => {
+  const f = storageFixture();
+  const favorites = mountFavorites(f, [directory + '/Same.txt', directory + '/Sub/']);
+  favorites.list.rect = {x: 400, y: 180, width: 120, height: 28};
+  let cancelled = 0;
+  favoriteMenu(f, favorites.list, 'mn.i', 'Очистить избранное…', () => {
+    favoritePrompt(f, 'Вы действительно хотите очистить «Избранное»?', 'Очистить', 'Нет',
+      () => assert.fail('Clearing the profile is forbidden'), () => cancelled++);
+  });
+  const result = await f.run('favorite_clear_cancel', {directory: undefined});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.bookmark_result, 'cancelled');
+  assert.equal(result.output.favorites.count, 2);
+  assert.equal(cancelled, 1);
+});
+
+test('rejects a foreign bookmark and a mounted node with a mismatched native record before opening any action', async () => {
+  const f = storageFixture();
+  const path = directory + '/Same.txt';
+  const foreign = '/common/Same.txt';
+  const favorites = mountFavorites(f, [path, foreign]);
+  const attempt = args => f.run('favorite_remove', {directory: undefined, confirm: true, ...args});
+  await assert.rejects(attempt({path: foreign}), /outside the assigned directories/);
+  const target = favorites.records[0];
+  const node = favorites.nodes.get(target);
+  node.setAttribute('data-recordid', favorites.records[1].internalId);
+  node.click = () => assert.fail('A mismatched bookmark must not receive a click');
+  const refused = await attempt({path});
+  assert.equal(refused.status, 'NOT_APPLIED');
+  assert.equal(refused.effect_possible, false);
+  assert.equal(refused.cleanup_complete, true);
+});
+
+test('switches Favorites from table to tiles and preserves the complete bookmark model', async () => {
+  const f = storageFixture();
+  const {list, table, tiles} = mountFavorites(f, [directory + '/Same.txt', directory + '/Sub/']);
   tiles.click = () => {
     list.classList.add('bg-listview-tiles');
     f.components.get(tiles.id).pressed = true;
@@ -321,7 +638,8 @@ test('switches Favorites from table to tiles and preserves the complete bookmark
   };
   const result = await f.run('favorites_view', {directory: undefined, view: 'tile'});
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
-  assert.deepEqual(result.output.favorites, {view: 'tile', count: 2});
+  assert.equal(result.output.favorites.view, 'tile');
+  assert.equal(result.output.favorites.count, 2);
   assert.equal(result.output.directory, null);
   assert.equal(result.effect_possible, true);
 });
