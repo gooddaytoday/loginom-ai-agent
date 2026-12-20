@@ -512,7 +512,12 @@ async function runPostgres(page, task, runtime, poll, _evaluate, surface, receip
     let testPassed;
     if (action === 'test' || action === 'connect') {
       if (trial.connection_timeout > fields.maxConnectionTimeout) {
-        failure = 'POSTGRES_EDIT_UNAVAILABLE';
+        await close();
+        await requireSettings(before.settings);
+        await requireUnchangedRow();
+        effect = deactivatedForEdit;
+        invalidFields = ['connection_timeout'];
+        failure = 'POSTGRES_VALIDATION_FAILED';
         return;
       }
       await gesture('btnTestConnection', 'click', undefined, () => { effect = true; });

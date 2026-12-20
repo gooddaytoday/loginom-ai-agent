@@ -52,7 +52,7 @@ function postgresFixture({
   const deactivationClicks = { yes: 0, no: 0 };
   const invalidPortPattern = /:(?:65536|-1|abc):demo$/;
   let tick = Date.now(), chosen, next = 0, operation = 0, tabbed = 0, nativeTest = 'pass', failOpen = false, pendingTitle;
-  let connectionClicks = 0, doneClicks = 0, pendingResult, interruptClose = false;
+  let connectionClicks = 0, doneClicks = 0, pendingResult, interruptClose = false, afterClose;
   globals.Date = { now: () => tick };
   globals.CSS = { escape: value => value };
   const errorBox = {};
@@ -354,8 +354,11 @@ function postgresFixture({
       done();
     });
     button(wizard, wizardTid + ';btnClose', 'Закрыть', () => {
-      if (JSON.stringify(draft) === JSON.stringify(row.config) && JSON.stringify(tls) === JSON.stringify(row.tls)) exit();
-      else {
+      if (JSON.stringify(draft) === JSON.stringify(row.config) && JSON.stringify(tls) === JSON.stringify(row.tls)) {
+        exit();
+        afterClose?.(row);
+        afterClose = undefined;
+      } else {
         box('Подтвердить', 'Вы действительно хотите закрыть мастер настройки?', 'Да', () => {
           if (rejectedPort && portRollback) {
             // Studio rolls back the path but keeps the title cached before validation.
@@ -418,7 +421,7 @@ function postgresFixture({
     now: () => tick, execute: code => runInNewContext(code, { Date: globals.Date })(page), onRecord: record => journal.push(record) });
   return { records, journal, deactivationClicks, inspectorOpen: () => Boolean(inspector), inspectorExpands: () => inspectorExpands,
     toggleInspector: () => handlers.get(inspectorToggle)(), tabbed: () => tabbed, connectionClicks: () => connectionClicks,
-    doneClicks: () => doneClicks,
+    doneClicks: () => doneClicks, afterNextCleanClose: callback => { afterClose = callback; },
     interruptClose: () => { interruptClose = true; },
     failOpen: () => { failOpen = true; }, testResult: value => { nativeTest = value; },
     async run(action, parameters, { cleanup = true } = {}) {
@@ -541,7 +544,8 @@ test('enforces the effective connection timeout only when testing or connecting'
   for (const action of ['test', 'connect']) {
     const refused = await f.run(action, select);
     assert.equal(refused.status, 'NOT_APPLIED', JSON.stringify(refused));
-    assert.equal(refused.error.code, 'POSTGRES_EDIT_UNAVAILABLE');
+    assert.equal(refused.error.code, 'POSTGRES_VALIDATION_FAILED');
+    assert.deepEqual(refused.output.invalid_fields, ['connection_timeout']);
     assert.equal(refused.effect_possible, false);
   }
   await assert.rejects(() => f.run('test', { ...select, settings: { connection_timeout: 120 } }), /connection_timeout.*45/);
@@ -557,6 +561,46 @@ test('enforces the effective connection timeout only when testing or connecting'
   assert.equal((await f.run('test', select)).output.test_passed, true);
   const updated = await f.run('update', { ...select, settings: { connection_timeout: 120 } });
   assert.equal(updated.output.settings.connection_timeout, 120);
+});
+
+test('rejects a saved connection timeout after deactivating an active PostgreSQL card', async () => {
+  const f = postgresFixture();
+  const created = await f.run('create');
+  const select = { connection_id: created.output.connection_id };
+  assert.equal((await f.run('connect', select)).output.status, 'on');
+  // Model an already-active card with a saved value above the Dock test limit.
+  f.records[0].config.ConnectionTimeout = 120;
+  const connectionClicks = f.connectionClicks();
+
+  const refused = await f.run('test', { ...select, allow_deactivate: true });
+  assert.equal(refused.status, 'FAILED');
+  assert.equal(refused.error.code, 'POSTGRES_VALIDATION_FAILED');
+  assert.deepEqual(refused.output.invalid_fields, ['connection_timeout']);
+  assert.equal(refused.output.deactivated_for_edit, true);
+  assert.equal(refused.effect_possible, true);
+  assert.equal(refused.cleanup_complete, true);
+  assert.deepEqual(f.deactivationClicks, { yes: 1, no: 0 });
+  assert.equal(f.connectionClicks(), connectionClicks);
+
+  const read = await f.run('read', select);
+  assert.equal(read.output.status, 'off');
+  assert.deepEqual(read.output.settings, { ...created.output.settings, connection_timeout: 120 });
+});
+
+test('keeps a PostgreSQL timeout refusal ambiguous if saved settings change after deactivation and close', async () => {
+  const f = postgresFixture();
+  const created = await f.run('create');
+  const select = { connection_id: created.output.connection_id };
+  assert.equal((await f.run('connect', select)).output.status, 'on');
+  f.records[0].config.ConnectionTimeout = 120;
+  f.afterNextCleanClose(row => { row.config.Login = 'changed_login'; });
+
+  const refused = await f.run('test', { ...select, allow_deactivate: true });
+  assert.equal(refused.status, 'AMBIGUOUS');
+  assert.equal(refused.error.code, 'POSTGRES_UNCONFIRMED');
+  assert.equal(refused.effect_possible, true);
+  assert.equal(refused.output.deactivated_for_edit, true);
+  assert.equal(refused.output.invalid_fields, undefined);
 });
 
 test('switches between clearing the pool and using a single session', async () => {
