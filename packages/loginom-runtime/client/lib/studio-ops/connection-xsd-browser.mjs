@@ -439,6 +439,8 @@ export function xsdSurface(task, runtime, guid, statuses) {
       ';pnlConnectionsTree;headercontainer;text_Источники_данных>Хранилища_данных>Набор_XSD-схем;TreeText'));
     if (command === 'row' && targets.includes(name)) {
       const index = rows.findIndex(row => row.xsd && row.connection_id === name);
+      if (records[index] && !ownedRow(render, records[index], root))
+        list?.ensureVisible?.(records[index], { animate: false, select: false, focus: false });
       return selector(ownedRow(render, records[index], root));
     }
     if (command === 'toolbar' && toolbar.includes(name) && selectionMatches) {

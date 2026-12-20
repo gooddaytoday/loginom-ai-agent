@@ -33,7 +33,7 @@ function xsdFixture({ cards = [], saved = false, foreign, scenarioNodes = [], su
   mismatchAfterDone = false, skipDeactivatePrompt = false, hidePicker = false,
   delayedPath = 0, deferredToolbar = false,
   addLock = 0, pickerOpenDelay = 0, pickerCloseDelay = 0, wizardOverlay,
-  removeFault, offscreenFiles = false, loseDoneReply = false, updating,
+  removeFault, offscreenFiles = false, offscreenCardId, loseDoneReply = false, updating,
   pickerDirectory = '/fixture', pickerController = { FFilePath: pickerDirectory },
   wrongSubmittedPath, duplicateAfterHide = false,
   activationDelay = 0, activationLock = false, wrongPressed = false, foreignError = false, deactivateMasks = 0,
@@ -216,7 +216,12 @@ function xsdFixture({ cards = [], saved = false, foreign, scenarioNodes = [], su
     }));
   };
   view.Store = storeFor(() => records, 'list');
-  view.ListView = { getNode: record => rowNodes[records.indexOf(record)], getRecord: node => records[rowNodes.indexOf(node)] };
+  let offscreenCard = records.find(record => record.data.Data.Guid === offscreenCardId);
+  view.ListView = {
+    getNode: record => record === offscreenCard ? null : rowNodes[records.indexOf(record)],
+    getRecord: node => records[rowNodes.indexOf(node)],
+    ensureVisible: record => { if (record === offscreenCard) offscreenCard = undefined; },
+  };
   control(listRoot, listTid + ';pnlConnectionsTree;headercontainer;text_Источники_данных>Хранилища_данных>Набор_XSD-схем;TreeText',
     defaultTitle, () => { child({}); updateRows(); });
   const listButton = (name, fn) => control(listRoot, listTid + ';tbrActions;' + name, '', fn);
@@ -527,6 +532,18 @@ test('create, read and cancel confirm persisted settings and restore the scenari
   assert.deepEqual(cancelled.settings, created.settings);
   assert.equal(gestures.filter(tid => tid === 'msgbox-42;tlb;no').length, 1);
   assert.equal(records.length, 1);
+});
+
+test('read by GUID opens an offscreen XSD connection from the list', async () => {
+  const targetId = id(2);
+  const { run } = xsdFixture({ offscreenCardId: targetId, cards: [
+    { title: 'Visible XSD', auto: false, files: ['visible.xsd'] },
+    { title: 'Target XSD', auto: false, files: ['target.xsd'] },
+  ] });
+  const result = await run('read', { connection_id: targetId });
+  assert.equal(result.connection_id, targetId);
+  assert.equal(result.settings.title, 'Target XSD');
+  assert.deepEqual(result.settings.files, ['target.xsd']);
 });
 
 test('empty custom title is confirmed against the list and reopened wizard', async () => {
