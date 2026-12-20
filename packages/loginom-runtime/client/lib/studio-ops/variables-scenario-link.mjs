@@ -2,15 +2,15 @@ import {NODE_TYPES} from '../node-contracts.mjs';
 import {samePlacementGraph} from '../node-placement.mjs';
 import {readGraph} from '../node-target-browser.mjs';
 import {
-  STUDIO_ID_SCHEMA as id, studioObjectSchema as shape, prepareStudioScenario,
+  STUDIO_ID_SCHEMA, studioObjectSchema, prepareStudioScenario,
   makeStudioReceipt, makeStudioBrowserCode, makeStudioVerifyCode,
 } from './shared-browser.mjs';
 
 const actionKey = 'studio.variables.scenario_link';
-const identity = {document_id:id,workflow_id:id};
+const identity = {document_id:STUDIO_ID_SCHEMA,workflow_id:STUDIO_ID_SCHEMA};
 const change = {enum:['connect','replace','remove','cancel_remove']};
-const endpoint = {source_port_guid:id,target_port_guid:id};
-const output = shape({...identity,...endpoint,change,link_guid:id,previous_link_guid:id,
+const endpoint = {source_port_guid:STUDIO_ID_SCHEMA,target_port_guid:STUDIO_ID_SCHEMA};
+const output = studioObjectSchema({...identity,...endpoint,change,link_guid:STUDIO_ID_SCHEMA,previous_link_guid:STUDIO_ID_SCHEMA,
   changed:{type:'boolean'},package_saved:{const:false}},
 [...Object.keys(identity),...Object.keys(endpoint),'change','link_guid','changed','package_saved']);
 
@@ -18,7 +18,7 @@ export const variablesScenarioLinkOp = {
   tool:{
     name:'dock_variables_scenario_link',
     description:'Connect a free variable or control input, replace its source explicitly, or remove or cancel removal of one variable link in the prepared graph. Use observed native port GUIDs. Replace requires the previous source port GUID. An existing native link GUID can also be supplied as a guard. Inspect the same operation if uncertain.',
-    inputSchema:shape({operation_id:id,...identity,...endpoint,change,link_guid:id,previous_source_port_guid:id},
+    inputSchema:studioObjectSchema({operation_id:STUDIO_ID_SCHEMA,...identity,...endpoint,change,link_guid:STUDIO_ID_SCHEMA,previous_source_port_guid:STUDIO_ID_SCHEMA},
       ['operation_id',...Object.keys(identity),...Object.keys(endpoint),'change']),
     annotations:{readOnlyHint:false,destructiveHint:true,idempotentHint:true,openWorldHint:false},
   },
@@ -55,17 +55,20 @@ async function run(page,task,runtime,poll,evaluate,inspect,readGraph,sameGraph,r
   const proofKey = Symbol.for('loginom-dock.variables-scenario-link-proof.v1');
   const deadline = task.deadline-500;
   let previous;
-  const view = phase=>evaluate(page,task,runtime,inspect,{phase,task,previous});
+  const view = (phase,position)=>evaluate(page,task,runtime,inspect,{phase,task,previous,position});
   const wait = phase=>poll(page,deadline,()=>view(phase),{label:phase});
+  const checkDeadline = ()=>{
+    if (Date.now()>=deadline) throw Error('The link drag deadline elapsed');
+  };
   const read = ()=>readGraph(page,{...task,track_link_guids:true,
     request:{document_id:p.document_id,workflow_ref:task.workflowRef}});
   const neighbors = graph=>{
     const {variable_links=[],...rest} = graph;
     return {...rest,variable_links:variable_links.filter(link=>link.target_port_guid!==p.target_port_guid)};
   };
-  let attempted = !!task.verifyOnly, held = false;
+  let attempted = !!task.verifyOnly, held = false, releaseStarted = false;
+  let proof = page[proofKey];
   try {
-    let proof = page[proofKey];
     if (!task.verifyOnly) {
       const before = await read();
       const old = (before.variable_links??[]).filter(link=>link.target_port_guid===p.target_port_guid);
@@ -81,10 +84,18 @@ async function run(page,task,runtime,poll,evaluate,inspect,readGraph,sameGraph,r
       if (dropping) {
         await page.mouse.move(points.from.x,points.from.y);
         await wait('start');
-        await page.mouse.down();
+        checkDeadline();
         held = true;
+        await page.mouse.down();
+        checkDeadline();
         await page.mouse.move(points.to.x,points.to.y,{steps:10});
-        await wait('drop');
+        const validation = await wait('validation');
+        checkDeadline();
+        if (!validation.ready || validation.point.x!==points.to.x || validation.point.y!==points.to.y)
+          await page.mouse.move(validation.point.x,validation.point.y);
+        await view('drop',validation.point);
+        checkDeadline();
+        releaseStarted = true;
         await page.mouse.up();
         held = false;
       } else {
@@ -107,10 +118,17 @@ async function run(page,task,runtime,poll,evaluate,inspect,readGraph,sameGraph,r
       ...(p.change==='replace'?{previous_link_guid:proof.previous}:{}),
     }});
   } catch {
-    // Escape only a drag still owned by this diagram. Inspection never repeats a gesture.
-    if (held && await view('cancel_drag').catch(()=>false)) {
-      await page.keyboard.press('Escape').catch(()=>{});
-      if (await view('release_cancelled_drag').catch(()=>false)) await page.mouse.up().catch(()=>{});
+    if (held) {
+      try {
+        if (await view('cancel_drag').catch(()=>false)) await page.keyboard.press('Escape').catch(()=>{});
+        // If ownership or cancellation is uncertain, release away from the ports.
+        if (!await view('release_cancelled_drag').catch(()=>false)) await page.mouse.move(-1,-1).catch(()=>{});
+        await page.mouse.up();
+        if (!releaseStarted && Date.now()<task.deadline &&
+          await view('release_cancelled_drag') && sameGraph(proof.before,await read())) attempted = false;
+      } catch {
+        // Keep the operation pending when release or the unchanged graph cannot be proved.
+      }
     }
     return receipt(task,{actionKey,status:attempted?'AMBIGUOUS':'NOT_APPLIED',effectPossible:attempted,
       cleanupComplete:!attempted,code:attempted?'VARIABLE_SCENARIO_LINK_UNCONFIRMED':'VARIABLE_SCENARIO_LINK_REFUSED',
@@ -118,7 +136,7 @@ async function run(page,task,runtime,poll,evaluate,inspect,readGraph,sameGraph,r
   }
 }
 
-function inspect(studio,{phase,task,previous}) {
+function inspect(studio,{phase,task,previous,position}) {
   const {need,requireSession,exact,one,hitPoint,text,native,visible,classifyOverlays} = studio;
   const {prep,prepare,model,app,prefix} = requireSession();
   const p = task.parameters;
@@ -136,7 +154,7 @@ function inspect(studio,{phase,task,previous}) {
   need(!overlays.hasBlockingOverlay && !exact('mn').length,'The graph is blocked');
   if (phase==='confirm' && !dialog) return null;
   need(!model.FCreateDraggedNodeStarted && !model.FDraggingOverGraph && !model.FDraggedNode &&
-    (['drop','cancel_drag'].includes(phase) || !graph.isMouseDown),'The graph is busy');
+    (['validation','drop','cancel_drag'].includes(phase) || !graph.isMouseDown),'The graph is busy');
 
   const nodes = diagram.FNodes?.FCollection, edges = diagram.FLinks?.FCollection;
   need(Array.isArray(nodes) && nodes.length<=200 && Array.isArray(edges) && edges.length<=400,'The graph inventory is unavailable');
@@ -178,6 +196,11 @@ function inspect(studio,{phase,task,previous}) {
     need(original?.operation===task.operationId && original.graph===graph && original.source===source &&
       original.target===target && original.oldSource===oldSource,'The original link binding was lost');
 
+  const handler = graph.connectionHandler;
+  const delegation = diagram.FHandlers?.FConnectionHandler?.FDelegationHandler;
+  const ownsDrag = ()=>handler && handler===original.handler && graph.isMouseDown===true && handler.first &&
+    handler.previous?.cell===original.sourceCell && source.FCell===original.sourceCell &&
+    target.FCell===original.targetCell && delegation?.FMouseDown===true;
   const dragging = ['replace','connect'].includes(p.change);
   if (phase==='verify') {
     need(original.issued && same(neighbors,original.neighbors),'A neighboring native edge changed');
@@ -255,15 +278,25 @@ function inspect(studio,{phase,task,previous}) {
       }
       need(points,'The exact edge is not reachable');
     }
-    prep.variablesScenarioLink = {operation:task.operationId,graph,source,target,oldSource,edge,drawing,state,neighbors,points};
+    prep.variablesScenarioLink = {operation:task.operationId,graph,handler,source,target,oldSource,edge,drawing,state,
+      sourceCell:source.FCell,targetCell:target.FCell,neighbors,points};
     return points;
   }
   if (phase==='start') return same(point(from,source),original.points.from);
-  if (phase==='cancel_drag') return !original.issued && graph.isMouseDown===true;
+  if (phase==='cancel_drag') return Boolean(ownsDrag());
   if (phase==='release_cancelled_drag')
-    return !original.issued && graph.isMouseDown===false && !graph.connectionHandler?.first;
-  if (phase==='drop') {
-    need(same(point(to,target),original.points.to),'The focused drop target moved');
+    return handler===original.handler && source.FCell===original.sourceCell && target.FCell===original.targetCell &&
+      graph.isMouseDown===false && !handler?.first && !delegation?.FMouseDown;
+  if (phase==='validation' || phase==='drop') {
+    need(ownsDrag() && source.FCell.id && target.FCell.id,'The native variable drag owner changed');
+    // This cache belongs to the held native gesture, which starts validation itself.
+    const value = diagram.FValidatedConnectionsCache?.FCache?.[source.FCell.id]?.[target.FCell.id];
+    need(value==null || value===true,'Studio rejected the requested variable ports');
+    if (phase==='validation' && value==null) return null;
+    const center = point(to,target);
+    const ready = handler.error==null && handler.marker?.validState?.cell===target.FCell;
+    if (phase==='validation') return center?{point:center,ready}:null;
+    need(value===true && ready && same(center,position),'The native drop target is no longer ready');
     original.issued = true;
     return true;
   }

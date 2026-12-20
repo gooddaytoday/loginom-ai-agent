@@ -22,7 +22,11 @@ export function checkDerivedVariableOutput(change,before,after,old,need) {
         'Synchronization added an output without a compatible source');
       }
     }
-    need(!existing.size && before.autosync===after.autosync,'Synchronization removed an output or changed its mode');
+    const obsolete = row=>row.origin===0 && row.derived===false && row.required===false && row.group==='' &&
+      (!row.source || row.broken===true && !before.sources.some(source=>source.name===row.source)) &&
+      !before.sources.some(source=>source.type===row.type && source.name.toUpperCase()===row.name.toUpperCase());
+    need([...existing.values()].every(obsolete) && before.autosync===after.autosync,
+      'Synchronization removed a protected output or changed its mode');
     return;
   }
   need(same(withoutTarget(before.rows),withoutTarget(after.rows)),'Another output row changed');

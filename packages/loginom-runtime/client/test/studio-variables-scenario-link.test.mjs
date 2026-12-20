@@ -2,10 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {runInNewContext} from 'node:vm';
 import {validateActionParameters} from '../lib/action-catalog.mjs';
+import {createActionRuntime} from '../lib/executor.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
 import {createStudioFixture} from './support/studio-fixture.mjs';
 
-function linkFixture({control=false,free=false,interruptDrop=false}={}) {
+function linkFixture({control=false,free=false,interruptDrop=false,validation='ready'}={}) {
   const ui = createStudioFixture();
   const {workspaceContext,page,document,addElement,globals,controller} = ui;
   globals.DOMPoint = class {
@@ -29,7 +30,7 @@ function linkFixture({control=false,free=false,interruptDrop=false}={}) {
     const nodeCell = {geometry:{x,y}};
     const node = {FGuid:id,FCell:nodeCell,FLocked:false,data:{},FIconCls:'fixture'};
     const label = {parent:node,FCell:{parent:nodeCell},FRawValue:id};
-    const portCell = {parent:nodeCell,visible:true,edges:[]};
+    const portCell = {id:id+'-cell',parent:nodeCell,visible:true,edges:[]};
     const port = {FGuid:id+'-port',FType:type,FSubType:subtype,FPortIndex:index,FCell:portCell,parent:node,data:{}};
     const token = subtype===4?'Input_ControlVar':(type?'Output':'Input')+'_Var-'+index;
     node.FLabel = label;
@@ -72,7 +73,13 @@ function linkFixture({control=false,free=false,interruptDrop=false}={}) {
       return [...elements].find(([,el])=>el===hit)?.[0];
     },
     getSelectionCells:()=>selected};
-  Object.assign(controller.FController,{FDiagram:{FNodes:{FCollection:nodes},FLinks:{FCollection:links},FmxGraph:graph},
+  const compatibility = {[neighbor.FCell.id]:true};
+  const delegation = {FMouseDown:false};
+  graph.connectionHandler = {marker:{}};
+  const diagram = {FNodes:{FCollection:nodes},FLinks:{FCollection:links},FmxGraph:graph,
+    FValidatedConnectionsCache:{FCache:{[next.FCell.id]:compatibility}},
+    FHandlers:{FConnectionHandler:{FDelegationHandler:delegation}}};
+  Object.assign(controller.FController,{FDiagram:diagram,
     FCreateDraggedNodeStarted:false,FDraggingOverGraph:false});
   const toolbar = addElement(document.body,'div',{tid:ref.prefix+';ModelForm;tlbModel'});
   toolbar.rect = {x:610,y:95,width:200,height:45};
@@ -102,14 +109,58 @@ function linkFixture({control=false,free=false,interruptDrop=false}={}) {
   };
   target.data.defaultValue = 17;
   let down;
+  const gestures = [];
+  const handler = graph.connectionHandler;
+  const clearDrag = ()=>{
+    graph.isMouseDown = delegation.FMouseDown = false;
+    handler.first = handler.marker.validState = null;
+  };
+  page.keyboard = {
+    async press(key) {
+      assert.equal(key,'Escape');
+      gestures.push('escape');
+      clearDrag();
+    },
+  };
+  const wait = page.waitForTimeout;
+  page.waitForTimeout = async ms=>{
+    if (graph.isMouseDown && validation==='delayed') {
+      compatibility[target.FCell.id] = true;
+      elements.get(target.FCell).rect.width += 8;
+      gestures.push('validation settled');
+    }
+    if (graph.isMouseDown && validation==='cancelled') clearDrag();
+    if (graph.isMouseDown && validation==='foreign') graph.connectionHandler = {...handler};
+    await wait.call(page,ms);
+  };
   page.mouse = {
     async click(x,y) {
       selected = [graph.getCellAt(x,y)];
     },
-    async move(x,y) { page.pointer = [x,y]; },
-    async down() { down = graph.getCellAt(...page.pointer); },
+    async move(x,y) {
+      page.pointer = [x,y];
+      if (!graph.isMouseDown) return;
+      const box = elements.get(target.FCell).rect;
+      if (graph.getCellAt(x,y)!==target.FCell) return;
+      if (validation==='ready' || validation==='marker') compatibility[target.FCell.id] = true;
+      if (validation==='rejected') compatibility[target.FCell.id] = false;
+      handler.marker.validState = compatibility[target.FCell.id]===true &&
+        x===box.x+box.width/2 && y===box.y+box.height/2 ? {cell:target.FCell} : null;
+      if (validation==='marker') handler.marker.validState = {cell:neighbor.FCell};
+    },
+    async down() {
+      down = graph.getCellAt(...page.pointer);
+      graph.isMouseDown = delegation.FMouseDown = true;
+      handler.first = {};
+      handler.previous = {cell:down};
+      gestures.push('down');
+    },
     async up() {
-      if (down===next.FCell && graph.getCellAt(...page.pointer)===target.FCell) {
+      gestures.push('up');
+      const drop = graph.isMouseDown && down===next.FCell &&
+        handler.marker.validState?.cell===target.FCell && compatibility[target.FCell.id]===true;
+      clearDrag();
+      if (drop) {
         if (current) remove(current);
         edge('replaced',next,target,150);
         events.push('replace');
@@ -117,13 +168,13 @@ function linkFixture({control=false,free=false,interruptDrop=false}={}) {
       }
     },
   };
-  async function run(fields,verifyOnly=false) {
+  async function run(fields,verifyOnly=false,budget=2400) {
     const op = findStudioOp('dock_variables_scenario_link');
     assert.ok(op);
     const request = {operation_id:'link',document_id:'doc-1',workflow_id:'wf-1',...fields};
     validateActionParameters(op.tool.inputSchema,request);
     const {browserTask,parameters} = op.prepare(request,workspaceContext);
-    const task = {...browserTask,operationId:'link',deadline:Date.now()+2400};
+    const task = {...browserTask,operationId:'link',deadline:Date.now()+budget};
     const code = verifyOnly?'('+op.verifyCode(task)+')(page)':op.browserCode(task);
     const result = await runInNewContext(code,{page});
     if (result.status==='SUCCEEDED') {
@@ -132,7 +183,7 @@ function linkFixture({control=false,free=false,interruptDrop=false}={}) {
     }
     return result;
   }
-  return {run,events,links,target};
+  return {run,events,links,target,gestures,page,workspaceContext};
 }
 
 const replacement = {change:'replace',link_guid:'current',target_port_guid:'target-port',
@@ -188,3 +239,48 @@ test('inspecting an interrupted replacement proves the original result without a
   assert.equal(verified.output.link_guid,'replaced');
   assert.deepEqual(fixture.events,['replace']);
 });
+
+for (const free of [false,true]) test('Dock waits for the exact compatibility and recenters the held '+(free?'connect':'replace'), async () => {
+  const ui = linkFixture({free,validation:'delayed'});
+  const request = free
+    ? {change:'connect',source_port_guid:'next-port',target_port_guid:'target-port'}
+    : replacement;
+  const result = await ui.run(request);
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(ui.gestures,['down','validation settled','up']);
+  assert.deepEqual(ui.links.map(link=>link.FGuid),['other','replaced']);
+});
+
+test('a rejected replacement settles the Dock operation and releases the mouse without changing either edge', async () => {
+  const ui = linkFixture({validation:'rejected'});
+  const runtime = createActionRuntime({
+    pinned:{actions:new Map(),selectors:new Map()},
+    studioWorkspace:ui.workspaceContext.studioWorkspace,
+    execute:code=>runInNewContext(code)(ui.page),
+  });
+  const op = findStudioOp('dock_variables_scenario_link');
+  const request = {operation_id:'rejected-link',document_id:'doc-1',workflow_id:'wf-1'};
+  const refused = await runtime.runStudioOp(op,{...request,...replacement});
+  assert.equal(refused.status,'NOT_APPLIED',JSON.stringify(refused));
+  assert.equal(refused.effect_possible,false);
+  assert.equal(refused.cleanup_complete,true);
+  assert.deepEqual(ui.gestures,['down','escape','up']);
+  assert.deepEqual(ui.links.map(link=>link.FGuid),['current','other']);
+  assert.equal(runtime.hasUnsettledWork(),false);
+  const next = await runtime.runStudioOp(op,{...request,operation_id:'check-link',change:'cancel_remove',
+    target_port_guid:'target-port',source_port_guid:'old-port',link_guid:'current'});
+  assert.equal(next.status,'SUCCEEDED',JSON.stringify(next));
+});
+
+for (const validation of ['pending','cancelled','foreign','marker']) test(
+  'Dock releases an unconfirmed held replacement after '+validation, async () => {
+    const ui = linkFixture({validation});
+    const result = await ui.run(replacement,false,800);
+    const foreign = validation==='foreign';
+    assert.equal(result.status,foreign?'AMBIGUOUS':'NOT_APPLIED',JSON.stringify(result));
+    assert.equal(result.cleanup_complete,!foreign);
+    assert.deepEqual(ui.gestures,['down',...(['pending','marker'].includes(validation)?['escape']:[]),'up']);
+    assert.deepEqual(ui.links.map(link=>link.FGuid),['current','other']);
+    if (foreign) assert.deepEqual(ui.page.pointer,[-1,-1]);
+  },
+);

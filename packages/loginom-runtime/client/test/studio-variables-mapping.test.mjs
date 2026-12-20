@@ -601,6 +601,57 @@ test('derived output refuses restore without a source and can independently remo
   assert.equal(readback.output.excluded_count,1);
 });
 
+for (const kind of ['automatic','manual','inherited','excluded']) test(
+  'derived output sync '+(kind==='automatic'?'removes the stale automatic row':'preserves a protected '+kind+' row'), {
+    skip:!existsSync(browserPath),
+  }, async t => {
+    const page = await openNativeVariablesPage(t,'derived');
+    await page.evaluate(kind=>{
+      globalThis.testDerivedSyncRow = kind;
+      globalThis.testSyncDrops = 'Orphan';
+    },kind);
+    const input = {kind:'derived_output',port:0,port_guid:'derived-port'};
+    const sync = await runBrowser({...input,change:'sync'},page,5000);
+    if (kind==='automatic') {
+      assert.equal(sync.status,'SUCCEEDED',JSON.stringify(sync));
+      assert.equal(sync.output.autosync,true);
+      assert.deepEqual(sync.output.links,[
+        {name:'SrcC',source:'SrcC'},{name:'Keep',source:'Keep'},{name:'Other',source:'Other'},
+      ]);
+      assert.equal(sync.output.excluded_count,1);
+      assert.deepEqual(await page.evaluate(()=>globalThis.testGestures),['open','sync','done','open','close wizard']);
+    } else {
+      assert.equal(sync.status,'NOT_APPLIED',JSON.stringify(sync));
+      assert.equal(sync.cleanup_complete,true);
+      assert.deepEqual(await page.evaluate(()=>globalThis.testGestures),['open','sync','close wizard']);
+    }
+  },
+);
+
+test('Dock refuses derived inspection on builtin output 4 before opening the values wizard', {
+  skip:!existsSync(browserPath),
+}, async t => {
+  const page = await openNativeVariablesPage(t,'scenario');
+  const op = findStudioOp('dock_variables_mapping');
+  const runtime = createActionRuntime({
+    pinned:{actions:new Map(),selectors:new Map()},
+    studioWorkspace,
+    execute:code=>runInNewContext(code)(page),
+  });
+  const result = await runtime.runStudioOp(op,{...request,kind:'derived_output',change:'inspect',port:4,port_guid:'submodel-port-4'});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.effect_possible,false);
+  assert.equal(result.cleanup_complete,true);
+  assert.equal(runtime.hasUnsettledWork(),false);
+  assert.deepEqual(await page.evaluate(()=>globalThis.testGestures),[]);
+  assert.equal(await page.locator('[data-tid="MF;TF-1;WizrdMCF"]').count(),0);
+  const next = await runtime.runStudioOp(op,{...request,operation_id:'edit-values',kind:'scenario',change:'upsert',
+    name:'Override',type:'string',value:null});
+  assert.equal(next.status,'SUCCEEDED',JSON.stringify(next));
+  assert.deepEqual(await page.evaluate(()=>globalThis.testLocalRows),[['Override',5,null]]);
+  assert.deepEqual(await page.evaluate(()=>globalThis.testGestures),['open','add','apply','done','open','close wizard']);
+});
+
 test('mapping inspection reports an addressed target and its source without applying the wizard', {
   skip:!existsSync(browserPath),
 }, async t => {
@@ -1125,7 +1176,7 @@ function nativeVariablesFixture(scope) {
     };
     port = make(canvas,portTid,'Переменные пользователя','button');
     // mxGraph can retain the TID on a different SVG than the current shape.
-    alternateShape = make(canvas,'', 'Alternate renderer');
+    if (submodel) alternateShape = make(canvas,'', 'Alternate renderer');
     port.oncontextmenu = openMenu;
   }
   if (derived) {
@@ -1197,6 +1248,15 @@ function nativeVariablesFixture(scope) {
     });
   }
   function openWizard() {
+    if (derived && globalThis.testDerivedSyncRow && !globalThis.testDerivedSyncSeeded) {
+      globalThis.testDerivedSyncSeeded = true;
+      const kind = globalThis.testDerivedSyncRow;
+      const excluded = kind==='excluded';
+      stored.push({...variable('Orphan',4,55),OriginType:Number(kind==='manual'),
+        IsDerived:kind==='inherited',Required:false,GroupField:excluded?'Исключенные':'',
+        Broken:!excluded,ConnectedRecord:excluded?null:{data:variable('MissingSource',5,55)}});
+      stored.push({...variable('Excluded',5,55),OriginType:0,GroupField:'Исключенные',ConnectedRecord:null});
+    }
     canvas.style.display='none';
     const root = make(document.body,wizardTid);
     controller.FController = Object.assign(new WizardModelComponentForm(),{FView:{el:{dom:root}},...(derived?{FModelEnginePort:{}}:{FModelSocket:{}})});
@@ -1246,6 +1306,7 @@ function nativeVariablesFixture(scope) {
     if (globalThis.testSourceFilter) src.data.DisplayName = 'Метка источника';
     const sources = derived?(globalThis.testMissingOutputSource?[keep]:[src,keep])
       :globalThis.testLongTargetFilter?longSources.slice():globalThis.testAutoRelink || globalThis.testExtraSource?[src,keep]:[src];
+    if (derived && globalThis.testDerivedSyncRow) sources.push(other);
     if (globalThis.testAutoLinkLabels) {
       keep.data.DisplayName = 'Ставка';
       const target = stored.find(row=>row.Name==='ToC');

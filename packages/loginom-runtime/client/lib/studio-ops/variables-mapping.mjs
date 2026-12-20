@@ -862,6 +862,8 @@ function inspectVariablesMapping({task,step,detail},studio,observeFilter) {
     if (derivedOutput) owned(endpoint.FGuid===task.parameters.port_guid && endpoint.FCell?.parent===node.FCell &&
       endpoint.FPortIndex===ordinal,'The output port no longer matches the admitted GUID and index');
     if (owner.guid) owned(owner.guid===endpoint.FGuid,'The native variable port identity changed');
+    owned(!derivedOutput || ordinal!==4 || node.FIconCls!=='bg-vendor-icon-modelvariables',
+      'Scenario Variables output 4 opens the values wizard. Use scenario or submodel variable operations.');
 
     const graphLinks = () => {
       const edges = model.FDiagram.FLinks?.FCollection;
@@ -1129,8 +1131,8 @@ function inspectVariablesMapping({task,step,detail},studio,observeFilter) {
         ...(derivedOutput?{group:data.GroupField}:{})};
     }
     if (derivedOutput) return {...observed,group:data.GroupField,origin:data.OriginType,
-      required:data.Required,usage:data.UsageType,
-      metadata:[data.Description,data.DefaultUsageType,data.IsDerived,data.Broken,data.ReverseBroken]};
+      required:data.Required,usage:data.UsageType,derived:data.IsDerived,broken:data.Broken,
+      metadata:[data.Description,data.DefaultUsageType,data.ReverseBroken]};
 
     return {...observed,
       value:change==='find' || data.ValueIsNull || connected!=null?null:encode(data.DisplayValue,data.DataType),
