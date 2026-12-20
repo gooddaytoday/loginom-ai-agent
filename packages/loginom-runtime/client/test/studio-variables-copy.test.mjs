@@ -46,18 +46,34 @@ test('clipboard tool admission requires both isolated CLI configuration and head
   assert.equal(op.prepare(input,{studioWorkspace:workspace('headless')}).browserTask.origin,'https://studio.example');
 });
 
-test('package copy verifies quoted multiline fields and rejects a different TSV header',()=>{
-  const text='a\t"b"\nс';
-  const encoded='"a\t""b""\nс"';
-  const row={name:'Item',type:5,encoded,rawText:text,metadata:[
-    ['DisplayName','Item'],['Description','две\nстроки'],['Hidden',true],['Readonly',false],
-  ]};
-  const header='Name\tDataType\tValue\tDescription\tHidden';
-  const tsv=[header,'Item\tstring\t'+encoded+'\t"две\nстроки"\ttrue'].join('\n');
+test('VARS-89 verifies native TSV with doubled quotes, LF and tab through the package',()=>{
+  const text='  "строка"\nΩ\t  ';
+  const encoded='"  ""строка""\nΩ\t  "';
+  const row = (name,type,encoded,rawText,metadata=[])=>({name,type,encoded,rawText,metadata});
+  const rows=[
+    row('Text',5,encoded,text,[['Description','две\nстроки'],['Hidden',true]]),
+    row('IntMin',4,'-9223372036854775808'),
+    row('IntMax',4,'9223372036854775807'),
+    row('Dynamic',6,encoded,text),
+    row('Empty',5,''),
+    row('Unset',5,'?'),
+  ];
+  const tsv=[
+    'Name\tDataType\tValue\tDescription\tHidden',
+    'Text\tstring\t'+encoded+'\t"две\nстроки"\ttrue',
+    'IntMin\tinteger\t-9223372036854775808\t\tfalse',
+    'IntMax\tinteger\t9223372036854775807\t\tfalse',
+    'Dynamic\tvariant\t'+encoded+'\t\tfalse',
+    'Empty\tstring\t\t\tfalse',
+    'Unset\tstring\t?\t\tfalse',
+  ].join('\n');
   const types=['','boolean','datetime','float','integer','string','variant'];
-  assert.deepEqual(matchVariableClipboard(tsv,[row],types,true),['ITEM']);
-  assert.equal(matchVariableClipboard(tsv.replace('DataType','Type'),[row],types,true),null);
-  assert.equal(matchVariableClipboard(tsv.replace('\ttrue','\tfalse'),[row],types,true),null);
+  const match=value=>matchVariableClipboard(value,rows,types,true);
+  assert.deepEqual(match(tsv),rows.map(({name})=>name.toUpperCase()));
+  for (const [from,to] of [
+    ['""строка""','"строка"'], ['\nΩ',' Ω'], ['Ω\t','Ω '], ['9223372036854775807','9223372036854775808'],
+    ['Unset\tstring\t?','Unset\tstring\t'], ['DataType','Type'], ['\ttrue','\tfalse'],
+  ]) assert.equal(match(tsv.replace(from,to)),null);
 });
 
 test('package copy requires a complete owned local store',()=>{
@@ -668,6 +684,28 @@ test('VARS-76/83 transfers verified rows between the package page and a port in 
   assert.equal(values['package'].at(-1).DisplayValue,'synthetic-east');
   assert.deepEqual([counters.copy,counters.paste,counters.done,counters.save,counters.saveAs],[2,2,1,0,0]);
   assert.equal(wizard||dialog,false);
+});
+
+test('VARS-83/85 verifies exact Int64, NULL and string Variant through the package clipboard',async t=>{
+  const f=await browserFixture(t,{portValues:{source:[],target:[]}});
+  const source=[
+    ['IntMin','-9223372036854775808',4],['IntMax','9223372036854775807',4],
+    ['Unset',null,5],['Dynamic','  "строка"\tΩ  ',6],
+  ];
+  await f.page.evaluate(source=>{
+    window.state.values.package=source.map(([Name,DisplayValue,DataType])=>({
+      Name,DisplayName:Name,DataType,DisplayValue,ValueIsNull:DisplayValue===null,
+      DataValue:DataType===4?BigInt(DisplayValue):DisplayValue,
+    }));
+  },source);
+  const before=await f.read();
+  const result=await f.run({source:{package_variables:true}});
+  const after=await f.read();
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(after.values['target-port'].map(row=>[row.Name,row.DisplayValue,row.DataType]),source);
+  assert.deepEqual(after.values.package,before.values.package);
+  assert.deepEqual([after.counters.copy,after.counters.paste,after.counters.done,after.counters.save,after.counters.saveAs],
+    [1,1,1,0,0]);
 });
 
 test('VARS-82 copies only the visible package row despite a stale hidden selection',async t=>{

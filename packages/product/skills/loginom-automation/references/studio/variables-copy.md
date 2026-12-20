@@ -6,6 +6,19 @@ Set `variable_names` to copy only the listed technical names. The tool matches n
 
 The native clipboard requires HTTPS or localhost. The tool verifies Studio's TSV against the selected rows. A transfer involving the package can include `Label`, `Description`, `Hidden` and `Readonly` alongside `Name`, `DataType` and `Value`. Only the package destination verifies package flags. The receipt contains names and status. Supply a package or port endpoint to copy supported native rows.
 
+## Native multiline fixture for VARS-84/89
+
+In a writable QA draft, open the package Variables page. Use native Paste with TSV prepared in a plain-text editor that preserves tabs, line breaks and spaces. Separate columns with tabs, quote the whole multiline field and double each quote inside it. The sample has two spaces at each end of the value. For the tab case, insert a literal tab inside the quoted value.
+
+```tsv
+Name	DataType	Value
+Text	string	"  ""строка""
+Ω  "
+```
+
+Select `Text` and use native Copy. Paste into the plain-text editor and compare the decoded value character for character. For VARS-84, copy `Text` again from the package, open Configure Port on the editable user-variable output (port 4), choose Paste, then Done. Reopen the destination and copy it back. Check the type, decoded value and unchanged source and neighbouring rows. Keep this QA fixture in memory.
+`dock_variables_copy` takes existing package or port rows. The TSV sample is for Studio's native Paste. Use the package as one endpoint when exercising Dock with an existing multiline value.
+
 For large copies the tool returns `truncated:true` with `copied_count` and `conflicting_count`. The local operation journal retains both complete name lists.
 
 The tool reads both inventories before Paste. If any names overlap and the request omitted `conflict_policy`, it returns `NOT_APPLIED` with `conflicting_names` and closes both editors. Ask the user how to handle these names, then issue a new operation with the chosen policy.

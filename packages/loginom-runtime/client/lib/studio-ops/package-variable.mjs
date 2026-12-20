@@ -211,6 +211,10 @@ export function prepareVariable(request,{studioWorkspace},mode) {
     || request.value!==undefined && (mode==='create' || request.value!==null)
       && request.type!==undefined && !matchesValue(request.type,request.value))
     throw Error('Value must match the selected package variable type');
+  const text = typeof request.value==='string' ? request.value
+    : request.value?.type==='string' ? request.value.value : null;
+  if (typeof text==='string' && /[\r\n]/.test(text))
+    throw Error('Package variable values use a single-line editor. Use native TSV Paste for multiline text.');
   const url = new URL(loginomUrl);
   let value = mode==='create' ? request.value??null : request.value;
   // JSON sends -0 as 0. Keep the receipt's expected value in the same form.
@@ -262,6 +266,7 @@ async function changeVariable(page,task,inspect) {
     ['Package variable value representation unavailable','value_representation_unavailable'],
     ['Package variable inventory differs','inventory_changed'],
     ['Package variable Apply was not observed','apply_unobserved'],
+    ['Package variable draft changed before confirmation','draft_changed'],
     ['Package variables deadline elapsed','deadline_elapsed'],
     ['Package variable store has not loaded','store_not_loaded'],
   ]);
@@ -270,9 +275,13 @@ async function changeVariable(page,task,inspect) {
     const reason = failureReasons.get(message) ?? (error?.name==='TimeoutError' ? 'deadline_elapsed' : 'native_error');
     return prefix+'stage='+lastStage+' '+prefix+'reason='+reason;
   };
+  const canCancelDraft = () => !task.verifyOnly && editorDispatched && ownership && !page[proofKey]
+    && ['create','update','group'].includes(mode)
+    && !['cancelEditor','rejectDate','rejectDraft'].includes(lastStage);
   const remaining = (pending = null) => {
-    // Leave time to restore the graph after a preflight wait without extending the action deadline.
-    const reserve = editorDispatched || lastStage==='return' || lastStage==='returned' ? 0 : 1000;
+    // Leave time for preflight return or cancellation within the action deadline.
+    const returning = lastStage==='return' || lastStage==='returned';
+    const reserve = !returning && (!editorDispatched || canCancelDraft()) ? 1000 : 0;
     const ms = task.deadline-Date.now()-reserve;
     if (ms<=0) throw Error(pending==='store_not_loaded' ? 'Package variable store has not loaded' : 'Package variables deadline elapsed');
     return ms;
@@ -297,6 +306,10 @@ async function changeVariable(page,task,inspect) {
     await wait('returned');
   };
   const verifiedResult = () => {
+    if (output?.rejectedDraft) {
+      editorDispatched = false;
+      return result('NOT_APPLIED','PACKAGE_VARIABLE_VALUE_INCOMPATIBLE','Studio discarded the unconfirmed draft and verified the original variable inventory.');
+    }
     if (!output?.rejectedDate) return result('SUCCEEDED');
     editorDispatched = false;
     return result('NOT_APPLIED','PACKAGE_VARIABLE_VALUE_INCOMPATIBLE','Studio cannot represent the requested date exactly.');
@@ -329,7 +342,7 @@ async function changeVariable(page,task,inspect) {
           } finally {
             await ownership.evaluate(owner=>owner.stopObserving());
           }
-        } else if (stage==='apply' || stage==='confirmDelete' || stage==='cancelEditor' || stage==='rejectDate' || stage==='move') {
+        } else if (stage==='apply' || stage==='confirmDelete' || stage==='cancelEditor' || stage==='rejectDate' || stage==='rejectDraft' || stage==='move') {
           if (!await observe(stage,{...extra,expected:element,armApply:true}))
             throw Error('Package variable Apply is unavailable');
           // Keep the original identities even if Playwright loses the click reply.
@@ -495,6 +508,16 @@ async function changeVariable(page,task,inspect) {
     return result('SUCCEEDED');
   } catch (error) {
     let details = diagnostic(error);
+    if (canCancelDraft()) {
+      try {
+        await gesture('rejectDraft');
+        output = await wait('verify');
+        await returnToScenario();
+        return verifiedResult();
+      } catch (cleanupError) {
+        details += ' '+diagnostic(cleanupError,'cleanup_');
+      }
+    }
     if (!task.verifyOnly && !editorDispatched && lastStage!=='return' && lastStage!=='returned') {
       try { await returnToScenario(); } catch (cleanupError) {
         cleanupComplete = !returnRequired;
@@ -706,6 +729,16 @@ function inspectPackage({task,stage,expected,handle,before,ownership,armAdd,armA
     if (raw===null || raw===undefined) return raw;
     const rawType = typeof raw;
     const isDate = raw instanceof Date;
+    if ((declaredType===types.integer || declaredType===types.variant) && rawType==='object'
+      && Object.getPrototypeOf(raw)?.constructor?.name==='Int64' && Reflect.ownKeys(raw).length===2) {
+      const hi = Object.getOwnPropertyDescriptor(raw,'hi')?.value;
+      const lo = Object.getOwnPropertyDescriptor(raw,'lo')?.value;
+      if (isUint32(hi) && isUint32(lo)) {
+        // Studio reloads signed Int64 values as two unsigned words.
+        const integer = BigInt.asIntN(64,(BigInt(hi)<<32n)|BigInt(lo));
+        return [types.integer,'bigint',String(integer)];
+      }
+    }
     let kind = declaredType;
     if (declaredType===types.variant) {
       if (!isDate && !['boolean','number','bigint','string'].includes(rawType))
@@ -718,16 +751,6 @@ function inspectPackage({task,stage,expected,handle,before,ownership,armAdd,armA
         // A number outside the safe range can stand for more than one Int64.
         if (Number.isSafeInteger(raw)) return [kind,'number',exactNumber(raw)];
         if (int64) return [kind,'bigint',String(raw)];
-        if (declaredType===types.integer && rawType==='object'
-          && Object.getPrototypeOf(raw)?.constructor?.name==='Int64' && Reflect.ownKeys(raw).length===2) {
-          const hi = Object.getOwnPropertyDescriptor(raw,'hi')?.value;
-          const lo = Object.getOwnPropertyDescriptor(raw,'lo')?.value;
-          if (isUint32(hi) && isUint32(lo)) {
-            // Studio reloads signed Int64 values as two unsigned words.
-            const integer = BigInt.asIntN(64,(BigInt(hi)<<32n)|BigInt(lo));
-            return [kind,'bigint',String(integer)];
-          }
-        }
         break;
       case types.float:
         if (Number.isFinite(raw)) return [kind,exactNumber(raw)];
@@ -896,6 +919,7 @@ function inspectPackage({task,stage,expected,handle,before,ownership,armAdd,armA
     }
     return true;
   }
+  const cancelling = ['cancelEditor','rejectDate','rejectDraft'].includes(stage);
   const armConfirmation = button => {
     const trackApply = event => {
       if (!event.isTrusted || !event.composedPath().includes(button)) return;
@@ -904,7 +928,7 @@ function inspectPackage({task,stage,expected,handle,before,ownership,armAdd,armA
       } catch {
         ownership.applyObserved = false;
       }
-      if ((mode!=='create' || stage==='cancelEditor' || stage==='rejectDate') && !ownership.applyObserved) {
+      if ((mode!=='create' || cancelling) && !ownership.applyObserved) {
         event.preventDefault();
         event.stopImmediatePropagation();
       }
@@ -1082,7 +1106,9 @@ function inspectPackage({task,stage,expected,handle,before,ownership,armAdd,armA
   if (!(editor instanceof app.PackageVariableEditForm) || editor.FView!==view || editor.FOwner!==form
     || editor.AddMode!==adding || !correctTarget || ownership.editor && ownership.editor!==editor)
     throw Error('Package variable editor owner unavailable');
-  if ((!ownership.editor || stage==='apply' || stage==='cancelEditor' || stage==='rejectDate') && !unchanged(adding ? full.filter(row=>row!==draft) : full))
+  if (stage==='rejectDraft' && !ownership.editor)
+    throw Error('Package variable editor owner unavailable');
+  if ((!ownership.editor || stage==='apply' || cancelling) && !unchanged(adding ? full.filter(row=>row!==draft) : full))
     throw Error('Package variables changed while editing the draft');
   ownership.editor ??= editor;
   const field = suffix => {
@@ -1096,13 +1122,13 @@ function inspectPackage({task,stage,expected,handle,before,ownership,armAdd,armA
     const el = field(suffix);
     return el ? unique([...el.querySelectorAll('input,textarea')].filter(visible)) : null;
   };
-  if (stage==='cancelEditor' || stage==='rejectDate') {
+  if (cancelling) {
     const button = field('btnCancel');
     const component = native(button);
-    const rejectedDate = stage==='rejectDate';
-    if ((!parameters.cancel && !rejectedDate) || !component || component.isDisabled?.()) return null;
+    if ((stage==='cancelEditor' && !parameters.cancel) || !component || component.isDisabled?.()) return null;
     const result = {document_id:parameters.document_id,cancelled:true};
-    if (rejectedDate) result.rejectedDate = true;
+    if (stage==='rejectDate') result.rejectedDate = true;
+    else if (stage==='rejectDraft') result.rejectedDraft = true;
     else if (adding) {
       result.suggested_name = native(field('edtName'))?.getValue();
       if (mode==='clone') result.suggested_display_name = native(field('edtDisplayName'))?.getValue();
@@ -1170,7 +1196,10 @@ function inspectPackage({task,stage,expected,handle,before,ownership,armAdd,armA
     if (combo?.picker?.getStore()!==combo?.getStore()) throw Error('Type picker store changed');
     return pick(combo.picker,types[type],labels[types[type]]);
   }
-  if (combo?.getValue()!==types[type]) throw Error('Package variable type not confirmed');
+  if (combo?.getValue()!==types[type]) {
+    if (poll) return null;
+    throw Error('Package variable type not confirmed');
+  }
   const isNull = native(field('cbxNullValue'))?.getValue();
   if (stage==='name') return control(input('edtName'));
   if (stage==='label') return control(input('edtDisplayName'));
@@ -1193,13 +1222,19 @@ function inspectPackage({task,stage,expected,handle,before,ownership,armAdd,armA
     return control(toggle && fieldElement.contains(toggle) && visible(toggle) ? toggle : null);
   }
 
-  if (typeof isNull!=='boolean') throw Error('Package variable NULL state unavailable');
+  if (typeof isNull!=='boolean') {
+    if (poll) return null;
+    throw Error('Package variable NULL state unavailable');
+  }
   if (stage==='nullValue') return isNull;
   const variant = editor.FVariantEditor;
   const current = variant?.CurrentEditor;
   const owned = el => control(el && visible(el) && current?.el.dom.contains(el) && dialog.contains(el) ? el : null);
-  if (value!==null && (isNull || !current?.el.dom || !dialog.contains(current.el.dom)))
+  const currentElement = current?.el?.dom;
+  if (value!==null && (isNull || !currentElement || !dialog.contains(currentElement) || !visible(currentElement))) {
+    if (poll) return null;
     throw Error('Package variable value editor unavailable');
+  }
   const inner = variant?.FVariantEditor;
   if (stage==='currentSubtype') return inner?.GetDataType() ?? null;
   if (stage==='subtypePicker') return owned(inner?.GetDataTypeTrigger()?.el.dom);
@@ -1207,8 +1242,10 @@ function inspectPackage({task,stage,expected,handle,before,ownership,armAdd,armA
     const picker = inner?.FDataTypeList;
     return picker?.pickerField===current ? pick(picker,types[scalar.type],labels[types[scalar.type]]) : null;
   }
-  if (type==='variant' && value!==null && inner?.GetDataType()!==types[scalar.type])
+  if (type==='variant' && value!==null && inner?.GetDataType()!==types[scalar.type]) {
+    if (poll) return null;
     throw Error('Package variable subtype not confirmed');
+  }
   if (stage==='valueMatches') return exactValue(variant.Value,types[scalar.type]);
   if (stage==='dateAccepted') return exactValue(variant.Value,types.datetime) && current.getActiveErrors().length===0;
   if (stage==='dateInputText') {

@@ -166,6 +166,8 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
       }
     }
     let kind = pending.DataType, subtype = getValueType(pending.DataValue) ?? 5, current;
+    let pendingEditor = false;
+    const transition = phase => { pendingEditor = window.packageVariableEditorTransition===phase; };
     const field = id => document.querySelector('#'+id+' input');
     const labels = ['Логический','Дата/Время','Вещественный','Целый','Строковый','Переменный'];
     const choiceList = (choices,select) => {
@@ -184,7 +186,7 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
         getRecord:node=>choices[nodes.indexOf(node)]};
     };
     const types = labels.map((DisplayText,i)=>({data:{Value:i+1,DisplayText}}));
-    const picker = choiceList(types,type=>{kind=type; renderValue();});
+    const picker = choiceList(types,type=>{kind=type; renderValue(); transition('type');});
     window.packageVariablePicker = picker;
     const scalar = () => kind===6 ? subtype : kind;
     const raw = () => {
@@ -195,7 +197,14 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
       }
       return [null,()=>text==='true',()=>new Date(text),()=>Number(text),()=>BigInt(text),()=>text][scalar()]();
     };
-    const variant = {get CurrentEditor(){return current;},get Value(){return raw();}};
+    const variant = {
+      get CurrentEditor() {
+        if (!pendingEditor) return current;
+        pendingEditor = false;
+        return undefined;
+      },
+      get Value(){return raw();},
+    };
     const container = bind('value');
     function renderValue() {
       const type = scalar();
@@ -228,7 +237,7 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
         trigger.textContent = 'Подтип';
         current.el.dom.append(trigger);
         inner.GetDataTypeTrigger = () => ({el:{dom:trigger}});
-        inner.FDataTypeList = choiceList(types.slice(0,5),value=>{subtype=value; renderValue();});
+        inner.FDataTypeList = choiceList(types.slice(0,5),value=>{subtype=value; renderValue(); transition('subtype');});
         inner.FDataTypeList.pickerField = current;
         trigger.onclick = () => { inner.FDataTypeList.el.dom.hidden = false; };
       }
@@ -256,6 +265,7 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
     components.get('editor').Controller = editor;
     for (const id of ['name','label']) bind(id,{getValue:()=>field(id).value,isDisabled:()=>Boolean(group)});
     bind('description',{isDisabled:()=>Boolean(group)});
+    field('null').onchange = () => transition('null');
     bind('null',{getValue:()=>field('null').checked,displayEl:{dom:field('null')}});
     bind('kind',{getValue:()=>kind,getStore:picker.getStore,picker});
     bind('choose').onclick = () => {
@@ -534,7 +544,9 @@ async function openDraft(t,{path=null,readOnly=false,delayGridAfterApply=false,n
   t.after(() => browser.close());
   browser.setRequestHandler(ListToolsRequestSchema,async()=>({tools:[{name:'browser_run_code_unsafe',inputSchema:{type:'object'}}]}));
   let droppedApplyReply = false;
+  let browserCalls = 0;
   browser.setRequestHandler(CallToolRequestSchema,async ({params})=>{
+    browserCalls++;
     const value = await Function('return ('+params.arguments.code+')')()(page);
     if (!droppedApplyReply && value?.action_key==='package.variable.create'
       && value.operation_id==='lost-after-apply' && value.status==='SUCCEEDED') {
@@ -568,7 +580,7 @@ async function openDraft(t,{path=null,readOnly=false,delayGridAfterApply=false,n
   const [agentTransport,bridgeTransport] = InMemoryTransport.createLinkedPair();
   await Promise.all([bridge.server.connect(bridgeTransport),client.connect(agentTransport)]);
 
-  return {page,client,bridge,reset,directory,
+  return {page,client,bridge,reset,directory,browserCalls:()=>browserCalls,
     readRows:()=>page.evaluate(()=>window.packageRows.map(row=>({...row,DataValue:typeof row.DataValue==='bigint'
       ? Number.isSafeInteger(Number(row.DataValue)) ? Number(row.DataValue) : String(row.DataValue) : row.DataValue}))),
     readActions:()=>page.evaluate(()=>window.packageVariableActions)};
@@ -872,17 +884,31 @@ test('VARS-31 cancels an owned edit after entering a new description', browserTe
   assert.deepEqual(await readActions(),{add:0,apply:0,save:0,filteredReads:0});
 });
 
-test('VARS-40 applies the same flag in separate edits while preserving different text values', browserTest, async t => {
-  const {page,client,readRows} = await openDraft(t);
-  await page.evaluate(()=>Object.assign(window.packageRows[0],{DataType:5,DataValue:'different'}));
+test('VARS-40 applies only the requested flag while preserving mixed values, NULL and Readonly', browserTest, async t => {
+  const {page,client,readRows,readActions} = await openDraft(t);
+  await page.evaluate(()=>{
+    Object.assign(window.packageRows[0],{DataType:5,DataValue:'different'});
+    window.packageRows.push({Index:2,Name:'Unset',DisplayName:'Unset',DataType:5,DataValue:null,Hidden:true,Readonly:false});
+    window.packageRows.push({Index:3,Name:'Outside',DisplayName:'Outside',DataType:4,DataValue:99,Hidden:false,Readonly:true});
+  });
   const before = await readRows();
-  for (const {Name} of before) {
-    const reply = await client.callTool({name:'dock_package_variable_update',arguments:{
-      operation_id:'hide-'+Name,document_id:'doc',name:Name,hidden:true,
+  const names = ['Keep','Another','Unset'];
+  const name = 'dock_package_variable_update';
+  const grouped = await client.callTool({name,arguments:{
+    operation_id:'flags-only-group',document_id:'doc',names,hidden:true,
+  }});
+  const refused = grouped.structuredContent ?? JSON.parse(grouped.content[0].text);
+  assert.equal(refused.error?.code,'REQUEST_REJECTED');
+  assert.equal(refused.effect_possible,false);
+  assert.deepEqual(await readRows(),before);
+  for (const target of names) {
+    const reply = await client.callTool({name,arguments:{
+      operation_id:'hide-'+target,document_id:'doc',name:target,hidden:true,
     }});
     assert.equal(reply.structuredContent?.status,'SUCCEEDED',JSON.stringify(reply.content));
   }
-  assert.deepEqual(await readRows(),before.map(row=>({...row,Hidden:true})));
+  assert.deepEqual(await readRows(),before.map(row=>names.includes(row.Name)?{...row,Hidden:true}:row));
+  assert.deepEqual(await readActions(),{add:0,apply:3,save:0,filteredReads:0});
 });
 
 test('VARS-02/45 keeps a cancelled clone label in the receipt and omits it from diagnostics', browserTest, async t => {
@@ -1160,6 +1186,34 @@ test('VARS-47 preserves both Int64 boundaries across grid reloads and definition
   assert.equal(await page.evaluate(()=>window.packageVariableSaveAs),0);
 });
 
+test('VARS-47 lists a Variant containing the native Int64 object without losing either bound', browserTest, async t => {
+  const {client,page,readActions} = await openDraft(t);
+  await page.evaluate(()=>{
+    class Int64 {
+      constructor(hi,lo) {
+        this.hi = hi;
+        this.lo = lo;
+      }
+
+      valueOf() { throw Error('Int64 must not be coerced to Number'); }
+    }
+    const rows = window.packageRows;
+    Object.assign(rows[0],{DataType:6,DataValue:new Int64(0x80000000,0)});
+    Object.assign(rows[1],{DataType:6,DataValue:new Int64(0x7FFFFFFF,0xFFFFFFFF)});
+  });
+  const reply = (await client.callTool({name:'dock_package_variable_list',arguments:{
+    operation_id:'list-int64-variants',document_id:'doc',
+  }})).structuredContent;
+  assert.equal(reply?.status,'SUCCEEDED',JSON.stringify(reply));
+  assert.deepEqual(reply.output.rows.map(row=>[row.name,row.type,row.variant_type,row.is_null]),[
+    ['Keep','variant','integer',false],['Another','variant','integer',false],
+  ]);
+  assert.deepEqual(await page.evaluate(()=>window.packageRows.map(row=>[row.DataValue.hi,row.DataValue.lo])),
+    [[0x80000000,0],[0x7FFFFFFF,0xFFFFFFFF]]);
+  assert.deepEqual(await readActions(),{add:0,apply:0,save:0,filteredReads:0});
+  assert.equal(await page.locator('#graph').count(),1);
+});
+
 test('VARS-49 reads definitions alongside both native float infinities', browserTest, async t => {
   const {client,page,readRows} = await openDraft(t);
   await page.evaluate(()=>{
@@ -1235,6 +1289,31 @@ test('VARS-66 refuses empty matches and a conflicting user search before confirm
   assert.equal(mismatch.structuredContent?.status,'NOT_APPLIED',JSON.stringify(mismatch.content));
   assert.equal(await page.evaluate(()=>window.packageVariableDeletePrompts??0),0);
   assert.deepEqual(await readRows(),before);
+});
+
+test('VARS-53 waits for the current field after type, subtype and NULL changes', browserTest, async t => {
+  const {client,page,reset,readRows,readActions} = await openDraft(t);
+  for (const [phase,fields,expected] of [
+    ['type',{type:'integer',value:42},42],
+    ['null',{value:'after NULL'},'after NULL'],
+    ['subtype',{type:'variant',value:{type:'string',value:'after subtype'}},'after subtype'],
+  ]) {
+    await reset();
+    await page.evaluate(phase=>{
+      window.packageVariableEditorTransition = phase;
+      if (phase==='null') window.packageRows[1].DataValue = null;
+    },phase);
+    const before = await readRows();
+    const reply = (await client.callTool({name:'dock_package_variable_update',arguments:{
+      operation_id:'editor-transition-'+phase,document_id:'doc',name:'Another',...fields,
+    }})).structuredContent;
+    assert.equal(reply?.status,'SUCCEEDED',JSON.stringify(reply));
+    assert.deepEqual(await readRows(),[before[0],{...before[1],
+      DataType:phase==='type' ? 4 : phase==='subtype' ? 6 : 5, DataValue:expected,
+    }]);
+    assert.deepEqual(await readActions(),{add:0,apply:1,save:0,filteredReads:0});
+    assert.equal(await page.locator('#graph').count(),1);
+  }
 });
 
 test('VAR-06 re-reads all six types, a value-only NULL and a compatible type-only change', browserTest, async t => {
@@ -1581,6 +1660,53 @@ test('VAR-05 reports the failed stage without including native error text', brow
   assert.equal(reply.cleanup_complete,true);
   assert.equal(await page.locator('#graph').isVisible(),true);
   assert.deepEqual(await readActions(),{add:0,apply:0,save:0,filteredReads:0});
+});
+
+test('VARS-28/50 cancels an owned draft after the value changes before Apply', browserTest, async t => {
+  const {page,client,bridge,readRows,readActions} = await openDraft(t);
+  const before = await readRows();
+  await page.evaluate(()=>{
+    document.addEventListener('change',event=>{
+      if (event.target.closest('#value')) event.target.value = 'changed during fill';
+    });
+    document.addEventListener('click',event=>{
+      if (event.target.id==='cancel') window.cancelClicks = (window.cancelClicks ?? 0)+1;
+    },true);
+  });
+  const reply = (await client.callTool({name:tool,arguments:{...request.arguments,value:'exact'}})).structuredContent;
+  assert.equal(reply?.status,'NOT_APPLIED',JSON.stringify(reply));
+  assert.equal(reply.effect_possible,false);
+  assert.equal(reply.cleanup_complete,true);
+  assert.equal(bridge.hasUnsettledWork(),false);
+  assert.equal(await page.evaluate(()=>window.cancelClicks),1);
+  assert.deepEqual(await readRows(),before);
+  assert.deepEqual(await readActions(),{add:1,apply:0,save:0,filteredReads:0});
+  assert.equal(await page.locator('#editor').count(),0);
+  assert.equal(await page.locator('#graph').count(),1);
+});
+
+test('VARS-28/50 keeps cleanup pending if an owned Cancel changes a neighbour', browserTest, async t => {
+  const {page,client,bridge,readRows,readActions} = await openDraft(t);
+  const before = await readRows();
+  await page.evaluate(()=>{
+    document.addEventListener('change',event=>{
+      if (event.target.closest('#value')) event.target.value = 'changed during fill';
+    });
+    document.querySelector('#dialogs').addEventListener('click',event=>{
+      if (event.target.id!=='cancel') return;
+      window.cancelClicks = (window.cancelClicks ?? 0)+1;
+      window.packageRows[0].DataValue = 99;
+    });
+  });
+  const reply = (await client.callTool({name:tool,arguments:{...request.arguments,value:'exact'}})).structuredContent;
+  assert.equal(reply?.status,'AMBIGUOUS',JSON.stringify(reply));
+  assert.equal(reply.effect_possible,true);
+  assert.equal(reply.cleanup_complete,false);
+  assert.equal(bridge.hasUnsettledWork(),true);
+  assert.equal(await page.evaluate(()=>window.cancelClicks),1);
+  assert.deepEqual(await readRows(),[{...before[0],DataValue:99},before[1]]);
+  assert.deepEqual(await readActions(),{add:1,apply:0,save:0,filteredReads:0});
+  assert.equal(await page.locator('#graph').count(),0);
 });
 
 test('VAR-05 leaves an unknown value after Apply pending', browserTest, async t => {
@@ -2138,6 +2264,31 @@ test('VAR-05 independently reads typed values and typed NULL in a new draft', br
   assert.deepEqual(await readActions(),{add:cases.length,apply:cases.length,save:0,filteredReads:0});
 });
 
+test('VARS-50 refuses CR/LF in a string value before opening the package page', browserTest, async t => {
+  const {client,page,readRows,readActions,browserCalls} = await openDraft(t);
+  const before = await readRows();
+  const value = '  "строка"\nΩ  ';
+  const update = 'dock_package_variable_update';
+  for (const [index,[name,fields]] of [
+    [tool,{name:'Text',type:'string',value}],
+    [tool,{name:'Text',type:'variant',value:{type:'string',value}}],
+    [update,{name:'Another',value:'before\rafter'}],
+    [update,{name:'Another',value:{type:'string',value}}],
+    [update,{names:['Keep','Another'],type:'variant',value:{type:'string',value}}],
+  ].entries()) {
+    const reply = await client.callTool({name,arguments:{
+      operation_id:'multiline-'+index,document_id:'doc',...fields,
+    }});
+    const receipt = reply.structuredContent ?? JSON.parse(reply.content[0].text);
+    assert.equal(receipt.error?.code,'REQUEST_REJECTED',JSON.stringify(receipt));
+    assert.equal(receipt.effect_possible,false);
+  }
+  assert.equal(browserCalls(),0);
+  assert.deepEqual(await readActions(),{add:0,apply:0,save:0,filteredReads:0});
+  assert.deepEqual(await readRows(),before);
+  assert.equal(await page.locator('#graph').count(),1);
+});
+
 test('VAR-05 checks input, native write access and saved package path before Add', browserTest, async t => {
   const saved = '/user/Personal.lgp';
   const {page,client,readRows,readActions} = await openDraft(t,{path:saved});
@@ -2176,11 +2327,15 @@ test('VAR-05 checks input, native write access and saved package path before Add
 });
 
 for (const [fault,clicks] of [['duplicateTypePicker',0],['mismatchTypePicker',1]]) {
-  test('VAR-05 stops before Apply on '+fault,browserTest,async t=>{
-    const {page,client,readActions} = await openDraft(t);
+  test('VAR-05 cancels the draft without Apply on '+fault,browserTest,async t=>{
+    const {page,client,readRows,readActions} = await openDraft(t);
+    const before = await readRows();
     await page.evaluate(key=>{window[key]=true;},fault);
     const refused = await client.callTool(request);
-    assert.equal(refused.structuredContent?.status,'AMBIGUOUS');
+    assert.equal(refused.structuredContent?.status,'NOT_APPLIED');
+    assert.equal(refused.structuredContent.cleanup_complete,true);
+    assert.deepEqual(await readRows(),before);
+    assert.equal(await page.locator('#graph').count(),1);
     assert.equal(await page.evaluate(()=>window.packageTypePickerClicks??0),clicks);
     assert.deepEqual(await readActions(),{add:1,apply:0,save:0,filteredReads:0});
   });
