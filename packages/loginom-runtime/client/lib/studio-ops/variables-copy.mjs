@@ -1,5 +1,6 @@
 import {scenarioCloneNodeOp} from './scenario-clone-node.mjs';
 import {studioBrowserRuntime} from './shared-browser.mjs';
+import {matchVariableClipboard,packageCopyInventory} from './variables-copy-package.mjs';
 
 const id = {type:'string',pattern:'^[A-Za-z0-9_.:{}-]{1,128}$'};
 const variableName = {type:'string',pattern:'^[A-Za-z_][A-Za-z_0-9]{0,127}$'};
@@ -11,7 +12,8 @@ const copyStatus = {...copyOutput,conflict_aborted:{const:true}};
 const decisions = {type:'array',minItems:1,maxItems:128,
   items:shape({name:variableName,policy:{enum:['unique','replace','skip']}})};
 const port = shape({node_id:id,port_guid:id,submodel_path:{type:'array',items:id,maxItems:8}},['node_id','port_guid']);
-const identity = {document_id:id,workflow_id:id,source:port,target:port};
+const endpoint = {oneOf:[port,shape({package_variables:{const:true}})]};
+const identity = {document_id:id,workflow_id:id,source:endpoint,target:endpoint};
 const tool = 'dock_variables_copy';
 const actionKey = 'variables.copy';
 const uncertainCode = 'VARIABLES_COPY_UNCONFIRMED';
@@ -20,7 +22,7 @@ const inspectInstruction = 'Inspect the original operation, observe the same wor
 export const variablesCopyOp = {
   tool:{
     name:tool,
-    description:'Copy local variables between two distinct editable variable ports in a prepared writable package. Pass node IDs and port GUIDs plus any owning submodel_path. Pass variable_names to select exact names, or use the current selection (all if none). Choose unique, replace, skip or abort via conflict_policy, or give one policy per conflicting name via conflict_decisions. Abort reports verified nonconflicting inserts. '+inspectInstruction,
+    description:'Copy local variables between editable ports or a port and the package Variables page. Use node_id, port_guid and optional submodel_path, or {package_variables:true} for one endpoint. Set variable_names for exact selection. Use conflict_policy unique/replace/skip/abort or conflict_decisions per name. Abort reports verified partial inserts.',
     inputSchema:shape({operation_id:id,...identity,variable_names:{...names,minItems:1},
       conflict_policy:{enum:['unique','replace','skip','abort']},conflict_decisions:decisions,apply_all:{type:'boolean'}},
       ['operation_id',...Object.keys(identity)]),
@@ -45,11 +47,11 @@ export const variablesCopyOp = {
       throw Error('Supply one decision per distinct name, without conflict_policy or apply_all');
     if (request.source.node_id===request.target.node_id && request.source.port_guid===request.target.port_guid
       && (request.source.submodel_path??[]).join('/')===(request.target.submodel_path??[]).join('/'))
-      throw Error('Choose two distinct variable ports');
+      throw Error('Choose two distinct variable endpoints');
     return {parameters,checkpoint:{...checkpoint,workflowRef:checkpoint.request.workflow_ref},
       browserTask:{...checkpoint,parameters,actionKey,uncertainCode,inspectInstruction}};
   },
-  browserCode:task=>`(${copyVariables})(page,${JSON.stringify(task)},args=>(${variableSurface})(args,${studioBrowserRuntime}))`,
+  browserCode:task=>`(${copyVariables})(page,${JSON.stringify(task)},args=>(${variableSurface})(args,${studioBrowserRuntime},${packageCopyInventory},${matchVariableClipboard}))`,
   verifyCode(task) {
     return `async page=>${this.browserCode({...task,verifyOnly:true})}`;
   },
@@ -104,7 +106,7 @@ async function copyVariables(page,task,surface) {
       if (!element && (stage==='apply-all'||stage==='grid-links-mode') && await handle.jsonValue()===null) return;
       if (!element) throw Error('Owned variable control unavailable');
       if (stage==='paste') pastePossible=true;
-      await element.click({timeout:remaining()});
+      await element[extra.double?'dblclick':'click']({timeout:remaining()});
     } finally { await handle.dispose(); }
   };
   const arrive = async (emergency=false) => {
@@ -121,6 +123,13 @@ async function copyVariables(page,task,surface) {
     }
   };
   const open = async side => {
+    if (task.parameters[side].package_variables) {
+      await wait('open-package',{side});
+      await wait('package-tile');
+      await click('package-tile',{double:true});
+      await wait('grid');
+      return true;
+    }
     for (const guid of task.parameters[side].submodel_path??[]) {
       if (await wait('enter-control',{guid})==='select') await click('select-submodel',{guid});
       await click('enter',{guid});
@@ -146,7 +155,15 @@ async function copyVariables(page,task,surface) {
   const close = async (emergency=false) => {
     if (!emergency) await arrive();
     let state=await wait('surface',{emergency});
-    if (state==='conflict') await click('abort-conflict',{emergency});
+    if (state==='conflict') {
+      await click('abort-conflict',{emergency});
+      if (await inspect('package-opening')) state = await wait('surface',{emergency});
+    }
+    if (state==='package') {
+      await wait('return-package');
+      await wait('closed',{emergency});
+      return;
+    }
     if (state==='deactivation') await click('refuse-deactivation');
     if (state==='menu') await inspect('hide-menu');
     if (state==='wizard'||state==='conflict') {
@@ -160,7 +177,7 @@ async function copyVariables(page,task,surface) {
     await returnToScenario(emergency);
   };
   const unavailable = (diagnostic='') => result('NOT_APPLIED','VARIABLES_COPY_PORT_UNAVAILABLE',
-    'Both ports must be editable local variable ports. Prefer inactive nodes to avoid deactivation.'+diagnostic);
+    'Use the writable package Variables page or editable local variable ports on inactive nodes.'+diagnostic);
   const success = proof => {
     pastePossible=proof.changed===true;
     const output={document_id,workflow_id,copy_applied:proof.applied,package_saved:false,
@@ -199,7 +216,7 @@ async function copyVariables(page,task,surface) {
     if (!planned.conflicts) {
       await close();
       return result('NOT_APPLIED','VARIABLES_COPY_SELECTION_UNAVAILABLE',
-        'The source selection is empty or the port does not contain every requested variable.');
+        'The source selection is empty or the source does not contain every requested variable.');
     }
     conflictingNames=planned.conflicts;
     const decisionKeys=conflict_decisions?.map(({name})=>name.toUpperCase());
@@ -235,7 +252,7 @@ async function copyVariables(page,task,surface) {
     }
     await inspect('clear-clipboard');
     clipboardUsed=false;
-    if (await inspect('no-change')) await close();
+    if (task.parameters.target.package_variables || await inspect('no-change')) await close();
     else {
       await click('done');
       await wait('closed');
@@ -269,7 +286,7 @@ async function copyVariables(page,task,surface) {
 }
 
 // Values, row records and browser object identities stay inside the document.
-async function variableSurface({task,stage,side,handle,recover,guid,emergency,offerLinksMode,requestedAbort},browserRuntime) {
+async function variableSurface({task,stage,side,handle,recover,guid,emergency,offerLinksMode,requestedAbort},browserRuntime,packageCopyInventory,matchVariableClipboard) {
   const {request:binding,parameters} = task;
   const {prefix,tab_tid} = binding.workflow_ref;
   const base=prefix+';WizrdMCF';
@@ -332,10 +349,13 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
       if (visibleDialogs().some(isCopyBlocker)) return {detail:'copy_modal',refused:true};
       const currentCard=main.Items.Workspace.getActiveTab(), current=currentCard?.Controller;
       const roots=exact(base);
+      const sameSource = opening?.packagePage
+        ? current?.Node?.data?.node?.ParentNode===pkg && current?.FController===opening.packageForm
+          && current.FController.FView?.el?.dom===opening.packageRoot && visible(opening.packageRoot)
+        : current?.Node?.data?.node===opening?.wizardNode && current?.FController===opening?.wizard
+          && roots.length===1 && roots[0]===opening?.wizardRoot && opening?.wizard?.FView?.el?.dom===opening?.wizardRoot;
       if (!op.copyAttempted || opening?.side!=='source' || op.opening!==opening
-        || currentCard!==card || current!==controller || current?.Node?.data?.node!==opening.wizardNode
-        || current?.FController!==opening.wizard || roots.length!==1 || roots[0]!==opening.wizardRoot
-        || opening.wizard?.FView?.el?.dom!==opening.wizardRoot) {
+        || currentCard!==card || current!==controller || !sameSource) {
         return {detail:'copy_owner_changed',refused:true};
       }
       return null;
@@ -349,22 +369,19 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
     if (value.length>maxBytes || new TextEncoder().encode(value).byteLength>maxBytes) {
       return {detail:'copy_clipboard_too_large'};
     }
-    const [header,...lines]=value.split('\n');
-    const expected=new Map(op.source.map(row=>[
-      [row.name,clipboardTypes[row.type],row.encoded].join('\t'),row.name.toUpperCase(),
-    ]));
-    const order=lines.map(line=>expected.get(line));
-    if (header!=='Name\tDataType\tValue' || order.length!==expected.size
-      || order.includes(undefined) || new Set(order).size!==expected.size) {
-      return {detail:'copy_clipboard_mismatch'};
-    }
+    const order=matchVariableClipboard(value,op.source,clipboardTypes,
+      parameters.source.package_variables || parameters.target.package_variables);
+    if (!order) return {detail:'copy_clipboard_mismatch'};
     op.clipboardText=value;
     op.clipboardOrder=order;
     return true;
   }
 
   const visibleMenus=()=>all('.x-menu,[data-tid="mn"]');
-  const root=one(exact(base));
+  const wizardRoot=one(exact(base));
+  const packageRoot=opening?.packagePage && typeof app.PackageVariablesForm==='function' && model instanceof app.PackageVariablesForm
+    && active?.ParentNode===pkg && visible(model.FView?.el?.dom) ? model.FView.el.dom : null;
+  const root=wizardRoot??packageRoot;
   const sameWizard=root && opening?.wizard && opening.wizard===model && opening.wizardNode===active
     && opening.wizardRoot===root && model.FView?.el?.dom===root;
   const dialogs=visibleDialogs();
@@ -392,6 +409,33 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
 
   const scope=op.scopes.at(-1), transition=op.transition;
   const graphReady=active===scope.workflow && graphVisible;
+  const showNode=async node=>{
+    const record=controller.FMapStore?.GetNodeByRef?.(node);
+    need(record?.data?.node===node,'Prepared package navigation changed');
+    await controller.DoShowNode(record);
+    return true;
+  };
+  if (stage==='package-opening') return opening?.packagePage===true;
+  if (stage==='open-package') {
+    if (dialog || blocked) return null;
+    need(graphReady && active===original && !opening && !menu && !root && parameters[side].package_variables,
+      'Quiet prepared graph required for package variables');
+    op.opening={side,packagePage:true};
+    return showNode(pkg);
+  }
+  if (stage==='package-tile') {
+    if (dialog || menu || blocked || active!==pkg) return null;
+    need(opening?.packagePage && (!app.PackageListForm || model instanceof app.PackageListForm),
+      'Prepared package list unavailable');
+    const tile=one(exact(prefix+';PackageListForm;cntTile;ListView;headercontainer;title_Переменные'));
+    return tile && model.FView?.el?.dom?.contains(tile) && text(tile)==='Переменные' ? (handle?tile:true) : null;
+  }
+  if (stage==='return-package') {
+    if (blocked || dialog) return null;
+    need(opening?.packagePage && !menu && (active===pkg || packageRoot && (!opening.packageForm || opening.packageForm===model)),
+      'Package variable page owner changed');
+    return showNode(original);
+  }
   const crumb=workflow=>one(all('[data-tid^='+JSON.stringify(prefix+';cnrNaviMode;b.s_')+']')
     .filter(el=>native(el)?._node?.data?.node===workflow));
   const parent=transition?.enter?scope.workflow:op.scopes.at(-2)?.workflow;
@@ -465,23 +509,32 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
     && text(dialog).includes('Настройка порта приведет к деактивации узла. Вы действительно хотите начать настраивать порт?');
   const closeDialog=dialog && sameWizard && opening.closing && text(dialog).includes('Вы действительно хотите закрыть мастер настройки?');
   const conflictComponent=native(dialog);
-  const conflictMessage=dialog && text(inside(dialog,'msgbox;cnt;cnt;cmp'));
-  const conflictMatch=/^Переменная с именем ([A-Za-z_][A-Za-z_0-9]*) уже существует\. Всего конфликтов: ([1-9]\d*)\. Осталось решить: ([1-9]\d*)\.$/.exec(conflictMessage??'');
+  // Ext renders the conflict counts with BR elements, which textContent joins without spaces.
+  const conflictMessage=dialog && inside(dialog,'msgbox;cnt;cnt;cmp')?.innerText.replace(/\s+/g,' ').trim();
+  const conflictMatch=/^Переменная с именем ([A-Za-z_][A-Za-z_0-9]*) уже существует\.(?: Всего конфликтов: ([1-9]\d*)\. Осталось решить: ([1-9]\d*)\.)?$/.exec(conflictMessage??'');
   const conflictCount=op.conflicts?.length ?? 0;
-  const remainingConflicts=Number(conflictMatch?.[3]);
+  const compactConflict=conflictMatch && !conflictMatch[2];
+  const remainingConflicts=compactConflict ? 1 : Number(conflictMatch?.[3]);
+  const conflictKey=conflictMatch?.[1].toUpperCase();
+  const remainingExpected=conflictCount-op.decisions;
+  const dialogMatchesPlan=conflictMatch && (compactConflict ? conflictCount===1 : Number(conflictMatch[2])===conflictCount)
+    && (remainingConflicts===remainingExpected && !op.resolvedConflicts?.has(conflictKey)
+      || remainingConflicts===op.lastConflict && conflictKey===op.lastConflictKey)
+    && op.conflicts?.some(name=>name.toUpperCase()===conflictKey);
   const wizardMessageMask=e=>e===root&&e.matches('.bg-mask-message:not(.x-mask,.x-mask-msg)');
   const conflictModalMask=e=>e.matches('.x-mask:not(.x-mask-msg)') && !text(e)
     && e.parentElement?.getAttribute('data-tid')==='MF';
-  const conflictDialog=dialog && sameWizard && opening.side==='target' && opening.pasteClicked
+  const samePackage=packageRoot && opening.packageForm===model && opening.packageRoot===packageRoot;
+  const conflictDialog=dialog && (sameWizard || samePackage) && opening.side==='target' && opening.pasteClicked
     && dialog.matches('.x-window.x-message-box:not([data-tid])')
     && conflictComponent?.$className==='Ext.window.MessageBox' && conflictComponent.xtype==='messagebox'
-    && native(root)?.$className==='bg.wizards.view.WizardForm'
-    && masks.length===2 && masks.some(wizardMessageMask) && masks.some(conflictModalMask)
+    && (samePackage
+      ? masks.some(conflictModalMask) && masks.every(mask=>conflictModalMask(mask)||wizardMessageMask(mask))
+      : native(root)?.$className==='bg.wizards.view.WizardForm'
+        && masks.length===2 && masks.some(wizardMessageMask) && masks.some(conflictModalMask))
     && inside(dialog,'msgbox;p.h;p.t')?.textContent==='Конфликт переменных с одинаковыми именами'
     && native(inside(dialog,'msgbox;tlb;ok')) && native(inside(dialog,'msgbox;tlb;cancel'))
-    && conflictMatch && Number(conflictMatch[2])===conflictCount
-    && remainingConflicts<=conflictCount && (remainingConflicts===conflictCount-op.decisions||remainingConflicts===op.lastConflict)
-    && op.conflicts.some(name=>name.toUpperCase()===conflictMatch[1].toUpperCase());
+    && dialogMatchesPlan;
   if (dialog && !conflictDialog) {
     need(native(dialog) && (configureDialog || closeDialog),'Foreign dialog in variables copy');
     const modalMask=e=>e.classList.contains('x-mask')&&!e.classList.contains('x-mask-msg')&&!text(e)
@@ -499,6 +552,7 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
     if (configureDialog) return 'deactivation';
     if (conflictDialog) return 'conflict';
     if (menu) return 'menu';
+    if (opening?.packagePage && (active===pkg || packageRoot)) return blocked ? null : 'package';
     if (root) return opening?.closing?'closing':'wizard';
     return (emergency||graphReady)&&!blocked&&!pendingOpen?'graph':null;
   }
@@ -524,7 +578,7 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
     return control(dialog,'msgbox;tlb;yes','Да');
   }
   if (stage==='clear-clipboard') {
-    need(!task.verifyOnly && !dialog && !menu && !blocked && (root?sameWizard:graphReady),
+    need(!task.verifyOnly && !dialog && !menu && !blocked && (root?sameWizard||samePackage:graphReady),
       'Quiet variables surface required to clear the clipboard');
     if ((op.clipboardText ? await navigator.clipboard.readText()===op.clipboardText : !op.copyAttempted)
       && !visibleDialogs().length && !visibleMasks().length && !visibleMenus().length)
@@ -614,29 +668,31 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
   const emergencyClose=emergency&&(stage==='close'||stage==='abort-conflict');
   if (blocked&&!dialog&&!emergencyClose) return stage==='grid'?{detail:'masked'}:null;
   if ((stage==='opened'&&dialog) || !root) return null;
-  const portTree=active?.ParentNode, group=portTree?.ParentNode, nodeTree=group?.ParentNode;
-  const portCollection=group?.FSubNodes, portItems=portCollection?.FItems;
-  const itemsInGroup=portItems??portTree?.FCollection?.FItems;
-  const index=portTree?.FIndex??(Array.isArray(itemsInGroup)?itemsInGroup.indexOf(portTree):-1);
-  // A lazy input index uses the owned tree slot, which can differ from its SVG suffix.
-  const ownedInputSlot=opening?.port.FType===0&&(portTree?.FIndex==null||opening.index==='control');
-  const slot=Array.isArray(portItems)?portItems.indexOf(portTree):-1;
-  const indexOwned=(emergencyClose && sameWizard) || (ownedInputSlot
-    ? group===nodeTree?.FInputPortsRootNode && portCollection?.FParentNode===group && portTree?.FCollection===portCollection
-      && slot>=0 && portItems.length<=100
-      && portItems.filter(p=>p===portTree||p?.FModelNodePort===opening.data).length===1
-    : index===opening?.index);
-  need(opening?.configure && active instanceof app.WizardTreeNode && model?.constructor?.name==='WizardModelComponentForm'
-    && model.FView?.el?.dom===root && (model.FModelSocket||model.FModelEnginePort) && !model.FModelNode
-    && nodeTree?.ParentNode===opening.workflow && nodeTree.FGuid===opening.node.FGuid && nodeTree.FModelNode===opening.node.data
-    && portTree.FModelNodePort===opening.data && indexOwned
-    && (!opening.wizard||sameWizard),'Opened variable editor owner differs');
-  if (!opening.wizard) {
-    opening.wizard=model;
-    opening.wizardNode=active;
-    opening.wizardRoot=root;
+  if (!packageRoot) {
+    const portTree=active?.ParentNode, group=portTree?.ParentNode, nodeTree=group?.ParentNode;
+    const portCollection=group?.FSubNodes, portItems=portCollection?.FItems;
+    const itemsInGroup=portItems??portTree?.FCollection?.FItems;
+    const index=portTree?.FIndex??(Array.isArray(itemsInGroup)?itemsInGroup.indexOf(portTree):-1);
+    // A lazy input index uses the owned tree slot, which can differ from its SVG suffix.
+    const ownedInputSlot=opening?.port.FType===0&&(portTree?.FIndex==null||opening.index==='control');
+    const slot=Array.isArray(portItems)?portItems.indexOf(portTree):-1;
+    const indexOwned=(emergencyClose && sameWizard) || (ownedInputSlot
+      ? group===nodeTree?.FInputPortsRootNode && portCollection?.FParentNode===group && portTree?.FCollection===portCollection
+        && slot>=0 && portItems.length<=100
+        && portItems.filter(p=>p===portTree||p?.FModelNodePort===opening.data).length===1
+      : index===opening?.index);
+    need(opening?.configure && active instanceof app.WizardTreeNode && model?.constructor?.name==='WizardModelComponentForm'
+      && model.FView?.el?.dom===root && (model.FModelSocket||model.FModelEnginePort) && !model.FModelNode
+      && nodeTree?.ParentNode===opening.workflow && nodeTree.FGuid===opening.node.FGuid && nodeTree.FModelNode===opening.node.data
+      && portTree.FModelNodePort===opening.data && indexOwned
+      && (!opening.wizard||sameWizard),'Opened variable editor owner differs');
+    if (!opening.wizard) {
+      opening.wizard=model;
+      opening.wizardNode=active;
+      opening.wizardRoot=root;
+    }
   }
-  if (stage==='opened') return 'wizard';
+  if (stage==='opened') return packageRoot?'package':'wizard';
   if (stage==='close') {
     need(!dialog,'Variables Close is blocked');
     const el=control(root,base+';btnClose');
@@ -660,9 +716,12 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
     return button;
   }
   const editTid=base+';VariablesEditValuesWizard', tuneTid=base+';TuneVariablesMappingWizard';
-  const gridElement=one([...root.querySelectorAll('[data-tid$=";grdTargetColumns"]')]
+  const packageData=packageRoot && packageCopyInventory({
+    opening,pkg,active,model,app,root,proxyClass:globalThis.bg.ext.CollectionProxy,
+  });
+  const gridElement=packageRoot ? packageData?.element : one([...root.querySelectorAll('[data-tid$=";grdTargetColumns"]')]
     .filter(e=>e.getAttribute('data-tid').startsWith(base+';')&&visible(e)&&native(e)));
-  const form=one([inside(root,editTid),inside(root,tuneTid)].filter(e=>e&&(!gridElement||e.contains(gridElement))));
+  const form=packageRoot ?? one([inside(root,editTid),inside(root,tuneTid)].filter(e=>e&&(!gridElement||e.contains(gridElement))));
   const formTid=form?.getAttribute('data-tid');
   const editor=formTid?formTid+';':gridElement?.getAttribute('data-tid').slice(0,-'grdTargetColumns'.length);
   if (!gridElement && !dialog && formTid===tuneTid
@@ -676,13 +735,13 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
     }
   }
   if (stage==='grid-links-mode') return null;
-  const grid=native(gridElement), store=grid?.getStore?.();
+  const grid=packageData?.grid ?? native(gridElement), store=grid?.getStore?.();
   if (!grid || !store || store.isLoading?.()===true) {
     const missingGrid=formTid===editTid?'grid_missing_edit':formTid===tuneTid?'grid_missing_tune':'wizard_form_missing';
     return stage==='grid'?{detail:!grid?missingGrid:!store?'store_missing':'store_loading'}:null;
   }
   const collection=store.getData?.(), items=collection?.items, source=collection?.getSource?.();
-  const completeInventory=Array.isArray(items) && items.length<=128 && items.length===store.getCount()
+  const completeInventory=Boolean(packageData) || Array.isArray(items) && items.length<=128 && items.length===store.getCount()
     && store.getRemoteFilter?.()!==true
     && (source==null || Array.isArray(source.items) && source.items.every(record=>items.includes(record)));
   if (stage==='grid' && !completeInventory) return {detail:'source_filtered',refused:true};
@@ -699,16 +758,29 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
     if (value===null||typeof value==='boolean'||typeof value==='string'&&value.length<=65536) return value;
     throw Error('Unverifiable variable value');
   };
+  const packageTransfer=parameters.source.package_variables || parameters.target.package_variables;
   const clipboardValue=(type,value)=>{
-    if (typeof value==='string' && (value.length>65536 || /[\r\n]/.test(value))) return;
+    if (typeof value==='string' && (value.length>65536 || !packageTransfer && /[\r\n]/.test(value))) return;
+    if (packageTransfer && type===6)
+      type=globalThis.bg.GetValueType?.(value)??type;
     if (type===1 && [true,false,'true','false'].includes(value)) return String(value);
-    if (type===2 && typeof value==='string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(value)) {
-      const date=new Date(value+'Z');
-      if (Number.isFinite(+date) && date.toISOString().slice(0,19)===value) return value;
+    if (type===2) {
+      if (value instanceof Date && Number.isFinite(value.getTime())) {
+        const pad=(n,length=2)=>String(n).padStart(length,'0');
+        value=[pad(value.getFullYear(),4),pad(value.getMonth()+1),pad(value.getDate())].join('-')+'T'
+          +[pad(value.getHours()),pad(value.getMinutes()),pad(value.getSeconds())].join(':')+'.'+pad(value.getMilliseconds(),3);
+      }
+      if (typeof value==='string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?$/.test(value)) {
+        const date=new Date(value+'Z');
+        const exact=(value.length===19?value+'.000':value);
+        if (Number.isFinite(+date) && date.toISOString()===exact+'Z') return exact.replace(/\.000$/,'');
+      }
     }
     if (type===3) {
       if (typeof value==='number') value=Object.is(value,-0)?'-0':String(value);
-      if (typeof value==='string' && /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(value) && Number.isFinite(Number(value))) return value;
+      if (typeof value==='string' && /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(value)
+        && Number.isFinite(Number(value))) return value;
+      if (value==='Infinity' || value==='-Infinity') return value;
     }
     if (type===4) {
       if (['Int64','UInt64'].includes(value?.constructor?.name)) value=String(value);
@@ -721,22 +793,35 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
   };
   const readRow=record=>{
     const d=record.data;
+    const isPackage=Boolean(packageData);
+    const isNull=isPackage ? d.DataValue===null : d.ValueIsNull;
     need(record.isModel===true && /^[A-Za-z_][A-Za-z_0-9]{0,127}$/.test(d.Name)
-      && Number.isInteger(d.DataType) && d.DataType>=1 && d.DataType<=6 && d.OriginType===1 && typeof d.ValueIsNull==='boolean'
+      && Number.isInteger(d.DataType) && d.DataType>=1 && d.DataType<=6 && (isPackage || d.OriginType===1) && typeof isNull==='boolean'
       && typeof d.DisplayName==='string','Unsupported variable record');
-    const raw=Object.hasOwn(d,'ValueVariant')?d.ValueVariant:d.DisplayValue;
-    const value=scalar(d.ValueIsNull?null:raw);
-    const encoded=d.ValueIsNull?'?':clipboardValue(d.DataType,raw);
-    const verified=d.ValueIsNull || Object.is(raw,d.DisplayValue) || !Object.hasOwn(d,'DisplayValue')
-      || clipboardValue(d.DataType,d.DisplayValue)===encoded;
+    const raw=isPackage ? d.DataValue : Object.hasOwn(d,'ValueVariant')?d.ValueVariant:d.DisplayValue;
+    const value=scalar(isNull?null:raw);
+    const encoded=isNull?'?':clipboardValue(d.DataType,raw);
+    const verified=isPackage || isNull || Object.is(raw,d.DisplayValue) || !Object.hasOwn(d,'DisplayValue')
+      || encoded!==undefined && clipboardValue(d.DataType,d.DisplayValue)===encoded;
     const metadata=['DisplayName','Description','Hidden','Readonly','UsageType'].filter(k=>Object.hasOwn(d,k))
       .map(k=>[k,scalar(d[k])]);
-    return {name:d.Name,type:d.DataType,value,metadata,encoded:verified?encoded:undefined};
+    const rawText=typeof raw==='string' && (d.DataType===5 || d.DataType===6 && globalThis.bg.GetValueType?.(raw)===5)
+      ? raw : undefined;
+    const index=isPackage ? d.Index : undefined;
+    need(!isPackage || Number.isInteger(index),'Package variable Index unavailable');
+    return {name:d.Name,type:d.DataType,value,metadata,encoded:verified?encoded:undefined,rawText,index};
   };
   const rows=items.map(readRow);
   need(new Set(rows.map(rowKey)).size===rows.length,'Duplicate local variable names');
   const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
-  const payload=(a,b)=>a?.type===b.type && a.encoded!==undefined && a.encoded===b.encoded;
+  const payload=(a,b)=>{
+    if (a?.type!==b.type || a.encoded===undefined || a.encoded!==b.encoded) return false;
+    if (!packageTransfer) return true;
+    const incoming=Object.fromEntries(b.metadata), stored=Object.fromEntries(a.metadata);
+    const label=a.name===b.name ? incoming.DisplayName : incoming.DisplayName===b.name ? a.name : incoming.DisplayName;
+    return stored.DisplayName===label && (stored.Description || '')===(incoming.Description || '')
+      && (!packageData || ['Hidden','Readonly'].every(key=>(stored[key]??false)===(incoming[key]??false)));
+  };
   const byName=new Map(rows.map(row=>[rowKey(row),row]));
 
   if (stage==='baseline') {
@@ -746,9 +831,10 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
   if (stage==='plan') {
     const selection=grid.getSelectionModel?.();
     const selected=selection?.getSelection?.();
-    need(Array.isArray(selected)&&selected.every(row=>items.includes(row)),'Native selection unavailable');
+    need(Array.isArray(selected)&&selected.every(row=>(packageData?.full??items).includes(row)),'Native selection unavailable');
+    const visibleSelection=selected.filter(row=>items.includes(row));
     const requested=parameters.variable_names?.map(nameKey);
-    const picked=rows.filter((row,i)=>requested?requested.includes(rowKey(row)):!selected.length||selected.includes(items[i]));
+    const picked=rows.filter((row,i)=>requested?requested.includes(rowKey(row)):!selected.length||visibleSelection.includes(items[i]));
     if (!picked.length || requested&&picked.length!==requested.length) return {conflicts:null};
     need(picked.every(row=>row.encoded!==undefined),'Selected variable values are unverifiable');
     op.source=picked;
@@ -790,7 +876,7 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
   const conflicts=new Set((op.conflicts??[]).map(nameKey));
   const byConflict=new Map(parameters.conflict_decisions?.map(({name,policy})=>[nameKey(name),policy]));
   const policyFor=key=>byConflict.get(key)??defaultPolicy;
-  const appliedAll=!byConflict.size&&(parameters.apply_all??true)&&conflicts.size>1;
+  const appliedAll=!byConflict.size&&(parameters.apply_all??true)&&remainingConflicts>1;
   if (conflictDialog) {
     const remaining=remainingConflicts;
     const policy=policyFor(nameKey(conflictMatch[1]));
@@ -814,7 +900,7 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
     const radioTid=group+'radiogroup;radiofield'+suffix, checkTid=group+'chb';
     const radio=control(dialog,radioTid,label);
     if (stage==='choose-policy') return fieldTarget(radio,radioTid);
-    const checkbox=conflicts.size>1?control(dialog,checkTid,'Применить ко всем конфликтам'):null;
+    const checkbox=remaining>1 || inside(dialog,checkTid) ? control(dialog,checkTid,'Применить ко всем конфликтам') : null;
     const checked=checkbox?native(checkbox).getValue():false;
     if (stage==='apply-all') {
       need(typeof checked==='boolean','Unknown conflict checkbox state');
@@ -824,6 +910,8 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
       need(native(radio).getValue()===true&&checked===appliedAll,'Requested conflict choice was not selected');
       const el=control(dialog,'msgbox;tlb;ok','Разрешить конфликт');
       op.lastConflict=remaining;
+      op.lastConflictKey=conflictKey;
+      (op.resolvedConflicts??=new Set()).add(conflictKey);
       op.decisions+=appliedAll?remaining:1;
       return el;
     }
@@ -846,6 +934,8 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
       if (conflicts.has(key)&&policy==='unique') continue;
       const actual=byName.get(key);
       if (!actual||!payload(actual,original)) return null;
+      if (packageData && conflicts.has(key) && op.baseline.find(row=>rowKey(row)===key)?.index!==actual.index)
+        return null;
       unused.delete(actual);
       copied.push(actual.name);
     }
