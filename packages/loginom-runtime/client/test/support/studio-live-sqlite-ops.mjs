@@ -114,26 +114,29 @@ async function checkImportRefusals(page, state, node) {
   const windows = page.locator('.x-window:visible');
   const messageBoxes = windows.and(page.locator('.x-message-box'));
   const tableModeTid = importRoot+'rbTable;DisplayEl';
-  const waitForConfirmation = ({readyTid,readyVisible,title,message})=>page.waitForFunction(
-    ({readyTid,readyVisible,title,message})=>{
+  const waitForConfirmation = ({readyTid,readyVisible,expectedText})=>page.waitForFunction(
+    ({readyTid,readyVisible,expectedText})=>{
       const visible = el=>Boolean(el?.checkVisibility({checkVisibilityCSS:true}));
-      const dialogs = [...document.querySelectorAll('.x-window')].filter(visible);
+      const dialogs = [...document.querySelectorAll('[role="dialog"],.x-message-box,.x-window')].filter(visible);
       if (!dialogs.length) {
         const ready = document.querySelector('[data-tid='+JSON.stringify(readyTid)+']');
         return visible(ready) === readyVisible;
       }
-      const [dialog] = dialogs, box = Ext.Msg, cfg = box?.cfg;
-      if (dialogs.length !== 1 || box?.el?.dom !== dialog || cfg?.title !== title) return null;
-      const banner = dialog.querySelector('.x-window-text');
+      if (dialogs.length !== 1) return null;
+      const [dialog] = dialogs;
+      const box = Ext.getCmp(dialog.id);
       const normalize = text=>typeof text === 'string' ? text.replace(/\s+/gu,' ').trim() : '';
-      if (normalize(cfg.message ?? cfg.msg) !== message &&
-        (!visible(banner) || normalize(banner.textContent) !== message)) return null;
-      const yes = box.msgButtons?.yes, button = yes?.el?.dom;
-      if (!visible(button) || !dialog.contains(button) || yes.disabled || button.disabled ||
+      if (box?.el?.dom !== dialog || normalize(dialog.innerText) !== expectedText) return null;
+
+      const buttons = [...dialog.querySelectorAll('[data-tid$=";tlb;yes"]')].filter(visible);
+      if (buttons.length !== 1) return null;
+      const [button] = buttons;
+      const control = Ext.getCmp(button.id);
+      if (control?.el?.dom !== button || control.disabled === true || button.disabled ||
         button.closest('.x-btn-disabled,.x-item-disabled,[aria-disabled="true"]') ||
-        !button.matches('[data-tid$=";tlb;yes"]') || normalize(button.textContent) !== 'Да') return null;
+        button.getAttribute('aria-disabled') === 'true' || normalize(button.textContent) !== 'Да') return null;
       return button;
-    },{readyTid,readyVisible,title,message},{timeout});
+    },{readyTid,readyVisible,expectedText},{timeout});
   const next = visibleTid(root+';btnNext');
   const tableMode = visibleTid(tableModeTid);
   const fields = visibleTid(importRoot+'grdTableFields').locator('[data-recordid]:visible');
@@ -193,8 +196,9 @@ async function checkImportRefusals(page, state, node) {
     await graphNode.click({timeout});
     await visibleTid(shape.tid+';Setting').click({timeout});
     const deactivation = await waitForConfirmation({
-      readyTid:tableModeTid,readyVisible:true,title:'Loginom 7.4.2',
-      message:'Настройка узла приведет к его деактивации. Вы действительно хотите начать настраивать узел?',
+      readyTid:tableModeTid,readyVisible:true,
+      expectedText:'Loginom 7.4.2 Настройка узла приведет к его деактивации. '+
+        'Вы действительно хотите начать настраивать узел? Да Да, больше не спрашивать Нет',
     });
     try {
       const yes = deactivation.asElement();
@@ -250,7 +254,8 @@ async function checkImportRefusals(page, state, node) {
     if (ownsWizard && await wizard.count() && !await windows.count()) {
       await visibleTid(root+';btnClose').click({timeout});
       const discard = await waitForConfirmation({
-        readyTid:root,readyVisible:false,title:'Подтвердить',message:'Вы действительно хотите закрыть мастер настройки?',
+        readyTid:root,readyVisible:false,
+        expectedText:'Подтвердить Вы действительно хотите закрыть мастер настройки? Да Нет',
       });
       try { await discard.asElement()?.click({timeout}); }
       finally { await discard.dispose(); }
