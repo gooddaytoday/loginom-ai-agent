@@ -277,14 +277,19 @@ test('refuses incomplete, foreign and loading row stores before changing orienta
   }
 });
 
-test('cancelling a selector keeps original visibility, including the other field', async () => {
+const selectorCases = [['fields', 'field0'], ['indicators', 2]];
+
+function selectorFixture({selector = 'fields', onCancel = () => true} = {}) {
   const fixture = statisticsFixture();
   const {ui, add, dom, viewRoot} = fixture;
   fixture.fields.splice(2);
   const smallStore = ui.makeStore(fixture.fields);
   fixture.base.FStatisticsStore = smallStore;
   fixture.grid.getStore = () => smallStore;
-  const records = [{data: {Name: 'field0', Visible: true}}, {data: {Name: 'field1', Visible: true}}];
+  const keys = selector === 'fields' ? ['field0', 'field1'] : Array.from({length: 17}, (_, i) => i);
+  const records = keys.map(key => ({data: {
+    Name: key, EnumOrd: key, Visible: selector === 'fields' || key === 2 || key === 3,
+  }}));
   let dialog;
   const open = () => {
     const draft = records.map(record => ({data: {...record.data}}));
@@ -296,7 +301,7 @@ test('cancelling a selector keeps original visibility, including the other field
       const row = add(dom(selectorGrid), 'ModalWindow_RecordsSelector;colSelectFlag_' + record.data.Name, {}, () => {
         record.data.Visible = !record.data.Visible;
       });
-      dom(row).classList.add('x-grid-checkcolumn-checked');
+      if (record.data.Visible) dom(row).classList.add('x-grid-checkcolumn-checked');
       const click = dom(row).click;
       dom(row).click = () => {
         click();
@@ -304,17 +309,99 @@ test('cancelling a selector keeps original visibility, including the other field
         else dom(row).classList.remove('x-grid-checkcolumn-checked');
       };
     }
-    add(dialog, 'ModalWindow_RecordsSelector;btnCancel', {}, () => dialog.remove());
+    add(dialog, 'ModalWindow_RecordsSelector;btnCancel', {}, () => {
+      if (onCancel(draft, records)) dialog.remove();
+    });
   };
-  add(dom(viewRoot), 'MF;TF-1;ViewsForm;StatView;btnShowTuneColumns', {}, open);
-  const result = await fixture.run({action: 'configure', selector: 'fields', deselect: ['field0'], decision: 'cancel'});
-  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
-  assert.deepEqual(result.output.selection, {selector: 'fields', outcome: 'cancelled', total: 2,
-    offset: 0, next_offset: null, records: [{key: 'field0', label: null, visible: true},
-      {key: 'field1', label: null, visible: true}]});
-  assert.ok(fixture.gestures.some(tid => tid.endsWith(';colSelectFlag_field0')));
-  assert.equal(fixture.gestures.filter(tid => tid.endsWith(';btnCancel')).length, 2);
-  assert.deepEqual(records.map(record => record.data.Visible), [true, true]);
+  const opener = selector === 'fields' ? 'btnShowTuneColumns' : 'btnShowTuneStatistics';
+  add(dom(viewRoot), 'MF;TF-1;ViewsForm;StatView;' + opener, {}, open);
+  return {...fixture, records};
+}
+
+test('cancelling a Statistics selector keeps the original visibility', async t => {
+  for (const [selector, key] of selectorCases) {
+    await t.test(selector, async () => {
+      const fixture = selectorFixture({selector});
+      const before = await fixture.run({});
+      assert.equal(before.status, 'SUCCEEDED');
+      const records = fixture.records.map(({data}) => ({key: data.Name, label: null, visible: data.Visible}));
+      const result = await fixture.run({
+        action: 'configure', selector, deselect: [key], decision: 'cancel', max_fields: 17,
+      });
+      assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+      assert.deepEqual(result.output.selection, {selector, outcome: 'cancelled', total: records.length,
+        offset: 0, next_offset: null, records});
+      assert.deepEqual(result.output.matrix.shown_fields, before.output.matrix.shown_fields);
+      assert.deepEqual(result.output.matrix.visible_indicators, before.output.matrix.visible_indicators);
+      assert.ok(fixture.gestures.includes('ModalWindow_RecordsSelector;colSelectFlag_' + key));
+      assert.equal(fixture.gestures.filter(tid => tid.endsWith(';btnCancel')).length, 2);
+      assert.equal(result.effect_possible, false);
+      assert.equal(result.cleanup_complete, true);
+    });
+  }
+});
+
+test('reports uncertainty if Cancel leaves the edited Statistics selector open', async t => {
+  for (const [selector, key] of selectorCases) {
+    await t.test(selector, async () => {
+      let visibleAtCancel;
+      const fixture = selectorFixture({selector, onCancel: draft => {
+        visibleAtCancel = draft.find(record => record.data.Name === key).data.Visible;
+        return false;
+      }});
+      assert.equal((await fixture.run({})).status, 'SUCCEEDED');
+      const result = await fixture.run({
+        action: 'configure', selector, deselect: [key], decision: 'cancel', return_to_scenario: false,
+      });
+      assert.equal(visibleAtCancel, false);
+      assert.match(result.error?.message, /stage=snapshot/);
+      assert.equal(result.status, 'AMBIGUOUS');
+      assert.equal(result.error?.code, 'STATISTICS_RESULT_UNCONFIRMED');
+      assert.equal(result.effect_possible, true);
+      assert.equal(result.cleanup_complete, false);
+    });
+  }
+});
+
+test('reports uncertainty if reopening the Statistics selector disagrees with the original choice', async t => {
+  for (const [selector, key] of selectorCases) {
+    await t.test(selector, async () => {
+      const observedFlags = [];
+      const fixture = selectorFixture({selector, onCancel: (draft, records) => {
+        const index = draft.findIndex(record => record.data.Name === key);
+        observedFlags.push(draft[index].data.Visible);
+        if (observedFlags.length === 1) records[index].data.Visible = draft[index].data.Visible;
+        return true;
+      }});
+      assert.equal((await fixture.run({})).status, 'SUCCEEDED');
+      const result = await fixture.run({
+        action: 'configure', selector, deselect: [key], decision: 'cancel', return_to_scenario: false,
+      });
+      assert.deepEqual(observedFlags, [false, false]);
+      assert.equal(result.status, 'AMBIGUOUS');
+      assert.equal(result.error?.code, 'STATISTICS_RESULT_UNCONFIRMED');
+      assert.equal(result.effect_possible, true);
+      assert.equal(result.cleanup_complete, false);
+    });
+  }
+});
+
+test('refuses an out-of-range Statistics selector page before editing without a possible effect', async t => {
+  for (const [selector, key] of selectorCases) {
+    await t.test(selector, async () => {
+      const fixture = selectorFixture({selector});
+      assert.equal((await fixture.run({})).status, 'SUCCEEDED');
+      const result = await fixture.run({
+        action: 'configure', selector, deselect: [key], selector_offset: 18, decision: 'cancel',
+      });
+      assert.ok(fixture.gestures.includes('ModalWindow_RecordsSelector;btnCancel'));
+      assert.ok(!fixture.gestures.some(tid => tid.includes(';colSelectFlag_')));
+      assert.equal(result.status, 'NOT_APPLIED');
+      assert.equal(result.error?.code, 'STATISTICS_OFFSET_OUT_OF_RANGE');
+      assert.equal(result.effect_possible, false);
+      assert.equal(result.cleanup_complete, true);
+    });
+  }
 });
 
 function filteredFieldsSelector(fixture, {

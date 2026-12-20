@@ -70,9 +70,13 @@ export function statisticsSelector({rt, q, step, arg, find, overlays, form}) {
   return null;
 }
 
-export async function changeStatisticsSelection(q, wait, click, mouse, page) {
+export async function changeStatisticsSelection(q, wait, click, mouse, page, setDraftPending = () => {}) {
   const opener = q.selector === 'fields' ? 'btnShowTuneColumns' : 'btnShowTuneStatistics';
   const open = () => click('control', opener);
+  const edit = point => {
+    if (q.decision === 'cancel') setDraftPending(true);
+    return mouse(point);
+  };
   const close = async (id, effect = false) => {
     await click('selector_button', id, effect);
     await wait('snapshot');
@@ -108,7 +112,7 @@ export async function changeStatisticsSelection(q, wait, click, mouse, page) {
       .map(record => [record.key, record.visible]);
     const target = scope.records.some(record => visible.has(record.key) && record.visible === q.select_all)
       ? undefined : q.select_all;
-    await click('selector_bulk');
+    await edit(await wait('selector_bulk'));
     const {checked} = await wait('selector_bulk_settled', {keys, hidden, target});
     if (checked !== q.select_all) {
       await click('selector_bulk');
@@ -118,7 +122,7 @@ export async function changeStatisticsSelection(q, wait, click, mouse, page) {
   const plan = [...(q.select ?? []).map(key => [key, true]), ...(q.deselect ?? []).map(key => [key, false])];
   for (const [key, visible] of plan) {
     const point = await wait('selector_toggle', {key, visible});
-    if (!point.done) await mouse(point);
+    if (!point.done) await edit(point);
     await wait('selector_matches', [[key, visible]]);
   }
   const draft = await wait('selector_state');
@@ -140,6 +144,7 @@ export async function changeStatisticsSelection(q, wait, click, mouse, page) {
     if (actual.search || JSON.stringify(actual.records) !== JSON.stringify(expected)) {
       throw Error('Statistics selector readback does not match');
     }
+    if (q.decision === 'cancel') setDraftPending(false);
   }
   const records = (q.decision === 'inspect' || q.search !== undefined
     ? expected.filter(record => visible.has(record.key)) : expected);
