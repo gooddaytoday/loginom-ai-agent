@@ -15,10 +15,13 @@ export function validatePortWizardReceipt({ parameters }, outcome) {
 
 export async function runColumns(page, task, runtime, poll, evaluate, surface, receipt, actionKey, moveTree, filterSelection, treeAddition, treeSurface) {
   const { parameters } = task;
+  // Reserve time to cancel the owned dialog and close the wizard after a work timeout.
+  const workDeadline = task.deadline - 5000;
+  let deadline = workDeadline;
   const tree = typeof moveTree === 'function';
   const remaining = () => {
-    const ms = task.deadline - Date.now();
-    if (ms <= 0) throw Error('The original port wizard deadline expired');
+    const ms = deadline - Date.now();
+    if (ms <= 0) throw Error('The port wizard time budget expired');
     return ms;
   };
   const observe = async (step, detail) => {
@@ -31,7 +34,7 @@ export async function runColumns(page, task, runtime, poll, evaluate, surface, r
     return result;
   };
   const wait = (step, detail) => {
-    const until = step === 'hover_link' ? Math.min(task.deadline, Date.now() + 4000) : task.deadline;
+    const until = step === 'hover_link' ? Math.min(deadline, Date.now() + 4000) : deadline;
     return poll(page, until, () => observe(step, detail), { label: 'owned port wizard' });
   };
   const click = async (step, detail) => {
@@ -64,6 +67,7 @@ export async function runColumns(page, task, runtime, poll, evaluate, surface, r
     return wait('read');
   };
   const leave = async () => {
+    deadline = task.deadline;
     const point = await wait('close');
     closePending = true;
     await page.mouse.click(point.x, point.y);
@@ -96,7 +100,7 @@ export async function runColumns(page, task, runtime, poll, evaluate, surface, r
       if (!same(await wait('read'), before)) throw Error('The original view has different assignments');
     }
     if (parameters.mode === 'check_filter_selection') {
-      const until = predicate => poll(page, Math.min(task.deadline, Date.now() + 4000), predicate,
+      const until = predicate => poll(page, Math.min(deadline, Date.now() + 4000), predicate,
         { label: 'visible columns and native selection' });
       filteredSelection = await filterSelection(page, task, before, { wait, observe, click, same, until });
       if (!same(await wait('read'), before)) throw Error('Filtering changed the mapping');
@@ -138,7 +142,7 @@ export async function runColumns(page, task, runtime, poll, evaluate, surface, r
           await page.locator(selector).fill(value, { timeout: remaining() });
         }
         await click('tree_editor_apply');
-        draft = await poll(page, task.deadline, async () => {
+        draft = await poll(page, deadline, async () => {
           const after = await observe('read');
           return same(compare(after), before) ? after : null;
         }, { label: 'exactly one new tree node' });
@@ -174,7 +178,7 @@ export async function runColumns(page, task, runtime, poll, evaluate, surface, r
           await page.locator(selector).fill(value, { timeout: remaining() });
         }
         await click('edit_apply');
-        draft = await poll(page, task.deadline, async () => {
+        draft = await poll(page, deadline, async () => {
           const after = await observe('read');
           const added = after?.target.find(row => row.name === definition.name);
           if (!added || added.connected_to !== null
@@ -224,7 +228,7 @@ export async function runColumns(page, task, runtime, poll, evaluate, surface, r
           draft = await wait('read');
           if (!same(draft, before)) throw Error('The declined creation changed the mapping');
         } else {
-          draft = await poll(page, task.deadline, async () => {
+          draft = await poll(page, deadline, async () => {
             const after = await observe('read');
             if (after?.target.length !== before.target.length + inputs.length) return null;
             const additions = after.target.slice(before.target.length);
@@ -282,6 +286,20 @@ export async function runColumns(page, task, runtime, poll, evaluate, surface, r
         draft = { ...before, source: clear(before.source), target: clear(before.target) };
         if (!same(before, draft)) await click('clear_links', before);
       } else if (parameters.mode === 'auto_link') {
+        const float = 3, integer = 4, variant = 6;
+        const sameText = (left, right) => left.toUpperCase() === right.toUpperCase()
+          || left.toLowerCase() === right.toLowerCase();
+        const freeSources = before.source.filter(row => row.connected_to === null);
+        const freeTargets = before.target.filter(row => row.connected_to === null);
+        for (const source of freeSources) {
+          for (const target of freeTargets) {
+            if (source.name === target.name && source.type === target.type) continue;
+            const compatible = source.type === target.type || target.type === variant
+              || (source.type === integer && target.type === float);
+            if (compatible && (sameText(source.name, target.name) || sameText(source.label, target.label)))
+              throw Error('Automatic linking may create a non-exact or ambiguous field pair');
+          }
+        }
         const ready = (row, peer) => row.connected_to === null && peer?.connected_to === null && row.type === peer.type;
         const pair = (rows, peers) => {
           const byName = new Map(peers.map(row => [row.name, row]));
@@ -296,7 +314,7 @@ export async function runColumns(page, task, runtime, poll, evaluate, surface, r
       }
       const changed = !same(before, draft);
       if (changed || parameters.mode === 'replace_tree_from_json') {
-        await poll(page, task.deadline, async () =>
+        await poll(page, deadline, async () =>
           same(await observe('read'), draft), { label: 'exact draft column mapping' });
         editPending = false;
         if (changed && parameters.disposition === 'apply') {
@@ -304,6 +322,7 @@ export async function runColumns(page, task, runtime, poll, evaluate, surface, r
           effectPossible = true;
           commitPending = true;
           await page.mouse.click(done.x, done.y);
+          deadline = task.deadline;
           await wait('graph');
           open = false;
           commitPending = false;
@@ -311,6 +330,7 @@ export async function runColumns(page, task, runtime, poll, evaluate, surface, r
         } else {
           await leave();
         }
+        deadline = workDeadline;
         const reopened = await enter('reopen');
         if (!same(reopened, verified)) throw Error('The reopened column mapping differs from the expected mapping');
       }
@@ -318,6 +338,7 @@ export async function runColumns(page, task, runtime, poll, evaluate, surface, r
   } catch (error) {
     failure = error;
   }
+  deadline = task.deadline;
   if (open && !commitPending && !closePending) {
     try {
       if (jsonPending && await observe('json_cancel')) await click('json_cancel');

@@ -124,6 +124,7 @@ async function runAddOutput(page, task, runtime, poll, evaluate, surface, receip
     const before = await poll(page, task.deadline, () => observe('bind'), { label: 'owned Output_Add' });
     if (!before.point || before.outputs.length !== expected_output_count)
       throw Error('Output_Add is unreachable or the output count changed');
+    if (before.ports.length >= 800) throw Error('The new output would exceed the 800-port inventory limit');
     attempted = true;
     await page.mouse.click(before.point.x, before.point.y);
     const added = await poll(page, task.deadline, async () => {

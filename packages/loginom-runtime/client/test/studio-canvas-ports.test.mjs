@@ -595,6 +595,22 @@ test('Done stops at the original deadline or at a foreign graph mask without rep
   }
 });
 
+test('A field editor that cannot confirm Apply is cancelled before closing the port wizard', async t => {
+  t.mock.timers.enable({ apis: ['Date'] });
+  const ui = mappingFixture({ confirmClose: true });
+  ui.page.waitForTimeout = async ms => t.mock.timers.tick(ms);
+  const started = Date.now();
+  const result = await ui.run('dock_canvas_ports_columns', {
+    node_id: 'sort', port_id: 'input', mode: 'add_field', disposition: 'apply',
+    new_field: { name: 'Units', label: 'Units', type: 5, kind: 1, usage: 0, required: false },
+  });
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(result.effect_possible, false);
+  assert.deepEqual(ui.gestures, ['open', 'add-editor', 'cancel-editor', 'close', 'confirm-close']);
+  assert.ok(Date.now() - started < 35_000);
+});
+
 test('SCNC-111 reorders fully paired destinations in source order without changing the links', async () => {
   const ui = mappingFixture();
   const scope = { node_id: 'sort', port_id: 'input' };
@@ -621,6 +637,46 @@ test('SCNC-112 adds matching unused pairs and leaves a second request unchanged'
   assert.deepEqual(second.output.columns, first.output.columns);
   assert.equal(second.effect_possible, false);
   assert.equal(ui.gestures.filter(action => action === 'autolink').length, 1);
+});
+
+test('SCNC-112 refuses mixed exact and unsupported automatic matches before clicking', async t => {
+  t.mock.timers.enable({ apis: ['Date'] });
+  for (const [kind, overrides] of [
+    ['name case', { Name: 'qty', DisplayName: 'Quantity' }],
+    ['label case', { Name: 'Units', DisplayName: 'qty' }],
+    ['compatible type', { DataType: 3 }],
+    ['ambiguous name', { Name: 'ITEM', DataType: 5 }],
+  ]) await t.test(kind, async () => {
+    const ui = mappingFixture({ autosync: false, linked: false, targetOverrides: { Qty: overrides } });
+    ui.page.waitForTimeout = async ms => t.mock.timers.tick(ms);
+    const result = await ui.run('dock_canvas_ports_columns', {
+      node_id: 'sort', port_id: 'input', mode: 'auto_link', disposition: 'apply',
+    });
+    assert.deepEqual(ui.gestures, ['open', 'close']);
+    assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+    assert.equal(result.cleanup_complete, true);
+    assert.equal(result.effect_possible, false);
+  });
+});
+
+test('SCNC-112 closes and confirms the wizard after a draft polling timeout', async t => {
+  t.mock.timers.enable({ apis: ['Date'] });
+  const ui = mappingFixture({ autosync: false, linked: false, confirmClose: true, delays: { autoLink: 31_000 } });
+  ui.page.waitForTimeout = async ms => t.mock.timers.tick(ms);
+  const started = Date.now();
+  const result = await ui.run('dock_canvas_ports_columns', {
+    node_id: 'sort', port_id: 'input', mode: 'auto_link', disposition: 'apply',
+  });
+  assert.equal(result.cleanup_complete, true, JSON.stringify(result));
+  assert.equal(result.status, 'NOT_APPLIED');
+  assert.equal(result.effect_possible, false);
+  assert.deepEqual(ui.gestures, ['open', 'autolink', 'close', 'confirm-close']);
+  assert.ok(Date.now() - started >= 31_000 && Date.now() - started < 35_000);
+  const inspection = await ui.run('dock_canvas_ports_columns', {
+    operation_id: 'after-timeout', node_id: 'sort', port_id: 'input', mode: 'inspect',
+  });
+  assert.equal(inspection.status, 'SUCCEEDED', JSON.stringify(inspection));
+  assert.deepEqual(inspection.output.columns.target.map(row => row.connected_to), [null, null, null]);
 });
 
 test('SCNC-95 an unconnected input exposes its target definitions and no source schema', async () => {
@@ -738,7 +794,7 @@ test('A running or active node is refused before a port wizard can deactivate it
   assert.deepEqual(ui.gestures, []);
 });
 
-function mappingFixture({ autosync = true, linked = true, hasSource = true, tree = false, status = 2, missingQty = false, extra = false, treeMapping = false, svgRetarget = false, svgHit = 'own', treeSiblings = false, jsonImport = false, filterSelection = false, treeAdd = false, delays = {}, confirmClose = false, missingPrice = false, targetCount } = {}) {
+function mappingFixture({ autosync = true, linked = true, hasSource = true, tree = false, status = 2, missingQty = false, extra = false, treeMapping = false, svgRetarget = false, svgHit = 'own', treeSiblings = false, jsonImport = false, filterSelection = false, treeAdd = false, delays = {}, confirmClose = false, missingPrice = false, targetCount, targetOverrides = {} } = {}) {
   const ui = fixture();
   const graphModel = ui.controller.FController;
   const port = ui.addPort('sort', 'input', tree ? 'Input_DataTree-0' : 'Input_Data-0', 0, tree ? 2 : 1);
@@ -987,6 +1043,7 @@ function mappingFixture({ autosync = true, linked = true, hasSource = true, tree
     } }));
     const sources = makeRows({ Item: 'Item', Qty: 'Qty', Price: 'Price' });
     const targets = makeRows(appliedLabels);
+    for (const target of targets) Object.assign(target.data, targetOverrides[target.data.Name]);
     if (hasSource) sources.filter(row => appliedPairs.has(row.data.Name)).forEach(source => {
       const target = targets.find(row => row.data.Name === appliedPairs.get(source.data.Name));
       source.data.ConnectedRecord = target;
@@ -1129,7 +1186,10 @@ function mappingFixture({ autosync = true, linked = true, hasSource = true, tree
         dialog.remove();
         maskFor(wizard, delays.edit);
       });
-      addControl(dialog, 'EditTuneColumnDefForm;btnCancel', 620, 190, () => dialog.remove());
+      addControl(dialog, 'EditTuneColumnDefForm;btnCancel', 620, 190, () => {
+        gestures.push('cancel-editor');
+        dialog.remove();
+      });
     };
     addControl(form, base + ';btnEditMappingColumn', 330, 120, () => openEditor('edit'));
     addControl(form, base + ';btnAddMappingColumn', 480, 160, () => openEditor('add'));
@@ -1187,6 +1247,10 @@ function mappingFixture({ autosync = true, linked = true, hasSource = true, tree
     });
     addControl(form, base + ';btnAutoLink', 260, 210, () => {
       gestures.push('autolink');
+      if (delays.autoLink) {
+        maskFor(wizard, delays.autoLink);
+        return;
+      }
       sources.forEach((source, i) => {
         source.data.ConnectedRecord = targets[i];
         targets[i].data.ConnectedRecord = source;
@@ -1285,6 +1349,23 @@ test('SCNC-80 clicks Output_Add once and confirms one new native table output', 
   const stale = await ui.addOutput({ operation_id: 'stale-add' });
   assert.equal(stale.status, 'NOT_APPLIED');
   assert.equal(ui.clicks(), 1);
+});
+
+test('SCNC-80 adds an output only when the port inventory has room', async t => {
+  for (const count of [799, 800]) await t.test(`with ${count} ports including Output_Add`, async () => {
+    const ui = addOutputFixture();
+    for (let index = 0; index < count - 2; index++) {
+      ui.addPort('consumer', 'input-' + index, 'Input_Data-' + index, 0, 1);
+    }
+    const result = await ui.addOutput();
+    const fits = count === 799;
+    assert.equal(result.status, fits ? 'SUCCEEDED' : 'NOT_APPLIED', JSON.stringify(result));
+    assert.equal(result.effect_possible, fits);
+    assert.equal(ui.clicks(), fits ? 1 : 0);
+    const inventory = await ui.run('dock_canvas_ports_read', { operation_id: 'inspect-after-add' });
+    assert.equal(inventory.status, 'SUCCEEDED', JSON.stringify(inventory));
+    assert.equal(inventory.output.ports.length, 800);
+  });
 });
 
 test('SCNC-89 switches the layer with a valid order link', async () => {
