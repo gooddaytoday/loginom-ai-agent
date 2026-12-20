@@ -6,6 +6,13 @@ import {packageVariablesListOp} from './variables-package-list.mjs';
 import {scenarioLinkRemoveOp} from './scenario-link-remove.mjs';
 import {scenarioCloneNodeOp} from './scenario-clone-node.mjs';
 import {scenarioRenameOp} from './scenario-rename.mjs';
+import {canvasNodesViewOp} from './canvas-nodes-view.mjs';
+import {canvasNodesLayoutOp} from './canvas-nodes-layout.mjs';
+import {canvasNodesViewportOp} from './canvas-nodes-viewport.mjs';
+import {canvasNodesPaletteOp} from './canvas-nodes-palette.mjs';
+import {canvasNodesLabelOp} from './canvas-nodes-label.mjs';
+import {canvasNodesSetupOp} from './canvas-nodes-setup.mjs';
+import {canvasNodesLabelEditOp} from './canvas-nodes-label-edit.mjs';
 import {scenarioClipboardOp} from './scenario-clipboard.mjs';
 import {scenarioLinkRetargetOp} from './scenario-link-retarget.mjs';
 import {connectionCardOp} from './connection-card.mjs';
@@ -70,6 +77,13 @@ export const STUDIO_OPS = Object.freeze([
   schedulerJobsOp, schedulerSessionsOp, schedulerRunOp,
   schedulerTriggersOp,
   storageCopyOp, moduleScenarioOp, scenarioLinkOp, packageVariableOp, scenarioLinkRemoveOp, scenarioCloneNodeOp, connectionCardOp, scenarioRenameOp, scenarioClipboardOp, scenarioLinkRetargetOp,
+  canvasNodesViewOp,
+  canvasNodesLayoutOp,
+  canvasNodesViewportOp,
+  canvasNodesPaletteOp,
+  canvasNodesLabelOp,
+  canvasNodesSetupOp,
+  canvasNodesLabelEditOp,
   packageVariableUpdateOp,
   packageVariableDeleteOp,
   packageVariablesListOp,

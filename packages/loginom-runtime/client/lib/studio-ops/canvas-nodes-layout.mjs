@@ -1,0 +1,249 @@
+import {canvasNodeIds, canvasOperation} from './canvas-nodes-browser.mjs';
+import {STUDIO_ID_SCHEMA, studioObjectSchema} from './shared-browser.mjs';
+
+const actions = ['align_left', 'auto_layout', 'bring_front', 'send_back', 'move_node'];
+const menuActions = {
+  align_left:['btnCellsAlign', 'mniVerticalAlignLeft'],
+  bring_front:['btnOrderNodes', 'btnOrderNodesFront'],
+  send_back:['btnOrderNodes', 'btnOrderNodesBack'],
+};
+const coordinate = {type:'number', minimum:0, maximum:10000};
+const position = studioObjectSchema({node_id:STUDIO_ID_SCHEMA, x:{type:'number'}, y:{type:'number'}});
+
+export const canvasNodesLayoutOp = canvasOperation({
+  name:'layout', actions, writable:true,
+  description:'Align explicit nodes by their left edges, change their stacking order, run automatic layout, or move one selected node to model coordinates x/y (8 px grid). Verify model positions and connections. See references/studio/canvas-nodes.md.',
+  inputs:{node_ids:canvasNodeIds, x:coordinate, y:coordinate},
+  output:{
+    positions:{type:'array', maxItems:200, items:position},
+    links_preserved:{const:true}, draw_order:canvasNodeIds,
+  },
+  prepare({action, node_ids = [], x, y}) {
+    if (action === 'move_node') {
+      if (node_ids.length !== 1 || x === undefined || y === undefined)
+        throw Error('Supply one selected node ID and model coordinates x and y');
+      return;
+    }
+    if (x !== undefined || y !== undefined) throw Error('Coordinates are accepted only for moving one node');
+    if (action === 'auto_layout') {
+      if (node_ids.length) throw Error('Automatic layout applies to the whole graph');
+      return;
+    }
+    if (node_ids.length < (action === 'align_left' ? 2 : 1) || new Set(node_ids).size !== node_ids.length)
+      throw Error('Supply distinct node IDs (at least two for alignment)');
+  },
+  runner:runLayout, extras:[layoutSurface, layoutInventory, menuActions],
+});
+
+async function runLayout(page, task, runtime, poll, _evaluate, surface, receipt, readLayout, inventory, menuActions) {
+  const {action, node_ids, x, y, ...ids} = task.parameters;
+  const read = (step, before) => page.evaluate(
+    `(${readLayout})((${runtime})(${JSON.stringify(task)}),${JSON.stringify({task, step, before, menuActions, movedTo})},${surface},${inventory})`,
+  );
+  const finish = (status, rest) => receipt(task, {actionKey:task.key, status, ...rest});
+  const targets = new Set(node_ids ?? []);
+  const auto = action === 'auto_layout';
+  const align = action === 'align_left';
+  const move = action === 'move_node';
+  const movedTo = move ? {x:Math.round(x / 8) * 8, y:Math.round(y / 8) * 8} : null;
+  let effect = false;
+  try {
+    const before = await read('read');
+    if (!before) throw Error('The active graph is unavailable');
+    const chosen = before.positions.filter(node => auto || targets.has(node.node_id));
+    if ((!auto && chosen.length !== targets.size) || chosen.some(node => node.locked || (!auto && node.system)))
+      throw Error('Select existing unlocked user nodes');
+    const selectedOrder = before.drawOrder.filter(id => targets.has(id));
+    const remainingOrder = before.drawOrder.filter(id => !targets.has(id));
+    const expectedOrder = action === 'send_back'
+      ? [...selectedOrder, ...remainingOrder] : [...remainingOrder, ...selectedOrder];
+    const aligned = state => chosen.every((node) => state.positions.find(current => current.node_id === node.node_id)?.x
+      === state.positions.find(current => current.node_id === chosen[0].node_id)?.x);
+    const ordered = state => JSON.stringify(state.drawOrder) === JSON.stringify(expectedOrder);
+    const moved = state => state.positions.some(node => targets.has(node.node_id) &&
+      node.x === movedTo.x && node.y === movedTo.y);
+    const reached = align ? aligned : move ? moved : ordered;
+    if (auto && chosen.some(node => !node.system)) {
+      const point = await read('auto', before);
+      if (!point) throw Error('The automatic layout command is unavailable');
+      effect = true;
+      await page.mouse.click(point.x, point.y);
+    } else if (move && !moved(before)) {
+      const plan = await read('move', before);
+      if (!plan) throw Error('The one selected node and its destination must be reachable inside the active graph');
+      await page.mouse.move(plan.from.x, plan.from.y);
+      const refreshed = await read('move', before);
+      if (JSON.stringify(refreshed) !== JSON.stringify(plan)) throw Error('The drag target changed before mouse down');
+      effect = true;
+      await page.mouse.down();
+      await page.mouse.move(plan.to.x, plan.to.y, {steps:12});
+      await page.mouse.up();
+    } else if (!auto && !move && !reached(before)) {
+      effect = true;
+      const opened = await read('open', before);
+      if (opened?.refused) {
+        effect = false;
+        throw Error(opened.refused);
+      }
+      const point = await read('menu', before);
+      if (!point) throw Error('The owned layout menu item is unavailable');
+      await page.mouse.click(point.x, point.y);
+    }
+    let last = null;
+    const after = await poll(page, task.deadline, async () => {
+      const current = await read('read');
+      if (!current) {
+        last = null;
+        return null;
+      }
+      if (current.topology !== before.topology) throw Error('The graph inventory or connections changed');
+      if (!auto && !reached(current)) return null;
+      if (current.positions.some((node, i) => {
+        const old = before.positions[i];
+        if (auto) return node.system && (node.x !== old.x || node.y !== old.y);
+        if (move && targets.has(node.node_id)) return false;
+        return node.y !== old.y || ((!align || !targets.has(node.node_id)) && node.x !== old.x);
+      }))
+        throw Error('An unrelated coordinate changed');
+      const stamp = JSON.stringify(current);
+      const stable = stamp === last;
+      last = stamp;
+      return stable ? current : null;
+    }, {label:'stable positions and preserved connections'});
+    const positions = after.positions.filter(node => auto || targets.has(node.node_id))
+      .map(({node_id, x, y}) => ({node_id, x, y}));
+    return finish('SUCCEEDED', {effectPossible:effect, output:{...ids, positions, links_preserved:true, draw_order:after.drawOrder}});
+  } catch (error) {
+    return finish(effect ? 'AMBIGUOUS' : 'NOT_APPLIED', {
+      effectPossible:effect, cleanupComplete:!effect,
+      code:effect ? 'CANVAS_NODES_UNCONFIRMED' : 'CANVAS_NODES_PREFLIGHT',
+      message:String(error.message).slice(0, 240),
+    });
+  }
+}
+
+function layoutSurface(rt, {task, step, before, menuActions, movedTo}, surface, inventory) {
+  let selectedOrOpened = false;
+  try {
+    const state = surface(rt, task, {allowMenus:step === 'menu'});
+    if (!state && step === 'read') return null;
+    if (!state || state.view !== 'graph' || state.readOnly) throw Error('The writable active graph is unavailable');
+    const {graph, model, control, overlays} = state;
+    const diagram = model.FDiagram;
+    const layer = task.parameters.action === 'send_back' || task.parameters.action === 'bring_front';
+    const current = inventory(rt, diagram, layer ? state.canvas : null);
+    if (step === 'read') return current;
+    rt.need(JSON.stringify(current) === JSON.stringify(before), 'The graph changed before alignment');
+
+    if (step === 'auto') return state.point('btnLayout');
+    if (step === 'move') {
+      const {canvas} = state;
+      const [id] = task.parameters.node_ids;
+      const node = diagram.FNodes.FCollection.find(node => node.FGuid === id);
+      const cells = graph.getSelectionCells();
+      const scale = graph.view?.scale;
+      const position = current.positions.find(node => node.node_id === id);
+      if (cells.length !== 1 || cells[0] !== node.FCell || !Number.isFinite(scale) || scale <= 0 ||
+        graph.connectionHandler?.first || position.locked || position.system) return null;
+      const shape = graph.view.getState(node.FCell)?.shape?.node;
+      const from = shape && canvas.contains(shape) && rt.hitPoint(shape);
+      if (!from) return null;
+      const box = canvas.getBoundingClientRect();
+      if (graph.getCellAt?.(from.x - box.x + canvas.scrollLeft, from.y - box.y + canvas.scrollTop) !== node.FCell)
+        return null;
+      const to = {x:from.x + (movedTo.x - position.x) * scale, y:from.y + (movedTo.y - position.y) * scale};
+      const insideCanvas = point => point.x > box.x + 8 && point.x < box.x + box.width - 8 &&
+        point.y > box.y + 8 && point.y < box.y + box.height - 8;
+      return insideCanvas(from) && insideCanvas(to) && canvas.contains(document.elementFromPoint(to.x, to.y))
+        ? {from, to} : null;
+    }
+    const [buttonName, itemName] = menuActions[task.parameters.action];
+    const button = control(buttonName);
+    const cmp = rt.native(button);
+    const menu = cmp?.getMenu?.()?.el?.dom ?? cmp?.menu?.el?.dom;
+    const nodes = task.parameters.node_ids.map(id => diagram.FNodes.FCollection.find(node => node.FGuid === id));
+    const selected = () => {
+      const cells = graph.getSelectionCells();
+      return cells.length === nodes.length && nodes.every(node => cells.includes(node.FCell));
+    };
+    if (step === 'open') {
+      rt.need(button && cmp && typeof cmp.showMenu === 'function' && typeof diagram.SelectItems === 'function' &&
+        !rt.visible(menu) && nodes.every(Boolean), 'The owned layout command is unavailable');
+      // Selection is a Studio effect even if the command later becomes disabled.
+      selectedOrOpened = true;
+      diagram.SelectItems(nodes, []);
+      if (!selected() || !rt.hitPoint(button)) return null;
+      cmp.showMenu();
+      return true;
+    }
+
+    rt.need(menu && overlays.menus.length === 1 && overlays.menus[0] === menu && selected(),
+      'The original layout menu and selection are unavailable');
+    const item = rt.one(rt.all('[data-tid]', menu).filter(el => {
+      const tid = el.getAttribute('data-tid');
+      return tid === itemName || tid.endsWith(';' + itemName);
+    }), 'layout menu item');
+    return rt.native(item) && rt.hitPoint(item);
+  } catch (error) {
+    if (step === 'open' && !selectedOrOpened) return {refused:String(error.message).slice(0, 240)};
+    throw error;
+  }
+}
+
+export function layoutInventory(rt, diagram, canvas, mutableLabelId) {
+  const nodes = diagram.FNodes?.FCollection;
+  const links = diagram.FLinks?.FCollection;
+  const annotations = diagram.FAnnotation?.FCollection;
+  rt.need(Array.isArray(nodes) && nodes.length <= 200 && Array.isArray(links) && links.length <= 400 &&
+    Array.isArray(annotations) && annotations.length <= 200, 'The native diagram inventory is incomplete');
+  const port = endpoint => {
+    const node = endpoint?.parent;
+    rt.need(nodes.includes(node), 'An endpoint does not belong to the active graph');
+    const index = endpoint.FPortIndex ?? node.FPorts?.[endpoint.FType]?.FCollection?.indexOf(endpoint);
+    const identity = endpoint.FGuid || (
+      endpoint === node.FOrderInputPort ? 'order-input' : endpoint === node.FOrderOutputPort ? 'order-output' :
+      Number.isInteger(index) && index >= 0 ? [endpoint.FType, endpoint.FSubType, index] : null
+    );
+    rt.need(identity, 'Native port identity is unavailable');
+    return [node.FGuid, identity];
+  };
+  const idOrder = (a, b) => a[0].localeCompare(b[0]);
+  const geometry = cell => {
+    const rect = cell?.geometry;
+    rt.need(rect && [rect.x, rect.y, rect.width, rect.height].every(Number.isFinite), 'Model geometry is unavailable');
+    return rect;
+  };
+  const records = nodes.map(node => {
+    const {x, y, width, height} = geometry(node.FCell);
+    rt.need(typeof node.FGuid === 'string' && node.FGuid.length, 'Native node identity is unavailable');
+    return {
+      node_id:node.FGuid, x, y, width, height, label:node.FLabel?.FRawValue ?? null, icon:node.FIconCls ?? null,
+      locked:node.FLocked === true || node.FRunning === true,
+      system:node === diagram.GenericInputNode || node === diagram.GenericOutputNode ||
+        node.FIconCls === 'bg-vendor-icon-modelvariables' || globalThis.mx?.Graph?.IsSideNode?.(node) === true,
+    };
+  }).sort((a, b) => a.node_id.localeCompare(b.node_id));
+  rt.need(new Set(records.map(node => node.node_id)).size === records.length, 'Native node identities are ambiguous');
+  const connections = links.map(link => {
+    rt.need(typeof link.FGuid === 'string' && link.FGuid.length, 'Native link identity is unavailable');
+    return [link.FGuid, port(link.FSourcePort), port(link.FTargetPort)];
+  }).sort(idOrder);
+  rt.need(new Set(connections.map(([id]) => id)).size === connections.length, 'Native link identities are ambiguous');
+  const notes = annotations.map(note => {
+    const {x, y, width, height} = geometry(note.FCell);
+    return [note.FGuid, note.FRawValue, note.FStyleNum, x, y, width, height];
+  }).sort();
+  const positions = records.map(({node_id, x, y, locked, system}) => ({node_id, x, y, locked, system}));
+  const topology = JSON.stringify([
+    records.map(({node_id, label, icon, width, height}) => [node_id, node_id === mutableLabelId ? null : label, icon, width, height]),
+    connections, notes,
+  ]);
+  let drawOrder = [];
+  if (canvas) {
+    const view = diagram.FmxGraph.view;
+    const drawings = new Map(nodes.map(node => [view?.getState(node.FCell)?.shape?.node, node.FGuid]));
+    drawOrder = [...canvas.querySelectorAll('g')].filter(el => drawings.has(el)).map(el => drawings.get(el));
+    rt.need(drawOrder.length === nodes.length, 'The rendered stacking order is incomplete');
+  }
+  return {positions, topology, drawOrder};
+}
