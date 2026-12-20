@@ -54,31 +54,30 @@ async function run(page,task,runtime,poll,evaluate,inspect,readGraph,sameGraph,r
   const cancel = p.change==='cancel_remove';
   const proofKey = Symbol.for('loginom-dock.variables-scenario-link-proof.v1');
   const deadline = task.deadline-500;
-  let previous;
-  const view = (phase,position)=>evaluate(page,task,runtime,inspect,{phase,task,previous,position});
+  const view = (phase,position)=>evaluate(page,task,runtime,inspect,{phase,task,position});
   const wait = phase=>poll(page,deadline,()=>view(phase),{label:phase});
   const checkDeadline = ()=>{
     if (Date.now()>=deadline) throw Error('The link drag deadline elapsed');
   };
   const read = ()=>readGraph(page,{...task,track_link_guids:true,
     request:{document_id:p.document_id,workflow_ref:task.workflowRef}});
-  const neighbors = graph=>{
+  const targetsPort = (link,binding)=>link.target===binding.targetNode && link.target_port_guid===p.target_port_guid;
+  const neighbors = (graph,binding)=>{
     const {variable_links=[],...rest} = graph;
-    return {...rest,variable_links:variable_links.filter(link=>link.target_port_guid!==p.target_port_guid)};
+    return {...rest,variable_links:variable_links.filter(link=>!targetsPort(link,binding))};
   };
   let attempted = !!task.verifyOnly, held = false, releaseStarted = false;
   let proof = page[proofKey];
   try {
     if (!task.verifyOnly) {
       const before = await read();
-      const old = (before.variable_links??[]).filter(link=>link.target_port_guid===p.target_port_guid);
-      if (p.change==='connect' ? old.length!==0 : old.length!==1 || !old[0].native_link_guid ||
-        old[0].source_port_guid!==(p.previous_source_port_guid??p.source_port_guid) ||
-        p.link_guid && old[0].native_link_guid!==p.link_guid)
+      const {points,...binding} = await wait('bind');
+      const old = (before.variable_links??[]).filter(link=>targetsPort(link,binding));
+      if (p.change==='connect' ? old.length!==0 : old.length!==1 || old[0].native_link_guid!==binding.previous ||
+        old[0].source!==binding.oldSourceNode ||
+        old[0].source_port_guid!==(p.previous_source_port_guid??p.source_port_guid))
         throw Error('The previous rendered link differs from the admitted request');
-      previous = old[0]?.native_link_guid;
-      const points = await wait('bind');
-      proof = {operation:task.operationId,before,previous};
+      proof = {operation:task.operationId,before,binding};
       page[proofKey] = proof;
       attempted = true;
       if (dropping) {
@@ -107,15 +106,17 @@ async function run(page,task,runtime,poll,evaluate,inspect,readGraph,sameGraph,r
     if (proof?.operation!==task.operationId) throw Error('The original graph proof is unavailable');
     const linkGuid = await wait('verify');
     const after = await read();
-    if (!sameGraph(neighbors(proof.before),neighbors(after))) throw Error('A neighboring node, port or edge changed');
-    const current = (after.variable_links??[]).filter(link=>link.target_port_guid===p.target_port_guid);
+    const {binding} = proof;
+    if (!sameGraph(neighbors(proof.before,binding),neighbors(after,binding))) throw Error('A neighboring node, port or edge changed');
+    const current = (after.variable_links??[]).filter(link=>targetsPort(link,binding));
     const expected = dropping || cancel;
     if (current.length!==Number(expected) || expected && (current[0].native_link_guid!==linkGuid ||
-      current[0].source_port_guid!==p.source_port_guid)) throw Error('The rendered variable link differs from the native result');
+      current[0].source!==binding.sourceNode || current[0].source_port_guid!==p.source_port_guid))
+      throw Error('The rendered variable link differs from the native result');
     return receipt(task,{actionKey,status:'SUCCEEDED',effectPossible:!cancel,output:{
       document_id:p.document_id,workflow_id:p.workflow_id,source_port_guid:p.source_port_guid,
       target_port_guid:p.target_port_guid,change:p.change,link_guid:linkGuid,changed:!cancel,
-      ...(p.change==='replace'?{previous_link_guid:proof.previous}:{}),
+      ...(p.change==='replace'?{previous_link_guid:binding.previous}:{}),
     }});
   } catch {
     if (held) {
@@ -136,7 +137,7 @@ async function run(page,task,runtime,poll,evaluate,inspect,readGraph,sameGraph,r
   }
 }
 
-function inspect(studio,{phase,task,previous,position}) {
+function inspect(studio,{phase,task,position}) {
   const {need,requireSession,exact,one,hitPoint,text,native,visible,classifyOverlays} = studio;
   const {prep,prepare,model,app,prefix} = requireSession();
   const p = task.parameters;
@@ -158,38 +159,43 @@ function inspect(studio,{phase,task,previous,position}) {
 
   const nodes = diagram.FNodes?.FCollection, edges = diagram.FLinks?.FCollection;
   need(Array.isArray(nodes) && nodes.length<=200 && Array.isArray(edges) && edges.length<=400,'The graph inventory is unavailable');
-  const ports = new Map(), nodeIds = new Set(), edgeIds = new Set();
+  const ports = new Set(), portsByGuid = new Map(), nodeIds = new Set(), edgeIds = new Set();
   for (const node of nodes) {
     need(node.FGuid && !nodeIds.has(node.FGuid) && node.FCell && Array.isArray(node.FPorts)
       && node.FPorts.length<=16,'An unbound or ambiguous node');
     nodeIds.add(node.FGuid);
+    const portIds = new Set();
     for (const group of node.FPorts) {
       need(Array.isArray(group.FCollection) && group.FCollection.length<=100,'The port inventory is unavailable');
       for (const port of group.FCollection) {
         if (port.FSubType===10 && !port.FGuid) continue;
-        need(port.FGuid && !ports.has(port.FGuid) && port.parent===node &&
+        need(port.FGuid && !portIds.has(port.FGuid) && port.parent===node &&
           port.FCell?.parent===node.FCell,'An unbound or ambiguous port');
-        ports.set(port.FGuid,port);
+        portIds.add(port.FGuid);
+        ports.add(port);
+        // The request supplies bare GUIDs. Only unambiguous ones can bind an endpoint.
+        portsByGuid.set(port.FGuid,portsByGuid.has(port.FGuid)?null:port);
       }
     }
   }
   const state = edges.map(edge=>{
     const from = edge.FSourcePort, to = edge.FTargetPort, cell = edge.FCell;
     need(edge.FGuid && !edgeIds.has(edge.FGuid) && cell?.id && from && to &&
-      ports.get(from.FGuid)===from && ports.get(to.FGuid)===to &&
+      ports.has(from) && ports.has(to) &&
       cell.source===from.FCell && cell.target===to.FCell &&
       from.FCell.edges?.includes(cell) && to.FCell.edges?.includes(cell),'An unbound or ambiguous link');
     edgeIds.add(edge.FGuid);
-    return [edge.FGuid,cell.id,from.FGuid,to.FGuid];
-  }).sort((a,b)=>a[0].localeCompare(b[0]));
-  const source = ports.get(p.source_port_guid), target = ports.get(p.target_port_guid);
-  const oldSource = ports.get(p.previous_source_port_guid??p.source_port_guid);
+    return {guid:edge.FGuid,cellId:cell.id,from:[from.parent.FGuid,from.FGuid],to:[to.parent.FGuid,to.FGuid]};
+  }).sort((a,b)=>a.guid.localeCompare(b.guid));
+  const source = portsByGuid.get(p.source_port_guid), target = portsByGuid.get(p.target_port_guid);
+  const oldSource = portsByGuid.get(p.previous_source_port_guid??p.source_port_guid);
   need(source?.FType===1 && source.FSubType===3 && oldSource?.FType===1 && oldSource.FSubType===3 &&
     target?.FType===0 && [3,4].includes(target.FSubType),'The addressed ports are not variable flow endpoints');
   const incoming = edges.filter(edge=>edge.FTargetPort===target);
   const original = prep.variablesScenarioLink;
   const same = (left,right)=>JSON.stringify(left)===JSON.stringify(right);
-  const neighbors = state.filter(edge=>edge[3]!==target.FGuid);
+  const neighbors = state.filter(({to:[nodeGuid,portGuid]})=>
+    nodeGuid!==target.parent.FGuid || portGuid!==target.FGuid);
   const shape = cell=>graph.view.getState(cell)?.shape?.node;
 
   if (phase!=='bind')
@@ -223,9 +229,10 @@ function inspect(studio,{phase,task,previous,position}) {
   }
 
   const edge = incoming[0];
-  need(p.change==='connect'?incoming.length===0:
-    incoming.length===1 && edge.FGuid===(phase==='bind'?previous:original.edge.FGuid) && edge.FSourcePort===oldSource,'The input occupancy or prior source changed');
-  if (phase!=='bind') need(same(state,original.state) && edge===original.edge,'The original graph changed');
+  const expectedEdge = phase==='bind' ? !p.link_guid || edge?.FGuid===p.link_guid : edge===original.edge;
+  need(p.change==='connect' ? incoming.length===0 :
+    incoming.length===1 && edge.FSourcePort===oldSource && expectedEdge,'The input occupancy or prior source changed');
+  if (phase!=='bind') need(same(state,original.state),'The original graph changed');
   const drawing = edge && shape(edge.FCell);
   const portDrawing = port=>{
     const body = shape(port.parent.FCell);
@@ -281,7 +288,8 @@ function inspect(studio,{phase,task,previous,position}) {
     }
     prep.variablesScenarioLink = {operation:task.operationId,graph,handler,source,target,oldSource,edge,drawing,state,
       sourceCell:source.FCell,targetCell:target.FCell,neighbors,points};
-    return points;
+    return {points,previous:edge?.FGuid,
+      sourceNode:source.parent.FGuid,targetNode:target.parent.FGuid,oldSourceNode:oldSource.parent.FGuid};
   }
   if (phase==='start') return same(point(from,source),original.points.from);
   if (phase==='cancel_drag') return Boolean(ownsDrag());

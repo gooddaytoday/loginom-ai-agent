@@ -72,7 +72,29 @@ function linkFixture({control=false,free=false,interruptDrop=false,validation='r
   const target = endpoint('target',400,200,0,0,control?4:3);
   const neighbor = endpoint('neighbor',400,300,0,0);
   const current = free?null:edge('current',old,target,150);
-  edge('other',old,neighbor,250);
+  const other = edge('other',old,neighbor,250);
+  function duplicatePort(guid,{sameNode=false}={}) {
+    const port = [old,next,target,neighbor].find(port=>port.FGuid===guid);
+    assert.ok(port);
+    if (sameNode) {
+      const cell = {id:'hidden-peer-cell',parent:port.parent.FCell,visible:false,edges:[]};
+      port.parent.FPorts.push({FCollection:[{...port,FCell:cell}]});
+      return;
+    }
+    const peer = endpoint('peer',400,400,port.FType,port.FPortIndex,port.FSubType);
+    peer.FGuid = port.FGuid;
+    return peer;
+  }
+  function moveNeighbor(targetPort) {
+    const cell = other.FCell;
+    const oldEdges = other.FTargetPort.FCell.edges;
+    oldEdges.splice(oldEdges.indexOf(cell),1);
+    targetPort.FCell.edges.push(cell);
+    cell.target = targetPort.FCell;
+    other.FTargetPort = targetPort;
+    elements.get(cell).setAttribute('data-tid',ref.prefix+';Graph;'+
+      [old.parent.FGuid,old.token,targetPort.parent.FGuid,targetPort.token].join('|'));
+  }
   let selected = [];
   const graph = {container:canvas,view:{getState:cell=>({shape:{node:elements.get(cell)}})},
     getCellAt(x,y) {
@@ -197,7 +219,7 @@ function linkFixture({control=false,free=false,interruptDrop=false,validation='r
     }
     return result;
   }
-  return {run,events,links,target,gestures,page,workspaceContext};
+  return {run,events,links,target,gestures,page,workspaceContext,duplicatePort,moveNeighbor};
 }
 
 const replacement = {change:'replace',link_guid:'current',target_port_guid:'target-port',
@@ -237,6 +259,83 @@ for (const change of ['cancel_remove','remove']) {
 
 const removal = {change:'remove',link_guid:'current',target_port_guid:'target-port',source_port_guid:'old-port'};
 
+const connection = {change:'connect',source_port_guid:'next-port',target_port_guid:'target-port'};
+
+for (const request of [connection,replacement,removal,{...removal,change:'cancel_remove'}]) {
+  test('Dock '+request.change+' tolerates a template GUID shared by neighboring inputs', async () => {
+    const ui = linkFixture({free:request.change==='connect'});
+    ui.duplicatePort('neighbor-port');
+    const other = ui.links.find(link=>link.FGuid==='other');
+    const neighbor = other.FTargetPort;
+    const result = await ui.run(request);
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.equal(result.output.package_saved,false);
+    assert.ok(ui.links.includes(other));
+    assert.equal(other.FTargetPort,neighbor);
+  });
+}
+
+function assertRefusedBeforeGesture(ui,result) {
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.error.code,'VARIABLE_SCENARIO_LINK_REFUSED');
+  assert.equal(result.phase,'preconditions');
+  assert.equal(result.effect_possible,false);
+  assert.equal(result.cleanup_complete,true);
+  assert.deepEqual(ui.gestures,[]);
+  assert.deepEqual(ui.events,[]);
+  assert.deepEqual(ui.links.map(link=>link.FGuid),['current','other']);
+}
+
+for (const field of ['source_port_guid','target_port_guid','previous_source_port_guid']) {
+  test('Dock refuses an ambiguous '+field+' before the gesture', async () => {
+    const ui = linkFixture();
+    ui.duplicatePort(replacement[field]);
+    assertRefusedBeforeGesture(ui,await ui.run(replacement));
+  });
+  test('Dock refuses a missing '+field+' before the gesture', async () => {
+    const ui = linkFixture();
+    assertRefusedBeforeGesture(ui,await ui.run({...replacement,[field]:'missing-port'}));
+  });
+}
+
+test('Dock refuses a duplicate template GUID within one node', async () => {
+  const ui = linkFixture();
+  ui.duplicatePort('neighbor-port',{sameNode:true});
+  assertRefusedBeforeGesture(ui,await ui.run(replacement));
+});
+
+test('Dock detects a neighboring link moved to a different owner before dragging', async () => {
+  const ui = linkFixture();
+  const peer = ui.duplicatePort('neighbor-port');
+  const move = ui.page.mouse.move;
+  ui.page.mouse.move = async (...point)=>{
+    await move(...point);
+    ui.moveNeighbor(peer);
+  };
+  const result = await ui.run(replacement);
+  assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+  assert.deepEqual(ui.gestures,[]);
+  assert.deepEqual(ui.events,[]);
+  assert.equal(ui.links.find(link=>link.FGuid==='other').FTargetPort,peer);
+});
+
+test('Dock detects a neighboring link moved to a different owner during replacement', async () => {
+  const ui = linkFixture();
+  const peer = ui.duplicatePort('neighbor-port');
+  const up = ui.page.mouse.up;
+  ui.page.mouse.up = async ()=>{
+    await up();
+    ui.moveNeighbor(peer);
+  };
+  const result = await ui.run(replacement);
+  assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+  assert.equal(result.error.code,'VARIABLE_SCENARIO_LINK_UNCONFIRMED');
+  assert.equal(result.effect_possible,true);
+  assert.deepEqual(ui.events,['replace']);
+  assert.equal(ui.links.find(link=>link.FGuid==='other').FTargetPort,peer);
+});
+
+
 for (const request of [removal,replacement]) {
   test('Dock waits for the old SVG after native link '+request.change, async () => {
     const ui = linkFixture({oldDrawing:'delayed'});
@@ -264,7 +363,7 @@ test('Dock cannot confirm removal with the old SVG still visible at the deadline
 });
 
 test('Dock connects a free input and refuses the same request when the input is occupied', async () => {
-  const request = {change:'connect',source_port_guid:'next-port',target_port_guid:'target-port'};
+  const request = connection;
   const free = linkFixture({free:true});
   assert.equal((await free.run(request)).status,'SUCCEEDED');
   const occupied = linkFixture();
@@ -284,9 +383,7 @@ test('inspecting an interrupted replacement proves the original result without a
 
 for (const free of [false,true]) test('Dock waits for the exact compatibility and recenters the held '+(free?'connect':'replace'), async () => {
   const ui = linkFixture({free,validation:'delayed'});
-  const request = free
-    ? {change:'connect',source_port_guid:'next-port',target_port_guid:'target-port'}
-    : replacement;
+  const request = free?connection:replacement;
   const result = await ui.run(request);
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
   assert.deepEqual(ui.gestures,['down','validation settled','up']);
