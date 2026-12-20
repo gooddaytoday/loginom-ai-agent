@@ -3,7 +3,6 @@ export async function statisticsManageSteps(rt, ctx, report) {
   const {prepare, model} = session;
   const q = task.parameters;
   if (!step.startsWith('report_statistics_')) {
-    if (step === 'report_open_reports_root' || step === 'report_show_choice' && arg?.name === null) return null;
     if (step === 'report_add_open') {
       const current = Object.entries(model.FViewDescList ?? {}).filter(([, desc]) =>
         desc.ViewerCard?.FView?.el?.dom?.classList.contains('bg-visualizers-card-selected'));
@@ -109,37 +108,47 @@ export async function statisticsManageSteps(rt, ctx, report) {
     return {added: added.map(card => card.guid)};
   }
 
-  if (step === 'report_statistics_cut_empty') {
-    const clipboard = globalThis.bg?.viewers?.common?.ModelViewsClipboard;
-    const buffer = clipboard?.GetBuffer?.();
-    if (buffer?.Cut && buffer.Nodes?.length) {
-      clipboard.SetBuffer(buffer);
-      return false;
-    }
-    return Boolean(buffer && Array.isArray(buffer.Nodes) && Array.isArray(buffer.SourcePorts)
-      && !buffer.Nodes.length && !buffer.SourcePorts.length);
+  if (step === 'report_statistics_cut_refused') {
+    // GetBuffer consumes a Cut. After the native refusal only inspect the Paste control.
+    const paste = rt.native(button('btnPaste'));
+    if (!paste || !(paste.isDisabled?.() || paste.disabled === true)) return null;
+    delete prepare.statisticsClipboard;
+    return true;
   }
   if (step === 'report_statistics_clipboard' || step === 'report_statistics_paste_source') {
+    const recording = step === 'report_statistics_clipboard';
+    const own = prepare.statisticsClipboard;
+    const changed = {refusal: 'STATISTICS_CLIPBOARD_CHANGED'};
+    if (!recording && (!own || own.source !== q.node_id || own.port !== q.output_port)) return changed;
     const clipboard = globalThis.bg?.viewers?.common?.ModelViewsClipboard;
     if (typeof clipboard?.GetBuffer !== 'function' || typeof clipboard.SetBuffer !== 'function') return null;
+    if (!recording && typeof clipboard.GetWorkflow === 'function' && await clipboard.GetWorkflow() !== own.workflow) {
+      return changed;
+    }
     const buffer = clipboard.GetBuffer();
+    // Studio consumes a Cut on GetBuffer. Preserve the exact buffer before awaiting node IDs.
     if (buffer?.Cut) clipboard.SetBuffer(buffer);
     const nodes = buffer?.Nodes;
     const sourcePorts = buffer?.SourcePorts;
-    if (!Array.isArray(nodes) || !Array.isArray(sourcePorts) || nodes.length !== sourcePorts.length) return null;
+    if (!Array.isArray(nodes) || !Array.isArray(sourcePorts) || nodes.length !== sourcePorts.length) {
+      return recording ? null : changed;
+    }
     const ids = await Promise.all(nodes.map(node => node?.get_Guid?.()));
-    if (step === 'report_statistics_clipboard') {
+    const portIds = sourcePorts.map(port => port?.FGuid ?? port);
+    if (recording) {
       if (ids.length !== arg.ids.length || arg.ids.some(id => !ids.includes(id)) || Boolean(buffer.Cut) !== arg.cut) return null;
-      const kinds = ids.map(id => cards.find(card => card.guid === id)?.kind);
-      if (kinds.some(kind => !kind)) return null;
-      prepare.statisticsClipboard = {ids, kinds, source: q.node_id, port: q.output_port, workflow: buffer.WorkFlow, cut: arg.cut};
+      const sources = ids.map(id => cards.find(card => card.guid === id));
+      if (sources.some((card, i) => !card?.port || portIds[i] !== binding.ports[card.port] && portIds[i] !== card.port)) {
+        return null;
+      }
+      prepare.statisticsClipboard = {
+        ids, portIds, kinds: sources.map(card => card.kind), source: q.node_id,
+        port: q.output_port, workflow: buffer.WorkFlow, cut: arg.cut,
+      };
       return {ids, cut: arg.cut};
     }
-    const own = prepare.statisticsClipboard;
-    if (!own || own.source !== q.node_id || own.port !== q.output_port || buffer.WorkFlow !== own.workflow
-      || own.cut !== Boolean(buffer.Cut) || ids.length !== own.ids.length || ids.some((id, i) => id !== own.ids[i])) {
-      return {refusal: 'STATISTICS_CLIPBOARD_CHANGED'};
-    }
+    if (buffer.WorkFlow !== own.workflow || own.cut !== Boolean(buffer.Cut) || ids.length !== own.ids.length
+      || ids.some((id, i) => id !== own.ids[i] || portIds[i] !== own.portIds[i])) return changed;
     if (own.cut && q.target_node_id !== q.node_id) return {refusal: 'STATISTICS_CUT_DESTINATION_UNAVAILABLE'};
     return {kinds: own.kinds, cut: own.cut};
   }

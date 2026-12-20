@@ -53,13 +53,17 @@ const outputSchema = shape({
 function statisticsView(ctx, readMatrix, selector, histogram, indicators) {
   const {q, step, arg} = ctx;
   if (step.startsWith('selector_')) {
-    if (!['selector_filtered', 'selector_matches', 'selector_changed'].includes(step)) return selector(ctx);
-    const state = selector({...ctx, step: 'selector_state'});
+    if (!['selector_matches', 'selector_bulk_settled'].includes(step)) return selector(ctx);
+    const state = q.search === undefined ? selector({...ctx, step: 'selector_state'})
+      : selector({...ctx, step: 'selector_filtered', arg: q.search});
     if (!state) return null;
-    if (step === 'selector_filtered') return state.search === arg
-      && (state.filtered || state.records.length === 0) ? state : null;
-    const matches = arg.every(([key, visible]) => state.records.some(record => record.key === key && record.visible === visible));
-    return (step === 'selector_matches' ? matches : !matches) ? state : null;
+    const matches = pairs => pairs.every(([key, visible]) =>
+      state.records.some(record => record.key === key && record.visible === visible));
+    if (step === 'selector_matches') return matches(arg) ? state : null;
+    if (state.visible_keys.length !== arg.keys.length || !arg.keys.every(key => state.visible_keys.includes(key))
+      || !matches(arg.hidden)) return null;
+    const checked = arg.target ?? state.records.find(record => record.key === arg.keys[0])?.visible;
+    return matches(arg.keys.map(key => [key, checked])) ? {checked} : null;
   }
   if (step === 'cancel_calculation') {
     const overlay = ctx.overlays();
@@ -70,6 +74,7 @@ function statisticsView(ctx, readMatrix, selector, histogram, indicators) {
   if (!ctx.clear() && step !== 'histogram_clear_item') return null;
   if (step === 'control') return ctx.control(arg);
   if (step === 'calculation_idle') return !ctx.component('btnCancelProcess');
+  if ((step === 'calculation_state' || step === 'calculation_complete') && ctx.component('btnCancelProcess')) return null;
   const state = readMatrix(ctx, indicators);
   if (!state || state.refusal) return state;
   const {matrix, calculation, source} = state;
@@ -77,15 +82,23 @@ function statisticsView(ctx, readMatrix, selector, histogram, indicators) {
   if (step === 'calculation_state' || step === 'calculation_complete') {
     const available = calculation[q.group + '_available'];
     const evidence = source.items.map(record => {
-      const data = record.data.Statistics?.data ?? record.data;
-      if (q.group === 'order') return [data.HasOrderStatistics === true, data.HasMedianAbsDev === true];
+      const field = record.data;
+      const data = field.Statistics?.data ?? field;
       const unique = data.UniqueCount ?? data.Strings?.[16];
-      return [data.HasHistogram === true, data.Statuses?.[16] === 0 && unique != null && String(unique).trim() !== ''];
+      const ready = q.group === 'order' ? [data.HasOrderStatistics === true, data.HasMedianAbsDev === true]
+        : [data.HasHistogram === true, data.Statuses?.[16] === 0 && unique != null && String(unique).trim() !== ''];
+      const ordinals = q.group === 'order' ? [8, 11] : [0, 16];
+      const settled = ready.every((value, i) => value || [2, 3, 4].includes(data.Statuses?.[ordinals[i]]));
+      return {field: field.Name ?? field.fpName, ready, settled};
     });
-    if (step === 'calculation_state') return {available, evidence};
+    const settled = evidence.every(row => row.settled);
+    if (step === 'calculation_state') {
+      return available === false && !settled ? null : {available, evidence, matrix, calculation};
+    }
     const before = arg;
-    return available === false && evidence.length === before.length
-      && evidence.some((flags, i) => flags.some((value, j) => value && !before[i][j]))
+    return available === false && settled && evidence.length === before.length
+      && evidence.every((row, i) => row.field === before[i].field)
+      && evidence.some((row, i) => row.ready.some((value, j) => value && !before[i].ready[j]))
       ? {matrix, calculation: {...calculation, group: q.group, outcome: 'completed'}} : null;
   }
   if (step === 'orientation') return matrix.orientation === q.orientation ? {matrix, calculation} : null;
@@ -259,7 +272,8 @@ async function runStatistics(page, task, runtime, poll, evaluate, surface, open,
       const before = await wait('calculation_state');
       if (before.available === null) snapshot = {refusal: 'STATISTICS_CALCULATION_UNAVAILABLE'};
       else if (!before.available) {
-        snapshot.calculation = {...snapshot.calculation, group: q.group, outcome: 'already_unavailable'};
+        snapshot = {matrix: before.matrix,
+          calculation: {...before.calculation, group: q.group, outcome: 'already_unavailable'}};
       } else {
         await click('control', button, true);
         if (!q.cancel) snapshot = await wait('calculation_complete', before.evidence);

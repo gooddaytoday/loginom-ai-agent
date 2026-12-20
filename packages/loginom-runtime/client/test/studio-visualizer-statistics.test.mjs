@@ -3,6 +3,8 @@ import test from 'node:test';
 import {runInNewContext} from 'node:vm';
 import {createActionRuntime} from '../lib/executor.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
+import {reportSurface} from '../lib/studio-ops/visualizer-chart-reports.mjs';
+import {statisticsManageSteps} from '../lib/studio-ops/visualizer-statistics-manage-browser.mjs';
 import {createStudioFixture} from './support/studio-fixture.mjs';
 
 const portGuid = '11111111-1111-1111-1111-111111111111';
@@ -110,7 +112,7 @@ function statisticsFixture({incomplete = false, active = true} = {}) {
     if (request.view_guid === undefined) delete request.view_guid;
     return runtime.runStudioOp(findStudioOp(name), request);
   };
-  return {ui, add, dom, grid, store, fields, base, node, port, views, viewRoot, gestures, graph, scenario,
+  return {ui, add, dom, grid, store, fields, base, node, port, views, viewRoot, gestures, graph, scenario, page,
     run: params => run(tool, params), manage: params => run(tool + '_manage', params)};
 
 }
@@ -315,6 +317,130 @@ test('cancelling a selector keeps original visibility, including the other field
   assert.deepEqual(records.map(record => record.data.Visible), [true, true]);
 });
 
+function filteredFieldsSelector(fixture, {
+  initial = '', flags = {Value: true, Score: true, Flag: true, Label: true},
+  onClose = () => {}, onBulk, indicators = false, ambiguous = false,
+} = {}) {
+  const {ui, add, dom, viewRoot, page} = fixture;
+  let search = initial;
+  let applied = initial;
+  let samples = 0;
+  const labelKey = indicators ? 'EnumItemDesctiption' : 'DisplayName';
+  const filter = {
+    getProperty: () => labelKey,
+    getDisabled: () => applied === '',
+    getValue: () => applied,
+  };
+  const open = () => {
+    const records = Object.entries(flags).map(([Name, Visible], EnumOrd) => ({
+      data: {Name, EnumOrd, [labelKey]: Name, Visible},
+    }));
+    const filteredRows = () => records.filter(record => record.data[labelKey].includes(applied));
+    let current = filteredRows();
+    let pending = [];
+    const dialog = ui.addElement(ui.document.body, 'div', {tid: 'ModalWindow_RecordsSelector', className: 'x-window'});
+    const input = add(dialog, 'ModalWindow_RecordsSelector;txtFilterField', {getValue: () => search});
+    input.inputEl = {dom: dom(input)};
+    add(dialog, 'ModalWindow_RecordsSelector;RecordsSelector;grdRecords', {
+      getStore: () => ({
+        isFiltered: () => true,
+        isLoading: () => false,
+        getCount: () => current.length,
+        getFilters: () => ({getRange: () => ambiguous ? [filter, {...filter}] : [filter]}),
+        getData: () => {
+          if (applied !== search && ++samples === 2) {
+            applied = search;
+            current = filteredRows();
+          }
+          pending.shift()?.();
+          return {items: current, getSource: () => ({items: records})};
+        },
+      }),
+    });
+    if (onBulk) {
+      const header = add(dialog, 'ModalWindow_RecordsSelector;colSelectFlag');
+      const inner = add(dom(header), 'ModalWindow_RecordsSelector;colSelectFlag;header', {}, () => {
+        onBulk(pending.length);
+        const checked = current.every(record => record.data.Visible);
+        const updates = current.filter(record => record.data.Visible === checked)
+          .map(record => () => { record.data.Visible = !checked; });
+        pending = [() => {}, ...updates];
+      });
+      dom(inner).classList.add('x-column-header-inner');
+    }
+    add(dialog, 'ModalWindow_RecordsSelector;btnCancel', {}, () => {
+      onClose(applied, records);
+      search = applied = '';
+      dialog.remove();
+    });
+  };
+  const opener = indicators ? 'btnShowTuneStatistics' : 'btnShowTuneColumns';
+  add(dom(viewRoot), 'MF;TF-1;ViewsForm;StatView;' + opener, {}, open);
+  page.keyboard = {async press() {}, async insertText(text) { search = text; }};
+}
+
+test('STAT-23 waits for the exact applied DisplayName filter, including an unchanged result set', async () => {
+  for (const [initial, search, keys] of [
+    ['', 'Sco', ['Score']],
+    ['Sc', 'Sco', ['Score']],
+    ['', 'missing', []],
+    ['', undefined, ['Value', 'Score', 'Flag', 'Label']],
+  ]) {
+    const fixture = statisticsFixture();
+    let appliedOnClose;
+    filteredFieldsSelector(fixture, {initial, onClose: applied => { appliedOnClose = applied; }});
+    const result = await fixture.run({
+      action: 'configure', selector: 'fields', decision: 'inspect', ...(search === undefined ? {} : {search}),
+    });
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+    assert.equal(result.output.selection.total, keys.length, 'selection count for ' + JSON.stringify({initial, search}));
+    assert.deepEqual(result.output.selection.records.map(record => record.key), keys);
+    assert.equal(appliedOnClose, search ?? '', 'the dialog must close after the requested filter is applied');
+  }
+});
+
+test('Statistics resolves indicator labels and refuses ambiguous search evidence', async () => {
+  const request = {action: 'configure', selector: 'indicators', decision: 'inspect', search: 'Median'};
+  const flags = Object.fromEntries(Array.from({length: 17}, (_, i) => [i === 8 ? 'Median' : 'Indicator ' + i, true]));
+  const fixture = statisticsFixture();
+  filteredFieldsSelector(fixture, {flags, indicators: true});
+  const result = await fixture.run(request);
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.deepEqual(result.output.selection.records, [{key: 8, label: 'Median', visible: true}]);
+  const ambiguous = statisticsFixture();
+  filteredFieldsSelector(ambiguous, {flags, indicators: true, ambiguous: true});
+  const refusal = await ambiguous.run(request);
+  assert.equal(refusal.status, 'AMBIGUOUS');
+  assert.equal(ambiguous.gestures.some(tid => tid.endsWith(';btnApply')), false);
+});
+
+test('select_all waits for the entire filtered selection before clicking the header again', async () => {
+  for (const [initial, target, clicks] of [[false, true, [0]], [true, false, [0, 0]]]) {
+    const fixture = statisticsFixture();
+    const flags = {Value: false, Score: true, Flag: initial, Label: false, Data: false};
+    const store = fixture.ui.makeStore(Object.entries(flags).map(([Name, visible]) => ({
+      data: {...fixture.fields[0].data, Name, Hidden: !visible},
+    })));
+    fixture.base.FStatisticsStore = store;
+    fixture.grid.getStore = () => store;
+    const remainingAtClick = [];
+    let draft;
+    filteredFieldsSelector(fixture, {
+      flags,
+      onBulk: remaining => remainingAtClick.push(remaining),
+      onClose: (search, records) => {
+        if (search) draft = Object.fromEntries(records.map(({data}) => [data.Name, data.Visible]));
+      },
+    });
+    const result = await fixture.run({
+      action: 'configure', selector: 'fields', decision: 'cancel', search: 'a', select_all: target,
+    });
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+    assert.deepEqual(remainingAtClick, clicks, 'wait for every row before reversing the native header');
+    assert.deepEqual(draft, {Value: target, Score: true, Flag: target, Label: target, Data: target});
+  }
+});
+
 test('calculates only the chosen group, then permits the other group independently', async () => {
   const ui = statisticsFixture();
   const {add, dom, fields, viewRoot} = ui;
@@ -346,6 +472,67 @@ test('calculates only the chosen group, then permits the other group independent
   assert.equal(second.output.matrix.fields[0].indicators[16].value, 7);
   assert.equal(ui.gestures.filter(tid => tid.endsWith(';btnCalculateOrderStatistics')).length, 1);
   assert.equal(ui.gestures.filter(tid => tid.endsWith(';btnExtractUniqueValues')).length, 1);
+});
+
+test('calculation waits for MAD and the other applicable fields after the first median', async () => {
+  const fixture = statisticsFixture();
+  const {add, dom, fields, viewRoot, page} = fixture;
+  const tid = 'MF;TF-1;ViewsForm;StatView;';
+  fields.splice(3);
+  const store = fixture.ui.makeStore(fields);
+  fixture.base.FStatisticsStore = store;
+  fixture.grid.getStore = () => store;
+  // The third field has no applicable order statistics.
+  fields[2].data.Statuses[8] = fields[2].data.Statuses[11] = 3;
+  let polls = 0;
+  let started = false;
+  const evaluate = page.evaluate;
+  page.evaluate = async code => {
+    if (started && ++polls === 2) {
+      for (const {data} of fields.slice(0, 2)) {
+        data.HasOrderStatistics = data.HasMedianAbsDev = true;
+        data.Median = 5;
+        data.MedianAbsDev = 2;
+      }
+    }
+    return evaluate(code);
+  };
+  const button = add(dom(viewRoot), tid + 'btnCalculateOrderStatistics', {}, () => {
+    started = true;
+    button.disabled = true;
+    fields[0].data.HasOrderStatistics = true;
+    fields[0].data.Median = 5;
+  });
+  const result = await fixture.run({action: 'calculate', group: 'order'});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.equal(result.output.calculation.outcome, 'completed');
+  assert.deepEqual(result.output.matrix.fields.map(field => field.indicators[11].value), [2, 2, null]);
+});
+
+test('does not report already_unavailable while a calculation is still running', async () => {
+  const fixture = statisticsFixture();
+  const {add, dom, fields, viewRoot, page} = fixture;
+  const tid = 'MF;TF-1;ViewsForm;StatView;';
+  for (const {data} of fields) {
+    data.HasOrderStatistics = data.HasMedianAbsDev = true;
+    data.Median = 5;
+    data.MedianAbsDev = 2;
+  }
+  add(dom(viewRoot), tid + 'btnCalculateOrderStatistics', {disabled: true});
+  const cancel = add(dom(viewRoot), tid + 'btnCancelProcess');
+  let busyReads = 0;
+  const evaluate = page.evaluate;
+  page.evaluate = async code => {
+    if (code.includes('"step":"calculation_state"') && ++busyReads === 2) {
+      dom(cancel).style.display = 'none';
+    }
+    return evaluate(code);
+  };
+  const result = await fixture.run({action: 'calculate', group: 'order'});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.equal(result.output.calculation.outcome, 'already_unavailable');
+  assert.equal(dom(cancel).style.display, 'none');
+  assert.equal(fixture.gestures.some(tid => tid.endsWith(';btnCalculateOrderStatistics')), false);
 });
 
 test('gets a late histogram page and preserves literal, empty, whitespace and NULL marks', async () => {
@@ -491,6 +678,114 @@ test('explicit node-wide deletion uses Studio Delete All across ports and checks
   assert.deepEqual(result.output.details.view_guids, [viewGuid, tableGuid]);
   assert.deepEqual(Object.keys(views.FViewDescList), []);
   assert.ok(ui.gestures.some(tid => tid.endsWith(';btnDeleteAll')));
+});
+
+function statisticsClipboardFixture() {
+  const fixture = statisticsFixture();
+  const {ui, add, dom, views} = fixture;
+  const {document, globals, workflow} = ui;
+  const tid = 'MF;TF-1;ViewsForm';
+  const card = views.FViewDescList[viewGuid].ViewerCard;
+  Object.assign(card, {FId: viewGuid, FDisplayName: 'Statistics'});
+  add(dom(card.FView), tid + ';ViewerCard;dspViewerDisplayName', {}, () => {
+    dom(card.FView).classList.add('bg-visualizers-card-selected');
+  });
+  const bufferFor = (cut, sourcePort = portGuid) => ({
+    Cut: cut, WorkFlow: workflow, Nodes: [{get_Guid: async () => viewGuid}], SourcePorts: [sourcePort],
+  });
+  let buffer;
+  let reads = 0;
+  let writes = 0;
+  globals.bg.viewers = {common: {ModelViewsClipboard: {
+    GetWorkflow: () => buffer?.WorkFlow,
+    GetBuffer() {
+      reads++;
+      const current = buffer;
+      if (current?.Cut) buffer = null;
+      return current;
+    },
+    SetBuffer(current) { writes++; buffer = current; },
+  }}};
+  const form = dom(views.FView);
+  add(form, tid + ';btnCopy', {}, () => { buffer = bufferFor(false); });
+  add(form, tid + ';btnCut', {}, () => { buffer = bufferFor(true); });
+  const paste = add(form, tid + ';btnPaste', {}, () => {
+    const dialog = ui.addElement(document.body, 'div', {tid: 'msgbox', className: 'x-window x-message-box',
+      text: 'Не найден исходный модуль'});
+    add(dialog, 'msgbox;tlb;ok', {}, () => {
+      paste.disabled = true;
+      // Another operation owns this new clipboard after Studio rejects our Cut.
+      buffer = foreign;
+      dialog.remove();
+    });
+  });
+  const foreign = bufferFor(true, '33333333-3333-3333-3333-333333333333');
+  const args = {return_to_scenario: true};
+  add(document.body, tid + ';Workflow;TreeText', {_node: {data: {node: workflow}}}, () => {
+    ui.controller.FController = fixture.scenario;
+    ui.controller.Node.data.node = workflow;
+    form.style.display = 'none';
+    dom(fixture.graph).style.display = '';
+  });
+  return {
+    ...fixture, bufferFor, foreign,
+    get buffer() { return buffer; },
+    set buffer(value) { buffer = value; },
+    get reads() { return reads; },
+    get writes() { return writes; },
+    command: action => fixture.manage({...args, action, view_guid: action === 'card_paste' ? undefined : viewGuid}),
+  };
+}
+
+test('Statistics refuses a same-length clipboard whose exact source port changed', async () => {
+  const fixture = statisticsClipboardFixture();
+  const copy = await fixture.command('card_copy');
+  assert.equal(copy.status, 'SUCCEEDED', JSON.stringify(copy.error));
+  const readsAfterCopy = fixture.reads;
+  fixture.buffer = {...fixture.foreign, WorkFlow: {}};
+  const foreign = await fixture.command('card_paste');
+  assert.equal(foreign.error.code, 'STATISTICS_CLIPBOARD_CHANGED');
+  assert.equal(fixture.reads, readsAfterCopy, 'a foreign workflow must be refused before GetBuffer');
+  fixture.buffer = fixture.bufferFor(false, fixture.foreign.SourcePorts[0]);
+  const result = await fixture.command('card_paste');
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result.error));
+  assert.equal(result.error.code, 'STATISTICS_CLIPBOARD_CHANGED');
+  assert.equal(fixture.gestures.some(tid => tid.endsWith(';btnPaste')), false);
+});
+
+test('observing a refused cut-paste leaves a replacement clipboard untouched', async () => {
+  const fixture = statisticsClipboardFixture();
+  const cut = await fixture.command('card_cut');
+  assert.equal(cut.status, 'SUCCEEDED', JSON.stringify(cut.error));
+  const result = await fixture.command('card_paste');
+  assert.equal(fixture.reads, 2, 'only Cut verification and Paste preflight read the buffer');
+  assert.equal(fixture.writes, 2, 'only those reads restore the owned Cut buffer');
+  assert.equal(fixture.buffer, fixture.foreign);
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.equal(result.output.details.outcome, 'studio_refused');
+  assert.deepEqual(Object.keys(fixture.views.FViewDescList), [viewGuid]);
+});
+
+test('Statistics forwards the shared Reports root fallback and implicit menu choice', async () => {
+  const root = {};
+  const menuItem = {el: {dom: {point: {x: 4, y: 8}}}};
+  const showMenu = {menu: {el: {dom: {}}, items: {items: [menuItem]}}};
+  const itemElement = {getAttribute: () => 'MF;mn;ShowInReportsItemId'};
+  const rt = {
+    all: () => [itemElement], one: items => items[0], native: () => showMenu,
+    visible: el => Boolean(el), hitPoint: el => el?.point,
+  };
+  let opened;
+  const model = {FReports: root, DoShowNode: node => { opened = node; }};
+  const ctx = {views: true, clear: true, menuClear: true, session: {model}};
+  const route = (step, arg) => statisticsManageSteps(rt, {
+    ...ctx, state: {step, arg, task: {parameters: {}}},
+  }, reportSurface);
+  assert.deepEqual(await Promise.all([
+    route('report_open_reports_root'),
+    route('report_show_choice', {name: null}),
+  ]), [{opened: true}, {point: {x: 4, y: 8}}]);
+  assert.equal(opened, root);
 });
 
 function reportsFixture({loseSource = false, wrongReport = false, sourceUpdated = true, readOnly = false} = {}) {

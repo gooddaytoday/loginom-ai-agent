@@ -34,8 +34,18 @@ export function statisticsSelector({rt, q, step, arg, find, overlays, form}) {
         : !Number.isInteger(key) || key < 0 || key > 16))
     || q.selector === 'indicators' && records.length !== 17) return null;
   const filter = native(find(dialog, 'txtFilterField'));
-  if (step === 'selector_state') {
-    return {records, visible_keys: data.items.map(name), search: filter?.getValue?.() ?? '', filtered};
+  if (step === 'selector_state' || step === 'selector_filtered') {
+    const search = filter?.getValue?.() ?? '';
+    if (step === 'selector_filtered') {
+      const labelFilters = store.getFilters?.()?.getRange?.()?.filter(candidate => {
+        const property = candidate.getProperty?.();
+        return property === 'DisplayName' || q.selector === 'indicators' && property === 'EnumItemDesctiption';
+      });
+      const applied = labelFilters?.[0];
+      if (!filtered || search !== arg || labelFilters?.length !== 1
+        || applied.getDisabled?.() !== false || applied.getValue?.() !== arg) return null;
+    }
+    return {records, visible_keys: data.items.map(name), search};
   }
   if (step === 'selector_button') return hitPoint(find(dialog, arg));
   if (step === 'selector_filter') return hitPoint(filter?.inputEl?.dom);
@@ -91,16 +101,18 @@ export async function changeStatisticsSelection(q, wait, click, mouse, page) {
     await close('btnCancel');
     return {refusal: 'STATISTICS_SELECTOR_KEY_FILTERED'};
   }
-  if (q.select_all !== undefined && visible.size) {
-    const first = scope.records.filter(record => visible.has(record.key));
-    const needChange = first.some(record => record.visible !== q.select_all);
-    if (needChange) {
+  if (q.select_all !== undefined && scope.records.some(record =>
+    visible.has(record.key) && record.visible !== q.select_all)) {
+    const keys = scope.visible_keys;
+    const hidden = scope.records.filter(record => !visible.has(record.key))
+      .map(record => [record.key, record.visible]);
+    const target = scope.records.some(record => visible.has(record.key) && record.visible === q.select_all)
+      ? undefined : q.select_all;
+    await click('selector_bulk');
+    const {checked} = await wait('selector_bulk_settled', {keys, hidden, target});
+    if (checked !== q.select_all) {
       await click('selector_bulk');
-      const toggled = await wait('selector_changed', first.map(record => [record.key, record.visible]));
-      if (toggled.records.some(record => visible.has(record.key) && record.visible !== q.select_all)) {
-        await click('selector_bulk');
-        await wait('selector_matches', first.map(record => [record.key, q.select_all]));
-      }
+      await wait('selector_bulk_settled', {keys, hidden, target: q.select_all});
     }
   }
   const plan = [...(q.select ?? []).map(key => [key, true]), ...(q.deselect ?? []).map(key => [key, false])];
@@ -110,6 +122,14 @@ export async function changeStatisticsSelection(q, wait, click, mouse, page) {
     await wait('selector_matches', [[key, visible]]);
   }
   const draft = await wait('selector_state');
+  if (q.select_all !== undefined) {
+    const flags = new Map(draft.records.map(record => [record.key, record.visible]));
+    if (flags.size !== before.records.length || before.records.some(record =>
+      flags.get(record.key) !== (visible.has(record.key) ? q.select_all : record.visible))) {
+      await close('btnCancel');
+      throw Error('Statistics bulk selection differs from the requested scope');
+    }
+  }
   const apply = q.decision === 'apply';
   const expected = apply ? draft.records : before.records;
   await close(apply ? 'btnApply' : 'btnCancel', apply);
