@@ -70,6 +70,7 @@ Suggest the next step in the reply. Simple delivery requires no profile, scan, o
 | --- | --- |
 | Storage | [Copy a file](references/studio/storage.md) |
 | Packages and modules | [Open a module's scenario](references/studio/modules.md) |
+| Scheduler | [Browse and manage scheduled task definitions](references/studio/scheduler-jobs.md) |
 | Collaboration | [Open a Studio Share link](references/studio/collaboration.md) |
 | Submodels | [Navigate, collapse, expand, and configure ports](references/studio/submodels.md) |
 | Submodels | [Local node access and Execute/Reference Node configuration](references/studio/submodel-access.md) |
