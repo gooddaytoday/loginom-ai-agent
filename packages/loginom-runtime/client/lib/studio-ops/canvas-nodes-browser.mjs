@@ -7,7 +7,7 @@ export const canvasNodeIds = {
   type:'array', maxItems:200, uniqueItems:true, items:STUDIO_ID_SCHEMA,
 };
 
-export function canvasOperation({name, description, actions, inputs = {}, output, runner, extras, writable, prepare}) {
+export function canvasOperation({name, description, actions, inputs = {}, output, runner, extras, writable, prepare, destructive = false}) {
   const identity = {operation_id:STUDIO_ID_SCHEMA, ...canvasIdentity, action:{enum:actions}};
   const key = 'canvas.nodes.' + name;
   return {
@@ -15,7 +15,7 @@ export function canvasOperation({name, description, actions, inputs = {}, output
       name:'dock_canvas_nodes_' + name,
       description,
       inputSchema:studioObjectSchema({...identity, ...inputs}, Object.keys(identity)),
-      annotations:{readOnlyHint:false, destructiveHint:false, idempotentHint:false, openWorldHint:false},
+      annotations:{readOnlyHint:false, destructiveHint:destructive, idempotentHint:false, openWorldHint:false},
     },
     action:{
       action_key:key, revision:'1', capability:key, timeout_ms:15_000,
@@ -37,7 +37,7 @@ export function canvasOperation({name, description, actions, inputs = {}, output
   };
 }
 
-export function canvasSurface(runtime, task, {allowMenus = false, allowEditor = false} = {}) {
+export function canvasSurface(runtime, task, {allowMenus = false, allowEditor = false, expectedModal = null} = {}) {
   const {need, requireSession, classifyOverlays, inside, native, visible, hitPoint} = runtime;
   const {prep, pkg, model, app, prefix} = requireSession({writable:task.writable});
   const form = model?.FView?.el?.dom;
@@ -52,11 +52,14 @@ export function canvasSurface(runtime, task, {allowMenus = false, allowEditor = 
   const table = inside(form, base + ';btnTable');
   const view = visible(canvas) && !list && native(flow)?.pressed === true ? 'graph' :
     !visible(canvas) && list && native(table)?.pressed === true ? 'table' : null;
-  const overlays = classifyOverlays({prep});
+  const overlays = classifyOverlays({prep, expectedModal});
+  const editing = graph.isEditing?.() || graph.cellEditor?.getEditingCell?.() ||
+    runtime.all('textarea.mxCellEditor', canvas).length > 0;
   const blocked = overlays.foreignDialogs.length > 0 || overlays.blockingMasks.length > 0 ||
-    (!allowMenus && overlays.menus.length > 0) || graph.isMouseDown || (!allowEditor && (graph.cellEditor?.getEditingCell?.() || runtime.all('textarea.mxCellEditor', canvas).length)) ||
-    graph.connectionHandler?.first || model.FCreateDraggedNodeStarted || model.FDraggingOverGraph ||
-    model.FDraggedNode || model.FSynchronizeCount > 0 || canvas.closest('.x-masked');
+    (!allowMenus && overlays.menus.length > 0) || (!allowEditor && editing) ||
+    graph.isMouseDown || graph.model?.updateLevel > 0 || graph.connectionHandler?.first ||
+    model.FCreateDraggedNodeStarted || model.FDraggingOverGraph || model.FDraggedNode ||
+    model.FSynchronizeCount > 0 || (!expectedModal && canvas.closest('.x-masked'));
   if (blocked || !view) return null;
   const control = name => inside(form, base + ';' + name);
   const point = name => {
@@ -64,4 +67,12 @@ export function canvasSurface(runtime, task, {allowMenus = false, allowEditor = 
     return native(element) && hitPoint(element);
   };
   return {model, form, graph, canvas, list, view, readOnly:pkg.ReadOnly !== false, control, point, overlays};
+}
+
+export function canvasCommandState(element, cmp) {
+  if (!element) return 'unavailable';
+  const disabled = element.disabled || cmp?.isDisabled?.() || cmp?.disabled || element.closest(
+    '.x-item-disabled,.x-btn-disabled,.x-menu-item-disabled,[aria-disabled="true"]',
+  );
+  return disabled ? 'disabled' : 'available';
 }

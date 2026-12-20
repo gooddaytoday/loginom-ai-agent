@@ -1,0 +1,114 @@
+import {canvasOperation} from './canvas-nodes-browser.mjs';
+import {layoutInventory} from './canvas-nodes-layout.mjs';
+import {STUDIO_ID_SCHEMA, studioObjectSchema} from './shared-browser.mjs';
+
+export const canvasNodesPortLabelOp = canvasOperation({
+  name:'port_label', actions:['inspect', 'cancel'], writable:false,
+  description:'Read the exact model label of a visible port and the names of its connected peers, or open and cancel that port’s label editor. See references/studio/canvas-nodes-commands.md.',
+  inputs:{node_id:STUDIO_ID_SCHEMA, port:{type:'string', pattern:'^(Input|Output)_[A-Za-z]+(-[0-9]+)?$'}},
+  prepare({node_id, port}) {
+    if (!node_id || !port) throw Error('Supply a node ID and the exact observed port suffix');
+  },
+  output:{
+    node_id:STUDIO_ID_SCHEMA, port:{type:'string'}, port_id:STUDIO_ID_SCHEMA, label:{type:'string'},
+    editor_value:{type:['string', 'null']},
+    connected:{type:'array', maxItems:400, items:studioObjectSchema({
+      link_id:STUDIO_ID_SCHEMA, node_id:STUDIO_ID_SCHEMA, port_id:STUDIO_ID_SCHEMA, label:{type:'string'},
+    })},
+  },
+  runner:runPortLabel, extras:[inspectPort, layoutInventory],
+});
+
+async function runPortLabel(page, task, runtime, poll, _evaluate, surface, receipt, inspectPort, inventory) {
+  const {action, ...ids} = task.parameters;
+  const read = phase => page.evaluate(
+    '(' + inspectPort + ')((' + runtime + ')(' + JSON.stringify(task) + '),' +
+      JSON.stringify({task, phase}) + ',' + surface + ',' + inventory + ')',
+  );
+  let clicked = false;
+  let editor_value = null;
+  try {
+    const before = await read('start');
+    if (!before) throw Error('The active graph is unavailable');
+    if (action === 'cancel') {
+      if (!before.point) throw Error('The port is not reachable');
+      const unchanged = async phase => {
+        const current = await read(phase);
+        if (current && (current.stamp !== before.stamp || JSON.stringify(current.output) !== JSON.stringify(before.output)))
+          throw Error('The original graph or port label changed');
+        return current;
+      };
+      clicked = true;
+      await page.mouse.click(before.point.x, before.point.y);
+      if (!await unchanged('selected')) throw Error('The exact port was not selected');
+      await page.keyboard.press('F2');
+      const prompt = await poll(page, task.deadline, () => unchanged('dialog'), {label:'the exact port label dialog'});
+      editor_value = prompt.value;
+      await page.mouse.click(prompt.point.x, prompt.point.y);
+      await poll(page, task.deadline, () => unchanged('settled'), {label:'closed port label dialog'});
+    }
+    return receipt(task, {actionKey:task.key, status:'SUCCEEDED', effectPossible:clicked,
+      output:{...ids, ...before.output, editor_value}});
+  } catch (error) {
+    return receipt(task, {
+      actionKey:task.key, status:clicked ? 'AMBIGUOUS' : 'NOT_APPLIED', effectPossible:clicked, cleanupComplete:!clicked,
+      code:clicked ? 'CANVAS_NODES_UNCONFIRMED' : 'CANVAS_NODES_PREFLIGHT', message:String(error.message).slice(0, 240),
+    });
+  }
+}
+
+function inspectPort(rt, {task, phase}, surface, inventory) {
+  const editing = task.parameters.action === 'cancel';
+  let dialog = null;
+  if (phase === 'dialog') {
+    const {dialogs} = rt.classifyOverlays();
+    if (!dialogs.length) return null;
+    dialog = rt.one(dialogs, 'port label dialog');
+    rt.need(rt.native(dialog)?.getTitle?.() === 'Редактирование метки порта', 'A different modal is open');
+  }
+  const state = surface(rt, task, {expectedModal:dialog});
+  if (!state || state.view !== 'graph' || (editing && state.readOnly)) return null;
+  const {model, graph, canvas} = state;
+  const {node_id, port} = task.parameters;
+  const {FNodes, FLinks} = model.FDiagram;
+  const nodes = FNodes?.FCollection;
+  const links = FLinks?.FCollection;
+  rt.need(Array.isArray(nodes) && Array.isArray(links) && links.length <= 400, 'The native diagram inventory is incomplete');
+  const node = rt.one(nodes.filter(node => node.FGuid === node_id), 'port owner');
+  const shape = cell => graph.view?.getState(cell)?.shape?.node;
+  const owner = shape(node?.FCell);
+  const tid = owner?.getAttribute('data-tid');
+  rt.need(rt.visible(owner) && canvas.contains(owner) && tid?.includes(';Graph;'), 'The port owner is not visible');
+  const drawing = rt.inside(canvas, tid + ';' + port);
+  const direction = port.startsWith('Output_') ? 1 : 0;
+  const peers = node.FPorts?.flatMap(group => group.FCollection) ?? [];
+  const bound = rt.one(peers.filter(native => native.FType === direction && native.FSubType !== 10 &&
+    native.parent === node && native.FCell?.parent === node.FCell && shape(native.FCell) === drawing), 'observed port');
+  rt.need(drawing && bound?.data && bound.FGuid && typeof bound.FDisplayName === 'string', 'The port label is unavailable');
+  const connected = links.flatMap(link => {
+    const from = link.FSourcePort;
+    const to = link.FTargetPort;
+    if (from !== bound && to !== bound) return [];
+    const other = direction === 1 ? to : from;
+    rt.need((direction === 1 ? from : to) === bound && link.FGuid && nodes.includes(other?.parent) &&
+      other.FGuid && other.FCell?.parent === other.parent.FCell && typeof other.FDisplayName === 'string',
+      'A connected port label is unavailable');
+    return [{link_id:link.FGuid, node_id:other.parent.FGuid, port_id:other.FGuid, label:other.FDisplayName}];
+  });
+  const output = {port_id:bound.FGuid, label:bound.FDisplayName, connected};
+  if (!editing) return {output};
+  rt.need(!node.FRunning && !node.FLocked, 'The port owner is locked');
+  const stamp = JSON.stringify(inventory(rt, model.FDiagram, null));
+  if (phase === 'start') return {output, stamp, point:rt.hitPoint(drawing)};
+  if (phase === 'settled') return {output, stamp};
+  const cells = graph.getSelectionCells();
+  rt.need(cells.length === 1 && cells[0] === bound.FCell, 'The selected port changed');
+  if (phase === 'selected') return {output, stamp};
+  const field = rt.inside(dialog, 'msgbox;cnt;cnt;txt');
+  const input = document.activeElement;
+  rt.need(field?.contains(input) && input.matches('input') && typeof input.value === 'string',
+    'The port label field is not active');
+  rt.control(dialog, 'msgbox;tlb;ok');
+  const point = rt.hitPoint(rt.control(dialog, 'msgbox;tlb;cancel'));
+  return point && {output, stamp, point, value:input.value};
+}

@@ -392,3 +392,429 @@ test('SCNC-03/52 refuses a native graph mutation when the package is read-only o
   await assert.rejects(readOnly.run('layout', {action:'auto_layout'}), /writable prepared/);
   assert.deepEqual(readOnly.clicks, []);
 });
+
+test('SCNC-37 aligns horizontal centers with different node heights and keeps connections', async () => {
+  const {run, a, b, left, handlers, menu, base} = graphFixture();
+  const geometry = b.FCell.geometry;
+  geometry.height = 32;
+  left.setAttribute('data-tid', base + ';mniHorizontalAlignCenter');
+  handlers.set(left, () => {
+    geometry.y = a.FCell.geometry.y + 16;
+    menu.style.display = 'none';
+  });
+  const result = await run('layout', {action:'align_middle', node_ids:['a', 'b']});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(result.output.positions, [{node_id:'a', x:64, y:64}, {node_id:'b', x:136, y:80}]);
+  assert.equal(result.output.links_preserved, true);
+});
+
+test('SCNC-22/24 waits for the selected node to own the inspector and returns its rows and columns', async () => {
+  const {run, a, b, controller, form, addElement, base, page} = graphFixture({readOnly:true});
+  const model = controller.FController;
+  a.data = {};
+  b.data = {};
+  model.FDiagram.SelectItems([b], []);
+  model.FPropertyInspector = {FModelNode:a.data};
+  const root = {data:{text:'a', node:{}}};
+  const locale = {data:{text:'Локаль', DisplayValue:'Russian (Russia)'}, parentNode:root};
+  let loading = true;
+  const store = {
+    isLoading:() => loading, getRange:() => [root, locale], getCount:() => 2,
+  };
+  const tid = base + ';PropertyInspector;trpInspector';
+  const tree = addElement(form, 'div', {tid, ext:{
+    getStore:() => store, getRootNode:() => root,
+  }});
+  addElement(tree, 'div', {tid:tid + ';headercontainer;text', text:'Свойство'});
+  addElement(tree, 'div', {tid:tid + ';headercontainer;DisplayValue', text:'Значение'});
+  let polls = 0;
+  page.waitForTimeout = async () => {
+    if (++polls === 1) model.FPropertyInspector.FModelNode = b.data;
+    if (polls === 2) {
+      loading = false;
+      root.data.text = 'b';
+    }
+  };
+  const result = await run('inspector', {action:'read', node_id:'b'});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(polls, 2);
+  assert.deepEqual(result.output.columns, ['Свойство', 'Значение']);
+  assert.deepEqual(result.output.rows, [
+    {property:'b', value:null, depth:0},
+    {property:'Локаль', value:'Russian (Russia)', depth:1},
+  ]);
+});
+
+for (const action of ['cancel', 'delete']) {
+  test('SCNC-69/70 handles the exact group confirmation for ' + action, async () => {
+    const {run, a, b, controller, graph, control, document, addElement, handlers, clicks, base, links} = graphFixture();
+    const c = controller.FController.FDiagram.FNodes.FCollection[2];
+    controller.FController.FDiagram.SelectItems([a, c]);
+    const button = control('btnRemoveSelected');
+    const dialog = addElement(document.body, 'div', {className:'x-message-box', ext:{getTitle:() => 'Loginom 7.4.2'}});
+    dialog.style.display = 'none';
+    addElement(dialog, 'div', {tid:'msgbox;cnt;cnt', text:'Удалить выделенные объекты?\n• Узлы: 2'});
+    const yes = addElement(dialog, 'button', {tid:'msgbox;tlb;yes', ext:{}, text:'Удалить'});
+    const no = addElement(dialog, 'button', {tid:'msgbox;tlb;no', ext:{}, text:'Нет'});
+    yes.rect = {x:700, y:200, width:50, height:20};
+    no.rect = {x:765, y:200, width:50, height:20};
+    handlers.set(button, () => { dialog.style.display = ''; });
+    handlers.set(yes, () => {
+      assert.equal(action, 'delete');
+      const diagram = controller.FController.FDiagram;
+      diagram.FNodes.FCollection = [b];
+      diagram.FLinks.FCollection.length = 0;
+      diagram.SelectItems([]);
+      dialog.remove();
+    });
+    handlers.set(no, () => dialog.remove());
+    const result = await run('delete_selection', {action, node_ids:['a', 'c']});
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    const deleting = action === 'delete';
+    assert.deepEqual(result.output.deleted_node_ids, deleting ? ['a', 'c'] : []);
+    assert.deepEqual(result.output.removed_incident_link_ids, deleting ? ['ab'] : []);
+    assert.deepEqual(clicks, [base + ';btnRemoveSelected', deleting ? 'msgbox;tlb;yes' : 'msgbox;tlb;no']);
+    assert.deepEqual(graph.getSelectionCells(), deleting ? [] : [a.FCell, c.FCell]);
+    if (!deleting) assert.equal(links[0].FTargetPort.parent, b);
+  });
+}
+
+for (const action of ['cancel', 'apply']) {
+  test('SCNC-53 edits the exact SVG link without touching either endpoint: ' + action, async () => {
+    const {run, graph, links, canvas, document, addElement, page, base} = graphFixture();
+    const link = links[0];
+    const source = link.FSourcePort.FCell = {};
+    const target = link.FTargetPort.FCell = {};
+    const cell = link.FCell = {edge:true, source, target};
+    const labelCell = {parent:cell};
+    cell.children = [labelCell];
+    const link_tid = base.replace(';ModelForm', '') + ';Graph;a|Output_Data-0|b|Input_Data-0';
+    const edge = addElement(canvas, 'g', {tid:link_tid});
+    const path = addElement(edge, 'path');
+    path.rect = {x:700, y:200, width:100, height:20};
+    path.getTotalLength = () => 100;
+    path.getPointAtLength = x => ({x, y:10});
+    path.getScreenCTM = () => ({a:1, b:0, c:0, d:1, e:700, f:200});
+    let caption = null;
+    if (action === 'apply') caption = addElement(canvas, 'g', {text:'Existing label'});
+    graph.view = {getState:owner => {
+      if (owner === cell) return {shape:{node:edge}};
+      if (owner === labelCell && caption) return {text:{node:caption}};
+      return null;
+    }};
+    let selected = [];
+    graph.getSelectionCells = () => selected;
+    graph.getSelectionCell = () => selected[0];
+    page.mouse.click = async (x, y) => {
+      assert.equal(document.elementFromPoint(x, y), path);
+      selected = [cell];
+    };
+    let editor;
+    graph.cellEditor = {};
+    graph.isEditing = () => Boolean(editor?.isConnected);
+    page.keyboard = {press:async key => {
+      if (key === 'F2') {
+        editor = addElement(canvas, 'textarea', {className:'mxCellEditor'});
+        editor.value = caption?.textContent ?? 'DataSource';
+        document.activeElement = editor;
+        Object.assign(graph.cellEditor, {editingCell:labelCell, textarea:editor});
+      } else if (key === 'Escape') editor.remove();
+      else if (key === 'Backspace') editor.value = '';
+      else if (key === 'Enter') {
+        assert.equal(editor.value, '');
+        caption.remove();
+        editor.remove();
+      } else assert.equal(key, 'ControlOrMeta+A');
+    }};
+    const value = action === 'apply' ? {text:''} : {};
+    const result = await run('link_label', {action, link_tid, ...value});
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(result.output.editor_value, action === 'apply' ? 'Existing label' : 'DataSource');
+    assert.equal(result.output.label, '');
+    assert.equal(result.output.links_preserved, true);
+    assert.equal(graph.isEditing(), false);
+  });
+}
+
+test('SCNC-26 expands the exact Quick Access branch and reads its visible rows', async () => {
+  const {run, base, form, addElement, handlers} = graphFixture();
+  const tid = base + ';colVendors_Компоненты>Быстрый_доступ';
+  const branch = addElement(form, 'div', {attrs:{'aria-expanded':'false'}});
+  const expander = addElement(branch, 'div', {tid:tid + ';TreeExpander'});
+  expander.rect = {x:700, y:210, width:25, height:20};
+  addElement(branch, 'div', {tid:tid + ';TreeText', text:'Быстрый доступ'});
+  const component = addElement(form, 'div', {tid:tid + '>Сортировка;TreeText', text:'Сортировка'});
+  component.style.display = 'none';
+  handlers.set(expander, () => {
+    branch.setAttribute('aria-expanded', 'true');
+    component.style.display = '';
+  });
+  const result = await run('quick_access', {action:'expand'});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.expanded, true);
+  assert.deepEqual(result.output.components, [{path:'Быстрый_доступ>Сортировка', label:'Сортировка'}]);
+});
+
+
+test('SCNC-55 reads exact connected port labels and preserves a whitespace-only model value', async () => {
+  const {run, a, b, graph, links, canvas, addElement, base} = graphFixture({readOnly:true});
+  const shapes = new Map();
+  for (const node of [a, b]) shapes.set(node.FCell, addElement(canvas, 'g', {tid:base + ';Graph;' + node.FGuid}));
+  const ports = [links[0].FSourcePort, links[0].FTargetPort];
+  for (const [port, type, suffix, name] of [[ports[0], 1, 'Output_Data-0', '   '], [ports[1], 0, 'Input_Data-0', 'DataSource']]) {
+    const node = port.parent;
+    Object.assign(port, {FType:type, FSubType:1, FCell:{parent:node.FCell}, data:{}, FDisplayName:name});
+    node.FPorts = [{FCollection:[port]}];
+    shapes.set(port.FCell, addElement(canvas, 'g', {tid:base + ';Graph;' + node.FGuid + ';' + suffix}));
+  }
+  graph.view = {getState:cell => ({shape:{node:shapes.get(cell)}})};
+  const result = await run('port_label', {action:'inspect', node_id:'a', port:'Output_Data-0'});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.label, '   ');
+  assert.deepEqual(result.output.connected, [{link_id:'ab', node_id:'b', port_id:'in-b', label:'DataSource'}]);
+});
+
+
+test('SCNC-56 leaves cut nodes in place until the one verified paste, and consumes that cut', async () => {
+  const {run, a, graph, nodes, links, control, handlers, controller, globals, workspaceContext} = graphFixture();
+  const model = controller.FController;
+  model.FWorkFlow = {};
+  nodes.forEach(node => {
+    node.data = {};
+    node.GetData = () => node.data;
+  });
+  const diagram = model.FDiagram;
+  diagram.SelectItems([a], []);
+  // Use an isolated node so Cut does not strand a link outside the selection.
+  links.pop();
+  let buffer;
+  globals.bg.app.ModelNodesClipboard = {
+    IsPastable:() => Boolean(buffer),
+    GetBuffer() {
+      const current = buffer;
+      if (buffer?.Cut) buffer = null;
+      return current;
+    },
+    SetBuffer:value => { buffer = value; },
+  };
+  const cut = control('btnCut');
+  const paste = control('btnPaste');
+  handlers.set(cut, () => {
+    buffer = {WorkFlow:model.FWorkFlow, Cut:true, Nodes:[a.data], Annotations:[]};
+  });
+  handlers.set(paste, () => {
+    assert.equal(buffer.Cut, true);
+    buffer = null;
+    a.FCell.geometry.x += 32;
+  });
+  const armed = await run('clipboard', {action:'cut', node_ids:['a']}, 'explicit-cut');
+  assert.equal(armed.status, 'SUCCEEDED', JSON.stringify(armed));
+  assert.equal(a.FCell.geometry.x, 64);
+  const {workflow_id} = workspaceContext.studioWorkspace.metadata.workflowRef;
+  const pasted = await run('clipboard', {
+    action:'paste', node_ids:['a'], source_workflow_id:workflow_id, clipboard_operation_id:'explicit-cut',
+  });
+  assert.equal(pasted.status, 'SUCCEEDED', JSON.stringify(pasted));
+  assert.deepEqual(pasted.output.pasted_node_ids, ['a']);
+  assert.equal(buffer, null);
+  assert.equal(a.FCell.geometry.x, 96);
+  assert.deepEqual(graph.getSelectionCells(), [a.FCell]);
+});
+
+
+test('SCNC-60/64 copies a linked pair to the explicitly prepared destination and verifies both graphs', async () => {
+  const studio = graphFixture();
+  const {run, a, b, controller, graph, links, globals, workspaceContext, prep, prepReceipt, tab, main,
+    document, addElement, handlers} = studio;
+  const {metadata} = workspaceContext.studioWorkspace;
+  const sourceID = metadata.workflowRef.workflow_id;
+  const source = controller.FController;
+  source.FWorkFlow = {};
+  source.FDiagram.SelectItems([a, b], []);
+  for (const node of [a, b]) node.GetData = () => node.data ??= {};
+  for (const endpoint of [links[0].FSourcePort, links[0].FTargetPort]) endpoint.FPortIndex = 0;
+  let buffer;
+  globals.bg.app.ModelNodesClipboard = {
+    IsPastable:() => Boolean(buffer), GetBuffer:() => buffer, SetBuffer:value => { buffer = value; },
+  };
+  handlers.set(studio.control('btnCopy'), () => {
+    buffer = {WorkFlow:source.FWorkFlow, Cut:false, Nodes:[a.GetData(), b.GetData()], Annotations:[]};
+  });
+  const copied = await run('clipboard', {action:'copy', node_ids:['a', 'b']}, 'stage-pair');
+  assert.equal(copied.status, 'SUCCEEDED', JSON.stringify(copied));
+
+  const {app} = globals.bg;
+  const pkg = Object.assign(new app.PackageTreeNode(), {ReadOnly:false, PackageFileName:'/destination.lgp'});
+  const workflow = Object.assign(new app.WorkFlowTreeNode(), {ParentNode:pkg});
+  const destTab = addElement(document.body, 'div', {tid:'destination-tab', className:'x-tab x-tab-active'});
+  tab.className = 'x-tab';
+  studio.form.style.display = 'none';
+  const base = 'Destination;ModelForm';
+  const form = addElement(document.body, 'div', {tid:base});
+  const canvas = addElement(form, 'div', {tid:base + ';cmpDiagram'});
+  addElement(form, 'button', {tid:base + ';btnWorkFlow', ext:{pressed:true}});
+  const paste = addElement(form, 'button', {tid:base + ';btnPaste', ext:{disabled:false}});
+  paste.rect = {x:700, y:200, width:50, height:20};
+  let selection = [];
+  const target = Object.assign(new app.ModelForm(), {
+    FView:{el:{dom:form}}, FWorkFlow:{},
+    FDiagram:{FmxGraph:{container:canvas, getSelectionCells:() => selection},
+      FNodes:{FCollection:[]}, FLinks:{FCollection:[]}, FAnnotation:{FCollection:[]}},
+  });
+  const destCard = {Controller:{Node:{data:{node:workflow}}, FController:target}, tab:{el:{dom:destTab}}};
+  main.Items.Workspace.getActiveTab = () => destCard;
+  const ref = Object.assign(metadata.workflowRef, {
+    workflow_id:'destination-flow', prefix:'Destination', tab_tid:'destination-tab',
+  });
+  metadata.workspacePreparation = {
+    operation_id:'dest-preparation',
+    state:{...metadata.workspacePreparation.state, workflow_ref:ref, package_ref:{read_only:false, path:'/destination.lgp'}},
+  };
+  prep.receipts.set('dest-preparation', {...prepReceipt, tab:destTab, workflowId:ref.workflow_id,
+    packageNode:pkg, nodeTargetWorkflowNode:workflow});
+  handlers.set(paste, () => {
+    const clones = [a, b].map(node => ({FGuid:node.FGuid + '-copy', FIconCls:node.FIconCls,
+      FLabel:{FRawValue:node.FLabel.FRawValue + '-1'},
+      FCell:{geometry:{...node.FCell.geometry, x:node.FCell.geometry.x + 32}}}));
+    target.FDiagram.FNodes.FCollection.push(...clones);
+    target.FDiagram.FLinks.FCollection.push({FGuid:'ab-copy',
+      FSourcePort:{parent:clones[0], FGuid:'out-copy', FPortIndex:0},
+      FTargetPort:{parent:clones[1], FGuid:'in-copy', FPortIndex:0}});
+    selection = clones.map(node => node.FCell);
+  });
+  const wrong = await run('clipboard', {
+    action:'paste', node_ids:['a','b'], source_workflow_id:'unrelated', clipboard_operation_id:'stage-pair',
+  }, 'wrong-source');
+  assert.equal(wrong.status, 'NOT_APPLIED');
+  const pasted = await run('clipboard', {
+    action:'paste', node_ids:['a','b'], source_workflow_id:sourceID, clipboard_operation_id:'stage-pair',
+  }, 'paste-pair');
+  assert.equal(pasted.status, 'SUCCEEDED', JSON.stringify(pasted));
+  assert.deepEqual(pasted.output.pasted_node_ids, ['a-copy', 'b-copy']);
+  assert.deepEqual(graph.getSelectionCells(), [a.FCell, b.FCell]);
+  assert.equal(links.length, 1);
+});
+
+
+test('SCNC-17 reports a disabled scheduler entry without executing it', async () => {
+  const {run, a, graph, controller, canvas, document, addElement, handlers, page, clicks, base} = graphFixture();
+  const drawing = addElement(canvas, 'g', {tid:base + ';Graph;a'});
+  drawing.rect = {x:700, y:150, width:64, height:50};
+  graph.view = {getState:cell => cell === a.FCell ? {shape:{node:drawing}} : null};
+  const info = addElement(drawing, 'g', {tid:base + ';Graph;a;Info'});
+  info.rect = {x:770, y:150, width:16, height:16};
+  const overlappingNode = addElement(canvas, 'g', {tid:base + ';Graph;c'});
+  overlappingNode.rect = info.rect;
+  const menu = addElement(document.body, 'div', {className:'x-menu'});
+  menu.style.display = 'none';
+  controller.FController.FNodeContextMenu = {el:{dom:menu}};
+  const item = addElement(menu, 'div', {tid:'mn;mniAddSchedulerJobByNode', ext:{disabled:true}});
+  handlers.set(item, () => assert.fail('Scheduler command was executed'));
+  handlers.set(drawing, ({button}) => {
+    assert.equal(button, 'right');
+    controller.FController.FDiagram.SelectItems([a], []);
+    menu.style.display = '';
+  });
+  page.keyboard = {press:async key => {
+    assert.equal(key, 'Escape');
+    menu.remove();
+  }};
+  const result = await run('commands', {action:'inspect', node_id:'a'});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.scheduler, 'disabled');
+  assert.equal(result.output.node_buttons.Info, 'unavailable');
+  assert.deepEqual(clicks, [base + ';Graph;a']);
+});
+
+
+test('SCNC-21 expands the exact property branch and reads the new visible rows', async () => {
+  const {run, a, controller, form, addElement, base} = graphFixture();
+  const model = controller.FController;
+  a.data = {};
+  model.FDiagram.SelectItems([a], []);
+  model.FPropertyInspector = {FModelNode:a.data};
+  const root = {data:{text:'a'}};
+  const branch = {data:{text:'Входные порты'}, parentNode:root};
+  const leaf = {data:{text:'Источник', DisplayValue:'DataSource'}, parentNode:branch};
+  let expanded = false;
+  branch.isExpanded = () => expanded;
+  branch.expand = () => { expanded = true; };
+  const getRange = () => expanded ? [root, branch, leaf] : [root, branch];
+  const tid = base + ';PropertyInspector;trpInspector';
+  const tree = addElement(form, 'div', {tid, ext:{getStore:() => ({
+    getRoot:() => root, isLoading:() => false, getRange, getCount:() => getRange().length,
+  })}});
+  addElement(tree, 'div', {tid:tid + ';headercontainer;text', text:'Свойство'});
+  addElement(tree, 'div', {tid:tid + ';headercontainer;DisplayValue', text:'Значение'});
+  const result = await run('inspector', {action:'expand', node_id:'a', branch:['Входные порты']});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(result.output.rows.at(-1), {property:'Источник', value:'DataSource', depth:2});
+});
+
+
+test('SCNC-54 cancels the exact port label dialog and preserves the model label', async () => {
+  const {run, a, graph, canvas, document, addElement, page, handlers, base, links} = graphFixture();
+  const native = links[0].FSourcePort;
+  links.pop();
+  Object.assign(native, {FType:1, FSubType:1, FCell:{parent:a.FCell}, data:{}, FDisplayName:'Выход'});
+  a.FPorts = [{FCollection:[native]}];
+  const tid = base + ';Graph;a';
+  const owner = addElement(canvas, 'g', {tid});
+  const port = addElement(owner, 'g', {tid:tid + ';Output_Data-0'});
+  port.rect = {x:700, y:210, width:30, height:20};
+  graph.view = {getState:cell => ({shape:{node:cell === a.FCell ? owner : port}})};
+  graph.getSelectionCells = () => [];
+  handlers.set(port, () => { graph.getSelectionCells = () => [native.FCell]; });
+  page.keyboard = {press:async key => {
+    assert.equal(key, 'F2');
+    const dialog = addElement(document.body, 'div', {className:'x-message-box',
+      ext:{getTitle:() => 'Редактирование метки порта'}});
+    const field = addElement(dialog, 'input', {tid:'msgbox;cnt;cnt;txt'});
+    field.value = 'Выход';
+    document.activeElement = field;
+    addElement(dialog, 'button', {tid:'msgbox;tlb;ok', ext:{}, text:'ОК'});
+    const cancel = addElement(dialog, 'button', {tid:'msgbox;tlb;cancel', ext:{}, text:'Отмена'});
+    cancel.rect = {x:760, y:210, width:45, height:20};
+    handlers.set(cancel, () => dialog.remove());
+  }};
+  const result = await run('port_label', {action:'cancel', node_id:'a', port:'Output_Data-0'});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.label, 'Выход');
+  assert.equal(result.output.editor_value, 'Выход');
+});
+
+test('SCNC-29 reads the exact component menu again after changing a favorite', async () => {
+  const {run, base, form, document, addElement, handlers, components, page, clicks} = graphFixture();
+  const palette = base + ';colVendors_Компоненты>';
+  const branch = palette + 'Быстрый_доступ';
+  const header = addElement(form, 'div', {attrs:{'aria-expanded':'false'}});
+  addElement(header, 'div', {tid:branch + ';TreeExpander'});
+  addElement(header, 'div', {tid:branch + ';TreeText'});
+  const tid = palette + 'Трансформация>Сортировка;TreeText';
+  const row = addElement(form, 'div', {tid});
+  row.rect = {x:700, y:180, width:80, height:20};
+  const menu = addElement(document.body, 'div', {className:'x-menu'});
+  menu.style.display = 'none';
+  addElement(menu, 'div', {tid:'mnComponentsContextMenu;mniAddNewNode', ext:{disabled:true}});
+  const favorite = addElement(menu, 'div', {tid:'mnComponentsContextMenu;mniAddToFavorite', ext:{disabled:false}});
+  const unfavorite = addElement(menu, 'div', {tid:'mnComponentsContextMenu;mniRemoveFromFavorite', ext:{disabled:true}});
+  favorite.rect = {x:700, y:240, width:80, height:20};
+  handlers.set(row, ({button}) => {
+    assert.equal(button, 'right');
+    menu.style.display = '';
+  });
+  handlers.set(favorite, () => {
+    components.get(favorite.id).disabled = true;
+    components.get(unfavorite.id).disabled = false;
+    menu.style.display = 'none';
+  });
+  page.keyboard = {press:async key => {
+    assert.equal(key, 'Escape');
+    menu.style.display = 'none';
+  }};
+  const result = await run('quick_access', {action:'add_favorite', component_path:'Трансформация>Сортировка'});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.commands.add_node, 'disabled');
+  assert.equal(result.output.commands.remove_favorite, 'available');
+  assert.deepEqual(clicks, [tid, 'mnComponentsContextMenu;mniAddToFavorite', tid]);
+});

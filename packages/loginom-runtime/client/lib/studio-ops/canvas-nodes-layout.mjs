@@ -1,9 +1,17 @@
 import {canvasNodeIds, canvasOperation} from './canvas-nodes-browser.mjs';
 import {STUDIO_ID_SCHEMA, studioObjectSchema} from './shared-browser.mjs';
 
-const actions = ['align_left', 'auto_layout', 'bring_front', 'send_back', 'move_node'];
+const alignment = {
+  align_left:['mniVerticalAlignLeft', 'x', 'width', 0],
+  align_center:['mniVerticalAlighCenter', 'x', 'width', 0.5],
+  align_right:['mniVerticalAlignRight', 'x', 'width', 1],
+  align_top:['mniHorizontalAlignTop', 'y', 'height', 0],
+  align_middle:['mniHorizontalAlignCenter', 'y', 'height', 0.5],
+  align_bottom:['mniHorizontalAlignBottom', 'y', 'height', 1],
+};
+const actions = [...Object.keys(alignment), 'auto_layout', 'bring_front', 'send_back', 'move_node'];
 const menuActions = {
-  align_left:['btnCellsAlign', 'mniVerticalAlignLeft'],
+  ...Object.fromEntries(Object.entries(alignment).map(([action, [item]]) => [action, ['btnCellsAlign', item]])),
   bring_front:['btnOrderNodes', 'btnOrderNodesFront'],
   send_back:['btnOrderNodes', 'btnOrderNodesBack'],
 };
@@ -12,7 +20,7 @@ const position = studioObjectSchema({node_id:STUDIO_ID_SCHEMA, x:{type:'number'}
 
 export const canvasNodesLayoutOp = canvasOperation({
   name:'layout', actions, writable:true,
-  description:'Align explicit nodes by their left edges, change their stacking order, run automatic layout, or move one selected node to model coordinates x/y (8 px grid). Verify model positions and connections. See references/studio/canvas-nodes.md.',
+  description:'Align explicit nodes by an edge or center, change their stacking order, run automatic layout, or move one selected node to model coordinates x/y (8 px grid). Verify model positions and connections. See references/studio/canvas-nodes.md.',
   inputs:{node_ids:canvasNodeIds, x:coordinate, y:coordinate},
   output:{
     positions:{type:'array', maxItems:200, items:position},
@@ -29,13 +37,13 @@ export const canvasNodesLayoutOp = canvasOperation({
       if (node_ids.length) throw Error('Automatic layout applies to the whole graph');
       return;
     }
-    if (node_ids.length < (action === 'align_left' ? 2 : 1) || new Set(node_ids).size !== node_ids.length)
+    if (node_ids.length < (Object.hasOwn(alignment, action) ? 2 : 1) || new Set(node_ids).size !== node_ids.length)
       throw Error('Supply distinct node IDs (at least two for alignment)');
   },
-  runner:runLayout, extras:[layoutSurface, layoutInventory, menuActions],
+  runner:runLayout, extras:[layoutSurface, layoutInventory, menuActions, alignment],
 });
 
-async function runLayout(page, task, runtime, poll, _evaluate, surface, receipt, readLayout, inventory, menuActions) {
+async function runLayout(page, task, runtime, poll, _evaluate, surface, receipt, readLayout, inventory, menuActions, alignment) {
   const {action, node_ids, x, y, ...ids} = task.parameters;
   const read = (step, before) => page.evaluate(
     `(${readLayout})((${runtime})(${JSON.stringify(task)}),${JSON.stringify({task, step, before, menuActions, movedTo})},${surface},${inventory})`,
@@ -43,7 +51,8 @@ async function runLayout(page, task, runtime, poll, _evaluate, surface, receipt,
   const finish = (status, rest) => receipt(task, {actionKey:task.key, status, ...rest});
   const targets = new Set(node_ids ?? []);
   const auto = action === 'auto_layout';
-  const align = action === 'align_left';
+  const [alignmentItem, axis, size, offset] = alignment[action] ?? [];
+  const align = Boolean(alignmentItem);
   const move = action === 'move_node';
   const movedTo = move ? {x:Math.round(x / 8) * 8, y:Math.round(y / 8) * 8} : null;
   let effect = false;
@@ -57,8 +66,11 @@ async function runLayout(page, task, runtime, poll, _evaluate, surface, receipt,
     const remainingOrder = before.drawOrder.filter(id => !targets.has(id));
     const expectedOrder = action === 'send_back'
       ? [...selectedOrder, ...remainingOrder] : [...remainingOrder, ...selectedOrder];
-    const aligned = state => chosen.every((node) => state.positions.find(current => current.node_id === node.node_id)?.x
-      === state.positions.find(current => current.node_id === chosen[0].node_id)?.x);
+    const aligned = state => {
+      const values = state.positions.filter(node => targets.has(node.node_id))
+        .map(node => node[axis] + offset * node[size]);
+      return values.length === chosen.length && values.every(value => Math.abs(value - values[0]) < 1e-6);
+    };
     const ordered = state => JSON.stringify(state.drawOrder) === JSON.stringify(expectedOrder);
     const moved = state => state.positions.some(node => targets.has(node.node_id) &&
       node.x === movedTo.x && node.y === movedTo.y);
@@ -102,7 +114,8 @@ async function runLayout(page, task, runtime, poll, _evaluate, surface, receipt,
         const old = before.positions[i];
         if (auto) return node.system && (node.x !== old.x || node.y !== old.y);
         if (move && targets.has(node.node_id)) return false;
-        return node.y !== old.y || ((!align || !targets.has(node.node_id)) && node.x !== old.x);
+        if (align && targets.has(node.node_id)) return axis === 'x' ? node.y !== old.y : node.x !== old.x;
+        return node.x !== old.x || node.y !== old.y;
       }))
         throw Error('An unrelated coordinate changed');
       const stamp = JSON.stringify(current);
@@ -233,7 +246,7 @@ export function layoutInventory(rt, diagram, canvas, mutableLabelId) {
     const {x, y, width, height} = geometry(note.FCell);
     return [note.FGuid, note.FRawValue, note.FStyleNum, x, y, width, height];
   }).sort();
-  const positions = records.map(({node_id, x, y, locked, system}) => ({node_id, x, y, locked, system}));
+  const positions = records.map(({node_id, x, y, width, height, locked, system}) => ({node_id, x, y, width, height, locked, system}));
   const topology = JSON.stringify([
     records.map(({node_id, label, icon, width, height}) => [node_id, node_id === mutableLabelId ? null : label, icon, width, height]),
     connections, notes,
