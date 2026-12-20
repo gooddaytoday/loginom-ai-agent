@@ -29,25 +29,46 @@ export async function columnsSurface(rt, { operationId, parameters, step, detail
     };
     const owners = new Map(nodes.map(node => [id(node), node]));
     need(owners.size === nodes.length, 'The graph node identities are ambiguous');
-    const endpoint = (port, cell) => {
-      const owner = port?.parent;
+    const nodeCells = new Map(nodes.map(node => [node.FCell, node]));
+    const InheritanceLink = globalThis.mx?.link?.InheritanceLink;
+    const endpoint = (port, cell, kind, direction) => {
+      need(cell && port?.FCell === cell, 'A graph link endpoint is unavailable');
+      if (kind === 'inheritance') {
+        const owner = nodeCells.get(cell.parent);
+        need(port.constructor?.name === 'InheritancePort' && cell.parent && owner
+          && nodeCells.size === nodes.length, 'An inheritance endpoint is unavailable');
+        return [id(owner), id(port), port, cell, owner];
+      }
+      const owner = port.parent;
       const nodeId = id(owner);
-      need(owners.get(nodeId) === owner && owner.FPorts.some(group => group.FCollection.includes(port))
-        && cell && port.FCell === cell && cell.parent === owner.FCell, 'A graph link endpoint is unavailable');
-      return [nodeId, id(port)];
+      const attached = kind === 'order'
+        ? port === (direction === 1 ? owner.FOrderOutputPort : owner.FOrderInputPort)
+          && port.FSubType === 9 && port.data && (direction === 1 ? port.IsSource : port.IsTarget)
+        : port.FSubType !== 9 && owner.FPorts.some(group => group.FCollection.includes(port));
+      need(owners.get(nodeId) === owner && cell.parent === owner.FCell && port.FType === direction
+        && attached, 'A graph link endpoint is unavailable');
+      return [nodeId, id(port), port, cell, owner, port.FSubType];
     };
     const linkIds = new Set();
     const edges = links.map(link => {
       const linkId = id(link);
       need(!linkIds.has(linkId), 'The graph link identities are ambiguous');
       linkIds.add(linkId);
-      return JSON.stringify([linkId, endpoint(link.FSourcePort, link.FCell?.source),
-        endpoint(link.FTargetPort, link.FCell?.target)]);
+      const inheritance = typeof InheritanceLink === 'function'
+        ? link instanceof InheritanceLink : link.constructor?.name === 'InheritanceLink';
+      const kind = inheritance ? 'inheritance'
+        : link.FSourcePort?.FSubType === 9 || link.FTargetPort?.FSubType === 9 ? 'order' : 'regular';
+      return [linkId, kind, link.FCell,
+        ...endpoint(link.FSourcePort, link.FCell?.source, kind, 1),
+        ...endpoint(link.FTargetPort, link.FCell?.target, kind, 0)];
     });
-    return JSON.stringify([[...owners.keys()].sort(), edges.sort()]);
+    return [...[...owners].sort(([a], [b]) => a.localeCompare(b)),
+      ...edges.sort(([a], [b]) => a.localeCompare(b))];
   };
-  const requireOriginalTopology = () => {
-    need(graphTopology(saved.model.FDiagram) === saved.topology, 'The original graph topology changed');
+  const requireOriginalTopology = (current = graphTopology(saved.model.FDiagram)) => {
+    need(current.length === saved.topology.length && current.every((row, i) =>
+      row.length === saved.topology[i].length && row.every((value, j) => value === saved.topology[i][j])),
+    'The original graph topology changed');
   };
   const busyRoot = element => element?.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)');
 
@@ -101,7 +122,7 @@ export async function columnsSurface(rt, { operationId, parameters, step, detail
       && saved.nodeData === node.data && saved.portData === port.data, 'The original port changed');
     if (point) {
       const topology = graphTopology(model.FDiagram);
-      need(!saved || topology === saved.topology, 'The original graph topology changed');
+      if (saved) requireOriginalTopology(topology);
       records.set(operationId, { model, graph, prepare, node, port, nodeData, portData, topology });
     }
     return point;

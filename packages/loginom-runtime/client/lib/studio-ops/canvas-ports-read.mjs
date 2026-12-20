@@ -291,19 +291,52 @@ async function canvasPortsSurface(rt, { layer, addOutput } = {}) {
     const slot = one(slots, 'Output_Add');
     need(slot, 'Output_Add is unavailable');
     const element = graph.view.getState(slot[0].FCell)?.shape?.node;
-    need(element?.getAttribute('data-tid')?.startsWith(prefix + ';Graph;'), 'Output_Add is not on the active canvas');
+    const slotTid = element?.getAttribute('data-tid');
+    need(slotTid?.startsWith(prefix + ';Graph;'), 'Output_Add is not on the active canvas');
     const outputs = [...knownPorts].filter(([port, info]) => port.parent === owner && info.direction === 'output'
       && info.subtype === 1 && validId(info.port_id));
-    if (outputs.some(([port, info]) => !port.data || !/^Output_Data-\d+$/.test(info.suffix ?? ''))) {
-      if (phase === 'verify') return null;
-      throw Error('The native table outputs are unavailable');
-    }
-    const candidate = { model, graph, owner, data: owner.data, cell: slot[0].FCell };
-    if (phase === 'bind') bindings.set(operationId, candidate);
-    else {
+    const candidate = { model, graph, owner, data: owner.data, cell: slot[0].FCell, slotTid };
+    const native = new Map([
+      ...nodes.map(node => [node, [node.FCell, node.data]]),
+      ...[...knownPorts].map(([port, info]) => [port, [
+        port.parent, port.FCell, port.data, info.port_id, port.FType, port.FSubType,
+      ]]),
+      ...links.map(link => [link, [link.FCell, link.FSourcePort, link.FTargetPort]]),
+    ]);
+    if (phase === 'verify') {
       const bound = bindings.get(operationId);
       need(bound && Object.keys(candidate).every(key => candidate[key] === bound[key]), 'The output owner changed');
+      need([...bound.native].every(([object, fields]) => {
+        const current = native.get(object);
+        return current && fields.every((value, i) => value === current[i]);
+      }), 'A previous graph binding changed after Output_Add');
     }
+
+    const outputSuffix = /^Output_Data-\d+$/;
+    for (const [port, info] of outputs) {
+      if (port.data && outputSuffix.test(info.suffix ?? '')) continue;
+      if (phase !== 'verify') throw Error('The native table outputs are unavailable');
+      const alternate = graph.view.getState(port.FCell)?.shape?.node;
+      if (!port.data || !info.visible || alternate?.getAttribute('data-tid')) return null;
+      const ownerTid = slotTid.slice(0, -'Output_Add'.length);
+      const box = root.getBoundingClientRect();
+      const hitsPort = drawing => {
+        const rect = drawing.getBoundingClientRect();
+        return graph.getCellAt?.(rect.x - box.x + root.scrollLeft + rect.width / 2,
+          rect.y - box.y + root.scrollTop + rect.height / 2) === port.FCell;
+      };
+      if (!hitsPort(alternate)) return null;
+      // The first SVG retains the test identifier when the current shape has none.
+      const drawing = one(rt.all('[data-tid]', root).filter(element => {
+        const tid = element.getAttribute('data-tid');
+        return tid.startsWith(ownerTid) && outputSuffix.test(tid.slice(ownerTid.length)) && hitsPort(element);
+      }), 'drawing for the native table output');
+      if (!drawing) return null;
+      const tid = drawing.getAttribute('data-tid');
+      one(exact(tid, root), 'table output identifier');
+      info.suffix = tid.slice(ownerTid.length);
+    }
+    if (phase === 'bind') bindings.set(operationId, { ...candidate, native });
     const identity = ({ node_id, port_id, direction, subtype, suffix }) => ({ node_id, port_id, direction, subtype, suffix });
     return { point: phase === 'bind' ? rt.hitPoint(element) : null, ports: ports.map(identity),
       links: edges, nodes: [...knownNodes], outputs: outputs.map(([, port]) => identity(port)) };

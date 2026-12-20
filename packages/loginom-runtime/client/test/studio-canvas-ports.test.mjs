@@ -203,6 +203,84 @@ function changeMappingSync(ui, disposition) {
   });
 }
 
+function addServiceLink(ui, kind) {
+  const source = ui.addPort('base', 'service-out', 'Output_Order', 1, 9);
+  const target = ui.addPort('derived', 'service-in', 'Input_Order', 0, 9);
+  for (const port of [source, target]) {
+    port.parent.FPorts[0].FCollection.pop();
+    const graph = ui.controller.FController.FDiagram.FmxGraph;
+    graph.view.getState(port.FCell).shape.node.rect.y += 440;
+  }
+  const { FLinks } = ui.controller.FController.FDiagram;
+  ui.link('service', source, target);
+  const link = FLinks.FCollection.at(-1);
+  if (kind === 'order') {
+    source.parent.FOrderOutputPort = source;
+    target.parent.FOrderInputPort = target;
+    source.data = {};
+    target.data = {};
+    source.IsSource = target.IsTarget = true;
+  } else {
+    class InheritanceLink {}
+    class InheritancePort {}
+    Object.setPrototypeOf(link, InheritanceLink.prototype);
+    for (const port of [source, target]) {
+      Object.setPrototypeOf(port, InheritancePort.prototype);
+      port.parent = {};
+      delete port.FType;
+      delete port.FSubType;
+    }
+  }
+  return link;
+}
+
+for (const kind of ['order', 'inheritance']) {
+  for (const tree of [false, true]) {
+    test(`Both wizards accept a valid ${kind} link (${tree ? 'tree' : 'columns'})`, async () => {
+      const ui = mappingGraphFixture({ tree });
+      addServiceLink(ui, kind);
+      const result = await ui.run(tree ? 'dock_canvas_ports_tree' : 'dock_canvas_ports_columns', {
+        node_id: 'sort', port_id: 'input', mode: tree ? 'inspect_tree' : 'inspect',
+      });
+      assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+      assert.deepEqual(ui.gestures, ['open', 'close']);
+    });
+  }
+}
+
+test('A mismatched order endpoint or unknown inheritance-link type prevents opening', async t => {
+  await t.test('order endpoint', async () => {
+    const ui = mappingGraphFixture();
+    const link = addServiceLink(ui, 'order');
+    link.FTargetPort.parent.FOrderInputPort = { ...link.FTargetPort };
+    const result = await changeMappingSync(ui, 'apply');
+    assert.equal(result.status, 'NOT_APPLIED');
+    assert.deepEqual(ui.gestures, []);
+  });
+  await t.test('unknown type', async () => {
+    const ui = mappingGraphFixture();
+    const link = addServiceLink(ui, 'inheritance');
+    Object.setPrototypeOf(link, class UnknownLink {}.prototype);
+    const result = await changeMappingSync(ui, 'apply');
+    assert.equal(result.status, 'NOT_APPLIED');
+    assert.deepEqual(ui.gestures, []);
+  });
+});
+
+test('Replacing an inheritance endpoint after Done reports ambiguity even with the same GUID', async () => {
+  const ui = mappingGraphFixture();
+  const link = addServiceLink(ui, 'inheritance');
+  afterGesture(ui, 'done', () => {
+    const port = link.FTargetPort;
+    link.FTargetPort = Object.assign(Object.create(Object.getPrototypeOf(port)), port, { FCell: { ...port.FCell } });
+    link.FCell.target = link.FTargetPort.FCell;
+  });
+  const result = await changeMappingSync(ui, 'apply');
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.effect_possible, true);
+  assert.deepEqual(ui.gestures, ['open', 'autosync', 'done']);
+});
+
 test('Done reports ambiguity when an unrelated link changes ports on the same graph', async () => {
   const ui = mappingGraphFixture();
   afterGesture(ui, 'done', () => ui.retarget('target', ui.second));
@@ -1104,6 +1182,57 @@ test('SCNC-80 clicks Output_Add once and confirms one new native table output', 
   assert.equal(stale.status, 'NOT_APPLIED');
   assert.equal(clicks, 1);
 });
+
+for (const scenario of ['own hit', 'foreign hit', 'ambiguous hit', 'changed prior binding']) {
+  test(`SCNC-80 alternate SVG with ${scenario}`, async () => {
+    const ui = fixture();
+    const first = ui.addPort('script', 'first', 'Output_Data-0', 1, 1);
+    first.parent.FLocked = false;
+    first.parent.data = { Status: 2 };
+    first.data = {};
+    const button = ui.addPort('script', null, 'Output_Add', 1, 10);
+    const graph = ui.controller.FController.FDiagram.FmxGraph;
+    const drawing = graph.view.getState(button.FCell).shape.node;
+    graph.container.scrollLeft = 17;
+    graph.container.scrollTop = 13;
+    drawing.rect.x += 120;
+    let clicks = 0;
+    ui.page.mouse = { click: async (x, y) => {
+      assert.equal(ui.document.elementFromPoint(x, y), drawing);
+      assert.equal(++clicks, 1);
+      const newPort = ui.addPort('script', 'added', 'Output_Data-7', 1, 1);
+      newPort.data = {};
+      const state = graph.view.getState(newPort.FCell);
+      const tagged = state.shape.node;
+      tagged.rect.x += 60;
+      const alternate = ui.addElement(graph.container, 'svg');
+      alternate.rect = { ...tagged.rect };
+      state.shape.node = alternate;
+      if (scenario === 'ambiguous hit') {
+        const duplicate = ui.addElement(graph.container, 'svg', {
+          tid: tagged.getAttribute('data-tid').replace(/-7$/, '-8'),
+        });
+        duplicate.rect = { ...tagged.rect };
+      }
+      if (scenario === 'changed prior binding') first.data = {};
+      graph.getCellAt = (localX, localY) => localX === 137 && localY === 27
+        ? (scenario === 'foreign hit' ? first.FCell : newPort.FCell) : null;
+    } };
+    const args = { node_id: 'script', expected_output_count: 1 };
+    const result = await ui.run('dock_canvas_ports_add_output', args);
+    if (scenario === 'own hit') {
+      assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+      assert.equal(result.output.port_id, 'added');
+      assert.equal(result.output.suffix, 'Output_Data-7');
+      assert.equal(result.output.package_saved, false);
+    } else {
+      assert.equal(result.status, 'AMBIGUOUS');
+      assert.equal(result.effect_possible, true);
+    }
+    assert.deepEqual(await ui.run('dock_canvas_ports_add_output', args), result);
+    assert.equal(clicks, 1);
+  });
+}
 
 test('SCNC-75 verifies ordered Ctrl selection of a normal port and its node', async () => {
   const ui = fixture();
