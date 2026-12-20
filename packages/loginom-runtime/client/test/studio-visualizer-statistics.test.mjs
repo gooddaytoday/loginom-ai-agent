@@ -134,12 +134,12 @@ test('reads the requested window of a wide matrix when ExtJS total is zero', asy
 
 const numericIndicators = [2, 3, 4, 5, 14, 16];
 
-function transposedStatisticsFixture() {
+function transposedStatisticsFixture(names = ['Value', 'Score']) {
   const fixture = statisticsFixture();
   const {ui, add, dom, grid, base, viewRoot} = fixture;
   const root = dom(viewRoot);
   const tid = root.getAttribute('data-tid') + ';';
-  const fields = ['Value', 'Score'].map((Name, i) => ({data: {
+  const fields = names.map((Name, i) => ({data: {
     Name, fpDisplayName: Name + Name, Min: 2 - i,
     Statuses: [3, 3, 0], Strings: [null, null, String(2 - i)],
   }}));
@@ -153,7 +153,7 @@ function transposedStatisticsFixture() {
   }}));
   const visibleRows = rows.filter(row => numericIndicators.includes(row.data.IndicatorType));
   const rowStore = ui.makeStore(rows, {filtered: true, visibleRows, totalCount: 0});
-  const columns = [{dataIndex: '$StatIndicators'}, {dataIndex: 'Value'}, {dataIndex: 'Score'}];
+  const columns = [{dataIndex: '$StatIndicators'}, ...names.map(dataIndex => ({dataIndex}))];
   const position = {rowIdx: 0, column: columns[0]};
   const rowGrid = add(root, tid + 'grdStatisticsInRows', {
     getStore: () => rowStore,
@@ -406,7 +406,7 @@ test('refuses an out-of-range Statistics selector page before editing without a 
 
 function filteredFieldsSelector(fixture, {
   initial = '', flags = {Value: true, Score: true, Flag: true, Label: true},
-  onClose = () => {}, onBulk, indicators = false, ambiguous = false,
+  onClose = () => {}, onBulk, onApply, indicators = false, ambiguous = false,
 } = {}) {
   const {ui, add, dom, viewRoot, page} = fixture;
   let search = initial;
@@ -419,6 +419,8 @@ function filteredFieldsSelector(fixture, {
     getValue: () => applied,
   };
   const open = () => {
+    samples = 0;
+    page.keyboard = {async press() {}, async insertText(text) { search = text; }};
     const records = Object.entries(flags).map(([Name, Visible], EnumOrd) => ({
       data: {Name, EnumOrd, [labelKey]: Name, Visible},
     }));
@@ -444,6 +446,22 @@ function filteredFieldsSelector(fixture, {
         },
       }),
     });
+    if (onApply) {
+      for (const {data} of records) {
+        const key = indicators ? data.EnumOrd : data.Name;
+        const cell = add(dialog, 'ModalWindow_RecordsSelector;colSelectFlag_' + key, {}, () => {
+          data.Visible = !data.Visible;
+          dom(cell).className = data.Visible ? 'x-grid-checkcolumn-checked' : '';
+        });
+        if (data.Visible) dom(cell).classList.add('x-grid-checkcolumn-checked');
+      }
+      add(dialog, 'ModalWindow_RecordsSelector;btnApply', {}, () => {
+        for (const {data} of records) flags[data.Name] = data.Visible;
+        onApply(records);
+        search = applied = '';
+        dialog.remove();
+      });
+    }
     if (onBulk) {
       const header = add(dialog, 'ModalWindow_RecordsSelector;colSelectFlag');
       const inner = add(dom(header), 'ModalWindow_RecordsSelector;colSelectFlag;header', {}, () => {
@@ -463,8 +481,130 @@ function filteredFieldsSelector(fixture, {
   };
   const opener = indicators ? 'btnShowTuneStatistics' : 'btnShowTuneColumns';
   add(dom(viewRoot), 'MF;TF-1;ViewsForm;StatView;' + opener, {}, open);
-  page.keyboard = {async press() {}, async insertText(text) { search = text; }};
 }
+
+const matrixFieldNames = ['Value', 'Score', 'Flag', 'Label'];
+
+function nativeSelectionFixture(afterFieldsApply = () => {}) {
+  const fixture = transposedStatisticsFixture(matrixFieldNames);
+  const {ui, base, grid, columns, rows, rowGrid} = fixture;
+  const sourceRows = base.FStatisticsStore.getData().items;
+  const fieldRows = sourceRows.map((Statistics, fpIndex) => {
+    const {Name, fpDisplayName} = Statistics.data;
+    return {data: {Name, fpName: Name, fpDisplayName, fpIndex, fpDataType: 4, fpDataKind: 1, Statistics, Hidden: false}};
+  });
+  const makeColumnStore = () => ui.makeStore(fieldRows, {
+    filtered: true, totalCount: 0, visibleRows: fieldRows.filter(({data}) => !data.Hidden),
+  });
+  let columnStore = makeColumnStore();
+  grid.getStore = () => columnStore;
+  filteredFieldsSelector(fixture, {
+    onBulk: () => {},
+    onApply(records) {
+      for (const [index, {data}] of records.entries()) {
+        fieldRows[index].data.Hidden = !data.Visible;
+        columns[index + 1].hidden = !data.Visible;
+      }
+      columnStore = makeColumnStore();
+      afterFieldsApply(columnStore, fixture);
+    },
+  });
+  const indicatorColumns = new Map([
+    [0, 'Histogram'], [1, 'BoxPlot'], [2, 'Min'], [3, 'Max'], [4, 'Mean'], [5, 'StdDev'],
+    [14, 'NullCount'], [16, 'UniqueCount'],
+  ].map(([ordinal, key]) => [ordinal, {dataIndex: 'svit' + key}]));
+  grid.getColumnManager = () => ({getColumns: () => [...indicatorColumns.values()]});
+  const flags = Object.fromEntries(rows.map(({data}) => ['Indicator ' + data.IndicatorType, !data.Hidden]));
+  filteredFieldsSelector(fixture, {
+    indicators: true,
+    flags,
+    onApply(records) {
+      for (const {data} of records) rows[data.EnumOrd].data.Hidden = !data.Visible;
+      for (const [ordinal, column] of indicatorColumns) column.hidden = rows[ordinal].data.Hidden;
+      const visibleRows = rows.filter(({data}) => data.IndicatorType >= 2 && !data.Hidden);
+      const rowStore = ui.makeStore(rows, {filtered: true, totalCount: 0, visibleRows});
+      rowGrid.getStore = () => rowStore;
+    },
+  });
+  return fixture;
+}
+
+function assertShownFields(result, names) {
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.deepEqual(result.output.matrix.shown_fields, names);
+  assert.deepEqual(result.output.matrix.fields.map(({name, shown}) => [name, shown]),
+    matrixFieldNames.map(name => [name, names.includes(name)]));
+}
+
+test('confirms hiding Score after applying the filtered Statistics fields selector in columns', async () => {
+  const fixture = nativeSelectionFixture();
+  const request = {action: 'configure', selector: 'fields', decision: 'apply', max_fields: 17};
+  assertShownFields(await fixture.run({...request, search: 'Sco', deselect: ['Score']}), ['Value', 'Flag', 'Label']);
+  assertShownFields(await fixture.run({...request, search: 'Sco', select: ['Score']}), matrixFieldNames);
+  assertShownFields(await fixture.run({...request, select_all: false}), []);
+});
+
+test('confirms hiding and restoring Score through field column visibility in rows', async () => {
+  const fixture = nativeSelectionFixture();
+  const turned = await fixture.run({action: 'orient', orientation: 'rows'});
+  assert.equal(turned.status, 'SUCCEEDED', JSON.stringify(turned.error));
+  const request = {action: 'configure', selector: 'fields', decision: 'apply', max_fields: 17};
+  assertShownFields(await fixture.run({...request, deselect: ['Score']}), ['Value', 'Flag', 'Label']);
+  assertShownFields(await fixture.run({...request, select: ['Score']}), matrixFieldNames);
+});
+
+test('confirms hiding and restoring Max through Statistics indicator selection in columns and rows', async t => {
+  for (const [orientation, visible] of [['columns', [0, 1, ...numericIndicators]], ['rows', numericIndicators]]) {
+    await t.test(orientation, async () => {
+      const fixture = nativeSelectionFixture();
+      if (orientation === 'rows') {
+        const turned = await fixture.run({action: 'orient', orientation});
+        assert.equal(turned.status, 'SUCCEEDED', JSON.stringify(turned.error));
+      }
+      const request = {action: 'configure', selector: 'indicators', decision: 'apply', max_fields: 17};
+      const hidden = await fixture.run({...request, deselect: [3]});
+      assert.equal(hidden.status, 'SUCCEEDED', JSON.stringify(hidden.error));
+      assert.deepEqual(hidden.output.matrix.visible_indicators, visible.filter(ordinal => ordinal !== 3));
+      const restored = await fixture.run({...request, select: [3]});
+      assert.equal(restored.status, 'SUCCEEDED', JSON.stringify(restored.error));
+      assert.deepEqual(restored.output.matrix.visible_indicators, visible);
+    });
+  }
+});
+
+test('does not confirm a field Apply with invalid Statistics column-store evidence', async t => {
+  const cases = {
+    'incomplete source': store => store.getData().getSource().items.pop(),
+    'foreign Statistics record': store => {
+      const {data} = store.getData().getSource().items[1];
+      data.Statistics = {data: {...data.Statistics.data}};
+    },
+    'duplicate field key': store => {
+      const {items} = store.getData().getSource();
+      items[1] = items[0];
+    },
+    'items contradict Hidden': store => {
+      const collection = store.getData();
+      collection.items[0] = collection.getSource().items[1];
+    },
+    'loading grid store': store => { store.isLoading = () => true; },
+    'unloaded grid store': store => { store.isLoaded = () => false; },
+    'remote grid filter': store => { store.getRemoteFilter = () => true; },
+    'filtered base store': (_store, {base}) => { base.FStatisticsStore.isFiltered = () => true; },
+  };
+  for (const [label, invalidate] of Object.entries(cases)) {
+    await t.test(label, async () => {
+      const fixture = nativeSelectionFixture(invalidate);
+      const result = await fixture.run({
+        action: 'configure', selector: 'fields', decision: 'apply', search: 'Sco', deselect: ['Score'], max_fields: 17,
+      });
+      assert.ok(fixture.gestures.some(tid => tid.endsWith(';btnApply')));
+      assert.equal(result.status, 'AMBIGUOUS');
+      assert.equal(result.error?.code, 'STATISTICS_RESULT_UNCONFIRMED');
+      assert.match(result.error?.message, /stage=snapshot/);
+    });
+  }
+});
 
 test('STAT-23 waits for the exact applied DisplayName filter, including an unchanged result set', async () => {
   for (const [initial, search, keys] of [

@@ -8,12 +8,13 @@ export function statisticsMatrix(ctx, indicators) {
   const axis = component('btnStatisticsInRows')?.pressed;
   const grid = component(axis ? 'grdStatisticsInRows' : 'grdStatisticsInColumns');
   const source = rt.readCompleteStoreRows(base.FStatisticsStore, {maxItems: Number.MAX_SAFE_INTEGER});
-  if (typeof axis !== 'boolean' || !grid || !source.complete) return null;
+  if (typeof axis !== 'boolean' || !grid || !source.complete || base.FStatisticsStore.isFiltered?.() === true) return null;
   const columns = grid.getColumnManager?.()?.getColumns?.();
   if (!Array.isArray(columns)) return null;
   const keyOf = data => data?.Name ?? data?.fpName;
   const names = source.items.map(record => keyOf(record.data));
-  if (names.some(name => typeof name !== 'string' || name === '') || new Set(names).size !== names.length) return null;
+  const fieldKeys = new Set(names);
+  if (names.some(name => typeof name !== 'string' || name === '') || fieldKeys.size !== names.length) return null;
 
   const matrixStore = grid.getStore?.();
   let axisRows = matrixStore === base.FStatisticsStore ? source
@@ -36,9 +37,28 @@ export function statisticsMatrix(ctx, indicators) {
     const items = collection.items;
     if (items.length !== expected.size || !items.every(row => expected.delete(row))) return null;
     axisRows = {complete: true, items};
+  } else if (matrixStore !== base.FStatisticsStore && axisRows.reason === 'store_filtered') {
+    // The column grid filters hidden fields out of its own collection, including when all are hidden.
+    const collection = matrixStore.getData?.();
+    const allRows = collection?.getSource?.()?.items;
+    if (!Array.isArray(allRows) || allRows.length !== names.length) return null;
+    const sourceByName = new Map(source.items.map((row, index) => [names[index], row]));
+    const seen = new Set();
+    const expected = new Set();
+    for (const row of allRows) {
+      const {Hidden, Statistics} = row?.data ?? {};
+      const fieldKey = keyOf(row?.data) ?? keyOf(Statistics?.data);
+      if (!fieldKeys.has(fieldKey) || seen.has(fieldKey) || typeof Hidden !== 'boolean') return null;
+      const field = sourceByName.get(fieldKey);
+      if (Statistics !== undefined && Statistics !== field && Statistics?.data !== field.data) return null;
+      seen.add(fieldKey);
+      if (!Hidden) expected.add(row);
+    }
+    const items = collection.items;
+    if (!Array.isArray(items) || items.length !== expected.size || !items.every(row => expected.delete(row))) return null;
+    axisRows = {complete: true, items};
   } else if (!axisRows.complete) return null;
 
-  const fieldKeys = new Set(names);
   const fieldForColumn = index => index !== '$StatIndicators' && fieldKeys.has(index) ? index : null;
   const views = columns.filter(column => column.hidden !== true);
   const displayedRows = axisRows.items.filter(record => record.data?.Hidden !== true);
