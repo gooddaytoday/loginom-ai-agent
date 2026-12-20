@@ -102,6 +102,7 @@ Suggest the next step in the reply. Simple delivery requires no profile, scan, o
 | Scenario variables | [Read named variables in ports 0, 3 and 4](references/studio/scenario-variables.md) |
 | Connections | [Manage module connection cards and add a reference to the scenario](references/studio/connections.md) |
 | Connection management | [List, rename, reset labels, clone, set access, test, delete, or deactivate module connections](references/studio/connections-management.md) |
+| Connections workbench | [Inspect the catalog, configure the list, and manage scenario connection nodes](references/studio/connections-ui.md) |
 | PostgreSQL | [Configure, verify, connect, or disconnect a PostgreSQL card with SSL](references/studio/connections-postgresql.md) |
 | PostgreSQL references and labels | [Inspect references, force-delete cards, replace references, and reset labels in bulk](references/studio/connections-postgresql-manage.md) |
 | REST service | [Configure, verify, connect, or disconnect a REST card with indirect secrets](references/studio/connections-rest.md) |
