@@ -395,7 +395,7 @@ function tailMatrix(context) {
     const settings = {mode:'file',database,create_if_missing:false,label_mode:'auto'};
     try {
       const created = await run([step('tail-create','create',{settings},{
-        active:false,settings:{...settings,title:database},
+        active:false,label:database,settings,
       })]);
       return created.concat(await consumerCases(matrixContext,database,{start:3,end:6,checkFilter:false}));
     } finally {
