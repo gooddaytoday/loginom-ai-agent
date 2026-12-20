@@ -211,7 +211,8 @@ class ExternalClient {
       if(this.f.scenario==='discard-receipt')value.unsaved_changes_discarded=true;
       if(options.cliDiscard)value.unsaved_mutations_discarded=false;
       if(['mutated-after-save','opened-dirty','opened-edited','opened-saved-edited','opened-saved-manual-edit-share-url',
-        'opened-export-unknown','opened-nav-refused-dirty','draft-dirty','draft-edited','draft-nav-refused-dirty'].includes(this.f.scenario)){
+        'opened-export-unknown','opened-nav-refused-dirty','draft-dirty','draft-edited','draft-nav-refused-dirty'].includes(this.f.scenario)
+        || this.f.scenario.startsWith('draft-postgres-') || this.f.modifiedBeforeClose){
         value.modified_before_close=true;
         if(['no_mutations','unsaved_mutations'].includes(options.cliDiscard)){
           value.unsaved_changes_discarded=true;
@@ -1013,9 +1014,20 @@ async function deletePreparedNode(client, session, failures, operation_id='delet
 const openedNavigationRefusals=['','-repeated','-real-click','-after-uncertain','-trace','-effect','-unverified','-operation','-session',
   '-document','-workflow','-tab','-path','-unowned','-unsettled','-unknown-action','-save-as','-native-session','-native-account',
   '-native-session-during-close','-native-package','-native-tab','-native-running','-dirty','-desktop'].map(suffix=>'opened-nav-refused'+suffix);
+const openedPostgresFailures={
+  'opened-saved-postgres-validation':{ownSave:true,mutation:true},
+  'opened-postgres-password-prompt':{mutation:true,outcome:{error:{code:'POSTGRES_PASSWORD_PROMPT_REQUIRED'}}},
+  'opened-saved-postgres-incomplete-cleanup':{ownSave:true,uncertain:true,outcome:{cleanup_complete:false}},
+  'opened-saved-postgres-no-deactivation':{ownSave:true,uncertain:true,outcome:{output:{deactivated_for_edit:false}}},
+  'opened-saved-postgres-no-effect':{ownSave:true,outcome:{effect_possible:false}},
+  'opened-saved-postgres-other-error':{ownSave:true,uncertain:true,outcome:{error:{code:'POSTGRES_UNCONFIRMED'}}},
+  'opened-saved-postgres-ambiguous':{ownSave:true,uncertain:true,outcome:{status:'AMBIGUOUS'}},
+  'opened-saved-postgres-other-action':{ownSave:true,uncertain:true,actionKey:'node.delete'},
+  'opened-saved-postgres-mismatched-id':{ownSave:true,outcome:{operation_id:'different-operation'}},
+};
 for(const scenario of ['opened-clean','opened-navigated',...openedNavigationRefusals,'opened-read-only','opened-dirty','opened-edited','opened-edited-saved','opened-saved-edited','opened-js-mapping-read',
   'opened-uncertain-saved','opened-saved-uncertain','opened-saved-manual-edit-share-url',
-  'opened-path-mismatch','opened-busy','opened-unsettled','opened-not-persisted','opened-desktop'])
+  'opened-path-mismatch','opened-busy','opened-unsettled','opened-not-persisted','opened-desktop',...Object.keys(openedPostgresFailures)])
  test('normal shutdown of an opened package without Save: '+scenario,async t=>{
   const directory=await mkdtemp(join(tmpdir(),'cleanup-opened-'));
   const resources=await createBundledSkillFixture(t),catalog=await createActionCatalogFixture(target);
@@ -1113,7 +1125,8 @@ for(const scenario of ['opened-clean','opened-navigated',...openedNavigationRefu
       parameters:{document_id:'own-doc'},outcome:{status:'FAILED',action_key:'node.delete',operation_id:'unconfirmed-delete',
         effect_possible:true,cleanup_complete:true}});
     if(['opened-uncertain-saved','opened-nav-refused-unknown-action'].includes(scenario))await recordUnconfirmedDelete();
-    const saved=['opened-saved-edited','opened-edited-saved','opened-uncertain-saved','opened-saved-uncertain',
+    const postgresFailure=openedPostgresFailures[scenario];
+    const saved=postgresFailure?.ownSave||['opened-saved-edited','opened-edited-saved','opened-uncertain-saved','opened-saved-uncertain',
       'opened-saved-manual-edit-share-url'].includes(scenario);
     if(saved){
       const reply=await client.callTool({name:'dock_action_run',arguments:{operation_id:'own-save',
@@ -1122,6 +1135,15 @@ for(const scenario of ['opened-clean','opened-navigated',...openedNavigationRefu
       // Only a new operation after Save counts as a new edit.
       if(scenario==='opened-saved-edited')await edit('delete-node-after-save');
       if(scenario==='opened-edited-saved')await edit();
+    }
+    if(postgresFailure){
+      const {actionKey:action_key='connection.postgres',outcome}=postgresFailure;
+      const operation_id='update-postgres';
+      await f.recordAction({phase:'studio_op_completed',action_key,operation_id,checkpoint:{documentId:'own-doc'},
+        outcome:{status:'FAILED',action_key,operation_id,effect_possible:true,cleanup_complete:true,
+          output:{deactivated_for_edit:true},error:{code:'POSTGRES_VALIDATION_FAILED'},...outcome}});
+      // A dirty tab also tests the guard when the receipt gives no evidence of an owned edit.
+      f.modifiedBeforeClose=true;
     }
     if(scenario==='opened-saved-uncertain')await recordUnconfirmedDelete();
     if(scenario==='opened-saved-manual-edit-share-url'){
@@ -1145,6 +1167,23 @@ for(const scenario of ['opened-clean','opened-navigated',...openedNavigationRefu
     const cleanup=JSON.parse(await readFile(join(directory,'saved-package-cleanup.json'),'utf8'));
     assert.equal(result.browser_transport_closed,true);assert.equal(f.saves,Number(saved||afterSaveAs));
     assert.equal(cleanup.save_operation_id,saved||afterSaveAs?'own-save':null);
+    if(postgresFailure){
+      const {mutation=false,uncertain=false}=postgresFailure;
+      assert.equal(cleanup.status,mutation?'SUCCEEDED':'BLOCKED',JSON.stringify({cliDiscard:f.cleanupOptions?.cliDiscard,cleanup}));
+      if(uncertain){
+        assert.equal(cleanup.reason,'AMBIGUOUS_OPERATION');
+        assert.equal(f.events.includes('package-cleanup'),false);
+      }else{
+        assert.equal(f.cleanupOptions.cliDiscard,mutation?'unsaved_mutations':'require_clean');
+        assert.equal(cleanup.reason,mutation?null:'UNSAVED_CHANGES');
+        assert.equal(cleanup.policy,saved?'last_confirmed_own_save':'opened_saved_package');
+      }
+      assert.equal(cleanup.package_closed===true,mutation);
+      assert.equal(cleanup.logged_out===true,mutation);
+      assert.equal(cleanup.unsaved_changes_discarded===true,mutation);
+      assert.equal(cleanup.unsaved_mutations_discarded===true,mutation);
+      return;
+    }
     if(scenario==='opened-saved-manual-edit-share-url'){
       assert.equal(f.cleanupOptions.cliDiscard,'require_clean');
       assert.equal(cleanup.status,'BLOCKED');
@@ -1578,7 +1617,17 @@ for(const scenario of ['generated-id','reconciled-own','reconciled-older','recon
   }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
  });
 
-for(const scenario of ['draft-clean','draft-navigated','draft-navigated-ordinary','draft-nav-exit','draft-nav-exit-foreign','draft-navigated-foreign','draft-nav-refused','draft-nav-refused-effect','draft-nav-refused-foreign','draft-nav-refused-dirty','draft-dirty','draft-edited','draft-busy','draft-unsettled','draft-not-owned','draft-persisted','draft-cancelled-unverified','draft-cancelled-not-owned','draft-cancelled-no-tab','draft-cancelled-persisted'])
+const postgresDraftFailures={
+  'draft-postgres-validation':{closes:true},
+  'draft-postgres-password-prompt':{closes:true,code:'POSTGRES_PASSWORD_PROMPT_REQUIRED'},
+  'draft-postgres-no-deactivation':{deactivated:false},
+  'draft-postgres-edit-unavailable':{code:'POSTGRES_EDIT_UNAVAILABLE'},
+  'draft-postgres-unconfirmed':{code:'POSTGRES_UNCONFIRMED'},
+  'draft-postgres-incomplete-cleanup':{cleanupComplete:false},
+  'draft-postgres-ambiguous':{status:'AMBIGUOUS'},
+};
+for(const scenario of ['draft-clean','draft-navigated','draft-navigated-ordinary','draft-nav-exit','draft-nav-exit-foreign','draft-navigated-foreign','draft-nav-refused','draft-nav-refused-effect','draft-nav-refused-foreign','draft-nav-refused-dirty','draft-dirty','draft-edited','draft-busy','draft-unsettled','draft-not-owned','draft-persisted','draft-cancelled-unverified','draft-cancelled-not-owned','draft-cancelled-no-tab','draft-cancelled-persisted',
+  ...Object.keys(postgresDraftFailures)])
  test('normal shutdown of an unsaved draft without Save: '+scenario,async t=>{
   const directory=await mkdtemp(join(tmpdir(),'cleanup-draft-'));
   const resources=await createBundledSkillFixture(t),catalog=await createActionCatalogFixture(target);
@@ -1596,6 +1645,23 @@ for(const scenario of ['draft-clean','draft-navigated','draft-navigated-ordinary
     const state=session.metadata.workspacePreparation.state;
     state.package_ref={path:null,persisted:scenario==='draft-persisted'};
     if(scenario==='draft-edited')await deletePreparedNode(client,session,f.failureMessages);
+    const postgresFailure=postgresDraftFailures[scenario];
+    if(postgresFailure){
+      const {status='FAILED',code='POSTGRES_VALIDATION_FAILED',deactivated=true,cleanupComplete=true}=postgresFailure;
+      const action_key='connection.postgres';
+      const recordPostgres=(operation_id,outcome)=>f.recordAction({
+        phase:'studio_op_completed',action_key,operation_id,checkpoint:{documentId:state.document_id},
+        outcome:{action_key,operation_id,effect_possible:true,...outcome},
+      });
+      await recordPostgres('connect-postgres',{status:'SUCCEEDED',cleanup_complete:true,output:{active:true}});
+      await recordPostgres('update-postgres',{
+        status,cleanup_complete:cleanupComplete,error:{code},
+        output:{
+          ...(code==='POSTGRES_VALIDATION_FAILED'?{invalid_fields:['connection_string']}:{}),
+          ...(deactivated?{deactivated_for_edit:true}:{}),
+        },
+      });
+    }
     if(scenario.startsWith('draft-navigated')){
       session.metadata.workspacePreparation.identity=JSON.stringify({operation_id:'navigation',intent:'existing_workflow',workflow_ref:state.workflow_ref,
         ...(scenario==='draft-navigated-ordinary'?{}:{graph_navigation:{direction:'leave'}})});
@@ -1630,6 +1696,22 @@ for(const scenario of ['draft-clean','draft-navigated','draft-navigated-ordinary
     f.busy=scenario==='draft-busy';f.unsettled=scenario==='draft-unsettled';
     const result=await bridge.close();
     assert.equal(result.browser_transport_closed,true);assert.equal(f.saves,0);
+    if(postgresFailure){
+      const cleanup=result.package_cleanup;
+      if(postgresFailure.closes){
+        assert.equal(cleanup.status,'SUCCEEDED',cleanup.reason);
+        assert.equal(cleanup.policy,'unsaved_draft');
+        assert.equal(cleanup.package_closed,true);
+        assert.equal(cleanup.logged_out,true);
+        assert.equal(f.cleanupOptions.cliDiscard,'unsaved_mutations');
+        assert.equal(cleanup.unsaved_mutations_discarded,true);
+      }else{
+        assert.equal(cleanup.status,'BLOCKED');
+        assert.equal(cleanup.reason,'AMBIGUOUS_OPERATION');
+        assert.equal(f.events.includes('package-cleanup'),false);
+      }
+      return;
+    }
     const closed=['draft-clean','draft-navigated','draft-nav-refused','draft-nav-exit','draft-dirty','draft-edited','draft-nav-refused-dirty'].includes(scenario);
     assert.equal(result.package_cleanup.status,closed?'SUCCEEDED':'BLOCKED');
     assert.equal(f.events.includes('package-cleanup'),closed);

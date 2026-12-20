@@ -47,6 +47,12 @@ const packageMutationActions = new Set([
   'node.delete','ui.act',
 ]);
 
+function isVerifiedPostgresFailure(actionKey, outcome) {
+  return actionKey==='connection.postgres'&&outcome.status==='FAILED'
+    &&outcome.output?.deactivated_for_edit===true
+    &&['POSTGRES_VALIDATION_FAILED','POSTGRES_PASSWORD_PROMPT_REQUIRED'].includes(outcome.error?.code);
+}
+
 function packageMutationReceipt(event) {
   if(event.phase==='node_target_checkpoint'){
     const graph=event.target_state;
@@ -59,8 +65,10 @@ function packageMutationReceipt(event) {
       || (['node_finish','finish','materialization_start'].includes(receipt.phase)
         &&receipt.value?.execution_id&&receipt.value?.execution_started!==false)))
     return receipt.receipt_id;
-  if(!outcome||outcome.operation_id!==event.operation_id||outcome.status!=='SUCCEEDED'
+  if(!outcome||outcome.operation_id!==event.operation_id
     ||outcome.effect_possible!==true||outcome.cleanup_complete!==true)return;
+  if(isVerifiedPostgresFailure(event.action_key,outcome))return outcome.operation_id;
+  if(outcome.status!=='SUCCEEDED')return;
   if(packageMutationActions.has(event.action_key))return outcome.operation_id;
   if(event.action_key==='node.apply'&&parameters?.finish&&parameters.finish!=='close'
     &&(parameters.mode!==NODE_READ_MODE||parameters.finish==='execute'))return outcome.operation_id;
@@ -361,7 +369,7 @@ export async function createBridge(config, session, { browserTransport: managedB
       const verifiedMissingShareTarget=event.action_key==='package.open_url'&&outcome.status==='FAILED'
         &&outcome.error?.code==='SHARE_TARGET_NOT_FOUND';
       const confirmed=outcome.cleanup_complete===true&&(outcome.status==='SUCCEEDED'||outcome.effect_possible===false
-        ||verifiedNodeFailure||verifiedMissingShareTarget);
+        ||verifiedNodeFailure||verifiedMissingShareTarget||isVerifiedPostgresFailure(event.action_key,outcome));
       if(unknown||outcome.effect_possible===true&&!confirmed){
         if(!uncertainOperations.has(operationId))
           uncertainOperations.set(operationId,{documentId,sequence:packageSequence++});
