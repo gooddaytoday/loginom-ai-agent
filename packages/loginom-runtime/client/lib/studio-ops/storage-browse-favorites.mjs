@@ -7,9 +7,9 @@ export function readStorageFavorites(ui, prefix, allowed, retained, surfaceOnly 
   const view = native(list);
   const store = view?.getStore?.();
   if (surfaceOnly) {
-    return view?.$className === 'Ext.view.Table' && store
-      && typeof view.getNode === 'function' && typeof view.getRecord === 'function'
-      ? {root, list, view, store} : null;
+    const ready = view?.$className === 'Ext.view.Table' && store
+      && typeof view.getNode === 'function' && typeof view.getRecord === 'function';
+    return ready ? {root, list, view, store} : {root};
   }
   let mode = retained?.mode;
   if (retained) {
@@ -29,10 +29,16 @@ export function readStorageFavorites(ui, prefix, allowed, retained, surfaceOnly 
 
   const byPath = new Map();
   const ids = new Set();
+  const foreign = [];
   for (const record of records.items) {
-    const {id, Title: name, Description: path, Data, IconCls} = record.data ?? {};
+    const {id, Title: name, Description: path, Data, IconCls, Deletable} = record.data ?? {};
+    const qtip = Data?.data?.qtip;
+    if (![path, qtip].some(value => typeof value === 'string' && allowed(value.replace(/\/$/, '')))) {
+      foreign.push(JSON.stringify([id, name, path, qtip, IconCls, Deletable]));
+      continue;
+    }
     need((typeof id === 'string' || Number.isSafeInteger(id)) && !ids.has(id)
-      && typeof path === 'string' && path.length <= 1024 && path.startsWith('/') && path === Data?.data?.qtip,
+      && typeof path === 'string' && path.length <= 1024 && path.startsWith('/') && path === qtip,
     'Bookmark identity or exact path is unverified');
     const folder = path.endsWith('/');
     const normalized = folder ? path.slice(0, -1) : path;
@@ -45,13 +51,12 @@ export function readStorageFavorites(ui, prefix, allowed, retained, surfaceOnly 
         && node.getAttribute('data-recordid') === String(record.internalId),
       'A visible bookmark differs from its record');
     }
-    const scoped = allowed(normalized);
     ids.add(id);
-    byPath.set(normalized, {id, record, node, scoped, normalized, entry: {name, path, kind: folder ? 'folder' : 'file'}});
+    byPath.set(normalized, {id, record, node, normalized, entry: {name, path, kind: folder ? 'folder' : 'file'}});
   }
 
-  return {root, tid, list, view, store, byPath, mode,
-    entries: [...byPath.values()].filter(row => row.scoped).map(row => row.entry)};
+  return {root, tid, list, view, store, byPath, mode, foreign: JSON.stringify(foreign.sort()),
+    entries: [...byPath.values()].map(row => row.entry)};
 }
 
 export function storageFavoritesCommand(ui, before, request, task, readFavorites) {
@@ -79,19 +84,19 @@ export function storageFavoritesCommand(ui, before, request, task, readFavorites
   const preservesTabs = state => before.tabs.every(tab => tab.isConnected) && state.prepared.tab === before.prepared.tab;
 
   const sameRoster = (current, baseline, except = null, sizeDelta = 0) => current && baseline
-    && current.byPath.size === baseline.byPath.size + sizeDelta
+    && current.foreign === baseline.foreign && current.byPath.size === baseline.byPath.size + sizeDelta
     && [...baseline.byPath].every(([path, row]) => {
       const retained = current.byPath.get(path);
       return path === except ? !retained : retained?.id === row.id && retained.entry.path === row.entry.path;
     });
   const clickMenu = (target, validate, findItem) => {
     const point = ui.hitPoint(target);
-    need(point && validate() && !ui.classifyOverlays().hasBlockingOverlay, 'The context target changed');
+    need(point && validate() && !ui.filesOverlays(before.formEl).hasBlockingOverlay, 'The context target changed');
     target.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true, button: 2,
       clientX: point.x, clientY: point.y}));
     const menu = one(exact('mn'));
     const component = native(menu);
-    const overlays = ui.classifyOverlays();
+    const overlays = ui.filesOverlays(before.formEl);
     need(component?.$className === 'Ext.menu.Menu' && overlays.menus.length === 1 && overlays.menus[0] === menu
       && !overlays.dialogs.length && !overlays.blockingMasks.length, 'The context menu is unverified');
     try {
@@ -111,7 +116,7 @@ export function storageFavoritesCommand(ui, before, request, task, readFavorites
     const favorites = before.favorites;
     const target = clear ? null : favorites?.byPath.get(request.path.replace(/\/$/, ''));
     const element = clear ? favorites?.list : target?.node;
-    need(ui.hitPoint(element) && (clear || target?.scoped && target.entry.path === request.path
+    need(ui.hitPoint(element) && (clear || target?.entry.path === request.path
       && (go && !remove || target.record.data.Deletable === true)),
     'The exact removable bookmark is not mounted');
     const destination = go ? request.path.slice(0, request.path.lastIndexOf('/')) : null;
@@ -142,7 +147,7 @@ export function storageFavoritesCommand(ui, before, request, task, readFavorites
         if (answered) return null;
         const heading = one(exact('msgbox;p.h;p.t'), 'MessageBox title');
         const box = heading?.closest('.x-window,.x-message-box,[role="dialog"],[role="alertdialog"]');
-        const overlays = ui.classifyOverlays();
+        const overlays = ui.filesOverlays(before.formEl);
         if (!box || overlays.dialogs.length !== 1 || overlays.dialogs[0] !== box
           || box.matches('.bg-notify-msg-color-error')) return null;
         const component = native(box);
@@ -232,11 +237,9 @@ export function storageFavoritesCommand(ui, before, request, task, readFavorites
         && sameRoster(readFavorites(ui, before.prefix, before.allowed, previous.view), baseline);
     };
     clickMenu(target.cell, validSelection, menu => control(menu, 'mn;btnAddToFavorites', 'Добавить в избранное'));
-    need(fileScope() && !ui.classifyOverlays().hasBlockingOverlay, 'The Files context changed after adding the bookmark');
+    need(fileScope() && !ui.filesOverlays(before.formEl).hasBlockingOverlay, 'The Files context changed after adding the bookmark');
   };
   let opened = false;
-  let openedCard;
-  let openedTab;
   let boundSurface;
   let expanded = false;
   const open = target => {
@@ -248,10 +251,6 @@ export function storageFavoritesCommand(ui, before, request, task, readFavorites
     }
     opened = true;
     target.click();
-    if (!add) {
-      openedCard = before.workspace.getActiveTab();
-      openedTab = openedCard?.tab?.el?.dom;
-    }
   };
   const expand = target => {
     expanded = true;
@@ -265,36 +264,37 @@ export function storageFavoritesCommand(ui, before, request, task, readFavorites
       if (control) expand(control);
     }
   };
-  const matchesGesture = state => opened && state.card === openedCard && state.tab === openedTab && preservesTabs(state);
-  let openedView;
+  const matchesGesture = state => {
+    if (!opened || !preservesTabs(state) || !state.tab.isConnected) return false;
+    const added = state.tabs.filter(tab => !before.tabs.includes(tab));
+    return state.tab === before.tab
+      ? !!before.form && state.card === before.card && added.length === 0
+      : added.length === 1 && added[0] === state.tab;
+  };
   return {
     perform() {
       if (navigator) navigator.click();
       else visitTree();
     },
     advance(state) {
-      if (opened) {
-        if (add) openedView ??= state.favorites?.view;
-        return;
-      }
+      if (opened) return;
       need(state.card === before.card && state.controller === before.controller && state.form === before.form
         && state.directory === before.directory && preservesTabs(state), 'The source tab changed while opening Favorites');
       visitTree();
     },
     recoveryTarget(state) {
-      if (add || !matchesGesture(state)) return false;
+      if (!matchesGesture(state)) return false;
       const surface = state.favorites ?? state.favoritesSurface;
-      if (!surface || surface.view.$className !== 'Ext.view.Table') return false;
+      if (surface?.view?.$className !== 'Ext.view.Table') return false;
       boundSurface = surface;
       return true;
     },
     verified(state) {
       const current = state.favorites;
-      if (!opened || !current || !preservesTabs(state)) return false;
-      if (!add) return matchesGesture(state) && !!boundSurface
-        && current.root === boundSurface.root && current.list === boundSurface.list
-        && current.view === boundSurface.view && current.store === boundSurface.store;
-      return (!openedView || current.view === openedView) && sameRoster(current, baseline, null, duplicate ? 0 : 1)
+      if (!matchesGesture(state) || !current || !boundSurface
+        || current.root !== boundSurface.root || current.list !== boundSurface.list
+        || current.view !== boundSurface.view || current.store !== boundSurface.store) return false;
+      return !add || sameRoster(current, baseline, null, duplicate ? 0 : 1)
         && current.byPath.get(normalized)?.entry.path === request.path;
     },
     ...(add ? {details: {bookmark_result: duplicate ? 'already_present' : 'added'}} : {}),

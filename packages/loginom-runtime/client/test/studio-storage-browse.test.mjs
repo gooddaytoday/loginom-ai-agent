@@ -108,6 +108,31 @@ function storageFixture(assignedDirectories = {inputs: directory, packages: '/te
     loseReply: () => { loseReply = true; }};
 }
 
+test('ignores inactive and Files header masks while preserving real blockers', async () => {
+  const f = storageFixture();
+  const header = f.addElement(f.formEl, 'div', {className: 'x-column-header'});
+  f.addElement(header, 'div', {className: 'x-mask x-border-box'});
+  const hidden = f.addElement(f.document.body, 'div', {className: 'x-hidden-offsets'});
+  f.addElement(hidden, 'div', {className: 'bg-mask-slow'});
+  f.addElement(hidden, 'div', {className: 'x-mask-msg'});
+  const ready = await f.run('inspect');
+  assert.equal(ready.status, 'SUCCEEDED', JSON.stringify(ready));
+
+  for (const [parent, className, text] of [
+    [header, 'x-mask-msg', ''],
+    [header, 'x-mask bg-mask-message', ''],
+    [header, 'x-mask bg-mask-slow', ''],
+    [header, 'x-mask', 'Loading'],
+    [f.formEl, 'x-mask', ''],
+    [f.document.body, 'bg-mask-slow', ''],
+  ]) {
+    const blocker = f.addElement(parent, 'div', {className, text});
+    const result = await f.run('inspect');
+    assert.equal(result.status, 'NOT_APPLIED', className);
+    blocker.remove();
+  }
+});
+
 test('reads full FileStore metadata when only one row is rendered', async () => {
   const f = storageFixture();
   const result = await f.run('inspect');
@@ -205,18 +230,19 @@ test('extends one selection with Ctrl-click, marks both rows and moves focus', a
     [['Sub', true, true], [name, true, false]]);
 });
 
-test('enters only the exact child folder and verifies the new address in the same tab', async () => {
+for (const folderName of ['Sub', 'Отчёты #2']) test('enters only the exact child folder: ' + folderName, async () => {
   const f = storageFixture();
+  const target = directory + '/' + folderName;
+  Object.assign(f.folder.data, {FileName: folderName, FilePath: target + '/'});
   const child = f.render(f.folder);
-  const target = directory + '/Sub';
   let opens = 0;
   f.globals.MouseEvent = class { constructor(type) { this.type = type; } };
   child.dispatchEvent = event => {
     assert.equal(event.type, 'dblclick');
     opens++;
     f.sender.CurrentDirectory = target + '/';
-    const button = f.addElement(f.bar, 'button', {tid: prefix + ';cnrNaviMode;b.s_Сервер>Файлы>test-user>inputs>Sub'});
-    f.addElement(button, 'span', {text: 'Sub', className: 'x-btn-inner-default-toolbar-small'});
+    const button = f.addElement(f.bar, 'button', {tid: prefix + ';cnrNaviMode;b.s_Сервер>Файлы>test-user>inputs>' + folderName});
+    f.addElement(button, 'span', {text: folderName, className: 'x-btn-inner-default-toolbar-small'});
     f.store.loadCount++;
     for (const collection of [f.store.getData(), f.store.getData().getSource()]) {
       collection.items.splice(0, collection.items.length, f.parent);
@@ -228,6 +254,7 @@ test('enters only the exact child folder and verifies the new address in the sam
   };
   const denied = await f.run('navigate', {destination: f.item.data.FilePath});
   assert.equal(denied.status, 'NOT_APPLIED');
+  await assert.rejects(() => f.run('navigate', {destination: '/common/' + folderName}), /outside the assigned/);
   const result = await f.run('navigate', {destination: target});
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
   assert.equal(result.output.directory, target);
@@ -344,11 +371,12 @@ test('recovers a late Files open from its destination observation without clicki
   assert.equal(f.runtime.hasUnsettledWork(), false);
 });
 
-test('does not confirm a Files tab that appears after the open gesture returned', async () => {
+test('recovers the Files tab mounted after the open gesture returned', async () => {
   const f = storageFixture();
   const {open, button} = setupFilesOpen(f);
   const showFiles = button.click;
   let clicks = 0;
+  f.store.isLoading = () => true;
   button.click = () => {
     clicks++;
     f.page.waitForTimeout = () => {
@@ -358,9 +386,29 @@ test('does not confirm a Files tab that appears after the open gesture returned'
   };
   const result = await open();
   const recover = await observeRecovery(f, result, tabTid);
-  await assert.rejects(() => recover('unbound-open'), /Observe the original module tab/);
-  assert.equal(f.runtime.hasUnsettledWork(), true);
+  f.store.isLoading = () => false;
+  const recovered = await recover('recover-delayed-open');
+  assert.equal(recovered.status, 'SUCCEEDED');
+  assert.equal(recovered.operation_id, result.operation_id);
+  assert.equal(recovered.output.tab_tid, tabTid);
+  assert.equal(f.runtime.hasUnsettledWork(), false);
   assert.equal(clicks, 1);
+});
+
+test('does not bind an open gesture to one of multiple new tabs', async () => {
+  const f = storageFixture();
+  const {open, button, clicks} = setupFilesOpen(f);
+  const showFiles = button.click;
+  button.click = () => {
+    showFiles();
+    f.addElement(f.document.body, 'div', {tid: workspaceTabs + '-3'});
+  };
+  f.page.waitForTimeout = () => { throw Error('Fixture polling window ended'); };
+  const result = await open();
+  assert.equal(result.output.recovery_tab, undefined);
+  const recover = await observeRecovery(f, result, tabTid);
+  await assert.rejects(() => recover('ambiguous-tab'), /Observe the original module tab/);
+  assert.equal(clicks(), 1);
 });
 
 test('a Studio operation without a recovery predicate still requires the source tab and prefix', async () => {
@@ -435,6 +483,23 @@ test('prefix searches case-insensitively and reset preserves the current focus',
   assert.equal(reset.status, 'SUCCEEDED');
   assert.equal(reset.output.entries.find(entry => entry.focused).name, name);
   assert.equal(reset.effect_possible, false);
+  assert.equal(clicks, 1);
+});
+
+test('searching the focused row clears other Checked marks through native selection', async () => {
+  const f = storageFixture();
+  f.selection.push(f.item);
+  f.position.record = f.item;
+  f.folder.data.Checked = true;
+  let clicks = 0;
+  f.grid.children[0].children[0].click = () => {
+    clicks++;
+    f.folder.data.Checked = false;
+  };
+  const result = await f.run('search', {query: 'данные'});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(result.output.matches, [f.item.data.FilePath]);
+  assert.equal(result.output.entries.some(entry => entry.checked), false);
   assert.equal(clicks, 1);
 });
 
@@ -601,6 +666,7 @@ test('reads exact scoped bookmark paths and distinguishes equal titles', async (
   const f = storageFixture();
   const paths = [directory + '/Same.txt', directory + '/Sub/Same.txt', directory + '/Sub/', '/common/Same.txt'];
   const favorites = mountFavorites(f, paths);
+  Object.assign(favorites.records.at(-1).data, {Description: 'System bookmark', Title: 'System'});
   const result = await f.run('favorites', {directory: undefined});
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
   assert.deepEqual(result.output.favorites, {
@@ -627,8 +693,25 @@ test('opens Favorites through the exact Files tree entry when the shell entry is
   const global = f.addElement(f.document.body, 'span', {tid: 'MF' + key, text: 'Избранное'});
   const local = f.addElement(f.document.body, 'span', {tid: prefix + ';FileStorageForm' + key, text: 'Избранное'});
   global.click = () => assert.fail('The shell entry must not shadow the Files tree');
-  local.click = favorites.activate;
-  const result = await f.run('favorites_open');
+  let clicks = 0;
+  let mask;
+  local.click = () => {
+    clicks++;
+    f.page.waitForTimeout = () => {
+      favorites.activate();
+      favorites.list.remove();
+      f.page.waitForTimeout = () => {
+        favorites.root.appendChild(favorites.list);
+        mask = holdTransition(f);
+      };
+    };
+  };
+  const lost = await f.run('favorites_open');
+  const recover = await observeRecovery(f, lost, tabTid);
+  mask.remove();
+  const result = await recover('recover-same-tab-favorites');
+  assert.equal(result.operation_id, lost.operation_id);
+  assert.equal(clicks, 1);
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
   assert.equal(result.output.directory, null);
   assert.equal(result.output.favorites.entries[0].path, directory + '/Same.txt');
@@ -649,6 +732,11 @@ for (const mode of ['ready', 'bound but masked', 'unbound before expiry']) test(
     favorites.root.style.display = tab === f.tab ? 'none' : '';
   };
   activate(f.card, f.tab);
+  activeTab.remove();
+  const showFavorites = () => {
+    f.document.body.appendChild(activeTab);
+    activate(active, activeTab);
+  };
   f.tab.click = () => activate(f.card, f.tab);
   const toolbar = f.addElement(f.document.body, 'div', {tid: 'MF;cntMain;tlbMainToolbar'});
   const navigator = f.addElement(toolbar, 'button', {tid: 'MF;cntMain;tlbMainToolbar;btnNavigator', ext: {}});
@@ -670,8 +758,10 @@ for (const mode of ['ready', 'bound but masked', 'unbound before expiry']) test(
       });
       favorite.click = () => {
         favoritesClicks++;
-        if (mode !== 'unbound before expiry') activate(active, activeTab);
-        if (mode !== 'ready') {
+        if (mode === 'ready') {
+          f.page.waitForTimeout = () => showFavorites();
+        } else {
+          if (mode === 'bound but masked') showFavorites();
           mask = holdTransition(f);
           const expire = f.page.waitForTimeout;
           f.page.waitForTimeout = () => { f.page.waitForTimeout = expire; };
@@ -681,7 +771,7 @@ for (const mode of ['ready', 'bound but masked', 'unbound before expiry']) test(
   };
   let opened = await f.run('favorites_open', {directory: undefined, tab_tid: scenarioTid});
   if (mode === 'unbound before expiry') {
-    activate(active, activeTab);
+    showFavorites();
     mask.remove();
     const recover = await observeRecovery(f, opened, tabTid);
     await assert.rejects(() => recover('unbound-favorites'), /Observe the original module tab/);
@@ -1161,13 +1251,18 @@ test('an acknowledged but unverified bookmark add recovers only after its origin
   const tree = f.addElement(f.formEl, 'span', {
     tid: filesTid + ';MapTreeForm;colNavigation_Сервер>Файлы>Избранное;TreeText', text: 'Избранное',
   });
-  tree.click = () => { opens++; favorites.activate(); };
+  tree.click = () => {
+    opens++;
+    f.page.waitForTimeout = () => {
+      favorites.activate();
+      f.page.waitForTimeout = () => { throw Error('Fixture polling window ended'); };
+    };
+  };
   const cell = f.grid.children[0].children[0];
   cell.rect = {x: 400, y: 80, width: 120, height: 28};
   cell.click = () => f.selection.splice(0, f.selection.length, f.item);
   let adds = 0;
   favoriteMenu(f, cell, 'btnAddToFavorites', 'Добавить в избранное', () => { adds++; });
-  f.page.waitForTimeout = () => { throw Error('Fixture polling window ended'); };
 
   const result = await f.run('favorite_add', {path});
   assert.equal(result.status, 'AMBIGUOUS');
@@ -1176,6 +1271,7 @@ test('an acknowledged but unverified bookmark add recovers only after its origin
   assert.equal(result.cleanup_complete, false);
   assert.equal(adds, 1);
   assert.equal(opens, 1);
+  assert.deepEqual(result.output.recovery_tab, {tab_tid: tabTid, prefix});
   await assert.rejects(() => f.run('favorites', {directory: undefined}), /pending Dock operation/);
 
   const id = result.operation_id;
@@ -1358,6 +1454,32 @@ for (const mode of ['ready', 'bound but masked', 'appears after expiry']) test(
   assert.equal(clicks, 1);
 });
 
+test('navigates to the Files root past the leading icon-only Server breadcrumb', async () => {
+  const f = storageFixture();
+  const [files, ...folders] = f.bar.children;
+  const server = f.addElement(f.bar, 'button', {tid: prefix + ';cnrNaviMode;b.s_Сервер', ext: {}});
+  for (const crumb of [files, ...folders]) f.bar.appendChild(crumb);
+  let filesClicks = 0;
+  let serverClicks = 0;
+  server.click = () => { serverClicks++; };
+  files.click = () => {
+    filesClicks++;
+    f.sender.CurrentDirectory = '/';
+    for (const crumb of folders) crumb.remove();
+    for (const collection of [f.store.getData(), f.store.getData().getSource()]) collection.items.length = 0;
+    f.store.getCount = () => 0;
+    f.store.getTotalCount = () => 0;
+    f.grid.children[0].style.display = 'none';
+    f.store.loadCount++;
+  };
+  f.page.waitForTimeout = () => { throw Error('Files did not navigate to root'); };
+  const result = await f.run('navigate', {destination: '/'});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.directory, '/');
+  assert.equal(filesClicks, 1);
+  assert.equal(serverClicks, 0);
+});
+
 test('can enter an assigned nested root directly without entering its unassigned parent', async () => {
   const f = storageFixture();
   const oldCrumbs = f.bar.children.slice(1);
@@ -1427,7 +1549,7 @@ test('observes the file menu and closes only that menu without invoking its defa
   assert.equal(result.cleanup_complete, true);
 });
 
-test('hides a visible column via its native Columns submenu and keeps the model intact', async () => {
+test('hides a visible column via its lazily mounted Columns submenu and keeps the model intact', async () => {
   const f = storageFixture();
   const header = f.addElement(f.formEl, 'div', {tid: filesTid + ';colName', ext: {}});
   const hidden = f.addElement(f.formEl, 'div', {tid: filesTid + ';colFileType', ext: {}});
@@ -1438,7 +1560,17 @@ test('hides a visible column via its native Columns submenu and keeps the model 
     ext: {$className: 'Ext.menu.Menu', showBy() { sub.style.display = ''; }}});
   const childMenu = f.components.get(sub.id);
   const parentMenu = f.components.get(menu.id);
-  f.addElement(menu, 'button', {tid: menuTid + ';columnItem', ext: {menu: childMenu}});
+  const launcher = f.addElement(menu, 'button', {tid: menuTid + ';columnItem', ext: {menu: childMenu}});
+  childMenu.el = undefined;
+  sub.remove();
+  childMenu.showBy = target => {
+    assert.equal(target, launcher);
+    f.document.body.appendChild(sub);
+    childMenu.el = {dom: sub};
+    sub.style.display = '';
+  };
+  let subHides = 0;
+  childMenu.hide = () => { subHides++; sub.style.display = 'none'; };
   const item = f.addElement(sub, 'div', {tid: menuTid + ';columnItem;mn;mn.ch-2', className: 'x-menu-item-checked',
     ext: {$className: 'Ext.menu.CheckItem', checked: true, setChecked(checked) {
       this.checked = checked;
@@ -1460,17 +1592,31 @@ test('hides a visible column via its native Columns submenu and keeps the model 
   assert.equal(f.components.get(item.id).checked, false);
   assert.equal(result.output.entry_count, 3);
   assert.equal(shown, 1);
+  assert.equal(subHides, 1);
+  assert.equal(menu.style.display, 'none');
 });
 
-test('reads Share fields from the active directory and closes only its popup', async () => {
-  const f = storageFixture();
+for (const [folderName, wrongFragment] of [
+  ['inputs', 'common/inputs'],
+  ['Отчёты #2', 'analyst/Отчёты #3'],
+  ['Отчёты #2', './%2e%2e/common/Отчёты #2'],
+]) test('reads Share links only for the active directory, rejecting ' + wrongFragment, async () => {
+  const scope = '/analyst';
+  const location = scope + '/' + folderName;
+  const f = storageFixture({inputs: scope, packages: '/test-user/packages', exports: '/test-user/exports'});
+  f.sender.CurrentDirectory = location + '/';
+  f.bar.children[1].children[0].textContent = 'analyst';
+  f.bar.children[2].children[0].textContent = folderName;
+  f.parent.data.FilePath = scope + '/';
+  f.folder.data.FilePath = location + '/Sub/';
+  f.item.data.FilePath = location + '/' + name;
   f.globals.URL = URL;
   const nav = f.addElement(f.document.body, 'div', {tid: prefix + ';NavigationBar'});
   const tid = prefix + ';NavigationBar;share';
   const button = f.addElement(nav, 'button', {tid, ext: {}});
   const base = f.workspaceContext.studioWorkspace.loginomUrl;
-  const absolute = base + '#files/test-user/inputs';
-  const relative = base + '#files/./inputs';
+  let absolute = base + '#files/analyst/' + encodeURIComponent(folderName);
+  let relative = base + '#files/./' + folderName.replaceAll(' ', '%20');
   let closed = 0;
   button.click = () => {
     const menu = f.addElement(f.document.body, 'div', {tid: tid + ';mn', className: 'x-menu',
@@ -1478,10 +1624,15 @@ test('reads Share fields from the active directory and closes only its popup', a
     f.addElement(menu, 'input', {tid: tid + ';mn;ShareForm;txtAbsoluteUrl', ext: {getValue: () => absolute}});
     f.addElement(menu, 'input', {tid: tid + ';mn;ShareForm;txtRelativeUrl', ext: {getValue: () => relative}});
   };
-  const result = await f.run('share');
+  const result = await f.run('share', {directory: location});
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
   assert.deepEqual(result.output.share, {absolute, relative});
-  assert.equal(closed, 1);
+  if (wrongFragment.startsWith('./')) relative = base + '#files/' + wrongFragment;
+  else absolute = base + '#files/' + wrongFragment;
+  const refused = await f.run('share', {directory: location});
+  assert.equal(refused.status, 'AMBIGUOUS');
+  assert.equal(refused.output.share, undefined);
+  assert.equal(closed, 2);
 });
 
 test('refuses refresh before its gesture when model, address, binding or overlays are unverified', async () => {
@@ -1507,7 +1658,7 @@ test('refuses refresh before its gesture when model, address, binding or overlay
   await assert.rejects(() => f.run('inspect', {directory: '/common'}), /outside the assigned/);
 });
 
-test('opens the exact scheduler form and submits only its Cancel control', async () => {
+for (const service of ['job', 'publish']) test('waits for the service form and its cancellation: ' + service, async () => {
   const f = storageFixture();
   const packages = '/test-user/packages';
   f.sender.CurrentDirectory = packages + '/';
@@ -1521,24 +1672,42 @@ test('opens the exact scheduler form and submits only its Cancel control', async
   cell.textContent = 'sale.lgp';
   f.globals.MouseEvent = class { constructor(type) { this.type = type; } };
   let cancels = 0;
+  let opens = 0;
+  const publish = service === 'publish';
   cell.dispatchEvent = () => {
     const menu = f.addElement(f.document.body, 'div', {tid: 'mn', className: 'x-menu',
       ext: {$className: 'Ext.menu.Menu', hide() { menu.remove(); }}});
-    const add = f.addElement(menu, 'button', {tid: 'mn;btnAddSchedulerJob', ext: {}});
+    const add = f.addElement(menu, 'button', {tid: publish ? 'mn;btnPublish' : 'mn;btnAddSchedulerJob', ext: {}});
     add.click = () => {
+      opens++;
       menu.remove();
-      const dialog = f.addElement(f.document.body, 'div', {className: 'x-window', ext: {modal: true}});
-      f.addElement(dialog, 'input', {tid: 'MF;ModalWindow_JobEditor;JobEditor;cbxPackageFileName',
-        ext: {getRawValue: () => f.item.data.FilePath}});
-      const cancel = f.addElement(dialog, 'button', {tid: 'MF;ModalWindow_JobEditor;btnCancel', ext: {}});
-      cancel.click = () => { cancels++; dialog.remove(); };
+      f.page.waitForTimeout = () => {
+        const formTid = publish ? prefix + ';PublishedPackagesAddForm' : 'MF;ModalWindow_JobEditor';
+        const dialog = f.addElement(f.document.body, 'div', {tid: formTid, className: 'x-window', ext: {modal: true}});
+        const expire = () => { throw Error('Fixture polling window ended'); };
+        f.page.waitForTimeout = () => {
+          f.addElement(dialog, 'input', {tid: formTid + (publish ? ';cbxPackage' : ';JobEditor;cbxPackageFileName'),
+            ext: {getRawValue: () => f.item.data.FilePath, readOnly: publish}});
+          const cancel = f.addElement(dialog, 'button', {tid: formTid + (publish ? ';btnClose' : ';btnCancel'), ext: {}});
+          cancel.click = () => {
+            cancels++;
+            f.page.waitForTimeout = () => { dialog.remove(); f.page.waitForTimeout = expire; };
+          };
+          const submit = f.addElement(dialog, 'button', {tid: formTid + ';btnOK', ext: {}});
+          submit.click = () => assert.fail('The service form must never be submitted');
+          f.page.waitForTimeout = expire;
+        };
+      };
     };
   };
-  const result = await f.run('cancel_service', {directory: packages, name: 'sale.lgp', service: 'job'});
+  const result = await f.run('cancel_service', {directory: packages, name: 'sale.lgp', service});
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
-  assert.equal(result.output.service_cancelled, 'job');
+  assert.equal(result.output.service_cancelled, service);
   assert.equal(result.output.package_saved, false);
+  assert.equal(result.output.tab_tid, tabTid);
+  assert.equal(opens, 1);
   assert.equal(cancels, 1);
+  assert.equal(f.document.querySelectorAll('.x-window').length, 0);
 });
 
 function mountFilesTree(f, container, tid, names) {
@@ -1599,10 +1768,25 @@ test('row mark changes one Checked flag while movement follows ordered records',
   const f = storageFixture();
   const cell = f.render(f.folder);
   const mark = f.addElement(cell.parentElement, 'span', {className: 'x-grid-checkcolumn'});
-  mark.click = () => {
-    f.folder.data.Checked = true;
-    mark.classList.add('x-grid-checkcolumn-checked');
+  f.globals.window = {};
+  f.globals.MouseEvent = class { constructor(type, data) { Object.assign(this, {type}, data); } };
+  mark.rect = {x: 400, y: 80, width: 20, height: 24};
+  const gestures = [];
+  mark.click = () => {};
+  mark.dispatchEvent = event => {
+    gestures.push(event.type);
+    assert.equal(event.bubbles, true);
+    assert.equal(event.cancelable, true);
+    assert.equal(event.view, f.globals.window);
+    assert.equal(event.button, 0);
+    assert.equal(event.clientX, 410);
+    assert.equal(event.clientY, 92);
+    if (gestures.join(',') === 'mousedown,mouseup,click') {
+      f.folder.data.Checked = true;
+      mark.classList.add('x-grid-checkcolumn-checked');
+    }
   };
+  f.page.waitForTimeout = () => { throw Error('Fixture polling window ended'); };
   const marked = await f.run('check', {name: 'Sub', checked: true});
   assert.equal(marked.status, 'SUCCEEDED', JSON.stringify(marked));
   assert.deepEqual(marked.output.entries.filter(entry => entry.checked).map(entry => entry.name), ['Sub']);

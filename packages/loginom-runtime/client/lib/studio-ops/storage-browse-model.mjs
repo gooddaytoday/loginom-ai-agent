@@ -1,4 +1,4 @@
-export function storageBrowseModel(ui, task, readFavorites, expectedModal) {
+export function storageBrowseModel(ui, task, readFavorites, expectedModal, verify) {
   const {need, all, one, inside, exact, native, visible} = ui;
   const prep = globalThis.__loginomDockPreparationV1;
   const app = globalThis.bg?.app;
@@ -28,14 +28,16 @@ export function storageBrowseModel(ui, task, readFavorites, expectedModal) {
       /^MF;cntMain;cntWorkspace;Workspace;t\.br;tb(?:-\d+)?$/.test(el.getAttribute('data-tid'))).length === 1,
   'The active workspace tab is unverified');
 
-  const overlays = ui.classifyOverlays({prep, expectedModal});
-  need(overlays.foreignDialogs.length === 0 && overlays.menus.length === 0, 'Another Studio dialog or menu is open');
-  const busy = overlays.blockingMasks.length > 0 || all('.bg-mask-slow').length > 0;
   const prefix = 'MF;TF' + (match[1] ?? '');
   const filesTid = prefix + ';FileStorageForm';
   const form = controller?.FController;
   const formEl = form?.FView?.el?.dom;
   const sender = form?.FFileSenderManager;
+  const filesRoot = one(exact(filesTid));
+  const activeFilesEl = form?.constructor?.name === 'FileStorageForm' && filesRoot === formEl ? formEl : null;
+  const overlays = ui.filesOverlays(activeFilesEl, {prep, expectedModal});
+  need(overlays.foreignDialogs.length === 0 && overlays.menus.length === 0, 'Another Studio dialog or menu is open');
+  const busy = overlays.blockingMasks.length > 0;
   const tabs = all('[data-tid]').filter(el =>
     /^MF;cntMain;cntWorkspace;Workspace;t\.br;tb(?:-\d+)?$/.test(el.getAttribute('data-tid')));
   const scope = {tabs, prep, prepared, workspace, card, controller, tab, tabTid, prefix, filesTid, busy,
@@ -62,31 +64,39 @@ export function storageBrowseModel(ui, task, readFavorites, expectedModal) {
     Object.assign(scope, {packages, packageMatch: matches[0] ?? null, activePackage});
   }
 
-  if (busy && task.parameters.command === 'favorites_open') {
+  if (verify && ['favorites_open', 'favorite_add'].includes(task.parameters.command)) {
     const favoritesSurface = readFavorites(ui, prefix, allowed, null, true);
-    if (favoritesSurface && !one(exact(filesTid))) return {...scope, allowed, favoritesSurface};
+    if (favoritesSurface && !filesRoot) {
+      const {root, store} = favoritesSurface;
+      const controlsMounted = inside(root, prefix + ';FavoritesForm;btnTile')
+        && inside(root, prefix + ';FavoritesForm;btnTable');
+      if (busy || !controlsMounted || !store || store.isLoading?.() === true || store.isLoaded?.() === false)
+        return {...scope, allowed, favoritesSurface, busy: true};
+    }
   }
   if (!busy) {
     const favorites = readFavorites(ui, prefix, allowed);
     if (favorites) {
-      need(!one(exact(filesTid)), 'Files and Favorites are both visible in the active tab');
+      need(!filesRoot, 'Files and Favorites are both visible in the active tab');
       return {...scope, allowed, favorites};
     }
   }
 
   if (form?.constructor?.name !== 'FileStorageForm') return {...scope, allowed};
 
-  need(one(exact(filesTid)) === formEl && sender?.constructor?.name === 'FileSenderManager',
+  need(filesRoot === formEl && sender?.constructor?.name === 'FileSenderManager',
     'The Files form is unverified');
   if (busy) return {...scope, form, allowed};
   const bar = one(exact(prefix + ';NavigationBar;NavigationPanel'));
   const directory = normalize(sender.CurrentDirectory);
   const crumbs = bar ? all('[data-tid]', bar).filter(el =>
     el.getAttribute('data-tid').startsWith(prefix + ';cnrNaviMode;b.s_')) : [];
+  if (crumbs[0]?.getAttribute('data-tid') === prefix + ';cnrNaviMode;b.s_Сервер' && !ui.text(crumbs[0]))
+    crumbs.shift();
   const labels = crumbs.map(crumb =>
-    one(all('.x-btn-inner-default-toolbar-small', crumb), 'breadcrumb label')?.textContent.trim()).filter(Boolean);
+    one(all('.x-btn-inner-default-toolbar-small', crumb), 'breadcrumb label')?.textContent.trim() ?? '');
   need(labels[0] === 'Файлы'
-    && labels.slice(1).every(part => !/[\\/\x00-\x1f\x7f]/.test(part) && part !== '.' && part !== '..')
+    && labels.slice(1).every(part => part && !/[\\/\x00-\x1f\x7f]/.test(part) && part !== '.' && part !== '..')
     && '/' + labels.slice(1).join('/') === directory && (directory === '/' || allowed(directory)),
   'The Files address is unverified or outside the assigned directories');
 

@@ -126,7 +126,7 @@ export const storageBrowseOp = {
       if (parameters.command === 'favorite_remove' && typeof parameters.confirm !== 'boolean')
         throw Error('Choose whether to confirm or cancel bookmark removal');
     }
-    if (parameters.command === 'navigate') admitDirectory(parameters.destination);
+    if (parameters.command === 'navigate') admitNativeName(parameters.destination);
     if (parameters.command === 'cancel_service' && !['publish', 'job'].includes(parameters.service))
       throw Error('Choose an explicit service form to open and cancel');
     const packagePath = ['open_package', 'cancel_service'].includes(parameters.command)
@@ -146,8 +146,9 @@ export const storageBrowseOp = {
   browserCode: task => makeStudioBrowserCode(runStorageBrowse, task, ...browserArgs),
   verifyCode: task => makeStudioVerifyCode(runStorageBrowse, task, ...browserArgs),
   matchesRecoveryObservation(snapshot, _source, operation) {
-    if (!['open', 'return', 'open_package', 'favorites_open'].includes(operation.parameters.command)) return;
+    if (!['open', 'return', 'open_package', 'favorites_open', 'favorite_add'].includes(operation.parameters.command)) return;
     const target = operation.outcome?.output?.recovery_tab;
+    if (!target && operation.parameters.command === 'favorite_add') return;
     return !!target && snapshot.workflow_ref?.tab_tid === target.tab_tid && snapshot.workflow_ref.prefix === target.prefix;
   },
   validateReceipt(operation, outcome) {
@@ -192,6 +193,18 @@ export const storageBrowseOp = {
 
 async function runStorageBrowse(page, task, runtime, poll, _evaluate, model, readFavorites, favoritesCommand, command, menu, column, share, receipt) {
   function probe(ui, task, model, readFavorites, favoritesCommand, command, menu, column, share, verify) {
+    ui.filesOverlays = (formEl, options) => {
+      const overlays = ui.classifyOverlays(options);
+      const shown = el => !el.closest('.x-hidden-offsets');
+      const blockingMasks = [...new Set([...overlays.blockingMasks, ...ui.all('.bg-mask-message,.bg-mask-slow')])]
+        .filter(mask => shown(mask) && !(mask.matches('.x-mask:not(.x-mask-msg):not(.bg-mask-message):not(.bg-mask-slow)')
+          && !ui.text(mask) && formEl?.contains(mask) && mask.parentElement?.matches('.x-column-header')));
+      const dialogs = overlays.dialogs.filter(shown);
+      const foreignDialogs = overlays.foreignDialogs.filter(shown);
+      const menus = overlays.menus.filter(shown);
+      return {dialogs, foreignDialogs, menus, blockingMasks,
+        hasBlockingOverlay: !!(foreignDialogs.length || menus.length || blockingMasks.length)};
+    };
     const request = task.parameters;
     const changesTab = ['open', 'return', 'open_package', 'favorites_open', 'favorite_go', 'favorite_add'].includes(request.command);
     const output = (state, details = {}) => {
@@ -212,7 +225,7 @@ async function runStorageBrowse(page, task, runtime, poll, _evaluate, model, rea
       const prep = globalThis.__loginomDockPreparationV1;
       const attempt = verify ? prep?.storageBrowseAttempt ?? prep?.storageBrowseVerified : null;
       const expectedModal = attempt?.id === task.operationId ? attempt.plan.dialog?.() : null;
-      const current = model(ui, task, readFavorites, expectedModal);
+      const current = model(ui, task, readFavorites, expectedModal, verify);
       const context = {card: current.card, tab: current.tab, form: current.form, directory: current.directory};
       if (verify) {
         ui.need(attempt?.id === task.operationId && attempt.workspace === current.workspace
@@ -223,13 +236,13 @@ async function runStorageBrowse(page, task, runtime, poll, _evaluate, model, rea
         // Retain native objects from the original gesture. Recovery can only read this binding.
         if (!task.verifyOnly && !attempt.transition && attempt.plan.recoveryTarget?.(current))
           attempt.transition = transition;
-        if (task.verifyOnly && request.command === 'favorites_open' && attempt.plan.perform)
+        if (task.verifyOnly && ['favorites_open', 'favorite_add'].includes(request.command) && attempt.plan.perform)
           ui.need(attempt.transition, 'No Favorites surface was bound by the opening gesture');
         if (attempt.transition)
           ui.need(Object.keys(transition).every(key => transition[key] === attempt.transition[key]),
             'The bound transition target changed');
-        if (current.busy) return attempt.transition
-          ? {waitingFor: {tab_tid: current.tabTid, prefix: current.prefix}} : null;
+        const waiting = attempt.transition ? {waitingFor: {tab_tid: current.tabTid, prefix: current.prefix}} : null;
+        if (current.busy) return waiting;
         if (attempt.verified) {
           const prior = attempt.verified;
           ui.need(prior.card === current.card && prior.tab === current.tab && prior.form === current.form
@@ -241,7 +254,7 @@ async function runStorageBrowse(page, task, runtime, poll, _evaluate, model, rea
               'The Files form or address changed');
         }
         if (!task.verifyOnly && attempt.plan.advance?.(current, expectedModal)) return null;
-        if (expectedModal || (attempt.plan.perform && !attempt.plan.verified(current))) return null;
+        if (expectedModal || (attempt.plan.perform && !attempt.plan.verified(current))) return waiting;
         const result = output(current, attempt.plan.result?.(current) ?? attempt.plan.details);
         current.prep.storageBrowseVerified = {...attempt, verified: context};
         delete current.prep.storageBrowseAttempt;

@@ -9,7 +9,7 @@ export function storageBrowseCommand(ui, before, request, task) {
     return {
       perform: () => button.click(),
       verified: after => after.favorites?.root === favorites.root && after.favorites.mode === request.view
-        && after.favorites.byPath.size === favorites.byPath.size
+        && after.favorites.foreign === favorites.foreign && after.favorites.byPath.size === favorites.byPath.size
         && [...favorites.byPath].every(([path, row]) => {
           const retained = after.favorites.byPath.get(path);
           return retained?.id === row.id && retained.entry.path === row.entry.path;
@@ -22,18 +22,12 @@ export function storageBrowseCommand(ui, before, request, task) {
     const toolbar = ui.one(ui.exact(toolbarTid));
     const button = control(toolbar, toolbarTid + ';btnFilestorage');
     const sourceTab = before.tab;
-    let openedCard;
-    let openedTab;
-    const openedFiles = after => after.card === openedCard && after.tab === openedTab && !!after.form
-      && sourceTab.isConnected && after.prepared.tab.isConnected
+    const openedFiles = after => !!after.form && after.tab.isConnected
+      && after.prepared.tab.isConnected && before.tabs.every(tab => tab.isConnected)
       && after.tab !== sourceTab && !before.tabs.includes(after.tab)
-      && before.tabs.every(tab => tab.isConnected);
+      && after.tabs.filter(tab => !before.tabs.includes(tab)).length === 1;
     return {
-      perform() {
-        button.click();
-        openedCard = before.workspace.getActiveTab();
-        openedTab = openedCard?.tab?.el?.dom;
-      },
+      perform: () => button.click(),
       recoveryTarget: openedFiles,
       verified: after => openedFiles(after) && after.directory === '/',
     };
@@ -134,7 +128,7 @@ export function storageBrowseCommand(ui, before, request, task) {
         const picked = after.entries.filter(entry => entry.selected).map(entry => entry.path);
         const focused = after.entries.some(entry => entry.path === row.entry.path && entry.kind === row.entry.kind && entry.focused);
         return focused && (range ? picked.length === range.length && range.every(path => picked.includes(path))
-          : picked.length === 1 && picked[0] === row.entry.path && !after.entries.some(entry => entry.checked));
+          : picked.length === 1 && picked[0] === row.entry.path && !after.rows.some(({entry}) => entry.checked));
       },
     };
   };
@@ -164,7 +158,7 @@ export function storageBrowseCommand(ui, before, request, task) {
     if (!matches.length) return {details};
     const focused = rows.findIndex(row => row.entry.focused);
     const target = matches.find(row => rows.indexOf(row) >= focused) ?? matches[0];
-    if (target.entry.focused && target.entry.selected) return {details};
+    if (target.entry.focused && target.entry.selected && before.rows.every(({entry}) => !entry.checked)) return {details};
     if (target.cell) return select(target, details);
 
     const {view, grid} = before;
@@ -211,7 +205,13 @@ export function storageBrowseCommand(ui, before, request, task) {
     const expected = before.entries.filter(entry => entry === exactRow.entry ? request.checked : entry.checked)
       .map(entry => entry.path);
     return {
-      perform: () => icon.click(),
+      perform() {
+        const rect = icon.getBoundingClientRect();
+        const point = {clientX: rect.x + rect.width / 2, clientY: rect.y + rect.height / 2};
+        for (const type of ['mousedown', 'mouseup', 'click']) {
+          icon.dispatchEvent(new MouseEvent(type, {bubbles: true, cancelable: true, view: window, button: 0, ...point}));
+        }
+      },
       verified: after => {
         const checked = after.entries.filter(entry => entry.checked).map(entry => entry.path);
         return checked.length === expected.length && expected.every(path => checked.includes(path));
@@ -266,7 +266,7 @@ export function storageBrowseCommand(ui, before, request, task) {
       const checkEditor = () => need(input && ui.visible(input) && !input.disabled && !input.readOnly
         && ui.native(editor)?.isXType?.('combobox') && before.workspace.getActiveTab() === before.card
         && before.card.Controller === before.controller && before.controller.FController === before.form
-        && !ui.classifyOverlays().hasBlockingOverlay, 'The Files address input is unverified');
+        && !ui.filesOverlays(formEl).hasBlockingOverlay, 'The Files address input is unverified');
       checkEditor();
       const separator = String.fromCharCode(92);
       input.value = separator + 'Файлы' + destination.replaceAll('/', separator);

@@ -1,5 +1,5 @@
 export function storageBrowseMenu(ui, before, request, task) {
-  const {need, one, exact, inside, native, control, visible, classifyOverlays, text} = ui;
+  const {need, one, exact, inside, native, control, visible, filesOverlays, text} = ui;
   const row = before.rows.find(row => row.entry.name === request.name && before.entries.includes(row.entry));
   const selected = before.rows.filter(row => row.entry.selected);
   const target = request.name !== undefined ? row?.cell
@@ -22,13 +22,18 @@ export function storageBrowseMenu(ui, before, request, task) {
     'mniDownloadAsArchive', 'btnRename', 'btnDelete', 'btnExtract', 'btnCopyFullPath', 'btnAddToFavorites',
     'btnPublish', 'btnShowInPublished', 'btnAddSchedulerJob', 'btnPaste',
   ];
+  const publish = request.service === 'publish';
+  const formTid = publish ? before.prefix + ';PublishedPackagesAddForm' : 'MF;ModalWindow_JobEditor';
+  const fieldTid = formTid + (publish ? ';cbxPackage' : ';JobEditor;cbxPackageFileName');
+  const cancelTid = formTid + (publish ? ';btnClose' : ';btnCancel');
   let output;
+  let cancelledDialog;
   return {
     perform() {
       const rect = target.getBoundingClientRect();
       target.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true, button: 2,
         clientX: rect.x + rect.width / 2, clientY: rect.y + rect.height / 2}));
-      const overlay = classifyOverlays();
+      const overlay = filesOverlays(before.formEl);
       const menu = one(exact('mn'));
       const component = native(menu);
       need(component?.$className === 'Ext.menu.Menu' && overlay.menus.length === 1 && overlay.menus[0] === menu
@@ -46,36 +51,46 @@ export function storageBrowseMenu(ui, before, request, task) {
           })};
           return;
         }
-        const publish = request.service === 'publish';
         const tid = publish ? 'mn;btnPublish' : 'mn;btnAddSchedulerJob';
         const item = control(menu, tid);
         need(!native(item)?.isDisabled?.() && (!publish || !inside(menu, 'mn;btnShowInPublished')),
           'The requested service entry is unavailable');
         item.click();
-        const fieldTid = publish ? before.prefix + ';PublishedPackagesAddForm;cbxPackage'
-          : 'MF;ModalWindow_JobEditor;JobEditor;cbxPackageFileName';
-        const cancelTid = publish ? before.prefix + ';PublishedPackagesAddForm;btnClose' : 'MF;ModalWindow_JobEditor;btnCancel';
-        const field = one(exact(fieldTid));
-        const cancel = one(exact(cancelTid));
-        const component = native(field);
-        const value = component?.getRawValue?.();
-        const path = typeof value === 'string'
-          ? '/' + value.replaceAll(String.fromCharCode(92), '/').replace(/^\/+/, '') : null;
-        const dialog = field?.closest('.x-window,.bg-dialog,[role="dialog"]');
-        const seen = classifyOverlays({expectedModal: dialog});
-        need(sameFiles() && path === task.packagePath && cancel && (!publish || component.readOnly || component.disabled)
-          && seen.menus.length === 0 && seen.blockingMasks.length === 0
-          && (dialog ? seen.dialogs.length === 1 && dialog.contains(cancel) && seen.foreignDialogs.length === 0
-            : publish && seen.dialogs.length === 0)
-          && control(dialog ?? document, cancelTid) === cancel && !native(cancel)?.isDisabled?.(),
-        'The exact service form and its cancel control are unverified');
-        cancel.click();
-        output = {service_cancelled: request.service};
       } finally {
         if (visible(menu) && native(menu) === component) component.hide();
       }
     },
-    verified: after => output && JSON.stringify(after.entries.map(entry => [entry.path, entry.kind, entry.checked]))
+    dialog() {
+      if (!service) return null;
+      if (visible(cancelledDialog)) return cancelledDialog;
+      const anchor = one(exact(formTid)) ?? one(exact(fieldTid)) ?? one(exact(cancelTid));
+      const dialog = anchor?.closest('.x-window,.bg-dialog,[role="dialog"]');
+      return dialog && !dialog.matches('.x-message-box,.bg-notify-msg-color-error,[role="alertdialog"]')
+        ? dialog : null;
+    },
+    advance(_after, dialog) {
+      if (!service || output) return false;
+      const field = one(exact(fieldTid));
+      const cancel = one(exact(cancelTid));
+      if (!field || !cancel) return false;
+      const component = native(field);
+      const value = component?.getRawValue?.();
+      const path = typeof value === 'string'
+        ? '/' + value.replaceAll(String.fromCharCode(92), '/').replace(/^\/+/, '') : null;
+      const seen = filesOverlays(before.formEl, {expectedModal: dialog});
+      need(sameFiles() && path === task.packagePath && (!publish || component.readOnly || component.disabled)
+        && seen.menus.length === 0 && seen.blockingMasks.length === 0
+        && (dialog ? seen.dialogs.length === 1 && seen.dialogs[0] === dialog
+          && dialog.contains(field) && dialog.contains(cancel) : publish && seen.dialogs.length === 0)
+        && control(dialog ?? document, cancelTid) === cancel && !native(cancel)?.isDisabled?.(),
+      'The exact service form and its cancel control are unverified');
+      cancelledDialog = dialog;
+      cancel.click();
+      output = {service_cancelled: request.service};
+      return true;
+    },
+    verified: after => output && (!service || !one(exact(formTid)) && !one(exact(fieldTid)) && !one(exact(cancelTid)))
+      && JSON.stringify(after.entries.map(entry => [entry.path, entry.kind, entry.checked]))
       === JSON.stringify(before.entries.map(entry => [entry.path, entry.kind, entry.checked]))
       && (request.name !== undefined || JSON.stringify(after.entries.filter(entry => entry.selected).map(entry => entry.path))
         === JSON.stringify(before.entries.filter(entry => entry.selected).map(entry => entry.path))),
@@ -84,7 +99,7 @@ export function storageBrowseMenu(ui, before, request, task) {
 }
 
 export function storageBrowseColumn(ui, before, request) {
-  const {need, native, inside, visible, classifyOverlays} = ui;
+  const {need, native, inside, visible, filesOverlays} = ui;
   const slots = ['checked', 'name', 'type', 'size', 'modified', 'read_only', 'path', 'delete'];
   const slot = slots.indexOf(request.column);
   need(slot >= 0 && typeof request.visible === 'boolean', 'Choose one Files column and its visibility');
@@ -106,23 +121,25 @@ export function storageBrowseColumn(ui, before, request) {
       header.showMenuBy(null, anchor.element, column);
       const menu = header.getMenu();
       const element = menu?.el?.dom;
-      const overlays = classifyOverlays();
-      need(element?.getAttribute('data-tid') === menuTid && native(element) === menu
-        && overlays.menus.length === 1 && overlays.menus[0] === element
-        && overlays.dialogs.length === 0 && overlays.blockingMasks.length === 0,
-      'The exact Files header menu could not be verified');
+      const submenuTid = menuTid + ';columnItem';
+      let submenu;
       try {
-        const submenuTid = menuTid + ';columnItem';
+        const overlays = filesOverlays(before.formEl);
+        need(element?.getAttribute('data-tid') === menuTid && native(element) === menu
+          && overlays.menus.length === 1 && overlays.menus[0] === element
+          && overlays.dialogs.length === 0 && overlays.blockingMasks.length === 0,
+        'The exact Files header menu could not be verified');
         const launcher = ui.control(element, submenuTid);
-        const submenu = native(launcher).menu;
-        const subElement = submenu?.el?.dom;
-        need(subElement?.getAttribute('data-tid') === submenuTid + ';mn' && native(subElement) === submenu
-          && typeof submenu.showBy === 'function', 'The Columns submenu is unverified');
+        submenu = native(launcher).menu;
+        need(typeof submenu?.showBy === 'function', 'The Columns submenu is unverified');
         submenu.showBy(launcher);
-        const state = classifyOverlays();
-        need(visible(subElement) && state.menus.length === 2 && state.menus.includes(subElement)
+        const subElement = submenu.el?.dom;
+        const state = filesOverlays(before.formEl);
+        need(subElement?.getAttribute('data-tid') === submenuTid + ';mn' && native(subElement) === submenu
+          && visible(subElement) && state.menus.length === 2 && state.menus.includes(subElement)
           && state.menus.includes(element) && state.dialogs.length === 0 && state.blockingMasks.length === 0
-          && before.workspace.getActiveTab() === before.card && before.card.Controller === before.controller,
+          && before.workspace.getActiveTab() === before.card && before.card.Controller === before.controller
+          && before.controller.FController === before.form,
         'The Columns submenu or its Files tab changed');
         const itemTid = submenuTid + ';mn;mn.ch' + (slot === 0 ? '' : '-' + slot);
         const itemEl = ui.control(subElement, itemTid);
@@ -133,7 +150,12 @@ export function storageBrowseColumn(ui, before, request) {
         check.setChecked(request.visible);
         need(check.checked === request.visible, 'The column check did not change');
       } finally {
-        if (visible(element) && native(element) === menu) menu.hide();
+        const subElement = submenu?.el?.dom;
+        try {
+          if (visible(subElement) && native(subElement) === submenu) submenu.hide();
+        } finally {
+          if (visible(element) && native(element) === menu) menu.hide();
+        }
       }
     },
     verified: after => after.headers.length === expected.size && after.headers.every(item => expected.has(item.column))
@@ -142,7 +164,7 @@ export function storageBrowseColumn(ui, before, request) {
 }
 
 export function storageBrowseShare(ui, before, request, task) {
-  const {need, one, exact, native, control, all, visible, classifyOverlays} = ui;
+  const {need, one, exact, native, control, all, visible, filesOverlays} = ui;
   const navigationTid = before.prefix + ';NavigationBar';
   const navigation = one(exact(navigationTid));
   const tid = navigationTid + ';share';
@@ -153,7 +175,7 @@ export function storageBrowseShare(ui, before, request, task) {
       button.click();
       const menu = one(exact(tid + ';mn'));
       const component = native(menu);
-      const overlay = classifyOverlays();
+      const overlay = filesOverlays(before.formEl);
       need(component?.$className === 'Ext.menu.Menu' && overlay.menus.length === 1 && overlay.menus[0] === menu
         && overlay.dialogs.length === 0 && overlay.blockingMasks.length === 0, 'The Files Share popup is unverified');
       try {
@@ -163,9 +185,17 @@ export function storageBrowseShare(ui, before, request, task) {
           const value = native(field)?.getValue?.();
           need(typeof value === 'string' && value.length <= 2048 && value === value.trim(), 'The Share link is unavailable');
           const url = new URL(value, task.origin + task.pathname);
-          const fragment = decodeURIComponent(url.hash);
+          const route = '#files/';
           need(url.origin === task.origin && url.pathname === task.pathname && !url.search && !url.username && !url.password
-            && fragment && !/[?=&\x00-\x1f\x7f]/.test(fragment), 'The Share link is outside the prepared Studio page');
+            && (url.hash === '#files' || url.hash.startsWith(route)), 'The Share link is outside the prepared Files page');
+          const encodedPath = url.hash.slice(route.length).replace(/\/$/, '');
+          const parts = encodedPath ? encodedPath.split('/').map(decodeURIComponent) : [];
+          if (suffix === 'txtRelativeUrl' && parts[0] === '.') parts[0] = task.account;
+          need(parts.every(part => part && part !== '.' && part !== '..' && !/[\\/?=&\x00-\x1f\x7f]/.test(part)),
+            'The Share link contains an invalid Files path');
+          const path = '/' + parts.join('/');
+          need(path === before.directory && (path === '/' || before.allowed(path)),
+            'The Share link does not match the current Files directory');
           return value;
         };
         const absolute = getField('txtAbsoluteUrl');
