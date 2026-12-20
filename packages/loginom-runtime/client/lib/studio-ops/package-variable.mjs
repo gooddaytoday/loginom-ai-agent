@@ -678,9 +678,14 @@ function inspectPackage({task,stage,expected,handle,before,ownership,armAdd,armA
   const unfiltered = data.getSource();
   // Compare against the live local collection. The last load total can lag after Add.
   const full = (unfiltered===null ? data : unfiltered)?.items;
+  const verifyingMove = mode==='move' && stage==='verify';
   if (!Array.isArray(records) || records.length!==store.getCount()
-    || !Array.isArray(full) || (!enabled.length && full.length!==records.length)
+    || !Array.isArray(full)
     || (enabled.length && unfiltered===null))
+    throw Error('Incomplete package variable grid');
+  // The target can leave the sorted collection briefly while its Index changes.
+  if (!enabled.length && full.length!==records.length
+    && !(verifyingMove && full.length===records.length+1 && !records.includes(ownership.target)))
     throw Error('Incomplete package variable grid');
   const sourceRecords = new Set(full);
   if (records.some(record=>!sourceRecords.delete(record))) throw Error('Incomplete package variable grid');
@@ -760,6 +765,8 @@ function inspectPackage({task,stage,expected,handle,before,ownership,armAdd,armA
     return model;
   };
   const unchanged = (items,original=ownership?.before ?? before) => JSON.stringify(items.map(snapshot))===JSON.stringify(original);
+  const inIndexOrder = items => items.every((row,i)=>Number.isInteger(row.data.Index)
+    && (i===0 || row.data.Index>items[i-1].data.Index));
   const localDate = raw => {
     const pad = (n,length=2)=>String(n).padStart(length,'0');
     const date = [pad(raw.getFullYear(),4),pad(raw.getMonth()+1),pad(raw.getDate())].join('-');
@@ -802,11 +809,11 @@ function inspectPackage({task,stage,expected,handle,before,ownership,armAdd,armA
     const selection = grid.getSelectionModel();
     const index = records.indexOf(target);
     const other = mode==='move' && records[index+(parameters.move==='up'?-1:1)];
-    if (mode==='move' && (!other || !records.every((row,i)=>Number.isInteger(row.data.Index)
-      && (i===0 || row.data.Index>records[i-1].data.Index)))) return null;
+    if (mode==='move' && (!other || !inIndexOrder(records))) return null;
+    const moveInventory = other && new Map(full.map((record,i)=>[record,before[i]]));
     selection.select(target,false);
     return {form,store,tab,pkg,before,target,other,selection,original:snapshot(target),
-      ...(other && {adjacentIndex:other.data.Index})};
+      ...(other && {adjacentIndex:other.data.Index,moveInventory})};
   }
   if (stage==='select') {
     if (dialog || !unchanged(full)) throw Error('Package variables changed before selection');
@@ -925,16 +932,19 @@ function inspectPackage({task,stage,expected,handle,before,ownership,armAdd,armA
   if (stage==='verify') {
     if (dialog) return null;
     if (mode==='move') {
-      const {target,other,original,adjacentIndex} = ownership;
-      if (unchanged(full)) return null;
-      // Verify the visible indices and every field of the two records and their neighbours.
-      const expectedOrder = ownership.before
-        .map(row=>row.Name===original.Name ? {...row,Index:adjacentIndex}
-          : row.Index===adjacentIndex ? {...row,Index:original.Index} : row)
-        .sort((a,b)=>a.Index-b.Index);
-      if (!records.includes(target) || !records.includes(other) || !unchanged(full,expectedOrder)
-        || target.data.Index!==adjacentIndex || other.data.Index!==original.Index)
+      const {target,other,original,adjacentIndex,moveInventory} = ownership;
+      // The source retains its old order. Verify its fields by record, then check the grid order.
+      if (full.length!==moveInventory.size || !full.includes(target) || !full.includes(other)
+        || full.some(record=>{
+          const previous = moveInventory.get(record);
+          const current = snapshot(record);
+          if ((record===target || record===other) && (current.Index===original.Index || current.Index===adjacentIndex))
+            current.Index = previous.Index;
+          return JSON.stringify(current)!==JSON.stringify(previous);
+        }))
         throw Error('Package variable inventory differs');
+      if (target.data.Index!==adjacentIndex || other.data.Index!==original.Index
+        || records.length!==full.length || !inIndexOrder(records)) return null;
       ownership.gridVerified = true;
       ownership.specialResult = {document_id:parameters.document_id,name:original.Name,index:adjacentIndex};
       return ownership.specialResult;
@@ -996,6 +1006,8 @@ function inspectPackage({task,stage,expected,handle,before,ownership,armAdd,armA
       if (selection.length!==1 || selection[0]!==ownership.target || !records.includes(ownership.target))
         throw Error('Package variable selection changed');
     }
+    if (stage==='move' && (!inIndexOrder(records) || !records.includes(ownership.other)))
+      throw Error('Package variables changed before the gesture');
     const command = stage==='add'?'btnAdd':stage==='clone'?'btnClone':parameters.move==='up'?'btnMoveUp':'btnMoveDown';
     const button = stage==='add' ? form.Items.btnAdd?.el?.dom
       : unique(all('[data-tid$="PackageVariablesForm;'+command+'"]',root));

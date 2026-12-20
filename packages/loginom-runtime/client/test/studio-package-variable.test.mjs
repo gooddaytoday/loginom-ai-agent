@@ -132,7 +132,7 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
     if (!records.has(data)) records.set(data,{data});
     return records.get(data);
   });
-  const render = () => document.querySelector('#grid').replaceChildren(...rows.map(row=>{
+  const render = (orderedRows=rows) => document.querySelector('#grid').replaceChildren(...orderedRows.map(row=>{
     const item = document.createElement('div');
     item.textContent = row.Name;
     return item;
@@ -364,6 +364,7 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
     </section>`;
     controller.FController = Object.assign(new PackageListForm(),{FView:{el:{dom:document.querySelector('#package')}}});
     document.querySelector('#variables').ondblclick = () => {
+      if (window.packageVariableSeparateMoveOrder) rows.sort((a,b)=>a.Index-b.Index);
       controller.Node = treeRecords.get(variables);
       document.title = 'Черновик > Переменные';
       surface.innerHTML = `<section id="vars">
@@ -422,10 +423,14 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
         search.value = '';
         window.packageVariableFilters = [];
       };
+      let advanceMove;
+      let temporarilyRemoved;
       const visibleRecords = () => {
         const visible = allRecords()
+          .filter(row=>row.data!==temporarilyRemoved)
           .filter(row=>!window.packageVariableFilters.length || row.data.DisplayName.toLowerCase().includes(search.value.toLowerCase()))
           .slice(0,window.packageVariableVisibleCount);
+        if (window.packageVariableSeparateMoveOrder && !advanceMove) visible.sort((a,b)=>a.data.Index-b.data.Index);
         return window.packageVariableReverseGrid ? visible.reverse() : visible;
       };
       const full = {
@@ -446,6 +451,7 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
         getFilters:()=>({items:window.packageVariableFilters}),
         getData:()=>{
           window.packageVariableTableReads++;
+          advanceMove?.();
           return {
             ...full,
             items:visibleRecords(),
@@ -472,12 +478,31 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
       };
       form.Items.btnClone=components.get('clone');
       for (const [direction,command,delta] of [['up','btnMoveUp',-1],['down','btnMoveDown',1]]) {
-        const adjacent=()=>rows[rows.indexOf(selected[0]?.data)+delta];
+        const adjacent=()=>{
+          const visible = visibleRecords();
+          return visible[visible.indexOf(selected[0])+delta]?.data;
+        };
         bind(direction,{isDisabled:()=>selected.length!==1 || !adjacent()}).onclick = () => {
           const row=selected[0].data, other=adjacent();
+          if (window.packageVariableMoveTransitions) {
+            const index = other.Index;
+            other.Index = row.Index;
+            // Expose one observed ExtJS phase per store read.
+            const phases = [
+              () => {},
+              () => { row.Index = index; },
+              () => { temporarilyRemoved = row; },
+              () => { temporarilyRemoved = undefined; advanceMove = undefined; },
+            ];
+            advanceMove = () => {
+              phases.shift()();
+              render(visibleRecords().map(record=>record.data));
+            };
+            return;
+          }
           [row.Index,other.Index]=[other.Index,row.Index];
-          rows.sort((a,b)=>a.Index-b.Index);
-          render();
+          if (!window.packageVariableSeparateMoveOrder) rows.sort((a,b)=>a.Index-b.Index);
+          render(visibleRecords().map(record=>record.data));
         };
         form.Items[command]=components.get(direction);
       }
@@ -892,30 +917,102 @@ test('VARS-02/45 keeps a cancelled clone label in the receipt and omits it from 
   assert.equal(await page.locator('#graph').count(),1);
 });
 
-test('VARS-43 changes Index for exactly an adjacent pair and refuses the boundary', browserTest, async t => {
-  const {client,page,readRows} = await openDraft(t);
+async function openMoveDraft(t) {
+  const {client,page,readRows,readActions} = await openDraft(t);
   await page.evaluate(()=>{
-    window.packageRows[0].Index=0;
-    window.packageRows[1].Index=1;
+    const rows = window.packageRows;
+    rows.splice(0,rows.length,...['Anchor','Rate','Tax','Neighbor'].map((Name,Index)=>({
+      Index,Name,DisplayName:Name+' label',Description:Name+' description',
+      DataType:4,DataValue:Index*10,Hidden:Index===0,Readonly:Index===3,
+    })));
+    window.packageVariableSeparateMoveOrder = true;
+    window.packageVariableFilters = [{getDisabled:()=>true}];
+    window.packageVariableMoveClicks = 0;
+    document.addEventListener('click',event=>{
+      if (['up','down'].includes(event.target.id)) window.packageVariableMoveClicks++;
+    });
   });
+  const move = (operation_id,move,name='Tax') => client.callTool({
+    name:'dock_package_variable_update',arguments:{operation_id,document_id:'doc',name,move},
+  });
+  const list = operation_id => client.callTool({
+    name:'dock_package_variable_list',arguments:{operation_id,document_id:'doc'},
+  });
+  return {page,readRows,readActions,move,list};
+}
+
+test('VARS-43 exchanges adjacent indices, re-reads both orders and refuses invalid moves', browserTest, async t => {
+  const {page,readRows,readActions,move,list} = await openMoveDraft(t);
   const before = await readRows();
-  const move = (operation_id,move) => client.callTool({
-    name:'dock_package_variable_update',arguments:{operation_id,document_id:'doc',name:'Another',move},
-  });
-  const first=await move('move-up','up');
+  const first = await move('move-up','up');
   assert.equal(first.structuredContent?.status,'SUCCEEDED',JSON.stringify(first.content));
-  assert.equal(first.structuredContent.output.index,0);
-  assert.deepEqual(await readRows(),[{...before[1],Index:0},{...before[0],Index:1}]);
-  const boundary=await move('move-blocked','up');
+  assert.deepEqual(first.structuredContent.output,{document_id:'doc',name:'Tax',index:1});
+  const shifted = [before[0],{...before[2],Index:1},{...before[1],Index:2},before[3]];
+  assert.deepEqual(await readRows(),[shifted[0],shifted[2],shifted[1],shifted[3]]);
+  const readShifted = await list('read-shifted');
+  assert.equal(readShifted.structuredContent?.status,'SUCCEEDED',JSON.stringify(readShifted.content));
+  assert.deepEqual(readShifted.structuredContent.output.rows.map(row=>[row.name,row.index]),
+    shifted.map(row=>[row.Name,row.Index]));
+  const boundary = await move('move-blocked','up','Anchor');
   assert.equal(boundary.structuredContent?.status,'NOT_APPLIED',JSON.stringify(boundary.content));
-  const last=await move('move-back','down');
+  assert.equal(boundary.structuredContent.effect_possible,false);
+  assert.deepEqual(await readRows(),shifted);
+  const last = await move('move-back','down');
   assert.equal(last.structuredContent?.status,'SUCCEEDED',JSON.stringify(last.content));
+  assert.deepEqual(last.structuredContent.output,{document_id:'doc',name:'Tax',index:2});
+  assert.deepEqual(await readRows(),[before[0],before[2],before[1],before[3]]);
+  const readRestored = await list('read-restored');
+  assert.equal(readRestored.structuredContent?.status,'SUCCEEDED',JSON.stringify(readRestored.content));
+  assert.deepEqual(readRestored.structuredContent.output.rows.map(row=>[row.name,row.index]),
+    before.map(row=>[row.Name,row.Index]));
+  await page.evaluate(()=>{
+    window.packageVariableReverseGrid=true;
+    window.packageVariableFilters=[];
+  });
+  const sorted = await list('read-sorted');
+  assert.equal(sorted.structuredContent?.status,'SUCCEEDED',JSON.stringify(sorted.content));
+  assert.deepEqual(sorted.structuredContent.output.rows.map(row=>[row.name,row.index]),
+    before.toReversed().map(row=>[row.Name,row.Index]));
+  await page.evaluate(()=>{window.packageVariableFilters=[{getDisabled:()=>true}];});
+  const refused = await move('move-foreign-sort','up');
+  assert.equal(refused.structuredContent?.status,'NOT_APPLIED',JSON.stringify(refused.content));
+  assert.equal(refused.structuredContent.effect_possible,false);
   assert.deepEqual(await readRows(),before);
-  await page.evaluate(()=>{window.packageVariableReverseGrid=true;});
-  const sorted=await client.callTool({name:'dock_package_variable_list',arguments:{
-    operation_id:'read-sorted',document_id:'doc',
-  }});
-  assert.deepEqual(sorted.structuredContent?.output.rows.map(row=>[row.name,row.index]),[['Another',1],['Keep',0]]);
+  assert.equal(await page.locator('#graph').count(),1);
+  const {add,apply,save} = await readActions();
+  assert.deepEqual([add,apply,save],[0,0,0]);
+  assert.deepEqual(await page.evaluate(()=>[window.packageVariableMoveClicks,window.packageVariableSaveAs]),[2,0]);
+});
+
+test('VARS-43 verifies the move after the current collection restores the target row', browserTest, async t => {
+  const {page,readRows,move} = await openMoveDraft(t);
+  const before = await readRows();
+  await page.evaluate(()=>{window.packageVariableMoveTransitions=true;});
+  const reply = (await move('move-during-grid-refresh','up')).structuredContent;
+  assert.equal(reply?.status,'SUCCEEDED',JSON.stringify(reply));
+  assert.equal(reply.cleanup_complete,true);
+  assert.deepEqual(reply.output,{document_id:'doc',name:'Tax',index:1});
+  assert.deepEqual(await readRows(),[before[0],{...before[1],Index:2},{...before[2],Index:1},before[3]]);
+  assert.equal(await page.locator('#graph').count(),1);
+  assert.equal(await page.evaluate(()=>window.packageVariableMoveClicks),1);
+});
+
+test('VARS-43 leaves an adjacent exchange unconfirmed when an untouched neighbour changes', browserTest, async t => {
+  const {page,readRows,move} = await openMoveDraft(t);
+  const before = await readRows();
+  await page.evaluate(()=>{
+    document.addEventListener('click',event=>{
+      if (event.target.id==='up') window.packageRows.find(row=>row.Name==='Neighbor').DataValue = 99;
+    });
+  });
+  const reply = (await move('move-with-changed-neighbour','up')).structuredContent;
+  assert.equal(reply?.status,'AMBIGUOUS',JSON.stringify(reply));
+  assert.equal(reply.error.code,'PACKAGE_VARIABLE_UNCONFIRMED');
+  assert.match(reply.error.message,/stage=verify reason=inventory_changed/);
+  assert.equal(reply.effect_possible,true);
+  assert.equal(reply.cleanup_complete,false);
+  assert.deepEqual(await readRows(),[before[0],{...before[1],Index:2},{...before[2],Index:1},{...before[3],DataValue:99}]);
+  assert.equal(await page.evaluate(()=>window.packageVariableMoveClicks),1);
 });
 
 test('VARS-39 applies and cancels edits for an exact group without changing the neighbour', browserTest, async t => {
