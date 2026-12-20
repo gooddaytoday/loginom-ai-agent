@@ -39,6 +39,13 @@ export function openSqliteManagement(task, runtime, guid, sensitive, access) {
     const database = !privateRoot && safePath ? path : null;
     return { database, mode_hint: 'file', database_basename, ...(database === null ? { database_redacted: true } : {}) };
   };
+  const safeLinkTid = (value, path = '') => {
+    if (typeof value !== 'string' || !/^[\p{L}\p{N}_.:;|-]+$/u.test(value) || sensitive(value)) return false;
+    const normalized = normalizePathText(path);
+    if (!normalized.includes('/') || databaseFields(path).database !== null) return true;
+    const text = value.toLowerCase();
+    return !normalized.split('/').filter(Boolean).some(part => text.includes(part));
+  };
   const idOf = async value => guid(value) ?? guid(await value?.Guid) ?? guid(await value?.FConnectionNode?.Guid);
   const enabled = el => el && ui.visible(el) && !el.disabled && !ui.native(el)?.disabled
     && !el.closest('.x-item-disabled,.x-btn-disabled,[aria-disabled="true"]');
@@ -74,7 +81,7 @@ export function openSqliteManagement(task, runtime, guid, sensitive, access) {
   };
   const portObjects = node => (node.FPorts ?? []).flatMap(group => group.FCollection ?? []);
   const selection = list => ext.GetSelectedGridRecords(list);
-  let rows, target, cardOpening, graphOpening, inspectorOpening, drag, palette;
+  let rows, cardState, target, cardOpening, graphOpening, inspectorOpening, propertySelection, drag, palette;
 
   const referenceSource = async (node, data) => {
     const rawSource = await Promise.resolve(data?.SourceNode ?? node.data?.SourceNode ?? node.SourceNode);
@@ -292,7 +299,7 @@ export function openSqliteManagement(task, runtime, guid, sensitive, access) {
     return { placed: true };
   };
 
-  const readCards = async view => {
+  const readCards = async (view, verifyCancellation) => {
     const store = view.Store;
     const source = ext.GetStoreSource(store);
     const read = () => {
@@ -334,11 +341,17 @@ export function openSqliteManagement(task, runtime, guid, sensitive, access) {
     if (guard()[1] !== view || view.Store !== store || ext.GetStoreSource(store) !== source
       || current?.length !== records.length || !current.every((record, i) => record === records[i])) return null;
     ui.need(new Set(inventory.map(r => r.output.connection_id)).size === inventory.length, 'Ambiguous SQLite cards');
+    if (task.parameters.confirm_action === 'cancel') {
+      cardState = records.map(({ data }) => [
+        data.IconCls, data.Title, data.ConnectionPath, data.ConnectionStatus, data.Deletable, data.GeneratedTitle,
+      ]);
+      if (verifyCancellation) ui.need(same(cardState, cardOpening.inventory), 'Connection inventory changed during cancellation');
+    }
     rows = inventory;
     return inventory.map(r => r.output).sort((a, b) => a.connection_id.localeCompare(b.connection_id));
   };
 
-  const readGraph = async (view, graph, canvas, inventory) => {
+  const readGraph = async (view, graph, canvas, inventory, expectedModal) => {
     const diagram = view.FDiagram;
     const nativeNodes = diagram.FNodes?.FCollection;
     const nativeLinks = diagram.FLinks?.FCollection;
@@ -348,6 +361,7 @@ export function openSqliteManagement(task, runtime, guid, sensitive, access) {
     const links = [...nativeLinks];
     const byId = new Map(nodes.map(node => [node.FGuid, node]));
     ui.need(byId.size === nodes.length && nodes.every(n => typeof n.FGuid === 'string' && n.FCell), 'Graph node identity unavailable');
+    const paths = new Map();
     const nodeState = await Promise.all(nodes.map(async n => {
       const icon = n.FIconCls;
       const ports = portObjects(n);
@@ -367,13 +381,14 @@ export function openSqliteManagement(task, runtime, guid, sensitive, access) {
       const originalSource = connection_id ?? await idOf(data?.SourceNodeId);
       const cardRow = inventory?.find(row => row.output.connection_id === originalSource);
       const cardPath = cardRow?.path ?? await source?.ConnectionPath ?? '';
+      paths.set(n.FGuid, rows?.find(row => row.output.connection_id === originalSource)?.path ?? cardPath);
       const orphaned = port === 'Output_Undefined-0' || !connection_id;
       const moduleLabel = await source?.ParentNode?.ParentNode?.DisplayName
         ?? (cardRow && !orphaned ? task.workflowRef.navigation_path?.at(-2)?.label : null);
       const label = safeLabel(canvasLabel, cardPath);
       const module_label = safeLabel(moduleLabel, cardPath);
       return { node_id: n.FGuid, icon, sqlite, reference, label, port, connection_id: originalSource,
-        orphaned, module_label,
+        orphaned, locked: n.FLocked === true, module_label,
         ...((canvasLabel && label === null) || (moduleLabel && module_label === null) ? { label_redacted: true } : {}),
         card_active: await source?.Active === true };
     }));
@@ -385,14 +400,17 @@ export function openSqliteManagement(task, runtime, guid, sensitive, access) {
       const body = linkTid?.split(';Graph;')[1];
       const [src, output, dst, input] = body?.split('|') ?? [];
       const graphPrefix = linkTid?.slice(0, linkTid.indexOf(';Graph;') + 7);
-      ui.need(typeof linkTid === 'string' && !sensitive(linkTid) && typeof link.FGuid === 'string' && byId.get(from?.parent?.FGuid) === from?.parent
+      ui.need(typeof linkTid === 'string' && !sensitive(linkTid) && typeof link.FGuid === 'string'
+        && src && dst && body === [src, output, dst, input].join('|') && byId.get(from?.parent?.FGuid) === from?.parent
         && byId.get(to?.parent?.FGuid) === to?.parent && cell?.source === from?.FCell && cell?.target === to?.FCell
         && canvas.contains(drawing) && fromTid === graphPrefix + src + ';' + output && toTid === graphPrefix + dst + ';' + input,
       'Graph link endpoints unavailable');
+      if (input === 'Input_Connection-0') ui.need(safeLinkTid(linkTid, paths.get(from.parent.FGuid)), 'Public link ID unavailable');
       return { id: link.FGuid, source: from.parent.FGuid, output, target: to.parent.FGuid, input, tid: linkTid };
     }).sort((a, b) => a.id.localeCompare(b.id));
     ui.need(new Set(linkState.map(l => l.id)).size === links.length, 'Ambiguous graph links');
-    if (guard()[1] !== view || diagram.FmxGraph !== graph || !ui.visible(canvas) || ui.classifyOverlays().hasBlockingOverlay
+    if (guard()[1] !== view || diagram.FmxGraph !== graph || !ui.visible(canvas)
+      || ui.classifyOverlays({ expectedModal, ownedWizard: expectedModal ? view.FView.el.dom : undefined }).hasBlockingOverlay
       || nativeNodes.length !== nodes.length || !nativeNodes.every((n, i) => n === nodes[i])
       || nativeLinks.length !== links.length || !nativeLinks.every((l, i) => l === links[i])) return null;
     return { nodes: nodeState.sort((a, b) => a.node_id < b.node_id ? -1 : Number(a.node_id > b.node_id)), links: linkState };
@@ -447,8 +465,11 @@ export function openSqliteManagement(task, runtime, guid, sensitive, access) {
     if (phase === 'graphConfirm') {
       if (!scenario || graphOpening?.graph !== graph || !singleton(graphOpening.cell)
         || (value.id && (value.id !== graphOpening.id || value.kind !== graphOpening.kind))) return null;
-      return dialogControl(root, graphOpening, value.answer, { yes: 'Удалить', no: 'Нет' },
+      const control = dialogControl(root, graphOpening, value.answer, { yes: 'Удалить', no: 'Нет' },
         graphOpening.kind === 'edge' ? 'Удалить выделенную связь?' : 'Удалить выделенный узел?');
+      if (!control || value.answer !== 'yes') return control;
+      return same(await readGraph(view, graph, canvas, undefined, globalThis.Ext.Msg.el.dom), graphOpening.expected)
+        ? control : null;
     }
     if (phase.startsWith('palette')) return scenario ? runPalette(phase, view, root, overlay) : null;
     if (overlay.hasBlockingOverlay) return null;
@@ -465,14 +486,14 @@ export function openSqliteManagement(task, runtime, guid, sensitive, access) {
     }
     if (where === 'list') {
       if (!ui.visible(root) || !list || view.constructor?.name !== 'ConnectionsViewWizard') return null;
-      if (phase === 'inventory') return readCards(view);
+      if (phase === 'inventory') return readCards(view, value === 'cancel');
       if (phase === 'captureCard') {
         if (!await readCards(view)) return null;
         target = rows.find(row => row.output.connection_id === task.parameters.connection_id);
         ui.need(rowMatches(), 'SQLite deletion unavailable');
         const priorSelection = selection(list);
         ui.need(Array.isArray(priorSelection), 'Connection selection unavailable');
-        cardOpening = { view, prior: globalThis.Ext.Msg?.cfg, selection: [...priorSelection] };
+        cardOpening = { view, prior: globalThis.Ext.Msg?.cfg, selection: [...priorSelection], inventory: cardState };
         return true;
       }
       if (!target || cardOpening?.view !== view) return null;
@@ -504,6 +525,7 @@ export function openSqliteManagement(task, runtime, guid, sensitive, access) {
     if (!scenario) return null;
     const readyGraph = () => readGraph(view, graph, canvas);
     if (phase === 'graph') return readyGraph();
+    if (phase === 'dragIdle') return drag?.graph === graph && !graph.isMouseDown;
     if (phase === 'addedReference') return addedReference(view, graph, canvas, value);
     if (phase === 'inspectionGraph') return readGraph(view, graph, canvas, rows);
     const node = id => view.FDiagram.FNodes.FCollection.find(n => n.FGuid === id);
@@ -516,6 +538,12 @@ export function openSqliteManagement(task, runtime, guid, sensitive, access) {
         const to = input && ui.hitPoint(shape(graph, input.FCell));
         const from = output && ui.hitPoint(shape(graph, output.FCell));
         if (!to || (value.source && !from)) return null;
+        const inputTid = tid(shape(graph, input.FCell));
+        const sourceState = value.expected.nodes.find(n => n.node_id === value.source);
+        const cardPath = rows?.find(row => row.output.connection_id
+          === (sourceState?.connection_id ?? task.parameters.connection_id))?.path;
+        ui.need(safeLinkTid(inputTid, cardPath) && (!output || safeLinkTid(tid(shape(graph, output.FCell)), cardPath)),
+          'Public link endpoints unavailable');
         drag = { graph, sourceCell: output?.FCell, targetCell: input.FCell };
         return { to, from };
       }
@@ -557,6 +585,11 @@ export function openSqliteManagement(task, runtime, guid, sensitive, access) {
       const panel = inspector();
       return Boolean(panel && exact(treeTid + ';headercontainer', panel));
     };
+    const propertyTree = panel => {
+      const header = ui.native(exact(treeTid + ';headercontainer', panel));
+      return ui.native(exact(treeTid, panel)) ?? header?.up?.('treepanel');
+    };
+    const propertyRecords = tree => tree?.getStore?.()?.getRange?.() ?? [];
     const graphObjects = () => [...view.FDiagram.FNodes.FCollection, ...view.FDiagram.FLinks.FCollection];
     if (phase === 'captureInspector') {
       const byCell = new Map(graphObjects().map(object => [object.FCell, object.FGuid]));
@@ -579,38 +612,58 @@ export function openSqliteManagement(task, runtime, guid, sensitive, access) {
     if (phase === 'selectPropertyNode') {
       const cell = node(value)?.FCell;
       ui.need(cell, 'Property node unavailable');
+      const panel = inspector();
+      if (!panel || !isOpen()) return null;
+      // The tree may still be rendering records for the prior selection.
+      const previous = new Set(propertyRecords(propertyTree(panel)));
+      if (singleton(cell) && previous.size) graph.setSelectionCells([]);
       graph.setSelectionCell(cell);
-      return singleton(cell);
+      if (!singleton(cell)) return null;
+      propertySelection = { id: value, cell, previous };
+      return true;
     }
     if (phase === 'properties') {
-      if (!singleton(node(value)?.FCell)) return null;
+      if (propertySelection?.id !== value || node(value)?.FCell !== propertySelection.cell
+        || !singleton(propertySelection.cell)) return null;
       const panel = inspector();
       if (!panel) return null;
-      const header = ui.native(exact(treeTid + ';headercontainer', panel));
-      const tree = ui.native(exact(treeTid, panel)) ?? header?.up?.('treepanel');
+      const tree = propertyTree(panel);
       if (!ui.visible(tree?.el?.dom) || !panel.contains(tree.el.dom)) return null;
       const grid = tree.getView?.();
-      const records = tree.getStore?.()?.getRange?.() ?? [];
-      const collapsed = records.filter(record => record.isLeaf?.() === false
+      const records = propertyRecords(tree);
+      if (tree.getStore?.()?.isLoading?.() || !singleton(propertySelection.cell)) return null;
+      const fresh = records.filter(record => !propertySelection.previous.has(record));
+      const collapsed = fresh.filter(record => record.isLeaf?.() === false
         && record.isExpanded?.() === false && ui.visible(grid?.getNode?.(record)));
       if (collapsed.length) {
         for (const record of collapsed) if (!record.isLoading?.()) record.expand(false);
         return null;
       }
       if (records.some(record => record.isLoading?.())) return null;
-      const names = /(?:password|passwd|token|secret|login|user name|пароль|токен|секрет|логин|учётн|пользовател)/iu;
-      const values = records.flatMap(record => {
+      const sqlite = node(value).FIconCls === sqliteIcon;
+      const booleans = /^(?:true|false|да|нет)$/i;
+      const allowed = sqlite ? {
+        'Локаль': /^[\p{L}\p{M} ()_.-]+$/u,
+        'Бинарное сравнение строковых уникальных значений': booleans,
+      } : {
+        'Тип строки запроса': /^(?:Таблица|Таблица\/представление|Выбор таблицы|Запрос|SQL(?:[ -]запрос)?)$/i,
+        'Тайм-аут импорта (с)': /^\d+$/,
+        'Игнорировать ошибки': booleans,
+        'Извлекать всё': booleans,
+        'Формировать метки полей из описаний': booleans,
+      };
+      const values = fresh.flatMap(record => {
         const row = grid?.getNode?.(record);
-        if (!ui.visible(row)) return [];
+        if (!ui.visible(row) || (grid.getRecord && grid.getRecord(row) !== record)) return [];
         const cells = ui.all('.x-grid-cell-inner', row);
         const name = ui.text(cells[0]) || (record.get?.('name') ?? record.data?.name);
-        if (typeof name !== 'string' || !safeLabel(name) || names.test(name)) return [];
+        if (!Object.hasOwn(allowed, name)) return [];
         const raw = record.get?.('value') ?? record.data?.value;
         const rendered = ui.text(cells[1]) || (['string', 'number', 'boolean'].includes(typeof raw) ? String(raw) : null);
-        return [{ name, value: safeLabel(rendered) }];
+        return [{ name, value: safeLabel(rendered) && allowed[name].test(rendered) ? rendered : null }];
       });
       if (!values.length) return null;
-      if (node(value).FIconCls !== sqliteIcon) {
+      if (!sqlite) {
         return values.some(row => row.name === 'Тип строки запроса') ? { node_id: value, values } : null;
       }
       const locale = values.find(row => row.name === 'Локаль');

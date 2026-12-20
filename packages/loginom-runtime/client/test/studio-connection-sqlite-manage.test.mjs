@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { validateActionParameters } from '../lib/action-catalog.mjs';
 import { findStudioOp } from '../lib/studio-ops/registry.mjs';
@@ -127,6 +128,12 @@ function studio(options = {}) {
 
   const graphNodes = [], graphLinks = [];
   let cells = [], removeCount = 0, dragTarget, dragSource, mousePoint, pendingValidation;
+  let mouseUps = 0, inspectorCell, refreshInspector, pendingMarker;
+  const selectCells = next => {
+    cells = next;
+    if (options.staleInspector) refreshInspector = () => { inspectorCell = next[0]; };
+    else inspectorCell = next[0];
+  };
   const preview = el(canvas, null);
   preview.style.display = 'none';
   const graph = {
@@ -134,8 +141,8 @@ function studio(options = {}) {
     connectionHandler: { marker: {} },
     view: { scale, translate, getState: cell => cell ? { shape: { node: cell.drawing } } : null },
     getSelectionCells: () => cells,
-    setSelectionCell: cell => { cells = [cell]; },
-    setSelectionCells: next => { cells = next; },
+    setSelectionCell: cell => selectCells([cell]),
+    setSelectionCells: selectCells,
   };
   const validationCache = {};
   model.FDiagram = { FmxGraph: graph, FNodes: { FCollection: graphNodes }, FLinks: { FCollection: graphLinks },
@@ -160,7 +167,7 @@ function studio(options = {}) {
     graphLinks.push(link);
     return link;
   };
-  const source = makeNode('ref', sqliteIcon, ['Output_Connection-0'], original.data.Data, 130);
+  const source = makeNode('ref', options.foreignReference ? 'bg-vendor-icon-postgresqlunidacdbconnection' : sqliteIcon, ['Output_Connection-0'], original.data.Data, 130);
   const replacement = makeNode('copy', sqliteIcon, ['Output_Connection-0'], copy.data.Data, 190);
   const input = makeNode('import', 'bg-vendor-icon-dbimport', ['Input_Connection-0', 'Output_Data-0'], null, 290);
   const output = makeNode('export', 'bg-vendor-icon-dbexport', ['Input_Connection-0', 'Input_Data-1'], null, 500);
@@ -168,6 +175,26 @@ function studio(options = {}) {
   if (!options.unconnected) addEdge('sqlite-import', ports(source)[0], ports(input)[0]);
   if (options.shared) addEdge('sqlite-export', ports(source)[0], ports(output)[0]);
   addEdge('data', ports(input)[1], ports(output)[1]);
+
+  const locked = options.locked === 'ref' ? source : null;
+  if (locked) locked.FLocked = true;
+  const second = options.secondOrphan ? makeNode('z-ref', sqliteIcon, ['Output_Connection-0'], original.data.Data, 215) : null;
+  if (second && options.locked === 'z-ref') second.FLocked = true;
+  const secondImport = options.staleInspector
+    ? makeNode('import-2', 'bg-vendor-icon-dbimport', ['Input_Connection-0', 'Output_Data-0'], null, 340)
+    : null;
+  if (secondImport) addEdge('sqlite-import-2', ports(source)[0], ports(secondImport)[0]);
+  if (options.privateTid) {
+    const privateAlias = 'ref' + options.privateTid;
+    ports(source)[0].FCell.drawing.setAttribute('data-tid', prefix + ';Graph;' + privateAlias + ';Output_Connection-0');
+    graphLinks[0].FCell.drawing.setAttribute('data-tid',
+      prefix + ';Graph;' + privateAlias + '|Output_Connection-0|import|Input_Connection-0');
+  }
+  const restoreReference = n => {
+    n.data.SourceNode = copy.data.Data;
+    const { drawing } = ports(n)[0].FCell;
+    drawing.setAttribute('data-tid', drawing.getAttribute('data-tid').replace('Output_Undefined-0', 'Output_Connection-0'));
+  };
 
   const palette = { animate: true, moves: 0, opened: 0 };
   if (options.palette) {
@@ -229,8 +256,9 @@ function studio(options = {}) {
         Object.assign(ports(node)[0].FCell.drawing.rect, { x: originX + x * scale, y: originY + y * scale });
       }
       const source = options.wrongPaletteSource ? copy : original;
-      node.GetData = async () => ({ SourceNode: Promise.resolve(null),
-        Component: { Engine: { ReferencedNode: Promise.resolve(source.data.Data) } } });
+      node.data = { SourceNode: Promise.resolve(null),
+        Component: { Engine: { ReferencedNode: Promise.resolve(source.data.Data) } } };
+      node.GetData = async () => node.data;
     });
     let picked = [], ensuredAt;
     const group = { data: { text: 'Текущий модуль' }, isExpanded: () => true };
@@ -265,7 +293,12 @@ function studio(options = {}) {
     const modal = el(body, null, { className: 'x-window x-message-box', ext: { cfg: { title } } });
     const text = el(modal, null, { text: message });
     const confirm = control(modal, 'msgbox-1;tlb;yes', caption, () => { modal.style.display = 'none'; yes(); }, { disabled: false });
-    const cancel = control(modal, 'msgbox-1;tlb;no', 'Нет', () => { modal.style.display = 'none'; }, { disabled: false });
+    const cancel = control(modal, 'msgbox-1;tlb;no', 'Нет', () => {
+      modal.style.display = 'none';
+      if (title === 'Удаление подключения' && options.cancelDrift === 'graph') replacement.data.SourceNode = original.data.Data;
+      if (title === 'Удаление подключения' && options.cancelDrift === 'cards') copy.data.ConnectionStatus = 2;
+      if (title === 'Удаление подключения' && options.cancelDrift === 'mixed') records.at(-1).data.Title = 'Changed';
+    }, { disabled: false });
     const box = globals.Ext.Msg = cmp(modal);
     box.msg = { el: { dom: text } };
     box.msgButtons = { yes: cmp(confirm), no: cmp(cancel) };
@@ -280,6 +313,7 @@ function studio(options = {}) {
       'Удалить', () => {
         records.splice(records.indexOf(target), 1);
         rebuild();
+        if (options.unrelatedBindingDrift) replacement.data.SourceNode = redacted.data.Data;
         for (const n of graphNodes.filter(n => n.data.SourceNode === target.data.Data)) {
           n.data.SourceNode = null;
           const { drawing } = ports(n)[0].FCell;
@@ -307,7 +341,8 @@ function studio(options = {}) {
         ports(node).forEach(p => p.FCell.drawing.remove());
         graphNodes.splice(graphNodes.indexOf(node), 1);
       }
-      cells = [];
+      if (node === source && second && options.secondOrphan === 'restored') restoreReference(second);
+      selectCells([]);
     });
   });
   const inspectorTid = form + ';PropertyInspector';
@@ -323,19 +358,33 @@ function studio(options = {}) {
     return record;
   };
   let expanded = false, finishExpansion;
-  const branch = Object.assign(property('Узел-ссылка', ''), {
+  const referenceBranch = () => Object.assign(property('Узел-ссылка', ''), {
     isLeaf: () => false,
     isExpanded: () => expanded,
     isLoading: () => Boolean(finishExpansion),
     expand: () => { finishExpansion = () => { expanded = true; }; },
   });
-  const referenceProperties = [
+  const referenceProperties = [source, replacement].map(() => [
+    referenceBranch(),
     property('Локаль', 'Russian (Russia)'),
     property('Бинарное сравнение строковых уникальных значений', 'false'),
-  ];
+  ]);
   const importProperties = [property('Тип строки запроса', 'Таблица'), property('Пароль', 'example')];
-  const visibleProperties = () => cells[0] === input.FCell ? importProperties
-    : expanded ? [branch, ...referenceProperties] : [branch];
+  const secondImportProperties = [
+    property('Тип строки запроса', 'SQL запрос'),
+    property('Тайм-аут импорта (с)', '30'),
+    property('Игнорировать ошибки', 'Нет'),
+    property('Строка запроса', 'SELECT hidden_value FROM sample'),
+    property('Неизвестное поле', 'private fixture value'),
+    property('Имя таблицы', '//example.invalid/share/demo.db'),
+    property('Имя пользователя', 'fixture account'),
+  ];
+  const visibleProperties = () => {
+    if (inspectorCell === input.FCell) return importProperties;
+    if (secondImport && inspectorCell === secondImport.FCell) return secondImportProperties;
+    const records = referenceProperties[inspectorCell === source.FCell ? 0 : inspectorCell === replacement.FCell ? 1 : -1];
+    return expanded ? records ?? [] : records?.slice(0, 1) ?? [];
+  };
   const tree = {
     el: { dom: grid },
     getView: () => ({ getNode: record => visibleProperties().includes(record) ? rows.get(record) : null }),
@@ -351,7 +400,10 @@ function studio(options = {}) {
     ...f.page,
     async evaluateHandle(code) {
       const dispatch = runInNewContext(code, globals);
-      return { evaluate: async (fn, value) => structuredClone(await fn(dispatch, value)), async dispose() {} };
+      return {
+        evaluate: async (fn, value) => structuredClone(await fn(dispatch, value)),
+        async dispose() { if (options.disposeFails) throw Error('Handle disposal failed'); },
+      };
     },
     locator(selector) {
       const element = () => selector.startsWith('#')
@@ -373,9 +425,15 @@ function studio(options = {}) {
       pendingValidation = null;
       finishExpansion?.();
       finishExpansion = null;
+      pendingMarker?.();
+      pendingMarker = null;
+      refreshInspector?.();
+      refreshInspector = null;
     },
     mouse: {
       async move(x, y) {
+        if (graph.isMouseDown && options.dragFails === 'move' && x !== dragSource.FCell.drawing.rect.x + 9)
+          throw Error('Drag interrupted');
         const samePoint = x === mousePoint?.x && y === mousePoint?.y;
         mousePoint = { x, y };
         preview.style.display = 'none';
@@ -395,6 +453,13 @@ function studio(options = {}) {
           preview.style.display = '';
           if (options.pendingMarker ? !samePoint : samePoint) graph.connectionHandler.marker.validState = null;
         }
+        if (options.lateMarker && !pendingMarker && !row[target.id]) {
+          row[target.id] = true;
+          graph.connectionHandler.marker.validState = null;
+          pendingMarker = () => { target.drawing.rect.width += 16; };
+          return;
+        }
+        if (options.lateMarker && pendingMarker) graph.connectionHandler.marker.validState = null;
         if (row[target.id] === true || pendingValidation) return;
         if (options.delayedValidation) {
           pendingValidation = () => {
@@ -410,8 +475,15 @@ function studio(options = {}) {
         graph.isMouseDown = true;
         graph.connectionHandler.first = {};
         graph.connectionHandler.previous = { cell: dragSource.FCell };
+        if (options.dragFails === 'down') throw Error('Mouse down interrupted');
       },
       async up() {
+        mouseUps++;
+        if (options.dragFails === 'stuck') return;
+        if (options.dragFails) {
+          graph.isMouseDown = false;
+          return;
+        }
         assert.equal(graph.connectionHandler.marker.validState?.cell, dragTarget.FCell, 'target marker at release');
         assert.equal(validationCache[dragSource.FCell.id]?.[dragTarget.FCell.id], true, 'native compatibility at release');
         const { x, y, width, height } = dragTarget.FCell.drawing.rect;
@@ -420,6 +492,11 @@ function studio(options = {}) {
         graph.connectionHandler.first = null;
         preview.style.display = 'none';
         addEdge('replacement-edge-' + dragTarget.parent.FGuid, dragSource, dragTarget);
+        if (options.sourceDrift) {
+          const { data } = dragSource.parent;
+          if (data.Component) data.Component.Engine.ReferencedNode = copy.data.Data;
+          else data.SourceNode = data.SourceNode === copy.data.Data ? original.data.Data : copy.data.Data;
+        }
       },
     },
   };
@@ -433,6 +510,7 @@ function studio(options = {}) {
     return result;
   };
   return { run, graphNodes, graphLinks, palette, controller, workflow, inspector, original, copy, records, gestures,
+    graph, get mouseUps() { return mouseUps; },
     get selected() { return selected; }, get removeCount() { return removeCount; },
     get referencePropertiesVisible() { return expanded; } };
 }
@@ -859,4 +937,170 @@ test('linking and replacement preserve the export data input and refuse removing
   assert.match(fixed.output.previous_link_tid, /Output_Undefined-0/);
   assert.deepEqual(fixed.output.removed_references, ['ref']);
   assert.ok(orphan.graphLinks.some(l => l.FGuid === 'data'));
+});
+
+test('cycle 8 / 01 refuses to replace a foreign provider reference without mutation', async () => {
+  const f = studio({ foreignReference: true });
+  const old = f.graphLinks[0];
+  const result = await f.run({ action: 'replace_reference', target_node_id: 'import',
+    replacement_node_id: 'copy', remove_old_reference: true });
+  assert.equal(result.status, 'NOT_APPLIED');
+  assert.equal(result.effect_possible, false);
+  assert.equal(f.removeCount, 0);
+  assert.equal(f.graphLinks[0], old);
+  assert.ok(f.graphNodes.includes(old.FSourcePort.parent));
+});
+
+test('cycle 8 / 02 refuses a successful link receipt when the source connection drifts', async t => {
+  for (const action of ['link_reference', 'replace_reference']) {
+    for (const byCard of [false, true]) {
+      await t.test(action + (byCard ? ' by card' : ' by node'), async () => {
+        const f = studio({ palette: byCard, sourceDrift: true });
+        const source = byCard ? { connection_id: connectionId }
+          : action === 'link_reference' ? { source_node_id: 'copy' } : { replacement_node_id: 'copy' };
+        const target_node_id = action === 'link_reference' ? 'export' : 'import';
+        const result = await f.run({ action, target_node_id, ...source });
+        assert.equal(result.status, 'AMBIGUOUS');
+      });
+    }
+  }
+});
+
+test('forcing a card deletion verifies the bindings of unrelated SQLite references', async () => {
+  const f = studio({ unrelatedBindingDrift: true });
+  const result = await f.run({ action: 'force_delete', connection_id: connectionId, confirm_force_delete: true });
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.effect_possible, true);
+});
+
+test('cycle 8 / 03 cleanup stops before deleting a reference restored by the previous removal', async () => {
+  const f = studio({ secondOrphan: 'restored' });
+  const result = await f.run({ action: 'force_delete', connection_id: connectionId,
+    confirm_force_delete: true, cleanup_orphans: true });
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(f.removeCount, 1);
+  assert.equal(f.graphNodes.find(n => n.FGuid === 'z-ref')?.data.SourceNode, f.copy.data.Data);
+});
+
+test('cycle 8 / 04 a private path or UNC in a link tid is never returned or logged', async () => {
+  for (const privateTid of ['/user/private-fixture/demo.db', '\\\\example.invalid\\share\\demo.db', 'PrivateFixture']) {
+    const f = studio({ privateTid, account: 'user' });
+    f.original.data.ConnectionPath = '/user/PrivateFixture/demo.db';
+    const inspection = await f.run({ action: 'inspect_references' });
+    const mutation = await f.run({ action: 'replace_reference', target_node_id: 'import', replacement_node_id: 'copy' });
+    for (const result of [inspection, mutation]) {
+      assert.ok(!JSON.stringify(result).includes(JSON.stringify(privateTid).slice(1, -1)));
+      assert.ok(!JSON.stringify(op().redactForLog(result)).includes(JSON.stringify(privateTid).slice(1, -1)));
+    }
+    assert.equal(mutation.status, 'NOT_APPLIED');
+    assert.equal(mutation.effect_possible, false);
+    assert.equal(f.removeCount, 0);
+  }
+});
+
+test('cycle 8 / 05 locks on scheduled node removals refuse the operation before mutation', async () => {
+  const replace = studio({ locked: 'ref' });
+  const deletion = studio({ secondOrphan: true, locked: 'z-ref' });
+  for (const [f, args] of [[replace, { action: 'replace_reference', target_node_id: 'import',
+    replacement_node_id: 'copy', remove_old_reference: true }], [deletion, { action: 'force_delete',
+    connection_id: connectionId, confirm_force_delete: true, cleanup_orphans: true }]]) {
+    const edges = [...f.graphLinks];
+    const result = await f.run(args);
+    assert.equal(result.status, 'NOT_APPLIED');
+    assert.equal(result.effect_possible, false);
+    assert.equal(f.removeCount, 0);
+    assert.deepEqual(f.graphLinks, edges);
+    assert.ok(f.records.includes(f.original));
+  }
+});
+
+test('cycle 8 / 06 cancellation reports graph or inventory drift as ambiguous', async () => {
+  for (const cancelDrift of ['graph', 'cards', 'mixed']) {
+    const f = studio({ cancelDrift });
+    const result = await f.run({ action: 'force_delete', connection_id: connectionId, confirm_action: 'cancel' });
+    assert.equal(result.status, 'AMBIGUOUS', cancelDrift);
+    assert.equal(result.effect_possible, false);
+    assert.ok(f.records.includes(f.original));
+  }
+});
+
+test('cycle 8 / 07 waits for a late ready marker at the current drop center', async () => {
+  const f = studio({ lateMarker: true });
+  const result = await f.run({ action: 'link_reference', source_node_id: 'ref', target_node_id: 'export' });
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.equal(f.mouseUps, 1);
+});
+
+test('cycle 8 / 08 releases interrupted drags, proves cleanup and tolerates disposal errors', async t => {
+  const link = { action: 'link_reference', source_node_id: 'ref', target_node_id: 'export' };
+  for (const dragFails of ['down', 'move', 'stuck']) {
+    await t.test(dragFails, async () => {
+      const f = studio({ dragFails });
+      const result = await f.run(link);
+      assert.equal(result.status, 'AMBIGUOUS');
+      assert.equal(f.mouseUps, 1);
+      assert.equal(result.cleanup_complete, dragFails !== 'stuck');
+      assert.equal(f.graph.isMouseDown, dragFails === 'stuck');
+    });
+  }
+  await t.test('disposal', async () => {
+    const result = await studio({ disposeFails: true }).run(link);
+    assert.equal(result.status, 'SUCCEEDED');
+    assert.equal(result.cleanup_complete, true);
+  });
+});
+
+test('cycle 8 / 09 gives an actionable export inspection refusal and restores the inspector', async () => {
+  const f = studio({ inspectorOpen: true, shared: true });
+  const prior = f.graphNodes.find(n => n.FGuid === 'import').FCell;
+  f.graph.setSelectionCell(prior);
+  const result = await f.run({ action: 'inspect_references', inspect_node_id: 'export' });
+  assert.equal(result.status, 'NOT_APPLIED');
+  assert.equal(result.error.code, 'SQLITE_MANAGE_PREFLIGHT');
+  assert.equal(result.output.stage, 'properties');
+  assert.equal(result.output.next_step,
+    'Export node properties are unsupported. To inspect its SQLite connection, call inspect_references without inspect_node_id and find the export in references[].consumers or unconnected_consumers. For replacement use its node_id as target_node_id.');
+  assert.equal(result.effect_possible, false);
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(f.inspector.style.display, '');
+  assert.deepEqual(f.graph.getSelectionCells(), [prior]);
+});
+
+test('cycle 8 / 10 waits for the selected import and returns only allowed property values', async () => {
+  const f = studio({ staleInspector: true, inspectorOpen: true });
+  const result = await f.run({ action: 'inspect_references', include_properties: true });
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.deepEqual(result.output.properties.find(n => n.node_id === 'import').values,
+    [{ name: 'Тип строки запроса', value: 'Таблица' }]);
+  assert.deepEqual(result.output.properties.find(n => n.node_id === 'import-2').values, [
+    { name: 'Тип строки запроса', value: 'SQL запрос' },
+    { name: 'Тайм-аут импорта (с)', value: '30' },
+    { name: 'Игнорировать ошибки', value: 'Нет' },
+  ]);
+});
+
+test('cycle 8 / 11 rejects missing, empty or mismatched properties and cancelled deletions with graph effects', async () => {
+  const f = studio();
+  const inspect = await f.run({ action: 'inspect_references', inspect_node_id: 'ref' });
+  for (const properties of [undefined, [], [{ node_id: 'copy', locale: 'Russian (Russia)' }],
+    [{ node_id: 'ref' }], [...inspect.output.properties, { node_id: 'copy' }]]) {
+    assert.throws(() => op().validateReceipt({ parameters: { ...request, action: 'inspect_references', inspect_node_id: 'ref' } },
+      { ...inspect, output: { ...inspect.output, properties } }), /differs/);
+  }
+  const parameters = { ...request, action: 'force_delete', connection_id: connectionId, confirm_action: 'cancel' };
+  const cancel = await f.run({ action: 'force_delete', connection_id: connectionId, confirm_action: 'cancel' });
+  for (const field of ['removed_references', 'orphaned_references']) {
+    assert.throws(() => op().validateReceipt({ parameters }, { ...cancel, output: { ...cancel.output, [field]: ['ref'] } }), /differs/);
+  }
+});
+
+test('cycle 8 / 12 routes unfiltered SQLite lists to list_cards within skill budgets', () => {
+  const skillDir = new URL('../../../product/skills/loginom-automation/', import.meta.url);
+  const skill = readFileSync(new URL('SKILL.md', skillDir));
+  const reference = readFileSync(new URL('references/studio/connections-sqlite-manage.md', skillDir));
+  assert.ok(op().tool.description.startsWith('For SQLite-only inventory, always use action "list_cards", including unfiltered lists. Use dock_connection_manage(list) for mixed-provider inventory. Inspect import/export links with inspect_references. inspect_node_id supports SQLite references and connected imports only.'));
+  assert.ok(skill.toString().includes('Always use dock_connection_sqlite_manage(list_cards) for SQLite-only inventory, including unfiltered lists. Inspect, link, replace or delete'));
+  assert.ok(reference.toString().includes('For any SQLite-only list or search, use list_cards even without query or scope. Reserve dock_connection_manage(list) for inventories across providers.'));
+  assert.ok(skill.byteLength <= 45_000);
+  assert.ok(reference.byteLength <= 6000);
 });

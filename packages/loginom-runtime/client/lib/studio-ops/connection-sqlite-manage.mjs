@@ -53,7 +53,7 @@ function sensitive(value) {
 export const connectionSqliteManageOp = {
   tool: {
     name: 'dock_connection_sqlite_manage',
-    description: 'List SQLite cards (query and scope), inspect scenario references and node properties, cancel or confirm force_delete of one SQLite GUID, or link/replace a database consumer connection. Use only a safe search fragment. Mutations require a writable package and never save. For delete pass confirm_force_delete: true.',
+    description: 'For SQLite-only inventory, always use action "list_cards", including unfiltered lists. Use dock_connection_manage(list) for mixed-provider inventory. Inspect import/export links with inspect_references. inspect_node_id supports SQLite references and connected imports only. Cancel or confirm force_delete of one SQLite GUID, or link/replace a database consumer connection. Use only a safe search fragment. Mutations require a writable package and never save. For delete pass confirm_force_delete: true.',
     inputSchema: studioObjectSchema({ operation_id: id, ...scope, ...Object.assign({}, ...Object.values(args)) },
       ['operation_id', ...Object.keys(scope)]),
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
@@ -114,6 +114,11 @@ export const connectionSqliteManageOp = {
       || required.some(field => !Object.hasOwn(o, field))
       || Object.keys(o).some(field => !Object.hasOwn(scope, field) && field !== 'package_saved' && !outputs[p.action].includes(field))
       || (p.action === 'force_delete' && (o.connection_id !== normalizeGuid(p.connection_id) || o.deleted !== mutates || o.cancelled === mutates))
+      || (o.cancelled === true && (o.removed_references.length !== 0 || o.orphaned_references.length !== 0))
+      || (p.action === 'inspect_references' && p.inspect_node_id && (
+        o.properties?.length !== 1 || o.properties[0].node_id !== p.inspect_node_id
+        || !(o.properties[0].values?.length || (Object.hasOwn(o.properties[0], 'locale')
+          && typeof o.properties[0].binary_unique_string_comparison === 'boolean'))))
       || (p.target_node_id && o.target_node_id !== p.target_node_id)
       || ((p.source_node_id ?? p.replacement_node_id) && o.source_node_id !== (p.source_node_id ?? p.replacement_node_id)))
       throw Error('SQLite management result differs from the admitted request');
@@ -129,7 +134,7 @@ export const connectionSqliteManageOp = {
 async function runSqliteManagement(page, task, runtime, poll, _evaluate, open, receipt, guid, sensitive, access) {
   const p = task.parameters;
   let handle, changed = false, clean = true, inspectorPending = false, stage = 'prepare';
-  let referenceCleanupComplete = true;
+  let referenceCleanupComplete = true, dragCleanupComplete = true, cancellationPending = false;
   const need = condition => { if (!condition) throw Error('SQLite management state changed'); };
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const read = (phase, value) => handle.evaluate((dispatch, [phase, value]) => dispatch(phase, value), [phase, value]);
@@ -185,9 +190,20 @@ async function runSqliteManagement(page, task, runtime, poll, _evaluate, open, r
     await click('remove', { kind, id });
     await click('graphConfirm', { kind, id, answer: 'yes' }, 'click', true);
   };
-  const graphAfter = (before, after, nodes, links) => same(after.nodes.map(n => n.node_id), nodes)
-    && same(after.links, links)
-    && after.nodes.every(n => !before.nodes.some(old => old.node_id === n.node_id && old.icon !== n.icon));
+  const graphAfter = (before, after, nodes, links, orphanedIds = []) => {
+    const byId = new Map(before.nodes.map(n => [n.node_id, n]));
+    return same(after.nodes.map(n => n.node_id), nodes) && same(after.links, links) && after.nodes.every(n => {
+      const old = byId.get(n.node_id);
+      if (!old) return true;
+      if (n.icon !== old.icon) return false;
+      if (!old.sqlite) return true;
+      if (orphanedIds.includes(n.node_id)) {
+        return n.orphaned === true && n.port === 'Output_Undefined-0'
+          && (n.connection_id === null || n.connection_id === old.connection_id);
+      }
+      return n.connection_id === old.connection_id && n.orphaned === old.orphaned && n.port === old.port;
+    });
+  };
   const outcome = (status, data, code, message = code ? `SQLite management could not be verified [stage=${stage}]` : null) => receipt(task, { actionKey: 'connection.sqlite.manage', status,
     output: data ? { document_id: p.document_id, workflow_id: p.workflow_id, action: p.action, ...data } : undefined,
     effectPossible: changed, cleanupComplete: clean, code, message });
@@ -223,15 +239,18 @@ async function runSqliteManagement(page, task, runtime, poll, _evaluate, open, r
       need(card?.deletable === true);
       const targets = before.nodes.filter(n => n.sqlite && n.connection_id === card.connection_id && !n.orphaned)
         .map(n => n.node_id);
+      if (p.cleanup_orphans) need(before.nodes.every(n => !targets.includes(n.node_id) || !n.locked));
       await ready('captureCard');
       await click('cardRow');
       await click('deleteCard');
       const cancel = p.confirm_action === 'cancel';
+      cancellationPending = cancel;
       await click('cardConfirm', cancel ? 'no' : 'yes', 'click', !cancel);
       if (cancel) await ready('restoreCardSelection');
       const expected = cancel ? cards : cards.filter(c => c.connection_id !== card.connection_id);
       const after = await wait(async () => {
-        const observed = await read('inventory');
+        const observed = await read('inventory', cancel ? 'cancel' : undefined);
+        if (cancel && observed) need(same(observed, expected));
         return same(observed, expected) && observed;
       });
       await restore();
@@ -245,12 +264,16 @@ async function runSqliteManagement(page, task, runtime, poll, _evaluate, open, r
         const output = graph.nodes.find(n => n.node_id === link.source)?.port;
         return { ...link, output, tid: link.tid.replace('|Output_Connection-0|', '|' + output + '|') };
       });
-      need(graphAfter(before, graph, before.nodes.map(n => n.node_id), links));
+      need(graphAfter(before, graph, before.nodes.map(n => n.node_id), links, cancel ? [] : targets));
       need(!cancel || same(graph, before));
+      cancellationPending = false;
       if (p.cleanup_orphans) {
         let current = graph;
         for (const id of targets) {
-          await remove('node', id, current);
+          const observed = await ready('graph');
+          const orphan = observed.nodes.find(n => n.node_id === id);
+          need(same(observed, current) && orphan?.sqlite === true && orphan.orphaned === true && !orphan.locked);
+          await remove('node', id, observed);
           const nodes = current.nodes.filter(n => n.node_id !== id).map(n => n.node_id);
           const links = current.links.filter(l => l.source !== id && l.target !== id);
           current = await wait(async () => {
@@ -275,13 +298,24 @@ async function runSqliteManagement(page, task, runtime, poll, _evaluate, open, r
         r.consumers.filter(c => c.node_type === 'imports.database').map(c => c.node_id)))];
       const properties = [];
       const ids = p.inspect_node_id ? [p.inspect_node_id] : p.include_properties ? eligible : [];
-      need(ids.every(id => eligible.includes(id)));
+      if (p.inspect_node_id && !eligible.includes(p.inspect_node_id)) {
+        const node = graph.nodes.find(n => n.node_id === p.inspect_node_id);
+        const exporting = node?.icon === 'bg-vendor-icon-dbexport';
+        await restoreInspector();
+        need(same(await ready('graph'), before));
+        clean = true;
+        const next_step = exporting
+          ? 'Export node properties are unsupported. To inspect its SQLite connection, call inspect_references without inspect_node_id and find the export in references[].consumers or unconnected_consumers. For replacement use its node_id as target_node_id.'
+          : 'Call inspect_references without inspect_node_id to find SQLite references and connected imports eligible for property inspection.';
+        return outcome('NOT_APPLIED', { stage, next_step, package_saved: false }, 'SQLITE_MANAGE_PREFLIGHT');
+      }
       for (const id of ids) {
-        await wait(() => read('selectPropertyNode', id));
         if (!await read('inspectorOpen')) await click('inspectorToggle');
+        await wait(() => read('selectPropertyNode', id));
         properties.push(await wait(() => read('properties', id)));
       }
       await restoreInspector();
+      need(same(await ready('graph'), before));
       clean = true;
       return outcome('SUCCEEDED', { references, unconnected_consumers, ...(ids.length ? { properties } : {}) });
     }
@@ -292,8 +326,10 @@ async function runSqliteManagement(page, task, runtime, poll, _evaluate, open, r
     const [previous] = old;
     const oldNode = before.nodes.find(n => n.node_id === previous?.source);
     need(target?.consumer && old.length === Number(replacing)
-      && (!replacing || oldNode?.reference && ['Output_Connection-0', 'Output_Undefined-0'].includes(previous.output)));
+      && (!replacing || oldNode?.sqlite === true && oldNode.port === previous.output
+        && ['Output_Connection-0', 'Output_Undefined-0'].includes(previous.output)));
     if (p.remove_old_reference) {
+      need(!oldNode.locked);
       const oldLinks = before.links.filter(l => l.source === oldNode.node_id || l.target === oldNode.node_id);
       if (oldLinks.length > 1) {
         return outcome('NOT_APPLIED', null, 'SQLITE_MANAGE_PREFLIGHT',
@@ -304,7 +340,10 @@ async function runSqliteManagement(page, task, runtime, poll, _evaluate, open, r
     const sourceId = p.source_node_id ?? p.replacement_node_id;
     let current = before;
     let source = before.nodes.find(n => n.node_id === sourceId && n.sqlite && !n.orphaned);
-    need(sourceId ? source && source.node_id !== previous?.source : card);
+    need(sourceId ? source?.connection_id && source.node_id !== previous?.source : card);
+    const expectedConnectionId = sourceId ? source.connection_id : card.connection_id;
+    const sourceConfirmed = graph => graph.nodes.some(n => n.node_id === source.node_id && n.sqlite === true
+      && n.orphaned === false && n.port === 'Output_Connection-0' && n.connection_id === expectedConnectionId);
     await wait(() => read('points', { target: target.node_id, source: source?.node_id, expected: current }));
     if (!sourceId) {
       stage = 'add_reference';
@@ -341,32 +380,38 @@ async function runSqliteManagement(page, task, runtime, poll, _evaluate, open, r
     const points = await wait(endpoints);
     await page.mouse.move(points.from.x, points.from.y);
     changed = true;
-    await page.mouse.down();
+    dragCleanupComplete = false;
     try {
-      await page.mouse.move(points.to.x, points.to.y, { steps: 16 });
-      let drop = await wait(() => read('dropReady'));
-      // Moving again at the ready target can clear the mxGraph marker.
-      if (!drop.ready || !same(points.to, drop.point)) {
-        await page.mouse.move(drop.point.x, drop.point.y);
-        drop = await wait(() => read('dropReady'));
-      }
-      need(drop?.ready);
+      await page.mouse.down();
+      let point = points.to;
+      await page.mouse.move(point.x, point.y, { steps: 16 });
+      await wait(async () => {
+        const drop = await read('dropReady');
+        if (!drop) return null;
+        if (drop.ready === true && same(point, drop.point)) return true;
+        point = drop.point;
+        await page.mouse.move(point.x, point.y);
+        return null;
+      });
     } catch (error) {
-      await page.mouse.move(points.from.x, points.from.y);
+      await page.mouse.move(points.from.x, points.from.y).catch(() => {});
       throw error;
-    } finally { await page.mouse.up(); }
+    } finally {
+      await page.mouse.up();
+      dragCleanupComplete = await ready('dragIdle');
+    }
     const linked = await wait(async () => {
       const next = await read('graph');
       const edge = next?.links.find(l => l.source === source.node_id && l.target === target.node_id
         && l.output === 'Output_Connection-0' && l.input === 'Input_Connection-0');
-      return edge && graphAfter(current, next, current.nodes.map(n => n.node_id), [...current.links, edge].sort((a, b) => a.id.localeCompare(b.id)))
+      return edge && sourceConfirmed(next) && graphAfter(current, next, current.nodes.map(n => n.node_id), [...current.links, edge].sort((a, b) => a.id.localeCompare(b.id)))
         && { next, edge };
     });
     if (p.remove_old_reference) {
       await remove('node', oldNode.node_id, linked.next);
       await wait(async () => {
         const next = await read('graph');
-        return next && graphAfter(linked.next, next, linked.next.nodes.filter(n => n.node_id !== oldNode.node_id)
+        return next && sourceConfirmed(next) && graphAfter(linked.next, next, linked.next.nodes.filter(n => n.node_id !== oldNode.node_id)
           .map(n => n.node_id), linked.next.links);
       });
     }
@@ -378,12 +423,13 @@ async function runSqliteManagement(page, task, runtime, poll, _evaluate, open, r
         if (await read('pendingGraphRemoval')) await click('graphConfirm', { answer: 'no' });
         await restore();
         await restoreInspector();
-        clean = referenceCleanupComplete;
+        clean = referenceCleanupComplete && dragCleanupComplete;
       } catch { clean = false; }
     }
-    return outcome(changed || !clean ? 'AMBIGUOUS' : 'NOT_APPLIED', null,
-      changed || !clean ? 'SQLITE_MANAGE_UNCONFIRMED' : 'SQLITE_MANAGE_PREFLIGHT');
+    const uncertain = changed || !clean || cancellationPending;
+    return outcome(uncertain ? 'AMBIGUOUS' : 'NOT_APPLIED', null,
+      uncertain ? 'SQLITE_MANAGE_UNCONFIRMED' : 'SQLITE_MANAGE_PREFLIGHT');
   } finally {
-    await handle?.dispose();
+    await handle?.dispose().catch(() => {});
   }
 }
