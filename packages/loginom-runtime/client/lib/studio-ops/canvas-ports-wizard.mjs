@@ -79,6 +79,8 @@ export async function runColumns(page, task, runtime, poll, evaluate, surface, r
       ? Object.fromEntries(Object.keys(entry).sort().map(key => [key, entry[key]]))
       : entry);
   const same = (left, right) => canonical(left) === canonical(right);
+  // Match readCompleteStoreRows and the columns receipt schema.
+  const maxColumns = 200;
 
   try {
     const before = await enter('open');
@@ -159,6 +161,7 @@ export async function runColumns(page, task, runtime, poll, evaluate, surface, r
           await click('edit_apply');
         }
       } else if (parameters.mode === 'add_field' || parameters.mode === 'clone_field') {
+        if (before.target.length + 1 > maxColumns) throw Error('The target would exceed 200 fields');
         const definition = parameters.new_field;
         if (before.target.some(row => row.name.toUpperCase() === definition.name.toUpperCase()))
           throw Error('The new target field name is already in use');
@@ -203,6 +206,8 @@ export async function runColumns(page, task, runtime, poll, evaluate, surface, r
         const inputs = before.source.filter(row => all ? row.connected_to === null : row.name === parameters.field);
         if (!inputs.length || inputs.some(input => input.connected_to !== null
           || before.target.some(row => row.name === input.name))) throw Error('Expected unpaired sources with unused names');
+        if ((!all || parameters.disposition === 'apply') && before.target.length + inputs.length > maxColumns)
+          throw Error('The target would exceed 200 fields');
         const names = new Set(inputs.map(input => input.name));
         await ensureLinks();
         if (all) {

@@ -87,26 +87,28 @@ test('SCNC-93,116 reports the count preference and the rendered autosync marker 
   assert.equal(result.output.ports[0].autosync_off_marker, true);
 });
 
-function serviceLayerFixture(afterClick = () => {}) {
+function serviceLayerFixture(afterClick = () => {}, { layer = 'references', pressed = false } = {}) {
   const ui = fixture();
   const output = ui.addPort('source', 'out', 'Output_Data-0', 1, 1);
   ui.link('edge', output, ui.addPort('consumer', 'in', 'Input_Data-0', 0, 1));
   const prefix = ui.workspaceContext.studioWorkspace.metadata.workflowRef.prefix;
   const toolbar = ui.addElement(ui.document.body, 'div', { tid: prefix + ';ModelForm;tlbModel' });
-  const button = ui.addElement(toolbar, 'button', { tid: prefix + ';ModelForm;btnShowReferenceNodes',
-    ext: { pressed: false } });
+  const control = layer === 'parents' ? 'btnShowDerivedNodes' : 'btnShowReferenceNodes';
+  const button = ui.addElement(toolbar, 'button', { tid: prefix + ';ModelForm;' + control,
+    ext: { pressed } });
   button.rect = { x: 240, y: 120, width: 40, height: 20 };
   const native = ui.components.get(button.id);
-  ui.controller.FController.Items = { btnShowReferenceNodes: native };
+  ui.controller.FController.Items = { [control]: native };
   let clicks = 0;
   ui.page.mouse = { click: async (x, y) => {
     assert.equal(ui.document.elementFromPoint(x, y), button);
-    native.pressed = true;
+    native.pressed = !native.pressed;
     clicks++;
     afterClick();
   } };
-  const toggle = () => ui.run('dock_canvas_ports_service_visibility', { layer: 'references', enabled: true });
-  return { ...ui, toggle, clicks: () => clicks };
+  const toggle = (enabled = true, operationId = 'ports-1') =>
+    ui.run('dock_canvas_ports_service_visibility', { operation_id: operationId, layer, enabled });
+  return { ...ui, toggle, native, clicks: () => clicks };
 }
 
 test('SCNC-89 switches the reference-layer button without changing a data edge', async () => {
@@ -210,16 +212,17 @@ function changeMappingSync(ui, disposition) {
   });
 }
 
-function addServiceLink(ui, kind) {
-  const source = ui.addPort('base', 'service-out', 'Output_Order', 1, 9);
-  const target = ui.addPort('derived', 'service-in', 'Input_Order', 0, 9);
+function addServiceLink(ui, kind, { layer = 'references', prefix = '' } = {}) {
+  const suffix = kind === 'order' ? 'Order' : 'Inheritance';
+  const source = ui.addPort(prefix + 'base', prefix + 'service-out', 'Output_' + suffix, 1, 9);
+  const target = ui.addPort(prefix + 'derived', prefix + 'service-in', 'Input_' + suffix, 0, 9);
   for (const port of [source, target]) {
     port.parent.FPorts[0].FCollection.pop();
     const graph = ui.controller.FController.FDiagram.FmxGraph;
     graph.view.getState(port.FCell).shape.node.rect.y += 440;
   }
   const { FLinks } = ui.controller.FController.FDiagram;
-  ui.link('service', source, target);
+  ui.link(prefix + 'service', source, target);
   const link = FLinks.FCollection.at(-1);
   if (kind === 'order') {
     source.parent.FOrderOutputPort = source;
@@ -230,6 +233,9 @@ function addServiceLink(ui, kind) {
   } else {
     class InheritanceLink {}
     class InheritancePort {}
+    class ReferenceNode {}
+    class GenericInheritedNode {}
+    Object.setPrototypeOf(target.parent, (layer === 'parents' ? GenericInheritedNode : ReferenceNode).prototype);
     Object.setPrototypeOf(link, InheritanceLink.prototype);
     for (const port of [source, target]) {
       Object.setPrototypeOf(port, InheritancePort.prototype);
@@ -239,6 +245,11 @@ function addServiceLink(ui, kind) {
     }
   }
   return link;
+}
+
+function serviceDrawings(ui, link) {
+  const { FmxGraph } = ui.controller.FController.FDiagram;
+  return [link.FSourcePort, link.FTargetPort].map(port => FmxGraph.view.getState(port.FCell).shape.node);
 }
 
 async function assertServiceInventory(kind, subtype) {
@@ -456,6 +467,55 @@ test('SCNC-105 declines or confirms creation of missing outputs without dropping
   ]);
   assert.deepEqual(ui.gestures.filter(action => ['yes', 'no'].includes(action)), ['no', 'yes']);
 });
+
+const fieldAtLimit = { name: 'Extra', label: 'New label', type: 4, kind: 1, usage: 0, required: false };
+for (const [mode, input, additions] of [
+  ['add_field', { new_field: fieldAtLimit }, ['Extra']],
+  ['clone_field', { field: 'Qty', new_field: fieldAtLimit }, ['Extra']],
+  ['create_output', { field: 'Qty' }, ['Qty']],
+  ['create_all_outputs', {}, ['Qty', 'Price']],
+]) {
+  for (const projected of [200, 201]) {
+    test(`${mode} with a projected ${projected} target fields`, async t => {
+      t.mock.timers.enable({ apis: ['Date'] });
+      const all = mode === 'create_all_outputs';
+      const ui = mappingFixture({
+        targetCount: projected - additions.length, missingQty: additions.includes('Qty'),
+        missingPrice: all, autosync: false, confirmClose: projected === 201,
+      });
+      ui.page.waitForTimeout = async ms => t.mock.timers.tick(ms);
+      const run = (operation_id, args) =>
+        ui.run('dock_canvas_ports_columns', { operation_id, node_id: 'sort', port_id: 'input', ...args });
+      const initial = await run('before', { mode: 'inspect' });
+      assert.equal(initial.status, 'SUCCEEDED', JSON.stringify(initial));
+      const before = initial.output.columns;
+      assert.equal(before.target.length, projected - additions.length);
+      ui.gestures.length = 0;
+      const args = { mode, ...input, ...(all && { expected: before }) };
+      const result = await run('change', { ...args, disposition: 'apply' });
+      if (projected === 200) {
+        assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+        assert.equal(result.cleanup_complete, true);
+        assert.deepEqual(result.output.columns.target.slice(-additions.length).map(row => row.name), additions);
+        assert.equal(result.output.columns.target.length, 200);
+        assert.deepEqual(result.output.columns.target.slice(0, -additions.length), before.target);
+        return;
+      }
+      assert.equal(result.status, 'NOT_APPLIED', JSON.stringify({ result, gestures: ui.gestures }));
+      assert.equal(result.effect_possible, false);
+      assert.equal(result.cleanup_complete, true);
+      assert.deepEqual(ui.gestures, ['open', 'close', 'confirm-close']);
+      assert.deepEqual((await run('after', { mode: 'inspect' })).output.columns, before);
+      if (all) {
+        const declined = await run('decline', { ...args, disposition: 'cancel' });
+        assert.equal(declined.status, 'SUCCEEDED', JSON.stringify(declined));
+        assert.equal(declined.cleanup_complete, true);
+        assert.deepEqual(declined.output.columns, before);
+        assert.deepEqual(ui.gestures.slice(-4), ['open', 'bulk-prompt', 'no', 'close']);
+      }
+    });
+  }
+}
 
 test('SCNC-108/109 links only two free fields and refuses moving an already paired source by its row', async () => {
   const ui = mappingFixture({ linked: false, autosync: false });
@@ -678,7 +738,7 @@ test('A running or active node is refused before a port wizard can deactivate it
   assert.deepEqual(ui.gestures, []);
 });
 
-function mappingFixture({ autosync = true, linked = true, hasSource = true, tree = false, status = 2, missingQty = false, extra = false, treeMapping = false, svgRetarget = false, svgHit = 'own', treeSiblings = false, jsonImport = false, filterSelection = false, treeAdd = false, delays = {}, confirmClose = false } = {}) {
+function mappingFixture({ autosync = true, linked = true, hasSource = true, tree = false, status = 2, missingQty = false, extra = false, treeMapping = false, svgRetarget = false, svgHit = 'own', treeSiblings = false, jsonImport = false, filterSelection = false, treeAdd = false, delays = {}, confirmClose = false, missingPrice = false, targetCount } = {}) {
   const ui = fixture();
   const graphModel = ui.controller.FController;
   const port = ui.addPort('sort', 'input', tree ? 'Input_DataTree-0' : 'Input_Data-0', 0, tree ? 2 : 1);
@@ -725,6 +785,15 @@ function mappingFixture({ autosync = true, linked = true, hasSource = true, tree
     delete appliedLabels.Qty;
     appliedPairs.delete('Qty');
   }
+  if (missingPrice) {
+    delete appliedLabels.Price;
+    appliedPairs.delete('Price');
+  }
+  for (let count = Object.keys(appliedLabels).length; count < (targetCount ?? 0); count++) {
+    const name = 'Padding' + count;
+    appliedLabels[name] = name;
+    fieldIds.push(name);
+  }
 
   const handlers = new Map();
   const cells = new Map();
@@ -746,7 +815,7 @@ function mappingFixture({ autosync = true, linked = true, hasSource = true, tree
   };
   const requestClose = () => {
     gestures.push('close');
-    if (!confirmClose || !gestures.includes('autosync') || gestures.includes('confirm-close')) return close();
+    if (!confirmClose || gestures.includes('confirm-close')) return close();
     const dialog = ui.addElement(ui.document.body, 'div', { tid: 'msgbox', className: 'x-window' });
     ui.addElement(dialog, 'div', { tid: 'msgbox;cnt;cnt',
       text: 'Вы действительно хотите закрыть мастер настройки?' });
@@ -1028,6 +1097,7 @@ function mappingFixture({ autosync = true, linked = true, hasSource = true, tree
         () => { gestures.push(name); mode = name; }, { getValue: () => mode === name });
     }
     const openEditor = operation => {
+      if (operation !== 'edit') gestures.push(operation + '-editor');
       const dialog = ui.addElement(ui.document.body, 'div', { tid: 'EditTuneColumnDefForm', className: 'x-window',
         ext: { Controller: { Records: operation === 'add' ? [] : [selected] } } });
       let value = operation === 'add' ? '' : selected.data.DisplayName;
@@ -1078,6 +1148,7 @@ function mappingFixture({ autosync = true, linked = true, hasSource = true, tree
       gestures.push('create');
     });
     addControl(form, base + ';btnCreateMappingToAll', 480, 250, () => {
+      gestures.push('bulk-prompt');
       const dialog = ui.addElement(ui.document.body, 'div', { tid: 'msgbox', className: 'x-window' });
       ui.addElement(dialog, 'div', { tid: 'msgbox;cnt;cnt',
         text: 'Вы действительно хотите создать выходные столбцы для всех входных?' });
@@ -1216,22 +1287,106 @@ test('SCNC-80 clicks Output_Add once and confirms one new native table output', 
   assert.equal(ui.clicks(), 1);
 });
 
-for (const kind of ['order', 'inheritance']) {
-  test(`SCNC-89 switches the layer with a valid ${kind} link`, async () => {
-    const ui = serviceLayerFixture();
-    addServiceLink(ui, kind);
-    const before = await ui.run('dock_canvas_ports_read', { operation_id: 'before' });
-    assert.equal(before.status, 'SUCCEEDED');
-    const result = await ui.toggle();
-    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
-    assert.equal(result.output.enabled, true);
-    assert.equal(result.output.package_saved, false);
-    assert.equal(ui.clicks(), 1);
-    const after = await ui.run('dock_canvas_ports_read', { operation_id: 'after' });
-    assert.equal(after.status, 'SUCCEEDED');
-    assert.deepEqual(after.output, before.output);
-  });
+test('SCNC-89 switches the layer with a valid order link', async () => {
+  const ui = serviceLayerFixture();
+  addServiceLink(ui, 'order');
+  const before = await ui.run('dock_canvas_ports_read', { operation_id: 'before' });
+  assert.equal(before.status, 'SUCCEEDED');
+  const result = await ui.toggle();
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.enabled, true);
+  assert.equal(result.output.package_saved, false);
+  assert.equal(ui.clicks(), 1);
+  const after = await ui.run('dock_canvas_ports_read', { operation_id: 'after' });
+  assert.equal(after.status, 'SUCCEEDED');
+  assert.deepEqual(after.output, before.output);
+});
 
+for (const layer of ['parents', 'references']) {
+  test(`SCNC-89 shows and hides both ${layer} endpoints with one click per transition`, async () => {
+    const ui = serviceLayerFixture(() => {
+      for (const drawing of drawings) drawing.style.visibility = ui.native.pressed ? '' : 'hidden';
+    }, { layer });
+    const other = layer === 'parents' ? 'references' : 'parents';
+    addServiceLink(ui, 'inheritance', { layer: other, prefix: 'other-' });
+    addServiceLink(ui, 'order', { prefix: 'order-' });
+    const drawings = serviceDrawings(ui, addServiceLink(ui, 'inheritance', { layer }));
+    for (const drawing of drawings) {
+      drawing.style.visibility = 'hidden';
+      ui.addElement(drawing, 'image', { attrs: { href: 'images/inheritance_port.svg' } });
+    }
+    const read = operation_id => ui.run('dock_canvas_ports_read', { operation_id });
+    const before = await read('before');
+    assert.equal(before.status, 'SUCCEEDED');
+    assert.deepEqual(before.output.ports.slice(-2).map(port => [port.visible, port.suffix]), [[false, null], [false, null]]);
+    const shown = await ui.toggle(true);
+    assert.equal(shown.status, 'SUCCEEDED', JSON.stringify(shown));
+    assert.equal(shown.output.package_saved, false);
+    assert.equal(ui.native.pressed, true);
+    assert.equal(ui.clicks(), 1);
+    const after = await read('shown');
+    assert.deepEqual(after.output.links, before.output.links);
+    assert.deepEqual(after.output.ports.slice(0, -2), before.output.ports.slice(0, -2));
+    assert.deepEqual(after.output.ports.slice(-2).map(port => [port.visible, port.suffix]),
+      [[true, 'Output_Inheritance'], [true, 'Input_Inheritance']]);
+
+    const hidden = await ui.toggle(false, 'hide');
+    assert.equal(hidden.status, 'SUCCEEDED', JSON.stringify(hidden));
+    assert.equal(ui.native.pressed, false);
+    assert.equal(ui.clicks(), 2);
+    assert.deepEqual((await read('hidden')).output, before.output);
+  });
+}
+
+for (const ownership of ['unknown layer', 'endpoint shared between layers']) {
+  test(`SCNC-89 refuses ${ownership} before clicking`, async () => {
+    const ui = serviceLayerFixture();
+    const link = addServiceLink(ui, 'inheritance');
+    if (ownership === 'unknown layer') {
+      const { FNodes } = ui.controller.FController.FDiagram;
+      const owner = FNodes.FCollection.find(node => node.FCell === link.FTargetPort.FCell.parent);
+      Object.setPrototypeOf(owner, Object.prototype);
+    } else {
+      const other = addServiceLink(ui, 'inheritance', { layer: 'parents', prefix: 'other-' });
+      other.FSourcePort = link.FSourcePort;
+      other.FCell.source = link.FCell.source;
+      link.FCell.source.edges.push(other.FCell);
+    }
+    const result = await ui.toggle();
+    assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+    assert.equal(ui.clicks(), 0);
+  });
+}
+
+for (const effect of ['only one endpoint', 'changed parents drawing', 'changed order drawing', 'changed data drawing']) {
+  test(`SCNC-89 reports AMBIGUOUS without retry for ${effect}`, async t => {
+    t.mock.timers.enable({ apis: ['Date'] });
+    const ui = serviceLayerFixture(() => {
+      endpoints[0].style.visibility = '';
+      if (effect === 'only one endpoint') return;
+      endpoints[1].style.visibility = '';
+      otherDrawings[effect].style.visibility = 'hidden';
+    });
+    const endpoints = serviceDrawings(ui, addServiceLink(ui, 'inheritance'));
+    for (const drawing of endpoints) drawing.style.visibility = 'hidden';
+    const { FLinks } = ui.controller.FController.FDiagram;
+    const otherDrawings = {
+      'changed data drawing': serviceDrawings(ui, FLinks.FCollection[0])[0],
+      'changed parents drawing': serviceDrawings(ui,
+        addServiceLink(ui, 'inheritance', { layer: 'parents', prefix: 'other-' }))[0],
+      'changed order drawing': serviceDrawings(ui, addServiceLink(ui, 'order', { prefix: 'order-' }))[0],
+    };
+    ui.page.waitForTimeout = async ms => t.mock.timers.tick(ms);
+    const result = await ui.toggle();
+    assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+    assert.equal(result.error.code, 'CANVAS_SERVICE_VISIBILITY_UNCONFIRMED');
+    assert.equal(result.effect_possible, true);
+    assert.deepEqual(await ui.toggle(), result);
+    assert.equal(ui.clicks(), 1);
+  });
+}
+
+for (const kind of ['order', 'inheritance']) {
   test(`SCNC-80 adds one output with a valid ${kind} link`, async () => {
     const ui = addOutputFixture();
     addServiceLink(ui, kind);

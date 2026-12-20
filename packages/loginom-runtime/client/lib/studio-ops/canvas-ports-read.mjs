@@ -154,6 +154,8 @@ async function runServiceVisibility(page, task, runtime, poll, evaluate, surface
   const { parameters } = task;
   const observe = phase => evaluate(page, task, runtime, surface,
     { layer: { name: parameters.layer, operationId: task.operationId, phase } });
+  const confirmed = state => state.pressed === parameters.enabled
+    && state.layerDrawings.every(({ visible }) => visible === parameters.enabled);
   let attempted = false;
   try {
     const before = await poll(page, task.deadline, () => observe('bind'), { label: 'service layer toggle' });
@@ -169,8 +171,10 @@ async function runServiceVisibility(page, task, runtime, poll, evaluate, surface
         if (JSON.stringify(after.links) !== JSON.stringify(before.links)
           || JSON.stringify(after.ports) !== JSON.stringify(before.ports))
           throw Error('The graph changed while switching the service layer');
-        return after.pressed === parameters.enabled;
+        return confirmed(after);
       }, { label: 'confirmed service layer toggle' });
+    } else if (!confirmed(before)) {
+      throw Error('The rendered layer differs from the toolbar state');
     }
     return receipt(task, { actionKey, status: 'SUCCEEDED', effectPossible: attempted, output: parameters });
   } catch {
@@ -304,6 +308,11 @@ async function canvasPortsSurface(rt, { layer, addOutput } = {}) {
     return knownPorts.get(port) ?? registerPort(owner, port, type, 9);
   };
   const linkIds = new Set();
+  const portLayers = new Map();
+  const isNodeType = (node, name) => {
+    const type = globalThis.mx?.node?.[name];
+    return typeof type === 'function' ? node instanceof type : node.constructor?.name === name;
+  };
   const edges = links.map(link => {
     const { FCell: cell, FSourcePort: source, FTargetPort: target, FGuid: linkId } = link;
     const inheritance = typeof InheritanceLink === 'function'
@@ -317,6 +326,18 @@ async function canvasPortsSurface(rt, { layer, addOutput } = {}) {
       && cell && cell.source === source.FCell && cell.target === target.FCell
       && source.FCell.edges?.includes(cell) && target.FCell.edges?.includes(cell), 'Invalid link identity');
     linkIds.add(linkId);
+    if (layer && inheritance) {
+      // Both layers use InheritanceLink. The dependent endpoint identifies the layer.
+      const owner = nodeCells.get(target.FCell.parent);
+      const references = isNodeType(owner, 'ReferenceNode');
+      const parents = isNodeType(owner, 'GenericInheritedNode') || isNodeType(owner, 'InheritedNode');
+      need(references || parents, 'The inheritance link layer could not be verified');
+      const ownerLayer = references ? 'references' : 'parents';
+      for (const port of [from, to]) {
+        need(!portLayers.has(port) || portLayers.get(port) === ownerLayer, 'The port belongs to multiple layers');
+        portLayers.set(port, ownerLayer);
+      }
+    }
     return {
       link_id: linkId,
       source_node_id: from.node_id, source_port_id: from.port_id,
@@ -395,7 +416,14 @@ async function canvasPortsSurface(rt, { layer, addOutput } = {}) {
     if (layer.phase === 'bind') bindings.set(layer.operationId, { component, nativeGraph });
     else need(component === bound.component && nativeGraph.size === bound.nativeGraph.size,
       'The service layer control or graph changed');
-    return { ports, links: edges, pressed: component.pressed, point: rt.hitPoint(control) };
+    const layerDrawings = [];
+    const stablePorts = ports.map(port => {
+      if (portLayers.get(port) !== layer.name) return port;
+      const { visible, suffix, autosync_off_marker, ...identity } = port;
+      layerDrawings.push({ visible, suffix, autosync_off_marker });
+      return { ...identity, autosync_off_marker: autosync_off_marker === true };
+    });
+    return { ports: stablePorts, links: edges, layerDrawings, pressed: component.pressed, point: rt.hitPoint(control) };
   }
   const setting = globalThis.bg?.UserStorage?.getItem?.('ShowItemCount');
   return { ports, links: edges, count_preference: setting === 'true' ? true : setting === 'false' ? false : null };
