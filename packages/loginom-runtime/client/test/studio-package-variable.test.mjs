@@ -143,6 +143,9 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
     dialogs.innerHTML = `<div id="editor" role="dialog" data-tid="PackageVariableEditForm">
       <label id="name" data-tid="PackageVariableEditForm;edtName">Имя<input></label>
       <label id="label" data-tid="PackageVariableEditForm;edtDisplayName">Метка<input></label>
+      <label id="description" data-tid="PackageVariableEditForm;edtDescription">Описание<textarea></textarea></label>
+      <label id="hidden" data-tid="PackageVariableEditForm;cnt;chb">Скрытая<input type="checkbox"></label>
+      <label id="readonly" data-tid="PackageVariableEditForm;cnt;chb-1">Только чтение<input type="checkbox"></label>
       <div id="kind" data-tid="PackageVariableEditForm;cbxDataType">
         <button id="choose" data-tid="${prefix};PackageVariableEditForm;cbxDataType;trg_picker">Тип</button>
       </div>
@@ -151,6 +154,7 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
       </label>
       <label id="value" data-tid="PackageVariableEditForm;pgcValue;txt">Значение<input></label>
       <button id="apply" data-tid="PackageVariableEditForm;btnApply">OK</button>
+      <button id="cancel" data-tid="PackageVariableEditForm;btnCancel">Отмена</button>
     </div>`;
     const pending = existing?.data ?? {Name:'Variable1',DisplayName:'Variable1',DataType:4,DataValue:null,Hidden:false};
     if (!existing) {
@@ -185,6 +189,10 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
     const scalar = () => kind===6 ? subtype : kind;
     const raw = () => {
       const text = field('value').value;
+      if (scalar()===2 && window.nativeRussianDate) {
+        const parts = /^(\d{2})\.(\d{2})\.(\d{4}) (\d{2}:\d{2}:\d{2})$/.exec(text);
+        return new Date(parts ? parts[3]+'-'+parts[2]+'-'+parts[1]+'T'+parts[4] : NaN);
+      }
       return [null,()=>text==='true',()=>new Date(text),()=>Number(text),()=>BigInt(text),()=>text][scalar()]();
     };
     const variant = {get CurrentEditor(){return current;},get Value(){return raw();}};
@@ -195,6 +203,10 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
       field('value').value = ({1:'false',2:'2000-01-01T00:00:00',3:'0',4:'0',5:''})[type];
       bind('scalar',{inputEl:{dom:field('value')},getActiveErrors:()=>[],getTrigger:()=>({el:{dom:document.querySelector('#value-pick')}})});
       current = components.get('scalar');
+      if (type===2 && window.nativeRussianDate) {
+        current.format = 'd.m.Y H:i';
+        current.altFormats = 'd.m.Y H:i:s';
+      }
       if (kind===6 && type===1) {
         current.isXType = xtype=>xtype==='combobox';
         current.picker = choiceList([false,true].map(Value=>({data:{Value,DisplayText:String(Value)}})),value=>{
@@ -222,11 +234,19 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
       }
     }
     const editorElement = bind('editor');
+    const description = document.querySelector('#description textarea');
+    description.value = pending.Description ?? '';
+    const flag = id => {
+      bind(id,{getValue:()=>field(id).checked,displayEl:{dom:field(id)}});
+      return components.get(id);
+    };
+    field('hidden').checked = pending.Hidden ?? false;
+    field('readonly').checked = pending.Readonly ?? false;
     const editor = Object.assign(new PackageVariableEditForm(),{
       FView:components.get('editor'),FOwner:form,AddMode:!existing,
       GetNewRecord:()=>existing ? null : records.get(pending),GetEditedRecord:()=>existing,
-      FVariantEditor:variant,Items:{edtDescription:{getValue:()=>pending.Description ?? ''}},
-      FHiddenEditor:{getValue:()=>pending.Hidden},FReadonlyEditor:{getValue:()=>pending.Readonly},
+      FVariantEditor:variant,Items:{edtDescription:{getValue:()=>description.value}},
+      FHiddenEditor:flag('hidden'),FReadonlyEditor:flag('readonly'),
     });
     components.get('editor').Controller = editor;
     for (const id of ['name','label']) bind(id,{getValue:()=>field(id).value});
@@ -256,9 +276,12 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
     }
     if (window.mismatchTypePicker) picker.getNode(types[4]).textContent = 'Другой тип';
     renderValue();
+    field('name').value = pending.Name;
+    field('label').value = pending.DisplayName;
     if (existing) {
-      field('name').value = pending.Name;
-      field('label').value = pending.DisplayName;
+      let linked = pending.DisplayName===pending.Name;
+      field('label').onchange = () => { linked = field('label').value===field('name').value; };
+      field('name').onchange = () => { if (linked) field('label').value = field('name').value; };
       field('null').checked = pending.DataValue===null;
       if (pending.DataValue!==null) field('value').value = String(pending.DataValue);
     }
@@ -273,6 +296,9 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
       const record = editor.GetEditedRecord() ?? editor.GetNewRecord();
       Object.assign(record.data,{Name:field('name').value,DisplayName:field('label').value,DataType:kind,
         DataValue:field('null').checked ? null : raw()});
+      if (description.value || Object.hasOwn(record.data,'Description')) record.data.Description = description.value;
+      if (field('hidden').checked || Object.hasOwn(record.data,'Hidden')) record.data.Hidden = field('hidden').checked;
+      if (field('readonly').checked || Object.hasOwn(record.data,'Readonly')) record.data.Readonly = field('readonly').checked;
       if (kind===6 && typeof record.data.DataValue==='bigint' && Number.isSafeInteger(Number(record.data.DataValue)))
         record.data.DataValue = Number(record.data.DataValue);
       if (Object.hasOwn(window,'packageVariableAppliedValue'))
@@ -280,6 +306,11 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
       if (window.changeOtherRow) rows[0].DataValue = 99;
       if (window.replaceKeepNegativeZero) rows[0].DataValue = 0;
       if (window.replaceKeepDateWithString) rows[0].DataValue = rows[0].DataValue.toISOString();
+      dialogs.replaceChildren();
+      render();
+    };
+    bind('cancel').onclick = () => {
+      if (!existing) rows.splice(rows.indexOf(pending),1);
       dialogs.replaceChildren();
       render();
     };
@@ -323,6 +354,9 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
         <button id="add" data-tid="${prefix};PackageVariablesForm;btnAdd">Добавить</button>
         <button id="save">Сохранить</button>
         <button id="save-as">Сохранить как</button>
+        <label id="package-search" data-tid="PackageVariablesForm;edtFilter">
+          Поиск<input><button id="clear-package-search" data-tid="PackageVariablesForm;edtFilter;trg_ClearFilterTrigger">×</button>
+        </label>
         <div id="grid" data-tid="${prefix};PackageVariablesForm;grdPackageVariables"></div>
       </section>`;
       const form = controller.FController = Object.assign(new PackageVariablesForm(),{
@@ -332,22 +366,23 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
           openEditor(this,false,record);
         },
         async DoDeleteVariables(targets) {
-          if (targets.length!==1) throw Error('Expected one package variable');
+          if (!targets.length) throw Error('Expected a package variable selection');
           window.packageVariableDeletePrompts = (window.packageVariableDeletePrompts ?? 0)+1;
           dialogs.innerHTML = `<div id="delete-dialog" class="x-message-box" role="dialog">
             <p id="delete-message">Вы действительно хотите удалить переменные?</p>
             <button id="delete-yes">Удалить</button><button id="delete-no">Нет</button>
           </div>`;
           const confirm = bind('delete-yes',{getText:()=> 'Удалить'});
+          const decline = bind('delete-no',{getText:()=> 'Нет'});
           const choice = new Promise(resolve=>{
             window.Ext.Msg = {el:{dom:document.querySelector('#delete-dialog')},msg:{el:{dom:document.querySelector('#delete-message')}},
-              cfg:{title:'Удаление переменных',fn:resolve},msgButtons:{yes:components.get('delete-yes')}};
+              cfg:{title:'Удаление переменных',fn:resolve},msgButtons:{yes:components.get('delete-yes'),no:components.get('delete-no')}};
             confirm.onclick = () => resolve('yes');
-            document.querySelector('#delete-no').onclick = () => resolve('no');
+            decline.onclick = () => resolve('no');
           });
           if (await choice==='yes') {
             window.packageVariableDeletes = (window.packageVariableDeletes ?? 0)+1;
-            rows.splice(rows.indexOf(targets[0].data),1);
+            for (const target of targets) rows.splice(rows.indexOf(target.data),1);
             if (window.changeOtherRow) rows[0].DataValue = 99;
           }
           dialogs.replaceChildren();
@@ -355,8 +390,20 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
         },
       });
       const proxy = new CollectionProxy();
+      const search = document.querySelector('#package-search input');
+      bind('package-search',{getValue:()=>search.value});
+      if (window.activatePackageSearch) {
+        search.value = window.activatePackageSearch;
+        window.packageVariableFilters = [{getDisabled:()=>false}];
+      }
+      document.querySelector('#clear-package-search').onclick = () => {
+        search.value = '';
+        window.packageVariableFilters = [];
+      };
       const visibleRecords = () => {
-        const visible = allRecords().slice(0,window.packageVariableVisibleCount);
+        const visible = allRecords()
+          .filter(row=>!search.value || row.data.DisplayName.toLowerCase().includes(search.value.toLowerCase()))
+          .slice(0,window.packageVariableVisibleCount);
         return window.packageVariableReverseGrid ? visible.reverse() : visible;
       };
       const full = {
@@ -700,6 +747,19 @@ test('VAR-06 exposes optional type and value properties and refuses an update wi
   assert.equal(Object.hasOwn(inputSchema,'anyOf'),false);
 });
 
+test('VARS-37/38/57 rename a linked label and edit description and flags while preserving values', browserTest, async t => {
+  const {client,readRows,readActions} = await openDraft(t);
+  const before = await readRows();
+  const reply = await client.callTool({name:'dock_package_variable_update',arguments:{
+    operation_id:'edit-definition',document_id:'doc',name:'Another',new_name:'Renamed',
+    description:'First line\nSecond line',hidden:true,readonly:true,
+  }});
+  assert.equal(reply.structuredContent?.status,'SUCCEEDED',JSON.stringify(reply.content));
+  assert.deepEqual(await readRows(),[before[0],{...before[1],Name:'Renamed',DisplayName:'Renamed',
+    Description:'First line\nSecond line',Hidden:true,Readonly:true}]);
+  assert.deepEqual(await readActions(),{add:0,apply:1,save:0,filteredReads:0});
+});
+
 test('VAR-07 confirms deletion of one case-insensitive package Name and returns from Variables to its graph', browserTest, async t => {
   const {page,client,readRows,readActions} = await openDraft(t);
   await page.evaluate(()=>Object.assign(window.packageRows[1],{DataType:6,DataValue:1}));
@@ -721,6 +781,103 @@ test('VAR-07 confirms deletion of one case-insensitive package Name and returns 
   assert.equal(await page.evaluate(()=>window.packageVariableDeletes),1);
   assert.deepEqual(await readActions(),{add:0,apply:0,save:0,filteredReads:0});
   assert.equal(await page.evaluate(()=>window.packageVariableSaveAs),0);
+});
+
+test('VARS-28/31 opens and cancels an owned Add, returning the proposed name without any provisional row', browserTest, async t => {
+  const {client,readRows,readActions} = await openDraft(t);
+  const before = await readRows();
+  const reply = await client.callTool({name:tool,arguments:{...request.arguments,cancel:true}});
+  assert.equal(reply.structuredContent?.status,'SUCCEEDED',JSON.stringify(reply.content));
+  assert.deepEqual(reply.structuredContent.output,{document_id:'doc',cancelled:true,suggested_name:'Variable1',is_null:true});
+  assert.equal(reply.structuredContent.effect_possible,false);
+  assert.deepEqual(await readRows(),before);
+  assert.deepEqual(await readActions(),{add:1,apply:0,save:0,filteredReads:0});
+});
+
+test('VARS-31 cancels an owned edit after entering a new description', browserTest, async t => {
+  const {client,readRows,readActions} = await openDraft(t);
+  const before = await readRows();
+  const reply = await client.callTool({name:'dock_package_variable_update',arguments:{
+    operation_id:'decline-edit',document_id:'doc',name:'Another',description:'Unapplied description',cancel:true,
+  }});
+  assert.equal(reply.structuredContent?.status,'SUCCEEDED',JSON.stringify(reply.content));
+  assert.deepEqual(reply.structuredContent.output,{document_id:'doc',cancelled:true});
+  assert.deepEqual(await readRows(),before);
+  assert.deepEqual(await readActions(),{add:0,apply:0,save:0,filteredReads:0});
+});
+
+test('VARS-40 applies the same flag in separate edits while preserving different text values', browserTest, async t => {
+  const {page,client,readRows} = await openDraft(t);
+  await page.evaluate(()=>Object.assign(window.packageRows[0],{DataType:5,DataValue:'different'}));
+  const before = await readRows();
+  for (const {Name} of before) {
+    const reply = await client.callTool({name:'dock_package_variable_update',arguments:{
+      operation_id:'hide-'+Name,document_id:'doc',name:Name,hidden:true,
+    }});
+    assert.equal(reply.structuredContent?.status,'SUCCEEDED',JSON.stringify(reply.content));
+  }
+  assert.deepEqual(await readRows(),before.map(row=>({...row,Hidden:true})));
+});
+
+test('VARS-51 enters an exact local date through the Studio Russian seconds format', browserTest, async t => {
+  const {client,page,readRows} = await openDraft(t);
+  await page.evaluate(()=>{window.nativeRussianDate=true;});
+  const value = '2026-03-04T05:06:07';
+  const reply = await client.callTool({name:tool,arguments:{...request.arguments,type:'datetime',value}});
+  assert.equal(reply.structuredContent?.status,'SUCCEEDED',JSON.stringify(reply.content));
+  assert.equal(+((await readRows()).at(-1).DataValue),+new Date(value));
+});
+
+test('VARS-01/26/27 lists owned package definitions, order, and command availability without writing', browserTest, async t => {
+  const {client,page,readRows,readActions} = await openDraft(t);
+  const before = await readRows();
+  const reply = await client.callTool({name:'dock_package_variable_list',arguments:{
+    operation_id:'list-definitions',document_id:'doc',
+  }});
+  assert.equal(reply.structuredContent?.status,'SUCCEEDED',JSON.stringify(reply.content));
+  assert.deepEqual(reply.structuredContent.output.rows,[
+    {index:0,name:'Keep',display_name:'Existing',description:'First',type:'integer',is_null:false,hidden:false,readonly:true},
+    {index:1,name:'Another',display_name:'Another',description:'Second',type:'string',is_null:false,hidden:false,readonly:false},
+  ]);
+  assert.equal(reply.structuredContent.output.commands.add,true);
+  assert.equal(await page.locator('#graph').count(),1);
+  assert.deepEqual(await readRows(),before);
+  assert.deepEqual(await readActions(),{add:0,apply:0,save:0,filteredReads:0});
+});
+
+test('VARS-64/65 cancels the scoped deletion of two non-adjacent definitions', browserTest, async t => {
+  const {client,page,readRows,readActions} = await openDraft(t);
+  await page.evaluate(()=>window.packageRows.push({Name:'Hidden',DisplayName:'Hidden',Hidden:true,DataType:4,DataValue:1}));
+  const before = await readRows();
+  const reply = await client.callTool({name:'dock_package_variable_delete',arguments:{
+    operation_id:'decline-deletion',document_id:'doc',names:['keep','hidden'],cancel:true,
+  }});
+  assert.equal(reply.structuredContent?.status,'SUCCEEDED',JSON.stringify(reply.content));
+  assert.deepEqual(reply.structuredContent.output,{document_id:'doc',cancelled:true});
+  assert.deepEqual(await readRows(),before);
+  assert.deepEqual(await page.evaluate(()=>[window.packageVariableDeletePrompts,window.packageVariableDeletes??0]),[1,0]);
+  assert.equal((await readActions()).save,0);
+});
+
+test('VARS-66 filtered delete clears the search and retains all four out-of-scope rows', browserTest, async t => {
+  const {client,page,readRows,readActions} = await openDraft(t);
+  await page.evaluate(()=>{
+    window.packageRows.push(
+      {Name:'Beta',DisplayName:'Beta',DataType:4,DataValue:1},
+      {Name:'GammaHidden',DisplayName:'Gamma',Hidden:true,DataType:4,DataValue:2},
+      {Name:'OnlyMatch',DisplayName:'Alpha',DataType:4,DataValue:3},
+    );
+    window.activatePackageSearch = 'Alpha';
+  });
+  const before = await readRows();
+  const reply = await client.callTool({name:'dock_package_variable_delete',arguments:{
+    operation_id:'delete-filtered',document_id:'doc',scope:'filtered',filter:'Alpha',
+  }});
+  assert.equal(reply.structuredContent?.status,'SUCCEEDED',JSON.stringify(reply.content));
+  assert.deepEqual(reply.structuredContent.output,{document_id:'doc',deleted_names:['OnlyMatch']});
+  assert.deepEqual(await readRows(),before.slice(0,4));
+  assert.equal(await page.evaluate(()=>window.packageVariableFilters.length),0);
+  assert.equal((await readActions()).save,0);
 });
 
 test('VAR-06 re-reads all six types, a value-only NULL and a compatible type-only change', browserTest, async t => {

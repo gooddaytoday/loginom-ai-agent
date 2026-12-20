@@ -2,6 +2,7 @@ import {storageCopyOp} from './storage-copy.mjs';
 import {moduleScenarioOp} from './module-scenario.mjs';
 import {scenarioLinkOp} from './scenario-link.mjs';
 import {packageVariableOp, packageVariableUpdateOp, packageVariableDeleteOp} from './package-variable.mjs';
+import {packageVariablesListOp} from './variables-package-list.mjs';
 import {scenarioLinkRemoveOp} from './scenario-link-remove.mjs';
 import {scenarioCloneNodeOp} from './scenario-clone-node.mjs';
 import {scenarioRenameOp} from './scenario-rename.mjs';
@@ -67,6 +68,7 @@ export const STUDIO_OPS = Object.freeze([
   storageCopyOp, moduleScenarioOp, scenarioLinkOp, packageVariableOp, scenarioLinkRemoveOp, scenarioCloneNodeOp, connectionCardOp, scenarioRenameOp, scenarioClipboardOp, scenarioLinkRetargetOp,
   packageVariableUpdateOp,
   packageVariableDeleteOp,
+  packageVariablesListOp,
   scenarioPortsOrderOp,
   scenarioVariableReadOp,
   variablesMappingOp,

@@ -107,6 +107,7 @@ Suggest the next step in the reply. Simple delivery requires no profile, scan, o
 | Cube filters | [Read and change dimension and fact filters](references/studio/visualizer-cube-filters.md) |
 | Cube charts | [Configure, interact with and export embedded Cube charts](references/studio/visualizer-cube-charts.md) |
 | Package variables | [Create, update or delete a variable on the package Variables page](references/studio/variables.md) |
+| Package variable list and scoped changes | [Read definitions, change properties and verify deletion scope](references/studio/variables-package-commands.md) |
 | Scenario variables | [Read named variables in ports 0, 3 and 4](references/studio/scenario-variables.md) |
 | Connections | [Manage module connection cards and add a reference to the scenario](references/studio/connections.md) |
 | Connection management | [List, rename, reset labels, clone, set access, test, delete, or deactivate module connections](references/studio/connections-management.md) |

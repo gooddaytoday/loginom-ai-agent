@@ -46,11 +46,11 @@ test('clipboard tool admission requires both isolated CLI configuration and head
 
 function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false,sourceStatus=1,targetStatus=1,
   targetLocked=false,targetLockPollsAfterDone=0,
-  submodels=false,portValues,workflow,packagePath=null,loadingWizard=false,svgOverlay=false,separatePortSvg=false,sourceInput=false,targetInput=false,
+  submodels=false,portValues,workflow,packagePath=null,loadingWizard=false,svgOverlay=false,separatePortSvg=false,sourceInput=false,targetInput=false,targetControl=false,
   staggeredGrid=false,filteredGrid=false,sourceSearch,targetSearch,wizardKind='VariablesEditValuesWizard',sourceWizardKind=wizardKind,
   nestedGrid=false,linksMode=false,staggeredNavigation=false,stalledEntry=null,stalledGrid=false,
   closeDelay=0,closeBodyMask=false,closeMessageMask=null,closeForeignMask=false,closeDialogText,
-  copyNotice,conflictForeignMask=false,conflictLookalike=false,multilineConflict=false,conflictMessageSuffix=''}) {
+  copyNotice,conflictForeignMask=false,conflictLookalike=false,multilineConflict=false,conflictMessageSuffix='',partialAbort=false}) {
   const {prefix,tab_tid,navigation_path}=workflow, tab=document.createElement('button');
   tab.className='x-tab-active';
   tab.dataset.tid=tab_tid;
@@ -173,6 +173,7 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
   }});
   if (sourceInput) Object.assign(from.FPorts[0].FCollection[0],{FType:0,FPortIndex:1});
   if (targetInput) Object.assign(to.FPorts[0].FCollection[0],{FType:0,FPortIndex:1});
+  if (targetControl) Object.assign(to.FPorts[0].FCollection[0],{FType:0,FSubType:4});
   const scopes=new Map([[scenario,{model:new ModelForm(),nodes:[from,to]}]]);
   if (submodels) {
     const paths=sameIds?['sub-target']:['sub-source','sub-target'];
@@ -233,7 +234,7 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
         continue;
       }
       const port=n.FPorts[0].FCollection[0];
-      const portTid=tid+';'+(port.FType===0?'Input':'Output')+'_Var-'+port.FPortIndex;
+      const portTid=tid+';'+(port.FSubType===4?'Input_ControlVar':(port.FType===0?'Input':'Output')+'_Var-'+port.FPortIndex);
       let element,gestureTarget,shapeNode;
       const splitSvg=separatePortSvg&&graphWorkflow!==scenario;
       if (svgOverlay||splitSvg) {
@@ -445,7 +446,18 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
           root.classList.remove('bg-mask-message');
           overlay.replaceChildren();
         };
-        button(dialog,'msgbox;tlb;cancel','Прервать',closeConflict);
+        button(dialog,'msgbox;tlb;cancel','Прервать',()=>{
+          closeConflict();
+          if (partialAbort) {
+            const additions=incoming.filter(data=>!conflicts.includes(data));
+            apply(additions[0]);
+            setTimeout(()=>{
+              apply(additions[1]);
+              const notice=make(document.body,'aside','paste-warning','Добавлено 2 из 3').el.dom;
+              notice.className='x-window bg-notify-msg-color-warning';
+            },150);
+          }
+        });
         button(dialog,'msgbox;tlb;ok','Разрешить конфликт',()=>{
           counters.dialogChoices.push([policy,applyAll]);
           closeConflict();
@@ -597,6 +609,54 @@ for (const [policy,applyAll,choices,expected] of [
     });
   }
 }
+
+test('VARS-77 copies to a visible native control-variable input without activating it',async t=>{
+  const f=await browserFixture(t,{...studioSearches,targetControl:true});
+  const result=await f.run({conflict_policy:'skip'});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.copied_names,['Added']);
+  const after=await f.read();
+  assert.equal(after.counters.done,1);
+  assert.equal(after.counters.deactivate+after.counters.save+after.counters.saveAs,0);
+});
+
+test('VARS-94 skips one conflict and replaces another in the same transfer',async t=>{
+  const packagePath='/fixtures/Variables.lgp';
+  const f=await browserFixture(t,{packagePath});
+  const {client}=await startDock(t,f,{packagePath});
+  const before=await f.read();
+  const {structuredContent:result}=await client.callTool({name:toolName,arguments:{...input,conflict_decisions:[
+    {name:'AREATAG',policy:'skip'},{name:'limit',policy:'replace'},
+  ]}});
+  assert.equal(result?.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.copied_names,['Limit','Added']);
+  const after=await f.read();
+  assert.deepEqual(after.values['target-port'][0],before.values['target-port'][0]);
+  assert.equal(after.values['target-port'][1].DisplayValue,11);
+  assert.deepEqual(after.counters.dialogChoices,[['skip',false],['replace',false]]);
+  assert.equal(after.counters.paste,1);
+});
+
+test('VARS-99 aborts the owned conflict and verifies both nonconflicting rows after the port reopens',async t=>{
+  const packagePath='/fixtures/Variables.lgp';
+  const f=await browserFixture(t,{packagePath,partialAbort:true,portValues:{
+    source:[['First','one'],['Conflict','new'],['Last','two']],
+    target:[['Conflict','old']],
+  }});
+  const {client}=await startDock(t,f,{packagePath});
+  const before=await f.read();
+  const {structuredContent:result}=await client.callTool({name:toolName,arguments:{...input,conflict_policy:'abort'}});
+  assert.equal(result?.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.conflict_aborted,true);
+  assert.deepEqual(result.output.copied_names,['First','Last']);
+  const after=await f.read();
+  assert.deepEqual(after.values['target-port'].slice(0,before.values['target-port'].length),before.values['target-port']);
+  assert.deepEqual(after.values['target-port'].slice(-2).map(row=>row.Name),['First','Last']);
+  assert.equal(after.counters.paste,1);
+  assert.equal(after.counters.done,1);
+  assert.equal(after.counters.save+after.counters.saveAs,0);
+  assert.equal(await f.page.evaluate(()=>navigator.clipboard.readText()),'');
+});
 
 test('native skip with apply all copies through a rendering information toast and a transient mask',async t=>{
   const packagePath='/fixtures/Variables.lgp';

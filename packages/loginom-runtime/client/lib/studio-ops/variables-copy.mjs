@@ -1,4 +1,5 @@
 import {scenarioCloneNodeOp} from './scenario-clone-node.mjs';
+import {studioBrowserRuntime} from './shared-browser.mjs';
 
 const id = {type:'string',pattern:'^[A-Za-z0-9_.:{}-]{1,128}$'};
 const variableName = {type:'string',pattern:'^[A-Za-z_][A-Za-z_0-9]{0,127}$'};
@@ -6,6 +7,9 @@ const shape = (properties,required=Object.keys(properties)) => ({type:'object',a
 const names = {type:'array',items:variableName,maxItems:128,uniqueItems:true};
 const copyOutput = {document_id:id,workflow_id:id,copy_applied:{type:'boolean'},package_saved:{const:false}};
 const nameCount = {type:'integer',minimum:0,maximum:128};
+const copyStatus = {...copyOutput,conflict_aborted:{const:true}};
+const decisions = {type:'array',minItems:1,maxItems:128,
+  items:shape({name:variableName,policy:{enum:['unique','replace','skip']}})};
 const port = shape({node_id:id,port_guid:id,submodel_path:{type:'array',items:id,maxItems:8}},['node_id','port_guid']);
 const identity = {document_id:id,workflow_id:id,source:port,target:port};
 const tool = 'dock_variables_copy';
@@ -16,15 +20,17 @@ const inspectInstruction = 'Inspect the original operation, observe the same wor
 export const variablesCopyOp = {
   tool:{
     name:tool,
-    description:'Copy local variables between two distinct editable variable ports in the prepared writable package. Use node IDs and port GUIDs from workspace observations. An optional submodel_path lists the owning submodel node IDs relative to the prepared scenario. Pass variable_names to select exact names case-insensitively or omit them to copy the current selection (all rows if none are selected). Set conflict_policy to unique, replace or skip when names overlap. Saving the package is a separate operation. '+inspectInstruction,
+    description:'Copy local variables between two distinct editable variable ports in a prepared writable package. Pass node IDs and port GUIDs plus any owning submodel_path. Pass variable_names to select exact names, or use the current selection (all if none). Choose unique, replace, skip or abort via conflict_policy, or give one policy per conflicting name via conflict_decisions. Abort reports verified nonconflicting inserts. '+inspectInstruction,
     inputSchema:shape({operation_id:id,...identity,variable_names:{...names,minItems:1},
-      conflict_policy:{enum:['unique','replace','skip']},apply_all:{type:'boolean'}},['operation_id',...Object.keys(identity)]),
+      conflict_policy:{enum:['unique','replace','skip','abort']},conflict_decisions:decisions,apply_all:{type:'boolean'}},
+      ['operation_id',...Object.keys(identity)]),
     annotations:{readOnlyHint:false,destructiveHint:true,idempotentHint:true,openWorldHint:false},
   },
   action:{action_key:actionKey,revision:'1',capability:actionKey,timeout_ms:60_000,
     output_schema:{oneOf:[
-      shape({...copyOutput,copied_names:names,conflicting_names:names}),
-      shape({...copyOutput,truncated:{const:true},copied_count:nameCount,conflicting_count:nameCount}),
+      shape({...copyStatus,copied_names:names,conflicting_names:names},[...Object.keys(copyOutput),'copied_names','conflicting_names']),
+      shape({...copyStatus,truncated:{const:true},copied_count:nameCount,conflicting_count:nameCount},
+        [...Object.keys(copyOutput),'truncated','copied_count','conflicting_count']),
     ]}},
   enabled:({userProfile,config})=>userProfile && config?.closeSavedPackageOnShutdown===true,
   connectionGuard:'in-receipt',
@@ -34,13 +40,16 @@ export const variablesCopyOp = {
     const {parameters,checkpoint} = scenarioCloneNodeOp.prepare(request,context);
     if (request.variable_names && new Set(request.variable_names.map(name=>name.toUpperCase())).size!==request.variable_names.length)
       throw Error('Variable names must be distinct ignoring case');
+    if (request.conflict_decisions && (request.conflict_policy!==undefined || request.apply_all!==undefined
+      || new Set(request.conflict_decisions.map(({name})=>name.toUpperCase())).size!==request.conflict_decisions.length))
+      throw Error('Supply one decision per distinct name, without conflict_policy or apply_all');
     if (request.source.node_id===request.target.node_id && request.source.port_guid===request.target.port_guid
       && (request.source.submodel_path??[]).join('/')===(request.target.submodel_path??[]).join('/'))
       throw Error('Choose two distinct variable ports');
     return {parameters,checkpoint:{...checkpoint,workflowRef:checkpoint.request.workflow_ref},
       browserTask:{...checkpoint,parameters,actionKey,uncertainCode,inspectInstruction}};
   },
-  browserCode:task=>`(${copyVariables})(page,${JSON.stringify(task)},${variableSurface})`,
+  browserCode:task=>`(${copyVariables})(page,${JSON.stringify(task)},args=>(${variableSurface})(args,${studioBrowserRuntime}))`,
   verifyCode(task) {
     return `async page=>${this.browserCode({...task,verifyOnly:true})}`;
   },
@@ -53,7 +62,7 @@ export const variablesCopyOp = {
 };
 
 async function copyVariables(page,task,surface) {
-  const {document_id,workflow_id,conflict_policy} = task.parameters;
+  const {document_id,workflow_id,conflict_policy,conflict_decisions} = task.parameters;
   const deadline=task.deadline, cleanupBudget=10_000;
   if (!task.verifyOnly) task.deadline=deadline-cleanupBudget;
   let ownsSurface=false, clipboardUsed=false, pastePossible=false, conflictingNames=[];
@@ -154,7 +163,8 @@ async function copyVariables(page,task,surface) {
     'Both ports must be editable local variable ports. Prefer inactive nodes to avoid deactivation.'+diagnostic);
   const success = proof => {
     pastePossible=proof.changed===true;
-    const output={document_id,workflow_id,copy_applied:proof.applied,package_saved:false};
+    const output={document_id,workflow_id,copy_applied:proof.applied,package_saved:false,
+      ...(proof.aborted && {conflict_aborted:true})};
     const lists={copied_names:proof.copied,conflicting_names:proof.conflicts};
     // Names are ASCII. Leave room for JSON escaping and both copies of the receipt in the MCP reply.
     if (JSON.stringify(lists).length<=20_000) return result('SUCCEEDED',null,null,{...output,...lists});
@@ -192,10 +202,13 @@ async function copyVariables(page,task,surface) {
         'The source selection is empty or the port does not contain every requested variable.');
     }
     conflictingNames=planned.conflicts;
-    if (conflictingNames.length&&!conflict_policy) {
+    const decisionKeys=conflict_decisions?.map(({name})=>name.toUpperCase());
+    if ((!conflict_policy && !decisionKeys && conflictingNames.length)
+      || (decisionKeys && (decisionKeys.length!==conflictingNames.length
+        || conflictingNames.some(name=>!decisionKeys.includes(name.toUpperCase()))))) {
       await close();
       return result('NOT_APPLIED','VARIABLES_COPY_CONFLICT',
-        'Matching names at the destination. Specify conflict_policy (unique / replace / skip).',
+        'Specify conflict_policy (unique / replace / skip / abort), or provide a decision for each exact conflicting name.',
         {conflicting_names:conflictingNames});
     }
 
@@ -212,6 +225,10 @@ async function copyVariables(page,task,surface) {
     for (;;) {
       const state=await wait('paste-result');
       if (state==='ready') break;
+      if (conflict_policy==='abort') {
+        await click('abort-conflict',{requestedAbort:true});
+        continue;
+      }
       await click('choose-policy');
       await click('apply-all');
       await click('resolve-conflict');
@@ -252,11 +269,11 @@ async function copyVariables(page,task,surface) {
 }
 
 // Values, row records and browser object identities stay inside the document.
-async function variableSurface({task,stage,side,handle,recover,guid,emergency,offerLinksMode}) {
+async function variableSurface({task,stage,side,handle,recover,guid,emergency,offerLinksMode,requestedAbort},browserRuntime) {
   const {request:binding,parameters} = task;
   const {prefix,tab_tid} = binding.workflow_ref;
   const base=prefix+';WizrdMCF';
-  const need=(condition,message)=>{if (!condition) throw Error(message);};
+  const {need,visible,all,exact,native,text,isInfoToast,isHiddenOwnedOpenDialog}=browserRuntime(task);
   const prep=globalThis.__loginomDockPreparationV1, app=globalThis.bg?.app;
   const prepare=prep?.receipts?.get(task.sourceOperation), owner=prepare?.stepSession;
   const pkg=prepare?.packageNode, file=pkg?.PackageFileName;
@@ -265,14 +282,7 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
   const main=app?.Application?.FInstance?.FMainForm, conn=main?.FMapTree?.FServerConnection;
   const card=main?.Items?.Workspace?.getActiveTab(), controller=card?.Controller;
   const active=controller?.Node?.data?.node, model=controller?.FController;
-  const visible=e=>e?.checkVisibility({checkVisibilityCSS:true});
-  const all=selector=>[...document.querySelectorAll(selector)].filter(visible);
-  const exact=tid=>all('[data-tid='+JSON.stringify(tid)+']');
   const one=list=>{need(list.length<=1,'Ambiguous variable control');return list[0];};
-  const native=e=>{
-    const cmp=e&&globalThis.Ext?.getCmp?.(e.id);
-    return cmp?.el?.dom===e?cmp:null;
-  };
   const inside=(root,tid)=>one(exact(tid).filter(e=>root.contains(e)));
   const control=(root,tid,label)=>{
     const el=inside(root,tid);
@@ -281,7 +291,6 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
     'Owned variable control unavailable');
     return el;
   };
-  const text=e=>e?.textContent?.replace(/\s+/g,' ').trim();
   const tab=one(exact(tab_tid));
   need(Date.now()<task.deadline && location.origin===task.origin && location.pathname===task.pathname
     && app?.Version===task.build && prep?.document===document && prep.id===binding.document_id
@@ -299,16 +308,20 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
   for (let depth=0;ancestor && ancestor!==pkg && depth<32;depth++) ancestor=ancestor.ParentNode;
   need(ancestor===pkg,'Prepared workflow is outside the package');
 
-  const copyBlockers='.x-message-box,.bg-dialog,.bg-notify-msg-color-error,[aria-modal="true"]';
-  const isCopyBlocker=e=>e.matches(copyBlockers) || native(e)?.modal===true;
-  const visibleDialogs=()=>all('[role="dialog"],.x-window,.x-toast,[data-tid="toast"],'+copyBlockers).filter(e=>{
-    const picker=e.closest('[data-tid="OpenDialogForm"]');
-    if (picker && [...prep.receipts.values()].some(r=>r.openDialogElement===picker
-      && r.openDialog===native(picker) && r.openDialog?.hidden===true)) return false;
-    return isCopyBlocker(e) || !(e.matches('.bg-notify-msg-color-info') || native(e)?.$className==='Ext.window.Toast');
-  });
   const key=Symbol.for('loginom-dock.variables-copy.v1');
   const op=prep[key], opening=op?.opening;
+  const copyBlockers='.x-message-box,.bg-dialog,.bg-notify-msg-color-error,[aria-modal="true"],[role="alertdialog"]';
+  const isCopyBlocker=e=>e.matches(copyBlockers) || native(e)?.modal===true;
+  const visibleDialogs=()=>all('[role="dialog"],.x-window,.x-toast,[data-tid="toast"],'+copyBlockers).filter(e=>{
+    if (isHiddenOwnedOpenDialog(e,prep)) {
+      const picker=e.closest('[data-tid="OpenDialogForm"]');
+      if ([...prep.receipts.values()].some(entry=>entry.openDialogElement===picker && entry.openDialog===native(picker))) return false;
+    }
+    if (isCopyBlocker(e)) return true;
+    const abortNotice=op?.id===task.operationId && op.abortObserved && native(e)
+      && e.matches('.x-window.bg-notify-msg-color-warning');
+    return !abortNotice && !isInfoToast(e);
+  });
   if (stage!=='start') {
     need(op?.id===task.operationId && op.prepare===prepare && op.pkg===pkg && op.tab===tab && op.original===original,
       'Original variables copy proof unavailable');
@@ -531,7 +544,9 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
       if (old||task.verifyOnly) return null;
       return {detail:'port_locked',refused:true};
     }
-    need(node?.FLocked===false&&port?.data&&[0,1,2].includes(port.FStatus)&&port.FSubType===3&&[0,1].includes(port.FType)
+    const controlInput = port?.FType===0 && port.FSubType===4;
+    need(node?.FLocked===false&&node.FRunning!==true&&port?.data&&[0,1,2].includes(port.FStatus)
+      && (controlInput || port.FSubType===3&&[0,1].includes(port.FType))
       &&port.parent===node&&port.FCell?.parent===node.FCell,'Editable local variables port required');
     const other=op.ports[side==='source'?'target':'source'];
     need((!old||old.port===port&&old.node===node&&old.data===port.data&&old.cell===port.FCell)
@@ -541,9 +556,10 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
       const nodeDom=graph.view.getState(node.FCell)?.shape?.node;
       const nodeTid=nodeDom?.getAttribute('data-tid');
       if (!nodeTid||!canvas.contains(nodeDom)) return {detail:'port_tid_missing'};
-      const prefix=nodeTid+';'+(port.FType===1?'Output':'Input')+'_Var-';
+      const prefix=controlInput ? nodeTid+';Input_ControlVar' : nodeTid+';'+(port.FType===1?'Output':'Input')+'_Var-';
       const indexOf=e=>{
         const tid=e?.getAttribute('data-tid');
+        if (controlInput) return tid===prefix ? 'control' : undefined;
         if (!tid?.startsWith(prefix)) return;
         const suffix=tid.slice(prefix.length), index=Number(suffix);
         if (/^\d{1,2}$/.test(suffix) && (port.FPortIndex===undefined||port.FPortIndex===index)) return index;
@@ -603,10 +619,11 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
   const itemsInGroup=portItems??portTree?.FCollection?.FItems;
   const index=portTree?.FIndex??(Array.isArray(itemsInGroup)?itemsInGroup.indexOf(portTree):-1);
   // A lazy input index uses the owned tree slot, which can differ from its SVG suffix.
-  const lazyInput=opening?.port.FType===0&&portTree?.FIndex==null;
-  const indexOwned=(emergencyClose && sameWizard) || (lazyInput
+  const ownedInputSlot=opening?.port.FType===0&&(portTree?.FIndex==null||opening.index==='control');
+  const slot=Array.isArray(portItems)?portItems.indexOf(portTree):-1;
+  const indexOwned=(emergencyClose && sameWizard) || (ownedInputSlot
     ? group===nodeTree?.FInputPortsRootNode && portCollection?.FParentNode===group && portTree?.FCollection===portCollection
-      && Array.isArray(portItems) && portItems.length<=100 && index>=0 && portItems[index]===portTree
+      && slot>=0 && portItems.length<=100
       && portItems.filter(p=>p===portTree||p?.FModelNodePort===opening.data).length===1
     : index===opening?.index);
   need(opening?.configure && active instanceof app.WizardTreeNode && model?.constructor?.name==='WizardModelComponentForm'
@@ -631,8 +648,16 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
     return el;
   }
   if (stage==='abort-conflict') {
-    need(conflictDialog,'Owned variable conflict unavailable');
-    return control(dialog,'msgbox;tlb;cancel','Прервать');
+    need(conflictDialog && !op.abortIssued,'Owned variable conflict unavailable or already interrupted');
+    const button=control(dialog,'msgbox;tlb;cancel','Прервать');
+    op.abortIssued=true;
+    if (requestedAbort) {
+      need(parameters.conflict_policy==='abort','Conflict abort was not requested');
+      button.addEventListener('click',event=>{
+        if (event.isTrusted) op.abortObserved=true;
+      },{capture:true,once:true});
+    }
+    return button;
   }
   const editTid=base+';VariablesEditValuesWizard', tuneTid=base+';TuneVariablesMappingWizard';
   const gridElement=one([...root.querySelectorAll('[data-tid$=";grdTargetColumns"]')]
@@ -662,6 +687,7 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
     && (source==null || Array.isArray(source.items) && source.items.every(record=>items.includes(record)));
   if (stage==='grid' && !completeInventory) return {detail:'source_filtered',refused:true};
   need(root.contains(gridElement) && completeInventory,'Complete variable inventory required');
+  need(opening.index!=='control' || formTid===tuneTid,'Unexpected control variable editor');
   if (stage==='grid') return true;
 
   const nameKey=name=>name.toUpperCase();
@@ -760,13 +786,16 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
     op.paste=true;
     return el;
   }
-  const policy=parameters.conflict_policy;
+  const defaultPolicy=parameters.conflict_policy;
   const conflicts=new Set((op.conflicts??[]).map(nameKey));
-  const appliedAll=(parameters.apply_all??true)&&conflicts.size>1;
+  const byConflict=new Map(parameters.conflict_decisions?.map(({name,policy})=>[nameKey(name),policy]));
+  const policyFor=key=>byConflict.get(key)??defaultPolicy;
+  const appliedAll=!byConflict.size&&(parameters.apply_all??true)&&conflicts.size>1;
   if (conflictDialog) {
     const remaining=remainingConflicts;
+    const policy=policyFor(nameKey(conflictMatch[1]));
     if (stage==='paste-result') {
-      if (op.lastConflict===remaining) return null;
+      if (op.lastConflict===remaining || op.abortIssued) return null;
       need(policy && remaining===conflicts.size-op.decisions,'Unplanned variable conflict');
       return 'conflict';
     }
@@ -801,29 +830,31 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
   }
 
   const checkPaste=()=>{
-    if (op.decisions!==conflicts.size) return null;
+    const aborted = defaultPolicy==='abort' && conflicts.size>0;
+    if (aborted ? !op.abortObserved : op.decisions!==conflicts.size) return null;
     const oldKeys=new Set(op.baseline.map(rowKey));
     if (!same(rows.filter(row=>oldKeys.has(rowKey(row))).map(rowKey),[...oldKeys])) return null;
-    const kept=op.baseline.filter(row=>policy!=='replace'||!conflicts.has(rowKey(row)));
+    const kept=op.baseline.filter(row=>!conflicts.has(rowKey(row))||policyFor(rowKey(row))!=='replace');
     const keptKeys=new Set(kept.map(rowKey));
     if (!same(rows.filter(row=>keptKeys.has(rowKey(row))),kept)) return null;
     const unused=new Set(rows.filter(row=>!oldKeys.has(rowKey(row))));
     const copied=[];
     for (const original of op.source) {
       const key=rowKey(original);
-      if (conflicts.has(key)&&policy==='skip') continue;
+      const policy=policyFor(key);
+      if (conflicts.has(key)&&(policy==='skip'||aborted)) continue;
       if (conflicts.has(key)&&policy==='unique') continue;
       const actual=byName.get(key);
       if (!actual||!payload(actual,original)) return null;
       unused.delete(actual);
       copied.push(actual.name);
     }
-    if (policy==='unique') {
+    if ([...conflicts].some(key=>policyFor(key)==='unique')) {
       // Studio allocates the first free decimal suffix from 2 in paste order.
       const occupied=new Set([...oldKeys,...copied.map(nameKey)]);
       const sourceByName=new Map(op.source.map(row=>[rowKey(row),row]));
       for (const key of op.clipboardOrder) {
-        if (!conflicts.has(key)) continue;
+        if (!conflicts.has(key)||policyFor(key)!=='unique') continue;
         let suffix=2;
         while (occupied.has(key+suffix)) suffix++;
         const actual=byName.get(key+suffix);
@@ -833,7 +864,8 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
         copied.push(actual.name);
       }
     }
-    return unused.size?null:{copied,conflicts:op.conflicts,applied:true,changed:!same(rows,op.baseline)};
+    return unused.size?null:{copied,conflicts:op.conflicts,applied:!aborted||copied.length>0,
+      changed:!same(rows,op.baseline),aborted};
   };
   if (stage==='paste-result') {
     const proof=checkPaste();
