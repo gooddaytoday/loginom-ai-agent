@@ -205,6 +205,7 @@ export const visualizerStatisticsOp = {
 async function runStatistics(page, task, runtime, poll, evaluate, surface, open, select, receipt, bound, trim, budget, configure, histogram) {
   const q = task.parameters;
   let port, view, created, stage, changed = false, navigated = false, returned = false;
+  let histogramDraftPending = false;
   const inspect = (step, arg) => {
     stage = step;
     return evaluate(page, task, runtime, surface, {task, step, arg, port, view});
@@ -219,7 +220,7 @@ async function runStatistics(page, task, runtime, poll, evaluate, surface, open,
     await mouse(point);
   };
   const result = (status, code, output, cleanupComplete = true) => receipt(task, {
-    status, actionKey: task.key, code, output, effectPossible: changed, cleanupComplete,
+    status, actionKey: task.key, code, output, effectPossible: changed || histogramDraftPending, cleanupComplete,
     message: code ? code + ' (stage=' + (stage ?? 'request') + ')' : null,
   });
   const graph = async () => {
@@ -297,7 +298,8 @@ async function runStatistics(page, task, runtime, poll, evaluate, surface, open,
       }
     }
     if (!snapshot.refusal && q.action === 'histogram') {
-      const details = await histogram(q, wait, click, mouse, page, () => { changed = true; });
+      const details = await histogram(q, wait, click, mouse, page, () => { changed = true; },
+        pending => { histogramDraftPending = pending; });
       snapshot = details.refusal ? details : {...await wait('snapshot'), ...details};
     }
     if (q.return_to_scenario) await graph();
@@ -314,7 +316,7 @@ async function runStatistics(page, task, runtime, poll, evaluate, surface, open,
       try { await graph(); } catch {}
     }
     stage = failedStage;
-    const draftUnsettled = failedStage?.startsWith('selector_') || failedStage?.startsWith('histogram_setting');
+    const draftUnsettled = failedStage?.startsWith('selector_') || histogramDraftPending;
     const unknown = changed || draftUnsettled || q.return_to_scenario && navigated && !returned;
     const code = failedStage === 'snapshot' ? 'STATISTICS_DATA_UNAVAILABLE'
       : failedStage?.startsWith('histogram_') ? 'STATISTICS_HISTOGRAM_UNAVAILABLE' : 'VISUALIZER_PREFLIGHT';

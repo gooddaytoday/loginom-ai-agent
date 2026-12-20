@@ -83,7 +83,9 @@ export async function statisticsManageSteps(rt, ctx, report) {
     if (selected?.length !== 1 || selected[0].data?.text !== 'Статистика' || !selected[0].data.vendor) return null;
     return rt.hitPoint(rt.one(rt.all('[data-tid]', portRoot).filter(el => /;ViewerAddCard(?:-\d+)?$/.test(tag(el)))));
   }
-  if (step === 'report_statistics_delta') {
+  if (step === 'report_statistics_delta' || step === 'report_statistics_cut_refused') {
+    // The native refusal invalidates our clipboard record. GetBuffer would consume a Cut.
+    if (step === 'report_statistics_cut_refused') delete prepare.statisticsClipboard;
     const {before, add = 0, remove = [], rename, requireLinks = false} = arg;
     if (cards.length !== before.cards.length + add - remove.length || !sameCards(before.cards,
       rename ? [rename.id] : remove)) return null;
@@ -108,13 +110,6 @@ export async function statisticsManageSteps(rt, ctx, report) {
     return {added: added.map(card => card.guid)};
   }
 
-  if (step === 'report_statistics_cut_refused') {
-    // GetBuffer consumes a Cut. After the native refusal only inspect the Paste control.
-    const paste = rt.native(button('btnPaste'));
-    if (!paste || !(paste.isDisabled?.() || paste.disabled === true)) return null;
-    delete prepare.statisticsClipboard;
-    return true;
-  }
   if (step === 'report_statistics_clipboard' || step === 'report_statistics_paste_source') {
     const recording = step === 'report_statistics_clipboard';
     const own = prepare.statisticsClipboard;

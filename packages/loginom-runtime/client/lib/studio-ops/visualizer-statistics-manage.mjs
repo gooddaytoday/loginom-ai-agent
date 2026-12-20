@@ -226,8 +226,7 @@ async function runStatisticsManage(page, task, runtime, poll, evaluate, surface,
       if (clip.cut) {
         const error = await local('cut_error');
         await mouse(error);
-        await local('cut_refused');
-        await local('delta', {before, requireLinks: before.links !== null});
+        await local('cut_refused', {before, requireLinks: true});
         return await finish({outcome: 'studio_refused', studio_message: 'Не найден исходный модуль',
           target_node_id: q.target_node_id, target_output_port: q.target_output_port});
       }

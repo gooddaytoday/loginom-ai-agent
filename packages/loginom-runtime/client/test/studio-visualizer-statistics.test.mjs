@@ -573,6 +573,90 @@ test('gets a late histogram page and preserves literal, empty, whitespace and NU
   assert.equal(result.output.histogram.rows[0].CountOf, 0);
 });
 
+function histogramSettingsFixture({editable = true, failValidation = false, restoreOnCancel = true} = {}) {
+  const fixture = statisticsFixture();
+  const {ui, add, dom, grid, page, viewRoot} = fixture;
+  const root = dom(viewRoot);
+  const tid = root.getAttribute('data-tid') + ';';
+  grid.getSelectionModel = () => ({getPosition: () => ({rowIdx: 0})});
+  add(root, tid + 'btnShowHistogram', {pressed: true});
+  const panel = dom(add(root, tid + 'pnlSideHistogram'));
+  add(panel, tid + 'pnlSideHistogram;grdHistogram', {getStore: () => ui.makeStore([])});
+  add(panel, tid + 'pnlSideHistogram;cntContinuousParams');
+  const original = 8;
+  let intervals = original;
+  let editing = false;
+  let input;
+  const field = add(panel, tid + 'pnlSideHistogram;fldIntervalCount', {
+    getValue: () => intervals,
+    getErrors() {
+      if (failValidation) throw Error('Histogram validation unavailable');
+      return [];
+    },
+  });
+  if (editable) field.inputEl = field.el;
+  add(panel, tid + 'pnlSideHistogram;btnModifyCancel', {isDisabled: () => !editing}, () => {
+    editing = false;
+    if (restoreOnCancel) intervals = original;
+  });
+  page.keyboard = {
+    async insertText(text) { input = text; },
+    async press(key) {
+      if (key === 'Tab') {
+        intervals = Number(input);
+        editing = true;
+      }
+    },
+  };
+  return {
+    ...fixture,
+    get intervals() { return intervals; },
+    cancelEdit: intervals => fixture.run({action: 'histogram', field: 'field0', settings: {intervals}, cancel: true}),
+  };
+}
+
+test('reports uncertainty if histogram validation fails after entering new settings', async () => {
+  const fixture = histogramSettingsFixture({failValidation: true});
+  const result = await fixture.cancelEdit(12);
+  assert.equal(fixture.intervals, 12);
+  assert.match(result.error?.message, /stage=histogram_validation/);
+  assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result.error));
+  assert.equal(result.effect_possible, true);
+  assert.equal(result.cleanup_complete, false);
+});
+
+test('reports uncertainty if the original histogram settings do not return after Cancel', async () => {
+  const fixture = histogramSettingsFixture({restoreOnCancel: false});
+  const result = await fixture.cancelEdit(12);
+  assert.ok(fixture.gestures.some(tid => tid.endsWith(';btnModifyCancel')));
+  assert.equal(fixture.intervals, 12);
+  assert.match(result.error?.message, /stage=histogram_settled/);
+  assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result.error));
+  assert.equal(result.effect_possible, true);
+  assert.equal(result.cleanup_complete, false);
+});
+
+test('confirms histogram cancellation after checking the restored settings', async () => {
+  const fixture = histogramSettingsFixture();
+  const result = await fixture.cancelEdit(12);
+  assert.ok(fixture.gestures.some(tid => tid.endsWith(';btnModifyCancel')));
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.deepEqual(result.output.histogram.edit, {outcome: 'cancelled', errors: []});
+  assert.equal(result.output.histogram.settings.intervals, 8);
+  assert.equal(result.effect_possible, false);
+  assert.equal(result.cleanup_complete, true);
+});
+
+test('reports no effect if the histogram input is unavailable before editing', async () => {
+  const fixture = histogramSettingsFixture({editable: false});
+  const result = await fixture.cancelEdit(12);
+  assert.match(result.error?.message, /stage=histogram_setting\)/);
+  assert.equal(fixture.intervals, 8);
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result.error));
+  assert.equal(result.effect_possible, false);
+  assert.equal(result.cleanup_complete, true);
+});
+
 test('cancels a single-card deletion without selecting or changing its neighbor', async () => {
   const ui = statisticsFixture();
   const {ui: shared, add, dom, views} = ui;
@@ -680,13 +764,14 @@ test('explicit node-wide deletion uses Studio Delete All across ports and checks
   assert.ok(ui.gestures.some(tid => tid.endsWith(';btnDeleteAll')));
 });
 
-function statisticsClipboardFixture() {
+function statisticsClipboardFixture({replaceOnRefusal = false} = {}) {
   const fixture = statisticsFixture();
   const {ui, add, dom, views} = fixture;
   const {document, globals, workflow} = ui;
   const tid = 'MF;TF-1;ViewsForm';
   const card = views.FViewDescList[viewGuid].ViewerCard;
   Object.assign(card, {FId: viewGuid, FDisplayName: 'Statistics'});
+  views.FLinksList = [{ViewGuid: viewGuid}];
   add(dom(card.FView), tid + ';ViewerCard;dspViewerDisplayName', {}, () => {
     dom(card.FView).classList.add('bg-visualizers-card-selected');
   });
@@ -709,13 +794,11 @@ function statisticsClipboardFixture() {
   const form = dom(views.FView);
   add(form, tid + ';btnCopy', {}, () => { buffer = bufferFor(false); });
   add(form, tid + ';btnCut', {}, () => { buffer = bufferFor(true); });
-  const paste = add(form, tid + ';btnPaste', {}, () => {
+  add(form, tid + ';btnPaste', {}, () => {
     const dialog = ui.addElement(document.body, 'div', {tid: 'msgbox', className: 'x-window x-message-box',
       text: 'Не найден исходный модуль'});
     add(dialog, 'msgbox;tlb;ok', {}, () => {
-      paste.disabled = true;
-      // Another operation owns this new clipboard after Studio rejects our Cut.
-      buffer = foreign;
+      buffer = replaceOnRefusal ? foreign : {...buffer, Nodes: [], SourcePorts: []};
       dialog.remove();
     });
   });
@@ -753,8 +836,22 @@ test('Statistics refuses a same-length clipboard whose exact source port changed
   assert.equal(fixture.gestures.some(tid => tid.endsWith(';btnPaste')), false);
 });
 
-test('observing a refused cut-paste leaves a replacement clipboard untouched', async () => {
+test('confirms the STAT-137/138 refusal with Paste still enabled and the Cut buffer exhausted', async () => {
   const fixture = statisticsClipboardFixture();
+  const cut = await fixture.command('card_cut');
+  assert.equal(cut.status, 'SUCCEEDED', JSON.stringify(cut.error));
+  const result = await fixture.command('card_paste');
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.equal(result.output.details.outcome, 'studio_refused');
+  assert.deepEqual(Object.keys(fixture.views.FViewDescList), [viewGuid]);
+  assert.deepEqual(fixture.views.FLinksList, [{ViewGuid: viewGuid}]);
+  assert.deepEqual(fixture.buffer.Nodes, []);
+  assert.deepEqual(fixture.buffer.SourcePorts, []);
+  assert.equal(fixture.buffer.Cut, true);
+});
+
+test('observing a refused cut-paste leaves a replacement clipboard untouched', async () => {
+  const fixture = statisticsClipboardFixture({replaceOnRefusal: true});
   const cut = await fixture.command('card_cut');
   assert.equal(cut.status, 'SUCCEEDED', JSON.stringify(cut.error));
   const result = await fixture.command('card_paste');

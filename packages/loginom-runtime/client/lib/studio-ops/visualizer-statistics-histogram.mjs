@@ -140,6 +140,7 @@ export function statisticsHistogram(ctx, state) {
     return rt.hitPoint(cmp.inputEl?.dom);
   }
   if (step === 'histogram_settled') {
+    if (!shown || !panel || field !== own.target || !matrix.shown_fields.includes(field)) return null;
     const settings = params();
     return !control('btnModifyOk') && !control('btnModifyCancel')
       && Object.keys(arg).filter(key => key !== 'slider').every(key => arg[key] === settings[key]);
@@ -197,7 +198,7 @@ export function statisticsHistogram(ctx, state) {
   return result('ready', total, rows);
 }
 
-export async function inspectStatisticsHistogram(q, wait, click, mouse, page, markEffect) {
+export async function inspectStatisticsHistogram(q, wait, click, mouse, page, markEffect, setDraftPending) {
   const initial = await wait('histogram_target');
   if (initial.refusal) return initial;
   if (q.show !== false && initial.target && initial.target !== initial.field) {
@@ -218,6 +219,7 @@ export async function inspectStatisticsHistogram(q, wait, click, mouse, page, ma
         const check = {key, value, part: 'check'};
         const point = await wait('histogram_setting', check);
         if (!point.done) {
+          setDraftPending(true);
           await mouse(point);
           await wait('histogram_setting_matches', check);
         }
@@ -228,6 +230,7 @@ export async function inspectStatisticsHistogram(q, wait, click, mouse, page, ma
       if (point.done) continue;
       await mouse(point);
       await page.keyboard.press('ControlOrMeta+a');
+      setDraftPending(true);
       if (value === null) await page.keyboard.press('Backspace');
       else await page.keyboard.insertText(String(value).replace('.', ','));
       await page.keyboard.press('Tab');
@@ -241,7 +244,8 @@ export async function inspectStatisticsHistogram(q, wait, click, mouse, page, ma
     const changed = entries.some(([key]) => before[key] !== settings[key]);
     if (changed) await click('control', cancel ? 'btnModifyCancel' : 'btnModifyOk', !cancel);
     const expected = cancel ? before : settings;
-    await wait('histogram_settled', expected);
+    if (await wait('histogram_settled', expected) !== true) throw Error('Histogram settings unconfirmed');
+    setDraftPending(false);
     edit = {outcome: errors.length ? 'invalid' : cancel ? 'cancelled' : 'applied', errors};
   }
   if (q.sort || q.percentage !== undefined) {
