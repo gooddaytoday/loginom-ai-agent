@@ -19,8 +19,17 @@ const scenarioTool = 'dock_connection_rest_scenario', restTool = 'dock_connectio
 const baseURL = 'https://example.invalid/items';
 const variableURL = 'https://example.invalid/variable/:id';
 
+function sanitizeDiagnostic(value) {
+  return createTextRedactor()
+    .text(String(value ?? ''), true)
+    .replace(
+      /(https?:\/\/[^\s"'`<>|]+)|file:\/\/[^\s"'`<>|,;:)(\]]+|(?:(?<![A-Za-z0-9._-])[A-Za-z]:[\\/]|\\\\[^\s"'`<>|]+[\\/]|~[\\/]|(?<![A-Za-z0-9._-])\/)[^\s"'`<>|,;:)(\]]+/gi,
+      (_match, httpUrl) => httpUrl ?? '[path omitted]',
+    );
+}
+
 function diagnostic(error) {
-  return createTextRedactor().text([error?.code, error?.message].filter(Boolean).join(' '), true);
+  return sanitizeDiagnostic([error?.code, error?.message].filter(Boolean).join(' '));
 }
 
 export function verifyRestVariableLink(connected, graph, expected) {
@@ -224,6 +233,11 @@ export async function restScenarioSaveReopen() {
     if (remove && await store.FileExists(packagePath)) await store.DeleteFile(packagePath);
     return store.FileExists(packagePath);
   }, { packagePath, directory, remove, draftOpen });
+  const logout = async () => {
+    await page.locator('[data-tid="MF;cntMain;tlbMainToolbar;btnAvatar"]').click();
+    await page.locator('[data-tid="MF;AppMenuForm;btnLogOut"]').click();
+    await page.locator('[data-tid="LoginForm;Login;edtUsername"]').waitFor();
+  };
   try {
     await page.goto(url.href, { waitUntil: 'domcontentloaded' });
     await safeStudioLogin(page, credentials);
@@ -255,7 +269,29 @@ export async function restScenarioSaveReopen() {
     return [...draft.passed, 'save+reopen', ...reopened.passed];
   } finally {
     try {
-      if (state) {
+      let fileDeleted = false;
+      if (attemptedSave && state && !state.package_ref.path) {
+        const inventory = await page.evaluate(() => {
+          const map = globalThis.bg?.app?.Application?.FInstance?.FMainForm?.FMapTree;
+          const connected = map?.FServerConnection?.Connected === true;
+          const count = map?.PackageNodes?.Count ?? -1;
+          const raw = count === 1 ? map.PackageNodes.Items(0)?.PackageFileName : null;
+          const path = typeof raw === 'string' && raw ? '/' + raw.replaceAll('\\', '/').replace(/^\/+/, '') : null;
+          return { connected, count, path };
+        });
+        if (!inventory.connected || inventory.count === 0) {
+          if (!inventory.connected) await safeStudioLogin(page, credentials);
+          assert.equal(await storage(true, false), false, 'Disposable QA file cleanup failed');
+          await logout();
+          closed = true;
+          fileDeleted = true;
+        } else if (inventory.count === 1 && inventory.path === packagePath) {
+          state = await prepare('rest-copy-cleanup-open', true);
+        } else if (inventory.count !== 1 || inventory.path !== null) {
+          throw new Error('Unexpected Studio package inventory during disposable REST scenario cleanup');
+        }
+      }
+      if (state && !fileDeleted) {
         const receipt = await execute(makePackageCleanupCode({ sessionId: 'live', documentId: state.document_id,
           loginomUrl: url.href, loginomBuild: compatibility.loginom_build, account: state.loginom_account,
           tabTid: state.workflow_ref.tab_tid, packagePath: state.package_ref.path,
@@ -263,12 +299,10 @@ export async function restScenarioSaveReopen() {
         closed = receipt.package_closed && receipt.logged_out;
         assert.ok(closed, 'Disposable REST scenario cleanup failed');
       }
-      if (attemptedSave && closed) {
+      if (attemptedSave && closed && !fileDeleted) {
         await safeStudioLogin(page, credentials);
         assert.equal(await storage(true), false, 'Disposable QA file cleanup failed');
-        await page.locator('[data-tid="MF;cntMain;tlbMainToolbar;btnAvatar"]').click();
-        await page.locator('[data-tid="MF;AppMenuForm;btnLogOut"]').click();
-        await page.locator('[data-tid="LoginForm;Login;edtUsername"]').waitFor();
+        await logout();
       }
     } finally { await browser.close(); }
   }
@@ -286,7 +320,7 @@ if (import.meta.main) {
       let detail = String(error?.code ?? 'Unexpected error');
       if (error instanceof StudioConfigError) detail = error.message;
       if (error instanceof assert.AssertionError) {
-        detail = error.generatedMessage ? 'AssertionError' : 'AssertionError ' + createTextRedactor().text(error.message, true);
+        detail = error.generatedMessage ? 'AssertionError' : 'AssertionError ' + sanitizeDiagnostic(error.message);
       }
       console.error('Studio REST scenario failed', detail);
       process.exitCode = 1;
