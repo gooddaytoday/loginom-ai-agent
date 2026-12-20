@@ -97,12 +97,13 @@ test('package copy requires a complete owned local store',()=>{
 });
 
 function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false,sourceStatus=1,targetStatus=1,
-  targetLocked=false,targetLockPollsAfterDone=0,
+  targetLocked=false,targetLockPollsAfterDone=0,finalTargetClose,
   submodels=false,portValues,workflow,packagePath=null,loadingWizard=false,svgOverlay=false,separatePortSvg=false,sourceInput=false,targetInput=false,targetControl=false,
   staggeredGrid=false,filteredGrid=false,sourceSearch,targetSearch,wizardKind='VariablesEditValuesWizard',sourceWizardKind=wizardKind,
   nestedGrid=false,linksMode=false,staggeredNavigation=false,stalledEntry=null,stalledGrid=false,
   closeDelay=0,closeBodyMask=false,closeMessageMask=null,closeForeignMask=false,closeDialogText,
-  copyNotice,conflictForeignMask=false,conflictLookalike=false,multilineConflict=false,conflictMessageSuffix='',partialAbort=false,compactConflicts=false,packageSearch}) {
+  copyNotice,conflictForeignMask=false,conflictLookalike=false,multilineConflict=false,conflictMessageSuffix='',partialAbort=false,compactConflicts=false,
+  packageSearch,sortPackageLabels=false,loseControlLink}) {
   const {prefix,tab_tid,navigation_path}=workflow, tab=document.createElement('button');
   tab.className='x-tab-active';
   tab.dataset.tid=tab_tid;
@@ -178,6 +179,9 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
     'source-port':[variable('AreaTag','synthetic-east'),variable('Limit',11,4),variable('Added','synthetic-new')],
     'target-port':[variable('areatag','synthetic-west'),variable('Limit','two'),variable('Keep','synthetic-neighbor')],
   };
+  if (loseControlLink) values['target-port'].find(row=>row.Name==='Keep').ConnectedRecord={
+    isModel:true,data:{ID:7,Name:'InputKeep'},
+  };
   values.package=[{...variable('PackageOnly','из пакета'),DataValue:'из пакета',DisplayName:'Своя метка',
     Description:'Описание',Hidden:true,Readonly:true}];
   const packageNode={ParentNode:pkg};
@@ -238,6 +242,7 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
   };
   const [from,to]=[node('from','source-port',sourceStatus),node('to','target-port',targetStatus)];
   let targetLockPolls=0;
+  let finalCloseHandled=false;
   Object.defineProperty(to,'FLocked',{get:()=>{
     if (targetLockPolls===0) return targetLocked;
     targetLockPolls--;
@@ -381,13 +386,16 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
     const wiz=formTid+';';
     const gridTid=packagePage?wiz+'grdPackageVariables':wiz+(nestedGrid?'GridPanel;':'')+'grdTargetColumns';
     const records=structuredClone(values[key])
-      .map((data,Index)=>({data:staggeredGrid?data:{...data,Index},isModel:true}));
+      .map((data,Index)=>({data:staggeredGrid?data:{...data,Index:packagePage?data.Index??Index:Index},isModel:true}));
     const search=packagePage?packageSearch:key==='source-port'?sourceSearch:targetSearch;
     const rows=search?.value?records.filter(({data})=>data.DisplayName.includes(search.value)):records;
+    const gridOrder=()=>packagePage&&sortPackageLabels
+      ? rows.toSorted((a,b)=>a.data.DisplayName.localeCompare(b.data.DisplayName)) : rows;
+    let gridRows=gridOrder();
     const inventory=filteredGrid?{items:[...records,{}]}:search||staggeredGrid?{items:records}:undefined;
     let selected=packagePage && search?.staleSelection ? records.slice() : [];
     const store={
-      getData:()=>({items:rows,getSource:()=>inventory}),
+      getData:()=>({items:gridRows,getSource:()=>inventory}),
       getCount:()=>rows.length,isLoading:()=>false,isFiltered:()=>!!search,
       getRemoteFilter:()=>search?.remote??false,
       isLoaded:()=>true,getProxy:()=>new CollectionProxy(),
@@ -463,7 +471,7 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
         setTimeout(()=>root.classList.remove('bg-mask-message'),90);
         await new Promise(resolve=>setTimeout(resolve,130));
       }
-      const extra=packagePage && selected.some(({data})=>data.DisplayName!==data.Name || data.Description || data.Hidden || data.Readonly);
+      const extra=selected.some(({data})=>data.DisplayName!==data.Name || data.Description || data.Hidden || data.Readonly);
       const header=extra?'Label\tName\tDataType\tValue\tDescription\tHidden\tReadonly':'Name\tDataType\tValue';
       state.tsv=header+'\n'+selected.map(({data})=>{
         const {Name,DisplayName,DataType,DisplayValue,ValueIsNull,Description,Hidden,Readonly}=data;
@@ -476,19 +484,32 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
     });
     button(form,wiz+'btnPaste','Вставить',async()=>{
       counters.paste++;
-      const [header,...lines]=(await navigator.clipboard.readText()).split('\n');
+      const tsv=await navigator.clipboard.readText();
+      const fields=/("(?:[^"]|"")*"|[^\t\n]*)([\t\n]|$)/gy;
+      const records=[];
+      let record=[];
+      for (;;) {
+        const [,field,separator]=fields.exec(tsv);
+        record.push(field);
+        if (separator==='\t') continue;
+        records.push(record);
+        if (!separator) break;
+        record=[];
+      }
+      const [header,...lines]=records;
+      const extra=header[0]==='Label';
+      const unquote=value=>value.startsWith('"')?value.slice(1,-1).replaceAll('""','"'):value;
       const incoming=lines.map(line=>{
-        const [name,type,...field]=line.split('\t');
-        const [label,extendedName,extendedType,extendedValue,description,hidden,readonly]=line.split('\t');
-        const extra=header.startsWith('Label\t');
+        const [name,type,field]=line;
+        const [label,extendedName,extendedType,extendedValue,description,hidden,readonly]=line;
         const dataType=extra?extendedType:type;
-        const value=extra?extendedValue:field.join('\t');
+        const value=extra?extendedValue:field;
         const displayed=value==='?'?null
           : dataType==='boolean'?value==='true'
           : dataType==='float'||dataType==='integer'&&Number.isSafeInteger(Number(value))?Number(value)
-          : value.startsWith('"')?value.slice(1,-1).replaceAll('""','"'):value;
+          : unquote(value);
         const data=variable(extra?extendedName:name,displayed,clipboardTypes.indexOf(dataType));
-        if (extra) Object.assign(data,{DisplayName:label,Description:description,Hidden:hidden==='true',Readonly:readonly==='true'});
+        if (extra) Object.assign(data,{DisplayName:unquote(label),Description:unquote(description),Hidden:hidden==='true',Readonly:readonly==='true'});
         if (packagePage) data.DataValue=displayed;
         return data;
       });
@@ -501,7 +522,13 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
             data={...data,Name:data.Name+suffix};
           }
           rows.push({data:{...data,Index:rows.length},isModel:true});
-        } else if (policy==='replace') Object.assign(old.data,data);
+        } else if (policy==='replace') {
+          Object.assign(old.data,data);
+          if (packagePage) window.afterPackageReplace?.(rows);
+        }
+        gridRows=gridOrder();
+        if (key==='target-port' && loseControlLink==='paste')
+          rows.find(({data})=>data.Name==='Keep').data.ConnectedRecord=null;
         persistPackage();
       };
       const conflicts=incoming.filter(data=>rows.some(row=>row.data.Name.toUpperCase()===data.Name.toUpperCase()));
@@ -576,7 +603,15 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
     });
     button(root,base+';btnClose','Закрыть',()=>{
       loadingMask?.remove();
-      if (!closeConfirmation) return showGraph();
+      const finishClose=()=>{
+        showGraph();
+        if (key!=='target-port' || !counters.done || finalCloseHandled || !finalTargetClose) return;
+        finalCloseHandled=true;
+        targetLockPolls=finalTargetClose==='locked'?Infinity:3;
+        if (finalTargetClose==='data') port.data={};
+        if (finalTargetClose==='workflow') controller.Node.data.node=new WorkFlowTreeNode();
+      };
+      if (!closeConfirmation) return finishClose();
       const confirm=()=>{
         const bodyMask=closeBodyMask?modalMask(document.body):null;
         const dialog=messageBox(closeBodyMask?root:overlay);
@@ -594,7 +629,7 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
         make(dialog,'div','msgbox;cnt;cnt;cmp',closeDialogText??'Вы действительно хотите закрыть мастер настройки?');
         button(dialog,'msgbox;tlb;yes','Да',()=>{
           bodyMask?.remove();
-          showGraph();
+          finishClose();
         });
         button(dialog,'msgbox;tlb;no','Нет',()=>overlay.replaceChildren());
       };
@@ -604,6 +639,8 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
     button(root,base+';btnDone','Готово',()=>{
       counters.done++;
       values[key]=rows.map(({data:{Index,...value}})=>value);
+      if (key==='target-port' && loseControlLink==='readback')
+        values[key].find(row=>row.Name==='Keep').ConnectedRecord=null;
       targetLockPolls=targetLockPollsAfterDone;
       showGraph();
     });
@@ -684,6 +721,28 @@ test('VARS-76/83 transfers verified rows between the package page and a port in 
   assert.equal(values['package'].at(-1).DisplayValue,'synthetic-east');
   assert.deepEqual([counters.copy,counters.paste,counters.done,counters.save,counters.saveAs],[2,2,1,0,0]);
   assert.equal(wizard||dialog,false);
+});
+
+test('VARS-89 pastes both quoted multiline and tabbed strings from the package',async t=>{
+  const f=await browserFixture(t,{portValues:{source:[],target:[['BeforeText','already copied'],['Neighbor','unchanged']]}});
+  const text='  "строка"\nΩ  ', tabText='  "строка"\tΩ  ';
+  await f.page.evaluate(({text,tabText})=>{
+    const values=window.state.values;
+    values.package=[
+      ['BeforeText','already copied'],['PackageNeighbor','unchanged'],['Text',text],['TabText',tabText],
+    ].map(([Name,DataValue])=>({Name,DisplayName:Name,DataValue,DisplayValue:DataValue,DataType:5}));
+  },{text,tabText});
+  const before=(await f.read()).values;
+  const result=await f.run({source:{package_variables:true},variable_names:['Text','TabText']},12_000);
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.copied_names,['Text','TabText']);
+  const {values,tsv,counters}=await f.read();
+  assert.equal(tsv,'Name\tDataType\tValue\nText\tstring\t"  ""строка""\nΩ  "\nTabText\tstring\t"  ""строка""\tΩ  "');
+  assert.deepEqual(values.package,before.package);
+  assert.deepEqual(values['target-port'].slice(0,2),before['target-port']);
+  assert.deepEqual(values['target-port'].slice(2).map(row=>[row.Name,row.DataType,row.DisplayValue]),
+    [['Text',5,text],['TabText',5,tabText]]);
+  assert.deepEqual([counters.copy,counters.paste,counters.done,counters.save,counters.saveAs],[1,1,1,0,0]);
 });
 
 test('VARS-83/85 verifies exact Int64, NULL and string Variant through the package clipboard',async t=>{
@@ -918,6 +977,53 @@ test('VARS-77 copies to a visible native control-variable input without activati
   assert.equal(after.counters.deactivate+after.counters.save+after.counters.saveAs,0);
 });
 
+for (const stage of ['preserve','paste','readback']) {
+  test('VARS-77 verifies the control-input connection through '+stage,async t=>{
+    const f=await browserFixture(t,{...studioSearches,targetControl:true,loseControlLink:stage});
+    const result=await f.run({variable_names:['Added']},12_000);
+    assert.equal(result.status,stage==='preserve'?'SUCCEEDED':'AMBIGUOUS',JSON.stringify(result));
+    assert.equal(result.effect_possible,true);
+    const {values,counters}=await f.read();
+    const keep=values['target-port'].find(row=>row.Name==='Keep');
+    assert.equal(keep.DisplayValue,'synthetic-neighbor');
+    assert.equal(keep.ConnectedRecord?.data.ID,stage==='readback'?undefined:7);
+    assert.deepEqual([counters.copy,counters.paste,counters.done,counters.save,counters.saveAs],
+      [1,1,stage==='paste'?0:1,0,0]);
+  });
+}
+
+for (const damage of [null,'neighbor','extra','index']) {
+  test('package replace checks rows after a label reorder'+(damage?' with '+damage+' changed':''),async t=>{
+    const f=await browserFixture(t,{sortPackageLabels:true});
+    await f.page.evaluate(damage=>{
+      const {values}=window.state;
+      values['source-port'].find(row=>row.Name==='Added').DisplayName='Alpha';
+      const sample=values.package[0];
+      values.package=[
+        {...sample,Name:'Added',DisplayName:'Zulu',Index:4},
+        {...sample,Name:'Before',DisplayName:'Beta',Index:1},
+        {...sample,Name:'After',DisplayName:'Omega',Index:9},
+      ];
+      if (damage) window.afterPackageReplace=rows=>{
+        if (damage==='neighbor') rows[1].data.DisplayValue='changed';
+        if (damage==='extra') rows.push({isModel:true,data:{...sample,Name:'Extra',Index:10}});
+        if (damage==='index') rows[0].data.Index=8;
+      };
+    },damage);
+    const before=(await f.read()).values.package;
+    const result=await f.run({target:{package_variables:true},variable_names:['Added'],conflict_policy:'replace'},12_000);
+    assert.equal(result.status,damage?'AMBIGUOUS':'SUCCEEDED',JSON.stringify(result));
+    const {values,counters}=await f.read();
+    assert.deepEqual([counters.copy,counters.paste,counters.done,counters.save,counters.saveAs],[1,1,0,0,0]);
+    if (!damage) {
+      assert.deepEqual(result.output.copied_names,['Added']);
+      assert.deepEqual(values.package.slice(1),before.slice(1));
+      const {Index,DisplayName,DataValue}=values.package[0];
+      assert.deepEqual([Index,DisplayName,DataValue],[4,'Alpha','synthetic-new']);
+    }
+  });
+}
+
 test('VARS-94 skips one conflict and replaces another in the same transfer',async t=>{
   const packagePath='/fixtures/Variables.lgp';
   const f=await browserFixture(t,{packagePath});
@@ -1140,6 +1246,41 @@ test('copy waits for the target to unlock after Done before reading it back',asy
   const after=await f.read();
   assert.deepEqual(after.counters,{copy:1,paste:1,done:1,save:0,saveAs:0,deactivate:0,dialogChoices:[]});
 });
+
+test('VARS-84 waits for the final Close to unlock the target before the next copy',async t=>{
+  const f=await browserFixture(t,{finalTargetClose:'unlock',closeConfirmation:true});
+  await f.page.evaluate(()=>{
+    const sample=window.state.values.package[0];
+    window.state.values.package=[
+      {...sample,Name:'BeforeText',DisplayName:'BeforeText'},
+      {...sample,Name:'NextText',DisplayName:'NextText'},
+    ];
+  });
+  const request={source:{package_variables:true}};
+  const first=await f.run({...request,variable_names:['BeforeText']});
+  assert.equal(first.status,'SUCCEEDED',JSON.stringify(first));
+  assert.equal(first.cleanup_complete,true);
+  const next=await f.run({...request,variable_names:['NextText']});
+  assert.equal(next.status,'SUCCEEDED',JSON.stringify(next));
+  assert.deepEqual(next.output.copied_names,['NextText']);
+  const {counters,wizard}=await f.read();
+  assert.deepEqual([counters.copy,counters.paste,counters.done,counters.save,counters.saveAs],[2,2,2,0,0]);
+  assert.equal(wizard,false);
+});
+
+for (const finalTargetClose of ['data','workflow','locked']) {
+  test('VARS-84 reports the committed effect and incomplete cleanup after final Close: '+finalTargetClose,async t=>{
+    const f=await browserFixture(t,{finalTargetClose});
+    const result=await f.run({variable_names:['Added']},13_000);
+    assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+    assert.equal(result.effect_possible,true);
+    assert.equal(result.cleanup_complete,false);
+    const {values,counters,wizard}=await f.read();
+    assert.equal(values['target-port'].find(row=>row.Name==='Added')?.DisplayValue,'synthetic-new');
+    assert.deepEqual([counters.copy,counters.paste,counters.done,counters.save,counters.saveAs],[1,1,1,0,0]);
+    assert.equal(wizard,false);
+  });
+}
 
 test('refuses an initially locked target before any write',async t=>{
   const f=await browserFixture(t,{targetLocked:true});

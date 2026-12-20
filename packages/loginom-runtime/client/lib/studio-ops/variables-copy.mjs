@@ -414,6 +414,15 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
 
   const scope=op.scopes.at(-1), transition=op.transition;
   const graphReady=active===scope.workflow && graphVisible;
+  const findPort=side=>{
+    const endpoint=parameters[side];
+    const node=one(model.FDiagram.FNodes.FCollection.filter(n=>n.FGuid===endpoint.node_id));
+    const port=node&&one(node.FPorts.flatMap(group=>group.FCollection).filter(p=>p.FGuid===endpoint.port_guid));
+    return {node,port};
+  };
+  const samePort=(saved,node,port)=>saved.node===node && saved.port===port
+    && saved.nodeCell===node.FCell && saved.cell===port.FCell && saved.data===port.data
+    && port.parent===node && port.FCell?.parent===node.FCell;
   const showNode=async node=>{
     const record=controller.FMapStore?.GetNodeByRef?.(node);
     need(record?.data?.node===node,'Prepared package navigation changed');
@@ -574,7 +583,14 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
   }
   if (stage==='closed'||stage==='closing') {
     if (stage==='closing'&&closeDialog) return 'confirm-close';
-    if (root||menu||dialog||blocked||(!emergency&&!graphReady)||pendingOpen) return null;
+    if (root||menu||dialog||blocked||pendingOpen) return null;
+    if (opening?.closeClicked) {
+      if (!graphVisible) return null;
+      need(graphReady && active===opening.workflow,'Variable port workflow changed after Close');
+      const {node,port}=findPort(opening.side);
+      need(samePort(opening,node,port),'Variable port identity changed after Close');
+      if (node.FLocked!==false) return {detail:'port_locked'};
+    } else if (!emergency&&!graphReady) return null;
     op.opening=null;
     return 'graph';
   }
@@ -594,11 +610,9 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
   if (stage==='port') {
     if (blocked||!graphReady) return null;
     need(!root&&!dialog&&!menu&&!opening,'Quiet variable graph required');
-    const endpoint=parameters[side];
-    const nodes=model.FDiagram.FNodes.FCollection;
-    const node=one(nodes.filter(n=>n.FGuid===endpoint.node_id));
-    const port=node&&one(node.FPorts.flatMap(group=>group.FCollection).filter(p=>p.FGuid===endpoint.port_guid));
+    const {node,port}=findPort(side);
     const old=op.ports[side];
+    need(!old||samePort(old,node,port),'Variable port identity changed');
     if (node?.FLocked===true) {
       if (old||task.verifyOnly) return null;
       return {detail:'port_locked',refused:true};
@@ -608,8 +622,7 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
       && (controlInput || port.FSubType===3&&[0,1].includes(port.FType))
       &&port.parent===node&&port.FCell?.parent===node.FCell,'Editable local variables port required');
     const other=op.ports[side==='source'?'target':'source'];
-    need((!old||old.port===port&&old.node===node&&old.data===port.data&&old.cell===port.FCell)
-      && other?.port!==port,'Variable port identity changed');
+    need(other?.port!==port,'Variable port identity changed');
 
     const locate = () => {
       const nodeDom=graph.view.getState(node.FCell)?.shape?.node;
@@ -658,7 +671,7 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
       portTarget=locate();
     }
     if (!portTarget.point) return {detail:portTarget.detail,refused:true};
-    op.ports[side]??={port,node,data:port.data,cell:port.FCell};
+    op.ports[side]??={port,node,data:port.data,cell:port.FCell,nodeCell:node.FCell};
     op.opening={...op.ports[side],side,index:portTarget.index,model,workflow:active};
     return portTarget.point;
   }
@@ -816,7 +829,13 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
       ? raw : undefined;
     const index=isPackage ? d.Index : undefined;
     need(!isPackage || Number.isInteger(index),'Package variable Index unavailable');
-    return {name:d.Name,type:d.DataType,value,metadata,encoded:verified?encoded:undefined,rawText,index};
+    let connection;
+    if (opening.index==='control' && d.ConnectedRecord!=null) {
+      const source=d.ConnectedRecord.data;
+      need(Number.isSafeInteger(source?.ID) && typeof source.Name==='string','Control variable connection unavailable');
+      connection=[source.ID,source.Name];
+    }
+    return {name:d.Name,type:d.DataType,value,metadata,encoded:verified?encoded:undefined,rawText,index,connection};
   };
   const rows=items.map(readRow);
   need(new Set(rows.map(rowKey)).size===rows.length,'Duplicate local variable names');
@@ -932,12 +951,13 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
   const checkPaste=()=>{
     const aborted = defaultPolicy==='abort' && conflicts.size>0;
     if (aborted ? !op.abortObserved : op.decisions!==conflicts.size) return null;
-    const oldKeys=new Set(op.baseline.map(rowKey));
-    if (!same(rows.filter(row=>oldKeys.has(rowKey(row))).map(rowKey),[...oldKeys])) return null;
+    const oldByName=new Map(op.baseline.map(row=>[rowKey(row),row]));
+    // A replacement label can move the row in the package grid without changing its Index.
+    if (!packageData && !same(rows.filter(row=>oldByName.has(rowKey(row))).map(rowKey),[...oldByName.keys()])) return null;
     const kept=op.baseline.filter(row=>!conflicts.has(rowKey(row))||policyFor(rowKey(row))!=='replace');
     const keptKeys=new Set(kept.map(rowKey));
     if (!same(rows.filter(row=>keptKeys.has(rowKey(row))),kept)) return null;
-    const unused=new Set(rows.filter(row=>!oldKeys.has(rowKey(row))));
+    const unused=new Set(rows.filter(row=>!oldByName.has(rowKey(row))));
     const copied=[];
     for (const original of op.source) {
       const key=rowKey(original);
@@ -945,22 +965,22 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
       if (conflicts.has(key)&&(policy==='skip'||aborted)) continue;
       if (conflicts.has(key)&&policy==='unique') continue;
       const actual=byName.get(key);
-      if (!actual||!payload(actual,original)) return null;
-      if (packageData && conflicts.has(key) && op.baseline.find(row=>rowKey(row)===key)?.index!==actual.index)
-        return null;
+      const previous=oldByName.get(key);
+      if (!actual||!payload(actual,original)||!same(actual.connection,previous?.connection)) return null;
+      if (packageData && previous && previous.index!==actual.index) return null;
       unused.delete(actual);
       copied.push(actual.name);
     }
     if ([...conflicts].some(key=>policyFor(key)==='unique')) {
       // Studio allocates the first free decimal suffix from 2 in paste order.
-      const occupied=new Set([...oldKeys,...copied.map(nameKey)]);
+      const occupied=new Set([...oldByName.keys(),...copied.map(nameKey)]);
       const sourceByName=new Map(op.source.map(row=>[rowKey(row),row]));
       for (const key of op.clipboardOrder) {
         if (!conflicts.has(key)||policyFor(key)!=='unique') continue;
         let suffix=2;
         while (occupied.has(key+suffix)) suffix++;
         const actual=byName.get(key+suffix);
-        if (!unused.has(actual)||!payload(actual,sourceByName.get(key))) return null;
+        if (!unused.has(actual)||actual.connection||!payload(actual,sourceByName.get(key))) return null;
         occupied.add(key+suffix);
         unused.delete(actual);
         copied.push(actual.name);

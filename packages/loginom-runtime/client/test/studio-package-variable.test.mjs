@@ -166,6 +166,8 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
       }
     }
     let kind = pending.DataType, subtype = getValueType(pending.DataValue) ?? 5, current;
+    const multiline = typeof pending.DataValue==='string' && /[\r\n]/.test(pending.DataValue);
+    let valueEdited = false;
     let pendingEditor = false;
     const transition = phase => { pendingEditor = window.packageVariableEditorTransition===phase; };
     const field = id => document.querySelector('#'+id+' input');
@@ -190,6 +192,7 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
     window.packageVariablePicker = picker;
     const scalar = () => kind===6 ? subtype : kind;
     const raw = () => {
+      if (multiline && window.preserveMultilineDraft && !valueEdited) return pending.DataValue;
       const text = field('value').value;
       if (scalar()===2 && window.nativeRussianDate) {
         const parts = /^(\d{2})\.(\d{2})\.(\d{4}) (\d{2}:\d{2}:\d{2})$/.exec(text);
@@ -210,6 +213,10 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
       const type = scalar();
       container.innerHTML = '<div id="scalar"><input><button id="value-pick">▼</button></div>';
       field('value').value = ({1:'false',2:'2000-01-01T00:00:00',3:'0',4:'0',5:''})[type];
+      if (multiline) field('value').oninput = () => {
+        valueEdited = true;
+        window.multilineValueEdits = (window.multilineValueEdits ?? 0)+1;
+      };
       bind('scalar',{inputEl:{dom:field('value')},getActiveErrors:()=>[],getTrigger:()=>({el:{dom:document.querySelector('#value-pick')}})});
       current = components.get('scalar');
       if (type===2 && window.nativeRussianDate) {
@@ -2232,6 +2239,49 @@ test('VAR-05 refuses active and foreign dialogs before Add even when offscreen',
   }
 });
 
+for (const kind of ['copy-toasts','warning-choice','foreign-alert']) {
+  test('package variable list handles '+kind,browserTest,async t=>{
+    const {page,client,readRows,readActions}=await openDraft(t);
+    const before=await readRows();
+    await page.evaluate(kind=>{
+      const lookup=Ext.getCmp;
+      const notices=new Map();
+      Ext.getCmp=id=>notices.get(id)??lookup(id);
+      const tids=kind==='copy-toasts'?['toast','toast-1','toast-2']:['toast'];
+      for (const tid of tids) {
+        const element=document.createElement('div');
+        element.id='notice-'+tid;
+        element.dataset.tid=tid;
+        if (kind==='foreign-alert') {
+          element.setAttribute('role','alertdialog');
+          element.textContent='Другое окно';
+        } else {
+          element.className='x-window x-toast bg-notify-msg-color-'+(kind==='copy-toasts'?'info':'warning');
+          notices.set(element.id,{$className:'Ext.window.Toast',el:{dom:element}});
+          element.textContent=kind==='copy-toasts'?'Скопировано 2 записи':'Продолжить?';
+          if (kind==='warning-choice') {
+            for (const label of ['Да','Нет']) element.appendChild(document.createElement('button')).textContent=label;
+          }
+        }
+        document.body.append(element);
+      }
+    },kind);
+    const {structuredContent:result}=await client.callTool({name:'dock_package_variable_list',arguments:{
+      operation_id:'list-after-copy',document_id:'doc',
+    }});
+    if (kind==='copy-toasts') {
+      assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+      assert.deepEqual(result.output.rows.map(row=>row.name),before.map(row=>row.Name));
+    } else {
+      assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+      assert.match(result.error.message,/stage=start reason=unexpected_dialog/);
+      assert.equal(result.effect_possible,false);
+    }
+    assert.deepEqual(await readRows(),before);
+    assert.deepEqual(await readActions(),{add:0,apply:0,save:0,filteredReads:0});
+  });
+}
+
 test('VAR-05 independently reads typed values and typed NULL in a new draft', browserTest, async t => {
   const {client,readRows,readActions} = await openDraft(t);
   const expected = await readRows();
@@ -2288,6 +2338,26 @@ test('VARS-50 refuses CR/LF in a string value before opening the package page', 
   assert.deepEqual(await readRows(),before);
   assert.equal(await page.locator('#graph').count(),1);
 });
+
+for (const [type,preserve] of [['string',true],['variant',true],['string',false]]) {
+  test('VARS-50 edits multiline metadata without filling the value field: '+type+' preserve='+preserve,browserTest,async t=>{
+    const {page,client,readRows,readActions}=await openDraft(t);
+    const value='  "строка"\nΩ  ';
+    await page.evaluate(({type,preserve,value})=>{
+      window.preserveMultilineDraft=preserve;
+      Object.assign(window.packageRows[1],{DataType:type==='string'?5:6,DataValue:value});
+    },{type,preserve,value});
+    const before=await readRows();
+    const {structuredContent:result}=await client.callTool({name:'dock_package_variable_update',arguments:{
+      operation_id:'edit-multiline-label',document_id:'doc',name:'Another',display_name:'Новая метка',
+    }});
+    assert.equal(result.status,preserve?'SUCCEEDED':'NOT_APPLIED',JSON.stringify(result));
+    assert.equal(result.cleanup_complete,true);
+    assert.equal(await page.evaluate(()=>window.multilineValueEdits??0),0);
+    assert.deepEqual(await readRows(),preserve?[before[0],{...before[1],DisplayName:'Новая метка'}]:before);
+    assert.deepEqual(await readActions(),{add:0,apply:preserve?1:0,save:0,filteredReads:0});
+  });
+}
 
 test('VAR-05 checks input, native write access and saved package path before Add', browserTest, async t => {
   const saved = '/user/Personal.lgp';

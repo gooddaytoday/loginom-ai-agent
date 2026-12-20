@@ -459,7 +459,10 @@ async function changeVariable(page,task,inspect) {
     } else if (mode!=='move') {
       const {name,type,value} = desired;
       const scalar = type==='variant' ? value : {type,value};
-      if (mode==='create' || await wait('currentType')!==task.types[type]) {
+      // Apply still verifies the exact native value before confirming a metadata-only edit.
+      const preserveMultiline = mode==='update' && parameters.type===undefined && parameters.value===undefined
+        && scalar?.type==='string' && /[\r\n]/.test(scalar.value);
+      if (!preserveMultiline && (mode==='create' || await wait('currentType')!==task.types[type])) {
         await gesture('typePicker');
         await gesture('typeChoice');
       }
@@ -476,9 +479,9 @@ async function changeVariable(page,task,inspect) {
             await gesture(flag);
         }
       }
-      for (let attempt=0;attempt<(mode==='group'?3:1) && await wait('nullValue')!==(value===null);attempt++)
+      for (let attempt=0;!preserveMultiline && attempt<(mode==='group'?3:1) && await wait('nullValue')!==(value===null);attempt++)
         await gesture('toggleNull');
-      if (value!==null) {
+      if (value!==null && !preserveMultiline) {
         if (type==='variant' && (mode==='create' || await wait('currentSubtype')!==task.types[scalar.type])) {
           await gesture('subtypePicker');
           await gesture('subtypeChoice');
@@ -566,7 +569,7 @@ function inspectPackage({task,stage,expected,handle,before,ownership,armAdd,armA
     || !(pkg instanceof app.PackageTreeNode) || pkg.ReadOnly!==false || packagePath!==task.packagePath)
     throw Error('Prepared package changed');
 
-  const {visible,all,exact,native} = browserRuntime(task);
+  const {visible,all,exact,native,isInfoToast} = browserRuntime(task);
   const unique = matches => {
     if (matches.length>1) throw Error('Ambiguous package variable control');
     return matches[0];
@@ -594,8 +597,12 @@ function inspectPackage({task,stage,expected,handle,before,ownership,armAdd,armA
   const dialog = unique(all('[data-tid="PackageVariableEditForm"],[data-tid$=";PackageVariableEditForm"]'));
   const message = globalThis.Ext?.Msg;
   const confirmDialog = ownership?.deletePrompt && message?.cfg===ownership.deletePrompt ? message.el?.dom : null;
-  if (all('[role="dialog"],.x-window,.bg-dialog,.x-message-box').some(el=>el!==dialog && !dialog?.contains(el)
-    && el!==confirmDialog && !confirmDialog?.contains(el) && activeBlocker(el)))
+  const infoNotice = el => /^toast(?:-\d+)?$/.test(el.getAttribute('data-tid')??'')
+    && el.matches('.x-toast.bg-notify-msg-color-info:not([role="alertdialog"])')
+    && native(el)?.$className==='Ext.window.Toast' && isInfoToast(el);
+  if (all('[role="dialog"],[role="alertdialog"],[aria-modal="true"],.x-window,.bg-dialog,.x-message-box')
+    .some(el=>el!==dialog && !dialog?.contains(el)
+      && el!==confirmDialog && !confirmDialog?.contains(el) && activeBlocker(el) && !infoNotice(el)))
     throw Error('Unexpected package dialog');
   if (all('.bg-mask-message,.x-mask-msg').some(activeBlocker)) return null;
   const scenario = source.nodeTargetWorkflowNode??source.stepWorkflowNode;
