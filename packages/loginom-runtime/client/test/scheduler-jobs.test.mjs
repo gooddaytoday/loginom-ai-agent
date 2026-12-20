@@ -29,12 +29,14 @@ function scheduler(records, {loaded = true, packagePath = null} = {}) {
     getSelectionModel: () => ({getSelection: () => selected}),
   }});
   const tabButton = addElement(document.body, 'button', {tid: 'MF;Workspace;t.br;tb-2'});
+  tabButton.rect.x = 1140;
   Object.assign(schedulerCard, {tab: {el: {dom: tabButton}}});
   function activateScheduler() {
     tab.classList.remove('x-tab-active');
     tabButton.classList.add('x-tab-active');
     main.Items.Workspace.getActiveTab = () => schedulerCard;
   }
+  tabButton.click = activateScheduler;
   activateScheduler();
   tab.click = () => {
     tabButton.classList.remove('x-tab-active');
@@ -260,29 +262,39 @@ test('refuses a node target when the editor cannot verify its picker', async () 
   assert.equal(editor.applied(), 0);
 });
 
-test('disables both addressed tasks from the exact selected menu', async () => {
-  const own = job(ownGuid);
-  const other = job(otherGuid);
-  const foreign = job(otherGuid, 'other');
-  [own, other, foreign].forEach(record => { record.data.Enabled = true; });
-  const fixture = scheduler([own, other, foreign]);
-  [own, other, foreign].forEach(bindRows(fixture));
-  fixture.page.mouse = {click: async (_x, _y, options) => {
-    assert.equal(options.button, 'right');
-    const menu = fixture.addElement(fixture.document.body, 'div', {className: 'x-menu'});
-    const disable = fixture.addElement(menu, 'button', {tid: 'SchedulerForm;mniDisable', text: 'Запретить', ext: {}});
-    disable.rect = {x: 450, y: 30, width: 120, height: 28};
-    disable.click = () => {
-      for (const row of fixture.selected) row.data.Enabled = false;
-      menu.remove();
-    };
-  }};
-  const result = await run(fixture, 'disable', {jobs: [ownGuid, otherGuid].map(guid => ({user_name: 'analyst', guid}))});
-  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
-  assert.equal(result.effect_possible, true);
-  assert.deepEqual(result.output.items.map(row => row.enabled), [false, false]);
-  assert.equal(foreign.data.Enabled, true);
-});
+for (const command of ['disable', 'enable']) {
+  test(`${command} changes both addressed tasks from the exact selected menu`, async () => {
+    const enabling = command === 'enable';
+    const own = job(ownGuid);
+    const other = job(otherGuid);
+    const foreign = job(otherGuid, 'other');
+    [own, other, foreign].forEach(record => { record.data.Enabled = !enabling; });
+    const fixture = scheduler([own, other, foreign]);
+    [own, other, foreign].forEach(bindRows(fixture));
+    if (enabling) {
+      mockEditor(fixture, undefined, {cbxPackageFileName: own.data.PackageFileName, chkEnabled: false}, 'Edit');
+      fixture.document.querySelectorAll('[data-tid="' + prefix + ';btnEdit"]')[0].rect.x = 630;
+    }
+    fixture.page.mouse = {click: async (_x, _y, options) => {
+      assert.equal(options.button, 'right');
+      const menu = fixture.addElement(fixture.document.body, 'div', {className: 'x-menu'});
+      const disable = fixture.addElement(menu, 'button', {
+        tid: enabling ? 'SchedulerForm;mniEnable' : 'SchedulerForm;mniDisable',
+        text: enabling ? 'Разрешить' : 'Запретить', ext: {},
+      });
+      disable.rect = {x: 450, y: 30, width: 120, height: 28};
+      disable.click = () => {
+        for (const row of fixture.selected) row.data.Enabled = enabling;
+        menu.remove();
+      };
+    }};
+    const result = await run(fixture, command, {jobs: [ownGuid, otherGuid].map(guid => ({user_name: 'analyst', guid}))});
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+    assert.equal(result.effect_possible, true);
+    assert.deepEqual(result.output.items.map(row => row.enabled), [enabling, enabling]);
+    assert.equal(foreign.data.Enabled, !enabling);
+  });
+}
 
 function mockDelete(fixture, records, sessions = [], {foreignLoad = false, onDialog} = {}) {
   const {addElement, document, panel} = fixture;
@@ -405,4 +417,460 @@ test('cancels the owned dialog when a selected task becomes active before confir
   assert.equal(result.error.code, 'SCHEDULER_DELETE_REFUSED');
   assert.deepEqual(clicked, ['open', 'cancel']);
   assert.deepEqual(fixture.root.childNodes, records);
+});
+
+test('returns from a different workspace card without reading the scheduler tree', async () => {
+  const fixture = scheduler([], {loaded: false});
+  fixture.tab.click();
+  const destination = fixture.addElement(fixture.document.body, 'button', {className: 'x-tab-active'});
+  destination.rect.x = 500;
+  fixture.tab.rect.x = 300;
+  fixture.tab.classList.remove('x-tab-active');
+  fixture.main.Items.Workspace.getActiveTab = () => ({tab: {el: {dom: destination}}});
+  fixture.page.mouse = {click: async () => {
+    destination.classList.remove('x-tab-active');
+    fixture.tab.click();
+  }};
+  const result = await run(fixture, 'return');
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.equal(result.output.command, 'return');
+  assert.equal(fixture.main.Items.Workspace.getActiveTab(), fixture.card);
+});
+
+for (const [command, label] of [
+  ['open_package', 'Открыть пакет'],
+  ['open_node', 'Открыть узел в пакете'],
+  ['show_file', 'Показать пакет в папке'],
+]) {
+  test(`${command} verifies its destination and return activates the prepared tab`, async () => {
+    const record = job(ownGuid);
+    const path = record.data.PackageFileName;
+    record.data.NodeGuid = otherGuid;
+    const fixture = scheduler([record], {packagePath: path});
+    bindRows(fixture)(record);
+    const {addElement, document, tab, card, main} = fixture;
+    tab.rect.x = 300;
+    const destinationTab = addElement(document.body, 'button');
+    destinationTab.rect.x = 520;
+    const diagram = addElement(document.body, 'div', {tid: 'MF;TF-3;ModelForm;cmpDiagram'});
+    const shape = addElement(diagram, 'rect', {tid: 'Graph;JavaScript'});
+    const cell = {};
+    card.Controller.FController.FDiagram = {
+      FNodes: {FCollection: [{FGuid: otherGuid, FCell: cell}]},
+      FmxGraph: {container: diagram, getSelectionCells: () => [],
+        view: {getState: target => target === cell ? {shape: {node: shape}} : null}},
+    };
+    class FileStorageForm {}
+    class FileSenderManager {}
+    const files = Object.assign(new FileStorageForm(), {
+      FView: {el: {dom: document.body}},
+      FFileSenderManager: Object.assign(new FileSenderManager(), {CurrentDirectory: '/analyst/'}),
+    });
+    const file = {data: {FilePath: path, FileName: 'example.lgp', id: path}};
+    const row = addElement(document.body, 'div');
+    addElement(document.body, 'div', {tid: 'MF;TF-3;FileStorageForm;pnlFileStorage;tbl', ext: {
+      getStore: () => ({$className: 'bg.filedialog.FileStore', isLoading: () => false}),
+      getSelectionModel: () => ({getSelection: () => [file]}),
+      getView: () => ({getNode: () => row, getRecord: () => file}),
+    }});
+    const destination = {...card, tab: {el: {dom: destinationTab}},
+      ...(command === 'show_file' && {Controller: {FController: files}})};
+    fixture.page.mouse = {click: async (_x, _y, options) => {
+      if (!options) {
+        destinationTab.classList.remove('x-tab-active');
+        tab.click();
+        return;
+      }
+      assert.equal(options.button, 'right');
+      const menu = addElement(document.body, 'div', {className: 'x-menu'});
+      const item = addElement(menu, 'button', {tid: 'mn;mn.i', text: label, ext: {}});
+      item.rect.x = 650;
+      item.click = () => {
+        main.Items.Workspace.getActiveTab().tab.el.dom.classList.remove('x-tab-active');
+        destinationTab.classList.add('x-tab-active');
+        main.Items.Workspace.getActiveTab = () => destination;
+        menu.remove();
+      };
+    }};
+    const result = await run(fixture, command, {jobs: addresses([record])});
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+    assert.deepEqual(result.output.destination, {package_path: path,
+      ...(command === 'open_node' && {node_guid: otherGuid}),
+      ...(command === 'show_file' && {directory: '/analyst/'})});
+    assert.equal((await run(fixture, 'return')).status, 'SUCCEEDED');
+    assert.equal(main.Items.Workspace.getActiveTab(), card);
+  });
+}
+
+function schedulerMessage(fixture, message, {warning = false} = {}) {
+  const box = fixture.addElement(fixture.document.body, 'div', {tid: 'msgbox',
+    className: 'x-window x-message-box' + (warning ? ' x-message-box-warning' : ''),
+    ext: {xtype: 'messagebox', modal: true}});
+  fixture.addElement(box, 'div', {tid: 'msgbox;p.h;p.t', text: 'Loginom 7.4.2'});
+  fixture.addElement(box, 'div', {tid: 'msgbox;cnt;cnt;MessagesView', text: message});
+  const ok = fixture.addElement(box, 'button', {tid: 'msgbox;tlb;ok', text: 'OK', ext: {}});
+  ok.rect.x = 920;
+  let clicks = 0;
+  ok.click = () => { clicks++; box.remove(); };
+  return () => clicks;
+}
+
+test('discards the rejected editor after one Apply and does not leave the runtime pending', async () => {
+  const packagePath = '/analyst/example.lgp';
+  const fixture = scheduler([], {packagePath});
+  let dialogClicks;
+  const editor = mockEditor(fixture, () => {
+    dialogClicks = schedulerMessage(fixture, 'Не удалось найти запускаемый пакет');
+  });
+  const runtime = createActionRuntime({...fixture.workspaceContext,
+    pinned: {actions: new Map(), selectors: new Map()},
+    execute: code => runInNewContext(code, fixture.globals)(fixture.page),
+  });
+  const op = findStudioOp('dock_scheduler_jobs');
+  const result = await runtime.runStudioOp(op, {operation_id: 'refused', document_id: 'doc-1',
+    workflow_id: 'wf-1', command: 'create', package_path: packagePath});
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result.error));
+  assert.equal(result.error.code, 'SCHEDULER_APPLY_REFUSED');
+  assert.match(result.error.message, /Не удалось найти запускаемый пакет/);
+  assert.equal(result.effect_possible, false);
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(editor.applied(), 1);
+  assert.equal(dialogClicks(), 1);
+  assert.equal(fixture.document.querySelectorAll('[data-tid="MF;ModalWindow_JobEditor"]').length, 0);
+  assert.equal(fixture.root.childNodes.length, 0);
+  assert.equal(runtime.hasUnsettledWork(), false);
+});
+
+test('accepts a fresh observation after an ambiguous Apply without replaying it', async () => {
+  const packagePath = '/analyst/example.lgp';
+  const fixture = scheduler([], {packagePath});
+  const editor = mockEditor(fixture, modal => {
+    fixture.root.childNodes.push(job(ownGuid), job(otherGuid));
+    modal.remove();
+  });
+  const runtime = createActionRuntime({...fixture.workspaceContext,
+    pinned: {actions: new Map(), selectors: new Map()},
+    execute: code => code.includes('function workspaceUiCapability(')
+      ? {action_key: 'workspace.observe', action_revision: '1', operation_id: 'observe',
+        phase: 'observed', status: 'SUCCEEDED', effect_possible: false, error: null, trace: [],
+        output: {origin: fixture.globals.location.origin, loginom_build: '7.4.2', authenticated: true,
+          workflow_ref: fixture.workspaceContext.studioWorkspace.metadata.workflowRef, ui: {elements: []}}}
+      : runInNewContext(code, fixture.globals)(fixture.page),
+  });
+  const result = await runtime.runStudioOp(findStudioOp('dock_scheduler_jobs'), {
+    operation_id: 'uncertain', document_id: 'doc-1', workflow_id: 'wf-1', command: 'create', package_path: packagePath,
+  });
+  assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result.error));
+  const pending = await runtime.inspect({operationId: 'uncertain'});
+  assert.deepEqual(pending.output.recovery_options, ['accept_observed_state']);
+  fixture.tab.click();
+  const observation = await runtime.observe({scope: 'all'});
+  assert.equal(observation.status, 'SUCCEEDED', JSON.stringify(observation.error));
+  const recovered = await runtime.recover('uncertain', {strategy: 'accept_observed_state',
+    recoveryOperationId: 'accept-jobs', observationId: observation.output.observation_id});
+  assert.equal(recovered.phase, 'observed_state_accepted');
+  assert.equal(recovered.output.total_observed, 2);
+  assert.equal(runtime.hasUnsettledWork(), false);
+  assert.equal(editor.applied(), 1);
+});
+
+for (const startup of [false, true]) {
+  test(`inspects enabled clone source with startup=${startup} before cloning`, async () => {
+    const source = job(ownGuid);
+    source.data.Enabled = true;
+    const fixture = scheduler([source]);
+    const bind = bindRows(fixture);
+    bind(source);
+    const editor = mockEditor(fixture, undefined, {cbxPackageFileName: source.data.PackageFileName,
+      chkStartOnServerStartup: startup, edtCaption: source.data.Caption}, 'Edit');
+    const clone = fixture.addElement(fixture.panel, 'button', {tid: prefix + ';btnClone', ext: {}});
+    clone.rect.x = 920;
+    let clicks = 0;
+    clone.click = () => {
+      clicks++;
+      const copy = job(otherGuid);
+      copy.data.Enabled = true;
+      fixture.root.childNodes.push(copy);
+      bind(copy);
+    };
+    const result = await run(fixture, 'clone', {jobs: addresses([source])});
+    assert.ok(editor.opened.includes('t.br;tb-2'));
+    assert.equal(clicks, startup ? 0 : 1);
+    if (startup) {
+      assert.equal(result.status, 'NOT_APPLIED');
+      assert.equal(result.error.code, 'SCHEDULER_TRIGGER_REFUSED');
+    } else {
+      assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+      assert.equal(result.output.affected[0].enabled, true);
+      assert.equal(result.output.affected[0].guid, otherGuid);
+    }
+  });
+}
+
+const entryCases = [
+  ['storage', 'mn;btnAddSchedulerJob'],
+  ['package_tree', 'mn;btnAddSchedulerJob'],
+  ['packages_list', 'mn;btnAddSchedulerJob'],
+  ['canvas_node', 'mn;mniAddSchedulerJobByNode'],
+];
+
+function mockContext(fixture, source, itemTid, {outcome, path, nodeGuid, onApply}) {
+  const {document, addElement, card, main, pkg, components} = fixture;
+  fixture.tab.click();
+  const nativeRow = (container, data, {cellTid} = {}) => {
+    const record = {data};
+    const row = addElement(container, 'div', {className: 'x-grid-item'});
+    row.rect.x = 280;
+    const target = cellTid ? addElement(row, 'span', {tid: cellTid}) : row;
+    target.rect.x = 280;
+    const grid = components.get(container.id);
+    let selected = [];
+    grid.getStore = () => fixture.makeStore([record]);
+    grid.getView = () => ({getNode: () => row, getRecord: el => el === row ? record : null});
+    grid.getSelectionModel = () => ({select: value => { selected = [value]; }, getSelection: () => selected});
+    return target;
+  };
+  if (source === 'storage') {
+    class FileStorageForm {}
+    class FileSenderManager {}
+    card.Controller.FController = Object.assign(new FileStorageForm(), {
+      FView: {el: {dom: document.body}},
+      FFileSenderManager: Object.assign(new FileSenderManager(), {CurrentDirectory: '/analyst/'}),
+    });
+    const grid = addElement(document.body, 'div', {tid: 'MF;TF-1;FileStorageForm;pnlFileStorage;tbl', ext: {}});
+    nativeRow(grid, {FilePath: path, FileName: 'example.lgp', id: path},
+      {cellTid: 'MF;TF-1;FileStorageForm;colName_example.lgp'});
+  }
+  if (source === 'package_tree') {
+    const form = addElement(document.body, 'div', {tid: 'MF;MapTreeForm',
+      ext: {$className: 'bg.app.view.MapTreeForm'}});
+    const tree = addElement(form, 'div', {tid: 'MF;MapTreeForm;tree', ext: {}});
+    nativeRow(tree, {node: pkg}, {cellTid: 'MF;MapTreeForm;colNavigation_Сервер>Пакеты>example;TreeText'});
+  }
+  if (source === 'packages_list') {
+    const grid = addElement(document.body, 'div', {tid: 'MF;TF-1;PackagesListForm;grdPackagesList', ext: {}});
+    nativeRow(grid, {Path: path ?? '', PackageNode: pkg});
+  }
+  if (source === 'canvas_node') {
+    const canvas = addElement(document.body, 'div', {tid: 'MF;TF-1;ModelForm;cmpDiagram'});
+    const shape = addElement(canvas, 'g', {tid: 'MF;TF-1;Graph;JavaScript'});
+    const body = addElement(shape, 'rect');
+    body.rect.x = 280;
+    const cell = {};
+    let selected = [cell];
+    const graph = {container: canvas, getSelectionCells: () => selected, clearSelection: () => { selected = []; },
+      view: {getState: target => target === cell ? {shape: {node: shape}} : null}};
+    card.Controller.FController.FDiagram = {FmxGraph: graph, FNodes: {FCollection: [{FGuid: nodeGuid, FCell: cell}]}};
+  }
+  const schedulerButton = addElement(document.body, 'button', {tid: 'MF;cntMain;tlbMainToolbar;btnScheduler', ext: {}});
+  schedulerButton.rect.x = 520;
+  schedulerButton.click = fixture.activateScheduler;
+  fixture.tab.rect.x = 1000;
+  const refresh = addElement(fixture.panel, 'button', {tid: prefix + ';btnRefresh', ext: {}});
+  refresh.rect.x = 740;
+  refresh.click = () => fixture.store.loadCount++;
+  const editor = mockEditor(fixture, onApply,
+    {cbxPackageFileName: path ?? '', edtNodeKey: nodeGuid ?? ''});
+  const add = document.querySelectorAll('[data-tid="' + prefix + ';btnAdd"]')[0];
+  add.rect.x = 670;
+  const fired = [];
+  fixture.page.mouse = {click: async (x, y, options) => {
+    if (!options) return document.elementFromPoint(x, y).click();
+    assert.equal(options.button, 'right');
+    assert.equal(main.Items.Workspace.getActiveTab(), card);
+    const menu = addElement(document.body, 'div', {className: 'x-menu'});
+    if (outcome === 'missing') {
+      fixture.page.keyboard = {press: async key => { assert.equal(key, 'Escape'); menu.remove(); }};
+      return;
+    }
+    const item = addElement(menu, 'button', {tid: itemTid, ext: {}});
+    item.rect.x = 440;
+    item.click = () => {
+      fired.push(itemTid);
+      menu.remove();
+      if (outcome === 'editor') add.click();
+      if (outcome === 'permission') schedulerMessage(fixture, 'У текущего пользователя отсутствуют права на пакетное выполнение');
+      if (outcome === 'warning') schedulerMessage(fixture, 'Перед добавлением задачи необходимо сохранить пакет', {warning: true});
+      if (outcome === 'toast') fixture.showInfoToast('Перед добавлением задачи необходимо сохранить пакет');
+    };
+  }};
+  return {editor, fired};
+}
+
+for (const [source, tid] of entryCases) {
+  test(`cancel_add verifies the prefilled target from ${source}`, async () => {
+    const path = '/analyst/example.lgp';
+    const nodeGuid = source === 'canvas_node' ? otherGuid : undefined;
+    const fixture = scheduler([], {packagePath: path});
+    const {editor, fired} = mockContext(fixture, source, tid, {outcome: 'editor', path, nodeGuid});
+    const result = await run(fixture, 'cancel_add', {package_path: path, entry_source: source,
+      ...(nodeGuid && {node_guid: nodeGuid, node_name: ''})});
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+    assert.equal(result.output.properties.main.package_path, path);
+    assert.equal(result.output.properties.main.node_key, nodeGuid ?? '');
+    assert.equal(editor.applied(), 0);
+    assert.deepEqual(fired, [tid]);
+  });
+}
+
+for (const [source, tid] of entryCases) {
+  test(`returns a clean permission refusal from ${source}`, async () => {
+    const path = '/analyst/example.lgp';
+    const nodeGuid = source === 'canvas_node' ? otherGuid : undefined;
+    const fixture = scheduler([], {packagePath: path});
+    const {editor, fired} = mockContext(fixture, source, tid, {
+      outcome: source === 'package_tree' ? 'silent' : 'permission', path, nodeGuid,
+    });
+    const result = await run(fixture, 'create', {package_path: path, entry_source: source,
+      ...(nodeGuid && {node_guid: nodeGuid, node_name: ''})});
+    assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result.error));
+    assert.equal(result.error.code, 'SCHEDULER_PERMISSION_REFUSED');
+    assert.equal(result.effect_possible, false);
+    assert.equal(result.cleanup_complete, true);
+    assert.equal(editor.applied(), 0);
+    assert.deepEqual(fired, [tid]);
+    assert.deepEqual(fixture.root.childNodes, []);
+  });
+}
+
+for (const [source, presentation] of [['package_tree', 'warning'], ['packages_list', 'missing'], ['canvas_node', 'toast']]) {
+  const itemTid = entryCases.find(([entry]) => entry === source)[1];
+  test(`returns a clean draft refusal from ${source} via ${presentation}`, async () => {
+    const nodeGuid = source === 'canvas_node' ? otherGuid : undefined;
+    const fixture = scheduler([]);
+    const {editor, fired} = mockContext(fixture, source, itemTid, {outcome: presentation, nodeGuid});
+    const result = await run(fixture, 'create', {entry_source: source,
+      ...(nodeGuid && {node_guid: nodeGuid, node_name: ''})});
+    assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result.error));
+    assert.equal(result.error.code, 'SCHEDULER_DRAFT_PACKAGE_REFUSED');
+    assert.equal(result.effect_possible, false);
+    assert.equal(result.cleanup_complete, true);
+    assert.equal(editor.applied(), 0);
+    assert.deepEqual(fired, presentation === 'missing' ? [] : [itemTid]);
+    assert.deepEqual(fixture.root.childNodes, []);
+  });
+}
+
+test('creates from an addressed canvas node and reopens its persisted definition', async () => {
+  const path = '/analyst/example.lgp';
+  const fixture = scheduler([], {packagePath: path});
+  const bind = bindRows(fixture);
+  const {editor} = mockContext(fixture, 'canvas_node', 'mn;mniAddSchedulerJobByNode', {
+    outcome: 'editor', path, nodeGuid: otherGuid, onApply(modal) {
+      const row = job(ownGuid);
+      Object.assign(row.data, {Caption: 'Node job', Enabled: true, NodeGuid: otherGuid, NodeKey: otherGuid, NodeName: 'Node'});
+      fixture.root.childNodes.push(row);
+      bind(row);
+      modal.remove();
+    },
+  });
+  const persisted = mockEditor(fixture, undefined, {cbxPackageFileName: path, edtCaption: 'Node job',
+    edtNodeKey: otherGuid}, 'Edit');
+  fixture.document.querySelectorAll('[data-tid="' + prefix + ';btnEdit"]')[0].rect.x = 920;
+  const result = await run(fixture, 'create', {entry_source: 'canvas_node', package_path: path,
+    node_guid: otherGuid, node_name: 'Node', caption: 'Node job'});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.equal(result.output.affected[0].node_guid, otherGuid);
+  assert.equal(editor.applied(), 1);
+  assert.equal(persisted.applied(), 0);
+});
+
+test('edit waits for the requested whole-package target and caption to reach the tree', async () => {
+  const packagePath = '/analyst/example.lgp';
+  const record = job(ownGuid);
+  Object.assign(record.data, {NodeKey: otherGuid, NodeGuid: otherGuid, NodeName: 'Node'});
+  const fixture = scheduler([record], {packagePath});
+  bindRows(fixture)(record);
+  const fields = {cbxPackageFileName: packagePath, edtCaption: record.data.Caption,
+    edtNodeKey: otherGuid, chkEnabled: false};
+  const editor = mockEditor(fixture, modal => {
+    fixture.page.waitForTimeout = async () => {
+      Object.assign(record.data, {Caption: 'Changed', NodeKey: '', NodeGuid: '', NodeName: ''});
+      Object.assign(fields, {edtCaption: 'Changed', edtNodeKey: ''});
+    };
+    modal.remove();
+  }, fields, 'Edit');
+  const result = await run(fixture, 'edit', {jobs: addresses([record]), package_path: packagePath,
+    whole_package: true, caption: 'Changed'});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.equal(result.output.affected[0].caption, 'Changed');
+  assert.equal(result.output.affected[0].node_guid, '');
+  assert.equal(editor.applied(), 1);
+});
+
+test('creates a scheduler task from an exact NodeSelector GUID and display name', async () => {
+  const packagePath = '/analyst/example.lgp';
+  const fixture = scheduler([], {packagePath});
+  const bind = bindRows(fixture);
+  const win = 'MF;ModalWindow_JobEditor';
+  const keyTid = win + ';JobEditor;edtNodeKey';
+  const editor = mockEditor(fixture, modal => {
+    const row = job(ownGuid);
+    Object.assign(row.data, {NodeKey: otherGuid, NodeGuid: otherGuid, NodeName: 'Node', Enabled: true});
+    fixture.root.childNodes.push(row);
+    bind(row);
+    modal.remove();
+  });
+  const add = fixture.document.querySelectorAll('[data-tid="' + prefix + ';btnAdd"]')[0];
+  const open = add.click;
+  let picks = 0;
+  add.click = () => {
+    open();
+    const modal = fixture.document.querySelectorAll('[data-tid="' + win + '"]')[0];
+    const trigger = fixture.addElement(modal, 'button', {tid: keyTid + ';trg_trgSelectNode', ext: {}});
+    trigger.rect.x = 950;
+    trigger.click = () => {
+      const tid = 'MF;ModalWindow_NodeSelector';
+      const selector = fixture.addElement(fixture.document.body, 'div', {tid, className: 'x-window', ext: {modal: true}});
+      const body = fixture.addElement(selector, 'div', {tid: tid + ';NodeSelector',
+        ext: {$className: 'bg.app.scheduler.view.NodeSelector'}});
+      fixture.addElement(body, 'button', {tid: tid + ';NodeSelector;btnTreeMode', ext: {}, className: 'x-btn-pressed'});
+      const record = {};
+      const tree = fixture.addElement(body, 'div', {tid: tid + ';NodeSelector;TreeNodeSelector', ext: {
+        getView: () => ({getRecord: () => record, getNode: () => row}),
+      }});
+      const row = fixture.addElement(tree, 'div', {className: 'x-grid-item'});
+      fixture.addElement(row, 'span', {tid: tid + ';colTreeName', text: 'Node'});
+      const guid = fixture.addElement(row, 'span', {tid: tid + ';colTreeGuid', text: otherGuid});
+      const icon = fixture.addElement(guid, 'img', {className: 'x-action-col-icon bg-node-unchecked', attrs: {role: 'button'}});
+      icon.rect.x = 650;
+      icon.click = () => { picks++; icon.className = 'x-action-col-icon bg-node-checked'; };
+      const apply = fixture.addElement(selector, 'button', {tid: tid + ';btnApply', ext: {}});
+      apply.rect.x = 780;
+      apply.click = () => {
+        const field = fixture.document.querySelectorAll('[data-tid="' + keyTid + '"]')[0];
+        fixture.components.get(field.id).setValue(otherGuid);
+        selector.remove();
+      };
+    };
+  };
+  mockEditor(fixture, undefined, {cbxPackageFileName: packagePath, edtNodeKey: otherGuid}, 'Edit');
+  fixture.document.querySelectorAll('[data-tid="' + prefix + ';btnEdit"]')[0].rect.x = 493;
+  const result = await run(fixture, 'create', {package_path: packagePath, node_guid: otherGuid, node_name: 'Node'});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.equal(result.output.affected[0].node_guid, otherGuid);
+  assert.equal(picks, 1);
+  assert.equal(editor.applied(), 1);
+});
+
+test('inspection still retrieves a verified scheduler receipt after its transport reply is lost', async () => {
+  const fixture = scheduler([job(ownGuid)]);
+  let lost = false;
+  const runtime = createActionRuntime({...fixture.workspaceContext,
+    pinned: {actions: new Map(), selectors: new Map()},
+    execute: async code => {
+      const result = await runInNewContext(code, fixture.globals)(fixture.page);
+      if (!lost && code.includes('function browserReceipt(') && !code.includes('"receipt_read":true')) {
+        lost = true;
+        throw Error('Transport lost the completed reply');
+      }
+      return result;
+    },
+  });
+  const result = await runtime.runStudioOp(findStudioOp('dock_scheduler_jobs'), {
+    operation_id: 'lost-list', document_id: 'doc-1', workflow_id: 'wf-1', command: 'list',
+  });
+  assert.equal(result.status, 'AMBIGUOUS');
+  await runtime.inspect({operationId: 'lost-list'});
+  assert.equal(runtime.hasUnsettledWork(), false);
 });

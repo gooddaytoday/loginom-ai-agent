@@ -10,9 +10,6 @@ export async function changeSchedulerJobs({task, page, read, wait, succeed, resu
     if (!originals.every(item => item.enabled !== desired)) return result({status: 'NOT_APPLIED',
       code: 'SCHEDULER_MIXED_SELECTION', message: 'Select tasks with the same initial Enabled flag.'});
   }
-  if (command === 'clone' && originals[0].enabled) return result({status: 'NOT_APPLIED',
-    code: 'SCHEDULER_CLONE_REFUSED', message: 'Cloning requires a disabled source and verified inactive triggers.'});
-
   const address = ({user_name, guid}) => ({user_name, guid});
   const scopes = item => ({...task.parameters, command: 'inspect', jobs: [address(item)]});
   const verifyAddress = async parameters => {

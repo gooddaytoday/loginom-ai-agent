@@ -43,8 +43,6 @@ export function schedulerDestination(ui, {card, app, overlays, target, request})
   if (!Array.isArray(nodes) || !target.node_guid) return null;
   const hits = nodes.filter(node => guid(node.FGuid) === guid(target.node_guid));
   const [node] = hits;
-  const cells = graph.getSelectionCells?.();
-  if (hits.length !== 1 || cells?.length !== 1 || cells[0] !== node.FCell ||
-      !visible(graph.view?.getState?.(node.FCell)?.shape?.node)) return null;
+  if (hits.length !== 1 || !visible(graph.view?.getState?.(node.FCell)?.shape?.node)) return null;
   return {package_path: observed, node_guid: target.node_guid};
 }

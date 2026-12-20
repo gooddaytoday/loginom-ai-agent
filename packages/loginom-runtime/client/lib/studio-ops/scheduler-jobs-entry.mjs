@@ -1,0 +1,170 @@
+export function schedulerEntry(ui, {stage, task, prep, prepared, card, app, dismissOk}) {
+  const {need, all, one, native, visible, hitPoint, classifyOverlays, text} = ui;
+  const {entry_source: source, node_guid} = task.parameters;
+  const tab = card.tab.el.dom;
+  const guid = value => String(value ?? '').replace(/[{}]/g, '').toLowerCase();
+  const point = el => {
+    const target = hitPoint(el);
+    need(target, 'The scheduler entry control is obscured');
+    return target;
+  };
+  if (stage === 'begin') {
+    need(!classifyOverlays().hasBlockingOverlay, 'Studio is busy before scheduler entry');
+    prep.schedulerJobs = {operationId: task.operationId, sourceTab: tab};
+    return true;
+  }
+  const state = prep.schedulerJobs;
+  need(state?.operationId === task.operationId, 'The scheduler entry lost its owner');
+  const modal = one(ui.exact('MF;ModalWindow_JobEditor'), 'scheduler editor');
+  const overlays = classifyOverlays({expectedModal: modal, ownedWizard: modal});
+  if (stage === 'outcome') {
+    need(state.entryClicked, 'The add-task command was not invoked');
+    if (overlays.menus.length) return null;
+    if (modal) {
+      need(!overlays.foreignDialogs.length, 'Another dialog appeared over the scheduler editor');
+      return overlays.blockingMasks.length ? null : {opened: true};
+    }
+    const draftText = /^Перед добавлением задачи необходимо сохранить пакет/;
+    const permissionText = /отсутствуют права на пакетное выполнение/i;
+    if (overlays.dialogs.length) {
+      const box = one(overlays.dialogs, 'scheduler add refusal');
+      need(box === one(ui.exact('msgbox'), 'scheduler message box'), 'Unknown dialog after scheduler entry');
+      const draft = task.packagePath == null && source === 'package_tree' &&
+        box.classList.contains('x-message-box-warning');
+      const message = dismissOk(box, null, value => draft ? draftText.test(value) :
+        permissionText.test(value));
+      state.entryRefusal = {box};
+      return {draft, message};
+    }
+    if (overlays.blockingMasks.length) return null;
+    if (task.packagePath == null && source === 'canvas_node' &&
+        ui.exact('toast;cnt;cnt;cmp').some(el => state.toasts.get(el) !== text(el) && draftText.test(text(el))))
+      return {draft: true, message: 'Studio requires the draft package to be saved before adding a task.'};
+    // E8026 gives no user-visible result from the Navigator command.
+    if (source === 'package_tree' && task.packagePath && Date.now() >= state.entryClicked + 1000 &&
+        !overlays.infoToasts.some(el => !state.infoToasts.includes(el)))
+      return {draft: false, message: 'The Navigator command did not open a task editor.'};
+    return null;
+  }
+
+  if (stage === 'scheduler' || stage === 'source') {
+    const target = stage === 'source' ? state.sourceTab : state.schedulerTab;
+    if (stage === 'scheduler' && (modal || overlays.hasBlockingOverlay)) return null;
+    need(!modal && !overlays.hasBlockingOverlay, 'Studio is busy before switching tabs');
+    if (tab === target) return {};
+    return {point: point(target ?? ui.control(document.body, 'MF;cntMain;tlbMainToolbar;btnScheduler'))};
+  }
+  if (stage === 'target' && tab === state.schedulerTab && tab !== state.sourceTab) return null;
+  need(tab === state.sourceTab, 'The contextual scheduler source tab changed');
+  const menu = one(overlays.menus, 'scheduler entry menu');
+  need(!overlays.dialogs.length && !overlays.blockingMasks.length &&
+    (stage === 'menu' || !menu), 'Studio is busy before opening the add-task menu');
+
+  const pkg = prepared.packageNode;
+  const bySuffix = (root, suffix) => one(all('[data-tid]', root).filter(el =>
+    el.getAttribute('data-tid').endsWith(';' + suffix)), suffix);
+  const model = card.Controller?.FController;
+  const rowOf = (grid, record) => {
+    const view = grid?.getView?.();
+    const row = view?.getNode?.(record);
+    return visible(row) && view.getRecord(row) === record ? row : null;
+  };
+  let target;
+  let record;
+  let grid;
+  let itemTid = 'mn;btnAddSchedulerJob';
+  if (source === 'storage') {
+    need(task.packagePath && model?.constructor?.name === 'FileStorageForm', 'Open the prepared package folder in Files');
+    const directory = task.packagePath.slice(0, task.packagePath.lastIndexOf('/') + 1);
+    const file = task.packagePath.slice(directory.length);
+    need(model.FFileSenderManager?.CurrentDirectory === directory, 'The Files folder differs from the prepared package folder');
+    const root = model.FView?.el?.dom;
+    need(root, 'The Files view is unavailable');
+    grid = native(bySuffix(root, 'FileStorageForm;pnlFileStorage;tbl'));
+    target = bySuffix(root, 'FileStorageForm;colName_' + file);
+    record = grid?.getView?.().getRecord(target?.closest('.x-grid-item'));
+    need(record?.data?.FilePath === task.packagePath && record.data.FileName === file &&
+      rowOf(grid, record)?.contains(target), 'The visible file row differs from the prepared package');
+  }
+  if (source === 'packages_list') {
+    const root = model?.FView?.el?.dom ?? card.el?.dom;
+    need(root, 'Open the Packages list');
+    grid = native(bySuffix(root, 'PackagesListForm;grdPackagesList'));
+    const {complete, items} = ui.readCompleteStoreRows(grid?.getStore?.());
+    need(complete, 'The open packages list is incomplete');
+    const path = task.packagePath ?? '';
+    record = one(items.filter(({data}) => data.Path === path &&
+      (data.PackageNode === pkg || (path !== '' && !data.PackageNode))), 'prepared package row');
+    target = rowOf(grid, record);
+  }
+  if (source === 'package_tree') {
+    const tree = one(all('[data-tid]').filter(el => el.getAttribute('data-tid').endsWith(';MapTreeForm;tree')), 'Navigator tree');
+    if (!tree && stage === 'target') {
+      if (!state.navigatorOpened) {
+        const toggle = ui.control(document.body, 'MF;cntMain;tlbMainToolbar;btnNavigator');
+        point(toggle);
+        state.navigatorOpened = true;
+        toggle.click();
+      }
+      return null;
+    }
+    need(tree, 'The Navigator tree is unavailable');
+    grid = native(tree);
+    const view = grid?.getView?.();
+    const candidates = all('[data-tid]', tree).filter(el => /(?:^|;)MapTreeForm;colNavigation_Сервер>Пакеты>.+;TreeText$/
+      .test(el.getAttribute('data-tid')));
+    target = one(candidates.filter(el => {
+      const row = el.closest('.x-grid-item');
+      const entry = view?.getRecord?.(row);
+      let node = entry?.data?.node;
+      const matches = !node_guid ? node === pkg :
+        guid(node?.ModelNode?.GlobalNodeID ?? node?.FModelNode?.GlobalNodeID ?? node?.Guid) === guid(node_guid);
+      for (let depth = 0; node && node !== pkg && depth < 32; depth++) node = node.ParentNode;
+      return matches && node === pkg && rowOf(grid, entry) === row;
+    }), 'prepared Navigator target');
+    record = target && view.getRecord(target.closest('.x-grid-item'));
+    if (node_guid) itemTid = 'mn;btnAddSchedulerJobByNode';
+  }
+  if (source === 'canvas_node') {
+    ui.requireSession({writable: false});
+    const diagram = model instanceof app.ModelForm && model.FDiagram;
+    const graph = diagram?.FmxGraph;
+    const canvas = graph?.container;
+    const nodes = diagram?.FNodes?.FCollection;
+    need(visible(canvas) && canvas.getAttribute('data-tid').endsWith(';ModelForm;cmpDiagram') &&
+      Array.isArray(nodes), 'The prepared canvas is unavailable');
+    const node = one(nodes.filter(node => guid(node.FGuid) === guid(node_guid)), 'prepared canvas node');
+    if (stage === 'target' && graph.getSelectionCells?.()?.length) graph.clearSelection();
+    const shape = node && graph.view?.getState?.(node.FCell)?.shape?.node;
+    need(visible(shape) && canvas.contains(shape), 'The exact canvas node is not rendered');
+    target = shape.matches('rect') ? shape : one(all('rect', shape), 'canvas node body');
+    itemTid = 'mn;mniAddSchedulerJobByNode';
+  }
+
+  need(visible(target) && (!grid || grid.getStore?.()?.isLoading?.() === false), 'The contextual scheduler target is unavailable');
+  const selection = grid?.getSelectionModel?.();
+  if (stage === 'target') {
+    if (grid) {
+      need(selection && record, 'Cannot select the contextual scheduler target');
+      selection.select(record, false);
+    }
+    state.target = target;
+    state.record = record;
+    return {point: point(target)};
+  }
+  if (!menu) return null;
+  need(state.target === target && state.record === record &&
+    (!grid || selection?.getSelection?.().length === 1 && selection.getSelection()[0] === record),
+  'The contextual selection changed before opening the scheduler editor');
+  state.contextEditor = true;
+  const item = ui.inside(menu, itemTid);
+  if (!item && source === 'packages_list' && task.packagePath == null) return {missingDraft: true};
+  need(item, 'Add task is unavailable in this contextual menu');
+  point(ui.control(menu, itemTid));
+  state.opening = true;
+  state.infoToasts = overlays.infoToasts;
+  state.toasts = new Map(ui.exact('toast;cnt;cnt;cmp').map(el => [el, text(el)]));
+  state.entryClicked = Date.now();
+  item.click();
+  return {invoked: true};
+}

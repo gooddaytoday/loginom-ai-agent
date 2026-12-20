@@ -77,9 +77,9 @@ export function schedulerEditor(ui, {stage, modal, task, expected}) {
   }
   if (stage.startsWith('read:')) return {value: readers[stage.slice(5)](false)};
   if (stage === 'set') {
-    const {command, package_path, caption, description, whole_package} = task.parameters;
+    const {command, package_path, caption, description, whole_package, entry_source = 'scheduler'} = task.parameters;
     const patch = {
-      cbxPackageFileName: command === 'create' ? package_path : undefined,
+      cbxPackageFileName: command === 'create' && entry_source === 'scheduler' ? package_path : undefined,
       edtNodeKey: whole_package ? '' : undefined,
       edtCaption: caption,
       edtDescription: description,

@@ -1,15 +1,16 @@
 import {
-  makeStudioBrowserCode, makeStudioReceipt, prepareStudioScenario,
+  makeStudioBrowserCode, makeStudioVerifyCode, makeStudioReceipt, prepareStudioScenario,
   STUDIO_ID_SCHEMA, studioObjectSchema,
 } from './shared-browser.mjs';
 import {schedulerSurface} from './scheduler-jobs-browser.mjs';
 import {schedulerEditor} from './scheduler-jobs-editor.mjs';
 import {schedulerNodeSelector} from './scheduler-jobs-node.mjs';
 import {deleteSchedulerJobs, schedulerDeleteSurface} from './scheduler-jobs-delete.mjs';
+import {schedulerEntry} from './scheduler-jobs-entry.mjs';
 import {schedulerDestination} from './scheduler-jobs-navigation.mjs';
 import {changeSchedulerJobs, readSchedulerProperties} from './scheduler-jobs-actions.mjs';
 
-const surface = `(ui,task) => (${schedulerSurface})(ui,task,${schedulerEditor},${schedulerNodeSelector},${schedulerDestination},${schedulerDeleteSurface})`;
+const surface = `(ui,task) => (${schedulerSurface})(ui,task,${schedulerEditor},${schedulerNodeSelector},${schedulerDestination},${schedulerDeleteSurface},${schedulerEntry})`;
 
 const key = 'scheduler.jobs';
 const string = {type: 'string', maxLength: 2048};
@@ -49,10 +50,14 @@ const properties = studioObjectSchema({
 });
 const editCommands = ['inspect', 'edit', 'cancel_edit'];
 const addCommands = ['create', 'cancel_add'];
+const entrySources = ['scheduler', 'storage', 'package_tree', 'packages_list', 'canvas_node'];
 const changeCommands = ['disable', 'enable', 'clone'];
 const navigation = ['open_package', 'open_node', 'show_file'];
 const commands = ['list', 'open', 'refresh', 'expand', 'collapse', 'select', 'return', 'delete', 'cancel_delete',
   ...changeCommands, ...editCommands, ...addCommands, ...navigation];
+
+const browserArgs = [surface, makeStudioReceipt, runSchedulerEditor, editCommands, addCommands,
+  changeCommands, navigation, changeSchedulerJobs, readSchedulerProperties, deleteSchedulerJobs];
 
 export const schedulerJobsOp = {
   mutates_package: false,
@@ -64,6 +69,7 @@ export const schedulerJobsOp = {
       document_id: STUDIO_ID_SCHEMA,
       workflow_id: STUDIO_ID_SCHEMA,
       command: {enum: commands},
+      entry_source: {enum: entrySources},
       jobs: {type: 'array', minItems: 1, maxItems: 8, items: address},
       package_path: string,
       caption: string,
@@ -105,22 +111,35 @@ export const schedulerJobsOp = {
       throw Error('Choose a caption or description to edit.');
     if (!['create', 'edit', 'cancel_add', 'cancel_edit'].includes(request.command) &&
         (request.caption !== undefined || request.description !== undefined)) throw Error('Unexpected editor fields.');
+    const source = request.entry_source ?? 'scheduler';
+    const contextual = source !== 'scheduler';
+    if (request.entry_source !== undefined && (!addCommands.includes(request.command) || !entrySources.includes(source)))
+      throw Error('entry_source is only available when creating or cancelling a new task.');
+    const nodeEntry = source === 'canvas_node' || source === 'package_tree';
+    if ((source === 'canvas_node' && !request.node_guid) || (contextual && !nodeEntry && request.node_guid))
+      throw Error('Use an exact node GUID for a canvas entry and a package target for a file or packages-list entry.');
     if (request.node_guid !== undefined || request.node_name !== undefined) {
-      if (!['create', 'cancel_edit'].includes(request.command) || !request.node_guid || request.node_name === undefined)
-        throw Error('A node selection requires create or cancel_edit with an exact GUID and node name.');
+      const acceptsNode = ['create', 'cancel_edit'].includes(request.command) ||
+        (nodeEntry && request.command === 'cancel_add');
+      if (!acceptsNode || !request.node_guid || request.node_name === undefined)
+        throw Error('A node selection requires an exact GUID and node name.');
     }
     if (request.whole_package && (request.command !== 'edit' || !request.package_path))
       throw Error('Confirm the exact saved package path when changing a task to the whole package.');
     const writable = ['create', 'edit', 'delete', ...changeCommands].includes(request.command);
     const prepared = prepareStudioScenario(request, context, {writable, extraTask: {key}});
-    if ((request.command === 'create' || request.whole_package) &&
-        (!request.package_path?.startsWith('/') || !/\.lgp$/i.test(request.package_path) ||
-          request.package_path !== prepared.checkpoint.packagePath))
+    const preparedPath = prepared.checkpoint.packagePath;
+    if (contextual && ((request.package_path !== undefined && request.package_path !== (preparedPath ?? '')) ||
+        (source === 'storage' && !preparedPath)))
+      throw Error('Use the exact prepared package for contextual entry.');
+    const needsSavedPath = request.whole_package || (request.command === 'create' && (!contextual || preparedPath));
+    if (needsSavedPath && (!request.package_path?.startsWith('/') || !/\.lgp$/i.test(request.package_path) ||
+        request.package_path !== preparedPath))
       throw Error('Choose the exact saved path of the prepared package.');
     return prepared;
   },
-  browserCode: task => makeStudioBrowserCode(runScheduler, task, surface, makeStudioReceipt, runSchedulerEditor,
-    editCommands, addCommands, changeCommands, navigation, changeSchedulerJobs, readSchedulerProperties, deleteSchedulerJobs),
+  browserCode: task => makeStudioBrowserCode(runScheduler, task, ...browserArgs),
+  verifyCode: task => makeStudioVerifyCode(runScheduler, task, ...browserArgs),
   validateReceipt({parameters, checkpoint}, outcome) {
     if (outcome.status !== 'SUCCEEDED') return;
     const out = outcome.output;
@@ -128,6 +147,12 @@ export const schedulerJobsOp = {
     const expected = parameters.jobs?.map(keyOf);
     const matches = rows => Boolean(rows && expected && rows.length === expected.length &&
       new Set(rows.map(keyOf)).size === rows.length && rows.every(row => expected.includes(keyOf(row))));
+    if (outcome.phase === 'observed_state_accepted') {
+      if (out.command !== parameters.command || out.document_id !== checkpoint.documentId ||
+          out.items.length > out.total_observed || out.complete === out.truncated || out.affected ||
+          !outcome.effect_possible) throw Error('Scheduler recovery differs from the admitted request');
+      return;
+    }
     const creates = ['create', 'clone'].includes(parameters.command);
     const foreign = out.affected?.some(item => item.user_name !== checkpoint.account);
     if (out.command !== parameters.command || out.document_id !== checkpoint.documentId ||
@@ -144,7 +169,7 @@ export const schedulerJobsOp = {
     return {...outcome, output: {total_observed: outcome.output?.total_observed}};
   },
   uncertainCode: 'SCHEDULER_JOBS_UNCONFIRMED',
-  inspectInstruction: 'Inspect the original scheduler operation. An unverified gesture must be reconciled before another action.',
+  inspectInstruction: 'Inspect the original scheduler operation, observe the prepared scenario, then use accept_observed_state when offered.',
 };
 
 async function runScheduler(page, task, runtime, poll, evaluate, surface, receipt, editor,
@@ -154,14 +179,43 @@ async function runScheduler(page, task, runtime, poll, evaluate, surface, receip
     evaluate(page, task, runtime, surface, {...task, parameters, stage, expected});
   const until = (fn, label) => poll(page, task.deadline, fn, {label});
   const wait = (stage, label, parameters, expected) => until(() => read(stage, expected, parameters), label);
-  const succeed = (output, effectPossible = false) => result({status: 'SUCCEEDED', effectPossible,
-    output: {...output, document_id: task.documentId, command: task.parameters.command}});
+  const succeed = async (data, effectPossible = false) => {
+    const output = {...data, document_id: task.documentId, command: task.parameters.command};
+    await read('remember', {output, effectPossible});
+    return result({status: 'SUCCEEDED', effectPossible, output});
+  };
   let gesture = false;
   try {
     const {command} = task.parameters;
+    if (task.verifyOnly) {
+      const observed = await read('verify');
+      if (observed.verified) return result({status: 'SUCCEEDED', ...observed.verified});
+      return result({status: 'SUCCEEDED', phase: 'observed_state_accepted', effectPossible: true,
+        output: {...observed, document_id: task.documentId, command}});
+    }
+    if (command === 'return') {
+      const {point} = await read('return');
+      if (point) {
+        gesture = true;
+        await page.mouse.click(point.x, point.y);
+      }
+      await wait('returned', 'original scenario tab');
+      return await succeed({source_panel: 'SchedulerForm;trpJobs', total_observed: 0,
+        complete: true, truncated: false, expanded: false, items: []});
+    }
     const editing = editCommands.includes(command);
     const adding = addCommands.includes(command);
     const navigating = navigation.includes(command);
+    const contextual = adding && task.parameters.entry_source && task.parameters.entry_source !== 'scheduler';
+    if (contextual) {
+      await read('entry:begin');
+      gesture = true;
+      await activateScheduler();
+      const before = await read('inventory');
+      await clickPoint(await read('entry:source'));
+      return await editor({task, page, read, wait, succeed, result, adding, readProperties, until,
+        contextual, before, activateScheduler});
+    }
     const addresses = editing || navigating || ['select', 'delete', 'cancel_delete'].includes(command) ||
       changeCommands.includes(command);
     let output = await read(command === 'open' ? 'entry' : addresses ? 'plan' : 'list');
@@ -175,16 +229,10 @@ async function runScheduler(page, task, runtime, poll, evaluate, surface, receip
       await read('select');
       output = await read('selection');
     }
-    if (['refresh', 'expand', 'collapse', 'return'].includes(command)) {
+    if (['refresh', 'expand', 'collapse'].includes(command)) {
       gesture = true;
-      if (command === 'return') {
-        const {point} = await read('return');
-        await page.mouse.click(point.x, point.y);
-        await wait('returned', 'original scenario tab');
-        return succeed(output);
-      }
       await read(command === 'refresh' ? 'refresh' : 'group');
-      return succeed(await wait(command === 'refresh' ? 'refreshed' : 'group_changed', 'updated scheduler tree'));
+      return await succeed(await wait(command === 'refresh' ? 'refreshed' : 'group_changed', 'updated scheduler tree'));
     }
     if (navigating) {
       const row = output.items[0];
@@ -195,7 +243,7 @@ async function runScheduler(page, task, runtime, poll, evaluate, surface, receip
       await page.mouse.click(point.x, point.y, {button: 'right'});
       await wait('navigate', 'verified scheduler navigation entry', task.parameters, row);
       const destination = await wait('arrived', 'selected scheduler destination', task.parameters, row);
-      return succeed({...output, destination});
+      return await succeed({...output, destination});
     }
     if (command === 'delete' || command === 'cancel_delete') {
       gesture = true;
@@ -203,7 +251,7 @@ async function runScheduler(page, task, runtime, poll, evaluate, surface, receip
     }
     if (adding || editing) {
       gesture = true;
-      return await editor({task, read, wait, succeed, result, adding, output, readProperties, until});
+      return await editor({task, page, read, wait, succeed, result, adding, output, readProperties, until});
     }
     if (changeCommands.includes(command))
       return await change({task, page, read, wait, succeed, result, readProperties, output});
@@ -212,7 +260,7 @@ async function runScheduler(page, task, runtime, poll, evaluate, surface, receip
       await page.mouse.click(output.point.x, output.point.y);
       output = await wait('opened', 'loaded scheduler tree');
     }
-    return succeed(output);
+    return await succeed(output);
   } catch (error) {
     return result({status: gesture ? 'AMBIGUOUS' : 'NOT_APPLIED', effectPossible: gesture,
       cleanupComplete: !gesture, code: 'SCHEDULER_STATE_UNVERIFIED', message: error.message});
@@ -221,11 +269,21 @@ async function runScheduler(page, task, runtime, poll, evaluate, surface, receip
       try { await read('release'); } catch {}
     }
   }
+
+  async function clickPoint({point}) {
+    if (point) await page.mouse.click(point.x, point.y);
+  }
+
+  async function activateScheduler() {
+    await clickPoint(await wait('entry:scheduler', 'ready scheduler entry'));
+    await wait('opened', 'loaded scheduler tree');
+  }
 }
 
-async function runSchedulerEditor({task, read, wait, succeed, result, adding, output, readProperties, until}) {
+async function runSchedulerEditor({task, page, read, wait, succeed, result, adding, output, readProperties,
+  until, contextual, before: baseline, activateScheduler}) {
   const {command, package_path, caption, description, node_guid, node_name, whole_package} = task.parameters;
-  const before = await read('inventory');
+  const before = baseline ?? await read('inventory');
   const writing = ['create', 'edit'].includes(command);
   const target = adding ? null : output.items[0];
   const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
@@ -234,17 +292,36 @@ async function runSchedulerEditor({task, read, wait, succeed, result, adding, ou
   let applied = false;
   let draftEnabled;
   try {
-    await read(adding ? 'open_add' : 'open_edit');
+    if (contextual) {
+      const {point} = await wait('entry:target', 'addressed context row or node');
+      await page.mouse.click(point.x, point.y, {button: 'right'});
+      const menu = await wait('entry:menu', 'addressed scheduler menu entry');
+      if (menu.missingDraft) {
+        await page.keyboard.press('Escape');
+        return await refusedEntry({draft: true, message: 'A draft package has no add-task entry in the Packages list.'});
+      }
+    } else {
+      await read(adding ? 'open_add' : 'open_edit');
+    }
+    if (adding) {
+      const entry = await wait('entry:outcome', 'scheduler editor or entry refusal');
+      if (!entry.opened) return await refusedEntry(entry);
+    }
     await wait('editor:wait', 'scheduler editor');
     opened = true;
+    if (contextual && !task.packagePath) throw Error('Studio unexpectedly opened an editor for a draft package');
     const original = await readProperties(read, task.parameters);
     if (target && (original.main.package_path !== target.package_path ||
         original.main.node_key !== target.node_key || original.main.enabled !== target.enabled))
       throw Error('The opened editor does not match the selected task');
-    if (adding && (original.main.package_path !== '' || original.main.node_key !== ''))
+    const sameGuid = (left, right) => [left, right].every(value => typeof value === 'string') &&
+      left.replace(/[{}]/g, '').toLowerCase() === right.replace(/[{}]/g, '').toLowerCase();
+    if (adding && (original.main.package_path !== (contextual ? task.packagePath ?? '' : '') ||
+        (contextual && node_guid ? !sameGuid(original.main.node_key, node_guid) : original.main.node_key !== '')))
       throw Error('The new editor already has another target');
     const changes = writing || caption !== undefined || description !== undefined || node_guid !== undefined;
-    if (node_guid) {
+    const pickNode = node_guid && !contextual;
+    if (pickNode) {
       await read('editor:set');
       await read('node:open');
       try {
@@ -260,9 +337,7 @@ async function runSchedulerEditor({task, read, wait, succeed, result, adding, ou
         throw error;
       }
     }
-    const draft = changes ? await readProperties(read, task.parameters, !node_guid) : original;
-    const sameGuid = (left, right) => [left, right].every(value => typeof value === 'string') &&
-      left.replace(/[{}]/g, '').toLowerCase() === right.replace(/[{}]/g, '').toLowerCase();
+    const draft = changes ? await readProperties(read, task.parameters, !pickNode) : original;
     const expectedKey = node_guid ?? (whole_package ? '' : target?.node_key ?? '');
     if (node_guid && !writing && draft.main.node_key !== original.main.node_key)
       throw Error('Cancel in the node picker changed the original key');
@@ -281,7 +356,7 @@ async function runSchedulerEditor({task, read, wait, succeed, result, adding, ou
         after = await wait('closed', 'closed scheduler editor after verification');
       }
       if (!same(before, await read('inventory'))) throw Error('The scheduler inventory changed during cancellation');
-      return succeed({...after, properties: original, ...(changes ? {draft} : {})});
+      return await succeed({...after, properties: original, ...(changes ? {draft} : {})});
     }
     const expectedPath = adding ? package_path : target.package_path;
     if (!expectedPath || draft.main.package_path !== expectedPath ||
@@ -296,8 +371,18 @@ async function runSchedulerEditor({task, read, wait, succeed, result, adding, ou
     await read('editor:check', expected);
     applied = true;
     await read('editor:apply', expected);
+    const outcome = await wait('apply_result', 'scheduler Apply result');
+    if (outcome.refused) {
+      await wait('apply_dismissed', 'dismissed scheduler validation error');
+      await read('editor:cancel');
+      await wait('closed', 'discarded scheduler editor');
+      if (contextual) await refreshContextInventory();
+      if (!same(before, await read('inventory'))) throw Error('A rejected Apply changed the scheduler inventory');
+      return result({status: 'NOT_APPLIED', code: 'SCHEDULER_APPLY_REFUSED', message: outcome.refused});
+    }
     opened = false;
     await wait('closed', 'applied scheduler editor');
+    if (contextual) await refreshContextInventory();
 
     const updated = await until(updatedRow, 'updated scheduler target');
     const params = {...task.parameters, command: 'inspect', jobs: [{user_name: updated.user_name, guid: updated.guid}]};
@@ -312,7 +397,7 @@ async function runSchedulerEditor({task, read, wait, succeed, result, adding, ou
     await read('editor:cancel', undefined, params);
     opened = false;
     const after = await wait('closed', 'closed scheduler editor');
-    return succeed({...after, properties: persisted, affected: [updated]}, true);
+    return await succeed({...after, properties: persisted, affected: [updated]}, true);
   } catch (error) {
     if (!applied && opened) {
       try {
@@ -325,8 +410,23 @@ async function runSchedulerEditor({task, read, wait, succeed, result, adding, ou
     throw error;
   }
 
+  async function refreshContextInventory() {
+    await activateScheduler();
+    await read('refresh');
+    return await wait('refreshed', 'fresh scheduler inventory');
+  }
+
+  async function refusedEntry({draft, message}) {
+    await wait('closed', 'scheduler entry without an editor');
+    if (contextual) await refreshContextInventory();
+    if (!same(before, await read('inventory'))) throw Error('A refused entry changed the scheduler inventory');
+    return result({status: 'NOT_APPLIED', message,
+      code: draft ? 'SCHEDULER_DRAFT_PACKAGE_REFUSED' : 'SCHEDULER_PERMISSION_REFUSED'});
+  }
+
   async function updatedRow() {
-    const rows = await read('inventory');
+    const rows = await read('updated_inventory');
+    if (!rows) return null;
     const equalAddress = (a, b) => a.guid === b.guid && a.user_name === b.user_name;
     const candidates = adding ? rows.filter(row => !before.some(old => equalAddress(old, row))) :
       rows.filter(row => equalAddress(row, target));
@@ -340,9 +440,13 @@ async function runSchedulerEditor({task, read, wait, succeed, result, adding, ou
       match.node_key === (whole_package ? '' : target?.node_key ?? '') &&
         match.node_guid === (whole_package ? '' : target?.node_guid ?? '') &&
         match.node_name === (whole_package ? '' : target?.node_name ?? ''));
-    if (!targetMatches || match.enabled !== draftEnabled || match.user_name !== task.account ||
+    if (!match || match.enabled !== draftEnabled || match.user_name !== task.account ||
         match.package_path !== (adding ? package_path : target.package_path))
-      throw Error('The updated scheduler address or target could not be verified');
+      throw Error('The updated scheduler address could not be verified');
+    if (!targetMatches || caption !== undefined && match.caption !== caption) {
+      if (!adding) return null;
+      throw Error('The new scheduler target or caption could not be verified');
+    }
     return match;
   }
 }

@@ -1,4 +1,4 @@
-export function schedulerSurface(ui, {stage, expected, ...task}, editor, nodeSelector, destination, deletion) {
+export function schedulerSurface(ui, {stage, expected, ...task}, editor, nodeSelector, destination, deletion, entry) {
   const {need, all, one, native, visible, classifyOverlays} = ui;
   const prep = globalThis.__loginomDockPreparationV1;
   const prepared = prep?.receipts?.get(task.sourceOperation);
@@ -32,11 +32,71 @@ export function schedulerSurface(ui, {stage, expected, ...task}, editor, nodeSel
     }
     return true;
   }
+  if (stage === 'return') {
+    need(!classifyOverlays().hasBlockingOverlay, 'An overlay blocks the prepared scenario');
+    if (tab === prepared.tab) return {};
+    const point = ui.hitPoint(prepared.tab);
+    need(point, 'The prepared scenario tab is blocked');
+    return {point};
+  }
   if (stage === 'returned') {
     if (tab !== prepared.tab) return null;
     ui.requireSession({writable: false});
     need(!classifyOverlays().hasBlockingOverlay, 'An overlay blocks the prepared scenario');
     return true;
+  }
+  const verifying = stage === 'verify';
+  const remembering = stage === 'remember';
+  const prior = prep.schedulerJobsProof?.operationId === task.operationId ? prep.schedulerJobsProof : null;
+  const proof = remembering ? expected : prior?.receipt;
+  const remember = inventory => { prep.schedulerJobsProof = {operationId: task.operationId, receipt: proof, inventory}; };
+  if ((verifying || remembering) && (proof?.output.destination || proof?.output.command === 'return')) {
+    if (proof.output.destination) {
+      const observed = destination(ui, {card, app, overlays: classifyOverlays(),
+        target: proof.output.items[0], request: task.parameters});
+      need(JSON.stringify(observed) === JSON.stringify(proof.output.destination), 'The scheduler destination changed');
+    } else {
+      ui.requireSession({writable: false});
+      need(!classifyOverlays().hasBlockingOverlay, 'An overlay blocks the prepared scenario');
+    }
+    if (remembering) {
+      remember(null);
+      return true;
+    }
+    return {verified: proof};
+  }
+  const dismissOk = (box, ownedWizard, accepts) => {
+    const overlays = classifyOverlays({expectedModal: box, ownedWizard});
+    const message = ['cnt;cnt;MessagesView', 'cnt;cnt;cmp', 'cnt;cmp', 'cnt;cnt']
+      .map(suffix => ui.text(ui.inside(box, 'msgbox;' + suffix))).find(Boolean);
+    need(box?.matches('.x-message-box') && native(box)?.xtype === 'messagebox' && message &&
+      accepts(message) && !overlays.blockingMasks.length && !overlays.menus.length &&
+      overlays.foreignDialogs.every(dialog => dialog === ownedWizard), 'Unexpected scheduler message box');
+    const ok = ui.control(box, 'msgbox;tlb;ok');
+    need(ui.hitPoint(ok), 'The scheduler message acknowledgement is blocked');
+    ok.click();
+    return message;
+  };
+  if (stage.startsWith('entry:')) return entry(ui, {stage: stage.slice(6), task, prep, prepared, card, app, dismissOk});
+  if (stage === 'apply_result' || stage === 'apply_dismissed') {
+    const state = prep.schedulerJobs;
+    const modal = one(ui.exact('MF;ModalWindow_JobEditor'), 'scheduler editor');
+    const overlays = classifyOverlays({expectedModal: modal, ownedWizard: modal});
+    need(state?.operationId === task.operationId && (!modal || modal === state.modal),
+      'The editor changed after Apply');
+    if (stage === 'apply_dismissed') {
+      need(modal && overlays.foreignDialogs.every(dialog => dialog === state.applyRefusal),
+        'The editor or validation dialog changed');
+      return overlays.hasBlockingOverlay ? null : true;
+    }
+    if (!modal) return {closed: true};
+    if (!overlays.foreignDialogs.length) return null;
+    const box = one(overlays.foreignDialogs, 'scheduler validation message');
+    need(box === one(ui.exact('msgbox'), 'scheduler message box') &&
+      ui.text(ui.inside(box, 'msgbox;p.h;p.t')) === 'Loginom 7.4.2',
+    'Unexpected dialog after scheduler Apply');
+    state.applyRefusal = box;
+    return {refused: dismissOk(box, modal, message => /^(Запускаемый пакет не указан|Не удалось найти запускаемый пакет)/i.test(message))};
   }
   const nodeStage = stage.startsWith('node:');
   if (stage === 'arrived') return destination(ui, {card, app, overlays: classifyOverlays(),
@@ -50,9 +110,11 @@ export function schedulerSurface(ui, {stage, expected, ...task}, editor, nodeSel
   if (deleteStage && stage !== 'delete_closed' && !confirmation && !overlays.dialogs.length) return null;
   if (stage === 'delete_closed' && confirmation && overlays.dialogs.length === 1 &&
       prep.schedulerJobs?.confirmation === confirmation) return null;
-  if (['opened', 'refreshed', 'group_changed', 'delete_closed'].includes(stage) &&
+  if (['opened', 'refreshed', 'group_changed', 'delete_closed', 'updated_inventory'].includes(stage) &&
       !overlays.dialogs.length && overlays.blockingMasks.length) return null;
   if (stage === 'editor:wait' && !modal && !overlays.dialogs.length) return null;
+  if (stage === 'closed' && overlays.dialogs.length === 1 &&
+      overlays.dialogs[0] === prep.schedulerJobs?.entryRefusal?.box) return null;
   if (stage === 'closed' && !overlays.errorDialogs.length) {
     if (ui.exact('MF;ModalWindow_JobEditor').length && overlays.dialogs.length === 1 ||
         !overlays.dialogs.length && overlays.blockingMasks.length) return null;
@@ -63,10 +125,15 @@ export function schedulerSurface(ui, {stage, expected, ...task}, editor, nodeSel
   need(!(menuStage ? overlays.dialogs.length || overlays.blockingMasks.length :
     overlays.blockingMasks.length || overlays.menus.length ||
     overlays.foreignDialogs.some(dialog => !selector || dialog !== modal)), 'Studio is busy or another dialog is open');
-  const panel = one(all('[data-tid]').filter(el => el.getAttribute('data-tid').endsWith(';SchedulerForm') &&
-    (card.el?.dom?.contains(el) || card.Controller?.FView?.el?.dom?.contains(el)) &&
+  if (verifying && !prior) ui.requireSession({writable: false});
+  const state = prep.schedulerJobs;
+  const contextualEditor = state?.operationId === task.operationId && state.contextEditor &&
+    (editorStage || ['inventory', 'closed', 'remember'].includes(stage));
+  const candidates = verifying || contextualEditor ? [...document.querySelectorAll('[data-tid]')] : all('[data-tid]');
+  const panel = one(candidates.filter(el => el.getAttribute('data-tid').endsWith(';SchedulerForm') &&
+    (verifying || contextualEditor && el === state.panel || card.el?.dom?.contains(el) || card.Controller?.FView?.el?.dom?.contains(el)) &&
     [native(el), native(el)?.Controller].some(cmp => cmp?.$className === 'bg.app.scheduler.view.SchedulerForm')),
-    'active SchedulerForm');
+    'SchedulerForm');
   const point = el => {
     const location = ui.hitPoint(el);
     need(location, 'The scheduler control is blocked');
@@ -82,10 +149,15 @@ export function schedulerSurface(ui, {stage, expected, ...task}, editor, nodeSel
   if (stage === 'opened' && !panel) return null;
   need(panel, 'The active workspace card is not the scheduler');
   const tid = panel.getAttribute('data-tid');
-  const tree = native(ui.inside(panel, tid + ';trpJobs'));
+  if (stage === 'opened' && state?.operationId === task.operationId && state.sourceTab) {
+    state.panel = panel;
+    state.schedulerTab = tab;
+  }
+  const tree = native(verifying || contextualEditor ? one([...panel.querySelectorAll(`[data-tid=${JSON.stringify(tid + ';trpJobs')}]`)], 'scheduler tree') :
+    ui.inside(panel, tid + ';trpJobs'));
   const store = tree?.getStore?.();
   const root = store?.getRoot?.();
-  const pendingLoad = ['opened', 'closed', 'refreshed', 'group_changed', 'delete_closed'].includes(stage);
+  const pendingLoad = ['opened', 'closed', 'refreshed', 'group_changed', 'delete_closed', 'updated_inventory'].includes(stage);
   if (pendingLoad && (!root || store.isLoading?.() === true)) return null;
   need(root?.isRoot?.() === true && store.isLoading?.() === false && !store.isFiltered?.() &&
     !store.getRemoteFilter?.() && !store.isBufferedStore && !store.getProxy?.()?.enablePaging,
@@ -130,7 +202,6 @@ export function schedulerSurface(ui, {stage, expected, ...task}, editor, nodeSel
   const command = task.parameters.command;
   const click = el => { point(el); el.click(); };
   const button = name => ui.control(panel, tid + ';btn' + name);
-  if (stage === 'return') return {point: point(prepared.tab)};
   if (stage === 'refresh') {
     const refresh = button('Refresh');
     point(refresh);
@@ -154,6 +225,17 @@ export function schedulerSurface(ui, {stage, expected, ...task}, editor, nodeSel
   const inventory = [...entries.values()].map(({item}) => item);
   const unchanged = (left, right) => JSON.stringify(left) === JSON.stringify(right);
   const expanded = root.isExpanded?.() ?? root.data?.expanded === true;
+  if (remembering) {
+    const matches = item => unchanged(item, entries.get(identity(item.user_name, item.guid))?.item);
+    const affected = proof.output.affected ?? [];
+    need(proof.output.total_observed === inventory.length && proof.output.items.every(matches) &&
+      affected.every(item => command === 'delete' ? !entries.has(identity(item.user_name, item.guid)) : matches(item)),
+    'The scheduler result changed before receipt verification');
+    remember(inventory);
+    return true;
+  }
+  if (verifying && prior && unchanged(prior.inventory, inventory) && expanded === proof.output.expanded)
+    return {verified: proof};
   if (stage === 'group') {
     const expander = one(all('[data-tid]', panel).filter(el =>
       el.getAttribute('data-tid').endsWith(';colCaption_Все_задачи;TreeExpander')), 'All tasks expander');
@@ -174,7 +256,7 @@ export function schedulerSurface(ui, {stage, expected, ...task}, editor, nodeSel
     need(targets?.length === selected.length && targets.every(entry => entry && selected.includes(entry.record) &&
       rowOf(entry.record)?.classList.contains('x-grid-item-selected')), 'The actual scheduler selection changed');
   };
-  if (stage === 'inventory') return inventory;
+  if (stage === 'inventory' || stage === 'updated_inventory') return inventory;
   if (['details', 'active_tab', 'watch_active', 'idle', 'open_delete', 'cancel_delete', 'confirm_delete'].includes(stage))
     return deletion(ui, {stage, task, prep, panel, tid, expected, inventory, targets, selectionModel, exactSelection, confirmation, click, button});
   if (stage === 'open_add' || stage === 'open_edit') {
@@ -182,7 +264,7 @@ export function schedulerSurface(ui, {stage, expected, ...task}, editor, nodeSel
     if (!adding) exactSelection();
     const trigger = button(adding ? 'Add' : 'Edit');
     point(trigger);
-    prep.schedulerJobs = {operationId: task.operationId, panel, opening: true};
+    prep.schedulerJobs = {operationId: task.operationId, panel, opening: true, entryClicked: Date.now()};
     trigger.click();
     return true;
   }
@@ -241,7 +323,7 @@ export function schedulerSurface(ui, {stage, expected, ...task}, editor, nodeSel
   if (stage === 'set_enabled' || stage === 'clone') {
     need(prepared.packageNode?.ReadOnly === false, 'The prepared package became read-only');
     need(unchanged(inventory, expected) && targets.every(({item}) => item.user_name === task.account &&
-      item.enabled === (command === 'disable')), 'The addressed rows changed before the gesture');
+      (stage === 'clone' || item.enabled === (command === 'disable'))), 'The addressed rows changed before the gesture');
     if (stage === 'clone') {
       need(targets.length === 1, 'Clone needs one exact definition');
       click(button('Clone'));
@@ -275,7 +357,7 @@ export function schedulerSurface(ui, {stage, expected, ...task}, editor, nodeSel
     const source = expected.find(item => requested.includes(identity(item.user_name, item.guid)));
     need(extras.length === 1 && inventory.length === expected.length + 1 &&
       expected.every(item => unchanged(item, entries.get(identity(item.user_name, item.guid))?.item)) &&
-      copy.user_name === task.account && copy.enabled === false && !copy.next_start_time &&
+      copy.user_name === task.account && copy.enabled === source.enabled && !copy.next_start_time &&
       copy.package_path === source.package_path && copy.node_key === source.node_key &&
       copy.node_guid === source.node_guid && copy.node_name === source.node_name, 'The new task identity or target is unverified');
     return copy;
