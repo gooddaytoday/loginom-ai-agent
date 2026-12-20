@@ -65,7 +65,8 @@ function scenarioFixture(readOnly = false, twoCards = false, {
   addedSource = connectionId, blockedPlacement = false, palettePosition, placementObstacle, immovablePlacement = false,
   unrelatedOrphan = false, deleteWithoutDialog = false, derivedDependencies = false, deletedInputLink,
   dragFailure,
-  openDelay = 0, doneDelay = 0, lockAfterDone = 0, resetMode, guidInReferenceTree = false, foreignClose = false,
+  openDelay = 0, setupPending = false, doneDelay = 0, lockAfterDone = 0, resetMode, guidInReferenceTree = false,
+  foreignClose = false,
   refreshExample = false,
 } = {}) {
   const f = createStudioFixture({ readOnly });
@@ -442,6 +443,7 @@ function scenarioFixture(readOnly = false, twoCards = false, {
     handler() {
       if (name === 'mniSetupNode') {
         setupCalls++;
+        if (setupPending) return new Promise(() => {});
         if (derivedData.Locked || derived.FLocked || !modelQueue.IsEmpty) return;
         if (model.GetOneSelectedNode(false) === reference) openReference();
         else openDerived();
@@ -785,6 +787,14 @@ test('allows more than 4.5s for the owned wizard to open and settle after Done',
     assert.equal(f.setupCalls(), 2);
     assert.equal(f.onScenario(), true);
   });
+});
+
+test('reports incomplete cleanup when wizard setup is still pending after the opening timeout', async () => {
+  const f = scenarioFixture(false, false, { setupPending: true });
+  const result = await f.runtime.runStudioOp(op(), { ...scope, action: 'read_derived', node_id: 'derived' });
+  assert.equal(f.setupCalls(), 1);
+  assert.equal(f.onScenario(), true);
+  assert.partialDeepStrictEqual(result, { status: 'AMBIGUOUS', cleanup_complete: false });
 });
 
 test('preserves the cleanup reserve when a submitted wizard remains locked', async () => {

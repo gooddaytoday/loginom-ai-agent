@@ -632,7 +632,7 @@ export function openRestScenario(task, runtime, guid, createRedactor, urlCredent
     const normal = globalThis.Ext.Msg;
     const overlays = ui.classifyOverlays();
     if (phase === 'at') return where === value;
-    if (phase === 'quiet') return !overlays.hasBlockingOverlay && Boolean(where);
+    if (phase === 'quiet') return !commandPending && !overlays.hasBlockingOverlay && Boolean(where);
     if (phase === 'dismiss') {
       if (openedMenu && overlays.menus.length === 1 && overlays.menus[0] === openedMenu.el?.dom) {
         openedMenu.hide();
