@@ -594,6 +594,36 @@ test('Done can settle after the draft deadline and still verify the reopened map
   assert.deepEqual(ui.gestures, ['open', 'edit', 'done', 'open', 'close']);
 });
 
+test('A loading reopened mapping times out with time left to close the wizard', async t => {
+  t.mock.timers.enable({ apis: ['Date'] });
+  const ui = mappingFixture({ delays: { open: 15_000, edit: 5_000, finish: 6_000, reopenLoading: true } });
+  ui.page.waitForTimeout = async ms => t.mock.timers.tick(ms);
+  const started = Date.now();
+  const result = await ui.run('dock_canvas_ports_columns', { node_id: 'sort', port_id: 'input',
+    mode: 'set_label', field: 'Qty', label: 'Units', disposition: 'apply' });
+  assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+  assert.equal(result.effect_possible, true);
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(ui.controller.Node.data.node, ui.workflow);
+  assert.deepEqual(ui.gestures, ['open', 'edit', 'done', 'open', 'close']);
+  assert.equal(Date.now() - started, 30_540);
+});
+
+test('A port that becomes ready with less than one second left is not reopened', async t => {
+  t.mock.timers.enable({ apis: ['Date'] });
+  const ui = mappingFixture({ delays: { reopen: 34_500 } });
+  ui.page.waitForTimeout = async ms => t.mock.timers.tick(ms);
+  const started = Date.now();
+  const result = await ui.run('dock_canvas_ports_columns', { node_id: 'sort', port_id: 'input',
+    mode: 'set_label', field: 'Qty', label: 'Units', disposition: 'apply' });
+  assert.deepEqual(ui.gestures, ['open', 'edit', 'done']);
+  assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+  assert.equal(result.effect_possible, true);
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(ui.controller.Node.data.node, ui.workflow);
+  assert.ok(Date.now() - started >= 34_500 && Date.now() - started < 35_000);
+});
+
 test('A reopen timeout before clicking reports the already closed wizard', async t => {
   t.mock.timers.enable({ apis: ['Date'] });
   for (const disposition of ['apply', 'cancel']) await t.test(disposition, async () => {
@@ -936,6 +966,7 @@ function mappingFixture({ autosync = true, linked = true, hasSource = true, tree
     }).textContent = 'Да';
   };
   const open = () => {
+    const reopening = gestures.includes('open');
     gestures.push('open');
     root.style.display = 'none';
     wizard = ui.addWizard();
@@ -1126,7 +1157,7 @@ function mappingFixture({ autosync = true, linked = true, hasSource = true, tree
       const grid = ui.addElement(form, 'div', { tid: base + ';grd' + side + 'Columns;tbl',
         ext: { getStore: () => {
           const visible = side === 'Target' && filter ? rows.filter(row => row.data.Name.includes(filter)) : rows;
-          const store = ui.makeStore(visible);
+          const store = ui.makeStore(visible, { loading: side === 'Target' && reopening && delays.reopenLoading });
           if (side === 'Target' && filter) {
             store.getData = () => ({ items: visible, getSource: () => ({ items: rows }) });
           }

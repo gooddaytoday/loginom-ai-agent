@@ -63,6 +63,11 @@ export async function runColumns(page, task, runtime, poll, evaluate, surface, r
       reopenRefused = step === 'reopen' && Date.now() < deadline;
       throw error;
     });
+    if (step === 'reopen') {
+      const room = Math.max(0, task.deadline - Date.now());
+      const reserve = Math.min(5000, Math.max(1000, Math.floor(room / 2)));
+      deadline = task.deadline - reserve;
+    }
     remaining();
     open = true;
     await page.mouse.click(point.x, point.y, { clickCount: 2 });
