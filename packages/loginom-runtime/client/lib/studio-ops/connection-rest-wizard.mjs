@@ -29,12 +29,16 @@ const enumOf = values => ({ enum: values });
 const string = { type: 'string' };
 const bool = { type: 'boolean' };
 const scope = { document_id: STUDIO_ID_SCHEMA, workflow_id: STUDIO_ID_SCHEMA, action: enumOf(actions) };
+const wizardScope = enumOf(['wizard', 'list']);
 const typeSchema = enumOf(types);
 const urlParameters = {
   type: 'array', maxItems: 32, items: studioObjectSchema({
     name: { ...string, minLength: 1 }, type: typeSchema,
   }, ['name']),
 };
+const inputUrlParameters = { ...urlParameters, items: studioObjectSchema({
+  ...urlParameters.items.properties, rename_from: { ...string, minLength: 1 },
+}, ['name']) };
 const settings = {
   label_mode: enumOf(['auto', 'custom']), title: string, comment: string, base_url: string,
   method: enumOf(methods), request_content_type: string, response_content_type: string,
@@ -63,9 +67,19 @@ const outputSettings = studioObjectSchema({
 }, Object.keys(settings).filter(name => name !== 'request_content_type'));
 const inputSchema = studioObjectSchema({
   operation_id: STUDIO_ID_SCHEMA, ...scope, connection_id: STUDIO_GUID_SCHEMA, label: { ...string, minLength: 1 },
-  settings: studioObjectSchema({ ...settings, extract_url_params: bool, refresh_example: bool }, []),
-  auth: { oneOf: Object.values(auth) }, accept_empty: bool, refresh_title: bool, allow_deactivate: bool,
+  settings: studioObjectSchema({
+    ...settings, url_parameters: inputUrlParameters, extract_url_params: bool, refresh_example: bool,
+  }, []),
+  auth: { oneOf: Object.values(auth) }, scope: wizardScope, accept_empty: bool, accept_invalid_url: bool,
+  refresh_title: bool, allow_deactivate: bool,
 }, ['operation_id', ...Object.keys(scope)]);
+const receiptFields = {
+  ...scope, connection_id: STUDIO_GUID_SCHEMA, provider: { const: 'rest' }, label: string,
+  status: enumOf(statuses), active: bool, package_saved: { const: false },
+};
+const receiptRequired = [...Object.keys(scope), 'connection_id', 'provider', 'status', 'active', 'package_saved'];
+const wizardFields = { settings: outputSettings, example_url: string, auth: authOutput };
+const testFields = { test_passed: bool, test_message: string };
 
 const resolvedSecrets = new Map();
 const refusal = code => Object.assign(Error(code), { code });
@@ -149,30 +163,37 @@ function readSecret(ref) {
   }
 }
 
+function classifyRestURL(url) {
+  if (!url) return 'empty';
+  const parsed = URL.parse(url);
+  const authority = url.trimStart().replace(/^(?:[a-z][a-z0-9+.-]*:)?\/*/i, '').split(/[/?#]/, 1)[0];
+  if (/[\\\p{Cc}]/u.test(url) || authority.includes('@') || parsed?.username || parsed?.password) return 'unsafe';
+  return /^https?:\/\/[^/?#\s]+/i.test(url) && !/\s/u.test(url) && parsed?.hostname ? 'valid' : 'invalid';
+}
+
 function validate(request) {
   try { validateActionParameters(inputSchema, request); } catch { throw Error('Invalid REST connection arguments'); }
   const { action, connection_id, label, settings: patch = {}, auth: credentials, refresh_title } = request;
   const editing = ['create', 'update', 'cancel', 'test'].includes(action);
+  const list = request.scope === 'list';
+  const finishing = ['create', 'update'].includes(action);
   const own = name => Object.hasOwn(request, name);
   if (Number(connection_id !== undefined) + Number(label !== undefined) !== Number(action !== 'create') ||
       (connection_id !== undefined && !guid(connection_id)) ||
-      (label !== undefined && !label.trim()) || (!editing && (own('settings') || credentials)) ||
+      (label !== undefined && !label.trim()) || ((!editing || list) && (own('settings') || credentials)) ||
+      (own('scope') && !['test', 'connect'].includes(action)) ||
       (own('refresh_title') && action !== 'update') ||
-      (own('accept_empty') && !['create', 'update'].includes(action)) ||
-      (own('allow_deactivate') && !['read', 'update', 'cancel', 'test'].includes(action)) ||
+      ((own('accept_empty') || own('accept_invalid_url')) && !finishing) ||
+      (own('allow_deactivate') && (list || !['read', 'update', 'cancel', 'test'].includes(action))) ||
       (refresh_title && patch.label_mode === 'auto') ||
       (patch.title !== undefined && (!patch.title.trim() || patch.label_mode === 'auto' || refresh_title)))
     throw Error('Invalid arguments for REST action');
 
   const url = patch.base_url;
-  if (url !== undefined && url !== '') {
-    const parsed = URL.parse(url);
-    if (!/^https?:\/\/[^/?#\s]+/i.test(url) || /[\\\s\p{Cc}]/u.test(url) ||
-        !parsed || parsed.username || parsed.password || url.split(/[/?#]/)[2].includes('@')) {
-      throw Error('Use an HTTP(S) base URL without userinfo');
-    }
-  }
-  if (['create', 'update'].includes(action) && (url === '' || (action === 'create' && url === undefined)) && !request.accept_empty)
+  const urlKind = classifyRestURL(url);
+  if (urlKind === 'unsafe' || (urlKind === 'invalid' && finishing && !request.accept_invalid_url))
+    throw Error('Use an HTTP(S) base URL without userinfo');
+  if (finishing && (url === '' || (action === 'create' && url === undefined)) && !request.accept_empty)
     throw Error('Empty base_url requires accept_empty: true');
   const mime = value => /^[^/;\s]+\/[^/;\s]+(?:\s*;.*)?$/.test(value) && !/\p{Cc}/u.test(value);
   if (patch.request_content_type !== undefined && (!mime(patch.request_content_type) ||
@@ -184,8 +205,15 @@ function validate(request) {
   if (patch.extract_url_params && patch.url_param_mode && patch.url_param_mode !== 'replace')
     throw Error('extract_url_params requires replace mode');
   const names = patch.url_parameters?.map(row => row.name.toLowerCase()) ?? [];
-  if (new Set(names).size !== names.length || names.some(name => name.trim() !== name || /[\p{Cc}]/u.test(name)))
+  const renames = patch.url_parameters?.filter(row => row.rename_from) ?? [];
+  const sources = renames.map(row => row.rename_from.toLowerCase());
+  const invalidName = name => name.trim() !== name || /\p{Cc}/u.test(name);
+  if (new Set(names).size !== names.length || names.some(invalidName))
     throw Error('Use unique, nonempty URL parameter names');
+  if (sources.length && (patch.url_param_mode === 'replace' || patch.extract_url_params ||
+      new Set(sources).size !== sources.length || renames.some(({ name, rename_from }, index) =>
+        invalidName(sources[index]) || (rename_from.toLowerCase() !== name.toLowerCase() && names.includes(sources[index])))))
+    throw Error('Use distinct rename_from names in query or segments mode');
   if (credentials?.mode === 'client_cert_store' && process.platform === 'linux')
     throw refusal('REST_AUTH_UNSUPPORTED');
   for (const name of secretFields) {
@@ -204,12 +232,14 @@ export const connectionRestWizardOp = {
     name: 'dock_connection_rest',
     description: [
       'Use a writable prepared Studio module. create adds an inactive REST card, read inspects it, update saves wizard',
-      'settings, cancel discards a trial patch, test checks URL syntax without HTTP or saving, connect activates, disconnect deactivates.',
+      'settings, cancel discards a trial patch, test checks URL syntax, connect activates, disconnect deactivates.',
+      'With scope: list, test checks the configured host and connect activates from the list without opening the wizard.',
       'Outside create select exactly one GUID connection_id or exact label. Use allow_deactivate for active read/update/cancel/test.',
-      'accept_empty permits saving an empty base_url. refresh_title resets a custom title on update without switching modes.',
+      'accept_empty permits saving an empty base_url; accept_invalid_url permits saving a malformed draft URL.',
+      'refresh_title resets a custom title on update without switching modes.',
       'settings include base_url, label_mode, title, comment, method, request_content_type (POST/PUT/PATCH), response_content_type,',
       'timeout_ms, skip_cert_verify, url_param_mode (query, segments, replace), url_parameters (ordered typed rows),',
-      'extract_url_params (replace only) and refresh_example. Replace uses only extracted names.',
+      'extract_url_params (replace only) and refresh_example. Query and segments support rename_from on parameter rows.',
       'auth.mode selects none, user_password, basic, oauth, client_cert_files or client_cert_store (unsupported on Linux).',
       'none accepts clear_auth_fields. user_password/basic accept username, password_ref and clear_password.',
       'oauth accepts token_ref and clear_token. client_cert_files accepts cert_path, key_path, key_password_ref and clear_key_password.',
@@ -222,16 +252,23 @@ export const connectionRestWizardOp = {
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   },
   action: {
-    action_key: key, revision: '1', capability: key, timeout_ms: 60_000,
-    output_schema: studioObjectSchema({
-      ...scope, connection_id: STUDIO_GUID_SCHEMA, provider: { const: 'rest' }, label: string,
-      status: enumOf(statuses), active: bool, settings: outputSettings, example_url: string, auth: authOutput,
-      enabled: { type: 'object', additionalProperties: false, properties: Object.fromEntries(
-        [...Object.keys(settings), 'extract_url_params', 'refresh_example', 'auth', 'test', 'connect', 'finish']
-          .map(name => [name, bool]),
-      ) },
-      tested_settings: outputSettings, test_passed: bool, package_saved: { const: false },
-    }, [...Object.keys(scope), 'connection_id', 'provider', 'status', 'active', 'package_saved']),
+    action_key: key, revision: '1', capability: key, timeout_ms: 90_000,
+    output_schema: { oneOf: [
+      studioObjectSchema({
+        ...receiptFields, action: { const: 'test' }, scope: { const: 'list' }, ...testFields,
+      }, [...receiptRequired, 'scope', ...Object.keys(testFields)]),
+      studioObjectSchema({
+        ...receiptFields, action: { const: 'test' }, scope: { const: 'wizard' },
+        ...wizardFields, ...testFields, tested_settings: outputSettings,
+      }, [...receiptRequired, ...Object.keys(wizardFields), ...Object.keys(testFields), 'tested_settings']),
+      studioObjectSchema({
+        ...receiptFields, action: enumOf(actions.filter(action => action !== 'test')), scope: wizardScope, ...wizardFields,
+        enabled: studioObjectSchema(Object.fromEntries(
+          [...Object.keys(settings), 'extract_url_params', 'refresh_example', 'auth', 'test', 'connect', 'finish']
+            .map(name => [name, bool]),
+        ), []),
+      }, receiptRequired),
+    ] },
   },
   enabled: ({ userProfile }) => userProfile,
   connectionGuard: 'in-receipt',
@@ -265,7 +302,7 @@ export const connectionRestWizardOp = {
     }
     return makeStudioBrowserCode(runRestWizard, { ...task, parameters }, restSurface, makeStudioReceipt, guid, {
       fieldNames, authFields, modes, types, methods, authModes, statuses, restVendor, secretFields,
-    }, values, createTextRedactor, createRestTextRedactor);
+    }, values, createTextRedactor, createRestTextRedactor, classifyRestURL);
   },
   cleanup(operation) {
     resolvedSecrets.delete(operation.id);
@@ -273,16 +310,19 @@ export const connectionRestWizardOp = {
   validateReceipt({ parameters: p }, outcome) {
     if (outcome.status !== 'SUCCEEDED') return;
     const o = outcome.output;
-    const hasSettings = ['create', 'read', 'update', 'cancel', 'test'].includes(p.action);
+    const listTest = p.action === 'test' && p.scope === 'list';
+    const hasSettings = ['create', 'read', 'update', 'cancel', 'test'].includes(p.action) && !listTest;
     if (o.document_id !== p.document_id || o.workflow_id !== p.workflow_id || o.action !== p.action ||
+        o.scope !== p.scope || (listTest && o.status !== (o.test_passed ? 'off' : 'error')) ||
         (p.connection_id && o.connection_id !== guid(p.connection_id)) || o.provider !== 'rest' ||
         o.active !== (p.action === 'connect') || o.active !== (o.status === 'on') ||
         Boolean(o.settings && o.auth && typeof o.example_url === 'string') !== hasSettings ||
-        Boolean(o.enabled) !== (p.action === 'read') || Boolean(o.tested_settings) !== (p.action === 'test') ||
-        (typeof o.test_passed === 'boolean') !== (p.action === 'test')) throw Error('REST receipt differs from admitted action');
+        Boolean(o.enabled) !== (p.action === 'read') || Boolean(o.tested_settings) !== (p.action === 'test' && !listTest) ||
+        (typeof o.test_passed === 'boolean' && typeof o.test_message === 'string') !== (p.action === 'test'))
+      throw Error('REST receipt differs from admitted action');
   },
   redactForLog(outcome) {
-    const privateKeys = new Set(['label', 'title', 'comment', 'base_url', 'example_url', 'username', 'cert_path', 'key_path']);
+    const privateKeys = new Set(['label', 'title', 'comment', 'base_url', 'example_url', 'test_message', 'username', 'cert_path', 'key_path']);
     const strip = value => Array.isArray(value) ? value.map(strip) : value && typeof value === 'object'
       ? Object.fromEntries(Object.entries(value).filter(([name]) =>
         !privateKeys.has(name) && (!/secret|password|token/i.test(name) || name === 'secret_applied'))
@@ -297,9 +337,13 @@ export const connectionRestWizardOp = {
 function createRestTextRedactor(createTextRedactor) {
   const { text, secretField } = createTextRedactor();
   const marker = '[redacted]';
-  const scrub = raw => text(raw.replace(/\b(?:Bearer|Basic)\s+[^\s,;&}#]+/gi, marker));
   const credentialName = /(?:^|[_-])(?:auth|key|sig|signature|credential|code)(?:$|[_-])/i;
   const sensitive = key => secretField(key) || credentialName.test(key.replace(/([a-z])([A-Z])/g, '$1_$2'));
+  const scrub = raw => text(raw.replace(/\b(?:Bearer|Basic)\s+[^\s,;&}#]+/gi, marker)
+    .replace(/([?&])([^=\s&#]+)=([^\s&#]+)/g, (pair, delimiter, key) => {
+      try { return sensitive(decodeURIComponent(key)) ? delimiter + key + '=' + marker : pair; }
+      catch { return delimiter + marker; }
+    }));
   const parts = /(https?:\/\/[^\s<>"`]+|\b(?:access[_-]?token|token|api[_-]?key|password|passwd|secret|auth|key|sig|signature|credential)\s*=\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&}]+))/gi;
 
   return value => value.split(parts).map((part, index) => {
@@ -328,13 +372,15 @@ function createRestTextRedactor(createTextRedactor) {
 }
 
 async function runRestWizard(page, task, runtime, poll, _evaluate, surface, receipt, guid, spec, secrets,
-  createTextRedactor, createRestTextRedactor) {
+  createTextRedactor, createRestTextRedactor, classifyRestURL) {
   const p = task.parameters, patch = p.settings ?? {}, credentials = p.auth;
   const { action, document_id, workflow_id } = p;
-  let handle, initial, target, result, failure, created = false, committed = false;
+  let handle, initial, target, result, failure, cancelBaseline, created = false, committed = false;
   let effect = false, clean = false, restoring = false, secretApplied = false;
+  let resultAcknowledged = false, closeClick;
   const send = (phase, value) => handle.evaluate((dispatch, args) => dispatch(...args), [phase, value]);
   const wait = step => poll(page, Math.min(Date.now() + 4000, task.deadline - (restoring ? 0 : 8000)), step);
+  const waitNetwork = step => poll(page, task.deadline - 8000, step);
   const control = name => send('control', name);
   const requireState = where => wait(async () => await send('where') === where && await send('quiet'));
   const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
@@ -345,7 +391,8 @@ async function runRestWizard(page, task, runtime, poll, _evaluate, surface, rece
     const options = { timeout: Math.max(1, Math.min(3000, task.deadline - Date.now())) };
     if (method === 'click' || method === 'dblclick') await locator[method]({ ...options, trial: true });
     if (await control(name) !== selector) throw Error('REST control changed');
-    if (['btnConfigConnection', 'btnClose', 'btnURLTest', 'btnExecute', 'btnDeleteConnection'].includes(name))
+    if (['btnConfigConnection', 'btnClose', 'btnURLTest', 'btnExecute', 'btnDeleteConnection',
+      'btnTestConnection', 'btnConnect'].includes(name))
       await send('arm', name);
     before?.();
     if (method === 'fill' || method === 'secret' || method === 'enter') {
@@ -358,6 +405,8 @@ async function runRestWizard(page, task, runtime, poll, _evaluate, surface, rece
     } else if (method === 'commit') await locator.press('Enter', options);
     else await locator[method](options);
   }
+
+  const acknowledgeResult = () => gesture('resultOK', 'click', undefined, () => { resultAcknowledged = true; });
 
   async function toModule() {
     if (await control('crumb')) await gesture('crumb');
@@ -379,6 +428,7 @@ async function runRestWizard(page, task, runtime, poll, _evaluate, surface, rece
       return false;
     }
     await select(row);
+    closeClick = undefined;
     await gesture('btnConfigConnection');
     const stage = await wait(async () => await send('where') === 'wizard' ? 'wizard'
       : await control('deactivateNo') ? 'deactivate' : null);
@@ -398,14 +448,18 @@ async function runRestWizard(page, task, runtime, poll, _evaluate, surface, rece
     return true;
   }
   async function close() {
-    if (await control('authCancel')) {
-      await gesture('authCancel');
-      await requireState('wizard');
+    if (!closeClick) {
+      if (await control('authCancel')) {
+        await gesture('authCancel');
+        await requireState('wizard');
+      }
+      await gesture('btnClose', 'click', undefined, () => { closeClick = 'btnClose'; });
     }
-    await gesture('btnClose');
-    const stage = await wait(async () => await send('where') === 'list' ? 'list'
-      : await control('closeYes') ? 'confirm' : null);
-    if (stage === 'confirm') await gesture('closeYes');
+    if (closeClick === 'btnClose') {
+      const stage = await wait(async () => await send('where') === 'list' ? 'list'
+        : await control('closeYes') ? 'confirm' : null);
+      if (stage === 'confirm') await gesture('closeYes', 'click', undefined, () => { closeClick = 'closeYes'; });
+    }
     await requireState('list');
   }
 
@@ -422,7 +476,7 @@ async function runRestWizard(page, task, runtime, poll, _evaluate, surface, rece
       const wire = name === 'label_mode' ? value === 'auto' : map[name].indexOf(value);
       await choose(name, wire);
     } else if (kind === 'check') await gesture(['check', name]);
-    else await gesture(['input', name], 'fill', value);
+    else await gesture(['input', name], 'fill', name === 'timeout_ms' && value === 0 ? '' : value);
     await wait(async () => (await field())?.matches);
   }
 
@@ -470,18 +524,50 @@ async function runRestWizard(page, task, runtime, poll, _evaluate, surface, rece
     return actual;
   }
 
+  async function verifyCancelled(expected) {
+    cancelBaseline = undefined;
+    const previousEffect = effect;
+    effect = true;
+    const row = await currentRow();
+    if (row.titleVersion !== target.titleVersion || row.status === 'on' ||
+        (target.status !== 'on' && row.status !== target.status)) throw Error('REST_UNCONFIRMED');
+    const actual = await verifySaved(expected);
+    effect = previousEffect;
+    return actual;
+  }
+
   const params = () => wait(() => send('params'));
-  async function synchronize(desired, mode) {
+  async function renameParameter(from, to) {
+    await gesture(['nameCell', from], 'dblclick');
+    await gesture('nameEditor', 'enter', to);
+    await wait(async () => (await params()).some(row => row.name === to) && !(await control('nameEditor')));
+  }
+  async function synchronize(requested, mode) {
     let list = await params();
-    const names = new Set(desired.map(row => row.name));
-    if (mode === 'replace' && (list.length !== desired.length || list.some(row => !names.has(row.name))))
+    const names = new Set(requested.map(row => row.name));
+    const renames = requested.filter(row => row.rename_from);
+    if (mode === 'replace' && (renames.length || list.length !== requested.length || list.some(row => !names.has(row.name))))
       throw Error('REST_EDIT_UNAVAILABLE');
+    const existing = new Map(list.map(row => [row.name, row]));
+    const existingNames = new Map(list.map(row => [row.name.toLowerCase(), row.name]));
+    if (renames.some(row => {
+      const current = existingNames.get(row.name.toLowerCase());
+      return !existing.has(row.rename_from) || (current !== undefined && current !== row.rename_from);
+    }))
+      throw Error('REST_EDIT_UNAVAILABLE');
+    const desired = requested.map(({ name, type, rename_from }) => ({
+      name, type: type ?? existing.get(rename_from)?.type ?? 'string',
+    }));
+    for (const row of renames) {
+      if (row.rename_from !== row.name) await renameParameter(row.rename_from, row.name);
+    }
+    if (renames.length) list = await params();
     for (const row of list.filter(item => !names.has(item.name))) {
       await gesture(['paramRow', row.name]);
       await gesture(['paramAction', 'btnDelete', row.name]);
       await wait(async () => !(await params()).some(item => item.name === row.name));
     }
-    for (const [index, row] of desired.entries()) {
+    for (const row of desired) {
       list = await params();
       let position = list.findIndex(item => item.name === row.name);
       if (position < 0) {
@@ -492,11 +578,7 @@ async function runRestWizard(page, task, runtime, poll, _evaluate, surface, rece
           const extra = next.filter(item => !previous.some(old => old.name === item.name));
           return next.length === previous.length + 1 && extra.length === 1 ? extra[0] : null;
         });
-        if (added.name !== row.name) {
-          await gesture(['nameCell', added.name], 'dblclick');
-          await gesture('nameEditor', 'enter', row.name);
-          await wait(async () => (await params()).some(item => item.name === row.name));
-        }
+        if (added.name !== row.name) await renameParameter(added.name, row.name);
         list = await params();
         position = list.findIndex(item => item.name === row.name);
         if (position < 0) throw Error('REST_EDIT_UNAVAILABLE');
@@ -507,12 +589,23 @@ async function runRestWizard(page, task, runtime, poll, _evaluate, surface, rece
         if (await control('typeEditorInput')) await gesture('typeEditorInput', 'commit');
         await wait(async () => (await params()).find(item => item.name === row.name)?.type === row.type);
       }
-      while (position > index) {
-        await gesture(['paramRow', row.name]);
-        await gesture(['paramAction', 'btnMoveUp', row.name]);
-        position -= 1;
-        await wait(async () => (await params())[position]?.name === row.name);
+    }
+    async function move(name, from, to) {
+      const step = Math.sign(to - from);
+      const button = step > 0 ? 'btnMoveDown' : 'btnMoveUp';
+      for (let position = from; position !== to; position += step) {
+        await gesture(['paramRow', name]);
+        await gesture(['paramAction', button, name]);
+        await wait(async () => (await params())[position + step]?.name === name);
       }
+    }
+    for (const [index, row] of desired.entries()) {
+      list = await params();
+      const position = list.findIndex(item => item.name === row.name);
+      const displaced = list[index];
+      if (position === index + 1 && displaced.name === desired.at(-1).name)
+        await move(displaced.name, index, list.length - 1);
+      else if (position > index) await move(row.name, position, index);
     }
     if (!same(desired, await params())) throw Error('REST_EDIT_UNAVAILABLE');
   }
@@ -552,9 +645,7 @@ async function runRestWizard(page, task, runtime, poll, _evaluate, surface, rece
           patch.url_parameters.every(row => extracted.some(item => item.name === row.name));
       });
     }
-    if (patch.url_parameters) await synchronize(patch.url_parameters.map(row => ({
-      name: row.name, type: row.type ?? 'string',
-    })), mode);
+    if (patch.url_parameters) await synchronize(patch.url_parameters, mode);
     if (patch.refresh_example && await control('btnExampleURLRefresh')) {
       await gesture('btnExampleURLRefresh');
       await wait(async () => !(await control('btnExampleURLRefresh')));
@@ -580,7 +671,7 @@ async function runRestWizard(page, task, runtime, poll, _evaluate, surface, rece
 
   async function execute() {
     handle = await page.evaluateHandle(
-      `(${surface})(${JSON.stringify(task)},${runtime},${guid},${JSON.stringify(spec)},(${createRestTextRedactor})(${createTextRedactor}))`);
+      `(${surface})(${JSON.stringify(task)},${runtime},${guid},${JSON.stringify(spec)},(${createRestTextRedactor})(${createTextRedactor}),${classifyRestURL})`);
     await requireState('scenario');
     await toModule();
     await gesture('connections', 'dblclick');
@@ -595,25 +686,49 @@ async function runRestWizard(page, task, runtime, poll, _evaluate, surface, rece
       if (matches.length !== 1) { failure = matches.length ? 'CONNECTION_LABEL_AMBIGUOUS' : 'CONNECTION_NOT_FOUND'; return; }
       target = matches[0];
     }
-    if (!target.rest || (action === 'connect' && target.status === 'on')) { failure = 'REST_EDIT_UNAVAILABLE'; return; }
-    if (action === 'disconnect') {
-      if (target.status === 'on') {
-        await select(target);
-        await gesture('btnConnect', 'click', undefined, () => { effect = true; });
-        await wait(async () => (await currentRow()).status === 'off');
-      }
+    if (!target.rest || (target.status === 'on' && (action === 'connect' || p.scope === 'list'))) {
+      failure = 'REST_EDIT_UNAVAILABLE';
+      return;
+    }
+    if (action === 'disconnect' && target.status !== 'on') {
       result = {};
+      return;
+    }
+    if (p.scope === 'list' || action === 'disconnect') {
+      await select(target);
+      const testing = action === 'test';
+      const expectedStatus = action === 'disconnect' ? 'off' : 'on';
+      await gesture(testing ? 'btnTestConnection' : 'btnConnect', 'click', undefined, () => { effect = true; });
+      const observed = await waitNetwork(async () => {
+        const dialog = await send('result');
+        if (dialog) return dialog;
+        if (!testing && await send('quiet') && (await send('rows'))?.some(row =>
+          row.connection_id === target.connection_id && row.status === expectedStatus)) return { completed: true };
+        return null;
+      });
+      if (!observed.completed) {
+        await acknowledgeResult();
+        await requireState('list');
+        if (!testing) {
+          effect = (await currentRow()).status !== target.status;
+          throw Error('REST_UNCONFIRMED');
+        }
+        await waitNetwork(async () => (await send('rows'))?.some(row =>
+          row.connection_id === target.connection_id && row.status === (observed.test_passed ? 'off' : 'error')));
+      }
+      result = testing ? observed : {};
       return;
     }
     if (!await open(target)) return;
     if (action === 'connect') {
       await gesture('btnExecute', 'click', undefined, () => { effect = true; });
-      const stage = await wait(() => send('result'));
+      const stage = await waitNetwork(() => send('result'));
       if (stage !== 'list') {
-        await gesture('resultOK');
+        await acknowledgeResult();
         throw Error('REST_UNCONFIRMED');
       }
-      await wait(async () => (await currentRow()).status === 'on');
+      await waitNetwork(async () => (await send('rows'))?.some(row =>
+        row.connection_id === target.connection_id && row.status === 'on'));
       result = {};
       return;
     }
@@ -623,34 +738,42 @@ async function runRestWizard(page, task, runtime, poll, _evaluate, surface, rece
       result = before;
       return;
     }
+    if (action === 'cancel') cancelBaseline = before;
     const trial = Object.keys(patch).length || credentials || p.refresh_title ? await configure(before) : before;
     if (['create', 'update'].includes(action)) {
-      const empty = trial.settings.base_url === '';
-      if (empty && !p.accept_empty) throw Error('REST_EDIT_UNAVAILABLE');
-      await gesture('btnDone', 'click', undefined, () => { if (!empty) { committed = true; effect = true; } });
+      const urlKind = await wait(() => send('urlKind'));
+      const warning = urlKind === 'empty' ? 'Не указан URL сервиса'
+        : urlKind === 'invalid' ? 'Неверный формат URL сервиса' : null;
+      if ((urlKind === 'empty' && !p.accept_empty) ||
+          (urlKind === 'invalid' && !p.accept_invalid_url)) throw Error('REST_EDIT_UNAVAILABLE');
+      await gesture('btnDone', 'click', undefined, () => { if (!warning) { committed = true; effect = true; } });
       const stage = await wait(async () => await send('where') === 'list' ? 'list'
-        : await control('acceptEmpty') ? 'empty' : null);
-      if (stage === 'empty') {
-        if (!empty || !p.accept_empty) throw Error('REST_UNCONFIRMED');
-        await gesture('acceptEmpty', 'click', undefined, () => { committed = true; effect = true; });
+        : warning && await control(['acceptWarning', warning]) ? 'warning' : null);
+      if (stage === 'warning') {
+        await gesture(['acceptWarning', warning], 'click', undefined, () => { committed = true; effect = true; });
       }
       committed = true;
       effect = true;
       await requireState('list');
+      if (warning && stage !== 'warning') throw Error('REST_UNCONFIRMED');
       result = await verifySaved(trial);
       delete result.enabled;
       return;
     }
-    let testPassed;
+    let tested;
     if (action === 'test') {
       await gesture('btnURLTest', 'click', undefined, () => { effect = true; });
-      testPassed = await wait(() => send('result')) === 'passed';
-      await gesture('resultOK');
+      tested = await waitNetwork(() => send('result'));
+      await acknowledgeResult();
     }
     await close();
-    result = await verifySaved(before);
+    if (action === 'cancel') result = await verifyCancelled(before);
+    else {
+      if ((await currentRow()).titleVersion !== target.titleVersion) throw Error('REST_UNCONFIRMED');
+      result = await verifySaved(before);
+    }
     delete result.enabled;
-    if (action === 'test') Object.assign(result, { test_passed: testPassed, tested_settings: trial.settings });
+    if (tested) Object.assign(result, tested, { tested_settings: trial.settings });
   }
 
   try {
@@ -663,17 +786,24 @@ async function runRestWizard(page, task, runtime, poll, _evaluate, surface, rece
     restoring = true;
     try {
       if (handle) {
-        if (await control('resultOK')) await gesture('resultOK');
+        if (!resultAcknowledged && await control('resultOK')) await acknowledgeResult();
         if (await control('deactivateNo')) await gesture('deactivateNo');
         if (await send('where') === 'wizard') await close();
         if (failure && created && !committed) {
-          if (!same(initial, await rows())) {
-            await select(await wait(newBlank));
-            await gesture('btnDeleteConnection');
-            await gesture('deleteCardYes');
-            await wait(async () => same(initial, await rows()));
+          if (!target) failure = 'REST_UNCONFIRMED';
+          else {
+            if (!same(initial, await rows())) {
+              await select(await wait(newBlank));
+              await gesture('btnDeleteConnection');
+              await gesture('deleteCardYes');
+              await wait(async () => same(initial, await rows()));
+            }
+            effect = false;
           }
-          effect = false;
+        }
+        if (failure && cancelBaseline && await send('where') === 'list') {
+          try { await verifyCancelled(cancelBaseline); }
+          catch { failure = 'REST_UNCONFIRMED'; }
         }
         const row = result && !failure ? await currentRow() : null;
         if (await send('where') === 'list') await toModule();
@@ -682,15 +812,22 @@ async function runRestWizard(page, task, runtime, poll, _evaluate, surface, rece
         clean = true;
         if (row) {
           const preserveStatus = ['cancel', 'read'].includes(action) && target.status !== 'on';
-          if ((preserveStatus && row.status !== target.status) || (row.status === 'on') !== (action === 'connect')) {
+          const preserveLabel = ['cancel', 'test'].includes(action);
+          if ((preserveStatus && row.status !== target.status) || (preserveLabel && row.titleVersion !== target.titleVersion) ||
+              (row.status === 'on') !== (action === 'connect') ||
+              (p.scope === 'list' && action === 'test' && row.status !== (result.test_passed ? 'off' : 'error'))) {
             effect = true;
             throw Error('REST_UNCONFIRMED');
           }
           if (action === 'test' && row.status === target.status) effect = false;
           Object.assign(result, { document_id, workflow_id, action, connection_id: row.connection_id,
             provider: 'rest', label: row.label, status: row.status, active: row.status === 'on' });
+          if (p.scope) result.scope = p.scope;
           delete result.settingsVersion;
-          if (result.auth && ['create', 'update'].includes(action)) result.auth.secret_applied = secretApplied;
+          if (result.auth) {
+            delete result.auth.version;
+            if (['create', 'update'].includes(action)) result.auth.secret_applied = secretApplied;
+          }
         }
       }
       clean = true;
@@ -703,7 +840,7 @@ async function runRestWizard(page, task, runtime, poll, _evaluate, surface, rece
   });
 }
 
-function restSurface(task, runtime, guid, spec, redactText) {
+function restSurface(task, runtime, guid, spec, redactText, classifyRestURL) {
   const ui = runtime(task), ext = globalThis.bg.ext;
   const { workflow, pkg, prep, prepare, main, conn, card, prefix, app, owner, tab } = ui.requireSession();
   const module = workflow?.ParentNode, connections = module?.FConnectionsNode, packageFile = pkg.PackageFileName;
@@ -725,6 +862,11 @@ function restSurface(task, runtime, guid, spec, redactText) {
   const blank = row => isRest(row) && row.Title === 'REST-сервис' && row.ConnectionPath === '' &&
     row.GeneratedTitle === true && row.ConnectionStatus === 0 && row.Deletable === true;
   const errorBox = () => ext.errormessage?.ErrorMsg?.FInstance?.FMessageBox;
+  const idle = cmp => {
+    if (!cmp) return true;
+    const queue = Object.getOwnPropertySymbols(cmp).find(symbol => symbol.description === 'LockQueue');
+    return cmp[queue]?.IsEmpty !== false;
+  };
 
   function completeRows(store, limit) {
     const source = ext.GetStoreSource?.(store) ?? store;
@@ -738,7 +880,7 @@ function restSurface(task, runtime, guid, spec, redactText) {
     return null;
   }
 
-  const settingsVersions = new Map();
+  const settingsVersions = new Map(), titleVersions = new Map(), authVersions = new Map();
   let target, submission;
   return async (phase, value) => {
     const controller = card.Controller, current = controller?.Node?.data?.node, view = controller?.FController;
@@ -760,6 +902,10 @@ function restSurface(task, runtime, guid, spec, redactText) {
         await id(parent) === target ? 'wizard' : null;
     if (card.Controller !== controller || controller.Node?.data?.node !== current || controller.FController !== view) return null;
     const wizard = where === 'wizard' ? exact(wizardTid) : null, root = view?.FView?.el?.dom;
+    const gridHost = wizard && exact(inner + 'grdParams', wizard);
+    const gridView = wizard && exact(inner + 'grdParams;tbl', wizard);
+    const grid = ui.native(gridHost)?.getStore ? ui.native(gridHost) : ui.native(gridView)?.ownerGrid;
+    const wizardIdle = !wizard || (idle(ui.native(wizard)) && idle(grid));
     const overlays = ui.classifyOverlays();
     const [dialog] = overlays.dialogs;
     const modalOverlays = dialog && overlays.dialogs.length === 1
@@ -768,20 +914,24 @@ function restSurface(task, runtime, guid, spec, redactText) {
     const owned = modalOverlays && !modalOverlays.foreignDialogs.length && !modalOverlays.menus.length &&
       modalOverlays.blockingMasks.every(mask => where === 'list' && root &&
         mask.matches?.('.bg-mask-message:not(.x-mask):not(.x-mask-msg)') &&
-        (mask === card.el?.dom || mask.contains(root)));
+        (mask === card.el?.dom || mask === root));
     const form = owned && ui.native(dialog), title = form?.cfg?.title ?? form?.title;
-    const message = ui.text(form?.msg?.el?.dom ?? dialog);
+    const message = ui.text(form?.msg?.el?.dom ?? exact('msgbox;cnt;cnt;cmp', dialog ?? null) ?? dialog);
     const authWindow = wizard && form?.$className === 'bg.connections.webservice.view.AuthModalWindow' &&
       dialog === exact(authTid) && title === 'Настройка аутентификации' ? dialog : null;
     const normal = form && form === globalThis.Ext.Msg && form.cfg !== submission?.normal;
     const error = form && form === errorBox() && form.cfg !== submission?.error && title === 'Loginom ' + task.build;
     const armed = button => submission?.button === button;
-    const urlTestPassed = armed('btnURLTest') && normal && title === 'Тестирование соединения' &&
-      message === 'Тестирование соединения прошло успешно';
-    const dialogText = ui.text(dialog);
-    const urlTestFailed = armed('btnURLTest') && error && dialogText.includes('Тестирование соединения') &&
-      /Не указан URL сервиса|Неверный формат URL сервиса/.test(dialogText);
-    const connectFailed = armed('btnExecute') && error && Boolean(wizard || where === 'list');
+    const listTest = where === 'list' && armed('btnTestConnection');
+    const wizardTest = wizard && armed('btnURLTest');
+    const testPassed = normal && message === 'Тестирование соединения прошло успешно' &&
+      ((wizardTest && title === 'Тестирование соединения') || (listTest && title === 'Loginom ' + task.build));
+    // ErrorMsg can include native details and server text with credentials. Return known diagnostics only.
+    const dialogText = error ? ui.text(dialog) : '';
+    const urlError = dialogText.match(/Не указан URL сервиса|Неверный формат URL сервиса/)?.[0];
+    const testFailed = error && (listTest || wizardTest);
+    const connectFailed = error && ((armed('btnExecute') && (wizard || where === 'list')) ||
+      (where === 'list' && ['connect', 'disconnect'].includes(task.parameters.action) && armed('btnConnect')));
     const msg = (button, caption) => {
       const match = new RegExp('^msgbox(?:-\\d+)?;tlb;' + button + '$');
       const el = dialog && ui.one(ui.all('[data-tid]', dialog).filter(node => match.test(tid(node))));
@@ -789,29 +939,34 @@ function restSurface(task, runtime, guid, spec, redactText) {
     };
 
     if (phase === 'where') return where;
-    if (phase === 'quiet') return !overlays.hasBlockingOverlay;
+    if (phase === 'quiet') return !overlays.hasBlockingOverlay && wizardIdle;
     if (phase === 'target') { target = value; return true; }
     if (phase === 'arm') {
       submission = { button: value, normal: globalThis.Ext.Msg?.cfg, error: errorBox()?.cfg };
       return true;
     }
     if (phase === 'result') {
-      if (urlTestPassed) return 'passed';
-      if (urlTestFailed || connectFailed) return 'failed';
+      if (testPassed) return { test_passed: true, test_message: redactText(message) };
+      if (testFailed) {
+        const diagnostic = urlError ?? dialogText.match(/Не удалось установить соединение/)?.[0]
+          ?? 'Ошибка тестирования соединения';
+        return { test_passed: false, test_message: redactText(diagnostic) };
+      }
+      if (connectFailed) return 'failed';
       return armed('btnExecute') && where === 'list' && !overlays.hasBlockingOverlay ? 'list' : null;
     }
 
     const [command, name, argument] = Array.isArray(value) ? value : [value];
     if (phase === 'control') {
-      if (command === 'resultOK') return (urlTestPassed || urlTestFailed || connectFailed) && msg('ok', 'OK');
-      if (command === 'closeYes' && wizard && armed('btnClose')) {
+      if (command === 'resultOK') return (testPassed || testFailed || connectFailed) && msg('ok', 'OK');
+      if (command === 'closeYes' && wizard && armed('btnClose') && normal) {
         const confirm = ui.findCloseConfirmDialog({ prep, ownedWizard: wizard });
-        return confirm ? selector(confirm.yesButton) : normal && title === 'Подтвердить' &&
+        return confirm ? selector(confirm.yesButton) : title === 'Подтвердить' &&
           message.includes('Вы действительно хотите закрыть мастер настройки?') && msg('yes', 'Да');
       }
       if (['deactivateNo', 'deactivateYes'].includes(command) && where === 'list' && armed('btnConfigConnection') &&
           normal && title === 'Loginom ' + task.build && message.includes('Настройка узла приведет к его деактивации.')) {
-        return command === 'deactivateNo' ? msg('cancel', 'Нет') : msg('yes', 'Да');
+        return command === 'deactivateNo' ? msg('no', 'Нет') ?? msg('cancel', 'Нет') : msg('yes', 'Да');
       }
       if (command === 'deleteCardYes' && where === 'list' && armed('btnDeleteConnection') &&
           normal && title === 'Удаление подключения' && message === 'Действительно удалить подключение REST-сервис?') {
@@ -829,9 +984,8 @@ function restSurface(task, runtime, guid, spec, redactText) {
       const suffix = field.startsWith('ped') ? field + ';ValueControl' : field;
       return exact(inner + suffix, wizard) ?? exact(wizardTid + ';' + suffix, wizard);
     };
-    const gridHost = wizard && exact(inner + 'grdParams', wizard);
-    const gridView = wizard && exact(inner + 'grdParams;tbl', wizard);
-    const grid = ui.native(gridHost)?.getStore ? ui.native(gridHost) : ui.native(gridView)?.ownerGrid;
+    // Closing must remain available when a stuck queue prevents normal wizard actions.
+    if (!wizardIdle && !authWindow && !(phase === 'control' && command === 'btnClose')) return null;
     const renderGrid = grid?.getView?.() ?? ui.native(gridView);
     const editor = name => {
       const kind = name === 'typeEditor' ? 'cbx' : 'txt';
@@ -848,18 +1002,23 @@ function restSurface(task, runtime, guid, spec, redactText) {
       if (raw === undefined) return null;
       const kind = name === 'skip_cert_verify' ? 'check' : (name === 'label_mode' || choices[name]) ? 'choice' : 'input';
       const value = name === 'label_mode' ? (raw === true ? 'auto' : raw === false ? 'custom' : null)
-        : choices[name] ? (choices[name][raw] ?? null) : name === 'timeout_ms' ? raw ?? 0 : raw ?? '';
+        : choices[name] ? (choices[name][raw] ?? null) : name === 'timeout_ms' && (raw === null || raw === '') ? 0 : raw ?? '';
       return { value, kind, enabled: enabled(cmp) };
     };
 
     if (phase === 'auth' && authWindow) {
       const auth_mode = state('mode')?.value;
       if (!auth_mode) return null;
+      const username = state('username')?.value;
+      const certPath = state('cert_path')?.value, keyPath = state('key_path')?.value;
+      // Compare non-secret fields in the page and return only the snapshot identity.
+      const key = JSON.stringify([auth_mode, username, certPath, keyPath]);
+      if (!authVersions.has(key)) authVersions.set(key, authVersions.size);
       return {
-        auth_mode, username_set: ['basic', 'user_password'].includes(auth_mode) && Boolean(state('username')?.value),
-        client_cert_configured: auth_mode === 'client_cert_files' &&
-          Boolean(state('cert_path')?.value && state('key_path')?.value),
+        auth_mode, username_set: ['basic', 'user_password'].includes(auth_mode) && Boolean(username),
+        client_cert_configured: auth_mode === 'client_cert_files' && Boolean(certPath && keyPath),
         secret_applied: false,
+        version: authVersions.get(key),
       };
     }
 
@@ -899,7 +1058,7 @@ function restSurface(task, runtime, guid, spec, redactText) {
       const fixed = {
         authOpen: inner + 'txtAuth;trg_triggerAuthSettings', refreshTitle: wizardTid + ';fldLabel;trg_trgReturnDefaultConnectionTitle',
         btnClose: wizardTid + ';btnClose', btnDone: wizardTid + ';btnDone',
-        acceptEmpty: wizardTid + ';btnDone', btnExecute: wizardTid + ';btnExecute', btnURLTest: inner + 'btnURLTest',
+        acceptWarning: wizardTid + ';btnDone', btnExecute: wizardTid + ';btnExecute', btnURLTest: inner + 'btnURLTest',
         btnGetURLParam: inner + 'grdParams;btnGetURLParam', btnExampleURLRefresh: inner + 'btnExampleURLRefresh',
         btnAdd: inner + 'grdParams;btnAdd',
       };
@@ -911,11 +1070,12 @@ function restSurface(task, runtime, guid, spec, redactText) {
         const el = wizardButton('btnGetURLParam');
         return ui.native(el) ? selector(el) ? 'ready' : 'disabled' : null;
       }
+      if (phase === 'urlKind') return classifyRestURL(state('base_url')?.value);
       if (phase === 'control' && fixed[command]) {
         const el = wizardButton(command);
         if (command === 'btnDone' && ui.text(el) !== 'Готово') return null;
-        if (command === 'acceptEmpty' && (ui.text(el) !== 'Всё равно продолжить' ||
-            !ui.one(ui.all('[data-tid$=";btnError"]', wizard))?.getAttribute('data-qtip')?.includes('Не указан URL сервиса'))) return null;
+        if (command === 'acceptWarning' && (ui.text(el) !== 'Всё равно продолжить' ||
+            !ui.one(ui.all('[data-tid$=";btnError"]', wizard))?.getAttribute('data-qtip')?.includes(name))) return null;
         return selector(el);
       }
       if (phase === 'control' && command === 'nameEditor') return selector(ui.native(editor('nameEditor'))?.inputEl?.dom ?? editor('nameEditor'));
@@ -1009,8 +1169,9 @@ function restSurface(task, runtime, guid, spec, redactText) {
         new Set(rows.map(row => row.connection_id)).size !== rows.length) return null;
     if (phase === 'rows') return rows.map((row, index) => {
       const { Title: label, ConnectionPath: path } = records[index].data;
+      if (!titleVersions.has(label)) titleVersions.set(label, titleVersions.size);
       return { ...row, path: typeof path === 'string' ? redactText(path) : path,
-        label: redactText(String(label ?? '')), matches_label: label === task.parameters.label };
+        label: redactText(String(label ?? '')), matches_label: label === task.parameters.label, titleVersion: titleVersions.get(label) };
     });
     if (phase === 'control' && command === 'vendor') return rows.length < 200 && selector(exact(listTid + spec.restVendor, root));
     if (phase !== 'control') return null;
@@ -1018,9 +1179,12 @@ function restSurface(task, runtime, guid, spec, redactText) {
     if (!record) return null;
     const list = view.ListView, render = list.getView?.() ?? list, element = render.getNode(record);
     if (command === 'row') return root.contains(element) && render.getRecord(element) === record && selector(element);
-    if (!['btnConfigConnection', 'btnConnect', 'btnDeleteConnection'].includes(command)) return null;
+    if (!['btnConfigConnection', 'btnConnect', 'btnDeleteConnection', 'btnTestConnection'].includes(command)) return null;
     const selected = ext.GetSelectedGridRecords(list);
-    if (selected?.length !== 1 || selected[0] !== record || (command === 'btnConnect' && rows[index].status !== 'on') ||
+    const active = rows[index].status === 'on';
+    if (selected?.length !== 1 || selected[0] !== record ||
+        (command === 'btnConnect' && active !== (task.parameters.action === 'disconnect')) ||
+        (command === 'btnTestConnection' && active) ||
         (command === 'btnDeleteConnection' && !rows[index].blank)) return null;
     return selector(exact(listTid + ';tbrActions;' + command, root));
   };
