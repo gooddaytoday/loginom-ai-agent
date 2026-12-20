@@ -510,28 +510,28 @@ async function runSqlite(page, task, runtime, poll, surface, receipt, guid, safe
       throw refusal('SQLITE_MODE_DATABASE_MISMATCH');
     if (desired.label_mode === 'custom' && !desired.title?.trim()) throw refusal('SQLITE_CUSTOM_TITLE_REQUIRED');
     if (desired.encrypted !== desired.login_prompt) throw refusal('SQLITE_SAVED_PASSWORD_UNSUPPORTED');
-    const proveRefusal = async (beforeEffect,code)=>{
+    const proveRefusal = async (beforeEffect,code,baseline)=>{
       if (await where() === 'wizard') await close();
       await verifyRow(false);
-      if (!same(await open(id),initial)) throw Error('SQLite settings changed after refusal');
+      if (!same(await open(id),baseline)) throw Error('SQLite settings changed after refusal');
       await close();
       state.effect = beforeEffect;
       throw refusal(code);
     };
-    const configureDraft = async (initial,patch,options)=>{
+    const configureDraft = async (baseline,patch,options)=>{
       try {
-        return await driver.configure({...controls,initial,patch,...options});
+        return await driver.configure({...controls,initial:baseline,patch,...options});
       } catch (error) {
         if (error.sqliteCode !== 'SQLITE_WIZARD_VALIDATION') throw error;
         const beforeEffect = state.effect;
         state.effect = true;
-        return await proveRefusal(beforeEffect,error.sqliteCode);
+        return await proveRefusal(beforeEffect,error.sqliteCode,baseline);
       }
     };
-    const submit = async (phase,baseline,trial,{acceptEmpty = false, preserveEmptyDatabase = false} = {})=>{
+    const submit = async (phase,baseline,trial,{acceptEmpty = false} = {})=>{
       const beforeEffect = state.effect;
       const result = await driver.submit({...controls,initial:baseline,phase,settings:trial});
-      if (result === 'password_required') return await proveRefusal(beforeEffect,'SQLITE_PASSWORD_PROMPT_REQUIRED');
+      if (result === 'password_required') return await proveRefusal(beforeEffect,'SQLITE_PASSWORD_PROMPT_REQUIRED',baseline);
       if (result === 'list') return;
       if (result === 'warning') {
         if (acceptEmpty) {
@@ -541,14 +541,11 @@ async function runSqlite(page, task, runtime, poll, surface, receipt, guid, safe
         await gesture('details',{}, {beforeClick:()=>read('armDetails')});
         const {diagnostic} = await wait(()=>read('detailsOK'));
         await dismissDetails();
-        if (preserveEmptyDatabase && diagnostic.message === 'Не указана строка подключения') {
-          await gesture('sqliteAcceptEmpty',{target,settings:trial,preserveEmptyDatabase},{mutation:true});
-          return;
-        }
         state.output.diagnostic = diagnostic;
         if (diagnostic.message === 'Предупреждение мастера SQLite')
           throw Error('Unknown SQLite wizard warning');
-        return await proveRefusal(beforeEffect,phase === 'sqliteConnect' ? 'SQLITE_WIZARD_VALIDATION' : 'SQLITE_WIZARD_WARNING');
+        return await proveRefusal(beforeEffect,
+          phase === 'sqliteConnect' ? 'SQLITE_WIZARD_VALIDATION' : 'SQLITE_WIZARD_WARNING',baseline);
       }
       if (phase === 'sqliteTest') {
         const {tested_settings,...test} = result;
@@ -558,7 +555,7 @@ async function runSqlite(page, task, runtime, poll, surface, receipt, guid, safe
       state.output.diagnostic = result.diagnostic;
       if (!result.diagnostic || result.diagnostic.message === 'SQLite connection failed')
         throw Error('Unknown SQLite wizard error');
-      return await proveRefusal(beforeEffect,'SQLITE_WIZARD_VALIDATION');
+      return await proveRefusal(beforeEffect,'SQLITE_WIZARD_VALIDATION',baseline);
     };
     const applying = action === 'create' || action === 'update';
     const poolChanged = desired.clear_pool !== initial.clear_pool;
@@ -567,25 +564,22 @@ async function runSqlite(page, task, runtime, poll, surface, receipt, guid, safe
 
     let baseline = initial;
     let pending = patch;
+    let draftOptions = {picker:p.file_picker === 'open' ? 'open' : undefined,refresh:p.refresh_title};
     if (applying && poolChanged && !initial.single_session && desired.single_session) {
-      // SaveConfig skips the clear-pool editor once single-session disables it.
-      if (initial.encrypted !== initial.login_prompt) throw refusal('SQLITE_SAVED_PASSWORD_UNSUPPORTED');
-      if (driver.effects(initial).file_creation_possible && patch.create_if_missing !== true)
+      // Single-session disables clear pool and enables BusyTimeout.
+      const {single_session,timeout,...stageOnePatch} = patch;
+      const stageOne = await configureDraft(initial,stageOnePatch,draftOptions);
+      if (stageOne.encrypted !== stageOne.login_prompt) throw refusal('SQLITE_SAVED_PASSWORD_UNSUPPORTED');
+      if (driver.effects(stageOne).file_creation_possible && patch.create_if_missing !== true)
         throw refusal('SQLITE_CREATION_REQUIRES_PERMISSION');
-      const pool = await configureDraft(initial,{clear_pool:desired.clear_pool});
-      // A new card can still have an empty address on the clear-pool-only save.
-      await submit('sqliteFinish',initial,pool,{
-        acceptEmpty:Boolean(p.accept_empty),
-        preserveEmptyDatabase:initial.database === '' && desired.database !== '',
-      });
+      await submit('sqliteFinish',initial,stageOne,{acceptEmpty:Boolean(p.accept_empty) && stageOne.database === ''});
       await at('list');
       baseline = await open(id);
-      if (!same(baseline,pool)) throw Error('SQLite clear-pool setting differs after reopening');
-      const {clear_pool,...remainingPatch} = patch;
-      pending = remainingPatch;
+      if (!same(baseline,stageOne)) throw Error('SQLite first-step settings differ after reopening');
+      pending = {single_session,...(Object.hasOwn(patch,'timeout') ? {timeout} : {})};
+      draftOptions = undefined;
     }
-    const trial = configure ? await configureDraft(baseline,pending,{
-      picker:p.file_picker === 'open' ? 'open' : undefined,refresh:p.refresh_title}) : initial;
+    const trial = configure ? await configureDraft(baseline,pending,draftOptions) : initial;
     if (patch.single_session !== undefined && (trial.clear_pool !== desired.clear_pool || trial.timeout !== desired.timeout))
       throw refusal('SQLITE_POOL_SETTINGS_CHANGED');
     if (p.file_picker === 'cancel') {
@@ -604,7 +598,7 @@ async function runSqlite(page, task, runtime, poll, surface, receipt, guid, safe
       || patch.create_if_missing && !effects.file_creation_possible)) throw refusal('SQLITE_MODE_DATABASE_MISMATCH');
     if (applying || action === 'connect' || action === 'test') {
       const phase = applying ? 'sqliteFinish' : action === 'connect' ? 'sqliteConnect' : 'sqliteTest';
-      await submit(phase,baseline,trial,{acceptEmpty:applying && p.accept_empty});
+      await submit(phase,baseline,trial,{acceptEmpty:applying && Boolean(p.accept_empty) && trial.database === ''});
     }
     if (action === 'connect') {
       await at('list');

@@ -492,10 +492,8 @@ function sqliteSurface({task,phase,args,field,native,selector,exact,opening,wiza
     const action=phase==='sqliteOpening'?args.phase:phase;
     const accept=action==='sqliteAcceptEmpty';
     const finish=action==='sqliteFinish' || accept;
-    const preserveEmpty=task.sqliteWizard && args.preserveEmptyDatabase &&
-      ['create','update'].includes(task.parameters.action) && args.target.database==='' && task.parameters.settings?.database;
     if (!secureFlags || !Object.keys(settings).every(k=>args.settings[k]===settings[k])
-      || accept && (database!=='' || !task.parameters.accept_empty && !preserveEmpty)) return null;
+      || accept && (database!=='' || !task.parameters.accept_empty)) return null;
     const button=field(finish?'btnDone':action==='sqliteConnect'?'btnExecute':'btnTestConnection');
     if (native(button)?.disabled!==false || finish
       && button.textContent.trim()!==(accept?'Всё равно продолжить':'Готово')) return null;

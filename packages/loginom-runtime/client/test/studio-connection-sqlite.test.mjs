@@ -245,7 +245,7 @@ function connectionsFixture(readOnly, {packagePath, onRecord, savedSqlite, missi
       });
       const warn = () => {
         done.textContent = 'Всё равно продолжить';
-        const warning = missingDatabase ? `Файл «${missingDatabase}» не найден` : 'Не указана строка подключения';
+        const warning = draft.DatabasePath ? `Файл «${draft.DatabasePath}» не найден` : 'Не указана строка подключения';
         if (staleDetails) globals.bg.ext.errormessage = {ErrorMsg:{FInstance:{FErrorMessageInfo:{}}}};
         const details = action(wizard,base+';btnError','Подробнее...',()=>showNativeError(warning,'',staleDetails));
         details.setAttribute('data-qtip',warning);
@@ -266,7 +266,7 @@ function connectionsFixture(readOnly, {packagePath, onRecord, savedSqlite, missi
           return;
         }
         if (!acceptingEmpty && missingDatabase !== undefined &&
-          draft.DatabasePath === missingDatabase && !draft.CreateDBIfNotExists) {
+          (draft.DatabasePath === '' || draft.DatabasePath === missingDatabase && !draft.CreateDBIfNotExists)) {
           warn();
           return;
         }
@@ -555,20 +555,79 @@ for (const acceptEmpty of [true,false,undefined]) {
   });
 }
 
-test('configured create can save clear pool while the new address is still empty', async () => {
+for (const [operation_id,database,accept_empty] of [
+  ['replace-missing-database','/fixture/existing.db',false],
+  ['clear-missing-database','',true],
+  ['keep-missing-database',undefined,false],
+]) test(`two-step update: ${operation_id}`, async () => {
+  const missingDatabase = '/fixture/missing.db';
   const fixture = connectionsFixture(false,{
-    savedSqlite:{DatabasePath:'',BusyTimeout:0},missingDatabase:'',createFromBlank:true,timeoutRequiresSingleSession:true,
+    savedSqlite:{DatabasePath:missingDatabase,BusyTimeout:27},missingDatabase,timeoutRequiresSingleSession:true,
+  });
+  const settings = {clear_pool:true,single_session:true,timeout:31,
+    ...(database !== undefined && {database})};
+  const result = await fixture.runtime.runStudioOp(findStudioOp('dock_connection_sqlite'),{
+    document_id:'doc-1',workflow_id:'wf-1',operation_id,
+    action:'update',label:missingDatabase,settings,accept_empty,
+  });
+  if (database === undefined) {
+    assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result.error));
+    assert.equal(result.error.code,'SQLITE_WIZARD_WARNING');
+    assert.deepEqual(result.output.diagnostic,{message:'Файл не найден',has_technical_details:true});
+    assert.equal(fixture.savedSteps.length,0);
+  } else {
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify({
+      error:result.error,status:result.status,saves:fixture.savedSteps.length,
+    }));
+    assert.equal(fixture.savedSteps.length,2);
+    assert.partialDeepStrictEqual(fixture.savedSteps[0],{
+      DatabasePath:database,SingleConnectionMode:false,ClearPoolOnDeactivate:true,BusyTimeout:27,
+    });
+    assert.partialDeepStrictEqual(result.output.settings,settings);
+    assert.equal(result.output.package_saved,false);
+  }
+  assert.equal(result.cleanup_complete,true);
+  assert.ok(!fixture.gestures.some(gesture=>['Save','Save As'].includes(gesture)));
+});
+
+for (const action of ['create','update']) test(`${action} saves the new address on the first pool step`, async () => {
+  const fixture = connectionsFixture(false,{
+    savedSqlite:{DatabasePath:'',BusyTimeout:0},missingDatabase:'',createFromBlank:action === 'create',
+    timeoutRequiresSingleSession:true,
   });
   const settings = {database:'/fixture/sample.sqlite',single_session:true,clear_pool:true,timeout:31};
   const result = await fixture.runtime.runStudioOp(findStudioOp('dock_connection_sqlite'),{
-    document_id:'doc-1',workflow_id:'wf-1',operation_id:'create-single-with-pool',action:'create',settings,
+    document_id:'doc-1',workflow_id:'wf-1',operation_id:`${action}-single-with-pool`,action,settings,
+    ...(action === 'update' && {label:'SQLite'}),
   });
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
   assert.equal(result.cleanup_complete,true);
   assert.partialDeepStrictEqual(result.output.settings,settings);
   assert.equal(fixture.savedSteps.length,2);
   assert.partialDeepStrictEqual(fixture.savedSteps[0],{
-    DatabasePath:'',SingleConnectionMode:false,ClearPoolOnDeactivate:true,BusyTimeout:0,
+    DatabasePath:settings.database,SingleConnectionMode:false,ClearPoolOnDeactivate:true,BusyTimeout:0,
+  });
+  assert.equal(result.output.package_saved,false);
+  assert.ok(!fixture.gestures.some(gesture=>['Save','Save As'].includes(gesture)));
+});
+
+test('update reports the second-step refusal after saving a repaired file path', async () => {
+  const missingDatabase = '/fixture/missing.db';
+  const database = '/fixture/existing.db';
+  const fixture = connectionsFixture(false,{
+    savedSqlite:{DatabasePath:missingDatabase,BusyTimeout:27},missingDatabase,failSecondSave:true,
+    timeoutRequiresSingleSession:true,
+  });
+  const result = await fixture.runtime.runStudioOp(findStudioOp('dock_connection_sqlite'),{
+    document_id:'doc-1',workflow_id:'wf-1',operation_id:'repair-path-partial-save',
+    action:'update',label:missingDatabase,settings:{database,single_session:true,clear_pool:true,timeout:31},
+  });
+  assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result.error));
+  assert.equal(result.error.code,'SQLITE_WIZARD_VALIDATION');
+  assert.equal(result.cleanup_complete,true);
+  assert.equal(fixture.savedSteps.length,1);
+  assert.partialDeepStrictEqual(fixture.savedSteps[0],{
+    DatabasePath:database,SingleConnectionMode:false,ClearPoolOnDeactivate:true,BusyTimeout:27,
   });
 });
 
