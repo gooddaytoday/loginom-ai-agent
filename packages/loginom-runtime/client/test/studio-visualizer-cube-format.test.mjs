@@ -98,6 +98,32 @@ test('format preview evaluates the supplied sample and cancels the draft without
   assert.equal(live.output.facts[0].custom_format, null);
 });
 
+for (const [name, factType] of [['Integer', 4], ['Float', 3]]) {
+  test('Russian native preview formats a fractional negative sample for ' + name, async () => {
+    const ui = activeCube({ factType, russianSample: true });
+    const result = await ui.run({ action: 'configure', apply: false, sample_value: -12.34,
+      targets: [{ ...amount, custom_format: mask }] });
+    assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+    assert.equal(result.output.applied, false);
+    assert.equal(result.output.facts[0].custom_format, mask);
+    assert.equal(result.output.facts[0].sample_result, '(12,3)n');
+    assert.equal(ui.applies(), 0);
+    const live = await ui.run({ action: 'read' });
+    assert.equal(live.status, 'SUCCEEDED', live.error?.message);
+    assert.equal(live.output.facts[0].custom_format, null);
+  });
+}
+
+test('date preview keeps the native Russian example and cancels the draft', async () => {
+  const ui = activeCube();
+  const result = await ui.run({ action: 'configure', apply: false, sample_value: '07.02.2025',
+    targets: [{ ...day, custom_format: 'DD MMMM YYYY' }] });
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.equal(result.output.dimensions.find(row => row.name === 'Day').sample_result, '07 февраля 2025');
+  assert.equal(result.output.applied, false);
+  assert.equal(ui.applies(), 0);
+});
+
 test('applied format returns the result for the supplied sample', async () => {
   const ui = activeCube();
   const result = await ui.run({ action: 'configure', sample_value: '0',
@@ -344,7 +370,7 @@ function activeCube({
   wrongColour = false, singleFact = false, rejectMaskOnServer = false, emptyDimensionMask = false,
   exponentialFact = false, periodFormat = {}, sparseFactRows = false, initialMaskMs = 0, paused = false,
   scroll = null, regionMask = false, dateGridMask = false, delayDatePresetsOnReopen = false,
-  renumberFactsOnReopen = false,
+  renumberFactsOnReopen = false, factType = 4, russianSample = false,
 } = {}) {
   const fixture = createStudioFixture();
   const { controller, document, globals, workflow, workspaceContext, prepReceipt, addElement } = fixture;
@@ -392,7 +418,7 @@ function activeCube({
     align: 1, negative_red: true, custom_format: '', use_custom_format: false,
   };
   const facts = (singleFact ? [0] : [0, 1]).map(display => ({
-    ...defaultSettings, name: 'Amount', display, type: 4,
+    ...defaultSettings, name: 'Amount', display, type: factType,
     ...(display === 0 && exponentialFact && { exponential: true, thousands_separator: false }),
   }));
   const dimensions = [['Period', 4, 1], ['Region', 5, 1], ['Day', 2, 0], ['FilterOnly', 4, 2]]
@@ -484,9 +510,20 @@ function activeCube({
         setDisabledMask(dateGridEl, false);
       },
     };
+    const nativeSample = async (sample, mask, dataType) => {
+      if (rejectMaskOnServer && mask === invalidMask) throw new Error('Invalid float format');
+      if (russianSample && /^-12[.,]34$/.test(sample)) {
+        if (sample !== '-12,34' || dataType !== 3) throw new Error('Invalid sample for Studio locale and type');
+        return '(12,3)n';
+      }
+      if (sample === '07.02.2025' && mask === 'DD MMMM YYYY') return '07 февраля 2025';
+      return sample === '0' && mask ? '0,0p' : mask ? '-1234,6p' : '1 235';
+    };
     const editor = {
       Items: controls,
       FDateFormatStore: null,
+      GetSample: type => type === 2 ? '1234,5678' : '1234',
+      FFormatController: { TestDisplayFormat: nativeSample },
       ApplyChanges() {
         if (!selected) return;
         const row = draft[records.indexOf(selected)];
@@ -494,9 +531,8 @@ function activeCube({
         if (date) row.date_format = date.get();
       },
       async TestDisplayFormat(mask) {
-        if (rejectMaskOnServer && mask === invalidMask) throw new Error('Invalid float format');
-        const source = controls.edtSampleSource.getValue();
-        controls.edtSampleResult.setValue(source === '0' && mask ? '0,0p' : mask ? '-1234,6p' : '1 235');
+        const sample = controls.edtSampleSource.getValue();
+        controls.edtSampleResult.setValue(await nativeSample(sample, mask, selected?.data.DataType));
       },
     };
     return {

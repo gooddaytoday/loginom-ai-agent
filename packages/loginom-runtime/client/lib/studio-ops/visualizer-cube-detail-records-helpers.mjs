@@ -1,4 +1,14 @@
 // Functions below run inside the authenticated Studio document.
+export function cubeSelectionAddress(grid, selection) {
+  if (!Number.isSafeInteger(selection?.x) || selection.x < 0
+    || !Number.isSafeInteger(selection?.y) || selection.y < 0) return null;
+  // Studio stores the intersection and the displayed subfunction separately.
+  const { RowIdx, ColIdx } = typeof grid.GetSelectionPos === 'function'
+    ? grid.GetSelectionPos(selection) : { RowIdx: selection.y, ColIdx: selection.x };
+  return Number.isSafeInteger(RowIdx) && RowIdx >= 0 && Number.isSafeInteger(ColIdx) && ColIdx >= 0
+    ? { row_index: RowIdx, col_index: ColIdx } : null;
+}
+
 export function resolveDetailCell(grid, q, normalize, totals = {}) {
   const fromRow = grid.FromRow ?? 0, fromCol = grid.FromCol ?? 0;
   const cells = grid.FCellEls;
@@ -9,9 +19,12 @@ export function resolveDetailCell(grid, q, normalize, totals = {}) {
   const axis = (headers, wanted, from, visible, total = 0) => {
     const origin = total <= headers.length && headers.length >= from + visible ? 0 : from;
     return headers.flatMap((parts, index) => {
-      const names = parts.filter(part => part.Level >= 0 || !part.CaseNode && (part.Caption || part.Total));
-      return names.length === wanted.length && names.every((part, i) =>
-        part.Caption === wanted[i] || String(normalize(part.HeaderID) ?? '') === wanted[i]) ? [{ parts, index: index + origin }] : [];
+      const names = parts.filter(part => part.Level >= 0 || part.Caption || part.Total);
+      const matches = names => names.length === wanted.length && names.every((part, i) =>
+        part.Caption === wanted[i] || String(normalize(part.HeaderID) ?? '') === wanted[i]);
+      // Accept the complete layout path and the existing path that omits the leaf fact caption.
+      return matches(names) || matches(names.filter(part => part.Level >= 0 || !part.CaseNode))
+        ? [{ parts, index: index + origin }] : [];
     });
   };
   const rows = axis(grid.FRowHeadersRaw ?? [], path.row_path, fromRow, cells?.length ?? 0, totals.rows);

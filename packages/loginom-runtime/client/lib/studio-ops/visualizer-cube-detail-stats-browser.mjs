@@ -1,4 +1,4 @@
-export async function cubeDetailStatsSurface({ base, root, clear, isPauseMask, rt, task, step, arg }, resolveCell, normalize, readCount, reveal) {
+export async function cubeDetailStatsSurface({ base, root, clear, isPauseMask, rt, task, step, arg }, resolveCell, normalize, readCount, reveal, selectionAddress) {
   const { all, one, exact, inside, native, visible, hitPoint, text, classifyOverlays, readCompleteStoreRows } = rt;
   const q = task.parameters;
   const grid = base.FPivotGrid;
@@ -100,6 +100,7 @@ export async function cubeDetailStatsSurface({ base, root, clear, isPauseMask, r
 
   if (!detailingOpen || det.FDetailingType !== 2 || det.FCoordsDirty || det.FShowDirty || det.FDetailingTypeDirty
     || !manager || manager.FDisposed || manager.FState !== manager.FAppliedState || manager.FAppliedState?.Status !== 4
+    || (Number.isSafeInteger(det.FVersion) && manager.FAppliedState.Version !== det.FVersion)
     || st?.FStatus !== 4 || !root.contains(dom(st.FView)) || !toolbar) return null;
   const activeGrid = id => {
     const element = suffix(dom(st.FView), id);
@@ -150,9 +151,11 @@ export async function cubeDetailStatsSurface({ base, root, clear, isPauseMask, r
       const element = cellAt(arg);
       if (current.row_index !== arg.row_index || current.col_index !== arg.col_index
         || !element || !root.contains(element)) return null;
-      const coords = [det.FCoords, grid.FSelection].filter(Boolean);
-      if (coords.length) {
-        if (!coords.every(({ x, y }) => x === arg.col_index && y === arg.row_index)
+      const coords = det.FCoords, selection = grid.FSelection ?? coords;
+      if (selection) {
+        const address = selectionAddress(grid, selection);
+        if (address?.col_index !== arg.col_index || address?.row_index !== arg.row_index
+          || coords && (coords.x !== selection.x || coords.y !== selection.y)
           || (grid.FSelectedEl != null && grid.FSelectedEl !== element)) return null;
       } else {
         const selected = grid.FCurrentSelectedCell;

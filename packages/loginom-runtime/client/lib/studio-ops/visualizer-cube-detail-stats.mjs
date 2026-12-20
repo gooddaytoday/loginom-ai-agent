@@ -7,7 +7,7 @@ import {
 } from './visualizer-cube-common.mjs';
 import { normalizeCubeHeaderId, revealCubeCell } from './visualizer-cube-layout-helpers.mjs';
 import { cubeDetailStatsSurface } from './visualizer-cube-detail-stats-browser.mjs';
-import { resolveDetailCell as resolveCubeDetailCell } from './visualizer-cube-detail-records-helpers.mjs';
+import { cubeSelectionAddress, resolveDetailCell as resolveCubeDetailCell } from './visualizer-cube-detail-records-helpers.mjs';
 import { USER_PREVIEW_WIRE_BUDGET } from '../user-preview-budget.mjs';
 
 const key = 'visualizer.cube_detail_stats';
@@ -92,7 +92,7 @@ export function readCubeDetailRowCount(label, modelCount) {
 }
 
 const surface = `(rt,state) => (${createCubeSurface})(rt,state,ctx =>
-  (${cubeDetailStatsSurface})(ctx,${resolveCubeDetailCell},${normalizeCubeHeaderId},${readCubeDetailRowCount},${revealCubeCell}))`;
+  (${cubeDetailStatsSurface})(ctx,${resolveCubeDetailCell},${normalizeCubeHeaderId},${readCubeDetailRowCount},${revealCubeCell},${cubeSelectionAddress}))`;
 const extras = [surface, openCubeCard, selectCubeCard, makeStudioReceipt, boundCubeReceipt,
   trimDetailStats, USER_PREVIEW_WIRE_BUDGET];
 

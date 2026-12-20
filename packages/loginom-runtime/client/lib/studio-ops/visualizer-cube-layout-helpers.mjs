@@ -26,7 +26,7 @@ export async function revealCubeCell(grid, root, address, totals, windowReady, c
   const commands = [
     [['ScrollToCell', col, row]],
     [['ScrollToRow', row], ['ScrollToCol', col]],
-    [['SetScrollPos', col, row]],
+    [['ScrollToIdx', col, row]],
   ];
   for (const commandsForMethod of commands) {
     let moved = false;
@@ -43,12 +43,18 @@ export async function revealCubeCell(grid, root, address, totals, windowReady, c
   }
 
   const cell = grid.FCellEls?.find(line => line?.some(el => root.contains(el)))?.find(el => root.contains(el));
-  const pane = [...root.querySelectorAll('[data-tid]')].find(el => el.getAttribute('data-tid').endsWith(';cmpPivotGrid'));
+  const panes = [...root.querySelectorAll('[data-tid]')].filter(el => el.getAttribute('data-tid').endsWith(';cmpPivotGrid'));
+  const pane = cell ? panes.find(el => el.contains(cell)) : panes.length === 1 ? panes[0] : null;
+  const ownedScroller = grid.Elements?.CellsScrollerEl;
+  const nativeScroller = ownedScroller && root.contains(ownedScroller) ? ownedScroller
+    : pane?.querySelectorAll('.bg-viewers-cube-pivot-cells-scroller')[0];
   const candidates = [];
   for (let el = cell?.parentElement ?? pane; el && el !== root; el = el.parentElement) candidates.push(el);
   if (!cell && pane) candidates.push(...pane.querySelectorAll('div'));
-  const scroller = (size, client, overflow) => candidates.find(el =>
-    el[size] > el[client] && /^(auto|scroll|overlay|hidden)$/.test(getComputedStyle(el)[overflow]));
+  const scroller = (size, client, overflow) => {
+    if (nativeScroller && nativeScroller[size] > nativeScroller[client]) return nativeScroller;
+    return candidates.find(el => el[size] > el[client] && /^(auto|scroll|overlay)$/.test(getComputedStyle(el)[overflow]));
+  };
   const vertical = scroller('scrollHeight', 'clientHeight', 'overflowY');
   const horizontal = scroller('scrollWidth', 'clientWidth', 'overflowX');
   const position = (target, origin, visible, total, maximum, previous) => {

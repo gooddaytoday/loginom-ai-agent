@@ -15,7 +15,7 @@ import { tableFilter } from './visualizer-table-helpers.mjs';
 import { editFormat, formatKeys } from './visualizer-table-layout-helpers.mjs';
 import { detailRecordsSurface } from './visualizer-cube-detail-records-browser.mjs';
 import { downloadDetailRecords } from './visualizer-cube-detail-records-export.mjs';
-import { resolveDetailCell, readDetailPage, editDetailSort, editDetailFormat } from './visualizer-cube-detail-records-helpers.mjs';
+import { cubeSelectionAddress, resolveDetailCell, readDetailPage, editDetailSort, editDetailFormat } from './visualizer-cube-detail-records-helpers.mjs';
 import { USER_PREVIEW_WIRE_BUDGET } from '../user-preview-budget.mjs';
 const key = 'visualizer.cube.detail_records';
 const uncertain = 'CUBE_DETAIL_RECORDS_UNCONFIRMED';
@@ -101,7 +101,7 @@ const output = studioObjectSchema({
 }, [...Object.keys(identity), 'action', 'port_guid', 'cell', 'enabled', 'mode', 'returned_to_scenario', 'package_saved']);
 const surface = `(rt,state) => (${createCubeSurface})(rt,state,ctx =>
   (${detailRecordsSurface})(ctx,${resolveDetailCell},${normalizeCubeHeaderId},${readDetailPage},
-    ${editDetailSort},${editDetailFormat},(${tableFilter})().search,${editFormat},${JSON.stringify(formatKeys)},${revealCubeCell}))`;
+    ${editDetailSort},${editDetailFormat},(${tableFilter})().search,${editFormat},${JSON.stringify(formatKeys)},${revealCubeCell},${cubeSelectionAddress}))`;
 const extras = [surface, openCubeCard, selectCubeCard, makeStudioReceipt, boundCubeReceipt, trimReceipt,
   downloadDetailRecords, downloadCubeExport, cubeExportMaxSize, USER_PREVIEW_WIRE_BUDGET, refusals];
 function normalize(request) {

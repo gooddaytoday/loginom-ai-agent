@@ -418,7 +418,7 @@ test('Dock reports the full matrix dimensions when Studio loads only the first c
   assert.equal(matrix.cells_truncated, true);
 });
 
-for (const mode of ['native', 'DOM']) {
+for (const mode of ['ScrollToCell', 'ScrollToIdx', 'DOM']) {
   test(`Dock waits for an off-screen matrix window after ${mode} pivot scrolling`, async () => {
     const ui = await activeCube();
     ui.dataSource.RowHeaderStore = { ItemsCount: 40 };
@@ -434,7 +434,7 @@ for (const mode of ['native', 'DOM']) {
         FCellEls: [[{ textContent: '125 ₽' }]],
       }));
     };
-    if (mode === 'native') ui.grid.ScrollToCell = scroll;
+    if (mode !== 'DOM') ui.grid[mode] = scroll;
     else {
       const pane = ui.addPivotScroller();
       pane.dispatchEvent = event => {
@@ -453,6 +453,38 @@ for (const mode of ['native', 'DOM']) {
     assert.equal(result.output.matrix.cells[0][0].numeric_value, 125);
   });
 }
+
+test('Dock reads R141–R150 through the Studio pivot scroller', async () => {
+  const ui = await activeCube();
+  ui.dataSource.RowHeaderStore = { ItemsCount: 161 };
+  ui.dataSource.ColHeaderStore = { ItemsCount: 1 };
+  const { scroller, inner, makeCell } = ui.addVirtualPivot();
+  const render = from => {
+    const rows = Array.from({ length: 28 }, (_, i) => from + i + 1);
+    ui.grid.FRowHeadersRaw = rows.map(row => [{ Caption: 'R' + row }]);
+    ui.grid.FCellRawData = rows.map(row => [String(row * 10)]);
+    ui.grid.FCellEls = rows.map(row => [makeCell((row * 10).toLocaleString('ru-RU'))]);
+  };
+  Object.assign(ui.grid, { FromRow: 0, FromCol: 0, FColHeadersRaw: [[{ Caption: 'Amount' }]], SetScrollPos() {} });
+  render(0);
+  scroller.dispatchEvent = event => {
+    assert.equal(event.type, 'scroll');
+    ui.grid.FromRow = Math.round(scroller.scrollTop * 133 / 3479);
+    ui.onScrollTick(() => render(ui.grid.FromRow));
+  };
+  const result = await ui.run({ action: 'read', row_offset: 140, max_rows: 10, max_cols: 1 });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  const { matrix } = result.output;
+  assert.deepEqual(matrix.rows.map(row => row.parts[0]?.caption),
+    Array.from({ length: 10 }, (_, i) => 'R' + (141 + i)));
+  for (const [i, [cell]] of matrix.cells.entries()) {
+    const value = (141 + i) * 10;
+    assert.equal(cell.value_kind, 'number');
+    assert.equal(cell.raw, String(value));
+    assert.equal(cell.text, value.toLocaleString('ru-RU'));
+  }
+  assert.equal(inner.scrollTop, 0);
+});
 
 test('Dock reads the scrolled matrix window at absolute row and column coordinates', async () => {
   const ui = await activeCube();
@@ -1287,6 +1319,16 @@ async function activeCube(extraFields = [], expandedRowHeaders, refreshPivot) {
       pane.style.overflow = 'auto';
       return Object.assign(pane, { scrollTop: 0, scrollLeft: 0,
         clientHeight: 10, scrollHeight: 400, clientWidth: 10, scrollWidth: 300 });
+    },
+    addVirtualPivot: () => {
+      const pane = addElement(cube, 'div', { tid: cubeTid + ';cmpPivotGrid' });
+      const scroller = addElement(pane, 'div', { className: 'bg-viewers-cube-pivot-cells-scroller' });
+      const inner = addElement(pane, 'div', { className: 'bg-viewers-cube-pivot-cells' });
+      scroller.style.overflow = 'auto';
+      inner.style.overflow = 'hidden';
+      Object.assign(scroller, { scrollTop: 0, clientHeight: 700, scrollHeight: 4179 });
+      Object.assign(inner, { scrollTop: 0, clientHeight: 700, scrollHeight: 722, dispatchEvent() {} });
+      return { scroller, inner, makeCell: text => addElement(inner, 'td', { text }) };
     },
     addGhostChip: () => addElement(cube, 'div', { tid: cubeTid + ';tlbColDimReciever;Ghost;btnCaption' }),
     accepted: () => confirmations, now: () => time,

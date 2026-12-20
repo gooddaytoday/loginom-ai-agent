@@ -195,20 +195,33 @@ export async function cubeFormatSurface({ base, root, clear, isPauseMask, rt, ta
   async function sample(sampleValue) {
     if ((!numeric && !date) || raw.isValid?.() === false) return null;
     const source = items.edtSampleSource;
-    if (sampleValue !== undefined) {
-      const requested = String(sampleValue);
-      if (disabled(source)) return null;
-      source.setValue(requested);
-      if (value(source) !== requested || source.isValid?.() === false) return null;
-    }
-    if (!value(source)) return null;
-    // The sample field's change callback is async. Await a preview of this exact mask.
+    const requested = sampleValue === undefined ? null : String(sampleValue);
+    if (requested !== null && disabled(source)) return null;
+    const mask = value(raw) ?? '';
+    let result;
     try {
-      await editor.TestDisplayFormat(value(raw) ?? '');
+      if (numeric && task.parameters.apply === false && requested !== null
+        && /^[+-]?(?:\d*[.,]\d+(?:e[+-]?\d+)?|\d+e[+-]?\d+)$/i.test(requested)) {
+        // Use the editor's native formatter with the Studio locale and a fractional sample type.
+        // OnSampleChange would send the target's Integer type and reject the fraction.
+        const decimal = editor.GetSample?.(2)?.match(/([.,])\d+(?:e[+-]?\d+)?$/i)?.[1]
+          ?? globalThis.Ext?.util?.Format?.decimalSeparator;
+        const localized = decimal === ',' ? requested.replace('.', ',')
+          : decimal === '.' ? requested.replace(',', '.') : requested;
+        result = await editor.FFormatController.TestDisplayFormat(localized, mask, type.dtFloat);
+      } else {
+        if (requested !== null) {
+          source.setValue(requested);
+          if (value(source) !== requested || source.isValid?.() === false) return null;
+        }
+        if (!value(source)) return null;
+        // The sample field's change callback is async. Await a preview of this exact mask.
+        await editor.TestDisplayFormat(mask);
+        result = value(items.edtSampleResult);
+      }
     } catch {
       return null;
     }
-    const result = value(items.edtSampleResult);
     return !masked() && result != null && result !== '' ? String(result) : null;
   }
 
