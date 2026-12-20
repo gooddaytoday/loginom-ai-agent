@@ -10,17 +10,22 @@ import {chartManageSurface} from './visualizer-chart-manage-browser.mjs';
 import {reportSurface, runChartReport} from './visualizer-chart-reports.mjs';
 import {cubeManageSteps, runCubeManage} from './visualizer-cube-manage-browser.mjs';
 import {cubeReportSteps, runCubeReport} from './visualizer-cube-reports.mjs';
+import {CUBE_LAYOUT_TOOL, visualizerCubeLayoutOp} from './visualizer-cube-layout.mjs';
+import {cubeLayoutSurface} from './visualizer-cube-layout-browser.mjs';
+import {normalizeCubeHeaderId, readCubeMatrix, trimCubeMatrix} from './visualizer-cube-layout-helpers.mjs';
+import {boundCubeReceipt} from './visualizer-cube-common.mjs';
+import {USER_PREVIEW_WIRE_BUDGET} from '../user-preview-budget.mjs';
 
 const actionKey='visualizer.cube.manage', uncertain='CUBE_MANAGE_UNCONFIRMED';
 const actions=[
   'export','cards_list','card_rename','card_clone','card_copy','card_cut','card_paste',
-  'card_delete','card_delete_all','report_add','report_show','report_rename','report_delete','report_reload',
+  'card_delete','card_delete_all','report_add','report_show','report_open','report_rename','report_delete','report_reload',
 ];
 const {operation_id,document_id,workflow_id,node_id,output_port,view_guid}=visualizerCardOp.tool.inputSchema.properties;
 const identity={document_id,workflow_id,node_id,output_port};
 const shape=studioObjectSchema;
 const str={type:'string'}, bool={type:'boolean'}, count={type:'integer',minimum:0};
-const list=(items,maxItems)=>({type:'array',items,maxItems});
+const list=(items,maxItems)=>({type:'array',items,...(maxItems === undefined ? {} : {maxItems})});
 const guids=list(view_guid,40);
 const groupPath=list({type:'string',minLength:1,maxLength:120},12);
 const cardFields={view_guid,name:str,kind:str};
@@ -32,6 +37,8 @@ const reports={
   ...placement,reports:list(report,40),reports_total:count,reports_truncated:bool,
 };
 const format={enum:cubeExportFormats};
+const {max_rows,max_cols}=CUBE_LAYOUT_TOOL.inputSchema.properties;
+const {matrix}=visualizerCubeLayoutOp.action.output_schema.properties;
 const required={...identity,action:{enum:actions},package_saved:{const:false},returned_to_scenario:bool};
 const payloads={
   export:{view_guid,export:shape({format,file_name:str,relative_path:str,size_bytes:{...count,minimum:1,maximum:cubeExportMaxSize},repeat_headers:bool,
@@ -41,7 +48,9 @@ const payloads={
   card_paste:{target_node_id:node_id,target_output_port:output_port,pasted_view_guids:guids},
   card_delete:{deleted_view_guids:guids},card_delete_all:{deleted_total:count},
   report_add:{view_guid,...placement,already_in_group:bool},
-  report_show:{view_guid,...reports},report_rename:{view_guid,...placement,name:str},
+  report_show:{view_guid,...reports},
+  report_open:{view_guid,...placement,axes:shape({rows:list(str),columns:list(str),filters:list(str)}),matrix},
+  report_rename:{view_guid,...placement,name:str},
   report_delete:{view_guid,...placement,source_card_retained:{const:true}},
   report_reload:{view_guid,...placement,reloaded:{const:true}},
 };
@@ -62,13 +71,16 @@ const codes = [
   'CUBE_EXPORT_FAILED', 'CUBE_EXPORT_INTERRUPTED', 'CUBE_EXPORT_INVALID_SIGNATURE',
   'CUBE_EXPORT_FILE_NAME_INVALID', 'CUBE_EXPORT_FORMAT_INVALID', 'CUBE_EXPORT_DIRECTORY_INVALID',
   'CUBE_REPORT_GROUP_INVALID', 'CUBE_REPORT_GROUP_NOT_FOUND', 'CUBE_REPORT_GROUP_CONFLICT',
-  'CUBE_REPORT_NOT_FOUND', uncertain,
+  'CUBE_REPORT_NOT_FOUND', 'CUBE_REPORT_SHARED_AXES', uncertain,
 ];
 
 const inputSchema = shape({
   operation_id, ...identity, action:{enum:actions}, view_guid, view_guids:{...guids,minItems:1},
   name:{type:'string',minLength:1,maxLength:200}, format, file_name:{type:'string',pattern:cubeExportFilePattern},
   target_node_id:node_id, target_output_port:output_port,
+  transpose:{...bool,default:false,description:'Swap the shared axes of the report and its source Cube.'},
+  preserve_source_axes:{...bool,description:'Set true if the source Cube axes must stay unchanged. Refuses transpose before any browser action.'},
+  max_rows, max_cols,
   group_path:groupPath, create_groups:{...bool,default:true}, return_to_scenario:{...bool,default:true},
 }, ['operation_id', ...Object.keys(identity), 'action']);
 
@@ -81,11 +93,15 @@ export const visualizerCubeManageOp={
       'Use view_guid or the only Cube. Copy/cut/delete allow view_guids (1–40).',
       'card_paste(target_node_id,target_output_port).',
       'report_add, report_show, report_rename(name), report_delete, report_reload (group_path, up to 12 names).',
+      'report_open opens the placed Cube report (group_path), returning axes and a bounded matrix (max_rows, max_cols).',
+      'Before calling report_open with transpose: true, tell the user that Studio swaps the axes of both the report and its source Cube with the same view_guid.',
+      'After the warning, proceed with an explicitly requested transpose.',
+      'If the user asks to keep the source axes unchanged, refuse to transpose. preserve_source_axes: true rejects transpose: true with CUBE_REPORT_SHARED_AXES.',
       'create_groups and return_to_scenario default true. No Save.',
       'export(format=xlsx/html,file_name,25 MiB,artifacts/cube-exports).',
       codes.join(', '),
     ].join(' '),
-    inputSchema:{...inputSchema,description:'Refusals: '+codes.join(', ')},
+    inputSchema:{...inputSchema,description:'transpose, preserve_source_axes, max_rows and max_cols apply to report_open. Refusals: '+codes.join(', ')},
     annotations:{readOnlyHint:false,destructiveHint:true,idempotentHint:false,openWorldHint:false},
   },
   action:{action_key:actionKey,revision:'1',capability:actionKey,timeout_ms:75_000,
@@ -101,6 +117,8 @@ export const visualizerCubeManageOp={
       name:action.endsWith('_rename'),format:action==='export',file_name:action==='export',
       target_node_id:action==='card_paste',target_output_port:action==='card_paste',
       group_path:action.startsWith('report_'),create_groups:action==='report_add',
+      transpose:action==='report_open',preserve_source_axes:action==='report_open',
+      max_rows:action==='report_open',max_cols:action==='report_open',
       view_guids:multi,view_guid:!['cards_list','card_paste','card_delete_all'].includes(action),
     };
     for (const [field,applies] of Object.entries(allowed))
@@ -116,6 +134,13 @@ export const visualizerCubeManageOp={
     if (action==='report_add') {
       normalized.create_groups??=true;
       normalized.group_path??=[];
+    }
+    if (action==='report_open') {
+      if (request.transpose && request.preserve_source_axes)
+        throw Error('CUBE_REPORT_SHARED_AXES: Transposing the report also changes the source Cube axes.');
+      normalized.transpose??=false;
+      normalized.max_rows??=max_rows.default;
+      normalized.max_cols??=max_cols.default;
     }
     if (action==='card_paste') {
       normalized.target_node_id??=request.node_id;
@@ -135,7 +160,8 @@ export const visualizerCubeManageOp={
     return prepared;
   },
   browserCode:task=>makeStudioBrowserCode(runCubeManage,task,chartManageSurface,cubeManageSteps,
-    reportSurface,cubeReportSteps,runChartReport,runCubeReport,downloadCubeExport,makeStudioReceipt),
+    reportSurface,cubeReportSteps,runChartReport,runCubeReport,downloadCubeExport,makeStudioReceipt,
+    cubeLayoutSurface,readCubeMatrix,normalizeCubeHeaderId,boundCubeReceipt,trimCubeMatrix,USER_PREVIEW_WIRE_BUDGET),
   beforeExecute:beforeCubeExport,
   finalize:finalizeCubeExport,
   cleanup:cleanupCubeExport,

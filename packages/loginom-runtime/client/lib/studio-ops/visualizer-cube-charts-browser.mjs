@@ -176,7 +176,21 @@ export async function cubeChartsSurface({ base, root, clear, isPauseMask, rt, ta
     const matches = charts.filter(chart => q.chart_index !== undefined ? chart.index === q.chart_index
       : q.chart_title !== undefined ? chart.title === q.chart_title : true);
     if (!matches.length) return refusal('NOT_FOUND');
-    if (matches.length !== 1) return refusal('REQUIRED');
+    const highlight = q.interaction === 'highlight_cell';
+    if (matches.length !== 1 && (explicit || !highlight)) return refusal('REQUIRED');
+    if (highlight) {
+      const targets = matches.filter(chart => chart.expanded && chart.verification.panelExpanded);
+      if (base.FCachedCubeView?.FSuspendUpdate || !targets.length) return refusal('UNAVAILABLE');
+      if (!pivotPoint()) return refusal('POINT_NOT_FOUND');
+      const points = await Promise.all(targets.map(({ index }) => mapCell(entries[index])));
+      if (!points.some(Boolean)) return refusal('POINT_NOT_FOUND');
+      const observedTargets = targets.map(({ index, title }, i) => {
+        const point = points[i];
+        return { index, title, point, before: highlightState(entries[index], point) };
+      });
+      admission().cubeChartAdmission = { id: task.operationId, controller, entries, targets: observedTargets };
+      return { before, index: matches.length === 1 ? matches[0].index : undefined };
+    }
     const chart = matches[0];
     const entry = entries[chart.index];
     const suspended = base.FCachedCubeView?.FSuspendUpdate;
@@ -196,10 +210,6 @@ export async function cubeChartsSurface({ base, root, clear, isPauseMask, rt, ta
       const [a, b] = chart.axis_ranges[axis], [min, max] = q.axis_ranges[axis];
       return Math.abs((b - a) - (max - min)) > 1e-8 * Math.max(1, b - a);
     })) return refusal('AXIS_INVALID');
-    if (q.interaction === 'highlight_cell' &&
-      (!pivotPoint() || !seriesPoint(await fromPivot(entry, q.row_index, q.col_index)))) {
-      return refusal('POINT_NOT_FOUND');
-    }
     if (q.point_index !== undefined && !pointFor(entry)) return refusal('POINT_NOT_FOUND');
     if (q.interaction === 'select_point') {
       const cell = pivotCell(await toPivot(entry, q.series_index, q.point_index));
@@ -239,18 +249,18 @@ export async function cubeChartsSurface({ base, root, clear, isPauseMask, rt, ta
     const yes = rt.inside(dialog, 'msgbox;tlb;yes');
     return rt.text(yes) === 'Удалить' ? rt.hitPoint(yes) : null;
   }
-  if (['apply', 'point', 'legend_point', 'legend_changed'].includes(step)) {
-    const original = admission().cubeChartAdmission;
+  const needsAdmission = ['apply', 'point', 'legend_point', 'legend_changed'].includes(step) ||
+    step === 'selection' && q.interaction === 'highlight_cell';
+  const original = needsAdmission ? admission().cubeChartAdmission : null;
+  if (needsAdmission) {
     if (original?.id !== task.operationId || original.controller !== controller ||
       entries.length !== original.entries.length || entries.some((item, i) => original.entries[i] !== item)) return null;
   }
   if (step === 'tooltip_cleared' && entry && ready()) return !tooltip(entry).tooltip_visible;
-  if (step === 'selection' && entry && ready()) {
+  if (step === 'selection' && (entry || original?.targets) && ready()) {
     const grid = base.FPivotGrid;
-    const plot_point = q.interaction === 'select_point' ? { series_index: q.series_index, point_index: q.point_index }
-      : seriesPoint(await fromPivot(entry, q.row_index, q.col_index));
-    if (!plot_point) return null;
-    const pivot_cell = q.interaction === 'highlight_cell' ? { row_index: q.row_index, col_index: q.col_index }
+    const highlight = q.interaction === 'highlight_cell';
+    const pivot_cell = highlight ? { row_index: q.row_index, col_index: q.col_index }
       : pivotCell(await toPivot(entry, q.series_index, q.point_index));
     const cell = pivot_cell && pivotElement(pivot_cell.row_index, pivot_cell.col_index);
     if (!cell) return null;
@@ -260,7 +270,26 @@ export async function cubeChartsSurface({ base, root, clear, isPauseMask, rt, ta
       cell.getAttribute?.('aria-selected') === 'true' ||
       grid.FCurrentSelectedCell?.[0] === pivot_cell.row_index && grid.FCurrentSelectedCell?.[1] === pivot_cell.col_index;
     if (!selected) return null;
-    return { pivot_cell, plot_point };
+    if (!highlight) return { pivot_cell, plot_point: { series_index: q.series_index, point_index: q.point_index } };
+    const mapped = original.targets.map(({ index, title, point, before }) => {
+      const { trace, selectedPoint, marker, restarted } = highlightState(entries[index], point);
+      if (!trace && before.trace) return null;
+      const skipped_hidden = Boolean(trace && [false, 'legendonly'].includes(trace.visible));
+      const value = trace?.y?.[point?.point_index];
+      const displayable = !skipped_hidden && value != null && !Number.isNaN(value);
+      const markerDrawn = marker && (marker !== before.marker || restarted !== before.restarted);
+      const highlighted = displayable && Boolean(markerDrawn || selectedPoint && !before.selectedPoint);
+      if (displayable && !highlighted || !displayable && marker) return null;
+      return { point, chart: {
+        chart_index: index, title, highlighted, skipped_hidden, plot_point: highlighted ? point : null,
+      } };
+    });
+    if (!mapped.every(Boolean)) return null;
+    const point = mapped.find(({ chart }) => chart.highlighted)?.point ?? mapped.find(({ point }) => point)?.point;
+    return {
+      pivot_cell, highlighted_charts: mapped.map(({ chart }) => chart),
+      ...(point ? { plot_point: point } : {}),
+    };
   }
   if (step === 'hover' && entry && ready()) {
     const mode = await read(entry.Chart, 'TooltipMode');
@@ -277,9 +306,9 @@ export async function cubeChartsSurface({ base, root, clear, isPauseMask, rt, ta
     const trace = plotFor(entry)?._fullData?.[arg.series];
     return Boolean(trace && ![false, 'legendonly'].includes(trace.visible) !== arg.before);
   }
-  if (step === 'point' && entry && ready()) {
+  if (step === 'point' && ready()) {
     if (q.interaction === 'highlight_cell') return pivotPoint();
-    return pointFor(entry);
+    return entry && pointFor(entry);
   }
   if (step === 'leave_point' && ready()) return rt.hitPoint(dom(base.Items?.btnChartToggle));
   // The caller retries null only while this step has made no writes.
@@ -578,14 +607,29 @@ export async function cubeChartsSurface({ base, root, clear, isPauseMask, rt, ta
     const store = entry.Panel?.FStore;
     if (typeof store?.FromPivotIndexes === 'function') return store.FromPivotIndexes(col, row);
     const series = { $: -1 }, point = { $: -1 };
-    const result = await entry.Chart.FromPivotIndexes(col, row, series, point);
+    const result = await entry.Chart.FromPivotIndexes?.(col, row, series, point);
     return result ?? { SerieIndex: series.$, DotIndex: point.$ };
   }
 
-  function seriesPoint(value) {
+  async function mapCell(entry) {
+    const value = await fromPivot(entry, q.row_index, q.col_index);
     const series_index = value?.SerieIndex ?? value?.SeriesIndex ?? value?.[0];
     const point_index = value?.DotIndex ?? value?.PointIndex ?? value?.[1];
     return [series_index, point_index].every(n => Number.isInteger(n) && n >= 0) ? { series_index, point_index } : null;
+  }
+
+  function highlightState(entry, point) {
+    const panel = panelRoot(entry);
+    const plot = point && plotFor(entry);
+    const trace = plot?._fullData?.[point.series_index];
+    const marker = panel && rt.one(rt.all('.bg-viewers-cube-chart-highlighter', panel), 'Cube chart highlighter');
+    return {
+      trace,
+      selectedPoint: trace?.selectedpoints?.includes(point.point_index) === true,
+      marker,
+      // Studio flips this class to replay the animation even when highlighting the same point.
+      restarted: marker?.classList.contains('bg-viewers-cube-chart-highlighter-restart'),
+    };
   }
 
   function pivotCell(value) {

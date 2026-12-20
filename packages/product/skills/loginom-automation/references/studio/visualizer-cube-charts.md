@@ -22,7 +22,7 @@ For `configure`, set `chart_type: lines/area/spline/columns/area_spline/scatter`
 For `interact`:
 
 - `hover_tooltip` and `select_point` take `series_index` and `point_index` from the current chart. Bring the point into the visible plot area first. Hover reports the Studio tooltip text and its position inside the viewport, or `tooltip_visible: false` in `none` mode.
-- `highlight_cell` takes `row_index` and `col_index` from the current Cube grid. Select and highlight receipts identify the corresponding chart point and Cube cell. Either command returns `CUBE_CHART_POINT_NOT_FOUND` before selection when the corresponding point or cell in the current grid window is missing. All indices are zero-based.
+- `highlight_cell` Alt-clicks `row_index`, `col_index` in the current grid. Omit the selector for all expanded charts, or select one. Each `highlighted_charts` entry includes `chart_index`, `title`, `highlighted`, `skipped_hidden` and `plot_point` (null when skipped or unmapped). `pivot_cell` and the top-level `plot_point` identify the selection using the first highlighted point or the first mapped point if all were skipped. A missing cell or no mapped chart returns `CUBE_CHART_POINT_NOT_FOUND` before selection. Indices are zero-based.
 - `zoom_box` and `pan_drag` take the requested resulting `axis_ranges: { x: [min,max], y: [min,max] }` in axis coordinates. `zoom_in`, `zoom_out`, `reset_y` and `reset_zoom` take no extra parameters. Interactions return observed ranges.
 
 Image exports go to `artifacts/cube-charts/`. Check the returned relative path, byte count, SHA-256, `signature_verified` and `temp_cleaned`. The client validates the actual download and uses a new filename if one already exists.

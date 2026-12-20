@@ -24,6 +24,8 @@ Use the source Cube's `view_guid` and optional `group_path`, an ordered array of
 
 - `report_add` adds the source to the given group. It defaults to the root and `create_groups: true`. Set `create_groups: false` to require existing groups. Check `already_in_group` on repeat placement.
 - `report_show` finds the source's placement and lists that Cube report. With no `group_path`, Studio's first available placement is used.
+- `report_open` opens that placement and returns `axes` (ordered technical names in `rows`, `columns`, `filters`) and a `matrix` from the report. Use `max_rows` (default 20, limit 50) and `max_cols` (default 10, limit 20). Check the matrix truncation flags. Use `return_to_scenario: false` to leave the report open. Reading leaves the axes unchanged.
+- Before calling `report_open` with `transpose: true`, tell the user that Studio 7.4.2 swaps rows and columns in both the report and its source Cube with the same `view_guid`. After the warning, proceed with an explicitly requested transpose. If the user requires the source axes to stay unchanged, decline to transpose. The tool rejects `transpose: true` with `preserve_source_axes: true` before any browser action.
 - `report_rename` takes `name` (1–200 characters) and verifies the new name on the source card.
 - `report_reload` rereads report data and confirms it is ready. If Studio disables the command, it closes the menu and returns `VISUALIZER_PREFLIGHT`.
 - `report_delete` removes the placement and verifies `source_card_retained: true` on the source visualizer form.
@@ -57,4 +59,5 @@ Check `export.relative_path` under `artifacts/cube-exports/`, `file_name`, `size
 | `CUBE_REPORT_GROUP_NOT_FOUND` | A required group does not exist. |
 | `CUBE_REPORT_GROUP_CONFLICT` | Studio refused to create a conflicting group. |
 | `CUBE_REPORT_NOT_FOUND` | No placement matches the source Cube and requested group. |
+| `CUBE_REPORT_SHARED_AXES` | Transposing the report conflicts with preserving the source Cube axes. |
 | `CUBE_MANAGE_UNCONFIRMED` | Inspect the original operation before retrying. |
