@@ -23,7 +23,8 @@ const id = n => 'd0000000-0000-4000-8000-' + String(n).padStart(12, '0');
 const provider = 'ClickHouse', icon = 'bg-vendor-icon-clickhouseconnection';
 
 function workbenchFixture({ readOnly = false, initial = [], filters = {}, remoteFilter = false, propertyRows, restoreFilterFails = false, nativeRename = false,
-  restoreFiltersOnEntry = false, asyncInspector = false, inspectorOpen = false, ignoreSort = false, collapsedRender = 'placeholder' } = {}) {
+  restoreFiltersOnEntry = false, asyncInspector = false, inspectorOpen = false, ignoreSort = false, collapsedRender = 'placeholder',
+  batchedFilters = false } = {}) {
   const f = createStudioFixture({ readOnly });
   const { document, globals, pkg, workflow, controller, components } = f;
   const model = controller.FController;
@@ -91,12 +92,23 @@ function workbenchFixture({ readOnly = false, initial = [], filters = {}, remote
   };
   initial.forEach(addCard);
   const source = { getRange: () => storeRecords.slice(), getCount: () => storeRecords.length };
+  let filterDisabled = false, updatingFilters = false;
   const nativeFilter = {
-    getDisabled: () => exposureDisabled,
+    getDisabled: () => filterDisabled,
     setDisabled(disabled) {
       if (!disabled && restoreFilterFails === 'throw') throw Error('Filter restore failed');
       if (!disabled && restoreFilterFails) return;
-      exposureDisabled = disabled;
+      filterDisabled = disabled;
+      if (!batchedFilters) exposureDisabled = disabled;
+    },
+  };
+  const filterCollection = {
+    get items() { return Object.values(filters).some(setting => setting.enabled) ? [nativeFilter] : []; },
+    beginUpdate() { updatingFilters = true; },
+    endUpdate() {
+      assert.equal(updatingFilters, true);
+      updatingFilters = false;
+      exposureDisabled = filterDisabled;
     },
   };
   const store = {
@@ -106,7 +118,7 @@ function workbenchFixture({ readOnly = false, initial = [], filters = {}, remote
     getRemoteFilter: () => remoteFilter,
     sort: (property, direction) => { if (!ignoreSort) sorter = { property, direction }; },
     getSorters: () => ({ items: sorter ? [{ getProperty: () => sorter.property, getDirection: () => sorter.direction }] : [] }),
-    getFilters: () => ({ items: Object.values(filters).some(setting => setting.enabled) ? [nativeFilter] : [] }),
+    getFilters: () => filterCollection,
     getGrouper: () => grouped && { getProperty: () => grouped },
     clearGrouping: () => store.group(null),
     getGroups: () => ({ items: [...new Set(getVisible().map(record => record.data[grouped]))].sort().map(key => ({
@@ -122,6 +134,7 @@ function workbenchFixture({ readOnly = false, initial = [], filters = {}, remote
         const header = control(listBackground, 'group-' + key, options.find(caption => fieldFor[caption] === grouped) + ': ' + key, () => {
           if (collapsed.has(key)) collapsed.delete(key);
           else collapsed.add(key);
+          header.className = collapsed.has(key) ? 'x-grid-group-hd x-grid-group-hd-collapsed' : 'x-grid-group-hd';
         });
         header.className = 'x-grid-group-hd';
         groupHeaders.set(key, header);
@@ -581,6 +594,27 @@ test('configures table ordering and reports a found card in a collapsed group', 
   assert.partialDeepStrictEqual(ungrouped.output, { view_mode: 'tiles', group_by: 'none', groups: [] });
 });
 
+for (const source of ['list feature', 'untyped render feature', 'header class']) {
+  test('confirms collapsed groups using the ' + source, async () => {
+    const f = workbenchFixture({ initial: [{ group: 'SQLite' }, { group: 'REST' }] });
+    const list = f.view.ListView;
+    const render = list.getView();
+    const feature = render.findFeature();
+    render.findFeature = () => null;
+    render.features = [source === 'untyped render feature' ? feature : {}];
+    list.getView = () => render;
+    if (source === 'list feature') {
+      list.groupingFeature = feature;
+      render.features = [{ isExpanded: () => true }];
+    }
+
+    const result = await f.run('configure_view', { view_mode: 'table', group_by: 'group', collapsed_groups: ['SQLite'] });
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.deepEqual(result.output.groups.map(group => [group.label, group.collapsed]), [['REST', false], ['SQLite', true]]);
+    assert.equal(result.output.visible_count, 1);
+  });
+}
+
 for (const collapsedRender of ['real-card', 'unknown', 'reversed']) {
   test('refuses to confirm collapsed groups when rendered rows are ' + collapsedRender, async () => {
     const f = workbenchFixture({ collapsedRender, initial: ['Gamma', 'Alpha', 'Beta'].map(title => ({ title, group: title })) });
@@ -645,15 +679,18 @@ test('redacts sensitive and unknown inspector numbers and rejects them at the re
   assert.ok(result.output.properties.every(row => row.value_redacted && !Object.hasOwn(row, 'value')));
 });
 
-test('restores a collapsed group before reapplying a filter that hides it', async () => {
-  const f = workbenchFixture({ initial: [{ title: 'Shown', group: 'Live' }, { title: 'Hidden', group: 'Archive' }] });
+test('exposes an inspector target behind a batched filter and restores its collapsed group before reapplying the filter', async () => {
+  const f = workbenchFixture({ batchedFilters: true,
+    initial: [{ title: 'Shown', group: 'Live' }, { title: 'Hidden', group: 'Archive' }] });
   const grouped = await f.run('configure_view', { group_by: 'group', collapsed_groups: ['Archive'] });
   assert.equal(grouped.status, 'SUCCEEDED');
   const filtered = await f.run('filter', { field: 'label', enabled: true, value: 'Shown' });
   assert.equal(filtered.status, 'SUCCEEDED');
+  assert.equal(filtered.output.visible_count, 1);
 
   const result = await f.run('inspect_properties', { connection_id: id(2) });
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.connection_id, id(2));
   assert.equal(f.inspector(), undefined);
   const restored = await f.run('inspect_workbench');
   assert.deepEqual(restored.output.filters, filtered.output.filters);
@@ -715,7 +752,8 @@ test('renames a blank card through a numbered message box without a root data-ti
 function scenarioFixture({ duplicate = false, derivedPosition, onePage = false, sourceId,
   foreignWizard = false, removeLinkOnReadback = false, derivedSource = id(1), wizardGroup = 'Текущий модуль',
   nodeMenuTid = 'mn', genericPorts = false, invalidPaletteGuid, confirmWizardClose = false,
-  referencePort = true, ordinaryReference = false, wrongWizardClass = false, changeRepairPort = false } = {}) {
+  referencePort = true, ordinaryReference = false, wrongWizardClass = false, changeRepairPort = false,
+  wizardDuplicate } = {}) {
   const f = workbenchFixture();
   const { model, workflow, globals, document, el, cmp, control, navigate } = f;
   const prefix = f.workspaceContext.studioWorkspace.metadata.workflowRef.prefix, body = document.body;
@@ -783,23 +821,38 @@ function scenarioFixture({ duplicate = false, derivedPosition, onePage = false, 
   const accordion = { collapsed: 'left', expand() { this.collapsed = false; }, collapse() { this.collapsed = 'left'; } };
   const section = { collapsed: true, expand() { this.collapsed = false; }, collapse() { this.collapsed = true; } };
 
+  let wizardPackageExpansions = 0;
   function treeAt(parent, tid, includeOther, contextMenu) {
     const panel = el(parent, tid, '', {});
     const render = { animate: true };
+    const hasPackage = !includeOther && Boolean(wizardDuplicate);
     const current = { data: { text: includeOther ? 'Текущий модуль' : wizardGroup },
+      expanded: hasPackage,
       expand() { treeAnimation.push(render.animate); this.expanded = true; },
       collapse() { treeAnimation.push(render.animate); this.expanded = false; },
       isExpanded() { return this.expanded ?? false; } };
-    const other = { data: { text: 'Другой модуль' } };
+    if (hasPackage) current.data.nodeType = 3;
+    const other = hasPackage ? {
+      data: { text: 'Package1', nodeType: 1 },
+      isExpanded: () => wizardPackageExpansions > 0,
+      isLoaded: () => wizardPackageExpansions > 0,
+      expand() { wizardPackageExpansions++; },
+    } : { data: { text: 'Другой модуль' } };
     const card = (parentNode, number) => ({ data: { Title: 'Demo connection', node: { Guid: id(number) },
       ConnectionPath: '', checked: false, leaf: true }, parentNode, isLeaf: () => true });
     const first = card(current, 1);
     const cards = duplicate || !includeOther ? [first, card(current, 2)] : [first];
+    if (hasPackage && wizardDuplicate === 'current module') cards.push(card(current, 2));
     if (includeOther && invalidPaletteGuid !== undefined) cards.push(card(current, invalidPaletteGuid));
-    const external = card(other, 3);
-    const root = { childNodes: includeOther ? [current, other] : [current] };
+    const external = card(other, hasPackage ? 2 : 3);
+    const root = { childNodes: includeOther || hasPackage ? [current, other] : [current] };
     current.cascadeBy = fn => [current, ...cards].forEach(fn);
-    root.cascadeBy = fn => [root, current, ...cards, ...(includeOther ? [other, external] : [])].forEach(fn);
+    root.cascadeBy = fn => {
+      fn(root);
+      current.cascadeBy(fn);
+      if (includeOther || hasPackage) fn(other);
+      if (includeOther || wizardPackageExpansions) fn(external);
+    };
     const rows = new Map(), records = new Map();
     for (const record of [...cards, external]) {
       const row = control(panel, tid + ';row-' + record.data.node.Guid, '', () => contextMenu(record));
@@ -872,7 +925,8 @@ function scenarioFixture({ duplicate = false, derivedPosition, onePage = false, 
     }, { disabled: confirmWizardClose });
     if (!foreignWizard) navigate(active, form);
   }
-  return { ...f, treeAnimation, currentClosed: () => accordion.collapsed === 'left' && section.collapsed, nodeCount: () => nodes.length };
+  return { ...f, treeAnimation, currentClosed: () => accordion.collapsed === 'left' && section.collapsed,
+    nodeCount: () => nodes.length, wizardPackageExpansions: () => wizardPackageExpansions };
 }
 
 test('targets the current module when adding a derived node and restores the palette', async () => {
@@ -916,6 +970,23 @@ test('repairs a broken reference in place and preserves its consumer', async () 
 
 test('repairs an existing reference in a single-page wizard', async () => {
   await assertReferenceRepair(scenarioFixture({ duplicate: true, onePage: true, sourceId: id(1) }));
+});
+
+test('repairs a reference without expanding the wizard package branch that duplicates the target', async () => {
+  const f = scenarioFixture({ duplicate: true, sourceId: id(1), wizardDuplicate: 'package', wizardGroup: 'Модуль сценария' });
+  await assertReferenceRepair(f);
+  assert.equal(f.wizardPackageExpansions(), 0);
+});
+
+test('refuses to repair when the wizard current module duplicates the target', async () => {
+  const f = scenarioFixture({ duplicate: true, sourceId: id(1), wizardDuplicate: 'current module' });
+  const result = await f.run('repair_reference', { node_id: id(50), target_connection_id: id(2) });
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.effect_possible, false);
+  assert.match(result.error.message, /stage=wizardTarget/);
+  assert.ok(!f.clicks.some(tid => /btnDone|btnNext|TreeCheckbox/.test(tid)));
+  assert.equal(f.wizardPackageExpansions(), 0);
+  assert.equal((await f.run('inspect_scenario_connections')).output.references[0].source_connection_id, id(1));
 });
 
 test('inventories native connection references with or without ports and excludes ordinary references', async () => {

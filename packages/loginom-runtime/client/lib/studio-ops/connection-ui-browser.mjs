@@ -430,8 +430,7 @@ export function bindConnectionUi(task, runtime, guid, sensitive, fields, safePro
     root.cascadeBy(record => { if (record !== root) rows.push(record); });
     return rows;
   };
-  const expandedTreeRows = (tree, remember) => {
-    const rows = treeRows(tree);
+  const expandedTreeRows = (tree, remember, rows = treeRows(tree)) => {
     if (!rows || rows.some(record => record.isLoading?.())) return null;
     const branches = rows.filter(record => !(record.isLeaf?.() ?? record.data.leaf === true));
     const collapsed = branches.filter(record => record.isExpanded?.() === false);
@@ -446,6 +445,21 @@ export function bindConnectionUi(task, runtime, guid, sensitive, fields, safePro
     }
     return tree.getStore().getProxy?.()?.type !== 'memory' && branches.some(record => record.isLoaded?.() === false)
       ? null : rows;
+  };
+  const wizardRows = tree => {
+    const store = tree.getStore?.(), root = store?.getRoot?.();
+    if (!root || store.isLoading?.() || !Array.isArray(root.childNodes) || root.isLoaded?.() === false) return null;
+    const branch = ui.one(root.childNodes.filter(({ data }) =>
+      data?.nodeType === 3 || (data && treeText(data) === 'Текущий модуль')), 'current module');
+    if (!branch) return expandedTreeRows(tree);
+    if (branch.isLoading?.()) return null;
+    if (branch.isExpanded?.() === false || branch.isLoaded?.() === false) {
+      withoutTreeAnimation(tree, () => branch.expand(false));
+      return null;
+    }
+    const rows = [];
+    branch.cascadeBy(record => { if (record !== branch) rows.push(record); });
+    return expandedTreeRows(tree, undefined, rows);
   };
   const catalog = view => {
     const rows = expandedTreeRows(catalogTree(view), catalogBranches);
@@ -498,8 +512,9 @@ export function bindConnectionUi(task, runtime, guid, sensitive, fields, safePro
     const grouped = store.getGrouper?.();
     if (list.isGrouping === false || !grouped) return [];
     const render = list.getView?.() ?? list;
-    const feature = render.findFeature?.('grouping') ?? render.getFeatures?.()?.find?.(feature => feature.ftype === 'grouping')
-      ?? render.features?.find?.(feature => feature.ftype === 'grouping');
+    const isGrouping = feature => feature.ftype === 'grouping' || typeof feature.isExpanded === 'function';
+    const feature = list.groupingFeature ?? render.findFeature?.('grouping')
+      ?? render.getFeatures?.()?.find?.(isGrouping) ?? render.features?.find?.(isGrouping);
     const headers = ui.all('.x-grid-group-hd', list.el?.dom ?? view.FView.el.dom);
     const groups = store.getGroups?.()?.items ?? [];
     if (!groups.length && store.getCount?.()) return null;
@@ -514,6 +529,7 @@ export function bindConnectionUi(task, runtime, guid, sensitive, fields, safePro
       const expanded = feature?.isExpanded?.(key);
       if (!Array.isArray(records) || (!header && typeof expanded !== 'boolean')) return null;
       const collapsed = typeof expanded === 'boolean' ? !expanded : header.getAttribute('aria-expanded') === 'false'
+        || header.classList?.contains?.('x-grid-group-hd-collapsed')
         || Boolean(header.closest('.x-grid-group-collapsed'));
       return { key, records, header, collapsed, feature };
     });
@@ -857,7 +873,7 @@ export function bindConnectionUi(task, runtime, guid, sensitive, fields, safePro
       const tree = pane ? (isTree(native) ? native : ui.one((native?.query?.('treepanel') ?? [])
         .filter(tree => isTree(tree) && ui.visible(tree.el?.dom) && pane.contains(tree.el.dom)))) : repairTree;
       if (!tree) return null;
-      const rows = pane && expandedTreeRows(tree);
+      const rows = pane && wizardRows(tree);
       if (pane && !rows) return null;
       const choices = rows?.filter(record => typeof record.data.checked === 'boolean' && record.data.disabled !== true
         && record.data.visible !== false && (record.data.modelNode || record.data.node || record.data.Data));
@@ -1264,12 +1280,18 @@ export function bindConnectionUi(task, runtime, guid, sensitive, fields, safePro
         exposure.group = null;
       }
       let restored = true;
-      for (const filter of filters) {
-        try {
-          if (filter.getDisabled?.() !== false) filter.setDisabled(false);
-        } catch {
-          restored = false;
+      const collection = filters.length ? store.getFilters?.() : null;
+      collection?.beginUpdate?.();
+      try {
+        for (const filter of filters) {
+          try {
+            if (filter.getDisabled?.() !== false) filter.setDisabled(false);
+          } catch {
+            restored = false;
+          }
         }
+      } finally {
+        collection?.endUpdate?.();
       }
       const originalRows = rows => creation ? rows.filter(id => id !== targetId) : rows;
       if (!restored || filters.some(filter => !(store.getFilters?.()?.items ?? []).includes(filter) || filter.getDisabled?.() !== false)
@@ -1282,11 +1304,17 @@ export function bindConnectionUi(task, runtime, guid, sensitive, fields, safePro
       exposure ??= { store, filters: [], group: null,
         visible: state.ordered.map(record => ids.get(record)), filtered: filtered.map(record => ids.get(record)) };
       if (!filtered.includes(target)) {
-        const active = (store.getFilters?.()?.items ?? []).filter(filter => filter.getDisabled?.() === false);
+        const collection = store.getFilters?.();
+        const active = (collection?.items ?? []).filter(filter => filter.getDisabled?.() === false);
         if (!active.length || exposure.filters.length || active.some(filter => !filter.setDisabled))
           throw Error('CONNECTION_HIDDEN_BY_FILTER');
         exposure.filters = active;
-        for (const filter of active) filter.setDisabled(true);
+        collection?.beginUpdate?.();
+        try {
+          for (const filter of active) filter.setDisabled(true);
+        } finally {
+          collection?.endUpdate?.();
+        }
         return null;
       }
       const collapsed = state.groups.find(group => group.collapsed && group.records.includes(target));
