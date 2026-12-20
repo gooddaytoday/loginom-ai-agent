@@ -18,9 +18,11 @@ search also work in read-only packages.
 | `add_derived` | Pass `connection_id` or exact `label`. Adds one derived connection node from `Текущий модуль` and returns the node GUID, source GUID and ports. In Studio 7.4.2 the ports include `Input_Var-0` and `Output_Connection-0`. |
 | `repair_reference` | Pass the existing reference's `node_id` and `target_connection_id` or exact `target_label`. Use a target in the current module. Use it for existing bindings and broken references. The repaired node retains its GUID and consumer links. |
 
-Studio 7.4.2 saves only the grouping toggle. Use `group` for the
+Studio 7.4.2 saves only the grouping toggle (`group_by`). Use `group` for the
 built-in connection group and `none` for a flat list. Inspection may
 report `label` for an existing view grouped by its label column.
+Individual group collapse states (`collapsed_groups`) apply while the
+Connections tab is open and reset when it is reopened.
 
 Use GUIDs when labels are duplicated or redacted. Keep manual labels and
 search/filter text to 200 characters. Use ordinary names or nonsecret

@@ -39,9 +39,8 @@ export async function smokeConnectionsUi() {
     await step('collapse-by-group', 'configure_view', { group_by: 'group', collapsed_groups: [backup.group] },
       { group_by: 'group', visible_count: 0 });
     await step('reenter-after-grouping', 'inspect_workbench', {}, { group_by: 'group' });
-    const found = await step('search-collapsed', 'search', { scope: 'label', query: 'StudioBeta' },
-      { matched: true, hidden_in_collapsed_group: true });
-    if (found.selected_connection_id !== undefined) assert.equal(found.selected_connection_id, backup.connection_id);
+    await step('search-after-reenter', 'search', { scope: 'label', query: 'StudioBeta' },
+      { matched: true, selected_connection_id: backup.connection_id, hidden_in_collapsed_group: false });
     await step('expand-and-reset', 'configure_view', { expand_all_groups: true, sort: 'reset', tree_visible: true },
       { sort: null, visible_count: 2 });
     await step('apply-filter', 'filter', { field: 'label', enabled: true, value: 'StudioAlpha' },
