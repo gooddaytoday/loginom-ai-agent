@@ -112,15 +112,15 @@ async function readScenarioVariables(page,task,bind,codecs){
    const names=task.plan.names.filter(name=>!found.has(name));
    if(!names.length)break;
    if(!await ready(port)){
-    if(await inspect('native_available',{port})){
+    if(await wait('native_available',{port},readDeadline)){
      activationPending=true;
      await inspect('native_activate',{port});
     }else{
-     let body=await inspect('node');
+     let body=await inspect('node',{port});
      if(!body.selected){
       stage='node_select';
       await page.mouse.click(body.x,body.y);
-      body=await inspect('node');
+      body=await inspect('node',{port});
       if(!body.selected)fail('node_selection');
      }
      surface='node_menu';
@@ -245,6 +245,7 @@ function bindScenarioVariables(task){
   return port;
  };
  const idle=allowed=>pack.HasRunningNodes()===false&&!node.FRunning&&!blocked(allowed);
+ const locked=port=>node.FLocked===true||port.FLocked===true;
  const visibleIn=(tid,root)=>exact(tid).filter(el=>root.contains(el)&&visible(el));
  const cachedForms=pf=>{
   const cache=pf?.FFormCache;
@@ -374,8 +375,13 @@ function bindScenarioVariables(task){
   // model node through the same asynchronous call as the Dashboard adapter.
   if(mode==='native_available'||mode==='native_activate'){
    if(!idle()||previews().length||menu().length)fail('surface_busy');
-   if(node.FLocked===true)fail('node_locked');
-   const port=bindPort(i),bg=globalThis.bg,{Out,ReleaseObject}=globalThis;
+   const port=bindPort(i);
+   if(locked(port)){
+    // Closing the Variables wizard can leave the inactive node locked.
+    if(mode==='native_available')return {pendingReason:'node_locked'};
+    fail('node_locked');
+   }
+   const bg=globalThis.bg,{Out,ReleaseObject}=globalThis;
    const execute=bg.TBGProcessingMode?.pmExecute,asynchronous=bg.TBGNodeActivateMode?.namAsynchronous;
    const available=!!conn.Session.$S&&nodeData.$S===conn.Session.$S&&execute!=null&&asynchronous!=null
     &&[bg.AsyncInvoker,nodeData.ActivateCancellable,Out,ReleaseObject].every(fn=>typeof fn==='function');
@@ -391,15 +397,19 @@ function bindScenarioVariables(task){
   if(!graph.container.contains(nodeDom))fail('node_drawing');
   if(mode==='node'||mode==='port'){
    if(!idle()||previews().length||menu().length)fail('surface_busy');
-   if(mode==='node')return {...point(nodeDom,'node_hit_test',nodeCell),selected:nodeMenuOwned()};
-   const port=bindPort(i),el=graph.view.getState(port.FCell)?.shape?.node;
+   const port=bindPort(i);
+   if(mode==='node'){
+    if(locked(port))fail('node_locked');
+    return {...point(nodeDom,'node_hit_test',nodeCell),selected:nodeMenuOwned()};
+   }
+   const el=graph.view.getState(port.FCell)?.shape?.node;
    if(port.FStatus!==1||!graph.container.contains(el))fail('port_drawing');
    portBindings.set(i,port.data);
    return point(el,'port_hit_test',port.FCell);
   }
   if(mode==='activate'){
    if(!idle()||previews().length)fail('surface_busy');
-   bindPort(i);
+   if(locked(bindPort(i)))fail('node_locked');
    return command('mniActivateNode',model.FNodeContextMenu,nodeMenuOwned(),'menu_activate_missing');
   }
   if(mode==='preview'){

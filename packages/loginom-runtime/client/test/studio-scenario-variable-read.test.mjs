@@ -114,7 +114,7 @@ test('addressed scenario reads preserve scope and exclude sensitive values from 
  },onRecord:async event=>journal.push(event)});
  let sequence=0;
  const runtime=makeRuntime();
- const run=(port,names,executor=runtime)=>executor.runStudioOp(op,{operation_id:'read-'+(++sequence),document_id:'doc',workflow_id:'wf',port,...(names?{names}:{})});
+ const run=(port,names,executor=runtime,include_metadata=false)=>executor.runStudioOp(op,{operation_id:'read-'+(++sequence),document_id:'doc',workflow_id:'wf',port,include_metadata,...(names?{names}:{})});
  const read=async(port,names)=>{const result=await run(port,names);assert.equal(result.status,'SUCCEEDED',JSON.stringify({result,raw:receipts.at(-1)}));return result.output.variables;};
 
  const values=async(port,names)=>(await read(port,names)).map(v=>[v.name,v.source_port,v.cell.value]);
@@ -397,6 +397,66 @@ test('addressed scenario reads preserve scope and exclude sensitive values from 
   }
  });
 
+ await t.test('VARS-18 reads the local integer NULL after the edited node unlocks',async t=>{
+  packageRef.read_only=false;
+  t.after(()=>{packageRef.read_only=true;});
+  await page.evaluate(fixture,{ref,rate:true,readOnly:false,unselectable:true});
+  assert.deepEqual(await values(0,['Rate']),[['Rate',4,'12']]);
+  assert.deepEqual(await values(3,['Rate']),[['Rate',3,'10']]);
+  assert.deepEqual(await values(4,['Rate']),[['Rate',4,'12']]);
+  await page.evaluate(()=>globalThis.setLocalRateNull());
+  t.mock.method(page,'waitForTimeout',async()=>{
+   await page.evaluate(()=>globalThis.unlockVariables());
+  },{times:1});
+
+  const outcome=await run(0,['Rate'],shortRuntime,true);
+  assert.equal(outcome.status,'SUCCEEDED',JSON.stringify({outcome,raw:receipts.at(-1)}));
+  assert.deepEqual(outcome.output.variables,[{
+   name:'Rate',source_port:4,cell:{type:'integer',is_null:true,value:null,precision:'exact_null'},
+   metadata:{display_name:'Rate'},
+  }]);
+  assert.deepEqual(await values(3,['Rate']),[['Rate',3,'10']]);
+  const audit=await readAudit();
+  assert.equal(audit.activations,1);
+  assert.equal(audit.saves,0);
+  assert.equal(audit.openPreviews,0);
+ });
+
+ await t.test('VARS-18 refuses a persistent lock before using the activation menu',async t=>{
+  await page.evaluate(fixture,{ref,rate:true});
+  await page.evaluate(()=>globalThis.setLocalRateNull());
+  const click=t.mock.method(page.mouse,'click');
+  const poll=t.mock.method(page,'waitForTimeout');
+
+  const outcome=await run(0,['Rate'],shortRuntime);
+  assert.equal(outcome.status,'NOT_APPLIED',JSON.stringify(outcome));
+  assert.match(outcome.error.message,/stage=native_available, reason=node_locked/);
+  assert.equal(outcome.effect_possible,false);
+  assert.equal(outcome.cleanup_complete,true);
+  assert.ok(poll.mock.callCount()>0);
+  assert.equal(click.mock.callCount(),0);
+  assert.equal((await readAudit()).activations,0);
+ });
+
+ await t.test('VARS-18 refuses activation if the workflow owner changes while waiting for unlock',async t=>{
+  await page.evaluate(fixture,{ref,rate:true,unselectable:true});
+  await page.evaluate(()=>globalThis.setLocalRateNull());
+  const click=t.mock.method(page.mouse,'click');
+  t.mock.method(page,'waitForTimeout',async()=>{
+   await page.evaluate(tabTid=>{
+    globalThis.unlockVariables();
+    document.getElementById(tabTid).classList.remove('x-tab-active');
+   },ref.tab_tid);
+  },{times:1});
+
+  const outcome=await run(0,['Rate'],makeRuntime(shortDeadline));
+  assert.equal(outcome.status,'AMBIGUOUS',JSON.stringify(outcome));
+  assert.match(outcome.error.message,/stage=native_available, reason=workflow_owner/);
+  assert.deepEqual(outcome.output,{});
+  assert.equal(click.mock.callCount(),0);
+  assert.equal((await readAudit()).activations,0);
+ });
+
  await t.test('refuses before reading rows if activation changes the server package state',async()=>{
   await page.evaluate(fixture,{ref,second:true,unselectable:true,dirtyAfterActivation:true});
   const outcome=await run(0,['Shared'],makeRuntime());
@@ -453,7 +513,7 @@ test('addressed scenario reads preserve scope and exclude sensitive values from 
 function fixture({ref,second=false,packageValue='pkg',stalePreview=false,shadowed=false,overlay=false,wrongCell=false,readOnly=true,
  brokenValue=false,unselectable=false,hiddenForm=false,stagedPreview=false,wrongPreviewPort=false,proxyModel=false,
  replaceRowsWithoutLoad=false,previousPreviewPending=false,dirtyAfterActivation=false,dirtyFailure,reuseSamePortRows=false,
- alreadyActive=!second,boundCache=false,fault}){
+ alreadyActive=!second,boundCache=false,fault,rate=false}){
  document.body.replaceChildren();
  const make=(tid,parent=document.body,tag='div')=>{
   const el=document.createElement(tag);el.dataset.tid=tid;el.id=tid;parent.append(el);return el;
@@ -494,6 +554,22 @@ function fixture({ref,second=false,packageValue='pkg',stalePreview=false,shadowe
   cells.set(p.FCell,el);return p;
  });
  node.FPorts=[{FCollection:ports}];
+ if(rate){
+  records[3].push(['Rate',10,4]);
+  records[4].push(['Rate',12,4]);
+  globalThis.setLocalRateNull=()=>{
+   records[4].at(-1)[1]=null;
+   node.FLocked=true;
+   for(const port of ports){
+    port.FStatus=0;
+    port.FLocked=true;
+   }
+  };
+  globalThis.unlockVariables=()=>{
+   node.FLocked=false;
+   for(const port of ports)port.FLocked=false;
+  };
+ }
  let selection=[],menu,preview;
  const cmps=new Map();
  globalThis.Ext={getCmp:id=>cmps.get(id)};
@@ -575,6 +651,7 @@ function fixture({ref,second=false,packageValue='pkg',stalePreview=false,shadowe
  };
  const activate=()=>{
   audit.activations++;
+  if(node.FLocked||ports.some(port=>port.FLocked))throw Error('Activation attempted under lock');
   for(const port of ports)port.FStatus=1;
   if(dirtyAfterActivation)audit.dirty=true;
  };
