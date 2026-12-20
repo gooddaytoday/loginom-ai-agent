@@ -70,6 +70,10 @@ function studio(options = {}) {
   const scenario = el(body, form);
   const canvas = el(scenario, form + ';cmpDiagram');
   canvas.rect = { x: 100, y: 200, width: 900, height: 500 };
+  const { scale = 1, translate = { x: 0, y: 0 }, scrollLeft = 0, scrollTop = 0 } = options.viewport ?? {};
+  Object.assign(canvas, { scrollLeft, scrollTop });
+  const originX = canvas.rect.x + translate.x * scale - scrollLeft;
+  const originY = canvas.rect.y + translate.y * scale - scrollTop;
   if (options.palette) Object.assign(globals, { innerWidth: 1280, innerHeight: 800 });
   const moduleRoot = el(body, 'module');
   const listRoot = el(body, prefix + ';ConnectionsViewWizard');
@@ -128,7 +132,7 @@ function studio(options = {}) {
   const graph = {
     container: canvas,
     connectionHandler: { marker: {} },
-    view: { scale: 1, translate: { x: 0, y: 0 }, getState: cell => cell ? { shape: { node: cell.drawing } } : null },
+    view: { scale, translate, getState: cell => cell ? { shape: { node: cell.drawing } } : null },
     getSelectionCells: () => cells,
     setSelectionCell: cell => { cells = [cell]; },
     setSelectionCells: next => { cells = next; },
@@ -138,7 +142,8 @@ function studio(options = {}) {
     FValidatedConnectionsCache: { FCache: validationCache } };
   const makeNode = (id, icon, ports, source, x) => {
     const node = { FGuid: id, FIconCls: icon, FLabel: { FRawValue: id },
-      FCell: { geometry: { x: x - 100, y: 50, width: 72, height: 40 } }, data: { SourceNode: source } };
+      FCell: { geometry: { x: (x - originX) / scale, y: (250 - originY) / scale, width: 72, height: 40 } },
+      data: { SourceNode: source } };
     node.FPorts = [{ FCollection: ports.map((port, index) => {
       const drawing = el(canvas, prefix + ';Graph;' + id + ';' + port);
       drawing.rect = { x, y: 250 + index * 30, width: 18, height: 18 };
@@ -175,8 +180,8 @@ function studio(options = {}) {
       cell.geometry.x += dx;
       cell.geometry.y += dy;
       const drawing = ports(graphNodes.find(n => n.FCell === cell))[0].FCell.drawing;
-      drawing.rect.x += dx;
-      drawing.rect.y += dy;
+      drawing.rect.x += dx * scale;
+      drawing.rect.y += dy * scale;
       palette.moves++;
     };
     globals.bg.IBGReferenceNodeComponent = {};
@@ -218,6 +223,11 @@ function studio(options = {}) {
       for (const boundary of [diagram.GenericInputNode, diagram.GenericOutputNode]) boundary.FCell.geometry.x += 32;
       const x = options.overlap ? 290 : 1275;
       const node = makeNode('new-ref', sqliteIcon, ['Output_Connection-0'], null, x);
+      if (options.palettePosition) {
+        Object.assign(node.FCell.geometry, options.palettePosition);
+        const { x, y } = options.palettePosition;
+        Object.assign(ports(node)[0].FCell.drawing.rect, { x: originX + x * scale, y: originY + y * scale });
+      }
       const source = options.wrongPaletteSource ? copy : original;
       node.GetData = async () => ({ SourceNode: Promise.resolve(null),
         Component: { Engine: { ReferencedNode: Promise.resolve(source.data.Data) } } });
@@ -759,6 +769,43 @@ test('adds and connects a SQLite reference on a reopened scenario', async t => {
       assert.ok(f.graphLinks.some(l => l.FGuid === 'data'));
     });
   }
+});
+
+test('places new SQLite references within the model bounds and the visible canvas', async t => {
+  for (const [name, options] of [
+    ['visible port with model y below 64', { palettePosition: { x: 296, y: 50 } }],
+    ['visible port with a clipped node body', { palettePosition: { x: 850, y: 80 } }],
+    ['zoomed and scrolled viewport crossing the lower bounds', {
+      viewport: { scale: 1.25, translate: { x: 200, y: 80 }, scrollLeft: 30, scrollTop: 30 },
+    }],
+    ['zoomed and scrolled viewport crossing the upper bounds', {
+      viewport: { scale: 0.5, translate: { x: 16, y: 16 }, scrollLeft: 4958, scrollTop: 4968 },
+    }],
+  ]) {
+    await t.test(name, async () => {
+      const f = studio({ palette: true, ...options });
+      const result = await f.run({ action: 'link_reference', connection_id: connectionId, target_node_id: 'export' });
+      assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+      const { x, y } = f.graphNodes.find(node => node.FGuid === 'new-ref').FCell.geometry;
+      assert.ok(x >= 64 && x <= 10000, `SQLite reference x = ${x}`);
+      assert.ok(y >= 64 && y <= 10000, `SQLite reference y = ${y}`);
+      assert.equal(f.palette.moves, 1);
+    });
+  }
+});
+
+test('refuses to move or connect a new SQLite reference when the visible canvas is above the model bounds', async () => {
+  const f = studio({ palette: true, palettePosition: { x: 10000, y: 10000 },
+    viewport: { scale: 1.25, translate: { x: 16, y: 16 }, scrollLeft: 13000, scrollTop: 13000 } });
+  const links = [...f.graphLinks];
+  const result = await f.run({ action: 'link_reference', connection_id: connectionId, target_node_id: 'export' });
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.effect_possible, true);
+  assert.equal(result.error.code, 'SQLITE_MANAGE_UNCONFIRMED');
+  assert.match(result.error.message, /\[stage=add_reference\]/);
+  assert.equal(f.palette.moves, 0);
+  assert.deepEqual(f.graphLinks, links);
+  assert.ok(f.palette.restored());
 });
 
 test('rejects a wrong SQLite source and restores the palette after the add error', async () => {

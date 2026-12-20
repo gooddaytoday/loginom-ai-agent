@@ -253,25 +253,32 @@ export function openSqliteManagement(task, runtime, guid, sensitive, access) {
     const right = Math.min(globalThis.innerWidth, box.x + (canvas.clientWidth || box.width));
     const bottom = Math.min(globalThis.innerHeight, box.y + (canvas.clientHeight || box.height));
     const px = port.x + port.width / 2, py = port.y + port.height / 2;
-    if (free(position) && px >= left && px < right && py >= top && py < bottom && ui.hitPoint(drawing))
-      return { node_id: added.FGuid };
-    if (!place) return null;
     const { scale, translate } = graph.view;
-    ui.need(scale > 0 && graph.isCellMovable(added.FCell), 'SQLite reference cannot be moved');
     const originX = box.x - (canvas.scrollLeft ?? 0) + translate.x * scale;
     const originY = box.y - (canvas.scrollTop ?? 0) + translate.y * scale;
-    const offsetX = px - originX - position.x * scale, offsetY = py - originY - position.y * scale;
+    const bodyX = originX + position.x * scale, bodyY = originY + position.y * scale;
+    const minCoord = 64, maxCoord = 10000;
+    const inBounds = ({ x, y }) => x >= minCoord && x <= maxCoord && y >= minCoord && y <= maxCoord;
+    if (inBounds(position) && bodyX >= left && bodyY >= top
+      && bodyX + position.width * scale <= right && bodyY + position.height * scale <= bottom
+      && px >= left && px < right && py >= top && py < bottom && free(position) && ui.hitPoint(drawing))
+      return { node_id: added.FGuid };
+    if (!place) return null;
+    ui.need(scale > 0 && graph.isCellMovable(added.FCell), 'SQLite reference cannot be moved');
+    const offsetX = px - bodyX, offsetY = py - bodyY;
     const minX = (left + 8 - originX - Math.min(0, offsetX)) / scale;
     const minY = (top + 8 - originY - Math.min(0, offsetY)) / scale;
     const maxX = (right - 8 - originX - Math.max(position.width * scale, offsetX)) / scale;
     const maxY = (bottom - 8 - originY - Math.max(position.height * scale, offsetY)) / scale;
+    const boundMinX = Math.max(minCoord, minX), boundMaxX = Math.min(maxCoord, maxX);
+    const boundMinY = Math.max(minCoord, minY), boundMaxY = Math.min(maxCoord, maxY);
     const consumer = geometry(graphNodes(diagram).find(node => node.FGuid === target));
     const preferredX = consumer.x - position.width - 32;
     // A free position closest to the consumer can be found at the viewport or obstacle boundaries.
     const axes = (min, max, preferred, edges) => [...new Set([min, max, preferred, ...edges])]
       .filter(value => value >= min && value <= max);
-    const xs = axes(minX, maxX, preferredX, occupied.flatMap(r => [r.x - position.width - 16, r.x + r.width + 16]));
-    const ys = axes(minY, maxY, consumer.y, occupied.flatMap(r => [r.y - position.height - 16, r.y + r.height + 16]));
+    const xs = axes(boundMinX, boundMaxX, preferredX, occupied.flatMap(r => [r.x - position.width - 16, r.x + r.width + 16]));
+    const ys = axes(boundMinY, boundMaxY, consumer.y, occupied.flatMap(r => [r.y - position.height - 16, r.y + r.height + 16]));
     let best, distance = Infinity;
     for (const x of xs) for (const y of ys) {
       const cost = Math.abs(x - preferredX) + Math.abs(y - consumer.y);
