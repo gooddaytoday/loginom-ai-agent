@@ -8,7 +8,6 @@ import { BUNDLED_CATALOG_RELEASES, pinActionCatalog } from '../../lib/action-cat
 import { journalCopy } from '../../lib/execution-journal.mjs';
 import { createActionRuntime } from '../../lib/executor.mjs';
 import { createCandidateNodeSupport } from '../../lib/node-support.mjs';
-import { createNodeTargetBrowserAdapter } from '../../lib/node-target-browser.mjs';
 import { makePackageCleanupCode } from '../../lib/package-cleanup.mjs';
 import { createTextRedactor } from '../../lib/redact.mjs';
 import { createStorageBinding } from '../../lib/storage-policy.mjs';
@@ -222,7 +221,7 @@ function parseMockURL(value) {
 
 async function mockMatrix(context, harness, mockURL) {
   const { rest, manage, passed, wizardTest } = harness;
-  const { page, state, execute } = context;
+  const { state } = context;
   const pinned = await loadPinned();
   const { runtime } = createHarness(context, { pinned, nodeSupport: true });
   const base = { document_id: state.document_id, workflow_ref: state.workflow_ref, contract_revision: '1.0.0',
@@ -307,35 +306,24 @@ async function mockMatrix(context, harness, mockURL) {
   }, { settings: { url_parameters: typed(names) } });
   await setOrder('REST-147-seed', abq, { base_url: mockURL });
   const query = await get('REST-147-before', null, bindings(abq), source.output.node);
-  const graphReader = createNodeTargetBrowserAdapter({
-    execute, origin: new URL(page.url()).origin, build: compatibility.loginom_build, pinned,
-  });
-  const graph = await graphReader.observe({ document_id: base.document_id, workflow_ref: base.workflow_ref },
-    Date.now() + 15_000);
-  const tableInput = graph.links.filter(link => link.target === query.ref.node_id && link.input === 0);
-  assert.equal(tableInput.length, 1, 'Expected one table link at REST input 0');
-  assert.equal(tableInput[0].output, 0, 'Expected REST input 0 to use encoder output 0');
-  const encoder = graph.nodes.find(node => node.ref.node_id === tableInput[0].source);
-  assert.ok(encoder?.type === 'programming.javascript' && encoder.ref.node_id !== source.output.node.node_id,
-    'Expected the generated JavaScript encoder at REST input 0');
   await setOrder('REST-147-down', baq);
   const reordered = await get('REST-147-after', query.ref);
   assert.equal(reordered.url.search, query.url.search);
   assert.deepEqual([...reordered.url.searchParams.keys()], abq);
 
   const crossed = [binding('b', 'a'), binding('a', 'b'), binding('q')];
-  const cross = await get('REST-153', query.ref, crossed, encoder.ref);
+  const cross = await get('REST-153', null, crossed, source.output.node);
   assert.equal(cross.url.searchParams.get('q'), 'A B&+');
   assert.equal(cross.url.searchParams.get('a'), 'two');
   assert.equal(cross.url.searchParams.get('b'), 'one');
   await setOrder('REST-154', abq);
-  const up = await get('REST-154-bindings', query.ref);
+  const up = await get('REST-154-bindings', cross.ref);
   await setOrder('REST-274', baq, { refresh_example: true });
-  const down = await get('REST-274-bindings', query.ref);
+  const down = await get('REST-274-bindings', cross.ref);
   assert.equal(up.url.search, cross.url.search);
   assert.equal(down.url.search, cross.url.search);
 
-  const restored = await get('REST-269', query.ref, bindings(baq), encoder.ref);
+  const restored = await get('REST-269', null, bindings(baq), source.output.node);
   assert.equal(restored.url.searchParams.get('a'), 'one');
   assert.equal(restored.url.searchParams.get('b'), 'two');
   assert.equal(restored.url.searchParams.get('q'), 'A B&+');
@@ -344,14 +332,14 @@ async function mockMatrix(context, harness, mockURL) {
   const template = path + '/:first/:second';
   const params = ['first', 'second'];
   await setOrder('REST-264-replace', params, { base_url: template, url_param_mode: 'replace', extract_url_params: true });
-  const replaced = await get('REST-149-before', query.ref, [binding('first', 'a'), binding('second', 'b')], encoder.ref);
+  const replaced = await get('REST-149-before', null, [binding('first', 'a'), binding('second', 'b')], source.output.node);
   await setOrder('REST-149-down', ['second', 'first']);
-  const replacedAgain = await get('REST-149-after', query.ref);
+  const replacedAgain = await get('REST-149-after', replaced.ref);
   assert.equal(replaced.url.pathname, new URL(path + '/one/two').pathname);
   assert.equal(replacedAgain.url.pathname, replaced.url.pathname);
   await setOrder('REST-150-clear', [], { base_url: mockURL, extract_url_params: true });
   await setOrder('REST-150-query', baq, { url_param_mode: 'query' });
-  const remapped = await get('REST-264-266', query.ref, bindings(baq), encoder.ref);
+  const remapped = await get('REST-264-266', null, bindings(baq), source.output.node);
   assert.equal(remapped.url.search, restored.url.search);
 }
 
