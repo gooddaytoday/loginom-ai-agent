@@ -118,6 +118,12 @@ function clipboardSurface(rt, {task, phase}, surface, inventory, group) {
       !(ready.model.FSynchronizeCount > 0) && !source.positions.some(pos => ids.includes(pos.node_id) && pos.locked),
       'The source graph changed or is busy');
     rt.need(ready.cut || !sameGraph, 'Use dock_scenario_clipboard for copy and paste within one graph');
+    if (!sameGraph) {
+      const [, internalLinks] = ready.topology.signature;
+      rt.need(current.positions.length + ids.length <= 200 &&
+        diagram.FLinks.FCollection.length + internalLinks.length <= 400,
+        'The paste would exceed the graph inventory limit of 200 nodes or 400 links');
+    }
     for (let ancestor = active, depth = 0; ancestor; ancestor = ancestor.ParentNode, depth += 1) {
       rt.need(depth < 32 && !ready.data.includes(ancestor.FModelNode), 'Cannot paste into a descendant of a selected source node');
     }

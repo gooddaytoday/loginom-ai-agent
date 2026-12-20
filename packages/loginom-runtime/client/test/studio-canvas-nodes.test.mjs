@@ -103,7 +103,7 @@ function graphFixture(options) {
     menu.style.display = 'none';
     b.FCell.geometry.x = a.FCell.geometry.x;
   });
-  return {...studio, a, b, unrelated, nodes, links, left, menu};
+  return {...studio, a, b, unrelated, nodes, links, addNode, addLink, left, menu};
 }
 
 test('SCNC-37 aligns exactly two nodes left and verifies native positions and link ends', async () => {
@@ -265,6 +265,53 @@ test('SCNC-36 moves a node to its verified 8-pixel grid coordinates and preserve
   assert.deepEqual(gestures, [[172, 172]]);
   assert.equal(result.output.links_preserved, true);
   assert.equal(b.FCell.geometry.x, 136);
+});
+
+test('SCNC-36 drags only from a confirmed hit on the selected node body', async t => {
+  for (const [mode, succeeds] of [
+    ['covered center', true], ['center covered on hover', true],
+    ['covered body', false], ['foreign cell', false], ['cell replaced on hover', false],
+  ]) await t.test(mode, async () => {
+    const {run, graph, canvas, a, b, addElement, document, page, controller} = graphFixture();
+    const diagram = controller.FController.FDiagram;
+    diagram.SelectItems([a], []);
+    canvas.rect = {x:20, y:20, width:420, height:420};
+    canvas.scrollLeft = 32;
+    canvas.scrollTop = 16;
+    const shape = addElement(canvas, 'g');
+    shape.rect = {x:140, y:140, width:56, height:56};
+    const controls = addElement(canvas, 'g', {tid:'NodesControls'});
+    controls.rect = mode === 'covered body' ? shape.rect : {x:160, y:160, width:16, height:16};
+    if (mode.endsWith('on hover') || mode === 'foreign cell') controls.style.display = 'none';
+    graph.view = {scale:2, getState:cell => cell === a.FCell ? {shape:{node:shape}} : null};
+    graph.getCellAt = (x, y) => mode === 'foreign cell' || document.elementFromPoint(x - 12, y + 4) === controls
+      ? b.FCell : a.FCell;
+    let pointer, grabbed;
+    let presses = 0;
+    page.mouse.move = async (x, y) => {
+      pointer = {x, y};
+      if (mode === 'center covered on hover') controls.style.display = '';
+      if (mode === 'cell replaced on hover') {
+        a.FCell = {...a.FCell};
+        diagram.SelectItems([a], []);
+      }
+    };
+    page.mouse.down = async () => {
+      presses += 1;
+      assert.equal(document.elementFromPoint(pointer.x, pointer.y), shape);
+      grabbed = pointer;
+    };
+    page.mouse.up = async () => {
+      a.FCell.geometry.x += (pointer.x - grabbed.x) / 2;
+      a.FCell.geometry.y += (pointer.y - grabbed.y) / 2;
+    };
+    const result = await run('layout', {action:'move_node', node_ids:['a'], x:77, y:83});
+    assert.equal(result.status, succeeds ? 'SUCCEEDED' : 'NOT_APPLIED', JSON.stringify(result));
+    assert.equal(presses, succeeds ? 1 : 0);
+    assert.equal(a.FCell.geometry.x, succeeds ? 80 : 64);
+    assert.equal(a.FCell.geometry.y, succeeds ? 80 : 64);
+    assert.equal(b.FCell.geometry.x, 136);
+  });
 });
 
 test('SCNC-42/44 verifies automatic title on the same node after its rendered TID changes', async () => {
@@ -575,18 +622,64 @@ test('SCNC-55 reads exact connected port labels and preserves a whitespace-only 
 });
 
 
-test('SCNC-56 leaves cut nodes in place until the one verified paste, and consumes that cut', async () => {
-  const {run, a, graph, nodes, links, control, handlers, controller, globals, workspaceContext} = graphFixture();
+test('SCNC-54/55 inspects a redrawn port only through its exact prepared identity', async t => {
+  for (const mode of ['redrawn', 'different TID', 'claimed TID', 'different cell', 'different data', 'other preparation']) {
+    await t.test(mode, async () => {
+      const {run, a, graph, links, canvas, addElement, base, prep, prepReceipt, clicks} = graphFixture();
+      const nodeTid = base + ';Graph;a';
+      const tid = nodeTid + ';Output_Data-0';
+      const owner = addElement(canvas, 'g', {tid:nodeTid});
+      const original = addElement(canvas, 'g', {tid});
+      const port = links.pop().FSourcePort;
+      Object.assign(port, {FType:1, FSubType:1, FCell:{parent:a.FCell}, data:{}, FDisplayName:'Выход'});
+      a.FPorts = [{FCollection:[port]}];
+      const identities = new WeakMap([[port, {
+        graph, node:a, cell:port.FCell, guid:port.FGuid, data:port.data, nodeTid, type:1, subtype:1, tid,
+      }]]);
+      if (mode === 'other preparation') {
+        prep.receipts.set('other-preparation', {...prepReceipt, nodeTargetPortIdentities:identities});
+      } else {
+        prepReceipt.nodeTargetPortIdentities = identities;
+      }
+      original.remove();
+      const redrawn = addElement(canvas, 'g', {tid:mode === 'different TID' ? nodeTid + ';Output_Data-1' : null});
+      const claimed = mode === 'claimed TID' ? addElement(canvas, 'g', {tid}) : null;
+      const impostor = {...port, FGuid:'other', FCell:{parent:a.FCell}};
+      if (claimed) a.FPorts[0].FCollection.push(impostor);
+      if (mode === 'different cell') port.FCell = {parent:a.FCell};
+      if (mode === 'different data') port.data = {};
+      port.FDisplayName = 'Продажи';
+      const shapes = new Map([[a.FCell, owner], [port.FCell, redrawn], [impostor.FCell, claimed]]);
+      graph.view = {getState:cell => ({shape:{node:shapes.get(cell)}})};
+      const result = await run('port_label', {action:'inspect', node_id:'a', port:'Output_Data-0'});
+      assert.equal(result.status, mode === 'redrawn' ? 'SUCCEEDED' : 'NOT_APPLIED', JSON.stringify(result));
+      if (mode === 'redrawn') {
+        assert.equal(result.output.port_id, port.FGuid);
+        assert.equal(result.output.label, 'Продажи');
+        const cancel = await run('port_label', {action:'cancel', node_id:'a', port:'Output_Data-0'});
+        assert.equal(cancel.status, 'NOT_APPLIED', JSON.stringify(cancel));
+      }
+      assert.deepEqual(clicks, []);
+    });
+  }
+});
+
+test('SCNC-56 leaves cut nodes in place and moves a linked pair within a graph at both limits', async () => {
+  const {run, a, b, graph, nodes, links, addNode, addLink, control, handlers, controller, globals, workspaceContext} = graphFixture();
   const model = controller.FController;
   model.FWorkFlow = {};
-  nodes.forEach(node => {
+  while (nodes.length < 200) addNode('existing-' + nodes.length, 8 * nodes.length);
+  while (links.length < 400) {
+    const index = links.length;
+    addLink('existing-' + index, nodes[2 + index % 196], nodes[3 + index % 196]);
+  }
+  for (const endpoint of [links[0].FSourcePort, links[0].FTargetPort]) endpoint.FPortIndex = 0;
+  for (const node of [a, b]) {
     node.data = {};
     node.GetData = () => node.data;
-  });
+  }
   const diagram = model.FDiagram;
-  diagram.SelectItems([a], []);
-  // Use an isolated node so Cut does not strand a link outside the selection.
-  links.pop();
+  diagram.SelectItems([a, b], []);
   let buffer;
   globals.bg.app.ModelNodesClipboard = {
     IsPastable:() => Boolean(buffer),
@@ -600,32 +693,37 @@ test('SCNC-56 leaves cut nodes in place until the one verified paste, and consum
   const cut = control('btnCut');
   const paste = control('btnPaste');
   handlers.set(cut, () => {
-    buffer = {WorkFlow:model.FWorkFlow, Cut:true, Nodes:[a.data], Annotations:[]};
+    buffer = {WorkFlow:model.FWorkFlow, Cut:true, Nodes:[a.data, b.data], Annotations:[]};
   });
   handlers.set(paste, () => {
     assert.equal(buffer.Cut, true);
     buffer = null;
     a.FCell.geometry.x += 32;
+    b.FCell.geometry.x += 32;
   });
-  const armed = await run('clipboard', {action:'cut', node_ids:['a']}, 'explicit-cut');
+  const armed = await run('clipboard', {action:'cut', node_ids:['a', 'b']}, 'explicit-cut');
   assert.equal(armed.status, 'SUCCEEDED', JSON.stringify(armed));
   assert.equal(a.FCell.geometry.x, 64);
   const {workflow_id} = workspaceContext.studioWorkspace.metadata.workflowRef;
   const pasted = await run('clipboard', {
-    action:'paste', node_ids:['a'], source_workflow_id:workflow_id, clipboard_operation_id:'explicit-cut',
+    action:'paste', node_ids:['a', 'b'], source_workflow_id:workflow_id, clipboard_operation_id:'explicit-cut',
   });
   assert.equal(pasted.status, 'SUCCEEDED', JSON.stringify(pasted));
-  assert.deepEqual(pasted.output.pasted_node_ids, ['a']);
+  assert.deepEqual(pasted.output.pasted_node_ids, ['a', 'b']);
   assert.equal(buffer, null);
   assert.equal(a.FCell.geometry.x, 96);
-  assert.deepEqual(graph.getSelectionCells(), [a.FCell]);
+  assert.deepEqual(graph.getSelectionCells(), [a.FCell, b.FCell]);
+  assert.equal(nodes.length, 200);
+  assert.equal(links.length, 400);
 });
 
 
-test('SCNC-60/64 copies a linked pair to the explicitly prepared destination and verifies both graphs', async () => {
+for (const cut of [false, true]) for (const [nodeCount, linkCount, accepted] of [
+  [198, 399, true], [199, 399, false], [198, 400, false],
+]) test(`SCNC-60/64 ${cut ? 'Cut' : 'Copy'} to a graph with ${nodeCount} nodes and ${linkCount} links`, async () => {
   const studio = graphFixture();
   const {run, a, b, controller, graph, links, globals, workspaceContext, prep, prepReceipt, tab, main,
-    document, addElement, handlers} = studio;
+    document, addElement, handlers, clicks} = studio;
   const {metadata} = workspaceContext.studioWorkspace;
   const sourceID = metadata.workflowRef.workflow_id;
   const source = controller.FController;
@@ -635,13 +733,19 @@ test('SCNC-60/64 copies a linked pair to the explicitly prepared destination and
   for (const endpoint of [links[0].FSourcePort, links[0].FTargetPort]) endpoint.FPortIndex = 0;
   let buffer;
   globals.bg.app.ModelNodesClipboard = {
-    IsPastable:() => Boolean(buffer), GetBuffer:() => buffer, SetBuffer:value => { buffer = value; },
+    IsPastable:() => Boolean(buffer),
+    GetBuffer() {
+      const current = buffer;
+      if (buffer?.Cut) buffer = null;
+      return current;
+    },
+    SetBuffer:value => { buffer = value; },
   };
-  handlers.set(studio.control('btnCopy'), () => {
-    buffer = {WorkFlow:source.FWorkFlow, Cut:false, Nodes:[a.GetData(), b.GetData()], Annotations:[]};
+  handlers.set(studio.control(cut ? 'btnCut' : 'btnCopy'), () => {
+    buffer = {WorkFlow:source.FWorkFlow, Cut:cut, Nodes:[a.GetData(), b.GetData()], Annotations:[]};
   });
-  const copied = await run('clipboard', {action:'copy', node_ids:['a', 'b']}, 'stage-pair');
-  assert.equal(copied.status, 'SUCCEEDED', JSON.stringify(copied));
+  const staged = await run('clipboard', {action:cut ? 'cut' : 'copy', node_ids:['a', 'b']}, 'stage-pair');
+  assert.equal(staged.status, 'SUCCEEDED', JSON.stringify(staged));
 
   const {app} = globals.bg;
   const pkg = Object.assign(new app.PackageTreeNode(), {ReadOnly:false, PackageFileName:'/destination.lgp'});
@@ -661,6 +765,16 @@ test('SCNC-60/64 copies a linked pair to the explicitly prepared destination and
     FDiagram:{FmxGraph:{container:canvas, getSelectionCells:() => selection},
       FNodes:{FCollection:[]}, FLinks:{FCollection:[]}, FAnnotation:{FCollection:[]}},
   });
+  const destNodes = target.FDiagram.FNodes.FCollection;
+  const destLinks = target.FDiagram.FLinks.FCollection;
+  for (let i = 0; i < nodeCount; i++) {
+    destNodes.push({FGuid:'dest-' + i, FCell:{geometry:{x:8 * i, y:64, width:64, height:64}}});
+  }
+  for (let i = 0; i < linkCount; i++) {
+    destLinks.push({FGuid:'dest-link-' + i,
+      FSourcePort:{parent:destNodes[i % (nodeCount - 1)], FGuid:'dest-out-' + i},
+      FTargetPort:{parent:destNodes[1 + i % (nodeCount - 1)], FGuid:'dest-in-' + i}});
+  }
   const destCard = {Controller:{Node:{data:{node:workflow}}, FController:target}, tab:{el:{dom:destTab}}};
   main.Items.Workspace.getActiveTab = () => destCard;
   const ref = Object.assign(metadata.workflowRef, {
@@ -676,11 +790,17 @@ test('SCNC-60/64 copies a linked pair to the explicitly prepared destination and
     const clones = [a, b].map(node => ({FGuid:node.FGuid + '-copy', FIconCls:node.FIconCls,
       FLabel:{FRawValue:node.FLabel.FRawValue + '-1'},
       FCell:{geometry:{...node.FCell.geometry, x:node.FCell.geometry.x + 32}}}));
-    target.FDiagram.FNodes.FCollection.push(...clones);
-    target.FDiagram.FLinks.FCollection.push({FGuid:'ab-copy',
+    destNodes.push(...clones);
+    destLinks.push({FGuid:'ab-copy',
       FSourcePort:{parent:clones[0], FGuid:'out-copy', FPortIndex:0},
       FTargetPort:{parent:clones[1], FGuid:'in-copy', FPortIndex:0}});
     selection = clones.map(node => node.FCell);
+    if (cut) {
+      buffer = null;
+      source.FDiagram.FNodes.FCollection.splice(0, 2);
+      links.pop();
+      source.FDiagram.SelectItems([], []);
+    }
   });
   const wrong = await run('clipboard', {
     action:'paste', node_ids:['a','b'], source_workflow_id:'unrelated', clipboard_operation_id:'stage-pair',
@@ -689,10 +809,16 @@ test('SCNC-60/64 copies a linked pair to the explicitly prepared destination and
   const pasted = await run('clipboard', {
     action:'paste', node_ids:['a','b'], source_workflow_id:sourceID, clipboard_operation_id:'stage-pair',
   }, 'paste-pair');
-  assert.equal(pasted.status, 'SUCCEEDED', JSON.stringify(pasted));
-  assert.deepEqual(pasted.output.pasted_node_ids, ['a-copy', 'b-copy']);
-  assert.deepEqual(graph.getSelectionCells(), [a.FCell, b.FCell]);
-  assert.equal(links.length, 1);
+  assert.equal(pasted.status, accepted ? 'SUCCEEDED' : 'NOT_APPLIED', JSON.stringify(pasted));
+  assert.equal(pasted.effect_possible, accepted);
+  if (accepted) assert.deepEqual(pasted.output.pasted_node_ids, ['a-copy', 'b-copy']);
+  assert.deepEqual(clicks.slice(1), accepted ? [base + ';btnPaste'] : []);
+  const removed = cut && accepted;
+  assert.deepEqual(source.FDiagram.FNodes.FCollection.map(node => node.FGuid), removed ? ['c'] : ['a', 'b', 'c']);
+  assert.deepEqual(graph.getSelectionCells(), removed ? [] : [a.FCell, b.FCell]);
+  assert.equal(links.length, removed ? 0 : 1);
+  assert.equal(destNodes.length, accepted ? 200 : nodeCount);
+  assert.equal(destLinks.length, accepted ? 400 : linkCount);
 });
 
 

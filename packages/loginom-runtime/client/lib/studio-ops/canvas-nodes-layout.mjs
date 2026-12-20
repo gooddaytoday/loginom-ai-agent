@@ -81,11 +81,16 @@ async function runLayout(page, task, runtime, poll, _evaluate, surface, receipt,
       effect = true;
       await page.mouse.click(point.x, point.y);
     } else if (move && !moved(before)) {
-      const plan = await read('move', before);
+      let plan = await read('move', before);
       if (!plan) throw Error('The one selected node and its destination must be reachable inside the active graph');
       await page.mouse.move(plan.from.x, plan.from.y);
-      const refreshed = await read('move', before);
-      if (JSON.stringify(refreshed) !== JSON.stringify(plan)) throw Error('The drag target changed before mouse down');
+      const hovered = await read('hover', before);
+      if (!hovered) throw Error('The drag target changed before mouse down');
+      if (JSON.stringify(hovered) !== JSON.stringify(plan)) {
+        plan = hovered;
+        await page.mouse.move(plan.from.x, plan.from.y);
+        if (!await read('check', before)) throw Error('The drag target changed before mouse down');
+      }
       effect = true;
       await page.mouse.down();
       await page.mouse.move(plan.to.x, plan.to.y, {steps:12});
@@ -149,26 +154,50 @@ function layoutSurface(rt, {task, step, before, menuActions, movedTo}, surface, 
     rt.need(JSON.stringify(current) === JSON.stringify(before), 'The graph changed before alignment');
 
     if (step === 'auto') return state.point('btnLayout');
-    if (step === 'move') {
+    if (step === 'move' || step === 'hover' || step === 'check') {
       const {canvas} = state;
+      const {prepare} = rt.requireSession();
+      const previous = prepare.canvasNodeMove;
+      delete prepare.canvasNodeMove;
       const [id] = task.parameters.node_ids;
       const node = diagram.FNodes.FCollection.find(node => node.FGuid === id);
+      const cell = node.FCell;
       const cells = graph.getSelectionCells();
       const scale = graph.view?.scale;
       const position = current.positions.find(node => node.node_id === id);
-      if (cells.length !== 1 || cells[0] !== node.FCell || !Number.isFinite(scale) || scale <= 0 ||
+      if (cells.length !== 1 || cells[0] !== cell || !Number.isFinite(scale) || scale <= 0 ||
         graph.connectionHandler?.first || position.locked || position.system) return null;
-      const shape = graph.view.getState(node.FCell)?.shape?.node;
-      const from = shape && canvas.contains(shape) && rt.hitPoint(shape);
-      if (!from) return null;
+      const shape = graph.view.getState(cell)?.shape?.node;
+      if (!rt.visible(shape) || !canvas.contains(shape)) return null;
       const box = canvas.getBoundingClientRect();
-      if (graph.getCellAt?.(from.x - box.x + canvas.scrollLeft, from.y - box.y + canvas.scrollTop) !== node.FCell)
-        return null;
-      const to = {x:from.x + (movedTo.x - position.x) * scale, y:from.y + (movedTo.y - position.y) * scale};
       const insideCanvas = point => point.x > box.x + 8 && point.x < box.x + box.width - 8 &&
         point.y > box.y + 8 && point.y < box.y + box.height - 8;
-      return insideCanvas(from) && insideCanvas(to) && canvas.contains(document.elementFromPoint(to.x, to.y))
-        ? {from, to} : null;
+      const planAt = from => {
+        if (!insideCanvas(from)) return null;
+        const hit = document.elementFromPoint(from.x, from.y);
+        if (!shape.contains(hit) || hit.closest('[data-tid]') !== shape.closest('[data-tid]') ||
+          graph.getCellAt?.(from.x - box.x + canvas.scrollLeft, from.y - box.y + canvas.scrollTop) !== cell)
+          return null;
+        const to = {x:from.x + (movedTo.x - position.x) * scale, y:from.y + (movedTo.y - position.y) * scale};
+        return insideCanvas(to) && canvas.contains(document.elementFromPoint(to.x, to.y)) ? {from, to} : null;
+      };
+      if (step !== 'move') {
+        if (previous?.op !== task.operationId || previous.graph !== graph || previous.node !== node ||
+          previous.cell !== cell || previous.shape !== shape) return null;
+        const plan = planAt(previous.plan.from);
+        if (JSON.stringify(plan) === JSON.stringify(previous.plan)) return plan;
+        if (step === 'check') return null;
+      }
+      const body = shape.getBoundingClientRect();
+      const samples = [0.5, 0.1, 0.9, 0.25, 0.75];
+      // NodesControls can cover the center after hover; only sample the original native body.
+      for (const dx of samples) for (const dy of samples) {
+        const plan = planAt({x:body.x + body.width * dx, y:body.y + body.height * dy});
+        if (!plan) continue;
+        prepare.canvasNodeMove = {op:task.operationId, graph, node, cell, shape, plan};
+        return plan;
+      }
+      return null;
     }
     const [buttonName, itemName] = menuActions[task.parameters.action];
     const button = control(buttonName);

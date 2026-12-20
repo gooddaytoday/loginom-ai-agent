@@ -79,12 +79,30 @@ function inspectPort(rt, {task, phase}, surface, inventory) {
   const owner = shape(node?.FCell);
   const tid = owner?.getAttribute('data-tid');
   rt.need(rt.visible(owner) && canvas.contains(owner) && tid?.includes(';Graph;'), 'The port owner is not visible');
-  const drawing = rt.inside(canvas, tid + ';' + port);
+  const portTid = tid + ';' + port;
+  const drawing = rt.inside(canvas, portTid);
   const direction = port.startsWith('Output_') ? 1 : 0;
   const peers = node.FPorts?.flatMap(group => group.FCollection) ?? [];
-  const bound = rt.one(peers.filter(native => native.FType === direction && native.FSubType !== 10 &&
-    native.parent === node && native.FCell?.parent === node.FCell && shape(native.FCell) === drawing), 'observed port');
-  rt.need(drawing && bound?.data && bound.FGuid && typeof bound.FDisplayName === 'string', 'The port label is unavailable');
+  const owned = native => native.FType === direction && native.FSubType !== 10 &&
+    native.parent === node && native.FCell?.parent === node.FCell;
+  let bound = drawing && rt.one(peers.filter(native => owned(native) && shape(native.FCell) === drawing), 'observed port');
+  if (!editing) {
+    const {prepare} = rt.requireSession({writable:false});
+    const identities = prepare.nodeTargetPortIdentities;
+    const recorded = rt.one(peers.filter(native => identities?.get(native)?.tid === portTid), 'prepared port');
+    if (recorded) {
+      const saved = identities.get(recorded);
+      const current = shape(recorded.FCell);
+      rt.need(owned(recorded) && saved.graph === graph && saved.node === node && saved.cell === recorded.FCell &&
+        saved.guid === recorded.FGuid && saved.data === recorded.data && saved.nodeTid === tid &&
+        saved.type === direction && saved.subtype === recorded.FSubType &&
+        rt.visible(current) && canvas.contains(current) &&
+        (drawing ? drawing === current && bound === recorded : current.getAttribute('data-tid') === null),
+        'The prepared port identity changed');
+      bound = recorded;
+    }
+  }
+  rt.need(bound?.data && bound.FGuid && typeof bound.FDisplayName === 'string', 'The port label is unavailable');
   const connected = links.flatMap(link => {
     const from = link.FSourcePort;
     const to = link.FTargetPort;
