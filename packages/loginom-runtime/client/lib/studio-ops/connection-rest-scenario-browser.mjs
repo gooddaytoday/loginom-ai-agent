@@ -14,10 +14,15 @@ export function restUrlCredentials(secretField) {
 export async function runRestScenario(page, task, runtime, poll, _evaluate, surface, wizardAction, wizardSurface, receipt, guid, createRedactor, urlCredentials, spec, secrets) {
   const p = task.parameters;
   const { action, document_id, workflow_id } = p;
-  const deadline = (reserve = 7000) => Math.min(Date.now() + 4500, task.deadline - reserve);
   let browser, effect = false, output, error, clean = false, recovering = false;
+  const cleanupReserve = 7000;
+  const deadline = (waitForWizard = false) => {
+    const cutoff = task.deadline - (recovering ? 0 : cleanupReserve);
+    return waitForWizard && !recovering ? cutoff : Math.min(Date.now() + 4500, cutoff);
+  };
   const read = (phase, value) => browser.evaluate((dispatch, args) => dispatch(...args), [phase, value]);
-  const wait = (phase, value) => poll(page, deadline(recovering ? 0 : 7000), () => read(phase, value), { label: phase });
+  const wait = (phase, value) => poll(page, deadline(['wizard', 'wizSubmitted', 'wizNodeIdle'].includes(phase)),
+    () => read(phase, value), { label: phase });
   const point = async (phase, value, options = {}) => {
     const pos = await wait(phase, value);
     return page.mouse.click(pos.x, pos.y, options);
@@ -212,11 +217,12 @@ export async function runRestScenario(page, task, runtime, poll, _evaluate, surf
 
   async function forceDelete() {
     const before = await wait('inspectGraph');
-    const graph = await wait('graph');
     const ids = (p.connection_ids ?? [p.connection_id]).map(guid);
     const bindings = new Map(await wait('connectionBindings'));
     const affectedByDeletion = node => !node.orphaned && ids.includes(bindings.get(node.node_id));
-    const dependents = new Set([...before.references, ...before.derived_nodes].filter(affectedByDeletion).map(node => node.node_id));
+    const derivedIds = before.derived_nodes.filter(affectedByDeletion).map(node => node.node_id);
+    const dependents = new Set([...before.references.filter(affectedByDeletion).map(node => node.node_id), ...derivedIds]);
+    const graph = await wait('graph', derivedIds);
     const rows = await list();
     require(ids.every(id => rows.some(row => row.connection_id === id)), 'REST_CONNECTION_NOT_FOUND');
     await point('listRow', ids[0]);
@@ -241,16 +247,26 @@ export async function runRestScenario(page, task, runtime, poll, _evaluate, surf
       return inventory && [...inventory.references, ...inventory.derived_nodes]
         .every(node => !dependents.has(node.node_id) || node.orphaned) && inventory;
     });
-    const afterGraph = await wait('graph');
+    const afterGraph = await wait('graph', derivedIds);
     require(same(graph.nodes, afterGraph.nodes), 'REST_UNEXPECTED_GRAPH_DELTA');
     const unchanged = nodes => nodes.filter(node => !dependents.has(node.node_id));
-    const unaffectedLinks = state => state.links.filter(link => !dependents.has(link[1]));
+    const originalPorts = new Map(graph.derivedPorts);
     const originalLinks = new Set(graph.links.map(link => JSON.stringify(link)));
-    const expectedLinks = state => state.links.every(link => originalLinks.has(JSON.stringify(link))) &&
-      same(unaffectedLinks(graph), unaffectedLinks(state));
+    const expectedLinks = (state, inventory) => {
+      const currentLinks = new Set(state.links.map(link => JSON.stringify(link)));
+      const currentPorts = new Map(state.derivedPorts);
+      if (![...currentLinks].every(link => originalLinks.has(link))) return false;
+      return graph.links.every(link => {
+        const [, source, , , target, , , targetPort] = link;
+        if (currentLinks.has(JSON.stringify(link)) || dependents.has(source)) return true;
+        return targetPort && originalPorts.get(target)?.includes(targetPort) &&
+          currentPorts.get(target)?.includes(targetPort) === false &&
+          inventory.derived_nodes.some(node => node.node_id === target && node.orphaned);
+      });
+    };
     for (const kind of ['references', 'derived_nodes'])
       require(same(unchanged(after[kind]), unchanged(before[kind])), 'REST_UNEXPECTED_GRAPH_DELTA');
-    require(expectedLinks(afterGraph), 'REST_UNEXPECTED_GRAPH_DELTA');
+    require(expectedLinks(afterGraph, after), 'REST_UNEXPECTED_GRAPH_DELTA');
     const references = after.references.filter(node => node.orphaned && dependents.has(node.node_id));
     const derived = after.derived_nodes.filter(node => node.orphaned && dependents.has(node.node_id));
     const removed = [];
@@ -260,11 +276,11 @@ export async function runRestScenario(page, task, runtime, poll, _evaluate, surf
       await deleteItem(node.node_id, 'node');
       removed.push(node.node_id);
     }
-    const final = await wait('inspectGraph'), finalGraph = await wait('graph');
+    const final = await wait('inspectGraph'), finalGraph = await wait('graph', derivedIds);
     const deletedNodes = new Set(removed);
     const orphanIds = new Set([...references, ...derived].map(node => node.node_id));
     require(same(graph.nodes.filter(([id]) => !deletedNodes.has(id)), finalGraph.nodes) &&
-      expectedLinks(finalGraph), 'REST_UNEXPECTED_GRAPH_DELTA');
+      expectedLinks(finalGraph, final), 'REST_UNEXPECTED_GRAPH_DELTA');
     for (const kind of ['references', 'derived_nodes'])
       require(same(unchanged(final[kind]), unchanged(before[kind])), 'REST_UNEXPECTED_GRAPH_DELTA');
     const affected = new Set(before.consumers.filter(consumer => orphanIds.has(consumer.source_node_id)).map(c => c.node_id));
@@ -444,7 +460,7 @@ export function openRestScenario(task, runtime, guid, createRedactor, urlCredent
     return { nodes, links };
   }
 
-  function snapshot() {
+  function snapshot(derivedIds) {
     const { nodes, links } = graphState();
     const sort = (left, right) => left[0].localeCompare(right[0]);
     return { nodes: nodes.map(node => {
@@ -452,7 +468,10 @@ export function openRestScenario(task, runtime, guid, createRedactor, urlCredent
       return [node.FGuid, x, y];
     }).sort(sort), links: links.map(l => [l.FGuid,
       l.FSourcePort.parent.FGuid, l.FSourcePort.FType, l.FSourcePort.FPortIndex,
-      l.FTargetPort.parent.FGuid, l.FTargetPort.FType, l.FTargetPort.FPortIndex]).sort(sort) };
+      l.FTargetPort.parent.FGuid, l.FTargetPort.FType, l.FTargetPort.FPortIndex,
+      ...(derivedIds ? [l.FTargetPort.FGuid] : [])]).sort(sort),
+    ...(derivedIds && { derivedPorts: nodes.filter(node => derivedIds.includes(node.FGuid) && nodeKind(node) === 'derived')
+      .map(node => [node.FGuid, ports(node).map(port => port.FGuid)]) }) };
   }
 
   async function sourceId(node) {
@@ -732,7 +751,7 @@ export function openRestScenario(task, runtime, guid, createRedactor, urlCredent
       if (commandFailed) fail('REST_NODE_COMMAND_UNCONFIRMED');
       return !commandPending;
     }
-    if (phase === 'graph') return snapshot();
+    if (phase === 'graph') return snapshot(value);
     if (phase === 'inspectGraph') return inspectGraph();
     if (phase === 'connectionBindings') {
       const { nodes } = graphState();
@@ -795,21 +814,40 @@ export function openRestScenario(task, runtime, guid, createRedactor, urlCredent
     if (phase === 'placeAdded') {
       const node = nodes.find(node => node.FGuid === value);
       const geometry = node?.FCell?.geometry;
-      const valid = rect => rect && [rect.x, rect.y, rect.width, rect.height].every(Number.isFinite) &&
+      const min = 64, max = 10000, step = 8, gap = 16;
+      const validRect = rect => rect && [rect.x, rect.y, rect.width, rect.height].every(Number.isFinite) &&
         rect.width > 0 && rect.height > 0;
-      if (!valid(geometry)) return null;
+      const inBounds = ({ x, y }) => x >= min && x <= max && y >= min && y <= max;
+      if (!validRect(geometry)) return null;
       const others = nodes.filter(candidate => node !== candidate).map(n => n.FCell.geometry);
-      if (!others.every(valid)) return null;
-      const overlaps = g => others.some(r => g.x < r.x + r.width + 16 && r.x < g.x + g.width + 16 &&
-        g.y < r.y + r.height + 16 && r.y < g.y + g.height + 16);
-      if (overlaps(geometry)) {
-        const x = Math.ceil(Math.max(...others.map(r => r.x + r.width + 32), 64) / 8) * 8;
-        if (x > 10000 || !graph.isCellMovable(node.FCell)) fail('REST_NODE_POSITION_UNAVAILABLE');
-        const { y } = geometry;
-        graph.moveCells([node.FCell], x - geometry.x, 0);
-        const placed = node.FCell.geometry;
-        if (!valid(placed) || placed.x !== x || placed.y !== y || overlaps(placed)) fail('REST_NODE_POSITION_UNAVAILABLE');
+      if (!others.every(validRect)) return null;
+      const intersects = (g, r) => g.x < r.x + r.width + gap && r.x < g.x + g.width + gap &&
+        g.y < r.y + r.height + gap && r.y < g.y + g.height + gap;
+      const overlaps = g => others.some(r => intersects(g, r));
+      if (inBounds(geometry) && !overlaps(geometry)) return true;
+      if (!graph.isCellMovable(node.FCell)) fail('REST_NODE_POSITION_UNAVAILABLE');
+
+      const snap = coordinate => Math.ceil(coordinate / step) * step;
+      let x = snap(Math.max(min, ...others.map(r => r.x + r.width + 2 * gap)));
+      let y = snap(Math.max(min, Math.min(max, geometry.y)));
+      if (x > max) {
+        others.sort((a, b) => a.x - b.x);
+        const rowCount = (max - min) / step + 1;
+        const { width, height } = geometry;
+        for (let row = 0; row < rowCount && x > max; row++) {
+          y = y < max ? y + step : min;
+          x = min;
+          // Skip the blocked interval on this row in one step.
+          for (const rect of others) {
+            if (intersects({ x, y, width, height }, rect)) x = snap(rect.x + rect.width + gap);
+          }
+        }
       }
+      if (!inBounds({ x, y })) fail('REST_NODE_POSITION_UNAVAILABLE');
+      graph.moveCells([node.FCell], x - geometry.x, y - geometry.y);
+      const placed = node.FCell.geometry;
+      if (!validRect(placed) || !inBounds(placed) || placed.x !== x || placed.y !== y || overlaps(placed))
+        fail('REST_NODE_POSITION_UNAVAILABLE');
       return true;
     }
     if (phase === 'linkPoints') {
@@ -924,7 +962,6 @@ export async function wizardAction({ p, alternatives, wait, read, point, page, n
     const done = await wait('wizControl', 'referenceDone');
     mark();
     await page.mouse.click(done.x, done.y);
-    await wait('quiet');
     await wait('wizNodeIdle');
     const current = (await wait('inspectGraph')).references.find(item => item.node_id === node_id);
     require(current?.connection_id === expected && (current.output_port === 'Output_Connection-0') === Boolean(expected),
@@ -1124,7 +1161,6 @@ export async function wizardAction({ p, alternatives, wait, read, point, page, n
     if (submitted === 'empty') {
       require(p.accept_empty, 'REST_EMPTY_URL_CONFIRMATION_REQUIRED');
       await control('acceptEmpty');
-      await wait('quiet');
     }
     await wait('wizNodeIdle');
   }
