@@ -2,10 +2,13 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
+import { journalCopy } from '../../lib/execution-journal.mjs';
 import { createActionRuntime } from '../../lib/executor.mjs';
 import { createCandidateNodeSupport } from '../../lib/node-support.mjs';
 import { createNodeTargetBrowserAdapter } from '../../lib/node-target-browser.mjs';
 import { makePackageCleanupCode } from '../../lib/package-cleanup.mjs';
+import { createTextRedactor } from '../../lib/redact.mjs';
+import { createStorageBinding } from '../../lib/storage-policy.mjs';
 import { findStudioOp } from '../../lib/studio-ops/registry.mjs';
 import { makeWorkspacePrepareCode } from '../../lib/workspace.mjs';
 import { safeStudioLogin } from '../../../../../scripts/studio-capabilities/studio-safe-login.mjs';
@@ -16,8 +19,12 @@ const scenarioTool = 'dock_connection_rest_scenario', restTool = 'dock_connectio
 const baseURL = 'https://example.invalid/items';
 const variableURL = 'https://example.invalid/variable/:id';
 
+function diagnostic(error) {
+  return createTextRedactor().text([error?.code, error?.message].filter(Boolean).join(' '), true);
+}
+
 export function verifyRestVariableLink(connected, graph, expected) {
-  assert.equal(connected.status, 'SUCCEEDED', connected.error?.code);
+  assert.equal(connected.status, 'SUCCEEDED', diagnostic(connected.error));
   const links = (graph.variable_links ?? []).filter(link => Object.entries(expected).every(([key, value]) => link[key] === value));
   assert.equal(links.length, 1, 'Expected one native link between the requested variable ports');
 }
@@ -26,7 +33,7 @@ export async function saveRestScenarioCopy(runtime, packagePath, exists) {
   assert.equal(await exists(), false, 'Disposable QA destination already exists');
   const save = await runtime.run('package.save_as', { path: packagePath, conflict_policy: 'fail' },
     { operationId: 'rest-copy-save-reopen' });
-  assert.equal(save.status, 'SUCCEEDED', save.error?.code);
+  assert.equal(save.status, 'SUCCEEDED', diagnostic(save.error));
   assert.equal(save.output.reopened, true);
   assert.equal(save.output.package_ref.path, packagePath);
   assert.equal(save.output.package_ref.active_identity, packagePath);
@@ -40,11 +47,12 @@ async function pins(directory) {
   return { actions: new Map(selected.map(action => [action.action_key, action])), selectors: new Map(selectors.map(row => [row.symbol, row])) };
 }
 
-function harness({ page, state, execute }, pinned, operation_id = 'prepare') {
+function harness({ page, state, execute, getStorageBinding }, pinned, operation_id = 'prepare') {
   const loginomUrl = page.url(), targetOrigin = new URL(loginomUrl).origin, targetBuild = compatibility.loginom_build;
   const metadata = { sessionId: 'live', workspaceReady: true, workflowRef: state.workflow_ref,
     workspacePreparation: { operation_id, state } };
   const runtime = createActionRuntime({ targetOrigin, targetBuild, execute, pinned, allowCandidate: true,
+    onRecord: async record => journalCopy(record), getStorageBinding,
     studioWorkspace: { metadata, loginomUrl }, ...createCandidateNodeSupport({ targetOrigin, targetBuild }) });
   const graphRequest = { document_id: state.document_id, workflow_ref: state.workflow_ref };
   const graphAdapter = createNodeTargetBrowserAdapter({ execute, origin: targetOrigin, build: targetBuild, pinned });
@@ -53,8 +61,9 @@ function harness({ page, state, execute }, pinned, operation_id = 'prepare') {
     console.log('CASE', id);
     const result = await runtime.runStudioOp(findStudioOp(tool), { operation_id: id, document_id: state.document_id,
       workflow_id: state.workflow_ref.workflow_id, action, ...args });
-    assert.equal(result.status, code ? 'NOT_APPLIED' : 'SUCCEEDED', id + ' ' + (result.error?.code ?? ''));
-    assert.equal(result.error?.code, code, id);
+    const detail = id + ' ' + diagnostic(result.error);
+    assert.equal(result.status, code ? 'NOT_APPLIED' : 'SUCCEEDED', detail);
+    assert.equal(result.error?.code, code, detail);
     assert.equal(result.cleanup_complete, true, id);
     assert.partialDeepStrictEqual(result.output, code || tool === cardTool ? expected : { package_saved: false, ...expected }, id);
     passed.push(id);
@@ -66,7 +75,7 @@ function harness({ page, state, execute }, pinned, operation_id = 'prepare') {
   async function consumer(id, x) {
     const result = await runtime.runNodeTarget({ ...graphRequest, target: { kind: 'new', type: 'integration.rest_request',
       position: { x, y: 440 } }, inputs: [] }, { operationId: id });
-    assert.equal(result.status, 'SUCCEEDED', id + ' ' + (result.error?.code ?? ''));
+    assert.equal(result.status, 'SUCCEEDED', id + ' ' + diagnostic(result.error));
     passed.push(id);
     return result.output.node.ref.node_id;
   }
@@ -82,7 +91,7 @@ function harness({ page, state, execute }, pinned, operation_id = 'prepare') {
         { name: 'RestTimeout', type: 'integer', value: 42 }, { name: 'RestText', type: 'string', value: 'Studio sample' }] },
       read: { ports: [], sample_rows: 0, require_exact_numbers: false },
       budgets: { configure_ms: 60_000, execute_ms: 20_000, total_ms: 90_000 } });
-    assert.equal(changed.status, 'SUCCEEDED', changed.error?.code);
+    assert.equal(changed.status, 'SUCCEEDED', diagnostic(changed.error));
     const current = (await inventory()).nodes;
     const target = current.find(node => node.ref.node_id === nodeId);
     const output = current.find(node => node.ref.node_id === source.ref.node_id)?.variable_outputs
@@ -163,22 +172,42 @@ export async function smokeRestScenario() {
   });
 }
 
+class StudioConfigError extends Error {}
+
 // Separate opt-in case. Save only a newly named package in an isolated personal QA directory.
 export async function restScenarioSaveReopen() {
   const { ATTEMPT_DIR, STUDIO_CONFIG, LOGINOM_DOCK_TEST_BROWSER, STUDIO_QA_DIRECTORY } = process.env;
   assert.ok(ATTEMPT_DIR && STUDIO_CONFIG && LOGINOM_DOCK_TEST_BROWSER && STUDIO_QA_DIRECTORY && !process.env.DEBUG,
     'Use an isolated live attempt with a personal QA directory');
-  const credentials = JSON.parse(await readFile(STUDIO_CONFIG, 'utf8'));
+  const config = await readFile(STUDIO_CONFIG, 'utf8').catch(() => {
+    throw new StudioConfigError('Studio QA config file could not be read');
+  });
+  let credentials;
+  try {
+    credentials = JSON.parse(config);
+  } catch {
+    throw new StudioConfigError('Studio QA config file is not valid JSON');
+  }
+  if (typeof credentials?.url !== 'string' || !credentials.url.trim() ||
+      typeof credentials?.username !== 'string' || !credentials.username.trim() ||
+      typeof credentials?.password !== 'string') {
+    throw new StudioConfigError('Studio QA config requires a URL, username and password');
+  }
+  let url;
+  try {
+    url = new URL(credentials.url);
+  } catch {
+    throw new StudioConfigError('Studio QA config URL is invalid');
+  }
   const directory = STUDIO_QA_DIRECTORY.replace(/\/$/, '');
   assert.ok(directory.startsWith('/' + credentials.username + '/') &&
     directory.split('/').slice(1).every(part => part && part !== '.' && part !== '..' && !/[\\\p{Cc}]/u.test(part)));
   const packagePath = directory + '/rest-scenario-' + randomUUID() + '.lgp';
   const [pinned, { chromium }] = await Promise.all([pins(directory), import('playwright-core')]);
-  const url = new URL(credentials.url);
   url.searchParams.set('testable', 'true');
   const browser = await chromium.launch({ executablePath: LOGINOM_DOCK_TEST_BROWSER, args: ['--no-proxy-server'] });
   const page = await browser.newPage({ viewport: { width: 1700, height: 1100 } });
-  let state, ownsCopy = false;
+  let state, attemptedSave = false, closed = false;
   const execute = code => runInNewContext(code)(page);
   const prepare = async (operationId, open) => {
     const result = await execute(makeWorkspacePrepareCode({ loginomUrl: url.href, compatibility, sessionId: 'live', operationId,
@@ -201,12 +230,20 @@ export async function restScenarioSaveReopen() {
     await page.route('**/*', route => new URL(route.request().url()).origin === url.origin ? route.continue() : route.abort());
     assert.equal(await storage(false), false);
     state = await prepare('prepare', false);
-    const draft = await setup({ page, state, execute }, pinned);
+    const storageBinding = createStorageBinding({
+      sessionId: 'live', origin: url.origin, build: compatibility.loginom_build,
+      documentId: state.document_id, account: state.loginom_account,
+      directories: { packages: directory, inputs: directory, exports: directory },
+    });
+    const draft = await setup({ page, state, execute, getStorageBinding: () => storageBinding }, pinned);
     const retained = await draft.api('inspect-before-save', 'inspect_scenario');
     const expected = await draft.api('edit-before-save', 'update_derived', { node_id: draft.d, settings: { timeout_ms: 73 } },
       { settings: { timeout_ms: 73 } });
-    await saveRestScenarioCopy(draft.runtime, packagePath, () => storage(false, true));
-    ownsCopy = true;
+    await saveRestScenarioCopy(draft.runtime, packagePath, async () => {
+      const exists = await storage(false, true);
+      attemptedSave = exists === false;
+      return exists;
+    });
     state = await prepare('rest-copy-open', true);
     const reopened = harness({ page, state, execute }, pinned, 'rest-copy-open');
     const actual = await reopened.api('inspect-after-save', 'inspect_scenario');
@@ -219,13 +256,14 @@ export async function restScenarioSaveReopen() {
   } finally {
     try {
       if (state) {
-        const closed = await execute(makePackageCleanupCode({ sessionId: 'live', documentId: state.document_id,
+        const receipt = await execute(makePackageCleanupCode({ sessionId: 'live', documentId: state.document_id,
           loginomUrl: url.href, loginomBuild: compatibility.loginom_build, account: state.loginom_account,
           tabTid: state.workflow_ref.tab_tid, packagePath: state.package_ref.path,
           ...(state.package_ref.path ? { cliDiscard: 'require_clean' } : { unsavedDraft: true, cliDiscard: 'unsaved_mutations' }) }));
-        assert.ok(closed.package_closed && closed.logged_out, 'Disposable REST scenario cleanup failed');
+        closed = receipt.package_closed && receipt.logged_out;
+        assert.ok(closed, 'Disposable REST scenario cleanup failed');
       }
-      if (ownsCopy) {
+      if (attemptedSave && closed) {
         await safeStudioLogin(page, credentials);
         assert.equal(await storage(true), false, 'Disposable QA file cleanup failed');
         await page.locator('[data-tid="MF;cntMain;tlbMainToolbar;btnAvatar"]').click();
@@ -245,7 +283,12 @@ if (import.meta.main) {
   } else {
     try { console.log(JSON.stringify(await (persist ? restScenarioSaveReopen() : smokeRestScenario()))); }
     catch (error) {
-      console.error('Studio REST scenario failed', error.code ?? error.name);
+      let detail = String(error?.code ?? 'Unexpected error');
+      if (error instanceof StudioConfigError) detail = error.message;
+      if (error instanceof assert.AssertionError) {
+        detail = error.generatedMessage ? 'AssertionError' : 'AssertionError ' + createTextRedactor().text(error.message, true);
+      }
+      console.error('Studio REST scenario failed', detail);
       process.exitCode = 1;
     }
   }
