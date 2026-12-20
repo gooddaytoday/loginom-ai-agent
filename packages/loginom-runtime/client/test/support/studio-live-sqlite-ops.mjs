@@ -266,7 +266,7 @@ async function checkImportRefusals(page, state, node) {
   }
 }
 
-async function consumerCases({page,state,run,runtime}, database) {
+async function consumerCases({page,state,run,runtime}, database, {start,end,checkFilter}) {
   const consumer = {};
   const runImport = async(id, predicate)=>{
     const result = await runtime.runNodeApply({document_id:state.document_id,workflow_ref:state.workflow_ref,
@@ -277,39 +277,49 @@ async function consumerCases({page,state,run,runtime}, database) {
     if (result.status === 'SUCCEEDED') consumer.node = result.output.node;
     return result;
   };
+  const assertImportSucceeded = (result,id)=>{
+    const code = result.error?.code;
+    const message = typeof code === 'string' && /^[A-Z0-9_]{1,64}$/.test(code) ? id+' '+code : id;
+    if (result.status !== 'SUCCEEDED') console.error('SQLite import failed',message);
+    assert.equal(result.status,'SUCCEEDED',message);
+  };
   const disconnect = id=>run([step('off-'+id,'disconnect',{label:database},{active:false})]);
   const cells = result=>result.output.output.ports[0].sample.map(row=>row.map(cell=>cell.value??cell.display_text));
-  const inventory = await runtime.runStudioOp(findStudioOp(tool),{
-    operation_id:'check-file-filter',document_id:state.document_id,workflow_id:state.workflow_ref.workflow_id,
-    action:'read',label:database,inspect_file_picker:true,
-  });
-  assert.equal(inventory.status,'SUCCEEDED');
-  const files = inventory.output.file_picker.visible_files.map(file=>file.name);
-  assert.ok(files.includes('sample.sqlite') && files.includes('invalid.sqlite') && !files.includes('sample.csv'));
-  const checked = ['check-file-filter'];
+  const checked = [];
+  if (checkFilter) {
+    const inventory = await runtime.runStudioOp(findStudioOp(tool),{
+      operation_id:'check-file-filter',document_id:state.document_id,workflow_id:state.workflow_ref.workflow_id,
+      action:'read',label:database,inspect_file_picker:true,
+    });
+    assert.equal(inventory.status,'SUCCEEDED');
+    const files = inventory.output.file_picker.visible_files.map(file=>file.name);
+    assert.ok(files.includes('sample.sqlite') && files.includes('invalid.sqlite') && !files.includes('sample.csv'));
+    checked.push('check-file-filter');
+  }
   for (const [index,{id,cache_size,synchronous,journal,temp,expected,sql}] of sqlitePragmaCases().slice(0,6).entries()) {
+    if (index < start || index >= end) continue;
     const unicode = index === 0;
     const like = index === 0 || index === 2 ? 'unicode' : index === 1 ? 'sensitive' : 'ascii';
     const settings = {single_session:true,cache_size,synchronous,journal,temp,
       unicode_case:unicode,unicode_nocase:index<2,like,system_tables:unicode,quote_names:index!==1};
     await run([step('pragma-'+id,'update',{label:database,settings},{settings})]);
     const pragma = await runImport(id,{sql});
-    assert.equal(pragma.status,'SUCCEEDED',id);
+    assertImportSucceeded(pragma,id);
     verifyPragma(pragma.output.output,expected);
     const comparisons = await runImport(id+'-compare',{sql:`SELECT
       ('A' COLLATE BINARY = 'a'), ('A' COLLATE RTRIM = 'A '),
       ('Я' COLLATE UNICODE = 'я'), ('Я' COLLATE LOCALIZED = 'я'), ('Я' COLLATE NOCASE = 'я'),
       lower('ЯZ'), upper('яz'), ('Я' LIKE 'я'), ('A' LIKE 'a'), iLIKE('я', 'Я')`});
-    assert.equal(comparisons.status,'SUCCEEDED',id);
+    assertImportSucceeded(comparisons,id+'-compare');
     assert.deepEqual(cells(comparisons)[0].map(String),
       ['0','1','0','0',index<2?'1':'0',unicode?'яz':'Яz',unicode?'ЯZ':'яZ',
         like==='unicode'?'1':'0',like==='sensitive'?'0':'1','1']);
     if (index === 0) {
       const sample = await runImport('sample',{sql:'SELECT count(*),sum(id),sum(amount) FROM sample'});
-      assert.equal(sample.status,'SUCCEEDED');
+      assertImportSucceeded(sample,'sample');
       assert.deepEqual(cells(sample)[0].map(String),['8','15','80']);
       const system = await runImport('system',{table:'sqlite_master'});
-      assert.equal(system.status,'SUCCEEDED');
+      assertImportSucceeded(system,'system');
     }
     if (index === 1) {
       await checkImportRefusals(page,state,consumer.node);
@@ -317,7 +327,7 @@ async function consumerCases({page,state,run,runtime}, database) {
     }
     if (index === 2) {
       const quoted = await runImport('quoted',{table:'order'});
-      assert.equal(quoted.status,'SUCCEEDED');
+      assertImportSucceeded(quoted,'quoted');
       assert.deepEqual(cells(quoted)[0].map(String),['17']);
     }
     checked.push(id,...await disconnect(id));
@@ -325,12 +335,15 @@ async function consumerCases({page,state,run,runtime}, database) {
   return checked;
 }
 
-async function matrix(context) {
+async function withFixtures(context, runCases, {analystFiles = false} = {}) {
   const {page,state} = context, parent = process.env.STUDIO_QA_DIRECTORY;
   assert.ok(parent?.startsWith('/') && !parent.includes('..'));
   const dir = parent+'/sqlite-ops-'+randomUUID();
-  const paths = {database:dir+'/sample.sqlite',invalid:dir+'/invalid.sqlite',missing:dir+'/missing.sqlite',created:dir+'/created.sqlite'};
-  const csv = dir+'/sample.csv', local = join(process.env.ATTEMPT_DIR,'sqlite-ops-'+randomUUID()+'.sqlite');
+  const paths = {database:dir+'/sample.sqlite'};
+  if (analystFiles) Object.assign(paths,{
+    invalid:dir+'/invalid.sqlite',missing:dir+'/missing.sqlite',created:dir+'/created.sqlite',csv:dir+'/sample.csv',
+  });
+  const local = join(process.env.ATTEMPT_DIR,'sqlite-ops-'+randomUUID()+'.sqlite');
   const db = new DatabaseSync(local);
   try {
     db.exec(`CREATE TABLE sample(id INTEGER, amount INTEGER);
@@ -338,11 +351,14 @@ async function matrix(context) {
       CREATE TABLE "order"("select" INTEGER); INSERT INTO "order" VALUES (17)`);
   } finally { db.close(); }
   const bytes = await readFile(local).finally(()=>unlink(local));
+  const files = [[paths.database,[...bytes]]];
+  if (analystFiles) files.push([paths.invalid,[97,44,98,10]],[paths.csv,[97,44,98,10]]);
   const fs = await page.evaluateHandle(()=>bg.app.Application.FInstance.FMainForm.FMapTree.FServerConnection.Session.get_FileStorage());
-  const owned = await fs.evaluate(async(storage,path)=>!await storage.DirectoryExists(path) && await storage.CreateDirectory(path),dir);
+  let owned = false;
   try {
+    owned = await fs.evaluate(async(storage,path)=>!await storage.DirectoryExists(path) && await storage.CreateDirectory(path),dir);
     assert.equal(owned,true,'QA directory unavailable');
-    for (const [path,content] of [[paths.database,[...bytes]],[paths.invalid,[97,44,98,10]],[csv,[97,44,98,10]]]) {
+    for (const [path,content] of files) {
       await fs.evaluate(async(storage,{path,content})=>{
         const file = await storage.CreateFile(path);
         try { await file.WriteBuffer(Uint8Array.from(content)); }
@@ -351,21 +367,56 @@ async function matrix(context) {
     }
     const runtime = await createMatrixRuntime(context);
     const matrixContext = {page,state,runtime,run:cases=>runMatrix(runtime,state,cases)};
-    const result = (await analystCases(matrixContext,paths)).concat(await consumerCases(matrixContext,paths.database));
-    assert.equal(await fs.evaluate((storage,path)=>storage.FileExists(path),paths.created),true);
-    return result;
+    return await runCases(matrixContext,paths,fs);
   } finally {
     try {
       if (owned) await fs.evaluate(async(storage,{dir,paths})=>{
         for (const path of paths) if (await storage.FileExists(path)) await storage.DeleteFile(path);
         await storage.RemoveDirectory(dir);
         if (await storage.DirectoryExists(dir) !== false) throw Error('SQLite matrix directory cleanup failed');
-      },{dir,paths:[...Object.values(paths),csv,paths.database+'-wal',paths.database+'-shm',paths.database+'-journal']});
+      },{dir,paths:[...Object.values(paths),paths.database+'-wal',paths.database+'-shm',paths.database+'-journal']});
     } finally { await fs.dispose(); }
   }
 }
 
-if (import.meta.main) runLive(matrix).then(report=>console.log(JSON.stringify(report))).catch(error=>{
-  console.error('SQLite operations matrix failed',error.name);
-  process.exitCode = 1;
-});
+// Keep each session below Studio's ten-entry process history limit.
+function primaryMatrix(context) {
+  return withFixtures(context,async (matrixContext,paths,fs)=>{
+    const analyst = await analystCases(matrixContext,paths);
+    const consumer = await consumerCases(matrixContext,paths.database,{start:0,end:3,checkFilter:true});
+    assert.equal(await fs.evaluate((storage,path)=>storage.FileExists(path),paths.created),true);
+    return analyst.concat(consumer);
+  },{analystFiles:true});
+}
+
+function tailMatrix(context) {
+  return withFixtures(context,async (matrixContext,{database})=>{
+    const {run} = matrixContext;
+    const settings = {mode:'file',database,create_if_missing:false,label_mode:'auto'};
+    try {
+      const created = await run([step('tail-create','create',{settings},{
+        active:false,settings:{...settings,title:database},
+      })]);
+      return created.concat(await consumerCases(matrixContext,database,{start:3,end:6,checkFilter:false}));
+    } finally {
+      await run([step('tail-cleanup','disconnect',{label:database},{active:false})]).catch(()=>{});
+    }
+  });
+}
+
+if (import.meta.main) {
+  try {
+    const primary = await runLive(primaryMatrix);
+    const tail = await runLive(tailMatrix);
+    assert.equal(primary.save,0);
+    assert.equal(primary.save_as,0);
+    assert.equal(tail.save,0);
+    assert.equal(tail.save_as,0);
+    console.log(JSON.stringify({
+      passed:primary.passed.concat(tail.passed),save:primary.save+tail.save,save_as:primary.save_as+tail.save_as,
+    }));
+  } catch (error) {
+    console.error('SQLite operations matrix failed',error.name);
+    process.exitCode = 1;
+  }
+}
