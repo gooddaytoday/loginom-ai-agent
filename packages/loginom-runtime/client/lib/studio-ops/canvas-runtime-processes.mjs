@@ -95,15 +95,15 @@ async function processes(ui, p, api, plan, rowModes) {
     if (!current().open) ui.click(ui.tid('MainForm;btnProgress') ?? ui.tid('btnProgress'));
     await ui.poll(() => { syncWindow(); return current().open && ui.idle(); });
   };
+  const closePanel = async () => {
+    ui.click(ui.tid('ConsoleForm;btnClose', panelDom()));
+    await ui.poll(() => !current().open && ui.idle());
+  };
   if (p.mode === 'panel') {
     const state = current();
     if (p.action === 'inspect') return state;
     if (p.action === 'open') await ensureOpen();
-    const close = async () => {
-      ui.click(ui.tid('ConsoleForm;btnClose', panelDom()));
-      await ui.poll(() => !current().open && ui.idle());
-    };
-    if (p.action === 'close' && state.open) await close();
+    if (p.action === 'close' && state.open) await closePanel();
     if (p.action === 'pin' || p.action === 'unpin') {
       await ensureOpen();
       const pinned = p.action === 'pin';
@@ -111,7 +111,7 @@ async function processes(ui, p, api, plan, rowModes) {
         const button = ui.tid('ConsoleForm;' + (pinned ? 'btnUnpin' : 'btnPin'), panelDom());
         if (!ui.usable(button)) {
           if (!state.open) {
-            await close();
+            await closePanel();
             ui.restored();
           }
           return api.refuse('PROCESS_COMMAND_UNAVAILABLE');
@@ -193,7 +193,7 @@ async function processes(ui, p, api, plan, rowModes) {
       start_time_iso: iso(data.StartTime), finish_time_iso: finish,
       has_actual_finish_time: Boolean(finish && Date.parse(finish) > 0),
       can_cancel: data.CanCancelProcess === true, can_delete: data.CanDeleteProcess === true,
-      error_message: api.diagnostic(data.ErrorMessage), expanded: row.isExpanded?.() === true,
+      error_message: api.diagnostic(data.ErrorDetails || data.ErrorMessage), expanded: row.isExpanded?.() === true,
       visible_in_tree: rendered(row), owned_by_current_document: owned(row),
       node_id: node?.FGuid ?? null,
     };
@@ -202,6 +202,13 @@ async function processes(ui, p, api, plan, rowModes) {
   if (p.mode === 'list') return list();
   if (p.mode === 'toggle_group') {
     ui.need(record && tree.groups.includes(record), 'Process group unavailable');
+    if (!rendered(record)) {
+      if (!panelBefore.open) {
+        await closePanel();
+        ui.restored();
+      }
+      return api.refuse('PROCESS_GROUP_FILTERED_OUT');
+    }
     const children = [...record.childNodes];
     if (record.isExpanded() !== p.expanded) ui.mutate(() => p.expanded ? record.expand() : record.collapse());
     await ui.poll(() => {
@@ -239,10 +246,7 @@ async function processes(ui, p, api, plan, rowModes) {
         return observed.length === previousSelection.length && previousSelection.every(row => observed.includes(row));
       });
     }
-    if (!panelBefore.open) {
-      ui.click(ui.tid('ConsoleForm;btnClose', panelDom()));
-      await ui.poll(() => !current().open && ui.idle());
-    }
+    if (!panelBefore.open) await closePanel();
     ui.restored();
     return api.refuse('PROCESS_COMMAND_UNAVAILABLE');
   }

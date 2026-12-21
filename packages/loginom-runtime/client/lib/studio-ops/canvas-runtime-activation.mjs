@@ -88,22 +88,25 @@ async function activation(ui, p, api, localVendors) {
   if (teaching) {
     const date = Date.now();
     const deadline = Math.min(api.deadline, date + (p.wait_ms ?? 60_000));
-    const old = new Set(api.readProgress()?.rows.map(row => String(row.data.id)) ?? []);
+    const beforeProgress = api.readProgress();
+    const old = beforeProgress ? new Set(beforeProgress.rows.map(row => String(row.data.id))) : null;
     ui.click(command, {menu});
     let ran = false;
     const expanded = new Set();
-    const fresh = row => !old.has(String(row.data.id));
+    const fresh = row => old !== null && !old.has(String(row.data.id));
     const terminal = async (view, {readProgress, diagnostic}, verifyOnly = true) => {
       ran ||= node.FRunning === true;
       if (!view.idle() || view.node(p.node_id) !== node) return null;
+      const panel = view.main.FConsolePanel;
+      const panelOpen = view.visible(panel?.el?.dom) && !panel?.collapsed;
       const progress = readProgress();
+      if (panelOpen && !progress) return null;
       const rows = progress?.rows.filter(fresh) ?? [];
       const processes = rows.filter(row => row.data.ModelNode
         && (row.data.ModelNode === node.data || bg.ObjectEqualsCached?.(row.data.ModelNode, node.data) === true));
       const process = processes.find(row => [3, 4, 5].includes(row.data.Status));
-      const panel = view.main.FConsolePanel;
-      if (!verifyOnly && !process && view.visible(panel?.el?.dom) && !panel?.collapsed) {
-        const group = progress?.groups.find(row => fresh(row) && !row.data.ModelNode
+      if (!verifyOnly && !process && panelOpen) {
+        const group = progress.groups.find(row => fresh(row) && !row.data.ModelNode
           && !expanded.has(String(row.data.id)) && row.isExpanded?.() === false && typeof row.expand === 'function');
         if (group) {
           expanded.add(String(group.data.id));
@@ -113,7 +116,7 @@ async function activation(ui, p, api, localVendors) {
       }
       if (node.FRunning !== false) return null;
       if ((verifyOnly || !process) && rows.some(row => row.data.Status === 1)) return null;
-      if (!process && (processes.length || (!verifyOnly && !ran))) return null;
+      if (!process && (processes.length || !ran)) return null;
       const current = await nodeState(node, diagnostic);
       // Retraining may deactivate the node before the actual run starts.
       if (!process && ![3, 4].includes(current.status)) return null;

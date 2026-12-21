@@ -313,6 +313,40 @@ test('SCNC-215–227 observes process history, menus, groups, timestamps and red
   }
 });
 
+test('process history uses ErrorDetails first and falls back to ErrorMessage', async () => {
+  const f = processFixture();
+  f.process('1', {Status: 5, ErrorDetails: 'Ошибка процесса', ErrorMessage: 'Общее сообщение'});
+  f.process('2', {Status: 5, ErrorMessage: 'Прежний формат'});
+
+  const result = await f.call('processes', 'list');
+  assert.equal(result.status, 'SUCCEEDED');
+  assert.deepEqual(result.output.rows.map(row => row.error_message), ['Ошибка процесса', 'Прежний формат']);
+});
+
+test('toggle_group refuses a filtered completed group without changing its expansion', async t => {
+  for (const panelOpen of [true, false]) {
+    const f = processFixture();
+    const group = f.process('9', {HasParentProcess: false, loaded: true, Status: 4});
+    group.collapse();
+    const filtered = await f.call('processes', 'set_show_completed', {show_completed: false});
+    assert.equal(filtered.status, 'SUCCEEDED');
+    assert.equal(filtered.output.rows[0].visible_in_tree, false);
+    if (!panelOpen) assert.equal((await f.call('processes', 'panel', {action: 'close'})).output.open, false);
+    const expand = t.mock.method(group, 'expand');
+    const collapse = t.mock.method(group, 'collapse');
+
+    const result = await f.call('processes', 'toggle_group', {process_id: '9', expanded: true});
+    assert.equal(result.status, 'NOT_APPLIED');
+    assert.equal(result.output.reason, 'PROCESS_GROUP_FILTERED_OUT');
+    assert.equal(result.effect_possible, false);
+    assert.equal(result.cleanup_complete, true);
+    assert.equal(expand.mock.callCount(), 0);
+    assert.equal(collapse.mock.callCount(), 0);
+    assert.equal(group.isExpanded(), false);
+    assert.equal((await f.call('processes', 'panel', {action: 'inspect'})).output.open, panelOpen);
+  }
+});
+
 function wizardFixture(f, makePage) {
   const close = root => {
     f.hide(root);
@@ -728,6 +762,67 @@ test('teach_node times out when a deactivated node never reaches a terminal stat
     } finally {
       clearTimeout(finish);
     }
+  }
+});
+
+test('teach_node verification does not accept a pre-existing active state after timing out before the run', async () => {
+  let clicks = 0;
+  const f = batchFixture(false, {f: processFixture(), onTeach() { clicks++; }});
+  f.node.data.Status = 4;
+  const request = {
+    operation_id: 'teach-before-run-timeout', document_id: 'doc-1', workflow_id: 'wf-1',
+    mode: 'teach_node', node_id: 'own', wait_ms: 10,
+  };
+  const op = findStudioOp('dock_canvas_runtime_activation');
+  const {browserTask} = op.prepare(request, f.workspaceContext);
+  const task = () => ({...browserTask, deadline: Date.now() + 650, operationId: request.operation_id});
+  const result = await new Function('page', 'return ' + op.browserCode(task()))(f.page);
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(clicks, 1);
+  const verified = await new Function('return ' + op.verifyCode(task()))()(f.page);
+  assert.equal(verified.status, 'AMBIGUOUS');
+  assert.equal(clicks, 1);
+});
+
+test('teach_node ignores history loaded after a click without a baseline', async () => {
+  const f = batchFixture(false, {f: processFixture(), onTeach(f) {
+    f.node.data.Status = 2;
+    store.isLoading = () => false;
+  }});
+  const store = f.main.FConsolePanel.Controller.FProgressForm.FTreeStore;
+  store.isLoading = () => true;
+  const group = f.process('1', {Status: 5, loaded: true});
+  f.process('1.1', {Status: 5, ModelNode: f.node.data, ErrorDetails: 'Прежняя ошибка'}, group);
+
+  const result = await f.call('activation', 'teach_node', {node_id: 'own', wait_ms: 180});
+  assert.equal(f.node.data.Status, 2);
+  assert.equal(result.status, 'AMBIGUOUS');
+});
+
+test('teach_node waits for the open process tree to settle and its active group to finish', async () => {
+  let group, finishNode, settleTree, finishGroup;
+  const f = batchFixture(false, {f: processFixture(), onTeach(f) {
+    f.node.FRunning = true;
+    group = f.process('1', {Status: 1, loaded: true});
+    store.updating = 1;
+    finishNode = setTimeout(() => {
+      f.node.FRunning = false;
+      f.node.data.Status = 4;
+    }, 10);
+    settleTree = setTimeout(() => { store.updating = 0; }, 135);
+    finishGroup = setTimeout(() => { group.data.Status = 3; }, 245);
+  }});
+  const store = f.main.FConsolePanel.Controller.FProgressForm.FTreeStore;
+  try {
+    const result = await f.call('activation', 'teach_node', {node_id: 'own', wait_ms: 500});
+    assert.equal(result.status, 'SUCCEEDED');
+    assert.equal(store.updating, 0);
+    assert.equal(group.data.Status, 3);
+    assert.equal(result.output.node.status, 4);
+  } finally {
+    clearTimeout(finishNode);
+    clearTimeout(settleTree);
+    clearTimeout(finishGroup);
   }
 });
 
