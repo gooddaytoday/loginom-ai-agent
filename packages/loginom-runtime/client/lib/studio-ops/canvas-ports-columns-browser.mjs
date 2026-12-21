@@ -142,13 +142,36 @@ export async function columnsSurface(rt, { operationId, parameters, step, detail
 
   const wizardMask = mask => busyRoot(wizard) && (mask === wizard
     || wizard.contains(mask) && mask.matches('.x-mask-msg') && !mask.getAttribute('data-tid'));
+  const isDisabledDeleteHeaderMask = mask => {
+    const parent = mask.parentElement;
+    const tid = parent?.getAttribute('data-tid');
+    if (!tid?.startsWith(wizardTid + ';') || !/;col(?:Target)?Delete$/.test(tid) || !wizard.contains(parent))
+      return false;
+    const classes = mask.getAttribute('class')?.trim().split(/\s+/) ?? [];
+    const dialog = '[role="dialog"],[role="alertdialog"],.x-message-box';
+    return native(parent)?.disabled === true && parent._extData?.maskEl?.dom === mask
+      && mask.classList.contains('x-mask') && classes.every(cls => cls === 'x-mask' || cls === 'x-border-box')
+      && !rt.text(mask) && !globalThis.Ext?.getCmp?.(mask.id) && !mask.matches(dialog)
+      && !mask.querySelectorAll('.x-mask-msg,.bg-mask-message,' + dialog).length;
+  };
+  const hasForeignOverlay = (ov, expectedMenu) => ov.foreignDialogs.length > 0
+    || ov.menus.some(menu => menu !== expectedMenu) || ov.blockingMasks.some(mask => !isDisabledDeleteHeaderMask(mask));
   if (step === 'closed' || step === 'confirm_close') {
-    const confirm = saved.closeIssued && rt.findCloseConfirmDialog({ prep, ownedWizard: wizard });
-    if (confirm) {
-      requireOriginalTopology();
-      return step === 'closed' ? 'confirm' : hitPoint(confirm.yesButton);
+    if (saved.closeIssued && overlay.dialogs.length === 1) {
+      const dialog = overlay.dialogs[0];
+      const message = inside(dialog, 'msgbox;cnt;cnt') ?? inside(dialog, 'msgbox;cnt;cnt;cmp') ?? dialog;
+      const yes = inside(dialog, 'msgbox;tlb;yes');
+      if (rt.text(yes) === 'Да' && rt.text(message).includes('Вы действительно хотите закрыть мастер настройки?')
+        && !hasForeignOverlay(classifyOverlays({ prep, ownedWizard: wizard, expectedModal: dialog }))) {
+        const point = hitPoint(yes);
+        if (point) {
+          requireOriginalTopology();
+          return step === 'closed' ? 'confirm' : point;
+        }
+      }
     }
-    need(!overlay.foreignDialogs.length && !overlay.menus.length && overlay.blockingMasks.every(wizardMask),
+    need(!overlay.foreignDialogs.length && !overlay.menus.length
+      && overlay.blockingMasks.every(mask => wizardMask(mask) || isDisabledDeleteHeaderMask(mask)),
       'A foreign overlay appeared while closing the wizard');
     return null;
   }
@@ -164,7 +187,7 @@ export async function columnsSurface(rt, { operationId, parameters, step, detail
         && editorRecords.every(record => record === saved.editRecord || !saved.targetRecords.includes(record))
       : saved.editRecord && editorRecords.length === 1 && editorRecords[0] === saved.editRecord)
       && (!saved.editor || saved.editor === editor)
-      && !classifyOverlays({ prep, ownedWizard: wizard, expectedModal: editor }).hasBlockingOverlay,
+      && !hasForeignOverlay(classifyOverlays({ prep, ownedWizard: wizard, expectedModal: editor })),
       'The field editor belongs to another record');
     saved.editor = editor;
     const element = key => inside(editor, editorTid + ';' + key);
@@ -192,20 +215,20 @@ export async function columnsSurface(rt, { operationId, parameters, step, detail
     const dialog = overlay.dialogs[0];
     const message = inside(dialog, 'msgbox;cnt;cnt') ?? inside(dialog, 'msgbox;cnt;cnt;cmp') ?? dialog;
     if (!rt.text(message).includes('Вы действительно хотите создать выходные столбцы для всех входных?')
-      || classifyOverlays({ prep, ownedWizard: wizard, expectedModal: dialog }).hasBlockingOverlay) return null;
+      || hasForeignOverlay(classifyOverlays({ prep, ownedWizard: wizard, expectedModal: dialog }))) return null;
     const yes = step === 'create_all_yes';
     const control = inside(dialog, 'msgbox;tlb;' + (yes ? 'yes' : 'no'));
     return rt.text(control) === (yes ? 'Да' : 'Нет') ? hitPoint(control) : null;
   }
   if (tree && (step.startsWith('json_') || step.startsWith('tree_editor_')))
-    return treeOperation(rt, { parameters, step, detail, saved, wizard, wizardTid, prep, overlay });
+    return treeOperation(rt, { parameters, step, detail, saved, wizard, wizardTid, prep, overlay, hasForeignOverlay });
 
-  if (overlay.hasBlockingOverlay) {
+  if (hasForeignOverlay(overlay)) {
     const expectedModal = step === 'imported_tree' ? saved.jsonDialog : saved.editor;
     const blockers = expectedModal && overlay.dialogs.includes(expectedModal)
       ? classifyOverlays({ prep, ownedWizard: wizard, expectedModal }) : overlay;
     need(!blockers.foreignDialogs.length && !blockers.menus.length
-      && blockers.blockingMasks.every(mask => wizardMask(mask)
+      && blockers.blockingMasks.every(mask => wizardMask(mask) || isDisabledDeleteHeaderMask(mask)
         || expectedModal && busyRoot(expectedModal) && mask === expectedModal),
     'The wizard is covered by a foreign overlay');
     return null;
@@ -219,33 +242,46 @@ export async function columnsSurface(rt, { operationId, parameters, step, detail
     return point;
   }
 
-  if (tree) return treeOperation(rt, { parameters, step, detail, saved, wizard, wizardTid, prep, overlay });
+  if (tree)
+    return treeOperation(rt, { parameters, step, detail, saved, wizard, wizardTid, prep, overlay, hasForeignOverlay });
 
   const names = ['TuneDataSourceMappingWizard', 'TuneDataSourceInputPortWizard'];
   const form = one(names.map(name => inside(wizard, wizardTid + ';' + name)).filter(Boolean), 'table input page');
   if (!form) return null;
   const base = form.getAttribute('data-tid');
   const hasSource = base.endsWith(';TuneDataSourceMappingWizard');
+  const radioElement = view => inside(form, base + (view === 'table' ? ';rbTable' : ';rbLinks'));
+  const table = native(radioElement('table'))?.getValue?.();
+  const links = native(radioElement('links'))?.getValue?.();
+  const tableView = table === true && links === false;
+  const linksView = table === false && links === true;
   if (['current_view', 'switch_view', 'view_is'].includes(step)) {
-    const element = view => inside(form, base + (view === 'table' ? ';rbTable' : ';rbLinks'));
-    const table = native(element('table'))?.getValue?.();
-    const links = native(element('links'))?.getValue?.();
-    if (table === true && links === false || table === false && links === true) {
-      const current = table ? 'table' : 'links';
+    if (tableView || linksView) {
+      const current = tableView ? 'table' : 'links';
       if (step === 'current_view') return current;
       if (step === 'view_is') return current === detail;
-      const radio = element(detail);
+      const radio = radioElement(detail);
       return hitPoint(native(radio).displayEl?.dom ?? radio);
     }
     return null;
   }
-  const grid = side => {
+  const gridTids = side => {
     const tid = base + ';grd' + side + 'Columns';
-    return [tid, tid + ';tbl'].map(path => native(inside(form, path))).find(component => component?.getStore);
+    return [tid, tid + ';tbl'];
   };
-  const sourceGrid = grid('Source');
-  const sourceStore = sourceGrid?.getStore?.();
-  const targetGrid = grid('Target');
+  const visibleGridElements = side => gridTids(side).map(path => inside(form, path)).filter(Boolean);
+  const gridComponent = elements => elements.map(native).find(component => typeof component?.getStore === 'function');
+  const sourceElements = visibleGridElements('Source');
+  const sourceGrid = gridComponent(sourceElements);
+  let sourceStore = sourceGrid?.getStore();
+  if (hasSource && tableView && !sourceElements.length) {
+    const tids = gridTids('Source');
+    const hidden = one([...form.querySelectorAll('[data-tid]')].filter(el =>
+      tids.includes(el.getAttribute('data-tid')) && !rt.visible(el)), 'hidden source grid');
+    const component = native(hidden);
+    if (typeof component?.getStore === 'function') sourceStore = component.getStore();
+  }
+  const targetGrid = gridComponent(visibleGridElements('Target'));
   const targetStore = targetGrid?.getStore?.();
   const viewOf = grid => grid?.getView?.() ?? grid;
   const rowElement = (grid, record) => {
@@ -341,7 +377,7 @@ export async function columnsSurface(rt, { operationId, parameters, step, detail
     return one(names.map(name => button(form, base + ';' + name)).filter(Boolean), 'mapping toolbar control');
   }
   if (['hover_link', 'drag_endpoint', 'drag_fields', 'drop_fields'].includes(step)) {
-    need(native(inside(form, base + ';rbLinks'))?.getValue?.() === true, 'Links view is required');
+    if (!linksView || !sourceGrid) return null;
     const cell = (records, grid, name, prefix) => {
       const row = one(records.items.filter(record => record.data.Name === name), 'mapping field');
       const element = row && rowElement(grid, row);
@@ -405,7 +441,7 @@ export async function columnsSurface(rt, { operationId, parameters, step, detail
             && Number(style.strokeOpacity) === .01;
         }), 'hover area for the existing pair');
       }
-      return [.5, .65, .35].map(ratio => screen(line.path, line.length * ratio)).find(point => {
+      return [.25, .75, .2, .8].map(ratio => screen(line.path, line.length * ratio)).find(point => {
         if (!point) return false;
         const hit = document.elementFromPoint(point.x, point.y);
         return hit && (hit === line.path || hit === area)
@@ -416,10 +452,11 @@ export async function columnsSurface(rt, { operationId, parameters, step, detail
     const from = one(paths.filter(path => path !== line.path).flatMap(path => {
       const box = path.getBoundingClientRect();
       const point = hitPoint(path);
-      return point && Math.max(box.width, box.height) <= right.height / 2
-        && Math.abs(point.x - line.end.x) <= box.width && Math.abs(point.y - line.end.y) <= box.height
+      return point && box.width > 0 && box.height > 0 && Math.max(box.width, box.height) <= Math.min(right.height / 2, 11)
+        && Math.abs(point.x - line.end.x) <= Math.max(box.width, 8)
+        && Math.abs(point.y - line.end.y) <= Math.max(box.height, 8)
         ? [point] : [];
-    }), 'hovered right endpoint');
+    }), 'selected right endpoint');
     return from ? { from, to } : null;
   }
   if (step === 'resort_links') {
@@ -433,7 +470,7 @@ export async function columnsSurface(rt, { operationId, parameters, step, detail
     return point;
   }
   if (step === 'select_source' || step === 'create_output') {
-    need(native(inside(form, base + ';rbLinks'))?.getValue?.() === true, 'Links view is required');
+    if (!linksView || !sourceGrid) return null;
     const row = one(source.items.filter(r => r.data.Name === parameters.field), 'source field');
     need(row && row.data.ConnectedRecord == null, 'The source field is already assigned');
     if (step === 'select_source') {

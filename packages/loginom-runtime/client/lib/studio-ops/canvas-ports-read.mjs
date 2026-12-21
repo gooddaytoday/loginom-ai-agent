@@ -155,8 +155,12 @@ async function runServiceVisibility(page, task, runtime, poll, evaluate, surface
   const { parameters } = task;
   const observe = phase => evaluate(page, task, runtime, surface,
     { layer: { name: parameters.layer, operationId: task.operationId, phase } });
-  const confirmed = state => state.pressed === parameters.enabled
-    && state.layerDrawings.every(({ visible }) => visible === parameters.enabled);
+  const confirmed = state => {
+    if (state.pressed !== parameters.enabled || state.layerLinkDrawings.length !== state.layerLinkCount) return false;
+    if (state.layerLinkCount === 0) return state.layerDrawings.length === 0;
+    const matches = ({ visible }) => visible === parameters.enabled;
+    return state.layerDrawings.length > 0 && state.layerDrawings.every(matches) && state.layerLinkDrawings.every(matches);
+  };
   let attempted = false;
   try {
     const before = await poll(page, task.deadline, () => observe('bind'), { label: 'service layer toggle' });
@@ -169,7 +173,7 @@ async function runServiceVisibility(page, task, runtime, poll, evaluate, surface
       await poll(page, task.deadline, async () => {
         const after = await observe('verify');
         if (!after) return null;
-        if (JSON.stringify(after.links) !== JSON.stringify(before.links)
+        if (after.layerLinkCount !== before.layerLinkCount || JSON.stringify(after.links) !== JSON.stringify(before.links)
           || JSON.stringify(after.ports) !== JSON.stringify(before.ports))
           throw Error('The graph changed while switching the service layer');
         return confirmed(after);
@@ -310,6 +314,8 @@ async function canvasPortsSurface(rt, { layer, addOutput } = {}) {
   };
   const linkIds = new Set();
   const portLayers = new Map();
+  let layerLinkCount = 0;
+  const layerLinkDrawings = [];
   const isNodeType = (node, name) => {
     const type = globalThis.mx?.node?.[name];
     return typeof type === 'function' ? node instanceof type : node.constructor?.name === name;
@@ -334,6 +340,11 @@ async function canvasPortsSurface(rt, { layer, addOutput } = {}) {
       const parents = isNodeType(owner, 'GenericInheritedNode') || isNodeType(owner, 'InheritedNode');
       need(references || parents, 'The inheritance link layer could not be verified');
       const ownerLayer = references ? 'references' : 'parents';
+      if (ownerLayer === layer.name) {
+        layerLinkCount++;
+        const drawing = graph.view.getState(cell)?.shape?.node;
+        layerLinkDrawings.push({ link_id: linkId, visible: root.contains(drawing ?? null) && visible(drawing) });
+      }
       for (const port of [from, to]) {
         need(!portLayers.has(port) || portLayers.get(port) === ownerLayer, 'The port belongs to multiple layers');
         portLayers.set(port, ownerLayer);
@@ -365,12 +376,27 @@ async function canvasPortsSurface(rt, { layer, addOutput } = {}) {
     const owner = nodes.find(node => node.FGuid === nodeId);
     need(owner?.data && owner.FLocked === false && model.ReadOnly !== true, 'An editable output owner is required');
     const slots = [...knownPorts].filter(([port, info]) => port.parent === owner && info.direction === 'output'
-      && info.subtype === 10 && info.suffix === 'Output_Add' && info.port_id === null && !port.data);
+      && info.subtype === 10 && info.port_id === null && !port.data
+      && (info.suffix === 'Output_Add' || phase === 'verify' && port.FCell === bound.cell && info.visible
+        && graph.view.getState(port.FCell)?.shape?.node?.getAttribute('data-tid') === null));
     if (!slots.length && phase === 'verify') return null;
     const slot = one(slots, 'Output_Add');
     need(slot, 'Output_Add is unavailable');
     const element = graph.view.getState(slot[0].FCell)?.shape?.node;
-    const slotTid = element?.getAttribute('data-tid');
+    const hitsPort = (drawing, cell) => {
+      const box = root.getBoundingClientRect();
+      const rect = drawing.getBoundingClientRect();
+      return graph.getCellAt?.(rect.x - box.x + root.scrollLeft + rect.width / 2,
+        rect.y - box.y + root.scrollTop + rect.height / 2) === cell;
+    };
+    let slotTid = element?.getAttribute('data-tid');
+    if (phase === 'verify' && slotTid === null) {
+      const tagged = one(exact(bound.slotTid, root), 'Output_Add identifier');
+      if (!bound.slotTid.endsWith(';Output_Add') || !hitsPort(element, bound.cell)
+        || !tagged || !hitsPort(tagged, bound.cell)) return null;
+      slot[1].suffix = 'Output_Add';
+      slotTid = bound.slotTid;
+    }
     need(slotTid?.startsWith(prefix + ';Graph;'), 'Output_Add is not on the active canvas');
     const outputs = [...knownPorts].filter(([port, info]) => port.parent === owner && info.direction === 'output'
       && info.subtype === 1 && validId(info.port_id));
@@ -385,17 +411,11 @@ async function canvasPortsSurface(rt, { layer, addOutput } = {}) {
       const alternate = graph.view.getState(port.FCell)?.shape?.node;
       if (!port.data || !info.visible || alternate?.getAttribute('data-tid')) return null;
       const ownerTid = slotTid.slice(0, -'Output_Add'.length);
-      const box = root.getBoundingClientRect();
-      const hitsPort = drawing => {
-        const rect = drawing.getBoundingClientRect();
-        return graph.getCellAt?.(rect.x - box.x + root.scrollLeft + rect.width / 2,
-          rect.y - box.y + root.scrollTop + rect.height / 2) === port.FCell;
-      };
-      if (!hitsPort(alternate)) return null;
+      if (!hitsPort(alternate, port.FCell)) return null;
       // The first SVG retains the test identifier when the current shape has none.
       const drawing = one(rt.all('[data-tid]', root).filter(element => {
         const tid = element.getAttribute('data-tid');
-        return tid.startsWith(ownerTid) && outputSuffix.test(tid.slice(ownerTid.length)) && hitsPort(element);
+        return tid.startsWith(ownerTid) && outputSuffix.test(tid.slice(ownerTid.length)) && hitsPort(element, port.FCell);
       }), 'drawing for the native table output');
       if (!drawing) return null;
       const tid = drawing.getAttribute('data-tid');
@@ -424,7 +444,8 @@ async function canvasPortsSurface(rt, { layer, addOutput } = {}) {
       layerDrawings.push({ visible, suffix, autosync_off_marker });
       return { ...identity, autosync_off_marker: autosync_off_marker === true };
     });
-    return { ports: stablePorts, links: edges, layerDrawings, pressed: component.pressed, point: rt.hitPoint(control) };
+    return { ports: stablePorts, links: edges, layerDrawings, layerLinkCount,
+      layerLinkDrawings, pressed: component.pressed, point: rt.hitPoint(control) };
   }
   const setting = globalThis.bg?.UserStorage?.getItem?.('ShowItemCount');
   return { ports, links: edges, count_preference: setting === 'true' ? true : setting === 'false' ? false : null };

@@ -259,12 +259,12 @@ export async function runColumns(page, task, runtime, poll, evaluate, surface, r
             return row.name === previous ? { ...row, connected_to: null } : row;
           }) };
         await ensureLinks();
-        if (retarget) {
-          const hover = await wait('hover_link', before);
-          await page.mouse.move(hover.x, hover.y);
-        }
         const start = retarget ? 'drag_endpoint' : 'drag_fields';
-        const points = await wait(start, before);
+        let points = retarget ? await observe(start, before) : null;
+        if (!points) {
+          if (retarget) await click('hover_link', before);
+          points = await wait(start, before);
+        }
         await page.mouse.move(points.from.x, points.from.y);
         if (!same(points, await wait(start, before))) throw Error('The mapping drag origin changed');
         let dropReady = false;
@@ -341,7 +341,10 @@ export async function runColumns(page, task, runtime, poll, evaluate, surface, r
         }
         // Both close paths switch to the full deadline before confirming the graph.
         const reopened = await enter('reopen');
-        if (!same(reopened, verified)) throw Error('The reopened column mapping differs from the expected mapping');
+        if (!same(reopened, verified)) {
+          effectPossible = true;
+          throw Error('The reopened column mapping differs from the expected mapping');
+        }
       }
     }
   } catch (error) {

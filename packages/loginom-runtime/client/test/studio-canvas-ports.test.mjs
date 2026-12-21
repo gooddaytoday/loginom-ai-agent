@@ -14,7 +14,7 @@ function fixture(options) {
   const states = new Map();
   const nodes = [];
   const links = [];
-  const graph = { container: root, view: { getState: cell => states.get(cell) } };
+  const graph = { container: root, view: { getState: cell => states.get(cell), setState: (cell, state) => states.set(cell, state) } };
   ui.controller.FController.FDiagram = {
     FmxGraph: graph, FNodes: { FCollection: nodes }, FLinks: { FCollection: links },
   };
@@ -247,6 +247,14 @@ function addServiceLink(ui, kind, { layer = 'references', prefix = '' } = {}) {
   return link;
 }
 
+function inheritanceDrawing(ui, link) {
+  const { FmxGraph } = ui.controller.FController.FDiagram;
+  const line = ui.addElement(FmxGraph.container, 'path');
+  line.rect.y += 420;
+  FmxGraph.view.setState(link.FCell, { shape: { node: line } });
+  return line;
+}
+
 function serviceDrawings(ui, link) {
   const { FmxGraph } = ui.controller.FController.FDiagram;
   return [link.FSourcePort, link.FTargetPort].map(port => FmxGraph.view.getState(port.FCell).shape.node);
@@ -454,7 +462,7 @@ test('SCNC-104 creates one output for the named unpaired source and leaves other
 });
 
 test('SCNC-105 declines or confirms creation of missing outputs without dropping a local field', async () => {
-  const ui = mappingFixture({ missingQty: true, extra: true, autosync: false });
+  const ui = mappingFixture({ missingQty: true, extra: true, autosync: false, deleteMask: true });
   const scope = { node_id: 'sort', port_id: 'input' };
   const initial = await ui.run('dock_canvas_ports_columns', { ...scope, mode: 'inspect' });
   const args = { ...scope, mode: 'create_all_outputs', expected: initial.output.columns };
@@ -530,8 +538,10 @@ test('SCNC-108/109 links only two free fields and refuses moving an already pair
   assert.equal(ui.gestures.filter(action => action === 'drag-pair').length, 1);
 });
 
-test('SCNC-248 drags the revealed endpoint, waits for its new pair and supports the reverse move', async () => {
+test('SCNC-248 clicks outside the delete zone and drags the selected endpoint in either direction', async t => {
+  t.mock.timers.enable({ apis: ['Date'] });
   const ui = mappingFixture({ linked: false, autosync: false, svgRetarget: true });
+  ui.page.waitForTimeout = async ms => t.mock.timers.tick(ms);
   const scope = { node_id: 'sort', port_id: 'input', disposition: 'apply' };
   const pair = await ui.run('dock_canvas_ports_columns', { ...scope, mode: 'link_fields',
     source_field: 'Item', field: 'Item' });
@@ -545,6 +555,7 @@ test('SCNC-248 drags the revealed endpoint, waits for its new pair and supports 
     previous_field: 'Qty', field: 'Item' });
   assert.equal(returned.status, 'SUCCEEDED', JSON.stringify(returned));
   assert.deepEqual(returned.output.columns.target.map(row => row.connected_to), ['Item', null, null]);
+  assert.equal(ui.gestures.filter(action => action === 'select-link').length, 2);
   assert.equal(ui.gestures.filter(action => action === 'drag-endpoint').length, 2);
 });
 
@@ -786,7 +797,7 @@ test('SCNC-131 enables tree autosync and confirms the same tree after reopening 
 });
 
 test('SCNC-123/124 appends a container child and an array sibling using the bound tree editor', async () => {
-  const ui = mappingFixture({ tree: true, treeMapping: true, treeAdd: true, autosync: false });
+  const ui = mappingFixture({ tree: true, treeMapping: true, treeAdd: true, autosync: false, deleteMask: true });
   const scope = { node_id: 'sort', port_id: 'input', mode: 'add_tree_node', disposition: 'apply' };
   const branch = await ui.run('dock_canvas_ports_tree', { ...scope, node_path: ['root'], relation: 'child',
     new_node: { name: 'Branch', label: 'Branch', type: null, array: false, container: true } });
@@ -814,7 +825,7 @@ test('SCNC-125 waits for the tree order as well as native indices, preserving th
 });
 
 test('SCNC-128 imports a JSON string only after matching the old schema and verifies the replacement', async () => {
-  const ui = mappingFixture({ tree: true, treeMapping: true, autosync: false, jsonImport: true });
+  const ui = mappingFixture({ tree: true, treeMapping: true, autosync: false, jsonImport: true, deleteMask: true });
   const scope = { node_id: 'sort', port_id: 'input' };
   const initial = await ui.run('dock_canvas_ports_tree', { ...scope, mode: 'inspect_tree' });
   assert.equal(initial.status, 'SUCCEEDED');
@@ -869,7 +880,74 @@ test('A running or active node is refused before a port wizard can deactivate it
   assert.deepEqual(ui.gestures, []);
 });
 
-function mappingFixture({ autosync = true, linked = true, hasSource = true, tree = false, status = 2, missingQty = false, extra = false, treeMapping = false, svgRetarget = false, svgHit = 'own', treeSiblings = false, jsonImport = false, filterSelection = false, treeAdd = false, delays = {}, confirmClose = false, missingPrice = false, targetCount, targetOverrides = {} } = {}) {
+test('A connected table view reads the hidden source store and preserves reciprocal pairs', async t => {
+  t.mock.timers.enable({ apis: ['Date'] });
+  const ui = mappingFixture({ hiddenTableSource: true });
+  ui.page.waitForTimeout = async ms => t.mock.timers.tick(ms);
+  const result = await ui.run('dock_canvas_ports_columns', { node_id: 'sort', port_id: 'input', mode: 'inspect' });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(result.output.columns.source.map(row => [row.name, row.connected_to]),
+    [['Item', 'Item'], ['Qty', 'Qty'], ['Price', 'Price']]);
+  assert.deepEqual(ui.gestures, ['open', 'close']);
+});
+
+test('The disabled delete header permits column editing and confirmed Close', async () => {
+  const ui = mappingFixture({ deleteMask: true, confirmClose: true });
+  const result = await ui.run('dock_canvas_ports_columns', { node_id: 'sort', port_id: 'input',
+    mode: 'set_label', field: 'Qty', label: 'Units', disposition: 'cancel' });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.ok(ui.gestures.includes('edit'));
+  assert.ok(ui.gestures.includes('confirm-close'));
+});
+
+for (const deleteMask of ['uncached', 'busy', 'dialog']) {
+  test(`A ${deleteMask} delete header mask still blocks the wizard`, async () => {
+    const ui = mappingFixture({ deleteMask });
+    const result = await ui.run('dock_canvas_ports_columns', { node_id: 'sort', port_id: 'input', mode: 'inspect' });
+    assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+    assert.equal(result.cleanup_complete, false);
+    assert.deepEqual(ui.gestures, ['open']);
+  });
+}
+
+test('An unconnected tree accepts empty unloaded containers and the empty native filter', async t => {
+  t.mock.timers.enable({ apis: ['Date'] });
+  const ui = mappingFixture({ tree: true, hasSource: false, treeFilter: { id: 'filterfield_treecolumn-1',
+    property: 'text', value: '' } });
+  ui.page.waitForTimeout = async ms => t.mock.timers.tick(ms);
+  const result = await ui.run('dock_canvas_ports_tree', { node_id: 'sort', port_id: 'input', mode: 'inspect_tree' });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(result.output.tree.source, []);
+  assert.deepEqual(result.output.tree.target.map(r => [r.name, r.parent, r.container]), [['root', null, true]]);
+});
+
+for (const [label, treeFilter] of [
+  ['active native', { id: 'filterfield_treecolumn-1', property: 'text', value: 'abc' }],
+  ['foreign custom', { id: 'custom-filter' }],
+]) {
+  test(`Tree inspection refuses a ${label} filter`, async t => {
+    t.mock.timers.enable({ apis: ['Date'] });
+    const ui = mappingFixture({ tree: true, treeFilter });
+    ui.page.waitForTimeout = async ms => t.mock.timers.tick(ms);
+    const result = await ui.run('dock_canvas_ports_tree', { node_id: 'sort', port_id: 'input', mode: 'inspect_tree' });
+    assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+    assert.equal(result.cleanup_complete, true);
+    assert.deepEqual(ui.gestures, ['open', 'close']);
+  });
+}
+
+test('A changed schema on reopen after Cancel leaves the effect ambiguous', async () => {
+  const ui = mappingFixture({ cancelLabel: 'Unexpected' });
+  const result = await ui.run('dock_canvas_ports_columns', { node_id: 'sort', port_id: 'input',
+    mode: 'set_label', field: 'Qty', label: 'Units', disposition: 'cancel' });
+  assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+  assert.equal(result.effect_possible, true);
+  assert.equal(result.cleanup_complete, true);
+  assert.deepEqual(ui.gestures, ['open', 'edit', 'close', 'open', 'close']);
+});
+
+function mappingFixture({ autosync = true, linked = true, hasSource = true, tree = false, status = 2, missingQty = false, extra = false, treeMapping = false, svgRetarget = false, svgHit = 'own', treeSiblings = false, jsonImport = false, filterSelection = false, treeAdd = false, delays = {}, confirmClose = false, missingPrice = false, targetCount, targetOverrides = {},
+  hiddenTableSource = false, deleteMask = false, treeFilter, cancelLabel } = {}) {
   const ui = fixture();
   const graphModel = ui.controller.FController;
   const port = ui.addPort('sort', 'input', tree ? 'Input_DataTree-0' : 'Input_Data-0', 0, tree ? 2 : 1);
@@ -908,7 +986,7 @@ function mappingFixture({ autosync = true, linked = true, hasSource = true, tree
     : hasSource ? ';TuneDataSourceMappingWizard' : ';TuneDataSourceInputPortWizard');
   const gestures = [];
   let wizard;
-  let mode = 'links';
+  let mode = hiddenTableSource ? 'table' : 'links';
   let appliedSync = autosync;
   let targetSiblings = ['Branch', 'Peer'];
   let imported = false;
@@ -933,7 +1011,6 @@ function mappingFixture({ autosync = true, linked = true, hasSource = true, tree
 
   const handlers = new Map();
   const cells = new Map();
-  const curves = new Map();
   const handles = new Map();
   const addControl = (parent, tid, x, y, handler, ext = {}) => {
     const element = ui.addElement(parent, 'button', { tid, ext });
@@ -955,6 +1032,7 @@ function mappingFixture({ autosync = true, linked = true, hasSource = true, tree
   };
   const requestClose = () => {
     gestures.push('close');
+    if (cancelLabel && gestures.includes('edit')) appliedLabels.Qty = cancelLabel;
     if (!confirmClose || gestures.includes('confirm-close')) return close();
     const dialog = ui.addElement(ui.document.body, 'div', { tid: 'msgbox', className: 'x-window' });
     ui.addElement(dialog, 'div', { tid: 'msgbox;cnt;cnt',
@@ -972,6 +1050,16 @@ function mappingFixture({ autosync = true, linked = true, hasSource = true, tree
     wizard = ui.addWizard();
     if (gestures.length === 1) maskFor(wizard, delays.open);
     const form = ui.addElement(wizard, 'div', { tid: base });
+    if (deleteMask) {
+      const header = ui.addElement(form, 'div', { tid: base + (tree ? ';colDelete' : ';colTargetDelete'),
+        ext: { disabled: true } });
+      header.rect = { x: 915, y: 120, width: 40, height: 24 };
+      const mask = ui.addElement(header, 'div', { className: 'x-mask x-border-box' });
+      mask.rect = { ...header.rect };
+      if (deleteMask !== 'uncached') header._extData = { maskEl: { dom: mask } };
+      if (deleteMask === 'busy') mask.textContent = 'Загрузка';
+      if (deleteMask === 'dialog') ui.addElement(mask, 'div', { attrs: { role: 'dialog' } });
+    }
     const nativeWizard = { ParentNode: { FModelNodePort: port.data, ParentNode: {
       ParentNode: { FGuid: 'sort', FModelNode: port.parent.data, ParentNode: ui.workflow },
     } } };
@@ -984,6 +1072,7 @@ function mappingFixture({ autosync = true, linked = true, hasSource = true, tree
       let targetRoot, draftImported = imported;
       let loadJson, createChild, newNodes = [...addedTree];
       for (const side of ['Source', 'Target']) {
+        if (side === 'Source' && !hasSource) continue;
         const owner = { childNodes: [] };
         const root = { isModel: true, parentNode: owner, childNodes: [], data: {
           Name: 'root', DisplayName: 'root', IsArray: false, IsContainer: true, Index: -1,
@@ -1014,14 +1103,21 @@ function mappingFixture({ autosync = true, linked = true, hasSource = true, tree
               const record = child(root, name, index);
               if (name === 'Branch') child(record, 'Qty', 0);
             });
-          } else child(root, 'Qty', 0);
+          } else if (!treeFilter) child(root, 'Qty', 0);
           if (treeAdd) {
             targetRoot = root;
             for (const data of addedTree) Object.assign(child(root, data.Name, root.childNodes.length).data, data);
           }
         } else child(root, 'Qty', 0);
         const rows = new Map();
-        const store = { isLoading: () => false, isLoaded: () => true, getRoot: () => owner };
+        const store = { isLoading: () => false, isLoaded: () => !treeFilter, getRoot: () => owner };
+        if (treeFilter && side === 'Target') {
+          root.isLoaded = () => false;
+          root.isLeaf = () => false;
+          store.isFiltered = () => true;
+          store.getFilters = () => ({ items: [{ ...treeFilter, getFilterFn: () => () => true }] });
+          ui.addElement(form, 'div', { tid: base + ';TargetFilter', ext: { getValue: () => '' } });
+        }
         const view = { getNode: record => rows.get(record), getRecord: el => [...rows].find(([, row]) => row === el)?.[0] };
         const panel = ui.addElement(form, 'div', { tid: base + ';trp' + side + 'Tree;tree', ext: {
           getStore: () => store, getView: () => view,
@@ -1151,6 +1247,7 @@ function mappingFixture({ autosync = true, linked = true, hasSource = true, tree
         gestures.push('delete');
       },
     };
+    let sourceGrid;
     for (const [side, rows] of [['Source', sources], ['Target', targets]]) {
       if (side === 'Source' && !hasSource) continue;
       const rowElements = new Map();
@@ -1165,6 +1262,10 @@ function mappingFixture({ autosync = true, linked = true, hasSource = true, tree
         }, getNode: row => rowElements.get(row),
           getRecord: el => rows.find(row => rowElements.get(row) === el),
           getSelectionModel: () => ({ getSelection: () => side === 'Target' ? selectedTargets : [selectedSource].filter(Boolean) }) } });
+      if (side === 'Source') {
+        sourceGrid = grid;
+        if (hiddenTableSource) grid.style.display = mode === 'table' ? 'none' : '';
+      }
       rows.forEach((row, i) => {
         const target = side === 'Target';
         const tid = base + (target ? filterSelection ? ';colName_' : ';colDisplayName_' : ';colSourceName_') + row.data.Name;
@@ -1204,25 +1305,29 @@ function mappingFixture({ autosync = true, linked = true, hasSource = true, tree
         const slope = horizontal ? 0 : 48;
         const scaleY = horizontal ? 1 : (toY - fromY) / slope;
         const path = ui.addElement(draw, 'path', { attrs: { d: line.d } });
-        path.rect = { x: 180, y: Math.min(fromY, toY) - 5, width: 100, height: Math.abs(toY - fromY) + 10 };
+        path.rect = { x: 90, y: Math.min(fromY, toY) - 5, width: 280, height: Math.abs(toY - fromY) + 10 };
         path.getTotalLength = () => 100;
         path.getPointAtLength = x => ({ x, y: y + slope * Math.max(0, Math.min(1, (x - 20) / 60)) });
         path.getScreenCTM = () => ({ a: 2.8, b: 0, c: 0, d: scaleY, e: 90, f: fromY - scaleY * y });
-        const reveal = () => {
+        const arrow = ui.addElement(draw, 'path');
+        arrow.rect = { x: 366, y: toY - 6, width: 10, height: 12 };
+        to.rect.height = 24;
+        const reveal = x => {
+          assert.ok(x < 188 || x > 272, 'Selection must avoid the delete button at 35–65% of the connector');
           if ([...handles.keys()].some(el => draw.contains(el))) return;
           const handle = ui.addElement(draw, 'path');
           handle.rect = { x: 366, y: toY - 4, width: 8, height: 8 };
           handles.set(handle, { row, endpoint: true, height: toY });
-          gestures.push('hover-endpoint');
+          gestures.push('select-link');
         };
-        curves.set(path, reveal);
+        handlers.set(path, reveal);
         areas.push(() => {
           const addArea = capture => {
             const hit = ui.addElement(draw, 'path', { attrs: { d: capture.d } });
             hit.rect = path.rect;
             hit.getScreenCTM = path.getScreenCTM;
             Object.assign(hit.style, capture.style);
-            curves.set(hit, reveal);
+            handlers.set(hit, reveal);
           };
           if (svgHit !== 'line') addArea(svgHit === 'foreign' ? recorded[10] : area);
           if (svgHit === 'duplicate') addArea(area);
@@ -1236,7 +1341,11 @@ function mappingFixture({ autosync = true, linked = true, hasSource = true, tree
     }
     for (const [name, x] of [['links', 160], ['table', 220]]) {
       addControl(form, base + ';rb' + (name === 'links' ? 'Links' : 'Table'), x, svgRetarget ? 10 : 40,
-        () => { gestures.push(name); mode = name; }, { getValue: () => mode === name });
+        () => {
+          gestures.push(name);
+          mode = name;
+          if (hiddenTableSource) sourceGrid.style.display = mode === 'table' ? 'none' : '';
+        }, { getValue: () => mode === name });
     }
     const openEditor = operation => {
       if (operation !== 'edit') gestures.push(operation + '-editor');
@@ -1364,11 +1473,10 @@ function mappingFixture({ autosync = true, linked = true, hasSource = true, tree
     click: async (x, y) => {
       const handler = handlers.get(ui.document.elementFromPoint(x, y));
       assert.ok(handler, 'click must target an owned control');
-      handler();
+      handler(x);
     },
     move: async (x, y) => {
       const element = ui.document.elementFromPoint(x, y);
-      curves.get(element)?.();
       pointed = cells.get(element) ?? handles.get(element);
     },
     down: async () => {
@@ -1476,7 +1584,9 @@ for (const layer of ['parents', 'references']) {
     const other = layer === 'parents' ? 'references' : 'parents';
     addServiceLink(ui, 'inheritance', { layer: other, prefix: 'other-' });
     addServiceLink(ui, 'order', { prefix: 'order-' });
-    const drawings = serviceDrawings(ui, addServiceLink(ui, 'inheritance', { layer }));
+    const link = addServiceLink(ui, 'inheritance', { layer });
+    const endpoints = serviceDrawings(ui, link);
+    const drawings = [...endpoints, inheritanceDrawing(ui, link)];
     for (const drawing of drawings) {
       drawing.style.visibility = 'hidden';
       ui.addElement(drawing, 'image', { attrs: { href: 'images/inheritance_port.svg' } });
@@ -1524,17 +1634,21 @@ for (const ownership of ['unknown layer', 'endpoint shared between layers']) {
   });
 }
 
-for (const effect of ['only one endpoint', 'changed parents drawing', 'changed order drawing', 'changed data drawing']) {
+for (const effect of ['hidden inheritance line', 'only one endpoint', 'changed parents drawing', 'changed order drawing', 'changed data drawing']) {
   test(`SCNC-89 reports AMBIGUOUS without retry for ${effect}`, async t => {
     t.mock.timers.enable({ apis: ['Date'] });
     const ui = serviceLayerFixture(() => {
       endpoints[0].style.visibility = '';
       if (effect === 'only one endpoint') return;
       endpoints[1].style.visibility = '';
+      if (effect === 'hidden inheritance line') return;
+      line.style.visibility = '';
       otherDrawings[effect].style.visibility = 'hidden';
     });
-    const endpoints = serviceDrawings(ui, addServiceLink(ui, 'inheritance'));
-    for (const drawing of endpoints) drawing.style.visibility = 'hidden';
+    const link = addServiceLink(ui, 'inheritance');
+    const endpoints = serviceDrawings(ui, link);
+    const line = inheritanceDrawing(ui, link);
+    for (const drawing of [...endpoints, line]) drawing.style.visibility = 'hidden';
     const { FLinks } = ui.controller.FController.FDiagram;
     const otherDrawings = {
       'changed data drawing': serviceDrawings(ui, FLinks.FCollection[0])[0],
@@ -1615,9 +1729,11 @@ for (const [operation, create, invoke] of [
   }
 }
 
-for (const scenario of ['own hit', 'foreign hit', 'ambiguous hit', 'changed prior binding']) {
-  test(`SCNC-80 alternate SVG with ${scenario}`, async () => {
+for (const scenario of ['redrawn Output_Add', 'own hit', 'foreign hit', 'ambiguous hit', 'changed prior binding']) {
+  test(`SCNC-80 alternate SVG with ${scenario}`, async t => {
+    t.mock.timers.enable({ apis: ['Date'] });
     const ui = fixture();
+    ui.page.waitForTimeout = async ms => t.mock.timers.tick(ms);
     const first = ui.addPort('script', 'first', 'Output_Data-0', 1, 1);
     first.parent.FLocked = false;
     first.parent.data = { Status: 2 };
@@ -1647,12 +1763,20 @@ for (const scenario of ['own hit', 'foreign hit', 'ambiguous hit', 'changed prio
         duplicate.rect = { ...tagged.rect };
       }
       if (scenario === 'changed prior binding') first.data = {};
-      graph.getCellAt = (localX, localY) => localX === 137 && localY === 27
-        ? (scenario === 'foreign hit' ? first.FCell : newPort.FCell) : null;
+      if (scenario === 'redrawn Output_Add') {
+        const redraw = ui.addElement(graph.container, 'g');
+        redraw.rect = { ...drawing.rect };
+        graph.view.getState(button.FCell).shape.node = redraw;
+      }
+      graph.getCellAt = (localX, localY) => {
+        if (localX === 197 && localY === 27) return button.FCell;
+        if (localX === 137 && localY === 27) return scenario === 'foreign hit' ? first.FCell : newPort.FCell;
+        return null;
+      };
     } };
     const args = { node_id: 'script', expected_output_count: 1 };
     const result = await ui.run('dock_canvas_ports_add_output', args);
-    if (scenario === 'own hit') {
+    if (scenario === 'own hit' || scenario === 'redrawn Output_Add') {
       assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
       assert.equal(result.output.port_id, 'added');
       assert.equal(result.output.suffix, 'Output_Data-7');

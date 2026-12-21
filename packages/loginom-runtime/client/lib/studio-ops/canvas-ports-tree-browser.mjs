@@ -1,7 +1,7 @@
-export function treeSurface(rt, { parameters, step, detail, saved, wizard, wizardTid, prep, overlay }) {
+export function treeSurface(rt, { parameters, step, detail, saved, wizard, wizardTid, prep, overlay, hasForeignOverlay }) {
   const { need, one, exact, inside, native, hitPoint, classifyOverlays } = rt;
   if (step === 'json_choose' || step === 'json_menu_open') {
-    if (!saved.jsonMenuIssued || overlay.menus.length !== 1 || overlay.foreignDialogs.length || overlay.blockingMasks.length)
+    if (!saved.jsonMenuIssued || overlay.menus.length !== 1 || hasForeignOverlay(overlay, overlay.menus[0]))
       return null;
     const menu = overlay.menus[0];
     const control = one(rt.all('[data-tid]', menu).filter(el => el.getAttribute('data-tid').endsWith(';mniLoadByJSON')),
@@ -17,7 +17,7 @@ export function treeSurface(rt, { parameters, step, detail, saved, wizard, wizar
     const dialog = one(exact(tid));
     if (!saved.jsonRequested || !native(dialog) || !overlay.dialogs.includes(dialog)
       || (saved.jsonDialog && saved.jsonDialog !== dialog)
-      || classifyOverlays({ prep, ownedWizard: wizard, expectedModal: dialog }).hasBlockingOverlay) return null;
+      || hasForeignOverlay(classifyOverlays({ prep, ownedWizard: wizard, expectedModal: dialog }))) return null;
     saved.jsonDialog = dialog;
     const button = name => {
       const element = inside(dialog, tid + ';' + name);
@@ -37,7 +37,7 @@ export function treeSurface(rt, { parameters, step, detail, saved, wizard, wizar
     const editor = one(exact(tid));
     if (!saved.treeEditorIssued || !native(editor) || !overlay.dialogs.includes(editor)
       || (saved.editor && saved.editor !== editor)
-      || classifyOverlays({ prep, ownedWizard: wizard, expectedModal: editor }).hasBlockingOverlay) return null;
+      || hasForeignOverlay(classifyOverlays({ prep, ownedWizard: wizard, expectedModal: editor }))) return null;
     saved.editor = editor;
     const element = key => inside(editor, tid + ';' + key);
     const state = key => native(element(key))?.getValue?.();
@@ -63,7 +63,7 @@ export function treeSurface(rt, { parameters, step, detail, saved, wizard, wizar
     return input?.id && editor.contains(input) && !input.readOnly && hitPoint(input)
       ? '[id=' + JSON.stringify(input.id) + ']:visible' : null;
   }
-  if (overlay.hasBlockingOverlay) return null;
+  if (hasForeignOverlay(overlay)) return null;
   const form = one(['TuneDataTreeMappingWizard', 'TuneDataTreeInputPortWizard']
     .map(name => inside(wizard, wizardTid + ';' + name)).filter(Boolean), 'tree input page');
   if (!form) return null;
@@ -72,17 +72,32 @@ export function treeSurface(rt, { parameters, step, detail, saved, wizard, wizar
   const auto = native(button);
   const readTree = side => {
     const tid = base + ';trp' + side + 'Tree';
-    const component = [tid, tid + ';tree'].map(path => native(inside(form, path))).find(cmp => cmp?.getStore);
+    const paths = [tid, tid + ';tree'];
+    const component = paths.map(path => native(inside(form, path))).find(cmp => cmp?.getStore);
+    if (side === 'Source' && !component && paths.every(path => !form.querySelectorAll(
+      `[data-tid=${JSON.stringify(path)}]`).length)) return { rows: [], records: [], component: null };
     const store = component?.getStore?.();
-    if (!store || store.isLoading?.() !== false || store.getRemoteFilter?.() === true || store.isFiltered?.() === true)
-      return null;
+    if (!store || store.isLoading?.() !== false || store.getRemoteFilter?.() === true) return null;
+    const filterTid = base + ';' + side + 'Filter';
+    const field = one([...form.querySelectorAll(`[data-tid=${JSON.stringify(filterTid)}]`)], 'tree filter field');
+    if (field && native(field)?.getValue?.() !== '') return null;
+    const filters = store.getFilters?.()?.items ?? [];
+    if (!Array.isArray(filters) || store.isFiltered?.() === true && !filters.length
+      || filters.some(filter => {
+        if (filter?.getDisabled?.() === true || filter?.disabled === true) return false;
+        const id = filter?.getId?.() ?? filter?.id;
+        const property = filter?.getProperty?.() ?? filter?.property;
+        const value = filter?.getValue?.() ?? filter?.value;
+        return typeof id !== 'string' || !id.startsWith('filterfield_treecolumn-') || property !== 'text'
+          || (value != null && value !== '');
+      })) return null;
     const root = store.getRoot?.();
-    if (!Array.isArray(root?.childNodes) || root.childNodes.length > 1 || store.isLoaded?.() === false) return null;
+    if (!Array.isArray(root?.childNodes) || root.childNodes.length > 1) return null;
     const rows = [];
     const seen = new Set();
     const visit = (record, owner, parent, depth) => {
       need(record?.isModel && record.parentNode === owner && Array.isArray(record.childNodes) && depth <= 32
-        && !seen.has(record) && rows.length < 200 && (record.isLeaf?.() === true || record.isLoaded?.() !== false), 'Incomplete tree structure');
+        && !seen.has(record) && rows.length < 200 && record.isLoading?.() !== true, 'Incomplete tree structure');
       const d = record.data;
       need(typeof d?.Name === 'string' && d.Name.length > 0 && d.Name.length <= 240
         && typeof d.DisplayName === 'string' && d.DisplayName.length <= 240
