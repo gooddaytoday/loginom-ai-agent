@@ -152,7 +152,7 @@ export async function columnsSurface(rt, { operationId, parameters, step, detail
     return native(parent)?.disabled === true && parent._extData?.maskEl?.dom === mask
       && mask.classList.contains('x-mask') && classes.every(cls => cls === 'x-mask' || cls === 'x-border-box')
       && !rt.text(mask) && !globalThis.Ext?.getCmp?.(mask.id) && !mask.matches(dialog)
-      && !mask.querySelectorAll('.x-mask-msg,.bg-mask-message,' + dialog).length;
+      && !rt.all('.x-mask-msg,.bg-mask-message,' + dialog, mask).length;
   };
   const hasForeignOverlay = (ov, expectedMenu) => ov.foreignDialogs.length > 0
     || ov.menus.some(menu => menu !== expectedMenu) || ov.blockingMasks.some(mask => !isDisabledDeleteHeaderMask(mask));

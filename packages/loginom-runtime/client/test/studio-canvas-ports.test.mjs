@@ -891,7 +891,7 @@ test('A connected table view reads the hidden source store and preserves recipro
   assert.deepEqual(ui.gestures, ['open', 'close']);
 });
 
-test('The disabled delete header permits column editing and confirmed Close', async () => {
+test('A hidden mask message on the disabled delete header permits column editing and confirmed Close', async () => {
   const ui = mappingFixture({ deleteMask: true, confirmClose: true });
   const result = await ui.run('dock_canvas_ports_columns', { node_id: 'sort', port_id: 'input',
     mode: 'set_label', field: 'Qty', label: 'Units', disposition: 'cancel' });
@@ -900,11 +900,17 @@ test('The disabled delete header permits column editing and confirmed Close', as
   assert.ok(ui.gestures.includes('confirm-close'));
 });
 
-for (const deleteMask of ['uncached', 'busy', 'dialog']) {
-  test(`A ${deleteMask} delete header mask still blocks the wizard`, async () => {
+for (const [deleteMask, label] of [
+  ['uncached', 'no ExtJS mask reference'],
+  ['message', 'a visible .x-mask-msg'],
+  ['busy', 'visible text'],
+  ['dialog', 'a visible nested dialog'],
+]) {
+  test(`A delete header mask with ${label} blocks the wizard`, async () => {
     const ui = mappingFixture({ deleteMask });
     const result = await ui.run('dock_canvas_ports_columns', { node_id: 'sort', port_id: 'input', mode: 'inspect' });
     assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+    assert.equal(result.effect_possible, false);
     assert.equal(result.cleanup_complete, false);
     assert.deepEqual(ui.gestures, ['open']);
   });
@@ -1056,6 +1062,10 @@ function mappingFixture({ autosync = true, linked = true, hasSource = true, tree
       header.rect = { x: 915, y: 120, width: 40, height: 24 };
       const mask = ui.addElement(header, 'div', { className: 'x-mask x-border-box' });
       mask.rect = { ...header.rect };
+      const message = ui.addElement(mask, 'div', { className: 'x-mask-msg' });
+      if (deleteMask !== 'message') message.style.display = 'none';
+      const inner = ui.addElement(message, 'div', { className: 'x-mask-msg-inner' });
+      ui.addElement(inner, 'div', { className: 'x-mask-msg-text' });
       if (deleteMask !== 'uncached') header._extData = { maskEl: { dom: mask } };
       if (deleteMask === 'busy') mask.textContent = 'Загрузка';
       if (deleteMask === 'dialog') ui.addElement(mask, 'div', { attrs: { role: 'dialog' } });
