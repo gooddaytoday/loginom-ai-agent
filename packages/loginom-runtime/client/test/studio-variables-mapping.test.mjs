@@ -297,7 +297,7 @@ test(`VAR-19 refuses to link when ${linkRemoves} disappears with autosync ${auto
   const ui = variablePage({rows:original,sources:[{name:'SourceQa',type:4}],auto,linkRemoves});
   const result = await runBrowser({kind:'mapping',port:0,change:'link',name:'TargetQa',source:'SourceQa'},ui.page);
   assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
-  assert.equal(result.error.message,'The output inventory changed beyond its links');
+  assert.equal(result.error.message,'The output inventory changed beyond its links [stage=inventory cleanup=ok]');
   assert.deepEqual(ui.rows,original);
   assert.equal(ui.gestures.filter(action=>/done|save/i.test(action)).length,0);
 });
@@ -637,15 +637,82 @@ for (const scope of ['derived-socket','calculator','replacement']) {
     const input = {kind:'derived_output',port:0,port_guid:'derived-port'};
     const refused = await runBrowser({...input,port_guid:'foreign',change:'inspect'},page);
     assert.equal(refused.status,'NOT_APPLIED',JSON.stringify(refused));
+    assert.equal(refused.effect_possible,false);
+    assert.equal(refused.cleanup_complete,true);
     assert.deepEqual(await page.evaluate(()=>globalThis.testGestures),[]);
+    if (scope!=='replacement') {
+      await page.evaluate(()=>{globalThis.testReplacePortShape = true;});
+      for (const [change,name] of [['inspect'],['exclude','Keep'],['restore','Keep']]) {
+        const result = await runBrowser({...input,change,...(name?{name}:{})},page,5000);
+        assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+        assert.equal(result.cleanup_complete,true);
+        assert.equal(result.output.excluded_count,change==='exclude'?1:0);
+      }
+    }
     const removed = await runBrowser({...input,change:'remove',name:'SrcC'},page,5000);
     assert.equal(removed.status,'SUCCEEDED',JSON.stringify(removed));
+    assert.equal(removed.cleanup_complete,true);
     const synced = await runBrowser({...input,change:'sync'},page,5000);
     assert.equal(synced.status,'SUCCEEDED',JSON.stringify(synced));
+    assert.equal(synced.cleanup_complete,true);
     assert.equal(synced.output.autosync,false);
     assert.deepEqual(synced.output.links,[{name:'Keep',source:'Keep'},{name:'SrcC',source:'SrcC'}]);
   });
 }
+
+test('derived output refuses a replacement shape when the hit resolves to another cell', {
+  skip:!existsSync(browserPath),
+}, async t => {
+  const page = await openNativeVariablesPage(t,'derived-socket');
+  await page.evaluate(()=>{
+    globalThis.testReplacePortShape = true;
+    globalThis.testForeignPortHit = true;
+  });
+  const result = await runBrowser({kind:'derived_output',port:0,port_guid:'derived-port',change:'inspect'},page,5000);
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.error.code,'VARIABLE_MAPPING_REFUSED');
+  assert.equal(result.effect_possible,false);
+  assert.equal(result.cleanup_complete,true);
+  assert.match(result.error.message,/\[stage=open cleanup=ok\]$/);
+  assert.deepEqual(await page.evaluate(()=>globalThis.testGestures),['dismiss menu']);
+});
+
+test('derived output refuses a matching GUID at a different native index', {
+  skip:!existsSync(browserPath),
+}, async t => {
+  const page = await openNativeVariablesPage(t,'calculator');
+  await page.evaluate(()=>globalThis.testSetPortIndex(1));
+  const result = await runBrowser({kind:'derived_output',port:0,port_guid:'derived-port',change:'inspect'},page);
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.effect_possible,false);
+  assert.equal(result.cleanup_complete,true);
+  assert.match(result.error.message,/admitted GUID and index/);
+  assert.deepEqual(await page.evaluate(()=>globalThis.testGestures),[]);
+});
+
+test('derived output refuses to exclude a calculated row with the native button disabled', {
+  skip:!existsSync(browserPath),
+}, async t => {
+  const page = await openNativeVariablesPage(t,'calculator');
+  await page.evaluate(()=>{
+    globalThis.testReplacePortShape = true;
+    globalThis.testSetCalculatedOutput();
+  });
+  const input = {kind:'derived_output',port:0,port_guid:'derived-port',name:'SrcC'};
+  const before = await runBrowser({...input,change:'inspect'},page,5000);
+  assert.equal(before.status,'SUCCEEDED',JSON.stringify(before));
+  assert.equal(before.output.target.origin_type,0);
+  const result = await runBrowser({...input,change:'exclude'},page,5000);
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.error.code,'VARIABLE_MAPPING_REFUSED');
+  assert.equal(result.effect_possible,false);
+  assert.equal(result.cleanup_complete,true);
+  assert.match(result.error.message,/disabled \[stage=exclude cleanup=ok\]$/);
+  const after = await runBrowser({...input,change:'inspect'},page,5000);
+  assert.deepEqual(after,before);
+  assert.deepEqual(await page.evaluate(()=>globalThis.testGestures),
+    ['open','close wizard','open','close wizard','open','close wizard']);
+});
 
 for (const kind of ['automatic','manual','inherited','excluded']) test(
   'derived output sync '+(kind==='automatic'?'removes the stale automatic row':'preserves a protected '+kind+' row'), {
@@ -947,6 +1014,7 @@ for (const state of ['locked','node','port','controller']) {
     const result = await runBrowser({kind:'mapping',port:0,change:'inspect'},page,2400);
     assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
     assert.equal(result.cleanup_complete,false);
+    assert.match(result.error.message,/\[stage=closed_wizard cleanup=(?:surface|closed_wizard)\]$/);
     assert.deepEqual(await page.evaluate(()=>globalThis.testGestures),['open','close wizard']);
   });
 }
@@ -961,6 +1029,19 @@ test('VARS-122 refuses an initially locked node without opening a wizard', {
   assert.match(result.error.message,/requested unlocked native variable node/);
   assert.equal(result.cleanup_complete,true);
   assert.deepEqual(await page.evaluate(()=>globalThis.testGestures),[]);
+});
+
+test('mapping diagnostics omit unexpected browser errors', async () => {
+  const {page} = variablePage();
+  const evaluate = page.evaluate.bind(page);
+  const privateDetail = 'PRIVATE_BROWSER_DETAIL'.repeat(20);
+  page.evaluate = (fn,input) => {
+    if (input.step==='target') throw Error(privateDetail);
+    return evaluate(fn,input);
+  };
+  const result = await runBrowser({kind:'mapping',port:0,change:'inspect'},page);
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.error.message,'The Studio variable operation failed [stage=target cleanup=ok]');
 });
 
 test('target label search fits the public MCP reply with complete Unicode matches and adjacent links', {
@@ -1415,6 +1496,7 @@ function nativeVariablesFixture(scope) {
   tab.classList.add('x-tab-active');
   const canvas = make(document.body,prefix+';ModelForm;cmpDiagram');
   const nodeLabel = scope==='calculator'?'Калькулятор_(переменные)':scope==='replacement'?'Замена_(переменные)':
+    scope==='derived-socket'?'Соединение_(переменные)':
     local?'Переменные_сценария':'Filter';
   const bodyTid = prefix+';Graph;'+nodeLabel;
   const body = make(canvas,bodyTid,local?'Переменные сценария':'Filter','button');
@@ -1422,6 +1504,10 @@ function nativeVariablesFixture(scope) {
   const endpoint = {FGuid:local?'submodel-port-4':derived?'derived-port':'control-port',FCell:{parent:node.FCell},FType:local||derived?1:0,
     FSubType:local||derived||input?3:4,FPortIndex:local?4:0,parent:node,data:{}};
   node.FPorts = [{FCollection:[endpoint]}];
+  if (derived) {
+    globalThis.testSetPortIndex = index=>{endpoint.FPortIndex=index;};
+    globalThis.testSetCalculatedOutput = ()=>Object.assign(stored[0],{OriginType:0,ConnectedRecord:null});
+  }
   globalThis.testLockNode = ()=>{node.FLocked=true;};
   let port, alternateShape;
   if (local) {
@@ -1438,7 +1524,17 @@ function nativeVariablesFixture(scope) {
     port.oncontextmenu = openMenu;
   }
   if (derived) {
-    port = make(canvas,bodyTid+';Output_Var-0','Выходные переменные','button');
+    const svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
+    svg.setAttribute('width','120');
+    svg.setAttribute('height','24');
+    port = document.createElementNS(svg.namespaceURI,'g');
+    port.dataset.tid = bodyTid+';Output_Var-0';
+    const rect = document.createElementNS(svg.namespaceURI,'rect');
+    rect.setAttribute('width','120');
+    rect.setAttribute('height','24');
+    port.append(rect);
+    svg.append(port);
+    canvas.append(svg);
     port.oncontextmenu = openMenu;
   }
   if (input) {
@@ -1451,7 +1547,9 @@ function nativeVariablesFixture(scope) {
     getCellAt(x,y) {
       const bounds = canvas.getBoundingClientRect();
       const el = document.elementFromPoint(x+bounds.left,y+bounds.top);
-      return el===port?endpoint.FCell:el===body?node.FCell:null;
+      if (port?.contains(el))
+        return alternateShape && globalThis.testForeignPortHit?node.FCell:endpoint.FCell;
+      return el===body?node.FCell:null;
     },
     getSelectionCells:()=>[node.FCell],
   };
@@ -1491,16 +1589,19 @@ function nativeVariablesFixture(scope) {
   };
   function openMenu(event) {
     event.preventDefault();
+    if (globalThis.testReplacePortShape)
+      alternateShape = document.createElementNS('http://www.w3.org/2000/svg','g');
     const menu = make(document.body,'mn');
     model.FPortContextMenu = native(menu,{});
     model.FCurrentPortMenu = endpoint;
-    if (globalThis.testHidePortInMenu) {
-      port.style.visibility = 'hidden';
+    if (globalThis.testHidePortInMenu || globalThis.testForeignPortHit) {
+      if (globalThis.testHidePortInMenu) port.style.visibility = 'hidden';
       document.addEventListener('keydown',event=>{
         if (event.key!=='Escape') return;
         gestures.push('dismiss menu');
         menu.remove();
         port.style.visibility = '';
+        globalThis.testForeignPortHit = false;
       },{once:true});
     }
     button(menu,'mn;mniConfigurePort','Настроить порт',()=>{
@@ -1651,6 +1752,7 @@ function nativeVariablesFixture(scope) {
     }
     const targetRows = () => [...rendered.values()].filter(({data})=>data.DisplayName.toLowerCase().includes(targetQuery.toLowerCase()));
     let selected = [];
+    let excludeButton;
     const renderRow = data => {
       for (const [element,record] of rendered) if (record.data.ID===data.ID) {
         rendered.delete(element);
@@ -1663,7 +1765,10 @@ function nativeVariablesFixture(scope) {
       const record = {isModel:true,data};
       const rowElement = make(grid,formTid+';row_'+data.Name,data.Name);
       rendered.set(rowElement,record);
-      rowElement.onclick = ()=>{selected=[record];};
+      rowElement.onclick = ()=>{
+        selected=[record];
+        if (excludeButton) excludeButton.disabled = data.OriginType===0 && !data.ConnectedRecord;
+      };
       const key = globalThis.testOtherCells?'colTargetVariable_':'colDisplayName_';
       const nameCell = make(rowElement,formTid+';'+key+data.Name,data.Name);
       nameCell.classList.add('x-grid-cell');
@@ -1706,7 +1811,7 @@ function nativeVariablesFixture(scope) {
         && !stored.some(row=>row.ConnectedRecord===record));
       renderRow({...data,ConnectedRecord:data.ConnectedRecord??(restored || null)});
     }
-    if (derived) button(form,formTid+';btnAddMappingToExcluded','Добавить в исключенные',()=>{
+    if (derived) excludeButton = button(form,formTid+';btnAddMappingToExcluded','Добавить в исключенные',()=>{
       const record = selected[0];
       if (!record || record.data.GroupField) return;
       Object.assign(record.data,{GroupField:'Исключенные',OriginType:0,ConnectedRecord:null});

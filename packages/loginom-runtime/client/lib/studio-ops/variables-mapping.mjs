@@ -95,7 +95,16 @@ export const variablesMappingOp = {
     return {parameters,checkpoint,browserTask:{...checkpoint,parameters,types,actionKey,maxReportedLinks}};
   },
   browserCode: task => `(${runVariablesMapping.toString()})(page,${JSON.stringify(task)},
-    input => (${inspectVariablesMapping.toString()})(input,(${studioBrowserRuntime.toString()})(input.task),${observeMappingFilter.toString()}),${checkDerivedVariableOutput.toString()})`,
+    input => {
+      class Refusal extends Error {}
+      try {
+        return (${inspectVariablesMapping.toString()})(input,(${studioBrowserRuntime.toString()})(input.task),
+          ${observeMappingFilter.toString()},Refusal);
+      } catch (error) {
+        if (error instanceof Refusal) return {refusal:error.message};
+        throw error;
+      }
+    },${checkDerivedVariableOutput.toString()})`,
   verifyCode(task) {
     return `async page => ${this.browserCode({...task,verifyOnly:true})}`;
   },
@@ -159,14 +168,33 @@ async function runVariablesMapping(page,task,inspect,checkOutput) {
   let draft;
   let matches;
   let donePending = false;
+  let lastStep = task.verifyOnly?'verify':'start';
+  const safeSteps = new Set([
+    'start','target','dismiss_hover','node_menu','port_menu','open','links_mode_active','links_mode','inventory',
+    'autosync_state','row','add','edit','editor','name','label','type','null','value','apply','exclude','remove',
+    'confirm_remove','decline','clear_links','confirm_clear_links','clear_links_state','link_start','link_end',
+    'auto_link','sync','set_autosync','filter_field','filter_matches','clear_filter_field','clear_target_filter',
+    'done','close','confirm_close','closed_wizard','surface','escape_editor','escape_menu','verify','unknown',
+  ]);
+  const stepAliases = {
+    show:'node_menu',hide:'node_menu',type_picker:'type',type_choice:'type',variant_picker:'type',variant_choice:'type',
+    toggle_null:'null',boolean:'value',boolean_picker:'value',boolean_choice:'value',filter_results:'filter_matches',
+  };
+  class Refusal extends Error {}
   // Keep time for closing owned surfaces inside the original browser deadline.
   let deadline = task.deadline-Math.min(5000,Math.floor((task.deadline-Date.now())/2));
   const surfaces = ['graph','editor','node','port','deactivate','confirm_remove','confirm_clear_links','wizard','cancel_wizard'];
   const captureProof = changed => {
     page[proofKey] = {operationId:task.operationId,sessionId:task.sessionId,portGuid,before,draft,matches,changed,originalEdges};
   };
-  const observe = (step,detail) => page.evaluate(inspect,{task,step,detail});
+  const observe = async (step,detail) => {
+    const observed = await page.evaluate(inspect,{task,step,detail});
+    if (typeof observed?.refusal==='string') throw new Refusal(observed.refusal);
+    return observed;
+  };
   const wait = async (step,detail) => {
+    const stage = stepAliases[step]??step;
+    lastStep = safeSteps.has(stage)?stage:'unknown';
     const end = step==='closed_wizard'?deadline:Math.min(deadline,Date.now()+4000);
     while (Date.now()<end) {
       const result = await observe(step,detail);
@@ -174,9 +202,9 @@ async function runVariablesMapping(page,task,inspect,checkOutput) {
       await page.waitForTimeout(60);
     }
     const buttons = step==='clear_links' ? await observe('clear_links_diagnostics').catch(()=>null) : null;
-    throw Error('Timed out waiting for '+step+(buttons ? ' (visible button TID suffixes: '+buttons+')' : ''));
+    throw new Refusal('Timed out waiting for '+step+(buttons ? ' (visible button TID suffixes: '+buttons+')' : ''));
   };
-  const require = (condition,message) => {if (!condition) throw Error(message);};
+  const require = (condition,message) => {if (!condition) throw new Refusal(message);};
   const click = async (step,detail,options={}) => {
     const point = await wait(step,detail);
     if (step==='show' || step==='hide' || step==='done') {
@@ -187,15 +215,17 @@ async function runVariablesMapping(page,task,inspect,checkOutput) {
     await page.mouse.click(point.x,point.y,options);
   };
   const untilSurface = async (expected,limit=4000) => {
+    lastStep = 'surface';
     const end = Math.min(deadline,Date.now()+limit);
     while (Date.now()<end) {
       const surface = await observe('surface');
       if (expected.includes(surface)) return surface;
       await page.waitForTimeout(60);
     }
-    throw Error('The expected Studio surface did not appear');
+    throw new Refusal('The expected Studio surface did not appear');
   };
   const inventory = async () => {
+    lastStep = 'inventory';
     const end = Math.min(deadline,Date.now()+4000);
     let previous, since;
     while (Date.now()<end) {
@@ -206,7 +236,7 @@ async function runVariablesMapping(page,task,inspect,checkOutput) {
       } else if (Date.now()-since>=(synchronization || derivedOutput?200:0)) return next;
       await page.waitForTimeout(60);
     }
-    throw Error('The variable inventory did not settle');
+    throw new Refusal('The variable inventory did not settle');
   };
   const open = async () => {
     const target = await wait('target');
@@ -599,6 +629,7 @@ async function runVariablesMapping(page,task,inspect,checkOutput) {
       portGuid = before.guid;
       const changed = before.visible!==wantedVisible;
       if (changed) {
+        lastStep = 'dismiss_hover';
         const label = await observe('dismiss_hover');
         if (label) await page.mouse.click(label.x,label.y);
         await click('node_menu',null,{button:'right'});
@@ -709,23 +740,31 @@ async function runVariablesMapping(page,task,inspect,checkOutput) {
     await close();
     return confirmed(after,true);
   } catch (error) {
+    const stage = lastStep;
+    let cleanupStage = 'skipped';
     if (started) {
       try {
         deadline = task.deadline;
         if (donePending) await untilSurface(['graph'],1000).catch(()=>{});
         await close();
-      } catch {cleanup=false;}
+        cleanupStage = 'ok';
+      } catch {
+        cleanup = false;
+        cleanupStage = lastStep;
+      }
     }
+    const suffix = ' [stage='+stage+' cleanup='+cleanupStage+']';
+    const message = error instanceof Refusal ? error.message : 'The Studio variable operation failed';
     return result(effect || !cleanup?'AMBIGUOUS':'NOT_APPLIED',{
       code:effect || !cleanup?'VARIABLE_MAPPING_UNCONFIRMED':'VARIABLE_MAPPING_REFUSED',
-      message: String(error.message).split('\n')[0].slice(0,240),
+      message: message.slice(0,240-suffix.length)+suffix,
     });
   } finally {
     if (started) await observe('release').catch(()=>{});
   }
 }
 
-function inspectVariablesMapping({task,step,detail},studio,observeFilter) {
+function inspectVariablesMapping({task,step,detail},studio,observeFilter,Refusal) {
   const {kind,change,port:ordinal,document_id,node_id,workflow_id} = task.parameters;
   const {prefix,tab_tid} = task.workflowRef;
   const bg = globalThis.bg;
@@ -734,7 +773,7 @@ function inspectVariablesMapping({task,step,detail},studio,observeFilter) {
   const receipt = prep?.receipts?.get(task.source);
   const receipts = prep?.variablesMappingReceipts;
   if (step==='release') return receipts?.delete(task.operationId);
-  const owned = (ok,message) => {if (!ok) throw Error(message);};
+  const owned = (ok,message) => {if (!ok) throw new Refusal(message);};
   const source = receipt?.stepSession;
   const workflow = receipt?.nodeTargetWorkflowNode??receipt?.stepWorkflowNode;
   const main = app?.Application?.FInstance?.FMainForm;
@@ -826,7 +865,7 @@ function inspectVariablesMapping({task,step,detail},studio,observeFilter) {
       if (cells.length===1 && [owner.node.FCell,owner.node.FLabel?.FCell].includes(cells[0])) return 'node';
     }
     if (owner.menu==='port' && native(menu)===model.FPortContextMenu && model.FCurrentPortMenu===owner.port) return 'port';
-    throw Error('A different Studio context menu is open');
+    throw new Refusal('A different Studio context menu is open');
   };
   const messageKind = () => {
     const text = dialog.innerText.replace(/\s+/g,' ').trim();
@@ -872,17 +911,21 @@ function inspectVariablesMapping({task,step,detail},studio,observeFilter) {
     const drawing = inside(canvas,portTid);
     const canvasBox = canvas.getBoundingClientRect();
     const cellAt = (x,y) => graph.getCellAt(x-canvasBox.left+canvas.scrollLeft,y-canvasBox.top+canvas.scrollTop);
-    // The submodel renderer can retain the TID on a different SVG than mxGraph's shape.
-    const drawingBox = local && drawing?.getBoundingClientRect();
-    const localCell = drawingBox && cellAt(drawingBox.left+drawingBox.width/2,drawingBox.top+drawingBox.height/2);
+    // The renderer can retain the TID on a different SVG than mxGraph's current shape.
+    const drawingBox = drawing?.getBoundingClientRect();
+    const drawingCell = drawingBox && cellAt(drawingBox.left+drawingBox.width/2,drawingBox.top+drawingBox.height/2);
+    const matchesDrawing = p => {
+      const ownsCell = p.FCell?.parent===node.FCell && p.FCell===drawingCell;
+      return local ? ownsCell : drawing && (state(p.FCell)===drawing || ownsCell);
+    };
     owned(Array.isArray(node.FPorts) && node.FPorts.length<=16 && node.FPorts.every(group=>
       Array.isArray(group.FCollection) && group.FCollection.length<=100),'The prepared node exceeds the port inventory bound');
     const endpoint = unique(node.FPorts.flatMap(group=>group.FCollection).filter(p=>p.parent===node && p.data
       && p.FType===(local || derivedOutput?1:0) && p.FSubType===(control?4:3)
-      && (local ? p.FCell?.parent===node.FCell && p.FCell===localCell : control || (drawing && state(p.FCell)===drawing))));
+      && (control && !drawing || matchesDrawing(p))));
     owned(endpoint && typeof endpoint.FGuid==='string' && endpoint.FGuid.length>0
       && (!local || endpoint.FPortIndex===undefined || endpoint.FPortIndex===4),'The native variable port is unavailable');
-    owned(local || !drawing || state(endpoint.FCell)===drawing,'The rendered variable port has another owner');
+    owned(!drawing || matchesDrawing(endpoint),'The rendered variable port has another owner');
     if (derivedOutput) owned(endpoint.FGuid===task.parameters.port_guid && endpoint.FCell?.parent===node.FCell &&
       endpoint.FPortIndex===ordinal,'The output port no longer matches the admitted GUID and index');
     if (owner.guid) owned(owner.guid===endpoint.FGuid,'The native variable port identity changed');
@@ -939,7 +982,7 @@ function inspectVariablesMapping({task,step,detail},studio,observeFilter) {
       if (step==='hide') graphLinks();
       return point(inside(menu,step==='hide'?'mn;mniHideControlVariablesPort':'mn;mniShowControlVariablesPort'));
     }
-    throw Error('Unexpected variable port menu action');
+    throw new Refusal('Unexpected variable port menu action');
   }
 
   const form = unique(formTids.map(tid=>inside(wrapper,tid)).filter(Boolean));
@@ -1141,7 +1184,7 @@ function inspectVariablesMapping({task,step,detail},studio,observeFilter) {
       return raw.length===19?raw+'.000':raw;
     if (type===1 && typeof raw==='boolean' || type===5 && typeof raw==='string') return raw;
     if (type===3 && typeof raw==='number') return Object.is(raw,-0)?'-0':Number.isFinite(raw)?raw:String(raw);
-    throw Error('A variable value cannot be verified without losing precision');
+    throw new Refusal('A variable value cannot be verified without losing precision');
   };
   const target = record => {
     const data = record.data;
