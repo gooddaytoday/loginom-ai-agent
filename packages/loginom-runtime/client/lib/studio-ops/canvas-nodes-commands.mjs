@@ -40,7 +40,7 @@ async function runCommands(page, task, runtime, poll, _evaluate, surface, receip
     clicked = true;
     await page.mouse.click(point.x, point.y, {button:'right'});
     const {scheduler} = await poll(page, task.deadline, () => read('menu'), {label:'owned node context menu'});
-    await page.keyboard.press('Escape');
+    if (!await read('close')) throw Error('The owned node context menu could not be closed');
     await poll(page, task.deadline, () => read('settled'), {label:'closed node context menu'});
     return receipt(task, {actionKey:task.key, status:'SUCCEEDED', effectPossible:clicked,
       output:{...ids, scheduler, node_buttons:before.node_buttons}});
@@ -54,7 +54,7 @@ async function runCommands(page, task, runtime, poll, _evaluate, surface, receip
 }
 
 function commandsSurface(rt, {task, phase, buttons, graphBefore}, surface, commandState, nodeBody, inventory) {
-  const state = surface(rt, task, {allowMenus:phase === 'menu'});
+  const state = surface(rt, task, {allowMenus:phase === 'menu' || phase === 'close'});
   if (!state || state.view !== 'graph') return null;
   const {model, graph, canvas, overlays} = state;
   const node = rt.one(model.FDiagram.FNodes.FCollection.filter(node => node.FGuid === task.parameters.node_id), 'command owner');
@@ -65,12 +65,18 @@ function commandsSurface(rt, {task, phase, buttons, graphBefore}, surface, comma
     const status = commandState(el, rt.native(el));
     return status === 'available' && !rt.hitPoint(el) ? 'unavailable' : status;
   };
-  if (phase === 'menu') {
+  if (phase === 'menu' || phase === 'close') {
     if (!overlays.menus.length) return null;
     const menu = rt.one(overlays.menus, 'node context menu');
     const cells = graph.getSelectionCells();
     rt.need(menu === model.FNodeContextMenu?.el?.dom && menu.getAttribute('data-tid') === 'mn' &&
       cells.length === 1 && cells[0] === node.FCell, 'The context menu does not belong to the requested node');
+    if (phase === 'close') {
+      const cmp = rt.native(menu);
+      rt.need(typeof cmp?.hide === 'function', 'The node context menu cannot be dismissed');
+      cmp.hide();
+      return true;
+    }
     const item = rt.inside(menu, 'mn;mniAddSchedulerJobByNode');
     return {scheduler:rt.native(item) ? availability(item) : 'unavailable'};
   }

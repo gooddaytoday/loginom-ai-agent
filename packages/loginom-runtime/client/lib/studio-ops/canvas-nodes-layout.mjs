@@ -46,7 +46,8 @@ export const canvasNodesLayoutOp = canvasOperation({
 async function runLayout(page, task, runtime, poll, _evaluate, surface, receipt, readLayout, inventory, menuActions, alignment, nodeBody) {
   const {action, node_ids, x, y, ...ids} = task.parameters;
   const read = (step, before, allowDismiss = false) => page.evaluate(
-    `(${readLayout})((${runtime})(${JSON.stringify(task)}),${JSON.stringify({task, step, before, menuActions, movedTo, allowDismiss})},${surface},${inventory},${nodeBody})`,
+    `(${readLayout})((${runtime})(${JSON.stringify(task)}),${JSON.stringify({task, step, before, menuActions, movedTo, allowDismiss,
+      openingAttempted:step === 'open' && effect})},${surface},${inventory},${nodeBody})`,
   );
   const finish = (status, rest) => receipt(task, {actionKey:task.key, status, ...rest});
   const targets = new Set(node_ids ?? []);
@@ -111,12 +112,16 @@ async function runLayout(page, task, runtime, poll, _evaluate, surface, receipt,
         await page.mouse.up();
       }
     } else if (!auto && !move && !reached(before)) {
-      effect = true;
-      const opened = await read('open', before);
-      if (opened?.refused) {
-        effect = false;
-        throw Error(opened.refused);
-      }
+      await poll(page, task.deadline, async () => {
+        const opened = await read('open', before).catch(error => {
+          effect = true;
+          throw error;
+        });
+        if (opened?.waiting) return null;
+        if (opened?.refused) throw Error(opened.refused);
+        effect = true;
+        return opened === true ? true : null;
+      }, {label:'the owned layout menu'});
       const point = await poll(page, task.deadline, () => read('menu', before), {label:'the owned layout menu item'});
       await page.mouse.click(point.x, point.y);
     }
@@ -154,10 +159,10 @@ async function runLayout(page, task, runtime, poll, _evaluate, surface, receipt,
   }
 }
 
-function layoutSurface(rt, {task, step, before, menuActions, movedTo, allowDismiss}, surface, inventory, nodeBody) {
+function layoutSurface(rt, {task, step, before, menuActions, movedTo, allowDismiss, openingAttempted}, surface, inventory, nodeBody) {
   let selectedOrOpened = false;
   try {
-    const state = surface(rt, task, {allowMenus:step === 'menu'});
+    const state = surface(rt, task, {allowMenus:step === 'menu' || openingAttempted});
     if (!state && step === 'read') return null;
     if (!state || state.view !== 'graph' || state.readOnly) throw Error('The writable active graph is unavailable');
     const {graph, model, control, overlays} = state;
@@ -234,21 +239,32 @@ function layoutSurface(rt, {task, step, before, menuActions, movedTo, allowDismi
     const [buttonName, itemName] = menuActions[task.parameters.action];
     const button = control(buttonName);
     const cmp = rt.native(button);
-    const menu = cmp?.getMenu?.()?.el?.dom ?? cmp?.menu?.el?.dom;
+    const menuCmp = cmp?.getMenu?.() ?? cmp?.menu;
+    const menu = menuCmp?.el?.dom;
     const nodes = task.parameters.node_ids.map(id => diagram.FNodes.FCollection.find(node => node.FGuid === id));
     const selected = () => {
       const cells = graph.getSelectionCells();
       return cells.length === nodes.length && nodes.every(node => cells.includes(node.FCell));
     };
     if (step === 'open') {
+      if (openingAttempted) {
+        rt.need(nodes.every(Boolean) && selected(), 'The original layout selection is unavailable');
+        if (overlays.menus.length) {
+          rt.need(overlays.menus.length === 1 && overlays.menus[0] === menu, 'A different layout menu is visible');
+          return true;
+        }
+      }
       rt.need(button && cmp && typeof cmp.showMenu === 'function' && typeof diagram.SelectItems === 'function' &&
         !rt.visible(menu) && nodes.every(Boolean), 'The owned layout command is unavailable');
+      const buffer = Number.isFinite(menuCmp?.menuClickBuffer) ? menuCmp.menuClickBuffer : 0;
+      if (buffer > 0 && Number.isFinite(menuCmp?.lastHide) && Date.now() - menuCmp.lastHide < buffer)
+        return {waiting:true};
       // Selection is a Studio effect even if the command later becomes disabled.
       selectedOrOpened = true;
       diagram.SelectItems(nodes, []);
       if (!selected() || !rt.hitPoint(button)) return null;
       cmp.showMenu();
-      return true;
+      return rt.visible(menuCmp?.el?.dom) ? true : null;
     }
 
     rt.need(selected(), 'The original layout menu and selection are unavailable');

@@ -87,7 +87,7 @@ function deleteSurface(rt, {task, step}, surface, inventory, commandState) {
     rt.need(point, 'The intended group confirmation button is unavailable');
   }
 
-  const state = surface(rt, task, {expectedModal:dialog});
+  const state = surface(rt, task, {expectedModal:dialog, allowFormLockMask:Boolean(dialog)});
   if (!state || state.view !== 'graph' || state.readOnly) return null;
   const diagram = state.model.FDiagram;
   const graph = inventory(rt, diagram, null);

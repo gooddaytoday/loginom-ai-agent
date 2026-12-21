@@ -37,7 +37,9 @@ export function canvasOperation({name, description, actions, inputs = {}, output
   };
 }
 
-export function canvasSurface(runtime, task, {allowMenus = false, allowEditor = false, expectedModal = null} = {}) {
+export function canvasSurface(runtime, task, {
+  allowMenus = false, allowEditor = false, expectedModal = null, allowFormLockMask = false,
+} = {}) {
   const {need, requireSession, classifyOverlays, inside, native, visible, hitPoint} = runtime;
   const {prep, pkg, model, app, prefix} = requireSession({writable:task.writable});
   const form = model?.FView?.el?.dom;
@@ -53,9 +55,12 @@ export function canvasSurface(runtime, task, {allowMenus = false, allowEditor = 
   const view = visible(canvas) && !list && native(flow)?.pressed === true ? 'graph' :
     !visible(canvas) && list && native(table)?.pressed === true ? 'table' : null;
   const overlays = classifyOverlays({prep, expectedModal});
+  const blockingMasks = expectedModal && allowFormLockMask
+    ? overlays.blockingMasks.filter(mask => mask !== form || !mask.matches?.('.bg-mask-message:not(.x-mask):not(.x-mask-msg)'))
+    : overlays.blockingMasks;
   const editing = graph.isEditing?.() || graph.cellEditor?.getEditingCell?.() ||
     runtime.all('textarea.mxCellEditor', canvas).length > 0;
-  const blocked = overlays.foreignDialogs.length > 0 || overlays.blockingMasks.length > 0 ||
+  const blocked = overlays.foreignDialogs.length > 0 || blockingMasks.length > 0 ||
     (!allowMenus && overlays.menus.length > 0) || (!allowEditor && editing) ||
     graph.isMouseDown || graph.model?.updateLevel > 0 || graph.connectionHandler?.first ||
     model.FCreateDraggedNodeStarted || model.FDraggingOverGraph || model.FDraggedNode ||

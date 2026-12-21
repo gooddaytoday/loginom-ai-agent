@@ -47,7 +47,8 @@ async function runLinkLabel(page, task, runtime, poll, _evaluate, surface, recei
       if ((await withSameGraph('editing'))?.value !== text) throw Error('Studio did not accept the requested link label');
     }
     await page.keyboard.press(action === 'apply' ? 'Enter' : 'Escape');
-    const expected = action === 'cancel' ? before.label : text.trim() ? text : '';
+    const value = action === 'cancel' ? opened.value : text;
+    const expected = value.trim() ? value : '';
     const after = await poll(page, task.deadline, async () => {
       const current = await withSameGraph('settled');
       return current?.label === expected ? current : null;
@@ -80,7 +81,8 @@ function linkLabelSurface(rt, {task, step}, surface, inventory) {
     'The original connection or its unlocked endpoints are unavailable');
   const stamp = JSON.stringify(inventory(rt, diagram, null));
   const cells = graph.getSelectionCells();
-  if (step !== 'start' && !(cells.length === 1 && cells[0] === cell && graph.getSelectionCell() === cell)) {
+  const exactSelection = cells.length === 1 && cells[0] === cell && graph.getSelectionCell() === cell;
+  if (step !== 'start' && !exactSelection && !(step === 'settled' && cells.length === 0)) {
     if (step === 'selected') return null;
     rt.need(false, 'The selected link changed');
   }
@@ -94,12 +96,19 @@ function linkLabelSurface(rt, {task, step}, surface, inventory) {
   }
   if (graph.isEditing()) return null;
   if (step === 'selected' && document.activeElement?.matches('input,textarea,[contenteditable="true"]')) return null;
-  const labels = [cell, ...(cell.children ?? [])].flatMap(part => {
+  const labels = new Set([cell, ...(cell.children ?? [])].flatMap(part => {
     const el = graph.view.getState(part)?.text?.node;
-    return rt.visible(el) && canvas.contains(el) ? [el] : [];
-  });
-  const label = rt.one(labels, 'rendered link caption')?.textContent ?? '';
-  if (step !== 'start') return {label:label.trim() ? label : '', stamp};
+    if (!rt.visible(el) || !canvas.contains(el)) return [];
+    return el.matches('text') ? [el] : rt.all('text', el);
+  }));
+  const modelLabel = link.FLabel;
+  if (modelLabel) {
+    rt.need(modelLabel.FCell?.parent === cell && typeof modelLabel.FRawValue === 'string',
+      'The model label does not belong to the requested link');
+  }
+  rt.need(labels.size === (modelLabel ? 1 : 0), 'The rendered text does not match the model label');
+  const label = modelLabel?.FRawValue ?? '';
+  if (step !== 'start') return {label, stamp};
 
   for (const curve of [drawing, ...drawing.querySelectorAll('path')]) {
     const length = curve.getTotalLength?.();
@@ -108,7 +117,7 @@ function linkLabelSurface(rt, {task, step}, surface, inventory) {
     const midpoint = curve.getPointAtLength(length / 2);
     const x = matrix.a * midpoint.x + matrix.c * midpoint.y + matrix.e;
     const y = matrix.b * midpoint.x + matrix.d * midpoint.y + matrix.f;
-    if (drawing.contains(document.elementFromPoint(x, y))) return {point:{x, y}, label:label.trim() ? label : '', stamp};
+    if (drawing.contains(document.elementFromPoint(x, y))) return {point:{x, y}, label, stamp};
   }
   return null;
 }

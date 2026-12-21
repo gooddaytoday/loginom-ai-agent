@@ -123,6 +123,75 @@ test('SCNC-37 aligns exactly two nodes left and verifies native positions and li
   assert.deepEqual(clicks, ['mniVerticalAlignLeft']);
 });
 
+test('SCNC-41 waits for the layout menu click buffer before selecting nodes', async t => {
+  for (const mode of ['opens after buffer', 'buffer timeout', 'showMenu refuses', 'refused after selection']) {
+    await t.test(mode, async () => {
+      const {run, graph, nodes, a, b, canvas, document, addElement, control, handlers, components, page,
+        expireBrowserDeadline, controller, clicks} = graphFixture();
+      const drawings = new Map(nodes.map(node => [node.FCell, addElement(canvas, 'g')]));
+      graph.view = {getState:cell => ({shape:{node:drawings.get(cell)}})};
+      const diagram = controller.FController.FDiagram;
+      diagram.SelectItems([b]);
+      const select = diagram.SelectItems;
+      let selections = 0;
+      diagram.SelectItems = nodes => {
+        selections += 1;
+        select(nodes);
+      };
+      const menu = addElement(document.body, 'div', {className:'x-menu'});
+      menu.style.display = 'none';
+      const front = addElement(menu, 'div', {tid:'btnOrderNodesFront', ext:{}});
+      front.rect = {x:700, y:240, width:80, height:20};
+      handlers.set(front, () => {
+        canvas.appendChild(drawings.get(a.FCell));
+        menu.style.display = 'none';
+      });
+      const toolbar = control('btnOrderNodes');
+      const button = components.get(toolbar.id);
+      const buffered = mode === 'opens after buffer' || mode === 'buffer timeout';
+      const menuCmp = {el:{dom:menu}, menuClickBuffer:250, lastHide:buffered ? Date.now() + 1000 : 0};
+      button.getMenu = () => menuCmp;
+      let opens = 0;
+      button.showMenu = () => {
+        opens += 1;
+        if (mode === 'refused after selection') toolbar.remove();
+        if (Date.now() - menuCmp.lastHide >= menuCmp.menuClickBuffer && mode === 'opens after buffer')
+          menu.style.display = '';
+      };
+      let polls = 0;
+      page.waitForTimeout = async () => {
+        polls += 1;
+        if (mode === 'opens after buffer' && polls === 1) {
+          assert.equal(selections, 0);
+          assert.equal(opens, 0);
+          menuCmp.lastHide = Date.now() - 250;
+        } else if (mode !== 'opens after buffer' && (mode !== 'refused after selection' || polls > 1)) {
+          await expireBrowserDeadline();
+        }
+      };
+      const result = await run('layout', {action:'bring_front', node_ids:['a']});
+      if (mode === 'opens after buffer') {
+        assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+        assert.deepEqual(result.output.draw_order, ['b', 'c', 'a']);
+        assert.deepEqual(clicks, ['btnOrderNodesFront']);
+        assert.equal(selections, 1);
+        assert.equal(opens, 1);
+        return;
+      }
+      const effect = mode !== 'buffer timeout';
+      assert.equal(result.status, effect ? 'AMBIGUOUS' : 'NOT_APPLIED', JSON.stringify(result));
+      assert.equal(result.effect_possible, effect);
+      assert.equal(result.cleanup_complete, !effect);
+      assert.deepEqual(clicks, []);
+      assert.equal(graph.getSelectionCells().length, 1);
+      assert.equal(graph.getSelectionCells()[0], effect ? a.FCell : b.FCell);
+      assert.equal(selections, effect ? 1 : 0);
+      assert.equal(opens, effect ? 1 : 0);
+      assert.match(result.error.message, mode === 'refused after selection' ? /layout command is unavailable/ : /owned layout menu$/);
+    });
+  }
+});
+
 test('SCNC-39/40 verifies auto-layout against native graph inventory', async () => {
   const {run, control, handlers, a, b} = graphFixture();
   const button = control('btnLayout', {disabled:false});
@@ -603,40 +672,52 @@ test('SCNC-36 reports an ambiguous move when dismissal clears selection and rest
 });
 
 test('SCNC-17 inspects buttons before clearing the overlay and opens the owned menu on cell 96', async t => {
-  for (const overlay of [true, false]) await t.test(overlay ? 'own overlay' : 'open shape', async () => {
-    const {run, a, graph, diagram, controller, document, addElement, handlers, page, clicks, body} =
-      overlayFixture({overlay, readOnly:true});
-    const menu = addElement(document.body, 'div', {tid:'mn', className:'x-menu'});
-    menu.rect = {x:700, y:300, width:200, height:140};
-    menu.style.display = 'none';
-    controller.FController.FNodeContextMenu = {el:{dom:menu}};
-    addElement(menu, 'div', {tid:'mn;mniAddSchedulerJobByNode', ext:{disabled:false}}).rect =
-      {x:700, y:320, width:200, height:24};
-    handlers.set(body, ({button}) => {
-      assert.equal(button, 'right');
-      diagram.SelectItems([a], []);
-      assert.deepEqual(graph.getSelectionCells(), [a.FCell]);
-      menu.style.display = '';
-    });
-    let escapes = 0;
-    page.keyboard = {press:async key => {
-      assert.equal(key, 'Escape');
-      escapes += 1;
+  for (const [mode, overlay] of [['own overlay', true], ['open shape', false], ['missing hide', false], ['stuck menu', false]]) {
+    await t.test(mode, async () => {
+      const {run, a, graph, diagram, controller, document, addElement, handlers, page, clicks, body, expireBrowserDeadline} =
+        overlayFixture({overlay, readOnly:true});
+      let hides = 0;
+      const menu = addElement(document.body, 'div', {tid:'mn', className:'x-menu', ext:{
+        hide:mode === 'missing hide' ? undefined : () => {
+          hides += 1;
+          if (mode !== 'stuck menu') menu.style.display = 'none';
+        },
+      }});
+      menu.rect = {x:700, y:300, width:200, height:140};
       menu.style.display = 'none';
-    }};
-    const result = await run('commands', {action:'inspect', node_id:'a'});
-    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
-    assert.deepEqual(clicks, overlay ? ['DiagramBackground', null] : [null]);
-    assert.deepEqual(result.output.node_buttons, {
-      Setting:overlay ? 'available' : 'unavailable',
-      Visualizers:overlay ? 'available' : 'unavailable',
-      Actions:overlay ? 'disabled' : 'unavailable',
-      Info:overlay ? 'available' : 'unavailable',
+      controller.FController.FNodeContextMenu = {el:{dom:menu}};
+      addElement(menu, 'div', {tid:'mn;mniAddSchedulerJobByNode', ext:{disabled:false}}).rect =
+        {x:700, y:320, width:200, height:24};
+      handlers.set(body, ({button}) => {
+        assert.equal(button, 'right');
+        diagram.SelectItems([a], []);
+        assert.deepEqual(graph.getSelectionCells(), [a.FCell]);
+        menu.style.display = '';
+      });
+      page.keyboard = {press:async () => {}};
+      page.waitForTimeout = expireBrowserDeadline;
+      const result = await run('commands', {action:'inspect', node_id:'a'});
+      if (mode === 'missing hide' || mode === 'stuck menu') {
+        assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+        assert.equal(result.effect_possible, true);
+        assert.equal(result.cleanup_complete, false);
+        assert.match(result.error.message, mode === 'missing hide' ? /cannot be dismissed/ : /closed node context menu/);
+        assert.equal(hides, mode === 'missing hide' ? 0 : 1);
+        return;
+      }
+      assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+      assert.deepEqual(clicks, overlay ? ['DiagramBackground', null] : [null]);
+      assert.deepEqual(result.output.node_buttons, {
+        Setting:overlay ? 'available' : 'unavailable',
+        Visualizers:overlay ? 'available' : 'unavailable',
+        Actions:overlay ? 'disabled' : 'unavailable',
+        Info:overlay ? 'available' : 'unavailable',
+      });
+      assert.equal(result.output.scheduler, 'available');
+      assert.equal(hides, 1);
+      assert.equal(menu.checkVisibility(), false);
     });
-    assert.equal(result.output.scheduler, 'available');
-    assert.equal(escapes, 1);
-    assert.equal(menu.checkVisibility(), false);
-  });
+  }
 });
 
 test('SCNC-17 reports ambiguous inspection when a background click clears selection but the body is unconfirmed', async t => {
@@ -953,14 +1034,18 @@ test('SCNC-22/24 waits for the selected node to own the inspector and returns it
   ]);
 });
 
-for (const [action, source, unexpectedMessage] of [
+for (const [action, source, unexpectedMessage, lock] of [
   ['delete', 'toolbar', 'Узлы: 3'], ['delete', 'toolbar', 'Узлы: 2 • Связи: 1'],
   ['cancel', 'toolbar'], ['delete', 'toolbar'], ['cancel', 'keyboard'], ['cancel', 'foreign focus'],
   ['cancel', 'disabled keyboard command'], ['cancel', 'selection changed before Delete'],
+  ['cancel', 'toolbar', null, 'owned form lock'], ['delete', 'toolbar', null, 'owned form lock'],
+  ['delete', 'toolbar', null, 'foreign form lock'], ['delete', 'toolbar', null, 'mask message on form'],
+  ['delete', 'toolbar', null, 'foreign x-mask'], ['delete', 'toolbar', null, 'form lock without confirmation'],
+  ['delete', 'toolbar', null, 'foreign dialog'],
 ]) {
   test('SCNC-69/70 handles the exact group confirmation for ' + action + ' via ' + source +
-    (unexpectedMessage ? ' with ' + unexpectedMessage : ''), async () => {
-    const {run, a, b, controller, graph, control, document, addElement, handlers, clicks, base, links, canvas, form, page} = graphFixture();
+    (unexpectedMessage || lock ? ' with ' + (unexpectedMessage ?? lock) : ''), async () => {
+    const {run, a, b, controller, graph, control, document, addElement, handlers, clicks, base, links, canvas, form, page, expireBrowserDeadline} = graphFixture();
     const c = controller.FController.FDiagram.FNodes.FCollection[2];
     controller.FController.FDiagram.SelectItems([a, c]);
     const button = source === 'toolbar' ? control('btnRemoveSelected') : addElement(
@@ -993,19 +1078,42 @@ for (const [action, source, unexpectedMessage] of [
     const no = addElement(dialog, 'button', {tid:'msgbox;tlb;no', ext:{}, text:'Нет'});
     yes.rect = {x:700, y:200, width:50, height:20};
     no.rect = {x:765, y:200, width:50, height:20};
-    handlers.set(button, () => { dialog.style.display = ''; });
+    const clearConfirmation = () => {
+      dialog.remove();
+      form.classList.remove('bg-mask-message');
+    };
+    if (lock) page.waitForTimeout = async () => {
+      if (dialog.isConnected) await expireBrowserDeadline();
+    };
+    if (lock === 'form lock without confirmation') form.classList.add('bg-mask-message');
+    handlers.set(button, () => {
+      dialog.style.display = '';
+      if (lock) form.classList.add('bg-mask-message');
+      if (lock === 'foreign form lock') addElement(form, 'div', {className:'bg-mask-message'});
+      if (lock === 'mask message on form') form.classList.add('x-mask-msg');
+      if (lock === 'foreign x-mask') addElement(form, 'div', {className:'x-mask'});
+      if (lock === 'foreign dialog') addElement(document.body, 'div', {className:'x-message-box'});
+    });
     handlers.set(yes, () => {
       assert.equal(action, 'delete');
       const diagram = controller.FController.FDiagram;
       diagram.FNodes.FCollection = [b];
       diagram.FLinks.FCollection.length = 0;
       diagram.SelectItems([]);
-      dialog.remove();
+      clearConfirmation();
     });
-    handlers.set(no, () => dialog.remove());
+    handlers.set(no, clearConfirmation);
     const result = await run('delete_selection', {action, node_ids:['a', 'c']});
-    if (unexpectedMessage) {
+    if (lock === 'form lock without confirmation') {
+      assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+      assert.equal(result.effect_possible, false);
+      assert.deepEqual(clicks, []);
+      return;
+    }
+    if (unexpectedMessage || lock && lock !== 'owned form lock') {
       assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+      assert.equal(result.effect_possible, true);
+      assert.equal(result.cleanup_complete, false);
       assert.deepEqual(clicks, [base + ';btnRemoveSelected']);
       assert.deepEqual(graph.getSelectionCells(), [a.FCell, c.FCell]);
       return;
@@ -1031,8 +1139,18 @@ for (const [action, source, unexpectedMessage] of [
   });
 }
 
-for (const [action, delay] of [['cancel', 1], ['apply', 2], ['cancel', Infinity]]) {
-  test('SCNC-53 waits for exact SVG link selection: ' + action + ' after ' + delay + ' polls', async () => {
+for (const [action, mode, initial, text, delay] of [
+  ['cancel', 'unnamed link', '', undefined, 1],
+  ['cancel', 'existing label', 'Existing label', undefined, 1],
+  ['apply', 'clear label', 'Existing label', '', 2],
+  ['apply', 'wrapped SVG text', 'Existing label', 'Выходной набор данных', 2],
+  ['cancel', 'missing selection', '', undefined, Infinity],
+  ['apply', 'foreign selection on settle', 'Existing label', 'New label', 1],
+  ['apply', 'missing SVG text', 'Existing label', 'New label', 1],
+  ['apply', 'foreign label cell', 'Existing label', 'New label', 1],
+  ['apply', 'stale SVG text', 'Existing label', '', 1],
+]) {
+  test('SCNC-53 verifies the exact link label after editing: ' + mode, async () => {
     const {run, graph, links, canvas, document, addElement, page, base, expireBrowserDeadline} = graphFixture();
     const link = links[0];
     const source = link.FSourcePort.FCell = {};
@@ -1048,7 +1166,25 @@ for (const [action, delay] of [['cancel', 1], ['apply', 2], ['cancel', Infinity]
     path.getPointAtLength = x => ({x, y:10});
     path.getScreenCTM = () => ({a:1, b:0, c:0, d:1, e:700, f:200});
     let caption = null;
-    if (action === 'apply') caption = addElement(canvas, 'g', {text:'Existing label'});
+    const setCaption = value => {
+      link.FLabel = value ? {FCell:labelCell, FRawValue:value} : null;
+      if (!value) {
+        caption?.remove();
+        caption = null;
+        return;
+      }
+      caption ??= addElement(canvas, 'g');
+      caption.querySelectorAll('text').forEach(el => el.remove());
+      const svgText = addElement(caption, 'text', {text:value});
+      caption.textContent = value;
+      if (mode === 'wrapped SVG text' && value === text) {
+        addElement(svgText, 'tspan', {text:'Выходной'});
+        addElement(svgText, 'tspan', {text:'набор данных'});
+        svgText.textContent = 'Выходнойнабор данных';
+        caption.textContent = svgText.textContent;
+      }
+    };
+    setCaption(initial);
     graph.view = {getState:owner => {
       if (owner === cell) return {shape:{node:edge}};
       if (owner === labelCell && caption) return {text:{node:caption}};
@@ -1068,32 +1204,52 @@ for (const [action, delay] of [['cancel', 1], ['apply', 2], ['cancel', Infinity]
     let editor;
     graph.cellEditor = {};
     graph.isEditing = () => Boolean(editor?.isConnected);
-    page.keyboard = {press:async key => {
-      if (key === 'F2') {
-        editor = addElement(canvas, 'textarea', {className:'mxCellEditor'});
-        editor.value = caption?.textContent ?? 'DataSource';
-        document.activeElement = editor;
-        Object.assign(graph.cellEditor, {editingCell:labelCell, textarea:editor});
-      } else if (key === 'Escape') editor.remove();
-      else if (key === 'Backspace') editor.value = '';
-      else if (key === 'Enter') {
-        assert.equal(editor.value, '');
-        caption.remove();
-        editor.remove();
-      } else assert.equal(key, 'ControlOrMeta+A');
-    }};
-    const value = action === 'apply' ? {text:''} : {};
-    const result = await run('link_label', {action, link_tid, ...value});
+    page.keyboard = {
+      insertText:async value => { editor.value = value; },
+      press:async key => {
+        if (key === 'F2') {
+          if (!link.FLabel) setCaption('DataSource');
+          editor = addElement(canvas, 'textarea', {className:'mxCellEditor'});
+          editor.value = link.FLabel.FRawValue;
+          document.activeElement = editor;
+          Object.assign(graph.cellEditor, {editingCell:labelCell, textarea:editor});
+        } else if (key === 'Backspace') editor.value = '';
+        else if (key === 'Escape' || key === 'Enter') {
+          if (mode === 'stale SVG text') link.FLabel = null;
+          else setCaption(editor.value);
+          if (mode === 'missing SVG text') caption.remove();
+          if (mode === 'foreign label cell') link.FLabel.FCell = {parent:{}};
+          editor.remove();
+          selected = mode === 'foreign selection on settle' ? [{}] : [];
+        } else assert.equal(key, 'ControlOrMeta+A');
+      },
+    };
+    const result = await run('link_label', {action, link_tid, ...(action === 'apply' ? {text} : {})});
     if (!Number.isFinite(delay)) {
       assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
       assert.match(result.error.message, /Timed out waiting for selected connection/);
       assert.equal(editor, undefined);
       return;
     }
+    const expectedError = {
+      'foreign selection on settle':/The selected link changed/,
+      'missing SVG text':/rendered text.*does not match/,
+      'foreign label cell':/model label.*does not belong/,
+      'stale SVG text':/rendered text.*does not match/,
+    }[mode];
+    if (expectedError) {
+      assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+      assert.equal(result.effect_possible, true);
+      assert.equal(result.cleanup_complete, false);
+      assert.match(result.error.message, expectedError);
+      return;
+    }
     assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(result.effect_possible, true);
     assert.equal(waits, delay);
-    assert.equal(result.output.editor_value, action === 'apply' ? 'Existing label' : 'DataSource');
-    assert.equal(result.output.label, '');
+    assert.equal(result.output.editor_value, initial || 'DataSource');
+    assert.equal(result.output.label, action === 'apply' ? text : initial || 'DataSource');
+    assert.deepEqual(graph.getSelectionCells(), []);
     assert.equal(result.output.links_preserved, true);
     assert.equal(graph.isEditing(), false);
   });
@@ -1102,14 +1258,18 @@ for (const [action, delay] of [['cancel', 1], ['apply', 2], ['cancel', Infinity]
 test('SCNC-26 expands the exact Quick Access branch and reads its visible rows', async () => {
   const {run, base, form, addElement, handlers} = graphFixture();
   const tid = base + ';colVendors_Компоненты>Быстрый_доступ';
-  const branch = addElement(form, 'div', {attrs:{'aria-expanded':'false'}});
+  let expanded = false;
+  const record = {childNodes:[{}], isLoaded:() => true, isExpanded:() => expanded};
+  const viewId = 'quick-access-treeview';
+  const table = addElement(form, 'table', {attrs:{'data-boundview':viewId}, ext:{id:viewId, getRecord:() => record}});
+  const branch = addElement(table, 'tr');
   const expander = addElement(branch, 'div', {tid:tid + ';TreeExpander'});
   expander.rect = {x:700, y:210, width:25, height:20};
   addElement(branch, 'div', {tid:tid + ';TreeText', text:'Быстрый доступ'});
   const component = addElement(form, 'div', {tid:tid + '>Сортировка;TreeText', text:'Сортировка'});
   component.style.display = 'none';
   handlers.set(expander, () => {
-    branch.setAttribute('aria-expanded', 'true');
+    expanded = true;
     component.style.display = '';
   });
   const result = await run('quick_access', {action:'expand'});
@@ -1341,7 +1501,7 @@ for (const cut of [false, true]) for (const [nodeCount, linkCount, accepted] of 
 
 
 test('SCNC-17 reports a disabled scheduler entry without executing it', async () => {
-  const {run, a, graph, controller, canvas, document, addElement, handlers, page, clicks, base} = graphFixture();
+  const {run, a, graph, controller, canvas, document, addElement, handlers, clicks, base} = graphFixture();
   const drawing = addElement(canvas, 'g', {tid:base + ';Graph;a'});
   drawing.rect = {x:700, y:150, width:64, height:50};
   graph.view = {getState:cell => cell === a.FCell ? {shape:{node:drawing}} : null};
@@ -1350,7 +1510,7 @@ test('SCNC-17 reports a disabled scheduler entry without executing it', async ()
   info.rect = {x:770, y:150, width:16, height:16};
   const overlappingNode = addElement(canvas, 'g', {tid:base + ';Graph;c'});
   overlappingNode.rect = info.rect;
-  const menu = addElement(document.body, 'div', {tid:'mn', className:'x-menu'});
+  const menu = addElement(document.body, 'div', {tid:'mn', className:'x-menu', ext:{hide:() => menu.remove()}});
   menu.style.display = 'none';
   controller.FController.FNodeContextMenu = {el:{dom:menu}};
   const item = addElement(menu, 'div', {tid:'mn;mniAddSchedulerJobByNode', ext:{disabled:true}});
@@ -1360,10 +1520,6 @@ test('SCNC-17 reports a disabled scheduler entry without executing it', async ()
     controller.FController.FDiagram.SelectItems([a], []);
     menu.style.display = '';
   });
-  page.keyboard = {press:async key => {
-    assert.equal(key, 'Escape');
-    menu.remove();
-  }};
   const result = await run('commands', {action:'inspect', node_id:'a'});
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
   assert.equal(result.output.scheduler, 'disabled');
@@ -1586,57 +1742,160 @@ for (const mode of [
   });
 }
 
-test('SCNC-29 reads the exact component menu again after changing a favorite', async () => {
-  const {run, base, form, document, addElement, handlers, components, page, clicks} = graphFixture();
-  const palette = base + ';colVendors_Компоненты>';
-  const branch = palette + 'Быстрый_доступ';
-  const header = addElement(form, 'tr', {className:'x-grid-row x-grid-tree-node-expanded'});
-  const expander = addElement(header, 'div', {tid:branch + ';TreeExpander'});
+test('SCNC-28–30 verifies the selected palette row and the native Quick Access effect', async t => {
+  for (const [action, mode] of [
+    ['component_commands', 'inspect'], ['component_commands', 'missing hide'], ['component_commands', 'stuck menu'],
+    ['add_favorite', 'catalog'], ['add_favorite', 'quick access'], ['remove_favorite', 'quick access'],
+    ['remove_frequent', 'quick access'], ['remove_frequent', 'hidden item'], ['add_favorite', 'disabled item'],
+    ['add_favorite', 'foreign selection'], ['add_favorite', 'effect absent'],
+  ]) await t.test(action + ': ' + mode, async () => {
+    const {run, base, form, document, addElement, handlers, page, clicks, controller, components,
+      expireBrowserDeadline} = graphFixture();
+    const path = mode === 'quick access' ? 'Быстрый_доступ>Сортировка' : 'Трансформация>Сортировка';
+    const palette = base + ';colVendors_Компоненты>';
+    const prefix = palette + 'Быстрый_доступ';
+    const guid = 'vendor-sort';
+    const targetRecord = {data:{guid}};
+    const favorite = new Set(action === 'remove_favorite' ? [guid] : []);
+    const stats = new Map(action === 'remove_frequent' || mode === 'quick access' && action === 'add_favorite'
+      ? [[guid, 1]] : []);
+    const displayed = [...stats.keys()];
+    const group = {childNodes:[], isExpanded:() => true};
+    const qa = {FQuickAccessGroup:group, FFavoriteVendors:favorite, FVendorStatsByGuid:stats, FDisplayedFreqUsed:displayed};
+    const model = controller.FController;
+    model.FVendorsQuickAccess = qa;
+    let selected = group;
+    model.Items = {pnlVendors:{getSelection:() => [selected]}};
+    const viewId = 'vendor-grid';
+    const table = addElement(form, 'table', {attrs:{'data-boundview':viewId}, ext:{
+      id:viewId, getRecord:el => el === header ? group : el === row ? targetRecord : undefined,
+    }});
+    const header = addElement(table, 'tr');
+    addElement(header, 'div', {tid:prefix + ';TreeExpander'});
+    addElement(header, 'div', {tid:prefix + ';TreeText'});
+    const row = addElement(table, 'tr');
+    const tid = palette + path + ';TreeText';
+    const target = addElement(row, 'div', {tid, text:'Сортировка'});
+    target.rect = {x:700, y:150, width:80, height:20};
+    const quickTid = prefix + '>Сортировка;TreeText';
+    let quickRow = path.startsWith('Быстрый_доступ>') ? target : null;
+    const syncRows = () => {
+      group.childNodes = favorite.has(guid) || displayed.includes(guid) ? [targetRecord] : [];
+      if (group.childNodes.length && !quickRow) {
+        quickRow = addElement(form, 'div', {tid:quickTid, text:'Сортировка'});
+        quickRow.rect = {x:700, y:175, width:80, height:20};
+      }
+      if (!group.childNodes.length && quickRow) {
+        quickRow.remove();
+        quickRow = null;
+      }
+    };
+    syncRows();
+    let hides = 0;
+    const menuTid = 'mnComponentsContextMenu';
+    const menu = addElement(document.body, 'div', {tid:menuTid, className:'x-menu', ext:{
+      hide:mode === 'missing hide' ? undefined : () => {
+        hides += 1;
+        if (mode !== 'stuck menu') menu.style.display = 'none';
+      },
+    }});
+    menu.style.display = 'none';
+    addElement(menu, 'div', {tid:menuTid + ';mniAddNewNode', ext:{disabled:true}});
+    const items = Object.fromEntries([
+      ['add_favorite', 'mniAddToFavorite'], ['remove_favorite', 'mniRemoveFromFavorite'],
+      ['remove_frequent', 'mniRemoveFromFrequentlyUsed'],
+    ].map(([name, suffix], i) => {
+      const item = addElement(menu, 'div', {tid:menuTid + ';' + suffix, ext:{disabled:mode === 'disabled item'}});
+      item.rect = {x:700, y:230 + 25 * i, width:80, height:20};
+      return [name, item];
+    }));
+    let correctAtOpen;
+    handlers.set(target, ({button} = {}) => {
+      if (button !== 'right') {
+        selected = targetRecord;
+        return;
+      }
+      correctAtOpen = selected === targetRecord;
+      if (mode === 'foreign selection') selected = group;
+      const isQuickPath = path.startsWith('Быстрый_доступ>');
+      items.add_favorite.style.display = !isQuickPath || !favorite.has(guid) ? '' : 'none';
+      items.remove_favorite.style.display = isQuickPath && favorite.has(guid) ? '' : 'none';
+      items.remove_frequent.style.display = isQuickPath && displayed.includes(guid) ? '' : 'none';
+      menu.style.display = '';
+    });
+    let applied = 0;
+    for (const [name, item] of Object.entries(items)) handlers.set(item, () => {
+      applied += 1;
+      assert.equal(name, action);
+      assert.equal(selected, targetRecord);
+      assert.equal(components.get(item.id).disabled, false);
+      if (mode !== 'effect absent') {
+        if (name === 'add_favorite') favorite.add(guid);
+        if (name === 'remove_favorite') favorite.delete(guid);
+        if (name === 'remove_frequent') {
+          stats.delete(guid);
+          displayed.length = 0;
+        }
+        syncRows();
+      }
+      menu.style.display = 'none';
+    });
+    page.keyboard = {press:async () => {}};
+    page.waitForTimeout = expireBrowserDeadline;
+    const result = await run('quick_access', {action, component_path:path});
+    assert.equal(correctAtOpen, true, JSON.stringify(result));
+    assert.deepEqual(clicks.slice(0, 2), [tid, tid]);
+    if (['missing hide', 'stuck menu', 'effect absent'].includes(mode)) {
+      assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+      assert.equal(result.effect_possible, true);
+      assert.equal(result.cleanup_complete, false);
+      assert.equal(hides, mode === 'stuck menu' ? 1 : 0);
+      assert.match(result.error.message, mode === 'missing hide' ? /cannot be dismissed/ :
+        mode === 'stuck menu' ? /closed component context menu/ : /Quick Access update/);
+      return;
+    }
+    const refused = ['hidden item', 'disabled item', 'foreign selection'].includes(mode);
+    if (refused || action === 'component_commands') {
+      assert.equal(hides, 1);
+      assert.equal(menu.checkVisibility(), false);
+      assert.equal(applied, 0);
+      assert.equal(clicks.length, 2);
+    }
+    if (refused) {
+      assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+      assert.equal(result.error.code, 'CANVAS_NODES_PREFLIGHT');
+      assert.equal(result.cleanup_complete, true);
+      return;
+    }
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(result.output.commands.add_node, 'disabled');
+    if (action === 'component_commands') return;
+    assert.equal(result.output.commands[action], 'available');
+    assert.equal(applied, 1);
+    assert.deepEqual(clicks.slice(2), [items[action].getAttribute('data-tid')]);
+    assert.deepEqual(result.output.components, action === 'add_favorite'
+      ? [{path:'Быстрый_доступ>Сортировка', label:'Сортировка'}] : []);
+  });
+});
+
+test('SCNC-26 refuses to expand an unloaded empty Quick Access branch before clicking', async () => {
+  const {run, base, form, addElement, clicks, page, expireBrowserDeadline} = graphFixture();
+  const branch = base + ';colVendors_Компоненты>Быстрый_доступ';
+  const record = {childNodes:[], isLoaded:() => false, isExpanded:() => false};
+  const viewId = 'quick-access-treeview';
+  const table = addElement(form, 'table', {attrs:{'data-boundview':viewId}, ext:{id:viewId, getRecord:() => record}});
+  const row = addElement(table, 'tr');
+  addElement(row, 'div', {tid:branch + ';TreeText'});
+  const expander = addElement(row, 'div', {tid:branch + ';TreeExpander'});
   expander.rect = {x:700, y:210, width:25, height:20};
-  addElement(header, 'div', {tid:branch + ';TreeText'});
-  handlers.set(expander, () => {
-    header.className = header.classList.contains('x-grid-tree-node-expanded')
-      ? 'x-grid-row' : 'x-grid-row x-grid-tree-node-expanded';
-  });
-  const tid = palette + 'Трансформация>Сортировка;TreeText';
-  const row = addElement(form, 'div', {tid});
-  row.rect = {x:700, y:180, width:80, height:20};
-  const menu = addElement(document.body, 'div', {className:'x-menu'});
-  menu.style.display = 'none';
-  addElement(menu, 'div', {tid:'mnComponentsContextMenu;mniAddNewNode', ext:{disabled:true}});
-  const favorite = addElement(menu, 'div', {tid:'mnComponentsContextMenu;mniAddToFavorite', ext:{disabled:false}});
-  const unfavorite = addElement(menu, 'div', {tid:'mnComponentsContextMenu;mniRemoveFromFavorite', ext:{disabled:true}});
-  favorite.rect = {x:700, y:240, width:80, height:20};
-  handlers.set(row, ({button}) => {
-    assert.equal(button, 'right');
-    menu.style.display = '';
-  });
-  handlers.set(favorite, () => {
-    components.get(favorite.id).disabled = true;
-    components.get(unfavorite.id).disabled = false;
-    menu.style.display = 'none';
-  });
-  page.keyboard = {press:async key => {
-    assert.equal(key, 'Escape');
-    menu.style.display = 'none';
-  }};
-  for (const [action, expanded] of [['inspect', true], ['collapse', false], ['expand', true]]) {
-    const state = await run('quick_access', {action});
-    assert.equal(state.status, 'SUCCEEDED', JSON.stringify(state));
-    assert.equal(state.output.expanded, expanded);
-    assert.deepEqual(state.output.components, []);
-  }
-  const component_path = 'Трансформация>Сортировка';
-  const commands = await run('quick_access', {action:'component_commands', component_path});
-  assert.equal(commands.status, 'SUCCEEDED', JSON.stringify(commands));
-  assert.equal(commands.output.commands.add_favorite, 'available');
-  const result = await run('quick_access', {action:'add_favorite', component_path});
-  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
-  assert.equal(result.output.commands.add_node, 'disabled');
-  assert.equal(result.output.commands.remove_favorite, 'available');
-  assert.deepEqual(clicks, [
-    branch + ';TreeExpander', branch + ';TreeExpander', tid, tid, 'mnComponentsContextMenu;mniAddToFavorite', tid,
-  ]);
+  page.waitForTimeout = expireBrowserDeadline;
+  const result = await run('quick_access', {action:'expand'});
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.error.code, 'CANVAS_NODES_PREFLIGHT');
+  assert.match(result.error.message, /Empty Quick Access cannot be expanded/);
+  assert.equal(result.effect_possible, false);
+  assert.equal(result.cleanup_complete, true);
+  assert.deepEqual(clicks, []);
 });
 
 test('SCNC-26 reads Quick Access expansion from the bound TreeGrid record', async () => {
