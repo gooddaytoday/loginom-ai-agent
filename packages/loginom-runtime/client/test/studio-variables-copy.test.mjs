@@ -104,7 +104,7 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
   nestedGrid=false,linksMode=false,staggeredNavigation=false,stalledEntry=null,stalledGrid=false,
   closeDelay=0,closeBodyMask=false,closeMessageMask=null,closeForeignMask=false,closeDialogText,
   copyNotice,conflictForeignMask=false,conflictLookalike=false,multilineConflict=false,conflictMessageSuffix='',partialAbort=false,compactConflicts=false,
-  packageSearch,sortPackageLabels=false,loseControlLink}) {
+  packageSearch,sortPackageLabels=false,loseControlLink,uniqueResults={}}) {
   const {prefix,tab_tid,navigation_path}=workflow, tab=document.createElement('button');
   tab.className='x-tab-active';
   tab.dataset.tid=tab_tid;
@@ -526,9 +526,8 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
         const old=rows.find(row=>row.data.Name.toUpperCase()===data.Name.toUpperCase());
         if (!old || policy==='unique') {
           if (old) {
-            let suffix=2;
-            while (rows.some(row=>row.data.Name.toUpperCase()===(data.Name+suffix).toUpperCase())) suffix++;
-            data={...data,Name:data.Name+suffix};
+            const [Name,DisplayName]=uniqueResults[data.Name];
+            data={...data,Name,DisplayName};
           }
           rows.push({data:{...data,Index:rows.length},isModel:true});
         } else if (policy==='replace') {
@@ -709,6 +708,69 @@ test('VARS-98 resolves the last conflict after Studio removes the apply-all chec
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
   assert.deepEqual((await f.read()).counters.dialogChoices,[['skip',false],['replace',false]]);
 });
+
+for (const [Name,DisplayName,status] of [
+  ['Var_4','Var_4','SUCCEEDED'],
+  ['Var_0032','Var_0032','AMBIGUOUS'],
+  ['Var_4','Var_003','AMBIGUOUS'],
+  ['VAR_4','Var_4','AMBIGUOUS'],
+]) {
+  test(`VARS-94/98 mixed conflicts in a 127-row package [${Name}, ${DisplayName}] → ${status}`,async t=>{
+    const targetRows=Array.from({length:127},(_,i)=>['Var_'+String(i+1).padStart(3,'0'),'original']);
+    const f=await browserFixture(t,{compactConflicts:true,uniqueResults:{Var_003:[Name,DisplayName]},portValues:{
+      source:[['Var_001','replacement'],['Var_002','ignored'],['Var_003','new']],target:targetRows,
+    }});
+    await f.page.evaluate(()=>{
+      const {values}=window.state;
+      values.package=values['target-port'].map(row=>({...row,DataValue:row.DisplayValue}));
+    });
+    const result=await f.run({target:{package_variables:true},conflict_decisions:[
+      {name:'Var_001',policy:'replace'},{name:'Var_002',policy:'skip'},{name:'Var_003',policy:'unique'},
+    ]});
+    assert.equal(result.status,status,JSON.stringify(result));
+    assert.equal(result.cleanup_complete,true);
+    const {values,counters,dialog}=await f.read();
+    assert.deepEqual(counters.dialogChoices,[['replace',false],['skip',false],['unique',false]]);
+    assert.equal(counters.paste,1);
+    assert.equal(counters.save+counters.saveAs,0);
+    assert.equal(dialog,false);
+    if (status==='AMBIGUOUS') {
+      assert.equal(result.error.code,'VARIABLES_COPY_UNCONFIRMED');
+      return;
+    }
+    assert.deepEqual(result.output.copied_names,['Var_001','Var_4']);
+    assert.deepEqual(values.package.map(row=>[row.Name,row.DataValue]),[
+      ['Var_001','replacement'],...targetRows.slice(1),['Var_4','new'],
+    ]);
+    assert.equal(values.package.at(-1).DisplayName,'Var_4');
+  });
+}
+
+for (const [name,label,occupied,Name,DisplayName] of [
+  ['Rate1','Rate1','Rate2','Rate3','Rate3'],
+  ['Var_003','Var_003','VAR_4','Var_5','Var_5'],
+  ['Rate','Ставка',null,'Rate2','Ставка2'],
+  ['Rate1','Ставка',null,'Rate2','Ставка'],
+  ['Rate','Ставка 1',null,'Rate2','Ставка 1'],
+  ['Rate1','Ставка 5',null,'Rate2','Ставка 5'],
+  ['Rate1','Ставка 1',null,'Rate2','Ставка 2'],
+  ['Rate1','Ставка 01',null,'Rate2','Ставка 2'],
+]) {
+  test(`VARS-94 unique package transfer [${name}, ${label}] → [${Name}, ${DisplayName}]`,async t=>{
+    const f=await browserFixture(t,{uniqueResults:{[name]:[Name,DisplayName]},portValues:{
+      source:[],target:[[name,'original'],...(occupied?[[occupied,'occupied']]:[])],
+    }});
+    await f.page.evaluate(({name,label})=>{
+      Object.assign(window.state.values.package[0],{Name:name,DisplayName:label});
+    },{name,label});
+    const result=await f.run({source:{package_variables:true},conflict_policy:'unique'});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.deepEqual(result.output.copied_names,[Name]);
+    const {values,counters}=await f.read();
+    assert.equal(values['target-port'].at(-1).DisplayName,DisplayName);
+    assert.equal(counters.save+counters.saveAs,0);
+  });
+}
 
 test('VARS-76/83 transfers verified rows between the package page and a port in both directions',async t=>{
   const f=await browserFixture(t,{});
@@ -946,7 +1008,8 @@ for (const [policy,applyAll,choices,expected] of [
     test('native variable copy with '+policy+' and a '+format+' conflict message',async t=>{
       const packagePath='/fixtures/Variables.lgp';
       const f=await browserFixture(t,{packagePath,...studioSearches,closeConfirmation:true,closeMessageMask:'root',
-        multilineConflict,compactConflicts:applyAll===false && multilineConflict});
+        multilineConflict,compactConflicts:applyAll===false && multilineConflict,
+        uniqueResults:{AreaTag:['AreaTag2','AreaTag2'],Limit:['Limit2','Limit2']}});
       const {bridge,client}=await startDock(t,f,{packagePath});
       const before=await f.read();
       const {structuredContent:result}=await client.callTool({name:toolName,arguments:{
@@ -1262,12 +1325,13 @@ test('a conflict lookalike without the wizard mask cannot be resolved or aborted
 
 test('unique verifies equal-valued conflicts with overlapping name prefixes',async t=>{
   const rows=[['X','same'],['X2','same']];
-  const f=await browserFixture(t,{portValues:{source:rows,target:rows}});
+  const f=await browserFixture(t,{portValues:{source:rows,target:rows},
+    uniqueResults:{X:['X3','X3'],X2:['X4','X4']}});
   const result=await f.run({conflict_policy:'unique'});
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
-  assert.deepEqual(result.output.copied_names,['X3','X22']);
+  assert.deepEqual(result.output.copied_names,['X3','X4']);
   const after=await f.read();
-  assert.deepEqual(after.values['target-port'].map(row=>[row.Name,row.DisplayValue]),[...rows,['X3','same'],['X22','same']]);
+  assert.deepEqual(after.values['target-port'].map(row=>[row.Name,row.DisplayValue]),[...rows,['X3','same'],['X4','same']]);
   assert.deepEqual(after.counters,{copy:1,paste:1,done:1,save:0,saveAs:0,deactivate:0,dialogChoices:[['unique',true]]});
   assert.equal(after.wizard||after.dialog,false);
 });

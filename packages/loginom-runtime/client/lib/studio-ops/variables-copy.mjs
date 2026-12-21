@@ -843,13 +843,32 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
   const rows=items.map(readRow);
   need(new Set(rows.map(rowKey)).size===rows.length,'Duplicate local variable names');
   const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
-  const payload=(a,b)=>{
+  const payload=(a,b,expectedDisplayName)=>{
     if (a?.type!==b.type || a.encoded===undefined || a.encoded!==b.encoded) return false;
     if (!packageTransfer) return true;
     const incoming=Object.fromEntries(b.metadata), stored=Object.fromEntries(a.metadata);
-    const label=a.name===b.name ? incoming.DisplayName : incoming.DisplayName===b.name ? a.name : incoming.DisplayName;
-    return stored.DisplayName===label && (stored.Description || '')===(incoming.Description || '')
+    return stored.DisplayName===(expectedDisplayName??incoming.DisplayName) && (stored.Description || '')===(incoming.Description || '')
       && (!packageData || ['Hidden','Readonly'].every(key=>(stored[key]??false)===(incoming[key]??false)));
+  };
+  // Match bg.GenerateUniqueName in Studio 7.4.2 (StrUtils.js).
+  const uniqueName=(name,displayName,occupied)=>{
+    const nameSuffix=/[0-9]+$/.exec(name);
+    const nameIndex=nameSuffix?Number.parseInt(nameSuffix[0],10):undefined;
+    const base=name.slice(0,nameSuffix?.index);
+    let index=(nameIndex??1)+1;
+    let candidate=base+index;
+    while (occupied.has(nameKey(candidate))) {
+      if (index+1===index) return null;
+      index++;
+      candidate=base+index;
+    }
+    if (displayName!=null) {
+      const displaySuffix=/[0-9]+$/.exec(displayName);
+      if (displaySuffix && Number.parseInt(displaySuffix[0],10)===nameIndex)
+        displayName=displayName.slice(0,displaySuffix.index)+index;
+      if (!nameSuffix && !displaySuffix) displayName+=index;
+    }
+    return {name:candidate,displayName};
   };
   const byName=new Map(rows.map(row=>[rowKey(row),row]));
 
@@ -975,16 +994,19 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
       copied.push(actual.name);
     }
     if ([...conflicts].some(key=>policyFor(key)==='unique')) {
-      // Studio allocates the first free decimal suffix from 2 in paste order.
       const occupied=new Set([...oldByName.keys(),...copied.map(nameKey)]);
       const sourceByName=new Map(op.source.map(row=>[rowKey(row),row]));
       for (const key of op.clipboardOrder) {
         if (!conflicts.has(key)||policyFor(key)!=='unique') continue;
-        let suffix=2;
-        while (occupied.has(key+suffix)) suffix++;
-        const actual=byName.get(key+suffix);
-        if (!unused.has(actual)||actual.connection||!payload(actual,sourceByName.get(key))) return null;
-        occupied.add(key+suffix);
+        const original=sourceByName.get(key);
+        const incoming=Object.fromEntries(original.metadata);
+        const unique=uniqueName(original.name,incoming.DisplayName,occupied);
+        if (!unique) return null;
+        const uniqueKey=nameKey(unique.name);
+        const actual=byName.get(uniqueKey);
+        if (actual?.name!==unique.name || !unused.has(actual) || actual.connection
+          || !payload(actual,original,unique.displayName)) return null;
+        occupied.add(uniqueKey);
         unused.delete(actual);
         copied.push(actual.name);
       }
