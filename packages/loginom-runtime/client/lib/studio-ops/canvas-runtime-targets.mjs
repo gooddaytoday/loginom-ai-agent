@@ -85,8 +85,28 @@ async function targets(ui, p, api, walk, loop, palette, loadLimit, commands) {
   const restore = ui.selectionCheckpoint();
   const names = ['ExecNodeComponentWizard', 'ReferenceNodeComponentWizard', 'LoopNodeWizard'];
   const open = () => ui.openWizard(entry, name => names.includes(name));
+  const readStatus = async () => {
+    const current = ui.node(p.node_id);
+    const status = await current.data.Status;
+    return Number.isInteger(status)
+      ? {status, uiStatus: Number.isInteger(current.FStatus) ? current.FStatus : null}
+      : null;
+  };
+  const beforeStatus = await readStatus();
+  const refuseAfterWizard = async (wizard, reason) => {
+    await ui.closeWizard(wizard);
+    await restore();
+    const afterStatus = await readStatus();
+    if (!beforeStatus || !afterStatus || afterStatus.status !== beforeStatus.status
+      || afterStatus.uiStatus !== beforeStatus.uiStatus) {
+      // Restoring selection clears the effect flag, but cannot undo a node deactivation.
+      ui.mutate(() => {});
+      throw Error('Opening Setup changed the node status before refusing');
+    }
+    return api.refuse(reason);
+  };
   const setup = await open();
-  if (p.mode === 'loop_threads') return loop(ui, p, api, setup, restore, open);
+  if (p.mode === 'loop_threads') return loop(ui, p, refuseAfterWizard, setup, restore, open);
   const {wizard, page, controller} = setup;
   const options = {wizard};
   const reference = page.constructor.name === 'ReferenceNodeComponentWizard';
@@ -190,11 +210,7 @@ async function targets(ui, p, api, walk, loop, palette, loadLimit, commands) {
   } else {
     expected = ui.one((await leaves()).filter(item => item.shown && JSON.stringify(item.path) === JSON.stringify(p.target_path)),
       'requested target');
-    if (!expected) {
-      await ui.closeWizard(wizard);
-      await restore();
-      return api.refuse('CANVAS_TARGET_NOT_VISIBLE');
-    }
+    if (!expected) return refuseAfterWizard(wizard, 'CANVAS_TARGET_NOT_VISIBLE');
     if (!expected.row.data.checked) await toggle(expected);
     ui.need(selected(await leaves())?.row === expected.row, 'Unexpected target selected');
   }
@@ -248,7 +264,7 @@ async function targets(ui, p, api, walk, loop, palette, loadLimit, commands) {
     label, save_own_configuration_visible, save_own_configuration: expectedFlag, applied: apply, ...(warning && {warning})};
 }
 
-async function configureLoopThreads(ui, p, api, setup, restore, open) {
+async function configureLoopThreads(ui, p, refuseAfterWizard, setup, restore, open) {
   const {wizard, page} = setup;
   ui.need(page.constructor.name === 'LoopNodeWizard', 'Loop wizard required');
   const options = {wizard};
@@ -282,11 +298,7 @@ async function configureLoopThreads(ui, p, api, setup, restore, open) {
   const before = read(fields);
   const automatic = p.max_threads === 'autodetect';
   const want = automatic ? autoValue : p.max_threads;
-  const rejectThreads = async () => {
-    await ui.closeWizard(wizard);
-    await restore();
-    return api.refuse('INVALID_LOOP_THREAD_COUNT');
-  };
+  const rejectThreads = () => refuseAfterWizard(wizard, 'INVALID_LOOP_THREAD_COUNT');
   if (want !== undefined && ((!automatic && want < before.min_threads) || threads.getErrors?.(want)?.length)) {
     return rejectThreads();
   }

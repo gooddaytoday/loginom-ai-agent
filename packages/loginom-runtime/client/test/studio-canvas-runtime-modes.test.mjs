@@ -634,9 +634,7 @@ function loopFixture({validateAfterEdit = false} = {}) {
   const f = fixture();
   f.node.data.Status = 1;
   const native = {parallel: false, threads: -1};
-  let wizard;
-  wizardFixture(f, root => {
-    wizard = root;
+  const setup = wizardFixture(f, root => {
     const nodePage = new (class LoopNodeWizard {})();
     const params = new (class LoopParamsWizard {})();
     const parallel = f.field(root, 'LoopParamsWizard;pedParallelProcessing;ValueControl', native.parallel);
@@ -657,7 +655,7 @@ function loopFixture({validateAfterEdit = false} = {}) {
       },
     };
   });
-  return {...f, settings: native, wizardOpen: () => wizard?.checkVisibility() ?? false};
+  return {...f, setup, settings: native};
 }
 
 test('SCNC-198 reads Loop parameters and reopens them after apply or cancel', async () => {
@@ -683,22 +681,53 @@ test('SCNC-198 reads Loop parameters and reopens them after apply or cancel', as
 
 });
 
-for (const validateAfterEdit of [false, true]) {
-  test(`loop_threads discards an invalid native thread count ${validateAfterEdit ? 'after' : 'before'} setting the field`, async () => {
-    const f = loopFixture({validateAfterEdit});
-    const result = await f.call('targets', 'loop_threads', {
-      node_id: 'own', action: 'apply', parallel_processing: true, max_threads: 17,
-    });
+for (const {mode, label, createFixture, parameters, reason} of [
+  {
+    mode: 'loop_threads', label: 'native validation before editing',
+    createFixture: loopFixture, parameters: {parallel_processing: true, max_threads: 17},
+    reason: 'INVALID_LOOP_THREAD_COUNT',
+  },
+  {
+    mode: 'loop_threads', label: 'native validation after editing',
+    createFixture: () => loopFixture({validateAfterEdit: true}), parameters: {parallel_processing: true, max_threads: 17},
+    reason: 'INVALID_LOOP_THREAD_COUNT',
+  },
+  {
+    mode: 'configure_target', label: 'target outside the visible tree',
+    createFixture: targetsFixture, parameters: {target_path: ['Missing']},
+    reason: 'CANVAS_TARGET_NOT_VISIBLE',
+  },
+]) {
+  for (const action of ['apply', 'cancel']) {
+    for (const deactivated of [false, true]) {
+      const state = deactivated ? 'when Setup deactivates the node' : 'when Setup preserves the node status';
+      test(`Setup refusal: ${mode} ${action}, ${label}, ${state}`, async () => {
+        const f = createFixture();
+        f.node.data.Status = Promise.resolve(4);
+        const open = f.setup.click;
+        let wizard;
+        f.setup.click = () => {
+          open();
+          wizard = f.controller.FController.FView.el.dom;
+          if (deactivated) f.node.data.Status = Promise.resolve(1);
+        };
+        const result = await f.call('targets', mode, {node_id: 'own', action, ...parameters});
 
-    assert.equal(result.status, 'NOT_APPLIED');
-    assert.equal(result.output.reason, 'INVALID_LOOP_THREAD_COUNT');
-    assert.equal(result.effect_possible, false);
-    assert.equal(result.cleanup_complete, true);
-    assert.equal(f.wizardOpen(), false);
-    assert.equal(f.controller.FController, f.model);
-    assert.deepEqual(f.graph.getSelectionCells(), []);
-    assert.deepEqual(f.settings, {parallel: false, threads: -1});
-  });
+        assert.equal(await f.node.data.Status, deactivated ? 1 : 4);
+        assert.equal(wizard.checkVisibility(), false);
+        assert.equal(f.controller.FController, f.model);
+        assert.deepEqual(f.graph.getSelectionCells(), []);
+        if (mode === 'loop_threads') assert.deepEqual(f.settings, {parallel: false, threads: -1});
+        else assert.equal(f.native.ReferencedVendor, f.first);
+        assert.equal(result.status, deactivated ? 'AMBIGUOUS' : 'NOT_APPLIED');
+        assert.equal(result.effect_possible, deactivated);
+        if (!deactivated) {
+          assert.equal(result.output.reason, reason);
+          assert.equal(result.cleanup_complete, true);
+        }
+      });
+    }
+  }
 }
 
 function paletteFixture(navigate, stuck = false) {
