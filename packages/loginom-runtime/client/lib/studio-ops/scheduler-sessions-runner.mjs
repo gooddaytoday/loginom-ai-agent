@@ -132,9 +132,7 @@ export async function runSchedulerSessions(page, task, runtime, poll, evaluate, 
       }
       await ready('log', scope);
       if (sort) {
-        await wait('store:sort', 'server history sort', scope);
-        // Bind the new server order to a fresh first page even when sorting by the existing column.
-        await ready('log', scope);
+        await wait('store:sort', 'server history sort', scope, {kind: 'log'});
         order = await tryRead('store:sorted', scope, {kind: 'log'});
         if (!order) throw Error('The server history sort could not be verified.');
       }
@@ -214,8 +212,12 @@ export async function runSchedulerSessions(page, task, runtime, poll, evaluate, 
         return refuse('SCHEDULER_SAVE_PACKAGE_REFUSED', 'A requested job can save its package. Explicit allow_save_package=true is required.');
     }
     await wait('select', 'the final launch selection');
-    effect();
-    const launched = await wait('run', 'the launch control');
+    const launched = await waitUntil('the launch control', async () => {
+      effect();
+      const attempt = await read('run');
+      if (!attempt || attempt.refused) effect(false);
+      return attempt;
+    });
     if (launched.refused) return refuse('SCHEDULER_RUN_REFUSED', 'The launch control or verified targets changed.');
     await wait('refresh', 'the scheduler refresh after launch');
     const refreshed = await wait('refreshed', 'the refreshed scheduler definitions');

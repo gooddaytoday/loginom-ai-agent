@@ -6,16 +6,24 @@ export function schedulerSessionActions(ui, ctx) {
   const deleting = command === 'delete_running';
 
   if (stage === 'run') {
-    own();
-    exact();
-    const available = hitPoint(button('Run')) && targets.every(({item, record}) => {
+    const available = targets?.length && targets.every(target => {
+      if (!target) return false;
+      const {item, record} = target;
       const probe = state.inspected.get(keyOf(item.user_name, item.guid));
       return probe?.record === record && item.enabled && JSON.stringify(item) === probe.snapshot &&
         (probe.savePackage === false || task.parameters.allow_save_package === true);
     });
-    if (!available) return {refused: true};
+    const runBtn = button('Run');
+    const runComponent = native(runBtn);
+    if (!available || !runBtn || runBtn.disabled || runComponent?.isDisabled?.() === true ||
+        runComponent?.disabled === true ||
+        runBtn.closest('.x-btn-disabled,.x-item-disabled,.x-menu-item-disabled,[aria-disabled="true"]'))
+      return {refused: true};
+    own();
+    exact();
+    if (!hitPoint(runBtn)) return null;
     const started = Date.now();
-    click(button('Run'));
+    runBtn.click();
     return {started, before: targets.map(({item}) => item)};
   }
   if (stage === 'confirm:open') {
@@ -140,7 +148,8 @@ export async function schedulerRowAction({task, page, wait, waitUntil, active, l
   const target = {index, item, kind: usingLog ? 'log' : 'active'};
   if (command === 'inspect_error') {
     if (!item.ErrorMessage?.trim()) return refuse('SCHEDULER_ERROR_DETAILS_UNAVAILABLE', 'The addressed entry has no error text.');
-    await wait('store:row', 'the addressed error link', scope, {...target, handle: 'error'});
+    const {point} = await wait('store:row', 'the addressed error link', scope, {...target, handle: 'error'});
+    await page.mouse.click(point.x, point.y);
     await wait('box:expand_error', 'scheduler error details');
     const details = await wait('box:read_error', 'the expanded error');
     await wait('box:closed', 'closed error details');

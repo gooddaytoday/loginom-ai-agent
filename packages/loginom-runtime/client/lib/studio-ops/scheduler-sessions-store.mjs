@@ -31,6 +31,7 @@ export function schedulerStore(ui, ctx) {
       watch.request = null;
       watch.params = null;
     };
+    watch.reset = reset;
     const before = (_store, operation) => {
       reset();
       watch.request = inScope() ? operation : null;
@@ -84,8 +85,14 @@ export function schedulerStore(ui, ctx) {
     state.watch = watch;
     return true;
   }
+
+  const watch = state.watch;
+  const fresh = watch?.store === store && watch.grid === grid && scope.length === watch.scope.length &&
+    scope.every(record => watch.scope.includes(record)) && inScope() && watch.fresh;
+
   if (stage === 'store:sort') {
     ctx.exact();
+    if (log && (!fresh || store.isLoading?.())) return null;
     const {property, direction} = task.parameters;
     const sorters = store.getSorters?.();
     need(sorters, 'The scheduler sort state is unavailable');
@@ -101,18 +108,24 @@ export function schedulerStore(ui, ctx) {
     need(Object.hasOwn(task.columns[kind], property) && column && column.sortable !== false &&
       typeof field === 'string' && field, 'The requested scheduler column cannot be sorted');
     state.sortProperty = field;
-    if (typeof column.sort === 'function') column.sort(direction);
+    if (log) {
+      const current = sorters.first?.();
+      if (sorters.getCount?.() === 1 && current?.getProperty?.() === field &&
+          current.getDirection?.() === direction) return true;
+      // Re-arm the existing observers before sorting without disturbing the server's selected scope.
+      watch.reset();
+      store.sort(field, direction, 'replace');
+    } else if (typeof column.sort === 'function') column.sort(direction);
     else store.sort(field, direction, 'replace');
     return true;
   }
 
-  const watch = state.watch;
-  if (!watch || watch.store !== store || watch.grid !== grid || scope.length !== watch.scope.length ||
-      !scope.every(record => watch.scope.includes(record)) || !inScope() || !watch.fresh)
-    return null;
+  if (!fresh) return null;
 
   if (stage === 'store:sorted') {
-    const sorter = store.getSorters?.().first?.();
+    const sorters = store.getSorters?.();
+    if (log && (sorters?.getCount?.() !== 1 || store.isLoading?.())) return null;
+    const sorter = sorters?.first?.();
     const property = sorter?.getProperty?.() ?? null;
     const direction = sorter?.getDirection?.() ?? null;
     const requested = task.parameters.property;
@@ -194,9 +207,10 @@ export function schedulerStore(ui, ctx) {
     need(view.getRecord(row) === record, 'The visible row no longer represents the addressed session');
     if (handle === 'error') {
       const link = ui.one(ui.all('.x-grid-cell-colErrorMessage.bg-link', row), 'error link');
-      if (!ui.hitPoint(link)) return null;
+      const point = ui.hitPoint(link);
+      if (!point) return null;
       state.opening = 'error';
-      return ctx.click(link);
+      return {point};
     }
     if (handle === 'stop') {
       const owner = inventory.filter(({item}) => norm(item.guid) === norm(actual.JobGuid));

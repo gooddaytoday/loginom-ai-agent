@@ -47,7 +47,7 @@ function observable() {
 
 function fixture({active = [], history = [], incomplete = false, foreignLoad = false, disabled = false,
   save = false, blankTimeout = false, foreignOwner = false, groupClear = false,
-  editorMasks = [], stopDelay = 0, finalStatus = 4, logDelay = 0} = {}) {
+  editorMasks = [], stopDelay = 0, finalStatus = 4, logDelay = 0, beforePairedRun, asyncHistory = false} = {}) {
   const fx = createStudioFixture({packagePath: '/analyst/example.lgp'});
   const {document, main, tab, card, addElement, makeStore, page} = fx;
   const panel = addElement(document.body, 'div', {tid: prefix, ext: {$className: 'bg.app.scheduler.view.SchedulerForm'}});
@@ -66,7 +66,8 @@ function fixture({active = [], history = [], incomplete = false, foreignLoad = f
     main.Items.Workspace.getActiveTab = () => card;
   };
   activateScheduler();
-  const stats = {run: 0, apply: 0, cancel: 0, singleLoads: 0, groupLoads: 0, fetched: [], stopped: [], decisions: []};
+  const stats = {run: 0, apply: 0, cancel: 0, singleLoads: 0, groupLoads: 0, fetched: [], stopped: [], decisions: [],
+    logSorts: 0, logPrefetches: 0};
   let x = 150;
   let y = 60;
   const place = el => {
@@ -90,9 +91,13 @@ function fixture({active = [], history = [], incomplete = false, foreignLoad = f
   const tree = {...makeStore([]), ...observable(), getRoot: () => root};
   let selection = [];
   let activeKind = 'active';
+  let logPrefetchPending = false;
   const select = next => {
+    if (logPrefetchPending) throw Error("Cannot read properties of null (reading 'GetRange')");
     selection = [...next];
     refreshStores();
+    if (selection.length === 2 && stats.cancel === 2 && stats.run === 0)
+      beforePairedRun?.({jobs, root, panel, execute, document, afterPolls});
   };
   addElement(panel, 'div', {tid: prefix + ';trpJobs', ext: {
     getStore: () => tree, getSelectionModel: () => ({select, getSelection: () => selection, deselectAll: () => select([])}),
@@ -145,15 +150,21 @@ function fixture({active = [], history = [], incomplete = false, foreignLoad = f
   const sourceRows = {active: [], log: []};
   const cachedPages = new Set([0]);
   const rows = new Map();
+  const errorLinks = new Map();
   for (const [kind, store] of [['active', activeStore], ['log', logStore]]) {
     let sorter;
     const columnList = Object.entries(columns[kind]).map(([itemId, dataIndex]) => ({itemId, dataIndex, sortable: true}));
     Object.assign(store, {
       sort(property, direction) {
+        if (kind === 'log') {
+          if (logPrefetchPending) throw Error("Cannot read properties of null (reading 'GetRange')");
+          stats.logSorts++;
+        }
         sorter = {getProperty: () => property, getDirection: () => direction};
         refreshStores();
       },
-      getSorters: () => ({first: () => sorter, removeAll: () => { sorter = undefined; refreshStores(); }}),
+      getSorters: () => ({first: () => sorter, getCount: () => sorter ? 1 : 0,
+        removeAll: () => { sorter = undefined; refreshStores(); }}),
     });
     const grid = addElement(details, 'div', {tid: prefix + ';' + (kind === 'active' ? 'ActiveSessions' : 'LogEntries'), ext: {
       getStore: () => store, getColumnManager: () => ({getColumns: () => columnList}),
@@ -187,6 +198,21 @@ function fixture({active = [], history = [], incomplete = false, foreignLoad = f
         };
         records.sort((a, b) => key(a).localeCompare(key(b), 'en', {numeric: true}) *
           (sorter.getDirection() === 'DESC' ? -1 : 1));
+      }
+      if (asyncHistory && kind === 'log' && selection.length) {
+        const job = selection[0] === root ? 'all' : selection[0].data.Guid;
+        const operation = {getStart: () => 0, getParams: () => ({job})};
+        logPrefetchPending = true;
+        store.emit('beforeprefetch', operation);
+        afterPolls(2, () => {
+          logPrefetchPending = false;
+          sourceRows.log = records.map(record => ({data: {...record.data}}));
+          cachedPages.clear();
+          cachedPages.add(0);
+          stats.logPrefetches++;
+          store.emit('prefetch', records, true, operation);
+        });
+        continue;
       }
       sourceRows[kind] = records;
       if (kind === 'log') {
@@ -225,7 +251,10 @@ function fixture({active = [], history = [], incomplete = false, foreignLoad = f
   let menu;
   page.mouse = {async click(x, y, {button: which} = {}) {
     const row = document.elementFromPoint(x, y);
-    if (which !== 'right') return row?.click();
+    if (which !== 'right') {
+      const openError = errorLinks.get(row);
+      return openError ? openError() : row?.click();
+    }
     const [record] = [...rows].find(([, candidate]) => candidate === row);
     const job = root.childNodes.find(job => job.data.Guid === record.data.JobGuid);
     menu = addElement(document.body, 'div', {className: 'x-menu'});
@@ -248,14 +277,15 @@ function fixture({active = [], history = [], incomplete = false, foreignLoad = f
         stop([record]);
       };
     } else if (record.data.ErrorMessage) {
-      const link = addElement(row, 'div', {className: 'x-grid-cell-colErrorMessage bg-link'});
+      const link = addElement(row, 'td', {className: 'x-grid-cell-colErrorMessage bg-link'});
       link.rect = row.rect;
-      link.click = () => {
+      link.click = () => {};
+      errorLinks.set(link, () => {
         const box = dialog('Loginom 7.4.2', record.data.ErrorMessage, {ok: 'OK'}, () => {}, true);
         button(box, 'DetailPanel;btnDetais', () => {
           addElement(box, 'div', {tid: 'DetailPanel;cmpDetailText', className: 'bg-errdetail-text', text: 'Nested failure'});
         });
-      };
+      });
     }
   }
   button(panel, prefix + ';btnRefresh', () => { tree.loadCount++; tree.emit('load', jobs, true); });
@@ -427,6 +457,35 @@ for (const kind of ['active', 'log']) {
   });
 }
 
+test('sort_log waits for both scope and sort prefetch before reading the sorted history', async () => {
+  const f = fixture({asyncHistory: true, history: [entry(1, 1), entry(2, 1), entry(3, 2)]});
+  f.logStore.sort('StartTime', 'ASC', 'replace');
+  const output = ok(await f.run('sort_log', {jobs: [addr(1)], property: 'colLogSessionID', direction: 'DESC'}));
+  assert.equal(output.property, 'colLogSessionID');
+  assert.equal(output.direction, 'DESC');
+  assert.equal(output.complete, true);
+  assert.deepEqual(output.items.map(row => row.SessionID), [2, 1]);
+  assert.equal(f.stats.logSorts, 2);
+  assert.equal(f.stats.logPrefetches, 2);
+});
+
+test('sort_log with an existing order refreshes the same scope without sorting again', async () => {
+  const history = [entry(1, 1), entry(2, 1)];
+  const f = fixture({asyncHistory: true, history});
+  f.logStore.sort('SessionID', 'DESC', 'replace');
+  const request = {jobs: [addr(1)], property: 'colLogSessionID', direction: 'DESC'};
+  assert.deepEqual(ok(await f.run('list_log', {jobs: request.jobs})).items.map(row => row.SessionID), [2, 1]);
+  history[1].data.Status = 5;
+  const output = ok(await f.run('sort_log', request));
+  assert.equal(output.property, request.property);
+  assert.equal(output.direction, request.direction);
+  assert.equal(output.complete, true);
+  assert.deepEqual(output.items.map(row => row.SessionID), [2, 1]);
+  assert.equal(output.items[0].Status, 5);
+  assert.equal(f.stats.logSorts, 1);
+  assert.equal(f.stats.logPrefetches, 2);
+});
+
 test('walks multiple history pages, correctly classifies rows, and bounds partial reads', async () => {
   const history = Array.from({length: 52}, (_, i) => entry(i + 1, i % 2 + 1));
   history[2] = entry(3, 1, {SessionID: -1, Status: 0});
@@ -460,15 +519,22 @@ test('reports incomplete windows and rejects duplicate history identities', asyn
   assert.equal(ok(await duplicate.run('list_log')).complete, false);
 });
 
-test('reads full errors for live and deleted jobs and refuses an empty message', async () => {
-  const f = fixture({history: [entry(1, 1, {Status: 5, ErrorMessage: 'First error'}),
-    entry(2, 3, {Status: 5, ErrorMessage: 'Deleted job error'}), entry(3, 1)]});
-  const expanded = ok(await f.run('inspect_error', {job_guid: guid(1), session_id: 1}));
-  assert.equal(expanded.summary, 'First error');
-  assert.equal(expanded.details, 'Nested failure');
-  const deleted = ok(await f.run('inspect_error', {entry_guid: guid(102)}));
-  assert.equal(deleted.job_guid, guid(3));
-  assert.equal(deleted.summary, 'Deleted job error');
+for (const [description, job, address] of [
+  ['live', 1, {job_guid: guid(1), session_id: 1}],
+  ['deleted', 3, {entry_guid: guid(101)}],
+]) {
+  test('reads and closes full error details for a ' + description + ' job via mouse click', async () => {
+    const f = fixture({history: [entry(1, job, {Status: 5, ErrorMessage: 'Scheduler failure'})]});
+    const expanded = ok(await f.run('inspect_error', address));
+    assert.equal(expanded.job_guid, guid(job));
+    assert.equal(expanded.summary, 'Scheduler failure');
+    assert.equal(expanded.details, 'Nested failure');
+    assert.deepEqual(f.fx.document.querySelectorAll('.x-message-box'), []);
+  });
+}
+
+test('refuses to open error details for an empty message', async () => {
+  const f = fixture({history: [entry(3, 1)]});
   assert.equal((await f.run('inspect_error', {job_guid: guid(1), session_id: 3})).error.code, 'SCHEDULER_ERROR_DETAILS_UNAVAILABLE');
   assert.deepEqual(f.fx.document.querySelectorAll('.x-message-box'), []);
 });
@@ -695,6 +761,37 @@ test('records fresh sessions and last starts for single and paired launch withou
   }
 });
 
+test('launches both jobs once the transient SchedulerForm mask clears', async () => {
+  const f = fixture({beforePairedRun({panel, execute, document, afterPolls}) {
+    panel.classList.add('bg-mask-message');
+    const hit = document.elementFromPoint;
+    document.elementFromPoint = (x, y) => {
+      const target = hit.call(document, x, y);
+      return target === execute ? panel : target;
+    };
+    afterPolls(1, () => {
+      document.elementFromPoint = hit;
+      panel.classList.remove('bg-mask-message');
+    });
+  }});
+  const output = ok(await f.run('run', {jobs: [addr(1), addr(2)]}));
+  assert.deepEqual(output.active_sessions.items.map(row => row.SessionID), [51, 52]);
+  assert.equal(f.stats.run, 1);
+});
+
+test('refuses launch if a verified target changed before the final selection', async () => {
+  for (const beforePairedRun of [
+    ({jobs}) => { jobs[1].data.Caption = 'Changed job'; },
+    ({root}) => { root.childNodes[1] = {data: {...root.childNodes[1].data}}; },
+  ]) {
+    const f = fixture({beforePairedRun});
+    const outcome = await f.run('run', {jobs: [addr(1), addr(2)]});
+    assert.equal(outcome.status, 'NOT_APPLIED');
+    assert.equal(outcome.error.code, 'SCHEDULER_RUN_REFUSED');
+    assert.equal(f.stats.run, 0);
+  }
+});
+
 test('refuses disabled and foreign jobs, unavailable Run, and a save-enabled task without consent', async () => {
   for (const options of [{disabled: true}, {foreignOwner: true}]) {
     const f = fixture(options);
@@ -702,9 +799,17 @@ test('refuses disabled and foreign jobs, unavailable Run, and a save-enabled tas
     assert.equal((await f.run('run', {jobs: [addr(1), second]})).error.code, 'SCHEDULER_RUN_REFUSED');
     assert.equal(f.stats.run, 0);
   }
-  const unavailable = fixture();
-  unavailable.execute.classList.add('x-btn-disabled');
-  assert.equal((await unavailable.run('run', {jobs: [addr(1)]})).error.code, 'SCHEDULER_RUN_REFUSED');
+  for (const disableRun of [
+    ({execute}) => execute.classList.add('x-btn-disabled'),
+    ({execute, fx}) => { fx.components.get(execute.id).isDisabled = () => true; },
+  ]) {
+    const unavailable = fixture();
+    disableRun(unavailable);
+    const result = await unavailable.run('run', {jobs: [addr(1)]});
+    assert.equal(result.status, 'NOT_APPLIED');
+    assert.equal(result.error.code, 'SCHEDULER_RUN_REFUSED');
+    assert.equal(unavailable.stats.run, 0);
+  }
   const f = fixture({save: true});
   assert.equal((await f.run('run', {jobs: [addr(1)]})).error.code, 'SCHEDULER_SAVE_PACKAGE_REFUSED');
   assert.equal(f.stats.run, 0);
