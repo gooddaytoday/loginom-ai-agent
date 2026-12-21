@@ -275,8 +275,9 @@ async function changeVariable(page,task,inspect) {
     const reason = failureReasons.get(message) ?? (error?.name==='TimeoutError' ? 'deadline_elapsed' : 'native_error');
     return prefix+'stage='+lastStage+' '+prefix+'reason='+reason;
   };
+  // The proof is recorded before dispatching Apply, including when its reply is lost.
   const canCancelDraft = () => !task.verifyOnly && editorDispatched && ownership && !page[proofKey]
-    && ['create','update','group'].includes(mode)
+    && ['create','update','group','clone'].includes(mode)
     && !['cancelEditor','rejectDate','rejectDraft'].includes(lastStage);
   const remaining = (pending = null) => {
     // Leave time for preflight return or cancellation within the action deadline.
@@ -1162,11 +1163,27 @@ function inspectPackage({task,stage,expected,handle,before,ownership,armAdd,armA
     const proposed = snapshot(draft);
     const {Name,DisplayName,Index,...properties} = proposed;
     const {Name:sourceName,DisplayName:sourceLabel,Index:sourceIndex,...original} = ownership.original;
-    const suffix = Name.startsWith(sourceName) ? Name.slice(sourceName.length) : '';
-    if (!/^[2-9]$|^[1-9]\d+$/.test(suffix)
-      || (sourceLabel===sourceName ? Name : sourceLabel+suffix)!==DisplayName
+    // Match bg.GenerateUniqueName in Studio 7.4.2 (StrUtils.js).
+    const occupied = new Set(full.filter(row=>row!==draft).map(row=>row.data.Name.toUpperCase()));
+    const nameSuffix = /[0-9]+$/.exec(sourceName);
+    const nameIndex = nameSuffix ? Number.parseInt(nameSuffix[0],10) : undefined;
+    const base = sourceName.slice(0,nameSuffix?.index);
+    let index = (nameIndex ?? 1)+1;
+    while (occupied.has((base+index).toUpperCase())) {
+      if (index+1===index) throw Error('Package variable clone differs from its source');
+      index++;
+    }
+    const expectedName = base+index;
+    let expectedDisplayName = sourceLabel;
+    if (sourceLabel!=null) {
+      const displaySuffix = /[0-9]+$/.exec(sourceLabel);
+      if (displaySuffix && Number.parseInt(displaySuffix[0],10)===nameIndex)
+        expectedDisplayName = sourceLabel.slice(0,displaySuffix.index)+index;
+      else if (!nameSuffix && !displaySuffix) expectedDisplayName = sourceLabel+index;
+    }
+    if (Name!==expectedName || DisplayName!==expectedDisplayName
       || !Number.isInteger(Index) || Index!==Math.max(...ownership.before.map(row=>row.Index))+1
-      || full.some(row=>row!==draft && row.data.Name.toUpperCase()===Name.toUpperCase())
+      || occupied.has(Name.toUpperCase())
       || JSON.stringify(properties)!==JSON.stringify(original)
       || native(field('edtName'))?.getValue()!==Name || native(field('edtDisplayName'))?.getValue()!==DisplayName)
       throw Error('Package variable clone differs from its source');

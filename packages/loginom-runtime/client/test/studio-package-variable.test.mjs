@@ -491,7 +491,8 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
       form.Items.btnAdd = components.get('add');
       bind('clone',{isDisabled:()=>selected.length!==1}).onclick = () => {
         const original=selected[0].data;
-        openEditor(form,false,null,null,{...original,Name:original.Name+'2',DisplayName:original.DisplayName+'2',Index:rows.length});
+        const proposed = window.packageVariableCloneProposal ?? {Name:original.Name+'2',DisplayName:original.DisplayName+'2'};
+        openEditor(form,false,null,null,{...original,...proposed,Index:rows.length});
       };
       form.Items.btnClone=components.get('clone');
       for (const [direction,command,delta] of [['up','btnMoveUp',-1],['down','btnMoveDown',1]]) {
@@ -948,6 +949,94 @@ test('VARS-02/45 keeps a cancelled clone label in the receipt and omits it from 
   assert.deepEqual(applied.structuredContent.output,{document_id:'doc',name:'Keep2',display_name:'Existing2'});
   assert.deepEqual(await readRows(),[...before,{...before[0],Name:'Keep2',DisplayName:'Existing2',Index:2}]);
   assert.equal(await page.locator('#graph').count(),1);
+});
+
+for (const [source,label,expectedName,expectedLabel,occupied=[]] of [
+  ['Rate1','Rate1','Rate2','Rate2'],
+  ['Var_001','Var_001','Var_2','Var_2'],
+  ['Var_001','Var_001','Var_3','Var_3',['vAR_2','Var_002','Var_003']],
+  ['Rate','Ставка','Rate2','Ставка2'],
+  ['Rate1','Ставка 01','Rate2','Ставка 2'],
+  ['Rate1','Ставка','Rate2','Ставка'],
+  ['Rate','Ставка 1','Rate2','Ставка 1'],
+  ['Rate1','Ставка 5','Rate2','Ставка 5'],
+]) {
+  test(`VARS-02 clones ${source} / ${label} as ${expectedName} / ${expectedLabel}`, browserTest, async t => {
+    const {client,page,readRows,readActions} = await openDraft(t);
+    await page.evaluate(({source,label,expectedName,expectedLabel,occupied})=>{
+      const rows = window.packageRows;
+      Object.assign(rows[0],{Name:source,DisplayName:label,DataType:5,DataValue:'source value'});
+      for (const Name of occupied) rows.push({...rows[1],Name,DisplayName:Name,Index:rows.length});
+      window.packageVariableCloneProposal = {Name:expectedName,DisplayName:expectedLabel};
+    },{source,label,expectedName,expectedLabel,occupied});
+    const before = await readRows();
+    const reply = (await client.callTool({name:tool,arguments:{
+      operation_id:'clone-defaults',document_id:'doc',clone_from:source,
+    }})).structuredContent;
+    assert.equal(reply?.status,'SUCCEEDED',JSON.stringify(reply));
+    assert.deepEqual(reply.output,{document_id:'doc',name:expectedName,display_name:expectedLabel});
+    assert.deepEqual(await readRows(),[...before,{
+      ...before[0],Name:expectedName,DisplayName:expectedLabel,Index:before.length,
+    }]);
+    assert.deepEqual(await readActions(),{add:1,apply:1,save:0,filteredReads:0});
+    assert.equal(await page.locator('#graph').isVisible(),true);
+  });
+}
+
+for (const [condition,sourceLabel,proposal,failedCleanup] of [
+  ['wrong name','Rate1',{Name:'Rate12',DisplayName:'Rate12'},false],
+  ['wrong label','Ставка',{Name:'Rate2',DisplayName:'Ставка2'},false],
+  ['unverified Cancel','Rate1',{Name:'Rate12',DisplayName:'Rate12'},true],
+]) {
+  test(`VARS-02 rejects a clone before Apply and verifies Cancel (${condition})`, browserTest, async t => {
+    const {client,page,bridge,readRows,readActions} = await openDraft(t);
+    await page.evaluate(({sourceLabel,proposal,failedCleanup})=>{
+      Object.assign(window.packageRows[0],{Name:'Rate1',DisplayName:sourceLabel,DataType:5,DataValue:'source value'});
+      window.packageVariableCloneProposal = proposal;
+      window.cancelClicks = 0;
+      document.querySelector('#dialogs').addEventListener('click',event=>{
+        if (event.target.id!=='cancel') return;
+        window.cancelClicks++;
+        if (failedCleanup) window.packageRows[1].DataValue = 'changed during Cancel';
+      });
+    },{sourceLabel,proposal,failedCleanup});
+    const before = await readRows();
+    const reply = (await client.callTool({name:tool,arguments:{
+      operation_id:'reject-clone-defaults',document_id:'doc',clone_from:'Rate1',
+    }})).structuredContent;
+    assert.equal(reply?.status,failedCleanup?'AMBIGUOUS':'NOT_APPLIED',JSON.stringify(reply));
+    assert.equal(reply.effect_possible,failedCleanup);
+    assert.equal(reply.cleanup_complete,!failedCleanup);
+    assert.equal(bridge.hasUnsettledWork(),failedCleanup);
+    assert.equal(await page.evaluate(()=>window.cancelClicks),1);
+    assert.deepEqual(await readActions(),{add:1,apply:0,save:0,filteredReads:0});
+    assert.deepEqual(await readRows(),failedCleanup
+      ? [before[0],{...before[1],DataValue:'changed during Cancel'}] : before);
+    assert.equal(await page.locator('#editor').count(),0);
+    assert.equal(await page.locator('#graph').isVisible(),!failedCleanup);
+  });
+}
+
+test('VARS-02 leaves an unverified clone pending after Apply without clicking Cancel', browserTest, async t => {
+  const {client,page,bridge,readRows,readActions} = await openDraft(t);
+  await page.evaluate(()=>{
+    Object.assign(window.packageRows[0],{DataType:5,DataValue:'source value'});
+    window.changeOtherRow = true;
+    window.cancelClicks = 0;
+    document.addEventListener('click',event=>{
+      if (event.target.id==='cancel') window.cancelClicks++;
+    },true);
+  });
+  const reply = (await client.callTool({name:tool,arguments:{
+    operation_id:'unverified-clone-apply',document_id:'doc',clone_from:'Keep',
+  }})).structuredContent;
+  assert.equal(reply?.status,'AMBIGUOUS',JSON.stringify(reply));
+  assert.equal(reply.effect_possible,true);
+  assert.equal(reply.cleanup_complete,false);
+  assert.equal(bridge.hasUnsettledWork(),true);
+  assert.equal(await page.evaluate(()=>window.cancelClicks),0);
+  assert.deepEqual(await readActions(),{add:1,apply:1,save:0,filteredReads:0});
+  assert.equal((await readRows()).at(-1).Name,'Keep2');
 });
 
 async function openMoveDraft(t) {
