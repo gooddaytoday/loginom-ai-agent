@@ -1,16 +1,16 @@
-import {STUDIO_ID_SCHEMA as id, studioObjectSchema as shape} from './shared-browser.mjs';
-import {canvasBool as bool, canvasText as text, canvasEnum as choice, canvasRuntimeOp,
+import {STUDIO_ID_SCHEMA, studioObjectSchema} from './shared-browser.mjs';
+import {canvasBool, canvasText, canvasEnum, canvasRuntimeOp,
   wouldCollapseCycle} from './canvas-runtime-browser.mjs';
 
 const modes = ['inspect_command', 'safe_collapse', 'inspect_ports', 'reorder_port', 'delete_port', 'insert_port'];
-const ids = {type: 'array', uniqueItems: true, maxItems: 200, items: id};
+const ids = {type: 'array', uniqueItems: true, maxItems: 200, items: STUDIO_ID_SCHEMA};
 const array = items => ({type: 'array', items});
-const endpoint = shape({node: id, port: id, kind: {type: 'integer'}});
-const edge = shape({id, from: endpoint, to: endpoint});
-const boundary = shape({direction: choice('input', 'output'), outside: endpoint, kind: {type: 'integer'}});
-const ports = array(shape({
-  name: text, display_name: text, port_kind: choice('table', 'variables', 'tree'),
-  optional: bool, inherited: bool, optional_editable: bool, index: {type: 'integer', minimum: 0},
+const endpoint = studioObjectSchema({node: STUDIO_ID_SCHEMA, port: STUDIO_ID_SCHEMA, kind: {type: 'integer'}});
+const edge = studioObjectSchema({id: STUDIO_ID_SCHEMA, from: endpoint, to: endpoint});
+const boundary = studioObjectSchema({direction: canvasEnum('input', 'output'), outside: endpoint, kind: {type: 'integer'}});
+const ports = array(studioObjectSchema({
+  name: canvasText, display_name: canvasText, port_kind: canvasEnum('table', 'variables', 'tree'),
+  optional: canvasBool, inherited: canvasBool, optional_editable: canvasBool, index: {type: 'integer', minimum: 0},
 }));
 
 const fieldsByMode = {
@@ -21,9 +21,9 @@ const fieldsByMode = {
 };
 
 export const canvasRuntimeSubmodelOp = canvasRuntimeOp('submodel', modes, {
-  node_ids: ids, node_id: id, port_direction: choice('input', 'output'), port_name: text, before_port_name: text,
-  port_kind: choice('table', 'variables', 'tree'), name: {type: 'string', pattern: '^(?:[A-Za-z_][A-Za-z0-9_]{0,127})?$'},
-  display_name: text, optional: bool, direction: choice('up', 'down'), action: choice('apply', 'cancel'),
+  node_ids: ids, node_id: STUDIO_ID_SCHEMA, port_direction: canvasEnum('input', 'output'), port_name: canvasText, before_port_name: canvasText,
+  port_kind: canvasEnum('table', 'variables', 'tree'), name: {type: 'string', pattern: '^(?:[A-Za-z_][A-Za-z0-9_]{0,127})?$'},
+  display_name: canvasText, optional: canvasBool, direction: canvasEnum('up', 'down'), action: canvasEnum('apply', 'cancel'),
 }, submodel, {
   description: 'Inspect the compose/expand command and its boundary links, collapse selected nodes with cycle protection, and read or edit submodel ports.',
   writable: p => !['inspect_command', 'inspect_ports'].includes(p.mode),
@@ -38,9 +38,9 @@ export const canvasRuntimeSubmodelOp = canvasRuntimeOp('submodel', modes, {
     }
   },
   output: {
-    node_ids: ids, node_id: id, submodel_id: id, enabled: bool, tooltip: text,
-    expected_action: choice('collapse', 'expand', 'disabled'), would_cycle: bool, boundary_paths: array({oneOf: [edge, boundary]}),
-    graph_links: array(edge), applied: bool, input: ports, output: ports,
+    node_ids: ids, node_id: STUDIO_ID_SCHEMA, submodel_id: STUDIO_ID_SCHEMA, enabled: canvasBool, tooltip: canvasText,
+    expected_action: canvasEnum('collapse', 'expand', 'disabled'), would_cycle: canvasBool, boundary_paths: array({oneOf: [edge, boundary]}),
+    graph_links: array(edge), applied: canvasBool, input: ports, output: ports,
   },
   helpers: [runPorts, wouldCollapseCycle],
 });

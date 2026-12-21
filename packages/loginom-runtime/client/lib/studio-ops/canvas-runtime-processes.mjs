@@ -1,5 +1,5 @@
-import {STUDIO_ID_SCHEMA as id, studioObjectSchema as shape} from './shared-browser.mjs';
-import {canvasBool as bool, canvasEnum as choice, canvasRuntimeOp} from './canvas-runtime-browser.mjs';
+import {STUDIO_ID_SCHEMA, studioObjectSchema} from './shared-browser.mjs';
+import {canvasBool, canvasEnum, canvasRuntimeOp} from './canvas-runtime-browser.mjs';
 
 const modes = ['panel', 'list', 'toggle_group', 'set_show_completed', 'delete_process', 'clear_terminated',
   'cancel_all', 'show_node', 'read_error_details'];
@@ -7,12 +7,12 @@ const rowModes = ['toggle_group', 'delete_process', 'show_node', 'read_error_det
 const processId = {type: 'string', maxLength: 128, pattern: '^[1-9][0-9]*(?:[.][1-9][0-9]*)*$'};
 const string = {type: 'string'};
 const nullable = schema => ({oneOf: [schema, {const: null}]});
-const processRow = shape({
+const processRow = studioObjectSchema({
   process_id: processId, parent_id: nullable(processId), name: string, status: nullable({type: 'integer'}),
-  percent: nullable({type: 'number'}), percent_completed: nullable({type: 'number'}), infinite: bool,
-  start_time_iso: nullable(string), finish_time_iso: nullable(string), has_actual_finish_time: bool,
-  can_cancel: bool, can_delete: bool, error_message: string, expanded: bool, visible_in_tree: bool,
-  owned_by_current_document: bool, node_id: nullable(id),
+  percent: nullable({type: 'number'}), percent_completed: nullable({type: 'number'}), infinite: canvasBool,
+  start_time_iso: nullable(string), finish_time_iso: nullable(string), has_actual_finish_time: canvasBool,
+  can_cancel: canvasBool, can_delete: canvasBool, error_message: string, expanded: canvasBool, visible_in_tree: canvasBool,
+  owned_by_current_document: canvasBool, node_id: nullable(STUDIO_ID_SCHEMA),
 });
 const required = {
   panel: ['action'], list: [], toggle_group: ['process_id', 'expanded'], set_show_completed: ['show_completed'],
@@ -21,8 +21,8 @@ const required = {
 };
 
 export const canvasRuntimeProcessesOp = canvasRuntimeOp('processes', modes, {
-  action: choice('inspect', 'open', 'close', 'pin', 'unpin'), process_id: processId, expanded: bool, show_completed: bool,
-  confirm: choice('yes', 'no'), allowed_process_ids: {type: 'array', minItems: 1, maxItems: 2000, uniqueItems: true, items: processId},
+  action: canvasEnum('inspect', 'open', 'close', 'pin', 'unpin'), process_id: processId, expanded: canvasBool, show_completed: canvasBool,
+  confirm: canvasEnum('yes', 'no'), allowed_process_ids: {type: 'array', minItems: 1, maxItems: 2000, uniqueItems: true, items: processId},
 }, processes, {
   description: 'Inspect the Studio Process panel, manage its history or cancel only explicitly allowed processes proven to belong to the prepared scenario.',
   writable: p => p.mode === 'cancel_all',
@@ -34,9 +34,9 @@ export const canvasRuntimeProcessesOp = canvasRuntimeOp('processes', modes, {
     }
   },
   output: {
-    open: bool, pinned: bool, show_completed: bool, rows: {type: 'array', items: processRow},
-    process_id: processId, node_id: id, process: processRow, confirmed: bool,
-    affected_process_ids: {type: 'array', items: id}, message: {type: 'string'}, stack: {type: 'string'},
+    open: canvasBool, pinned: canvasBool, show_completed: canvasBool, rows: {type: 'array', items: processRow},
+    process_id: processId, node_id: STUDIO_ID_SCHEMA, process: processRow, confirmed: canvasBool,
+    affected_process_ids: {type: 'array', items: STUDIO_ID_SCHEMA}, message: {type: 'string'}, stack: {type: 'string'},
   },
   helpers: [cancelPlan, rowModes],
 });

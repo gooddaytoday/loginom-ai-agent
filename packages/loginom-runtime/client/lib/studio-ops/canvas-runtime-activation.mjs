@@ -1,23 +1,23 @@
-import {STUDIO_ID_SCHEMA as id, studioObjectSchema as shape} from './shared-browser.mjs';
-import {canvasBool as bool, canvasEnum as choice, canvasInt, canvasRuntimeOp} from './canvas-runtime-browser.mjs';
+import {STUDIO_ID_SCHEMA, studioObjectSchema} from './shared-browser.mjs';
+import {canvasBool, canvasEnum, canvasInt, canvasRuntimeOp} from './canvas-runtime-browser.mjs';
 
 const modes = ['inspect_nodes_state', 'read_batch_mode', 'configure_batch_mode', 'teach_node'];
 const overrides = ['default', 'always_execute', 'always_teach'];
 const integer = {type: 'integer'};
 const nullable = schema => ({oneOf: [schema, {const: null}]});
-const node = shape({
-  node_id: id, label: {type: 'string'}, kind: {type: 'string'}, is_connection: bool, status: integer, active: bool,
-  ports: {type: 'array', items: shape({
-    port_id: id, port_index: nullable(integer), direction: choice('input', 'output'),
-    port_kind: choice('table', 'model', 'variables', 'order', 'tree'), subtype: integer, status: nullable(integer), active: bool,
+const node = studioObjectSchema({
+  node_id: STUDIO_ID_SCHEMA, label: {type: 'string'}, kind: {type: 'string'}, is_connection: canvasBool, status: integer, active: canvasBool,
+  ports: {type: 'array', items: studioObjectSchema({
+    port_id: STUDIO_ID_SCHEMA, port_index: nullable(integer), direction: canvasEnum('input', 'output'),
+    port_kind: canvasEnum('table', 'model', 'variables', 'order', 'tree'), subtype: integer, status: nullable(integer), active: canvasBool,
   })},
 });
 const localVendors = ['calcdata', 'calcvariables', 'modelvariables', 'datatovariables', 'variablestodata',
   'groupdata', 'filterdata', 'sorting', 'uniondata', 'coluniondata', 'reformcolumns', 'joindata', 'neuralnet'];
 
 export const canvasRuntimeActivationOp = canvasRuntimeOp('activation', modes, {
-  node_id: id, action: choice('apply', 'cancel'), override_mode: choice(...overrides),
-  run_batch_mode: bool, teach_batch_mode: bool, confirm_external_effects: bool, wait_ms: canvasInt(0, 85_000),
+  node_id: STUDIO_ID_SCHEMA, action: canvasEnum('apply', 'cancel'), override_mode: canvasEnum(...overrides),
+  run_batch_mode: canvasBool, teach_batch_mode: canvasBool, confirm_external_effects: canvasBool, wait_ms: canvasInt(0, 85_000),
 }, activation, {
   description: 'Read canvas node and port state, configure independent batch processing flags or train one node through its Studio menu.',
   writable: p => p.mode === 'configure_batch_mode' || p.mode === 'teach_node',
@@ -35,9 +35,9 @@ export const canvasRuntimeActivationOp = canvasRuntimeOp('activation', modes, {
     }
   },
   output: {
-    node_id: id, nodes: {type: 'array', items: node}, node,
-    override_mode: choice(...overrides), override_label: {type: 'string'}, run_batch_mode: bool, teach_batch_mode: bool,
-    applied: bool, error_message: {type: 'string'}, process_status: nullable(integer),
+    node_id: STUDIO_ID_SCHEMA, nodes: {type: 'array', items: node}, node,
+    override_mode: canvasEnum(...overrides), override_label: {type: 'string'}, run_batch_mode: canvasBool, teach_batch_mode: canvasBool,
+    applied: canvasBool, error_message: {type: 'string'}, process_status: nullable(integer),
   },
   helpers: [localVendors],
 });

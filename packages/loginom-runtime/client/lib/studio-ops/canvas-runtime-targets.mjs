@@ -1,15 +1,17 @@
-import {STUDIO_ID_SCHEMA as id, studioObjectSchema as shape} from './shared-browser.mjs';
-import {canvasBool as bool, canvasText as text, canvasEnum as choice, canvasInt, canvasRuntimeOp} from './canvas-runtime-browser.mjs';
+import {STUDIO_ID_SCHEMA, studioObjectSchema} from './shared-browser.mjs';
+import {canvasBool, canvasText, canvasEnum, canvasInt, canvasRuntimeOp} from './canvas-runtime-browser.mjs';
 
 const modes = ['read_target_config', 'set_save_own_configuration', 'configure_target', 'loop_threads', 'palette_navigate'];
-const actions = choice('read', 'apply', 'cancel', 'inspect', 'go_to_base');
-const path = {type: 'array', minItems: 1, maxItems: 24, items: text};
+const actions = canvasEnum('read', 'apply', 'cancel', 'inspect', 'go_to_base');
+const path = {type: 'array', minItems: 1, maxItems: 24, items: canvasText};
 const maxThreads = {oneOf: [{const: 'autodetect'}, canvasInt(0, 2147483647)]};
+const NODE_LOAD_LIMIT = 4096;
+const paletteCommands = ['mniGoToDerivedVendor', 'mniGoToDerivedVendors', 'mniGoToBaseNodeOfDerived'];
 const nullable = schema => ({oneOf: [schema, {const: null}]});
 
 export const canvasRuntimeTargetsOp = canvasRuntimeOp('targets', modes, {
-  node_id: id, action: actions, target_path: path, allow_empty: bool, save_own_configuration: bool,
-  text_filter: text, description_filter: text, parallel_processing: bool, max_threads: maxThreads, vendor_id: id,
+  node_id: STUDIO_ID_SCHEMA, action: actions, target_path: path, allow_empty: canvasBool, save_own_configuration: canvasBool,
+  text_filter: canvasText, description_filter: canvasText, parallel_processing: canvasBool, max_threads: maxThreads, vendor_id: STUDIO_ID_SCHEMA,
 }, targets, {
   description: 'Read or change a target for Execute Node, Loop or Reference; inspect Loop parallel processing or locate a derived definition.',
   writable: p => p.mode === 'configure_target' || p.mode === 'set_save_own_configuration'
@@ -33,22 +35,23 @@ export const canvasRuntimeTargetsOp = canvasRuntimeOp('targets', modes, {
     }
   },
   output: {
-    node_id: id, target_path: nullable(path), label: text, load_limit: {const: 4096},
-    targets: {type: 'array', items: shape({path, selected: bool})}, save_own_configuration_visible: bool,
-    save_own_configuration: nullable(bool), warning: text, applied: bool,
-    parallel_processing: bool, max_threads: maxThreads, min_threads: canvasInt(0, 2147483647),
-    vendor_id: id, commands: {type: 'array', items: shape({name: choice('mniGoToDerivedVendor', 'mniGoToDerivedVendors'), enabled: bool})}, base_node_id: id,
+    node_id: STUDIO_ID_SCHEMA, target_path: nullable(path), label: canvasText, load_limit: {const: NODE_LOAD_LIMIT},
+    targets: {type: 'array', items: studioObjectSchema({path, selected: canvasBool})}, save_own_configuration_visible: canvasBool,
+    save_own_configuration: nullable(canvasBool), warning: canvasText, applied: canvasBool,
+    parallel_processing: canvasBool, max_threads: maxThreads, min_threads: canvasInt(0, 2147483647),
+    vendor_id: STUDIO_ID_SCHEMA, commands: {type: 'array', items: studioObjectSchema({name: canvasEnum(...paletteCommands), enabled: canvasBool})}, base_node_id: STUDIO_ID_SCHEMA, target_tab_tid: canvasText,
   },
-  helpers: [walkTargetTree, configureLoopThreads, paletteNavigate],
+  helpers: [walkTargetTree, configureLoopThreads, paletteNavigate, NODE_LOAD_LIMIT, paletteCommands],
 });
 
-function walkTargetTree(tree, targetFor) {
+async function walkTargetTree(tree, targetFor, limit, expand) {
   const root = tree.getStore().getRoot();
   const leaves = [];
   let count = 0;
-  const visit = (parent, path, visible) => {
+  const visit = async (parent, path, visible) => {
+    if (expand && !parent.isLeaf?.()) await expand(parent);
     for (const row of parent.childNodes ?? []) {
-      if (++count > 16_384) throw Error('Target inventory exceeds the wizard limit');
+      if (++count > limit) throw Error('Target inventory exceeds the wizard limit');
       const data = row.data;
       const title = String(data.DisplayName ?? data.text ?? '').trim();
       const shown = visible && data.visible !== false && row.get?.('visible') !== false;
@@ -57,16 +60,27 @@ function walkTargetTree(tree, targetFor) {
       if (title && target && typeof data.checked === 'boolean' && !row.childNodes?.length) {
         leaves.push({row, path: next, shown: shown && !data.disabled, target});
       }
-      visit(row, next, shown);
+      await visit(row, next, shown);
     }
   };
-  visit(root, [], true);
+  await visit(root, [], true);
   return leaves;
 }
 
-async function targets(ui, p, api, walk, loop, palette) {
-  if (p.mode === 'palette_navigate') return palette(ui, p, api);
+async function targets(ui, p, api, walk, loop, palette, loadLimit, commands) {
+  if (p.mode === 'palette_navigate') return palette(ui, p, api, commands);
+  if (p.mode === 'loop_threads' && p.max_threads === 0) return api.refuse('CANVAS_RUNTIME_INVALID_LOOP_THREADS');
   const entry = ui.node(p.node_id);
+  if (p.mode === 'read_target_config' || p.mode === 'loop_threads' && p.action === 'read') {
+    const status = await entry.data.Status;
+    const locked = await entry.data.Locked;
+    const statuses = bg.TBGModelNodeStatus;
+    const activeStatus = statuses?.mnsActive ?? 4;
+    // Opening Setup can deactivate the result even if the wizard is later cancelled.
+    if (!Number.isInteger(status) || status === activeStatus || status === statuses?.mnsVendorMalfunction || locked === true) {
+      return api.refuse('CANVAS_RUNTIME_ACTIVE_NODE_READ_BLOCKED');
+    }
+  }
   const scope = {node_id: p.node_id};
   const restore = ui.selectionCheckpoint();
   const names = ['ExecNodeComponentWizard', 'ReferenceNodeComponentWizard', 'LoopNodeWizard'];
@@ -109,11 +123,23 @@ async function targets(ui, p, api, walk, loop, palette) {
   };
   const rowProxy = data => reference ? data.modelNode : data.vendor ?? data.target;
   const tree = await ui.poll(() => ui.idle(options) && treeFor(setup));
-  const leaves = () => walk(tree, rowProxy);
+  const expand = async row => {
+    const ready = () => !row.isLoading?.() && row.isLoaded?.() !== false
+      && row.isExpandingOrCollapsing !== true && treeFor(setup) === tree;
+    if (!row.isLoading?.() && row.isExpandingOrCollapsing !== true
+      && (row.isLoaded?.() === false || row.isExpanded?.() === false)) {
+      await ui.poll(() => ui.idle(options) && treeFor(setup) === tree);
+      ui.mutate(() => row.expand());
+    }
+    if (!ready()) await ui.poll(() => ui.idle(options) && ready());
+  };
+  const leaves = () => walk(tree, rowProxy, loadLimit);
+  // The checked target can be in a different branch from the requested target.
+  const originalLeaves = await walk(tree, rowProxy, loadLimit, expand);
   const original = await proxy(page);
   const originalLabel = graphLabel();
-  const selected = () => ui.one(leaves().filter(item => item.row.data.checked === true), 'selected target');
-  const before = selected();
+  const selected = rows => ui.one(rows.filter(item => item.row.data.checked === true), 'selected target');
+  const before = selected(originalLeaves);
   const target_path = original === null ? null : before?.path ?? null;
   const save_own_configuration_visible = ownVisible();
   const save_own_configuration = save_own_configuration_visible ? check().getValue() : null;
@@ -127,9 +153,9 @@ async function targets(ui, p, api, walk, loop, palette) {
       .filter(([, value]) => value !== undefined);
     for (const [name, value] of filters) ui.setField(ui.cmp(name, wizard), value, options);
     let stable;
-    const reported = await ui.poll(() => {
+    const reported = await ui.poll(async () => {
       if (!ui.idle(options) || !treeFor(setup)) return null;
-      const rows = leaves().filter(item => item.shown).map(item => ({path: item.path, selected: item.row.data.checked}));
+      const rows = (filters.length ? await leaves() : originalLeaves).filter(item => item.shown).map(item => ({path: item.path, selected: item.row.data.checked}));
       const stamp = JSON.stringify(rows);
       // The tree filter is applied after the input change event.
       if (filters.length && (!stable || stable.stamp !== stamp)) { stable = {stamp, since: Date.now()}; return null; }
@@ -138,7 +164,7 @@ async function targets(ui, p, api, walk, loop, palette) {
     await ui.closeWizard(wizard);
     await restore();
     return {...scope, target_path, label: originalLabel, save_own_configuration_visible,
-      save_own_configuration, targets: reported.slice(0, 4096), load_limit: 4096};
+      save_own_configuration, targets: reported, load_limit: loadLimit};
   }
 
   const toggle = async item => {
@@ -159,10 +185,10 @@ async function targets(ui, p, api, walk, loop, palette) {
     ui.need(check().getValue() === p.save_own_configuration, 'Save-own-configuration draft differs');
   } else if (p.allow_empty) {
     if (before) await toggle(before);
-    ui.need(!selected(), 'Target remained checked');
+    ui.need(!selected(await leaves()), 'Target remained checked');
     expected = null;
   } else {
-    expected = ui.one(leaves().filter(item => item.shown && JSON.stringify(item.path) === JSON.stringify(p.target_path)),
+    expected = ui.one((await leaves()).filter(item => item.shown && JSON.stringify(item.path) === JSON.stringify(p.target_path)),
       'requested target');
     if (!expected) {
       await ui.closeWizard(wizard);
@@ -170,7 +196,7 @@ async function targets(ui, p, api, walk, loop, palette) {
       return api.refuse('CANVAS_TARGET_NOT_VISIBLE');
     }
     if (!expected.row.data.checked) await toggle(expected);
-    ui.need(selected()?.row === expected.row, 'Unexpected target selected');
+    ui.need(selected(await leaves())?.row === expected.row, 'Unexpected target selected');
   }
   const apply = p.action === 'apply';
   let warning;
@@ -241,21 +267,27 @@ async function configureLoopThreads(ui, p, setup, restore, open) {
   };
   const fields = await reach(setup);
   const {parallel, threads} = fields;
+  const loopInterface = globalThis.bg?.BG_LoopComponentIntf;
+  const autoValue = loopInterface?.LoopMaxThreadCountAutodetect ?? -1;
   const read = ({parallel, threads}) => {
     const value = threads?.getValue();
-    const auto = value === 0 || value === 'autodetect' || value === 'Авто';
-    const min_threads = threads?.minValue;
+    const auto = value === autoValue || value === '' || value === 'Определять автоматически' || value === 'autodetect';
+    const min_threads = Number.isInteger(threads?.minValue) ? threads.minValue
+      : loopInterface?.LoopMaxThreadCountMinValue ?? 1;
     const parallel_processing = parallel?.getValue();
     ui.need(typeof parallel_processing === 'boolean' && Number.isInteger(min_threads)
       && (auto || Number.isInteger(value) && value >= min_threads), 'Loop thread state unavailable');
     return {parallel_processing, max_threads: auto ? 'autodetect' : value, min_threads};
   };
   const before = read(fields);
+  const automatic = p.max_threads === 'autodetect';
+  const want = automatic ? autoValue : p.max_threads;
+  if (want !== undefined) {
+    ui.need((automatic || want >= before.min_threads) && !threads.getErrors?.(want)?.length,
+      'Invalid Loop thread count');
+  }
   if (p.parallel_processing !== undefined) ui.setField(parallel, p.parallel_processing, options);
-  if (p.max_threads !== undefined) {
-    const want = p.max_threads === 'autodetect' ? 0 : p.max_threads;
-    ui.need((want === 0 && p.max_threads === 'autodetect' || want >= before.min_threads)
-      && (!threads.getErrors || threads.getErrors(want).length === 0), 'Invalid Loop thread count');
+  if (want !== undefined) {
     ui.setField(threads, want, options);
     ui.need(threads.isValid?.() !== false, 'Invalid Loop thread count');
   }
@@ -277,7 +309,7 @@ async function configureLoopThreads(ui, p, setup, restore, open) {
   return {...(apply ? draft : before), applied: apply};
 }
 
-async function paletteNavigate(ui, p, api) {
+async function paletteNavigate(ui, p, api, names) {
   const tree = ui.model.Items?.pnlDerivedVendors;
   if (!tree?.getStore) return api.refuse('DERIVED_PALETTE_UNAVAILABLE');
   if (!ui.visible(tree.el?.dom)) {
@@ -294,7 +326,7 @@ async function paletteNavigate(ui, p, api) {
   const row = ui.one(matches, 'derived definition');
   ui.need(row, 'Derived definition unavailable');
   const menu = await ui.rowMenu(tree, row);
-  const commands = ['mniGoToDerivedVendor', 'mniGoToDerivedVendors'].map(name => ({
+  const commands = names.map(name => ({
     name, enabled: ui.usable(ui.tid(name, menu)),
   }));
   const result = {vendor_id: p.vendor_id, commands};
@@ -302,19 +334,38 @@ async function paletteNavigate(ui, p, api) {
     await ui.closeMenu(menu);
     return result;
   }
-  const go = commands.find(command => command.enabled);
-  ui.need(go, 'Go to base is unavailable');
+  const go = ui.tid('mniGoToBaseNodeOfDerived', menu);
+  ui.need(ui.usable(go), 'Go to base is unavailable');
   const vendor = typeof globalThis.safeCast === 'function'
     ? await globalThis.safeCast(row.data.vendor, bg.IBGDerivedModelComponentVendor) : row.data.vendor;
   const base_id = await (await (await vendor?.BaseComponent)?.ParentNode)?.Guid;
   ui.need(base_id, 'Native base identity is unavailable');
-  ui.click(ui.tid(go.name, menu), {menu});
-  const base = await ui.poll(() => {
-    const canvas = ui.bound(true).model;
-    const selected = canvas?.FDiagram?.GetSelectedNodes?.();
-    const candidate = selected?.length === 1 ? selected[0] : null;
-    return candidate && ui.idle() && String(candidate.FGuid).toLowerCase() === String(base_id).toLowerCase()
-      ? candidate : null;
+  ui.click(go, {menu});
+  const destination = await ui.poll(() => {
+    const {app, prep, main, conn, owner} = ui;
+    ui.need(globalThis.__loginomDockPreparationV1 === prep && prep.document === document
+      && bg.app === app && app.Application?.FInstance?.FMainForm === main
+      && main.FMapTree?.FServerConnection === conn && conn.Connected === true
+      && main.FReconnecting !== true && conn.UserName === owner.account
+      && conn.Session === owner.nativeSession && conn.FRemoteSession === owner.remote && conn.FSession === owner.local,
+    'The Studio session changed during navigation');
+    const overlays = ui.classifyOverlays({prep});
+    ui.need(!overlays.errorDialogs.length, 'Studio reported an error during navigation');
+    if (overlays.hasBlockingOverlay) return null;
+
+    const card = main.Items.Workspace.getActiveTab();
+    const canvas = card?.Controller?.FController;
+    const diagram = canvas?.FDiagram;
+    if (!(canvas instanceof app.ModelForm) || canvas.FSynchronizeCount || diagram?.FmxGraph?.model?.updateLevel
+      || !ui.visible(diagram?.FmxGraph?.container)) return null;
+
+    const selected = diagram.GetSelectedNodes?.();
+    const base = selected?.length === 1 ? selected[0] : null;
+    const tab = card.tab?.el?.dom;
+    const tabTid = tab?.getAttribute('data-tid') ?? card.tab?.getId?.();
+    return base && diagram.FNodes?.FCollection?.includes(base) && ui.visible(tab) && tabTid
+      && String(base.FGuid).toLowerCase() === String(base_id).toLowerCase()
+      ? {node_id: base.FGuid, base_node_id: base.FGuid, target_tab_tid: tabTid} : null;
   });
-  return {...result, base_node_id: base.FGuid};
+  return {...result, ...destination};
 }

@@ -1,6 +1,6 @@
 import {
   makeStudioBrowserCode, makeStudioReceipt, makeStudioVerifyCode, prepareStudioScenario,
-  STUDIO_ID_SCHEMA as id, studioObjectSchema as shape,
+  STUDIO_ID_SCHEMA, studioObjectSchema,
 } from './shared-browser.mjs';
 import {createTextRedactor} from '../redact.mjs';
 
@@ -14,7 +14,7 @@ export function canvasRuntimeOp(area, modes, fields, driver, {
 }) {
   const key = 'canvas_runtime.' + area;
   const uncertain = 'CANVAS_RUNTIME_' + area.toUpperCase() + '_UNCONFIRMED';
-  const scope = {document_id: id, workflow_id: id, mode: canvasEnum(...modes)};
+  const scope = {document_id: STUDIO_ID_SCHEMA, workflow_id: STUDIO_ID_SCHEMA, mode: canvasEnum(...modes)};
   const args = [
     dispatchCanvas, requireCanvas, canvasContext, readCanvasGraph, readProgressTree,
     makeStudioReceipt, createTextRedactor, redactCanvasDiagnostic, driver, key, uncertain, ...helpers,
@@ -23,12 +23,12 @@ export function canvasRuntimeOp(area, modes, fields, driver, {
     tool: {
       name: 'dock_canvas_runtime_' + area,
       description: description + ' See references/studio/canvas-runtime-' + area + '.md. Package saving is separate.',
-      inputSchema: shape({operation_id: id, ...scope, ...fields}, ['operation_id', ...Object.keys(scope)]),
+      inputSchema: studioObjectSchema({operation_id: STUDIO_ID_SCHEMA, ...scope, ...fields}, ['operation_id', ...Object.keys(scope)]),
       annotations: {readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false},
     },
     action: {
       action_key: key, revision: '1', capability: key, timeout_ms: timeout,
-      output_schema: shape({...scope, package_saved: {const: false}, ...output}, [...Object.keys(scope), 'package_saved']),
+      output_schema: studioObjectSchema({...scope, package_saved: {const: false}, ...output}, [...Object.keys(scope), 'package_saved']),
     },
     enabled: ({userProfile}) => Boolean(userProfile),
     connectionGuard: 'in-receipt',

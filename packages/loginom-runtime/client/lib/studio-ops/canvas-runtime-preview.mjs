@@ -1,15 +1,15 @@
-import {STUDIO_ID_SCHEMA as id, studioObjectSchema as shape} from './shared-browser.mjs';
-import {canvasBool as bool, canvasText as text, canvasEnum as choice, canvasInt, canvasRuntimeOp} from './canvas-runtime-browser.mjs';
+import {STUDIO_ID_SCHEMA, studioObjectSchema} from './shared-browser.mjs';
+import {canvasBool, canvasText, canvasEnum, canvasInt, canvasRuntimeOp} from './canvas-runtime-browser.mjs';
 
 const modes = ['inspect', 'open', 'select_tab', 'set_view_mode', 'set_layout', 'select_canvas_target'];
-const position = choice('window', 'maximized', 'docked_bottom');
+const position = canvasEnum('window', 'maximized', 'docked_bottom');
 const nullable = schema => ({oneOf: [schema, {const: null}]});
 const limit = canvasInt(0, 1000000);
 
 export const canvasRuntimePreviewOp = canvasRuntimeOp('preview', modes, {
-  node_id: nullable(id), port_index: limit, port_kind: choice('table', 'variables', 'tree'),
-  tab_index: limit, tab_title: text, view_mode: choice('table', 'form'),
-  layout: choice('dock_bottom', 'maximize', 'restore', 'close_button', 'escape'), focus_inside: bool,
+  node_id: nullable(STUDIO_ID_SCHEMA), port_index: limit, port_kind: canvasEnum('table', 'variables', 'tree'),
+  tab_index: limit, tab_title: canvasText, view_mode: canvasEnum('table', 'form'),
+  layout: canvasEnum('dock_bottom', 'maximize', 'restore', 'close_button', 'escape'), focus_inside: canvasBool,
 }, preview, {
   description: 'Inspect or operate Quick Preview for a node or port, select its tab, switch table/form views, and manage positioning and focus.',
   writable: () => false,
@@ -26,11 +26,11 @@ export const canvasRuntimePreviewOp = canvasRuntimeOp('preview', modes, {
       || (p.mode === 'select_canvas_target' && p.node_id === undefined)) throw Error('Supply only the preview parameters required by the mode');
   },
   output: {
-    visible: bool, position, position_code: choice(0, 1, 2), stored_enabled: bool, stored_position: choice(0, 1, 2),
-    active_node_id: nullable(id), status_message: text, tabs: {type: 'array', items: shape({index: limit, title: text, active: bool})},
-    window_controls: shape({has_dock_bottom: bool, has_dock_right: {const: false}, maximized: bool, can_close: bool}), view_mode: nullable(choice('table', 'form')),
-    column_count: nullable(limit), total_rows: nullable(limit), selected_row_index: nullable(limit),
-    form_fields: {type: 'array', items: shape({name: {type: 'string'}, value: {type: 'string'}})}, focused_inside: bool,
+    visible: canvasBool, position, position_code: canvasEnum(0, 1, 2), stored_enabled: canvasBool, stored_position: canvasEnum(0, 1, 2),
+    active_node_id: nullable(STUDIO_ID_SCHEMA), status_message: canvasText, tabs: {type: 'array', items: studioObjectSchema({index: limit, title: canvasText, active: canvasBool})},
+    window_controls: studioObjectSchema({has_dock_bottom: canvasBool, has_dock_right: {const: false}, maximized: canvasBool, can_close: canvasBool}), view_mode: nullable(canvasEnum('table', 'form')),
+    column_count: nullable(limit), total_rows: nullable(canvasInt(0, Number.MAX_SAFE_INTEGER)), selected_row_index: nullable(limit),
+    form_fields: {type: 'array', items: studioObjectSchema({name: {type: 'string'}, value: {type: 'string'}})}, focused_inside: canvasBool,
   },
   helpers: [previewStorage],
 });
@@ -66,33 +66,35 @@ async function preview(ui, p, api, readStorage) {
     };
   });
 
-  const dataset = () => ui.cmp('DataSetForm', root())?.Controller;
-  const dataGrid = () => dataset()?.Items?.grdDataTable ?? ui.cmp('DataSetForm;grdDataTable', root());
-  const formGrid = () => ui.cmp('grdDataForm', root());
-  const store = () => dataGrid()?.getStore?.();
+  const dataset = scope => ui.cmp('DataSetForm', scope) ?? ui.cmp('FastPreviewForm', scope);
+  const dataGrid = (scope = root()) => dataset(scope)?.Controller?.Items?.grdDataTable
+    ?? ui.cmp('grdDataTable', scope);
+  const formGrid = (scope = root()) => ui.cmp('grdDataForm', scope);
   const isMounted = () => {
     const form = root(), pane = window();
     if (!ui.visible(form)) return false;
     const pos = manager().FPreviewPosition;
     return pos === 2 ? !ui.visible(pane) && ui.form.contains(form) : ui.visible(pane) && pane.contains(form);
   };
-  const reading = () => {
+  const reading = (scope = root()) => {
     syncWindow();
     const visible = ui.visible(root()) && manager()?.FPreviewVisible === true;
     const persisted = readStorage(ui.app, bg.UserStorage);
     const pos = manager()?.FPreviewPosition ?? persisted.stored_position;
     ui.need(labels[pos], 'Preview position unavailable');
     if (visible && !isMounted()) return null;
-    const data = visible && dataset(), grid = data && dataGrid(), dataStore = grid && store();
-    if (dataStore && (dataStore.isLoading?.() || dataStore.updating > 0)) return null;
-    const record = grid?.getSelection?.()[0];
-    const index = record ? dataStore.indexOf(record) : data?.FRecordIndex;
-    const form = visible && formGrid();
+    const data = visible ? dataset(scope)?.Controller : null;
+    const grid = visible ? dataGrid(scope) : null;
+    const dataStore = grid?.getStore?.();
+    const form = visible ? formGrid(scope) : null;
     const formStore = form?.getStore?.();
+    if ([dataStore, formStore].some(store => store && (store.isLoading?.() || store.updating > 0))) return null;
+    const record = grid?.getSelection?.()[0];
+    const index = record ? dataStore?.indexOf(record) : data?.FRecordIndex;
     const fields = formStore?.getRange?.() ?? [];
     const columns = data?.FColumnInfosStore?.getCount?.()
       ?? grid?.getColumns?.().filter(column => !column.isXType?.('rownumberer')).length;
-    const message = visible && ui.all('.x-component,.x-form-display-field,.bg-preview-message', root())
+    const message = visible && ui.all('.x-component,.x-form-display-field,.bg-preview-message', scope)
       .map(ui.text).filter(value => /^(?:Узел не активирован|Выберите активный узел)(?:\b|[.! ]|$)/iu.test(value) && value.length < 300)[0];
     return {
       visible, position: labels[pos], position_code: pos, ...persisted,
@@ -167,9 +169,35 @@ async function preview(ui, p, api, readStorage) {
     const selected = ui.one(tabEntries().filter(tab => p.tab_index !== undefined ? tab.index === p.tab_index
       : tab.title === p.tab_title), 'preview tab');
     if (!selected) return api.refuse('PREVIEW_TAB_UNAVAILABLE');
+    const button = ui.native(selected.el);
     if (!selected.active) ui.click(selected.el);
     return ui.poll(() => {
-      const result = ui.idle() && reading();
+      if (!ui.idle()) return null;
+      const previewForm = nativeForm();
+      const activeTab = previewForm?.FView?.getActiveTab?.();
+      const scope = activeTab?.el?.dom;
+      const selectedCard = button?.getCard?.() ?? button?.card;
+      if (!activeTab || !button || (selectedCard ? activeTab !== selectedCard : activeTab.tab !== button)
+        || !ui.visible(scope) || !root()?.contains(scope)) return null;
+
+      const ports = previewForm.FTabIdToPort;
+      if (ports) {
+        const tabId = activeTab.getId?.() ?? activeTab.id;
+        const buttonId = button.getId?.() ?? button.id;
+        const port = ports[tabId] ?? ports[buttonId];
+        if (!port || previewForm.FCurrentPreviewPort !== port) return null;
+      }
+
+      const data = dataset(scope);
+      if (data) {
+        const grid = dataGrid(scope);
+        if (!grid?.el?.dom || !scope.contains(grid.el.dom) || !grid.getStore?.()) return null;
+      } else {
+        const grid = ui.cmp('VariablesForm;grdValuePreview', scope) ?? ui.cmp('DataTreeForm;trpTreePreview', scope);
+        const store = grid?.getStore?.();
+        if (!store || store.isLoading?.() || store.updating > 0) return null;
+      }
+      const result = reading(scope);
       return result?.tabs[selected.index]?.active ? result : null;
     });
   }

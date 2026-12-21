@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {runInNewContext} from 'node:vm';
-import {canvasRuntimeSubmodelOp as op} from '../lib/studio-ops/canvas-runtime-submodel.mjs';
+import {canvasRuntimeSubmodelOp} from '../lib/studio-ops/canvas-runtime-submodel.mjs';
 import {createStudioFixture} from './support/studio-fixture.mjs';
 
 function stimulus({readOnly = false} = {}) {
@@ -64,9 +64,9 @@ function stimulus({readOnly = false} = {}) {
 
 async function invoke(fixture, mode, node_ids, {deadline = Date.now() + 500, verifyOnly = false} = {}) {
   const request = {operation_id: 'canvas-test', document_id: 'doc-1', workflow_id: 'wf-1', mode, node_ids};
-  const {browserTask} = op.prepare(request, fixture.workspaceContext);
+  const {browserTask} = canvasRuntimeSubmodelOp.prepare(request, fixture.workspaceContext);
   const task = {...browserTask, deadline, operationId: request.operation_id};
-  const code = verifyOnly ? '(' + op.verifyCode(task) + ')(page)' : op.browserCode(task);
+  const code = verifyOnly ? '(' + canvasRuntimeSubmodelOp.verifyCode(task) + ')(page)' : canvasRuntimeSubmodelOp.browserCode(task);
   const page = {
     evaluate: async expression => structuredClone(
       await runInNewContext(expression, {...fixture.globals, setTimeout}),

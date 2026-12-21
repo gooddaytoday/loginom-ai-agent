@@ -3,6 +3,7 @@ import test from 'node:test';
 import {runInNewContext} from 'node:vm';
 import {createStudioFixture} from './support/studio-fixture.mjs';
 import {validateActionParameters} from '../lib/action-catalog.mjs';
+import {createActionRuntime} from '../lib/executor.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
 
 for (const [area, modes] of Object.entries({
@@ -76,6 +77,11 @@ function fixture(readOnly = false) {
   const hide = el => { el.style.display = 'none'; };
   const show = el => { el.style.display = 'block'; };
   const event = class { constructor(type, data) { Object.assign(this, {type}, data); } };
+  const page = {
+    evaluate: async expression => structuredClone(await runInNewContext(expression, {
+      ...f.globals, setTimeout, structuredClone, MouseEvent: event, KeyboardEvent: event,
+    })),
+  };
   let operation = 0;
   async function call(area, mode, props = {}, budget = 650) {
     const op = findStudioOp('dock_canvas_runtime_' + area);
@@ -83,11 +89,7 @@ function fixture(readOnly = false) {
     validateActionParameters(op.tool.inputSchema, request);
     const {browserTask} = op.prepare(request, f.workspaceContext);
     const code = op.browserCode({...browserTask, deadline: Date.now() + budget, operationId: request.operation_id});
-    const result = await new Function('page', 'return ' + code)({
-      evaluate: async expression => structuredClone(await runInNewContext(expression, {
-        ...f.globals, setTimeout, structuredClone, MouseEvent: event, KeyboardEvent: event,
-      })),
-    });
+    const result = await new Function('page', 'return ' + code)(page);
     if (result.status === 'SUCCEEDED') validateActionParameters(op.action.output_schema, result.output, 'output');
     op.validateReceipt({parameters: request}, result);
     assert.equal(result.output.package_saved, false);
@@ -108,7 +110,7 @@ function fixture(readOnly = false) {
     cmp.setValue = next => { value = next; options.change?.(next); };
     return cmp;
   }
-  return {...f, screen, mainRoot, model, canvas, node, diagram, graph, dom, native, hide, show, call, dialog, field};
+  return {...f, screen, mainRoot, model, canvas, node, diagram, graph, dom, native, hide, show, page, call, dialog, field};
 }
 
 function processFixture() {
@@ -311,12 +313,13 @@ function wizardFixture(f, makePage) {
   return button;
 }
 
-function targetsFixture(reference = false) {
+function targetsFixture(reference = false, lazy = false) {
   const f = fixture();
   const first = {}, second = {};
   f.node.FLabel.FRawValue = 'A';
+  f.node.data.Status = 1;
   const native = {ReferencedVendor: first, ReferencedNode: first, SaveOwnConfiguration: false};
-  wizardFixture(f, (root, controller) => {
+  const setup = wizardFixture(f, (root, controller) => {
     const page = reference ? new (class ReferenceNodeComponentWizard {})() : new (class ExecNodeComponentWizard {})();
     page.FComponent = native;
     const pane = f.dom(root, 'pnlNodesTree');
@@ -339,7 +342,21 @@ function targetsFixture(reference = false) {
       rows.forEach(row => row.data.visible = term === '' || term === 'descr' && row.data.DisplayName === 'B');
     }});
     const tree = f.native(pane);
-    tree.getStore = () => ({getRoot: () => ({childNodes: rows})});
+    const branch = {data: {text: 'Folder'}, childNodes: []};
+    const store = {getRoot: () => ({childNodes: lazy ? [branch] : rows}), updating: 0};
+    Object.assign(branch, {
+      isLeaf: () => false,
+      isExpanded: () => branch.isLoaded(),
+      isLoaded: () => branch.childNodes.length > 0,
+      isLoading: () => store.updating > 0,
+      expand() {
+        store.updating++;
+        branch.isExpandingOrCollapsing = true;
+        setTimeout(() => { branch.childNodes = rows; }, 25);
+        setTimeout(() => { branch.isExpandingOrCollapsing = false; store.updating--; }, 75);
+      },
+    });
+    tree.getStore = () => store;
     tree.getView = () => ({getNode: row => elements.get(row), getRecord: el => [...elements].find(([, v]) => v === el)?.[0]});
     page.Items = {pnlNodesTree: tree};
     return {pages: [page], apply(close) {
@@ -357,7 +374,7 @@ function targetsFixture(reference = false) {
       close();
     }};
   });
-  return {...f, native, first, second};
+  return {...f, native, first, second, setup};
 }
 
 test('SCNC-179, 185–189, 249 reads filters, refuses hidden flags, and verifies target and configuration apply/cancel', async () => {
@@ -400,16 +417,53 @@ test('SCNC-181 uses the visible wizard warning and reads an empty target back', 
   }
 });
 
+test('target wizard loads collapsed branches before reading or choosing a nested target', async () => {
+  const f = targetsFixture(false, true);
+  const read = await f.call('targets', 'read_target_config', {node_id: 'own'});
+  assert.equal(read.status, 'SUCCEEDED');
+  assert.deepEqual(read.output.target_path, ['Folder', 'A']);
+  assert.deepEqual(read.output.targets, [
+    {path: ['Folder', 'A'], selected: true}, {path: ['Folder', 'B'], selected: false},
+  ]);
+  const changed = await f.call('targets', 'configure_target', {
+    node_id: 'own', action: 'apply', target_path: ['Folder', 'B'],
+  });
+  assert.equal(changed.status, 'SUCCEEDED');
+  assert.deepEqual(changed.output.target_path, ['Folder', 'B']);
+  assert.equal(f.native.ReferencedVendor, f.second);
+});
+
+test('target and Loop reads refuse unsafe native node states before opening Setup', async () => {
+  for (const [status, locked] of [[4, false], [1, true], [9, false], [undefined, false]]) {
+    const f = targetsFixture();
+    f.node.data.Status = Promise.resolve(status);
+    f.node.data.Locked = Promise.resolve(locked);
+    f.globals.bg.TBGModelNodeStatus = {mnsVendorMalfunction: 9};
+    let opens = 0;
+    const open = f.setup.click;
+    f.setup.click = () => { opens++; open(); };
+    for (const [mode, extra] of [['read_target_config', {}], ['loop_threads', {action: 'read'}]]) {
+      const result = await f.call('targets', mode, {node_id: 'own', ...extra});
+      assert.equal(result.status, 'NOT_APPLIED');
+      assert.equal(result.output.reason, 'CANVAS_RUNTIME_ACTIVE_NODE_READ_BLOCKED');
+      assert.equal(result.effect_possible, false);
+      assert.equal(result.cleanup_complete, true);
+      assert.equal(opens, 0);
+    }
+  }
+});
+
 test('SCNC-198 reads Loop parameters and reopens them after apply or cancel', async () => {
   const f = fixture();
-  const native = {parallel: false, threads: 0};
+  f.node.data.Status = 1;
+  const native = {parallel: false, threads: -1};
   wizardFixture(f, (root) => {
     const nodePage = new (class LoopNodeWizard {})();
     const params = new (class LoopParamsWizard {})();
     const parallel = f.field(root, 'LoopParamsWizard;pedParallelProcessing;ValueControl', native.parallel);
     const threads = f.field(root, 'LoopParamsWizard;pedMaxThreadCount;ValueControl', native.threads);
     threads.minValue = 1;
-    threads.getErrors = n => n >= 1 && n <= 16 ? [] : ['Threads out of range'];
+    threads.getErrors = n => n === -1 || n === '' || n >= 1 && n <= 16 ? [] : ['Threads out of range'];
     for (const field of [parallel, threads]) f.hide(field.el.dom);
     f.dom(root, 'btnNext', {click: () => { for (const field of [parallel, threads]) f.show(field.el.dom); }});
     return {pages: [nodePage, params], apply(close) {
@@ -422,31 +476,48 @@ test('SCNC-198 reads Loop parameters and reopens them after apply or cancel', as
   for (const action of ['cancel', 'apply']) {
     const result = await f.call('targets', 'loop_threads', {node_id: 'own', action, parallel_processing: true, max_threads: 4});
     assert.equal(result.status, 'SUCCEEDED', action);
-    assert.deepEqual(native, action === 'cancel' ? {parallel: false, threads: 0} : {parallel: true, threads: 4});
+    assert.deepEqual(native, action === 'cancel' ? {parallel: false, threads: -1} : {parallel: true, threads: 4});
   }
+  const automatic = await f.call('targets', 'loop_threads', {node_id: 'own', action: 'apply', max_threads: 'autodetect'});
+  assert.equal(automatic.status, 'SUCCEEDED');
+  assert.equal(automatic.output.max_threads, 'autodetect');
+  assert.equal(native.threads, -1);
+
+  const invalid = await f.call('targets', 'loop_threads', {node_id: 'own', action: 'apply', max_threads: 0});
+  assert.equal(invalid.status, 'NOT_APPLIED');
+  assert.equal(invalid.effect_possible, false);
+  assert.equal(native.threads, -1);
+
 });
 
-test('SCNC-164 inspects the two palette commands, navigates to the native base and reports a stuck menu', async () => {
+function paletteFixture(navigate, stuck = false) {
+  const f = fixture();
+  const tree = f.dom(f.mainRoot, 'ModelForm;pnlDerivedVendors');
+  const native = f.native(tree);
+  f.model.Items = {pnlDerivedVendors: native};
+  const vendor = {BaseComponent: {ParentNode: {Guid: f.node.FGuid}}};
+  const row = {data: {vendorGuid: 'vendor-1', vendor}};
+  f.model.IsDerivedVendorTreeNode = r => r === row;
+  const menu = f.dom(f.document.body, 'mnContextMenu', {className: 'x-menu'});
+  f.hide(menu);
+  f.native(menu).hide = stuck ? () => {} : () => f.hide(menu);
+  let selected;
+  const rowDom = f.dom(tree, 'vendor-1', {
+    event: e => { if (e.type === 'contextmenu') f.show(menu); },
+    click: () => { selected = row; },
+  });
+  native.getStore = () => ({getRoot: () => ({cascadeBy: fn => fn(row)})});
+  native.getSelection = () => [selected];
+  native.getView = () => ({getNode: () => rowDom, getRecord: () => row});
+  for (const command of ['mniGoToDerivedVendor', 'mniGoToBaseNodeOfDerived']) {
+    f.dom(menu, command, {click: () => { f.hide(menu); navigate(f); }});
+  }
+  return f;
+}
+
+test('SCNC-164 inspects palette commands, navigates to the native base and reports a stuck menu', async () => {
   for (const action of ['inspect', 'go_to_base', 'stuck']) {
-    const f = fixture();
-    const tree = f.dom(f.mainRoot, 'ModelForm;pnlDerivedVendors');
-    const native = f.native(tree);
-    f.model.Items = {pnlDerivedVendors: native};
-    const vendor = {BaseComponent: {ParentNode: {Guid: f.node.FGuid}}};
-    const row = {data: {vendorGuid: 'vendor-1', vendor}};
-    f.model.IsDerivedVendorTreeNode = r => r === row;
-    const menu = f.dom(f.document.body, 'mnContextMenu', {className: 'x-menu'});
-    f.hide(menu);
-    f.native(menu).hide = action === 'stuck' ? () => {} : () => f.hide(menu);
-    let selected;
-    const rowDom = f.dom(tree, 'vendor-1', {
-      event: e => { if (e.type === 'contextmenu') f.show(menu); },
-      click: () => { selected = row; },
-    });
-    native.getStore = () => ({getRoot: () => ({cascadeBy: fn => fn(row)})});
-    native.getSelection = () => [selected];
-    native.getView = () => ({getNode: () => rowDom, getRecord: () => row});
-    f.dom(menu, 'mniGoToDerivedVendor', {click: () => { f.hide(menu); f.diagram.SelectItems([f.node], []); }});
+    const f = paletteFixture(f => f.diagram.SelectItems([f.node]), action === 'stuck');
     const result = await f.call('targets', 'palette_navigate', {
       action: action === 'stuck' ? 'inspect' : action, vendor_id: 'vendor-1',
     }, action === 'stuck' ? 160 : 650);
@@ -454,6 +525,36 @@ test('SCNC-164 inspects the two palette commands, navigates to the native base a
     if (action === 'inspect') assert.equal(result.output.commands[0].enabled, true);
     if (action === 'go_to_base') assert.equal(result.output.base_node_id, f.node.FGuid);
     if (action === 'stuck') assert.equal(result.cleanup_complete, false);
+  }
+});
+
+test('SCNC-164 confirms a base on another workflow and rejects the wrong destination', async () => {
+  for (const hasBase of [true, false]) {
+    const f = paletteFixture(f => {
+      const {app} = f.globals.bg;
+      const main = app.Application.FInstance.FMainForm;
+      const destination = f.dom(f.document.body, 'MF;TF-2;ModelForm');
+      const tab = f.dom(f.document.body, 'MF;TF-2;Tab', {className: 'x-tab x-tab-active'});
+      const container = f.dom(destination, 'MF;TF-2;ModelForm;cmpDiagram');
+      const node = {...f.node, FGuid: hasBase ? f.node.FGuid : 'other'};
+      const model = Object.assign(new app.ModelForm(), {
+        FView: {el: {dom: destination}}, FSynchronizeCount: 1,
+        FDiagram: {
+          FmxGraph: {container, model: {updateLevel: 0}},
+          FNodes: {FCollection: [node]}, GetSelectedNodes: () => [node],
+        },
+      });
+      main.Items.Workspace.getActiveTab = () => ({
+        Controller: {FController: model}, tab: {el: {dom: tab}},
+      });
+      setTimeout(() => { model.FSynchronizeCount = 0; }, 25);
+    });
+    const result = await f.call('targets', 'palette_navigate', {action: 'go_to_base', vendor_id: 'vendor-1'}, 270);
+    assert.equal(result.status, hasBase ? 'SUCCEEDED' : 'AMBIGUOUS');
+    if (hasBase) {
+      assert.equal(result.output.node_id, f.node.FGuid);
+      assert.equal(result.output.target_tab_tid, 'MF;TF-2;Tab');
+    } else assert.equal(result.cleanup_complete, false);
   }
 });
 
@@ -644,10 +745,10 @@ test('SCNC-148–153 applies and cancels reorder, deletion and insertion with na
   }
 });
 
-function previewFixture(useStorageFacade) {
+function previewFixture(useStorageFacade, {delayedTab = null, totalRows = 999999} = {}) {
   const f = fixture(true);
   let storedEnabled = false, storedPosition = 0, selectedTab = 0;
-  let facadeReads = 0;
+  let facadeReads = 0, activeTab = 0, loading = false;
   f.globals.bg.UserStorage = {getItem: key => key === 'PreviewEnabled' ? String(storedEnabled) : String(storedPosition)};
   if (useStorageFacade) f.globals.bg.app.previewStorage = {
     GetPreviewEnabled: () => { facadeReads++; return storedEnabled; },
@@ -666,21 +767,46 @@ function previewFixture(useStorageFacade) {
     FPreviewWindow: {FView: f.native(window)}, FPreviewPosition: 0, FPreviewVisible: false,
   };
   f.model.FPreviewManager = manager;
+  const panels = [0, 1].map(i => f.dom(root, 'PreviewForm;pnl-' + i));
+  const ports = [{}, {}];
+  const previewForm = manager.FPreviewForm;
+  previewForm.FView.getActiveTab = () => f.native(panels[activeTab]);
+  previewForm.FTabIdToPort = Object.fromEntries(panels.map((panel, i) => [panel.id, ports[i]]));
+  previewForm.FCurrentPreviewPort = ports[0];
   const tabs = [0, 1].map(i => {
     const suffix = i ? '-' + i : '';
     const button = f.dom(root, 'PreviewForm;p.h;t.br;tb' + suffix, {text: 'Output ' + i,
-      click: () => { selectedTab = i; tabs.forEach((tab, j) => { f.native(tab).active = i === j; }); }});
+      click: () => {
+        activeTab = i;
+        tabs.forEach((tab, j) => { f.native(tab).active = i === j; });
+        const bind = () => { previewForm.FCurrentPreviewPort = ports[i]; };
+        const mount = () => { dataset.remove(); panels[i].appendChild(dataset); };
+        const finish = () => { selectedTab = i; loading = false; };
+        if (delayedTab) {
+          loading = true;
+          setTimeout(bind, delayedTab === 'port' ? 200 : 20);
+          setTimeout(mount, 70);
+          setTimeout(finish, 140);
+        } else {
+          bind();
+          mount();
+          finish();
+        }
+      }});
+    f.native(button).card = f.native(panels[i]);
+    f.native(button).card.getId = () => panels[i].id;
     f.native(button).active = i === 0;
     return button;
   });
-  const dataset = f.dom(root, 'DataSetForm');
+  const dataset = f.dom(panels[0], 'DataSetForm');
   const grid = f.dom(dataset, 'DataSetForm;grdDataTable');
   const form = f.dom(dataset, 'grdDataForm');
   const attr = {data: {Name: 'Column', DisplayValue: 'Value'}};
   f.hide(form);
   const selectedRecord = {};
   Object.assign(f.native(grid), {
-    getStore: () => ({indexOf: () => 6, getTotalCount: () => 999999 - selectedTab}),
+    getStore: () => ({indexOf: () => 6, getTotalCount: () => totalRows - selectedTab,
+      isLoading: () => loading && dataset.parentElement === panels[activeTab]}),
     getSelection: () => [selectedRecord],
   });
   f.native(form).getStore = () => ({getRange: () => [attr]});
@@ -721,8 +847,35 @@ function previewFixture(useStorageFacade) {
   const select = f.diagram.SelectItems;
   f.diagram.SelectItems = nodes => { select(nodes); refresh(nodes[0]); };
   close();
-  return {...f, facadeReads: () => facadeReads};
+  return {...f, previewForm, ports, facadeReads: () => facadeReads};
 }
+
+test('SCNC-232 waits for the selected preview port, mounted data and settled store', async () => {
+  for (const delayedTab of ['port', 'store']) {
+    const f = previewFixture(false, {delayedTab, totalRows: 2});
+    const opened = await f.call('preview', 'open', {node_id: 'own'});
+    assert.equal(opened.output.total_rows, 2);
+    const tab = await f.call('preview', 'select_tab', {tab_index: 1});
+    assert.equal(tab.status, 'SUCCEEDED');
+    assert.equal(tab.output.tabs[1].active, true);
+    assert.equal(tab.output.total_rows, 1);
+    assert.equal(f.previewForm.FCurrentPreviewPort, f.ports[1]);
+  }
+});
+
+test('SCNC-236 passes the full row count through receipt validation', async () => {
+  const f = previewFixture(false, {totalRows: 1000001});
+  const runtime = createActionRuntime({
+    ...f.workspaceContext,
+    pinned: {actions: new Map(), selectors: new Map()},
+    execute: code => runInNewContext(code)(f.page),
+  });
+  const result = await runtime.runStudioOp(findStudioOp('dock_canvas_runtime_preview'), {
+    operation_id: 'preview-rows', document_id: 'doc-1', workflow_id: 'wf-1', mode: 'open', node_id: 'own',
+  });
+  assert.equal(result.status, 'SUCCEEDED');
+  assert.equal(result.output.total_rows, 1000001);
+});
 
 test('SCNC-228–236, 238 reads preview tabs, grid and form, placement, persisted settings and Escape focus', async () => {
   for (const facade of [true, false]) {
