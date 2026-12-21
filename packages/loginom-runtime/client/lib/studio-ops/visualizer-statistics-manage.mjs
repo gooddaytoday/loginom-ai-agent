@@ -295,17 +295,17 @@ async function runStatisticsManage(page, task, runtime, poll, evaluate, surface,
     if (action.startsWith('report_')) {
       const cancelled = Symbol('cancelled report change');
       let beforeReport;
-      let createGroupPoint;
+      let openDialogPoint;
       const mouseReport = async (point, options) => {
-        if (createGroupPoint && point === createGroupPoint) {
+        if (openDialogPoint && point === openDialogPoint) {
           draftPending = true;
-          createGroupPoint = null;
+          openDialogPoint = null;
         }
         await mouse(point, options);
       };
       const clickReport = async (step, arg, options) => {
         const point = await wait(step, arg);
-        if (q.decision === 'cancel' && action === 'report_delete' && step === 'report_command' && arg === 'btnDelete') {
+        if (action === 'report_delete' && step === 'report_command' && arg === 'btnDelete') {
           draftPending = true;
         }
         await mouse(point, options);
@@ -318,8 +318,11 @@ async function runStatisticsManage(page, task, runtime, poll, evaluate, surface,
           throw cancelled;
         }
         const value = await wait(step, arg);
-        if (action === 'report_add' && q.decision === 'cancel' && step === 'report_add_item') {
-          createGroupPoint = arg?.name === 'Создать группу...' && value?.point ? value.point : null;
+        if (action === 'report_add' && step === 'report_add_item') {
+          openDialogPoint = arg?.name === 'Создать группу...' ? value.point : null;
+        }
+        if (action === 'report_reload' && step === 'report_command' && arg === 'btnReloadViewData') {
+          openDialogPoint = value.disabled ? null : value;
         }
         if (step === 'report_inventory' && !value.refusal && ['report_delete', 'report_reload'].includes(action)) {
           beforeReport = await local('report_state');
@@ -331,7 +334,9 @@ async function runStatisticsManage(page, task, runtime, poll, evaluate, surface,
             !after.rows.some(row => row.id === prior.id && row.status === prior.status))) {
             throw Error('Report deletion changed neighbors');
           }
+          draftPending = false;
         }
+        if (step === 'report_reloaded' || step === 'report_add_result' && !value.conflict) draftPending = false;
         return value;
       };
       const mutateReport = async (step, arg) => {
@@ -358,7 +363,10 @@ async function runStatisticsManage(page, task, runtime, poll, evaluate, surface,
       };
       const ui = {read, wait: waitReport, mouse: mouseReport, click: clickReport, mutate: mutateReport, source, graph,
         openViews: action === 'report_delete' ? reopenReportSource : openViews, boundListing,
-        markEffect, effect: () => changed, clearEffect: () => { changed = false; }};
+        markEffect, effect: () => changed, clearEffect: () => {
+          changed = false;
+          draftPending = false;
+        }};
       try {
         if (action === 'report_open' || action === 'report_configure') {
           return await finish(await runReportView(page, task, ui, view, report, configure, poll));
@@ -416,7 +424,7 @@ async function runStatisticsManage(page, task, runtime, poll, evaluate, surface,
       return await finish({view_guids: ids, clipboard});
     }
     const deletePoint = await wait('button_point', nativeAll ? 'btnDeleteAll' : 'btnDelete');
-    if (!apply) draftPending = true;
+    draftPending = true;
     await mouse(deletePoint);
     const decision = {apply, all: nativeAll};
     if (apply) await mutate('report_statistics_confirm', decision);

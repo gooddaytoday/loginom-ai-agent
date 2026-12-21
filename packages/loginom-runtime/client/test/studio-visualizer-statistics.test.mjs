@@ -1063,14 +1063,41 @@ for (const [action, button, prompt] of [
     assert.equal(result.effect_possible, true);
     assert.equal(result.cleanup_complete, false);
   });
+
+  test(`reports uncertain ${action} when the opening click loses its acknowledgement`, async () => {
+    const fixture = statisticsFixture();
+    const {ui, add, dom, views} = fixture;
+    const tid = 'MF;TF-1;ViewsForm;' + button;
+    const card = views.FViewDescList[viewGuid].ViewerCard;
+    Object.assign(card, {FId: viewGuid, FDisplayName: 'Statistics'});
+    dom(card.FView).classList.add('bg-visualizers-card-selected');
+    views.FLinksList = [];
+    add(dom(views.FView), tid, {}, () => {
+      ui.addElement(ui.document.body, 'div', {tid: 'msgbox', className: 'x-window x-message-box-question', text: prompt});
+      throw Error('Click acknowledgement lost');
+    });
+    const result = await fixture.manage({action, view_guid: action === 'card_delete' ? viewGuid : undefined,
+      decision: 'apply', return_to_scenario: false});
+    assert.equal(fixture.gestures.at(-1), tid);
+    assert.equal(ui.document.querySelectorAll('[data-tid="msgbox"]').length, 1);
+    assert.match(result.error?.message, /stage=button_point\)/);
+    assert.equal(result.status, 'AMBIGUOUS');
+    assert.equal(result.error.code, 'STATISTICS_MANAGE_UNCONFIRMED');
+    assert.equal(result.effect_possible, true);
+    assert.equal(result.cleanup_complete, false);
+  });
 }
 
-test('reports the verified outcome of cancelling a Statistics report group', async t => {
-  for (const [label, expectedStatus, failedStage] of [
+test('reports the verified outcome of creating or cancelling a Statistics report group', async t => {
+  for (const [label, expectedStatus, failedStage, decision = 'cancel', conflict = false] of [
     ['dialog opens without a usable input', 'AMBIGUOUS', 'report_group_prompt'],
     ['dialog stays open', 'AMBIGUOUS', 'report_statistics_delta'],
     ['dialog closes on Cancel', 'SUCCEEDED'],
     ['create group command is unavailable', 'NOT_APPLIED', 'report_add_item'],
+    ['apply opens a dialog without a usable input', 'AMBIGUOUS', 'report_group_prompt', 'apply'],
+    ['apply opens a dialog without a confirmation button', 'AMBIGUOUS', 'message_ok', 'apply'],
+    ['apply has no create group command', 'NOT_APPLIED', 'report_add_item', 'apply'],
+    ['apply closes a duplicate group warning', 'NOT_APPLIED', null, 'apply', true],
   ]) {
     await t.test(label, async () => {
       const fixture = statisticsFixture();
@@ -1102,6 +1129,12 @@ test('reports the verified outcome of cancelling a Statistics report group', asy
             add(dialog, 'msgbox;tlb;cancel', {}, () => {
               if (!failedStage) dialog.remove();
             });
+            if (conflict) add(dialog, 'msgbox;tlb;ok', {}, () => {
+              dialog.remove();
+              dialog = ui.addElement(ui.document.body, 'div', {tid: 'msgbox',
+                className: 'x-window x-message-box', text: 'Группа с именем "NewGroup" уже существует'});
+              add(dialog, 'msgbox;tlb;ok', {}, () => dialog.remove());
+            });
           }));
         }
         addReports.menu = {el: {dom: menu}, items: {items}};
@@ -1109,20 +1142,24 @@ test('reports the verified outcome of cancelling a Statistics report group', asy
       let draft;
       page.keyboard = {async press() {}, async insertText(text) { draft = text; }};
       const result = await fixture.manage({
-        action: 'report_add', create_group: true, group_path: ['Temporary'], decision: 'cancel', return_to_scenario: false,
+        action: 'report_add', create_group: true, group_path: ['NewGroup'], decision, return_to_scenario: false,
       });
-      const clickedCreate = expectedStatus !== 'NOT_APPLIED';
-      const clickedCancel = clickedCreate && failedStage !== 'report_group_prompt';
+      const clickedCreate = failedStage !== 'report_add_item';
+      const edited = clickedCreate && failedStage !== 'report_group_prompt';
+      const clickedCancel = edited && decision === 'cancel';
       assert.equal(fixture.gestures.includes('MF;mn;createGroup'), clickedCreate);
       assert.equal(fixture.gestures.includes('msgbox;tlb;cancel'), clickedCancel);
+      assert.equal(fixture.gestures.filter(tid => tid === 'msgbox;tlb;ok').length, conflict ? 2 : 0);
       assert.equal(Boolean(dialog && ui.document.body.contains(dialog)), expectedStatus === 'AMBIGUOUS');
-      assert.equal(draft, clickedCancel ? 'Temporary' : undefined, JSON.stringify(result.error));
+      assert.equal(draft, edited ? 'NewGroup' : undefined, JSON.stringify(result.error));
       if (failedStage) assert.match(result.error?.message, new RegExp('stage=' + failedStage + '\\)'));
       assert.equal(result.status, expectedStatus, JSON.stringify(result.error));
       assert.equal(result.effect_possible, expectedStatus === 'AMBIGUOUS');
       assert.equal(result.cleanup_complete, expectedStatus !== 'AMBIGUOUS');
       if (expectedStatus === 'AMBIGUOUS') assert.equal(result.error.code, 'STATISTICS_MANAGE_UNCONFIRMED');
-      if (expectedStatus === 'NOT_APPLIED') assert.equal(result.error.code, 'VISUALIZER_PREFLIGHT');
+      if (expectedStatus === 'NOT_APPLIED') {
+        assert.equal(result.error.code, conflict ? 'CHART_REPORT_GROUP_CONFLICT' : 'VISUALIZER_PREFLIGHT');
+      }
       if (expectedStatus === 'SUCCEEDED') assert.equal(result.output.details.outcome, 'cancelled');
     });
   }
@@ -1357,6 +1394,7 @@ test('Statistics forwards the shared Reports root fallback and implicit menu cho
 });
 
 function reportsFixture({
+  deleteCommandMissing = false, deleteConfirmationMissing = false, reloadDisabled,
   loseSource = false, wrongReport = false, sourceUpdated = true, readOnly = false, deleteOnCancel = false,
 } = {}) {
   const fixture = statisticsFixture();
@@ -1466,18 +1504,21 @@ function reportsFixture({
       add(dom(cmp), tid + ';btnEnter', {}, () => showView(FData));
       add(dom(cmp), tid + ';dspViewerDisplayName', {}, options => {
         if (options?.button !== 'right') return;
-        const toSource = add(document.body, 'MF;mn;mn.i', {text: 'Перейти к исходному визуализатору'}, () => {
+        const hide = () => {
           dom(toSource).remove();
-          dom(entry).remove();
+          if (entry) dom(entry).remove();
+          if (reload) dom(reload).remove();
+        };
+        const toSource = add(document.body, 'MF;mn;mn.i', {text: 'Перейти к исходному визуализатору'}, () => {
+          hide();
           dom(back).click();
           dom(graph).children.find(el => el.getAttribute('data-tid')?.endsWith(';Visualizers')).click();
         });
-        const entry = add(document.body, 'MF;mn;btnDelete', {}, () => {
-          dom(toSource).remove();
-          dom(entry).remove();
+        const entry = deleteCommandMissing ? null : add(document.body, 'MF;mn;btnDelete', {}, () => {
+          hide();
           const dialog = ui.addElement(document.body, 'div', {tid: 'msgbox', className: 'x-window x-message-box-question',
             text: 'Вы действительно хотите удалить выделенное?'});
-          add(dialog, 'msgbox;tlb;yes', {}, () => {
+          if (!deleteConfirmationMissing) add(dialog, 'msgbox;tlb;yes', {}, () => {
             placements.delete(id);
             views.FLinksList = links();
             if (loseSource) delete views.FViewDescList[viewGuid];
@@ -1492,6 +1533,13 @@ function reportsFixture({
             }
           });
         });
+        const reload = reloadDisabled === undefined ? null
+          : add(document.body, 'MF;mn;btnReloadViewData', {disabled: reloadDisabled}, () => {
+            hide();
+            ui.addElement(document.body, 'div', {tid: 'msgbox', className: 'x-window x-message-box-question',
+              text: 'Перевыполнение расчетов может занять продолжительное время. Продолжить?'});
+          });
+        form.FViewersContextMenu = {hide};
       });
     }
   };
@@ -1517,6 +1565,23 @@ test('deletes only the report placement and verifies that the Statistics source 
   assert.deepEqual([...fixture.placements.keys()], ['neighbor']);
 });
 
+test('distinguishes an open report deletion dialog from an unavailable delete command', async t => {
+  for (const deleteCommandMissing of [false, true]) {
+    await t.test(deleteCommandMissing ? 'command missing' : 'confirmation missing', async () => {
+      const fixture = reportsFixture({deleteCommandMissing, deleteConfirmationMissing: true});
+      const result = await fixture.manage({action: 'report_delete', decision: 'apply', return_to_scenario: false});
+      assert.equal(fixture.gestures.includes('MF;mn;btnDelete'), !deleteCommandMissing);
+      assert.equal(fixture.ui.document.querySelectorAll('[data-tid="msgbox"]').length, Number(!deleteCommandMissing));
+      assert.deepEqual([...fixture.placements.keys()], ['placement', 'neighbor']);
+      assert.match(result.error?.message, deleteCommandMissing ? /stage=report_command\)/ : /stage=delete_yes\)/);
+      assert.equal(result.status, deleteCommandMissing ? 'NOT_APPLIED' : 'AMBIGUOUS');
+      assert.equal(result.error.code, deleteCommandMissing ? 'VISUALIZER_PREFLIGHT' : 'STATISTICS_MANAGE_UNCONFIRMED');
+      assert.equal(result.effect_possible, !deleteCommandMissing);
+      assert.equal(result.cleanup_complete, deleteCommandMissing);
+    });
+  }
+});
+
 test('cancels report deletion without changing either placement or the source', async () => {
   const fixture = reportsFixture();
   const result = await fixture.manage({action: 'report_delete', decision: 'cancel'});
@@ -1526,6 +1591,23 @@ test('cancels report deletion without changing either placement or the source', 
   assert.equal(result.cleanup_complete, true);
   assert.deepEqual([...fixture.placements.keys()], ['placement', 'neighbor']);
   assert.equal(fixture.views.FViewDescList[viewGuid].ViewerCard, fixture.sourceCard);
+});
+
+test('distinguishes an open report reload dialog from a disabled reload command', async t => {
+  for (const reloadDisabled of [false, true]) {
+    await t.test(reloadDisabled ? 'command disabled' : 'confirmation missing', async () => {
+      const fixture = reportsFixture({reloadDisabled});
+      const result = await fixture.manage({action: 'report_reload', accept_source_reload: true, return_to_scenario: false});
+      assert.equal(fixture.gestures.includes('MF;mn;btnReloadViewData'), !reloadDisabled);
+      assert.equal(fixture.ui.document.querySelectorAll('[data-tid="msgbox"]').length, Number(!reloadDisabled));
+      assert.deepEqual([...fixture.placements.keys()], ['placement', 'neighbor']);
+      assert.match(result.error?.message, reloadDisabled ? /stage=report_has_card\)/ : /stage=reload_yes\)/);
+      assert.equal(result.status, reloadDisabled ? 'NOT_APPLIED' : 'AMBIGUOUS');
+      assert.equal(result.error.code, reloadDisabled ? 'VISUALIZER_PREFLIGHT' : 'STATISTICS_MANAGE_UNCONFIRMED');
+      assert.equal(result.effect_possible, !reloadDisabled);
+      assert.equal(result.cleanup_complete, reloadDisabled);
+    });
+  }
 });
 
 test('reports uncertain report deletion cancellation when the placement disappears', async () => {
