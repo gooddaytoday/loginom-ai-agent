@@ -134,6 +134,16 @@ async function submodel(ui, p, api, ports, cycle) {
 
 async function runPorts(ui, p, api) {
   const entry = ui.node(p.node_id);
+  if (p.mode === 'inspect_ports') {
+    const status = await entry.data.Status;
+    const locked = await entry.data.Locked;
+    const statuses = bg.TBGModelNodeStatus;
+    const activeStatus = statuses?.mnsActive ?? 4;
+    // Opening Setup can deactivate the submodel even if the wizard is later cancelled.
+    if (!Number.isInteger(status) || status === activeStatus || status === statuses?.mnsVendorMalfunction || locked === true) {
+      return api.refuse('CANVAS_RUNTIME_ACTIVE_NODE_READ_BLOCKED');
+    }
+  }
   const scope = {node_id: p.node_id};
   const restore = ui.selectionCheckpoint();
   const open = () => ui.openWizard(entry, name => name === 'GenericModelComponentWizard');

@@ -88,7 +88,6 @@ async function activation(ui, p, api, localVendors) {
   if (teaching) {
     const date = Date.now();
     const deadline = Math.min(api.deadline, date + (p.wait_ms ?? 60_000));
-    const previous = await nodeState(node);
     const old = new Set(api.readProgress()?.rows.map(row => String(row.data.id)) ?? []);
     ui.click(command, {menu});
     let ran = false;
@@ -103,11 +102,15 @@ async function activation(ui, p, api, localVendors) {
       ran ||= node.FRunning === true;
       if (node.FRunning || !ui.idle()) return null;
       const current = await nodeState(node);
-      const process = api.readProgress()?.rows.find(row => !old.has(String(row.data.id)) && row.data.ModelNode
-        && (row.data.ModelNode === node.data || bg.ObjectEqualsCached?.(row.data.ModelNode, node.data) === true)
-        && [3, 4, 5].includes(row.data.Status));
-      if (!process && !ran && JSON.stringify(current) === JSON.stringify(previous)) return null;
-      let error = process?.data.ErrorMessage;
+      const processes = api.readProgress()?.rows.filter(row => !old.has(String(row.data.id)) && row.data.ModelNode
+        && (row.data.ModelNode === node.data || bg.ObjectEqualsCached?.(row.data.ModelNode, node.data) === true)) ?? [];
+      const process = processes.find(row => [3, 4, 5].includes(row.data.Status));
+      const panel = ui.main.FConsolePanel;
+      const panelOpen = ui.visible(panel?.el?.dom) && !panel?.collapsed;
+      // Retraining may deactivate the node before the actual run starts.
+      if (!process && (panelOpen || processes.length || !ran || node.FRunning !== false
+        || ![3, 4].includes(current.status))) return null;
+      let error = process?.data.ErrorDetails || process?.data.ErrorMessage;
       if (!error && current.status === 3 && typeof node.data.GetLastActivateExceptionInfo === 'function'
         && typeof globalThis.Out === 'function') {
         const info = new Out();

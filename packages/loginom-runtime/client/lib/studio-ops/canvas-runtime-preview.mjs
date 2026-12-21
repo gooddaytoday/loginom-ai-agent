@@ -5,6 +5,7 @@ const modes = ['inspect', 'open', 'select_tab', 'set_view_mode', 'set_layout', '
 const position = canvasEnum('window', 'maximized', 'docked_bottom');
 const nullable = schema => ({oneOf: [schema, {const: null}]});
 const limit = canvasInt(0, 1000000);
+const rowsLimit = canvasInt(0, Number.MAX_SAFE_INTEGER);
 
 export const canvasRuntimePreviewOp = canvasRuntimeOp('preview', modes, {
   node_id: nullable(STUDIO_ID_SCHEMA), port_index: limit, port_kind: canvasEnum('table', 'variables', 'tree'),
@@ -29,7 +30,7 @@ export const canvasRuntimePreviewOp = canvasRuntimeOp('preview', modes, {
     visible: canvasBool, position, position_code: canvasEnum(0, 1, 2), stored_enabled: canvasBool, stored_position: canvasEnum(0, 1, 2),
     active_node_id: nullable(STUDIO_ID_SCHEMA), status_message: canvasText, tabs: {type: 'array', items: studioObjectSchema({index: limit, title: canvasText, active: canvasBool})},
     window_controls: studioObjectSchema({has_dock_bottom: canvasBool, has_dock_right: {const: false}, maximized: canvasBool, can_close: canvasBool}), view_mode: nullable(canvasEnum('table', 'form')),
-    column_count: nullable(limit), total_rows: nullable(canvasInt(0, Number.MAX_SAFE_INTEGER)), selected_row_index: nullable(limit),
+    column_count: nullable(limit), total_rows: nullable(rowsLimit), selected_row_index: nullable(rowsLimit),
     form_fields: {type: 'array', items: studioObjectSchema({name: {type: 'string'}, value: {type: 'string'}})}, focused_inside: canvasBool,
   },
   helpers: [previewStorage],

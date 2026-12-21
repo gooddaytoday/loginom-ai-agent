@@ -200,9 +200,18 @@ function processFixture() {
     const dialog = f.dialog('Ошибка', {ok() {}});
     f.dom(dialog, 'msgbox;cnt;cnt;MessagesView', {text: 'authorization: Bearer fake-value\nошибка /tmp/fixture.txt'});
   });
-  const unpin = f.dom(panel, 'ConsoleForm;btnUnpin', {click() { f.hide(unpin); f.show(pin); }});
-  const pin = f.dom(panel, 'ConsoleForm;btnPin', {click() { f.show(unpin); f.hide(pin); }});
-  f.hide(unpin);
+  let pinGestures = 0;
+  const btnUnpin = f.dom(panel, 'ConsoleForm;btnUnpin', {click() {
+    pinGestures++;
+    f.hide(btnUnpin);
+    f.show(btnPin);
+  }});
+  const btnPin = f.dom(panel, 'ConsoleForm;btnPin', {click() {
+    pinGestures++;
+    f.show(btnUnpin);
+    f.hide(btnPin);
+  }});
+  f.hide(btnPin);
   f.dom(panel, 'ConsoleForm;btnClose', {click: () => f.hide(panel)});
   f.dom(f.document.body, 'MF;MainForm;btnProgress', {click: () => f.show(panel)});
   function group(proxy = f.node.data) {
@@ -211,7 +220,7 @@ function processFixture() {
     f.node.FRunning = true;
     return parent;
   }
-  return {...f, actions, process, group, menu, cancel};
+  return {...f, actions, process, group, menu, cancel, btnUnpin, pinGestures: () => pinGestures};
 }
 
 test('SCNC-222 refuses foreign, unloaded and unexpected root/child IDs before opening a menu', async () => {
@@ -248,15 +257,32 @@ test('SCNC-222 declines an empty panel without a menu and distinguishes No and Y
   }
 });
 
+test('SCNC-215 uses Studio ConsoleForm pin state and skips redundant pin gestures', async () => {
+  const f = processFixture();
+  for (const [action, pinned, gestures] of [
+    ['inspect', false, 0], ['pin', true, 1], ['inspect', true, 1], ['pin', true, 1],
+    ['unpin', false, 2], ['unpin', false, 2],
+  ]) {
+    const result = await f.call('processes', 'panel', {action});
+    assert.equal(result.status, 'SUCCEEDED', action);
+    assert.equal(result.output.pinned, pinned, action);
+    assert.equal(f.pinGestures(), gestures, action);
+  }
+  f.native(f.btnUnpin).disabled = true;
+  const disabled = await f.call('processes', 'panel', {action: 'pin'});
+  assert.equal(disabled.status, 'NOT_APPLIED');
+  assert.equal(disabled.effect_possible, false);
+  assert.equal(f.pinGestures(), 2);
+});
+
 test('SCNC-215–227 observes process history, menus, groups, timestamps and redacted diagnostics', async () => {
   const f = processFixture();
   const row = f.process('9', {HasParentProcess: false, loaded: true, CanDeleteProcess: true, Status: 5});
   f.process('9.1', {ModelNode: f.node.data, Status: 5, FinishTime: '1899-12-30T00:00:00Z'}, row);
-  for (const [action, expected] of [['inspect', true], ['pin', true], ['unpin', true], ['close', false], ['open', true]]) {
+  for (const [action, expected] of [['inspect', true], ['close', false], ['open', true]]) {
     const result = await f.call('processes', 'panel', {action});
     assert.equal(result.status, 'SUCCEEDED', action);
     assert.equal(result.output.open, expected);
-    if (action === 'pin' || action === 'unpin') assert.equal(result.output.pinned, action === 'pin');
   }
   for (const expanded of [false, true]) {
     const toggle = await f.call('processes', 'toggle_group', {process_id: '9', expanded});
@@ -558,8 +584,7 @@ test('SCNC-164 confirms a base on another workflow and rejects the wrong destina
   }
 });
 
-function batchFixture(withError) {
-  const f = fixture();
+function batchFixture(withError, {f = fixture(), onTeach} = {}) {
   Object.assign(f.globals.bg, {
     TBGProcessingModes: {pmExecute: 1, pmTeach: 2, pmAll: 3},
     TBGProcessingOverrideMode: {omDefault: 0, omAlwaysExecute: 1, omAlwaysTeach: 2},
@@ -588,7 +613,8 @@ function batchFixture(withError) {
   }});
   f.dom(menu, 'mn;mniTeachNode', {click() {
     f.hide(menu);
-    if (withError) f.dialog('Ошибка обучения: password=fixture-value /tmp/fixture.txt', {ok() {}});
+    if (onTeach) onTeach(f);
+    else if (withError) f.dialog('Ошибка обучения: password=fixture-value /tmp/fixture.txt', {ok() {}});
     else {
       f.node.FRunning = true;
       setTimeout(() => {
@@ -628,8 +654,60 @@ test('SCNC-207–212 reads native batch bits, restores Cancel, applies independe
   assert.doesNotMatch(failed.output.error_message, /fixture-value|fixture\.txt/);
 });
 
+test('teach_node waits past deactivation for a new terminal process and reads ErrorDetails', async () => {
+  let start, finish;
+  const f = batchFixture(false, {f: processFixture(), onTeach(f) {
+    f.node.data.Status = 2;
+    start = setTimeout(() => {
+      f.node.FRunning = true;
+      const process = f.process('3', {Status: 1, ModelNode: f.node.data});
+      finish = setTimeout(() => {
+        f.node.FRunning = false;
+        f.node.data.Status = 3;
+        Object.assign(process.data, {Status: 5, ErrorDetails: 'Ошибка процесса обучения'});
+      }, 110);
+    }, 75);
+  }});
+  f.node.data.Status = 4;
+  f.process('1', {Status: 3, ModelNode: f.node.data});
+  f.process('2', {Status: 3, ModelNode: {}});
+  try {
+    const result = await f.call('activation', 'teach_node', {node_id: 'own', wait_ms: 500});
+    assert.equal(result.status, 'SUCCEEDED');
+    assert.equal(result.output.process_status, 5);
+    assert.equal(result.output.node.status, 3);
+    assert.equal(result.output.error_message, 'Ошибка процесса обучения');
+  } finally {
+    clearTimeout(start);
+    clearTimeout(finish);
+  }
+});
+
+test('teach_node times out when a deactivated node never reaches a terminal state', async () => {
+  for (const runs of [false, true]) {
+    let finish;
+    const f = batchFixture(false, {onTeach(f) {
+      f.node.data.Status = 2;
+      if (runs) {
+        f.node.FRunning = true;
+        finish = setTimeout(() => { f.node.FRunning = false; }, 25);
+      }
+    }});
+    f.node.data.Status = 4;
+    try {
+      const result = await f.call('activation', 'teach_node', {node_id: 'own', wait_ms: 180});
+      assert.equal(result.status, 'AMBIGUOUS', runs ? 'run ended at status 2' : 'run never started');
+      assert.equal(result.effect_possible, true);
+      assert.equal(result.cleanup_complete, false);
+    } finally {
+      clearTimeout(finish);
+    }
+  }
+});
+
 function portsFixture(readOnly = false) {
   const f = fixture(readOnly);
+  f.node.data.Status = 1;
   f.globals.bg.ext = {fakegrouping: {IsFakeRecord: record => record.fake === true}};
   const row = (Name, SocketType, IsDerived = false, Optional = false) => ({
     Name, SocketType, IsDerived, Optional, Caption: 'Таблица', DisplayName: Name,
@@ -644,7 +722,7 @@ function portsFixture(readOnly = false) {
   f.node.FPorts = [{FCollection: [external.FSourcePort]}];
   f.diagram.FLinks.FCollection.push(external);
   let entries = 0;
-  wizardFixture(f, (root) => {
+  const setup = wizardFixture(f, (root) => {
     const page = new (class GenericModelComponentWizard {})();
     const gridHost = f.dom(root, 'GenericModelComponentWizard;grdModelPorts');
     const active = persisted.map(data => ({data: {...data}}));
@@ -703,8 +781,26 @@ function portsFixture(readOnly = false) {
       close();
     }};
   });
-  return {...f, persisted, entries: () => entries};
+  return {...f, setup, persisted, entries: () => entries};
 }
+
+test('inspect_ports refuses unsafe native submodel states before opening Setup', async () => {
+  for (const [status, locked] of [[4, false], [1, true], [9, false], [undefined, false]]) {
+    const f = portsFixture(true);
+    f.node.data.Status = Promise.resolve(status);
+    f.node.data.Locked = Promise.resolve(locked);
+    f.globals.bg.TBGModelNodeStatus = {mnsVendorMalfunction: 9};
+    let opens = 0;
+    const open = f.setup.click;
+    f.setup.click = () => { opens++; open(); };
+    const result = await f.call('submodel', 'inspect_ports', {node_id: 'own'});
+    assert.equal(result.status, 'NOT_APPLIED');
+    assert.equal(result.output.reason, 'CANVAS_RUNTIME_ACTIVE_NODE_READ_BLOCKED');
+    assert.equal(result.effect_possible, false);
+    assert.equal(result.cleanup_complete, true);
+    assert.equal(opens, 0);
+  }
+});
 
 test('SCNC-154, 157, 171 reads read-only ports, protects inherited rows and permits only optional table inputs', async () => {
   const ro = portsFixture(true);
@@ -745,7 +841,7 @@ test('SCNC-148–153 applies and cancels reorder, deletion and insertion with na
   }
 });
 
-function previewFixture(useStorageFacade, {delayedTab = null, totalRows = 999999} = {}) {
+function previewFixture(useStorageFacade, {delayedTab = null, totalRows = 999999, selectedRowIndex = 6} = {}) {
   const f = fixture(true);
   let storedEnabled = false, storedPosition = 0, selectedTab = 0;
   let facadeReads = 0, activeTab = 0, loading = false;
@@ -805,7 +901,7 @@ function previewFixture(useStorageFacade, {delayedTab = null, totalRows = 999999
   f.hide(form);
   const selectedRecord = {};
   Object.assign(f.native(grid), {
-    getStore: () => ({indexOf: () => 6, getTotalCount: () => totalRows - selectedTab,
+    getStore: () => ({indexOf: () => selectedRowIndex, getTotalCount: () => totalRows - selectedTab,
       isLoading: () => loading && dataset.parentElement === panels[activeTab]}),
     getSelection: () => [selectedRecord],
   });
@@ -863,8 +959,8 @@ test('SCNC-232 waits for the selected preview port, mounted data and settled sto
   }
 });
 
-test('SCNC-236 passes the full row count through receipt validation', async () => {
-  const f = previewFixture(false, {totalRows: 1000001});
+test('SCNC-236 validates Quick Preview receipts with a selected row index above one million', async () => {
+  const f = previewFixture(false, {totalRows: 2_000_000, selectedRowIndex: 1_000_001});
   const runtime = createActionRuntime({
     ...f.workspaceContext,
     pinned: {actions: new Map(), selectors: new Map()},
@@ -874,7 +970,8 @@ test('SCNC-236 passes the full row count through receipt validation', async () =
     operation_id: 'preview-rows', document_id: 'doc-1', workflow_id: 'wf-1', mode: 'open', node_id: 'own',
   });
   assert.equal(result.status, 'SUCCEEDED');
-  assert.equal(result.output.total_rows, 1000001);
+  assert.equal(result.output.total_rows, 2_000_000);
+  assert.equal(result.output.selected_row_index, 1_000_001);
 });
 
 test('SCNC-228–236, 238 reads preview tabs, grid and form, placement, persisted settings and Escape focus', async () => {

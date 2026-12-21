@@ -79,7 +79,7 @@ async function processes(ui, p, api, plan, rowModes) {
   const panelDom = () => panel()?.el?.dom;
   const current = () => ({
     open: ui.visible(panelDom()) && !panel()?.collapsed,
-    pinned: Boolean(ui.tid('ConsoleForm;btnUnpin', panelDom())),
+    pinned: Boolean(ui.tid('ConsoleForm;btnPin', panelDom())) && !ui.tid('ConsoleForm;btnUnpin', panelDom()),
   });
   const syncWindow = () => {
     const root = panelDom();
@@ -99,14 +99,25 @@ async function processes(ui, p, api, plan, rowModes) {
     const state = current();
     if (p.action === 'inspect') return state;
     if (p.action === 'open') await ensureOpen();
-    if (p.action === 'close' && state.open) {
+    const close = async () => {
       ui.click(ui.tid('ConsoleForm;btnClose', panelDom()));
       await ui.poll(() => !current().open && ui.idle());
-    }
+    };
+    if (p.action === 'close' && state.open) await close();
     if (p.action === 'pin' || p.action === 'unpin') {
       await ensureOpen();
       const pinned = p.action === 'pin';
-      if (current().pinned !== pinned) ui.click(ui.tid('ConsoleForm;' + (pinned ? 'btnPin' : 'btnUnpin'), panelDom()));
+      if (current().pinned !== pinned) {
+        const button = ui.tid('ConsoleForm;' + (pinned ? 'btnUnpin' : 'btnPin'), panelDom());
+        if (!ui.usable(button)) {
+          if (!state.open) {
+            await close();
+            ui.restored();
+          }
+          return api.refuse('PROCESS_COMMAND_UNAVAILABLE');
+        }
+        ui.click(button);
+      }
       await ui.poll(() => { syncWindow(); return current().open && current().pinned === pinned && ui.idle(); });
     }
     return current();
