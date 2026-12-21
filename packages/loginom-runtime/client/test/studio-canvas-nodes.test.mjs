@@ -1443,33 +1443,67 @@ test('SCNC-21 expands a collapsed branch whose children are already cached', asy
 });
 
 
-for (const mode of ['tagged', 'previously redrawn', 'stale drawing', 'redrawn during cancel', 'stale during cancel', 'unbound', 'foreign hit', 'duplicate cell']) {
+const diagramLayerHits = ['old SVG group', 'diagram SVG', 'canvas container', 'link path'];
+const blockedHits = ['HTML overlay', 'outside canvas', 'clipped by canvas', 'clipped by viewport'];
+for (const mode of [
+  'tagged', 'previously redrawn', 'stale drawing', 'redrawn during cancel', 'stale during cancel',
+  'unbound', 'foreign hit', 'duplicate cell', ...diagramLayerHits, ...blockedHits,
+]) {
   test('SCNC-54 cancels only the exact port label dialog for a ' + mode + ' port', async () => {
-    const {run, a, b, graph, canvas, document, addElement, page, handlers, base, links, prepReceipt, clicks} = graphFixture();
-    const native = links[0].FSourcePort;
-    links.pop();
+    const {run, a, b, graph, canvas, document, globals, addElement, page, handlers, base, links, prepReceipt, clicks} = graphFixture();
+    const {FSourcePort:native, FTargetPort:peer} = links[0];
     Object.assign(native, {FType:1, FSubType:1, FCell:{parent:a.FCell}, data:{}, FDisplayName:'Выход'});
+    Object.assign(peer, {FCell:{parent:b.FCell}, FDisplayName:'Вход'});
     a.FPorts = [{FCollection:[native]}];
     const tid = base + ';Graph;a';
     const owner = addElement(canvas, 'g', {tid});
     const portTid = tid + ';Output_Data-0';
-    if (['previously redrawn', 'stale drawing', 'foreign hit', 'duplicate cell'].includes(mode)) {
+    const tagged = ['tagged', 'redrawn during cancel', 'stale during cancel'].includes(mode);
+    if (!tagged && mode !== 'unbound') {
       prepReceipt.nodeTargetPortIdentities = new WeakMap([[native, {
         graph, node:a, cell:native.FCell, guid:native.FGuid, data:native.data, nodeTid:tid, type:1, subtype:1, tid:portTid,
       }]]);
     }
     if (mode === 'duplicate cell') a.FPorts[0].FCollection.push({...native, FGuid:'other'});
-    canvas.rect = {x:324, y:100, width:1110, height:794};
+    const right = mode === 'clipped by canvas' ? 715 : 1434;
+    canvas.rect = {x:324, y:100, left:324, top:100, right, bottom:894, width:right - 324, height:794};
     const rect = {x:700, y:210, width:30, height:20};
     owner.rect = {x:650, y:200, width:50, height:60};
     if (mode === 'stale drawing') addElement(canvas, 'g', {tid:portTid});
-    const tagged = ['tagged', 'redrawn during cancel', 'stale during cancel'].includes(mode);
     let port = addElement(canvas, 'g', {tid:tagged ? portTid : null});
     port.rect = rect;
     graph.view = {getState:cell => ({shape:{node:cell === a.FCell ? owner : port}})};
     graph.getCellAt = (x, y) => x === 391 && y === 120 && mode !== 'foreign hit' ? native.FCell : b.FCell;
     graph.getSelectionCells = () => [];
-    handlers.set(port, () => { graph.getSelectionCells = () => [native.FCell]; });
+    let hit = port;
+    if (diagramLayerHits.includes(mode)) {
+      const svg = addElement(canvas, 'svg');
+      svg.appendChild(port);
+      port.ownerSVGElement = svg;
+      graph.view.getDrawPane = () => ({ownerSVGElement:svg});
+      if (mode === 'old SVG group') {
+        hit = addElement(svg, 'g', {tid:portTid});
+        hit.ownerSVGElement = svg;
+      } else if (mode === 'link path') {
+        hit = addElement(svg, 'path');
+        hit.ownerSVGElement = svg;
+      } else {
+        hit = mode === 'diagram SVG' ? svg : canvas;
+      }
+    } else if (mode === 'HTML overlay') {
+      hit = addElement(canvas, 'div', {tid:'NodesControls'});
+    } else if (mode === 'outside canvas') {
+      hit = addElement(document.body, 'div');
+    } else if (mode === 'clipped by viewport') {
+      globals.innerWidth = 715;
+      globals.innerHeight = 800;
+    }
+    if (diagramLayerHits.includes(mode) || blockedHits.includes(mode)) {
+      const hitTest = document.elementFromPoint.bind(document);
+      document.elementFromPoint = (x, y) => x === 715 && y === 220 ? hit : hitTest(x, y);
+      assert.equal(port.getAttribute('data-tid'), null);
+    }
+    handlers.set(hit, () => { graph.getSelectionCells = () => [native.FCell]; });
     let keys = 0;
     page.keyboard = {press:async key => {
       assert.equal(key, 'F2');
@@ -1490,7 +1524,7 @@ for (const mode of ['tagged', 'previously redrawn', 'stale drawing', 'redrawn du
       handlers.set(cancel, () => dialog.remove());
     }};
     const result = await run('port_label', {action:'cancel', node_id:'a', port:'Output_Data-0'});
-    if (mode === 'unbound' || mode === 'foreign hit' || mode === 'duplicate cell') {
+    if (mode === 'unbound' || mode === 'foreign hit' || mode === 'duplicate cell' || blockedHits.includes(mode)) {
       assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
       assert.deepEqual(clicks, []);
       assert.equal(keys, 0);
@@ -1498,9 +1532,10 @@ for (const mode of ['tagged', 'previously redrawn', 'stale drawing', 'redrawn du
     }
     assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
     assert.equal(keys, 1);
-    assert.deepEqual(clicks, [tagged ? portTid : null, 'msgbox;tlb;cancel']);
+    assert.deepEqual(clicks, [hit.getAttribute('data-tid'), 'msgbox;tlb;cancel']);
     assert.equal(result.output.label, 'Выход');
     assert.equal(result.output.editor_value, 'Выход');
+    assert.deepEqual(result.output.connected, [{link_id:'ab', node_id:'b', port_id:'in-b', label:'Вход'}]);
   });
 }
 

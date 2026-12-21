@@ -112,13 +112,16 @@ function inspectPort(rt, {task, phase}, surface, inventory) {
   rt.need(rt.visible(current) && canvas.contains(current) &&
     (drawing === current || current.getAttribute('data-tid') === null),
     'The exact port drawing is unavailable');
+  let startPoint = null;
   if (editing || drawing !== current) {
     rt.need(peers.filter(port => port.FCell === bound.FCell || port.FGuid === bound.FGuid ||
       shape(port.FCell) === current).length === 1, 'The port drawing is ambiguous');
     const box = canvas.getBoundingClientRect();
     const rect = current.getBoundingClientRect();
-    rt.need(graph.getCellAt?.(rect.x - box.x + canvas.scrollLeft + rect.width / 2,
-      rect.y - box.y + canvas.scrollTop + rect.height / 2) === bound.FCell, 'The exact port is not reachable');
+    const center = {x:rect.x + rect.width / 2, y:rect.y + rect.height / 2};
+    rt.need(graph.getCellAt?.(center.x - box.x + canvas.scrollLeft,
+      center.y - box.y + canvas.scrollTop) === bound.FCell, 'The exact port is not reachable');
+    if (editing && phase === 'start') startPoint = portHitPoint(center, box);
   }
   const connected = links.flatMap(link => {
     const from = link.FSourcePort;
@@ -135,12 +138,11 @@ function inspectPort(rt, {task, phase}, surface, inventory) {
   rt.need(!node.FRunning && !node.FLocked, 'The port owner is locked');
   const stamp = JSON.stringify(inventory(rt, model.FDiagram, null));
   if (phase === 'start') {
-    const point = rt.hitPoint(current);
-    if (point) prepare.canvasNodePortLabel = {
+    if (startPoint) prepare.canvasNodePortLabel = {
       operationId:task.operationId, graph, node, nodeData:node.data, nodeTid:tid, port:bound, tid:portTid,
       cell:bound.FCell, guid:bound.FGuid, data:bound.data, type:bound.FType, subtype:bound.FSubType,
     };
-    return {output, stamp, point};
+    return {output, stamp, point:startPoint};
   }
   if (phase === 'settled') {
     delete prepare.canvasNodePortLabel;
@@ -156,4 +158,22 @@ function inspectPort(rt, {task, phase}, surface, inventory) {
   rt.control(dialog, 'msgbox;tlb;ok');
   const point = rt.hitPoint(rt.control(dialog, 'msgbox;tlb;cancel'));
   return point && {output, stamp, point, value:input.value};
+
+  function portHitPoint(center, box) {
+    const {x, y} = center;
+    const vw = globalThis.innerWidth ?? Infinity;
+    const vh = globalThis.innerHeight ?? Infinity;
+    if (!(Number.isFinite(x) && Number.isFinite(y) &&
+      x >= Math.max(0, box.left) && x < Math.min(vw, box.right) &&
+      y >= Math.max(0, box.top) && y < Math.min(vh, box.bottom))) return null;
+    if (typeof document.elementFromPoint === 'function') {
+      const hit = document.elementFromPoint(x, y);
+      if (!hit || !canvas.contains(hit)) return null;
+      // The confirmed port cell can be hit through another drawing in the same SVG.
+      const svg = graph.view?.getDrawPane?.()?.ownerSVGElement ?? current.ownerSVGElement;
+      if (!(current.contains(hit) || hit === canvas || (svg && (hit === svg || hit.ownerSVGElement === svg))))
+        return null;
+    }
+    return center;
+  }
 }
