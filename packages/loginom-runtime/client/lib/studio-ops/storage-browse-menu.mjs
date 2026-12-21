@@ -26,8 +26,30 @@ export function storageBrowseMenu(ui, before, request, task) {
   const formTid = publish ? before.prefix + ';PublishedPackagesAddForm' : 'MF;ModalWindow_JobEditor';
   const fieldTid = formTid + (publish ? ';cbxPackage' : ';JobEditor;cbxPackageFileName');
   const cancelTid = formTid + (publish ? ';btnClose' : ';btnCancel');
+  const shown = element => visible(element) && !element.closest('.x-hidden-offsets');
+  const deniedDialog = () => {
+    if (request.service !== 'job') return null;
+    return one(ui.all('.x-message-box[data-tid]').filter(box => {
+      const prefix = box.getAttribute('data-tid');
+      if (!shown(box) || !/^msgbox(?:-\d+)?$/.test(prefix) || box.matches('.bg-notify-msg-color-error')) return false;
+      const component = native(box);
+      const heading = inside(box, prefix + ';p.h;p.t');
+      const message = inside(box, prefix + ';cnt;cnt;MessagesView');
+      const buttons = ui.all('[data-tid]', box).filter(element => shown(element)
+        && element.getAttribute('data-tid').startsWith(prefix + ';tlb;'));
+      return component?.$className === 'Ext.window.MessageBox' && text(heading) === 'Loginom 7.4.2'
+        && (component.getTitle?.() ?? text(heading)) === text(heading)
+        && /^У текущего пользователя отсутствуют права на пакетное выполнение[.!]?$/i.test(text(message))
+        && buttons.length === 1 && buttons[0].getAttribute('data-tid') === prefix + ';tlb;ok'
+        && buttons[0] === control(box, prefix + ';tlb;ok', 'OK') && !native(buttons[0]).isDisabled?.();
+    }), 'Scheduler permission message');
+  };
   let output;
   let cancelledDialog;
+  let permissionDenied = false;
+  const signature = entries => JSON.stringify(entries.map(entry => [entry.path, entry.kind, entry.checked, entry.selected]));
+  const beforeSelection = signature(before.entries);
+  const sameSelection = after => signature(after.entries) === beforeSelection;
   return {
     perform() {
       const rect = target.getBoundingClientRect();
@@ -62,14 +84,27 @@ export function storageBrowseMenu(ui, before, request, task) {
     },
     dialog() {
       if (!service) return null;
-      if (visible(cancelledDialog)) return cancelledDialog;
+      if (shown(cancelledDialog)) return cancelledDialog;
+      if (cancelledDialog) return null;
+      const denied = deniedDialog();
+      if (denied) return denied;
       const anchor = one(exact(formTid)) ?? one(exact(fieldTid)) ?? one(exact(cancelTid));
       const dialog = anchor?.closest('.x-window,.bg-dialog,[role="dialog"]');
       return dialog && !dialog.matches('.x-message-box,.bg-notify-msg-color-error,[role="alertdialog"]')
         ? dialog : null;
     },
-    advance(_after, dialog) {
-      if (!service || output) return false;
+    advance(after, dialog) {
+      if (!service || output || permissionDenied) return false;
+      const seen = filesOverlays(before.formEl, {expectedModal: dialog});
+      if (dialog && dialog === deniedDialog()) {
+        need(sameFiles() && sameSelection(after) && seen.dialogs.length === 1 && seen.dialogs[0] === dialog
+          && seen.menus.length === 0 && seen.blockingMasks.length === 0, 'The Scheduler permission message is unverified');
+        const ok = control(dialog, dialog.getAttribute('data-tid') + ';tlb;ok', 'OK');
+        cancelledDialog = dialog;
+        permissionDenied = true;
+        ok.click();
+        return true;
+      }
       const field = one(exact(fieldTid));
       const cancel = one(exact(cancelTid));
       if (!field || !cancel) return false;
@@ -77,7 +112,6 @@ export function storageBrowseMenu(ui, before, request, task) {
       const value = component?.getRawValue?.();
       const path = typeof value === 'string'
         ? '/' + value.replaceAll(String.fromCharCode(92), '/').replace(/^\/+/, '') : null;
-      const seen = filesOverlays(before.formEl, {expectedModal: dialog});
       need(sameFiles() && path === task.packagePath && (!publish || component.readOnly || component.disabled)
         && seen.menus.length === 0 && seen.blockingMasks.length === 0
         && (dialog ? seen.dialogs.length === 1 && seen.dialogs[0] === dialog
@@ -89,7 +123,9 @@ export function storageBrowseMenu(ui, before, request, task) {
       output = {service_cancelled: request.service};
       return true;
     },
-    verified: after => output && (!service || !one(exact(formTid)) && !one(exact(fieldTid)) && !one(exact(cancelTid)))
+    permissionDenied: () => permissionDenied,
+    verified: after => permissionDenied ? !shown(cancelledDialog) && sameFiles() && sameSelection(after)
+      : output && (!service || !one(exact(formTid)) && !one(exact(fieldTid)) && !one(exact(cancelTid)))
       && JSON.stringify(after.entries.map(entry => [entry.path, entry.kind, entry.checked]))
       === JSON.stringify(before.entries.map(entry => [entry.path, entry.kind, entry.checked]))
       && (request.name !== undefined || JSON.stringify(after.entries.filter(entry => entry.selected).map(entry => entry.path))
@@ -163,51 +199,69 @@ export function storageBrowseColumn(ui, before, request) {
   };
 }
 
-export function storageBrowseShare(ui, before, request, task) {
-  const {need, one, exact, native, control, all, visible, filesOverlays} = ui;
-  const navigationTid = before.prefix + ';NavigationBar';
-  const navigation = one(exact(navigationTid));
-  const tid = navigationTid + ';share';
+export function storageBrowseShare(ui, before, _request, task) {
+  const {need, one, exact, native, control, visible, filesOverlays} = ui;
+  const navigation = one(exact(before.prefix + ';NavigationBar'));
+  const tid = before.prefix + ';share';
   const button = control(navigation, tid);
+  const buttonCmp = native(button);
+  const menuElement = () => one(exact(tid + ';mn').filter(el => !el.closest('.x-hidden-offsets')));
+  const validateLink = (value, relative = false) => {
+    need(typeof value === 'string' && value.length <= 2048 && value === value.trim() && /^https?:\/\//.test(value),
+      'The Share link is unavailable');
+    const url = new URL(value);
+    const route = '#filestorage/';
+    need(url.origin === task.origin && url.pathname === task.pathname && !url.search && !url.username && !url.password
+      && (url.hash === '#filestorage' || url.hash.startsWith(route)), 'The Share link is outside the prepared Files page');
+    const encodedPath = url.hash.slice(route.length).replace(/\/$/, '');
+    const parts = encodedPath ? encodedPath.split('/').map(decodeURIComponent) : [];
+    if (relative && parts[0] === '.') parts[0] = task.account;
+    need(parts.every(part => part && part !== '.' && part !== '..' && !/[\\/?=&\x00-\x1f\x7f]/.test(part)),
+      'The Share link contains an invalid Files path');
+    const path = '/' + parts.join('/');
+    need(path === before.directory && (path === '/' || before.allowed(path)),
+      'The Share link does not match the current Files directory');
+    return value;
+  };
   let share;
   return {
     perform() {
       button.click();
-      const menu = one(exact(tid + ';mn'));
-      const component = native(menu);
-      const overlay = filesOverlays(before.formEl);
-      need(component?.$className === 'Ext.menu.Menu' && overlay.menus.length === 1 && overlay.menus[0] === menu
-        && overlay.dialogs.length === 0 && overlay.blockingMasks.length === 0, 'The Files Share popup is unverified');
-      try {
-        const getField = suffix => {
-          const field = one(all('[data-tid]', menu).filter(el => el.getAttribute('data-tid').endsWith(';ShareForm;' + suffix)));
-          if (!field) return null;
-          const value = native(field)?.getValue?.();
-          need(typeof value === 'string' && value.length <= 2048 && value === value.trim(), 'The Share link is unavailable');
-          const url = new URL(value, task.origin + task.pathname);
-          const route = '#files/';
-          need(url.origin === task.origin && url.pathname === task.pathname && !url.search && !url.username && !url.password
-            && (url.hash === '#files' || url.hash.startsWith(route)), 'The Share link is outside the prepared Files page');
-          const encodedPath = url.hash.slice(route.length).replace(/\/$/, '');
-          const parts = encodedPath ? encodedPath.split('/').map(decodeURIComponent) : [];
-          if (suffix === 'txtRelativeUrl' && parts[0] === '.') parts[0] = task.account;
-          need(parts.every(part => part && part !== '.' && part !== '..' && !/[\\/?=&\x00-\x1f\x7f]/.test(part)),
-            'The Share link contains an invalid Files path');
-          const path = '/' + parts.join('/');
-          need(path === before.directory && (path === '/' || before.allowed(path)),
-            'The Share link does not match the current Files directory');
-          return value;
-        };
-        const absolute = getField('txtAbsoluteUrl');
-        const relative = getField('txtRelativeUrl');
-        need(/^https?:\/\//.test(absolute ?? '') && (before.directory === '/' ? relative === null : !!relative),
-          'The Share form does not match the current Files location');
-        share = {absolute, relative};
-      } finally {
-        if (visible(menu) && native(menu) === component) component.hide();
-      }
+      if (!menuElement()) buttonCmp.showMenu?.();
     },
-    verified: after => share && after.form === before.form && after.directory === before.directory,
+    menu() {
+      const menu = menuElement();
+      return native(menu)?.$className === 'Ext.menu.Menu' ? menu : null;
+    },
+    advance() {
+      const menu = menuElement();
+      if (!menu || share) return false;
+      const menuCmp = native(menu);
+      const overlay = filesOverlays(before.formEl);
+      need(menuCmp?.$className === 'Ext.menu.Menu' && overlay.menus.length === 1 && overlay.menus[0] === menu
+        && overlay.dialogs.length === 0 && overlay.blockingMasks.length === 0, 'The Files Share popup is unverified');
+      const fields = [...menu.querySelectorAll('[data-tid]')];
+      const field = suffix => one(fields.filter(el => el.getAttribute('data-tid').endsWith(';ShareForm;' + suffix)));
+      const absoluteField = field('txtAbsoluteUrl');
+      const relativeField = field('txtRelativeUrl');
+      const absolute = native(absoluteField)?.getValue?.();
+      const relative = native(relativeField)?.getValue?.();
+      const atRoot = before.directory === '/';
+      if (!absoluteField || absolute === '' || !atRoot && (!relativeField || relative === '')) return false;
+      try {
+        need(!atRoot || !relativeField || !visible(relativeField) && relative === '',
+          'The root Share form exposes a relative link');
+        share = {absolute: validateLink(absolute), relative: atRoot ? null : validateLink(relative, true)};
+      } finally {
+        try {
+          buttonCmp.hideMenu?.();
+        } finally {
+          if (menuElement() === menu && native(menu) === menuCmp) menuCmp.hide();
+        }
+      }
+      return true;
+    },
+    verified: after => share && !menuElement() && after.form === before.form && after.directory === before.directory,
     result: () => ({share}),
   };
 }

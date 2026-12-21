@@ -1,6 +1,14 @@
 export function storageBrowseCommand(ui, before, request, task) {
   const {need, control} = ui;
   const {store, formEl, filesTid} = before;
+  const clickAtCenter = element => {
+    const rect = element.getBoundingClientRect();
+    const clientX = rect.x + rect.width / 2;
+    const clientY = rect.y + rect.height / 2;
+    for (const type of ['mousedown', 'mouseup', 'click']) {
+      element.dispatchEvent(new MouseEvent(type, {bubbles: true, cancelable: true, view: window, button: 0, clientX, clientY}));
+    }
+  };
   if (request.command === 'favorites_view') {
     const favorites = before.favorites;
     need(favorites && ['tile', 'table'].includes(request.view), 'An explicit Favorites view is required');
@@ -84,7 +92,7 @@ export function storageBrowseCommand(ui, before, request, task) {
     const direction = header.direction === 'ASC' ? 'DESC' : header.direction === 'DESC' ? 'ASC' : header.first;
     const checked = before.entries.filter(entry => entry.checked).map(entry => entry.path);
     return {
-      perform: () => label.click(),
+      perform: () => clickAtCenter(label),
       verified: after => after.headers.some(item => item.column === header.column && item.direction === direction)
         && after.sorters.some(sorter => sorter.property === header.property && sorter.direction === direction)
         && after.entries.filter(entry => entry.checked).length === checked.length
@@ -205,13 +213,7 @@ export function storageBrowseCommand(ui, before, request, task) {
     const expected = before.entries.filter(entry => entry === exactRow.entry ? request.checked : entry.checked)
       .map(entry => entry.path);
     return {
-      perform() {
-        const rect = icon.getBoundingClientRect();
-        const point = {clientX: rect.x + rect.width / 2, clientY: rect.y + rect.height / 2};
-        for (const type of ['mousedown', 'mouseup', 'click']) {
-          icon.dispatchEvent(new MouseEvent(type, {bubbles: true, cancelable: true, view: window, button: 0, ...point}));
-        }
-      },
+      perform: () => clickAtCenter(icon),
       verified: after => {
         const checked = after.entries.filter(entry => entry.checked).map(entry => entry.path);
         return checked.length === expected.length && expected.every(path => checked.includes(path));

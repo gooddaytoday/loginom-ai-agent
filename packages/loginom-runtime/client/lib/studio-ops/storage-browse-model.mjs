@@ -1,4 +1,4 @@
-export function storageBrowseModel(ui, task, readFavorites, expectedModal, verify) {
+export function storageBrowseModel(ui, task, readFavorites, expectedOverlays, verify) {
   const {need, all, one, inside, exact, native, visible} = ui;
   const prep = globalThis.__loginomDockPreparationV1;
   const app = globalThis.bg?.app;
@@ -35,7 +35,7 @@ export function storageBrowseModel(ui, task, readFavorites, expectedModal, verif
   const sender = form?.FFileSenderManager;
   const filesRoot = one(exact(filesTid));
   const activeFilesEl = form?.constructor?.name === 'FileStorageForm' && filesRoot === formEl ? formEl : null;
-  const overlays = ui.filesOverlays(activeFilesEl, {prep, expectedModal});
+  const overlays = ui.filesOverlays(activeFilesEl, {prep, ...expectedOverlays});
   need(overlays.foreignDialogs.length === 0 && overlays.menus.length === 0, 'Another Studio dialog or menu is open');
   const busy = overlays.blockingMasks.length > 0;
   const tabs = all('[data-tid]').filter(el =>
@@ -59,8 +59,11 @@ export function storageBrowseModel(ui, task, readFavorites, expectedModal, verif
     const matches = packages.filter(pkg => pkg instanceof app.PackageTreeNode && pathOf(pkg) === task.packagePath);
     need(matches.length <= 1, 'Multiple open packages share the requested path');
     const workflow = controller?.Node?.data?.node;
+    let packageNode = workflow;
+    for (let depth = 0; packageNode && !(packageNode instanceof app.PackageTreeNode) && depth < 32; depth++)
+      packageNode = packageNode.ParentNode;
     const activePackage = workflow instanceof app.WorkFlowTreeNode && form instanceof app.ModelForm
-      && workflow.ParentNode === matches[0] && typeof matches[0]?.ReadOnly === 'boolean' ? matches[0] : null;
+      && packageNode === matches[0] && typeof matches[0]?.ReadOnly === 'boolean' ? matches[0] : null;
     Object.assign(scope, {packages, packageMatch: matches[0] ?? null, activePackage});
   }
 
@@ -70,7 +73,7 @@ export function storageBrowseModel(ui, task, readFavorites, expectedModal, verif
       const {root, store} = favoritesSurface;
       const controlsMounted = inside(root, prefix + ';FavoritesForm;btnTile')
         && inside(root, prefix + ';FavoritesForm;btnTable');
-      if (busy || !controlsMounted || !store || store.isLoading?.() === true || store.isLoaded?.() === false)
+      if (busy || !controlsMounted || !store || store.isLoading?.() === true)
         return {...scope, allowed, favoritesSurface, busy: true};
     }
   }
@@ -176,7 +179,7 @@ export function storageBrowseModel(ui, task, readFavorites, expectedModal, verif
   const controls = [
     ...['btnRefresh', 'btnUpload', 'btnCreateDirectory', 'btnCreatePackage', 'btnRename', 'btnCopy',
       'btnCut', 'btnPaste', 'btnDelete', 'btnDownload'].map(suffix => [formEl, filesTid + ';' + suffix, suffix]),
-    ...['back', 'forward', 'up', 'share'].map(suffix => [nav, prefix + ';NavigationBar;' + suffix, suffix]),
+    ...['back', 'forward', 'up', 'share'].map(suffix => [nav, prefix + ';' + suffix, suffix]),
   ].flatMap(([root, tid, control]) => {
     const element = inside(root, tid);
     const component = native(element);

@@ -23,18 +23,43 @@ export function readStorageFavorites(ui, prefix, allowed, retained, surfaceOnly 
     need(tile?.pressed === tiles && table?.pressed === !tiles, 'The Favorites view mode is unverified');
     mode = tiles ? 'tile' : 'table';
   }
-  const records = ui.readCompleteStoreRows(store, {maxItems: 10000});
-  need(records.complete && typeof view.getNode === 'function' && typeof view.getRecord === 'function',
+  function readCompleteFavoritesRows(store, maxItems) {
+    if (!store || typeof store.getRange !== 'function' || typeof store.getCount !== 'function'
+      || store.isLoading?.() === true || store.isBufferedStore || store.getRemoteFilter?.() === true
+      || store.getProxy?.()?.enablePaging === true) return null;
+    const count = store.getCount();
+    if (!Number.isSafeInteger(count) || count < 0 || count > maxItems) return null;
+    const items = store.getRange();
+    if (!Array.isArray(items) || items.length !== count) return null;
+    const total = store.getTotalCount?.();
+    // The local Favorites store can contain rows without ever loading from a proxy.
+    if (total != null && total !== count
+      && !(total === 0 && store.isLoaded?.() === false && !store.loadCount)) return null;
+    const collection = store.getData?.();
+    const source = collection?.getSource?.();
+    if ([collection, source].some(rows => rows && (!Array.isArray(rows.items) || rows.items.length !== count))
+      || !source && store.isFiltered?.() === true) return null;
+    if (source) {
+      const remaining = new Set(source.items);
+      if (!items.every(record => remaining.delete(record)) || remaining.size) return null;
+    }
+    return items;
+  }
+  const records = readCompleteFavoritesRows(store, 10000);
+  need(records && typeof view.getNode === 'function' && typeof view.getRecord === 'function',
     'The complete bookmark store is unverified');
 
   const byPath = new Map();
   const ids = new Set();
   const foreign = [];
-  for (const record of records.items) {
+  const foreignIds = [];
+  for (const record of records) {
     const {id, Title: name, Description: path, Data, IconCls, Deletable} = record.data ?? {};
     const qtip = Data?.data?.qtip;
     if (![path, qtip].some(value => typeof value === 'string' && allowed(value.replace(/\/$/, '')))) {
-      foreign.push(JSON.stringify([id, name, path, qtip, IconCls, Deletable]));
+      const identity = [name, path, qtip, IconCls, Deletable];
+      foreign.push(JSON.stringify(identity));
+      foreignIds.push(JSON.stringify([id, ...identity]));
       continue;
     }
     need((typeof id === 'string' || Number.isSafeInteger(id)) && !ids.has(id)
@@ -55,7 +80,8 @@ export function readStorageFavorites(ui, prefix, allowed, retained, surfaceOnly 
     byPath.set(normalized, {id, record, node, normalized, entry: {name, path, kind: folder ? 'folder' : 'file'}});
   }
 
-  return {root, tid, list, view, store, byPath, mode, foreign: JSON.stringify(foreign.sort()),
+  return {root, tid, list, view, store, byPath, mode, foreign: JSON.stringify(foreignIds.sort()),
+    foreignEntries: JSON.stringify(foreign.sort()),
     entries: [...byPath.values()].map(row => row.entry)};
 }
 
@@ -84,13 +110,15 @@ export function storageFavoritesCommand(ui, before, request, task, readFavorites
   const preservesTabs = state => before.tabs.every(tab => tab.isConnected) && state.prepared.tab === before.prepared.tab;
 
   const sameRoster = (current, baseline, except = null, sizeDelta = 0) => current && baseline
-    && current.foreign === baseline.foreign && current.byPath.size === baseline.byPath.size + sizeDelta
+    && (current.store === baseline.store ? current.foreign === baseline.foreign
+      : current.foreignEntries === baseline.foreignEntries)
+    && current.byPath.size === baseline.byPath.size + sizeDelta
     && [...baseline.byPath].every(([path, row]) => {
       const retained = current.byPath.get(path);
-      return path === except ? !retained : retained?.id === row.id && retained.entry.path === row.entry.path;
+      return path === except ? !retained : retained && (current.store !== baseline.store || retained.id === row.id)
+        && retained.entry.path === row.entry.path && retained.entry.name === row.entry.name && retained.entry.kind === row.entry.kind;
     });
-  const clickMenu = (target, validate, findItem) => {
-    const point = ui.hitPoint(target);
+  const clickMenu = (target, validate, findItem, point = ui.hitPoint(target)) => {
     need(point && validate() && !ui.filesOverlays(before.formEl).hasBlockingOverlay, 'The context target changed');
     target.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true, button: 2,
       clientX: point.x, clientY: point.y}));
@@ -116,7 +144,20 @@ export function storageFavoritesCommand(ui, before, request, task, readFavorites
     const favorites = before.favorites;
     const target = clear ? null : favorites?.byPath.get(request.path.replace(/\/$/, ''));
     const element = clear ? favorites?.list : target?.node;
-    need(ui.hitPoint(element) && (clear || target?.entry.path === request.path
+    const backgroundPoint = () => {
+      const empty = ({x, y}) => {
+        const hit = document.elementFromPoint(x, y);
+        return hit && element.contains(hit) && !hit.closest('[data-recordid]');
+      };
+      const center = ui.hitPoint(element);
+      if (center && empty(center)) return center;
+      if (!ui.visible(element) || !usable(element)) return null;
+      const rect = element.getBoundingClientRect();
+      if (rect.height <= 12) return null;
+      const bottom = {x: rect.x + rect.width / 2, y: rect.bottom - 12};
+      return empty(bottom) ? bottom : null;
+    };
+    need((clear ? backgroundPoint() : ui.hitPoint(element)) && (clear || target?.entry.path === request.path
       && (go && !remove || target.record.data.Deletable === true)),
     'The exact removable bookmark is not mounted');
     const destination = go ? request.path.slice(0, request.path.lastIndexOf('/')) : null;
@@ -129,30 +170,38 @@ export function storageFavoritesCommand(ui, before, request, task, readFavorites
           && selection[0] === target.record);
     };
     let answered = false;
+    let msgPrefix;
     return {
       perform() {
-        if (clear) {
-          const point = ui.hitPoint(element);
-          need(point && !document.elementFromPoint?.(point.x, point.y)?.closest('[data-recordid]'),
-            'The Favorites background is not reachable');
-        } else element.click();
+        const point = clear ? backgroundPoint() : ui.hitPoint(element);
+        need(point, 'The Favorites context target is not reachable');
+        if (!clear) {
+          for (const type of ['mousedown', 'mouseup', 'click']) {
+            element.dispatchEvent(new MouseEvent(type, {bubbles: true, cancelable: true, view: globalThis.window, button: 0,
+              clientX: point.x, clientY: point.y}));
+          }
+          element.click();
+        }
         clickMenu(element, () => isolatedTarget() && before.workspace.getActiveTab() === before.card
           && before.card.Controller === before.controller, menu => go
           ? one(['mn;mn.i', 'mn;mn.i-1', 'mn;mn.i-2'].map(tid => ui.inside(menu, tid))
             .filter(element => text(element) === 'Перейти'))
           : clear ? one([ui.inside(menu, 'mn;mn.i')].filter(item => /^Очистить избранное(?:…|\.\.\.)?$/i.test(text(item))))
-            : control(menu, 'mn;btnDelete', 'Убрать из избранного'));
+            : control(menu, 'mn;btnDelete', 'Убрать из избранного'), clear ? point : ui.hitPoint(element));
       },
       dialog() {
         if (answered) return null;
-        const heading = one(exact('msgbox;p.h;p.t'), 'MessageBox title');
+        const heading = one(ui.all('[data-tid]').filter(el => !el.closest('.x-hidden-offsets')
+          && /^msgbox(?:-\d+)?;p\.h;p\.t$/.test(el.getAttribute('data-tid'))), 'MessageBox title');
         const box = heading?.closest('.x-window,.x-message-box,[role="dialog"],[role="alertdialog"]');
         const overlays = ui.filesOverlays(before.formEl);
         if (!box || overlays.dialogs.length !== 1 || overlays.dialogs[0] !== box
           || box.matches('.bg-notify-msg-color-error')) return null;
         const component = native(box);
         const title = text(heading);
-        const messageEl = ui.inside(box, 'msgbox;cnt;cnt;cmp');
+        msgPrefix = heading.getAttribute('data-tid').split(';')[0];
+        const toolbar = msgPrefix + ';tlb;';
+        const messageEl = ui.inside(box, msgPrefix + ';cnt;cnt;cmp');
         const message = text(messageEl);
         const expected = go
           ? 'Не удалось найти файл "' + request.path + '". Возможно, он был переименован, перемещен или удален. Вы хотите удалить его из списка избранных?'
@@ -164,17 +213,17 @@ export function storageFavoritesCommand(ui, before, request, task, readFavorites
           || (go && !messageEl?.textContent.includes('"' + request.path + '"'))
           || ui.all('[data-tid]', box).some(element => {
             const tid = element.getAttribute('data-tid');
-            return tid.startsWith('msgbox;tlb;') && !['msgbox;tlb;yes', 'msgbox;tlb;no'].includes(tid);
+            return tid.startsWith(toolbar) && tid !== toolbar + 'yes' && tid !== toolbar + 'no';
           })) return null;
-        const yes = control(box, 'msgbox;tlb;yes', clear ? 'Очистить' : go ? 'Удалить' : 'Убрать');
-        const no = control(box, 'msgbox;tlb;no', go ? 'Оставить' : 'Нет');
+        const yes = control(box, toolbar + 'yes', clear ? 'Очистить' : go ? 'Удалить' : 'Убрать');
+        const no = control(box, toolbar + 'no', go ? 'Оставить' : 'Нет');
         return native(yes).isDisabled?.() || native(no).isDisabled?.() ? null : box;
       },
       advance(state, dialog) {
         if (!dialog) return false;
         need(state.card === before.card && state.favorites?.root === favorites.root && isolatedTarget(),
           'The bookmark confirmation context changed');
-        const button = control(dialog, remove ? 'msgbox;tlb;yes' : 'msgbox;tlb;no');
+        const button = control(dialog, msgPrefix + (remove ? ';tlb;yes' : ';tlb;no'));
         answered = true;
         button.click();
         return true;
@@ -210,7 +259,9 @@ export function storageFavoritesCommand(ui, before, request, task, readFavorites
   if (add) {
     need(target?.cell && before.allowed(normalized) && ui.hitPoint(target.cell)
       && previous?.prepared === before.prepared, 'Observe the Favorites roster and the exact Files row first');
-    baseline = readFavorites(ui, before.prefix, before.allowed, previous.view);
+    const old = previous.view;
+    if (old.list?.isConnected) baseline = readFavorites(ui, before.prefix, before.allowed, old);
+    else if (!old.root?.isConnected && previous.card === before.card && previous.tab === before.tab) baseline = old;
     need(sameRoster(baseline, previous.view), 'The previously observed Favorites roster changed');
     duplicate = baseline.byPath.get(normalized);
     need(!duplicate || duplicate.entry.path === request.path, 'The bookmark path has an ambiguous type');
@@ -234,7 +285,9 @@ export function storageFavoritesCommand(ui, before, request, task, readFavorites
         && selected?.length === 1 && selected[0] === record && before.view.getRecord(target.node) === record
         && selected[0].data.FilePath === request.path && model.items.includes(selected[0])
         && model.items.every(record => record === selected[0] || record.data.Checked === false)
-        && sameRoster(readFavorites(ui, before.prefix, before.allowed, previous.view), baseline);
+        && (previous.view.list?.isConnected
+          ? sameRoster(readFavorites(ui, before.prefix, before.allowed, previous.view), baseline)
+          : !previous.view.root?.isConnected && previous.card === before.card && previous.tab === before.tab);
     };
     clickMenu(target.cell, validSelection, menu => control(menu, 'mn;btnAddToFavorites', 'Добавить в избранное'));
     need(fileScope() && !ui.filesOverlays(before.formEl).hasBlockingOverlay, 'The Files context changed after adding the bookmark');

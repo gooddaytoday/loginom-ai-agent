@@ -563,31 +563,48 @@ for (const mode of ['offscreen target', 'recycled row', 'replaced model']) test(
   assert.equal(clicks, 1);
 });
 
-test('sorts by size using its header, agreeing with the indicator and full ordered store', async () => {
+for (const [column, tid, property, first] of [
+  ['size', 'colSize', 'Size', 'DESC'], ['name', 'colName', null, 'ASC'],
+]) test('sorts ' + column + ' through the ExtJS header gesture', async () => {
   const f = storageFixture();
   const smaller = {isModel: true, data: {...f.item.data, FileName: 'small.csv', FilePath: directory + '/small.csv', Size: 0}};
   for (const collection of [f.store.getData(), f.store.getData().getSource()]) collection.items.push(smaller);
   f.store.getCount = () => 4;
   f.store.getTotalCount = () => 4;
-  const header = f.addElement(f.formEl, 'div', {tid: filesTid + ';colSize', ext: {}});
+  const header = f.addElement(f.formEl, 'div', {tid: filesTid + ';' + tid, ext: {}});
   const label = f.addElement(header, 'span', {className: 'x-column-header-text-inner'});
+  label.rect = {x: 400, y: 120, width: 80, height: 24};
+  f.globals.window = f.globals;
+  f.globals.MouseEvent = class { constructor(type, options) { Object.assign(this, {type}, options); } };
   let direction;
+  const events = [];
+  let bareClicks = 0;
+  f.page.waitForTimeout = () => { throw Error('Fixture polling window ended'); };
   f.store.getSorters = () => ({getRange: () => direction ? [
     {getProperty: () => 'Type', getDirection: () => 'DESC'},
-    {getProperty: () => 'Size', getDirection: () => direction},
+    {getProperty: () => property, getId: () => property ?? 'FileName', getDirection: () => direction},
   ] : []});
-  label.click = () => {
+  label.click = () => { bareClicks++; };
+  label.dispatchEvent = event => {
+    assert.equal(event.bubbles && event.cancelable && !!event.view, true);
+    assert.deepEqual([event.button, event.clientX, event.clientY], [0, 440, 132]);
+    events.push(event.type);
+    if (event.type !== 'click') return;
+    assert.deepEqual(events.splice(0), ['mousedown', 'mouseup', 'click']);
     header.classList.remove('x-column-header-sort-' + direction);
-    direction = direction === 'DESC' ? 'ASC' : 'DESC';
+    direction = direction ? (direction === 'DESC' ? 'ASC' : 'DESC') : first;
     header.classList.add('x-column-header-sort-' + direction);
-    const files = direction === 'ASC' ? [smaller, f.item] : [f.item, smaller];
-    f.store.getRange().splice(2, 2, ...files);
+    const smallerFirst = column === 'size' ? direction === 'ASC' : direction === 'DESC';
+    f.store.getRange().splice(2, 2, ...(smallerFirst ? [smaller, f.item] : [f.item, smaller]));
   };
-  for (const [direction, sizes] of [['DESC', [27, 0]], ['ASC', [0, 27]], ['DESC', [27, 0]]]) {
-    const result = await f.run('sort', {column: 'size'});
+  for (const direction of [first, first === 'ASC' ? 'DESC' : 'ASC', first]) {
+    const result = await f.run('sort', {column});
+    assert.equal(bareClicks, 0);
     assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
-    assert.deepEqual(result.output.sorters.at(-1), {property: 'Size', direction});
-    assert.deepEqual(result.output.entries.filter(entry => entry.kind === 'file').map(entry => entry.size_bytes), sizes);
+    assert.deepEqual(result.output.sorters.at(-1), {property, direction});
+    const smallerFirst = column === 'size' ? direction === 'ASC' : direction === 'DESC';
+    assert.deepEqual(result.output.entries.filter(entry => entry.kind === 'file').map(entry => entry.size_bytes),
+      smallerFirst ? [0, 27] : [27, 0]);
   }
 });
 
@@ -623,7 +640,7 @@ for (const late of [false, true]) test(late ? 'recovers a late return to the pre
   assert.equal(clicks, 1);
 });
 
-function mountFavorites(f, paths) {
+function mountFavorites(f, paths, storeOptions) {
   const active = f.main.Items.Workspace.getActiveTab();
   const tid = prefix + ';FavoritesForm';
   const root = f.addElement(f.document.body, 'div', {tid});
@@ -635,7 +652,8 @@ function mountFavorites(f, paths) {
       IconCls: folder ? 'listviewform-image-folder-shortcut' : 'bg-icon-file-txt',
     }};
   });
-  const store = f.makeStore(records);
+  const store = f.makeStore(records, storeOptions);
+  store.getRange = () => store.getData().items;
   const nodes = new Map();
   const selection = [];
   const list = f.addElement(root, 'div', {tid: tid + ';cntTile;ListView;tbl', ext: {
@@ -685,7 +703,8 @@ test('opens Favorites through the exact Files tree entry when the shell entry is
   const f = storageFixture();
   const active = f.main.Items.Workspace.getActiveTab();
   const form = active.Controller.FController;
-  const favorites = mountFavorites(f, [directory + '/Same.txt']);
+  const favorites = mountFavorites(f, [directory + '/Same.txt'], {loaded: false, totalCount: 0});
+  favorites.store.getData().getSource = () => null;
   favorites.root.style.display = 'none';
   active.Controller.FController = form;
   f.formEl.style.display = '';
@@ -877,8 +896,7 @@ function favoriteMenu(f, target, suffix, label, action) {
   menu.style.display = 'none';
   const item = f.addElement(menu, 'button', {tid: 'mn;' + suffix, text: label, ext: {}});
   target.dispatchEvent = event => {
-    assert.equal(event.type, 'contextmenu');
-    menu.style.display = '';
+    if (event.type === 'contextmenu') menu.style.display = '';
   };
   item.click = () => {
     menu.style.display = 'none';
@@ -886,14 +904,14 @@ function favoriteMenu(f, target, suffix, label, action) {
   };
 }
 
-function favoritePrompt(f, message, yes, no, approve, reject = () => {}) {
+function favoritePrompt(f, message, yes, no, approve, reject = () => {}, prefix = 'msgbox') {
   const box = f.addElement(f.document.body, 'div', {className: 'x-window x-message-box',
     attrs: {role: 'alertdialog', 'aria-modal': 'true'},
     ext: {$className: 'Ext.window.MessageBox', getTitle: () => 'Loginom 7.4.2'}});
-  f.addElement(box, 'span', {tid: 'msgbox;p.h;p.t', text: 'Loginom 7.4.2'});
-  f.addElement(box, 'div', {tid: 'msgbox;cnt;cnt;cmp', text: message});
+  f.addElement(box, 'span', {tid: prefix + ';p.h;p.t', text: 'Loginom 7.4.2'});
+  f.addElement(box, 'div', {tid: prefix + ';cnt;cnt;cmp', text: message});
   for (const [key, label, callback] of [['yes', yes, approve], ['no', no, reject]]) {
-    const button = f.addElement(box, 'button', {tid: 'msgbox;tlb;' + key, text: label, ext: {}});
+    const button = f.addElement(box, 'button', {tid: prefix + ';tlb;' + key, text: label, ext: {}});
     button.click = () => { box.remove(); callback(); };
   }
   return box;
@@ -922,7 +940,9 @@ for (const filename of ['Same.txt', 'Same #1.txt', 'Отчёты #2/']) test(
     }
   }
   let removed = 0;
-  favoriteMenu(f, favorites.nodes.get(target), 'btnDelete', 'Убрать из избранного', () => {
+  favoritePrompt(f, 'Предыдущий диалог', 'Да', 'Нет', () => {}).classList.add('x-hidden-offsets');
+  const node = favorites.nodes.get(target);
+  favoriteMenu(f, node, 'btnDelete', 'Убрать из избранного', () => {
     favoritePrompt(f, 'Вы действительно хотите убрать выбранные элементы из "Избранного"?', 'Убрать', 'Нет', () => {
       assert.deepEqual(favorites.selection, [target]);
       for (const model of [favorites.store.getData(), favorites.store.getData().getSource()]) model.items.splice(1, 1);
@@ -931,8 +951,21 @@ for (const filename of ['Same.txt', 'Same #1.txt', 'Отчёты #2/']) test(
       favorites.nodes.get(target).remove();
       favorites.selection.length = 0;
       removed++;
-    });
+    }, undefined, 'msgbox-1');
   });
+  const context = node.dispatchEvent;
+  const click = node.click;
+  const sequence = [];
+  node.click = () => {
+    assert.deepEqual(sequence.splice(0), ['mousedown', 'mouseup', 'click']);
+    click();
+  };
+  node.dispatchEvent = event => {
+    if (event.type === 'contextmenu') context(event);
+    else sequence.push(event.type);
+  };
+  let ticks = 0;
+  f.page.waitForTimeout = () => { if (++ticks > 6) throw Error('Fixture polling window ended'); };
   const cancelled = await f.run('favorite_remove', {directory: undefined, path, confirm: false});
   assert.equal(cancelled.status, 'SUCCEEDED', JSON.stringify(cancelled));
   assert.equal(cancelled.output.bookmark_result, 'cancelled');
@@ -1142,7 +1175,7 @@ for (const filename of ['Missing #2.txt', 'Отчёты #2/']) test(
   assert.equal(removed.output.favorites.count, 0);
 });
 
-for (const mode of ['file', 'file with #', 'folder with #', 'root folder', 'changed root folder']) test(
+for (const mode of ['file', 'file with #', 'folder with #', 'root folder', 'changed root folder', 'recreated', 'recreated changed foreign']) test(
   'adds only the exact Files entry and verifies the Favorites roster: ' + mode, async () => {
   const root = mode.endsWith('folder');
   const folder = root || mode === 'folder with #';
@@ -1172,10 +1205,32 @@ for (const mode of ['file', 'file with #', 'folder with #', 'root folder', 'chan
   const parent = root ? '/analyst' : directory;
   const namesake = root ? name : f.item.data.FileName + (folder ? '/' : '');
   const prior = [parent + '/Sub/' + namesake, ...Array.from({length: 19}, (_, i) => parent + '/item-' + i + '.txt')];
-  const favorites = mountFavorites(f, prior);
+  const recreated = mode.startsWith('recreated');
+  const foreign = '/common/Other.txt';
+  const roster = recreated ? [...prior, foreign] : prior;
+  let paths = [...roster];
+  let mounts = 0;
+  let favorites;
+  const mount = () => {
+    favorites = mountFavorites(f, paths);
+    if (recreated) {
+      mounts++;
+      favorites.records.forEach((record, index) => {
+        record.data.id = 'bg.listview.Model-' + (100 * mounts + index);
+      });
+      if (mode === 'recreated changed foreign' && mounts > 1)
+        favorites.records.find(record => record.data.Description === foreign).data.Deletable = false;
+    }
+  };
+  mount();
+  let ticks = 0;
+  f.page.waitForTimeout = () => { if (++ticks > 6) throw Error('Fixture polling window ended'); };
   assert.equal((await f.run('favorites', {directory: undefined})).status, 'SUCCEEDED');
   const activateFiles = () => {
-    favorites.root.style.display = 'none';
+    if (recreated) {
+      favorites.list.remove();
+      favorites.root.remove();
+    } else favorites.root.style.display = 'none';
     f.formEl.style.display = '';
     active.Controller.FController = form;
   };
@@ -1198,7 +1253,7 @@ for (const mode of ['file', 'file with #', 'folder with #', 'root folder', 'chan
     expansions++;
     expanded = true;
     const tree = f.addElement(f.formEl, 'span', {tid: branch + '>Избранное;TreeText', text: 'Избранное'});
-    tree.click = favorites.activate;
+    tree.click = recreated ? mount : favorites.activate;
   };
   cell.rect = {x: 400, y: 80, width: 120, height: 28};
   cell.click = () => {
@@ -1210,6 +1265,10 @@ for (const mode of ['file', 'file with #', 'folder with #', 'root folder', 'chan
   favoriteMenu(f, cell, 'btnAddToFavorites', 'Добавить в избранное', () => {
     assert.equal(expanded, true);
     adds++;
+    if (recreated) {
+      paths.push(path);
+      return;
+    }
     const record = {data: {id: 100, Title: f.item.data.FileName, Description: path,
       Data: {data: {qtip: path}}, IconCls: folder ? 'listviewform-image-folder-shortcut' : 'bg-icon-file-txt'}};
     for (const model of [favorites.store.getData(), favorites.store.getData().getSource()]) model.items.push(record);
@@ -1217,6 +1276,11 @@ for (const mode of ['file', 'file with #', 'folder with #', 'root folder', 'chan
     favorites.store.getTotalCount = () => 21;
   });
   const result = await f.run('favorite_add', {path, directory: targetDirectory});
+  if (mode === 'recreated changed foreign') {
+    assert.equal(adds, 1);
+    assert.equal(result.status, 'AMBIGUOUS');
+    return;
+  }
   if (mode === 'changed root folder') {
     assert.equal(result.status, 'AMBIGUOUS');
     assert.equal(adds, 0);
@@ -1327,12 +1391,22 @@ test('an acknowledged but unverified bookmark add recovers only after its origin
 test('opens the Favorites background confirmation and cancels without changing the roster', async () => {
   const f = storageFixture();
   const favorites = mountFavorites(f, [directory + '/Same.txt', directory + '/Sub/']);
-  favorites.list.rect = {x: 400, y: 180, width: 120, height: 28};
+  favorites.list.rect = {x: 400, y: 180, width: 120, height: 100, bottom: 280};
+  favorites.nodes.get(favorites.records[0]).rect = {x: 400, y: 216, width: 120, height: 28};
+  favoritePrompt(f, 'Предыдущий диалог', 'Да', 'Нет', () => {}).classList.add('x-hidden-offsets');
+  let ticks = 0;
+  f.page.waitForTimeout = () => { if (++ticks > 3) throw Error('Fixture polling window ended'); };
   let cancelled = 0;
   favoriteMenu(f, favorites.list, 'mn.i', 'Очистить избранное…', () => {
     favoritePrompt(f, 'Вы действительно хотите очистить «Избранное»?', 'Очистить', 'Нет',
-      () => assert.fail('Clearing the profile is forbidden'), () => cancelled++);
+      () => assert.fail('Clearing the profile is forbidden'), () => cancelled++, 'msgbox-1');
   });
+  const context = favorites.list.dispatchEvent;
+  favorites.list.dispatchEvent = event => {
+    assert.equal(event.clientY, 268);
+    context(event);
+  };
+  f.globals.MouseEvent = class { constructor(type, options) { Object.assign(this, {type}, options); } };
   const result = await f.run('favorite_clear_cancel', {directory: undefined});
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
   assert.equal(result.output.bookmark_result, 'cancelled');
@@ -1411,7 +1485,7 @@ for (const mode of ['ready', 'bound but masked', 'appears after expiry']) test(
   const otherTab = f.addElement(f.document.body, 'div', {tid: workspaceTabs + '-3', className: 'x-tab'});
   const app = f.globals.bg.app;
   const pkg = Object.assign(new app.PackageTreeNode(), {PackageFileName: path, ReadOnly: true});
-  const node = Object.assign(new app.WorkFlowTreeNode(), {ParentNode: pkg});
+  const node = Object.assign(new app.WorkFlowTreeNode(), {ParentNode: {ParentNode: pkg}});
   const scenario = {tab: {el: {dom: otherTab}}, Controller: {Node: {data: {node}}, FController: new app.ModelForm()}};
   const nodes = mode === 'appears after expiry' ? [f.pkg] : [f.pkg, pkg];
   f.main.FMapTree.PackageNodes = {get Count() { return nodes.length; }, Items: i => nodes[i]};
@@ -1597,42 +1671,68 @@ test('hides a visible column via its lazily mounted Columns submenu and keeps th
 });
 
 for (const [folderName, wrongFragment] of [
-  ['inputs', 'common/inputs'],
-  ['Отчёты #2', 'analyst/Отчёты #3'],
-  ['Отчёты #2', './%2e%2e/common/Отчёты #2'],
-]) test('reads Share links only for the active directory, rejecting ' + wrongFragment, async () => {
+  ['', '#files'],
+  ['inputs', '#filestorage/common/inputs'],
+  ['Отчёты #2', '#filestorage/analyst/Отчёты #3'],
+  ['Отчёты #2', '#filestorage/./%2e%2e/common/Отчёты #2'],
+]) test('waits for and reopens the Share menu, rejecting ' + wrongFragment, async () => {
   const scope = '/analyst';
-  const location = scope + '/' + folderName;
+  const location = folderName ? scope + '/' + folderName : '/';
   const f = storageFixture({inputs: scope, packages: '/test-user/packages', exports: '/test-user/exports'});
-  f.sender.CurrentDirectory = location + '/';
-  f.bar.children[1].children[0].textContent = 'analyst';
-  f.bar.children[2].children[0].textContent = folderName;
-  f.parent.data.FilePath = scope + '/';
-  f.folder.data.FilePath = location + '/Sub/';
-  f.item.data.FilePath = location + '/' + name;
+  if (!folderName) assert.equal((await setupFilesOpen(f).open()).status, 'SUCCEEDED');
+  else {
+    f.sender.CurrentDirectory = location + '/';
+    f.bar.children[1].children[0].textContent = 'analyst';
+    f.bar.children[2].children[0].textContent = folderName;
+    f.parent.data.FilePath = scope + '/';
+    f.folder.data.FilePath = location + '/Sub/';
+    f.item.data.FilePath = location + '/' + name;
+  }
   f.globals.URL = URL;
   const nav = f.addElement(f.document.body, 'div', {tid: prefix + ';NavigationBar'});
-  const tid = prefix + ';NavigationBar;share';
-  const button = f.addElement(nav, 'button', {tid, ext: {}});
+  const tid = prefix + ';share';
   const base = f.workspaceContext.studioWorkspace.loginomUrl;
-  let absolute = base + '#files/analyst/' + encodeURIComponent(folderName);
-  let relative = base + '#files/./' + folderName.replaceAll(' ', '%20');
+  for (const suffix of ['up', 'back', 'forward']) f.addElement(nav, 'button', {tid: prefix + ';' + suffix, ext: {}});
+  const fragment = encodeURIComponent(folderName).replaceAll('%23', '#');
+  let absolute = base + '#filestorage' + (folderName ? '/analyst/' + fragment : '');
+  let relative = folderName ? base + '#filestorage/./' + fragment : null;
   let closed = 0;
+  let menu;
+  let open = false;
+  const expire = () => { throw Error('Fixture polling window ended'); };
+  const button = f.addElement(nav, 'button', {tid, ext: {
+    hideMenu() { closed++; open = false; menu.remove(); },
+  }});
   button.click = () => {
-    const menu = f.addElement(f.document.body, 'div', {tid: tid + ';mn', className: 'x-menu',
-      ext: {$className: 'Ext.menu.Menu', hide() { closed++; menu.remove(); }}});
-    f.addElement(menu, 'input', {tid: tid + ';mn;ShareForm;txtAbsoluteUrl', ext: {getValue: () => absolute}});
-    f.addElement(menu, 'input', {tid: tid + ';mn;ShareForm;txtRelativeUrl', ext: {getValue: () => relative}});
+    assert.equal(open, false);
+    open = true;
+    menu = f.addElement(f.document.body, 'div', {tid: tid + ';mn', className: 'x-menu',
+      ext: {$className: 'Ext.menu.Menu', hide() { menu.remove(); }}});
+    let abs = '';
+    let rel = '';
+    f.addElement(menu, 'input', {tid: tid + ';mn;ShareForm;txtAbsoluteUrl', ext: {getValue: () => abs}});
+    const relativeField = f.addElement(menu, 'input', {tid: tid + ';mn;ShareForm;txtRelativeUrl', ext: {getValue: () => rel}});
+    relativeField.style.display = 'none';
+    f.page.waitForTimeout = () => {
+      abs = absolute;
+      f.page.waitForTimeout = () => {
+        rel = relative ?? '';
+        f.page.waitForTimeout = () => { f.page.waitForTimeout = expire; };
+      };
+    };
   };
-  const result = await f.run('share', {directory: location});
-  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
-  assert.deepEqual(result.output.share, {absolute, relative});
-  if (wrongFragment.startsWith('./')) relative = base + '#files/' + wrongFragment;
-  else absolute = base + '#files/' + wrongFragment;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const result = await f.run('share', {directory: location});
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.deepEqual(result.output.share, {absolute, relative});
+    assert.deepEqual(result.output.controls.slice(-4).map(({control}) => control), ['back', 'forward', 'up', 'share']);
+  }
+  if (wrongFragment.includes('/./')) relative = base + wrongFragment;
+  else absolute = base + wrongFragment;
   const refused = await f.run('share', {directory: location});
   assert.equal(refused.status, 'AMBIGUOUS');
   assert.equal(refused.output.share, undefined);
-  assert.equal(closed, 2);
+  assert.equal(closed, 3);
 });
 
 test('refuses refresh before its gesture when model, address, binding or overlays are unverified', async () => {
@@ -1658,7 +1758,11 @@ test('refuses refresh before its gesture when model, address, binding or overlay
   await assert.rejects(() => f.run('inspect', {directory: '/common'}), /outside the assigned/);
 });
 
-for (const service of ['job', 'publish']) test('waits for the service form and its cancellation: ' + service, async () => {
+for (const [service, msgPrefix, blocker] of [
+  ['job'], ['job', 'msgbox'], ['job', 'msgbox-1'], ['publish'],
+  ['publish', null, 'x-mask-msg'], ['publish', null, 'x-mask bg-mask-message'],
+  ['publish', null, 'x-mask bg-mask-slow'], ['publish', null, 'x-mask'],
+]) test('waits for the service form and its cancellation: ' + [service, msgPrefix, blocker].filter(Boolean).join(' '), async () => {
   const f = storageFixture();
   const packages = '/test-user/packages';
   f.sender.CurrentDirectory = packages + '/';
@@ -1671,6 +1775,8 @@ for (const service of ['job', 'publish']) test('waits for the service form and i
   cell.setAttribute('data-tid', filesTid + ';colName_sale.lgp');
   cell.textContent = 'sale.lgp';
   f.globals.MouseEvent = class { constructor(type) { this.type = type; } };
+  const container = f.addElement(f.document.body, 'div');
+  container.appendChild(f.formEl);
   let cancels = 0;
   let opens = 0;
   const publish = service === 'publish';
@@ -1683,15 +1789,35 @@ for (const service of ['job', 'publish']) test('waits for the service form and i
       menu.remove();
       f.page.waitForTimeout = () => {
         const formTid = publish ? prefix + ';PublishedPackagesAddForm' : 'MF;ModalWindow_JobEditor';
-        const dialog = f.addElement(f.document.body, 'div', {tid: formTid, className: 'x-window', ext: {modal: true}});
         const expire = () => { throw Error('Fixture polling window ended'); };
+        if (msgPrefix) {
+          const box = f.addElement(container, 'div', {tid: msgPrefix, className: 'x-window x-message-box',
+            attrs: {role: 'alertdialog'}, ext: {$className: 'Ext.window.MessageBox', getTitle: () => 'Loginom 7.4.2'}});
+          f.addElement(box, 'span', {tid: msgPrefix + ';p.h;p.t', text: 'Loginom 7.4.2'});
+          f.addElement(box, 'div', {tid: msgPrefix + ';cnt;cnt;MessagesView',
+            text: 'У текущего пользователя отсутствуют права на пакетное выполнение'});
+          const ok = f.addElement(box, 'button', {tid: msgPrefix + ';tlb;ok', text: 'OK', ext: {}});
+          ok.click = () => {
+            cancels++;
+            f.page.waitForTimeout = () => {
+              box.classList.add('x-hidden-offsets');
+              f.page.waitForTimeout = expire;
+            };
+          };
+          f.page.waitForTimeout = expire;
+          return;
+        }
+        const dialog = f.addElement(container, 'div', {tid: formTid, className: 'x-window', ext: {modal: true}});
+        const backdrop = publish ? f.addElement(container, 'div', {className: 'x-mask'}) : null;
         f.page.waitForTimeout = () => {
-          f.addElement(dialog, 'input', {tid: formTid + (publish ? ';cbxPackage' : ';JobEditor;cbxPackageFileName'),
-            ext: {getRawValue: () => f.item.data.FilePath, readOnly: publish}});
+          const field = f.addElement(dialog, 'div', {tid: formTid + (publish ? ';cbxPackage' : ';JobEditor;cbxPackageFileName'),
+            ext: {getRawValue: () => f.item.data.FilePath, disabled: publish}});
+          if (publish) f.addElement(field, 'div', {className: 'x-mask'});
+          if (blocker) f.addElement(dialog, 'div', {className: blocker, text: blocker === 'x-mask' ? 'Загрузка' : ''});
           const cancel = f.addElement(dialog, 'button', {tid: formTid + (publish ? ';btnClose' : ';btnCancel'), ext: {}});
           cancel.click = () => {
             cancels++;
-            f.page.waitForTimeout = () => { dialog.remove(); f.page.waitForTimeout = expire; };
+            f.page.waitForTimeout = () => { dialog.remove(); backdrop?.remove(); f.page.waitForTimeout = expire; };
           };
           const submit = f.addElement(dialog, 'button', {tid: formTid + ';btnOK', ext: {}});
           submit.click = () => assert.fail('The service form must never be submitted');
@@ -1701,6 +1827,21 @@ for (const service of ['job', 'publish']) test('waits for the service form and i
     };
   };
   const result = await f.run('cancel_service', {directory: packages, name: 'sale.lgp', service});
+  if (blocker) {
+    assert.equal(result.status, 'AMBIGUOUS');
+    assert.equal(cancels, 0);
+    return;
+  }
+  if (msgPrefix) {
+    assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+    assert.equal(result.error.code, 'STORAGE_SERVICE_FORBIDDEN');
+    assert.equal(result.effect_possible, false);
+    assert.equal(result.cleanup_complete, true);
+    assert.equal(cancels, 1);
+    assert.equal(f.document.querySelectorAll('.x-window.x-hidden-offsets').length, 1);
+    assert.equal((await f.run('inspect', {directory: packages})).status, 'SUCCEEDED');
+    return;
+  }
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
   assert.equal(result.output.service_cancelled, service);
   assert.equal(result.output.package_saved, false);

@@ -196,19 +196,30 @@ async function runStorageBrowse(page, task, runtime, poll, _evaluate, model, rea
     ui.filesOverlays = (formEl, options) => {
       const overlays = ui.classifyOverlays(options);
       const shown = el => !el.closest('.x-hidden-offsets');
+      const {expectedModal, expectedMenu} = options ?? {};
       const blockingMasks = [...new Set([...overlays.blockingMasks, ...ui.all('.bg-mask-message,.bg-mask-slow')])]
-        .filter(mask => shown(mask) && !(mask.matches('.x-mask:not(.x-mask-msg):not(.bg-mask-message):not(.bg-mask-slow)')
-          && !ui.text(mask) && formEl?.contains(mask) && mask.parentElement?.matches('.x-column-header')));
+        .filter(mask => {
+          if (!shown(mask)) return false;
+          if (!mask.matches('.x-mask:not(.x-mask-msg):not(.bg-mask-message):not(.bg-mask-slow)') || ui.text(mask))
+            return true;
+          const parent = mask.parentElement;
+          const headerMask = formEl?.contains(mask) && parent?.matches('.x-column-header');
+          const modalMask = expectedModal && (expectedModal.contains(mask) || parent?.contains(expectedModal)
+            || formEl && parent?.contains(formEl));
+          return !headerMask && !modalMask;
+        });
       const dialogs = overlays.dialogs.filter(shown);
       const foreignDialogs = overlays.foreignDialogs.filter(shown);
-      const menus = overlays.menus.filter(shown);
+      const menus = overlays.menus.filter(menu => shown(menu) && menu !== expectedMenu);
       return {dialogs, foreignDialogs, menus, blockingMasks,
         hasBlockingOverlay: !!(foreignDialogs.length || menus.length || blockingMasks.length)};
     };
     const request = task.parameters;
     const changesTab = ['open', 'return', 'open_package', 'favorites_open', 'favorite_go', 'favorite_add'].includes(request.command);
     const output = (state, details = {}) => {
-      if (state.favorites) state.prep.storageBrowseFavorites = {prepared: state.prepared, view: state.favorites};
+      if (state.favorites) state.prep.storageBrowseFavorites = {
+        prepared: state.prepared, card: state.card, tab: state.tab, view: state.favorites,
+      };
       return {
         document_id: task.documentId, tab_tid: state.tabTid, directory: state.directory ?? null, complete: true,
         entry_count: state.entries?.length ?? 0, entries: state.entries ?? [],
@@ -224,8 +235,10 @@ async function runStorageBrowse(page, task, runtime, poll, _evaluate, model, rea
     try {
       const prep = globalThis.__loginomDockPreparationV1;
       const attempt = verify ? prep?.storageBrowseAttempt ?? prep?.storageBrowseVerified : null;
-      const expectedModal = attempt?.id === task.operationId ? attempt.plan.dialog?.() : null;
-      const current = model(ui, task, readFavorites, expectedModal, verify);
+      const planInFlight = attempt?.id === task.operationId ? attempt.plan : null;
+      const expectedModal = planInFlight?.dialog?.();
+      const expectedMenu = planInFlight?.menu?.();
+      const current = model(ui, task, readFavorites, {expectedModal, expectedMenu}, verify);
       const context = {card: current.card, tab: current.tab, form: current.form, directory: current.directory};
       if (verify) {
         ui.need(attempt?.id === task.operationId && attempt.workspace === current.workspace
@@ -254,11 +267,12 @@ async function runStorageBrowse(page, task, runtime, poll, _evaluate, model, rea
               'The Files form or address changed');
         }
         if (!task.verifyOnly && attempt.plan.advance?.(current, expectedModal)) return null;
-        if (expectedModal || (attempt.plan.perform && !attempt.plan.verified(current))) return waiting;
-        const result = output(current, attempt.plan.result?.(current) ?? attempt.plan.details);
+        if (expectedModal || expectedMenu || (attempt.plan.perform && !attempt.plan.verified(current))) return waiting;
+        const serviceForbidden = attempt.plan.permissionDenied?.() === true;
+        const result = serviceForbidden ? null : output(current, attempt.plan.result?.(current) ?? attempt.plan.details);
         current.prep.storageBrowseVerified = {...attempt, verified: context};
         delete current.prep.storageBrowseAttempt;
-        return {output: result, started: !!attempt.plan.perform};
+        return {output: result, started: !!attempt.plan.perform, serviceForbidden};
       }
       ui.need(!current.busy && current.tabTid === request.tab_tid
         && (request.command === 'open' || current.directory === request.directory),
@@ -311,6 +325,9 @@ async function runStorageBrowse(page, task, runtime, poll, _evaluate, model, rea
       result = initial.failed || !effectPossible
         ? initial : await poll(page, task.deadline, checkResult, {label: 'verified Files state'});
     }
+    if (result.serviceForbidden) return receipt(task, {actionKey: task.key, status: 'NOT_APPLIED',
+      effectPossible: false, cleanupComplete: true, code: 'STORAGE_SERVICE_FORBIDDEN',
+      message: 'The current Loginom user lacks permission to schedule package execution. The dialog was closed.'});
     if (result.output) return receipt(task, {actionKey: task.key, status: 'SUCCEEDED',
       effectPossible, output: result.output});
   } catch {
