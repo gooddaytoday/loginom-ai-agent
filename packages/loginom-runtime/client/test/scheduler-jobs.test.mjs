@@ -76,7 +76,12 @@ test('reads distinct task addresses in a collapsed, loaded tree', async () => {
   assert.equal(output.items[0].next_start_time, null);
 });
 
-test('opens the scheduler through the toolbar and reports an unavailable entry separately', async () => {
+function enterModelNode(fixture, parent = fixture.card.Controller.Node.data.node) {
+  class ModelNodeTreeNode {}
+  fixture.card.Controller.Node.data.node = Object.assign(new ModelNodeTreeNode(), {ParentNode: parent});
+}
+
+test('LAB-6860.3 opens the scheduler from a nested node and reports an unavailable entry separately', async () => {
   const fixture = scheduler([job(ownGuid)]);
   fixture.tab.click();
   const unavailable = await run(fixture, 'open');
@@ -87,6 +92,7 @@ test('opens the scheduler through the toolbar and reports an unavailable entry s
   });
   button.rect = {x: 400, y: 30, width: 120, height: 28};
   fixture.page.mouse = {click: async () => fixture.activateScheduler()};
+  enterModelNode(fixture);
   const opened = await run(fixture, 'open');
   assert.equal(opened.status, 'SUCCEEDED');
   assert.equal(opened.output.items[0].guid, ownGuid);
@@ -342,17 +348,27 @@ for (const command of ['disable', 'enable']) {
 
 function mockDelete(fixture, sessions = [], {
   foreignLoad = false, onDialog, rootTid = 'msgbox-1', detailsMask = false, confirmationMask = '',
+  groupLoad = 'loadData', ownLoadData = false,
 } = {}) {
   const {addElement, document, panel} = fixture;
   const details = addElement(panel, 'div', {tid: prefix + ';pnlDetails'});
   addElement(details, 'button', {tid: prefix + ';pnlDetails;p.h;t.br;tb', className: 'x-tab-active', ext: {}});
-  const listeners = {load: new Set(), beforeload: new Set()};
+  const listeners = {load: new Set(), beforeload: new Set(), clear: new Set()};
+  const methods = {
+    loadData(rows) { Object.assign(this, fixture.makeStore(rows)); },
+    removeAll() {
+      Object.assign(this, fixture.makeStore([]));
+      for (const listener of listeners.clear) listener(this);
+    },
+  };
   const activeStore = {
     ...fixture.makeStore(sessions),
     loadCount: 1,
     on(event, fn) { listeners[event].add(fn); },
     un(event, fn) { listeners[event].delete(fn); },
   };
+  Object.setPrototypeOf(activeStore, methods);
+  if (ownLoadData) activeStore.loadData = methods.loadData;
   addElement(details, 'div', {tid: prefix + ';ActiveSessions', ext: {getStore: () => activeStore}});
   const model = fixture.components.get(fixture.tree.id);
   const old = model.getSelectionModel;
@@ -361,6 +377,18 @@ function mockDelete(fixture, sessions = [], {
     select(rows) {
       old().select(rows);
       activeStore.loadCount++;
+      if (rows.length > 1) {
+        if (groupLoad === 'clear') {
+          activeStore.removeAll();
+        } else if (groupLoad === 'foreign') {
+          const last = fixture.selected.pop();
+          activeStore.loadData(sessions);
+          fixture.selected.push(last);
+        } else {
+          activeStore.loadData(sessions);
+        }
+        return;
+      }
       const operation = {};
       for (const listener of listeners.beforeload) listener(activeStore, operation);
       for (const listener of listeners.load) listener(activeStore, sessions, true, foreignLoad ? {} : operation);
@@ -424,11 +452,14 @@ test('LAB-6823.7 cancels deletion from the masked SchedulerForm with an owned un
   assert.deepEqual(clicked, ['open', 'cancel']);
 });
 
-test('LAB-6823.7 waits for Details to unblock, deletes the idle pair and refreshes survivors', async () => {
+test('LAB-6860.4 waits for Details to unblock, deletes the idle pair after loadData and refreshes survivors', async () => {
   const records = [job(ownGuid), job(otherGuid), job('{6F6F1F1E-AA11-4033-9856-000000000003}')];
   const fixture = scheduler(records);
   records.forEach(bindRows(fixture));
-  const clicked = mockDelete(fixture, [], {detailsMask: true, confirmationMask: 'bg-mask-message'});
+  let dispose;
+  const clicked = mockDelete(fixture, [], {detailsMask: true, confirmationMask: 'bg-mask-message', onDialog() {
+    dispose = fixture.prep.schedulerJobs.dispose;
+  }});
   const result = await run(fixture, 'delete', {jobs: addresses(records.slice(0, 2))});
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
   assert.equal(result.effect_possible, true);
@@ -436,6 +467,10 @@ test('LAB-6823.7 waits for Details to unblock, deletes the idle pair and refresh
   assert.deepEqual(fixture.root.childNodes, [records[2]]);
   assert.deepEqual(clicked, ['open', 'no']);
   assert.equal(fixture.store.loadCount, 2);
+  const activeStore = activeSessionsStore(fixture);
+  assert.equal(Object.hasOwn(activeStore, 'loadData'), false);
+  dispose();
+  assert.equal(Object.hasOwn(activeStore, 'loadData'), false);
 });
 
 test('LAB-6837.4 waits for SchedulerForm loading masks during repeat deletion', async () => {
@@ -512,7 +547,7 @@ for (const mask of ['x-mask', 'x-mask-msg']) {
   });
 }
 
-test('refuses deletion when a selected job has an active session', async () => {
+test('LAB-6860.4 refuses group deletion when loadData shows an active session', async () => {
   const records = [job(ownGuid), job(otherGuid)];
   const fixture = scheduler(records);
   records.forEach(bindRows(fixture));
@@ -521,8 +556,41 @@ test('refuses deletion when a selected job has an active session', async () => {
   assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result.error));
   assert.equal(result.effect_possible, false);
   assert.equal(result.error.code, 'SCHEDULER_DELETE_REFUSED');
+  assert.match(result.error.message, /A selected task has an active session/);
   assert.deepEqual(clicked, []);
 });
+
+function activeSessionsStore({document, components}) {
+  const [grid] = document.querySelectorAll('[data-tid="' + prefix + ';ActiveSessions"]');
+  return components.get(grid.id).getStore();
+}
+
+for (const mode of ['clear', 'foreign', 'clear before confirmation']) {
+  test(`LAB-6860.4 refuses group deletion after ${mode}`, async () => {
+    const records = [job(ownGuid), job(otherGuid)];
+    const fixture = scheduler(records);
+    records.forEach(bindRows(fixture));
+    const beforeConfirmation = mode === 'clear before confirmation';
+    const clicked = mockDelete(fixture, [], {
+      groupLoad: beforeConfirmation ? 'loadData' : mode,
+      ownLoadData: mode === 'foreign',
+      onDialog: beforeConfirmation ? store => store.removeAll() : undefined,
+    });
+    const store = activeSessionsStore(fixture);
+    const original = store.loadData;
+    const hadOwnLoadData = Object.hasOwn(store, 'loadData');
+    const result = await run(fixture, 'delete', {jobs: addresses(records)});
+    assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result.error));
+    assert.equal(result.error.code, 'SCHEDULER_DELETE_REFUSED');
+    assert.match(result.error.message, beforeConfirmation ?
+      /current idle state could not be verified/ : /fresh complete active-session read/);
+    assert.deepEqual(clicked, beforeConfirmation ? ['open', 'cancel'] : []);
+    assert.deepEqual(fixture.root.childNodes, records);
+    assert.equal(Object.hasOwn(store, 'loadData'), hadOwnLoadData);
+    assert.equal(store.loadData, original);
+    assert.ok(!fixture.prep.schedulerJobs, 'The operation released its watcher');
+  });
+}
 
 test('never confirms deletion when the active store reports a load for another scope', async () => {
   const records = [job(ownGuid)];
@@ -551,9 +619,10 @@ test('cancels the owned dialog when a selected task becomes active before confir
   assert.deepEqual(fixture.root.childNodes, records);
 });
 
-test('returns from a different workspace card without reading the scheduler tree', async () => {
+test('LAB-6860.3 returns to the prepared tab with a nested node without reading the scheduler tree', async () => {
   const fixture = scheduler([], {loaded: false});
   fixture.tab.click();
+  enterModelNode(fixture);
   const destination = fixture.addElement(fixture.document.body, 'button', {className: 'x-tab-active'});
   destination.rect.x = 500;
   fixture.tab.rect.x = 300;
@@ -1010,6 +1079,74 @@ for (const [canvasHit, canvasMask] of [
   });
 }
 
+for (const foreign of [false, true]) {
+  test(`LAB-6860.3 checks canvas entry with a ${foreign ? 'foreign' : 'prepared'} nested node`, async () => {
+    const path = '/analyst/example.lgp';
+    const fixture = scheduler([], {packagePath: path});
+    enterModelNode(fixture, foreign ? fixture.pkg : undefined);
+    const {contextClicks} = mockContext(fixture, 'canvas_node', 'mn;mniAddSchedulerJobByNode', {
+      outcome: 'editor', path, nodeGuid: otherGuid,
+    });
+    const result = await run(fixture, 'cancel_add', {
+      entry_source: 'canvas_node', package_path: path, node_guid: otherGuid, node_name: 'Node',
+    });
+    if (foreign) {
+      assert.match(result.error?.message ?? '', /The active Studio workflow changed/);
+      assert.equal(contextClicks(), 0);
+    } else {
+      assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+      assert.equal(contextClicks(), 1);
+    }
+  });
+}
+
+for (const redraw of ['visible', 'hidden', 'missing', 'covered']) {
+  test(`LAB-6860.1 checks the ${redraw} canvas shape after clearing selection`, async () => {
+    const path = '/analyst/example.lgp';
+    const fixture = scheduler([], {packagePath: path});
+    const {contextClicks} = mockContext(fixture, 'canvas_node', 'mn;mniAddSchedulerJobByNode', {
+      outcome: 'editor', path, nodeGuid: otherGuid,
+    });
+    const {card, addElement, document, page} = fixture;
+    const {FmxGraph: graph, FNodes} = card.Controller.FController.FDiagram;
+    const state = graph.view.getState(FNodes.FCollection[0].FCell);
+    graph.view.getState = () => state;
+    const oldShape = state.shape.node;
+    const svg = oldShape.parentElement;
+    const clear = graph.clearSelection;
+    let body;
+    graph.clearSelection = () => {
+      clear();
+      oldShape.remove();
+      const shape = redraw === 'missing' ? undefined : addElement(svg, 'g');
+      state.shape.node = shape;
+      if (!shape) return;
+      body = addElement(shape, 'rect');
+      body.rect.x = 320;
+      if (redraw === 'hidden') shape.style.display = 'none';
+    };
+    const hit = document.elementFromPoint.bind(document);
+    const cover = addElement(document.body, 'div', {className: 'overlay'});
+    document.elementFromPoint = (x, y) => redraw === 'covered' && body && x === body.rect.x + body.rect.width / 2
+      ? cover : hit(x, y);
+    const click = page.mouse.click;
+    page.mouse.click = (x, y, options) => {
+      if (options?.button === 'right') assert.equal(document.elementFromPoint(x, y), body);
+      return click(x, y, options);
+    };
+    const result = await run(fixture, 'cancel_add', {
+      entry_source: 'canvas_node', package_path: path, node_guid: otherGuid, node_name: 'Node',
+    });
+    if (redraw === 'visible') {
+      assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+      assert.equal(contextClicks(), 1);
+    } else {
+      assert.match(result.error?.message ?? '', redraw === 'covered' ? /entry control is obscured/ : /node is not rendered/);
+      assert.equal(contextClicks(), 0);
+    }
+  });
+}
+
 for (const overlay of ['transient', 'persistent', 'x-mask', 'x-window', 'x-menu']) {
   test(`LAB-6837.1 handles ${overlay} over the canvas after switching tabs`, async () => {
     const path = '/analyst/example.lgp';
@@ -1162,13 +1299,18 @@ for (const [source, tid] of [
   for (const [nodeLabel, nodeName, nodeKey = otherGuid] of [
     ['JavaScript', ''], ['JS Label', 'TechNode1'], ['JS Label', 'DiagJS', 'DiagJS'],
   ]) {
-    test(`creates from ${source} with technical node name ${JSON.stringify(nodeName)} and verifies persistence`, async () => {
+    test(`LAB-6860.2 creates from ${source} with technical node name ${JSON.stringify(nodeName)} after switching tabs`, async () => {
       const path = '/analyst/example.lgp';
       const fixture = scheduler([], {packagePath: path});
       const bind = bindRows(fixture);
       const {editor, fired, navigator} = mockContext(fixture, source, tid, {
         outcome: 'editor', path, nodeGuid: otherGuid, nodeLabel, nodeName, nodeKey, treeGuidField: 'FGuid',
         navigatorMask: source === 'package_tree' ? 'x-mask' : undefined,
+        onOpen() {
+          fixture.activateScheduler();
+          const canvas = fixture.card.Controller.FController.FDiagram?.FmxGraph.container;
+          if (canvas) canvas.style.display = 'none';
+        },
         onApply(modal) {
           const row = job(ownGuid);
           Object.assign(row.data, {Caption: 'Node job', Enabled: true, NodeGuid: otherGuid, NodeKey: nodeKey, NodeName: nodeName});
@@ -1214,12 +1356,13 @@ for (const [source, tid] of [
     });
   }
 
-  test(`cancels the owned editor when the technical node name from ${source} changes after entry`, async () => {
+  test(`LAB-6860.2 cancels the owned editor when the node name from ${source} changes after switching tabs`, async () => {
     const path = '/analyst/example.lgp';
     const fixture = scheduler([], {packagePath: path});
     const {editor, fired, navigator} = mockContext(fixture, source, tid, {
       outcome: 'editor', path, nodeGuid: otherGuid, navigatorMask: source === 'package_tree' ? 'x-mask' : undefined,
       onOpen(model) {
+        fixture.activateScheduler();
         model.Name = Promise.resolve('Renamed');
       },
     });
@@ -1228,12 +1371,48 @@ for (const [source, tid] of [
     assert.equal(editor.applied(), 0);
     assert.equal(receipt.status, 'NOT_APPLIED', JSON.stringify(receipt.error));
     assert.equal(receipt.error.code, 'SCHEDULER_EDITOR_REFUSED');
+    assert.match(receipt.error.message, /The node name does not match the requested GUID/);
     assert.ok(!navigator?.checkVisibility());
     assert.equal(receipt.effect_possible, false);
     assert.equal(receipt.cleanup_complete, true);
     assert.deepEqual(fired, [tid]);
     assert.deepEqual(fixture.root.childNodes, []);
     assert.equal(fixture.document.querySelectorAll('[data-tid="MF;ModalWindow_JobEditor"]').length, 0);
+  });
+}
+
+for (const [change, message] of [
+  ['foreign tab', /contextual scheduler source tab changed/],
+  ['missing node', /prepared canvas node is unavailable/],
+  ['foreign workflow', /contextual scheduler source workflow changed/],
+  ['replaced tab', /contextual scheduler source card changed/],
+]) {
+  test(`LAB-6860.2 refuses contextual Apply after ${change}`, async () => {
+    const path = '/analyst/example.lgp';
+    const fixture = scheduler([], {packagePath: path});
+    const {card, main, document, addElement} = fixture;
+    const {editor} = mockContext(fixture, 'canvas_node', 'mn;mniAddSchedulerJobByNode', {
+      outcome: 'editor', path, nodeGuid: otherGuid,
+      onOpen() {
+        fixture.activateScheduler();
+        if (change === 'foreign tab') {
+          const tab = addElement(document.body, 'button', {className: 'x-tab-active'});
+          main.Items.Workspace.getActiveTab().tab.el.dom.classList.remove('x-tab-active');
+          main.Items.Workspace.getActiveTab = () => ({tab: {el: {dom: tab}}});
+        }
+        if (change === 'missing node') card.Controller.FController.FDiagram.FNodes.FCollection = [];
+        if (change === 'foreign workflow') card.Controller.Node.data.node = {};
+        if (change === 'replaced tab') card.tab = null;
+      },
+    });
+    const result = await run(fixture, 'create', {
+      entry_source: 'canvas_node', package_path: path, node_guid: otherGuid, node_name: 'Node',
+    });
+    assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result.error));
+    assert.equal(result.error.code, 'SCHEDULER_EDITOR_REFUSED');
+    assert.match(result.error.message, message);
+    assert.equal(editor.applied(), 0);
+    assert.deepEqual(fixture.root.childNodes, []);
   });
 }
 

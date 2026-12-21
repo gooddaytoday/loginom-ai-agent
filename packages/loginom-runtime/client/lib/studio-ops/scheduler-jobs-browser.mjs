@@ -12,7 +12,8 @@ export function schedulerSurface(ui, {stage, expected, ...task}, editor, nodeSel
   const path = packagePath ? '/' + packagePath.replaceAll('\\', '/').replace(/^\/+/, '') : null;
 
   // Scheduler is a separate workspace card. The prepared scenario still owns the session.
-  need(Date.now() < task.deadline && location.origin === task.origin && location.pathname === task.pathname &&
+  // A timed-out observation still needs to release its store hooks.
+  need((stage === 'release' || Date.now() < task.deadline) && location.origin === task.origin && location.pathname === task.pathname &&
     app?.Version === task.build && prep?.document === document && prep.id === task.documentId &&
     prepared?.phase === 'verified' && prepared.workflowId === task.workflowRef.workflow_id &&
     JSON.parse(prepared.request).session === task.sessionId && !prep.stepActivation &&
@@ -41,7 +42,7 @@ export function schedulerSurface(ui, {stage, expected, ...task}, editor, nodeSel
   }
   if (stage === 'returned') {
     if (tab !== prepared.tab) return null;
-    ui.requireSession({writable: false});
+    ui.requireSession({writable: false, allowNested: true});
     need(!classifyOverlays().hasBlockingOverlay, 'An overlay blocks the prepared scenario');
     return true;
   }
@@ -56,7 +57,7 @@ export function schedulerSurface(ui, {stage, expected, ...task}, editor, nodeSel
         target: proof.output.items[0], request: task.parameters});
       need(JSON.stringify(observed) === JSON.stringify(proof.output.destination), 'The scheduler destination changed');
     } else {
-      ui.requireSession({writable: false});
+      ui.requireSession({writable: false, allowNested: true});
       need(!classifyOverlays().hasBlockingOverlay, 'An overlay blocks the prepared scenario');
     }
     if (remembering) {
@@ -198,14 +199,14 @@ export function schedulerSurface(ui, {stage, expected, ...task}, editor, nodeSel
   need(!(menuStage ? overlays.dialogs.length || overlays.blockingMasks.length :
     overlays.blockingMasks.length || overlays.menus.length ||
     overlays.foreignDialogs.some(dialog => !selector || dialog !== modal)), 'Studio is busy or another dialog is open');
-  if (verifying && !prior) ui.requireSession({writable: false});
+  if (verifying && !prior) ui.requireSession({writable: false, allowNested: true});
   const point = el => {
     const location = ui.hitPoint(el);
     need(location, 'The scheduler control is blocked');
     return location;
   };
   if (stage === 'entry' && !panel) {
-    ui.requireSession({writable: false});
+    ui.requireSession({writable: false, allowNested: true});
     const find = id => one(ui.exact(id), id);
     const el = find('MF;cntMain;tlbMainToolbar;btnScheduler') ??
       find('MF;MapTreeForm;colNavigation_Сервер>Планировщик;TreeText');

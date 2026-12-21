@@ -24,21 +24,47 @@ export function schedulerDeleteSurface(ui, ctx) {
     need(typeof store.on === 'function' && typeof store.un === 'function', 'The active-session load cannot be attributed');
     const watch = {operationId: task.operationId, panel, grid, store, loaded: false};
     const scope = targets.map(({record}) => record);
-    const onBeforeLoad = (_store, operation) => {
-      const current = selectionModel.getSelection();
-      watch.request = operation && current.length === scope.length && scope.every(record => current.includes(record))
-        ? operation : null;
-      watch.loaded = false;
-    };
-    const onLoad = (_store, _records, success, operation) => {
-      watch.loaded = success === true && Boolean(operation) && operation === watch.request;
-    };
-    store.on('beforeload', onBeforeLoad);
-    store.on('load', onLoad);
-    watch.dispose = () => {
-      store.un('beforeload', onBeforeLoad);
-      store.un('load', onLoad);
-    };
+    if (targets.length > 1) {
+      need(typeof store.loadData === 'function', 'The active-session load cannot be attributed');
+      const hasOwnLoadData = Object.prototype.hasOwnProperty.call(store, 'loadData');
+      const originalLoadData = store.loadData;
+      const matchesScope = () => {
+        const current = selectionModel.getSelection();
+        return current.length === scope.length && scope.every(record => current.includes(record));
+      };
+      const onClear = () => { watch.loaded = false; };
+      store.on('clear', onClear);
+      store.loadData = function (...args) {
+        watch.loaded = false;
+        const result = originalLoadData.apply(this, args);
+        watch.loaded = matchesScope();
+        return result;
+      };
+      let disposed = false;
+      watch.dispose = () => {
+        if (disposed) return;
+        store.un('clear', onClear);
+        if (hasOwnLoadData) store.loadData = originalLoadData;
+        else delete store.loadData;
+        disposed = true;
+      };
+    } else {
+      const onBeforeLoad = (_store, operation) => {
+        const current = selectionModel.getSelection();
+        watch.request = operation && current.length === scope.length && scope.every(record => current.includes(record))
+          ? operation : null;
+        watch.loaded = false;
+      };
+      const onLoad = (_store, _records, success, operation) => {
+        watch.loaded = success === true && Boolean(operation) && operation === watch.request;
+      };
+      store.on('beforeload', onBeforeLoad);
+      store.on('load', onLoad);
+      watch.dispose = () => {
+        store.un('beforeload', onBeforeLoad);
+        store.un('load', onLoad);
+      };
+    }
     prep.schedulerJobs = watch;
     return true;
   }

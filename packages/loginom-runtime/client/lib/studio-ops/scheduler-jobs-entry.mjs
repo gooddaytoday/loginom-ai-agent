@@ -10,7 +10,7 @@ export async function schedulerEntry(ui, {stage, task, prep, prepared, card, app
   };
   if (stage === 'begin') {
     need(!schedulerOverlays().hasBlockingOverlay, 'Studio is busy before scheduler entry');
-    prep.schedulerJobs = {operationId: task.operationId, sourceTab: tab, sourceForm};
+    prep.schedulerJobs = {operationId: task.operationId, sourceTab: tab, sourceCard: card, sourceForm};
     return true;
   }
   const state = prep.schedulerJobs;
@@ -56,9 +56,10 @@ export async function schedulerEntry(ui, {stage, task, prep, prepared, card, app
     return {point: point(target ?? ui.control(document.body, 'MF;cntMain;tlbMainToolbar;btnScheduler'))};
   }
   if (stage === 'target' && tab === state.schedulerTab && tab !== state.sourceTab) return null;
-  need(tab === state.sourceTab, 'The contextual scheduler source tab changed');
-  const menu = one(overlays.menus, 'scheduler entry menu');
   const checkingEditor = stage === 'check_node';
+  need(tab === state.sourceTab || checkingEditor && modal && state.modal === modal && tab === state.schedulerTab,
+    'The contextual scheduler source tab changed');
+  const menu = one(overlays.menus, 'scheduler entry menu');
   const expectedDialogs = checkingEditor ? modal && state.modal === modal && !overlays.foreignDialogs.length :
     !overlays.dialogs.length;
   need(expectedDialogs && !overlays.blockingMasks.length &&
@@ -68,7 +69,8 @@ export async function schedulerEntry(ui, {stage, task, prep, prepared, card, app
   const pkg = prepared.packageNode;
   const bySuffix = (root, suffix) => one(all('[data-tid]', root).filter(el =>
     el.getAttribute('data-tid').endsWith(';' + suffix)), suffix);
-  const model = card.Controller?.FController;
+  const sourceCard = checkingEditor ? state.sourceCard : card;
+  const model = sourceCard?.Controller?.FController;
   const rowOf = (grid, record) => {
     const view = grid?.getView?.() ?? grid;
     const row = view?.getNode?.(record);
@@ -77,7 +79,6 @@ export async function schedulerEntry(ui, {stage, task, prep, prepared, card, app
   let target;
   let record;
   let grid;
-  let graph;
   let canvasPoint;
   let nodeName;
   let itemTid = 'mn;btnAddSchedulerJob';
@@ -150,15 +151,29 @@ export async function schedulerEntry(ui, {stage, task, prep, prepared, card, app
     }
   }
   if (source === 'canvas_node') {
-    ui.requireSession({writable: false});
+    if (checkingEditor) {
+      need(sourceCard?.tab?.el?.dom === prepared.tab && model instanceof app.ModelForm,
+        'The contextual scheduler source card changed');
+      const workflow = prepared.nodeTargetWorkflowNode ?? prepared.stepWorkflowNode;
+      let active = sourceCard.Controller.Node?.data?.node;
+      for (let depth = 0; active && active !== workflow && depth < 32; depth++) active = active.ParentNode;
+      need(workflow && active === workflow, 'The contextual scheduler source workflow changed');
+    } else {
+      ui.requireSession({writable: false, allowNested: true});
+    }
     const diagram = model instanceof app.ModelForm && model.FDiagram;
-    graph = diagram?.FmxGraph;
+    const graph = diagram?.FmxGraph;
     const canvas = graph?.container;
     const nodes = diagram?.FNodes?.FCollection;
-    need(visible(canvas) && canvas.getAttribute('data-tid').endsWith(';ModelForm;cmpDiagram') &&
-      Array.isArray(nodes), 'The prepared canvas is unavailable');
+    need(Array.isArray(nodes) && (checkingEditor ||
+      visible(canvas) && canvas.getAttribute('data-tid').endsWith(';ModelForm;cmpDiagram')), 'The prepared canvas is unavailable');
     const node = one(nodes.filter(node => guid(node.FGuid) === guid(node_guid)), 'prepared canvas node');
     if (command === 'create') nodeName = await node?.data?.Name;
+    if (checkingEditor) {
+      need(node, 'The prepared canvas node is unavailable');
+      return typeof nodeName === 'string' && nodeName === node_name ? {} : {nodeNameMismatch: true};
+    }
+    if (stage === 'target' && graph?.getSelectionCells?.()?.length) graph.clearSelection();
     const shape = node && graph.view?.getState?.(node.FCell)?.shape?.node;
     need(visible(shape) && canvas.contains(shape), 'The exact canvas node is not rendered');
     target = shape.matches('rect') ? shape : one(all('rect', shape), 'canvas node body');
@@ -199,7 +214,6 @@ export async function schedulerEntry(ui, {stage, task, prep, prepared, card, app
   const selection = grid?.getSelectionModel?.() ??
     (viewBacked ? grid?.ownerGrid?.getSelectionModel?.() : null);
   if (stage === 'target') {
-    if (graph?.getSelectionCells?.()?.length) graph.clearSelection();
     if (grid) {
       need(selection && record, 'Cannot select the contextual scheduler target');
       selection.select(record, false);
