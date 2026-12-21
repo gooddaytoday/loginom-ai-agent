@@ -95,6 +95,9 @@ async function activation(ui, p, api, localVendors) {
     const expanded = new Set();
     const seenActive = new Set();
     const seenActiveGroups = new Set();
+    const terminalStatus = status => [3, 4, 5, 6, 7].includes(status);
+    const activeStatus = status => [0, 1, 2].includes(status);
+    const nonterminal = row => !terminalStatus(row.data.Status);
     const terminal = async (view, {readProgress, diagnostic}, verifyOnly = true) => {
       ran ||= node.FRunning === true;
       if (!view.idle() || view.node(p.node_id) !== node) return null;
@@ -103,7 +106,7 @@ async function activation(ui, p, api, localVendors) {
       const progress = readProgress();
       if (panelOpen && !progress) return null;
       for (const row of progress?.rows ?? []) {
-        if (row.data.Status !== 1) continue;
+        if (!activeStatus(row.data.Status)) continue;
         const id = String(row.data.id);
         seenActive.add(id);
         if (progress.groups.includes(row)) seenActiveGroups.add(id);
@@ -135,7 +138,7 @@ async function activation(ui, p, api, localVendors) {
         return members.every(row => row.data.ModelNode || (row.data.loaded === true && row.childNodes.length > 0));
       };
       const processes = rows.filter(sameModel);
-      const process = processes.find(row => [3, 4, 5].includes(row.data.Status));
+      const process = processes.find(row => terminalStatus(row.data.Status));
       if (!verifyOnly && !process && panelOpen) {
         const group = progress.groups.find(row => fresh(row) && !row.data.ModelNode && !isForeignGroup(row)
           && !expanded.has(String(row.data.id)) && row.isExpanded?.() === false && typeof row.expand === 'function');
@@ -148,8 +151,8 @@ async function activation(ui, p, api, localVendors) {
       if (node.FRunning !== false) return null;
       if (process) {
         const ownGroup = rootOf(process);
-        if (groupRows(ownGroup).some(row => row.data.Status === 1)) return null;
-      } else if (rows.some(row => row.data.Status === 1 && !isForeignGroup(rootOf(row)))) return null;
+        if (groupRows(ownGroup).some(nonterminal)) return null;
+      } else if (rows.some(row => nonterminal(row) && !isForeignGroup(rootOf(row)))) return null;
       if (!process && (processes.length || !ran)) return null;
       const current = await nodeState(node, diagnostic);
       // Retraining may deactivate the node before the actual run starts.

@@ -113,7 +113,7 @@ function fixture(readOnly = false) {
   return {...f, screen, mainRoot, model, canvas, node, diagram, graph, dom, native, hide, show, page, call, dialog, field};
 }
 
-function processFixture() {
+function processFixture({showCompleted = true, removeHiddenHistory = false, onCancel} = {}) {
   const f = fixture();
   const items = [];
   const panel = f.dom(f.document.body, 'ConsoleForm');
@@ -129,7 +129,7 @@ function processFixture() {
   nativeMenu.hide = () => f.hide(menu);
   const showMenu = () => { actions.menus++; f.show(menu); };
   tree.dispatchEvent = e => { if (e.type === 'contextmenu') showMenu(); };
-  let selected, completed = true;
+  let selected, completed = showCompleted;
   const nodes = new Map();
   grid.getStore = () => store;
   grid.getView = () => ({
@@ -181,6 +181,7 @@ function processFixture() {
       for (const row of items.flatMap(row => [row, ...row.childNodes])) {
         if (row.data.CanCancelProcess) Object.assign(row.data, {Status: 4, CanCancelProcess: false});
       }
+      onCancel?.();
     },
     no() { actions.confirmed++; },
   }));
@@ -196,6 +197,7 @@ function processFixture() {
   }));
   const toggle = command('mniShowCompletedProcesses', () => {
     toggle.checked = completed = !completed;
+    if (!completed && removeHiddenHistory) items.filter(row => row.data.CanDeleteProcess).forEach(erase);
     for (const row of items.flatMap(row => [row, ...row.childNodes])) sync(row);
   });
   toggle.checked = completed;
@@ -261,6 +263,53 @@ test('SCNC-222 declines an empty panel without a menu and distinguishes No and Y
   }
 });
 
+test('cancel_all accepts a child canceled by its parent after records are refreshed', async () => {
+  const f = processFixture({onCancel() {
+    const [child] = parent.childNodes.splice(0, 1);
+    f.process('1.1', {...child.data, Status: 6}, parent);
+  }});
+  const parent = f.group();
+
+  const result = await f.call('processes', 'cancel_all', {confirm: 'yes', allowed_process_ids: ['1', '1.1']}, 250);
+  assert.equal(result.status, 'SUCCEEDED');
+  assert.equal(result.output.confirmed, true);
+  assert.deepEqual(result.output.affected_process_ids, ['1', '1.1']);
+});
+
+for (const [label, {showCompleted = false, stopNode = true, remaining = false, status}] of [
+  ['waits for the owner to stop after cancellation is filtered out', {status: 'SUCCEEDED'}],
+  ['stays ambiguous if the filtered owner never stops', {stopNode: false, status: 'AMBIGUOUS'}],
+  ['stays ambiguous if the rows disappear with history visible', {showCompleted: true, status: 'AMBIGUOUS'}],
+  ['stays ambiguous if a refreshed row for the same model is still active', {remaining: true, status: 'AMBIGUOUS'}],
+]) {
+  test(`cancel_all ${label}`, async () => {
+    const f = processFixture({showCompleted, onCancel() {
+      parent.parentNode.childNodes.length = 0;
+      if (remaining) {
+        const proxy = {};
+        f.globals.bg.ObjectEqualsCached = (left, right) => [left, right].includes(proxy)
+          && [left, right].includes(f.node.data);
+        f.process('2', {Status: 2, ModelNode: proxy});
+      }
+      if (stopNode) {
+        let observations = 0;
+        store.isLoading = () => {
+          if (++observations === 2) f.node.FRunning = false;
+          return false;
+        };
+      }
+    }});
+    const parent = f.group();
+    const store = f.main.FConsolePanel.Controller.FProgressForm.FTreeStore;
+
+    const result = await f.call('processes', 'cancel_all', {confirm: 'yes', allowed_process_ids: ['1', '1.1']}, 300);
+    assert.equal(result.status, status);
+    assert.deepEqual(f.actions, {menus: 1, confirmed: 1, click: 1});
+    assert.equal(f.node.FRunning, !stopNode);
+    if (status === 'SUCCEEDED') assert.deepEqual(result.output.affected_process_ids, ['1', '1.1']);
+  });
+}
+
 test('SCNC-215 uses Studio ConsoleForm pin state and skips redundant pin gestures', async () => {
   const f = processFixture();
   for (const [action, pinned, gestures] of [
@@ -315,6 +364,17 @@ test('SCNC-215–227 observes process history, menus, groups, timestamps and red
     const history = await f.call('processes', 'list');
     assert.equal(history.output.rows.length, confirm === 'no' ? 1 : 0);
   }
+});
+
+test('set_show_completed keeps active groups when statuses 6 and 7 leave the store', async () => {
+  const f = processFixture({removeHiddenHistory: true});
+  f.group();
+  for (const status of [6, 7]) f.process(String(status), {CanDeleteProcess: true, Status: status});
+
+  const result = await f.call('processes', 'set_show_completed', {show_completed: false});
+  assert.equal(result.status, 'SUCCEEDED');
+  assert.equal(result.output.show_completed, false);
+  assert.deepEqual(result.output.rows.map(row => row.process_id), ['1', '1.1']);
 });
 
 test('process history uses ErrorDetails first and falls back to ErrorMessage', async () => {
@@ -1078,6 +1138,74 @@ test('teach_node waits for its group after the child has finished without a base
     clearTimeout(finishGroup);
   }
 });
+
+for (const status of [0, 2]) {
+  for (const baseline of [true, false]) {
+    const snapshot = baseline ? 'with a baseline' : 'without a baseline';
+    test(`teach_node polls through group status ${status} ${snapshot} after its child completes`, async () => {
+      let group, observations = 0;
+      const f = batchFixture(false, {f: processFixture(), onTeach(f) {
+        group = f.process('1', {Status: status, loaded: true});
+        f.process('1.1', {Status: 3, ModelNode: f.node.data}, group);
+        f.node.data.Status = 4;
+      }});
+      const store = f.main.FConsolePanel.Controller.FProgressForm.FTreeStore;
+      store.isLoading = () => {
+        if (!group) return !baseline;
+        if (++observations === 2) group.data.Status = 3;
+        return false;
+      };
+
+      const result = await f.call('activation', 'teach_node', {node_id: 'own', wait_ms: 500});
+      assert.equal(result.status, 'SUCCEEDED');
+      assert.equal(group.data.Status, 3);
+      assert.equal(result.output.process_status, 3);
+    });
+
+    test(`teach_node verification waits through group status ${status} ${snapshot} after its child completes`, async () => {
+      const f = batchFixture(false, {f: processFixture(), onTeach(f) { f.node.FRunning = true; }});
+      const store = f.main.FConsolePanel.Controller.FProgressForm.FTreeStore;
+      store.isLoading = () => !baseline;
+      const request = {
+        operation_id: 'teach-verify-pending-group', document_id: 'doc-1', workflow_id: 'wf-1',
+        mode: 'teach_node', node_id: 'own', wait_ms: 10,
+      };
+      const op = findStudioOp('dock_canvas_runtime_activation');
+      const {browserTask} = op.prepare(request, f.workspaceContext);
+      const task = () => ({...browserTask, deadline: Date.now() + 650, operationId: request.operation_id});
+      const result = await new Function('page', 'return ' + op.browserCode(task()))(f.page);
+      assert.equal(result.status, 'AMBIGUOUS');
+
+      store.isLoading = () => false;
+      const group = f.process('1', {Status: status, loaded: true});
+      f.process('1.1', {Status: 3, ModelNode: f.node.data}, group);
+      f.node.FRunning = false;
+      f.node.data.Status = 4;
+      const verify = () => new Function('return ' + op.verifyCode(task()))()(f.page);
+      assert.equal((await verify()).status, 'AMBIGUOUS');
+
+      group.data.Status = 3;
+      const verified = await verify();
+      assert.equal(verified.status, 'SUCCEEDED');
+      assert.equal(verified.output.process_status, 3);
+    });
+  }
+}
+
+for (const status of [6, 7]) {
+  test(`teach_node recognizes a child with terminal status ${status}`, async () => {
+    const f = batchFixture(false, {f: processFixture(), onTeach(f) {
+      const group = f.process('1', {Status: status, loaded: true});
+      f.process('1.1', {Status: status, ModelNode: f.node.data, ErrorDetails: 'Ошибка родительской группы'}, group);
+      f.node.data.Status = 3;
+    }});
+
+    const result = await f.call('activation', 'teach_node', {node_id: 'own', wait_ms: 180});
+    assert.equal(result.status, 'SUCCEEDED');
+    assert.equal(result.output.process_status, status);
+    assert.equal(result.output.error_message, 'Ошибка родительской группы');
+  });
+}
 
 test('teach_node leaves a collapsed foreign group alone while waiting for its own process', async t => {
   let finishNode, expand;

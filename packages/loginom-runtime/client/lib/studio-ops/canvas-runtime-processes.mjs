@@ -129,6 +129,7 @@ async function processes(ui, p, api, plan, rowModes) {
     return matches.length === 1 ? matches[0] : null;
   };
   const id = row => String(row.data.id);
+  const nonterminal = row => ![3, 4, 5, 6, 7].includes(row.data.Status);
   const commandName = {
     cancel_all: 'mniCancelAllProcesses', clear_terminated: 'mniClearTerminatedProcesses',
     delete_process: 'mniDelete', show_node: 'mniShowNodeToProcess', read_error_details: 'mniShowErrorDetails',
@@ -198,10 +199,10 @@ async function processes(ui, p, api, plan, rowModes) {
   }
   const owned = row => row.data.ModelNode ? Boolean(owner(row.data.ModelNode))
     : row.data.loaded === true && row.childNodes.length > 0 && row.childNodes.every(owned);
-  const showCompleted = () => {
-    const menu = tree.progress.Items?.mnContextMenu ?? tree.progress.FContextMenu;
+  const showCompleted = ({progress} = tree) => {
+    const menu = progress.Items?.mnContextMenu ?? progress.FContextMenu;
     const item = menu?.getComponent?.('mniShowCompletedProcesses');
-    return item?.checked ?? tree.progress.FShowCompletedProcesses;
+    return item?.checked ?? progress.FShowCompletedProcesses;
   };
   const iso = value => {
     if (value == null || value === 0 || value === '') return null;
@@ -282,7 +283,7 @@ async function processes(ui, p, api, plan, rowModes) {
     if (check?.checked !== p.show_completed) ui.click(command, {menu});
     await ui.closeMenu(menu);
     tree = await getTree();
-    const active = rows => rows.filter(row => ![3, 4, 5].includes(row.data.Status)).map(id).sort().join(' ');
+    const active = rows => rows.filter(nonterminal).map(id).sort().join(' ');
     ui.need(check?.checked === p.show_completed && active(tree.groups) === active(before)
       && finished.every(row => rendered(row) === p.show_completed)
       && terminated(tree).every(row => rendered(row) === p.show_completed), 'Process history visibility unconfirmed');
@@ -306,8 +307,25 @@ async function processes(ui, p, api, plan, rowModes) {
     await ui.poll(() => {
       const observed = api.readProgress();
       if (!observed) return false;
-      if (cancellation) return cancellation.every(row => observed.rows.includes(row)
-        && (p.confirm === 'yes' ? row.data.Status === 4 : row.data.CanCancelProcess === true));
+      if (cancellation) {
+        if (p.confirm === 'no') {
+          return cancellation.every(row => observed.rows.includes(row) && row.data.CanCancelProcess === true);
+        }
+        const liveFor = row => observed.rows.find(item => item === row || id(item) === id(row));
+        const liveRows = cancellation.map(liveFor);
+        if (liveRows.some(row => row && ![4, 6].includes(row.data.Status))) return false;
+        if (liveRows.every(Boolean)) return true;
+
+        // Studio removes canceled groups from the store when completed processes are hidden.
+        if (showCompleted(observed) !== false) return false;
+        const models = cancellation.map(row => row.data.ModelNode).filter(Boolean);
+        if (!models.every(model => owner(model)?.FRunning === false)) return false;
+        return !observed.rows.filter(nonterminal).some(row => {
+          const model = row.data.ModelNode;
+          return cancellation.some(item => id(item) === id(row))
+            || Boolean(model && models.some(previous => previous === model || bg.ObjectEqualsCached?.(previous, model) === true));
+        });
+      }
       return p.confirm === 'yes' ? finished.every(row => !observed.groups.includes(row))
         : before.every(row => observed.groups.includes(row));
     });
