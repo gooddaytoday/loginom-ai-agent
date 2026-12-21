@@ -3019,7 +3019,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     }
     base.unshift({ tool: 'dock_operation_inspect', arguments: { operation_id: operation.id },
       required_fields: [], requires: [], provides: ['completion_receipt', 'cleanup_state'] });
-    if (operation.studioOp?.verifyCode && !running && !operation.transportUncertain && operation.outcome?.status==='AMBIGUOUS')
+    if (operation.studioOp?.verifyCode && !running && !operation.transportUncertain && (operation.outcome?.status==='AMBIGUOUS' || (operation.outcome?.status==='NOT_APPLIED' && operation.outcome.effect_possible===false && operation.cleanupConfirmed===false)))
       return {recovery_options:['accept_observed_state'], next_steps:[base[1],{tool:'dock_operation_recover',
         arguments:{operation_id:operation.id,strategy:'accept_observed_state'},required_fields:['observation_id','recovery_operation_id'],
         instruction:'Observe the current tab, then verify the exact requested module scenario. This never repeats navigation.'}]};

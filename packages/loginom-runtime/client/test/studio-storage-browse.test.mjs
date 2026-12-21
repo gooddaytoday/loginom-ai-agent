@@ -1916,17 +1916,24 @@ for (const [service, msgPrefix, blocker, mode] of [
     return;
   }
   if (msgPrefix) {
+    const {operation_id: id} = result;
     if (heldMask) {
-      const {operation_id: id} = result;
       assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
       assert.equal(result.error.code, 'STORAGE_SERVICE_FORBIDDEN');
       assert.equal(result.effect_possible, false);
       assert.equal(result.cleanup_complete, false);
+      const inspected = await f.runtime.inspect({operationId: id});
+      assert.equal(inspected.output.state, 'pending');
+      assert.deepEqual(inspected.output.recovery_options, ['accept_observed_state']);
+      assert.ok(inspected.output.next_steps.some(step => step.tool === 'dock_operation_recover'
+        && step.arguments.operation_id === id && step.arguments.strategy === 'accept_observed_state'));
       await assert.rejects(() => f.run('inspect', {directory: packages}), /pending Dock operation/);
-      const observation = await f.runtime.observe({scope: 'roots'});
-      const recover = recoveryOperationId => f.runtime.recover(id, {
-        strategy: 'accept_observed_state', observationId: observation.output.observation_id, recoveryOperationId,
-      });
+      const recover = async recoveryOperationId => {
+        const observation = await f.runtime.observe({scope: 'roots'});
+        return f.runtime.recover(id, {
+          strategy: 'accept_observed_state', observationId: observation.output.observation_id, recoveryOperationId,
+        });
+      };
       await assert.rejects(() => recover('job-still-masked'), /does not prove/);
       await assert.rejects(() => f.run('inspect', {directory: packages}), /pending Dock operation/);
       release();
@@ -1947,6 +1954,10 @@ for (const [service, msgPrefix, blocker, mode] of [
     assert.equal(result.error.code, 'STORAGE_SERVICE_FORBIDDEN');
     assert.equal(result.effect_possible, false);
     assert.equal(result.cleanup_complete, true);
+    assert.equal(f.runtime.hasUnsettledWork(), false);
+    const inspected = await f.runtime.inspect({operationId: id});
+    assert.equal(inspected.output.state, 'resolved');
+    assert.deepEqual(inspected.output.recovery_options, []);
     assert.equal(cancels, 1);
     assert.equal(f.document.querySelectorAll('.x-window.x-hidden-offsets').length, 1);
     assert.equal((await f.run('inspect', {directory: packages})).status, 'SUCCEEDED');
