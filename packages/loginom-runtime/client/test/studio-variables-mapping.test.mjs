@@ -660,6 +660,41 @@ for (const scope of ['derived-socket','calculator','replacement']) {
   });
 }
 
+for (const [mode,description] of [
+  ['abort','cancels the wizard after Done raises AbortException'],
+  ['flag','cancels the wizard when Done sets only IgnoreAbortExceptions'],
+  ['blocked_close','reports an uncertain effect when closing the rejected wizard fails'],
+  ['before_done','refuses to click Done when the wizard already reports an error'],
+]) {
+  test('VARS-144 '+description, {skip:!existsSync(browserPath)}, async t => {
+    const page = await openNativeVariablesPage(t,'calculator');
+    await page.evaluate(mode=>{globalThis.testWizardError=mode;},mode);
+    const input = {kind:'derived_output',port:0,port_guid:'derived-port',name:'CalcResult'};
+    const result = await runBrowser({...input,change:'remove'},page,10000);
+    const blocked = mode==='blocked_close';
+    const beforeDone = mode==='before_done';
+    assert.equal(result.error?.message,blocked
+      ? 'The owned Studio control is disabled [stage=close cleanup=close]'
+      : beforeDone
+        ? 'The variable wizard already reports a validation error [stage=done cleanup=ok]'
+        : 'Studio rejected saving the variable port changes [stage=done cleanup=ok]',JSON.stringify(result));
+    assert.equal(result.status,blocked?'AMBIGUOUS':'NOT_APPLIED');
+    assert.equal(result.error.code,blocked?'VARIABLE_MAPPING_UNCONFIRMED':'VARIABLE_MAPPING_REFUSED');
+    assert.equal(result.phase,blocked?'unverified':'preconditions');
+    assert.equal(result.effect_possible,blocked);
+    assert.equal(result.cleanup_complete,!blocked);
+    assert.deepEqual(await page.evaluate(()=>globalThis.testGestures),[
+      'open','remove',...(beforeDone?[]:['done']),...(blocked?[]:['close wizard','confirm close']),
+    ]);
+    assert.equal(await page.evaluate(()=>globalThis.__loginomDockPreparationV1.variablesMappingReceipts.size),0);
+    if (!blocked) {
+      const after = await runBrowser({...input,change:'inspect'},page,5000);
+      assert.equal(after.status,'SUCCEEDED',JSON.stringify(after));
+      assert.equal(after.output.target.name,'CalcResult');
+    }
+  });
+}
+
 test('derived output refuses a replacement shape when the hit resolves to another cell', {
   skip:!existsSync(browserPath),
 }, async t => {
@@ -1611,6 +1646,10 @@ function nativeVariablesFixture(scope) {
     });
   }
   function openWizard() {
+    if (engineOutput && globalThis.testWizardError && !globalThis.testCalcResultSeeded) {
+      globalThis.testCalcResultSeeded = true;
+      stored.push({...variable('CalcResult',2,40),OriginType:0,GroupField:'',Required:false,UsageType:0,ConnectedRecord:null});
+    }
     const syncAmount = globalThis.testDerivedSyncAmount;
     if (derived && syncAmount && !globalThis.testDerivedSyncSeeded) {
       globalThis.testDerivedSyncSeeded = true;
@@ -1644,6 +1683,13 @@ function nativeVariablesFixture(scope) {
   }
   function renderWizard(root) {
     const form = make(root,formTid);
+    const wizardModel = controller.FController;
+    const reportWizardError = () => {
+      wizardModel.IgnoreAbortExceptions = true;
+      wizardModel.FException = globalThis.testWizardError==='flag'?null:new Error('Private fixture validation detail');
+      if (wizardModel.FException) root.classList.add('bg-wizard-panel-error');
+      doneButton.textContent = 'Всё равно продолжить';
+    };
     const nodeTree = Object.assign(local?new ModelServiceNodeTreeNode():new ModelNodeTreeNode(),
       {ParentNode:workflow,FGuid:node.FGuid,FModelNode:node.data});
     const group = Object.assign(local||derived?new ModelOutputPortsTreeNode():new ModelInputPortsTreeNode(),{ParentNode:nodeTree});
@@ -1854,7 +1900,10 @@ function nativeVariablesFixture(scope) {
       });
     }
     const targetStore = {isLoaded:()=>true,isLoading:()=>false,getCount:()=>targetRows().length,
-      getData:()=>({items:targetRows(),getSource:()=>({items:[...rendered.values()]})})};
+      getData:()=>{
+        if (globalThis.testWizardError==='before_done' && rendered.size<stored.length) reportWizardError();
+        return {items:targetRows(),getSource:()=>({items:[...rendered.values()]})};
+      }};
     if (globalThis.testRetainTargetTotal) {
       const state = () => rendered.size<stored.length?globalThis.testTargetStoreAfterRemove:null;
       const rows = () => state()==='filtered'?[]:targetRows();
@@ -1960,7 +2009,7 @@ function nativeVariablesFixture(scope) {
       controller.FController=model;
       controller.Node.data.node=workflow;
     };
-    button(root,wizardTid+';btnClose','Закрыть',()=>{
+    const closeButton = button(root,wizardTid+';btnClose','Закрыть',()=>{
       gestures.push('close wizard');
       const state = globalThis.testLockAfterClose;
       if (state) {
@@ -1973,7 +2022,7 @@ function nativeVariablesFixture(scope) {
         if (state==='controller') controller.FController=Object.assign(new ModelForm(),{FDiagram:model.FDiagram});
         return;
       }
-      if (!globalThis.testTimeoutEditor) return returnToGraph();
+      if (!globalThis.testTimeoutEditor && !wizardModel.IgnoreAbortExceptions) return returnToGraph();
       const clearMask = backdrop();
       const dialog = make(document.body,'msgbox','Подтвердить Вы действительно хотите закрыть мастер настройки?');
       dialog.setAttribute('role','alertdialog');
@@ -1986,8 +2035,13 @@ function nativeVariablesFixture(scope) {
       });
       button(dialog,'msgbox;tlb;no','Нет',()=>{dialog.remove();clearMask();});
     });
-    button(root,wizardTid+';btnDone','Готово',()=>{
+    const doneButton = button(root,wizardTid+';btnDone','Готово',()=>{
       gestures.push('done');
+      if (globalThis.testWizardError && globalThis.testWizardError!=='before_done') {
+        reportWizardError();
+        if (globalThis.testWizardError==='blocked_close') closeButton.disabled = true;
+        return;
+      }
       stored=[...rendered.values()].map(({data})=>data);
       if (derived || input) derivedAuto = autoButton.pressed;
       if (local) globalThis.testLocalRows=stored.map(data=>[data.Name,data.DataType,data.DisplayValue]);

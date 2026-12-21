@@ -183,7 +183,8 @@ async function runVariablesMapping(page,task,inspect,checkOutput) {
   class Refusal extends Error {}
   // Keep time for closing owned surfaces inside the original browser deadline.
   let deadline = task.deadline-Math.min(5000,Math.floor((task.deadline-Date.now())/2));
-  const surfaces = ['graph','editor','node','port','deactivate','confirm_remove','confirm_clear_links','wizard','cancel_wizard'];
+  const surfaces = ['graph','editor','node','port','deactivate','confirm_remove','confirm_clear_links',
+    'wizard','wizard_error','cancel_wizard'];
   const captureProof = changed => {
     page[proofKey] = {operationId:task.operationId,sessionId:task.sessionId,portGuid,before,draft,matches,changed,originalEdges};
   };
@@ -264,7 +265,7 @@ async function runVariablesMapping(page,task,inspect,checkOutput) {
       const cancel = await wait('escape_editor');
       if (cancel===true) await page.keyboard.press('Escape');
       else await page.mouse.click(cancel.x,cancel.y);
-      surface = await untilSurface(['wizard','graph']);
+      surface = await untilSurface(['wizard','wizard_error','graph']);
     }
     if (surface==='node' || surface==='port') {
       await wait('escape_menu');
@@ -273,9 +274,9 @@ async function runVariablesMapping(page,task,inspect,checkOutput) {
     }
     if (['deactivate','confirm_remove','confirm_clear_links'].includes(surface)) {
       await click('decline');
-      surface = await untilSurface(['graph','wizard']);
+      surface = await untilSurface(['graph','wizard','wizard_error']);
     }
-    if (surface==='wizard') {
+    if (surface==='wizard' || surface==='wizard_error') {
       await click('close');
       surface = await untilSurface(['graph','cancel_wizard']);
     }
@@ -731,8 +732,19 @@ async function runVariablesMapping(page,task,inspect,checkOutput) {
       return confirmed(before,false);
     }
     await click('done');
-    await untilSurface(['graph']);
+    const postDone = await untilSurface(['graph','wizard_error']);
     donePending = false;
+    if (postDone==='wizard_error') {
+      cleanup = false;
+      await close();
+      cleanup = true;
+      effect = false;
+      captureProof(false);
+      return result('NOT_APPLIED',{
+        code:'VARIABLE_MAPPING_REFUSED',
+        message:'Studio rejected saving the variable port changes [stage=done cleanup=ok]',
+      });
+    }
     // Studio may reattach same-name links as soon as the wizard reopens.
     if (change==='clear_links') page[proofKey].confirmed = true;
     const after = await open();
@@ -741,8 +753,8 @@ async function runVariablesMapping(page,task,inspect,checkOutput) {
     return confirmed(after,true);
   } catch (error) {
     const stage = lastStep;
-    let cleanupStage = 'skipped';
-    if (started) {
+    let cleanupStage = cleanup?'skipped':stage;
+    if (started && cleanup) {
       try {
         deadline = task.deadline;
         if (donePending) await untilSurface(['graph'],1000).catch(()=>{});
@@ -1006,6 +1018,11 @@ function inspectVariablesMapping({task,step,detail},studio,observeFilter,Refusal
     owner.wizardPort = wizardPort;
   }
   owner.wizard = model;
+  const hasWizardError = () => Boolean(
+    model.FException != null
+    || model.IgnoreAbortExceptions === true
+    || wrapper.classList.contains('bg-wizard-panel-error'),
+  );
   const formControl = key => inside(form,formTid+';'+key);
   const localGrid = key => native(unique([...form.querySelectorAll('[data-tid='+JSON.stringify(formTid+';'+key)+']')]));
   const editorTid = local?'EditVariableForm':'EditTuneVariableForm';
@@ -1014,7 +1031,8 @@ function inspectVariablesMapping({task,step,detail},studio,observeFilter,Refusal
   if (editor) owner.editor = dialog;
   if (step==='surface') {
     if (dialog) return editor?'editor':messageKind();
-    return menu || !unmasked()?null:'wizard';
+    if (menu || !unmasked()) return null;
+    return hasWizardError()?'wizard_error':'wizard';
   }
   if (dialog && !editor) {
     const message = messageKind();
@@ -1031,7 +1049,10 @@ function inspectVariablesMapping({task,step,detail},studio,observeFilter,Refusal
     if (p) owner.closing = true;
     return p;
   }
-  if (!dialog && step==='done') return unmasked()?button(wrapper,wizardRoot+';btnDone'):null;
+  if (!dialog && step==='done') {
+    owned(!hasWizardError(),'The variable wizard already reports a validation error');
+    return unmasked()?button(wrapper,wizardRoot+';btnDone'):null;
+  }
 
   if (editor) {
     const editorElement = key => inside(dialog,editorTid+';'+key);
