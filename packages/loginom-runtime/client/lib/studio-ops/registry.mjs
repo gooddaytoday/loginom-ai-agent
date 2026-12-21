@@ -56,9 +56,11 @@ import {visualizerDataQualityManageOp} from './visualizer-data-quality-manage.mj
 import {schedulerJobsOp} from './scheduler-jobs.mjs';
 import {schedulerSessionsOp, schedulerRunOp} from './scheduler-sessions.mjs';
 import {visualizerTableWizardPreviewOp} from './visualizer-table-wizard-preview.mjs';
+import {schedulerTriggersOp} from './scheduler-triggers.mjs';
 
 export const STUDIO_OPS = Object.freeze([
   schedulerJobsOp, schedulerSessionsOp, schedulerRunOp,
+  schedulerTriggersOp,
   storageCopyOp, moduleScenarioOp, scenarioLinkOp, packageVariableOp, scenarioLinkRemoveOp, scenarioCloneNodeOp, connectionCardOp, scenarioRenameOp, scenarioClipboardOp, scenarioLinkRetargetOp,
   packageVariableUpdateOp,
   packageVariableDeleteOp,

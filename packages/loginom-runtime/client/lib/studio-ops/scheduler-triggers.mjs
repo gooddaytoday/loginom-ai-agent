@@ -1,0 +1,139 @@
+import {
+  makeStudioBrowserCode, makeStudioVerifyCode, makeStudioReceipt, prepareStudioScenario,
+  STUDIO_ID_SCHEMA, studioObjectSchema as object,
+} from './shared-browser.mjs';
+import {schedulerSurface} from './scheduler-jobs-browser.mjs';
+import {schedulerEditor} from './scheduler-jobs-editor.mjs';
+import {runSchedulerTriggers} from './scheduler-triggers-run.mjs';
+import {triggersBrowser} from './scheduler-triggers-browser.mjs';
+import {triggersSchedule} from './scheduler-triggers-schedule.mjs';
+import {triggersGrids} from './scheduler-triggers-grids.mjs';
+import {triggersVariables} from './scheduler-triggers-variables.mjs';
+import {editTriggerSchedule, editTriggerGrid} from './scheduler-triggers-edits.mjs';
+
+const key = 'scheduler.triggers';
+const command = {enum: ['inspect_triggers', 'list_predecessors', 'list_dest_variables',
+  'edit_triggers', 'cancel_edit_triggers', 'return']};
+const bool = {type: 'boolean'};
+const integer = (minimum, maximum) => ({type: 'integer', minimum, maximum});
+const index = integer(0, 100000);
+const string = {type: 'string', maxLength: 2048};
+const guid = {type: 'string', pattern: '^(?:\\{[0-9a-fA-F-]{36}\\}|[0-9a-fA-F-]{36})$'};
+const address = object({user_name: {type: 'string', minLength: 1, maxLength: 256}, guid});
+const date = {oneOf: [{type: 'string',
+  pattern: '^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(?::\\d{2}(?:\\.\\d{1,3})?)?(?:Z|[+-]\\d{2}:\\d{2})?$'}, {const: null}]};
+const time = {oneOf: [{type: 'string', pattern: '^(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d)?$'}, {const: null}]};
+const array = (items, maxItems, minItems = 0) => ({type: 'array', items, minItems, maxItems});
+const unique = (items, maxItems, minItems = 0) => ({...array(items, maxItems, minItems), uniqueItems: true});
+const choose = (items, limit) => ({oneOf: [unique(items, limit), {enum: ['select_all', 'deselect_all']}]});
+const week = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+const weekButtons = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+const filters = object({
+  collapsed: bool, time: object({start: time, end: time}, []),
+  days_of_week: choose({enum: [...week, ...weekButtons.map(day => 'btn' + day)]}, 7),
+  days_of_month: choose(integer(1, 31), 31), last_day_of_month: bool, months: choose(integer(1, 12), 12),
+}, []);
+const schedule = object({start_time: date, end_time: date, repeat: bool, start_if_missed: bool,
+  period_count: integer(1, 2147483647), period_type: integer(1, 7), filters}, []);
+const pair = {predecessor_guid: guid, statuses: unique({enum: [3, 4, 5]}, 3, 1)};
+const edit = (name, keys, required = Object.keys(keys)) => object({op: {const: name}, ...keys}, ['op', ...required]);
+const moves = ['move_up', 'move_down', 'remove'];
+const dependencies = array({oneOf: [
+  edit('add', pair), edit('update', {index, ...pair}, ['index']),
+  edit('replace_all', {entries: array(object(pair), 30)}), ...moves.map(name => edit(name, {index})),
+]}, 40, 1);
+const target = {oneOf: [index, string]};
+const variableValue = {name: string, name_source: {enum: ['manual', 'destination']}, data_type: integer(1, 5),
+  is_null: bool, value: {oneOf: [string, {type: 'number'}, bool]}};
+const {name: _name, name_source: _source, ...multiValue} = variableValue;
+const variables = array({oneOf: [
+  edit('select_dest', {names: unique(string, 100), selection: {enum: ['select_all', 'deselect_all', 'invert']},
+    refresh: bool, cancel: bool}, []),
+  edit('add', variableValue, ['name']),
+  edit('edit', {target, ...variableValue}, ['target']),
+  edit('edit_multi', {targets: unique(target, 100, 2), ...multiValue}, ['targets']),
+  edit('filter', {value: {oneOf: [string, {const: null}]}}),
+  ...moves.map(name => edit(name, {target})),
+]}, 40, 1);
+
+const record = {type: 'object', additionalProperties: true};
+const browser = `(ui,args) => (${triggersBrowser})(ui,args,${schedulerSurface},${triggersSchedule},${triggersGrids},${triggersVariables},${schedulerEditor})`;
+const browserArgs = [browser, makeStudioReceipt, editTriggerSchedule, editTriggerGrid];
+const normalizeGuid = value => String(value ?? '').replace(/[{}]/g, '').toLowerCase();
+const validGuid = value => /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(normalizeGuid(value));
+
+export const schedulerTriggersOp = {
+  mutates_package: false,
+  tool: {
+    name: 'dock_scheduler_triggers',
+    description: 'Read or edit triggers and variables of an owned Studio scheduler task. See references/studio/scheduler-triggers.md.',
+    inputSchema: object({
+      operation_id: STUDIO_ID_SCHEMA, document_id: STUDIO_ID_SCHEMA, workflow_id: STUDIO_ID_SCHEMA, command,
+      jobs: array(address, 1, 1), schedule, dependencies, startup: bool, variables, refresh: bool, allow_save_package: bool,
+    }, ['operation_id', 'document_id', 'workflow_id', 'command']),
+    annotations: {readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false},
+  },
+  action: {
+    action_key: key, revision: '1', capability: key, timeout_ms: 60_000,
+    output_schema: object({document_id: STUDIO_ID_SCHEMA, command, package_saved: {const: false}, job: address,
+      triggers: record, predecessors: record, destination_variables: record,
+      filters: array(record, 40), cancelled: bool}, ['document_id', 'command', 'package_saved']),
+  },
+  enabled: ({userProfile}) => userProfile,
+  connectionGuard: 'in-receipt',
+  prepare(request, context) {
+    const {command, jobs, schedule, dependencies, startup, variables, refresh, allow_save_package} = request;
+    const editing = command === 'edit_triggers' || command === 'cancel_edit_triggers';
+    const prepared = prepareStudioScenario(request, context, {writable: editing, build: '7.4.2', extraTask: {key}});
+    if (command === 'return' ? jobs !== undefined :
+      jobs?.length !== 1 || jobs[0].user_name !== prepared.checkpoint.account || !validGuid(jobs[0].guid))
+      throw Error('Provide exactly one task address owned by the authenticated Loginom account.');
+    const patch = [schedule, dependencies, startup, variables].some(value => value !== undefined);
+    if (editing !== patch || refresh !== undefined && command !== 'list_dest_variables' ||
+        allow_save_package !== undefined && command !== 'edit_triggers')
+      throw Error('Parameters do not match the scheduler command.');
+    for (const date of [schedule?.start_time, schedule?.end_time])
+      if (date != null && !Number.isFinite(Date.parse(date))) throw Error('Invalid scheduler date.');
+    if (schedule?.filters?.days_of_week && Array.isArray(schedule.filters.days_of_week)) {
+      const normalized = schedule.filters.days_of_week.map(day => day.startsWith('btn') ? day.slice(3, 6).toLowerCase() : day);
+      if (new Set(normalized).size !== normalized.length) throw Error('A weekday filter contains duplicate days.');
+    }
+    for (const change of dependencies ?? []) {
+      if (change.op === 'update' && change.predecessor_guid === undefined && change.statuses === undefined)
+        throw Error('Choose a predecessor or statuses to update.');
+      const pairs = change.entries ?? [change];
+      if (pairs.some(item => item.statuses && new Set(item.statuses).size !== item.statuses.length))
+        throw Error('Completion statuses must be unique.');
+      if (pairs.some(item => item.predecessor_guid !== undefined && !validGuid(item.predecessor_guid)))
+        throw Error('Invalid predecessor GUID.');
+    }
+    for (const variable of variables ?? []) {
+      if (variable.is_null && (variable.value !== undefined || variable.data_type !== undefined) ||
+          variable.name_source === 'destination' && !variable.name ||
+          variable.names && variable.selection ||
+          variable.op === 'edit_multi' && [variable.is_null, variable.value, variable.data_type].every(x => x === undefined))
+        throw Error('Variable parameters conflict or specify no change.');
+    }
+    return prepared;
+  },
+  browserCode: task => makeStudioBrowserCode(runSchedulerTriggers, task, ...browserArgs),
+  verifyCode: task => makeStudioVerifyCode(runSchedulerTriggers, task, ...browserArgs),
+  validateReceipt({parameters, checkpoint}, result) {
+    if (result.status !== 'SUCCEEDED') return;
+    const {command, job, triggers, predecessors, destination_variables, cancelled, package_saved} = result.output;
+    if (command !== parameters.command || result.output.document_id !== checkpoint.documentId ||
+        package_saved !== false || command !== 'return' && (job?.user_name !== checkpoint.account ||
+          normalizeGuid(job?.guid) !== normalizeGuid(parameters.jobs[0].guid)) ||
+        ['inspect_triggers', 'edit_triggers', 'cancel_edit_triggers'].includes(command) && !triggers ||
+        command === 'edit_triggers' && !result.effect_possible ||
+        command === 'cancel_edit_triggers' && (cancelled !== true || result.effect_possible) ||
+        command === 'list_predecessors' && !predecessors ||
+        command === 'list_dest_variables' && !destination_variables)
+      throw Error('Scheduler receipt differs from the admitted request.');
+  },
+  redactForLog(outcome) {
+    return {...outcome, output: {command: outcome.output?.command}};
+  },
+  uncertainCode: 'SCHEDULER_TRIGGERS_UNCONFIRMED',
+  inspectInstruction: 'Inspect the original scheduler operation. Do not retry Apply when its outcome is uncertain.',
+};

@@ -1,0 +1,219 @@
+export function triggersBrowser(ui, {stage, task, input}, scheduler, schedule, grids, variables, readEditor) {
+  const {need, all, one, native, visible, hitPoint} = ui;
+  const prep = globalThis.__loginomDockPreparationV1;
+  if (stage.startsWith('jobs:')) {
+    return scheduler(ui, {...task, stage: stage.slice(5)});
+  }
+
+  if (stage.startsWith('proof:')) {
+    const selection = scheduler(ui, {...task, stage: 'selection'});
+    const row = selection.items[0];
+    const proof = prep.schedulerTriggersProof;
+    if (stage === 'proof:read') return proof?.id === task.operationId ? proof : null;
+    need(row?.next_start_time === input.observed.schedule.next_start_time &&
+      row?.enabled === input.observed.main.enabled && row?.caption === input.observed.main.caption &&
+      row?.node_key === input.observed.main.node_key && row?.package_path === input.observed.main.package_path,
+    'The scheduler row changed after reading the editor');
+    prep.schedulerTriggersProof = {id: task.operationId, ...input};
+    return true;
+  }
+  const prepared = prep?.receipts?.get(task.sourceOperation);
+  const owner = prepared?.stepSession;
+  const app = globalThis.bg?.app;
+  const main = app?.Application?.FInstance?.FMainForm;
+  const conn = main?.FMapTree?.FServerConnection;
+  const card = main?.Items?.Workspace?.getActiveTab?.();
+  const state = prep?.schedulerJobs;
+  const windowTid = 'MF;ModalWindow_JobEditor';
+  const prefix = windowTid + ';JobEditor';
+  need(Date.now() < task.deadline && location.origin === task.origin && location.pathname === task.pathname &&
+    app?.Version === task.build && prep?.document === document && prep.id === task.documentId &&
+    prepared?.phase === 'verified' && prepared.workflowId === task.workflowRef.workflow_id &&
+    JSON.parse(prepared.request).session === task.sessionId && !prep.stepActivation &&
+    !prep.connectionGuard?.get(task.sessionId)?.pending &&
+    ![...prep.receipts.values()].some(entry => entry.restore?.pending || entry.restore?.replaced) &&
+    prepared.tab?.isConnected && prepared.tab.getAttribute('data-tid') === task.workflowRef.tab_tid &&
+    (prepared.packageNode?.PackageFileName ? '/' + prepared.packageNode.PackageFileName.replaceAll('\\', '/').replace(/^\/+/, '') : null)
+      === task.packagePath &&
+    owner?.account === task.account && owner.connection === conn && conn?.UserName === task.account &&
+    conn.Connected === true && !main.FReconnecting && conn.Session && owner.nativeSession === conn.Session &&
+    owner.remote === conn.FRemoteSession && owner.local === conn.FSession &&
+    state?.operationId === task.operationId && visible(card?.tab?.el?.dom) &&
+    (card.el?.dom?.contains(state.panel) || card.Controller?.FView?.el?.dom?.contains(state.panel)),
+  'The addressed scheduler session changed');
+
+  const exact = (tid, root = document) => one([...root.querySelectorAll('[data-tid=' + JSON.stringify(tid) + ']')], tid);
+  const bySuffix = (root, suffix) => one([...root.querySelectorAll('[data-tid]')].filter(el => {
+    const tid = el.getAttribute('data-tid');
+    return tid === suffix || tid.endsWith(';' + suffix);
+  }), suffix);
+  const modal = one(ui.exact(windowTid), 'task editor');
+  const nested = state.nestedTid && one(ui.exact(state.nestedTid), 'variable editor');
+  const overlays = ui.classifyOverlays({expectedModal: nested || modal, ownedWizard: modal});
+  const busy = overlays.blockingMasks.filter(mask => {
+    const parent = mask.parentElement;
+    const cmp = native(parent);
+    return !(modal?.contains(mask) && mask.matches('.x-mask:not(.x-mask-msg)') && !ui.text(mask) &&
+      (parent?.getAttribute('data-tid') === prefix + ';pnlScheduleFilters' || cmp?.isDisabled?.() === true));
+  });
+  const foreign = overlays.foreignDialogs.filter(dialog => dialog !== modal);
+  need(!overlays.menus.length, 'A Studio menu obstructs the scheduler editor');
+  if (stage === 'apply:result' && foreign.length === 1 && modal && !nested && !state.refusal) {
+    const box = foreign[0];
+    const marker = one(all('[data-tid]', box).filter(el =>
+      /^msgbox(?:-\d+)?;tlb;ok$/.test(el.getAttribute('data-tid'))), 'Apply refusal acknowledgement');
+    const tid = marker?.getAttribute('data-tid').split(';')[0];
+    const heading = tid && ui.text(ui.inside(box, tid + ';p.h;p.t'));
+    const message = tid && ['cnt;cnt;MessagesView', 'cnt;cnt;cmp', 'cnt;cnt']
+      .map(suffix => ui.text(ui.inside(box, tid + ';' + suffix))).find(Boolean);
+    need(state.applying && state.modal === modal && box.matches('.x-message-box') &&
+      (native(box)?.getXType?.() ?? native(box)?.xtype) === 'messagebox' && heading === 'Loginom 7.4.2' &&
+      message && /^(Запускаемый пакет не указан|Не удалось найти запускаемый пакет|Ошибка проверки)/i.test(message),
+    'An unrelated message appeared after Apply');
+    const underBox = ui.classifyOverlays({expectedModal: box, ownedWizard: modal});
+    need(underBox.foreignDialogs.every(dialog => dialog === modal), 'An unrelated dialog obstructs Apply');
+    if (!hitPoint(marker)) return null;
+    state.refusal = box;
+    marker.click();
+    return {refused: message};
+  }
+  if (foreign.length === 1 && foreign[0] === state.refusal && stage === 'editor:cancel') return null;
+  need(!foreign.length, 'An unrelated Studio dialog is open');
+  need(busy.every(mask => mask.matches('.x-mask:not(.x-mask-msg)') && !ui.text(mask) ||
+    modal?.contains(mask) || nested?.contains(mask)), 'An unrelated overlay obstructs the scheduler');
+  if (busy.length || all('.x-animating-size').length) return null;
+  if (stage === 'editor:closed' || stage === 'apply:result') return modal ? null : {closed: true};
+  if (!modal && stage === 'editor:ready') return null;
+  if (!modal && stage === 'editor:cancel' && !nested) return true;
+  need(modal && (state.opening || state.modal === modal), 'The opened task editor changed');
+  const body = exact(prefix, modal);
+  const isClass = (el, name) => [native(el), native(el)?.Controller].some(cmp => cmp?.$className === name);
+  need(isClass(modal, 'bg.ext.view.ModalWindow') && isClass(body, 'bg.app.scheduler.view.JobEditor'),
+  'The scheduler editor could not be verified');
+
+  const element = id => exact(prefix + ';' + id, body) ?? bySuffix(body, id);
+  const field = id => {
+    const cmp = native(element(id)) ?? (/^\w+$/.test(id) ? native(body).down?.('#' + id) : null);
+    need(cmp, 'Missing scheduler field: ' + id);
+    return cmp;
+  };
+  const enabled = cmp => Boolean(cmp && cmp.isDisabled?.() !== true && cmp.disabled !== true);
+  const stamp = value => {
+    if (typeof value?.getTime !== 'function') return value ?? null;
+    need(Number.isFinite(value.getTime()), 'The scheduler editor contains an invalid date');
+    return value.toISOString();
+  };
+  const value = id => stamp(field(id).getValue());
+  const point = el => {
+    need(el, 'Scheduler control is absent');
+    el.scrollIntoView?.({block: 'nearest', inline: 'nearest'});
+    return hitPoint(el);
+  };
+  const click = el => {
+    need(el && enabled(native(el) ?? el) && !el.closest?.('.bg-trigger-disabled'), 'Scheduler control is disabled');
+    if (!point(el)) {
+      if (!visible(el)) return null;
+      const {x, y, width, height} = el.getBoundingClientRect();
+      const hit = document.elementFromPoint(x + width / 2, y + height / 2);
+      if (hit?.closest('.x-mask:not(.x-mask-msg)') || overlays.infoToasts.some(toast => toast.contains(hit))) return null;
+      throw Error('A foreign element obstructs the scheduler control');
+    }
+    el.click();
+    return true;
+  };
+  const set = (cmp, desired) => {
+    need(enabled(cmp) && cmp.readOnly !== true && typeof cmp.setValue === 'function', 'Scheduler field is disabled');
+    cmp.setValue(desired);
+    cmp.inputEl?.dom?.blur();
+    need(cmp.isValid?.() !== false && !cmp.getErrors?.().length &&
+      JSON.stringify(stamp(cmp.getValue())) === JSON.stringify(stamp(desired)), 'Scheduler field rejected its value');
+    return true;
+  };
+  const rows = (store, keys) => {
+    const {complete, items} = ui.readCompleteStoreRows(store, {maxItems: 100});
+    if (store?.isLoading?.()) return null;
+    need(complete, 'The scheduler store cannot be read in full');
+    return items.map(({data}) => Object.fromEntries(keys.map(key => [key, stamp(data[key])])));
+  };
+  const picker = (cmp, listSuffix, key, wanted, tag = false) => {
+    if (tag && cmp.getValue().includes(wanted)) return true;
+    const list = cmp.getPicker?.();
+    const el = list?.el?.dom;
+    if (!visible(el)) return null;
+    need(el.getAttribute('data-tid')?.endsWith(listSuffix), 'Unexpected scheduler list');
+    const items = ui.readCompleteStoreRows(list.getStore?.(), {maxItems: 200});
+    if (!items.complete && list.getStore?.().isLoading?.()) return null;
+    need(items.complete, 'The picker list is incomplete');
+    const matches = data => key === 'Guid' ? String(data[key]).replace(/[{}]/g, '').toLowerCase() === wanted
+      : key === 'Name' ? data.Value?.Name === wanted : data[key] === wanted;
+    const record = one(items.items.filter(item => matches(item.data)), 'scheduler picker entry');
+    need(record, 'Scheduler picker option is missing');
+    if (!click(list.getNode?.(record))) return null;
+    if (key === 'Name') return true;
+    need(tag ? cmp.getValue().includes(wanted) : cmp.getValue() === record.data[key],
+      'The picker did not accept the requested value');
+    if (cmp.getRawValue && !tag && cmp.displayField)
+      need(cmp.getRawValue() === record.data[cmp.displayField], 'The picker label differs from the selected value');
+    return true;
+  };
+  const tab = id => {
+    const cmp = native(element(id));
+    const button = cmp?.tab?.el?.dom ?? cmp?.el?.dom;
+    need(button && body.contains(button), 'Scheduler tab is unavailable: ' + id);
+    return click(button);
+  };
+  const windowButton = (window, tid, name) => exact(tid + ';btn' + name, window);
+  const cancel = windowButton(modal, windowTid, 'Cancel');
+  if (stage === 'editor:ready') {
+    if (!hitPoint(cancel)) return null;
+    state.modal = modal;
+    state.opening = false;
+    return true;
+  }
+  if (stage === 'editor:cancel' && nested)
+    return click(windowButton(nested, state.nestedTid, 'Cancel')) ? {nested: true} : null;
+  if (stage === 'editor:cancel') return click(cancel);
+
+  const ctx = {ui, task, state, input, modal, nested, body, prefix, exact, bySuffix, element, field, enabled, value,
+    stamp, point, click, set, rows, picker, tab, windowButton};
+  if (stage === 'editor:tab') return tab(input);
+  if (stage === 'editor:main' || stage === 'editor:execution')
+    return readEditor(ui, {stage: 'read:' + stage.slice(7), modal, task}).value;
+  if (stage === 'editor:startup') return {value: value('chkStartOnServerStartup')};
+  if (stage === 'editor:set_startup') return set(field('chkStartOnServerStartup'), input);
+  if (stage === 'apply:start') {
+    need(prepared.packageNode?.ReadOnly === false && !nested, 'Apply requires a writable prepared package');
+    const addr = task.parameters.jobs[0];
+    need(addr?.user_name === task.account, 'Task does not belong to the authenticated owner');
+    const tree = native(bySuffix(state.panel, 'trpJobs'));
+    const selected = tree?.getSelectionModel?.().getSelection?.();
+    need(selected?.length === 1 && selected[0].data.UserName === addr.user_name &&
+      String(selected[0].data.Guid).replace(/[{}]/g, '').toLowerCase() === addr.guid.replace(/[{}]/g, '').toLowerCase() &&
+      selected[0].data.Enabled === input.main.enabled, 'The scheduler task selection changed before Apply');
+    const button = windowButton(modal, windowTid, 'Apply');
+    if (!hitPoint(button)) return null;
+    const currentSchedule = schedule('read', ctx);
+    currentSchedule.next_start_time = input.schedule.next_start_time;
+    const main = {package_path: value('cbxPackageFileName') ?? '', node_key: value('edtNodeKey') ?? '',
+      caption: value('edtCaption') ?? '', description: value('edtDescription') ?? '', enabled: value('chkEnabled')};
+    const exactFields = (fields, expected) => Object.entries(fields).every(([key, val]) =>
+      JSON.stringify(val) === JSON.stringify(expected[key]));
+    const retainedDependencies = rows(field('grdStartAfterJobs').getStore(),
+      ['$id', 'Index', 'JobGuid', 'JobGuid2', 'Statuses', 'StatusesArray']);
+    const retainedVariables = rows(field('grdVariables').getStore(),
+      ['Name', '$id', 'Index', 'DestDisplayName', 'Value', 'DestDataType', 'DataType']);
+    const sameRows = (actual, expected) => actual?.length === expected.length &&
+      actual.every((item, index) => exactFields(item, expected[index]));
+    need(exactFields(currentSchedule, input.schedule) && value('chkStartOnServerStartup') === input.startup &&
+      exactFields(main, input.main) && Object.entries(input.execution).every(([id, expected]) => value(id) === expected) &&
+      sameRows(retainedDependencies, input.dependencies) && sameRows(retainedVariables, input.variables),
+    'The verified scheduler settings changed before Apply');
+    state.applying = true;
+    button.click();
+    return true;
+  }
+  if (stage.startsWith('schedule:')) return schedule(stage.slice(9), ctx);
+  if (stage.startsWith('grid:')) return grids(stage.slice(5), ctx);
+  if (stage.startsWith('variable:')) return variables(stage.slice(9), ctx);
+  throw Error('Unknown scheduler editor step');
+}

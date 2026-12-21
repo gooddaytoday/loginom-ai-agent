@@ -1,0 +1,738 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {runInNewContext} from 'node:vm';
+import {createActionRuntime} from '../lib/executor.mjs';
+import {findStudioOp} from '../lib/studio-ops/registry.mjs';
+import {createStudioFixture} from './support/studio-fixture.mjs';
+
+const tool = 'dock_scheduler_triggers';
+const guid = '00000000-0000-4000-8000-000000000001';
+const address = {user_name: 'analyst', guid};
+const ids = {operation_id: 'triggers-1', document_id: 'doc-1', workflow_id: 'wf-1'};
+
+async function run(fixture, command, options = {}) {
+  const operation = findStudioOp(tool);
+  assert.equal(operation?.mutates_package, false);
+  const evaluate = fixture.page.evaluate;
+  fixture.page.evaluate = async (code, arg) => typeof code === 'string'
+    ? structuredClone(await runInNewContext(code, fixture.globals))
+    : evaluate(code, arg);
+  const runtime = createActionRuntime({...fixture.workspaceContext,
+    pinned: {actions: new Map(), selectors: new Map()},
+    execute: code => runInNewContext(code, fixture.globals)(fixture.page),
+  });
+  return runtime.runStudioOp(operation, {...ids, command, ...options});
+}
+
+test('return confirms the prepared scenario without saving a package', async () => {
+  const receipt = await run(createStudioFixture({readOnly: true}), 'return');
+  assert.equal(receipt.status, 'SUCCEEDED', receipt.error?.message);
+  assert.equal(receipt.output.package_saved, false);
+});
+
+const windowTid = 'MF;ModalWindow_JobEditor';
+const j = windowTid + ';JobEditor';
+const prefix = 'MF;TF-2;SchedulerForm';
+const nextGuid = '00000000-0000-4000-8000-000000000002';
+const otherGuid = '00000000-0000-4000-8000-000000000003';
+const weekButtons = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+const monthButtons = ['January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December'];
+const scheduledStart = '2030-01-03T08:00:00Z';
+
+function schedulerFixture({enabled = false, savable = false, packagePath = '/analyst/demo.lgp',
+  dependencies = [], variables = [], predecessorLinks = [], onApply, injectScheduleMask = false} = {}) {
+  const fixture = createStudioFixture({packagePath});
+  const {addElement, document, components, makeStore, main, tab} = fixture;
+  let number = 0;
+  let applied = 0;
+  let cancelled = 0;
+  let acceptedMessages = 0;
+  let refreshes = 0;
+  let pendingBlur;
+  let delay;
+  const cmp = el => components.get(el.id);
+  const el = (parent, tid, ext = {}, {className = '', text = '', tag = 'div', attrs} = {}) => {
+    const child = addElement(parent, tag, {tid, ext, text, className, attrs});
+    const position = number++ % 420;
+    child.rect = {x: 2 + 60 * (position % 20), y: 5 + 32 * Math.floor(position / 20), width: 52, height: 24};
+    child.getClientRects = () => child.checkVisibility() ? [child.rect] : [];
+    child.querySelector = selector => child.querySelectorAll(selector)[0] ?? null;
+    return child;
+  };
+  const button = (parent, tid, click, ext = {}) => {
+    const control = el(parent, tid, ext, {tag: 'button'});
+    control.click = click;
+    return control;
+  };
+  const field = (parent, tid, value, options = {}) => {
+    const {change, disabled, valid, ...extra} = options;
+    return cmp(el(parent, tid, {
+      value, getValue() { return this.value; },
+      setValue(next) { this.value = next; change?.(next); },
+      isDisabled: disabled, isValid: valid ?? (() => true), getErrors: () => [], ...extra,
+    }, {tag: 'input'}));
+  };
+  const store = records => {
+    const selected = [];
+    let filter = '';
+    const viewNodes = new Map();
+    const view = {getNode: record => viewNodes.get(record), getRecord: node => node.record};
+    const visible = () => records.filter(record => !filter || record.data.Name.toLowerCase().includes(filter));
+    const nativeStore = {
+      getRange: visible, getCount: () => visible().length, getTotalCount: () => visible().length,
+      getData: () => ({items: visible(), getSource: () => ({items: records})}),
+      isLoading: () => false, isLoaded: () => true, complete: true, loadCount: 1,
+    };
+    const selection = {
+      deselectAll: () => selected.splice(0),
+      select: targets => selected.splice(0, selected.length, ...targets),
+      getSelection: () => [...selected],
+    };
+    return {records, view, viewNodes, nativeStore, selection, filterBy: value => { filter = (value ?? '').toLowerCase(); }};
+  };
+  const initial = {
+    cbxPackageFileName: packagePath, edtNodeKey: '', edtCaption: 'My task', edtDescription: 'Keep this',
+    chkEnabled: enabled, edtStartTime: null, edtEndTime: null, chkRepeat: true, chkStartIfMissedSchedule: false,
+    edtPeriodCount: 1, cbbPeriodType: 4, chkStartOnServerStartup: false, chkSkipOverlappedExecution: true,
+    chkTeach: false, chkSavePackage: savable, chkStopTimeout: false, edtStopTimeoutCount: 1, cbbStopTimeoutUnit: 4,
+    edtHistoryCount: 123, cbxDeactivateUpstreamOnCompletion: 0,
+    edtTimeFilterStart: null, edtTimeFilterEnd: null,
+  };
+  const links = entries => entries.map(([JobGuid, StatusesArray], Index) => ({
+    $id: 'dep-' + Index, Index, JobGuid, JobGuid2: guid,
+    Statuses: StatusesArray.reduce((mask, code) => mask | 1 << code, 0), StatusesArray,
+  }));
+  const initialVars = variables.map(([Name, DataType, Value], Index) =>
+    ({$id: 'var-' + Index, Index, Name, DataType, Value, DestDisplayName: '', DestDataType: null}));
+  const row = (Guid, Caption, Enabled, UserName, dependencies, variables = []) => ({
+    data: {Guid, Caption, UserName, Enabled, PackageFileName: packagePath ?? '', NodeKey: '',
+      Missing: false, leaf: true, NextStartTime: new Date(NaN)},
+    settings: {...initial, dependencies, variables, edtCaption: Caption, chkEnabled: Enabled, cbxPackageFileName: packagePath ?? ''},
+  });
+  const primary = row(guid, 'My task', enabled, 'analyst', links(dependencies), initialVars);
+  const second = row(nextGuid, 'Predecessor', enabled, 'analyst', links(predecessorLinks));
+  const other = row(otherGuid, 'Another task', false, 'analyst', []);
+  const records = [primary, second, other];
+  const panel = el(document.body, prefix, {$className: 'bg.app.scheduler.view.SchedulerForm'});
+  const schedulerTab = el(document.body, 'MF;Workspace;t.br;tb-2', {}, {className: 'x-tab x-tab-active'});
+  schedulerTab.rect = {x: 1230, y: 10, width: 30, height: 20};
+  tab.classList.remove('x-tab-active');
+  main.Items.Workspace.getActiveTab = () => ({el: {dom: panel}, tab: {el: {dom: schedulerTab}}});
+  const tree = store(records);
+  for (const record of records) {
+    const node = el(panel, prefix + ';' + record.data.Guid, {}, {className: 'x-grid-item-selected'});
+    node.record = record;
+    tree.viewNodes.set(record, node);
+  }
+  const root = {isRoot: () => true, data: {loaded: true, expanded: true}, childNodes: records};
+  el(panel, prefix + ';trpJobs', {getStore: () => ({...makeStore([]), getRoot: () => root}),
+    getView: () => tree.view, getSelectionModel: () => tree.selection});
+  button(panel, prefix + ';btnEdit', () => open(tree.selection.getSelection()[0]));
+
+  function list(parent, tid, values, choose) {
+    const data = values.map(value => ({data: value}));
+    const nodes = new Map();
+    const picker = el(parent, tid, {getStore: () => makeStore(data), getNode: record => nodes.get(record)});
+    for (const record of data) nodes.set(record, button(picker, null, () => choose(record.data)));
+    return cmp(picker);
+  }
+
+  function open(record) {
+    const draft = structuredClone(record.settings);
+    const outer = el(document.body, windowTid, {$className: 'bg.ext.view.ModalWindow', modal: true}, {className: 'x-window'});
+    const form = el(outer, j, {$className: 'bg.app.scheduler.view.JobEditor'});
+    button(outer, windowTid + ';p.h;p.t', () => { pendingBlur?.(); pendingBlur = null; });
+    const close = () => outer.remove();
+    const controls = {};
+    let collapsed = false;
+    const schedulePanel = el(form, j + ';pnlScheduleFilters', {getCollapsed: () => collapsed ? 'top' : false});
+    button(schedulePanel, j + ';pnlScheduleFilters;p.h;expand-bottom', () => {
+      collapsed = !collapsed;
+      const animating = el(form, null, {}, {className: 'x-animating-size'});
+      delay = () => animating.remove();
+    });
+    const active = name => name !== 'tabTime' || draft.cbbPeriodType < 5;
+    for (const name of ['t.br;tb', 't.br;tb-1', 't.br;tb-2', 'tabTriggers', 'tabSchedule',
+      'pnlTriggers;t.br;tb', 'tabStartOnServerStartup', 'tabTime', 'tabWeek', 'tabDaysOfMonth', 'tabMonth']) {
+      button(form, j + ';' + name, () => {
+        if (name !== 'tabSchedule' || !injectScheduleMask) return;
+        const mask = el(form, null, {}, {className: 'x-mask'});
+        delay = () => mask.remove();
+      }, {isDisabled: () => !active(name)});
+    }
+    const changePeriod = value => {
+      schedulePanel.style.display = value >= 6 ? 'none' : '';
+      draft.cbbPeriodType = value;
+    };
+    for (const key of Object.keys(initial)) {
+      controls[key] = field(form, j + ';' + key, draft[key], {
+        change: value => { draft[key] = value; },
+        disabled: () => ['chkRepeat', 'chkStartIfMissedSchedule'].includes(key) && draft.edtStartTime === null,
+      });
+    }
+    changePeriod(draft.cbbPeriodType);
+    const period = controls.cbbPeriodType;
+    const labels = ['миллисекунд', 'секунд', 'минут', 'часов', 'дней', 'недель', 'месяцев'];
+    period.displayField = 'text';
+    period.getRawValue = () => labels[period.value - 1];
+    button(form, j + ';cbbPeriodType;trg_picker', () => {
+      const picker = list(form, 'JobEditor;cbbPeriodType;boundlist', labels.map((text, index) => ({Value: index + 1, text})),
+        ({Value}) => { period.setValue(Value); changePeriod(Value); picker.el.dom.remove(); });
+      period.getPicker = () => picker;
+    });
+    for (const name of ['edtStartTime', 'edtEndTime', 'edtTimeFilterStart', 'edtTimeFilterEnd'])
+      button(form, j + ';' + name + ';trg_clear', () => controls[name].setValue(null));
+
+    const buttons = names => names.map(name => {
+      const toggle = button(form, j + ';btn' + name, () => { cmp(toggle).pressed = !cmp(toggle).pressed; }, {pressed: false});
+      cmp(toggle).pressed = draft[name] ?? false;
+      const originalClick = toggle.click;
+      toggle.click = () => { originalClick(); draft[name] = cmp(toggle).pressed; };
+      return {toggle, name};
+    });
+    for (const [group, names] of [['DaysOfWeek', weekButtons],
+      ['Days', [...Array.from({length: 31}, (_, i) => 'Day' + (i + 1)), 'LastDayOfMonth']], ['Months', monthButtons]]) {
+      const groupButtons = buttons(names);
+      for (const select of [true, false]) button(form, j + ';btn' + (select ? 'Select' : 'Deselect') + 'All' + group, () => {
+        for (const {toggle, name} of groupButtons) draft[name] = cmp(toggle).pressed = select;
+      });
+    }
+
+    const grid = (name, data, columns) => {
+      const state = store(data.map(data => ({data})));
+      const container = el(form, j + ';' + name, {getView: () => state.view, getStore: () => state.nativeStore,
+        getSelectionModel: () => state.selection});
+      const draw = () => {
+        for (const node of state.viewNodes.values()) node.remove();
+        state.viewNodes.clear();
+        state.records.forEach((record, index) => {
+          record.data.Index = index;
+          const node = el(container, null);
+          node.record = record;
+          state.viewNodes.set(record, node);
+          for (const [column, actions] of columns) {
+            const cell = el(node, j + ';' + column + '_' + index);
+            actions(record, cell, () => {
+              state.records.splice(index, 1);
+              draw();
+            });
+          }
+        });
+      };
+      draw();
+      return {...state, draw};
+    };
+    const remove = (_record, cell, del) => {
+      const icon = button(cell, null, del);
+      icon.className = 'x-action-col-icon bg-icon-delete bg-hidable-gridicon';
+      icon.rect = {...cell.rect};
+      icon.style.display = 'none';
+      cell.hover = () => { icon.style.display = ''; };
+    };
+    function cellEditor(record, cell, status) {
+      if (!status && (!record.data.JobGuid || record.data.JobGuid === 'deleted')) {
+        el(cell, null, {id: 'bg-cell-err-tool-tip-2-JobGuid'}, {attrs: {
+          'data-errorqtip': record.data.JobGuid ? 'Задача удалена' : 'Задача не выбрана'}});
+      }
+      cell.click = () => {
+        const tid = j + (status ? ';grdStartAfterJobs;tbl;celleditor-1;tagfield' : ';grdStartAfterJobs;tbl;celleditor;cbx');
+        const cmp = field(form, tid, status ? [...record.data.StatusesArray] : record.data.JobGuid,
+          {valueField: status ? 'Value' : 'Guid'});
+        const options = status ? [3, 4, 5].map(Value => ({Value})) :
+          records.map(entry => ({Guid: entry.data.Guid, DisplayText: entry === tree.selection.getSelection()[0] ?
+            'Текущая задача' : entry.data.Caption}));
+        let popup;
+        const trigger = button(form, tid + ';trg_picker', () => {
+          popup = list(form, tid + ';boundlist', options, option => {
+            if (status) cmp.setValue([...cmp.getValue(), option.Value]);
+            else {
+              cmp.setValue(option.Guid);
+              cmp.collapse();
+            }
+          });
+          cmp.getPicker = () => popup;
+          cmp.collapse = () => popup.el.dom.style.display = 'none';
+        });
+        pendingBlur = () => {
+          if (status) {
+            record.data.StatusesArray = cmp.getValue();
+            record.data.Statuses = cmp.getValue().reduce((mask, code) => mask | 1 << code, 0);
+          } else {
+            record.data.JobGuid = cmp.getValue();
+          }
+          cmp.el.dom.remove();
+          trigger.remove();
+          popup?.el.dom.remove();
+          deps.draw();
+        };
+      };
+    }
+    const deps = grid('grdStartAfterJobs', draft.dependencies, [
+      ['colAfterJobCaption', (record, cell) => cellEditor(record, cell, false)],
+      ['colAfterJobStatuses', (record, cell) => cellEditor(record, cell, true)], ['colDeleteAfterJobTrigger', remove],
+    ]);
+    const variableGrid = grid('grdVariables', draft.variables, [['colDeleteVariable', remove]]);
+    button(form, j + ';btnAddStartAfterJobTrigger', () => {
+      deps.records.push({data: {$id: 'dep-' + number, JobGuid: null, JobGuid2: record.data.Guid, Statuses: 8, StatusesArray: [3]}});
+      deps.draw();
+    });
+    for (const [name, grid] of [['StartAfterJobItem', deps], ['Variable', variableGrid]]) {
+      for (const [dir, delta] of [['Up', -1], ['Down', 1]]) button(form, j + ';btnMove' + name + dir, () => {
+        const i = grid.records.indexOf(grid.selection.getSelection()[0]);
+        [grid.records[i], grid.records[i + delta]] = [grid.records[i + delta], grid.records[i]];
+        grid.draw();
+      });
+    }
+    const variableFilter = field(form, j + ';edtVariableFilter', '', {change: variableGrid.filterBy});
+    button(form, j + ';edtVariableFilter;trg_ClearFilterTrigger', () => variableFilter.setValue(''));
+    el(form, j + ';btnViewOpenIDVariables').style.display = 'none';
+    button(form, j + ';btnSelectDestVariables', () => selector(), {isDisabled: () => !packagePath});
+    button(form, j + ';btnAddVariable', () => variableEditor('JobNewVariableEditor'));
+    button(form, j + ';btnEditVariable', () => variableEditor(variableGrid.selection.getSelection().length === 1 ?
+      'JobVariableModifyEditor' : 'JobMultiVariableEditor'));
+    button(outer, windowTid + ';btnCancel', () => { cancelled++; close(); });
+    button(outer, windowTid + ';btnApply', () => {
+      applied++;
+      if (onApply === 'refuse') {
+        message('Не удалось найти запускаемый пакет');
+        return;
+      }
+      record.settings = {...draft, dependencies: deps.records.map(row => row.data),
+        variables: variableGrid.records.map(row => ({...row.data, DestDataType: null}))};
+      const validWindow = !draft.edtEndTime || draft.edtEndTime >= draft.edtStartTime;
+      record.data.NextStartTime = draft.chkEnabled && draft.edtStartTime && validWindow ? draft.edtStartTime : new Date(NaN);
+      close();
+    });
+
+    function selector() {
+      const tid = 'MF;ModalWindow_DestVariablesSelector';
+      const modal = el(document.body, tid, {$className: 'bg.ext.view.ModalWindow'}, {className: 'x-window'});
+      const candidates = [
+        {Index: 0, Name: 'Target', DisplayName: 'Target label', DataType: 4, Value: 0, Selected: false},
+        {Index: 1, Name: 'Flag', DisplayName: 'Flag label', DataType: 1, Value: false, Selected: false},
+      ];
+      const records = candidates.map(data => ({data}));
+      const dest = store(records);
+      const body = el(modal, tid + ';DestVariablesSelector', {$className: 'bg.app.scheduler.view.DestVariablesSelector',
+        getStore: () => dest.nativeStore, getView: () => dest.view});
+      for (const record of records) {
+        const node = el(body, null);
+        node.record = record;
+        dest.viewNodes.set(record, node);
+        button(node, tid + ';colSelect_' + record.data.Index, () => { record.data.Selected = !record.data.Selected; });
+      }
+      for (const [name, value] of [['SelectAll', true], ['DeselectAll', false], ['InvertSelected', null]])
+        button(body, tid + ';btn' + name, () => {
+          for (const record of records) record.data.Selected = value ?? !record.data.Selected;
+        });
+      button(body, tid + ';btnRefresh', () => { dest.nativeStore.loadCount++; refreshes++; });
+      button(modal, tid + ';btnCancel', () => modal.remove());
+      button(modal, tid + ';btnApply', () => {
+        for (const {Name, Value, DataType, DisplayName, Selected} of candidates)
+          if (Selected) variableGrid.records.push({data: {$id: 'var-' + number + Name, Name, Value, DataType,
+            DestDisplayName: DisplayName, DestDataType: DataType}});
+        variableGrid.draw();
+        modal.remove();
+      }, {isDisabled: () => !candidates.some(({Selected}) => Selected)});
+    }
+    function variableEditor(editorName) {
+      const multi = editorName === 'JobMultiVariableEditor';
+      const adding = editorName === 'JobNewVariableEditor';
+      const selected = adding ? [] : variableGrid.selection.getSelection();
+      const tid = 'MF;ModalWindow_' + editorName;
+      const modal = el(document.body, tid, {$className: 'bg.ext.view.ModalWindow'}, {className: 'x-window'});
+      let dataType = selected[0]?.data.DataType || 5;
+      const name = field(modal, tid + ';' + editorName + ';edtName', multi ? null : selected[0]?.data.Name ?? '', {
+        disabled: () => multi, valid: () => typeof name.getValue() === 'string' && !/\s/.test(name.getValue()) && !!name.getValue(),
+      });
+      const nullValue = field(modal, tid + ';cbxNullValue', selected[0]?.data.DataType === 0);
+      button(modal, tid + ';cbxNullValue;DisplayEl', () => nullValue.setValue(!nullValue.getValue()));
+      const val = field(modal, tid + ';pgcValue;txt', selected[0]?.data.Value ?? '', {disabled: () => nullValue.getValue()});
+      button(modal, tid + ';pgcValue;txt;trg_SetDataTypeTrigger', () => {
+        const options = list(modal, tid + ';pgcValue;txt;boundlist', [1, 2, 3, 4, 5].map(Value => ({Value})),
+          ({Value}) => { dataType = Value; options.el.dom.remove(); });
+      });
+      button(modal, tid + ';btnCancel', () => modal.remove());
+      button(modal, tid + ';btnApply', () => {
+        const nextType = nullValue.getValue() ? 0 : dataType;
+        const raw = val.getValue();
+        const value = [null, raw === 'true', raw, Number(raw), Number(raw), raw][nextType];
+        if (adding) {
+          variableGrid.records.push({data: {$id: 'var-' + number, Name: name.getValue(), Value: value,
+            DestDisplayName: '', DestDataType: null, DataType: nextType}});
+        } else {
+          for (const {data} of selected) Object.assign(data, {Name: multi ? data.Name : name.getValue(), Value: value, DataType: nextType});
+        }
+        variableGrid.draw();
+        modal.remove();
+      });
+    }
+  }
+
+  function message(text) {
+    const box = el(document.body, null, {xtype: 'messagebox'}, {className: 'x-message-box x-window'});
+    el(box, 'msgbox-1;p.h;p.t', {}, {text: 'Loginom 7.4.2'});
+    el(box, 'msgbox-1;cnt;cnt;cmp', {}, {text});
+    button(box, 'msgbox-1;tlb;ok', () => { acceptedMessages++; box.remove(); });
+  }
+  fixture.page.mouse = {
+    click: async (x, y) => document.elementFromPoint(x, y).click?.(),
+    move: async (x, y) => document.elementFromPoint(x, y).hover?.(),
+  };
+  fixture.page.waitForTimeout = async () => {
+    const resume = delay;
+    delay = null;
+    if (!resume) throw Error('Unexpected Studio wait');
+    resume();
+  };
+  return {...fixture, primary, get applied() {return applied;}, get cancelled() {return cancelled;},
+    get acceptedMessages() {return acceptedMessages;}, get refreshes() {return refreshes;}};
+}
+
+test('reads the addressed task and all editor tabs, including deleted predecessor and local OpenID visibility', async () => {
+  const fixture = schedulerFixture({dependencies: [['deleted', [3]]], variables: [['Column', 4, 0]], injectScheduleMask: true});
+  const {status, output, error} = await run(fixture, 'inspect_triggers', {jobs: [address]});
+  assert.equal(status, 'SUCCEEDED', error?.message);
+  assert.equal(output.triggers.main.caption, 'My task');
+  assert.equal(output.triggers.schedule.next_start_time, null);
+  assert.equal(output.triggers.schedule.filters.tabs.time.enabled, true);
+  assert.equal(output.triggers.dependencies[0].validation, 'Задача удалена');
+  assert.equal(output.triggers.variables[0].Value, 0);
+  assert.equal(output.triggers.openid_variables_visible, false);
+  assert.equal(output.triggers.execution.edtHistoryCount, 123);
+  assert.equal(fixture.cancelled, 1);
+  assert.equal(fixture.applied, 0);
+});
+
+test('lists predecessor GUIDs and closes the temporary row without writing it', async () => {
+  const fixture = schedulerFixture();
+  const outcome = await run(fixture, 'list_predecessors', {jobs: [address]});
+  assert.equal(outcome.status, 'SUCCEEDED', outcome.error?.message);
+  assert.deepEqual(outcome.output.predecessors.items.map(item => item.Guid), [guid, nextGuid, otherGuid]);
+  assert.equal(outcome.output.predecessors.current_task_available, true);
+  assert.deepEqual(fixture.primary.settings.dependencies, []);
+  assert.equal(fixture.applied, 0);
+});
+
+test('lists complete destination variables after a new load and cancels both editors', async () => {
+  const fixture = schedulerFixture();
+  const outcome = await run(fixture, 'list_dest_variables', {jobs: [address], refresh: true});
+  assert.equal(outcome.status, 'SUCCEEDED', outcome.error?.message);
+  assert.equal(outcome.output.destination_variables.items.length, 2);
+  assert.equal(outcome.output.destination_variables.items[0].Value, 0);
+  assert.equal(outcome.output.destination_variables.items[1].Value, false);
+  assert.equal(fixture.refreshes, 1);
+  assert.equal(fixture.cancelled, 1);
+  assert.equal(fixture.applied, 0);
+});
+
+test('reports destination variables unavailable for a task with no package', async () => {
+  const fixture = schedulerFixture({packagePath: null});
+  const outcome = await run(fixture, 'list_dest_variables', {jobs: [address]});
+  assert.equal(outcome.status, 'NOT_APPLIED', outcome.error?.message);
+  assert.equal(outcome.error.code, 'SCHEDULER_DEST_VARIABLES_UNAVAILABLE');
+  assert.equal(outcome.cleanup_complete, true);
+  assert.equal(fixture.applied, 0);
+});
+
+test('persists schedule, calendar filters, startup and all neighboring settings after reopening', async () => {
+  const fixture = schedulerFixture({variables: [['Neighbour', 4, 17]]});
+  const outcome = await run(fixture, 'edit_triggers', {
+    jobs: [address], startup: true, schedule: {start_time: scheduledStart, end_time: '2030-01-03T08:30:00Z',
+      repeat: true, start_if_missed: true, period_count: 2, period_type: 4, filters: {
+        time: {start: '22:00', end: '06:00'}, days_of_week: ['mon', 'btnSunday'],
+        days_of_month: [1, 31], last_day_of_month: true, months: [1, 12], collapsed: true,
+      }},
+  });
+  assert.equal(outcome.status, 'SUCCEEDED', outcome.error?.message);
+  assert.equal(outcome.output.package_saved, false);
+  const {main, execution, startup, schedule, variables} = outcome.output.triggers;
+  assert.equal(fixture.applied, 1);
+  assert.equal(main.description, 'Keep this');
+  assert.equal(execution.edtHistoryCount, 123);
+  assert.equal(variables[0].Value, 17);
+  assert.equal(startup, true);
+  assert.equal(schedule.start_time, '2030-01-03T08:00:00.000Z');
+  assert.deepEqual(schedule.filters.time, {start: '22:00', end: '06:00'});
+  assert.deepEqual(schedule.filters.days_of_week, ['mon', 'sun']);
+  assert.deepEqual(schedule.filters.days_of_month, [1, 31]);
+  assert.equal(schedule.filters.last_day_of_month, true);
+  assert.deepEqual(schedule.filters.months, [1, 12]);
+});
+
+for (const type of [1, 2, 3, 4, 5, 6, 7]) {
+  test('selects period code ' + type + ' and preserves the disabled task', async () => {
+    const fixture = schedulerFixture();
+    const outcome = await run(fixture, 'edit_triggers', {jobs: [address], schedule: {
+      start_time: scheduledStart, repeat: true, period_count: 10, period_type: type,
+    }});
+    assert.equal(outcome.status, 'SUCCEEDED', outcome.error?.message);
+    assert.equal(outcome.output.triggers.schedule.period_type, type);
+    assert.equal(outcome.output.triggers.schedule.filters.visible, type <= 5);
+    assert.equal(outcome.output.triggers.schedule.filters.tabs.time.enabled, type <= 4);
+    assert.equal(outcome.output.triggers.schedule.next_start_time, null);
+  });
+}
+
+test('discards a mixed edit and compares the reopened task and its next start', async () => {
+  const fixture = schedulerFixture({enabled: true, variables: [['Original', 4, 0]]});
+  const result = await run(fixture, 'cancel_edit_triggers', {jobs: [address], schedule: {
+    start_time: scheduledStart, repeat: false,
+  }, startup: true, variables: [{op: 'edit', target: 'Original', data_type: 4, value: 18}]});
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.equal(result.output.cancelled, true);
+  assert.equal(result.output.triggers.startup, false);
+  assert.equal(result.output.triggers.schedule.start_time, null);
+  assert.equal(result.output.triggers.schedule.next_start_time, null);
+  assert.equal(result.output.triggers.variables[0].Value, 0);
+  assert.equal(fixture.applied, 0);
+});
+
+test('refuses time filters for code 5 and filters of any kind for code 6', async () => {
+  for (const [period_type, filters] of [[5, {time: {start: '22:00'}}], [6, {months: [1]}]]) {
+    const fixture = schedulerFixture();
+    const result = await run(fixture, 'edit_triggers', {jobs: [address], schedule: {
+      start_time: scheduledStart, period_type, filters,
+    }});
+    assert.equal(result.status, 'NOT_APPLIED', result.error?.message);
+    assert.equal(result.error.code, 'SCHEDULER_FILTER_UNAVAILABLE');
+    assert.equal(result.cleanup_complete, true);
+    assert.equal(fixture.applied, 0);
+  }
+});
+
+test('clears start and end dates and both historical-clock time filters', async () => {
+  const fixture = schedulerFixture();
+  Object.assign(fixture.primary.settings, {edtStartTime: new Date(scheduledStart), edtEndTime: new Date(scheduledStart),
+    edtTimeFilterStart: new Date(1899, 11, 30, 22), edtTimeFilterEnd: new Date(1899, 11, 30, 6)});
+  const outcome = await run(fixture, 'edit_triggers', {jobs: [address], schedule: {
+    start_time: null, end_time: null, filters: {time: {start: null, end: null}},
+  }});
+  assert.equal(outcome.status, 'SUCCEEDED', outcome.error?.message);
+  const {schedule} = outcome.output.triggers;
+  assert.equal(schedule.start_time, null);
+  assert.equal(schedule.end_time, null);
+  assert.deepEqual(schedule.filters.time, {start: null, end: null});
+});
+
+test('refuses active fast repetition and permits an explicitly bounded second schedule', async () => {
+  for (const [period_type, period_count, end_time, safe] of [
+    [1, 10, '2030-01-03T08:00:30Z', false], [2, 5, null, false],
+    [2, 5, '2030-01-03T08:01:00Z', true], [2, 5, '2030-01-03T08:01:01Z', false],
+  ]) {
+    const fixture = schedulerFixture({enabled: true});
+    const result = await run(fixture, 'edit_triggers', {jobs: [address], schedule: {
+      start_time: scheduledStart, end_time, period_type, period_count, repeat: true,
+    }});
+    assert.equal(result.status, safe ? 'SUCCEEDED' : 'NOT_APPLIED', result.error?.message);
+    if (!safe) assert.equal(result.error.code, 'SCHEDULER_TRIGGER_UNSAFE');
+    assert.equal(fixture.applied, Number(safe));
+  }
+});
+
+test('requires explicit permission for a trigger that can save the package', async () => {
+  for (const allow_save_package of [false, true]) {
+    const fixture = schedulerFixture({enabled: true, savable: true});
+    const result = await run(fixture, 'edit_triggers', {jobs: [address], startup: true, allow_save_package});
+    assert.equal(result.status, allow_save_package ? 'SUCCEEDED' : 'NOT_APPLIED', result.error?.message);
+    if (!allow_save_package) assert.equal(result.error.code, 'SCHEDULER_SAVE_PACKAGE_REFUSED');
+    assert.equal(fixture.applied, Number(allow_save_package));
+  }
+});
+
+test('acknowledges one numbered Apply refusal and cancels the draft', async () => {
+  const fixture = schedulerFixture({onApply: 'refuse'});
+  const result = await run(fixture, 'edit_triggers', {jobs: [address], startup: true});
+  assert.equal(result.status, 'NOT_APPLIED', result.error?.message);
+  assert.equal(result.error.code, 'SCHEDULER_APPLY_REFUSED');
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(fixture.primary.settings.chkStartOnServerStartup, false);
+  assert.equal(fixture.applied, 1);
+  assert.equal(fixture.acceptedMessages, 1);
+});
+
+test('persists an end before, equal to, and after the start or clears it', async () => {
+  for (const end_time of ['2030-01-03T07:59:00Z', scheduledStart, '2030-01-03T08:01:00Z', null]) {
+    const fixture = schedulerFixture({enabled: true});
+    fixture.primary.settings.edtEndTime = new Date('2030-01-03T09:00:00Z');
+    const result = await run(fixture, 'edit_triggers', {jobs: [address], schedule: {
+      start_time: scheduledStart, end_time, repeat: false,
+    }});
+    assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+    const date = result.output.triggers.schedule;
+    assert.equal(date.end_time, end_time ? new Date(end_time).toISOString() : null);
+    assert.equal(date.next_start_time, end_time && end_time < scheduledStart ? null : new Date(scheduledStart).toISOString());
+  }
+});
+
+test('sets and reorders completion dependencies, commits by blur, and deletes the addressed row', async () => {
+  const fixture = schedulerFixture({dependencies: [[nextGuid, [3]], ['deleted', [5]]]});
+  const result = await run(fixture, 'edit_triggers', {jobs: [address], dependencies: [
+    {op: 'update', index: 0, statuses: [3, 4, 5]},
+    {op: 'add', predecessor_guid: otherGuid, statuses: [4, 5]},
+    {op: 'move_up', index: 2},
+    {op: 'move_down', index: 0},
+    {op: 'remove', index: 2},
+  ]});
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.deepEqual(result.output.triggers.dependencies.map(row => [row.JobGuid, row.StatusesArray, row.Statuses]),
+    [[otherGuid, [4, 5], 48], [nextGuid, [3, 4, 5], 56]]);
+  assert.equal(fixture.applied, 1);
+});
+
+test('refuses enabled self references and transitive cycles before Apply', async () => {
+  for (const predecessor_guid of [guid, nextGuid]) {
+    const fixture = schedulerFixture({enabled: true, predecessorLinks: [[guid, [3]]]});
+    const result = await run(fixture, 'edit_triggers', {jobs: [address], dependencies: [
+      {op: 'add', predecessor_guid, statuses: [3]},
+    ]});
+    assert.equal(result.status, 'NOT_APPLIED', result.error?.message);
+    assert.equal(result.error.code, 'SCHEDULER_TRIGGER_UNSAFE');
+    assert.equal(fixture.applied, 0);
+  }
+});
+
+test('accepts a disabled self reference and replaces a removed predecessor', async () => {
+  const fixture = schedulerFixture({dependencies: [['deleted', [5]]]});
+  const result = await run(fixture, 'edit_triggers', {jobs: [address], dependencies: [
+    {op: 'replace_all', entries: [{predecessor_guid: guid, statuses: [3]}]},
+  ]});
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.equal(result.output.triggers.dependencies[0].self_reference, true);
+  assert.equal(fixture.applied, 1);
+});
+
+test('accepts a verified acyclic enabled dependency', async () => {
+  const fixture = schedulerFixture({enabled: true, predecessorLinks: [[otherGuid, [3]]]});
+  const result = await run(fixture, 'edit_triggers', {jobs: [address], dependencies: [
+    {op: 'add', predecessor_guid: nextGuid, statuses: [3]},
+  ]});
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.equal(result.output.triggers.dependencies[0].JobGuid, nextGuid);
+  assert.equal(fixture.applied, 1);
+});
+
+test('selects destination variables via bulk, inverse, refresh and exact names', async () => {
+  const fixture = schedulerFixture();
+  const result = await run(fixture, 'edit_triggers', {jobs: [address], variables: [
+    {op: 'select_dest', selection: 'select_all', cancel: true},
+    {op: 'select_dest', selection: 'invert', cancel: true},
+    {op: 'select_dest', refresh: true, names: ['Flag']},
+  ]});
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.deepEqual(result.output.triggers.variables.map(row => [row.Name, row.DataType, row.Value]), [['Flag', 1, false]]);
+  assert.equal(fixture.refreshes, 1);
+});
+
+test('empty destination selection is refused without applying', async () => {
+  const fixture = schedulerFixture();
+  const result = await run(fixture, 'edit_triggers', {jobs: [address], variables: [
+    {op: 'select_dest', selection: 'deselect_all'},
+  ]});
+  assert.equal(result.status, 'NOT_APPLIED', result.error?.message);
+  assert.equal(result.error.code, 'SCHEDULER_APPLY_REFUSED');
+  assert.equal(fixture.applied, 0);
+});
+
+test('preserves explicit variable types and NULL, including a zero and Boolean false', async () => {
+  const fixture = schedulerFixture();
+  const date = '2030-01-03T08:00:00.000Z';
+  const values = [[1, false], [2, date], [3, 1.5], [4, 0], [5, '0123']];
+  const result = await run(fixture, 'edit_triggers', {jobs: [address], variables: [
+    ...values.map(([data_type, value]) => ({op: 'add', name: 'Value' + data_type, data_type, value})),
+    {op: 'add', name: 'Missing', is_null: true},
+  ]});
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.deepEqual(result.output.triggers.variables.map(row => [row.DataType, row.Value]), [...values, [0, null]]);
+});
+
+test('refuses blank, whitespace and duplicate names before applying', async () => {
+  for (const name of ['', 'A B', 'Existing', 'existing']) {
+    const fixture = schedulerFixture({variables: [['Existing', 4, 0]]});
+    const result = await run(fixture, 'edit_triggers', {jobs: [address], variables: [{op: 'add', name}]});
+    assert.equal(result.status, 'NOT_APPLIED', result.error?.message);
+    assert.equal(result.error.code, 'SCHEDULER_APPLY_REFUSED');
+    assert.equal(result.cleanup_complete, true);
+    assert.equal(fixture.applied, 0);
+  }
+});
+
+test('edits variables individually and in bulk, verifies hidden selection and deletes by row', async () => {
+  const fixture = schedulerFixture({variables: [['A', 4, 0], ['BX', 5, 'x'], ['BY', 5, 'y']]});
+  const result = await run(fixture, 'edit_triggers', {jobs: [address], variables: [
+    {op: 'edit_multi', targets: ['BX', 'BY'], is_null: true},
+    {op: 'filter', value: 'A'},
+    {op: 'edit', target: 'A', name: 'A2', data_type: 4, value: 9},
+    {op: 'move_down', target: 'A2'},
+    {op: 'move_up', target: 'BY'},
+    {op: 'remove', target: 'BX'},
+  ]});
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.deepEqual(result.output.filters[0].after.hidden_selection, ['BX', 'BY']);
+  assert.deepEqual(result.output.triggers.variables.map(row => [row.Name, row.DataType, row.Value]),
+    [['BY', 0, null], ['A2', 4, 9]]);
+});
+
+test('retains the calendar and overnight window through hours, days, weeks and hours again', async () => {
+  const fixture = schedulerFixture();
+  const inputs = [
+    {start_time: scheduledStart, period_type: 4, filters: {time: {start: '22:00:00', end: '06:00:00'},
+      days_of_week: 'select_all', days_of_month: 'select_all', months: 'select_all'}},
+    {period_type: 5}, {period_type: 6}, {period_type: 4},
+  ];
+  for (const [index, schedule] of inputs.entries()) {
+    const result = await run(fixture, 'edit_triggers', {
+      operation_id: 'period-' + index, jobs: [address], schedule,
+    });
+    assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+    const filters = result.output.triggers.schedule.filters;
+    assert.equal(filters.visible, index !== 2);
+    assert.deepEqual(filters.time, {start: '22:00', end: '06:00'});
+    assert.equal(filters.days_of_week.length, 7);
+    assert.equal(filters.days_of_month.length, 31);
+    assert.equal(filters.months.length, 12);
+  }
+  const result = await run(fixture, 'edit_triggers', {jobs: [address], schedule: {filters: {
+    days_of_week: 'deselect_all', days_of_month: 'deselect_all', months: 'deselect_all',
+  }}});
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  for (const name of ['days_of_week', 'days_of_month', 'months'])
+    assert.deepEqual(result.output.triggers.schedule.filters[name], []);
+});
+
+test('refuses another account before opening an editor', async () => {
+  const fixture = schedulerFixture();
+  await assert.rejects(run(fixture, 'edit_triggers', {jobs: [{...address, user_name: 'someone'}], startup: true}),
+    /authenticated Loginom account/);
+  assert.equal(fixture.applied, 0);
+  assert.equal(fixture.cancelled, 0);
+});
+
+test('recovers a completed Apply after transport loses the reply without applying twice', async () => {
+  const fixture = schedulerFixture();
+  const evaluate = fixture.page.evaluate;
+  fixture.page.evaluate = async (code, arg) => typeof code === 'string'
+    ? structuredClone(await runInNewContext(code, fixture.globals))
+    : evaluate(code, arg);
+  let lost = false;
+  const runtime = createActionRuntime({...fixture.workspaceContext,
+    pinned: {actions: new Map(), selectors: new Map()},
+    execute: async code => {
+      const result = await runInNewContext(code, fixture.globals)(fixture.page);
+      if (!lost && code.includes('function browserReceipt(') && !code.includes('"receipt_read":true')) {
+        lost = true;
+        throw Error('Transport lost the completed reply');
+      }
+      return result;
+    },
+  });
+  const result = await runtime.runStudioOp(findStudioOp(tool), {...ids, command: 'edit_triggers',
+    jobs: [address], startup: true});
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(fixture.applied, 1);
+  await runtime.inspect({operationId: ids.operation_id});
+  assert.equal(fixture.applied, 1);
+  assert.equal(fixture.primary.settings.chkStartOnServerStartup, true);
+  assert.equal(runtime.hasUnsettledWork(), false);
+});

@@ -1,0 +1,265 @@
+export async function editTriggerSchedule(steps, patch, original) {
+  const {step, refuse, page} = steps;
+  const hoverDate = async name => {
+    const point = await step('schedule:date_hover', name);
+    await page.mouse.move(point.x, point.y);
+  };
+  const {filters, ...fields} = patch;
+  // Set cycle boundaries in an order that avoids rejecting a valid final pair.
+  const backwards = fields.start_time && original.end_time && Date.parse(fields.start_time) > Date.parse(original.end_time);
+  const names = backwards ? ['end_time', 'start_time'] : ['start_time', 'end_time'];
+  for (const name of names) {
+    if (!Object.hasOwn(fields, name)) continue;
+    if (fields[name] === null) await hoverDate(name);
+    await step('schedule:set', {name, desired: fields[name]});
+    await step('schedule:confirm', {name, desired: fields[name]});
+  }
+  for (const name of ['repeat', 'start_if_missed'])
+    if (Object.hasOwn(fields, name)) await step('schedule:set', {name, desired: fields[name]});
+  if (fields.period_type !== undefined) {
+    if (fields.period_type === 1 && fields.period_count === undefined && original.period_count < 10)
+      refuse('SCHEDULER_FILTER_UNAVAILABLE', 'A millisecond period requires period_count >= 10.');
+    await step('schedule:period_open');
+    await step('schedule:period_pick', fields.period_type);
+  }
+  if (fields.period_count !== undefined)
+    await step('schedule:set', {name: 'period_count', desired: fields.period_count});
+  if (!filters) return;
+  const expanded = Object.keys(filters).some(name => name !== 'collapsed');
+  const collapse = async desired => {
+    const reply = await step('schedule:collapse', desired);
+    if (reply.unavailable) refuse('SCHEDULER_FILTER_UNAVAILABLE', 'Filters are hidden for this schedule.');
+    await step('schedule:collapsed', desired);
+  };
+  if (expanded) {
+    await collapse(false);
+    const tab = async name => {
+      const reply = await step('schedule:filter_tab', name);
+      if (reply.unavailable) refuse('SCHEDULER_FILTER_UNAVAILABLE', 'Schedule filter is unavailable: ' + name);
+    };
+    if (filters.time) {
+      await tab('time');
+      for (const [name, desired] of Object.entries(filters.time)) {
+        if (desired === null) await hoverDate(name);
+        await step('schedule:time_set', {name, desired});
+      }
+      const reply = await step('schedule:time_check', filters.time);
+      if (reply.invalid) refuse('SCHEDULER_APPLY_REFUSED', 'Studio rejected the time filter.');
+    }
+    for (const kind of ['days_of_week', 'days_of_month', 'months']) {
+      const selection = filters[kind];
+      const last_day_of_month = kind === 'days_of_month' ? filters.last_day_of_month : undefined;
+      if (selection === undefined && last_day_of_month === undefined) continue;
+      await tab(kind);
+      await step('schedule:toggle_set', {kind, selection, last_day_of_month});
+    }
+  }
+  if (filters.collapsed !== undefined || expanded && original.filters.collapsed)
+    await collapse(filters.collapsed ?? original.filters.collapsed);
+}
+
+export async function editTriggerGrid(steps, grid, operations) {
+  const {step, page, refuse, same, normalizeGuid} = steps;
+  const dependencies = grid === 'dependencies';
+  const read = async () => (await step('grid:read', {grid})).entries;
+  const select = targets => step('grid:select', {grid, targets});
+  const remove = async target => {
+    const point = await step('grid:remove_hover', {grid, target});
+    await page.mouse.move(point.x, point.y);
+    await step('grid:remove_click', {grid, target});
+  };
+  const cell = async (target, kind) => {
+    const {point} = await step('grid:cell_edit', {grid, target, kind});
+    if (!point) refuse('SCHEDULER_STATE_UNVERIFIED', 'The addressed scheduler cell is obstructed.');
+    await page.mouse.click(point.x, point.y, {clickCount: 2});
+  };
+  const entries = current => current.map(item => dependencies
+    ? [item.JobGuid, item.JobGuid2, item.Statuses, item.StatusesArray] :
+    [item.Name, item.DestDisplayName, item.Value, item.DataType]);
+  const check = (actual, expected) => {
+    if (!same(actual, expected)) refuse('SCHEDULER_APPLY_REFUSED', 'Studio changed other scheduler grid rows.');
+  };
+  const finishCell = async kind => {
+    const point = await step('grid:cell_finish', {grid, kind});
+    await page.mouse.click(point.x, point.y);
+  };
+  const dependency = async ({op, index, predecessor_guid, statuses}, before) => {
+    if (op === 'add') {
+      await step('grid:add', {grid});
+      const after = await read();
+      check(after.length, before.length + 1);
+      const added = after.find(item => !before.some(other => other.Index === item.Index));
+      if (!added) refuse('SCHEDULER_APPLY_REFUSED', 'The new dependency row could not be identified.');
+      index = added.Index;
+    }
+    if (predecessor_guid !== undefined) {
+      await cell(index, 'predecessor');
+      await step('grid:combo_open', {grid, kind: 'predecessor'});
+      await step('grid:combo_pick', {grid, kind: 'predecessor', value: normalizeGuid(predecessor_guid)});
+      await finishCell('predecessor');
+    }
+    if (statuses !== undefined) {
+      await cell(index, 'statuses');
+      await step('grid:combo_open', {grid, kind: 'statuses', desired: statuses});
+      for (const value of statuses) await step('grid:combo_pick', {grid, kind: 'statuses', value});
+      await finishCell('statuses');
+    }
+    const after = await read();
+    const row = after.find(item => item.Index === index);
+    if (!row || row.invalid || predecessor_guid && normalizeGuid(row.JobGuid) !== normalizeGuid(predecessor_guid) ||
+        statuses && (!same([...row.StatusesArray ?? []].sort(), [...statuses].sort()) ||
+        row.Statuses !== statuses.reduce((mask, code) => mask | 1 << code, 0)))
+      refuse('SCHEDULER_APPLY_REFUSED', 'The predecessor or completion statuses did not survive leaving the cell.');
+    check(entries(after.filter(item => item.Index !== index)), entries(before.filter(item => item.Index !== index)));
+  };
+  let filtered = false;
+  const filterEvidence = [];
+  for (const operation of operations) {
+    const {op} = operation;
+    if (op === 'filter') {
+      const before = await step('grid:filter_check', {grid});
+      await step('grid:filter', {grid, value: operation.value});
+      const after = await step('grid:filter_check', {grid});
+      filtered = Boolean(operation.value);
+      filterEvidence.push({before, after});
+      continue;
+    }
+    if (filtered) {
+      const evidence = await step('grid:filter_check', {grid});
+      const addresses = operation.targets ?? (operation.target !== undefined ? [operation.target] : []);
+      if (addresses.some(target => typeof target !== 'string' || !evidence.visible.includes(target)))
+        refuse('SCHEDULER_APPLY_REFUSED', 'Address filtered variables by exact visible name.');
+      // Capture the complete inventory before any row operation, including hidden selections.
+      await step('grid:filter', {grid, value: null});
+      filtered = false;
+    }
+    const before = await read();
+    const target = dependencies ? operation.index : operation.target;
+    const at = before.findIndex(item => typeof target === 'number' ? item.Index === target : item.Name === target);
+    if (op === 'remove' || op.startsWith('move_')) {
+      if (at < 0) refuse('SCHEDULER_APPLY_REFUSED', 'The addressed row is absent.');
+      const expected = entries(before);
+      if (op === 'remove') {
+        expected.splice(at, 1);
+        await remove(target);
+      } else {
+        const to = at + (op === 'move_up' ? -1 : 1);
+        if (to < 0 || to >= expected.length) refuse('SCHEDULER_APPLY_REFUSED', 'The row is already at the boundary.');
+        [expected[at], expected[to]] = [expected[to], expected[at]];
+        await select([target]);
+        await step('grid:move', {grid, target, direction: op});
+      }
+      check(entries(await read()), expected);
+      continue;
+    }
+    if (dependencies) {
+      if (op === 'replace_all') {
+        for (const row of [...before].reverse()) await remove(row.Index);
+        check(await read(), []);
+        for (const replacement of operation.entries) await dependency({op: 'add', ...replacement}, await read());
+      } else {
+        await dependency(operation, before);
+      }
+    } else {
+      await editVariable(operation, before);
+    }
+  }
+  if (filtered) await step('grid:filter', {grid, value: null});
+  return filterEvidence;
+
+  async function editVariable(operation, before) {
+    const {op, name, data_type, is_null, value, name_source} = operation;
+    const targets = operation.targets ?? (op === 'edit' ? [operation.target] : []);
+    if (targets.length) await select(targets);
+    const open = await step('variable:open', op);
+    if (open.unavailable) refuse('SCHEDULER_DEST_VARIABLES_UNAVAILABLE', 'The package variable selector is unavailable.');
+    await step('variable:ready');
+    if (op === 'select_dest') {
+      if (operation.refresh) {
+        await step('variable:refresh');
+        await step('variable:refreshed');
+      }
+      let {items} = await step('variable:candidates');
+      if (operation.selection) {
+        const expected = items.map(candidate => operation.selection === 'invert' ? !candidate.Selected
+          : operation.selection === 'select_all');
+        await step('variable:dest_bulk', operation.selection);
+        ({items} = await step('variable:candidates'));
+        check(items.map(candidate => candidate.Selected), expected);
+      }
+      if (operation.names) {
+        if (operation.names.some(name => !items.some(candidate => candidate.Name === name)))
+          refuse('SCHEDULER_APPLY_REFUSED', 'A requested package variable is absent.');
+        for (const candidate of items)
+          await step('variable:dest_name', {name: candidate.Name, selected: operation.names.includes(candidate.Name)});
+        ({items} = await step('variable:candidates'));
+        check(items.filter(item => item.Selected).map(item => item.Name).sort(), [...operation.names].sort());
+      }
+      const selected = items.filter(candidate => candidate.Selected);
+      if (operation.cancel) {
+        await step('variable:cancel');
+        await step('variable:closed');
+        check(await read(), before);
+        return;
+      }
+      const reply = await step('variable:dest_apply', selected.map(candidate => candidate.Name));
+      if (reply.empty) refuse('SCHEDULER_APPLY_REFUSED', 'Apply is disabled for an empty selection.');
+      await step('variable:closed');
+      const after = await read();
+      for (const candidate of selected) {
+        const row = after.find(entry => entry.Name === candidate.Name);
+        if (!row || row.DataType !== candidate.DataType || !same(row.Value, candidate.Value) ||
+            row.DestDisplayName !== candidate.DisplayName || row.DestDataType !== candidate.DataType)
+          refuse('SCHEDULER_APPLY_REFUSED', 'Selected package variable differs from the draft row.');
+      }
+      check(entries(after.filter(item => !selected.some(candidate => candidate.Name === item.Name))),
+        entries(before.filter(item => !selected.some(candidate => candidate.Name === item.Name))));
+      return;
+    }
+    const selected = before.filter(item => targets.some(target =>
+      typeof target === 'number' ? target === item.Index : target === item.Name));
+    if (name_source === 'destination') {
+      await step('variable:name_open');
+      const picked = await step('variable:name_pick', name);
+      if (picked.loading) {
+        await step('variable:name_open');
+        await step('variable:name_pick', name);
+      }
+    } else if (name !== undefined) {
+      await step('variable:set_name', name);
+    }
+    if (is_null !== undefined || value !== undefined || data_type !== undefined)
+      await step('variable:null', is_null === true);
+    if (data_type !== undefined) {
+      await step('variable:type_open');
+      await step('variable:type_pick', data_type);
+    }
+    if (value !== undefined) {
+      const updated = await step('variable:value', value);
+      if (updated.invalid) refuse('SCHEDULER_APPLY_REFUSED', updated.invalid);
+    }
+    const reply = await step('variable:apply', {originalNames: selected.map(item => item.Name)});
+    if (reply.invalid) refuse('SCHEDULER_APPLY_REFUSED', reply.invalid);
+    await step('variable:closed');
+    const after = await read();
+    const changedNames = name ? [name] : selected.map(item => item.Name);
+    const changed = after.filter(item => changedNames.includes(item.Name));
+    check(changed.length, changedNames.length);
+    for (const row of changed) {
+      const original = op === 'edit' ? selected[0] : selected.find(item => item.Name === row.Name);
+      if (original && data_type === undefined && is_null === undefined &&
+          (row.DataType !== original.DataType || value === undefined && !same(row.Value, original.Value)))
+        refuse('SCHEDULER_APPLY_REFUSED', 'Editing the variable changed its existing type or value.');
+      if (is_null === true && (row.Value !== null || row.DataType !== 0) ||
+          is_null === false && (row.Value === null || row.DataType === 0) ||
+          data_type !== undefined && row.DataType !== data_type ||
+          value !== undefined && (value === false || typeof value === 'number'
+            ? row.Value === null || String(row.Value) !== String(value)
+            : data_type === 2 || row.DataType === 2
+              ? Date.parse(row.Value) !== Date.parse(value) : row.Value !== value))
+        refuse('SCHEDULER_APPLY_REFUSED', 'The saved draft value differs from the requested value or type.');
+    }
+    check(entries(after.filter(item => !changedNames.includes(item.Name))),
+      entries(before.filter(item => !selected.some(entry => entry.Name === item.Name))));
+  }
+}
