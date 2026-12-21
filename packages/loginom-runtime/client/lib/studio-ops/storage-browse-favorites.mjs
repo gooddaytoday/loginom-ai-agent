@@ -254,7 +254,7 @@ export function storageFavoritesCommand(ui, before, request, task, readFavorites
           && sameRoster(state.favorites, favorites, remove ? target.normalized : null, remove ? -1 : 0);
         return go && (state.tab === before.tab ? preservesTabs(state) : preservesOtherTabs(state))
           && state.directory === destination
-          && (target.entry.kind === 'folder' || state.entries.some(entry => entry.kind === 'file' && entry.path === request.path));
+          && (target.entry.kind === 'folder' || state.entries.some(entry => entry.kind === 'file' && entry.path === request.path && entry.selected && entry.focused));
       },
       result: () => ({bookmark_result: go
         ? (answered ? (remove ? 'missing_removed' : 'missing_kept') : 'navigated')

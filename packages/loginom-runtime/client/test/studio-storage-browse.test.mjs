@@ -1029,6 +1029,10 @@ for (const [command, close] of [
   let transitions = 0;
   const switchTab = () => {
     show(go ? filesCard : favoritesCard);
+    if (go) {
+      f.selection.push(f.item);
+      f.position.record = f.item;
+    }
     source.remove();
     if (close === 'prepared') f.tab.remove();
     if (close === 'sibling') sibling.remove();
@@ -1243,8 +1247,8 @@ for (const filename of [name, 'Данные #2.csv']) test(
     assert.deepEqual(favorites.selection, [favorites.records[1]]);
     favorites.root.style.display = 'none';
     f.formEl.style.display = '';
-    f.selection.push(f.folder);
-    f.position.record = f.folder;
+    f.selection.push(f.item);
+    f.position.record = f.item;
     f.store.loadCount++;
     active.Controller.FController = form;
   }, 'Перейти');
@@ -1252,9 +1256,57 @@ for (const filename of [name, 'Данные #2.csv']) test(
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
   assert.equal(result.output.directory, directory);
   assert.equal(result.output.bookmark_result, 'navigated');
-  assert.ok(result.output.entries.some(entry => entry.path === path && entry.kind === 'file'));
-  assert.equal(result.output.entries.find(entry => entry.focused).path, directory + '/Sub');
+  const entry = result.output.entries.find(entry => entry.path === path && entry.kind === 'file');
+  assert.equal(entry?.selected, true);
+  assert.equal(entry?.focused, true);
   assert.equal(moves, 1);
+});
+
+for (const [scenario, selected, focused, completes = false] of [
+  ['waits for FileStorageSelect after the directory loads', null, null, true],
+  ['times out when the target is selected without focus', 'item', null],
+  ['times out when the target is focused without selection', null, 'item'],
+  ['times out when the target stays unselected and unfocused', null, null],
+  ['times out when another file owns the selection and focus', 'folder', 'folder'],
+]) test('A86 favorite_go ' + scenario, async t => {
+  t.mock.timers.enable({apis: ['Date'], now: Date.now()});
+  const f = storageFixture();
+  f.globals.Date = Date;
+  const active = f.main.Items.Workspace.getActiveTab();
+  const form = active.Controller.FController;
+  const path = f.item.data.FilePath;
+  const favorites = mountFavorites(f, [path]);
+  // Reuse the second row to represent another ordinary file in the same directory.
+  Object.assign(f.folder.data, {FileName: 'Other.txt', FilePath: directory + '/Other.txt', Type: 0});
+  favoriteMenu(f, favorites.nodes.get(favorites.records[0]), 'mn.i-1', 'Перейти', () => {
+    favorites.root.style.display = 'none';
+    f.formEl.style.display = '';
+    active.Controller.FController = form;
+    f.store.loadCount++;
+    if (selected) f.selection.push(f[selected]);
+    if (focused) f.position.record = f[focused];
+  });
+  let waits = 0;
+  f.page.waitForTimeout = () => {
+    waits++;
+    if (completes && waits === 1) {
+      f.selection.push(f.item);
+      f.position.record = f.item;
+    } else {
+      t.mock.timers.tick(10001);
+    }
+  };
+  const result = await f.run('favorite_go', {directory: undefined, path});
+  assert.equal(result.status, completes ? 'SUCCEEDED' : 'AMBIGUOUS', JSON.stringify(result));
+  if (completes) {
+    assert.equal(result.output.bookmark_result, 'navigated');
+    assert.equal(result.output.directory, directory);
+    const entry = result.output.entries.find(entry => entry.path === path && entry.kind === 'file');
+    assert.deepEqual([entry?.selected, entry?.focused], [true, true]);
+  } else {
+    assert.equal(result.error.code, 'STORAGE_BROWSE_UNCONFIRMED');
+  }
+  assert.equal(waits, 1);
 });
 
 for (const [command, tid, label, hotkey] of [
