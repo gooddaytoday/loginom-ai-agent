@@ -28,13 +28,28 @@ export function schedulerStore(ui, ctx) {
       watch.fresh = false;
       watch.generation++;
       watch.pending = null;
+      watch.request = null;
+      watch.params = null;
     };
     const before = (_store, operation) => {
       reset();
       watch.request = inScope() ? operation : null;
     };
     const loaded = (_store, _records, success, operation) => {
-      if (operation && operation === watch.request && inScope()) watch.fresh = success === true;
+      if (operation && operation === watch.request && inScope()) {
+        watch.fresh = success === true;
+        if (log && watch.fresh) {
+          // A per-load Studio job filter must accompany subsequent prefetches.
+          const params = operation.getParams?.();
+          if (params) {
+            watch.params = {...params};
+            const proxy = store.getProxy?.();
+            for (const paging of [proxy?.getPageParam?.(), proxy?.getStartParam?.(), proxy?.getLimitParam?.()]) {
+              if (paging) delete watch.params[paging];
+            }
+          }
+        }
+      }
     };
     listen('clear', reset);
     if (!log && scope.length > 1) {
@@ -149,7 +164,7 @@ export function schedulerStore(ui, ctx) {
         const page = Math.floor(index / 25) + 1;
         if (watch.pending !== page) {
           watch.pending = page;
-          store.prefetchPage(page);
+          store.prefetchPage(page, watch.params ? {params: {...watch.params}} : undefined);
         }
         return null;
       }

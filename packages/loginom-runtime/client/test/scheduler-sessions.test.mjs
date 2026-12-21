@@ -139,7 +139,8 @@ function fixture({active = [], history = [], incomplete = false, foreignLoad = f
   }
   logStore.getTotalCount = () => sourceRows.log.length;
   logStore.getAt = index => cachedPages.has(Math.floor(index / 25)) ? sourceRows.log[index] : undefined;
-  logStore.prefetchPage = page => {
+  logStore.prefetchPage = (page, options) => {
+    assert.equal(options?.params?.job, selection[0] === root ? 'all' : selection[0]?.data.Guid);
     stats.fetched.push((page - 1) * 25);
     if (!incomplete) cachedPages.add(page - 1);
   };
@@ -164,7 +165,8 @@ function fixture({active = [], history = [], incomplete = false, foreignLoad = f
           store.emit('clear');
         } else store.loadData(records);
       } else {
-        const operation = {getStart: () => 0};
+        const scope = selection[0] === root ? 'all' : selection[0]?.data.Guid;
+        const operation = {getStart: () => 0, getParams: () => ({job: scope})};
         store.emit('beforeload', operation);
         if (kind === 'active') {
           stats.singleLoads++;
