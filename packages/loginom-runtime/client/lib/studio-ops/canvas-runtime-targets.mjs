@@ -96,13 +96,14 @@ async function targets(ui, p, api, walk, loop, palette, loadLimit, commands) {
   const refuseAfterWizard = async (wizard, reason) => {
     await ui.closeWizard(wizard);
     await restore();
+    // Restoring selection clears the effect flag, but cannot undo a node deactivation.
+    ui.mutate(() => {});
     const afterStatus = await readStatus();
     if (!beforeStatus || !afterStatus || afterStatus.status !== beforeStatus.status
       || afterStatus.uiStatus !== beforeStatus.uiStatus) {
-      // Restoring selection clears the effect flag, but cannot undo a node deactivation.
-      ui.mutate(() => {});
       throw Error('Opening Setup changed the node status before refusing');
     }
+    ui.restored();
     return api.refuse(reason);
   };
   const setup = await open();
@@ -164,9 +165,7 @@ async function targets(ui, p, api, walk, loop, palette, loadLimit, commands) {
   const save_own_configuration_visible = ownVisible();
   const save_own_configuration = save_own_configuration_visible ? check().getValue() : null;
   if (p.mode === 'set_save_own_configuration' && !save_own_configuration_visible) {
-    await ui.closeWizard(wizard);
-    await restore();
-    return api.refuse('SAVE_OWN_CONFIGURATION_HIDDEN');
+    return refuseAfterWizard(wizard, 'SAVE_OWN_CONFIGURATION_HIDDEN');
   }
   if (p.mode === 'read_target_config') {
     const filters = [['txtTextFilter', p.text_filter], ['txtDescriptionFilter', p.description_filter]]

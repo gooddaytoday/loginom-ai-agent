@@ -681,7 +681,7 @@ test('SCNC-198 reads Loop parameters and reopens them after apply or cancel', as
 
 });
 
-for (const {mode, label, createFixture, parameters, reason} of [
+for (const {area = 'targets', mode, label, createFixture, parameters, reason} of [
   {
     mode: 'loop_threads', label: 'native validation before editing',
     createFixture: loopFixture, parameters: {parallel_processing: true, max_threads: 17},
@@ -697,30 +697,57 @@ for (const {mode, label, createFixture, parameters, reason} of [
     createFixture: targetsFixture, parameters: {target_path: ['Missing']},
     reason: 'CANVAS_TARGET_NOT_VISIBLE',
   },
+  {
+    mode: 'set_save_own_configuration', label: 'hidden configuration flag',
+    createFixture: () => targetsFixture(true), parameters: {save_own_configuration: true},
+    reason: 'SAVE_OWN_CONFIGURATION_HIDDEN',
+  },
+  {
+    area: 'submodel', mode: 'delete_port', label: 'inherited port',
+    createFixture: portsFixture, parameters: {port_direction: 'input', port_name: 'inherited'},
+    reason: 'SUBMODEL_PORT_PROTECTED',
+  },
+  {
+    area: 'submodel', mode: 'reorder_port', label: 'inherited destination',
+    createFixture: portsFixture, parameters: {port_direction: 'input', port_name: 'a', direction: 'up'},
+    reason: 'SUBMODEL_PORT_POSITION_UNAVAILABLE',
+  },
 ]) {
   for (const action of ['apply', 'cancel']) {
-    for (const deactivated of [false, true]) {
-      const state = deactivated ? 'when Setup deactivates the node' : 'when Setup preserves the node status';
+    for (const state of ['status unchanged', 'node deactivated', 'node deactivated and status read fails']) {
       test(`Setup refusal: ${mode} ${action}, ${label}, ${state}`, async () => {
         const f = createFixture();
-        f.node.data.Status = Promise.resolve(4);
+        const deactivated = state !== 'status unchanged';
+        const readFails = state === 'node deactivated and status read fails';
+        let status = 4;
+        let failedReads = 0;
         const open = f.setup.click;
         let wizard;
+        Object.defineProperty(f.node.data, 'Status', {get() {
+          if (readFails && wizard && !wizard.checkVisibility() && !f.graph.getSelectionCells().length) {
+            failedReads++;
+            return Promise.reject(Error('Status read failed after restoring selection'));
+          }
+          return Promise.resolve(status);
+        }});
         f.setup.click = () => {
           open();
           wizard = f.controller.FController.FView.el.dom;
-          if (deactivated) f.node.data.Status = Promise.resolve(1);
+          if (deactivated) status = 1;
         };
-        const result = await f.call('targets', mode, {node_id: 'own', action, ...parameters});
+        const result = await f.call(area, mode, {node_id: 'own', action, ...parameters});
 
-        assert.equal(await f.node.data.Status, deactivated ? 1 : 4);
+        assert.equal(status, deactivated ? 1 : 4);
         assert.equal(wizard.checkVisibility(), false);
         assert.equal(f.controller.FController, f.model);
         assert.deepEqual(f.graph.getSelectionCells(), []);
         if (mode === 'loop_threads') assert.deepEqual(f.settings, {parallel: false, threads: -1});
-        else assert.equal(f.native.ReferencedVendor, f.first);
+        if (mode === 'configure_target') assert.equal(f.native.ReferencedVendor, f.first);
+        if (mode === 'set_save_own_configuration') assert.equal(f.native.SaveOwnConfiguration, false);
+        if (area === 'submodel') assert.equal(f.entries(), 0);
         assert.equal(result.status, deactivated ? 'AMBIGUOUS' : 'NOT_APPLIED');
         assert.equal(result.effect_possible, deactivated);
+        if (readFails) assert.equal(failedReads, 1);
         if (!deactivated) {
           assert.equal(result.output.reason, reason);
           assert.equal(result.cleanup_complete, true);

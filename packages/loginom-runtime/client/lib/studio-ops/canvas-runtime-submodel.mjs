@@ -179,6 +179,14 @@ async function runPorts(ui, p, api) {
     .map(([direction, rows]) => [direction, rows.map(row => row.value)]));
   const links = () => api.readGraph().edges.filter(edge => edge.from.node === p.node_id || edge.to.node === p.node_id);
   const beforeLinks = links();
+  const readStatus = async () => {
+    const current = ui.node(p.node_id);
+    const status = await current.data.Status;
+    return Number.isInteger(status)
+      ? {status, uiStatus: Number.isInteger(current.FStatus) ? current.FStatus : null}
+      : null;
+  };
+  const beforeStatus = await readStatus();
   const opened = await open();
   const {wizard} = opened;
   const options = {wizard};
@@ -187,6 +195,14 @@ async function runPorts(ui, p, api) {
   const refuse = async reason => {
     await ui.closeWizard(wizard);
     await restore();
+    // Keep the possible effect until the status comparison succeeds.
+    ui.mutate(() => {});
+    const afterStatus = await readStatus();
+    if (!beforeStatus || !afterStatus || afterStatus.status !== beforeStatus.status
+      || afterStatus.uiStatus !== beforeStatus.uiStatus) {
+      throw Error('Opening Setup changed the submodel status before refusing');
+    }
+    ui.restored();
     return api.refuse(reason);
   };
   if (p.mode === 'inspect_ports') {
