@@ -252,6 +252,128 @@ test('can cancel a new task after reading all four editor tabs without applying 
   assert.equal(fixture.root.childNodes.length, 1);
 });
 
+const editorTid = 'MF;ModalWindow_JobEditor';
+
+function editorElement(fixture, suffix = '') {
+  return fixture.document.querySelectorAll(`[data-tid="${editorTid}${suffix}"]`)[0];
+}
+
+function coverEditorControl(fixture, control, options) {
+  const overlay = fixture.addElement(fixture.document.body, 'div', options);
+  overlay.rect = {...control.rect};
+  return overlay;
+}
+
+function observeStage(fixture, stage, before = () => {}) {
+  const attempts = [];
+  const evaluate = fixture.page.evaluate;
+  fixture.page.evaluate = async (code, arg) => {
+    if (!code.includes(`"stage":"${stage}"`)) return evaluate(code, arg);
+    before();
+    const attempt = {};
+    attempts.push(attempt);
+    attempt.result = await evaluate(code, arg);
+    return attempt.result;
+  };
+  return attempts;
+}
+
+for (const state of ['missing main tab', 'masked main tab', 'masked Cancel']) {
+  test(`LAB-6916 editor waits for ${state}`, async () => {
+    const fixture = scheduler([]);
+    const editor = mockEditor(fixture);
+    const attempts = observeStage(fixture, 'editor:wait', () => {
+      if (attempts.length) return;
+      const control = editorElement(fixture, state === 'masked Cancel' ? ';btnCancel' : ';JobEditor;t.br;tb');
+      if (state === 'missing main tab') {
+        const parent = control.parentElement;
+        control.remove();
+        fixture.page.waitForTimeout = async () => { parent.appendChild(control); };
+      } else {
+        const mask = coverEditorControl(fixture, control, {className: 'x-mask'});
+        fixture.page.waitForTimeout = async () => { mask.remove(); };
+      }
+    });
+    const result = await run(fixture, 'cancel_add');
+    assert.deepEqual(attempts.map(attempt => attempt.result), [null, true]);
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+    assert.equal(editor.applied(), 0);
+    assert.equal(editorElement(fixture), undefined);
+  });
+}
+
+for (const transition of ['hidden layout', 'empty mask', 'info toast']) {
+  test(`LAB-6916 waits for Schedule after Triggers during ${transition}`, async () => {
+    const fixture = scheduler([]);
+    const editor = mockEditor(fixture);
+    const attempts = observeStage(fixture, 'editor:tab:schedule', () => {
+      if (attempts.length) return;
+      assert.equal(editor.opened.at(-1), 'tabTriggers');
+      const tab = editorElement(fixture, ';JobEditor;tabSchedule');
+      if (transition === 'hidden layout') {
+        tab.style.display = 'none';
+        fixture.page.waitForTimeout = async () => { tab.style.display = ''; };
+      } else {
+        const overlay = coverEditorControl(fixture, tab, {
+          className: transition === 'empty mask' ? 'x-mask' : 'x-window bg-notify-msg-color-info',
+        });
+        fixture.page.waitForTimeout = async () => { overlay.remove(); };
+      }
+    });
+    const result = await run(fixture, 'cancel_add');
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+    assert.deepEqual(attempts.map(attempt => attempt.result), [null, true]);
+    assert.equal(result.output.properties.schedule.edtPeriodCount, 1);
+    assert.equal(editor.applied(), 0);
+  });
+}
+
+for (const blockage of ['foreign element', 'disabled tab']) {
+  test(`LAB-6916 refuses a Schedule tab blocked by a ${blockage} immediately`, async () => {
+    const fixture = scheduler([]);
+    const editor = mockEditor(fixture);
+    const attempts = observeStage(fixture, 'editor:tab:schedule', () => {
+      const tab = editorElement(fixture, ';JobEditor;tabSchedule');
+      if (blockage === 'disabled tab') {
+        fixture.components.get(tab.id).isDisabled = () => true;
+      } else {
+        coverEditorControl(fixture, tab, {className: 'unrelated-panel'});
+      }
+    });
+    let waits = 0;
+    fixture.page.waitForTimeout = async () => { waits++; throw Error('Unexpected wait for a blocked tab'); };
+    const result = await run(fixture, 'cancel_add');
+    assert.equal(result.status, 'NOT_APPLIED');
+    assert.equal(result.error.code, 'SCHEDULER_EDITOR_REFUSED');
+    assert.equal(result.error.message, 'The scheduler editor control is blocked');
+    assert.deepEqual(attempts, [{}]);
+    assert.equal(waits, 0);
+    assert.equal(editor.applied(), 0);
+    assert.equal(editorElement(fixture), undefined);
+  });
+}
+
+for (const stage of ['cancel', 'check', 'apply']) {
+  test(`LAB-6916 refuses masked editor:${stage} immediately`, async () => {
+    const packagePath = '/analyst/example.lgp';
+    const fixture = scheduler([], {packagePath});
+    const editor = mockEditor(fixture);
+    const attempts = observeStage(fixture, 'editor:' + stage, () => {
+      const control = editorElement(fixture, stage === 'cancel' ? ';btnCancel' : ';btnApply');
+      const mask = coverEditorControl(fixture, control, {className: 'x-mask'});
+      editorElement(fixture).appendChild(mask);
+    });
+    let waits = 0;
+    fixture.page.waitForTimeout = async () => { waits++; throw Error('Unexpected wait for a blocked control'); };
+    const result = await run(fixture, stage === 'cancel' ? 'cancel_add' : 'create', {package_path: packagePath});
+    assert.equal(result.error?.message, stage === 'cancel' ? 'The scheduler editor control is blocked' : 'Apply is blocked');
+    assert.deepEqual(attempts, stage === 'cancel' ? [{}, {}] : [{}]);
+    assert.equal(waits, 0);
+    assert.equal(editor.applied(), 0);
+    assert.deepEqual(fixture.root.childNodes, []);
+  });
+}
+
 test('LAB-6810.2 reads schedule through the disabled filters panel mask', async () => {
   const fixture = scheduler([]);
   const editor = mockEditor(fixture);
@@ -1753,6 +1875,7 @@ async function checkNodeSelector(transition) {
   const add = fixture.document.querySelectorAll('[data-tid="' + prefix + ';btnAdd"]')[0];
   const open = add.click;
   let picks = 0;
+  const closed = observeStage(fixture, 'node:closed');
   add.click = () => {
     open();
     const modal = fixture.document.querySelectorAll('[data-tid="' + win + '"]')[0];
@@ -1798,12 +1921,20 @@ async function checkNodeSelector(transition) {
         const field = fixture.document.querySelectorAll('[data-tid="' + keyTid + '"]')[0];
         fixture.components.get(field.id).setValue(otherGuid);
         selector.remove();
+        if (transition.startsWith('residual mask')) {
+          const suffix = transition.endsWith('Cancel') ? ';btnCancel' : ';JobEditor;t.br;tb';
+          const mask = coverEditorControl(fixture, editorElement(fixture, suffix), {className: 'x-mask'});
+          fixture.page.waitForTimeout = async () => { mask.remove(); };
+        }
       };
     };
   };
   mockEditor(fixture, undefined, {cbxPackageFileName: packagePath, edtNodeKey: otherGuid}, 'Edit');
   fixture.document.querySelectorAll('[data-tid="' + prefix + ';btnEdit"]')[0].rect.x = 493;
   const result = await run(fixture, 'create', {package_path: packagePath, node_guid: otherGuid, node_name: 'Node'});
+  if (transition.startsWith('residual mask')) {
+    assert.deepEqual(closed.map(attempt => attempt.result), [null, true]);
+  }
   if (transition.startsWith('foreign ')) {
     assert.match(result.error.message, /Studio is busy or another dialog is open/);
     assert.equal(picks, 0);
@@ -1823,6 +1954,10 @@ async function checkNodeSelector(transition) {
 
 for (const transition of ['checkmark', 'trigger', 'mask', 'foreign dialog', 'foreign menu', 'GUID_NULL']) {
   test('LAB-6823.6 handles NodeSelector transition ' + transition, () => checkNodeSelector(transition));
+}
+
+for (const control of ['main tab', 'Cancel']) {
+  test(`LAB-6916 node picker waits for residual mask on ${control}`, () => checkNodeSelector('residual mask on ' + control));
 }
 
 test('inspection still retrieves a verified scheduler receipt after its transport reply is lost', async () => {

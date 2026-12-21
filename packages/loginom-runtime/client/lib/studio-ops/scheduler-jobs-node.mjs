@@ -15,7 +15,14 @@ export function schedulerNodeSelector(ui, {stage, modal, selector, task, state})
     click(trigger);
     return true;
   }
-  if (!selector && stage === 'closed') return true;
+  if (!selector && stage === 'closed') {
+    const editorTid = 'MF;ModalWindow_JobEditor';
+    const main = ui.inside(modal, editorTid + ';JobEditor;t.br;tb');
+    const cmp = native(main);
+    const tab = cmp?.tab?.el?.dom ?? cmp?.el?.dom ?? main;
+    const cancel = ui.inside(modal, editorTid + ';btnCancel');
+    return hitPoint(tab) && hitPoint(cancel) ? true : null;
+  }
   if (!selector) return null;
   need(!state.selector || state.selector === selector, 'The scheduler node picker was replaced');
   const body = one(all('[data-tid]', selector).filter(el => {

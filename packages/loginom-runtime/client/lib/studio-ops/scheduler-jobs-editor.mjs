@@ -7,7 +7,13 @@ export function schedulerEditor(ui, {stage, modal, task, expected}) {
   const body = ui.inside(modal, prefix);
   if (!body && stage === 'wait') return null;
   need(body && cmpClass(body, 'bg.app.scheduler.view.JobEditor'), 'The scheduler editor cannot be verified');
-  if (stage === 'wait') return true;
+  if (stage === 'wait') {
+    const main = ui.inside(body, prefix + ';t.br;tb');
+    const cmp = native(main);
+    const tab = cmp?.tab?.el?.dom ?? cmp?.el?.dom ?? main;
+    const cancel = ui.inside(modal, windowTid + ';btnCancel');
+    return hitPoint(tab) && hitPoint(cancel) ? true : null;
+  }
 
   const click = el => {
     need(hitPoint(el), 'The scheduler editor control is blocked');
@@ -71,9 +77,22 @@ export function schedulerEditor(ui, {stage, modal, task, expected}) {
     const tid = tabs[stage.slice(4)];
     const candidate = lookup(tid, true);
     const tab = candidate.tab?.el?.dom ?? candidate.el.dom;
-    need(body.contains(tab) && native(tab)?.isDisabled?.() !== true, 'Scheduler editor tab is unavailable: ' + tid);
-    click(tab);
-    return true;
+    need(body.contains(tab), 'Scheduler editor tab is unavailable: ' + tid);
+    need(native(tab)?.isDisabled?.() !== true, 'The scheduler editor control is blocked');
+    if (hitPoint(tab)) {
+      tab.click();
+      return true;
+    }
+    if (!ui.visible(tab)) return null;
+    const {x, y, width, height} = tab.getBoundingClientRect();
+    const hit = document.elementFromPoint(x + width / 2, y + height / 2);
+    if (hit && !tab.contains(hit)) {
+      const mask = hit.closest?.('.x-mask:not(.x-mask-msg)');
+      if (mask && !ui.text(mask)) return null;
+      const toast = hit.closest?.('.x-window,.bg-dialog');
+      if (toast && ui.isInfoToast?.(toast)) return null;
+    }
+    throw Error('The scheduler editor control is blocked');
   }
   if (stage.startsWith('read:')) return {value: readers[stage.slice(5)](false)};
   if (stage === 'set') {

@@ -338,7 +338,7 @@ async function runSchedulerEditor({task, page, read, wait, succeed, result, addi
     await wait('editor:wait', 'scheduler editor');
     opened = true;
     if (contextual && !task.packagePath) throw Error('Studio unexpectedly opened an editor for a draft package');
-    const original = await readProperties(read, task.parameters);
+    const original = await readProperties(read, wait, task.parameters);
     if (target && (original.main.package_path !== target.package_path ||
         original.main.node_key !== target.node_key || original.main.enabled !== target.enabled))
       throw Error('The opened editor does not match the selected task');
@@ -365,7 +365,7 @@ async function runSchedulerEditor({task, page, read, wait, succeed, result, addi
     }
     // The new editor's node key was already checked and may be disabled.
     const editorParameters = adding && whole_package ? {...task.parameters, whole_package: undefined} : task.parameters;
-    const draft = changes ? await readProperties(read, editorParameters, !pickNode) : original;
+    const draft = changes ? await readProperties(read, wait, editorParameters, !pickNode) : original;
     const expectedKey = node_guid ?? (whole_package ? '' : target?.node_key ?? '');
     if (node_guid && !writing && draft.main.node_key !== original.main.node_key)
       throw Error('Cancel in the node picker changed the original key');
@@ -378,7 +378,7 @@ async function runSchedulerEditor({task, page, read, wait, succeed, result, addi
         await read('open_edit');
         await wait('editor:wait', 'reopened original task');
         opened = true;
-        const persisted = await readProperties(read, task.parameters);
+        const persisted = await readProperties(read, wait, task.parameters);
         if (!same(original, persisted)) throw Error('The reopened editor differs after cancellation');
         await read('editor:cancel');
         opened = false;
@@ -428,7 +428,7 @@ async function runSchedulerEditor({task, page, read, wait, succeed, result, addi
     await read('open_edit', undefined, params);
     await wait('editor:wait', 'reopened scheduler editor', params);
     opened = true;
-    const persisted = await readProperties(read, params);
+    const persisted = await readProperties(read, wait, params);
     if (!same(draft, persisted)) throw Error('The reopened editor differs from the verified draft');
     await read('editor:cancel', undefined, params);
     opened = false;

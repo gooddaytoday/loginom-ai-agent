@@ -24,7 +24,7 @@ export async function changeSchedulerJobs({task, page, read, wait, succeed, resu
     await read('open_edit', undefined, parameters);
     await wait('editor:wait', 'scheduler properties', parameters);
     try {
-      const properties = await readProperties(read, parameters);
+      const properties = await readProperties(read, wait, parameters);
       if (properties.main.package_path !== item.package_path ||
           properties.main.node_key !== item.node_key || properties.main.enabled !== item.enabled)
         throw Error('The task editor differs from the addressed definition');
@@ -65,16 +65,17 @@ export async function changeSchedulerJobs({task, page, read, wait, succeed, resu
   return succeed(after, true);
 }
 
-export async function readSchedulerProperties(read, parameters, patch = false) {
-  await read('editor:tab:main', undefined, parameters);
+export async function readSchedulerProperties(read, wait, parameters, patch = false) {
+  const openTab = name => wait('editor:tab:' + name, 'scheduler editor ' + name + ' tab', parameters);
+  await openTab('main');
   if (patch) await read('editor:set', undefined, parameters);
   const snapshot = {main: (await read('editor:read:main', undefined, parameters)).value};
-  await read('editor:tab:triggers', undefined, parameters);
+  await openTab('triggers');
   for (const name of ['schedule', 'dependencies', 'startup', 'variables', 'execution']) {
-    await read('editor:tab:' + name, undefined, parameters);
+    await openTab(name);
     snapshot[name] = (await read('editor:read:' + name, undefined, parameters)).value;
   }
-  await read('editor:tab:main', undefined, parameters);
+  await openTab('main');
   if (JSON.stringify(snapshot).length > 5000) throw Error('Scheduler properties exceed the response budget');
   return snapshot;
 }
