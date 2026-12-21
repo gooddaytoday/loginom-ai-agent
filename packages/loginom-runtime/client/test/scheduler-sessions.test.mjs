@@ -1,0 +1,551 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {runInNewContext} from 'node:vm';
+import {createActionRuntime} from '../lib/executor.mjs';
+import {findStudioOp} from '../lib/studio-ops/registry.mjs';
+import {createStudioFixture} from './support/studio-fixture.mjs';
+
+test('registers sessions and manual launch with distinct package mutation flags', () => {
+  assert.equal(findStudioOp('dock_scheduler_sessions')?.mutates_package, false);
+  assert.equal(findStudioOp('dock_scheduler_run')?.mutates_package, true);
+});
+
+const prefix = 'MF;TF-2;SchedulerForm';
+const windowTid = 'MF;ModalWindow_JobEditor';
+const editorTid = windowTid + ';JobEditor';
+const guid = n => '11111111-2222-4333-8444-' + String(n).padStart(12, '0');
+const addr = (n, user_name = 'analyst') => ({guid: guid(n), user_name});
+const session = (n, job = 1, data = {}) => ({data: {
+  Guid: guid(n + 100), JobGuid: guid(job), SessionID: n, JobCaption: 'Job ' + job, ItemIndex: n,
+  StartTime: new Date(), ProcessTime: 500, PercentCompleted: 50, PercentCompletedFloat: 50,
+  ...data,
+}});
+const entry = (n, job, data = {}) => session(n, job, {
+  UserName: 'analyst', Status: 3, FinishTime: new Date(), ErrorMessage: '', ...data,
+});
+const columns = {
+  active: {colActiveJobCaption: 'JobCaption', colActiveSessionID: 'SessionID', colPercentCompleted: 'PercentCompleted',
+    colActiveStartTime: 'StartTime', colActiveProcessTime: 'ProcessTime'},
+  log: {colLogJobCaption: 'JobCaption', colLogSessionID: 'SessionID', colStatus: 'Status', colErrorMessage: 'ErrorMessage',
+    colLogStartTime: 'StartTime', colLogFinishTime: 'FinishTime', colLogProcessTime: 'ProcessTime'},
+};
+
+function observable() {
+  const events = new Map();
+  return {
+    on(event, fn) {
+      if (!events.has(event)) events.set(event, new Set());
+      events.get(event).add(fn);
+    },
+    un: (event, fn) => events.get(event).delete(fn),
+    emit(event, ...args) {
+      for (const fn of events.get(event) ?? []) fn(this, ...args);
+    },
+    listenerCount: () => [...events.values()].reduce((count, fns) => count + fns.size, 0),
+  };
+}
+
+function fixture({active = [], history = [], incomplete = false, foreignLoad = false, disabled = false,
+  save = false, blankTimeout = false, foreignOwner = false, groupClear = false} = {}) {
+  const fx = createStudioFixture({packagePath: '/analyst/example.lgp'});
+  const {document, main, tab, card, addElement, makeStore, page} = fx;
+  const panel = addElement(document.body, 'div', {tid: prefix, ext: {$className: 'bg.app.scheduler.view.SchedulerForm'}});
+  const shelf = addElement(document.body, 'button', {className: 'x-tab-active', tid: 'MF;Workspace;t.br;tb-2'});
+  shelf.rect.x = 1100;
+  tab.rect.y = 700;
+  const scheduler = {el: {dom: panel}, tab: {el: {dom: shelf}}};
+  function activateScheduler() {
+    tab.classList.remove('x-tab-active');
+    shelf.classList.add('x-tab-active');
+    main.Items.Workspace.getActiveTab = () => scheduler;
+  }
+  tab.click = () => {
+    shelf.classList.remove('x-tab-active');
+    tab.classList.add('x-tab-active');
+    main.Items.Workspace.getActiveTab = () => card;
+  };
+  activateScheduler();
+  const stats = {run: 0, apply: 0, singleLoads: 0, groupLoads: 0, fetched: [], stopped: [], decisions: []};
+  let x = 150;
+  let y = 60;
+  const place = el => {
+    el.rect = {x, y, width: 110, height: 24};
+    y += 30;
+    if (y > 615) {
+      y = 60;
+      x += 125;
+    }
+    return el;
+  };
+  const button = (parent, tid, action, text) => {
+    const el = place(addElement(parent, 'button', {tid, text, ext: {}}));
+    el.click = action;
+    return el;
+  };
+  const jobs = [1, 2].map(n => ({data: {Guid: guid(n), UserName: n === 2 && foreignOwner ? 'other' : 'analyst',
+    Caption: 'Job ' + n, PackageFileName: '/analyst/example.lgp', NodeKey: '',
+    Enabled: n === 2 ? !disabled : true, LastStartTime: new Date(0), leaf: true}}));
+  const root = {isRoot: () => true, childNodes: jobs.slice(), data: {loaded: true}};
+  const tree = {...makeStore([]), ...observable(), getRoot: () => root};
+  let selection = [];
+  let activeKind = 'active';
+  const select = next => {
+    selection = [...next];
+    refreshStores();
+  };
+  addElement(panel, 'div', {tid: prefix + ';trpJobs', ext: {
+    getStore: () => tree, getSelectionModel: () => ({select, getSelection: () => selection, deselectAll: () => select([])}),
+  }});
+  let holding = [...active];
+  let finished = [...history];
+  const detailsTid = prefix + ';pnlDetails';
+  const details = addElement(panel, 'div', {tid: detailsTid, ext: {getHeight: () => 180, getMinHeight: () => 80}});
+  const tabs = {};
+  for (const kind of ['active', 'log']) {
+    tabs[kind] = button(details, detailsTid + ';p.h;t.br;tb' + (kind === 'log' ? '-1' : ''), () => {
+      tabs[activeKind].classList.remove('x-tab-active');
+      activeKind = kind;
+      tabs[kind].classList.add('x-tab-active');
+    });
+  }
+  tabs.active.classList.add('x-tab-active');
+  button(panel, prefix + ';btnDetails', () => { details.style.display = ''; });
+  button(details, detailsTid + ';p.h;btnCloseDetails', () => { details.style.display = 'none'; });
+  const activeStore = {...makeStore([]), ...observable()};
+  const logStore = {...observable(), isBufferedStore: true, remoteSort: true, pageSize: 25};
+  const sourceRows = {active: [], log: []};
+  const cachedPages = new Set([0]);
+  const rows = new Map();
+  for (const [kind, store] of [['active', activeStore], ['log', logStore]]) {
+    let sorter;
+    const columnList = Object.entries(columns[kind]).map(([itemId, dataIndex]) => ({itemId, dataIndex, sortable: true}));
+    Object.assign(store, {
+      sort(property, direction) {
+        sorter = {getProperty: () => property, getDirection: () => direction};
+        refreshStores();
+      },
+      getSorters: () => ({first: () => sorter, removeAll: () => { sorter = undefined; refreshStores(); }}),
+    });
+    const grid = addElement(details, 'div', {tid: prefix + ';' + (kind === 'active' ? 'ActiveSessions' : 'LogEntries'), ext: {
+      getStore: () => store, getColumnManager: () => ({getColumns: () => columnList}),
+      getSelectionModel: () => ({getSelectionMode: () => 'SINGLE'}),
+      getView: () => ({
+        getNode: record => rows.get(record),
+        getRecord: row => [...rows].find(([, candidate]) => candidate === row)?.[0],
+      }),
+      ensureVisible: record => render(typeof record === 'number' ? sourceRows[kind][record] : record, grid, kind),
+    }});
+    for (const record of kind === 'active' ? active : history.slice(0, 3)) render(record, grid, kind);
+  }
+  logStore.getTotalCount = () => sourceRows.log.length;
+  logStore.getAt = index => cachedPages.has(Math.floor(index / 25)) ? sourceRows.log[index] : undefined;
+  logStore.prefetchPage = page => {
+    stats.fetched.push((page - 1) * 25);
+    if (!incomplete) cachedPages.add(page - 1);
+  };
+  activeStore.loadData = records => Object.assign(activeStore, makeStore(records));
+  function refreshStores() {
+    const filter = source => source.filter(record => selection.includes(root) ||
+      selection.some(job => job.data.Guid === record.data.JobGuid));
+    for (const [kind, source, store] of [['active', holding, activeStore], ['log', finished, logStore]]) {
+      const records = filter(source);
+      const sorter = store.getSorters().first();
+      if (sorter) records.sort((a, b) => String(a.data[sorter.getProperty()]).localeCompare(
+        String(b.data[sorter.getProperty()]), 'en', {numeric: true}) * (sorter.getDirection() === 'DESC' ? -1 : 1));
+      sourceRows[kind] = records;
+      if (kind === 'log') {
+        cachedPages.clear();
+        cachedPages.add(0);
+      }
+      if (kind === 'active' && selection.length > 1) {
+        stats.groupLoads++;
+        if (groupClear) {
+          Object.assign(store, makeStore([]));
+          store.emit('clear');
+        } else store.loadData(records);
+      } else {
+        const operation = {getStart: () => 0};
+        store.emit('beforeload', operation);
+        if (kind === 'active') {
+          stats.singleLoads++;
+          Object.assign(store, makeStore(records));
+        }
+        store.emit('load', records, true, foreignLoad ? {} : operation);
+      }
+    }
+  }
+  function dialog(title, body, labels, choose, error = false) {
+    const id = 'msgbox-2';
+    const box = addElement(document.body, 'div', {className: 'x-window x-message-box', ext: {xtype: 'messagebox'}});
+    addElement(box, 'div', {tid: id + ';p.h;p.t', text: title});
+    addElement(box, 'div', {tid: id + (error ? ';cnt;cnt;MessagesView' : ';cnt;cnt;cmp'), text: body,
+      className: error ? 'bg-error-messages' : ''});
+    for (const [suffix, label] of Object.entries(labels)) {
+      button(box, id + ';tlb;' + suffix, () => { choose(suffix); box.remove(); }, label);
+    }
+    return box;
+  }
+  let menu;
+  page.mouse = {async click(x, y, {button: which} = {}) {
+    const row = document.elementFromPoint(x, y);
+    if (which !== 'right') return row?.click();
+    const [record] = [...rows].find(([, candidate]) => candidate === row);
+    const job = root.childNodes.find(job => job.data.Guid === record.data.JobGuid);
+    menu = addElement(document.body, 'div', {className: 'x-menu'});
+    const go = button(menu, 'mn;mn.i', () => { select([job]); menu.remove(); }, 'Перейти к задаче');
+    if (!job) go.classList.add('x-menu-item-disabled');
+  }};
+  page.keyboard = {async press(key) { if (key === 'Escape') menu?.remove(); }};
+  function render(record, grid, kind) {
+    if (rows.has(record)) return;
+    const row = place(addElement(grid, 'div', {className: root.childNodes.some(job => job.data.Guid === record.data.JobGuid)
+      ? 'x-grid-row' : 'x-grid-row bg-log-no-job'}));
+    rows.set(record, row);
+    if (kind === 'active') {
+      const cell = addElement(row, 'div', {className: 'x-grid-cell-colStopSession'});
+      cell.rect = row.rect;
+      const icon = addElement(cell, 'button', {className: 'x-action-col-icon bg-icon-stop'});
+      icon.rect = row.rect;
+      icon.click = () => {
+        stats.stopped.push(record.data.SessionID);
+        holding = holding.filter(candidate => candidate !== record);
+        refreshStores();
+      };
+    } else if (record.data.ErrorMessage) {
+      const link = addElement(row, 'div', {className: 'x-grid-cell-colErrorMessage bg-link'});
+      link.rect = row.rect;
+      link.click = () => {
+        const box = dialog('Loginom 7.4.2', record.data.ErrorMessage, {ok: 'OK'}, () => {}, true);
+        button(box, 'DetailPanel;btnDetais', () => {
+          addElement(box, 'div', {tid: 'DetailPanel;cmpDetailText', className: 'bg-errdetail-text', text: 'Nested failure'});
+        });
+      };
+    }
+  }
+  button(panel, prefix + ';btnRefresh', () => { tree.loadCount++; tree.emit('load', jobs, true); });
+  button(panel, prefix + ';btnStop', () => dialog('Остановка сессий',
+    selection.length === 1 ? 'Остановить активные сессии задачи?' : 'Остановить активные сессии выбранных задач?',
+    {yes: 'Остановить', no: 'Нет'}, decision => {
+      stats.decisions.push(decision);
+      if (decision === 'yes') holding = holding.filter(record => !selection.some(job => record.data.JobGuid === job.data.Guid));
+    }));
+  button(panel, prefix + ';btnDelete', () => {
+    const single = selection.length === 1;
+    dialog(single ? 'Удаление задачи' : 'Удаление выбранных задач',
+      single ? 'Удалить задачу и остановить активные сессии?' : 'Удалить выбранные задачи и остановить активные сессии?',
+      {yes: 'Удалить и остановить', no: 'Только удалить', cancel: 'Отмена'}, decision => {
+        stats.decisions.push(decision);
+        if (decision === 'cancel') return;
+        root.childNodes = root.childNodes.filter(record => !selection.includes(record));
+        if (decision === 'yes') holding = holding.filter(record => !selection.some(job => record.data.JobGuid === job.data.Guid));
+      });
+  });
+  const execute = button(panel, prefix + ';btnRun', () => {
+    stats.run++;
+    for (const job of selection) {
+      const n = jobs.indexOf(job) + 1;
+      job.data.LastStartTime = new Date();
+      holding.push(session(n + 50, n));
+      finished.push(entry(n + 70, n));
+    }
+  });
+  const saved = new Map(jobs.map((job, i) => [job, {
+    chkSkipOverlappedExecution: false, chkTeach: true, chkSavePackage: i === 0 && save,
+    chkStopTimeout: true, edtStopTimeoutCount: blankTimeout ? null : 5, cbbStopTimeoutUnit: 3,
+    edtHistoryCount: 30, cbxDeactivateUpstreamOnCompletion: 0,
+  }]));
+  button(panel, prefix + ';btnEdit', () => {
+    const [job] = selection;
+    const modal = addElement(document.body, 'div', {tid: windowTid, className: 'x-window',
+      ext: {$className: 'bg.ext.view.ModalWindow'}});
+    const editor = addElement(modal, 'div', {tid: editorTid, ext: {$className: 'bg.app.scheduler.view.JobEditor'}});
+    for (const suffix of ['t.br;tb', 'tabTriggers', 'tabSchedule', 'pnlTriggers;t.br;tb',
+      'tabStartOnServerStartup', 't.br;tb-1', 't.br;tb-2']) button(editor, editorTid + ';' + suffix, () => {});
+    const execution = {...saved.get(job)};
+    const values = {cbxPackageFileName: job.data.PackageFileName, edtNodeKey: job.data.NodeKey, edtCaption: job.data.Caption,
+      edtDescription: 'Sample description', chkEnabled: job.data.Enabled, edtStartTime: null, edtEndTime: null,
+      chkRepeat: true, chkStartIfMissedSchedule: false, edtPeriodCount: 1, cbbPeriodType: 5, chkStartOnServerStartup: false};
+    for (const [name, value] of Object.entries(values))
+      addElement(editor, 'input', {tid: editorTid + ';' + name, ext: {getValue: () => value}});
+    for (const name of Object.keys(execution)) {
+      const id = editorTid + ';' + name;
+      const input = addElement(editor, 'input', {tid: id, ext: {
+        getValue: () => execution[name], setValue: value => { execution[name] = value; }, isValid: () => true,
+      }});
+      const component = fx.components.get(input.id);
+      if (['cbbStopTimeoutUnit', 'cbxDeactivateUpstreamOnCompletion'].includes(name)) {
+        const labels = name === 'cbbStopTimeoutUnit' ? {2: 'секунд', 3: 'минут', 4: 'часов', 5: 'дней'} :
+          {0: 'По пакету', 1: 'Да', 2: 'Нет'};
+        const options = Object.entries(labels).map(([code, text]) => ({data: {Value: Number(code), text}}));
+        let picker;
+        const nodes = new Map();
+        Object.assign(component, {displayField: 'text', getRawValue: () => labels[execution[name]],
+          getPicker: () => ({getStore: () => ({getRange: () => options}), getNode: record => nodes.get(record),
+            getRecord: node => [...nodes].find(([, el]) => el === node)?.[0]})});
+        button(editor, id + ';trg_picker', () => {
+          component.isExpanded = true;
+          picker = addElement(document.body, 'div', {tid: id + ';boundlist'});
+          for (const record of options) nodes.set(record, button(picker, undefined, () => {
+            execution[name] = record.data.Value;
+            component.isExpanded = false;
+            picker.remove();
+          }, record.data.text));
+        });
+      }
+    }
+    for (const suffix of ['grdStartAfterJobs', 'grdVariables'])
+      addElement(editor, 'div', {tid: editorTid + ';' + suffix, ext: {getStore: () => makeStore([])}});
+    button(modal, windowTid + ';btnCancel', () => modal.remove());
+    button(modal, windowTid + ';btnApply', () => {
+      stats.apply++;
+      if (execution.chkStopTimeout && execution.edtStopTimeoutCount === null) {
+        dialog('Loginom 7.4.2', 'Значение тайм-аута остановки должно быть положительным', {ok: 'OK'}, () => {});
+        return;
+      }
+      if (!execution.chkStopTimeout) Object.assign(execution, {edtStopTimeoutCount: 1, cbbStopTimeoutUnit: 4});
+      saved.set(job, execution);
+      modal.remove();
+    });
+  });
+  refreshStores();
+  const runOperation = createActionRuntime({...fx.workspaceContext, pinned: {actions: new Map(), selectors: new Map()},
+    execute: code => runInNewContext(code, fx.globals)(fx.page)});
+  let requestNo = 0;
+  async function run(command, params = {}, operationId = 'sessions-' + ++requestNo) {
+    const op = findStudioOp(command === 'run' ? 'dock_scheduler_run' : 'dock_scheduler_sessions');
+    try {
+      return await runOperation.runStudioOp(op, {operation_id: operationId,
+        document_id: 'doc-1', workflow_id: 'wf-1', ...(command === 'run' ? {} : {command}), ...params});
+    } catch (error) {
+      return runOperation.requestFailure(error);
+    }
+  }
+  return {run, fx, stats, details, jobs, saved, root, activeStore, logStore, execute, tab, panel};
+}
+
+function ok(result) {
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  return result.output;
+}
+
+test('reads details geometry, hides and restores it, and returns to a nested prepared scenario', async () => {
+  const f = fixture();
+  const panel = ok(await f.run('panel_state'));
+  assert.equal(panel.active_tab, 'active');
+  assert.equal(panel.min_height, 80);
+  assert.equal(ok(await f.run('hide_details')).height, 0);
+  assert.equal(ok(await f.run('show_details')).height, 180);
+  f.fx.controller.Node.data.node = {ParentNode: f.fx.workflow};
+  assert.equal(ok(await f.run('return')).command, 'return');
+  assert.equal(f.fx.main.Items.Workspace.getActiveTab(), f.fx.card);
+});
+
+test('active sessions load the exact single and grouped selection and release store observers', async () => {
+  const f = fixture({active: [session(1), session(2, 2)]});
+  const first = ok(await f.run('list_active', {jobs: [addr(1)]}));
+  assert.deepEqual(first.items.map(row => row.SessionID), [1]);
+  assert.equal(first.complete, true);
+  assert.equal(first.source_panel, 'SchedulerForm;ActiveSessions');
+  const pair = ok(await f.run('list_active', {jobs: [addr(1), addr(2)]}));
+  assert.deepEqual(pair.items.map(row => row.SessionID), [1, 2]);
+  assert.ok(f.stats.singleLoads > 0 && f.stats.groupLoads > 0);
+  assert.equal(f.activeStore.listenerCount(), 0);
+});
+
+test('a load from another scope cannot become a zero count', async () => {
+  const f = fixture({foreignLoad: true});
+  const output = ok(await f.run('list_active', {jobs: [addr(1)]}));
+  assert.equal(output.complete, false);
+  assert.equal(output.total_observed, null);
+  assert.equal(f.activeStore.listenerCount(), 0);
+});
+
+for (const kind of ['active', 'log']) {
+  test('sorts all ' + kind + ' headers in both directions', async () => {
+    const f = fixture({active: [session(1), session(2, 2)], history: [entry(1, 1), entry(2, 2)]});
+    for (const property of Object.keys(columns[kind])) {
+      for (const direction of ['ASC', 'DESC']) {
+        const output = ok(await f.run('sort_' + kind, {property, direction}));
+        assert.equal(output.property, property);
+        assert.equal(output.direction, direction);
+        if (property.endsWith('SessionID')) assert.deepEqual(output.items.map(row => row.SessionID),
+          direction === 'ASC' ? [1, 2] : [2, 1]);
+      }
+    }
+    if (kind === 'active') {
+      assert.equal(ok(await f.run('sort_active', {property: null})).property, null);
+      for (const property of ['colProgress', 'colStopSession'])
+        assert.equal((await f.run('sort_active', {property, direction: 'ASC'})).error.code, 'REQUEST_REJECTED');
+    }
+  });
+}
+
+test('walks multiple history pages, correctly classifies rows, and bounds partial reads', async () => {
+  const history = Array.from({length: 52}, (_, i) => entry(i + 1, i % 2 + 1));
+  history[2] = entry(3, 1, {SessionID: -1, Status: 0});
+  history[51] = entry(52, 3, {Status: 5, ErrorMessage: 'Missing job test'});
+  const f = fixture({history});
+  const listed = ok(await f.run('list_log', {root: true}));
+  assert.equal(listed.complete, true);
+  assert.equal(listed.store_total, 52);
+  assert.equal(listed.total_observed, 52);
+  assert.equal(listed.selection_mode, 'SINGLE');
+  assert.equal(listed.items[2].record_kind, 'skipped_overlap');
+  assert.equal(listed.items[51].missing_job, true);
+  assert.deepEqual(f.stats.fetched, [25, 50]);
+  const limited = ok(await f.run('list_log', {max_pages: 1}));
+  assert.equal(limited.truncated, true);
+  assert.equal(limited.items.length, 25);
+  assert.equal(limited.store_total, 52);
+  const scopes = ok(await f.run('list_log', {jobs: [addr(1), addr(2)]}));
+  assert.equal(scopes.items.length, 51);
+  assert.equal(scopes.complete, true);
+  assert.equal(f.logStore.listenerCount(), 0);
+});
+
+test('reports incomplete windows and rejects duplicate history identities', async () => {
+  const history = Array.from({length: 28}, (_, i) => entry(i + 1, 1));
+  const f = fixture({history, incomplete: true});
+  const partial = ok(await f.run('list_log'));
+  assert.equal(partial.items.length, 25);
+  assert.equal(partial.complete, false);
+  const duplicate = fixture({history: [history[0], history[0]]});
+  assert.equal(ok(await duplicate.run('list_log')).complete, false);
+});
+
+test('reads full errors for live and deleted jobs and refuses an empty message', async () => {
+  const f = fixture({history: [entry(1, 1, {Status: 5, ErrorMessage: 'First error'}),
+    entry(2, 3, {Status: 5, ErrorMessage: 'Deleted job error'}), entry(3, 1)]});
+  const expanded = ok(await f.run('inspect_error', {job_guid: guid(1), session_id: 1}));
+  assert.equal(expanded.summary, 'First error');
+  assert.equal(expanded.details, 'Nested failure');
+  const deleted = ok(await f.run('inspect_error', {entry_guid: guid(102)}));
+  assert.equal(deleted.job_guid, guid(3));
+  assert.equal(deleted.summary, 'Deleted job error');
+  assert.equal((await f.run('inspect_error', {job_guid: guid(1), session_id: 3})).error.code, 'SCHEDULER_ERROR_DETAILS_UNAVAILABLE');
+  assert.deepEqual(f.fx.document.querySelectorAll('.x-message-box'), []);
+});
+
+test('navigates to the exact live job and closes the disabled deleted-job menu', async () => {
+  const f = fixture({history: [entry(1, 2), entry(2, 3)]});
+  assert.equal(ok(await f.run('go_to_job', {job_guid: guid(2), session_id: 1})).job.guid, guid(2));
+  assert.equal((await f.run('go_to_job', {job_guid: guid(3), session_id: 2})).error.code, 'SCHEDULER_JOB_DELETED');
+  assert.deepEqual(f.fx.document.querySelectorAll('.x-menu'), []);
+});
+
+test('stops only the exact active session without prompting and rejects a foreign owner', async () => {
+  const f = fixture({active: [session(1), session(2), session(3, 2)], foreignOwner: true});
+  assert.equal((await f.run('stop_session', {job_guid: guid(2), session_id: 3})).error.code, 'SCHEDULER_ADDRESS_REFUSED');
+  assert.equal(ok(await f.run('stop_session', {job_guid: guid(1), session_id: 1})).stopped, true);
+  assert.deepEqual(f.stats.stopped, [1]);
+  assert.deepEqual(f.stats.decisions, []);
+  assert.deepEqual(ok(await f.run('list_active')).items.map(row => row.SessionID), [2, 3]);
+});
+
+test('confirms and cancels stop for the exact selection', async () => {
+  const f = fixture({active: [session(1), session(2, 2)]});
+  const cancel = ok(await f.run('cancel_stop_jobs', {jobs: [addr(1), addr(2)]}));
+  assert.equal(cancel.active_sessions.items.length, 2);
+  const stop = ok(await f.run('stop_jobs', {jobs: [addr(1)]}));
+  assert.equal(stop.active_sessions.complete, true);
+  assert.deepEqual(ok(await f.run('list_active')).items.map(row => row.SessionID), [2]);
+  assert.deepEqual(f.stats.decisions, ['no', 'yes']);
+});
+
+for (const [mode, button, remaining, sessions] of [
+  ['delete_and_stop', 'yes', 1, 0], ['delete_only', 'no', 1, 1], ['cancel', 'cancel', 2, 1],
+]) {
+  test('running deletion honors ' + mode, async () => {
+    const f = fixture({active: [session(1), session(2, 2)]});
+    const output = ok(await f.run('delete_running', {jobs: [addr(1)], mode}));
+    assert.equal(f.root.childNodes.length, remaining);
+    assert.deepEqual(f.stats.decisions, [button]);
+    assert.equal(output.active_sessions.items.length, sessions);
+    assert.equal(output.cancelled, mode === 'cancel');
+  });
+}
+
+test('edits and restores all execution settings, validates picker codes and preserves save independently', async () => {
+  const f = fixture();
+  const jobs = [addr(1)];
+  assert.equal(ok(await f.run('inspect_execution', {jobs})).execution.teach, true);
+  assert.equal((await f.run('edit_execution', {jobs, save_package: true})).error.code, 'REQUEST_REJECTED');
+  const edited = ok(await f.run('edit_execution', {jobs, allow_save_package: true, stop_timeout_enabled: true,
+    skip_overlapped_execution: true, teach: false, save_package: true, stop_timeout_count: 21, stop_timeout_unit: 2,
+    history_count: 0, deactivate_upstream_on_completion: 1}));
+  assert.deepEqual(edited.execution, {skip_overlapped_execution: true, teach: false, save_package: true,
+    stop_timeout_enabled: true, stop_timeout_count: 21, stop_timeout_unit: 2, history_count: 0,
+    deactivate_upstream_on_completion: 1});
+  for (const [stop_timeout_unit, deactivate_upstream_on_completion] of [[3, 2], [4, 0], [5, 1]]) {
+    const updated = ok(await f.run('edit_execution', {jobs, stop_timeout_unit, deactivate_upstream_on_completion}));
+    assert.equal(updated.execution.stop_timeout_unit, stop_timeout_unit);
+    assert.equal(updated.execution.deactivate_upstream_on_completion, deactivate_upstream_on_completion);
+    assert.equal(updated.execution.save_package, true);
+  }
+  const canceled = ok(await f.run('cancel_edit_execution', {jobs, stop_timeout_enabled: false}));
+  assert.equal(canceled.draft.stop_timeout_enabled, false);
+  assert.equal(canceled.execution.stop_timeout_enabled, true);
+  assert.equal(canceled.execution.stop_timeout_unit, 5);
+  const disabled = ok(await f.run('edit_execution', {jobs, stop_timeout_enabled: false}));
+  assert.equal(disabled.execution.stop_timeout_count, 1);
+  assert.equal(disabled.execution.stop_timeout_unit, 4);
+  assert.equal(f.stats.apply, 5);
+});
+
+test('acknowledges blank-timeout validation once and cancels the draft without persisting', async () => {
+  const f = fixture({blankTimeout: true});
+  const refusal = await f.run('edit_execution', {jobs: [addr(1)], history_count: 99});
+  assert.equal(refusal.status, 'NOT_APPLIED', refusal.error?.message);
+  assert.equal(refusal.error.code, 'SCHEDULER_APPLY_REFUSED');
+  assert.equal(f.stats.apply, 1);
+  assert.equal(ok(await f.run('inspect_execution', {jobs: [addr(1)]})).execution.history_count, 30);
+});
+
+test('records fresh sessions and last starts for single and paired launch without claiming outputs', async () => {
+  for (const jobs of [[addr(1)], [addr(1), addr(2)]]) {
+    const f = fixture({active: [session(1)], history: [entry(2, 1)]});
+    const outcome = await f.run('run', {jobs});
+    const output = ok(outcome);
+    assert.equal(outcome.effect_possible, true);
+    assert.equal(f.stats.run, 1);
+    assert.equal(output.execution_proven_by_outputs, false);
+    assert.equal(output.jobs.length, jobs.length);
+    assert.ok(output.jobs.every(row => row.before_last_start === null && row.after_last_start));
+    assert.deepEqual(output.active_sessions.items.map(row => row.SessionID), jobs.map((_, i) => i + 51));
+    assert.deepEqual(output.log_entries.items.map(row => row.SessionID), jobs.map((_, i) => i + 71));
+  }
+});
+
+test('refuses disabled and foreign jobs, unavailable Run, and a save-enabled task without consent', async () => {
+  for (const options of [{disabled: true}, {foreignOwner: true}]) {
+    const f = fixture(options);
+    const second = addr(2, options.foreignOwner ? 'other' : 'analyst');
+    assert.equal((await f.run('run', {jobs: [addr(1), second]})).error.code, 'SCHEDULER_RUN_REFUSED');
+    assert.equal(f.stats.run, 0);
+  }
+  const unavailable = fixture();
+  unavailable.execute.classList.add('x-btn-disabled');
+  assert.equal((await unavailable.run('run', {jobs: [addr(1)]})).error.code, 'SCHEDULER_RUN_REFUSED');
+  const f = fixture({save: true});
+  assert.equal((await f.run('run', {jobs: [addr(1)]})).error.code, 'SCHEDULER_SAVE_PACKAGE_REFUSED');
+  assert.equal(f.stats.run, 0);
+  assert.equal(ok(await f.run('run', {jobs: [addr(1)], allow_save_package: true})).package_saved, undefined);
+  assert.equal(f.stats.run, 1);
+});
+
+test('a transient group clear prevents deletion without a fresh active snapshot', async () => {
+  const f = fixture({active: [session(1), session(2, 2)], groupClear: true});
+  const result = await f.run('delete_running', {jobs: [addr(1), addr(2)], mode: 'delete_and_stop'});
+  assert.equal(result.error.code, 'SCHEDULER_DELETE_REFUSED');
+  assert.equal(f.root.childNodes.length, 2);
+  assert.deepEqual(f.stats.decisions, []);
+  assert.equal(f.activeStore.listenerCount(), 0);
+});
+
+test('replays a completed launch receipt without running the scheduler job again', async () => {
+  const f = fixture();
+  const request = {jobs: [addr(1)]};
+  const first = await f.run('run', request, 'run-receipt');
+  assert.deepEqual(ok(await f.run('run', request, 'run-receipt')), ok(first));
+  assert.equal(f.stats.run, 1);
+});
