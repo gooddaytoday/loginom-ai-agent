@@ -33,9 +33,10 @@ export function statisticsHistogram(ctx, state) {
   const scalar = value => typeof value === 'bigint' ? String(value)
     : typeof value === 'number' && !Number.isFinite(value) ? String(value) : value ?? null;
   const signature = candidate => {
-    const data = !candidate?.isBufferedStore || candidate.rangeCached?.(0, 0)
-      ? candidate?.getAt?.(0)?.data : null;
-    return {store: candidate, loadCount: candidate?.loadCount, total: candidate?.getTotalCount?.(),
+    const record = !candidate?.isBufferedStore || candidate.rangeCached?.(0, 0)
+      ? candidate?.getAt?.(0) ?? null : null;
+    const data = record?.data;
+    return {store: candidate, loadCount: candidate?.loadCount, total: candidate?.getTotalCount?.(), record,
       first: data ? [data.Index, data.Mark, data.CountOf, data.IsNull].map(scalar) : null};
   };
   const stamp = () => signature(store ?? base.Items?.grdHistogram?.getStore?.());
@@ -44,6 +45,7 @@ export function statisticsHistogram(ctx, state) {
     const now = stamp();
     if (before.store !== now.store || before.loadCount !== now.loadCount || before.total !== now.total) return false;
     if (!own.shown && (own.before?.total ?? 0) === 0 && now.total === 0 && !now.store?.isLoading?.()) return false;
+    if (before.first !== null && now.first !== null && before.record !== now.record) return false;
     if (before.first === null && now.first !== null) return false;
     return now.first === null || JSON.stringify(before.first) === JSON.stringify(now.first);
   };

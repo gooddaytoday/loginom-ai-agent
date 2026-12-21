@@ -800,6 +800,72 @@ test('gets a late histogram page and preserves literal, empty, whitespace and NU
   assert.equal(result.output.histogram.rows[0].CountOf, 0);
 });
 
+test('STAT-105 waits for a new histogram page on Index ASC and Clear with an unchanged first bin', async () => {
+  const fixture = statisticsFixture();
+  const {add, dom, grid, page, viewRoot} = fixture;
+  const root = dom(viewRoot);
+  const tid = root.getAttribute('data-tid') + ';';
+  grid.getSelectionModel = () => ({getPosition: () => ({rowIdx: 0})});
+  add(root, tid + 'btnShowHistogram', {pressed: true});
+  const panel = dom(add(root, tid + 'pnlSideHistogram'));
+  const data = {Index: 0, Mark: 'first', IsNull: false, Weight: 1, CountOf: 3, Percentage: 100};
+  let record = {data};
+  let cached = true;
+  let sorter;
+  const store = {
+    isBufferedStore: true,
+    isLoading: () => false,
+    getTotalCount: () => 1,
+    rangeCached: () => cached,
+    getAt() {
+      assert.equal(cached, true, 'Studio cannot read a row from an uncached page');
+      return record;
+    },
+    getSorters: () => ({getRange: () => sorter ? [sorter] : []}),
+  };
+  const menu = add(root, tid + 'HistogramHeaderMenu');
+  dom(menu).setAttribute('role', 'menu');
+  dom(menu).style.display = 'none';
+  const clear = add(dom(menu), tid + 'HistogramHeaderMenu;clearItem', {}, () => {
+    sorter = undefined;
+    dom(menu).style.display = 'none';
+  });
+  menu.getComponent = name => name === 'clearItem' ? clear : null;
+  const histogramGrid = add(panel, tid + 'pnlSideHistogram;grdHistogram', {
+    getStore: () => store, getColumnManager: () => ({getColumns: () => [column]}),
+    headerCt: {getMenu: () => menu},
+  });
+  const column = add(dom(histogramGrid), tid + 'pnlSideHistogram;grdHistogram;colHistogramIndex', {
+    dataIndex: 'Index',
+    sort(direction) {
+      sorter = {getProperty: () => 'Index', getDirection: () => direction};
+    },
+  });
+  add(dom(column), tid + 'pnlSideHistogram;grdHistogram;colHistogramIndex;HeaderTrg', {}, () => {
+    dom(menu).style.display = '';
+  });
+  const evaluate = page.evaluate;
+  let polls = 0;
+  page.evaluate = async code => {
+    if (code.includes('"step":"histogram_layout_ready"')) {
+      if (++polls === 2) cached = false;
+      if (polls === 3) {
+        cached = true;
+        record = {data: {...data}};
+      }
+    }
+    return evaluate(code);
+  };
+  for (const [direction, expectedSort] of [['asc', 'ASC'], ['clear', null]]) {
+    polls = 0;
+    const result = await fixture.run({action: 'histogram', field: 'field0', sort: {key: 'Index', direction}});
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+    assert.equal(polls, 3, 'waits through the old record and the uncached page');
+    assert.deepEqual(result.output.histogram.columns, [{key: 'Index', hidden: false, sort: expectedSort}]);
+    assert.deepEqual(result.output.histogram.rows, [data]);
+  }
+});
+
 function histogramSettingsFixture({editable = true, failValidation = false, restoreOnCancel = true} = {}) {
   const fixture = statisticsFixture();
   const {ui, add, dom, grid, page, viewRoot} = fixture;
