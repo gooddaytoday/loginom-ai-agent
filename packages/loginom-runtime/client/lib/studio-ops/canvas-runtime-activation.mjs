@@ -45,12 +45,12 @@ export const canvasRuntimeActivationOp = canvasRuntimeOp('activation', modes, {
 async function activation(ui, p, api, localVendors) {
   ui.need(ui.idle(), 'Canvas blocked');
   const kind = node => String(node.FIconCls ?? '').replace(/^bg-vendor-icon-/, '');
-  const nodeState = async node => {
+  const nodeState = async (node, diagnostic = api.diagnostic) => {
     const status = await node.data.Status;
     ui.need(Number.isInteger(status), 'Native node status unavailable');
     const ports = node.FPorts?.flatMap(group => group.FCollection) ?? [];
     return {
-      node_id: node.FGuid, label: api.diagnostic(node.FLabel?.FRawValue ?? await node.data.DisplayName),
+      node_id: node.FGuid, label: diagnostic(node.FLabel?.FRawValue ?? await node.data.DisplayName),
       kind: kind(node), is_connection: node.data.IsConnection === true
         || node.FIsConnection === true || /connection$/i.test(kind(node)), status, active: status === 4,
       ports: ports.filter(port => port.FGuid && port.FSubType !== 10).map(port => ({
@@ -62,7 +62,7 @@ async function activation(ui, p, api, localVendors) {
   };
   if (p.mode === 'inspect_nodes_state') {
     const before = api.readGraph();
-    const nodes = await Promise.all([...before.byId.values()].map(nodeState));
+    const nodes = await Promise.all([...before.byId.values()].map(node => nodeState(node)));
     ui.need(ui.idle() && api.readGraph().stamp === before.stamp, 'Canvas changed during status read');
     return {nodes};
   }
@@ -91,25 +91,32 @@ async function activation(ui, p, api, localVendors) {
     const old = new Set(api.readProgress()?.rows.map(row => String(row.data.id)) ?? []);
     ui.click(command, {menu});
     let ran = false;
-    return ui.poll(async () => {
-      const ownedDialog = ui.message(/ошиб|не настрой|не поддерж|обучен|выполнен/iu);
-      if (ownedDialog && ui.idle({modal: ownedDialog, allowFormLockMask: true})) {
-        const error_message = api.diagnostic(ui.tid('msgbox;cnt;cnt', ownedDialog)?.textContent);
-        ui.click(ui.tid('msgbox;tlb;ok', ownedDialog), {modal: ownedDialog, allowFormLockMask: true});
-        await ui.poll(() => !ui.visible(ownedDialog) && ui.idle());
-        return {...scope, node: await nodeState(node), error_message, process_status: null};
-      }
+    const expanded = new Set();
+    const fresh = row => !old.has(String(row.data.id));
+    const terminal = async (view, {readProgress, diagnostic}, verifyOnly = true) => {
       ran ||= node.FRunning === true;
-      if (node.FRunning || !ui.idle()) return null;
-      const current = await nodeState(node);
-      const processes = api.readProgress()?.rows.filter(row => !old.has(String(row.data.id)) && row.data.ModelNode
-        && (row.data.ModelNode === node.data || bg.ObjectEqualsCached?.(row.data.ModelNode, node.data) === true)) ?? [];
+      if (!view.idle() || view.node(p.node_id) !== node) return null;
+      const progress = readProgress();
+      const rows = progress?.rows.filter(fresh) ?? [];
+      const processes = rows.filter(row => row.data.ModelNode
+        && (row.data.ModelNode === node.data || bg.ObjectEqualsCached?.(row.data.ModelNode, node.data) === true));
       const process = processes.find(row => [3, 4, 5].includes(row.data.Status));
-      const panel = ui.main.FConsolePanel;
-      const panelOpen = ui.visible(panel?.el?.dom) && !panel?.collapsed;
+      const panel = view.main.FConsolePanel;
+      if (!verifyOnly && !process && view.visible(panel?.el?.dom) && !panel?.collapsed) {
+        const group = progress?.groups.find(row => fresh(row) && !row.data.ModelNode
+          && !expanded.has(String(row.data.id)) && row.isExpanded?.() === false && typeof row.expand === 'function');
+        if (group) {
+          expanded.add(String(group.data.id));
+          view.mutate(() => group.expand());
+          return null;
+        }
+      }
+      if (node.FRunning !== false) return null;
+      if ((verifyOnly || !process) && rows.some(row => row.data.Status === 1)) return null;
+      if (!process && (processes.length || (!verifyOnly && !ran))) return null;
+      const current = await nodeState(node, diagnostic);
       // Retraining may deactivate the node before the actual run starts.
-      if (!process && (panelOpen || processes.length || !ran || node.FRunning !== false
-        || ![3, 4].includes(current.status))) return null;
+      if (!process && ![3, 4].includes(current.status)) return null;
       let error = process?.data.ErrorDetails || process?.data.ErrorMessage;
       if (!error && current.status === 3 && typeof node.data.GetLastActivateExceptionInfo === 'function'
         && typeof globalThis.Out === 'function') {
@@ -119,8 +126,19 @@ async function activation(ui, p, api, localVendors) {
           error = [value?.Message, value?.StackTrace].filter(Boolean).join('\n');
         }
       }
-      ui.need(ui.idle() && ui.node(p.node_id) === node, 'Teaching target changed');
-      return {...scope, node: current, error_message: api.diagnostic(error), process_status: process?.data.Status ?? null};
+      if (!view.idle() || view.node(p.node_id) !== node || node.FRunning !== false) return null;
+      return {...scope, node: current, error_message: diagnostic(error), process_status: process?.data.Status ?? null};
+    };
+    api.setVerifier(terminal);
+    return ui.poll(async () => {
+      const ownedDialog = ui.message(/ошиб|не настрой|не поддерж|обучен|выполнен/iu);
+      if (ownedDialog && ui.idle({modal: ownedDialog, allowFormLockMask: true})) {
+        const error_message = api.diagnostic(ui.tid('msgbox;cnt;cnt', ownedDialog)?.textContent);
+        ui.click(ui.tid('msgbox;tlb;ok', ownedDialog), {modal: ownedDialog, allowFormLockMask: true});
+        await ui.poll(() => !ui.visible(ownedDialog) && ui.idle());
+        return {...scope, node: await nodeState(node), error_message, process_status: null};
+      }
+      return terminal(ui, api, false);
     }, deadline);
   }
 

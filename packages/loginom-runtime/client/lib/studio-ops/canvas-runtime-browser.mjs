@@ -78,19 +78,33 @@ async function dispatchCanvas(rt, task, requireCanvas, context, readGraph, readP
     const cached = initial.prep.canvasRuntimeReceipts ??= new Map();
     const previous = cached.get(key);
     const signature = JSON.stringify(task.parameters);
+    const redact = redactor().text;
+    const observation = {
+      deadline: task.deadline, readProgress: () => readProgress(initial.main),
+      diagnostic: text => redactDiagnostic(text, redact).slice(0, 3000),
+    };
     if (task.verifyOnly) {
-      if (previous?.id === task.operationId && previous.signature === signature && previous.diagram === initial.diagram
-        && previous.result) return previous.result;
+      if (previous?.id === task.operationId && previous.signature === signature && previous.diagram === initial.diagram) {
+        if (previous.result) return previous.result;
+        if (typeof previous.verify === 'function') {
+          const verified = await previous.verify(ui, observation);
+          if (verified !== null) {
+            return previous.result ??= receipt(task, {
+              actionKey: key, status: 'SUCCEEDED',
+              output: {document_id, workflow_id, mode, package_saved: false, ...verified},
+              effectPossible: true, cleanupComplete: true,
+            });
+          }
+        }
+      }
       return reply('AMBIGUOUS', {}, uncertain);
     }
     rt.need(previous?.id !== task.operationId, 'Operation was already dispatched');
     const entry = {id: task.operationId, signature, diagram: initial.diagram};
     cached.set(key, entry);
-    const redact = redactor().text;
     const value = await driver(ui, task.parameters, {
-      deadline: task.deadline, refuse, readGraph: () => readGraph(rt, initial.diagram),
-      readProgress: () => readProgress(initial.main),
-      diagnostic: text => redactDiagnostic(text, redact).slice(0, 3000),
+      ...observation, refuse, readGraph: () => readGraph(rt, initial.diagram),
+      setVerifier: verify => { entry.verify = verify; },
     }, ...helpers);
     entry.result = value.status === 'NOT_APPLIED' ? value : reply('SUCCEEDED', value);
     return entry.result;

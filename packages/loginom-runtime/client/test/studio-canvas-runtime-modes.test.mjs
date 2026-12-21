@@ -683,10 +683,36 @@ test('teach_node waits past deactivation for a new terminal process and reads Er
   }
 });
 
+test('teach_node confirms a completed run with an open panel and an unloaded child', async () => {
+  let group, finishNode, finishGroup, expansions = 0;
+  const f = batchFixture(false, {f: processFixture(), onTeach(f) {
+    group = f.process('new-group', {Status: 1, loaded: false});
+    group.collapse();
+    group.expand = () => { expansions++; };
+    f.node.FRunning = true;
+    finishNode = setTimeout(() => {
+      f.node.FRunning = false;
+      f.node.data.Status = 4;
+    }, 25);
+    finishGroup = setTimeout(() => { group.data.Status = 3; }, 135);
+  }});
+  try {
+    const result = await f.call('activation', 'teach_node', {node_id: 'own', wait_ms: 500});
+    assert.equal(result.status, 'SUCCEEDED');
+    assert.equal(result.output.node.status, 4);
+    assert.equal(result.output.process_status, null);
+    assert.equal(expansions, 1);
+    assert.equal(group.data.Status, 3);
+  } finally {
+    clearTimeout(finishNode);
+    clearTimeout(finishGroup);
+  }
+});
+
 test('teach_node times out when a deactivated node never reaches a terminal state', async () => {
   for (const runs of [false, true]) {
     let finish;
-    const f = batchFixture(false, {onTeach(f) {
+    const f = batchFixture(false, {f: processFixture(), onTeach(f) {
       f.node.data.Status = 2;
       if (runs) {
         f.node.FRunning = true;
@@ -703,6 +729,50 @@ test('teach_node times out when a deactivated node never reaches a terminal stat
       clearTimeout(finish);
     }
   }
+});
+
+test('teach_node verifies completion after a timeout without repeating any gestures', async () => {
+  let clicks = 0, expansions = 0;
+  const f = batchFixture(false, {f: processFixture(), onTeach(f) {
+    clicks++;
+    f.node.FRunning = true;
+  }});
+  const request = {
+    operation_id: 'teach-timeout', document_id: 'doc-1', workflow_id: 'wf-1',
+    mode: 'teach_node', node_id: 'own', wait_ms: 10,
+  };
+  const op = findStudioOp('dock_canvas_runtime_activation');
+  const {browserTask} = op.prepare(request, f.workspaceContext);
+  const task = () => ({...browserTask, deadline: Date.now() + 650, operationId: request.operation_id});
+  const result = await new Function('page', 'return ' + op.browserCode(task()))(f.page);
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.effect_possible, true);
+  const verify = () => new Function('return ' + op.verifyCode(task()))()(f.page);
+  assert.equal((await verify()).status, 'AMBIGUOUS', 'still running');
+
+  f.node.FRunning = false;
+  f.node.data.Status = 2;
+  assert.equal((await verify()).status, 'AMBIGUOUS', 'intermediate deactivation');
+  f.node.data.Status = 4;
+  const group = f.process('new-group', {Status: 1, loaded: false});
+  group.collapse();
+  group.expand = () => { expansions++; };
+  assert.equal((await verify()).status, 'AMBIGUOUS', 'group still running');
+  group.data.Status = 3;
+  const dialog = f.dialog('Ошибка обучения', {ok: () => assert.fail('verifyOnly closed the dialog')});
+  assert.equal((await verify()).status, 'AMBIGUOUS', 'open dialog');
+  f.hide(dialog);
+
+  const verified = await verify();
+  assert.equal(verified.status, 'SUCCEEDED');
+  assert.equal(verified.effect_possible, true);
+  assert.equal(verified.cleanup_complete, true);
+  assert.equal(verified.output.node.status, 4);
+  validateActionParameters(op.action.output_schema, verified.output, 'output');
+  op.validateReceipt({parameters: request}, verified);
+  assert.deepEqual(await verify(), verified);
+  assert.equal(clicks, 1);
+  assert.equal(expansions, 0);
 });
 
 function portsFixture(readOnly = false) {
