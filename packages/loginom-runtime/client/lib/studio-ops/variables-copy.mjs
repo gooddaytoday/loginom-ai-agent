@@ -693,9 +693,12 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
     const index=portTree?.FIndex??(Array.isArray(itemsInGroup)?itemsInGroup.indexOf(portTree):-1);
     // A lazy input index uses the owned tree slot, which can differ from its SVG suffix.
     const ownedInputSlot=opening?.port.FType===0&&(portTree?.FIndex==null||opening.index==='control');
+    const expectedInputGroup=opening?.index==='control'
+      ? nodeTree?.FServiceInputPortsRootNode
+      : nodeTree?.FInputPortsRootNode;
     const slot=Array.isArray(portItems)?portItems.indexOf(portTree):-1;
     const indexOwned=(emergencyClose && sameWizard) || (ownedInputSlot
-      ? group===nodeTree?.FInputPortsRootNode && portCollection?.FParentNode===group && portTree?.FCollection===portCollection
+      ? group===expectedInputGroup && portCollection?.FParentNode===group && portTree?.FCollection===portCollection
         && slot>=0 && portItems.length<=100
         && portItems.filter(p=>p===portTree||p?.FModelNodePort===opening.data).length===1
       : index===opening?.index);

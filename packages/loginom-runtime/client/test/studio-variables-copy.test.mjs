@@ -98,7 +98,8 @@ test('package copy requires a complete owned local store',()=>{
 
 function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false,sourceStatus=1,targetStatus=1,
   targetLocked=false,targetLockPollsAfterDone=0,finalTargetClose,
-  submodels=false,portValues,workflow,packagePath=null,loadingWizard=false,svgOverlay=false,separatePortSvg=false,sourceInput=false,targetInput=false,targetControl=false,
+  submodels=false,portValues,workflow,packagePath=null,loadingWizard=false,svgOverlay=false,separatePortSvg=false,sourceInput=false,targetInput=false,
+  sourceControl=false,targetControl=false,wrongControlGroup=false,
   staggeredGrid=false,filteredGrid=false,sourceSearch,targetSearch,wizardKind='VariablesEditValuesWizard',sourceWizardKind=wizardKind,
   nestedGrid=false,linksMode=false,staggeredNavigation=false,stalledEntry=null,stalledGrid=false,
   closeDelay=0,closeBodyMask=false,closeMessageMask=null,closeForeignMask=false,closeDialogText,
@@ -250,6 +251,7 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
   }});
   if (sourceInput) Object.assign(from.FPorts[0].FCollection[0],{FType:0,FPortIndex:1});
   if (targetInput) Object.assign(to.FPorts[0].FCollection[0],{FType:0,FPortIndex:1});
+  if (sourceControl) Object.assign(from.FPorts[0].FCollection[0],{FType:0,FSubType:4});
   if (targetControl) Object.assign(to.FPorts[0].FCollection[0],{FType:0,FSubType:4});
   const scopes=new Map([[scenario,{model:new ModelForm(),nodes:[from,to]}]]);
   if (submodels) {
@@ -437,7 +439,14 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
       const group={ParentNode:nodeTree};
       const portTree={FModelNodePort:port.data,FIndex:lazyPortIndex?null:port.FPortIndex,ParentNode:group};
       if (lazyPortIndex) group.FSubNodes={FItems:[{},{},{},{},portTree]};
-      if (port.FType===0) {
+      if (port.FSubType===4) {
+        const otherGroup={ParentNode:nodeTree};
+        nodeTree.FInputPortsRootNode=wrongControlGroup?group:otherGroup;
+        nodeTree.FServiceInputPortsRootNode=wrongControlGroup?otherGroup:group;
+        group.FSubNodes={FParentNode:group,FItems:[{},portTree]};
+        portTree.FCollection=group.FSubNodes;
+        portTree.FIndex=1;
+      } else if (port.FType===0) {
         nodeTree.FInputPortsRootNode=group;
         group.FSubNodes={FParentNode:group,FItems:[portTree]};
         portTree.FCollection=group.FSubNodes;
@@ -966,6 +975,44 @@ for (const [policy,applyAll,choices,expected] of [
     });
   }
 }
+
+for (const [direction,options,request,destination,name,value,type] of [
+  ['package to Input_ControlVar',{targetControl:true,wizardKind:'TuneVariablesMappingWizard'},
+    {source:{package_variables:true}},'target-port','PackageOnly','из пакета',5],
+  ['Input_ControlVar to package',{sourceControl:true,sourceWizardKind:'TuneVariablesMappingWizard'},
+    {target:{package_variables:true}},'package','ControlValue',77,4],
+  ['Input_ControlVar to Output_Var-4',{sourceControl:true,sourceWizardKind:'TuneVariablesMappingWizard'},
+    {},'target-port','ControlValue',77,4],
+]) {
+  test('service control port copies '+direction,async t=>{
+    const f=await browserFixture(t,{...options,portValues:{
+      source:[['ControlValue',77,4]],target:[['Existing',77,4]],
+    }});
+    const result=await f.run(request);
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.equal(result.cleanup_complete,true);
+    assert.deepEqual(result.output.copied_names,[name]);
+    const {values,counters,wizard,dialog}=await f.read();
+    const row=values[destination].at(-1);
+    assert.deepEqual([row.Name,row.DisplayValue,row.DataType],[name,value,type]);
+    assert.deepEqual([counters.copy,counters.paste,counters.save,counters.saveAs],[1,1,0,0]);
+    assert.equal(wizard||dialog,false);
+  });
+}
+
+test('service control port refuses a wizard owned by the regular input group',async t=>{
+  const f=await browserFixture(t,{targetControl:true,wrongControlGroup:true,wizardKind:'TuneVariablesMappingWizard'});
+  const before=await f.read();
+  const result=await f.run({source:{package_variables:true}});
+  const {values,counters}=await f.read();
+  assert.equal(counters.paste,0,JSON.stringify(result));
+  assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+  assert.equal(result.error.code,'VARIABLES_COPY_UNCONFIRMED');
+  assert.match(result.error.message,/stage=opened reason=STAGE_FAILED/);
+  assert.equal(result.effect_possible,false);
+  assert.deepEqual(values,before.values);
+  assert.deepEqual([counters.done,counters.save,counters.saveAs],[0,0,0]);
+});
 
 test('VARS-77 copies to a visible native control-variable input without activating it',async t=>{
   const f=await browserFixture(t,{...studioSearches,targetControl:true});
