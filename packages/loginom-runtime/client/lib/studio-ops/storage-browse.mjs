@@ -113,11 +113,13 @@ export const storageBrowseOp = {
     }
     if (['favorites', 'favorites_view', 'favorite_remove', 'favorite_go', 'favorite_clear_cancel'].includes(parameters.command)) {
       if (parameters.directory !== undefined) throw Error('Favorites has no current Files directory');
-    } else if (parameters.directory !== undefined || !['favorites_open', 'return'].includes(parameters.command)) {
-      admitNativeName(parameters.directory);
+    } else {
+      if (parameters.directory !== undefined) admitNativeName(parameters.directory);
+      if (parameters.command === 'open' && parameters.directory !== '/')
+        throw Error('Open Files expects the root destination /');
+      if (parameters.directory === undefined && !['favorites_open', 'return'].includes(parameters.command))
+        throw Error('Supply the exact current Files directory');
     }
-    if (parameters.command === 'open' && parameters.directory !== '/')
-      throw Error('Open Files expects the root destination /');
     if (parameters.command === 'favorite_clear_cancel'
       && (parameters.confirm !== undefined || parameters.path !== undefined)) throw Error('Clear workflow only permits cancellation');
     if (['favorite_add', 'favorite_remove', 'favorite_go'].includes(parameters.command)) {
@@ -126,7 +128,11 @@ export const storageBrowseOp = {
       if (parameters.command === 'favorite_remove' && typeof parameters.confirm !== 'boolean')
         throw Error('Choose whether to confirm or cancel bookmark removal');
     }
-    if (parameters.command === 'navigate') admitNativeName(parameters.destination);
+    if (parameters.command === 'navigate') {
+      if (parameters.destination === undefined)
+        throw Error('Navigate requires both the current Files directory and a target destination');
+      admitNativeName(parameters.destination);
+    }
     if (parameters.command === 'cancel_service' && !['publish', 'job'].includes(parameters.service))
       throw Error('Choose an explicit service form to open and cancel');
     const packagePath = ['open_package', 'cancel_service'].includes(parameters.command)
@@ -287,7 +293,9 @@ async function runStorageBrowse(page, task, runtime, poll, _evaluate, model, rea
         return {output: result, started: !!attempt.plan.perform, serviceForbidden};
       }
       ui.need(!current.busy && current.tabTid === request.tab_tid
-        && (request.command === 'open' || current.directory === request.directory),
+        && (request.command === 'open'
+          || (request.directory === undefined && ['return', 'favorites_open'].includes(request.command))
+          || current.directory === request.directory),
         'Expected an idle Files tab at the exact requested directory');
       ui.need(!current.prep.storageBrowseAttempt, 'A previous Files gesture is unverified');
       if (request.command === 'favorites') ui.need(current.favorites, 'The active Favorites model is unavailable');

@@ -112,6 +112,23 @@ function storageFixture(assignedDirectories = {inputs: directory, packages: '/te
     loseReply: () => { loseReply = true; }};
 }
 
+for (const [command, args, message] of [
+  ['navigate', {}, 'Navigate requires both the current Files directory and a target destination'],
+  ['inspect', {directory: undefined}, 'Supply the exact current Files directory'],
+  ['open', {directory: undefined}, 'Open Files expects the root destination /'],
+]) test(command + ' explains which required Files argument is missing', async () => {
+  const f = storageFixture();
+  await assert.rejects(() => f.run(command, args), {message});
+});
+
+test('rejects explicitly forbidden Files directories and destinations', async () => {
+  const f = storageFixture();
+  for (const forbidden of ['/common', '/temp', '/other-user']) {
+    await assert.rejects(() => f.run('open', {directory: forbidden}), /outside the assigned directories/);
+    await assert.rejects(() => f.run('navigate', {destination: forbidden}), /outside the assigned directories/);
+  }
+});
+
 test('ignores inactive and Files header masks while preserving real blockers', async () => {
   const f = storageFixture();
   const header = f.addElement(f.formEl, 'div', {className: 'x-column-header'});
@@ -612,8 +629,11 @@ for (const [column, tid, property, first] of [
   }
 });
 
-for (const late of [false, true]) test(late ? 'recovers a late return to the prepared scenario without repeating it'
-  : 'returns from Files to the prepared scenario without closing either tab', async () => {
+for (const [label, args, late] of [
+  ['returns from Files to the prepared scenario without closing either tab', {}, false],
+  ['returns from Files to the prepared scenario without a directory', {directory: undefined}, false],
+  ['recovers a late return to the prepared scenario without repeating it', {}, true],
+]) test(label, async () => {
   const f = storageFixture();
   const filesTab = f.main.Items.Workspace.getActiveTab().tab.el.dom;
   let clicks = 0;
@@ -625,7 +645,7 @@ for (const late of [false, true]) test(late ? 'recovers a late return to the pre
     f.main.Items.Workspace.getActiveTab = () => f.card;
     if (late) mask = holdTransition(f);
   };
-  let result = await f.run('return');
+  let result = await f.run('return', args);
   if (late) {
     const recover = await observeRecovery(f, result, workspaceTabs + '-1');
     mask.remove();
@@ -638,10 +658,22 @@ for (const late of [false, true]) test(late ? 'recovers a late return to the pre
   assert.equal(result.effect_possible, true);
   const alreadyThere = await f.run('return', {directory: undefined, tab_tid: result.output.tab_tid});
   assert.equal(alreadyThere.status, 'NOT_APPLIED');
+  assert.equal(alreadyThere.error.code, 'STORAGE_BROWSE_PRECONDITION');
   assert.equal(alreadyThere.effect_possible, false);
   assert.equal(f.tab.isConnected, true);
   assert.equal(filesTab.isConnected, true);
   assert.equal(clicks, 1);
+});
+
+test('refuses to return from Files when the supplied directory differs', async () => {
+  const f = storageFixture();
+  const active = f.main.Items.Workspace.getActiveTab();
+  f.tab.click = () => assert.fail('The scenario tab must not be activated');
+  const result = await f.run('return', {directory: '/'});
+  assert.equal(result.status, 'NOT_APPLIED');
+  assert.equal(result.error.code, 'STORAGE_BROWSE_PRECONDITION');
+  assert.equal(result.effect_possible, false);
+  assert.equal(f.main.Items.Workspace.getActiveTab(), active);
 });
 
 function mountFavorites(f, paths, storeOptions, active = f.main.Items.Workspace.getActiveTab()) {
@@ -717,6 +749,31 @@ for (const [label, options, tamper] of [
   assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
   assert.equal(result.effect_possible, false);
   assert.equal(result.output.favorites, undefined);
+});
+
+test('opens FavoritesForm from Files without a directory', async () => {
+  const f = storageFixture();
+  const active = f.main.Items.Workspace.getActiveTab();
+  const form = active.Controller.FController;
+  const path = directory + '/Same.txt';
+  const favorites = mountFavorites(f, [path]);
+  active.Controller.FController = form;
+  f.formEl.style.display = '';
+  favorites.root.style.display = 'none';
+  const local = f.addElement(f.document.body, 'span', {
+    tid: filesTid + ';MapTreeForm;colNavigation_Сервер>Файлы>Избранное;TreeText', text: 'Избранное',
+  });
+  local.click = favorites.activate;
+
+  const mismatch = await f.run('favorites_open', {directory: '/'});
+  assert.equal(mismatch.status, 'NOT_APPLIED');
+  assert.equal(mismatch.error.code, 'STORAGE_BROWSE_PRECONDITION');
+  assert.equal(favorites.root.style.display, 'none');
+
+  const result = await f.run('favorites_open', {directory: undefined});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(favorites.root.style.display, '');
+  assert.equal(result.output.favorites.entries[0].path, path);
 });
 
 test('opens Favorites through the exact Files tree entry when the shell entry is also visible', async () => {
