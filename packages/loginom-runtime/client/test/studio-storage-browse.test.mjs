@@ -104,7 +104,7 @@ function storageFixture(assignedDirectories = {inputs: directory, packages: '/te
     if (request.directory === undefined) delete request.directory;
     return runtime.runStudioOp(op, request);
   };
-  return {...f, formEl, bar, sender, store, grid, item, folder, parent, render, selection, position, run, runtime,
+  return {...f, binding, formEl, bar, sender, store, grid, item, folder, parent, render, selection, position, run, runtime,
     loseReply: () => { loseReply = true; }};
 }
 
@@ -697,6 +697,22 @@ test('reads exact scoped bookmark paths and distinguishes equal titles', async (
   favorites.records[0].data.Data.data.qtip = paths[1];
   const mismatch = await f.run('favorites', {directory: undefined});
   assert.equal(mismatch.status, 'NOT_APPLIED');
+});
+
+for (const [label, options, tamper] of [
+  ['buffered', {buffered: true}],
+  ['remote-filtered', {remoteFilter: true}],
+  ['paged', {enablePaging: true}],
+  ['filtered without a source', {filtered: true}, store => { store.getData().getSource = () => null; }],
+  ['range/count mismatch', {}, store => { store.getRange = () => []; }],
+]) test('rejects an incomplete Favorites store: ' + label, async () => {
+  const f = storageFixture();
+  const {store} = mountFavorites(f, [directory + '/Same.txt'], options);
+  tamper?.(store);
+  const result = await f.run('favorites', {directory: undefined});
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.effect_possible, false);
+  assert.equal(result.output.favorites, undefined);
 });
 
 test('opens Favorites through the exact Files tree entry when the shell entry is also visible', async () => {
@@ -1730,10 +1746,64 @@ for (const [folderName, wrongFragment] of [
   if (wrongFragment.includes('/./')) relative = base + wrongFragment;
   else absolute = base + wrongFragment;
   const refused = await f.run('share', {directory: location});
-  assert.equal(refused.status, 'AMBIGUOUS');
+  assert.equal(refused.status, 'NOT_APPLIED');
+  assert.equal(refused.effect_possible, false);
+  assert.equal(refused.cleanup_complete, true);
   assert.equal(refused.output.share, undefined);
   assert.equal(closed, 3);
+  assert.equal((await f.run('inspect', {directory: location})).status, 'SUCCEEDED');
 });
+
+for (const mode of ['poll deadline', 'model deadline', 'menu stays open', 'cleanup transport error']) test(
+  'cleans up an unpopulated Share form: ' + mode, async t => {
+    t.mock.timers.enable({apis: ['Date'], now: Date.now()});
+    const f = storageFixture();
+    f.globals.Date = Date;
+    const navigation = f.addElement(f.document.body, 'div', {tid: prefix + ';NavigationBar'});
+    const tid = prefix + ';share';
+    const stuck = mode === 'menu stays open';
+    let hides = 0;
+    let fallbackHides = 0;
+    let popup;
+    const button = f.addElement(navigation, 'button', {tid, ext: {
+      hideMenu() { hides++; if (mode === 'poll deadline') popup.remove(); },
+    }});
+    button.click = () => {
+      popup = f.addElement(f.document.body, 'div', {tid: tid + ';mn', className: 'x-menu',
+        ext: {$className: 'Ext.menu.Menu', hide() { fallbackHides++; if (!stuck) popup.remove(); }}});
+      for (const field of ['txtAbsoluteUrl', 'txtRelativeUrl']) {
+        f.addElement(popup, 'input', {tid: tid + ';mn;ShareForm;' + field, ext: {getValue: () => ''}});
+      }
+      f.page.waitForTimeout = () => {
+        if (mode === 'model deadline') f.globals.Date = {now: () => Date.now() + 10001};
+        else t.mock.timers.tick(10001);
+        if (mode === 'cleanup transport error') f.page.evaluate = async () => { throw Error('Fixture page disconnected'); };
+      };
+    };
+    const result = await f.run('share');
+    const prep = f.globals.__loginomDockPreparationV1;
+    if (stuck || mode === 'cleanup transport error') {
+      assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+      assert.equal(result.effect_possible, true);
+      assert.equal(result.cleanup_complete, false);
+      assert.equal(popup.isConnected, true);
+      assert.equal(hides, stuck ? 1 : 0);
+      assert.equal(fallbackHides, stuck ? 1 : 0);
+      assert.equal(prep.storageBrowseAttempt.id, result.operation_id);
+      await assert.rejects(() => f.run('inspect'), /pending Dock operation/);
+      return;
+    }
+    assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+    assert.equal(result.error.code, 'STORAGE_BROWSE_PRECONDITION');
+    assert.equal(result.effect_possible, false);
+    assert.equal(result.cleanup_complete, true);
+    assert.equal(hides, 1);
+    assert.equal(fallbackHides, mode === 'model deadline' ? 1 : 0);
+    assert.equal(popup.isConnected, false);
+    assert.equal(prep.storageBrowseAttempt, undefined);
+    f.globals.Date = Date;
+    assert.equal((await f.run('inspect')).status, 'SUCCEEDED');
+  });
 
 test('refuses refresh before its gesture when model, address, binding or overlays are unverified', async () => {
   for (const tamper of [
@@ -1758,12 +1828,16 @@ test('refuses refresh before its gesture when model, address, binding or overlay
   await assert.rejects(() => f.run('inspect', {directory: '/common'}), /outside the assigned/);
 });
 
-for (const [service, msgPrefix, blocker] of [
+for (const [service, msgPrefix, blocker, mode] of [
   ['job'], ['job', 'msgbox'], ['job', 'msgbox-1'], ['publish'],
+  ['job', 'msgbox-1', null, 'untagged root'], ['job', 'msgbox', null, 'held mask'],
   ['publish', null, 'x-mask-msg'], ['publish', null, 'x-mask bg-mask-message'],
   ['publish', null, 'x-mask bg-mask-slow'], ['publish', null, 'x-mask'],
-]) test('waits for the service form and its cancellation: ' + [service, msgPrefix, blocker].filter(Boolean).join(' '), async () => {
+]) test('waits for the service form and its cancellation: ' + [service, msgPrefix, blocker, mode].filter(Boolean).join(' '), async t => {
+  const heldMask = mode === 'held mask';
+  if (heldMask) t.mock.timers.enable({apis: ['Date'], now: Date.now()});
   const f = storageFixture();
+  if (heldMask) f.globals.Date = Date;
   const packages = '/test-user/packages';
   f.sender.CurrentDirectory = packages + '/';
   f.bar.children.at(-1).children[0].textContent = 'packages';
@@ -1779,6 +1853,7 @@ for (const [service, msgPrefix, blocker] of [
   container.appendChild(f.formEl);
   let cancels = 0;
   let opens = 0;
+  let release;
   const publish = service === 'publish';
   cell.dispatchEvent = () => {
     const menu = f.addElement(f.document.body, 'div', {tid: 'mn', className: 'x-menu',
@@ -1791,7 +1866,7 @@ for (const [service, msgPrefix, blocker] of [
         const formTid = publish ? prefix + ';PublishedPackagesAddForm' : 'MF;ModalWindow_JobEditor';
         const expire = () => { throw Error('Fixture polling window ended'); };
         if (msgPrefix) {
-          const box = f.addElement(container, 'div', {tid: msgPrefix, className: 'x-window x-message-box',
+          const box = f.addElement(container, 'div', {tid: mode === 'untagged root' ? null : msgPrefix, className: 'x-window x-message-box',
             attrs: {role: 'alertdialog'}, ext: {$className: 'Ext.window.MessageBox', getTitle: () => 'Loginom 7.4.2'}});
           f.addElement(box, 'span', {tid: msgPrefix + ';p.h;p.t', text: 'Loginom 7.4.2'});
           f.addElement(box, 'div', {tid: msgPrefix + ';cnt;cnt;MessagesView',
@@ -1799,6 +1874,13 @@ for (const [service, msgPrefix, blocker] of [
           const ok = f.addElement(box, 'button', {tid: msgPrefix + ';tlb;ok', text: 'OK', ext: {}});
           ok.click = () => {
             cancels++;
+            if (heldMask) {
+              const mask = f.addElement(container, 'div', {className: 'bg-mask-slow'});
+              release = () => { mask.remove(); box.classList.add('x-hidden-offsets'); };
+              let waits = 0;
+              f.page.waitForTimeout = () => { if (++waits > 1) t.mock.timers.tick(10001); };
+              return;
+            }
             f.page.waitForTimeout = () => {
               box.classList.add('x-hidden-offsets');
               f.page.waitForTimeout = expire;
@@ -1826,13 +1908,41 @@ for (const [service, msgPrefix, blocker] of [
       };
     };
   };
-  const result = await f.run('cancel_service', {directory: packages, name: 'sale.lgp', service});
+  const parameters = {command: 'cancel_service', tab_tid: tabTid, directory: packages, name: 'sale.lgp', service};
+  let result = await f.run('cancel_service', parameters);
   if (blocker) {
     assert.equal(result.status, 'AMBIGUOUS');
     assert.equal(cancels, 0);
     return;
   }
   if (msgPrefix) {
+    if (heldMask) {
+      const {operation_id: id} = result;
+      assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+      assert.equal(result.error.code, 'STORAGE_SERVICE_FORBIDDEN');
+      assert.equal(result.effect_possible, false);
+      assert.equal(result.cleanup_complete, false);
+      await assert.rejects(() => f.run('inspect', {directory: packages}), /pending Dock operation/);
+      const observation = await f.runtime.observe({scope: 'roots'});
+      const recover = recoveryOperationId => f.runtime.recover(id, {
+        strategy: 'accept_observed_state', observationId: observation.output.observation_id, recoveryOperationId,
+      });
+      await assert.rejects(() => recover('job-still-masked'), /does not prove/);
+      await assert.rejects(() => f.run('inspect', {directory: packages}), /pending Dock operation/);
+      release();
+      result = await recover('job-dialog-closed');
+
+      const op = findStudioOp('dock_storage_browse');
+      const {browserTask} = op.prepare({operation_id: id, ...parameters}, {
+        ...f.workspaceContext, getStorageBinding: () => f.binding,
+      });
+      const code = op.verifyCode({...browserTask, operationId: id, deadline: Date.now() + 5000, verifyCleanupOnly: true});
+      const repeat = await Function('page', 'return (' + code + ')(page)')(f.page);
+      assert.equal(repeat.status, 'NOT_APPLIED');
+      assert.equal(repeat.error.code, 'STORAGE_SERVICE_FORBIDDEN');
+      assert.equal(repeat.effect_possible, false);
+      assert.equal(repeat.cleanup_complete, true);
+    }
     assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
     assert.equal(result.error.code, 'STORAGE_SERVICE_FORBIDDEN');
     assert.equal(result.effect_possible, false);

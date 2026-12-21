@@ -29,20 +29,25 @@ export function storageBrowseMenu(ui, before, request, task) {
   const shown = element => visible(element) && !element.closest('.x-hidden-offsets');
   const deniedDialog = () => {
     if (request.service !== 'job') return null;
-    return one(ui.all('.x-message-box[data-tid]').filter(box => {
-      const prefix = box.getAttribute('data-tid');
-      if (!shown(box) || !/^msgbox(?:-\d+)?$/.test(prefix) || box.matches('.bg-notify-msg-color-error')) return false;
+    const headings = ui.all('[data-tid]').filter(element => shown(element)
+      && /^msgbox(?:-\d+)?;p\.h;p\.t$/.test(element.getAttribute('data-tid')));
+    const dialogs = headings.flatMap(heading => {
+      const box = heading.closest('.x-window,.x-message-box,[role="dialog"],[role="alertdialog"]');
+      if (!shown(box) || box.matches('.bg-notify-msg-color-error')) return [];
+      const prefix = heading.getAttribute('data-tid').split(';')[0];
       const component = native(box);
-      const heading = inside(box, prefix + ';p.h;p.t');
       const message = inside(box, prefix + ';cnt;cnt;MessagesView');
+      const okTid = prefix + ';tlb;ok';
       const buttons = ui.all('[data-tid]', box).filter(element => shown(element)
         && element.getAttribute('data-tid').startsWith(prefix + ';tlb;'));
-      return component?.$className === 'Ext.window.MessageBox' && text(heading) === 'Loginom 7.4.2'
+      const valid = component?.$className === 'Ext.window.MessageBox' && text(heading) === 'Loginom 7.4.2'
         && (component.getTitle?.() ?? text(heading)) === text(heading)
         && /^У текущего пользователя отсутствуют права на пакетное выполнение[.!]?$/i.test(text(message))
-        && buttons.length === 1 && buttons[0].getAttribute('data-tid') === prefix + ';tlb;ok'
-        && buttons[0] === control(box, prefix + ';tlb;ok', 'OK') && !native(buttons[0]).isDisabled?.();
-    }), 'Scheduler permission message');
+        && buttons.length === 1 && buttons[0].getAttribute('data-tid') === okTid
+        && buttons[0] === control(box, okTid, 'OK') && !native(buttons[0]).isDisabled?.();
+      return valid ? [{box, ok: buttons[0]}] : [];
+    });
+    return one(dialogs, 'Scheduler permission message');
   };
   let output;
   let cancelledDialog;
@@ -87,7 +92,7 @@ export function storageBrowseMenu(ui, before, request, task) {
       if (shown(cancelledDialog)) return cancelledDialog;
       if (cancelledDialog) return null;
       const denied = deniedDialog();
-      if (denied) return denied;
+      if (denied) return denied.box;
       const anchor = one(exact(formTid)) ?? one(exact(fieldTid)) ?? one(exact(cancelTid));
       const dialog = anchor?.closest('.x-window,.bg-dialog,[role="dialog"]');
       return dialog && !dialog.matches('.x-message-box,.bg-notify-msg-color-error,[role="alertdialog"]')
@@ -96,13 +101,13 @@ export function storageBrowseMenu(ui, before, request, task) {
     advance(after, dialog) {
       if (!service || output || permissionDenied) return false;
       const seen = filesOverlays(before.formEl, {expectedModal: dialog});
-      if (dialog && dialog === deniedDialog()) {
+      const denied = dialog && deniedDialog();
+      if (denied && denied.box === dialog) {
         need(sameFiles() && sameSelection(after) && seen.dialogs.length === 1 && seen.dialogs[0] === dialog
           && seen.menus.length === 0 && seen.blockingMasks.length === 0, 'The Scheduler permission message is unverified');
-        const ok = control(dialog, dialog.getAttribute('data-tid') + ';tlb;ok', 'OK');
         cancelledDialog = dialog;
         permissionDenied = true;
-        ok.click();
+        denied.ok.click();
         return true;
       }
       const field = one(exact(fieldTid));
@@ -206,6 +211,18 @@ export function storageBrowseShare(ui, before, _request, task) {
   const button = control(navigation, tid);
   const buttonCmp = native(button);
   const menuElement = () => one(exact(tid + ';mn').filter(el => !el.closest('.x-hidden-offsets')));
+  const cleanup = () => {
+    const menu = menuElement();
+    if (!menu) return true;
+    const menuCmp = native(menu);
+    if (menuCmp?.$className !== 'Ext.menu.Menu') return false;
+    try {
+      buttonCmp.hideMenu?.();
+    } finally {
+      if (menuElement() === menu && native(menu) === menuCmp) menuCmp.hide();
+    }
+    return !menuElement();
+  };
   const validateLink = (value, relative = false) => {
     need(typeof value === 'string' && value.length <= 2048 && value === value.trim() && /^https?:\/\//.test(value),
       'The Share link is unavailable');
@@ -233,6 +250,7 @@ export function storageBrowseShare(ui, before, _request, task) {
       const menu = menuElement();
       return native(menu)?.$className === 'Ext.menu.Menu' ? menu : null;
     },
+    cleanup,
     advance() {
       const menu = menuElement();
       if (!menu || share) return false;
@@ -253,11 +271,7 @@ export function storageBrowseShare(ui, before, _request, task) {
           'The root Share form exposes a relative link');
         share = {absolute: validateLink(absolute), relative: atRoot ? null : validateLink(relative, true)};
       } finally {
-        try {
-          buttonCmp.hideMenu?.();
-        } finally {
-          if (menuElement() === menu && native(menu) === menuCmp) menuCmp.hide();
-        }
+        cleanup();
       }
       return true;
     },

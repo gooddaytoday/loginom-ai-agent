@@ -254,8 +254,12 @@ async function runStorageBrowse(page, task, runtime, poll, _evaluate, model, rea
         if (attempt.transition)
           ui.need(Object.keys(transition).every(key => transition[key] === attempt.transition[key]),
             'The bound transition target changed');
-        const waiting = attempt.transition ? {waitingFor: {tab_tid: current.tabTid, prefix: current.prefix}} : null;
-        if (current.busy) return waiting;
+        const waitingFor = attempt.transition ? {tab_tid: current.tabTid, prefix: current.prefix} : null;
+        const waiting = () => {
+          const permissionDenied = attempt.plan.permissionDenied?.() === true;
+          return permissionDenied || waitingFor ? {waiting: true, waitingFor, permissionDenied} : null;
+        };
+        if (current.busy) return waiting();
         if (attempt.verified) {
           const prior = attempt.verified;
           ui.need(prior.card === current.card && prior.tab === current.tab && prior.form === current.form
@@ -266,8 +270,9 @@ async function runStorageBrowse(page, task, runtime, poll, _evaluate, model, rea
             ui.need(current.form === attempt.form && [attempt.directory, attempt.plan.destination].includes(current.directory),
               'The Files form or address changed');
         }
-        if (!task.verifyOnly && attempt.plan.advance?.(current, expectedModal)) return null;
-        if (expectedModal || expectedMenu || (attempt.plan.perform && !attempt.plan.verified(current))) return waiting;
+        if (!task.verifyOnly && attempt.plan.advance?.(current, expectedModal))
+          return attempt.plan.permissionDenied?.() === true ? waiting() : null;
+        if (expectedModal || expectedMenu || (attempt.plan.perform && !attempt.plan.verified(current))) return waiting();
         const serviceForbidden = attempt.plan.permissionDenied?.() === true;
         const result = serviceForbidden ? null : output(current, attempt.plan.result?.(current) ?? attempt.plan.details);
         current.prep.storageBrowseVerified = {...attempt, verified: context};
@@ -305,11 +310,13 @@ async function runStorageBrowse(page, task, runtime, poll, _evaluate, model, rea
     return page.evaluate('(' + probe + ')(' + args.join(',') + ')');
   };
   let recoveryTab;
+  let permissionDenied = task.verifyOnly && task.verifyCleanupOnly === true
+    && task.parameters.command === 'cancel_service' && task.parameters.service === 'job';
   const checkResult = async () => {
     const result = await step(true);
-    if (!result?.waitingFor) return result;
-    recoveryTab = result.waitingFor;
-    return null;
+    if (result?.permissionDenied) permissionDenied = true;
+    if (result?.waitingFor) recoveryTab = result.waitingFor;
+    return result?.waiting ? null : result;
   };
   let effectPossible = false;
   try {
@@ -333,6 +340,27 @@ async function runStorageBrowse(page, task, runtime, poll, _evaluate, model, rea
   } catch {
     // A disconnected evaluation can lose its response after dispatching the gesture.
   }
+  if (!task.verifyOnly && task.parameters.command === 'share') {
+    try {
+      // The gesture deadline must not prevent closing its own popup.
+      const {cleaned} = await page.evaluate(operationId => {
+        const prep = globalThis.__loginomDockPreparationV1;
+        const attempt = prep?.storageBrowseAttempt;
+        if (attempt?.id !== operationId || attempt.command !== 'share') return {cleaned: false};
+        if (!attempt.plan.cleanup() || attempt.plan.menu()) return {cleaned: false};
+        delete prep.storageBrowseAttempt;
+        return {cleaned: true};
+      }, task.operationId);
+      if (cleaned) return receipt(task, {actionKey: task.key, status: 'NOT_APPLIED',
+        effectPossible: false, cleanupComplete: true, code: 'STORAGE_BROWSE_PRECONDITION',
+        message: 'The Share popup did not populate before the deadline and was closed.'});
+    } catch {
+      // Leave the gesture unconfirmed when the cleanup response is unavailable.
+    }
+  }
+  if (permissionDenied) return receipt(task, {actionKey: task.key, status: 'NOT_APPLIED',
+    effectPossible: false, cleanupComplete: false, code: 'STORAGE_SERVICE_FORBIDDEN',
+    message: 'The current Loginom user lacks permission to schedule package execution. Waiting for the dialog to close.'});
   return receipt(task, {actionKey: task.key, effectPossible, cleanupComplete: !effectPossible,
     status: effectPossible ? 'AMBIGUOUS' : 'NOT_APPLIED',
     output: recoveryTab ? {recovery_tab: recoveryTab} : {},
