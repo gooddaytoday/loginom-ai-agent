@@ -55,6 +55,9 @@ STUDIO_SCOPED_PREFIXES = (
     "docs/studio-capabilities/",
     ".agents/skills/studio-orchestrator/",
 )
+NON_PRODUCT_PREFIXES = ("docs/", ".agents/skills/", "scripts/studio-capabilities/")
+NON_PRODUCT_FILES = ("AGENTS.md", "README.md")
+QA_KEYS = ("CLI_BUILD", "QA_CONTOUR_A", "QA_CONTOUR_B", "LGP_UNCHANGED")
 TYPECHECK_JOBS = ("typecheck", "generated-fork")
 PR_CHECKS = {
     ("test", "pull_request"): TEST_JOBS,
@@ -378,6 +381,36 @@ def verify_code_review(evidence_file, reviewed_sha, previous_sha):
     )
 
 
+def classify_pr_requires_qa(obligations, reviewed_sha):
+    pr_changed = set(file_changes(obligations["merge_base"], reviewed_sha).keys())
+    if not pr_changed:
+        raise RuntimeError("QA_REQUIRED: empty PR diff")
+    return not all(
+        path.startswith(NON_PRODUCT_PREFIXES) or path in NON_PRODUCT_FILES
+        for path in pr_changed
+    )
+
+
+def verify_qa_evidence(evidence_file, reviewed_sha):
+    if evidence_file is None:
+        raise RuntimeError("QA_REQUIRED: provide --qa-evidence-file")
+    raw_lines = evidence_file.read_text(encoding="utf-8").split("\n")
+    for key in QA_KEYS:
+        fail_prefix = f"{key}=FAIL:{reviewed_sha}"
+        for line in raw_lines:
+            if line == fail_prefix or line.startswith(fail_prefix + ":"):
+                raise RuntimeError(f"QA_FAILED: {line}")
+    for key in QA_KEYS:
+        na_prefix = f"{key}=NA:{reviewed_sha}"
+        for line in raw_lines:
+            if line == na_prefix or line.startswith(na_prefix + ":"):
+                raise RuntimeError(f"QA_REQUIRED: {line} is not allowed")
+    lines = set(raw_lines)
+    missing = [f"{key}=PASS:{reviewed_sha}" for key in QA_KEYS if f"{key}=PASS:{reviewed_sha}" not in lines]
+    if missing:
+        raise RuntimeError("QA_REQUIRED: missing " + ", ".join(missing))
+
+
 def verify_pr_reviews(pr, reviewed_sha, allow_bot_review_skip=False):
     try:
         PR_REVIEWS.verify_pr_reviews(
@@ -415,6 +448,8 @@ def check_pr(args):
         verify_trivial_rebase(previous_sha, args.reviewed_sha, base)
     verify_approval(obligations, args)
     verify_pr_reviews(args.pr, args.reviewed_sha, allow_bot_review_skip=args.allow_bot_review_skip)
+    if classify_pr_requires_qa(obligations, args.reviewed_sha) or args.qa_evidence_file is not None:
+        verify_qa_evidence(args.qa_evidence_file, args.reviewed_sha)
     if pr_base(args.pr, args.reviewed_sha) != base:
         raise RuntimeError("BASE_CHANGED: the PR base advanced during checks")
     if args.merge:
@@ -492,6 +527,7 @@ def main(argv=None):
     pr.add_argument("--owner-id", help=f"trusted member ID (default: STUDIO_OWNER_ID or creator of {OWNER_ISSUE})")
     pr.add_argument("--require-code-review", action="store_true", help="require both reviewers to pass the reviewed SHA")
     pr.add_argument("--review-evidence-file", type=Path, help="UTF-8 file with exact review verdict lines")
+    pr.add_argument("--qa-evidence-file", type=Path, default=None, help="UTF-8 file with exact live QA verdict lines")
     pr.add_argument("--allow-trivial-rebase-from", metavar="SHA", help="reuse both PASS verdicts for a verified rebase delta")
     pr.add_argument("--allow-bot-review-skip", action="store_true",
                     help="skip GitHub Codex bot review check (open review threads still block)")
