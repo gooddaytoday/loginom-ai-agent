@@ -695,6 +695,97 @@ for (const [mode,description] of [
   });
 }
 
+for (const timeout of [false,true]) {
+  test('C11 '+(timeout?'reports unfinished rollback at the cleanup deadline':'waits for rollback before post-refusal inspect'), {
+    skip:!existsSync(browserPath),
+  }, async t => {
+    const page = await openNativeVariablesPage(t,'calculator');
+    await page.evaluate(timeout=>{
+      globalThis.testWizardError = 'abort';
+      globalThis.testThreeOutputPairs = true;
+      globalThis.testRollback = timeout?'manual':'delayed';
+    },timeout);
+    const input = {kind:'derived_output',port:0,port_guid:'derived-port',name:'CalcResult'};
+    const result = await runBrowser({...input,change:'remove'},page,timeout?4000:8000);
+    if (timeout) {
+      assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+      assert.equal(result.error.code,'VARIABLE_MAPPING_UNCONFIRMED');
+      assert.equal(result.effect_possible,true);
+      assert.equal(result.cleanup_complete,false);
+      assert.match(result.error.message,/\[stage=closed_wizard cleanup=closed_wizard\]$/);
+      assert.equal(await page.evaluate(()=>globalThis.bg.EndOperationExNotify===globalThis.testOriginalEndOperation),false);
+      await page.evaluate(()=>globalThis.testCompleteRollback());
+      await page.waitForFunction(()=>globalThis.bg.EndOperationExNotify===globalThis.testOriginalEndOperation);
+    } else {
+      assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+      assert.equal(result.error.code,'VARIABLE_MAPPING_REFUSED');
+      assert.equal(result.error.message,'Studio rejected saving the variable port changes [stage=done cleanup=ok]');
+      assert.equal(result.effect_possible,false);
+      assert.equal(result.cleanup_complete,true);
+      assert.equal(await page.evaluate(()=>globalThis.bg.EndOperationExNotify===globalThis.testOriginalEndOperation),true);
+      const observed = await runBrowser({...input,change:'inspect'},page,5000);
+      assert.equal(observed.status,'SUCCEEDED',JSON.stringify(observed));
+      assert.equal(observed.output.target.name,'CalcResult');
+      assert.equal(observed.output.target_count,3);
+      assert.deepEqual([observed.output.source_count,observed.output.link_count],[3,3]);
+      assert.deepEqual(observed.output.links,[
+        {name:'SrcC',source:'SrcC'},{name:'Keep',source:'Keep'},{name:'CalcResult',source:'CalcResult'},
+      ]);
+    }
+    assert.deepEqual(await page.evaluate(()=>globalThis.testGestures),[
+      'open','remove','done','close wizard','confirm close','end cancel','rollback complete',
+      ...(timeout?[]:['open','close wizard']),
+    ]);
+  });
+}
+
+for (const [mode,expected] of [['stale',3],['disabled',0],['populated',3]]) {
+  test('C11 inspects engine output with '+mode+' sources', {skip:!existsSync(browserPath)}, async t => {
+    const page = await openNativeVariablesPage(t,'calculator');
+    await page.evaluate(mode=>{
+      globalThis.testThreeOutputPairs = true;
+      globalThis.testRefreshSource = mode;
+    },mode);
+    const result = await runBrowser({kind:'derived_output',port:0,port_guid:'derived-port',name:'CalcResult',change:'inspect'},page,5000);
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.equal(result.effect_possible,false);
+    assert.equal(result.cleanup_complete,true);
+    assert.equal(result.output.changed,false);
+    assert.equal(result.output.target_count,3);
+    assert.equal(result.output.target.name,'CalcResult');
+    assert.equal(result.output.source_count,expected);
+    assert.equal(result.output.link_count,expected);
+    assert.deepEqual(result.output.links,expected?[
+      {name:'SrcC',source:'SrcC'},{name:'Keep',source:'Keep'},{name:'CalcResult',source:'CalcResult'},
+    ]:[]);
+    assert.deepEqual(await page.evaluate(()=>globalThis.testGestures),[
+      'open',...(mode==='stale'?['refresh sources','refresh complete']:[]),'close wizard',
+    ]);
+  });
+}
+
+for (const tooltip of [true,false]) {
+  test('C11 '+(tooltip?'moves the cursor off a port tooltip before opening the wizard':'refuses a foreign port overlay'), {
+    skip:!existsSync(browserPath),
+  }, async t => {
+    const page = await openNativeVariablesPage(t,'calculator');
+    await page.evaluate(tooltip=>globalThis.testCoverOutputPort(tooltip),tooltip);
+    const result = await runBrowser({kind:'derived_output',port:0,port_guid:'derived-port',change:'inspect'},page,5000);
+    const gestures = await page.evaluate(()=>globalThis.testGestures);
+    if (tooltip) {
+      assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+      assert.deepEqual(gestures,['move away','open','close wizard']);
+    } else {
+      assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+      assert.equal(result.error.code,'VARIABLE_MAPPING_REFUSED');
+      assert.equal(result.effect_possible,false);
+      assert.equal(result.cleanup_complete,true);
+      assert.match(result.error.message,/Timed out waiting for port_menu/);
+      assert.deepEqual(gestures,[]);
+    }
+  });
+}
+
 test('derived output refuses a replacement shape when the hit resolves to another cell', {
   skip:!existsSync(browserPath),
 }, async t => {
@@ -1485,6 +1576,7 @@ function nativeVariablesFixture(scope) {
   let stored = local?[]:[variable('Threshold',0,10)];
   const src = {isModel:true,data:variable('SrcC',0,20)};
   const keep = {isModel:true,data:variable('Keep',1,30)};
+  const calc = {isModel:true,data:variable('CalcResult',2,40)};
   const other = {isModel:true,data:{...variable('Other',3,20),DisplayName:'ставка'}};
   const amount = {isModel:true,data:variable('AMOUNT',6,20)};
   const longSources = Array.from({length:12},(_,i)=>({isModel:true,data:variable('Source'+i,i,20)}));
@@ -1576,12 +1668,27 @@ function nativeVariablesFixture(scope) {
     port = make(canvas,bodyTid+';Input_Var-0','Входные переменные','button');
     port.oncontextmenu = openMenu;
   }
+  let portOverlay;
+  globalThis.testCoverOutputPort = tooltip => {
+    const {left,top,width,height} = port.getBoundingClientRect();
+    portOverlay = make(document.body,tooltip?'ttip':'foreign-overlay');
+    portOverlay.style.cssText = `position:fixed;left:${left}px;top:${top}px;width:${width}px;height:${height}px;z-index:10`;
+    const body = make(portOverlay,'', 'Output variable');
+    body.className = 'x-tip-body';
+    portOverlay.onpointerdown = ()=>gestures.push('overlay hit');
+    document.addEventListener('mousemove',event=>{
+      if (event.clientX!==1 || event.clientY!==1) return;
+      gestures.push('move away');
+      if (tooltip) portOverlay.remove();
+    });
+  };
   const graph = {
     container:canvas,
     view:{getState:cell=>({shape:{node:cell===node.FCell?body:alternateShape??port}})},
     getCellAt(x,y) {
       const bounds = canvas.getBoundingClientRect();
       const el = document.elementFromPoint(x+bounds.left,y+bounds.top);
+      if (portOverlay?.contains(el)) return endpoint.FCell;
       if (port?.contains(el))
         return alternateShape && globalThis.testForeignPortHit?node.FCell:endpoint.FCell;
       return el===body?node.FCell:null;
@@ -1595,7 +1702,22 @@ function nativeVariablesFixture(scope) {
     Version:'7.4.2',ModelForm,WizardTreeNode,ModelNodeTreeNode,ModelInputPortsTreeNode,ModelOutputPortsTreeNode,ModelServiceNodeTreeNode,ModelPortTreeNode,
     Application:{FInstance:{FMainForm:{FMapTree:{FServerConnection:connection},Items:{Workspace:{getActiveTab:()=>({Controller:controller})}}}}},
   };
-  globalThis.bg = {app};
+  globalThis.testOriginalEndOperation = function(assist,cookie,delegate,cancel) {
+    if (this!==globalThis.bg || assist!=='assist' || cookie!=='cookie' || delegate!=='delegate' || cancel!==true)
+      throw new Error('Unexpected rollback call');
+    gestures.push('end cancel');
+    const promise = new Promise(resolve=>{
+      globalThis.testRollbackPending = true;
+      globalThis.testCompleteRollback = ()=>{
+        globalThis.testRollbackPending = false;
+        gestures.push('rollback complete');
+        resolve();
+      };
+      if (globalThis.testRollback==='delayed') setTimeout(globalThis.testCompleteRollback,1800);
+    });
+    return Object.assign(promise,{done(){}});
+  };
+  globalThis.bg = {app,EndOperationExNotify:globalThis.testOriginalEndOperation};
   globalThis.Ext = {getCmp:id=>components.get(id)};
   globalThis.__loginomDockPreparationV1 = {document,id:'doc',receipts:new Map([['prepare',{
     phase:'verified', workflowId:'flow', request:'{"session":"session"}', tab, packageNode:pkg, nodeTargetWorkflowNode:workflow,
@@ -1646,9 +1768,10 @@ function nativeVariablesFixture(scope) {
     });
   }
   function openWizard() {
-    if (engineOutput && globalThis.testWizardError && !globalThis.testCalcResultSeeded) {
+    if (engineOutput && (globalThis.testWizardError || globalThis.testThreeOutputPairs) && !globalThis.testCalcResultSeeded) {
       globalThis.testCalcResultSeeded = true;
-      stored.push({...variable('CalcResult',2,40),OriginType:0,GroupField:'',Required:false,UsageType:0,ConnectedRecord:null});
+      stored.push({...calc.data,OriginType:0,GroupField:'',Required:false,UsageType:0,
+        ConnectedRecord:globalThis.testThreeOutputPairs?calc:null});
     }
     const syncAmount = globalThis.testDerivedSyncAmount;
     if (derived && syncAmount && !globalThis.testDerivedSyncSeeded) {
@@ -1728,6 +1851,7 @@ function nativeVariablesFixture(scope) {
     if (globalThis.testSourceFilter) src.data.DisplayName = 'Метка источника';
     const sources = derived?(globalThis.testMissingOutputSource?[keep]:[src,keep])
       :globalThis.testLongTargetFilter?longSources.slice():globalThis.testAutoRelink || globalThis.testExtraSource?[src,keep]:[src];
+    if (engineOutput && globalThis.testThreeOutputPairs) sources.push(calc);
     if (derived && globalThis.testDerivedSyncRow) sources.push(other);
     if (derived && globalThis.testDerivedSyncAmount) sources.push(amount);
     if (globalThis.testAutoLinkLabels) {
@@ -1737,7 +1861,10 @@ function nativeVariablesFixture(scope) {
       target.DataType = 3;
       sources.push(other);
     }
-    let filteredSources = sources;
+    const refreshSource = engineOutput && globalThis.testRefreshSource;
+    const sourcesStale = globalThis.testRollbackPending || refreshSource==='stale' || refreshSource==='disabled';
+    let availableSources = sourcesStale?[]:sources;
+    let filteredSources = availableSources;
     let linksMode = false, dragged, sourceGrid, linksToggle, autoButton;
     if (connected) {
       if (!derived) {
@@ -1773,7 +1900,7 @@ function nativeVariablesFixture(scope) {
         });
       }
       const sourceStore = {isLoaded:()=>true,isLoading:()=>false,getCount:()=>filteredSources.length,getData:()=>({
-        items:filteredSources,getSource:()=>({items:sources}),
+        items:filteredSources,getSource:()=>({items:availableSources}),
       })};
       native(sourceGrid,{
         getStore:()=>sourceStore,
@@ -1855,7 +1982,22 @@ function nativeVariablesFixture(scope) {
     for (const data of stored) {
       const restored = globalThis.testAutoRelink && sources.find(record=>record.data.Name===data.Name
         && !stored.some(row=>row.ConnectedRecord===record));
-      renderRow({...data,ConnectedRecord:data.ConnectedRecord??(restored || null)});
+      renderRow({...data,ConnectedRecord:sourcesStale?null:data.ConnectedRecord??(restored || null)});
+    }
+    if (refreshSource) {
+      const refresh = button(form,formTid+';btnGetSourceColumns','Получить исходные переменные',()=>{
+        gestures.push('refresh sources');
+        setTimeout(()=>{
+          availableSources = filteredSources = sources;
+          for (const {data} of rendered.values())
+            data.ConnectedRecord = stored.find(row=>row.Name===data.Name).ConnectedRecord;
+        },100);
+        setTimeout(()=>{
+          refresh.disabled = true;
+          gestures.push('refresh complete');
+        },400);
+      });
+      refresh.disabled = refreshSource==='disabled';
     }
     if (derived) excludeButton = button(form,formTid+';btnAddMappingToExcluded','Добавить в исключенные',()=>{
       const record = selected[0];
@@ -2031,6 +2173,7 @@ function nativeVariablesFixture(scope) {
         gestures.push('confirm close');
         dialog.remove();
         returnToGraph();
+        if (globalThis.testRollback) globalThis.bg.EndOperationExNotify('assist','cookie','delegate',true).done();
         clearMask();
       });
       button(dialog,'msgbox;tlb;no','Нет',()=>{dialog.remove();clearMask();});

@@ -171,6 +171,7 @@ async function runVariablesMapping(page,task,inspect,checkOutput) {
   let lastStep = task.verifyOnly?'verify':'start';
   const safeSteps = new Set([
     'start','target','dismiss_hover','node_menu','port_menu','open','links_mode_active','links_mode','inventory',
+    'refresh_sources','sources_refreshed',
     'autosync_state','row','add','edit','editor','name','label','type','null','value','apply','exclude','remove',
     'confirm_remove','decline','clear_links','confirm_clear_links','clear_links_state','link_start','link_end',
     'auto_link','sync','set_autosync','filter_field','filter_matches','clear_filter_field','clear_target_filter',
@@ -199,7 +200,9 @@ async function runVariablesMapping(page,task,inspect,checkOutput) {
     const end = step==='closed_wizard'?deadline:Math.min(deadline,Date.now()+4000);
     while (Date.now()<end) {
       const result = await observe(step,detail);
-      if (result!==null) return result;
+      if (step==='port_menu' && result?.dismiss_tooltip) {
+        await page.mouse.move(1,1);
+      } else if (result!==null) return result;
       await page.waitForTimeout(60);
     }
     const buttons = step==='clear_links' ? await observe('clear_links_diagnostics').catch(()=>null) : null;
@@ -256,7 +259,17 @@ async function runVariablesMapping(page,task,inspect,checkOutput) {
         require(!['link','clear_links','sync','auto_link'].includes(change),'There is no connected variable source to configure links');
       } else if (!linksMode) await click('links_mode');
     }
-    return inventory();
+    const state = await inventory();
+    if (derivedOutput && state.sources.length===0) {
+      const refresh = await wait('refresh_sources');
+      if (refresh==='populated') return inventory();
+      if (refresh) {
+        await page.mouse.click(refresh.x,refresh.y);
+        await wait('sources_refreshed');
+        return inventory();
+      }
+    }
+    return state;
   };
   const close = async () => {
     deadline = task.deadline;
@@ -745,6 +758,7 @@ async function runVariablesMapping(page,task,inspect,checkOutput) {
         message:'Studio rejected saving the variable port changes [stage=done cleanup=ok]',
       });
     }
+    await wait('closed_wizard');
     // Studio may reattach same-name links as soon as the wizard reopens.
     if (change==='clear_links') page[proofKey].confirmed = true;
     const after = await open();
@@ -784,7 +798,50 @@ function inspectVariablesMapping({task,step,detail},studio,observeFilter,Refusal
   const prep = globalThis.__loginomDockPreparationV1;
   const receipt = prep?.receipts?.get(task.source);
   const receipts = prep?.variablesMappingReceipts;
-  if (step==='release') return receipts?.delete(task.operationId);
+  const endObserverKey = Symbol.for('loginom-dock.end-op-observer.v1');
+  const endObserver = bg?.[endObserverKey];
+  if (step==='release') {
+    endObserver?.activeOwners.delete(task.operationId);
+    endObserver?.restore();
+    return receipts?.delete(task.operationId);
+  }
+  const observeEndOperation = () => {
+    if (endObserver) {
+      endObserver.activeOwners.add(task.operationId);
+      return;
+    }
+    const original = bg.EndOperationExNotify;
+    if (typeof original!=='function') return;
+    const tracker = {
+      pending:0,
+      activeOwners:new Set([task.operationId]),
+      restore() {
+        if (tracker.pending || tracker.activeOwners.size) return;
+        if (bg.EndOperationExNotify===track) bg.EndOperationExNotify = original;
+        delete bg[endObserverKey];
+      },
+    };
+    const settled = () => {
+      tracker.pending--;
+      tracker.restore();
+    };
+    function track(...args) {
+      const result = Reflect.apply(original,this,args);
+      try {
+        if (typeof result?.then==='function') {
+          const completion = Promise.resolve(result);
+          tracker.pending++;
+          completion.then(settled,settled);
+        }
+      } catch {
+        // A failure in the observer must leave the native result intact.
+      }
+      return result;
+    }
+    // View.destroy calls EndOperationExNotify without awaiting server cleanup.
+    bg.EndOperationExNotify = track;
+    bg[endObserverKey] = tracker;
+  };
   const owned = (ok,message) => {if (!ok) throw new Refusal(message);};
   const source = receipt?.stepSession;
   const workflow = receipt?.nodeTargetWorkflowNode??receipt?.stepWorkflowNode;
@@ -797,7 +854,7 @@ function inspectVariablesMapping({task,step,detail},studio,observeFilter,Refusal
   };
   const disabled = el => el?.disabled || el?.readOnly || el?.getAttribute('aria-disabled')==='true'
     || !!el?.closest('.x-item-disabled,.x-btn-disabled,.x-menu-item-disabled') || native(el)?.disabled===true;
-  const point = (el,hitTest=()=>true) => {
+  const point = (el,hitTest=()=>true,onMiss) => {
     if (!visible(el)) return null;
     owned(!disabled(el),'The owned Studio control is disabled');
     const box = el.getBoundingClientRect();
@@ -805,6 +862,7 @@ function inspectVariablesMapping({task,step,detail},studio,observeFilter,Refusal
       const x = box.left+box.width*dx, y = box.top+box.height*dy;
       const hit = document.elementFromPoint(x,y);
       if (hit && (hit===el || el.contains(hit)) && hitTest(x,y,hit)) return {x,y};
+      onMiss?.(x,y,hit);
     }
     return null;
   };
@@ -858,6 +916,7 @@ function inspectVariablesMapping({task,step,detail},studio,observeFilter,Refusal
   const unmasked = () => closed() && !all('[data-tid="MF"] > .x-mask').length;
   if (step==='start') {
     owned(!owner && graph && !dialog && !menu && !wrapper && unmasked(),'A quiet prepared diagram is required');
+    if (endObserver?.pending) return null;
     const map = prep.variablesMappingReceipts??=new Map();
     map.set(task.operationId,{workflow,package:receipt.packageNode,guid:detail});
     return true;
@@ -909,7 +968,7 @@ function inspectVariablesMapping({task,step,detail},studio,observeFilter,Refusal
         && owner.port.parent===node && owner.port.data===owner.portData && owner.port.FGuid===owner.guid,
         'The original variable node, port or diagram changed during closing');
       // Studio can restore the canvas while it still holds the wizard's node lock.
-      return node.FLocked===false && node.FRunning!==true ? true : null;
+      return node.FLocked===false && node.FRunning!==true && (endObserver?.pending??0)===0 ? true : null;
     }
     if (node?.FLocked===true && owner.guid && (!owner.node || owner.node===node)) return null;
     owned(node && node.FLocked===false && node.FRunning!==true && (!local || node.FIconCls==='bg-vendor-icon-modelvariables'),
@@ -973,9 +1032,14 @@ function inspectVariablesMapping({task,step,detail},studio,observeFilter,Refusal
       owned(!menu,'A Studio context menu is already open');
       const bodyMenu = step==='node_menu';
       owned(!bodyMenu || control && !!drawing===(change==='hide'),'The control port visibility changed');
+      let tooltip = false;
       const p = point(bodyMenu?body:drawing,(x,y,hit)=>cellAt(x,y)
-        ===(bodyMenu?node.FCell:endpoint.FCell) && (!bodyMenu || hit.closest('[data-tid]')===body));
-      if (!p) return null;
+        ===(bodyMenu?node.FCell:endpoint.FCell) && (!bodyMenu || hit.closest('[data-tid]')===body),
+      (x,y,hit)=>{
+        if (!bodyMenu && !tooltip && visible(hit?.closest('[data-tid="ttip"],.x-tip')))
+          tooltip = cellAt(x,y)===endpoint.FCell;
+      });
+      if (!p) return tooltip?{dismiss_tooltip:true}:null;
       Object.assign(owner,{model,graph,node,port:endpoint,guid:endpoint.FGuid,nodeData:node.data,portData:endpoint.data,menu:bodyMenu?'node':'port',
         open:false,wizard:null,wizardPort:null,editor:null,closing:false,removing:false,clearing:false});
       return p;
@@ -1046,12 +1110,17 @@ function inspectVariablesMapping({task,step,detail},studio,observeFilter,Refusal
   if (!dialog && step==='close') {
     if (owner.closing || !unmasked()) return null;
     const p = button(wrapper,wizardRoot+';btnClose');
-    if (p) owner.closing = true;
+    if (p) {
+      observeEndOperation();
+      owner.closing = true;
+    }
     return p;
   }
   if (!dialog && step==='done') {
     owned(!hasWizardError(),'The variable wizard already reports a validation error');
-    return unmasked()?button(wrapper,wizardRoot+';btnDone'):null;
+    const p = unmasked()?button(wrapper,wizardRoot+';btnDone'):null;
+    if (p) observeEndOperation();
+    return p;
   }
 
   if (editor) {
@@ -1185,6 +1254,16 @@ function inspectVariablesMapping({task,step,detail},studio,observeFilter,Refusal
   if (!rows) return null;
   const sources = hasLinksMode || derivedOutput ? records(sourceGrid) : [];
   if (!sources) return null;
+  if (step==='refresh_sources' || step==='sources_refreshed') {
+    if (formTid!==engineForm) return step==='refresh_sources'?false:null;
+    owned(!hasWizardError(),'The variable wizard reports a validation error');
+    const refresh = formControl('btnGetSourceColumns');
+    if (step==='sources_refreshed') return refresh && native(refresh) && disabled(refresh) ? true : null;
+    if (sources.length) return 'populated';
+    if (!refresh || disabled(refresh)) return false;
+    owned(native(refresh),'The button has no owned Studio component');
+    return point(refresh);
+  }
   const encode = (raw,type) => {
     if (type===6) {
       const scalar = bg.GetValueType(raw);
