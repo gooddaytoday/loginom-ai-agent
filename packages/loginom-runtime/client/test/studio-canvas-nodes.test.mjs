@@ -565,11 +565,40 @@ test('SCNC-36 moves from cell 96 after one background click clears the insertion
     assert.deepEqual(links, [originalLink]);
     assert.equal(a.FCell.geometry.x, succeeds ? 528 : 512);
     assert.equal(a.FCell.geometry.y, succeeds ? 128 : 112);
-    if (succeeds) assert.equal(result.output.links_preserved, true);
-    else {
+    if (succeeds) {
+      assert.equal(result.effect_possible, true);
+      assert.equal(result.output.links_preserved, true);
+    } else {
       assert.equal(result.effect_possible, false);
       assert.equal(result.cleanup_complete, true);
+      assert.equal(result.error.code, 'CANVAS_NODES_PREFLIGHT');
+      if (options.changed) assert.equal(result.error.message, 'The graph changed before the drag');
+      if (options.dismiss === false) assert.equal(result.error.message, 'Timed out waiting for uncovered node body');
     }
+  });
+});
+
+test('SCNC-36 reports an ambiguous move when dismissal clears selection and restoration fails', async t => {
+  for (const [mode, message] of [
+    ['selection stays empty', 'The original node selection could not be restored'],
+    ['reselection throws', 'Reselection failed'],
+  ]) await t.test(mode, async () => {
+    const {run, graph, diagram, clicks} = overlayFixture();
+    const selectItems = diagram.SelectItems;
+    diagram.SelectItems = (items, links) => {
+      if (items.length === 0) return selectItems(items, links);
+      if (mode === 'reselection throws') throw Error(message);
+    };
+
+    const result = await run('layout', {action:'move_node', node_ids:['a'], x:528, y:128});
+
+    assert.deepEqual(clicks, ['DiagramBackground']);
+    assert.deepEqual(graph.getSelectionCells(), []);
+    assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+    assert.equal(result.effect_possible, true);
+    assert.equal(result.cleanup_complete, false);
+    assert.equal(result.error.code, 'CANVAS_NODES_UNCONFIRMED');
+    assert.equal(result.error.message, message);
   });
 });
 
@@ -607,6 +636,24 @@ test('SCNC-17 inspects buttons before clearing the overlay and opens the owned m
     assert.equal(result.output.scheduler, 'available');
     assert.equal(escapes, 1);
     assert.equal(menu.checkVisibility(), false);
+  });
+});
+
+test('SCNC-17 reports ambiguous inspection when a background click clears selection but the body is unconfirmed', async t => {
+  for (const [mode, options, message] of [
+    ['graph changes during dismissal', {changed:true}, 'The graph changed before opening the menu'],
+    ['overlay stays', {dismiss:false}, 'Timed out waiting for uncovered node body'],
+  ]) await t.test(mode, async () => {
+    const {run, clicks, graph} = overlayFixture({...options, readOnly:true});
+    const result = await run('commands', {action:'inspect', node_id:'a'});
+
+    assert.deepEqual(clicks, ['DiagramBackground']);
+    assert.deepEqual(graph.getSelectionCells(), []);
+    assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+    assert.equal(result.effect_possible, true);
+    assert.equal(result.cleanup_complete, false);
+    assert.equal(result.error.code, 'CANVAS_NODES_UNCONFIRMED');
+    assert.equal(result.error.message, message);
   });
 });
 

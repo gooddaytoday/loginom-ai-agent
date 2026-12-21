@@ -84,11 +84,13 @@ async function runLayout(page, task, runtime, poll, _evaluate, surface, receipt,
       let plan = await read('move', before, true);
       if (plan?.dismiss) {
         try {
+          effect = true;
           await page.mouse.click(plan.dismiss.x, plan.dismiss.y);
           await poll(page, Math.min(task.deadline, Date.now() + 1000), () => read('uncovered', before),
             {label:'uncovered node body'});
         } finally {
           if (!await read('restore', before)) throw Error('The original node selection could not be restored');
+          effect = false;
         }
         plan = await read('move', before);
       }

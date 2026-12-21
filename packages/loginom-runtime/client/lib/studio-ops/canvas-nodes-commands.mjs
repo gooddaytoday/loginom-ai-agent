@@ -31,6 +31,7 @@ async function runCommands(page, task, runtime, poll, _evaluate, surface, receip
     const before = await read('start');
     let point = before?.point;
     if (before?.dismiss) {
+      clicked = true;
       await page.mouse.click(before.dismiss.x, before.dismiss.y);
       point = await poll(page, Math.min(task.deadline, Date.now() + 1000),
         () => read('uncovered', before.graphBefore), {label:'uncovered node body'});
