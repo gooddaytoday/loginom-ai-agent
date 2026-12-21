@@ -100,7 +100,6 @@ function quickAccessSurface(rt, {task, phase, menuCommands}, surface, commandSta
   const branch = palette + 'Быстрый_доступ';
   const expander = control(branch + ';TreeExpander');
   const header = control(branch + ';TreeText');
-  const aria = expander?.closest('[aria-expanded]')?.getAttribute('aria-expanded');
   const base = form.getAttribute('data-tid') + ';' + palette;
   const prefix = form.getAttribute('data-tid') + ';' + branch + '>';
   const components = rt.all('[data-tid]', form).flatMap(el => {
@@ -123,8 +122,18 @@ function quickAccessSurface(rt, {task, phase, menuCommands}, surface, commandSta
     return {commands, command};
   }
 
-  if (!header || !expander || (aria !== 'true' && aria !== 'false' && components.length === 0) || components.length > 100)
-    return null;
-  return {expanded:aria === 'true' || components.length > 0, components,
+  if (!header || !expander || components.length > 100) return null;
+  const row = expander.closest('tr');
+  const table = row?.closest('table[data-boundview]');
+  const boundView = table && globalThis.Ext?.getCmp?.(table.getAttribute('data-boundview'));
+  const record = boundView?.getRecord?.(table) ?? boundView?.getRecord?.(row);
+  const aria = expander.closest('[aria-expanded]')?.getAttribute('aria-expanded');
+  let expanded;
+  if (typeof record?.isExpanded === 'function') expanded = record.isExpanded() === true;
+  else if (aria === 'true' || aria === 'false') expanded = aria === 'true';
+  else if (row?.matches('tr.x-grid-row')) expanded = row.classList.contains('x-grid-tree-node-expanded');
+  else if (components.length > 0) expanded = true;
+  else return null;
+  return {expanded, components,
     expander:rt.hitPoint(expander), component:rt.hitPoint(component)};
 }

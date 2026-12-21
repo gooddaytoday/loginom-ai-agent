@@ -115,8 +115,7 @@ async function runLayout(page, task, runtime, poll, _evaluate, surface, receipt,
         effect = false;
         throw Error(opened.refused);
       }
-      const point = await read('menu', before);
-      if (!point) throw Error('The owned layout menu item is unavailable');
+      const point = await poll(page, task.deadline, () => read('menu', before), {label:'the owned layout menu item'});
       await page.mouse.click(point.x, point.y);
     }
     let last = null;
@@ -250,7 +249,9 @@ function layoutSurface(rt, {task, step, before, menuActions, movedTo, allowDismi
       return true;
     }
 
-    rt.need(menu && overlays.menus.length === 1 && overlays.menus[0] === menu && selected(),
+    rt.need(selected(), 'The original layout menu and selection are unavailable');
+    if (!overlays.menus.length) return null;
+    rt.need(overlays.menus.length === 1 && overlays.menus[0] === menu,
       'The original layout menu and selection are unavailable');
     const item = rt.one(rt.all('[data-tid]', menu).filter(el => {
       const tid = el.getAttribute('data-tid');

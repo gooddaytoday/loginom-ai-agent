@@ -34,8 +34,9 @@ async function runLinkLabel(page, task, runtime, poll, _evaluate, surface, recei
     };
     clicked = true;
     await page.mouse.click(before.point.x, before.point.y);
-    const selected = await withSameGraph('selected');
-    if (!selected || selected.label !== before.label) throw Error('The exact connection was not selected');
+    const selected = await poll(page, Math.min(task.deadline, Date.now() + 2000),
+      () => withSameGraph('selected'), {label:'selected connection'});
+    if (selected.label !== before.label) throw Error('The exact connection was not selected');
     await page.keyboard.press('F2');
     const opened = await poll(page, task.deadline, () => withSameGraph('editing'), {label:'owned link label editor'});
     if (action === 'apply') {
@@ -79,8 +80,10 @@ function linkLabelSurface(rt, {task, step}, surface, inventory) {
     'The original connection or its unlocked endpoints are unavailable');
   const stamp = JSON.stringify(inventory(rt, diagram, null));
   const cells = graph.getSelectionCells();
-  if (step !== 'start') rt.need(cells.length === 1 && cells[0] === cell && graph.getSelectionCell() === cell,
-    'The selected link changed');
+  if (step !== 'start' && !(cells.length === 1 && cells[0] === cell && graph.getSelectionCell() === cell)) {
+    if (step === 'selected') return null;
+    rt.need(false, 'The selected link changed');
+  }
   if (editing) {
     const editor = document.activeElement;
     if (!graph.isEditing()) return null;

@@ -79,12 +79,33 @@ function setupSurface(rt, {task, step}, surface, inventory) {
   if (!rendered) return null;
   rt.need(root === rendered, 'The rendered wizard does not belong to the active card');
 
+  const isDisabledDeleteHeaderMask = mask => {
+    const parent = mask.parentElement;
+    const parentTid = parent?.getAttribute('data-tid');
+    if (!parentTid?.startsWith(tid + ';') || !/;col(?:Target)?Delete$/.test(parentTid) || !root.contains(parent))
+      return false;
+    const column = rt.native(parent);
+    const classes = mask.getAttribute('class')?.trim().split(/\s+/) ?? [];
+    return column?.disabled === true && parent._extData?.maskEl?.dom === mask &&
+      mask.classList.contains('x-mask') && classes.every(cls => cls === 'x-mask' || cls === 'x-border-box') &&
+      !rt.text(mask) && !globalThis.Ext?.getCmp?.(mask.id) && !mask.matches('[role="dialog"],.x-message-box') &&
+      !rt.all('.x-mask-msg,.bg-mask-message,[role="dialog"],.x-message-box', mask).length;
+  };
+  const hasForeignOverlay = overlays => overlays.foreignDialogs.length > 0 || overlays.menus.length > 0 ||
+    overlays.blockingMasks.some(mask => !isDisabledDeleteHeaderMask(mask));
+  const overlays = rt.classifyOverlays({prep, ownedWizard:root});
   if (step === 'closed_or_confirm') {
-    const prompt = rt.findCloseConfirmDialog({prep, ownedWizard:root});
-    const confirm = prompt && rt.hitPoint(prompt.yesButton);
+    if (overlays.dialogs.length !== 1) return null;
+    const [dialog] = overlays.dialogs;
+    const message = rt.inside(dialog, 'msgbox;cnt;cnt') ?? rt.inside(dialog, 'msgbox;cnt;cnt;cmp');
+    const yesButton = rt.inside(dialog, 'msgbox;tlb;yes');
+    if (rt.text(yesButton) !== 'Да' ||
+      !rt.text(message ?? dialog).includes('Вы действительно хотите закрыть мастер настройки?') ||
+      hasForeignOverlay(rt.classifyOverlays({prep, ownedWizard:root, expectedModal:dialog}))) return null;
+    const confirm = rt.hitPoint(yesButton);
     return confirm ? {confirm} : null;
   }
-  if (rt.classifyOverlays({prep, ownedWizard:root}).hasBlockingOverlay) return null;
+  if (hasForeignOverlay(overlays)) return null;
   const button = rt.inside(root, tid + ';btnClose');
   return rt.native(button) ? rt.hitPoint(button) : null;
 }

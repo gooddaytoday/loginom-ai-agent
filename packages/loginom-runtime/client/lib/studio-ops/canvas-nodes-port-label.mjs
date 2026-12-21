@@ -97,21 +97,22 @@ function inspectPort(rt, {task, phase}, surface, inventory) {
   const matches = (saved, native) => owned(native) && saved.graph === graph && saved.node === node &&
     saved.cell === native.FCell && saved.guid === native.FGuid && saved.data === native.data &&
     saved.nodeTid === tid && saved.type === native.FType && saved.subtype === native.FSubType;
+  // Studio can retain the tagged SVG element after replacing the native drawing.
   if (recorded) {
-    rt.need(matches(identities.get(recorded), recorded) && (!drawing || bound === recorded),
+    rt.need(matches(identities.get(recorded), recorded) && (!bound || bound === recorded),
       'The prepared port identity changed');
   }
   if (original) {
-    rt.need(matches(original, original.port) && (!drawing || bound === original.port) &&
+    rt.need(matches(original, original.port) && (!bound || bound === original.port) &&
       (!recorded || recorded === original.port), 'The original port binding changed');
   }
   bound = original?.port ?? recorded ?? bound;
   rt.need(bound?.data && bound.FGuid && typeof bound.FDisplayName === 'string', 'The port label is unavailable');
   const current = shape(bound.FCell);
   rt.need(rt.visible(current) && canvas.contains(current) &&
-    (drawing ? drawing === current : current.getAttribute('data-tid') === null),
+    (drawing === current || current.getAttribute('data-tid') === null),
     'The exact port drawing is unavailable');
-  if (editing || !drawing) {
+  if (editing || drawing !== current) {
     rt.need(peers.filter(port => port.FCell === bound.FCell || port.FGuid === bound.FGuid ||
       shape(port.FCell) === current).length === 1, 'The port drawing is ambiguous');
     const box = canvas.getBoundingClientRect();

@@ -37,6 +37,9 @@ async function runViewport(page, task, runtime, poll, _evaluate, surface, receip
       const zoom = action === 'zoom_in' || action === 'zoom_out';
       const target = action === 'show_outline';
       if (zoom || target !== state.outline_visible) {
+        if (state.slider !== null && (action === 'zoom_in' && state.slider >= state.max ||
+          action === 'zoom_out' && state.slider <= state.min))
+          throw Error('The outline zoom slider is already at its limit');
         if (!state.point) throw Error('The requested visible outline control is unavailable');
         effect = true;
         await page.mouse.click(state.point.x, state.point.y);
@@ -45,14 +48,16 @@ async function runViewport(page, task, runtime, poll, _evaluate, surface, receip
           if (!after) return null;
           if (!zoom) return after.outline_visible === target ? after : null;
           if (after.slider === null) return null;
+          // The first step from the minimum can resynchronize the graph to a smaller scale.
           const changed = action === 'zoom_in'
-            ? after.slider > prepared.slider && after.scale > prepared.scale
+            ? after.slider > prepared.slider && (prepared.slider === prepared.min
+              ? after.scale !== prepared.scale : after.scale > prepared.scale)
             : after.slider < prepared.slider && after.scale < prepared.scale;
           return changed ? after : null;
         }, {label:'requested outline or zoom state'});
       }
     }
-    const {point, atDestination, panVerified, ...output} = state;
+    const {point, min, max, atDestination, panVerified, ...output} = state;
     return finish('SUCCEEDED', {effectPossible:effect, output:{document_id, workflow_id, ...output}});
   } catch (error) {
     return finish(effect ? 'AMBIGUOUS' : 'NOT_APPLIED', {
@@ -73,7 +78,10 @@ function viewportSurface(rt, {task, panFrom}, surface) {
   const sliderElement = outline && rt.one(rt.all('[data-tid]', outline).filter(
     el => el.getAttribute('data-tid').endsWith(';tlb;slider'),
   ), 'outline slider');
-  const slider = rt.native(sliderElement)?.getValue?.() ?? null;
+  const sliderCmp = rt.native(sliderElement);
+  const slider = sliderCmp?.getValue?.() ?? null;
+  const min = Number.isInteger(sliderCmp?.minValue) ? sliderCmp.minValue : 0;
+  const max = Number.isInteger(sliderCmp?.maxValue) ? sliderCmp.maxValue : 100;
   rt.need(slider === null || Number.isInteger(slider) && slider >= 0 && slider <= 100,
     'The outline slider value is unavailable');
   const scale = graph.view?.scale;
@@ -104,6 +112,6 @@ function viewportSurface(rt, {task, panFrom}, surface) {
   }
   return {
     outline_visible:Boolean(outline), slider, scale, scroll_x:canvas.scrollLeft, scroll_y:canvas.scrollTop,
-    atDestination, panVerified, point:button,
+    min, max, atDestination, panVerified, point:button,
   };
 }

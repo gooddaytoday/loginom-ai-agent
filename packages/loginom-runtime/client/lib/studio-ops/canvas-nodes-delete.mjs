@@ -76,8 +76,9 @@ function deleteSurface(rt, {task, step}, surface, inventory, commandState) {
     if (dialogs.length === 0) return null;
     dialog = rt.one(dialogs, 'group deletion confirmation');
     const title = rt.native(dialog)?.getTitle?.();
-    const message = rt.inside(dialog, 'msgbox;cnt;cnt') ?? rt.inside(dialog, 'msgbox;cnt;cnt;cmp');
-    rt.need(title === 'Loginom 7.4.2' && rt.text(message) === 'Удалить выделенные объекты? • Узлы: ' + node_ids.length,
+    const message = rt.inside(dialog, 'msgbox;cnt;cnt;cmp') ?? rt.inside(dialog, 'msgbox;cnt;cnt');
+    const count = /^Удалить выделенные объекты\?\s*•\s*Узлы:\s*(\d+)$/.exec(rt.text(message))?.[1];
+    rt.need(title === 'Loginom 7.4.2' && count === String(node_ids.length),
       'The dialog does not confirm exactly the requested group of nodes');
     const button = action === 'delete'
       ? rt.control(dialog, 'msgbox;tlb;yes', 'Удалить')

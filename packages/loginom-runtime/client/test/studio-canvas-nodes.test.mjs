@@ -40,9 +40,14 @@ function fixture(options) {
     clicks.push(hit.getAttribute('data-tid'));
     handlers.get(hit)?.(options);
   }};
+  let elapsed = 0;
+  class BrowserDate extends Date {
+    static now() { return Date.now() + elapsed; }
+  }
+  const expireBrowserDeadline = async () => { elapsed += 16_000; };
   const runtime = createActionRuntime({
     pinned:{actions:new Map(), selectors:new Map()}, ...workspaceContext,
-    execute:async code => structuredClone(await runInNewContext(code)(page)),
+    execute:async code => structuredClone(await runInNewContext(code, {Date:BrowserDate})(page)),
   });
   const run = (tool, params, operation_id = 'canvas-' + params.action) => {
     const op = findStudioOp('dock_canvas_nodes_' + tool);
@@ -51,7 +56,7 @@ function fixture(options) {
       document_id:studio.prep.id, workflow_id:workflowRef.workflow_id, operation_id, ...params,
     });
   };
-  return {...studio, run, base, form, canvas, graph, list, table, clicks, control, handlers};
+  return {...studio, run, base, form, canvas, graph, list, table, clicks, control, handlers, expireBrowserDeadline};
 }
 
 test('SCNC-04/05 switches the prepared graph to the visible table and verifies the pressed view', async () => {
@@ -142,29 +147,50 @@ test('SCNC-37 reports uncertainty when alignment changes a native link and does 
   assert.deepEqual(clicks, ['mniVerticalAlignLeft']);
 });
 
-test('SCNC-38 moves the requested node behind its neighbors without moving coordinates', async () => {
-  const {run, graph, nodes, canvas, document, components, addElement, control, handlers, base} = graphFixture();
-  const drawings = new Map(nodes.map(node => [node.FCell, addElement(canvas, 'g')]));
-  graph.view = {getState:cell => ({shape:{node:drawings.get(cell)}})};
-  const button = control('btnOrderNodes', {disabled:false});
-  const menu = addElement(document.body, 'div', {className:'x-menu'});
-  menu.rect = {x:700, y:200, width:140, height:160};
-  menu.style.display = 'none';
-  const back = addElement(menu, 'div', {tid:base + ';btnOrderNodesBack', ext:{disabled:false}});
-  back.rect = {x:700, y:210, width:140, height:20};
-  const cmp = components.get(button.id);
-  cmp.getMenu = () => ({el:{dom:menu}});
-  cmp.showMenu = () => { menu.style.display = ''; };
-  handlers.set(back, () => {
-    canvas.appendChild(drawings.get(nodes[0].FCell));
-    canvas.appendChild(drawings.get(nodes[2].FCell));
+for (const mode of ['immediate', 'delayed', 'foreign menu', 'foreign mask', 'selection changed']) {
+  test('SCNC-38 reorders the requested node without moving coordinates: ' + mode, async () => {
+    const {run, graph, nodes, canvas, document, components, addElement, control, handlers, base, page, clicks, controller} = graphFixture();
+    const drawings = new Map(nodes.map(node => [node.FCell, addElement(canvas, 'g')]));
+    graph.view = {getState:cell => ({shape:{node:drawings.get(cell)}})};
+    const button = control('btnOrderNodes', {disabled:false});
+    const menu = addElement(document.body, 'div', {className:'x-menu'});
+    menu.rect = {x:700, y:200, width:140, height:160};
     menu.style.display = 'none';
+    const behind = mode === 'immediate';
+    const action = behind ? 'send_back' : 'bring_front';
+    const tid = base + (behind ? ';btnOrderNodesBack' : ';btnOrderNodesFront');
+    const item = addElement(menu, 'div', {tid, ext:{disabled:false}});
+    item.rect = {x:700, y:210, width:140, height:20};
+    const cmp = components.get(button.id);
+    cmp.getMenu = () => ({el:{dom:menu}});
+    cmp.showMenu = () => { if (behind) menu.style.display = ''; };
+    let waited = false;
+    page.waitForTimeout = async () => {
+      if (behind || waited) return;
+      waited = true;
+      if (mode === 'foreign menu') addElement(document.body, 'div', {className:'x-menu'});
+      else if (mode === 'foreign mask') addElement(document.body, 'div', {className:'x-mask'});
+      else if (mode === 'selection changed') controller.FController.FDiagram.SelectItems([nodes[0]]);
+      else menu.style.display = '';
+    };
+    handlers.set(item, () => {
+      if (behind) canvas.appendChild(drawings.get(nodes[0].FCell));
+      canvas.appendChild(drawings.get(nodes[behind ? 2 : 1].FCell));
+      menu.style.display = 'none';
+    });
+    const result = await run('layout', {action, node_ids:['b']});
+    if (mode !== 'immediate' && mode !== 'delayed') {
+      assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+      assert.equal(waited, true);
+      assert.deepEqual(clicks, []);
+      return;
+    }
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.deepEqual(clicks, [tid]);
+    assert.deepEqual(result.output.draw_order, behind ? ['b', 'a', 'c'] : ['a', 'c', 'b']);
+    assert.deepEqual(result.output.positions, [{node_id:'b', x:136, y:160}]);
   });
-  const result = await run('layout', {action:'send_back', node_ids:['b']});
-  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
-  assert.deepEqual(result.output.draw_order, ['b', 'a', 'c']);
-  assert.deepEqual(result.output.positions, [{node_id:'b', x:136, y:160}]);
-});
+}
 
 test('SCNC-11/12 replaces graph selection and returns command availability from the new selection', async () => {
   const {run, a, graph, control, components, controller} = graphFixture({readOnly:true});
@@ -387,6 +413,44 @@ test('SCNC-07 changes the scale by one native outline step and reads back both s
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
   assert.equal(result.output.scale, 1);
   assert.equal(result.output.slider, 50);
+});
+
+test('SCNC-07 respects outline limits and verifies the initial zoom synchronization', async t => {
+  const cases = [
+    {action:'zoom_out', slider:0, scale:1, status:'NOT_APPLIED'},
+    {action:'zoom_in', slider:100, scale:1, status:'NOT_APPLIED'},
+    {action:'zoom_out', slider:10, scale:1, minValue:10, status:'NOT_APPLIED'},
+    {action:'zoom_in', slider:90, scale:1, maxValue:90, status:'NOT_APPLIED'},
+    {action:'zoom_in', slider:0, scale:1, after:[5, 0.4241], status:'SUCCEEDED'},
+    {action:'zoom_in', slider:5, scale:0.4241, after:[10, 0.4665], status:'SUCCEEDED'},
+    {action:'zoom_in', slider:5, scale:0.4241, after:[10, 0.4241], status:'AMBIGUOUS'},
+    {action:'zoom_out', slider:10, scale:0.4665, after:[5, 0.4241], status:'SUCCEEDED'},
+  ];
+  for (const {action, slider, scale, minValue, maxValue, after, status} of cases) {
+    await t.test([action, slider, scale, after?.[1]].join(' '), async () => {
+      const {run, graph, base, form, addElement, handlers, clicks, page, expireBrowserDeadline} = graphFixture();
+      const owner = addElement(form, 'div', {tid:base + ';cntDiagram'});
+      const outline = addElement(owner, 'div', {className:'bg-workflow-outline-toolbar'});
+      let value = slider;
+      graph.view = {scale};
+      addElement(outline, 'div', {tid:'cnt;tlb;slider', ext:{getValue:() => value, minValue, maxValue}});
+      const up = action === 'zoom_in';
+      const tid = up ? 'cnt;tlb;b-1' : 'cnt;tlb;b';
+      const button = addElement(outline, 'div', {
+        tid, ext:{disabled:false}, attrs:{'data-qtip':up ? 'Увеличить масштаб' : 'Уменьшить масштаб'},
+      });
+      button.rect = {x:700, y:210, width:140, height:20};
+      handlers.set(button, () => {
+        if (after) [value, graph.view.scale] = after;
+      });
+      page.waitForTimeout = expireBrowserDeadline;
+      const result = await run('viewport', {action});
+      assert.equal(result.status, status, JSON.stringify(result));
+      assert.equal(result.effect_possible, Boolean(after));
+      assert.deepEqual(clicks, after ? [tid] : []);
+      if (status === 'SUCCEEDED') assert.deepEqual([result.output.slider, result.output.scale], after);
+    });
+  }
 });
 
 test('SCNC-27 filters the standard component palette and can restore visible rows', async () => {
@@ -668,43 +732,70 @@ test('SCNC-42/44 verifies automatic title on the same node after its rendered TI
   assert.equal(result.output.node_id, 'a');
 });
 
-test('SCNC-09/10/15 opens and cancels the exact node wizard and verifies the returned graph', async () => {
-  const {run, a, graph, base, page, clicks, addWizard, addElement, document, workflow, controller, globals,
-    control, handlers, showCloseConfirm} = graphFixture();
-  const original = controller.FController;
-  const setup = control('btnSetup', {disabled:false});
-  a.data = {Guid:a.FGuid};
-  original.FDiagram.SelectItems([a], []);
-  graph.view = {scale:1, translate:{x:0, y:0}};
-  const wizard = addWizard(base.replace(';ModelForm', ';WizrdMCF'));
-  wizard.style.display = 'none';
-  const close = addElement(wizard, 'button', {tid:wizard.getAttribute('data-tid') + ';btnClose', ext:{disabled:false}});
-  close.rect = {x:700, y:210, width:140, height:20};
-  const tree = {ParentNode:workflow, FGuid:a.FGuid, FModelNode:a.data};
-  const nativeWizard = Object.assign(new globals.bg.app.WizardTreeNode(), {ParentNode:tree});
-  handlers.set(setup, () => {
-    wizard.style.display = '';
-    controller.Node.data.node = nativeWizard;
-    controller.FController = {FModelNode:a.data, FView:{el:{dom:wizard}}};
-  });
-  handlers.set(close, () => {
-    const {mask, dialog, yesButton} = showCloseConfirm(wizard);
-    yesButton.rect = {x:700, y:240, width:140, height:20};
-    handlers.set(yesButton, () => {
-      mask.remove();
-      dialog.remove();
+for (const mode of [
+  'plain', 'disabled header without confirmation', 'disabled header with confirmation',
+  'foreign mask', 'enabled header', 'loading message',
+]) {
+  test('SCNC-09/10/15 opens and cancels the exact node wizard and verifies the returned graph: ' + mode, async () => {
+    const {run, a, graph, base, page, clicks, addWizard, addElement, document, workflow, controller, globals,
+      control, handlers, showCloseConfirm, expireBrowserDeadline} = graphFixture();
+    const original = controller.FController;
+    const setup = control('btnSetup', {disabled:false});
+    a.data = {Guid:a.FGuid};
+    original.FDiagram.SelectItems([a], []);
+    graph.view = {scale:1, translate:{x:0, y:0}};
+    page.waitForTimeout = expireBrowserDeadline;
+    const wizard = addWizard(base.replace(';ModelForm', ';WizrdMCF'));
+    wizard.style.display = 'none';
+    const close = addElement(wizard, 'button', {tid:wizard.getAttribute('data-tid') + ';btnClose', ext:{disabled:false}});
+    close.rect = {x:700, y:210, width:140, height:20};
+    const tree = {ParentNode:workflow, FGuid:a.FGuid, FModelNode:a.data};
+    const nativeWizard = Object.assign(new globals.bg.app.WizardTreeNode(), {ParentNode:tree});
+    handlers.set(setup, () => {
+      wizard.style.display = '';
+      if (mode !== 'plain') {
+        const header = addElement(wizard, 'div', {
+          tid:wizard.getAttribute('data-tid') + ';TuneDataSourceInputPortWizard;colTargetDelete',
+          ext:{disabled:mode !== 'enabled header'},
+        });
+        const mask = addElement(mode === 'foreign mask' ? wizard : header, 'div', {className:'x-mask x-border-box'});
+        header._extData = {maskEl:{dom:mask}};
+        if (mode === 'loading message') addElement(mask, 'div', {className:'x-mask-msg', text:'Загрузка'});
+      }
+      controller.Node.data.node = nativeWizard;
+      controller.FController = {FModelNode:a.data, FView:{el:{dom:wizard}}};
+    });
+    const returnToGraph = () => {
       wizard.remove();
       controller.Node.data.node = workflow;
       controller.FController = original;
+    };
+    handlers.set(close, () => {
+      if (mode === 'disabled header without confirmation') return returnToGraph();
+      const {mask, dialog, yesButton} = showCloseConfirm(wizard);
+      yesButton.rect = {x:700, y:240, width:140, height:20};
+      handlers.set(yesButton, () => {
+        mask.remove();
+        dialog.remove();
+        returnToGraph();
+      });
     });
+    assert.ok(page.mouse && document.body.contains(wizard));
+    const result = await run('setup', {action:'inspect_cancel', node_id:'a'});
+    if (['foreign mask', 'enabled header', 'loading message'].includes(mode)) {
+      assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+      assert.deepEqual(clicks, [base + ';btnSetup']);
+      return;
+    }
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(result.output.cancelled, true);
+    assert.equal(result.output.package_saved, false);
+    assert.deepEqual(clicks, [
+      base + ';btnSetup', close.getAttribute('data-tid'),
+      ...(mode === 'disabled header without confirmation' ? [] : ['msgbox;tlb;yes']),
+    ]);
   });
-  assert.ok(page.mouse && document.body.contains(wizard));
-  const result = await run('setup', {action:'inspect_cancel', node_id:'a'});
-  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
-  assert.equal(result.output.cancelled, true);
-  assert.equal(result.output.package_saved, false);
-  assert.deepEqual(clicks, [base + ';btnSetup', close.getAttribute('data-tid'), 'msgbox;tlb;yes']);
-});
+}
 
 test('SCNC-43/51 cancels inline title input without writing it to the node', async () => {
   const {run, a, graph, canvas, document, addElement, page} = graphFixture();
@@ -815,11 +906,13 @@ test('SCNC-22/24 waits for the selected node to own the inspector and returns it
   ]);
 });
 
-for (const [action, source] of [
+for (const [action, source, unexpectedMessage] of [
+  ['delete', 'toolbar', 'Узлы: 3'], ['delete', 'toolbar', 'Узлы: 2 • Связи: 1'],
   ['cancel', 'toolbar'], ['delete', 'toolbar'], ['cancel', 'keyboard'], ['cancel', 'foreign focus'],
   ['cancel', 'disabled keyboard command'], ['cancel', 'selection changed before Delete'],
 ]) {
-  test('SCNC-69/70 handles the exact group confirmation for ' + action + ' via ' + source, async () => {
+  test('SCNC-69/70 handles the exact group confirmation for ' + action + ' via ' + source +
+    (unexpectedMessage ? ' with ' + unexpectedMessage : ''), async () => {
     const {run, a, b, controller, graph, control, document, addElement, handlers, clicks, base, links, canvas, form, page} = graphFixture();
     const c = controller.FController.FDiagram.FNodes.FCollection[2];
     controller.FController.FDiagram.SelectItems([a, c]);
@@ -845,7 +938,10 @@ for (const [action, source] of [
     }
     const dialog = addElement(document.body, 'div', {className:'x-message-box', ext:{getTitle:() => 'Loginom 7.4.2'}});
     dialog.style.display = 'none';
-    addElement(dialog, 'div', {tid:'msgbox;cnt;cnt', text:'Удалить выделенные объекты?\n• Узлы: 2'});
+    const text = 'Удалить выделенные объекты?• ' + (unexpectedMessage ?? 'Узлы: 2');
+    const content = addElement(dialog, 'div', {tid:'msgbox;cnt;cnt', text:text + '0%0%'});
+    addElement(content, 'div', {tid:'msgbox;cnt;cnt;cmp', text});
+    addElement(content, 'div', {text:'0%0%'}).style.display = 'none';
     const yes = addElement(dialog, 'button', {tid:'msgbox;tlb;yes', ext:{}, text:'Удалить'});
     const no = addElement(dialog, 'button', {tid:'msgbox;tlb;no', ext:{}, text:'Нет'});
     yes.rect = {x:700, y:200, width:50, height:20};
@@ -861,6 +957,12 @@ for (const [action, source] of [
     });
     handlers.set(no, () => dialog.remove());
     const result = await run('delete_selection', {action, node_ids:['a', 'c']});
+    if (unexpectedMessage) {
+      assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+      assert.deepEqual(clicks, [base + ';btnRemoveSelected']);
+      assert.deepEqual(graph.getSelectionCells(), [a.FCell, c.FCell]);
+      return;
+    }
     if (source !== 'toolbar' && source !== 'keyboard') {
       assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
       assert.equal(result.effect_possible, false);
@@ -882,9 +984,9 @@ for (const [action, source] of [
   });
 }
 
-for (const action of ['cancel', 'apply']) {
-  test('SCNC-53 edits the exact SVG link without touching either endpoint: ' + action, async () => {
-    const {run, graph, links, canvas, document, addElement, page, base} = graphFixture();
+for (const [action, delay] of [['cancel', 1], ['apply', 2], ['cancel', Infinity]]) {
+  test('SCNC-53 waits for exact SVG link selection: ' + action + ' after ' + delay + ' polls', async () => {
+    const {run, graph, links, canvas, document, addElement, page, base, expireBrowserDeadline} = graphFixture();
     const link = links[0];
     const source = link.FSourcePort.FCell = {};
     const target = link.FTargetPort.FCell = {};
@@ -910,7 +1012,11 @@ for (const action of ['cancel', 'apply']) {
     graph.getSelectionCell = () => selected[0];
     page.mouse.click = async (x, y) => {
       assert.equal(document.elementFromPoint(x, y), path);
-      selected = [cell];
+    };
+    let waits = 0;
+    page.waitForTimeout = async () => {
+      if (++waits === delay) selected = [cell];
+      if (!Number.isFinite(delay)) await expireBrowserDeadline();
     };
     let editor;
     graph.cellEditor = {};
@@ -931,7 +1037,14 @@ for (const action of ['cancel', 'apply']) {
     }};
     const value = action === 'apply' ? {text:''} : {};
     const result = await run('link_label', {action, link_tid, ...value});
+    if (!Number.isFinite(delay)) {
+      assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+      assert.match(result.error.message, /Timed out waiting for selected connection/);
+      assert.equal(editor, undefined);
+      return;
+    }
     assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(waits, delay);
     assert.equal(result.output.editor_value, action === 'apply' ? 'Existing label' : 'DataSource');
     assert.equal(result.output.label, '');
     assert.equal(result.output.links_preserved, true);
@@ -979,7 +1092,7 @@ test('SCNC-55 reads exact connected port labels and preserves a whitespace-only 
 
 
 test('SCNC-54/55 inspects a redrawn port only through its exact prepared identity', async t => {
-  for (const mode of ['redrawn', 'different TID', 'claimed TID', 'different cell', 'different data', 'other preparation']) {
+  for (const mode of ['redrawn', 'stale drawing', 'stale drawing with foreign hit', 'different TID', 'claimed TID', 'different cell', 'different data', 'other preparation']) {
     await t.test(mode, async () => {
       const {run, a, graph, links, canvas, addElement, base, prep, prepReceipt, clicks} = graphFixture();
       const nodeTid = base + ';Graph;a';
@@ -997,12 +1110,12 @@ test('SCNC-54/55 inspects a redrawn port only through its exact prepared identit
       } else {
         prepReceipt.nodeTargetPortIdentities = identities;
       }
-      original.remove();
+      if (mode === 'redrawn') original.remove();
       canvas.rect = {x:300, y:100, width:800, height:600};
       const redrawn = addElement(canvas, 'g', {tid:mode === 'different TID' ? nodeTid + ';Output_Data-1' : null});
       redrawn.rect = {x:700, y:210, width:30, height:20};
-      graph.getCellAt = (x, y) => x === 415 && y === 120 ? port.FCell : null;
-      const claimed = mode === 'claimed TID' ? addElement(canvas, 'g', {tid}) : null;
+      graph.getCellAt = (x, y) => x === 415 && y === 120 && mode !== 'stale drawing with foreign hit' ? port.FCell : null;
+      const claimed = mode === 'claimed TID' ? original : null;
       const impostor = {...port, FGuid:'other', FCell:{parent:a.FCell}};
       if (claimed) a.FPorts[0].FCollection.push(impostor);
       if (mode === 'different cell') port.FCell = {parent:a.FCell};
@@ -1011,8 +1124,9 @@ test('SCNC-54/55 inspects a redrawn port only through its exact prepared identit
       const shapes = new Map([[a.FCell, owner], [port.FCell, redrawn], [impostor.FCell, claimed]]);
       graph.view = {getState:cell => ({shape:{node:shapes.get(cell)}})};
       const result = await run('port_label', {action:'inspect', node_id:'a', port:'Output_Data-0'});
-      assert.equal(result.status, mode === 'redrawn' ? 'SUCCEEDED' : 'NOT_APPLIED', JSON.stringify(result));
-      if (mode === 'redrawn') {
+      const expected = mode === 'redrawn' || mode === 'stale drawing';
+      assert.equal(result.status, expected ? 'SUCCEEDED' : 'NOT_APPLIED', JSON.stringify(result));
+      if (expected) {
         assert.equal(result.output.port_id, port.FGuid);
         assert.equal(result.output.label, 'Продажи');
       }
@@ -1239,7 +1353,7 @@ test('SCNC-21 expands the exact property branch and reads the new visible rows',
 });
 
 
-for (const mode of ['tagged', 'previously redrawn', 'redrawn during cancel', 'unbound', 'foreign hit', 'duplicate cell']) {
+for (const mode of ['tagged', 'previously redrawn', 'stale drawing', 'redrawn during cancel', 'stale during cancel', 'unbound', 'foreign hit', 'duplicate cell']) {
   test('SCNC-54 cancels only the exact port label dialog for a ' + mode + ' port', async () => {
     const {run, a, b, graph, canvas, document, addElement, page, handlers, base, links, prepReceipt, clicks} = graphFixture();
     const native = links[0].FSourcePort;
@@ -1249,7 +1363,7 @@ for (const mode of ['tagged', 'previously redrawn', 'redrawn during cancel', 'un
     const tid = base + ';Graph;a';
     const owner = addElement(canvas, 'g', {tid});
     const portTid = tid + ';Output_Data-0';
-    if (mode === 'previously redrawn' || mode === 'foreign hit' || mode === 'duplicate cell') {
+    if (['previously redrawn', 'stale drawing', 'foreign hit', 'duplicate cell'].includes(mode)) {
       prepReceipt.nodeTargetPortIdentities = new WeakMap([[native, {
         graph, node:a, cell:native.FCell, guid:native.FGuid, data:native.data, nodeTid:tid, type:1, subtype:1, tid:portTid,
       }]]);
@@ -1258,7 +1372,9 @@ for (const mode of ['tagged', 'previously redrawn', 'redrawn during cancel', 'un
     canvas.rect = {x:324, y:100, width:1110, height:794};
     const rect = {x:700, y:210, width:30, height:20};
     owner.rect = {x:650, y:200, width:50, height:60};
-    let port = addElement(canvas, 'image', {tid:mode === 'tagged' || mode === 'redrawn during cancel' ? portTid : null});
+    if (mode === 'stale drawing') addElement(canvas, 'g', {tid:portTid});
+    const tagged = ['tagged', 'redrawn during cancel', 'stale during cancel'].includes(mode);
+    let port = addElement(canvas, 'g', {tid:tagged ? portTid : null});
     port.rect = rect;
     graph.view = {getState:cell => ({shape:{node:cell === a.FCell ? owner : port}})};
     graph.getCellAt = (x, y) => x === 391 && y === 120 && mode !== 'foreign hit' ? native.FCell : b.FCell;
@@ -1268,9 +1384,9 @@ for (const mode of ['tagged', 'previously redrawn', 'redrawn during cancel', 'un
     page.keyboard = {press:async key => {
       assert.equal(key, 'F2');
       keys += 1;
-      if (mode === 'redrawn during cancel') {
-        port.remove();
-        port = addElement(canvas, 'image');
+      if (mode === 'redrawn during cancel' || mode === 'stale during cancel') {
+        if (mode === 'redrawn during cancel') port.remove();
+        port = addElement(canvas, 'g');
         port.rect = rect;
       }
       const dialog = addElement(document.body, 'div', {className:'x-message-box',
@@ -1292,7 +1408,7 @@ for (const mode of ['tagged', 'previously redrawn', 'redrawn during cancel', 'un
     }
     assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
     assert.equal(keys, 1);
-    assert.deepEqual(clicks, [mode === 'previously redrawn' ? null : portTid, 'msgbox;tlb;cancel']);
+    assert.deepEqual(clicks, [tagged ? portTid : null, 'msgbox;tlb;cancel']);
     assert.equal(result.output.label, 'Выход');
     assert.equal(result.output.editor_value, 'Выход');
   });
@@ -1302,9 +1418,14 @@ test('SCNC-29 reads the exact component menu again after changing a favorite', a
   const {run, base, form, document, addElement, handlers, components, page, clicks} = graphFixture();
   const palette = base + ';colVendors_Компоненты>';
   const branch = palette + 'Быстрый_доступ';
-  const header = addElement(form, 'div', {attrs:{'aria-expanded':'false'}});
-  addElement(header, 'div', {tid:branch + ';TreeExpander'});
+  const header = addElement(form, 'tr', {className:'x-grid-row x-grid-tree-node-expanded'});
+  const expander = addElement(header, 'div', {tid:branch + ';TreeExpander'});
+  expander.rect = {x:700, y:210, width:25, height:20};
   addElement(header, 'div', {tid:branch + ';TreeText'});
+  handlers.set(expander, () => {
+    header.className = header.classList.contains('x-grid-tree-node-expanded')
+      ? 'x-grid-row' : 'x-grid-row x-grid-tree-node-expanded';
+  });
   const tid = palette + 'Трансформация>Сортировка;TreeText';
   const row = addElement(form, 'div', {tid});
   row.rect = {x:700, y:180, width:80, height:20};
@@ -1327,9 +1448,38 @@ test('SCNC-29 reads the exact component menu again after changing a favorite', a
     assert.equal(key, 'Escape');
     menu.style.display = 'none';
   }};
-  const result = await run('quick_access', {action:'add_favorite', component_path:'Трансформация>Сортировка'});
+  for (const [action, expanded] of [['inspect', true], ['collapse', false], ['expand', true]]) {
+    const state = await run('quick_access', {action});
+    assert.equal(state.status, 'SUCCEEDED', JSON.stringify(state));
+    assert.equal(state.output.expanded, expanded);
+    assert.deepEqual(state.output.components, []);
+  }
+  const component_path = 'Трансформация>Сортировка';
+  const commands = await run('quick_access', {action:'component_commands', component_path});
+  assert.equal(commands.status, 'SUCCEEDED', JSON.stringify(commands));
+  assert.equal(commands.output.commands.add_favorite, 'available');
+  const result = await run('quick_access', {action:'add_favorite', component_path});
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
   assert.equal(result.output.commands.add_node, 'disabled');
   assert.equal(result.output.commands.remove_favorite, 'available');
-  assert.deepEqual(clicks, [tid, 'mnComponentsContextMenu;mniAddToFavorite', tid]);
+  assert.deepEqual(clicks, [
+    branch + ';TreeExpander', branch + ';TreeExpander', tid, tid, 'mnComponentsContextMenu;mniAddToFavorite', tid,
+  ]);
+});
+
+test('SCNC-26 reads Quick Access expansion from the bound TreeGrid record', async () => {
+  const {run, base, form, addElement} = graphFixture();
+  const branch = base + ';colVendors_Компоненты>Быстрый_доступ';
+  const viewId = 'quick-access-treeview';
+  const table = addElement(form, 'table', {attrs:{'data-boundview':viewId}, ext:{
+    id:viewId,
+    getRecord:el => el === row ? {isExpanded:() => true} : undefined,
+  }});
+  const row = addElement(table, 'tr', {className:'x-grid-row'});
+  addElement(row, 'div', {tid:branch + ';TreeExpander'});
+  addElement(row, 'div', {tid:branch + ';TreeText'});
+  const result = await run('quick_access', {action:'inspect'});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.expanded, true);
+  assert.deepEqual(result.output.components, []);
 });
