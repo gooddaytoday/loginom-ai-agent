@@ -32,8 +32,8 @@ export const variablesScenarioLinkOp = {
       throw Error('Supply a different, observed previous source port for replacement. Connect requires a free input.');
     return prepareStudioScenario(request,context,{extraTask:{types:NODE_TYPES}});
   },
-  browserCode:task=>makeStudioBrowserCode(run,task,inspect,readGraph,samePlacementGraph,makeStudioReceipt,actionKey),
-  verifyCode:task=>makeStudioVerifyCode(run,task,inspect,readGraph,samePlacementGraph,makeStudioReceipt,actionKey),
+  browserCode:task=>makeStudioBrowserCode(run,task,inspect,readGraph,samePlacementGraph,makeStudioReceipt,actionKey,safeLinkReason),
+  verifyCode:task=>makeStudioVerifyCode(run,task,inspect,readGraph,samePlacementGraph,makeStudioReceipt,actionKey,safeLinkReason),
   validateReceipt({parameters:p},outcome) {
     if (outcome.status!=='SUCCEEDED') return;
     const o = outcome.output;
@@ -48,14 +48,66 @@ export const variablesScenarioLinkOp = {
   inspectInstruction:'Inspect the same operation_id and observe the prepared graph before any further changes.',
 };
 
-async function run(page,task,runtime,poll,evaluate,inspect,readGraph,sameGraph,receipt,actionKey) {
+function safeLinkReason(error,stage) {
+  const allowed = [
+    'The link drag deadline elapsed',
+    'The previous rendered link differs from the admitted request',
+    'The original graph proof is unavailable',
+    'A neighboring node, port or edge changed',
+    'The rendered variable link differs from the native result',
+    'The prepared graph changed',
+    'The graph is blocked',
+    'The graph is busy',
+    'The graph inventory is unavailable',
+    'An unbound or ambiguous node',
+    'The port inventory is unavailable',
+    'An unbound or ambiguous port',
+    'An unbound or ambiguous link',
+    'The addressed ports are not variable flow endpoints',
+    'The original link binding was lost',
+    'A neighboring native edge changed',
+    'Cancellation changed the graph',
+    'The old native link still exists',
+    'The removed input still has a source',
+    'The expected replacement was not observed',
+    'The input occupancy or prior source changed',
+    'The original graph changed',
+    'A rendered variable port has a different or unsupported owner',
+    'A port owner is busy',
+    'The requested connection would form a cycle',
+    'The native link inventory is full',
+    'The variable ports are not reachable',
+    'The exact edge is not rendered',
+    'The exact edge is not reachable',
+    'The native variable drag owner changed',
+    'Studio rejected the requested variable ports',
+    'The native drop target is no longer ready',
+    'The selected object is not the addressed link',
+    'The owned remove command is unavailable',
+    'The exact single-link confirmation is unavailable',
+  ];
+  if (['bind','start','validation','toolbar','confirm','verify'].includes(stage))
+    allowed.push(`Timed out waiting for ${stage}`);
+  const message = error?.message;
+  if (typeof message!=='string') return 'unknown';
+  const reason = message.startsWith('page.evaluate: ')
+    ? message.replace(/^page\.evaluate: (?:Error: )?/,'').split('\n    at ',1)[0]
+    : message;
+  return allowed.find(entry=>entry===reason)??'unknown';
+}
+
+async function run(page,task,runtime,poll,evaluate,inspect,readGraph,sameGraph,receipt,actionKey,safeReason) {
   const p = task.parameters;
   const dropping = ['connect','replace'].includes(p.change);
   const cancel = p.change==='cancel_remove';
   const proofKey = Symbol.for('loginom-dock.variables-scenario-link-proof.v1');
   const deadline = task.deadline-500;
+  let stage = 'read_before';
   const view = (phase,position)=>evaluate(page,task,runtime,inspect,{phase,task,position});
-  const wait = phase=>poll(page,deadline,()=>view(phase),{label:phase});
+  const wait = phase=>{
+    stage = phase;
+    return poll(page,deadline,()=>view(phase),{label:phase});
+  };
   const checkDeadline = ()=>{
     if (Date.now()>=deadline) throw Error('The link drag deadline elapsed');
   };
@@ -63,8 +115,10 @@ async function run(page,task,runtime,poll,evaluate,inspect,readGraph,sameGraph,r
     request:{document_id:p.document_id,workflow_ref:task.workflowRef}});
   const targetsPort = (link,binding)=>link.target===binding.targetNode && link.target_port_guid===p.target_port_guid;
   const neighbors = (graph,binding)=>{
-    const {variable_links=[],...rest} = graph;
-    return {...rest,variable_links:variable_links.filter(link=>!targetsPort(link,binding))};
+    const {nodes,variable_links=[],...rest} = graph;
+    return {...rest,
+      nodes:cancel?nodes:nodes.map(node=>node.ref?.node_id===binding.targetNode?{...node,label:''}:node),
+      variable_links:variable_links.filter(link=>!targetsPort(link,binding))};
   };
   let attempted = !!task.verifyOnly, held = false, releaseStarted = false;
   let proof = page[proofKey];
@@ -72,6 +126,7 @@ async function run(page,task,runtime,poll,evaluate,inspect,readGraph,sameGraph,r
     if (!task.verifyOnly) {
       const before = await read();
       const {points,...binding} = await wait('bind');
+      stage = 'before_check';
       const old = (before.variable_links??[]).filter(link=>targetsPort(link,binding));
       if (p.change==='connect' ? old.length!==0 : old.length!==1 || old[0].native_link_guid!==binding.previous ||
         old[0].source!==binding.oldSourceNode ||
@@ -81,15 +136,18 @@ async function run(page,task,runtime,poll,evaluate,inspect,readGraph,sameGraph,r
       page[proofKey] = proof;
       attempted = true;
       if (dropping) {
+        stage = 'start';
         await page.mouse.move(points.from.x,points.from.y);
         await wait('start');
         checkDeadline();
         held = true;
         await page.mouse.down();
         checkDeadline();
+        stage = 'validation';
         await page.mouse.move(points.to.x,points.to.y,{steps:10});
         const validation = await wait('validation');
         checkDeadline();
+        stage = 'drop';
         if (!validation.ready || validation.point.x!==points.to.x || validation.point.y!==points.to.y)
           await page.mouse.move(validation.point.x,validation.point.y);
         await view('drop',validation.point);
@@ -98,13 +156,16 @@ async function run(page,task,runtime,poll,evaluate,inspect,readGraph,sameGraph,r
         await page.mouse.up();
         held = false;
       } else {
+        stage = 'toolbar';
         await page.mouse.click(points.x,points.y);
         await wait('toolbar');
         await wait('confirm');
       }
     }
+    stage = 'verify';
     if (proof?.operation!==task.operationId) throw Error('The original graph proof is unavailable');
     const linkGuid = await wait('verify');
+    stage = 'read_after';
     const after = await read();
     const {binding} = proof;
     if (!sameGraph(neighbors(proof.before,binding),neighbors(after,binding))) throw Error('A neighboring node, port or edge changed');
@@ -118,7 +179,7 @@ async function run(page,task,runtime,poll,evaluate,inspect,readGraph,sameGraph,r
       target_port_guid:p.target_port_guid,change:p.change,link_guid:linkGuid,changed:!cancel,
       ...(p.change==='replace'?{previous_link_guid:binding.previous}:{}),
     }});
-  } catch {
+  } catch (error) {
     if (held) {
       try {
         if (await view('cancel_drag').catch(()=>false)) await page.keyboard.press('Escape').catch(()=>{});
@@ -131,9 +192,10 @@ async function run(page,task,runtime,poll,evaluate,inspect,readGraph,sameGraph,r
         // Keep the operation pending when release or the unchanged graph cannot be proved.
       }
     }
+    const message = attempted?'Inspect the original variable link operation.':'The addressed ports or existing link could not be verified.';
     return receipt(task,{actionKey,status:attempted?'AMBIGUOUS':'NOT_APPLIED',effectPossible:attempted,
       cleanupComplete:!attempted,code:attempted?'VARIABLE_SCENARIO_LINK_UNCONFIRMED':'VARIABLE_SCENARIO_LINK_REFUSED',
-      message:attempted?'Inspect the original variable link operation.':'The addressed ports or existing link could not be verified.'});
+      message:`${message} [stage=${stage} reason=${safeReason(error,stage)}]`});
   }
 }
 
@@ -250,11 +312,22 @@ function inspect(studio,{phase,task,position}) {
   };
   const from = portDrawing(source), to = portDrawing(target);
   portDrawing(oldSource);
-  const point = (el,port)=>{
-    const hit = hitPoint(el);
-    if (!hit) return null;
+  const portCenter = (el,ownedOverlays)=>{
+    if (!ownedOverlays.length) return hitPoint(el);
+    if (!visible(el) || el.disabled || native(el)?.disabled===true ||
+      el.closest?.('.x-item-disabled,.x-btn-disabled,.x-menu-item-disabled,[aria-disabled="true"]')) return null;
+    const rect = el.getBoundingClientRect();
+    const x = rect.x+rect.width/2, y = rect.y+rect.height/2;
+    const stack = typeof document.elementsFromPoint==='function'
+      ? document.elementsFromPoint(x,y) : [document.elementFromPoint(x,y)];
+    const hit = stack.find(el=>el && !ownedOverlays.some(overlay=>overlay.contains(el)));
+    return hit && el.contains(hit)?{x,y}:null;
+  };
+  const point = (el,port,ownedOverlays=[])=>{
+    const center = portCenter(el,ownedOverlays.filter(Boolean));
+    if (!center) return null;
     const box = canvas.getBoundingClientRect();
-    return graph.getCellAt(hit.x-box.x+canvas.scrollLeft,hit.y-box.y+canvas.scrollTop)===port.FCell?hit:null;
+    return graph.getCellAt(center.x-box.x+canvas.scrollLeft,center.y-box.y+canvas.scrollTop)===port.FCell?center:null;
   };
 
   if (phase==='bind') {
@@ -291,7 +364,13 @@ function inspect(studio,{phase,task,position}) {
     return {points,previous:edge?.FGuid,
       sourceNode:source.parent.FGuid,targetNode:target.parent.FGuid,oldSourceNode:oldSource.parent.FGuid};
   }
-  if (phase==='start') return same(point(from,source),original.points.from);
+  if (phase==='start') {
+    const ownedOverlays = handler===original.handler ? [
+      handler?.currentState?.cell===source.FCell?handler.selectedIcon?.node:null,
+      handler?.constraintHandler?.highlight?.shape?.node,
+    ] : [];
+    return same(point(from,source,ownedOverlays),original.points.from);
+  }
   if (phase==='cancel_drag') return Boolean(ownsDrag());
   if (phase==='release_cancelled_drag')
     return handler===original.handler && source.FCell===original.sourceCell && target.FCell===original.targetCell &&
@@ -302,7 +381,13 @@ function inspect(studio,{phase,task,position}) {
     const value = diagram.FValidatedConnectionsCache?.FCache?.[source.FCell.id]?.[target.FCell.id];
     need(value==null || value===true,'Studio rejected the requested variable ports');
     if (phase==='validation' && value==null) return null;
-    const center = point(to,target);
+    const center = point(to,target,[
+      handler.currentState?.cell===target.FCell?handler.selectedIcon?.node:null,
+      handler.shape?.node,
+      handler.edgeState?.shape?.node,
+      handler.marker?.highlight?.shape?.node,
+      handler.constraintHandler?.highlight?.shape?.node,
+    ]);
     const ready = handler.error==null && handler.marker?.validState?.cell===target.FCell;
     if (phase==='validation') return center?{point:center,ready}:null;
     need(value===true && ready && same(center,position),'The native drop target is no longer ready');

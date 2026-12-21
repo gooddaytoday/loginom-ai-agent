@@ -7,7 +7,7 @@ import {findStudioOp} from '../lib/studio-ops/registry.mjs';
 import {createStudioFixture} from './support/studio-fixture.mjs';
 
 function linkFixture({control=false,free=false,interruptDrop=false,validation='ready',
-  oldDrawing,changeNeighbor=false}={}) {
+  oldDrawing,changeNeighbor=false,cover,rename}={}) {
   const ui = createStudioFixture();
   const {workspaceContext,page,document,addElement,globals,controller} = ui;
   globals.DOMPoint = class {
@@ -73,6 +73,9 @@ function linkFixture({control=false,free=false,interruptDrop=false,validation='r
   const neighbor = endpoint('neighbor',400,300,0,0);
   const current = free?null:edge('current',old,target,150);
   const other = edge('other',old,neighbor,250);
+  const renameNode = ()=>{
+    if (rename) nodes.find(node=>node.FGuid===rename).FLabel.FRawValue = 'Automatic label';
+  };
   function duplicatePort(guid,{sameNode=false}={}) {
     const port = [old,next,target,neighbor].find(port=>port.FGuid===guid);
     assert.ok(port);
@@ -96,9 +99,10 @@ function linkFixture({control=false,free=false,interruptDrop=false,validation='r
       [old.parent.FGuid,old.token,targetPort.parent.FGuid,targetPort.token].join('|'));
   }
   let selected = [];
+  const canvasHit = document.elementFromPoint.bind(document);
   const graph = {container:canvas,view:{getState:cell=>({shape:{node:elements.get(cell)}})},
     getCellAt(x,y) {
-      const hit = document.elementFromPoint(x,y);
+      const hit = canvasHit(x,y);
       return [...elements].find(([,el])=>el===hit)?.[0];
     },
     getSelectionCells:()=>selected,
@@ -130,10 +134,11 @@ function linkFixture({control=false,free=false,interruptDrop=false,validation='r
       mask.remove();
       dialog.remove();
     };
-    no.click = ()=>{events.push('cancel');close();};
+    no.click = ()=>{events.push('cancel');renameNode();close();};
     yesButton.click = ()=>{
       events.push('remove');
       remove(current);
+      renameNode();
       selected = [];
       close();
     };
@@ -142,6 +147,25 @@ function linkFixture({control=false,free=false,interruptDrop=false,validation='r
   let down;
   const gestures = [];
   const handler = graph.connectionHandler;
+  if (cover) {
+    const icon = addElement(canvas,'g'), preview = addElement(canvas,'g');
+    const marker = addElement(canvas,'g'), foreign = addElement(canvas,'g');
+    handler.selectedIcon = {node:icon};
+    handler.shape = {node:preview};
+    handler.marker.highlight = {shape:{node:marker}};
+    document.elementsFromPoint = (x,y)=>{
+      const hit = canvasHit(x,y);
+      if (cover==='source' && handler.currentState?.cell===next.FCell && hit===elements.get(next.FCell))
+        return [icon,hit];
+      if (hit===elements.get(target.FCell)) {
+        if (cover==='bind') return [foreign,hit];
+        if (graph.isMouseDown) return cover==='foreign'
+          ? [marker,foreign,hit] : [marker,preview,icon,hit];
+      }
+      return [hit];
+    };
+    document.elementFromPoint = (x,y)=>document.elementsFromPoint(x,y)[0];
+  }
   const clearDrag = ()=>{
     graph.isMouseDown = delegation.FMouseDown = false;
     handler.first = handler.marker.validState = null;
@@ -175,6 +199,7 @@ function linkFixture({control=false,free=false,interruptDrop=false,validation='r
     },
     async move(x,y) {
       page.pointer = [x,y];
+      handler.currentState = {cell:graph.getCellAt(x,y)};
       if (!graph.isMouseDown) return;
       const box = elements.get(target.FCell).rect;
       if (graph.getCellAt(x,y)!==target.FCell) return;
@@ -199,6 +224,7 @@ function linkFixture({control=false,free=false,interruptDrop=false,validation='r
       if (drop) {
         if (current) remove(current);
         edge('replaced',next,target,150);
+        renameNode();
         events.push('replace');
         if (interruptDrop) throw Error('browser reply lost after pointer release');
       }
@@ -260,6 +286,67 @@ for (const change of ['cancel_remove','remove']) {
 const removal = {change:'remove',link_guid:'current',target_port_guid:'target-port',source_port_guid:'old-port'};
 
 const connection = {change:'connect',source_port_guid:'next-port',target_port_guid:'target-port'};
+
+for (const request of [connection,replacement]) {
+  for (const cover of ['source','target']) {
+    test('Dock '+request.change+' reaches the '+cover+' under its own drag overlays', async () => {
+      const ui = linkFixture({free:request.change==='connect',cover});
+      const result = await ui.run(request,false,1200);
+      assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+      assert.deepEqual(ui.gestures,['down','up']);
+      assert.deepEqual(ui.links.map(link=>link.FGuid),['other','replaced']);
+    });
+  }
+}
+
+for (const cover of ['bind','foreign']) {
+  test('Dock refuses a foreign overlay on the target during '+(cover==='bind'?'bind':'validation'), async () => {
+    const ui = linkFixture({cover});
+    const result = await ui.run(replacement,false,1200);
+    if (cover==='bind') assertRefusedBeforeGesture(ui,result);
+    else {
+      assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+      assert.equal(result.error.code,'VARIABLE_SCENARIO_LINK_REFUSED');
+      assert.equal(result.effect_possible,false);
+      assert.equal(result.cleanup_complete,true);
+      assert.deepEqual(ui.gestures,['down','escape','up']);
+      assert.deepEqual(ui.links.map(link=>link.FGuid),['current','other']);
+    }
+    assert.ok(result.error.message.includes(cover==='bind'
+      ? '[stage=bind reason=The variable ports are not reachable]'
+      : '[stage=validation reason=Timed out waiting for validation]'));
+  });
+}
+
+for (const request of [connection,replacement,removal]) {
+  test('Dock '+request.change+' accepts the target automatic label', async () => {
+    const ui = linkFixture({free:request.change==='connect',rename:'target'});
+    const result = await ui.run(request);
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.equal(ui.target.parent.FLabel.FRawValue,'Automatic label');
+    assert.deepEqual(ui.links.map(link=>link.FGuid),request.change==='remove'?['other']:['other','replaced']);
+  });
+}
+
+for (const [request,rename] of [[connection,'neighbor'],[connection,'next'],[{...removal,change:'cancel_remove'},'target']]) {
+  test('Dock '+request.change+' flags an unexpected label change on '+rename, async () => {
+    const ui = linkFixture({free:request.change==='connect',rename});
+    const result = await ui.run(request);
+    assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+    assert.equal(result.error.code,'VARIABLE_SCENARIO_LINK_UNCONFIRMED');
+    assert.ok(result.error.message.includes('[stage=read_after reason=A neighboring node, port or edge changed]'));
+  });
+}
+
+test('Dock omits arbitrary browser error text from a refusal', async () => {
+  const ui = linkFixture();
+  const sensitive = 'Synthetic package label from an arbitrary browser error';
+  ui.page.evaluate = async ()=>{throw Error(sensitive);};
+  const result = await ui.run(replacement);
+  assertRefusedBeforeGesture(ui,result);
+  assert.ok(result.error.message.includes('[stage=read_before reason=unknown]'));
+  assert.ok(!result.error.message.includes(sensitive));
+});
 
 for (const request of [connection,replacement,removal,{...removal,change:'cancel_remove'}]) {
   test('Dock '+request.change+' tolerates a template GUID shared by neighboring inputs', async () => {
