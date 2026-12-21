@@ -1,9 +1,12 @@
 # Scheduler execution, sessions and log
 
 Prepare the intended Studio 7.4.2 workflow. Pass its `document_id` and
-`workflow_id` and a unique `operation_id` to each tool. Resolve job
-addresses with [the scheduler jobs guide](scheduler-jobs.md). A job address
-is `{"user_name":"<owner>","guid":"<job GUID>"}`. Commands that change a job
+`workflow_id` and a unique `operation_id` to each tool. From the scenario tab,
+first call `dock_scheduler_jobs(command:"open")`, then
+`dock_scheduler_jobs(command:"list")` for exact `{user_name, guid}` addresses.
+Calling `list` directly from the scenario tab returns an error. Use those
+addresses with `dock_scheduler_sessions` or `dock_scheduler_run`. See
+[the scheduler jobs guide](scheduler-jobs.md). Commands that change a job
 or session require the signed-in owner. Use `return` to restore the
 prepared scenario tab, including a nested workflow node.
 

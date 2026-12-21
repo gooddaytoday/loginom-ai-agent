@@ -95,13 +95,14 @@ const browserArgs = [browser, makeStudioReceipt, readSchedulerProperties, editSc
 function createOperation(run) {
   const name = run ? 'dock_scheduler_run' : 'dock_scheduler_sessions';
   const key = run ? 'scheduler.run' : 'scheduler.sessions';
+  const guide = 'For {user_name, guid}, call dock_scheduler_jobs with command="open", then command="list". See references/studio/scheduler-sessions.md.';
   return {
     mutates_package: run,
     tool: {
       name,
-      description: run
-        ? 'Manually run exactly 1–8 owned enabled scheduler jobs. Confirm their intended external effects first. Package saving requires explicit allow_save_package. See references/studio/scheduler-sessions.md.'
-        : 'Inspect scheduler panels and sessions by exact address. Sort, inspect errors, navigate, stop, delete with an explicit mode, or configure execution. See references/studio/scheduler-sessions.md.',
+      description: (run
+        ? 'Manually run exactly 1–8 owned enabled scheduler jobs. Confirm their intended external effects first. Package saving requires explicit allow_save_package.'
+        : 'Inspect scheduler panels and sessions by exact address. Sort, inspect errors, navigate, stop, delete with an explicit mode, or configure execution.') + ' ' + guide,
       inputSchema: studioObjectSchema(run ? {...common, wait_for_session_ms: integer(0, 10000)} :
         {...common, jobs: {...common.jobs, description: 'Exact job addresses. For stop_session provide one owned address, matching job_guid if supplied.'},
           command: {enum: commands}, ...extra}, [...ids, run ? 'jobs' : 'command']),

@@ -30,6 +30,7 @@ export function schedulerStore(ui, ctx) {
       watch.pending = null;
       watch.request = null;
       watch.params = null;
+      watch.grouped = null;
     };
     watch.reset = reset;
     const before = (_store, operation) => {
@@ -59,7 +60,9 @@ export function schedulerStore(ui, ctx) {
       const ownMethod = Object.hasOwn(store, 'loadData');
       store.loadData = function (...args) {
         reset();
+        const grouped = {expectedCount: Array.isArray(args[0]) ? args[0].length : null, append: Boolean(args[1])};
         const result = original.apply(this, args);
+        watch.grouped = grouped;
         watch.fresh = inScope();
         return result;
       };
@@ -157,8 +160,28 @@ export function schedulerStore(ui, ctx) {
 
   if (stage === 'store:active') {
     if (store.isLoading?.()) return null;
-    const rows = ui.readCompleteStoreRows(store, {maxItems: 1000});
-    return {complete: rows.complete, items: rows.items.map(project)};
+    const maxItems = 1000;
+    if (scope.length <= 1 || !watch.grouped) {
+      const rows = ui.readCompleteStoreRows(store, {maxItems});
+      return {complete: rows.complete, items: rows.items.map(project)};
+    }
+
+    // Grouped ActiveSessions uses loadData, which leaves proxy load totals and flags stale.
+    const {append, expectedCount} = watch.grouped;
+    const incomplete = {complete: false, items: []};
+    if (append !== false || !Number.isSafeInteger(expectedCount) || store.getRemoteFilter?.() === true ||
+        store.isBufferedStore === true || store.getProxy?.()?.enablePaging === true) return incomplete;
+    const collection = store.getData?.();
+    const items = collection?.items;
+    if (!Array.isArray(items) || items.length !== store.getCount?.() ||
+        items.length !== expectedCount || items.length > maxItems) return incomplete;
+    const source = collection?.getSource?.();
+    if (Array.isArray(source?.items)) {
+      if (source.items.length !== items.length) return incomplete;
+      const remaining = new Set(source.items);
+      if (!items.every(record => remaining.delete(record)) || remaining.size !== 0) return incomplete;
+    } else if (store.isFiltered?.() === true) return incomplete;
+    return {complete: true, items: items.map(project)};
   }
   if (stage === 'store:window') {
     const total = store.getTotalCount?.();
@@ -191,8 +214,19 @@ export function schedulerStore(ui, ctx) {
     const record = log ? store.getAt?.(index) : store.getData?.().items?.find(record =>
       norm(record.data.Guid) === norm(item.Guid));
     const row = record && view?.getNode?.(record);
-    if (!ui.visible(row)) {
-      const destination = log ? index : record;
+    const destination = log ? index : record;
+    let target = row;
+    if (row && handle === 'error') {
+      target = ui.one(ui.all('.x-grid-cell-colErrorMessage.bg-link', row), 'error link');
+    } else if (row && handle === 'stop') {
+      const cell = ui.one(ui.all('.x-grid-cell-colStopSession', row), 'stop cell');
+      target = cell && ui.one(ui.all('.x-action-col-icon.bg-icon-stop', cell), 'stop icon');
+    }
+    let point = ui.hitPoint(target);
+    if (!point && row && !handle && state.revealing === destination) {
+      point = ui.hitPoint(ui.all('.x-grid-cell', row)[0]);
+    }
+    if (!ui.visible(row) || !point) {
       need(destination !== undefined && typeof grid.ensureVisible === 'function', 'The addressed session row cannot be revealed');
       if (state.revealing !== destination) {
         grid.ensureVisible(destination);
@@ -206,22 +240,16 @@ export function schedulerStore(ui, ctx) {
         actual.ErrorMessage === item.ErrorMessage), 'The addressed session changed');
     need(view.getRecord(row) === record, 'The visible row no longer represents the addressed session');
     if (handle === 'error') {
-      const link = ui.one(ui.all('.x-grid-cell-colErrorMessage.bg-link', row), 'error link');
-      const point = ui.hitPoint(link);
-      if (!point) return null;
       state.opening = 'error';
       return {point};
     }
     if (handle === 'stop') {
       const owner = inventory.filter(({item}) => norm(item.guid) === norm(actual.JobGuid));
       need(owner.length === 1 && owner[0].item.user_name === task.account, 'The session owner could not be verified');
-      const cell = ui.one(ui.all('.x-grid-cell-colStopSession', row), 'stop cell');
-      const stop = cell && ui.one(ui.all('.x-action-col-icon.bg-icon-stop', cell), 'stop icon');
-      return ctx.click(stop);
+      return ctx.click(target);
     }
-    const point = ui.hitPoint(row);
-    if (point) state.rowJob = actual.JobGuid;
-    return point ? {point} : null;
+    state.rowJob = actual.JobGuid;
+    return {point};
   }
   throw Error('Unknown scheduler store step');
 }

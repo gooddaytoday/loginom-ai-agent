@@ -10,6 +10,13 @@ test('registers sessions and manual launch with distinct package mutation flags'
   assert.equal(findStudioOp('dock_scheduler_run')?.mutates_package, true);
 });
 
+test('both tool descriptions direct callers to open the scheduler before listing exact job addresses', () => {
+  for (const name of ['dock_scheduler_sessions', 'dock_scheduler_run']) {
+    assert.match(findStudioOp(name).tool.description,
+      /\{user_name, guid\}.*dock_scheduler_jobs.*command="open".*then.*command="list"/);
+  }
+});
+
 const prefix = 'MF;TF-2;SchedulerForm';
 const windowTid = 'MF;ModalWindow_JobEditor';
 const editorTid = windowTid + ';JobEditor';
@@ -46,7 +53,7 @@ function observable() {
 }
 
 function fixture({active = [], history = [], incomplete = false, foreignLoad = false, disabled = false,
-  save = false, blankTimeout = false, foreignOwner = false, groupClear = false,
+  save = false, blankTimeout = false, foreignOwner = false, groupClear = false, grouped = {}, bufferedRow, jobIds = [1, 2],
   editorMasks = [], stopDelay = 0, finalStatus = 4, logDelay = 0, beforePairedRun, asyncHistory = false} = {}) {
   const fx = createStudioFixture({packagePath: '/analyst/example.lgp'});
   const {document, main, tab, card, addElement, makeStore, page} = fx;
@@ -67,7 +74,7 @@ function fixture({active = [], history = [], incomplete = false, foreignLoad = f
   };
   activateScheduler();
   const stats = {run: 0, apply: 0, cancel: 0, singleLoads: 0, groupLoads: 0, fetched: [], stopped: [], decisions: [],
-    logSorts: 0, logPrefetches: 0};
+    logSorts: 0, logPrefetches: 0, revealed: [], mouseClicks: 0};
   let x = 150;
   let y = 60;
   const place = el => {
@@ -84,7 +91,7 @@ function fixture({active = [], history = [], incomplete = false, foreignLoad = f
     el.click = action;
     return el;
   };
-  const jobs = [1, 2].map(n => ({data: {Guid: guid(n), UserName: n === 2 && foreignOwner ? 'other' : 'analyst',
+  const jobs = jobIds.map(n => ({data: {Guid: guid(n), UserName: n === 2 && foreignOwner ? 'other' : 'analyst',
     Caption: 'Job ' + n, PackageFileName: '/analyst/example.lgp', NodeKey: '',
     Enabled: n === 2 ? !disabled : true, LastStartTime: new Date(0), leaf: true}}));
   const root = {isRoot: () => true, childNodes: jobs.slice(), data: {loaded: true}};
@@ -173,9 +180,28 @@ function fixture({active = [], history = [], incomplete = false, foreignLoad = f
         getNode: record => rows.get(record),
         getRecord: row => [...rows].find(([, candidate]) => candidate === row)?.[0],
       }),
-      ensureVisible: record => render(typeof record === 'number' ? sourceRows[kind][record] : record, grid, kind),
+      ensureVisible(destination) {
+        stats.revealed.push(destination);
+        render(typeof destination === 'number' ? sourceRows[kind][destination] : destination, grid, kind);
+      },
     }});
     for (const record of kind === 'active' ? active : history.slice(0, 3)) render(record, grid, kind);
+    if (kind === 'log' && bufferedRow) {
+      render(history[33], grid, kind);
+      const row = rows.get(history[33]);
+      if (bufferedRow === 'wide') {
+        const cell = addElement(row, 'td', {className: 'x-grid-cell'});
+        cell.rect = {...row.rect};
+        row.rect.width = 2000;
+      }
+      const hitTest = document.elementFromPoint.bind(document);
+      document.elementFromPoint = (x, y) => {
+        const hit = hitTest(x, y);
+        const clipped = !stats.revealed.includes(33) || bufferedRow === 'covered' ||
+          bufferedRow === 'wide' && hit === row;
+        return clipped && row.contains(hit) ? document.body : hit;
+      };
+    }
   }
   logStore.getTotalCount = () => sourceRows.log.length;
   logStore.getAt = index => cachedPages.has(Math.floor(index / 25)) ? sourceRows.log[index] : undefined;
@@ -184,7 +210,14 @@ function fixture({active = [], history = [], incomplete = false, foreignLoad = f
     stats.fetched.push((page - 1) * 25);
     if (!incomplete) cachedPages.add(page - 1);
   };
-  activeStore.loadData = records => Object.assign(activeStore, makeStore(records));
+  activeStore.loadData = records => {
+    const snapshot = makeStore(grouped.discard ? [] : records, grouped.options);
+    if (grouped.noSource) {
+      const {items} = snapshot.getData();
+      snapshot.getData = () => ({items});
+    }
+    Object.assign(activeStore, snapshot);
+  };
   function refreshStores() {
     const filter = source => source.filter(record => selection.includes(root) ||
       selection.some(job => job.data.Guid === record.data.JobGuid));
@@ -221,10 +254,9 @@ function fixture({active = [], history = [], incomplete = false, foreignLoad = f
       }
       if (kind === 'active' && selection.length > 1) {
         stats.groupLoads++;
-        if (groupClear) {
-          Object.assign(store, makeStore([]));
-          store.emit('clear');
-        } else store.loadData(records);
+        Object.assign(store, makeStore([]));
+        store.emit('clear');
+        if (!groupClear) store.loadData(grouped.payload ?? records, grouped.append);
       } else {
         const scope = selection[0] === root ? 'all' : selection[0]?.data.Guid;
         const operation = {getStart: () => 0, getParams: () => ({job: scope})};
@@ -250,12 +282,13 @@ function fixture({active = [], history = [], incomplete = false, foreignLoad = f
   }
   let menu;
   page.mouse = {async click(x, y, {button: which} = {}) {
+    stats.mouseClicks++;
     const row = document.elementFromPoint(x, y);
     if (which !== 'right') {
       const openError = errorLinks.get(row);
       return openError ? openError() : row?.click();
     }
-    const [record] = [...rows].find(([, candidate]) => candidate === row);
+    const [record] = [...rows].find(([, candidate]) => candidate.contains(row));
     const job = root.childNodes.find(job => job.data.Guid === record.data.JobGuid);
     menu = addElement(document.body, 'div', {className: 'x-menu'});
     const go = button(menu, 'mn;mn.i', () => { select([job]); menu.remove(); }, 'Перейти к задаче');
@@ -546,6 +579,38 @@ test('navigates to the exact live job and closes the disabled deleted-job menu',
   assert.deepEqual(f.fx.document.querySelectorAll('.x-menu'), []);
 });
 
+for (const [command, job, params, bufferedRow] of [
+  ['inspect_error', 1, {job_guid: guid(1), session_id: 136}, 'clipped'],
+  ['inspect_error', 3, {entry_guid: guid(236)}, 'clipped'],
+  ['go_to_job', 1, {job_guid: guid(1), session_id: 136}, 'clipped'],
+  ['go_to_job', 1, {job_guid: guid(1), session_id: 136}, 'wide'],
+]) {
+  test(command + ' reveals a mounted ' + bufferedRow + ' history row for job ' + job, async () => {
+    const history = Array.from({length: 33}, (_, i) => entry(i + 1, 2));
+    history.push(entry(136, job, command === 'inspect_error' ? {Status: 5, ErrorMessage: 'Scheduler failure'} : {}));
+    const f = fixture({history, bufferedRow});
+    const output = ok(await f.run(command, params));
+    if (command === 'inspect_error') {
+      assert.equal(output.entry_guid, guid(236));
+      assert.equal(output.details, 'Nested failure');
+    } else assert.equal(output.job.guid, guid(job));
+    assert.deepEqual(f.stats.revealed, [33]);
+    assert.equal(f.stats.mouseClicks, 1);
+  });
+}
+
+test('inspect_error reveals a covered history row once and refuses to click it', async () => {
+  const history = Array.from({length: 33}, (_, i) => entry(i + 1, 2));
+  history.push(entry(136, 1, {Status: 5, ErrorMessage: 'Scheduler failure'}));
+  const f = fixture({history, bufferedRow: 'covered'});
+  const result = await f.run('inspect_error', {job_guid: guid(1), session_id: 136});
+  assert.equal(result.status, 'NOT_APPLIED');
+  assert.equal(result.error.code, 'SCHEDULER_SESSIONS_UNCONFIRMED');
+  assert.match(result.error.message, /Timed out waiting for the addressed error link/);
+  assert.deepEqual(f.stats.revealed, [33]);
+  assert.equal(f.stats.mouseClicks, 0);
+});
+
 test('stops only the exact active session without prompting and rejects a foreign owner', async () => {
   const f = fixture({active: [session(1), session(2), session(3, 2)], foreignOwner: true});
   assert.equal((await f.run('stop_session', {job_guid: guid(2), session_id: 3})).error.code, 'SCHEDULER_ADDRESS_REFUSED');
@@ -649,6 +714,35 @@ test('confirms and cancels stop for the exact selection', async () => {
   assert.deepEqual(ok(await f.run('list_active')).items.map(row => row.SessionID), [2]);
   assert.deepEqual(f.stats.decisions, ['no', 'yes']);
 });
+
+test('grouped stop_jobs confirms an empty replacement with stale proxy metadata', async () => {
+  const f = fixture({jobIds: [1, 2, 3], active: [session(1), session(2, 2), session(3, 3)],
+    grouped: {options: {totalCount: 2, loaded: false}}});
+  const stopped = ok(await f.run('stop_jobs', {jobs: [addr(1), addr(2)]}));
+  assert.equal(stopped.active_sessions.complete, true);
+  assert.deepEqual(stopped.active_sessions.items, []);
+  assert.deepEqual(ok(await f.run('list_active')).items.map(row => row.SessionID), [3]);
+  assert.deepEqual(f.stats.decisions, ['yes']);
+});
+
+for (const [reason, grouped] of [
+  ['filtered without a source collection', {noSource: true, options: {filtered: true}}],
+  ['filtered against a longer source collection', {payload: [session(1)], options: {visibleRows: []}}],
+  ['appended', {append: true}],
+  ['shorter than its loadData payload', {payload: [session(1)], discard: true}],
+  ['over the limit', {payload: Array.from({length: 1001}, (_, i) => session(i + 1))}],
+  ['paged', {options: {enablePaging: true}}],
+]) {
+  test('grouped stop_jobs stays unconfirmed if the replacement is ' + reason, async () => {
+    const f = fixture({active: [session(1), session(2, 2)], grouped});
+    const params = {jobs: [addr(1), addr(2)]};
+    const snapshot = ok(await f.run('list_active', params));
+    unconfirmed(await f.run('stop_jobs', params));
+    assert.deepEqual(f.stats.decisions, ['yes']);
+    assert.equal(snapshot.complete, false);
+    assert.deepEqual(snapshot.items, []);
+  });
+}
 
 for (const [mode, button, remaining, sessions] of [
   ['delete_and_stop', 'yes', 1, 0], ['delete_only', 'no', 1, 1], ['cancel', 'cancel', 2, 1],
