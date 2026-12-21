@@ -99,7 +99,9 @@ function linkLabelSurface(rt, {task, step}, surface, inventory) {
   const labels = new Set([cell, ...(cell.children ?? [])].flatMap(part => {
     const el = graph.view.getState(part)?.text?.node;
     if (!rt.visible(el) || !canvas.contains(el)) return [];
-    return el.matches('text') ? [el] : rt.all('text', el);
+    const texts = el.matches('text') ? [el] : rt.all('text', el);
+    if (texts.length) return texts;
+    return rt.all('foreignObject, foreignObject div', el).length ? [el] : [];
   }));
   const modelLabel = link.FLabel;
   if (modelLabel) {

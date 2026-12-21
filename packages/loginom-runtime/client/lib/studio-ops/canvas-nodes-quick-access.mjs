@@ -34,8 +34,11 @@ async function runQuickAccess(page, task, runtime, poll, _evaluate, surface, rec
   );
   let clicked = false;
   try {
-    let state = await read('quiet');
-    if (!state) throw Error('Quick Access or the requested palette component is unavailable');
+    let state = await poll(page, task.deadline, async () => {
+      const next = await read('quiet');
+      if (!next) throw Error('Quick Access or the requested palette component is unavailable');
+      return next.animating ? null : next;
+    }, {label:'Quick Access to settle'});
     let commands = {};
     if (action === 'expand' || action === 'collapse') {
       const expected = action === 'expand';
@@ -47,7 +50,7 @@ async function runQuickAccess(page, task, runtime, poll, _evaluate, surface, rec
         await page.mouse.click(state.expander.x, state.expander.y);
         state = await poll(page, task.deadline, async () => {
           const next = await read('quiet');
-          return next?.expanded === expected ? next : null;
+          return next && !next.animating && next.expanded === expected ? next : null;
         }, {label:'observed Quick Access expansion'});
       }
     } else if (component_path) {
@@ -75,7 +78,7 @@ async function runQuickAccess(page, task, runtime, poll, _evaluate, surface, rec
         await page.mouse.click(menu.command.x, menu.command.y);
         state = await poll(page, task.deadline, async () => {
           const next = await read('quiet', vendorGuid);
-          if (!next?.access) return null;
+          if (!next?.access || next.animating) return null;
           const {isFavorite, hasStat, isFrequentDisplayed, inQuickAccess, rowVisible} = next.access;
           const absent = !inQuickAccess && !rowVisible;
           const verified = action === 'add_favorite'
@@ -87,7 +90,10 @@ async function runQuickAccess(page, task, runtime, poll, _evaluate, surface, rec
         }, {label:'the verified Quick Access update'});
       } else {
         if (!await read('close')) throw Error('The owned component context menu could not be closed');
-        state = await poll(page, task.deadline, () => read('quiet'), {label:'closed component context menu'});
+        state = await poll(page, task.deadline, async () => {
+          const next = await read('quiet');
+          return next && !next.animating ? next : null;
+        }, {label:'closed component context menu'});
         if (!menu.selected || editing) {
           return receipt(task, {actionKey:task.key, status:'NOT_APPLIED', code:'CANVAS_NODES_PREFLIGHT',
             message:menu.selected ? 'The requested component command is disabled or absent' :
@@ -160,6 +166,7 @@ function quickAccessSurface(rt, {task, phase, menuCommands, vendorGuid}, surface
   if (!header || !expander || components.length > 100) return null;
   const row = expander.closest('tr');
   const {record} = paletteRecord(expander);
+  if (record?.isExpandingOrCollapsing === true) return {animating:true};
   const canExpand = !(Array.isArray(record?.childNodes) && record.childNodes.length === 0 && record.isLoaded?.() === false);
   const aria = expander.closest('[aria-expanded]')?.getAttribute('aria-expanded');
   let expanded;

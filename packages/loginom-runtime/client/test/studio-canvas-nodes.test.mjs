@@ -1144,6 +1144,10 @@ for (const [action, mode, initial, text, delay] of [
   ['cancel', 'existing label', 'Existing label', undefined, 1],
   ['apply', 'clear label', 'Existing label', '', 2],
   ['apply', 'wrapped SVG text', 'Existing label', 'Выходной набор данных', 2],
+  ['apply', 'mxGraph foreignObject', 'Existing label', 'New label', 2],
+  ['cancel', 'mxGraph foreignObject with zero bounds', 'Existing label', undefined, 1],
+  ['apply', 'clear mxGraph foreignObject label', 'Existing label', '', 2],
+  ['apply', 'hidden mxGraph foreignObject', 'Existing label', 'New label', 1],
   ['cancel', 'missing selection', '', undefined, Infinity],
   ['apply', 'foreign selection on settle', 'Existing label', 'New label', 1],
   ['apply', 'missing SVG text', 'Existing label', 'New label', 1],
@@ -1173,8 +1177,31 @@ for (const [action, mode, initial, text, delay] of [
         caption = null;
         return;
       }
-      caption ??= addElement(canvas, 'g');
-      caption.querySelectorAll('text').forEach(el => el.remove());
+      caption?.remove();
+      caption = addElement(canvas, 'g');
+      if (mode.includes('foreignObject')) {
+        caption.setAttribute('data-tid', link_tid + ';LinkLabel;Label');
+        const group = addElement(caption, 'g');
+        const foreignObject = addElement(group, 'foreignObject');
+        const div = addElement(foreignObject, 'div', {text:value});
+        caption.textContent = value;
+        if (mode.endsWith('zero bounds')) {
+          foreignObject.rect = {x:0, y:0, width:0, height:0};
+          foreignObject.style.overflow = 'visible';
+        }
+        if (mode.startsWith('hidden')) {
+          foreignObject.style.visibility = 'hidden';
+          div.style.visibility = 'hidden';
+        }
+        // The shared fixture only matches compound selectors. Support descendants on this SVG group.
+        const query = caption.querySelectorAll.bind(caption);
+        caption.querySelectorAll = selector => [...new Set(selector.split(',').flatMap(part => {
+          const [ancestor, descendant] = part.trim().split(/\s+/);
+          const matches = query(ancestor);
+          return descendant ? matches.flatMap(el => el.querySelectorAll(descendant)) : matches;
+        }))];
+        return;
+      }
       const svgText = addElement(caption, 'text', {text:value});
       caption.textContent = value;
       if (mode === 'wrapped SVG text' && value === text) {
@@ -1225,6 +1252,12 @@ for (const [action, mode, initial, text, delay] of [
       },
     };
     const result = await run('link_label', {action, link_tid, ...(action === 'apply' ? {text} : {})});
+    if (mode === 'hidden mxGraph foreignObject') {
+      assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+      assert.equal(result.effect_possible, false);
+      assert.match(result.error.message, /The rendered text does not match the model label/);
+      return;
+    }
     if (!Number.isFinite(delay)) {
       assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
       assert.match(result.error.message, /Timed out waiting for selected connection/);
@@ -1276,6 +1309,70 @@ test('SCNC-26 expands the exact Quick Access branch and reads its visible rows',
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
   assert.equal(result.output.expanded, true);
   assert.deepEqual(result.output.components, [{path:'Быстрый_доступ>Сортировка', label:'Сортировка'}]);
+});
+
+for (const action of ['expand', 'collapse']) {
+  for (const [phase, timeout] of [['before', false], ['after', false], ['before', true], ['after', true]]) {
+    test(`SCNC-26 ${action} ${timeout ? 'times out on' : 'waits for'} animation ${phase} the click`, async () => {
+      const {run, base, form, addElement, handlers, clicks, page, expireBrowserDeadline} = graphFixture();
+      const tid = base + ';colVendors_Компоненты>Быстрый_доступ';
+      const expected = action === 'expand';
+      let expanded = !expected;
+      const record = {isExpanded:() => expanded, isExpandingOrCollapsing:phase === 'before'};
+      const viewId = 'quick-access-treeview';
+      const table = addElement(form, 'table', {attrs:{'data-boundview':viewId}, ext:{id:viewId, getRecord:() => record}});
+      const branch = addElement(table, 'tr');
+      const expander = addElement(branch, 'div', {tid:tid + ';TreeExpander'});
+      expander.rect = {x:700, y:210, width:25, height:20};
+      addElement(branch, 'div', {tid:tid + ';TreeText'});
+      let clickedWhileAnimating = false;
+      handlers.set(expander, () => {
+        clickedWhileAnimating = record.isExpandingOrCollapsing;
+        if (clickedWhileAnimating) return;
+        expanded = expected;
+        record.isExpandingOrCollapsing = phase === 'after';
+      });
+      let waits = 0;
+      page.waitForTimeout = async () => {
+        waits += 1;
+        if (timeout) await expireBrowserDeadline();
+        else if (waits === 2) record.isExpandingOrCollapsing = false;
+        else if (waits > 2) await expireBrowserDeadline();
+      };
+
+      const result = await run('quick_access', {action});
+      const effectPossible = !timeout || phase === 'after';
+      assert.equal(result.status, timeout ? (effectPossible ? 'AMBIGUOUS' : 'NOT_APPLIED') : 'SUCCEEDED',
+        JSON.stringify(result));
+      assert.equal(result.effect_possible, effectPossible);
+      assert.deepEqual(clicks, effectPossible ? [tid + ';TreeExpander'] : []);
+      assert.equal(clickedWhileAnimating, false);
+      if (timeout) {
+        assert.equal(result.cleanup_complete, !effectPossible);
+        assert.match(result.error.message, /Timed out waiting for/);
+      } else {
+        assert.equal(waits, 2);
+        assert.equal(record.isExpandingOrCollapsing, false);
+        assert.equal(result.output.expanded, expected);
+      }
+    });
+  }
+}
+
+test('SCNC-26 reports missing Quick Access without waiting or clicking', async () => {
+  const {run, clicks, page, expireBrowserDeadline} = graphFixture();
+  let waited = false;
+  page.waitForTimeout = async () => {
+    waited = true;
+    await expireBrowserDeadline();
+  };
+  const result = await run('quick_access', {action:'expand'});
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.effect_possible, false);
+  assert.equal(result.cleanup_complete, true);
+  assert.match(result.error.message, /Quick Access or the requested palette component is unavailable/);
+  assert.equal(waited, false);
+  assert.deepEqual(clicks, []);
 });
 
 
