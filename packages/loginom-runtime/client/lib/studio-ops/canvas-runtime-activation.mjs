@@ -195,30 +195,34 @@ async function activation(ui, p, api, localVendors) {
   });
   const options = {modal: dialog, allowFormLockMask: true};
   const field = name => ui.cmp(name, dialog);
-  const read = () => {
+  const readReady = () => {
     const chosen = Object.entries(override).filter(([, [name]]) => field(name)?.getValue() === true);
-    ui.need(chosen.length === 1, 'Batch override radio state unavailable');
+    if (chosen.length !== 1) return null;
     const [[override_mode, [name]]] = chosen;
     const run_batch_mode = field(names.run_batch_mode)?.getValue();
     const teach_batch_mode = field(names.teach_batch_mode)?.getValue();
-    ui.need(typeof run_batch_mode === 'boolean' && typeof teach_batch_mode === 'boolean', 'Batch checkbox state unavailable');
+    if (typeof run_batch_mode !== 'boolean' || typeof teach_batch_mode !== 'boolean') return null;
     return {override_mode, run_batch_mode, teach_batch_mode, override_label: ui.text(ui.tid(name, dialog))};
   };
   const native = async () => {
     const overrideMode = await node.data.BatchProcOverrideMode;
-    const modes = await node.data.BatchProcModes;
+    const batchModes = await node.data.BatchProcModes;
+    const modes = batchModes === false ? 0 : batchModes;
     const values = bg.TBGProcessingModes, overrides = bg.TBGProcessingOverrideMode;
     const key = Object.keys(override).find(name => overrides?.[override[name][1]] === overrideMode);
-    ui.need(key && overrideMode !== undefined && values?.pmAll !== undefined
-      && [values.pmAll, values.pmExecute, values.pmTeach, 0].includes(modes), 'Native batch mode unavailable');
+    if (!key || overrideMode === undefined || modes === undefined || values?.pmAll === undefined
+      || ![values.pmAll, values.pmExecute, values.pmTeach, 0].includes(modes)) return null;
     return {
       override_mode: key, run_batch_mode: modes === values.pmAll || modes === values.pmExecute,
       teach_batch_mode: modes === values.pmAll || modes === values.pmTeach,
     };
   };
-  const before = read();
-  const matches = (left, right) => Object.keys(right).every(key => left[key] === right[key]);
-  ui.need(matches(before, await native()), 'The node settings and dialog disagree');
+  const matches = (left, right) => right !== null && Object.keys(right).every(key => left[key] === right[key]);
+  const before = await ui.poll(async () => {
+    if (!ui.idle(options)) return null;
+    const observed = readReady();
+    return observed && matches(observed, await native()) && ui.idle(options) ? observed : null;
+  });
   const apply = p.action === 'apply';
   if (p.mode === 'configure_batch_mode' && p.override_mode && before.override_mode !== p.override_mode) {
     ui.setField(field(override[p.override_mode][0]), true, options);
@@ -226,7 +230,8 @@ async function activation(ui, p, api, localVendors) {
   for (const [key, name] of Object.entries(names)) {
     if (p[key] !== undefined) ui.setField(field(name), p[key], options);
   }
-  const draft = read();
+  const draft = readReady();
+  ui.need(draft, 'Batch draft unavailable');
   for (const field of ['override_mode', ...Object.keys(names)]) {
     ui.need(draft[field] === (p[field] ?? before[field]), 'Batch draft differs from request');
   }

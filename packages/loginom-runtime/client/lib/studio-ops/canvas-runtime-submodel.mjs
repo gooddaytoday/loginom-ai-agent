@@ -243,51 +243,88 @@ async function runPorts(ui, p, api) {
     removed = beforeLinks.filter(edge => (directions === 0 ? edge.to : edge.from).port === socket.FGuid);
   }
 
-  const menu = await ui.rowMenu(state.grid, port?.record ?? fake, options);
-  const names = insert ? ['mniInsert'] : p.mode === 'delete_port' ? ['mniDelete']
-    : p.direction === 'up' ? ['MoveUp', 'mniMoveUp'] : ['MoveDown', 'mniMoveDown'];
-  const command = ui.one(names.map(name => ui.tid(name, menu)).filter(Boolean), 'port context command');
+  const append = insert && p.before_port_name === undefined;
+  const header = fake && ui.tid('grdModelPorts;tbl;GroupHeader;' + fake.data.SocketType, wizard);
+  const menu = header ? await ui.menuFor(header, () => ui.cmp('mnContextMenu'), options)
+    : await ui.rowMenu(state.grid, port?.record ?? fake, options);
+  const deleteCommand = () => {
+    const explicit = ui.tid('mniDelete', menu);
+    if (explicit && ['', 'Удалить'].includes(ui.text(explicit))) return explicit;
+    return ui.one(ui.all('.x-menu-item', menu).filter(el => ui.text(el) === 'Удалить'), 'delete port menu item');
+  };
+  const names = p.direction === 'up' ? ['btnMoveUp', 'MoveUp', 'mniMoveUp'] : ['btnMoveDown', 'MoveDown', 'mniMoveDown'];
+  const command = insert ? ui.tid(append ? 'mniAdd' : 'mniInsert', menu)
+    : p.mode === 'delete_port' ? deleteCommand()
+    : ui.one(names.map(name => ui.tid(name, menu)).filter(Boolean), 'port context command');
+  if (p.mode === 'delete_port') ui.need(ui.text(command) !== 'Удалить все...', 'Unsafe port deletion command');
   if (!ui.usable(command)) {
     await ui.closeMenu(menu, options);
     return refuse('SUBMODEL_PORT_COMMAND_UNAVAILABLE');
   }
   const expected = structuredClone(before);
   const group = expected[p.port_direction];
-  ui.click(command, {...options, menu});
+  const menuOptions = {...options, menu};
+  if (!insert) ui.click(command, menuOptions);
   if (insert) {
-    const label = {table: 'Таблица', variables: 'Переменные', tree: 'Дерево данных'}[p.port_kind];
-    const submenu = ui.native(command)?.menu?.el?.dom;
-    if (submenu) {
-      const item = await ui.poll(() => ui.one(ui.all('.x-menu-item', submenu)
-        .filter(el => ui.text(el) === label), 'port kind'));
+    const cmdCmp = ui.native(command);
+    if (cmdCmp?.menu) {
+      if (!ui.visible(cmdCmp.menu.el?.dom)) {
+        if (typeof cmdCmp.expandMenu === 'function') {
+          ui.need(ui.idle(menuOptions), 'Port menu blocked');
+          ui.mutate(() => {
+            command.dispatchEvent(new MouseEvent('mouseover', {bubbles: true}));
+            cmdCmp.expandMenu(null, 0);
+          });
+        } else ui.click(command, menuOptions);
+      }
+      const submenu = await ui.poll(() => {
+        const submenu = cmdCmp.menu.el?.dom;
+        return ui.visible(submenu) && ui.idle({...options, menu: [menu, submenu]}) ? submenu : null;
+      });
+      const label = {table: 'Таблица', variables: 'Переменные', tree: 'Дерево данных'}[p.port_kind];
+      const item = ui.one(ui.all('.x-menu-item', submenu).filter(el => ui.text(el) === label), 'port kind');
       ui.click(item, {...options, menu: [menu, submenu]});
-    }
-    const editor = await ui.poll(() => ui.tid('grdModelPorts;roweditor', wizard));
-    const field = (name, value) => {
-      if (value !== undefined) ui.setField(ui.cmp(name, editor), value, options);
-    };
-    field('colName_cbx', p.name ?? '');
-    field('colDisplayName_txt', p.display_name);
-    ui.click(ui.tid('roweditorbuttons;update', wizard), options);
+    } else ui.click(command, menuOptions);
+    await ui.poll(() => !ui.visible(menu) && ui.idle(options));
     const inserted = await ui.poll(() => {
-      const rows = read(opened)?.groups[p.port_direction];
-      const candidates = rows?.filter(row => !state.records.includes(row.record)) ?? [];
-      return candidates.length === 1 ? candidates[0] : null;
+      if (!ui.idle(options)) return null;
+      const draft = read(opened);
+      const candidates = draft && Object.values(draft.groups).flat().filter(row => !state.records.includes(row.record));
+      return candidates?.length === 1 ? candidates[0] : null;
     });
-    ui.need(inserted.value.port_kind === p.port_kind && (p.name === undefined || !p.name || inserted.value.name === p.name)
-      && (p.display_name === undefined || inserted.value.display_name === p.display_name), 'Inserted port differs from request');
-    if (p.optional !== undefined && inserted.value.optional !== p.optional) {
+    const readInserted = () => read(opened)?.groups[p.port_direction].find(row => row.record === inserted.record);
+    ui.need(readInserted() && inserted.value.port_kind === p.port_kind
+      && inserted.value.index === (append ? rows.length : index), 'Inserted port differs from request');
+    let edited = inserted;
+    if (p.name !== undefined || p.display_name !== undefined) {
+      if (!ui.tid('grdModelPorts;roweditor', wizard)) {
+        const plugin = state.grid.findPlugin?.('rowediting');
+        ui.need(typeof plugin?.startEdit === 'function' && ui.idle(options), 'Row editor unavailable');
+        ui.mutate(() => plugin.startEdit(inserted.record, 0));
+      }
+      const editor = await ui.poll(() => ui.idle(options) && ui.tid('grdModelPorts;roweditor', wizard));
+      if (p.name !== undefined) ui.setField(ui.cmp('colName_cbx', editor), p.name, options);
+      if (p.display_name !== undefined) ui.setField(ui.cmp('colDisplayName_txt', editor), p.display_name, options);
+      ui.click(ui.tid('roweditorbuttons;update', wizard), options);
+      await ui.poll(() => !ui.visible(editor) && ui.idle(options));
+      edited = readInserted();
+      ui.need(edited && (!p.name || edited.value.name === p.name)
+        && (p.display_name === undefined || edited.value.display_name === p.display_name), 'Edited port differs from request');
+    }
+    if (p.optional !== undefined && edited.value.optional !== p.optional) {
       const view = state.grid.getView();
       const row = view.getNode(inserted.record);
       ui.need(row && view.getRecord(row) === inserted.record, 'Inserted port row unavailable');
       const cell = ui.one(ui.all('[data-tid]', row).filter(el => el.getAttribute('data-tid').includes('colOptional')),
         'optional checkbox');
-      ui.click(cell, options);
-      inserted.value.optional = p.optional;
+      ui.click(cell?.querySelector('.x-grid-checkcolumn') ?? cell, options);
+      edited = await ui.poll(() => {
+        const current = ui.idle(options) && readInserted();
+        return current?.value.optional === p.optional ? current : null;
+      });
     }
-    ui.need(!port || inserted.value.index === index, 'Port was inserted at the wrong position');
     insertedIndex = inserted.value.index;
-    group.splice(insertedIndex, 0, inserted.value);
+    group.splice(insertedIndex, 0, edited.value);
   } else if (p.mode === 'delete_port') group.splice(index, 1);
   else group.splice(to, 0, ...group.splice(index, 1));
   group.forEach((value, i) => { value.index = i; });

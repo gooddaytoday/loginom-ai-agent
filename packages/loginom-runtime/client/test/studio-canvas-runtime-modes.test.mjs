@@ -23,7 +23,7 @@ for (const [area, modes] of Object.entries({
   });
 }
 
-function fixture(readOnly = false) {
+function fixture(readOnly = false, {requireRightPress = false} = {}) {
   const f = createStudioFixture({readOnly});
   const screen = 'MF;TF-1;ModelForm';
   let y = 55;
@@ -54,8 +54,11 @@ function fixture(readOnly = false) {
     FCell: {}, FPorts: [], FLabel: {FRawValue: 'Learning'},
     data: {Status: 4, BatchProcOverrideMode: 0, BatchProcModes: 3},
   };
+  const rightPress = [];
   const rect = dom(canvas, screen + ';Graph;Learning', {event: e => {
-    if (e.type === 'contextmenu') {
+    rightPress.push([e.type, e.button, e.buttons]);
+    if (requireRightPress ? e.type === 'mouseup' && rightPress.some(event => event[0] === 'mousedown')
+      : e.type === 'contextmenu') {
       cells = [node.FCell];
       model.FNodeContextMenu.el.dom.style.display = 'block';
     }
@@ -110,10 +113,10 @@ function fixture(readOnly = false) {
     cmp.setValue = next => { value = next; options.change?.(next); };
     return cmp;
   }
-  return {...f, screen, mainRoot, model, canvas, node, diagram, graph, dom, native, hide, show, page, call, dialog, field};
+  return {...f, screen, mainRoot, rightPress, model, canvas, node, diagram, graph, dom, native, hide, show, page, call, dialog, field};
 }
 
-function processFixture({showCompleted = true, removeHiddenHistory = false, onCancel} = {}) {
+function processFixture({showCompleted = true, removeHiddenHistory = false, onCancel, closeOnUnpin = false} = {}) {
   const f = fixture();
   const items = [];
   const panel = f.dom(f.document.body, 'ConsoleForm');
@@ -128,7 +131,11 @@ function processFixture({showCompleted = true, removeHiddenHistory = false, onCa
   f.hide(menu);
   nativeMenu.hide = () => f.hide(menu);
   const showMenu = () => { actions.menus++; f.show(menu); };
-  tree.dispatchEvent = e => { if (e.type === 'contextmenu') showMenu(); };
+  const panelMenuEvents = [];
+  tree.dispatchEvent = e => {
+    panelMenuEvents.push([e.type, e.button]);
+    if (e.type === 'contextmenu') showMenu();
+  };
   let selected, completed = showCompleted;
   const nodes = new Map();
   grid.getStore = () => store;
@@ -216,8 +223,13 @@ function processFixture({showCompleted = true, removeHiddenHistory = false, onCa
     pinGestures++;
     f.show(btnUnpin);
     f.hide(btnPin);
+    if (closeOnUnpin) f.hide(panel);
   }});
   f.hide(btnPin);
+  const pin = f.native(btnPin), unpin = f.native(btnUnpin);
+  Object.defineProperty(pin, 'hidden', {get: () => btnPin.style.display === 'none'});
+  Object.defineProperty(unpin, 'hidden', {get: () => btnUnpin.style.display === 'none'});
+  panelCmp.Controller.Items = {btnPin: pin, btnUnpin: unpin};
   f.dom(panel, 'ConsoleForm;btnClose', {click: () => f.hide(panel)});
   f.dom(f.document.body, 'MF;MainForm;btnProgress', {click: () => f.show(panel)});
   function group(proxy = f.node.data) {
@@ -226,7 +238,7 @@ function processFixture({showCompleted = true, removeHiddenHistory = false, onCa
     f.node.FRunning = true;
     return parent;
   }
-  return {...f, actions, process, group, menu, cancel, btnUnpin, pinGestures: () => pinGestures};
+  return {...f, actions, process, group, menu, cancel, btnUnpin, panelMenuEvents, pinGestures: () => pinGestures};
 }
 
 test('SCNC-222 refuses foreign, unloaded and unexpected root/child IDs before opening a menu', async () => {
@@ -326,6 +338,16 @@ test('SCNC-215 uses Studio ConsoleForm pin state and skips redundant pin gesture
   assert.equal(disabled.status, 'NOT_APPLIED');
   assert.equal(disabled.effect_possible, false);
   assert.equal(f.pinGestures(), 2);
+});
+
+test('L4 unpin confirms Studio closed the panel and switched its pin controls', async () => {
+  const f = processFixture({closeOnUnpin: true});
+  assert.equal((await f.call('processes', 'panel', {action: 'pin'})).status, 'SUCCEEDED');
+  const result = await f.call('processes', 'panel', {action: 'unpin'}, 200);
+  assert.equal(result.status, 'SUCCEEDED');
+  assert.equal(result.output.open, false);
+  assert.equal(result.output.pinned, false);
+  assert.equal(f.main.FConsolePanel.Controller.Items.btnPin.hidden, true);
 });
 
 test('SCNC-215–227 observes process history, menus, groups, timestamps and redacted diagnostics', async () => {
@@ -539,25 +561,46 @@ function wizardFixture(f, makePage) {
       FModelNode: f.node.data, FView: {el: {dom: root}}, FWizardItems: {FItems: []},
     };
     f.controller.FController = controller;
-    const {pages, apply, changed} = makePage(root, controller);
+    const {pages, apply, changed, hideDone} = makePage(root, controller);
     controller.FWizardItems.FItems = pages.map(FWizard => ({FWizard}));
     f.dom(root, 'btnClose', {click() {
       if (changed?.()) f.dialog('Вы действительно хотите закрыть мастер настройки?', {yes: () => close(root)});
       else close(root);
     }});
-    f.dom(root, 'btnDone', {click: () => apply(() => close(root))});
+    const done = f.dom(root, 'btnDone', {click: () => apply(() => close(root))});
+    if (hideDone) f.hide(done);
   }});
   return button;
 }
 
-function targetsFixture(reference = false, lazy = false) {
+function loopPages(f, root, controller, validateTarget, showParams = () => {}) {
+  const pages = ['LoopNodeWizard', 'LoopParamsWizard', 'LoopMappingWizard', 'DoneWizard']
+    .map(name => f.dom(root, name));
+  pages.slice(1).forEach(f.hide);
+  let current = 0;
+  controller.FCardLayout = {getActiveItem: () => pages[current]};
+  const next = f.dom(root, 'btnNext', {text: 'Далее', click() {
+    if (current === 0 && !validateTarget(next)) return;
+    f.hide(pages[current]);
+    f.show(pages[++current]);
+    if (current === 1) showParams();
+    if (current === pages.length - 1) {
+      f.hide(next);
+      f.show(root.querySelector('[data-tid="btnDone"]'));
+    }
+  }});
+}
+
+function targetsFixture(reference = false, lazy = false, {loop = false, empty = false, forceWarning = false} = {}) {
   const f = fixture();
   const first = {}, second = {};
-  f.node.FLabel.FRawValue = 'A';
+  f.node.FLabel.FRawValue = empty ? 'No target' : 'A';
   f.node.data.Status = 1;
-  const native = {ReferencedVendor: first, ReferencedNode: first, SaveOwnConfiguration: false};
+  const native = {ReferencedVendor: empty ? null : first, ReferencedNode: first, SaveOwnConfiguration: false};
+  let warningAcknowledgments = 0;
   const setup = wizardFixture(f, (root, controller) => {
-    const page = reference ? new (class ReferenceNodeComponentWizard {})() : new (class ExecNodeComponentWizard {})();
+    const page = loop ? new (class LoopNodeWizard {})() : reference
+      ? new (class ReferenceNodeComponentWizard {})() : new (class ExecNodeComponentWizard {})();
     page.FComponent = native;
     const pane = f.dom(root, 'pnlNodesTree');
     const data = (name, proxy) => ({DisplayName: name, modelNode: proxy, vendor: proxy,
@@ -596,22 +639,31 @@ function targetsFixture(reference = false, lazy = false) {
     tree.getStore = () => store;
     tree.getView = () => ({getNode: row => elements.get(row), getRecord: el => [...elements].find(([, v]) => v === el)?.[0]});
     page.Items = {pnlNodesTree: tree};
-    return {pages: [page], apply(close) {
-      const selected = rows.find(row => row.data.checked)?.data;
-      if (!selected && !controller.IgnoreAbortExceptions) {
-        controller.IgnoreAbortExceptions = true;
-        const error = f.dom(root, 'btnError');
-        f.native(error).tooltip = reference ? 'Не выбран целевой узел.' : 'Не выбран целевой компонент.';
-        root.querySelectorAll('[data-tid="btnDone"]')[0].textContent = 'Всё равно продолжить';
-        return;
+    const validateTarget = button => {
+      if (!forceWarning && rows.some(row => row.data.checked)) return true;
+      if (controller.IgnoreAbortExceptions) {
+        warningAcknowledgments++;
+        controller.IgnoreAbortExceptions = false;
+        f.hide(root.querySelector('[data-tid="btnError"]'));
+        return true;
       }
+      controller.IgnoreAbortExceptions = true;
+      const error = f.dom(root, 'btnError');
+      f.native(error).tooltip = reference ? 'Не выбран целевой узел.' : 'Не выбран целевой компонент.';
+      button.textContent = loop ? 'Всё равно далее' : 'Всё равно продолжить';
+      return false;
+    };
+    if (loop) loopPages(f, root, controller, validateTarget);
+    return {pages: [page], hideDone: loop, apply(close) {
+      if (!loop && !validateTarget(root.querySelector('[data-tid="btnDone"]'))) return;
+      const selected = rows.find(row => row.data.checked)?.data;
       native[reference ? 'ReferencedNode' : 'ReferencedVendor'] = selected?.vendor ?? null;
       native.SaveOwnConfiguration = check.getValue();
       f.node.FLabel.FRawValue = selected?.DisplayName ?? 'No target';
       close();
     }};
   });
-  return {...f, native, first, second, setup};
+  return {...f, native, first, second, setup, warningAcknowledgments: () => warningAcknowledgments};
 }
 
 test('SCNC-179, 185–189, 249 reads filters, refuses hidden flags, and verifies target and configuration apply/cancel', async () => {
@@ -690,11 +742,11 @@ test('target and Loop reads refuse unsafe native node states before opening Setu
   }
 });
 
-function loopFixture({validateAfterEdit = false} = {}) {
+function loopFixture({validateAfterEdit = false, empty = false} = {}) {
   const f = fixture();
   f.node.data.Status = 1;
   const native = {parallel: false, threads: -1};
-  const setup = wizardFixture(f, root => {
+  const setup = wizardFixture(f, (root, controller) => {
     const nodePage = new (class LoopNodeWizard {})();
     const params = new (class LoopParamsWizard {})();
     const parallel = f.field(root, 'LoopParamsWizard;pedParallelProcessing;ValueControl', native.parallel);
@@ -704,9 +756,18 @@ function loopFixture({validateAfterEdit = false} = {}) {
     if (validateAfterEdit) threads.isValid = () => getErrors(threads.getValue()).length === 0;
     else threads.getErrors = getErrors;
     for (const field of [parallel, threads]) f.hide(field.el.dom);
-    f.dom(root, 'btnNext', {click: () => { for (const field of [parallel, threads]) f.show(field.el.dom); }});
+    loopPages(f, root, controller, next => {
+      if (!empty) return true;
+      assert.equal(controller.IgnoreAbortExceptions, undefined, 'Must never acknowledge a missing Loop target');
+      controller.IgnoreAbortExceptions = true;
+      const error = f.dom(root, 'btnError');
+      f.native(error).tooltip = 'Не выбран целевой компонент.';
+      next.textContent = 'Всё равно далее';
+      return false;
+    }, () => { for (const field of [parallel, threads]) f.show(field.el.dom); });
     return {
       pages: [nodePage, params],
+      hideDone: true,
       changed: () => parallel.getValue() !== native.parallel || threads.getValue() !== native.threads,
       apply(close) {
         native.parallel = parallel.getValue();
@@ -717,6 +778,56 @@ function loopFixture({validateAfterEdit = false} = {}) {
   });
   return {...f, setup, settings: native};
 }
+
+test('L6 applies target and configuration changes across all Loop pages', async () => {
+  const f = targetsFixture(false, false, {loop: true});
+  const changed = await f.call('targets', 'configure_target', {node_id: 'own', action: 'apply', target_path: ['B']}, 250);
+  assert.equal(changed.status, 'SUCCEEDED');
+  assert.equal(f.native.ReferencedVendor, f.second);
+
+  for (const empty of [false, true]) {
+    const f = targetsFixture(false, false, {loop: true, empty});
+    const result = await f.call('targets', 'set_save_own_configuration', {node_id: 'own',
+      action: 'apply', save_own_configuration: true}, 250);
+    assert.equal(result.status, 'SUCCEEDED');
+    assert.equal(f.native.SaveOwnConfiguration, true);
+    assert.equal(f.native.ReferencedVendor, empty ? null : f.first);
+    assert.equal(f.warningAcknowledgments(), Number(empty));
+  }
+
+  const cleared = await f.call('targets', 'configure_target', {node_id: 'own', action: 'apply', allow_empty: true}, 250);
+  assert.equal(cleared.status, 'SUCCEEDED');
+  assert.equal(f.native.ReferencedVendor, null);
+  assert.match(cleared.output.warning, /Не выбран целевой/);
+});
+
+test('L6 leaves an unexpected empty-target warning unacknowledged', async () => {
+  const f = targetsFixture(false, false, {loop: true, forceWarning: true});
+  const result = await f.call('targets', 'configure_target', {node_id: 'own', action: 'apply', target_path: ['B']}, 250);
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.effect_possible, true);
+  assert.equal(f.warningAcknowledgments(), 0);
+  assert.equal(f.native.ReferencedVendor, f.first);
+});
+
+test('L6 refuses unconfigured Loop threads after cleanup and rechecks native status', async () => {
+  for (const deactivated of [false, true]) {
+    const f = loopFixture({empty: true});
+    const open = f.setup.click;
+    if (deactivated) {
+      f.node.data.Status = 4;
+      f.setup.click = () => { open(); f.node.data.Status = 1; };
+    }
+    const result = await f.call('targets', 'loop_threads', {node_id: 'own', action: 'apply', max_threads: 4}, 250);
+    assert.equal(result.status, deactivated ? 'AMBIGUOUS' : 'NOT_APPLIED');
+    assert.equal(result.effect_possible, deactivated);
+    assert.equal(result.cleanup_complete, !deactivated);
+    if (!deactivated) assert.equal(result.output.reason, 'LOOP_TARGET_UNCONFIGURED');
+    assert.deepEqual(f.settings, {parallel: false, threads: -1});
+    assert.equal(f.controller.FController, f.model);
+    assert.deepEqual(f.graph.getSelectionCells(), []);
+  }
+});
 
 test('SCNC-198 reads Loop parameters and reopens them after apply or cancel', async () => {
   const f = loopFixture();
@@ -885,7 +996,7 @@ test('SCNC-164 confirms a base on another workflow and rejects the wrong destina
   }
 });
 
-function batchFixture(withError, {f = fixture(), onTeach} = {}) {
+function batchFixture(withError, {f = fixture(), onTeach, delayed = false} = {}) {
   Object.assign(f.globals.bg, {
     TBGProcessingModes: {pmExecute: 1, pmTeach: 2, pmAll: 3},
     TBGProcessingOverrideMode: {omDefault: 0, omAlwaysExecute: 1, omAlwaysTeach: 2},
@@ -897,14 +1008,21 @@ function batchFixture(withError, {f = fixture(), onTeach} = {}) {
   f.dom(menu, 'mn;mniNodeBatchMode', {click() {
     f.hide(menu);
     const dialog = f.dom(f.document.body, 'ConfigureBatchProcModesForm', {className: 'x-window'});
-    let override = f.node.data.BatchProcOverrideMode;
+    let override = delayed ? undefined : f.node.data.BatchProcOverrideMode;
     for (const [i, name] of names.entries()) {
       const field = f.field(dialog, 'ConfigureBatchProcModesForm;' + name, false, {text: name});
       field.getValue = () => override === i;
       field.setValue = value => { if (value) override = i; };
     }
-    const run = f.field(dialog, 'chbRunBatchMode', Boolean(f.node.data.BatchProcModes & 1));
-    const teach = f.field(dialog, 'chbTeachBatchMode', Boolean(f.node.data.BatchProcModes & 2));
+    const run = f.field(dialog, 'chbRunBatchMode', delayed ? null : Boolean(f.node.data.BatchProcModes & 1));
+    const teach = f.field(dialog, 'chbTeachBatchMode', delayed ? null : Boolean(f.node.data.BatchProcModes & 2));
+    if (delayed) {
+      setTimeout(() => { override = f.node.data.BatchProcOverrideMode; }, 25);
+      setTimeout(() => {
+        run.setValue(Boolean(f.node.data.BatchProcModes & 1));
+        teach.setValue(Boolean(f.node.data.BatchProcModes & 2));
+      }, 85);
+    }
     f.dom(dialog, 'btnCancel', {click: () => f.hide(dialog)});
     f.dom(dialog, 'btnApply', {click() {
       f.node.data.BatchProcOverrideMode = override;
@@ -929,6 +1047,36 @@ function batchFixture(withError, {f = fixture(), onTeach} = {}) {
   f.node.FPorts = [{FCollection: [{FGuid: 'output-model', FType: 1, FSubType: 2, FStatus: 0}]}];
   return f;
 }
+
+test('L1 canvas menus need a right-button press and release; grid menus need contextmenu alone', async () => {
+  const f = batchFixture(false, {f: fixture(false, {requireRightPress: true})});
+  const result = await f.call('activation', 'read_batch_mode', {node_id: 'own'}, 200);
+  assert.deepEqual(f.rightPress, [
+    ['pointerdown', 2, 2], ['mousedown', 2, 2], ['pointerup', 2, 0],
+    ['mouseup', 2, 0], ['contextmenu', 2, 0],
+  ]);
+  assert.equal(result.status, 'SUCCEEDED');
+
+  const panel = processFixture();
+  const process = panel.group();
+  const canceled = await panel.call('processes', 'cancel_all', {confirm: 'no',
+    allowed_process_ids: [process.data.id, process.childNodes[0].data.id]});
+  assert.equal(canceled.status, 'SUCCEEDED');
+  assert.equal(canceled.output.confirmed, false);
+  assert.deepEqual(panel.panelMenuEvents, [['contextmenu', 2]]);
+});
+
+test('L3 waits for async batch radios and checkbox values including native zero bits', async () => {
+  for (const modes of [0, false]) {
+    const f = batchFixture(false, {delayed: true});
+    f.node.data.BatchProcModes = modes;
+    const result = await f.call('activation', 'read_batch_mode', {node_id: 'own'});
+    assert.equal(result.status, 'SUCCEEDED');
+    assert.equal(result.output.override_mode, 'default');
+    assert.equal(result.output.run_batch_mode, false);
+    assert.equal(result.output.teach_batch_mode, false);
+  }
+});
 
 test('SCNC-207–212 reads native batch bits, restores Cancel, applies independent flags and observes teaching', async () => {
   const f = batchFixture(false);
@@ -1360,7 +1508,7 @@ test('teach_node verification waits for an active group without a baseline', asy
   assert.equal((await verify()).status, 'SUCCEEDED');
 });
 
-function portsFixture(readOnly = false) {
+function portsFixture(readOnly = false, {editOutcome = 'commit', misleadingDeleteTid = false} = {}) {
   const f = fixture(readOnly);
   f.node.data.Status = 1;
   f.globals.bg.ext = {fakegrouping: {IsFakeRecord: record => record.fake === true}};
@@ -1377,6 +1525,7 @@ function portsFixture(readOnly = false) {
   f.node.FPorts = [{FCollection: [external.FSourcePort]}];
   f.diagram.FLinks.FCollection.push(external);
   let entries = 0;
+  const gestures = [];
   const setup = wizardFixture(f, (root) => {
     const page = new (class GenericModelComponentWizard {})();
     const gridHost = f.dom(root, 'GenericModelComponentWizard;grdModelPorts');
@@ -1399,36 +1548,79 @@ function portsFixture(readOnly = false) {
     function render(record) {
       const element = f.dom(gridHost, 'port-row', {event(e) { if (e.type === 'contextmenu') f.show(menu); },
         click: () => { selected = record; }});
-      f.dom(element, 'colOptional', {click: () => { record.data.Optional = !record.data.Optional; }});
+      const cell = f.dom(element, 'colOptional');
+      f.dom(cell, 'check', {className: 'x-grid-checkcolumn', click: () => {
+        record.data.Optional = !record.data.Optional;
+        gestures.push('checkbox');
+      }});
       elements.set(record, element);
     }
     active.forEach(render);
-    function command(name, action) {
-      f.dom(menu, 'mnContextMenu;' + name, {click() { f.hide(menu); entries++; action(); }});
+    for (const [direction, rows] of [[0, active.filter(row => row.data.SocketType === 0)],
+      [1, active.filter(row => row.data.SocketType === 1)]]) {
+      if (!rows[0]?.fake) continue;
+      f.dom(gridHost, 'grdModelPorts;tbl;GroupHeader;' + direction, {event(e) {
+        if (e.type !== 'contextmenu') return;
+        gestures.push('group header');
+        selected = rows[0];
+        f.show(menu);
+      }});
     }
-    command('MoveUp', () => {
+    function command(name, text, action) {
+      return f.dom(menu, 'mnContextMenu;' + name, {className: 'x-menu-item', text, click() {
+        f.hide(menu);
+        gestures.push(name);
+        entries++;
+        action();
+      }});
+    }
+    command('btnMoveUp', 'Вверх', () => {
       const i = active.indexOf(selected);
       active.splice(i - 1, 0, ...active.splice(i, 1));
     });
-    command('MoveDown', () => {
+    command('btnMoveDown', 'Вниз', () => {
       const i = active.indexOf(selected);
       active.splice(i + 1, 0, ...active.splice(i, 1));
     });
-    command('mniDelete', () => active.splice(active.indexOf(selected), 1));
-    command('mniInsert', () => {
-      const i = active.indexOf(selected);
-      const record = {data: row('', selected.data.SocketType)};
-      if (selected.fake) active.splice(i, 1, record);
-      else active.splice(i, 0, record);
-      render(record);
+    command(misleadingDeleteTid ? 'mniDelete' : 'mn.i-1', 'Удалить все...', () => active.splice(0));
+    command('mn.i', 'Удалить', () => active.splice(active.indexOf(selected), 1));
+    for (const name of ['mniAdd', 'mniInsert']) {
+      const item = f.dom(menu, 'mnContextMenu;' + name, {className: 'x-menu-item'});
+      const cmp = f.native(item);
+      cmp.menu = {};
+      cmp.expandMenu = () => {
+        gestures.push(name);
+        const submenu = f.dom(root, name + '-submenu', {className: 'x-menu'});
+        cmp.menu.el = {dom: submenu};
+        const hidden = f.dom(submenu, name + '-other-group', {className: 'x-menu-item', text: 'Таблица'});
+        f.hide(hidden);
+        f.dom(submenu, name + '-table', {className: 'x-menu-item', text: 'Таблица', click() {
+          f.hide(menu);
+          f.hide(submenu);
+          entries++;
+          const group = active.filter(row => row.data.SocketType === selected.data.SocketType);
+          const index = name === 'mniInsert' ? active.indexOf(selected) : active.indexOf(group.at(-1)) + 1;
+          const record = {data: row('', selected.data.SocketType)};
+          if (selected.fake) active.splice(active.indexOf(selected), 1, record);
+          else active.splice(index, 0, record);
+          render(record);
+        }});
+      };
+    }
+    grid.findPlugin = name => name === 'rowediting' ? {startEdit(record) {
+      gestures.push('start edit');
       const editor = f.dom(root, 'grdModelPorts;roweditor');
-      const name = f.field(editor, 'colName_cbx', '');
-      const label = f.field(editor, 'colDisplayName_txt', '');
+      const name = f.field(editor, 'colName_cbx', record.data.Name);
+      const label = f.field(editor, 'colDisplayName_txt', record.data.DisplayName);
       f.dom(editor, 'roweditorbuttons;update', {click() {
-        record.data.Name = name.getValue(); record.data.DisplayName = label.getValue();
+        if (editOutcome === 'stuck') return;
+        if (editOutcome === 'commit') {
+          record.data.Name = name.getValue();
+          record.data.DisplayName = label.getValue();
+        }
         f.hide(editor);
       }});
-    });
+    }} : null;
     return {pages: [page], changed: () => entries > 0, apply(close) {
       persisted.splice(0, persisted.length, ...active.filter(row => !row.fake).map(({data}) =>
         ({...data, Name: data.Name || 'Unique'})));
@@ -1436,7 +1628,7 @@ function portsFixture(readOnly = false) {
       close();
     }};
   });
-  return {...f, setup, persisted, entries: () => entries};
+  return {...f, setup, persisted, gestures, entries: () => entries};
 }
 
 test('inspect_ports refuses unsafe native submodel states before opening Setup', async () => {
@@ -1496,6 +1688,63 @@ test('SCNC-148–153 applies and cancels reorder, deletion and insertion with na
   }
 });
 
+test('L2 inserts into an empty group, appends, or inserts before the named port', async () => {
+  for (const [port_direction, before_port_name, index, gestures] of [
+    ['output', undefined, 0, ['group header', 'mniAdd']],
+    ['input', undefined, 3, ['mniAdd']],
+    ['input', 'a', 1, ['mniInsert']],
+  ]) {
+    const f = portsFixture();
+    if (port_direction === 'output') {
+      f.persisted.pop();
+      f.node.FPorts = [];
+      f.diagram.FLinks.FCollection.length = 0;
+    }
+    const result = await f.call('submodel', 'insert_port', {node_id: 'own', action: 'apply',
+      port_direction, port_kind: 'table', ...(before_port_name && {before_port_name})}, 250);
+    assert.equal(result.status, 'SUCCEEDED', port_direction);
+    assert.equal(result.output[port_direction][index].name, 'Unique');
+    assert.deepEqual(f.gestures, gestures);
+  }
+});
+
+test('L2 edits and checks the inserted port and refuses to finish an unconfirmed edit', async () => {
+  for (const editOutcome of ['commit', 'stuck', 'discard']) {
+    const f = portsFixture(false, {editOutcome});
+    const result = await f.call('submodel', 'insert_port', {node_id: 'own', action: 'apply',
+      port_direction: 'input', port_kind: 'table', before_port_name: 'b',
+      name: 'new_port', display_name: 'New caption', optional: true}, 250);
+    assert.ok(f.gestures.includes('start edit'));
+    if (editOutcome === 'commit') {
+      assert.equal(result.status, 'SUCCEEDED');
+      assert.deepEqual(result.output.input[2], {
+        name: 'new_port', display_name: 'New caption', port_kind: 'table',
+        optional: true, inherited: false, optional_editable: true, index: 2,
+      });
+      assert.deepEqual(f.gestures, ['mniInsert', 'start edit', 'checkbox']);
+    } else {
+      assert.equal(result.status, 'AMBIGUOUS');
+      assert.equal(result.effect_possible, true);
+      assert.equal(f.persisted.length, 4);
+      assert.deepEqual(f.gestures, ['mniInsert', 'start edit']);
+    }
+  }
+});
+
+test('L2 reorders with Studio button TIDs and deletes only the exact single-port item', async () => {
+  const f = portsFixture(false, {misleadingDeleteTid: true});
+  const moved = await f.call('submodel', 'reorder_port', {node_id: 'own', action: 'apply',
+    port_direction: 'input', port_name: 'a', direction: 'down'});
+  assert.equal(moved.status, 'SUCCEEDED');
+  assert.deepEqual(moved.output.input.map(port => port.name), ['inherited', 'b', 'a']);
+  const deleted = await f.call('submodel', 'delete_port', {node_id: 'own', action: 'apply',
+    port_direction: 'output', port_name: 'out'});
+  assert.equal(deleted.status, 'SUCCEEDED');
+  assert.deepEqual(deleted.output.output, []);
+  assert.deepEqual(deleted.output.input.map(port => port.name), ['inherited', 'b', 'a']);
+  assert.deepEqual(f.gestures, ['btnMoveDown', 'mn.i']);
+});
+
 function previewFixture(useStorageFacade, {delayedTab = null, totalRows = 999999, selectedRowIndex = 6} = {}) {
   const f = fixture(true);
   let storedEnabled = false, storedPosition = 0, selectedTab = 0;
@@ -1506,7 +1755,10 @@ function previewFixture(useStorageFacade, {delayedTab = null, totalRows = 999999
     GetStoredPreviewPosition: () => { facadeReads++; return storedPosition; },
   };
   const window = f.dom(f.mainRoot, 'ModelForm;PreviewWindow', {className: 'x-window'});
+  const mf = f.dom(f.document.body, 'MF');
+  const backdrop = f.dom(mf, 'preview-mask', {className: 'x-mask x-border-box'});
   const close = () => {
+    f.hide(backdrop);
     manager.FPreviewVisible = storedEnabled = false;
     f.hide(window);
     f.hide(root);
@@ -1570,19 +1822,27 @@ function previewFixture(useStorageFacade, {delayedTab = null, totalRows = 999999
     if (message.textContent) f.hide(dataset);
     else f.show(dataset);
   };
-  f.dom(root, 'PreviewForm;p.h;btnClose', {click: close});
+  f.dom(window, 'PreviewWindow;p.h;close', {click: close});
+  const dockedClose = f.dom(root, 'PreviewForm;p.h;btnClose', {click: close});
+  f.hide(dockedClose);
   f.dom(window, 'PreviewWindow;p.h;btnDown', {click() {
     manager.FPreviewPosition = storedPosition = 2;
     root.remove();
     f.mainRoot.appendChild(root);
     f.hide(window);
+    f.hide(backdrop);
+    f.show(dockedClose);
   }});
-  f.dom(root, 'PreviewForm;p.h;btnUp', {click() {
-    manager.FPreviewPosition = storedPosition = 1;
-    root.remove();
-    window.appendChild(root);
-    f.show(window);
-  }});
+  for (const [command, pos] of [['btnMaximize', 1], ['btnRestore', 0]]) {
+    f.dom(root, 'PreviewForm;p.h;' + command, {click() {
+      manager.FPreviewPosition = storedPosition = pos;
+      root.remove();
+      window.appendChild(root);
+      f.show(window);
+      f.show(backdrop);
+      f.hide(dockedClose);
+    }});
+  }
   f.dom(window, 'p.h;maximize', {click: () => { manager.FPreviewPosition = storedPosition = 1; }});
   f.dom(window, 'p.h;restore', {click: () => { manager.FPreviewPosition = storedPosition = 0; }});
   const menu = f.dom(f.document.body, 'mn', {className: 'x-menu'});
@@ -1591,7 +1851,10 @@ function previewFixture(useStorageFacade, {delayedTab = null, totalRows = 999999
   f.dom(menu, 'mn;mniShowDataPreview', {click() {
     f.hide(menu);
     f.show(root);
-    if (manager.FPreviewPosition !== 2) f.show(window);
+    if (manager.FPreviewPosition !== 2) {
+      f.show(window);
+      f.show(backdrop);
+    }
     manager.FPreviewVisible = storedEnabled = true;
     refresh(f.node);
   }});
@@ -1600,6 +1863,24 @@ function previewFixture(useStorageFacade, {delayedTab = null, totalRows = 999999
   close();
   return {...f, previewForm, ports, facadeReads: () => facadeReads};
 }
+
+test('L5 operates the modal preview and uses the close and placement controls for its position', async () => {
+  const f = previewFixture(false);
+  const opened = await f.call('preview', 'open', {node_id: 'own'}, 225);
+  assert.equal(opened.status, 'SUCCEEDED');
+  assert.equal(opened.output.window_controls.can_close, true);
+  for (const [layout, position] of [
+    ['dock_bottom', 2], ['maximize', 1], ['dock_bottom', 2], ['restore', 0],
+  ]) {
+    const placed = await f.call('preview', 'set_layout', {layout}, 225);
+    assert.equal(placed.status, 'SUCCEEDED', layout);
+    assert.equal(placed.output.position_code, position);
+    assert.equal(placed.output.window_controls.can_close, true);
+  }
+  const closed = await f.call('preview', 'set_layout', {layout: 'close_button'}, 225);
+  assert.equal(closed.status, 'SUCCEEDED');
+  assert.equal(closed.output.visible, false);
+});
 
 test('SCNC-232 waits for the selected preview port, mounted data and settled store', async () => {
   for (const delayedTab of ['port', 'store']) {

@@ -118,7 +118,15 @@ async function processes(ui, p, api, plan, rowModes) {
         }
         ui.click(button);
       }
-      await ui.poll(() => { syncWindow(); return current().open && current().pinned === pinned && ui.idle(); });
+      await ui.poll(() => {
+        syncWindow();
+        const state = current();
+        if (!ui.idle()) return false;
+        if (pinned) return state.open && state.pinned;
+        const {btnPin, btnUnpin} = panel()?.Controller?.Items ?? {};
+        return !state.pinned && (!btnPin
+          || (btnPin.hidden === true || btnPin.isVisible?.() === false) && btnUnpin?.hidden !== true);
+      });
     }
     return current();
   }

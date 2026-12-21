@@ -52,7 +52,9 @@ async function preview(ui, p, api, readStorage) {
   const root = () => nativeForm()?.FView?.el?.dom;
   const nativeWindow = () => manager()?.FPreviewWindow?.FView;
   const window = () => nativeWindow()?.el?.dom;
-  const syncWindow = () => { if (ui.visible(window())) ui.allowWindow(window()); };
+  const idleOpts = () => ui.visible(window()) ? {modal: window()} : undefined;
+  const closeButton = (pos = manager()?.FPreviewPosition) => pos === 2
+    ? ui.tid('PreviewForm;p.h;btnClose', root()) : ui.tid('PreviewWindow;p.h;close', window());
   const labels = ['window', 'maximized', 'docked_bottom'];
   const maxTool = restoring => {
     const name = restoring ? 'restore' : 'maximize';
@@ -78,7 +80,6 @@ async function preview(ui, p, api, readStorage) {
     return pos === 2 ? !ui.visible(pane) && ui.form.contains(form) : ui.visible(pane) && pane.contains(form);
   };
   const reading = (scope = root()) => {
-    syncWindow();
     const visible = ui.visible(root()) && manager()?.FPreviewVisible === true;
     const persisted = readStorage(ui.app, bg.UserStorage);
     const pos = manager()?.FPreviewPosition ?? persisted.stored_position;
@@ -103,7 +104,7 @@ async function preview(ui, p, api, readStorage) {
         has_dock_bottom: visible && pos !== 2 && ui.usable(ui.tid('PreviewWindow;p.h;btnDown', window())),
         has_dock_right: false,
         maximized: visible && pos === 1,
-        can_close: visible && ui.usable(ui.tid('PreviewForm;p.h;btnClose', root())),
+        can_close: visible && ui.usable(closeButton(pos)),
       },
       active_node_id: visible ? nativeForm()?.FCurrentPreviewNode?.FGuid ?? null : null,
       status_message: api.diagnostic(message || '').slice(0, 400),
@@ -119,12 +120,9 @@ async function preview(ui, p, api, readStorage) {
       focused_inside: Boolean(visible && root().contains(document.activeElement)),
     };
   };
-  const state = () => ui.poll(() => {
-    syncWindow();
-    return ui.idle() ? reading() : null;
-  });
-  const keyboard = (el, key, keyCode) => {
-    ui.need(ui.idle() && el && typeof el.focus === 'function', 'Preview focus unavailable');
+  const state = () => ui.poll(() => ui.idle(idleOpts()) ? reading() : null);
+  const keyboard = (el, key, keyCode, options) => {
+    ui.need(ui.idle(options) && el && typeof el.focus === 'function', 'Preview focus unavailable');
     ui.mutate(() => el.focus());
     ui.need(el === document.activeElement || el.contains(document.activeElement), 'Preview focus mismatch');
     ui.mutate(() => document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {
@@ -145,21 +143,20 @@ async function preview(ui, p, api, readStorage) {
       if (!port) return api.refuse('PREVIEW_PORT_UNAVAILABLE');
     }
     if (!before.visible || port && nativeForm()?.FCurrentPreviewPort !== port) {
-      const menu = await ui.nodeMenu(node, port);
+      const menu = await ui.nodeMenu(node, port, idleOpts());
       const item = ui.tid('mn;mniShowDataPreview', menu);
-      if (ui.usable(item)) ui.click(item, {menu});
+      if (ui.usable(item)) ui.click(item, {...idleOpts(), menu});
       else {
-        await ui.closeMenu(menu);
-        ui.select(node);
-        keyboard(ui.graph.container, 'F3', 114);
+        await ui.closeMenu(menu, idleOpts());
+        ui.select(node, idleOpts());
+        keyboard(ui.graph.container, 'F3', 114, idleOpts());
       }
-    } else ui.select(node);
+    } else ui.select(node, idleOpts());
     return ui.poll(async () => {
-      syncWindow();
-      if (!ui.idle()) return null;
+      if (!ui.idle(idleOpts())) return null;
       const active = await node.data.Status === 4;
       const after = reading();
-      return after?.visible && ui.idle() && (active
+      return after?.visible && ui.idle(idleOpts()) && (active
         ? after.active_node_id === p.node_id && (!port || nativeForm()?.FCurrentPreviewPort === port)
         : Boolean(after.status_message) && (after.active_node_id === null || after.active_node_id === p.node_id))
         ? after : null;
@@ -171,9 +168,9 @@ async function preview(ui, p, api, readStorage) {
       : tab.title === p.tab_title), 'preview tab');
     if (!selected) return api.refuse('PREVIEW_TAB_UNAVAILABLE');
     const button = ui.native(selected.el);
-    if (!selected.active) ui.click(selected.el);
+    if (!selected.active) ui.click(selected.el, idleOpts());
     return ui.poll(() => {
-      if (!ui.idle()) return null;
+      if (!ui.idle(idleOpts())) return null;
       const previewForm = nativeForm();
       const activeTab = previewForm?.FView?.getActiveTab?.();
       const scope = activeTab?.el?.dom;
@@ -206,19 +203,19 @@ async function preview(ui, p, api, readStorage) {
     if (before.view_mode === p.view_mode) return before;
     const button = ui.tid('DataSetForm;' + (p.view_mode === 'table' ? 'btnTable' : 'btnForm'), root());
     if (!ui.usable(button)) return api.refuse('PREVIEW_VIEW_MODE_UNAVAILABLE');
-    ui.click(button);
+    ui.click(button, idleOpts());
     return ui.poll(() => {
-      const result = ui.idle() && reading();
+      const result = ui.idle(idleOpts()) && reading();
       return result?.view_mode === p.view_mode && (before.selected_row_index == null
         || result.selected_row_index === before.selected_row_index) ? result : null;
     });
   }
   if (p.mode === 'select_canvas_target') {
     const target = p.node_id === null ? null : ui.node(p.node_id);
-    ui.select(target);
+    ui.select(target, idleOpts());
     return ui.poll(async () => {
       const active = target && await target.data.Status === 4;
-      const result = ui.idle() && reading();
+      const result = ui.idle(idleOpts()) && reading();
       if (!result?.visible) return null;
       if (!target) return result.active_node_id === null && Boolean(result.status_message) ? result : null;
       return active ? result.active_node_id === p.node_id && result
@@ -241,30 +238,24 @@ async function preview(ui, p, api, readStorage) {
   } else if (p.layout === 'maximize' || p.layout === 'restore') {
     desired = p.layout === 'maximize' ? 1 : 0;
     if (before.position_code !== desired) {
-      if (before.position_code !== 2) button = maxTool(p.layout === 'restore');
-      else if (p.layout === 'maximize') {
-        button = ui.tid('PreviewForm;p.h;btnUp', root()) ?? ui.one(ui.all('.x-tool,.x-btn', root()).filter(el => {
-          const control = ui.native(el);
-          const title = control?.getTooltip?.() ?? control?.tooltip ?? el.getAttribute('aria-label');
-          return /^(?:Развернуть|Развернуть окно)(?:\s*\(.*\))?$/iu.test(title ?? '');
-        }), 'maximize docked preview');
-      }
+      button = before.position_code === 2
+        ? ui.tid('PreviewForm;p.h;' + (desired === 1 ? 'btnMaximize' : 'btnRestore'), root())
+        : maxTool(p.layout === 'restore');
     }
   } else if (p.layout === 'close_button') {
     visible = false;
-    button = ui.tid('PreviewForm;p.h;btnClose', root());
+    button = closeButton();
   } else {
     visible = before.position_code === 2 && !p.focus_inside;
     const focus = p.focus_inside ? focusInside() : ui.graph.container;
-    keyboard(focus, 'Escape', 27);
+    keyboard(focus, 'Escape', 27, idleOpts());
   }
   if (p.layout !== 'escape' && (!visible || desired !== before.position_code)) {
     if (!ui.usable(button)) return api.refuse('PREVIEW_LAYOUT_COMMAND_UNAVAILABLE');
-    ui.click(button);
+    ui.click(button, idleOpts());
   }
   return ui.poll(() => {
-    syncWindow();
-    if (!ui.idle()) return null;
+    if (visible ? !ui.idle(idleOpts()) : ui.visible(window()) || !ui.idle()) return null;
     const result = reading();
     return result?.visible === visible && result.stored_enabled === visible && result.stored_position === desired
       && (!visible || result.position_code === desired) ? result : null;

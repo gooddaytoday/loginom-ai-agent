@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {runInNewContext} from 'node:vm';
+import {canvasContext, requireCanvas} from '../lib/studio-ops/canvas-runtime-browser.mjs';
+import {studioBrowserRuntime} from '../lib/studio-ops/shared-browser.mjs';
 import {canvasRuntimeSubmodelOp} from '../lib/studio-ops/canvas-runtime-submodel.mjs';
 import {createStudioFixture} from './support/studio-fixture.mjs';
 
@@ -158,4 +160,40 @@ test('missing readback after compose remains ambiguous and the command is never 
   assert.equal(verified.status, 'AMBIGUOUS');
   assert.equal(verified.effect_possible, true);
   assert.equal(state.clicks, 1);
+});
+
+test('L1 the port right-button gesture opens the menu bound to that port', async () => {
+  const {fixture, nodes, diagram} = stimulus();
+  const {container: canvas} = diagram.FmxGraph;
+  const model = fixture.controller.FController;
+  const node = nodes[0], port = {FCell: {}};
+  const hit = fixture.addElement(canvas, 'div', {tid: 'port'});
+  const menu = fixture.addElement(fixture.document.body, 'div', {className: 'x-menu', ext: {}});
+  menu.style.display = 'none';
+  model.FPortContextMenu = fixture.components.get(menu.id);
+  const events = [];
+  hit.dispatchEvent = event => {
+    events.push(event.type);
+    if (event.type === 'mouseup' && event.button === 2 && events.includes('mousedown')) {
+      model.FCurrentPortMenu = port;
+      menu.style.display = 'block';
+    }
+  };
+  Object.assign(diagram.FmxGraph, {
+    view: {getState: cell => cell === port.FCell ? {shape: {node: hit}} : null},
+    getCellAt: () => port.FCell,
+  });
+  const {browserTask} = canvasRuntimeSubmodelOp.prepare({
+    operation_id: 'port-menu', document_id: 'doc-1', workflow_id: 'wf-1', mode: 'inspect_command', node_ids: [],
+  }, fixture.workspaceContext);
+  const task = {...browserTask, deadline: Date.now() + 250};
+  const script = '(async () => {'
+    + 'const rt = (' + studioBrowserRuntime + ')(task);'
+    + 'const initial = (' + requireCanvas + ')(rt, false);'
+    + 'const ui = (' + canvasContext + ')(rt, task, initial, false);'
+    + 'return ui.nodeMenu(node, port);})()';
+  const MouseEvent = class { constructor(type, props) { Object.assign(this, {type}, props); } };
+  const opened = await runInNewContext(script, {...fixture.globals, task, node, port, MouseEvent, setTimeout});
+  assert.equal(opened, menu);
+  assert.deepEqual(events, ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'contextmenu']);
 });

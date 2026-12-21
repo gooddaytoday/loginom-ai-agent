@@ -41,7 +41,7 @@ export const canvasRuntimeTargetsOp = canvasRuntimeOp('targets', modes, {
     parallel_processing: canvasBool, max_threads: maxThreads, min_threads: canvasInt(0, 2147483647),
     vendor_id: STUDIO_ID_SCHEMA, commands: {type: 'array', items: studioObjectSchema({name: canvasEnum(...paletteCommands), enabled: canvasBool})}, base_node_id: STUDIO_ID_SCHEMA, target_tab_tid: canvasText,
   },
-  helpers: [walkTargetTree, configureLoopThreads, paletteNavigate, NODE_LOAD_LIMIT, paletteCommands],
+  helpers: [walkTargetTree, configureLoopThreads, paletteNavigate, finishWizard, NODE_LOAD_LIMIT, paletteCommands],
 });
 
 async function walkTargetTree(tree, targetFor, limit, expand) {
@@ -67,7 +67,7 @@ async function walkTargetTree(tree, targetFor, limit, expand) {
   return leaves;
 }
 
-async function targets(ui, p, api, walk, loop, palette, loadLimit, commands) {
+async function targets(ui, p, api, walk, loop, palette, finish, loadLimit, commands) {
   if (p.mode === 'palette_navigate') return palette(ui, p, api, commands);
   if (p.mode === 'loop_threads' && p.max_threads === 0) return api.refuse('CANVAS_RUNTIME_INVALID_LOOP_THREADS');
   const entry = ui.node(p.node_id);
@@ -107,7 +107,7 @@ async function targets(ui, p, api, walk, loop, palette, loadLimit, commands) {
     return api.refuse(reason);
   };
   const setup = await open();
-  if (p.mode === 'loop_threads') return loop(ui, p, refuseAfterWizard, setup, restore, open);
+  if (p.mode === 'loop_threads') return loop(ui, p, refuseAfterWizard, setup, restore, open, finish);
   const {wizard, page, controller} = setup;
   const options = {wizard};
   const reference = page.constructor.name === 'ReferenceNodeComponentWizard';
@@ -217,26 +217,10 @@ async function targets(ui, p, api, walk, loop, palette, loadLimit, commands) {
   let warning;
   if (!apply) await ui.closeWizard(wizard);
   else {
-    const advance = () => {
-      const next = ui.tid('btnNext', wizard);
-      return ui.usable(next) ? next : ui.tid('btnDone', wizard);
-    };
-    ui.click(advance(), options);
-    if (p.allow_empty) {
-      const transition = await ui.poll(() => {
-        if (!ui.idle(options) || controller.IgnoreAbortExceptions !== true) return null;
-        const button = advance(), error = ui.cmp('btnError', wizard);
-        const reason = error?.getTooltip?.() ?? error?.tooltip;
-        return ui.usable(button) && /Всё равно (?:далее|продолжить)/iu.test(ui.text(button))
-          && /Не выбран целевой (?:компонент|узел)/iu.test(reason) ? {button, reason} : null;
-      });
-      warning = api.diagnostic(transition.reason).slice(0, 400);
-      ui.click(transition.button, options);
-    }
-    const next = await ui.poll(() => ui.wizardClosed(wizard) ? 'closed'
-      : ui.idle(options) && ui.usable(ui.tid('btnDone', wizard)) && !ui.visible(tree.el?.dom) ? 'done' : null);
-    if (next === 'done') ui.click(ui.tid('btnDone', wizard), options);
-    await ui.poll(() => ui.wizardClosed(wizard));
+    const reason = await finish(ui, wizard, controller, {
+      allowEmptyWarning: p.allow_empty === true || p.mode === 'set_save_own_configuration' && original === null,
+    });
+    if (reason) warning = api.diagnostic(reason).slice(0, 400);
   }
   const after = await open();
   const rebound = await proxy(after.page);
@@ -263,24 +247,75 @@ async function targets(ui, p, api, walk, loop, palette, loadLimit, commands) {
     label, save_own_configuration_visible, save_own_configuration: expectedFlag, applied: apply, ...(warning && {warning})};
 }
 
-async function configureLoopThreads(ui, p, refuseAfterWizard, setup, restore, open) {
-  const {wizard, page} = setup;
+async function finishWizard(ui, wizard, controller, {allowEmptyWarning}) {
+  const options = {wizard};
+  const activeCard = () => controller.FCardLayout?.getActiveItem?.()
+    ?? controller.Items?.cardWizardPanel?.getLayout?.()?.getActiveItem?.()
+    ?? ui.all('[data-tid]', wizard).map(el => el.getAttribute('data-tid')).filter(tid => /Wizard$/.test(tid)).join('|');
+  const done = () => ui.tid('btnDone', wizard);
+  const next = () => ui.tid('btnNext', wizard);
+  const warningVisible = () => controller.IgnoreAbortExceptions === true && ui.usable(ui.tid('btnError', wizard));
+  const continueAnyway = button => /^Всё равно (?:далее|продолжить)$/iu.test(ui.text(button));
+  let warning;
+  for (let step = 0; step < 6; step++) {
+    if (ui.wizardClosed(wizard)) return warning;
+    const beforeCard = activeCard();
+    const beforeDone = ui.usable(done());
+    const advanced = () => !beforeDone && (activeCard() !== beforeCard || ui.usable(done()));
+    const button = beforeDone ? done() : next();
+    ui.need(!warningVisible(), 'Wizard already shows a warning');
+    ui.click(button, options);
+    const outcome = await ui.poll(() => {
+      if (ui.wizardClosed(wizard)) return 'closed';
+      if (!ui.idle(options)) return null;
+      if (warningVisible()) return 'warning';
+      return advanced() ? 'advanced' : null;
+    });
+    if (outcome === 'closed') return warning;
+    if (outcome === 'warning') {
+      ui.need(allowEmptyWarning, 'Unexpected wizard warning');
+      const error = ui.cmp('btnError', wizard);
+      const reason = error?.getTooltip?.() ?? error?.tooltip;
+      const confirmation = beforeDone ? done() : next();
+      ui.need(/Не выбран целевой (?:компонент|узел)/iu.test(reason)
+        && continueAnyway(confirmation), 'Unexpected wizard warning');
+      warning = reason;
+      ui.click(confirmation, options);
+      await ui.poll(() => ui.wizardClosed(wizard) || ui.idle(options) && advanced());
+    }
+  }
+  ui.need(ui.wizardClosed(wizard), 'Wizard did not close');
+  return warning;
+}
+
+async function configureLoopThreads(ui, p, refuseAfterWizard, setup, restore, open, finish) {
+  const {wizard, page, controller} = setup;
   ui.need(page.constructor.name === 'LoopNodeWizard', 'Loop wizard required');
   const options = {wizard};
-  const reach = async ({wizard, controller}) => {
+  const reach = async ({wizard, controller}, allowRefuse = false) => {
     const options = {wizard};
     const loop = () => controller.FWizardItems.FItems.map(item => item.FWizard)
       .find(item => item?.constructor?.name === 'LoopParamsWizard');
-    if (!ui.tid('LoopParamsWizard;pedParallelProcessing;ValueControl', wizard)) {
+    const warningVisible = () => controller.IgnoreAbortExceptions === true && ui.usable(ui.tid('btnError', wizard));
+    if (!warningVisible() && !ui.tid('LoopParamsWizard;pedParallelProcessing;ValueControl', wizard)) {
       ui.click(ui.tid('btnNext', wizard), options);
     }
-    const page = await ui.poll(() => ui.idle(options) && loop() && ui.tid('LoopParamsWizard;pedParallelProcessing;ValueControl', wizard)
-      ? loop() : null);
-    const field = name => page.FItems?.[name]?.Controller?.Items?.ValueControl
+    const result = await ui.poll(() => {
+      if (!ui.idle(options)) return null;
+      if (warningVisible()) {
+        ui.need(allowRefuse, 'Unexpected Loop target warning');
+        return {refused: 'LOOP_TARGET_UNCONFIGURED'};
+      }
+      const page = loop();
+      return page && ui.tid('LoopParamsWizard;pedParallelProcessing;ValueControl', wizard) ? {page} : null;
+    });
+    if (result.refused) return result;
+    const field = name => result.page.FItems?.[name]?.Controller?.Items?.ValueControl
       ?? ui.cmp('LoopParamsWizard;' + name + ';ValueControl', wizard);
     return {parallel: field('pedParallelProcessing'), threads: field('pedMaxThreadCount')};
   };
-  const fields = await reach(setup);
+  const fields = await reach(setup, true);
+  if (fields.refused) return refuseAfterWizard(wizard, fields.refused);
   const {parallel, threads} = fields;
   const loopInterface = globalThis.bg?.BG_LoopComponentIntf;
   const autoValue = loopInterface?.LoopMaxThreadCountAutodetect ?? -1;
@@ -310,10 +345,8 @@ async function configureLoopThreads(ui, p, refuseAfterWizard, setup, restore, op
   ui.need(draft.parallel_processing === (p.parallel_processing ?? before.parallel_processing)
     && draft.max_threads === (p.max_threads ?? before.max_threads), 'Loop thread draft differs');
   const apply = p.action === 'apply';
-  if (apply) {
-    ui.click(ui.tid('btnDone', wizard), options);
-    await ui.poll(() => ui.wizardClosed(wizard));
-  } else await ui.closeWizard(wizard);
+  if (apply) await finish(ui, wizard, controller, {allowEmptyWarning: false});
+  else await ui.closeWizard(wizard);
   if (p.action !== 'read') {
     const reopened = await open();
     const after = read(await reach(reopened));

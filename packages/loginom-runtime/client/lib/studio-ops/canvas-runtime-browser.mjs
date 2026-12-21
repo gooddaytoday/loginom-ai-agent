@@ -236,8 +236,8 @@ export function canvasContext(rt, task, initial, writable) {
     rt.need(result?.data, 'Canvas node unavailable');
     return result;
   };
-  const select = entry => {
-    rt.need(idle(), 'Canvas blocked');
+  const select = (entry, options) => {
+    rt.need(idle(options), 'Canvas blocked');
     if (entry && diagram.GetSelectedNodes().length === 1 && diagram.GetSelectedNodes()[0] === entry
       && graph.getSelectionCells().length === 1) return;
     if (entry || graph.getSelectionCells().length) mutate(() => diagram.SelectItems(entry ? [entry] : [], []));
@@ -264,7 +264,7 @@ export function canvasContext(rt, task, initial, writable) {
       effect = false;
     };
   };
-  const menuFor = async (el, cmpFor, options, point = rt.hitPoint(el)) => {
+  const menuFor = async (el, cmpFor, {pressButton2, ...options} = {}, point = rt.hitPoint(el)) => {
     rt.need(idle(options) && point, 'Context-menu target unavailable');
     await poll(() => {
       const menu = cmpFor();
@@ -272,9 +272,15 @@ export function canvasContext(rt, task, initial, writable) {
     });
     const hit = document.elementFromPoint(point.x, point.y);
     rt.need(el.contains(hit), 'Context-menu target obscured');
-    mutate(() => hit.dispatchEvent(new MouseEvent('contextmenu', {
-      bubbles: true, cancelable: true, button: 2, clientX: point.x, clientY: point.y,
-    })));
+    const events = pressButton2 ? ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'contextmenu'] : ['contextmenu'];
+    mutate(() => {
+      for (const type of events) {
+        hit.dispatchEvent(new MouseEvent(type, {
+          bubbles: true, cancelable: true, button: 2, buttons: type.endsWith('down') ? 2 : 0,
+          clientX: point.x, clientY: point.y,
+        }));
+      }
+    });
     return poll(() => {
       bound(Boolean(options?.wizard));
       const menu = cmpFor()?.el?.dom;
@@ -288,10 +294,10 @@ export function canvasContext(rt, task, initial, writable) {
     mutate(() => native.hide());
     await poll(() => !rt.visible(menu));
   };
-  const nodeMenu = async (entry, port) => {
-    rt.need(idle(), 'Canvas blocked');
+  const nodeMenu = async (entry, port, options) => {
+    rt.need(idle(options), 'Canvas blocked');
     // NodesControls can cover a selected node's body.
-    if (!port && graph.getSelectionCells().length) select(null);
+    if (!port && graph.getSelectionCells().length) select(null, options);
     const target = port ?? entry;
     let drawing = graph.view.getState(target.FCell)?.shape?.node;
     if (!rt.hitPoint(drawing) && typeof diagram.ScrollObjToVisible === 'function') {
@@ -304,7 +310,8 @@ export function canvasContext(rt, task, initial, writable) {
     const bounds = graph.container.getBoundingClientRect();
     rt.need(point && graph.getCellAt(point.x - bounds.x + (graph.container.scrollLeft ?? 0),
       point.y - bounds.y + (graph.container.scrollTop ?? 0)) === target.FCell, 'Canvas hit has the wrong cell');
-    const popup = await menuFor(hit, () => port ? model.FPortContextMenu : model.FNodeContextMenu, undefined, point);
+    const popup = await menuFor(hit, () => port ? model.FPortContextMenu : model.FNodeContextMenu,
+      {...options, pressButton2: true}, point);
     rt.need(port ? model.FCurrentPortMenu === port : diagram.GetSelectedNodes().includes(entry),
       'Canvas menu has the wrong owner');
     return popup;
@@ -374,7 +381,7 @@ export function canvasContext(rt, task, initial, writable) {
   };
   return {
     ...initial, ...rt, tid, cmp, bound, idle, usable, mutate, poll, click, setField, node, select,
-    nodeMenu, rowMenu, selectionCheckpoint, closeMenu, message, confirm, openWizard, closeWizard, wizardClosed,
+    menuFor, nodeMenu, rowMenu, selectionCheckpoint, closeMenu, message, confirm, openWizard, closeWizard, wizardClosed,
     allowWindow: window => allowedWindows.add(window),
     effect: () => effect, restored: () => { effect = false; },
   };
