@@ -42,17 +42,27 @@ export function schedulerSessionsSurface(ui, {stage, expected, ...task}, stores,
   const modal = ours && (state.wizard === wizard || state.opening === 'editor') ? wizard : null;
   const messageBox = ours && (state.box === box ||
     ['confirm', 'error', 'apply'].includes(state.opening)) ? box : null;
-  const overlays = ui.classifyOverlays({expectedModal: messageBox ?? modal, ownedWizard: modal});
+  const expectedModal = messageBox ?? modal;
+  const overlays = ui.classifyOverlays({expectedModal, ownedWizard: modal});
   const menuStage = ['row:menu', 'row:menu_closed'].includes(stage);
   need(overlays.foreignDialogs.every(dialog => messageBox && dialog === modal) &&
     (menuStage ? overlays.menus.length <= 1 : !overlays.menus.length), 'Another Studio dialog or menu is open');
   need(!messageBox || /^box:|^editor:applied/.test(stage), 'An unexpected scheduler message box is open');
   need(!modal || stage.startsWith('editor:') || stage === 'box:closed', 'An unexpected scheduler editor is open');
-  if (overlays.blockingMasks.some(mask => {
-    const bound = mask === panel || mask === modal || (panel?.contains(mask) || modal?.contains(mask)) &&
-      /;(?:pnlDetails|ActiveSessions|LogEntries|JobEditor)$/.test(mask.getAttribute('data-tid') ?? '');
-    return !bound || !mask.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)') ||
-      all('.bg-mask-text', mask).some(el => text(el));
+  const modalComponent = native(expectedModal);
+  const backdrop = (modalComponent?.zIndexManager ?? globalThis.Ext?.WindowManager)?.mask?.dom;
+  if (overlays.masks.some(mask => {
+    if (expectedModal && mask === backdrop && !overlays.blockingMasks.includes(mask)) return false;
+    if (mask.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)')) {
+      const bound = mask === panel || panel?.contains(mask) &&
+        /;(?:pnlDetails|ActiveSessions|LogEntries)$/.test(mask.getAttribute('data-tid') ?? '');
+      return !bound || all('.bg-mask-text', mask).some(el => text(el));
+    }
+    if (!mask.matches('.x-mask:not(.x-mask-msg)') || text(mask) || !modal?.contains(mask)) return true;
+    const parent = mask.parentElement;
+    const component = native(parent);
+    return !(parent?.getAttribute('data-tid') === 'MF;ModalWindow_JobEditor;JobEditor;pnlScheduleFilters' ||
+      component?.isDisabled?.() === true || component?.disabled === true);
   })) return null;
 
   if (stage === 'verify') {

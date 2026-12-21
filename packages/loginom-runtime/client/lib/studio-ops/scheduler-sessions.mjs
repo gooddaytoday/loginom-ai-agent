@@ -14,6 +14,7 @@ const bool = {type: 'boolean'};
 const integer = (minimum, maximum) => ({type: 'integer', minimum, maximum});
 const guid = {type: 'string', pattern: '^(?:[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}|\\{[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\\})$'};
 const address = studioObjectSchema({user_name: {type: 'string', minLength: 1, maxLength: 256}, guid});
+const norm = value => value.replace(/[{}]/g, '').toLowerCase();
 const ids = ['operation_id', 'document_id', 'workflow_id'];
 const common = {
   ...Object.fromEntries(ids.map(name => [name, STUDIO_ID_SCHEMA])),
@@ -48,7 +49,9 @@ const settings = {
   history_count: integer(0, 2147483647), deactivate_upstream_on_completion: {enum: [0, 1, 2]},
 };
 const extra = {
-  root: {const: true}, job_guid: guid, entry_guid: guid, session_id: integer(-1, Number.MAX_SAFE_INTEGER),
+  root: {const: true},
+  job_guid: {...guid, description: 'Job GUID for a row command. For stop_session, one owned jobs address can supply it instead.'},
+  entry_guid: guid, session_id: integer(-1, Number.MAX_SAFE_INTEGER),
   property: {enum: [null, ...Object.keys(columns.active), ...Object.keys(columns.log)]},
   direction: {enum: ['ASC', 'DESC']}, source: {enum: ['active', 'log']},
   max_pages: integer(1, 20), limit: integer(1, 500),
@@ -82,7 +85,8 @@ const sessionOutput = {...activeSnapshot, ...logSnapshot,
   visible: bool, height: {type: 'number'}, min_height: {type: 'number'}, active_tab: {enum: [null, 'active', 'log']},
   job, jobs: array(job), cancelled: bool, mode: extra.mode,
   active_sessions: studioObjectSchema(activeSnapshot), job_guid: guid, entry_guid: guid, session_id: extra.session_id,
-  summary: string, details: string, status: {type: 'integer'}, stopped: {const: true}, execution, draft: execution,
+  summary: string, details: string, status: {type: 'integer'}, stopped: {const: true},
+  canceled: bool, final_status: {enum: [3, 4, 5]}, execution, draft: execution,
 };
 
 const browser = `(ui,task) => (${schedulerSessionsSurface})(ui,task,${schedulerStore},${schedulerEditor},${schedulerExecution},${schedulerSessionActions})`;
@@ -99,7 +103,8 @@ function createOperation(run) {
         ? 'Manually run exactly 1–8 owned enabled scheduler jobs. Confirm their intended external effects first. Package saving requires explicit allow_save_package. See references/studio/scheduler-sessions.md.'
         : 'Inspect scheduler panels and sessions by exact address. Sort, inspect errors, navigate, stop, delete with an explicit mode, or configure execution. See references/studio/scheduler-sessions.md.',
       inputSchema: studioObjectSchema(run ? {...common, wait_for_session_ms: integer(0, 10000)} :
-        {...common, command: {enum: commands}, ...extra}, [...ids, run ? 'jobs' : 'command']),
+        {...common, jobs: {...common.jobs, description: 'Exact job addresses. For stop_session provide one owned address, matching job_guid if supplied.'},
+          command: {enum: commands}, ...extra}, [...ids, run ? 'jobs' : 'command']),
       annotations: {readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: run},
     },
     action: {
@@ -118,7 +123,7 @@ function createOperation(run) {
       const command = run ? 'run' : request.command;
       const editing = editorCommands.includes(command);
       const settingKeys = Object.keys(settings).filter(field => request[field] !== undefined);
-      if (new Set(request.jobs?.map(({user_name, guid}) => JSON.stringify([user_name, guid.replace(/[{}]/g, '').toLowerCase()]))).size !== (request.jobs?.length ?? 0))
+      if (new Set(request.jobs?.map(({user_name, guid}) => JSON.stringify([user_name, norm(guid)]))).size !== (request.jobs?.length ?? 0))
         throw Error('Provide unique task addresses.');
       if (!run) {
         const accepted = new Set([...ids, 'command']);
@@ -128,7 +133,14 @@ function createOperation(run) {
           accepted.add('job_guid').add('session_id');
           if (command === 'inspect_error') accepted.add('entry_guid');
           if (command === 'go_to_job') accepted.add('source');
-          if (!(request.entry_guid || request.job_guid && request.session_id !== undefined) ||
+          const address = command === 'stop_session' ? request.jobs?.[0] : undefined;
+          if (command === 'stop_session') {
+            accepted.add('jobs');
+            if (request.jobs && (request.jobs.length !== 1 ||
+                request.job_guid && norm(request.job_guid) !== norm(address.guid)))
+              throw Error('Provide one exact job address matching job_guid.');
+          }
+          if (!(request.entry_guid || (request.job_guid || address) && request.session_id !== undefined) ||
               request.entry_guid && (request.job_guid !== undefined || request.session_id !== undefined) ||
               request.session_id === 0 || request.session_id === -1 && command === 'stop_session')
             throw Error('Provide one exact session address, or an entry GUID for inspect_error.');
@@ -173,7 +185,7 @@ function createOperation(run) {
             output.jobs.length !== parameters.jobs.length ||
             output.jobs.some(row => row.user_name !== checkpoint.account ||
               !parameters.jobs.some(job => job.user_name === row.user_name &&
-                job.guid.replace(/[{}]/g, '').toLowerCase() === row.guid.replace(/[{}]/g, '').toLowerCase())) :
+                norm(job.guid) === norm(row.guid))) :
             output.package_saved !== false)) throw Error('The scheduler receipt differs from the admitted request.');
     },
     redactForLog: ({output, ...outcome}) => ({...outcome, output: {command: output?.command, complete: output?.complete}}),

@@ -42,8 +42,12 @@ Call `dock_scheduler_sessions` with a `command`.
 
 ## Stop or delete
 
-- `stop_session` with `job_guid` and a positive `session_id` clicks that
-  specific active row's stop icon. Studio has no confirmation for this icon.
+- `stop_session` takes a positive `session_id` and either `job_guid` or one
+  owned `jobs: [{user_name, guid}]` address. If both are given, the GUIDs must
+  agree. After the row's stop icon is clicked, the tool checks that the
+  session leaves ActiveSessions and reads its exact LogEntries status.
+  `final_status:4` yields `canceled:true`. A finish (3) or error (5) yields
+  `canceled:false`.
 - `stop_jobs` confirms stopping sessions for the exact `jobs` selection.
   `cancel_stop_jobs` presses «Нет» and reads the active scope again.
 - `delete_running` requires `jobs` and an explicit `mode`.
@@ -51,6 +55,9 @@ Call `dock_scheduler_sessions` with a `command`.
   `delete_only` removes the definitions while allowing sessions to continue.
   `cancel` backs out of the dialog. Historical records can remain after
   deletion. Use the root history to inspect them.
+- `stop_jobs` and `delete_and_stop` require a fresh, complete ActiveSessions
+  snapshot with every targeted job absent. An unconfirmed stop returns
+  `AMBIGUOUS / SCHEDULER_SESSIONS_UNCONFIRMED`.
 
 ## Execution settings
 

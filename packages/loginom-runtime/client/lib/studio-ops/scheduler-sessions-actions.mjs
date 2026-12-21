@@ -115,22 +115,24 @@ export function schedulerSessionActions(ui, ctx) {
   throw Error('Unknown scheduler message step: ' + stage);
 }
 
-export async function schedulerRowAction({task, page, wait, active, log, succeed, refuse, effect}) {
+export async function schedulerRowAction({task, page, wait, waitUntil, active, log, succeed, refuse, effect}) {
   const {command, parameters} = task;
   const {job_guid, entry_guid, session_id, source} = parameters;
   const usingLog = command === 'inspect_error' || command === 'go_to_job' && source !== 'active';
   const norm = value => String(value ?? '').replace(/[{}]/g, '').toLowerCase();
+  const address = parameters.jobs?.[0];
+  const jobGuid = job_guid ?? address?.guid;
+  const matchesSession = row => norm(row.JobGuid) === norm(jobGuid) && row.SessionID === session_id;
   let scope = {...parameters, jobs: undefined, root: true};
   if (command === 'stop_session') {
     const inventory = await wait('inventory', 'the owning scheduler job');
-    const owners = inventory.filter(entry => norm(entry.guid) === norm(job_guid));
-    if (owners.length !== 1 || owners[0].user_name !== task.account)
+    const owners = inventory.filter(entry => norm(entry.guid) === norm(jobGuid));
+    if (owners.length !== 1 || owners[0].user_name !== task.account || address && address.user_name !== task.account)
       return refuse('SCHEDULER_ADDRESS_REFUSED', 'The session does not belong to an exact owned job.');
     scope = {...parameters, jobs: [{user_name: owners[0].user_name, guid: owners[0].guid}]};
   }
   const snapshot = usingLog ? await log(scope) : await active(scope);
-  const matches = snapshot.items.filter(row => entry_guid ? norm(row.Guid) === norm(entry_guid) :
-    norm(row.JobGuid) === norm(job_guid) && row.SessionID === session_id);
+  const matches = snapshot.items.filter(entry_guid ? row => norm(row.Guid) === norm(entry_guid) : matchesSession);
   if (matches.length !== 1 || (!snapshot.complete && (session_id === -1 || command === 'stop_session')))
     return refuse('SCHEDULER_SESSION_UNAVAILABLE', 'A unique session at the requested address could not be verified.');
   const [item] = matches;
@@ -158,6 +160,12 @@ export async function schedulerRowAction({task, page, wait, active, log, succeed
   }
   effect();
   await wait('store:row', 'the addressed stop icon', scope, {...target, handle: 'stop'});
-  await active(scope, snapshot => snapshot.complete && !snapshot.items.some(row => row.SessionID === item.SessionID));
-  return succeed({job_guid: item.JobGuid, session_id: item.SessionID, stopped: true});
+  await active(scope, items => !items.some(matchesSession));
+  const final_status = await waitUntil('the terminal status of the addressed session', async () => {
+    const history = await log(scope);
+    return history.items.find(matchesSession)?.Status;
+  });
+  const canceled = final_status === 4;
+  return succeed({job_guid: item.JobGuid, session_id: item.SessionID, canceled, final_status,
+    ...(canceled ? {stopped: true} : {})});
 }

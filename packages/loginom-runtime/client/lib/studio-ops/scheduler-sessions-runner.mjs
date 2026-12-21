@@ -2,7 +2,8 @@ export async function runSchedulerSessions(page, task, runtime, poll, evaluate, 
   const {command, parameters} = task;
   const read = (stage, expected, params = parameters) => evaluate(page, task, runtime, surface,
     {...task, parameters: params, stage, expected});
-  const wait = (stage, label, params, expected) => poll(page, task.deadline, () => read(stage, expected, params), {label});
+  const waitUntil = (label, check) => poll(page, task.deadline, check, {label});
+  const wait = (stage, label, params, expected) => waitUntil(label, () => read(stage, expected, params));
   let effectPossible = false;
   const effect = (value = true) => { effectPossible = value; };
   const result = options => receipt(task, {actionKey: task.key, ...options});
@@ -45,7 +46,7 @@ export async function runSchedulerSessions(page, task, runtime, poll, evaluate, 
       return await succeed(await log(parameters));
     }
     if (['inspect_error', 'go_to_job', 'stop_session'].includes(command))
-      return await rowAction({task, page, wait, active, log, succeed, refuse, effect});
+      return await rowAction({task, page, wait, waitUntil, active, log, succeed, refuse, effect});
     if (command.endsWith('_execution')) {
       const target = await wait('targets', 'the exact job');
       if (target.missing || target.items[0].user_name !== task.account)
@@ -92,6 +93,10 @@ export async function runSchedulerSessions(page, task, runtime, poll, evaluate, 
     return true;
   }
   async function active(params, until = null) {
+    if (until) return await waitUntil('confirmed disappearance of the addressed sessions', async () => {
+      const current = await active(params);
+      return current.complete && until(current.items) ? current : null;
+    });
     await ready('active', params);
     let order;
     if (sort) {
@@ -104,10 +109,6 @@ export async function runSchedulerSessions(page, task, runtime, poll, evaluate, 
       const valid = collect(answer?.items ?? [], new Set(), new Set(), items);
       return snapshot('active', items, Boolean(answer?.complete && valid), order ?? {});
     };
-    if (until) return await poll(page, task.deadline, async () => {
-      const answer = pack(await read('store:active', {kind: 'active'}, params));
-      return until(answer) ? answer : null;
-    }, {label: 'confirmed disappearance of the addressed session'});
     return pack(await tryRead('store:active', params, {kind: 'active'}));
   }
   async function log(params, perJobPages = Infinity) {
@@ -186,13 +187,14 @@ export async function runSchedulerSessions(page, task, runtime, poll, evaluate, 
     const remaining = before.filter(row => cancel || !deleting || !affected.has(identity(row))).map(identity).sort();
     if (JSON.stringify(remaining) !== JSON.stringify(after.map(identity).sort()))
       throw Error('The scheduler tree does not match the confirmed decision.');
-    let sessions = await active(deleting && !cancel ? {...parameters, jobs: undefined} : parameters);
-    if (deleting && !cancel) {
-      const guids = new Set(jobs.map(row => norm(row.guid)));
-      const items = sessions.items.filter(row => guids.has(norm(row.JobGuid)));
-      sessions = snapshot('active', items, sessions.complete);
-    }
-    return succeed({jobs, active_sessions: sessions, cancelled: cancel, ...(deleting ? {mode: parameters.mode} : {})});
+    const removed = deleting && !cancel;
+    const guids = new Set(jobs.map(row => norm(row.guid)));
+    const targeted = row => guids.has(norm(row.JobGuid));
+    const stopping = command === 'stop_jobs' || removed && parameters.mode === 'delete_and_stop';
+    const sessions = await active(removed ? {...parameters, jobs: undefined} : parameters,
+      stopping ? items => !items.some(targeted) : null);
+    const active_sessions = removed ? snapshot('active', sessions.items.filter(targeted), sessions.complete) : sessions;
+    return succeed({jobs, active_sessions, cancelled: cancel, ...(deleting ? {mode: parameters.mode} : {})});
   }
   async function run() {
     const targets = await wait('targets', 'the exact launch targets');

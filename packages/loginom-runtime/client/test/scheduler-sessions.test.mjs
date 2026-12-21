@@ -46,7 +46,8 @@ function observable() {
 }
 
 function fixture({active = [], history = [], incomplete = false, foreignLoad = false, disabled = false,
-  save = false, blankTimeout = false, foreignOwner = false, groupClear = false} = {}) {
+  save = false, blankTimeout = false, foreignOwner = false, groupClear = false,
+  editorMasks = [], stopDelay = 0, finalStatus = 4, logDelay = 0} = {}) {
   const fx = createStudioFixture({packagePath: '/analyst/example.lgp'});
   const {document, main, tab, card, addElement, makeStore, page} = fx;
   const panel = addElement(document.body, 'div', {tid: prefix, ext: {$className: 'bg.app.scheduler.view.SchedulerForm'}});
@@ -98,6 +99,34 @@ function fixture({active = [], history = [], incomplete = false, foreignLoad = f
   }});
   let holding = [...active];
   let finished = [...history];
+  let elapsed = 0;
+  let polls = 0;
+  const delayed = new Map();
+  fx.globals.Date = class extends Date {
+    static now() { return Date.now() + elapsed; }
+  };
+  page.waitForTimeout = async ms => {
+    elapsed += ms;
+    polls++;
+    for (const action of delayed.get(polls) ?? []) action();
+    delayed.delete(polls);
+  };
+  function afterPolls(count, action) {
+    if (count === 0) return action();
+    if (count === Infinity) return;
+    const at = polls + count;
+    delayed.set(at, [...(delayed.get(at) ?? []), action]);
+  }
+  function stop(records) {
+    afterPolls(stopDelay, () => {
+      holding = holding.filter(record => !records.includes(record));
+      afterPolls(logDelay, () => {
+        if (finalStatus === null) return;
+        for (const {data: {SessionID, JobGuid}} of records)
+          finished.push(entry(SessionID, 1, {JobGuid, Status: finalStatus}));
+      });
+    });
+  }
   const detailsTid = prefix + ';pnlDetails';
   const details = addElement(panel, 'div', {tid: detailsTid, ext: {getHeight: () => 180, getMinHeight: () => 80}});
   const tabs = {};
@@ -210,8 +239,7 @@ function fixture({active = [], history = [], incomplete = false, foreignLoad = f
       icon.rect = row.rect;
       icon.click = () => {
         stats.stopped.push(record.data.SessionID);
-        holding = holding.filter(candidate => candidate !== record);
-        refreshStores();
+        stop([record]);
       };
     } else if (record.data.ErrorMessage) {
       const link = addElement(row, 'div', {className: 'x-grid-cell-colErrorMessage bg-link'});
@@ -229,7 +257,7 @@ function fixture({active = [], history = [], incomplete = false, foreignLoad = f
     selection.length === 1 ? 'Остановить активные сессии задачи?' : 'Остановить активные сессии выбранных задач?',
     {yes: 'Остановить', no: 'Нет'}, decision => {
       stats.decisions.push(decision);
-      if (decision === 'yes') holding = holding.filter(record => !selection.some(job => record.data.JobGuid === job.data.Guid));
+      if (decision === 'yes') stop(holding.filter(record => selection.some(job => record.data.JobGuid === job.data.Guid)));
     }));
   button(panel, prefix + ';btnDelete', () => {
     const single = selection.length === 1;
@@ -239,7 +267,7 @@ function fixture({active = [], history = [], incomplete = false, foreignLoad = f
         stats.decisions.push(decision);
         if (decision === 'cancel') return;
         root.childNodes = root.childNodes.filter(record => !selection.includes(record));
-        if (decision === 'yes') holding = holding.filter(record => !selection.some(job => record.data.JobGuid === job.data.Guid));
+        if (decision === 'yes') stop(holding.filter(record => selection.some(job => record.data.JobGuid === job.data.Guid)));
       });
   });
   const execute = button(panel, prefix + ';btnRun', () => {
@@ -263,6 +291,11 @@ function fixture({active = [], history = [], incomplete = false, foreignLoad = f
     const editor = addElement(modal, 'div', {tid: editorTid, ext: {$className: 'bg.app.scheduler.view.JobEditor'}});
     for (const suffix of ['t.br;tb', 'tabTriggers', 'tabSchedule', 'pnlTriggers;t.br;tb',
       'tabStartOnServerStartup', 't.br;tb-1', 't.br;tb-2']) button(editor, editorTid + ';' + suffix, () => {});
+    for (const {panel, disabled, className = 'x-mask x-border-box', text} of editorMasks) {
+      const area = panel ? place(addElement(editor, 'div', {tid: editorTid + ';' + panel, ext: disabled})) : document.body;
+      const mask = place(addElement(area, 'div', {className, text}));
+      if (!panel) mask.rect = {x: 0, y: 0, width: 10, height: 10};
+    }
     const execution = {...saved.get(job)};
     const values = {cbxPackageFileName: job.data.PackageFileName, edtNodeKey: job.data.NodeKey, edtCaption: job.data.Caption,
       edtDescription: 'Sample description', chkEnabled: job.data.Enabled, edtStartTime: null, edtEndTime: null,
@@ -444,6 +477,72 @@ test('stops only the exact active session without prompting and rejects a foreig
   assert.deepEqual(ok(await f.run('list_active')).items.map(row => row.SessionID), [2, 3]);
 });
 
+for (const [finalStatus, canceled] of [[4, true], [3, false], [5, false]]) {
+  test('stop_session reports the exact terminal log status ' + finalStatus, async () => {
+    const f = fixture({active: [session(1)], history: [entry(1, 2, {Status: 4})],
+      stopDelay: 2, finalStatus, logDelay: 2});
+    const result = ok(await f.run('stop_session', {job_guid: guid(1), session_id: 1}));
+    assert.equal(result.canceled, canceled);
+    assert.equal(result.final_status, finalStatus);
+    assert.equal(result.stopped, canceled ? true : undefined);
+    assert.deepEqual(f.stats.stopped, [1]);
+  });
+}
+
+function unconfirmed(result) {
+  assert.equal(result.status, 'AMBIGUOUS', result.error?.message);
+  assert.equal(result.error.code, 'SCHEDULER_SESSIONS_UNCONFIRMED');
+}
+
+for (const [description, options] of [
+  ['the session remains active', {stopDelay: Infinity}],
+  ['the terminal log entry is missing', {finalStatus: null}],
+]) {
+  test('stop_session is ambiguous if ' + description, async () => {
+    const f = fixture({active: [session(1)], ...options});
+    unconfirmed(await f.run('stop_session', {job_guid: guid(1), session_id: 1}));
+    assert.deepEqual(f.stats.stopped, [1]);
+  });
+}
+
+test('stop_session accepts an exact owned job address without job_guid', async () => {
+  const f = fixture({active: [session(1)]});
+  const result = ok(await f.run('stop_session', {jobs: [addr(1)], session_id: 1}));
+  assert.equal(result.job_guid, guid(1));
+  assert.equal(result.canceled, true);
+});
+
+test('stop_session compares both GUID spellings and refuses a conflicting or foreign address', async () => {
+  const f = fixture({active: [session(1), session(2, 2)], foreignOwner: true});
+  assert.equal((await f.run('stop_session', {jobs: [addr(1)], job_guid: guid(2), session_id: 1}))
+    .error.code, 'REQUEST_REJECTED');
+  assert.equal((await f.run('stop_session', {jobs: [addr(2, 'other')], session_id: 2}))
+    .error.code, 'SCHEDULER_ADDRESS_REFUSED');
+  assert.equal((await f.run('stop_session', {jobs: [addr(1), addr(2)], session_id: 1}))
+    .error.code, 'REQUEST_REJECTED');
+  assert.deepEqual(f.stats.stopped, []);
+  assert.equal(ok(await f.run('stop_session', {jobs: [addr(1)], job_guid: '{' + guid(1) + '}', session_id: 1})).canceled, true);
+});
+
+for (const command of ['stop_jobs', 'delete_running']) {
+  const parameters = {jobs: [addr(1)], ...(command === 'delete_running' ? {mode: 'delete_and_stop'} : {})};
+
+  test(command + ' waits until all target sessions disappear from a fresh active snapshot', async () => {
+    const f = fixture({active: [session(1), session(2), session(3, 2)], stopDelay: 2});
+    const output = ok(await f.run(command, parameters));
+    assert.equal(output.active_sessions.complete, true);
+    assert.deepEqual(output.active_sessions.items, []);
+    assert.deepEqual(ok(await f.run('list_active')).items.map(row => row.SessionID), [3]);
+    assert.deepEqual(f.stats.decisions, ['yes']);
+  });
+
+  test(command + ' is ambiguous while target sessions stay active', async () => {
+    const f = fixture({active: [session(1), session(2, 2)], stopDelay: Infinity});
+    unconfirmed(await f.run(command, parameters));
+    assert.deepEqual(f.stats.decisions, ['yes']);
+  });
+}
+
 test('confirms and cancels stop for the exact selection', async () => {
   const f = fixture({active: [session(1), session(2, 2)]});
   const cancel = ok(await f.run('cancel_stop_jobs', {jobs: [addr(1), addr(2)]}));
@@ -464,6 +563,38 @@ for (const [mode, button, remaining, sessions] of [
     assert.deepEqual(f.stats.decisions, [button]);
     assert.equal(output.active_sessions.items.length, sessions);
     assert.equal(output.cancelled, mode === 'cancel');
+  });
+}
+
+for (const [command, options] of [
+  ['inspect_execution', {}],
+  ['edit_execution', {history_count: 21}],
+  ['cancel_edit_execution', {history_count: 21}],
+  ['run', {}],
+]) {
+  test(command + ' ignores permanent masks on disabled JobEditor panels', async () => {
+    const f = fixture({editorMasks: [
+      {panel: 'pnlScheduleFilters', disabled: {isDisabled: () => false}},
+      {panel: 'pnlStopTimeout', disabled: {isDisabled: () => true}},
+    ]});
+    ok(await f.run(command, {jobs: [addr(1)], ...options}));
+    assert.equal(f.stats.apply, command === 'edit_execution' ? 1 : 0);
+    assert.equal(f.stats.run, command === 'run' ? 1 : 0);
+  });
+}
+
+for (const [description, mask] of [
+  ['a loading message', {panel: 'pnlScheduleFilters', className: 'x-mask-msg'}],
+  ['a mask with text', {panel: 'pnlScheduleFilters', text: 'Загрузка'}],
+  ['an empty mask on an enabled panel', {panel: 'pnlStopTimeout', disabled: {disabled: false}}],
+  ['a mask outside the editor', {}],
+]) {
+  test('JobEditor remains blocked by ' + description, async () => {
+    const f = fixture({editorMasks: [mask]});
+    const result = await f.run('inspect_execution', {jobs: [addr(1)]});
+    assert.equal(result.status, 'NOT_APPLIED');
+    assert.equal(result.error.code, 'SCHEDULER_SESSIONS_UNCONFIRMED');
+    assert.match(result.error.message, /Timed out waiting for job editor readiness/);
   });
 }
 
