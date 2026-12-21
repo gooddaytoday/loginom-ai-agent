@@ -67,11 +67,22 @@ export function schedulerSurface(ui, {stage, expected, ...task}, editor, nodeSel
   }
   const entryState = prep.schedulerJobs?.operationId === task.operationId ? prep.schedulerJobs : null;
   const navigator = entryState?.navigatorOpened ? one(ui.exact('MF;MapTreeForm'), 'Navigator') : null;
-  const schedulerOverlays = (expectedModal, ownedWizard) => {
+  let sourceForm = entryState?.sourceForm;
+  if (stage === 'entry:begin' && task.parameters.entry_source === 'canvas_node' && tab === prepared.tab) {
+    const model = card.Controller?.FController;
+    const canvas = model instanceof app.ModelForm && model.FDiagram?.FmxGraph?.container;
+    const formTid = task.workflowRef.prefix + ';ModelForm';
+    sourceForm = canvas?.closest?.('[data-tid=' + JSON.stringify(formTid) + ']');
+  }
+  const schedulerOverlays = (expectedModal, ownedWizard, confirmationPanel) => {
     const overlays = classifyOverlays({expectedModal, ownedWizard});
     const navigatorBackdrop = native(navigator)?.zIndexManager?.mask?.dom;
     const windowBackdrop = globalThis.Ext?.WindowManager?.mask?.dom;
-    const blockingMasks = overlays.blockingMasks.filter(mask => {
+    const blockingMasks = overlays.masks.filter(mask => {
+      // Only a plain marker on the bound form is structural. A loading mask there still blocks.
+      if (mask === sourceForm || mask === confirmationPanel)
+        return !mask.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)');
+      if (!overlays.blockingMasks.includes(mask)) return false;
       if (!mask.matches('.x-mask:not(.x-mask-msg)') || ui.text(mask)) return true;
       const parent = mask.parentElement;
       const parentTid = parent?.getAttribute('data-tid');
@@ -123,7 +134,7 @@ export function schedulerSurface(ui, {stage, expected, ...task}, editor, nodeSel
     ok.click();
     return message;
   };
-  if (stage.startsWith('entry:')) return entry(ui, {stage: stage.slice(6), task, prep, prepared, card, app, messageBoxTid, dismissOk, schedulerOverlays});
+  if (stage.startsWith('entry:')) return entry(ui, {stage: stage.slice(6), task, prep, prepared, card, app, sourceForm, messageBoxTid, dismissOk, schedulerOverlays});
   if (stage === 'apply_result' || stage === 'apply_dismissed') {
     const state = prep.schedulerJobs;
     const modal = one(ui.exact('MF;ModalWindow_JobEditor'), 'scheduler editor');
@@ -152,12 +163,25 @@ export function schedulerSurface(ui, {stage, expected, ...task}, editor, nodeSel
   const selector = nodeStage ? one(ui.exact('MF;ModalWindow_NodeSelector'), 'scheduler node picker') : null;
   const deleteStage = ['cancel_delete', 'confirm_delete', 'delete_closed'].includes(stage);
   const confirmation = deleteStage ? one(all('.x-message-box'), 'scheduler deletion confirmation') : null;
-  const overlays = schedulerOverlays(selector ?? modal ?? confirmation, modal);
+  const state = prep.schedulerJobs;
+  const contextualEditor = state?.operationId === task.operationId && state.contextEditor &&
+    (editorStage || ['inventory', 'closed', 'remember'].includes(stage));
+  const candidates = verifying || contextualEditor ? [...document.querySelectorAll('[data-tid]')] : all('[data-tid]');
+  const panel = one(candidates.filter(el => el.getAttribute('data-tid').endsWith(';SchedulerForm') &&
+    (verifying || contextualEditor && el === state.panel || card.el?.dom?.contains(el) || card.Controller?.FView?.el?.dom?.contains(el)) &&
+    [native(el), native(el)?.Controller].some(cmp => cmp?.$className === 'bg.app.scheduler.view.SchedulerForm')),
+    'SchedulerForm');
+  const confirmationPanel = confirmation && state?.operationId === task.operationId && state.panel === panel
+    ? panel : null;
+  const overlays = schedulerOverlays(selector ?? modal ?? confirmation, modal, confirmationPanel);
   if (deleteStage && stage !== 'delete_closed' && !confirmation && !overlays.dialogs.length) return null;
   if (stage === 'delete_closed' && confirmation && overlays.dialogs.length === 1 &&
       prep.schedulerJobs?.confirmation === confirmation) return null;
-  if (['opened', 'refreshed', 'group_changed', 'delete_closed', 'updated_inventory'].includes(stage) &&
-      !overlays.dialogs.length && overlays.blockingMasks.length) return null;
+  if (['opened', 'refreshed', 'group_changed', 'delete_closed', 'updated_inventory',
+    'active_tab', 'watch_active', 'idle'].includes(stage) &&
+      !overlays.dialogs.length && !overlays.menus.length && overlays.blockingMasks.length) return null;
+  if (nodeStage && stage !== 'node:cancel' && overlays.blockingMasks.length && !overlays.menus.length &&
+      overlays.foreignDialogs.every(dialog => dialog === modal)) return null;
   if (stage === 'editor:wait' && !modal && !overlays.dialogs.length) return null;
   if (stage === 'closed' && overlays.dialogs.length === 1 &&
       overlays.dialogs[0] === prep.schedulerJobs?.entryRefusal?.box) return null;
@@ -172,14 +196,6 @@ export function schedulerSurface(ui, {stage, expected, ...task}, editor, nodeSel
     overlays.blockingMasks.length || overlays.menus.length ||
     overlays.foreignDialogs.some(dialog => !selector || dialog !== modal)), 'Studio is busy or another dialog is open');
   if (verifying && !prior) ui.requireSession({writable: false});
-  const state = prep.schedulerJobs;
-  const contextualEditor = state?.operationId === task.operationId && state.contextEditor &&
-    (editorStage || ['inventory', 'closed', 'remember'].includes(stage));
-  const candidates = verifying || contextualEditor ? [...document.querySelectorAll('[data-tid]')] : all('[data-tid]');
-  const panel = one(candidates.filter(el => el.getAttribute('data-tid').endsWith(';SchedulerForm') &&
-    (verifying || contextualEditor && el === state.panel || card.el?.dom?.contains(el) || card.Controller?.FView?.el?.dom?.contains(el)) &&
-    [native(el), native(el)?.Controller].some(cmp => cmp?.$className === 'bg.app.scheduler.view.SchedulerForm')),
-    'SchedulerForm');
   const point = el => {
     const location = ui.hitPoint(el);
     need(location, 'The scheduler control is blocked');
@@ -350,7 +366,8 @@ export function schedulerSurface(ui, {stage, expected, ...task}, editor, nodeSel
   }
   if (stage === 'context') {
     const row = rowOf(targets.at(-1).record);
-    const caption = one(all('[data-tid]', row).filter(el => /;colCaption_/.test(el.getAttribute('data-tid'))), 'scheduler caption cell');
+    const caption = one(all('td[data-tid]', row).filter(el => /;colCaption_[^;]+$/.test(el.getAttribute('data-tid'))),
+      'scheduler caption cell');
     return {point: point(caption ?? row)};
   }
   if (stage === 'navigate') {

@@ -184,6 +184,7 @@ async function runScheduler(page, task, runtime, poll, evaluate, surface, receip
     await read('remember', {output, effectPossible});
     return result({status: 'SUCCEEDED', effectPossible, output});
   };
+  const isEmptyGuid = value => !value || /^\{?0{8}-0{4}-0{4}-0{4}-0{12}\}?$/.test(value);
   let gesture = false;
   try {
     const {command} = task.parameters;
@@ -214,7 +215,7 @@ async function runScheduler(page, task, runtime, poll, evaluate, surface, receip
       const before = await read('inventory');
       await clickPoint(await read('entry:source'));
       return await editor({task, page, read, wait, succeed, result, adding, readProperties, until,
-        contextual, before, activateScheduler});
+        contextual, before, activateScheduler, isEmptyGuid});
     }
     const addresses = editing || navigating || ['select', 'delete', 'cancel_delete'].includes(command) ||
       changeCommands.includes(command);
@@ -236,7 +237,7 @@ async function runScheduler(page, task, runtime, poll, evaluate, surface, receip
     }
     if (navigating) {
       const row = output.items[0];
-      if (!row?.package_path?.startsWith('/') || row.missing || (command === 'open_node' && !row.node_guid))
+      if (!row?.package_path?.startsWith('/') || row.missing || (command === 'open_node' && isEmptyGuid(row.node_guid)))
         return result({status: 'NOT_APPLIED', code: 'SCHEDULER_DESTINATION_UNAVAILABLE',
           message: 'The exact package or node is absent from the selected task.'});
       const {point} = await read('context');
@@ -251,7 +252,7 @@ async function runScheduler(page, task, runtime, poll, evaluate, surface, receip
     }
     if (adding || editing) {
       gesture = true;
-      return await editor({task, page, read, wait, succeed, result, adding, output, readProperties, until});
+      return await editor({task, page, read, wait, succeed, result, adding, output, readProperties, until, isEmptyGuid});
     }
     if (changeCommands.includes(command))
       return await change({task, page, read, wait, succeed, result, readProperties, output});
@@ -281,7 +282,7 @@ async function runScheduler(page, task, runtime, poll, evaluate, surface, receip
 }
 
 async function runSchedulerEditor({task, page, read, wait, succeed, result, adding, output, readProperties,
-  until, contextual, before: baseline, activateScheduler}) {
+  until, contextual, before: baseline, activateScheduler, isEmptyGuid}) {
   const {command, package_path, caption, description, node_guid, node_name, whole_package} = task.parameters;
   const before = baseline ?? await read('inventory');
   const writing = ['create', 'edit'].includes(command);
@@ -337,7 +338,7 @@ async function runSchedulerEditor({task, page, read, wait, succeed, result, addi
     const pickNode = node_guid && !contextual;
     if (pickNode) {
       await read('editor:set');
-      await read('node:open');
+      await wait('node:open', 'enabled scheduler node picker trigger');
       try {
         await wait('node:tree', 'visible scheduler node picker');
         await wait('node:select', 'rendered node with the requested GUID');
@@ -464,9 +465,9 @@ async function runSchedulerEditor({task, page, read, wait, succeed, result, addi
     const targetMatches = match && (node_guid ?
       sameGuid(match.node_key, node_guid) && sameGuid(match.node_guid, node_guid) &&
         (match.node_name === node_name || match.node_name === '') :
-      match.node_key === (whole_package ? '' : target?.node_key ?? '') &&
-        match.node_guid === (whole_package ? '' : target?.node_guid ?? '') &&
-        match.node_name === (whole_package ? '' : target?.node_name ?? ''));
+      adding || whole_package ?
+        match.node_key === '' && isEmptyGuid(match.node_guid) && match.node_name === '' :
+        match.node_key === target.node_key && match.node_guid === target.node_guid && match.node_name === target.node_name);
     if (!match || match.enabled !== draftEnabled || match.user_name !== task.account ||
         match.package_path !== (adding ? package_path : target.package_path))
       throw Error('The updated scheduler address could not be verified');

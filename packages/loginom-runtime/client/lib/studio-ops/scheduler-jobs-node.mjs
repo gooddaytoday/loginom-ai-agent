@@ -7,9 +7,11 @@ export function schedulerNodeSelector(ui, {stage, modal, selector, task, state})
     el.click();
   };
   if (stage === 'open') {
-    const trigger = one(ui.exact('MF;ModalWindow_JobEditor;JobEditor;edtNodeKey;trg_trgSelectNode', modal), 'node picker trigger');
-    need(trigger && !trigger.closest('.bg-select-node-trigger-disabled,.x-form-trigger-disabled'),
-      'The selected package does not offer a node picker');
+    const editorTid = 'MF;ModalWindow_JobEditor;JobEditor';
+    const trigger = one(ui.exact(editorTid + ';edtNodeKey;trg_trgSelectNode', modal), 'node picker trigger');
+    const packageField = native(ui.inside(modal, editorTid + ';cbxPackageFileName'));
+    need(trigger && packageField?.getValue?.(), 'The selected package does not offer a node picker');
+    if (trigger.closest('.bg-select-node-trigger-disabled,.x-form-trigger-disabled')) return null;
     click(trigger);
     return true;
   }

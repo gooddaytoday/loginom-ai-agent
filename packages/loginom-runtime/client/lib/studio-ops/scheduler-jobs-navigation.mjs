@@ -12,16 +12,16 @@ export function schedulerDestination(ui, {card, app, overlays, target, request})
     const grid = one(all('[data-tid]', model.FView.el.dom).filter(el =>
       el.getAttribute('data-tid').endsWith(';FileStorageForm;pnlFileStorage;tbl')), 'destination Files grid');
     const cmp = native(grid);
-    const store = cmp?.getStore?.();
-    const picked = cmp?.getSelectionModel?.().getSelection?.();
+    const view = cmp?.getView?.() ?? cmp;
+    const store = cmp?.getStore?.() ?? cmp?.ownerGrid?.getStore?.();
+    const picked = (cmp?.getSelectionModel?.() ?? cmp?.ownerGrid?.getSelectionModel?.())?.getSelection?.();
     if (store?.$className !== 'bg.filedialog.FileStore' || store.isLoading?.() !== false || picked?.length !== 1)
       return null;
     const record = picked[0];
-    const view = cmp.getView?.();
     const row = view?.getNode?.(record);
     const name = path.slice(directory.length);
     if (record.data?.FilePath !== path || record.data?.FileName !== name ||
-        record.data?.id !== path || view?.getRecord?.(row) !== record || !visible(row)) return null;
+        record.data?.id !== path || !visible(row) || view?.getRecord?.(row) !== record) return null;
     return {package_path: path, directory};
   }
 
