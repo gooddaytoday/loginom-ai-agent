@@ -151,26 +151,41 @@ async function processes(ui, p, api, plan, rowModes) {
   // Check row eligibility before opening the panel or selecting a row whenever the tree is already available.
   const panelBefore = current();
   let tree = api.readProgress();
+  const rowMode = rowModes.includes(p.mode);
   const identify = () => ui.one(tree.rows.filter(row => id(row) === p.process_id), 'process identity');
-  if (rowModes.includes(p.mode) && tree) {
+  const targetOf = row => p.mode === 'show_node' && row?.data.ModelNode ? owner(row.data.ModelNode) : null;
+  const eligible = (row, target) => row
+    && (!['toggle_group', 'delete_process'].includes(p.mode) || tree.groups.includes(row))
+    && (p.mode !== 'delete_process' || row.data.CanDeleteProcess === true)
+    && (p.mode !== 'show_node' || target)
+    && (p.mode !== 'read_error_details' || row.data.Status === 5);
+  const rendered = row => typeof tree.store.indexOf === 'function' ? tree.store.indexOf(row) >= 0
+    : ui.visible(tree.grid.getView().getNode(row));
+  const hiddenReason = p.mode === 'toggle_group' ? 'PROCESS_GROUP_FILTERED_OUT' : 'PROCESS_ROW_NOT_VISIBLE';
+  const refuseRow = async reason => {
+    if (!panelBefore.open) {
+      await closePanel();
+      ui.restored();
+    }
+    return api.refuse(reason);
+  };
+  if (rowMode && tree) {
     const row = identify();
-    if (!row || (['toggle_group', 'delete_process'].includes(p.mode) && !tree.groups.includes(row))
-      || (p.mode === 'delete_process' && row.data.CanDeleteProcess !== true)
-      || (p.mode === 'show_node' && (!row.data.ModelNode || !owner(row.data.ModelNode)))
-      || (p.mode === 'read_error_details' && row.data.Status !== 5)) return api.refuse('PROCESS_COMMAND_UNAVAILABLE');
+    if (!eligible(row, targetOf(row))) return api.refuse('PROCESS_COMMAND_UNAVAILABLE');
+    if ((panelBefore.open || typeof tree.store.indexOf === 'function') && !rendered(row)) return api.refuse(hiddenReason);
   }
   const terminated = root => root.groups.filter(row => row.data.CanDeleteProcess === true);
   if (p.mode === 'clear_terminated' && tree && !terminated(tree).length) return api.refuse('NO_TERMINATED_PROCESS');
   await ensureOpen();
   tree = await getTree();
-  const record = rowModes.includes(p.mode) ? identify() : null;
-  if (rowModes.includes(p.mode)) ui.need(record, 'Process row unavailable');
-  const navigationTarget = p.mode === 'show_node' && record.data.ModelNode ? owner(record.data.ModelNode) : null;
-  if (p.mode === 'show_node') ui.need(navigationTarget, 'Process belongs to a different scenario');
+  const record = rowMode ? identify() : null;
+  const navigationTarget = targetOf(record);
+  if (rowMode) {
+    if (!eligible(record, navigationTarget)) return refuseRow('PROCESS_COMMAND_UNAVAILABLE');
+    if (!rendered(record)) return refuseRow(hiddenReason);
+  }
   const owned = row => row.data.ModelNode ? Boolean(owner(row.data.ModelNode))
     : row.data.loaded === true && row.childNodes.length > 0 && row.childNodes.every(owned);
-  const rendered = row => typeof tree.store.indexOf === 'function' ? tree.store.indexOf(row) >= 0
-    : ui.visible(tree.grid.getView().getNode(row));
   const showCompleted = () => {
     const menu = tree.progress.Items?.mnContextMenu ?? tree.progress.FContextMenu;
     const item = menu?.getComponent?.('mniShowCompletedProcesses');
@@ -201,14 +216,6 @@ async function processes(ui, p, api, plan, rowModes) {
   const list = () => ({...current(), show_completed: showCompleted(), rows: tree.rows.map(describe)});
   if (p.mode === 'list') return list();
   if (p.mode === 'toggle_group') {
-    ui.need(record && tree.groups.includes(record), 'Process group unavailable');
-    if (!rendered(record)) {
-      if (!panelBefore.open) {
-        await closePanel();
-        ui.restored();
-      }
-      return api.refuse('PROCESS_GROUP_FILTERED_OUT');
-    }
     const children = [...record.childNodes];
     if (record.isExpanded() !== p.expanded) ui.mutate(() => p.expanded ? record.expand() : record.collapse());
     await ui.poll(() => {

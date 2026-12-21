@@ -93,7 +93,8 @@ async function activation(ui, p, api, localVendors) {
     ui.click(command, {menu});
     let ran = false;
     const expanded = new Set();
-    const fresh = row => old !== null && !old.has(String(row.data.id));
+    const seenActive = new Set();
+    const seenActiveGroups = new Set();
     const terminal = async (view, {readProgress, diagnostic}, verifyOnly = true) => {
       ran ||= node.FRunning === true;
       if (!view.idle() || view.node(p.node_id) !== node) return null;
@@ -101,6 +102,24 @@ async function activation(ui, p, api, localVendors) {
       const panelOpen = view.visible(panel?.el?.dom) && !panel?.collapsed;
       const progress = readProgress();
       if (panelOpen && !progress) return null;
+      for (const row of progress?.rows ?? []) {
+        if (row.data.Status !== 1) continue;
+        const id = String(row.data.id);
+        seenActive.add(id);
+        if (progress.groups.includes(row)) seenActiveGroups.add(id);
+        for (let parent = row.parentNode; parent && parent !== progress.root; parent = parent.parentNode) {
+          seenActiveGroups.add(String(parent.data.id));
+        }
+      }
+      const fresh = row => {
+        const id = String(row.data.id);
+        if (old !== null) return !old.has(id);
+        if (seenActive.has(id)) return true;
+        for (let parent = row.parentNode; parent && parent !== progress.root; parent = parent.parentNode) {
+          if (seenActiveGroups.has(String(parent.data.id))) return true;
+        }
+        return false;
+      };
       const rows = progress?.rows.filter(fresh) ?? [];
       const processes = rows.filter(row => row.data.ModelNode
         && (row.data.ModelNode === node.data || bg.ObjectEqualsCached?.(row.data.ModelNode, node.data) === true));

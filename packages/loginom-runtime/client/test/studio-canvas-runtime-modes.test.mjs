@@ -347,6 +347,64 @@ test('toggle_group refuses a filtered completed group without changing its expan
   }
 });
 
+for (const [mode, process_id] of [['delete_process', '9'], ['show_node', '9.1'], ['read_error_details', '9.1']]) {
+  for (const [panelOpen, indexed] of [[true, true], [true, false], [false, true], [false, false]]) {
+    test(`${mode} refuses a filtered row with the panel initially ${panelOpen ? 'open' : 'closed'} (${indexed ? 'store index' : 'DOM'})`, async () => {
+      const f = processFixture();
+      const group = f.process('9', {HasParentProcess: false, loaded: true, CanDeleteProcess: true, Status: 5});
+      f.process('9.1', {ModelNode: f.node.data, Status: 5}, group);
+      const filtered = await f.call('processes', 'set_show_completed', {show_completed: false});
+      assert.equal(filtered.status, 'SUCCEEDED');
+      assert.equal(filtered.output.show_completed, false);
+      assert.ok(filtered.output.rows.every(row => !row.visible_in_tree));
+      f.actions.menus = 0;
+      if (!panelOpen) assert.equal((await f.call('processes', 'panel', {action: 'close'})).output.open, false);
+
+      const panel = f.main.FConsolePanel;
+      const store = panel.Controller.FProgressForm.FTreeStore;
+      if (indexed) store.indexOf = () => -1;
+      let opened = false;
+      store.isLoading = () => {
+        const visible = panel.el.dom.checkVisibility();
+        opened ||= visible;
+        return !indexed && !visible;
+      };
+      const result = await f.call('processes', mode, {process_id});
+      assert.equal(result.status, 'NOT_APPLIED');
+      assert.equal(result.output.reason, 'PROCESS_ROW_NOT_VISIBLE');
+      assert.equal(result.effect_possible, false);
+      assert.equal(result.cleanup_complete, true);
+      assert.equal(f.actions.menus, 0);
+      assert.equal(opened, panelOpen || !indexed);
+      assert.equal(panel.el.dom.checkVisibility(), panelOpen);
+    });
+  }
+}
+
+for (const [mode, props] of [
+  ['toggle_group', {process_id: '9', expanded: true}],
+  ['delete_process', {process_id: '1'}],
+  ['show_node', {process_id: '1.1'}],
+  ['read_error_details', {process_id: '1.1'}],
+]) {
+  test(`${mode} restores an initially closed panel when its loaded tree disallows the command`, async () => {
+    const f = processFixture();
+    const group = f.process('1', {HasParentProcess: false, loaded: true, Status: 3, CanDeleteProcess: false});
+    f.process('1.1', {ModelNode: {}, Status: 3}, group);
+    assert.equal((await f.call('processes', 'panel', {action: 'close'})).output.open, false);
+    const panel = f.main.FConsolePanel;
+    panel.Controller.FProgressForm.FTreeStore.isLoading = () => !panel.el.dom.checkVisibility();
+
+    const result = await f.call('processes', mode, props);
+    assert.equal(result.status, 'NOT_APPLIED');
+    assert.equal(result.output.reason, 'PROCESS_COMMAND_UNAVAILABLE');
+    assert.equal(result.effect_possible, false);
+    assert.equal(result.cleanup_complete, true);
+    assert.equal(f.actions.menus, 0);
+    assert.equal(panel.el.dom.checkVisibility(), false);
+  });
+}
+
 function wizardFixture(f, makePage) {
   const close = root => {
     f.hide(root);
@@ -826,6 +884,54 @@ test('teach_node waits for the open process tree to settle and its active group 
   }
 });
 
+test('teach_node waits for an active group even when the baseline is loading', async () => {
+  let group, finishNode, finishGroup;
+  const f = batchFixture(false, {f: processFixture(), onTeach(f) {
+    store.updating = 0;
+    f.node.FRunning = true;
+    group = f.process('1', {Status: 1, loaded: true});
+    finishNode = setTimeout(() => {
+      f.node.FRunning = false;
+      f.node.data.Status = 4;
+    }, 10);
+    finishGroup = setTimeout(() => { group.data.Status = 3; }, 180);
+  }});
+  const store = f.main.FConsolePanel.Controller.FProgressForm.FTreeStore;
+  store.updating = 1;
+  try {
+    const result = await f.call('activation', 'teach_node', {node_id: 'own', wait_ms: 500});
+    assert.equal(result.status, 'SUCCEEDED');
+    assert.equal(group.data.Status, 3);
+    assert.equal(result.output.node.status, 4);
+  } finally {
+    clearTimeout(finishNode);
+    clearTimeout(finishGroup);
+  }
+});
+
+test('teach_node expands a live group without a baseline and reads its failed child', async t => {
+  const f = batchFixture(false, {f: processFixture(), onTeach(f) {
+    store.isLoading = () => false;
+    const group = f.process('1', {Status: 1, loaded: false});
+    group.collapse();
+    const expand = group.expand;
+    group.expand = () => {
+      f.process('1.1', {Status: 5, ModelNode: f.node.data, ErrorDetails: 'Ошибка обучения'}, group);
+      Object.assign(group.data, {Status: 5, loaded: true});
+      f.node.data.Status = 3;
+      expand();
+    };
+    t.mock.method(group, 'expand');
+  }});
+  const store = f.main.FConsolePanel.Controller.FProgressForm.FTreeStore;
+  store.isLoading = () => true;
+  const result = await f.call('activation', 'teach_node', {node_id: 'own', wait_ms: 350});
+  assert.equal(result.status, 'SUCCEEDED');
+  assert.equal(result.output.process_status, 5);
+  assert.equal(result.output.error_message, 'Ошибка обучения');
+  assert.equal(store.getRoot().childNodes[0].expand.mock.callCount(), 1);
+});
+
 test('teach_node verifies completion after a timeout without repeating any gestures', async () => {
   let clicks = 0, expansions = 0;
   const f = batchFixture(false, {f: processFixture(), onTeach(f) {
@@ -868,6 +974,30 @@ test('teach_node verifies completion after a timeout without repeating any gestu
   assert.deepEqual(await verify(), verified);
   assert.equal(clicks, 1);
   assert.equal(expansions, 0);
+});
+
+test('teach_node verification waits for an active group without a baseline', async () => {
+  const f = batchFixture(false, {f: processFixture(), onTeach(f) { f.node.FRunning = true; }});
+  const store = f.main.FConsolePanel.Controller.FProgressForm.FTreeStore;
+  store.isLoading = () => true;
+  const request = {
+    operation_id: 'teach-timeout-loading-baseline', document_id: 'doc-1', workflow_id: 'wf-1',
+    mode: 'teach_node', node_id: 'own', wait_ms: 10,
+  };
+  const op = findStudioOp('dock_canvas_runtime_activation');
+  const {browserTask} = op.prepare(request, f.workspaceContext);
+  const task = () => ({...browserTask, deadline: Date.now() + 650, operationId: request.operation_id});
+  const result = await new Function('page', 'return ' + op.browserCode(task()))(f.page);
+  assert.equal(result.status, 'AMBIGUOUS');
+  const verify = () => new Function('return ' + op.verifyCode(task()))()(f.page);
+  store.isLoading = () => false;
+  f.node.FRunning = false;
+  f.node.data.Status = 4;
+  const group = f.process('1', {Status: 1, loaded: true});
+
+  assert.equal((await verify()).status, 'AMBIGUOUS');
+  group.data.Status = 3;
+  assert.equal((await verify()).status, 'SUCCEEDED');
 });
 
 function portsFixture(readOnly = false) {
