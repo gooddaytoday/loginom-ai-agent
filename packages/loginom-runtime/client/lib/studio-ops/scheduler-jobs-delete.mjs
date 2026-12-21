@@ -1,5 +1,5 @@
 export function schedulerDeleteSurface(ui, ctx) {
-  const {stage, task, prep, panel, tid, expected, inventory, targets, selectionModel, exactSelection, confirmation, click, button} = ctx;
+  const {stage, task, prep, panel, tid, expected, inventory, targets, selectionModel, exactSelection, confirmation, messageBoxTid, click, button} = ctx;
   const {need, native, inside, text} = ui;
   const state = prep.schedulerJobs;
   const sameOperation = state?.operationId === task.operationId && state.panel === panel;
@@ -70,10 +70,8 @@ export function schedulerDeleteSurface(ui, ctx) {
     click(trigger);
     return true;
   }
-  const dialogTid = confirmation.getAttribute('data-tid');
-  const box = native(confirmation);
-  need(sameOperation && state.opening && /^msgbox(?:-\d+)?$/.test(dialogTid) &&
-    (box?.xtype === 'messagebox' || box?.getXType?.() === 'messagebox'), 'The deletion dialogue does not belong to this operation');
+  const dialogTid = messageBoxTid(confirmation);
+  need(sameOperation && state.opening && dialogTid, 'The deletion dialogue does not belong to this operation');
   const single = targets.length === 1;
   const title = text(inside(confirmation, dialogTid + ';p.h;p.t'));
   const message = text(inside(confirmation, dialogTid + ';cnt;cnt;cmp'));

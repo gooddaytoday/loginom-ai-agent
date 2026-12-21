@@ -58,7 +58,13 @@ export function schedulerNodeSelector(ui, {stage, modal, selector, task, state})
     }
     return true;
   }
-  need(stage === 'apply' && icon.classList.contains('bg-node-checked'), 'The selected node changed');
+  need(stage === 'apply', 'Unknown scheduler node selector stage');
+  if (icon.classList.contains('bg-node-unchecked')) return null;
+  need(icon.classList.contains('bg-node-checked'), 'The selected node changed');
+  const apply = ui.inside(selector, tid + ';btnApply');
+  const component = native(apply);
+  if (!apply || apply.disabled || component?.isDisabled?.() === true || component?.disabled === true ||
+      apply.closest('.x-item-disabled,.x-btn-disabled,[aria-disabled="true"]')) return null;
   click(ui.control(selector, tid + ';btnApply'));
   return true;
 }

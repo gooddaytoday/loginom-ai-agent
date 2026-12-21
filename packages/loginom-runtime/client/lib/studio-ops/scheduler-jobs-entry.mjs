@@ -1,4 +1,4 @@
-export async function schedulerEntry(ui, {stage, task, prep, prepared, card, app, dismissOk}) {
+export async function schedulerEntry(ui, {stage, task, prep, prepared, card, app, messageBoxTid, dismissOk, schedulerOverlays}) {
   const {need, all, one, native, visible, hitPoint, classifyOverlays, text} = ui;
   const {entry_source: source, command, node_guid, node_name} = task.parameters;
   const tab = card.tab.el.dom;
@@ -16,7 +16,7 @@ export async function schedulerEntry(ui, {stage, task, prep, prepared, card, app
   const state = prep.schedulerJobs;
   need(state?.operationId === task.operationId, 'The scheduler entry lost its owner');
   const modal = one(ui.exact('MF;ModalWindow_JobEditor'), 'scheduler editor');
-  const overlays = classifyOverlays({expectedModal: modal, ownedWizard: modal});
+  const overlays = schedulerOverlays(modal, modal);
   if (stage === 'outcome') {
     need(state.entryClicked, 'The add-task command was not invoked');
     if (overlays.menus.length) return null;
@@ -28,10 +28,11 @@ export async function schedulerEntry(ui, {stage, task, prep, prepared, card, app
     const permissionText = /отсутствуют права на пакетное выполнение/i;
     if (overlays.dialogs.length) {
       const box = one(overlays.dialogs, 'scheduler add refusal');
-      need(box === one(ui.exact('msgbox'), 'scheduler message box'), 'Unknown dialog after scheduler entry');
+      const dialogTid = messageBoxTid(box);
+      need(dialogTid, 'Unknown dialog after scheduler entry');
       const draft = task.packagePath == null && source === 'package_tree' &&
         box.classList.contains('x-message-box-warning');
-      const message = dismissOk(box, null, value => draft ? draftText.test(value) :
+      const message = dismissOk(box, dialogTid, null, value => draft ? draftText.test(value) :
         permissionText.test(value));
       state.entryRefusal = {box};
       return {draft, message};
@@ -69,7 +70,7 @@ export async function schedulerEntry(ui, {stage, task, prep, prepared, card, app
     el.getAttribute('data-tid').endsWith(';' + suffix)), suffix);
   const model = card.Controller?.FController;
   const rowOf = (grid, record) => {
-    const view = grid?.getView?.();
+    const view = grid?.getView?.() ?? grid;
     const row = view?.getNode?.(record);
     return visible(row) && view.getRecord(row) === record ? row : null;
   };
@@ -77,6 +78,7 @@ export async function schedulerEntry(ui, {stage, task, prep, prepared, card, app
   let record;
   let grid;
   let graph;
+  let canvasPoint;
   let nodeName;
   let itemTid = 'mn;btnAddSchedulerJob';
   if (source === 'storage') {
@@ -116,18 +118,26 @@ export async function schedulerEntry(ui, {stage, task, prep, prepared, card, app
     }
     need(tree, 'The Navigator tree is unavailable');
     grid = native(tree);
-    const view = grid?.getView?.();
+    const view = grid?.getView?.() ?? grid;
     const candidates = all('[data-tid]', tree).filter(el => /(?:^|;)MapTreeForm;colNavigation_Сервер>Пакеты>.+;TreeText$/
       .test(el.getAttribute('data-tid')));
-    target = one(candidates.filter(el => {
+    const matches = [];
+    for (const el of candidates) {
       const row = el.closest('.x-grid-item');
       const entry = view?.getRecord?.(row);
       let node = entry?.data?.node;
-      const nodeGuid = node?.ModelNode?.GlobalNodeID ?? node?.FModelNode?.GlobalNodeID ?? node?.Guid ?? node?.FGuid;
-      const matches = node_guid ? guid(nodeGuid) === guid(node_guid) : node === pkg;
+      const sourceNode = node;
       for (let depth = 0; node && node !== pkg && depth < 32; depth++) node = node.ParentNode;
-      return matches && node === pkg && rowOf(grid, entry) === row;
-    }), 'prepared Navigator target');
+      if (node !== pkg || rowOf(grid, entry) !== row) continue;
+      if (node_guid) {
+        const modelNode = await sourceNode?.ModelNode;
+        const nodeGuid = (await modelNode?.GlobalNodeID) ?? sourceNode?.FModelNode?.GlobalNodeID ??
+          (await sourceNode?.Guid) ?? sourceNode?.FGuid;
+        if (guid(nodeGuid) !== guid(node_guid)) continue;
+      } else if (sourceNode !== pkg) continue;
+      matches.push(el);
+    }
+    target = one(matches, 'prepared Navigator target');
     record = target && view.getRecord(target.closest('.x-grid-item'));
     if (node_guid) {
       if (command === 'create') {
@@ -151,14 +161,35 @@ export async function schedulerEntry(ui, {stage, task, prep, prepared, card, app
     const shape = node && graph.view?.getState?.(node.FCell)?.shape?.node;
     need(visible(shape) && canvas.contains(shape), 'The exact canvas node is not rendered');
     target = shape.matches('rect') ? shape : one(all('rect', shape), 'canvas node body');
+    canvasPoint = () => {
+      need(visible(target) && canvas.contains(shape), 'The scheduler entry control is obscured');
+      const rect = target.getBoundingClientRect();
+      const x = rect.x + rect.width / 2;
+      const y = rect.y + rect.height / 2;
+      const hit = document.elementFromPoint(x, y);
+      need(hit && canvas.contains(hit) &&
+        !hit.closest('.x-mask,.x-mask-msg,.bg-mask-message,.x-window,.bg-dialog,.x-message-box,.x-menu,[role="dialog"],[role="menu"]'),
+      'The scheduler entry control is obscured');
+      const shapeTid = shape.getAttribute('data-tid');
+      const hitTid = hit.closest('[data-tid]')?.getAttribute('data-tid');
+      if (shape.contains(hit) || shapeTid && hitTid === shapeTid + ';NodesControls') return {x, y};
+      const svg = hit.closest('svg');
+      need(svg && canvas.contains(svg) && !hitTid?.includes(';Graph;'), 'The scheduler entry control is obscured');
+      const canvasRect = canvas.getBoundingClientRect();
+      const hitCell = graph.getCellAt?.(x - canvasRect.x, y - canvasRect.y);
+      need(hitCell && (hitCell === node.FCell || hitCell.parent === node.FCell), 'The scheduler entry control is obscured');
+      return {x, y};
+    };
     itemTid = 'mn;mniAddSchedulerJobByNode';
   }
 
-  need(visible(target) && (!grid || grid.getStore?.()?.isLoading?.() === false), 'The contextual scheduler target is unavailable');
+  const store = grid?.getStore?.() ?? (source === 'package_tree' ? grid?.ownerGrid?.getStore?.() : null);
+  need(visible(target) && (!grid || store?.isLoading?.() === false), 'The contextual scheduler target is unavailable');
   if (command === 'create' && node_guid && (typeof nodeName !== 'string' || nodeName !== node_name))
     return {nodeNameMismatch: true};
   if (checkingEditor) return {};
-  const selection = grid?.getSelectionModel?.();
+  const selection = grid?.getSelectionModel?.() ??
+    (source === 'package_tree' ? grid?.ownerGrid?.getSelectionModel?.() : null);
   if (stage === 'target') {
     if (graph?.getSelectionCells?.()?.length) graph.clearSelection();
     if (grid) {
@@ -167,7 +198,7 @@ export async function schedulerEntry(ui, {stage, task, prep, prepared, card, app
     }
     state.target = target;
     state.record = record;
-    return {point: point(target)};
+    return {point: canvasPoint ? canvasPoint() : point(target)};
   }
   need(state.target === target && state.record === record &&
     (!grid || selection?.getSelection?.().length === 1 && selection.getSelection()[0] === record),

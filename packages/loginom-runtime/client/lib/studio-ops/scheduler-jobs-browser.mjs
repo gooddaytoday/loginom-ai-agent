@@ -65,23 +65,69 @@ export function schedulerSurface(ui, {stage, expected, ...task}, editor, nodeSel
     }
     return {verified: proof};
   }
-  const dismissOk = (box, ownedWizard, accepts) => {
-    const overlays = classifyOverlays({expectedModal: box, ownedWizard});
+  const entryState = prep.schedulerJobs?.operationId === task.operationId ? prep.schedulerJobs : null;
+  const navigator = entryState?.navigatorOpened ? one(ui.exact('MF;MapTreeForm'), 'Navigator') : null;
+  const schedulerOverlays = (expectedModal, ownedWizard) => {
+    const overlays = classifyOverlays({expectedModal, ownedWizard});
+    const navigatorBackdrop = native(navigator)?.zIndexManager?.mask?.dom;
+    const windowBackdrop = globalThis.Ext?.WindowManager?.mask?.dom;
+    const blockingMasks = overlays.blockingMasks.filter(mask => {
+      if (!mask.matches('.x-mask:not(.x-mask-msg)') || ui.text(mask)) return true;
+      const parent = mask.parentElement;
+      const parentTid = parent?.getAttribute('data-tid');
+      if (navigator && (mask === navigatorBackdrop || mask === windowBackdrop || parentTid === 'MF')) return false;
+      if (!ownedWizard?.contains(mask)) return true;
+      const component = native(parent);
+      return !(parentTid === 'MF;ModalWindow_JobEditor;JobEditor;pnlScheduleFilters' ||
+        component?.isDisabled?.() === true || component?.disabled === true);
+    });
+    const dialogs = overlays.dialogs.filter(dialog => dialog !== navigator);
+    const foreignDialogs = overlays.foreignDialogs.filter(dialog => dialog !== navigator);
+    return {...overlays, dialogs, foreignDialogs, blockingMasks,
+      hasBlockingOverlay: Boolean(blockingMasks.length || foreignDialogs.length || overlays.menus.length)};
+  };
+  if (stage === 'entry:close_navigator') {
+    if (!navigator) return true;
+    const overlays = schedulerOverlays();
+    if (overlays.dialogs.some(dialog => dialog === entryState.modal || dialog === entryState.entryRefusal?.box))
+      return null;
+    need(!overlays.hasBlockingOverlay, 'Studio is busy before closing the Navigator');
+    if (!entryState.navigatorClosing) {
+      const toggle = ui.control(document.body, 'MF;cntMain;tlbMainToolbar;btnNavigator');
+      need(ui.hitPoint(toggle), 'The Navigator toggle is obscured');
+      entryState.navigatorClosing = true;
+      toggle.click();
+    }
+    return null;
+  }
+  const messageBoxTid = box => {
+    const cmp = native(box);
+    if (!box?.matches('.x-message-box') || (cmp?.xtype !== 'messagebox' && cmp?.getXType?.() !== 'messagebox'))
+      return null;
+    const tid = box.getAttribute('data-tid');
+    if (tid !== null) return /^msgbox(?:-\d+)?$/.test(tid) ? tid : null;
+    const markers = all('[data-tid]', box).map(el => el.getAttribute('data-tid')).filter(id =>
+      /^msgbox(?:-\d+)?;(?:p\.h;p\.t|tlb;(?:ok|cancel))$/.test(id));
+    const prefixes = new Set(markers.map(id => id.split(';', 1)[0]));
+    return prefixes.size === 1 && new Set(markers).size === markers.length ? prefixes.values().next().value : null;
+  };
+  const dismissOk = (box, dialogTid, ownedWizard, accepts) => {
+    const overlays = schedulerOverlays(box, ownedWizard);
     const message = ['cnt;cnt;MessagesView', 'cnt;cnt;cmp', 'cnt;cmp', 'cnt;cnt']
-      .map(suffix => ui.text(ui.inside(box, 'msgbox;' + suffix))).find(Boolean);
-    need(box?.matches('.x-message-box') && native(box)?.xtype === 'messagebox' && message &&
+      .map(suffix => ui.text(ui.inside(box, dialogTid + ';' + suffix))).find(Boolean);
+    need(message &&
       accepts(message) && !overlays.blockingMasks.length && !overlays.menus.length &&
       overlays.foreignDialogs.every(dialog => dialog === ownedWizard), 'Unexpected scheduler message box');
-    const ok = ui.control(box, 'msgbox;tlb;ok');
+    const ok = ui.control(box, dialogTid + ';tlb;ok');
     need(ui.hitPoint(ok), 'The scheduler message acknowledgement is blocked');
     ok.click();
     return message;
   };
-  if (stage.startsWith('entry:')) return entry(ui, {stage: stage.slice(6), task, prep, prepared, card, app, dismissOk});
+  if (stage.startsWith('entry:')) return entry(ui, {stage: stage.slice(6), task, prep, prepared, card, app, messageBoxTid, dismissOk, schedulerOverlays});
   if (stage === 'apply_result' || stage === 'apply_dismissed') {
     const state = prep.schedulerJobs;
     const modal = one(ui.exact('MF;ModalWindow_JobEditor'), 'scheduler editor');
-    const overlays = classifyOverlays({expectedModal: modal, ownedWizard: modal});
+    const overlays = schedulerOverlays(modal, modal);
     need(state?.operationId === task.operationId && (!modal || modal === state.modal),
       'The editor changed after Apply');
     if (stage === 'apply_dismissed') {
@@ -92,11 +138,11 @@ export function schedulerSurface(ui, {stage, expected, ...task}, editor, nodeSel
     if (!modal) return {closed: true};
     if (!overlays.foreignDialogs.length) return null;
     const box = one(overlays.foreignDialogs, 'scheduler validation message');
-    need(box === one(ui.exact('msgbox'), 'scheduler message box') &&
-      ui.text(ui.inside(box, 'msgbox;p.h;p.t')) === 'Loginom 7.4.2',
+    const dialogTid = messageBoxTid(box);
+    need(dialogTid && ui.text(ui.inside(box, dialogTid + ';p.h;p.t')) === 'Loginom 7.4.2',
     'Unexpected dialog after scheduler Apply');
     state.applyRefusal = box;
-    return {refused: dismissOk(box, modal, message => /^(Запускаемый пакет не указан|Не удалось найти запускаемый пакет)/i.test(message))};
+    return {refused: dismissOk(box, dialogTid, modal, message => /^(Запускаемый пакет не указан|Не удалось найти запускаемый пакет)/i.test(message))};
   }
   const nodeStage = stage.startsWith('node:');
   if (stage === 'arrived') return destination(ui, {card, app, overlays: classifyOverlays(),
@@ -106,7 +152,7 @@ export function schedulerSurface(ui, {stage, expected, ...task}, editor, nodeSel
   const selector = nodeStage ? one(ui.exact('MF;ModalWindow_NodeSelector'), 'scheduler node picker') : null;
   const deleteStage = ['cancel_delete', 'confirm_delete', 'delete_closed'].includes(stage);
   const confirmation = deleteStage ? one(all('.x-message-box'), 'scheduler deletion confirmation') : null;
-  const overlays = classifyOverlays({expectedModal: selector ?? modal ?? confirmation, ownedWizard: modal});
+  const overlays = schedulerOverlays(selector ?? modal ?? confirmation, modal);
   if (deleteStage && stage !== 'delete_closed' && !confirmation && !overlays.dialogs.length) return null;
   if (stage === 'delete_closed' && confirmation && overlays.dialogs.length === 1 &&
       prep.schedulerJobs?.confirmation === confirmation) return null;
@@ -258,7 +304,7 @@ export function schedulerSurface(ui, {stage, expected, ...task}, editor, nodeSel
   };
   if (stage === 'inventory' || stage === 'updated_inventory') return inventory;
   if (['details', 'active_tab', 'watch_active', 'idle', 'open_delete', 'cancel_delete', 'confirm_delete'].includes(stage))
-    return deletion(ui, {stage, task, prep, panel, tid, expected, inventory, targets, selectionModel, exactSelection, confirmation, click, button});
+    return deletion(ui, {stage, task, prep, panel, tid, expected, inventory, targets, selectionModel, exactSelection, confirmation, messageBoxTid, click, button});
   if (stage === 'open_add' || stage === 'open_edit') {
     const adding = stage === 'open_add';
     if (!adding) exactSelection();
@@ -334,9 +380,13 @@ export function schedulerSurface(ui, {stage, expected, ...task}, editor, nodeSel
     const enabling = command === 'enable';
     const name = enabling ? 'Enable' : 'Disable';
     const label = enabling ? 'Разрешить' : 'Запретить';
-    const el = ui.inside(menu, 'SchedulerForm;mni' + name);
-    need(el && [label, label + ' выполнение'].includes(ui.text(el)), 'The expected permission menu item is unavailable');
-    click(ui.control(menu, 'SchedulerForm;mni' + name, ui.text(el)));
+    const el = one(all('[data-tid]', menu).filter(item => {
+      const itemTid = item.getAttribute('data-tid');
+      return (itemTid === 'SchedulerForm;mni' + name || /^mn;mn\.i(?:-\d+)?$/.test(itemTid)) &&
+        [label, label + ' выполнение'].includes(ui.text(item));
+    }), 'scheduler permission menu item');
+    need(el, 'The expected permission menu item is unavailable');
+    click(ui.control(menu, el.getAttribute('data-tid'), ui.text(el)));
     return true;
   }
   if (stage === 'enabled_changed') {

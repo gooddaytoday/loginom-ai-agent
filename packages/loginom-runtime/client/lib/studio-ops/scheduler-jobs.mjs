@@ -287,6 +287,8 @@ async function runSchedulerEditor({task, page, read, wait, succeed, result, addi
   const writing = ['create', 'edit'].includes(command);
   const target = adding ? null : output.items[0];
   const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
+  const sameGuid = (left, right) => [left, right].every(value => typeof value === 'string') &&
+    left.replace(/[{}]/g, '').toLowerCase() === right.replace(/[{}]/g, '').toLowerCase();
   const nodeNameMismatch = 'The node name does not match the requested GUID';
   const refuseNodeName = () => result({status: 'NOT_APPLIED', code: 'SCHEDULER_ADDRESS_REFUSED',
     message: nodeNameMismatch});
@@ -297,11 +299,15 @@ async function runSchedulerEditor({task, page, read, wait, succeed, result, addi
   try {
     if (contextual) {
       const source = await wait('entry:target', 'addressed context row or node');
-      if (source.nodeNameMismatch) return refuseNodeName();
+      if (source.nodeNameMismatch) {
+        await closeNavigator();
+        return refuseNodeName();
+      }
       await page.mouse.click(source.point.x, source.point.y, {button: 'right'});
       const menu = await wait('entry:menu', 'addressed scheduler menu entry');
       if (menu.nodeNameMismatch) {
         await page.keyboard.press('Escape');
+        await closeNavigator();
         await activateScheduler();
         if (!same(before, await read('inventory'))) throw Error('A refused entry changed the scheduler inventory');
         return refuseNodeName();
@@ -324,8 +330,6 @@ async function runSchedulerEditor({task, page, read, wait, succeed, result, addi
     if (target && (original.main.package_path !== target.package_path ||
         original.main.node_key !== target.node_key || original.main.enabled !== target.enabled))
       throw Error('The opened editor does not match the selected task');
-    const sameGuid = (left, right) => [left, right].every(value => typeof value === 'string') &&
-      left.replace(/[{}]/g, '').toLowerCase() === right.replace(/[{}]/g, '').toLowerCase();
     if (adding && (original.main.package_path !== (contextual ? task.packagePath ?? '' : '') ||
         (contextual && node_guid ? !sameGuid(original.main.node_key, node_guid) : original.main.node_key !== '')))
       throw Error('The new editor already has another target');
@@ -337,7 +341,7 @@ async function runSchedulerEditor({task, page, read, wait, succeed, result, addi
       try {
         await wait('node:tree', 'visible scheduler node picker');
         await wait('node:select', 'rendered node with the requested GUID');
-        await read(writing ? 'node:apply' : 'node:cancel');
+        await wait(writing ? 'node:apply' : 'node:cancel', 'ready scheduler node picker action');
         await wait('node:closed', 'closed node picker');
       } catch (error) {
         try {
@@ -354,6 +358,7 @@ async function runSchedulerEditor({task, page, read, wait, succeed, result, addi
     if (!writing) {
       await read('editor:cancel');
       opened = false;
+      await closeNavigator();
       let after = await wait('closed', 'closed scheduler editor');
       if (command === 'cancel_edit') {
         await read('open_edit');
@@ -387,12 +392,14 @@ async function runSchedulerEditor({task, page, read, wait, succeed, result, addi
     if (outcome.refused) {
       await wait('apply_dismissed', 'dismissed scheduler validation error');
       await read('editor:cancel');
+      await closeNavigator();
       await wait('closed', 'discarded scheduler editor');
       if (contextual) await refreshContextInventory();
       if (!same(before, await read('inventory'))) throw Error('A rejected Apply changed the scheduler inventory');
       return result({status: 'NOT_APPLIED', code: 'SCHEDULER_APPLY_REFUSED', message: outcome.refused});
     }
     opened = false;
+    await closeNavigator();
     await wait('closed', 'applied scheduler editor');
     if (contextual) await refreshContextInventory();
 
@@ -414,12 +421,19 @@ async function runSchedulerEditor({task, page, read, wait, succeed, result, addi
     if (!applied && opened) {
       try {
         await read('editor:cancel');
+        await closeNavigator();
         await wait('closed', 'discarded scheduler editor');
         if (same(before, await read('inventory'))) return result({status: 'NOT_APPLIED',
           code: 'SCHEDULER_EDITOR_REFUSED', message: error.message});
       } catch {}
     }
+    try { await closeNavigator(); } catch {}
     throw error;
+  }
+
+  async function closeNavigator() {
+    if (contextual && task.parameters.entry_source === 'package_tree')
+      await wait('entry:close_navigator', 'closed Navigator');
   }
 
   async function refreshContextInventory() {
@@ -429,6 +443,7 @@ async function runSchedulerEditor({task, page, read, wait, succeed, result, addi
   }
 
   async function refusedEntry({draft, message}) {
+    await closeNavigator();
     await wait('closed', 'scheduler entry without an editor');
     if (contextual) await refreshContextInventory();
     if (!same(before, await read('inventory'))) throw Error('A refused entry changed the scheduler inventory');
@@ -447,8 +462,8 @@ async function runSchedulerEditor({task, page, read, wait, succeed, result, addi
     const match = rows.length === before.length + Number(adding) && candidates.length === 1 &&
       unaffected.every(row => rows.some(next => same(next, row))) && candidates[0];
     const targetMatches = match && (node_guid ?
-      [match.node_key, match.node_guid].every(value => value.replace(/[{}]/g, '').toLowerCase() ===
-        node_guid.replace(/[{}]/g, '').toLowerCase()) && match.node_name === node_name :
+      sameGuid(match.node_key, node_guid) && sameGuid(match.node_guid, node_guid) &&
+        (match.node_name === node_name || match.node_name === '') :
       match.node_key === (whole_package ? '' : target?.node_key ?? '') &&
         match.node_guid === (whole_package ? '' : target?.node_guid ?? '') &&
         match.node_name === (whole_package ? '' : target?.node_name ?? ''));

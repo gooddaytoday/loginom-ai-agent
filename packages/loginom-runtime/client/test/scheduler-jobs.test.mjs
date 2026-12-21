@@ -191,6 +191,29 @@ test('can cancel a new task after reading all four editor tabs without applying 
   assert.equal(fixture.root.childNodes.length, 1);
 });
 
+test('LAB-6810.2 reads schedule through the disabled filters panel mask', async () => {
+  const fixture = scheduler([]);
+  const editor = mockEditor(fixture);
+  const win = 'MF;ModalWindow_JobEditor;JobEditor';
+  const add = fixture.document.querySelectorAll('[data-tid="' + prefix + ';btnAdd"]')[0];
+  const open = add.click;
+  add.click = () => {
+    open();
+    const body = fixture.document.querySelectorAll('[data-tid="' + win + '"]')[0];
+    const tab = body.querySelectorAll('[data-tid="' + win + ';tabSchedule"]')[0];
+    const select = tab.click;
+    tab.click = () => {
+      select();
+      const filters = fixture.addElement(body, 'div', {tid: win + ';pnlScheduleFilters', ext: {disabled: true}});
+      fixture.addElement(filters, 'div', {className: 'x-mask x-border-box'});
+    };
+  };
+  const result = await run(fixture, 'cancel_add');
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.equal(result.output.properties.schedule.edtPeriodCount, 1);
+  assert.equal(editor.applied(), 0);
+});
+
 test('refuses to create a task if startup can trigger it', async () => {
   const fixture = scheduler([job(ownGuid)], {packagePath: '/analyst/example.lgp'});
   const editor = mockEditor(fixture, undefined, {chkStartOnServerStartup: true});
@@ -267,40 +290,43 @@ test('refuses a node target when the editor cannot verify its picker', async () 
 });
 
 for (const command of ['disable', 'enable']) {
-  test(`${command} changes both addressed tasks from the exact selected menu`, async () => {
-    const enabling = command === 'enable';
-    const own = job(ownGuid);
-    const other = job(otherGuid);
-    const foreign = job(otherGuid, 'other');
-    [own, other, foreign].forEach(record => { record.data.Enabled = !enabling; });
-    const fixture = scheduler([own, other, foreign]);
-    [own, other, foreign].forEach(bindRows(fixture));
-    if (enabling) {
-      mockEditor(fixture, undefined, {cbxPackageFileName: own.data.PackageFileName, chkEnabled: false}, 'Edit');
-      fixture.document.querySelectorAll('[data-tid="' + prefix + ';btnEdit"]')[0].rect.x = 630;
-    }
-    fixture.page.mouse = {click: async (_x, _y, options) => {
-      assert.equal(options.button, 'right');
-      const menu = fixture.addElement(fixture.document.body, 'div', {className: 'x-menu'});
-      const disable = fixture.addElement(menu, 'button', {
-        tid: enabling ? 'SchedulerForm;mniEnable' : 'SchedulerForm;mniDisable',
-        text: enabling ? 'Разрешить' : 'Запретить', ext: {},
-      });
-      disable.rect = {x: 450, y: 30, width: 120, height: 28};
-      disable.click = () => {
-        for (const row of fixture.selected) row.data.Enabled = enabling;
-        menu.remove();
-      };
-    }};
-    const result = await run(fixture, command, {jobs: [ownGuid, otherGuid].map(guid => ({user_name: 'analyst', guid}))});
-    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
-    assert.equal(result.effect_possible, true);
-    assert.deepEqual(result.output.items.map(row => row.enabled), [enabling, enabling]);
-    assert.equal(foreign.data.Enabled, !enabling);
-  });
+  for (const genericTid of [false, true]) {
+    test(`${genericTid ? 'LAB-6810.7 ' : ''}${command} changes both addressed tasks from the exact selected menu (${genericTid ? 'Studio 7.4.2' : 'named item'})`, async () => {
+      const enabling = command === 'enable';
+      const own = job(ownGuid);
+      const other = job(otherGuid);
+      const foreign = job(otherGuid, 'other');
+      [own, other, foreign].forEach(record => { record.data.Enabled = !enabling; });
+      const fixture = scheduler([own, other, foreign]);
+      [own, other, foreign].forEach(bindRows(fixture));
+      if (enabling) {
+        mockEditor(fixture, undefined, {cbxPackageFileName: own.data.PackageFileName, chkEnabled: false}, 'Edit');
+        fixture.document.querySelectorAll('[data-tid="' + prefix + ';btnEdit"]')[0].rect.x = 630;
+      }
+      fixture.page.mouse = {click: async (_x, _y, options) => {
+        assert.equal(options.button, 'right');
+        const menu = fixture.addElement(fixture.document.body, 'div', {className: 'x-menu'});
+        const disable = fixture.addElement(menu, 'button', {
+          tid: genericTid ? (enabling ? 'mn;mn.i-3' : 'mn;mn.i-4') :
+            (enabling ? 'SchedulerForm;mniEnable' : 'SchedulerForm;mniDisable'),
+          text: (enabling ? 'Разрешить' : 'Запретить') + (genericTid ? ' выполнение' : ''), ext: {},
+        });
+        disable.rect = {x: 450, y: 30, width: 120, height: 28};
+        disable.click = () => {
+          for (const row of fixture.selected) row.data.Enabled = enabling;
+          menu.remove();
+        };
+      }};
+      const result = await run(fixture, command, {jobs: [ownGuid, otherGuid].map(guid => ({user_name: 'analyst', guid}))});
+      assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+      assert.equal(result.effect_possible, true);
+      assert.deepEqual(result.output.items.map(row => row.enabled), [enabling, enabling]);
+      assert.equal(foreign.data.Enabled, !enabling);
+    });
+  }
 }
 
-function mockDelete(fixture, records, sessions = [], {foreignLoad = false, onDialog} = {}) {
+function mockDelete(fixture, records, sessions = [], {foreignLoad = false, onDialog, rootTid = 'msgbox-1'} = {}) {
   const {addElement, document, panel} = fixture;
   const details = addElement(panel, 'div', {tid: prefix + ';pnlDetails'});
   addElement(details, 'button', {tid: prefix + ';pnlDetails;p.h;t.br;tb', className: 'x-tab-active', ext: {}});
@@ -335,7 +361,7 @@ function mockDelete(fixture, records, sessions = [], {foreignLoad = false, onDia
   trigger.click = () => {
     clicked.push('open');
     onDialog?.(activeStore);
-    const box = addElement(document.body, 'div', {tid: 'msgbox-1', className: 'x-message-box x-window',
+    const box = addElement(document.body, 'div', {tid: rootTid, className: 'x-message-box x-window',
       ext: {$className: 'Ext.window.MessageBox', xtype: 'messagebox', modal: true}});
     const one = fixture.selected.length === 1;
     addElement(box, 'div', {tid: 'msgbox-1;p.h;p.t', text: one ? 'Удаление задачи' : 'Удаление выбранных задач'});
@@ -358,11 +384,11 @@ function mockDelete(fixture, records, sessions = [], {foreignLoad = false, onDia
 
 const addresses = records => records.map(({data}) => ({user_name: data.UserName, guid: data.Guid}));
 
-test('cancels the owned delete confirmation without removing any definition', async () => {
+test('LAB-6810.8 cancels the owned untagged delete confirmation without removing any definition', async () => {
   const records = [job(ownGuid), job(otherGuid)];
   const fixture = scheduler(records);
   records.forEach(bindRows(fixture));
-  const clicked = mockDelete(fixture, records);
+  const clicked = mockDelete(fixture, records, [], {rootTid: null});
   const result = await run(fixture, 'cancel_delete', {jobs: addresses(records)});
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
   assert.equal(result.output.deletion_cancelled, true);
@@ -506,25 +532,25 @@ for (const [command, label] of [
   });
 }
 
-function schedulerMessage(fixture, message, {warning = false} = {}) {
-  const box = fixture.addElement(fixture.document.body, 'div', {tid: 'msgbox',
+function schedulerMessage(fixture, message, {warning = false, tid = 'msgbox', rootTid = tid} = {}) {
+  const box = fixture.addElement(fixture.document.body, 'div', {tid: rootTid,
     className: 'x-window x-message-box' + (warning ? ' x-message-box-warning' : ''),
     ext: {xtype: 'messagebox', modal: true}});
-  fixture.addElement(box, 'div', {tid: 'msgbox;p.h;p.t', text: 'Loginom 7.4.2'});
-  fixture.addElement(box, 'div', {tid: 'msgbox;cnt;cnt;MessagesView', text: message});
-  const ok = fixture.addElement(box, 'button', {tid: 'msgbox;tlb;ok', text: 'OK', ext: {}});
+  fixture.addElement(box, 'div', {tid: tid + ';p.h;p.t', text: 'Loginom 7.4.2'});
+  fixture.addElement(box, 'div', {tid: tid + ';cnt;cnt;MessagesView', text: message});
+  const ok = fixture.addElement(box, 'button', {tid: tid + ';tlb;ok', text: 'OK', ext: {}});
   ok.rect.x = 920;
   let clicks = 0;
   ok.click = () => { clicks++; box.remove(); };
   return () => clicks;
 }
 
-test('discards the rejected editor after one Apply and does not leave the runtime pending', async () => {
+test('LAB-6810.8 dismisses the untagged Apply refusal and releases the runtime', async () => {
   const packagePath = '/analyst/example.lgp';
   const fixture = scheduler([], {packagePath});
   let dialogClicks;
   const editor = mockEditor(fixture, () => {
-    dialogClicks = schedulerMessage(fixture, 'Не удалось найти запускаемый пакет');
+    dialogClicks = schedulerMessage(fixture, 'Не удалось найти запускаемый пакет', {tid: 'msgbox-1', rootTid: null});
   });
   const runtime = createActionRuntime({...fixture.workspaceContext,
     pinned: {actions: new Map(), selectors: new Map()},
@@ -619,7 +645,7 @@ const entryCases = [
 ];
 
 function mockContext(fixture, source, itemTid, {
-  outcome, path, nodeGuid, nodeName = 'Node', nodeLabel = 'Node', treeGuidField = 'Guid', onOpen, onApply,
+  outcome, path, nodeGuid, nodeName = 'Node', nodeLabel = 'Node', treeGuidField = 'Guid', treeView = false, navigatorMask, canvasHit, messageBox, onOpen, onApply,
 }) {
   const {document, addElement, card, main, pkg, components} = fixture;
   const nodeModel = {Name: Promise.resolve(nodeName)};
@@ -648,16 +674,46 @@ function mockContext(fixture, source, itemTid, {
     nativeRow(grid, {FilePath: path, FileName: 'example.lgp', id: path},
       {cellTid: 'MF;TF-1;FileStorageForm;colName_example.lgp'});
   }
+  let navigator;
   if (source === 'package_tree') {
     const form = addElement(document.body, 'div', {tid: 'MF;MapTreeForm',
       ext: {$className: 'bg.app.view.MapTreeForm'}});
+    navigator = form;
     const tree = addElement(form, 'div', {tid: 'MF;MapTreeForm;tree', ext: {}});
     const node = nodeGuid ? {[treeGuidField]: nodeGuid, ParentNode: pkg, ModelNode: Promise.resolve(nodeModel)} : pkg;
     const label = nodeGuid ? nodeLabel : 'example';
     const target = nativeRow(tree, {node}, {
       cellTid: 'MF;MapTreeForm;colNavigation_Сервер>Пакеты>example' + (nodeGuid ? '>' + label : '') + ';TreeText',
     });
+    if (treeView) {
+      const component = components.get(tree.id);
+      component.ownerGrid = {getStore: component.getStore, getSelectionModel: component.getSelectionModel};
+      Object.assign(component, component.getView(), {getView: undefined, getStore: undefined, getSelectionModel: undefined});
+      delete node[treeGuidField];
+      nodeModel.GlobalNodeID = Promise.resolve(nodeGuid);
+    }
     target.textContent = label;
+    if (navigatorMask) {
+      form.remove();
+      form.rect = {x: 48, y: 0, width: 350, height: 800};
+      tree.rect = {...form.rect};
+      form.className = 'x-window';
+      const mask = addElement(document.body, 'div', {className: navigatorMask});
+      mask.rect = {x: 48, y: 0, width: 1232, height: 800};
+      mask.remove();
+      fixture.WindowManager.mask = {dom: mask};
+      const toggle = addElement(document.body, 'button', {tid: 'MF;cntMain;tlbMainToolbar;btnNavigator', ext: {}});
+      toggle.rect = {x: 4, y: 30, width: 40, height: 28};
+      toggle.click = () => {
+        if (form.isConnected) {
+          form.remove();
+          mask.remove();
+          return;
+        }
+        document.body.appendChild(mask);
+        document.body.appendChild(form);
+      };
+    }
   }
   if (source === 'packages_list') {
     const grid = addElement(document.body, 'div', {tid: 'MF;TF-1;PackagesListForm;grdPackagesList', ext: {}});
@@ -665,12 +721,24 @@ function mockContext(fixture, source, itemTid, {
   }
   if (source === 'canvas_node') {
     const canvas = addElement(document.body, 'div', {tid: 'MF;TF-1;ModelForm;cmpDiagram'});
-    const shape = addElement(canvas, 'g', {tid: 'MF;TF-1;Graph;JavaScript'});
+    const svg = addElement(canvas, 'svg');
+    const shape = addElement(svg, 'g', {tid: 'MF;TF-1;Graph;JavaScript'});
     const body = addElement(shape, 'rect');
     body.rect.x = 280;
+    if (canvasHit) {
+      const hit = {
+        image: () => addElement(shape, 'image'),
+        controls: () => addElement(addElement(svg, 'g', {tid: shape.getAttribute('data-tid') + ';NodesControls'}), 'rect'),
+        svg: () => addElement(svg, 'rect'),
+        foreign: () => addElement(canvas, 'div'),
+        otherNode: () => addElement(svg, 'rect', {tid: 'MF;TF-1;Graph;DifferentNode'}),
+      }[canvasHit]();
+      hit.rect = {...body.rect};
+    }
     const cell = {};
     let selected = [cell];
     const graph = {container: canvas, getSelectionCells: () => selected, clearSelection: () => { selected = []; },
+      getCellAt: () => cell,
       view: {getState: target => target === cell ? {shape: {node: shape}} : null}};
     const node = {FGuid: nodeGuid, FCell: cell, FLabel: {FRawValue: nodeLabel}, data: nodeModel};
     card.Controller.FController.FDiagram = {FmxGraph: graph, FNodes: {FCollection: [node]}};
@@ -708,24 +776,104 @@ function mockContext(fixture, source, itemTid, {
         onOpen?.(nodeModel);
       }
       if (outcome === 'permission') schedulerMessage(fixture, 'У текущего пользователя отсутствуют права на пакетное выполнение');
-      if (outcome === 'warning') schedulerMessage(fixture, 'Перед добавлением задачи необходимо сохранить пакет', {warning: true});
+      if (outcome === 'warning') schedulerMessage(fixture, 'Перед добавлением задачи необходимо сохранить пакет', {warning: true, ...messageBox});
       if (outcome === 'toast') fixture.showInfoToast('Перед добавлением задачи необходимо сохранить пакет');
     };
   }};
-  return {editor, fired, contextClicks: () => contextClicks};
+  return {editor, fired, navigator, contextClicks: () => contextClicks};
 }
+
+test('LAB-6810.1 closes the Navigator backdrop before returning from a draft refusal', async () => {
+  const fixture = scheduler([]);
+  const {fired, editor, navigator} = mockContext(fixture, 'package_tree', 'mn;btnAddSchedulerJob', {
+    outcome: 'warning', navigatorMask: 'x-mask x-border-box',
+  });
+  const result = await run(fixture, 'create', {entry_source: 'package_tree'});
+  assert.equal(result.error.code, 'SCHEDULER_DRAFT_PACKAGE_REFUSED', JSON.stringify(result.error));
+  assert.deepEqual(fired, ['mn;btnAddSchedulerJob']);
+  assert.equal(editor.applied(), 0);
+  assert.equal(navigator.checkVisibility(), false);
+});
+
+test('LAB-6810.8 acknowledges the draft refusal with a numbered untagged message box', async () => {
+  const fixture = scheduler([]);
+  const {fired, editor} = mockContext(fixture, 'package_tree', 'mn;btnAddSchedulerJob', {
+    outcome: 'warning', messageBox: {tid: 'msgbox-1', rootTid: null},
+  });
+  const result = await run(fixture, 'create', {entry_source: 'package_tree'});
+  assert.equal(result.error.code, 'SCHEDULER_DRAFT_PACKAGE_REFUSED', JSON.stringify(result.error));
+  assert.deepEqual(fired, ['mn;btnAddSchedulerJob']);
+  assert.equal(editor.applied(), 0);
+});
+
+test('LAB-6810.3 selects an asynchronously identified node in the Navigator tree view', async () => {
+  const path = '/analyst/example.lgp';
+  const fixture = scheduler([], {packagePath: path});
+  const {fired} = mockContext(fixture, 'package_tree', 'mn;btnAddSchedulerJobByNode', {
+    outcome: 'editor', path, nodeGuid: otherGuid, treeView: true,
+  });
+  const result = await run(fixture, 'cancel_add', {
+    entry_source: 'package_tree', package_path: path, node_guid: otherGuid, node_name: 'Node',
+  });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.equal(result.output.properties.main.node_key, otherGuid);
+  assert.deepEqual(fired, ['mn;btnAddSchedulerJobByNode']);
+});
+
+for (const canvasHit of ['image', 'controls', 'svg']) {
+  test(`LAB-6810.4 opens the canvas node menu through its ${canvasHit}`, async () => {
+    const path = '/analyst/example.lgp';
+    const fixture = scheduler([], {packagePath: path});
+    const {fired} = mockContext(fixture, 'canvas_node', 'mn;mniAddSchedulerJobByNode', {
+      outcome: 'editor', path, nodeGuid: otherGuid, canvasHit,
+    });
+    const result = await run(fixture, 'cancel_add', {
+      entry_source: 'canvas_node', package_path: path, node_guid: otherGuid, node_name: 'Node',
+    });
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+    assert.deepEqual(fired, ['mn;mniAddSchedulerJobByNode']);
+  });
+}
+
+for (const canvasHit of ['foreign', 'otherNode']) {
+  test(`refuses the canvas entry when ${canvasHit} covers the exact node`, async () => {
+    const path = '/analyst/example.lgp';
+    const fixture = scheduler([], {packagePath: path});
+    const {contextClicks} = mockContext(fixture, 'canvas_node', 'mn;mniAddSchedulerJobByNode', {
+      outcome: 'editor', path, nodeGuid: otherGuid, canvasHit,
+    });
+    const result = await run(fixture, 'cancel_add', {
+      entry_source: 'canvas_node', package_path: path, node_guid: otherGuid, node_name: 'Node',
+    });
+    assert.match(result.error.message, /entry control is obscured/);
+    assert.equal(contextClicks(), 0);
+  });
+}
+
+test('the Navigator loading mask blocks contextual entry', async () => {
+  const fixture = scheduler([]);
+  const {contextClicks} = mockContext(fixture, 'package_tree', 'mn;btnAddSchedulerJob', {
+    outcome: 'warning', navigatorMask: 'x-mask x-mask-msg',
+  });
+  const result = await run(fixture, 'create', {entry_source: 'package_tree'});
+  assert.match(result.error.message, /busy before opening the add-task menu/);
+  assert.equal(contextClicks(), 0);
+});
 
 for (const [source, tid] of entryCases) {
   test(`cancel_add verifies the prefilled target from ${source}`, async () => {
     const path = '/analyst/example.lgp';
     const nodeGuid = source === 'canvas_node' ? otherGuid : undefined;
     const fixture = scheduler([], {packagePath: path});
-    const {editor, fired} = mockContext(fixture, source, tid, {outcome: 'editor', path, nodeGuid});
+    const {editor, fired, navigator} = mockContext(fixture, source, tid, {
+      outcome: 'editor', path, nodeGuid, navigatorMask: source === 'package_tree' ? 'x-mask' : undefined,
+    });
     const result = await run(fixture, 'cancel_add', {package_path: path, entry_source: source,
       ...(nodeGuid && {node_guid: nodeGuid, node_name: 'Node'})});
     assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
     assert.equal(result.output.properties.main.package_path, path);
     assert.equal(result.output.properties.main.node_key, nodeGuid ?? '');
+    assert.ok(!navigator?.checkVisibility());
     assert.equal(editor.applied(), 0);
     assert.deepEqual(fired, [tid]);
   });
@@ -778,8 +926,10 @@ for (const [source, tid] of [
       const path = '/analyst/example.lgp';
       const fixture = scheduler([], {packagePath: path});
       const bind = bindRows(fixture);
-      const {editor, fired} = mockContext(fixture, source, tid, {
-        outcome: 'editor', path, nodeGuid: otherGuid, nodeLabel, nodeName, treeGuidField: 'FGuid', onApply(modal) {
+      const {editor, fired, navigator} = mockContext(fixture, source, tid, {
+        outcome: 'editor', path, nodeGuid: otherGuid, nodeLabel, nodeName, treeGuidField: 'FGuid',
+        navigatorMask: source === 'package_tree' ? 'x-mask' : undefined,
+        onApply(modal) {
           const row = job(ownGuid);
           Object.assign(row.data, {Caption: 'Node job', Enabled: true, NodeGuid: otherGuid, NodeKey: otherGuid, NodeName: nodeName});
           fixture.root.childNodes.push(row);
@@ -795,6 +945,7 @@ for (const [source, tid] of [
       assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
       assert.equal(result.output.affected[0].node_guid, otherGuid);
       assert.equal(result.output.affected[0].node_name, nodeName);
+      assert.ok(!navigator?.checkVisibility());
       assert.deepEqual(fired, [tid]);
       assert.equal(editor.applied(), 1);
       assert.equal(persisted.applied(), 0);
@@ -824,8 +975,9 @@ for (const [source, tid] of [
   test(`cancels the owned editor when the technical node name from ${source} changes after entry`, async () => {
     const path = '/analyst/example.lgp';
     const fixture = scheduler([], {packagePath: path});
-    const {editor, fired} = mockContext(fixture, source, tid, {
-      outcome: 'editor', path, nodeGuid: otherGuid, onOpen(model) {
+    const {editor, fired, navigator} = mockContext(fixture, source, tid, {
+      outcome: 'editor', path, nodeGuid: otherGuid, navigatorMask: source === 'package_tree' ? 'x-mask' : undefined,
+      onOpen(model) {
         model.Name = Promise.resolve('Renamed');
       },
     });
@@ -834,6 +986,7 @@ for (const [source, tid] of [
     assert.equal(editor.applied(), 0);
     assert.equal(receipt.status, 'NOT_APPLIED', JSON.stringify(receipt.error));
     assert.equal(receipt.error.code, 'SCHEDULER_EDITOR_REFUSED');
+    assert.ok(!navigator?.checkVisibility());
     assert.equal(receipt.effect_possible, false);
     assert.equal(receipt.cleanup_complete, true);
     assert.deepEqual(fired, [tid]);
@@ -841,6 +994,31 @@ for (const [source, tid] of [
     assert.equal(fixture.document.querySelectorAll('[data-tid="MF;ModalWindow_JobEditor"]').length, 0);
   });
 }
+
+test('LAB-6810.6 accepts an empty persisted name for a verified GUID target', async () => {
+  const path = '/analyst/example.lgp';
+  const fixture = scheduler([], {packagePath: path});
+  const bind = bindRows(fixture);
+  const normalizedGuid = otherGuid.slice(1, -1).toLowerCase();
+  const {editor} = mockContext(fixture, 'canvas_node', 'mn;mniAddSchedulerJobByNode', {
+    outcome: 'editor', path, nodeGuid: otherGuid, nodeName: 'DiagJS', onApply(modal) {
+      const row = job(ownGuid);
+      Object.assign(row.data, {Enabled: true, NodeGuid: normalizedGuid, NodeKey: normalizedGuid});
+      fixture.root.childNodes.push(row);
+      bind(row);
+      modal.remove();
+    },
+  });
+  mockEditor(fixture, undefined, {cbxPackageFileName: path, edtNodeKey: otherGuid}, 'Edit');
+  fixture.document.querySelectorAll('[data-tid="' + prefix + ';btnEdit"]')[0].rect.x = 920;
+  const result = await run(fixture, 'create', {
+    entry_source: 'canvas_node', package_path: path, node_guid: otherGuid, node_name: 'DiagJS',
+  });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.equal(result.output.affected[0].node_name, '');
+  assert.equal(result.output.affected[0].node_guid, normalizedGuid);
+  assert.equal(editor.applied(), 1);
+});
 
 test('edit waits for the requested whole-package target and caption to reach the tree', async () => {
   const packagePath = '/analyst/example.lgp';
@@ -865,7 +1043,7 @@ test('edit waits for the requested whole-package target and caption to reach the
   assert.equal(editor.applied(), 1);
 });
 
-test('creates a scheduler task from an exact NodeSelector GUID and display name', async () => {
+test('LAB-6810.5 waits for the NodeSelector checkmark and Apply button to settle', async () => {
   const packagePath = '/analyst/example.lgp';
   const fixture = scheduler([], {packagePath});
   const bind = bindRows(fixture);
@@ -901,8 +1079,14 @@ test('creates a scheduler task from an exact NodeSelector GUID and display name'
       const guid = fixture.addElement(row, 'span', {tid: tid + ';colTreeGuid', text: otherGuid});
       const icon = fixture.addElement(guid, 'img', {className: 'x-action-col-icon bg-node-unchecked', attrs: {role: 'button'}});
       icon.rect.x = 650;
-      icon.click = () => { picks++; icon.className = 'x-action-col-icon bg-node-checked'; };
-      const apply = fixture.addElement(selector, 'button', {tid: tid + ';btnApply', ext: {}});
+      const apply = fixture.addElement(selector, 'button', {tid: tid + ';btnApply', ext: {disabled: true}});
+      icon.click = () => {
+        picks++;
+        fixture.page.waitForTimeout = async () => {
+          icon.className = 'x-action-col-icon bg-node-checked';
+          fixture.page.waitForTimeout = async () => { fixture.components.get(apply.id).disabled = false; };
+        };
+      };
       apply.rect.x = 780;
       apply.click = () => {
         const field = fixture.document.querySelectorAll('[data-tid="' + keyTid + '"]')[0];
