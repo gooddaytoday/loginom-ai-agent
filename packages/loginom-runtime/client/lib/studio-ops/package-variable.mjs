@@ -278,12 +278,16 @@ async function changeVariable(page,task,inspect) {
   const canCancelDraft = () => !task.verifyOnly && editorDispatched && ownership && !page[proofKey]
     && ['create','update','group'].includes(mode)
     && !['cancelEditor','rejectDate','rejectDraft'].includes(lastStage);
+  let warningDeadline = null;
   const remaining = (pending = null) => {
     // Leave time for preflight return or cancellation within the action deadline.
     const returning = lastStage==='return' || lastStage==='returned';
     const reserve = !returning && (!editorDispatched || canCancelDraft()) ? 1000 : 0;
     const ms = task.deadline-Date.now()-reserve;
-    if (ms<=0) throw Error(pending==='store_not_loaded' ? 'Package variable store has not loaded' : 'Package variables deadline elapsed');
+    if (ms<=0) {
+      if (pending==='passive_warning') throw Error('Unexpected package dialog');
+      throw Error(pending==='store_not_loaded' ? 'Package variable store has not loaded' : 'Package variables deadline elapsed');
+    }
     return ms;
   };
   const observe = (stage,extra={},method='evaluate') => {
@@ -296,6 +300,14 @@ async function changeVariable(page,task,inspect) {
     for (;;) {
       remaining(pending);
       pending = await observe(stage,{...extra,poll:true});
+      if (pending==='passive_warning') {
+        warningDeadline ??= Date.now()+9_000;
+        const warningRemaining = warningDeadline-Date.now();
+        if (warningRemaining<=0) throw Error('Unexpected package dialog');
+        await page.waitForTimeout(Math.min(80,warningRemaining,remaining(pending)));
+        continue;
+      }
+      warningDeadline = null;
       if (pending!==null && pending!=='store_not_loaded') return pending;
       if (pending==='store_not_loaded') returnRequired = true;
       await page.waitForTimeout(Math.min(80,remaining(pending)));
@@ -597,13 +609,24 @@ function inspectPackage({task,stage,expected,handle,before,ownership,armAdd,armA
   const dialog = unique(all('[data-tid="PackageVariableEditForm"],[data-tid$=";PackageVariableEditForm"]'));
   const message = globalThis.Ext?.Msg;
   const confirmDialog = ownership?.deletePrompt && message?.cfg===ownership.deletePrompt ? message.el?.dom : null;
-  const infoNotice = el => /^toast(?:-\d+)?$/.test(el.getAttribute('data-tid')??'')
-    && el.matches('.x-window:not([role="alertdialog"]):not(.bg-notify-msg-color-warning):not(.bg-notify-msg-color-error)')
+  const nativeToast = el => /^toast(?:-\d+)?$/.test(el.getAttribute('data-tid')??'')
+    && el.matches('.x-window:not([role="alertdialog"])')
     && native(el)?.$className==='Ext.window.Toast' && isInfoToast(el);
-  if (all('[role="dialog"],[role="alertdialog"],[aria-modal="true"],.x-window,.bg-dialog,.x-message-box')
-    .some(el=>el!==dialog && !dialog?.contains(el)
-      && el!==confirmDialog && !confirmDialog?.contains(el) && activeBlocker(el) && !infoNotice(el)))
+  const canWaitForWarning = poll && ['start','return','returned'].includes(stage);
+  let passiveWarning = false;
+  for (const el of all('[role="dialog"],[role="alertdialog"],[aria-modal="true"],.x-window,.bg-dialog,.x-message-box')) {
+    if (el===dialog || dialog?.contains(el) || el===confirmDialog || confirmDialog?.contains(el) || !activeBlocker(el)) continue;
+    if (nativeToast(el)) {
+      if (!el.matches('.bg-notify-msg-color-warning')) continue;
+      if (canWaitForWarning && !el.querySelector('button,[role="button"],.x-btn,a[href],input,select,textarea,'
+        +'[role="checkbox"],[role="radio"],[role="combobox"],[role="listbox"],[role="option"],[contenteditable="true"]')) {
+        passiveWarning = true;
+        continue;
+      }
+    }
     throw Error('Unexpected package dialog');
+  }
+  if (passiveWarning) return 'passive_warning';
   if (all('.bg-mask-message,.x-mask-msg').some(activeBlocker)) return null;
   const scenario = source.nodeTargetWorkflowNode??source.stepWorkflowNode;
   const showNode = async node => {

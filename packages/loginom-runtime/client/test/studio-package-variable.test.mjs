@@ -2241,6 +2241,9 @@ test('VAR-05 refuses active and foreign dialogs before Add even when offscreen',
 
 for (const [kind,notice] of [
   ['copy-toasts',{}],
+  ['transient-warning',{color:'warning',expires:true}],
+  ['transient-warning-on-return',{color:'warning',tid:'toast-1',expires:true,onReturn:true}],
+  ['transient-warning-with-error',{color:'warning',expires:true,withError:true}],
   ['warning-choice',{color:'warning',withButtons:true}],
   ['warning-without-buttons',{color:'warning'}],
   ['error-toast',{color:'error'}],
@@ -2257,11 +2260,12 @@ for (const [kind,notice] of [
     const {page,client,readRows,readActions}=await openDraft(t);
     const before=await readRows();
     await page.evaluate(({copyNotices,tid='toast',color='info',className='x-window',
-      componentClass='Ext.window.Toast',role,ariaModal,modal,withButtons})=>{
+      componentClass='Ext.window.Toast',role,ariaModal,modal,withButtons,expires,onReturn,withError})=>{
       const lookup=Ext.getCmp;
       const notices=new Map();
       Ext.getCmp=id=>notices.get(id)??lookup(id);
       const entries=copyNotices?[['toast','info'],['toast-1','success'],['toast-2','success']]:[[tid,color]];
+      if (withError) entries.push(['toast-2','error']);
       for (const [noticeTid,noticeColor] of entries) {
         const element=document.createElement('div');
         element.id='notice-'+noticeTid;
@@ -2277,13 +2281,41 @@ for (const [kind,notice] of [
         if (withButtons) {
           for (const label of ['Да','Нет']) element.appendChild(document.createElement('button')).textContent=label;
         }
-        document.body.append(element);
+        if (expires && noticeColor==='warning') {
+          // Start the timer on first observation, even if the operation rejects the toast.
+          const checkVisibility=element.checkVisibility;
+          element.checkVisibility=options=>{
+            element.checkVisibility=checkVisibility;
+            setTimeout(()=>element.remove(),withError?3_000:250);
+            return element.checkVisibility(options);
+          };
+        }
+        if (onReturn) {
+          const workspace=bg.app.Application.FInstance.FMainForm.Items.Workspace;
+          const controller=workspace.getActiveTab().Controller;
+          const showNode=controller.DoShowNode.bind(controller);
+          controller.DoShowNode=async record=>{
+            await showNode(record);
+            if (document.querySelector('#graph')) document.body.append(element);
+          };
+        } else {
+          document.body.append(element);
+        }
       }
     },{...notice,copyNotices:kind==='copy-toasts'});
     const {structuredContent:result}=await client.callTool({name:'dock_package_variable_list',arguments:{
       operation_id:'list-after-copy',document_id:'doc',
     }});
-    if (kind==='copy-toasts') {
+    if (notice.expires && !notice.withError) {
+      assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+      assert.deepEqual(result.output.rows,[
+        {index:0,name:'Keep',display_name:'Existing',description:'First',type:'integer',is_null:false,hidden:false,readonly:true},
+        {index:1,name:'Another',display_name:'Another',description:'Second',type:'string',is_null:false,hidden:false,readonly:false},
+      ]);
+      assert.equal(result.cleanup_complete,true);
+      assert.equal(await page.locator('#graph').count(),1);
+      assert.equal(await page.locator('.bg-notify-msg-color-warning').count(),0);
+    } else if (kind==='copy-toasts') {
       assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
       assert.deepEqual(result.output.rows.map(row=>row.name),before.map(row=>row.Name));
     } else {
@@ -2292,6 +2324,7 @@ for (const [kind,notice] of [
       assert.match(result.error.message,/stage=start reason=unexpected_dialog/);
       assert.equal(result.effect_possible,false);
     }
+    if (notice.withError) assert.equal(await page.locator('#notice-toast').count(),1);
     assert.deepEqual(await readRows(),before);
     assert.deepEqual(await readActions(),{add:0,apply:0,save:0,filteredReads:0});
   });
