@@ -408,7 +408,7 @@ async function runSchedulerEditor({task, page, read, wait, succeed, result, addi
     await wait('closed', 'applied scheduler editor');
     if (contextual) await refreshContextInventory();
 
-    const updated = await until(updatedRow, 'updated scheduler target');
+    const updated = await until(() => updatedRow(draft), 'updated scheduler target');
     const params = {...task.parameters, command: 'inspect', jobs: [{user_name: updated.user_name, guid: updated.guid}]};
     const plan = await read('plan', undefined, params);
     if (plan.refused) throw Error(plan.refused);
@@ -456,7 +456,7 @@ async function runSchedulerEditor({task, page, read, wait, succeed, result, addi
       code: draft ? 'SCHEDULER_DRAFT_PACKAGE_REFUSED' : 'SCHEDULER_PERMISSION_REFUSED'});
   }
 
-  async function updatedRow() {
+  async function updatedRow(draft) {
     const rows = await read('updated_inventory');
     if (!rows) return null;
     const equalAddress = (a, b) => a.guid === b.guid && a.user_name === b.user_name;
@@ -466,9 +466,12 @@ async function runSchedulerEditor({task, page, read, wait, succeed, result, addi
     const unaffected = before.filter(row => adding || !equalAddress(row, target));
     const match = rows.length === before.length + Number(adding) && candidates.length === 1 &&
       unaffected.every(row => rows.some(next => same(next, row))) && candidates[0];
-    const targetMatches = match && (node_guid ?
-      (contextual ? matchesContextualNodeKey(match.node_key) : sameGuid(match.node_key, node_guid)) &&
-        sameGuid(match.node_guid, node_guid) &&
+    const namedContextKey = Boolean(contextual && node_guid && node_name && draft.main.node_key === node_name);
+    const targetMatches = match && (namedContextKey ?
+      match.node_key === node_name && match.node_name === node_name &&
+        (sameGuid(match.node_guid, node_guid) || isEmptyGuid(match.node_guid)) :
+      node_guid ?
+        sameGuid(match.node_key, node_guid) && sameGuid(match.node_guid, node_guid) &&
         (match.node_name === node_name || match.node_name === '') :
       adding || whole_package ?
         match.node_key === '' && isEmptyGuid(match.node_guid) && match.node_name === '' :

@@ -303,9 +303,12 @@ export function schedulerSurface(ui, {stage, expected, ...task}, editor, nodeSel
   if (verifying && prior && unchanged(prior.inventory, inventory) && expanded === proof.output.expanded)
     return {verified: proof};
   if (stage === 'group') {
+    if (expanded === (command === 'expand')) return true;
+    tree.getView?.()?.ensureVisible?.(root);
     const expander = one(all('[data-tid]', panel).filter(el =>
       el.getAttribute('data-tid').endsWith(';colCaption_Все_задачи;TreeExpander')), 'All tasks expander');
-    if (expanded !== (command === 'expand')) click(expander);
+    expander?.scrollIntoView?.({block: 'nearest', inline: 'nearest'});
+    click(expander);
     return true;
   }
   if (stage === 'group_changed' && expanded !== (command === 'expand')) return null;

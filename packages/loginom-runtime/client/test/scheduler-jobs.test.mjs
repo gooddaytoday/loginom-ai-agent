@@ -76,6 +76,43 @@ test('reads distinct task addresses in a collapsed, loaded tree', async () => {
   assert.equal(output.items[0].next_start_time, null);
 });
 
+for (const [command, covered] of [['collapse', false], ['expand', false], ['collapse', true]]) {
+  test(`LAB-6874 ${command} scrolls to the root expander${covered ? ' and refuses an overlay' : ''}`, async () => {
+    const records = [job(ownGuid), job(otherGuid)];
+    const fixture = scheduler(records);
+    const {addElement, document, root, components, tree} = fixture;
+    const startedExpanded = command === 'collapse';
+    root.data.expanded = startedExpanded;
+    const expander = addElement(tree, 'span', {tid: prefix + ';colCaption_Все_задачи;TreeExpander'});
+    expander.rect = {x: 150, y: -89, width: 18, height: 18};
+    const visibleRect = {...expander.rect, y: 30};
+    const hit = document.elementFromPoint.bind(document);
+    document.elementFromPoint = (x, y) => y < 0 ? null : hit(x, y);
+    let ensured;
+    components.get(tree.id).getView = () => ({ensureVisible: record => { ensured = record; }});
+    expander.scrollIntoView = () => { expander.rect = visibleRect; };
+    if (covered) addElement(document.body, 'div').rect = {...visibleRect};
+    let clicks = 0;
+    expander.click = () => {
+      clicks++;
+      root.data.expanded = !root.data.expanded;
+    };
+    const receipt = await run(fixture, command);
+    if (covered) {
+      assert.match(receipt.error?.message ?? '', /The scheduler control is blocked/);
+      assert.equal(clicks, 0);
+      assert.equal(root.data.expanded, startedExpanded);
+    } else {
+      assert.equal(receipt.status, 'SUCCEEDED', JSON.stringify(receipt.error));
+      assert.equal(clicks, 1);
+      assert.equal(receipt.output.expanded, !startedExpanded);
+      assert.deepEqual(receipt.output.items.map(({guid}) => guid), records.map(record => record.data.Guid));
+    }
+    assert.ok(ensured === root, 'The tree view must reveal the root record');
+    assert.equal(expander.rect.y, visibleRect.y);
+  });
+}
+
 function enterModelNode(fixture, parent = fixture.card.Controller.Node.data.node) {
   class ModelNodeTreeNode {}
   fixture.card.Controller.Node.data.node = Object.assign(new ModelNodeTreeNode(), {ParentNode: parent});
@@ -1147,6 +1184,50 @@ for (const redraw of ['visible', 'hidden', 'missing', 'covered']) {
   });
 }
 
+for (const selection of ['redrawn node', 'foreign cell', 'multiple cells', 'replaced cell']) {
+  test(`LAB-6874 verifies the canvas menu after right click with ${selection}`, async () => {
+    const path = '/analyst/example.lgp';
+    const fixture = scheduler([], {packagePath: path});
+    const tid = 'mn;mniAddSchedulerJobByNode';
+    const {editor, fired, contextClicks} = mockContext(fixture, 'canvas_node', tid, {
+      outcome: 'editor', path, nodeGuid: otherGuid,
+    });
+    const {FmxGraph: graph, FNodes} = fixture.card.Controller.FController.FDiagram;
+    const [node] = FNodes.FCollection;
+    const {shape} = graph.view.getState(node.FCell);
+    const click = fixture.page.mouse.click;
+    const otherCell = {};
+    fixture.page.mouse.click = async (x, y, options) => {
+      await click(x, y, options);
+      if (options?.button !== 'right') return;
+      if (selection === 'redrawn node') {
+        const oldShape = shape.node;
+        shape.node = fixture.addElement(oldShape.parentElement, 'g');
+        const replacement = fixture.addElement(shape.node, 'rect');
+        replacement.rect.x = 280;
+        oldShape.remove();
+      }
+      if (selection === 'replaced cell') node.FCell = otherCell;
+      graph.view.getState = cell => cell === node.FCell ? {shape} : null;
+      graph.getSelectionCells = () => selection === 'foreign cell' ? [otherCell] :
+        selection === 'multiple cells' ? [node.FCell, otherCell] : [node.FCell];
+    };
+    const result = await run(fixture, 'cancel_add', {
+      entry_source: 'canvas_node', package_path: path, node_guid: otherGuid, node_name: 'Node',
+    });
+    assert.equal(contextClicks(), 1);
+    if (selection === 'redrawn node') {
+      assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+      assert.deepEqual(fired, [tid]);
+    } else {
+      assert.match(result.error?.message ?? '', /The contextual selection changed before opening the scheduler editor/);
+      assert.deepEqual(fired, []);
+    }
+    assert.equal(editor.applied(), 0);
+    assert.deepEqual(fixture.root.childNodes, []);
+  });
+}
+
 for (const overlay of ['transient', 'persistent', 'x-mask', 'x-window', 'x-menu']) {
   test(`LAB-6837.1 handles ${overlay} over the canvas after switching tabs`, async () => {
     const path = '/analyst/example.lgp';
@@ -1502,6 +1583,46 @@ test('LAB-6823.5 edit waits for the whole-package target with GUID_NULL and capt
   assert.equal(editor.applied(), 1);
 });
 
+for (const [scenario, draftKey, nodeKey, nodeGuid, nodeName, succeeds] of [
+  ['matching name with GUID_NULL', 'DiagJS', 'DiagJS', emptyGuid, 'DiagJS', true],
+  ['foreign GUID', 'DiagJS', 'DiagJS', ownGuid, 'DiagJS', false],
+  ['empty name', 'DiagJS', 'DiagJS', emptyGuid, '', false],
+  ['different name', 'DiagJS', 'DiagJS', emptyGuid, 'Other', false],
+  ['different key', 'DiagJS', 'Other', emptyGuid, 'DiagJS', false],
+  ['GUID key replacing a name', 'DiagJS', otherGuid, otherGuid, 'DiagJS', false],
+  ['name key replacing a GUID', otherGuid, 'DiagJS', otherGuid, 'DiagJS', false],
+]) {
+  test(`LAB-6874 verifies a contextual node row with ${scenario}`, async () => {
+    const path = '/analyst/example.lgp';
+    const fixture = scheduler([], {packagePath: path});
+    const bind = bindRows(fixture);
+    const {editor} = mockContext(fixture, 'package_tree', 'mn;btnAddSchedulerJobByNode', {
+      outcome: 'editor', path, nodeGuid: otherGuid, nodeName: 'DiagJS', nodeKey: draftKey,
+      onApply(modal) {
+        const row = job(ownGuid);
+        Object.assign(row.data, {NodeKey: nodeKey, NodeGuid: nodeGuid, NodeName: nodeName, Enabled: true});
+        fixture.root.childNodes.push(row);
+        bind(row);
+        modal.remove();
+      },
+    });
+    mockEditor(fixture, undefined, {cbxPackageFileName: path, edtNodeKey: draftKey}, 'Edit');
+    fixture.document.querySelectorAll('[data-tid="' + prefix + ';btnEdit"]')[0].rect.x = 920;
+    const result = await run(fixture, 'create', {entry_source: 'package_tree', package_path: path,
+      node_guid: otherGuid, node_name: 'DiagJS'});
+    assert.equal(editor.applied(), 1);
+    if (succeeds) {
+      assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+      const {node_key, node_guid, node_name} = result.output.affected[0];
+      assert.deepEqual([node_key, node_guid, node_name], ['DiagJS', emptyGuid, 'DiagJS']);
+      assert.equal(result.output.properties.main.node_key, draftKey);
+    } else {
+      assert.equal(result.status, 'AMBIGUOUS');
+      assert.match(result.error?.message ?? '', /The new scheduler target or caption could not be verified/);
+    }
+  });
+}
+
 async function checkNodeSelector(transition) {
   const packagePath = '/analyst/example.lgp';
   const fixture = scheduler([], {packagePath});
@@ -1510,7 +1631,8 @@ async function checkNodeSelector(transition) {
   const keyTid = win + ';JobEditor;edtNodeKey';
   const editor = mockEditor(fixture, modal => {
     const row = job(ownGuid);
-    Object.assign(row.data, {NodeKey: otherGuid, NodeGuid: otherGuid, NodeName: 'Node', Enabled: true});
+    Object.assign(row.data, {NodeKey: otherGuid, NodeGuid: transition === 'GUID_NULL' ? emptyGuid : otherGuid,
+      NodeName: 'Node', Enabled: true});
     fixture.root.childNodes.push(row);
     bind(row);
     modal.remove();
@@ -1575,13 +1697,18 @@ async function checkNodeSelector(transition) {
     assert.equal(editor.applied(), 0);
     return;
   }
-  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
-  assert.equal(result.output.affected[0].node_guid, otherGuid);
   assert.equal(picks, 1);
   assert.equal(editor.applied(), 1);
+  if (transition === 'GUID_NULL') {
+    assert.equal(result.status, 'AMBIGUOUS');
+    assert.match(result.error?.message ?? '', /The new scheduler target or caption could not be verified/);
+    return;
+  }
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.equal(result.output.affected[0].node_guid, otherGuid);
 }
 
-for (const transition of ['checkmark', 'trigger', 'mask', 'foreign dialog', 'foreign menu']) {
+for (const transition of ['checkmark', 'trigger', 'mask', 'foreign dialog', 'foreign menu', 'GUID_NULL']) {
   test('LAB-6823.6 handles NodeSelector transition ' + transition, () => checkNodeSelector(transition));
 }
 

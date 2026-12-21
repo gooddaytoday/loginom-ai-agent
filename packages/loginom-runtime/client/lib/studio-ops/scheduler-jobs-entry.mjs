@@ -79,6 +79,8 @@ export async function schedulerEntry(ui, {stage, task, prep, prepared, card, app
   let target;
   let record;
   let grid;
+  let graph;
+  let canvasNode;
   let canvasPoint;
   let nodeName;
   let itemTid = 'mn;btnAddSchedulerJob';
@@ -162,12 +164,13 @@ export async function schedulerEntry(ui, {stage, task, prep, prepared, card, app
       ui.requireSession({writable: false, allowNested: true});
     }
     const diagram = model instanceof app.ModelForm && model.FDiagram;
-    const graph = diagram?.FmxGraph;
+    graph = diagram?.FmxGraph;
     const canvas = graph?.container;
     const nodes = diagram?.FNodes?.FCollection;
     need(Array.isArray(nodes) && (checkingEditor ||
       visible(canvas) && canvas.getAttribute('data-tid').endsWith(';ModelForm;cmpDiagram')), 'The prepared canvas is unavailable');
     const node = one(nodes.filter(node => guid(node.FGuid) === guid(node_guid)), 'prepared canvas node');
+    canvasNode = node;
     if (command === 'create') nodeName = await node?.data?.Name;
     if (checkingEditor) {
       need(node, 'The prepared canvas node is unavailable');
@@ -222,11 +225,19 @@ export async function schedulerEntry(ui, {stage, task, prep, prepared, card, app
     if (!pt) return null;
     state.target = target;
     state.record = record;
+    if (source === 'canvas_node') {
+      state.node = canvasNode;
+      state.cell = canvasNode.FCell;
+    }
     return {point: pt};
   }
-  need(state.target === target && state.record === record &&
-    (!grid || selection?.getSelection?.().length === 1 && selection.getSelection()[0] === record),
-  'The contextual selection changed before opening the scheduler editor');
+  const cells = graph?.getSelectionCells?.() ?? [];
+  const selectionMatches = source === 'canvas_node' ?
+    state.node === canvasNode && state.cell === canvasNode.FCell &&
+      (!cells.length || cells.length === 1 && cells[0] === canvasNode.FCell) :
+    state.target === target && state.record === record &&
+      selection?.getSelection?.().length === 1 && selection.getSelection()[0] === record;
+  need(selectionMatches, 'The contextual selection changed before opening the scheduler editor');
   state.contextEditor = true;
   const item = ui.inside(menu, itemTid);
   if (!item && source === 'packages_list' && task.packagePath == null) return {missingDraft: true};
