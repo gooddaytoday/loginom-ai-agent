@@ -26,6 +26,10 @@ export async function statisticsManageSteps(rt, ctx, report) {
     return {target: binding.reportTarget.id, rows: rows.map(row => ({id: row.FId, status: row.FStatus}))};
   }
   if (!views || binding.id !== task.operationId || model.FActiveViewGuid) return null;
+  if (step === 'report_statistics_link_menu_open') {
+    const {menus, dialogs} = rt.classifyOverlays();
+    return menus.length > 0 && dialogs.length === 0;
+  }
   const port = model.FPortList?.[binding.port];
   const portRoot = port?.Panel?.el?.dom;
   const tag = el => el?.getAttribute('data-tid') ?? '';
@@ -49,12 +53,85 @@ export async function statisticsManageSteps(rt, ctx, report) {
       return current && prior.port === current.port && prior.kind === current.kind && prior.name === current.name;
     });
   };
+  const sameLinks = (before, remove = [], linksAbsent = false) => {
+    if (!links || !before || links.includes(null) || before.includes(null)
+      || linksAbsent && links.some(id => remove.includes(id))) return false;
+    const remaining = ids => JSON.stringify(ids.filter(id => !remove.includes(id)).sort());
+    return remaining(links) === remaining(before);
+  };
+  const clipboard = globalThis.bg?.viewers?.common?.ModelViewsClipboard;
+  const readBuffer = () => {
+    const buffer = clipboard.GetBuffer();
+    // Studio consumes a Cut on GetBuffer, including during outcome polling.
+    if (buffer?.Cut && buffer.Nodes?.length) clipboard.SetBuffer(buffer);
+    return buffer;
+  };
+  async function warmClipboardWorkflow(buffer) {
+    const bg = globalThis.bg;
+    if (typeof bg.selectAsyncValue !== 'function' || typeof bg.objectId !== 'function') return;
+    let timer, expired = false;
+    try {
+      const timeout = new Promise(resolve => {
+        timer = setTimeout(() => {
+          expired = true;
+          resolve();
+        }, 1500);
+      });
+      const flows = new Set();
+      const warm = flow => {
+        if (!flow || expired || flows.has(flow)) return;
+        flows.add(flow);
+        // Package close compares workflows using the cached ObjectId.
+        return new Promise(resolve => {
+          Promise.resolve(bg.selectAsyncValue(flow, value => [bg.objectId(value)], resolve)).catch(resolve);
+        });
+      };
+      const fromGetter = async () => warm(await clipboard.GetWorkflow?.());
+      const workflow = session.workflow;
+      const reads = [buffer?.WorkFlow, clipboard.WorkFlow, workflow?.FWorkFlow ?? workflow].map(warm);
+      await Promise.race([Promise.allSettled([...reads, fromGetter()]), timeout]);
+    } catch {
+      // Cache warming is best effort.
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
   const button = name => rt.inside(root, tag(root) + ';' + name);
   if (step === 'report_statistics_group_cancel') {
     return rt.hitPoint(rt.inside(ownedDialog(/Создание группы/i), 'msgbox;tlb;cancel'));
   }
-  if (step === 'report_statistics_cut_error') {
-    return rt.hitPoint(rt.inside(ownedDialog(/Не найден исходный модуль/i), 'msgbox;tlb;ok'));
+  if (step === 'report_statistics_cut_outcome') {
+    const point = rt.hitPoint(rt.inside(ownedDialog(/Не найден исходный модуль/i), 'msgbox;tlb;ok'));
+    if (point) return {refused: point};
+    if (!clear || q.target_node_id !== q.node_id || typeof clipboard?.GetBuffer !== 'function'
+      || typeof clipboard.SetBuffer !== 'function' || clipboard.IsPastable?.()) return null;
+
+    const {before, clip} = arg;
+    if (cards.length !== before.cards.length) return null;
+    const buffer = readBuffer();
+    if (Array.isArray(buffer?.Nodes) && buffer.Nodes.length > 0) return null;
+
+    const toTarget = card => card.port === q.target_output_port && card.card?.FId === card.guid && Boolean(card.name);
+    if (q.target_output_port === q.output_port) {
+      const targetIds = new Set(cards.filter(toTarget).map(card => card.guid));
+      if (!sameCards(before.cards) || !sameLinks(before.links) || !clip.ids.every(id => targetIds.has(id))) return null;
+      delete prepare.statisticsClipboard;
+      return {pasted: clip.ids};
+    }
+
+    const prior = clip.ids.map(id => before.cards.find(card => card.guid === id));
+    if (prior.some((card, i) => !card?.port || card.port === q.target_output_port || card.kind !== clip.kinds[i])
+      || !sameCards(before.cards, clip.ids)) return null;
+
+    const moved = prior.every(old => cards.some(card => card.guid === old.guid && toTarget(card)
+      && card.kind === old.kind && card.name === old.name));
+    const added = cards.filter(card => !before.cards.some(old => old.guid === card.guid));
+    const recreated = clip.ids.every(id => !cards.some(card => card.guid === id))
+      && added.length === clip.ids.length && added.every(toTarget)
+      && JSON.stringify(added.map(card => card.kind).sort()) === JSON.stringify([...clip.kinds].sort());
+    if (!moved && !recreated) return null;
+    delete prepare.statisticsClipboard;
+    return {pasted: moved ? clip.ids : added.map(card => card.guid)};
   }
   if (step === 'report_statistics_confirm') {
     const pattern = arg.all ? /Удалить все визуализаторы\?/i : /Удалить выделенное\?/i;
@@ -96,10 +173,7 @@ export async function statisticsManageSteps(rt, ctx, report) {
       if (!current || current.port !== prior.port || current.kind !== prior.kind || current.name !== rename.name
         || rt.all('[data-tid]', current.element).some(el => tag(el).endsWith(';fldDisplayName'))) return null;
     }
-    if (requireLinks && (!links || !before.links || links.includes(null) || before.links.includes(null)
-      || arg.linksAbsent && links.some(id => remove.includes(id))
-      || JSON.stringify(links.filter(id => !remove.includes(id)).sort())
-        !== JSON.stringify(before.links.filter(id => !remove.includes(id)).sort()))) return null;
+    if (requireLinks && !sameLinks(before.links, remove, arg.linksAbsent)) return null;
     const added = cards.filter(card => !before.cards.some(row => row.guid === card.guid));
     if (added.length !== add || added.some(card => card.port !== (q.target_output_port ?? q.output_port)
       || card.card.FId !== card.guid || !card.name || !arg.mixed && !stat(card))) return null;
@@ -115,21 +189,20 @@ export async function statisticsManageSteps(rt, ctx, report) {
     const own = prepare.statisticsClipboard;
     const changed = {refusal: 'STATISTICS_CLIPBOARD_CHANGED'};
     if (!recording && (!own || own.source !== q.node_id || own.port !== q.output_port)) return changed;
-    const clipboard = globalThis.bg?.viewers?.common?.ModelViewsClipboard;
     if (typeof clipboard?.GetBuffer !== 'function' || typeof clipboard.SetBuffer !== 'function') return null;
     if (!recording && typeof clipboard.GetWorkflow === 'function' && await clipboard.GetWorkflow() !== own.workflow) {
       return changed;
     }
-    const buffer = clipboard.GetBuffer();
-    // Studio consumes a Cut on GetBuffer. Preserve the exact buffer before awaiting node IDs.
-    if (buffer?.Cut) clipboard.SetBuffer(buffer);
+    const buffer = readBuffer();
     const nodes = buffer?.Nodes;
     const sourcePorts = buffer?.SourcePorts;
     if (!Array.isArray(nodes) || !Array.isArray(sourcePorts) || nodes.length !== sourcePorts.length) {
       return recording ? null : changed;
     }
     const ids = await Promise.all(nodes.map(node => node?.get_Guid?.()));
-    const portIds = sourcePorts.map(port => port?.FGuid ?? port);
+    const portIds = await Promise.all(sourcePorts.map(async port =>
+      typeof port === 'string' ? port : port?.FGuid ?? await port?.get_Guid?.() ?? null));
+    if (portIds.some(id => typeof id !== 'string' || !id)) return recording ? null : changed;
     if (recording) {
       if (ids.length !== arg.ids.length || arg.ids.some(id => !ids.includes(id)) || Boolean(buffer.Cut) !== arg.cut) return null;
       const sources = ids.map(id => cards.find(card => card.guid === id));
@@ -140,12 +213,14 @@ export async function statisticsManageSteps(rt, ctx, report) {
         ids, portIds, kinds: sources.map(card => card.kind), source: q.node_id,
         port: q.output_port, workflow: buffer.WorkFlow, cut: arg.cut,
       };
+      await warmClipboardWorkflow(buffer);
       return {ids, cut: arg.cut};
     }
     if (buffer.WorkFlow !== own.workflow || own.cut !== Boolean(buffer.Cut) || ids.length !== own.ids.length
       || ids.some((id, i) => id !== own.ids[i] || portIds[i] !== own.portIds[i])) return changed;
     if (own.cut && q.target_node_id !== q.node_id) return {refusal: 'STATISTICS_CUT_DESTINATION_UNAVAILABLE'};
-    return {kinds: own.kinds, cut: own.cut};
+    await warmClipboardWorkflow(buffer);
+    return {ids: own.ids, kinds: own.kinds, cut: own.cut};
   }
   return null;
 }

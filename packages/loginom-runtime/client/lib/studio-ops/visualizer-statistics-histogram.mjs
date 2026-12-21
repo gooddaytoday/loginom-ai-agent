@@ -30,16 +30,22 @@ export function statisticsHistogram(ctx, state) {
       upper: upper === true ? get(bounds.upper[1]) : null, intervals: get('fldIntervalCount'),
       slider: Array.isArray(slider) ? slider : null};
   };
-  const signature = (candidate, records = true) => ({
-    store: candidate, loadCount: candidate?.loadCount, total: candidate?.getTotalCount?.(),
-    first: records && (!candidate?.isBufferedStore || candidate.rangeCached?.(0, 0)) ? candidate?.getAt?.(0) : null,
-  });
+  const scalar = value => typeof value === 'bigint' ? String(value)
+    : typeof value === 'number' && !Number.isFinite(value) ? String(value) : value ?? null;
+  const signature = candidate => {
+    const data = !candidate?.isBufferedStore || candidate.rangeCached?.(0, 0)
+      ? candidate?.getAt?.(0)?.data : null;
+    return {store: candidate, loadCount: candidate?.loadCount, total: candidate?.getTotalCount?.(),
+      first: data ? [data.Index, data.Mark, data.CountOf, data.IsNull].map(scalar) : null};
+  };
   const stamp = () => signature(store ?? base.Items?.grdHistogram?.getStore?.());
   const stale = before => {
     if (!before?.store) return false;
     const now = stamp();
-    return before.store === now.store && before.loadCount === now.loadCount && before.total === now.total
-      && (before.first === now.first || !before.first || !now.first);
+    if (before.store !== now.store || before.loadCount !== now.loadCount || before.total !== now.total) return false;
+    if (!own.shown && (own.before?.total ?? 0) === 0 && now.total === 0 && !now.store?.isLoading?.()) return false;
+    if (before.first === null && now.first !== null) return false;
+    return now.first === null || JSON.stringify(before.first) === JSON.stringify(now.first);
   };
   const columnIds = {Index: 'colHistogramIndex', Mark: 'colHistogramMark',
     CountOf: 'colHistogramCount', Percentage: 'colHistogramPercentage'};
@@ -121,7 +127,9 @@ export function statisticsHistogram(ctx, state) {
     return !sortChanged && !percentChanged && (!own.sortedFrom || !stale(own.sortedFrom)) ? {ready: true} : null;
   }
   if (step === 'histogram_settings') {
-    if (!shown || !panel || field !== own.target || !matrix.shown_fields.includes(field)) return null;
+    if (!shown || !panel || field !== own.target || !matrix.shown_fields.includes(field) || store?.isLoading?.()) return null;
+    if (!own.shown && (own.before?.total ?? 0) === 0
+      && (control('btnModifyOk') || control('btnModifyCancel'))) return null;
     const settings = params();
     if (own.field !== field && settings.type !== null && stale(own.before)) return null;
     return settings;
@@ -131,7 +139,7 @@ export function statisticsHistogram(ctx, state) {
     const {key, value, part} = arg;
     const selector = Array.isArray(id(key)) ? id(key)[part === 'input' ? 1 : 0] : id(key);
     const cmp = fieldControl(selector);
-    if (!cmp) return null;
+    if (!cmp || part === 'input' && (cmp.isDisabled?.() || cmp.disabled === true)) return null;
     const expected = part === 'check' && Array.isArray(id(key)) ? value !== null : value;
     if (cmp.getValue?.() === expected) return {done: true};
     if (step === 'histogram_setting_matches') return null;
@@ -140,7 +148,7 @@ export function statisticsHistogram(ctx, state) {
     return rt.hitPoint(cmp.inputEl?.dom);
   }
   if (step === 'histogram_settled') {
-    if (!shown || !panel || field !== own.target || !matrix.shown_fields.includes(field)) return null;
+    if (!shown || !panel || field !== own.target || !matrix.shown_fields.includes(field) || store?.isLoading?.()) return null;
     const settings = params();
     return !control('btnModifyOk') && !control('btnModifyCancel')
       && Object.keys(arg).filter(key => key !== 'slider').every(key => arg[key] === settings[key]);
@@ -190,8 +198,6 @@ export function statisticsHistogram(ctx, state) {
     const record = store.getAt?.(i)?.data;
     if (!record || !['Index', 'Mark', 'IsNull', 'Weight', 'CountOf', 'Percentage'].every(key => Object.hasOwn(record, key))
       || typeof record.IsNull !== 'boolean') return null;
-    const scalar = value => typeof value === 'bigint' ? String(value)
-      : typeof value === 'number' && !Number.isFinite(value) ? String(value) : value ?? null;
     rows.push(Object.fromEntries(['Index', 'Mark', 'IsNull', 'Weight', 'CountOf', 'Percentage']
       .map(key => [key, scalar(record[key])])));
   }

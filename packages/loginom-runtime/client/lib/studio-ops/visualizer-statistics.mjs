@@ -88,7 +88,12 @@ function statisticsView(ctx, readMatrix, selector, histogram, indicators) {
       const ready = q.group === 'order' ? [data.HasOrderStatistics === true, data.HasMedianAbsDev === true]
         : [data.HasHistogram === true, data.Statuses?.[16] === 0 && unique != null && String(unique).trim() !== ''];
       const ordinals = q.group === 'order' ? [8, 11] : [0, 16];
-      const settled = ready.every((value, i) => value || [2, 3, 4].includes(data.Statuses?.[ordinals[i]]));
+      const hasConvertError = data.HasConvertError === true
+        || typeof data.ConvertErrorMsg === 'string' && data.ConvertErrorMsg.trim() !== '';
+      const settled = ready.every((value, i) => {
+        const status = data.Statuses?.[ordinals[i]];
+        return value || status === 3 || status === 4 || status === 2 && hasConvertError;
+      });
       return {field: field.Name ?? field.fpName, ready, settled};
     });
     const settled = evidence.every(row => row.settled);

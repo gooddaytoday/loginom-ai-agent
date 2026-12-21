@@ -1140,7 +1140,7 @@ test('explicit node-wide deletion uses Studio Delete All across ports and checks
   assert.ok(ui.gestures.some(tid => tid.endsWith(';btnDeleteAll')));
 });
 
-function statisticsClipboardFixture({replaceOnRefusal = false} = {}) {
+function statisticsClipboardFixture({replaceOnRefusal = false, onPaste, rpcPorts = false, otherPort = false} = {}) {
   const fixture = statisticsFixture();
   const {ui, add, dom, views} = fixture;
   const {document, globals, workflow} = ui;
@@ -1152,13 +1152,15 @@ function statisticsClipboardFixture({replaceOnRefusal = false} = {}) {
     dom(card.FView).classList.add('bg-visualizers-card-selected');
   });
   const bufferFor = (cut, sourcePort = portGuid) => ({
-    Cut: cut, WorkFlow: workflow, Nodes: [{get_Guid: async () => viewGuid}], SourcePorts: [sourcePort],
+    Cut: cut, WorkFlow: workflow, Nodes: [{get_Guid: async () => viewGuid}],
+    SourcePorts: [rpcPorts ? {FGuid: null, get_Guid: async () => sourcePort} : sourcePort],
   });
   let buffer;
   let reads = 0;
   let writes = 0;
   globals.bg.viewers = {common: {ModelViewsClipboard: {
     GetWorkflow: () => buffer?.WorkFlow,
+    IsPastable: () => !buffer?.Cut && Boolean(buffer?.Nodes.length),
     GetBuffer() {
       reads++;
       const current = buffer;
@@ -1170,14 +1172,39 @@ function statisticsClipboardFixture({replaceOnRefusal = false} = {}) {
   const form = dom(views.FView);
   add(form, tid + ';btnCopy', {}, () => { buffer = bufferFor(false); });
   add(form, tid + ';btnCut', {}, () => { buffer = bufferFor(true); });
-  add(form, tid + ';btnPaste', {}, () => {
+  let targetPanel = views.FViewDescList[viewGuid].PortPanel;
+  const paste = () => {
+    if (onPaste) {
+      onPaste({views, targetPanel, empty: () => { buffer = {...buffer, Nodes: [], SourcePorts: []}; }});
+      return;
+    }
     const dialog = ui.addElement(document.body, 'div', {tid: 'msgbox', className: 'x-window x-message-box',
       text: 'Не найден исходный модуль'});
     add(dialog, 'msgbox;tlb;ok', {}, () => {
       buffer = replaceOnRefusal ? foreign : {...buffer, Nodes: [], SourcePorts: []};
       dialog.remove();
     });
-  });
+  };
+  const button = add(form, tid + ';btnPaste', {}, paste);
+  if (otherPort) {
+    const guid = '44444444-4444-4444-4444-444444444444';
+    const targetPort = {...fixture.port, FGuid: guid, FCell: {parent: fixture.node.FCell}};
+    fixture.node.FPorts[0].FCollection.push(targetPort);
+    const getId = fixture.scenario.FDiagram.TestIdentifier.GetId;
+    fixture.scenario.FDiagram.TestIdentifier.GetId = cell =>
+      cell === targetPort.FCell ? 'MF;TF-1;Graph;Source;Output_Data-1' : getId(cell);
+    targetPanel = add(form, tid + ';cntPorts;' + guid);
+    views.FPortList[guid] = {Type: 0, Panel: targetPanel};
+    button.menu = {items: {items: []}};
+    button.showMenu = () => {
+      const menu = ui.addElement(document.body, 'div', {className: 'x-menu'});
+      const item = add(menu, tid + ';btnPasteMenu;' + guid, {itemId: guid}, () => {
+        menu.remove();
+        paste();
+      });
+      button.menu.items.items = [item];
+    };
+  }
   const foreign = bufferFor(true, '33333333-3333-3333-3333-333333333333');
   const args = {return_to_scenario: true};
   add(document.body, tid + ';Workflow;TreeText', {_node: {data: {node: workflow}}}, () => {
@@ -1192,7 +1219,9 @@ function statisticsClipboardFixture({replaceOnRefusal = false} = {}) {
     set buffer(value) { buffer = value; },
     get reads() { return reads; },
     get writes() { return writes; },
-    command: action => fixture.manage({...args, action, view_guid: action === 'card_paste' ? undefined : viewGuid}),
+    command: (action, params) => fixture.manage({
+      ...args, action, view_guid: action === 'card_paste' ? undefined : viewGuid, ...params,
+    }),
   };
 }
 
@@ -1519,4 +1548,432 @@ test('can leave the verified report open after applying fields', async () => {
   assert.equal(fixture.ui.controller.FController.FReport, fixture.placements.get('placement'));
   assert.equal(fixture.gestures.filter(tid => tid.endsWith(';btnApply')).length, 1);
   assert.equal(fixture.gestures.some(tid => /btnSave|btnReload|Wizard/.test(tid)), false);
+});
+
+test('C10 classifies deferred order and string unique indicators before conversion errors', async () => {
+  const fixture = statisticsFixture();
+  const {add, dom, fields, viewRoot} = fixture;
+  const tid = 'MF;TF-1;ViewsForm;StatView;';
+  const order = [1, 7, 8, 9, 10, 11];
+  const unique = [0, 2, 3, 4, 5, 6, 12, 13, 14, 15, 16];
+  add(dom(viewRoot), tid + 'btnCalculateOrderStatistics');
+  add(dom(viewRoot), tid + 'btnExtractUniqueValues');
+  for (const ordinal of order) fields[0].data.Statuses[ordinal] = 1;
+  for (const [index, error, message] of [[1, false, ''], [2, true, ''], [3, false, 'Conversion failed']]) {
+    const data = fields[index].data;
+    Object.assign(data, {DataType: 5, HasSimpleStatistics: false, HasHistogram: false,
+      HasConvertError: error, ConvertErrorMsg: message});
+    for (const ordinal of unique) data.Statuses[ordinal] = 2;
+  }
+  const result = await fixture.run({max_fields: 4});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  const [numeric, pending, broken, warned] = result.output.matrix.fields;
+  for (const [field, ordinals, group] of [[numeric, order, 'order'], [pending, unique, 'unique']]) {
+    for (const ordinal of ordinals) {
+      assert.equal(field.indicators[ordinal].state, 'pending', String(ordinal));
+      assert.equal(field.indicators[ordinal].waiting_for, group);
+    }
+  }
+  for (const field of [broken, warned]) {
+    for (const ordinal of unique) assert.equal(field.indicators[ordinal].state, 'conversion_error');
+  }
+  assert.equal(pending.indicators[7].waiting_for, 'order');
+});
+
+test('C10 unique calculation waits for the deferred string field after numeric results arrive', async () => {
+  const fixture = statisticsFixture();
+  const {add, dom, fields, viewRoot, page} = fixture;
+  const tid = 'MF;TF-1;ViewsForm;StatView;';
+  fields.splice(2);
+  const store = fixture.ui.makeStore(fields);
+  fixture.base.FStatisticsStore = store;
+  fixture.grid.getStore = () => store;
+  Object.assign(fields[1].data, {DataType: 5, HasSimpleStatistics: false, HasHistogram: false, HasConvertError: false});
+  fields[1].data.Statuses[0] = fields[1].data.Statuses[16] = 2;
+  let polls = 0;
+  const evaluate = page.evaluate;
+  page.evaluate = async code => {
+    if (code.includes('"step":"calculation_complete"') && ++polls === 2) complete(fields[1].data, 2);
+    return evaluate(code);
+  };
+  const complete = (data, count) => {
+    Object.assign(data, {HasHistogram: true, UniqueCount: count});
+    data.Statuses[0] = data.Statuses[16] = 0;
+  };
+  const button = add(dom(viewRoot), tid + 'btnExtractUniqueValues', {}, () => {
+    button.disabled = true;
+    complete(fields[0].data, 7);
+  });
+  const result = await fixture.run({action: 'calculate', group: 'unique'});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.equal(result.output.calculation.outcome, 'completed');
+  assert.deepEqual(result.output.matrix.fields.map(field => field.indicators[16].value), [7, 2]);
+});
+
+test('C10 columns selects Score through row selection and waits for changed histogram contents', async () => {
+  const fixture = statisticsFixture();
+  const {add, dom, grid, fields, page, viewRoot} = fixture;
+  const root = dom(viewRoot);
+  const tid = root.getAttribute('data-tid') + ';';
+  fields[1].data.Name = 'Score';
+  let selected = fields[0];
+  const selectionModel = {getPosition: () => null, getSelection: () => [{data: {Statistics: selected}}]};
+  grid.getSelectionModel = () => selectionModel;
+  const cell = add(dom(grid), tid + 'colDisplayName', {}, () => { selected = fields[1]; });
+  grid.getColumnManager = () => ({getColumns: () => [{dataIndex: 'DisplayName'}]});
+  grid.getView = () => ({getCell: () => dom(cell)});
+  const panel = dom(add(root, tid + 'pnlSideHistogram'));
+  panel.style.display = 'none';
+  const toggle = add(root, tid + 'btnShowHistogram', {pressed: false}, () => {
+    toggle.pressed = true;
+    panel.style.display = '';
+  });
+  const row = {data: {Index: 1, Mark: 'old', IsNull: false, Weight: 1, CountOf: 3n, Percentage: 100}};
+  add(panel, tid + 'pnlSideHistogram;grdHistogram', {getStore: () => histogramStore});
+  const histogramStore = {
+    isBufferedStore: true, isLoading: () => false, rangeCached: () => true,
+    getAt: () => row, getTotalCount: () => 1,
+  };
+  fixture.base.Items.grdHistogram = {getStore: () => histogramStore};
+  const evaluate = page.evaluate;
+  let polls = 0;
+  page.evaluate = async code => {
+    if (code.includes('"step":"histogram_rows"') && ++polls === 2) row.data.Mark = 'Score bin';
+    return evaluate(code);
+  };
+  const result = await fixture.run({action: 'histogram', field: 'Score'});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.equal(result.output.matrix.selected_field, 'Score');
+  assert.equal(result.output.histogram.rows[0].Mark, 'Score bin');
+});
+
+test('C10 histogram waits for initial bindings, an enabled bound input and recalculation', async () => {
+  const fixture = statisticsFixture();
+  const {add, dom, grid, page, viewRoot} = fixture;
+  const root = dom(viewRoot);
+  const tid = root.getAttribute('data-tid') + ';';
+  const panel = dom(add(root, tid + 'pnlSideHistogram'));
+  panel.style.display = 'none';
+  grid.getSelectionModel = () => ({getPosition: () => ({rowIdx: 0})});
+  const toggle = add(root, tid + 'btnShowHistogram', {pressed: false}, () => {
+    toggle.pressed = true;
+    panel.style.display = '';
+  });
+  let initialized = false, checked = false, editing = false, applying = false;
+  let settingsPolls = 0, inputPolls = 0, settledPolls = 0;
+  let lower = 0;
+  const store = fixture.ui.makeStore([]);
+  store.isLoading = () => applying;
+  const prefix = tid + 'pnlSideHistogram;';
+  add(panel, prefix + 'grdHistogram', {getStore: () => store});
+  add(panel, prefix + 'cntContinuousParams');
+  add(panel, prefix + 'chkBottomBound', {getValue: () => checked}, () => {
+    checked = editing = true;
+  });
+  const field = add(panel, prefix + 'fcBottomBound;num', {
+    getValue: () => lower,
+    isDisabled: () => !checked || inputPolls < 2,
+  }, () => {
+    assert.equal(field.isDisabled(), false, 'the bound input must be enabled before receiving focus');
+  });
+  field.inputEl = field.el;
+  add(panel, prefix + 'btnModifyOk', {isDisabled: () => initialized && !editing}, () => {
+    assert.equal(initialized, true);
+    editing = false;
+    applying = true;
+  });
+  add(panel, prefix + 'btnModifyCancel', {isDisabled: () => initialized && !editing});
+  page.keyboard = {async press() {}, async insertText(text) { lower = Number(text); }};
+  const evaluate = page.evaluate;
+  page.evaluate = async code => {
+    if (code.includes('"step":"histogram_settings"') && ++settingsPolls === 2) {
+      initialized = true;
+      lower = 60;
+    }
+    if (code.includes('"step":"histogram_setting"') && code.includes('"part":"input"')) inputPolls++;
+    if (code.includes('"step":"histogram_settled"') && ++settledPolls === 2) applying = false;
+    return evaluate(code);
+  };
+  const result = await fixture.run({action: 'histogram', field: 'field0', settings: {lower: 64}});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.equal(result.output.histogram.settings.lower, 64);
+  assert.deepEqual([settingsPolls, inputPolls, settledPolls], [2, 2, 2]);
+});
+
+function linkedStatisticsFixture({placements = 0, missingCommand = false, hideFails = false, escapeFails = false} = {}) {
+  const fixture = statisticsFixture();
+  const {ui, add, dom, views, graph, scenario} = fixture;
+  const {document, controller, workflow} = ui;
+  const tid = 'MF;TF-1;ViewsForm';
+  const form = dom(views.FView);
+  const neighbor = '33333333-3333-3333-3333-333333333333';
+  const desc = views.FViewDescList[viewGuid];
+  Object.assign(desc.ViewerCard, {FId: viewGuid, FDisplayName: 'A'});
+  views.FViewDescList[neighbor] = {...desc, ViewerCard: {
+    FView: add(dom(desc.PortPanel), tid + ';ViewerCard-1'), FId: neighbor, FDisplayName: 'B',
+  }};
+  views.FLinksList = [{ViewGuid: viewGuid}, {ViewGuid: neighbor}, {ViewGuid: neighbor}];
+  let menu, opened = 0, escapes = 0;
+  const closeMenu = () => { menu?.remove(); menu = undefined; };
+  views.FCardsContextMenu.hide = () => {
+    if (hideFails) throw Error('Native menu hide failed');
+    closeMenu();
+  };
+  fixture.page.keyboard = {...fixture.page.keyboard, async press(key) {
+    if (key === 'Escape') {
+      escapes++;
+      if (!escapeFails) closeMenu();
+    }
+  }};
+  for (const [id, desc] of Object.entries(views.FViewDescList)) {
+    const card = dom(desc.ViewerCard.FView);
+    add(card, card.getAttribute('data-tid') + ';dspViewerDisplayName', {}, options => {
+      for (const row of Object.values(views.FViewDescList)) {
+        const classes = dom(row.ViewerCard.FView).classList;
+        if (row === desc) classes.add('bg-visualizers-card-selected');
+        else classes.remove('bg-visualizers-card-selected');
+      }
+      if (options?.button !== 'right') return;
+      opened++;
+      menu = ui.addElement(document.body, 'div', {className: 'x-menu'});
+      if (!missingCommand || id !== viewGuid) {
+        add(menu, 'MF;mn;ShowInReportsItemId', {disabled: id === viewGuid && placements === 0});
+      }
+    });
+  }
+  add(form, tid + ';btnDelete', {}, () => {
+    const dialog = ui.addElement(document.body, 'div', {tid: 'msgbox', className: 'x-window x-message-box-question',
+      text: 'Удалить выделенное?'});
+    add(dialog, 'msgbox;tlb;yes', {}, () => {
+      assert.ok(dom(desc.ViewerCard.FView).classList.contains('bg-visualizers-card-selected'));
+      delete views.FViewDescList[viewGuid];
+      views.FLinksList = views.FLinksList.filter(link => link.ViewGuid !== viewGuid);
+      dialog.remove();
+    });
+  });
+  add(document.body, tid + ';Workflow;TreeText', {_node: {data: {node: workflow}}}, () => {
+    controller.FController = scenario;
+    controller.Node.data.node = workflow;
+    form.style.display = 'none';
+    dom(graph).style.display = '';
+  });
+  return {...fixture, neighbor, get opened() { return opened; }, get escapes() { return escapes; },
+    get menu() { return menu; }, removePlacement() { placements--; },
+    list: () => fixture.manage({action: 'cards_list', view_guid: undefined}),
+    deleteCard: () => fixture.manage({action: 'card_delete', decision: 'apply'}),
+  };
+}
+
+test('C10 cards_list reports only live links, once per GUID, and closes each menu', async () => {
+  const fixture = linkedStatisticsFixture();
+  const result = await fixture.list();
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.deepEqual(result.output.details.linked_view_guids, [fixture.neighbor]);
+  assert.equal(fixture.opened, 2);
+  assert.equal(fixture.menu, undefined);
+});
+
+test('C10 REP-128 preserves a live link when one of two placements remains', async () => {
+  const fixture = linkedStatisticsFixture({placements: 2});
+  const initial = await fixture.list();
+  assert.equal(initial.status, 'SUCCEEDED', JSON.stringify(initial.error));
+  assert.deepEqual(initial.output.details.linked_view_guids, [viewGuid, fixture.neighbor]);
+  fixture.removePlacement();
+  const result = await fixture.list();
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.deepEqual(result.output.details.linked_view_guids, [viewGuid, fixture.neighbor]);
+  assert.equal(fixture.opened, 4);
+  assert.equal(fixture.menu, undefined);
+});
+
+test('C10 cards_list fails closed for unknown links and skips menus for an empty list', async () => {
+  for (const links of [undefined, [null], [{ViewGuid: '44444444-4444-4444-4444-444444444444'}]]) {
+    const fixture = linkedStatisticsFixture();
+    fixture.views.FLinksList = links;
+    const result = await fixture.list();
+    assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result.error));
+    assert.equal(result.error.code, 'STATISTICS_MANAGE_UNCONFIRMED');
+  }
+  const fixture = linkedStatisticsFixture();
+  fixture.views.FLinksList = [];
+  const empty = await fixture.list();
+  assert.equal(empty.status, 'SUCCEEDED', JSON.stringify(empty.error));
+  assert.deepEqual(empty.output.details.linked_view_guids, []);
+  assert.equal(fixture.opened, 0);
+});
+
+test('C10 deletion only requires confirmation for a live link', async () => {
+  const linked = linkedStatisticsFixture({placements: 1});
+  const refusal = await linked.deleteCard();
+  assert.equal(refusal.status, 'NOT_APPLIED', JSON.stringify(refusal.error));
+  assert.equal(refusal.error.code, 'STATISTICS_DELETE_LINKS_REQUIRE_CONFIRMATION');
+  assert.equal(linked.opened, 1);
+  assert.equal(linked.menu, undefined);
+  assert.equal(linked.gestures.some(tid => tid.endsWith(';btnDelete')), false);
+  const stale = linkedStatisticsFixture();
+  const result = await stale.deleteCard();
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.deepEqual(Object.keys(stale.views.FViewDescList), [stale.neighbor]);
+  assert.equal(stale.views.FLinksList.some(link => link.ViewGuid === viewGuid), false);
+  assert.equal(stale.menu, undefined);
+});
+
+test('C10 unconfirmed report availability closes the menu and never attempts deletion', async () => {
+  const fixture = linkedStatisticsFixture({missingCommand: true, hideFails: true});
+  const result = await fixture.deleteCard();
+  assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result.error));
+  assert.equal(result.error.code, 'STATISTICS_MANAGE_UNCONFIRMED');
+  assert.match(result.error.message, /stage=report_show_button/);
+  assert.equal(fixture.menu, undefined);
+  assert.equal(fixture.escapes, 1);
+  assert.equal(fixture.gestures.some(tid => tid.endsWith(';btnDelete')), false);
+});
+
+test('C10 a report context menu that cannot be closed blocks deletion', async () => {
+  const fixture = linkedStatisticsFixture({hideFails: true, escapeFails: true});
+  const result = await fixture.deleteCard();
+  assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result.error));
+  assert.equal(result.error.code, 'STATISTICS_MANAGE_UNCONFIRMED');
+  assert.match(result.error.message, /stage=clean_views/);
+  assert.equal(result.cleanup_complete, false);
+  assert.equal(fixture.gestures.some(tid => tid.endsWith(';btnDelete')), false);
+});
+
+test('C10 copy and paste resolve native RPC port GUIDs and refuse a different source port', async () => {
+  const pasted = '55555555-5555-5555-5555-555555555555';
+  const createFixture = () => statisticsClipboardFixture({rpcPorts: true, onPaste: ({views}) => {
+    const source = views.FViewDescList[viewGuid];
+    views.FViewDescList[pasted] = {...source, ViewerCard: {...source.ViewerCard, FId: pasted}};
+  }});
+  const fixture = createFixture();
+  const copy = await fixture.command('card_copy');
+  assert.equal(copy.status, 'SUCCEEDED', JSON.stringify(copy.error));
+  const result = await fixture.command('card_paste');
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.deepEqual(result.output.details.pasted_view_guids, [pasted]);
+
+  const changed = createFixture();
+  const copyAgain = await changed.command('card_copy');
+  assert.equal(copyAgain.status, 'SUCCEEDED', JSON.stringify(copyAgain.error));
+  changed.buffer = changed.bufferFor(false, '33333333-3333-3333-3333-333333333333');
+  const refused = await changed.command('card_paste');
+  assert.equal(refused.status, 'NOT_APPLIED', JSON.stringify(refused.error));
+  assert.equal(refused.error.code, 'STATISTICS_CLIPBOARD_CHANGED');
+  assert.equal(changed.gestures.some(tid => tid.endsWith(';btnPaste')), false);
+});
+
+test('C10 cut-paste without a dialog confirms the exhausted buffer and exact target cards', async t => {
+  const newGuid = '55555555-5555-5555-5555-555555555555';
+  for (const [mode, expected] of [['same port', viewGuid], ['moved', viewGuid], ['recreated', newGuid]]) {
+    await t.test(mode, async () => {
+      const otherPort = mode !== 'same port';
+      const fixture = statisticsClipboardFixture({otherPort, onPaste: ({views, targetPanel, empty}) => {
+        const source = views.FViewDescList[viewGuid];
+        views.FViewDescList[expected] = {
+          ...source, PortPanel: targetPanel, ViewerCard: {...source.ViewerCard, FId: expected},
+        };
+        if (expected !== viewGuid) delete views.FViewDescList[viewGuid];
+        empty();
+      }});
+      const cut = await fixture.command('card_cut');
+      assert.equal(cut.status, 'SUCCEEDED', JSON.stringify(cut.error));
+      const target = otherPort ? 'Output_Data-1' : 'Output_Data-0';
+      const result = await fixture.command('card_paste', {target_output_port: target});
+      assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+      assert.deepEqual(result.output.details.pasted_view_guids, [expected]);
+      assert.equal(result.output.details.target_output_port, target);
+      assert.equal((await fixture.command('card_paste', {target_output_port: target})).error.code,
+        'STATISTICS_CLIPBOARD_CHANGED');
+    });
+  }
+});
+
+test('C10 cut-paste leaves a populated Cut intact while waiting for the native outcome', async () => {
+  let exhaustBuffer;
+  const fixture = statisticsClipboardFixture({onPaste: ({empty}) => { exhaustBuffer = empty; }});
+  const cut = await fixture.command('card_cut');
+  assert.equal(cut.status, 'SUCCEEDED', JSON.stringify(cut.error));
+  const evaluate = fixture.page.evaluate;
+  let polls = 0;
+  fixture.page.evaluate = async code => {
+    if (code.includes('"step":"report_statistics_cut_outcome"') && ++polls === 2) {
+      assert.deepEqual(fixture.buffer.Nodes.length, 1);
+      exhaustBuffer();
+    }
+    return evaluate(code);
+  };
+  const result = await fixture.command('card_paste');
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.equal(polls, 2);
+});
+
+test('C10 an empty Cut without an exact card outcome remains ambiguous', async () => {
+  const fixture = statisticsClipboardFixture({onPaste: ({views, empty}) => {
+    views.FViewDescList[viewGuid].ViewerCard.FDisplayName = 'Unexpected name';
+    empty();
+  }});
+  const cut = await fixture.command('card_cut');
+  assert.equal(cut.status, 'SUCCEEDED', JSON.stringify(cut.error));
+  const result = await fixture.command('card_paste');
+  assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result.error));
+  assert.match(result.error.message, /stage=report_statistics_cut_outcome/);
+});
+
+test('C10 copy, cut and paste warm each distinct workflow ObjectId', async () => {
+  const fixture = statisticsClipboardFixture();
+  const {globals, workflow} = fixture.ui;
+  const clipboard = globals.bg.viewers.common.ModelViewsClipboard;
+  const cached = {};
+  const nativeWorkflow = {};
+  clipboard.WorkFlow = cached;
+  workflow.FWorkFlow = nativeWorkflow;
+  const reads = [];
+  const objectIds = [];
+  globals.bg.objectId = flow => {
+    objectIds.push(flow);
+    return 17;
+  };
+  globals.bg.selectAsyncValue = (flow, select, resolve) => {
+    reads.push(flow);
+    assert.deepEqual(Array.from(select(flow)), [17]);
+    resolve();
+  };
+  Object.assign(globals, {setTimeout, clearTimeout});
+  for (const action of ['card_copy', 'card_cut', 'card_paste']) {
+    const result = await fixture.command(action);
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+    assert.equal(reads.length, 3);
+    assert.deepEqual(new Set(reads), new Set([workflow, cached, nativeWorkflow]));
+    assert.deepEqual(objectIds, reads);
+    reads.length = objectIds.length = 0;
+  }
+});
+
+test('C10 a stalled or rejected clipboard warm-up uses a bounded timer and clears it', async () => {
+  const fixture = statisticsClipboardFixture();
+  const {globals, workflow} = fixture.ui;
+  const clipboard = globals.bg.viewers.common.ModelViewsClipboard;
+  clipboard.WorkFlow = {};
+  const attempted = [];
+  globals.bg.objectId = () => 17;
+  globals.bg.selectAsyncValue = (flow, select) => {
+    attempted.push(flow);
+    select(flow);
+    if (flow === workflow) return Promise.reject(Error('RPC unavailable'));
+    // The other RPC never calls the callback.
+  };
+  const timeouts = [], clears = [];
+  globals.setTimeout = (callback, ms) => {
+    timeouts.push(ms);
+    return setTimeout(callback, 5);
+  };
+  globals.clearTimeout = timer => {
+    clears.push(timer);
+    clearTimeout(timer);
+  };
+  const result = await fixture.command('card_copy');
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.deepEqual(new Set(attempted), new Set([workflow, clipboard.WorkFlow]));
+  assert.deepEqual(timeouts, [1500]);
+  assert.equal(clears.length, 1);
 });

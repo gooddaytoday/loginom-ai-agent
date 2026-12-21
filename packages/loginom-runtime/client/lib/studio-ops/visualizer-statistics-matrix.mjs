@@ -76,9 +76,17 @@ export function statisticsMatrix(ctx, indicators) {
     ? axisRows.items.map(record => record.data?.IndicatorType)
     : views.map(indicatorFor).filter(value => value >= 0);
   if (visibleIndicators.some(value => !Number.isInteger(value) || value < 0 || value >= indicators.length)) return null;
-  const position = grid.getSelectionModel?.()?.getPosition?.();
-  const selectedField = !position ? null : axis ? fieldForColumn(position.column?.dataIndex)
+  const selectionModel = grid.getSelectionModel?.();
+  const position = selectionModel?.getPosition?.();
+  let selectedField = !position ? null : axis ? fieldForColumn(position.column?.dataIndex)
     : keyOf(axisRows.items[position.rowIdx]?.data) ?? keyOf(axisRows.items[position.rowIdx]?.data?.Statistics?.data) ?? null;
+  if (!axis && position == null) {
+    const selection = selectionModel?.getSelection?.();
+    if (Array.isArray(selection) && selection.length === 1) {
+      const field = keyOf(selection[0]?.data) ?? keyOf(selection[0]?.data?.Statistics?.data);
+      if (fieldNames.includes(field)) selectedField = field;
+    }
+  }
   const label = component('lblRowCount');
   const scalar = value => {
     if (typeof value === 'bigint') return String(value);
@@ -100,13 +108,15 @@ export function statisticsMatrix(ctx, indicators) {
     order_available: enabled('btnCalculateOrderStatistics'),
     unique_available: enabled('btnExtractUniqueValues'),
   };
-  const pending = (key, data, status) => {
-    if (status !== null && status !== 0) return null;
-    if (['BoxPlot', 'LowerQuartile', 'Median', 'UpperQuartile', 'IQR', 'MedianAbsDev'].includes(key)
+  const pending = (key, data, status, hasConvertError) => {
+    if ((status === null || status === 0 || status === 1)
+      && ['BoxPlot', 'LowerQuartile', 'Median', 'UpperQuartile', 'IQR', 'MedianAbsDev'].includes(key)
       && calculation.order_available && !(key === 'MedianAbsDev' ? data.HasMedianAbsDev : data.HasOrderStatistics)) return 'order';
-    if (calculation.unique_available && data.HasHistogram === false
-      && (key === 'Histogram' || key === 'UniqueCount' || (data.DataType === 5 || data.fpDataType === 5)
-      && ['Min', 'Max', 'Mean', 'StdDev', 'Disp'].includes(key))) return 'unique';
+    if ((status === null || status === 0 || status === 2 && !hasConvertError)
+      && calculation.unique_available && data.HasHistogram === false
+      && (key === 'Histogram' || key === 'UniqueCount'
+        || (data.DataType === 5 || data.fpDataType === 5 || data.HasSimpleStatistics === false)
+        && ['Min', 'Max', 'Mean', 'StdDev', 'Disp', 'Sum', 'Range', 'NullCount', 'NotNullCount'].includes(key))) return 'unique';
     return null;
   };
   const render = (record, column) => {
@@ -126,6 +136,8 @@ export function statisticsMatrix(ctx, indicators) {
   const fields = source.items.slice(offset, offset + q.max_fields).map(record => {
     const data = record.data.Statistics?.data ?? record.data;
     const field = record.data;
+    const hasConvertError = data.HasConvertError === true
+      || typeof data.ConvertErrorMsg === 'string' && data.ConvertErrorMsg.trim() !== '';
     const name = keyOf(field);
     const cells = indicators.map((key, ordinal) => {
       const status = Number.isInteger(data.Statuses?.[ordinal]) ? data.Statuses[ordinal] : null;
@@ -136,11 +148,13 @@ export function statisticsMatrix(ctx, indicators) {
       const chartReady = ordinal === 0 ? data.HasHistogram : ordinal === 1 ? data.HasOrderStatistics : null;
       const evidence = render(axis ? axisRows.items.find(row => row.data?.IndicatorType === ordinal) : renderedRows.get(name),
         renderedColumns.get(axis ? name : ordinal));
-      const waiting = evidence?.waiting ?? pending(key, data, status);
+      const waiting = evidence?.waiting ?? pending(key, data, status, hasConvertError);
       const value = status === 0 && !evidence?.waiting
         ? nativeValue ?? (formatted?.trim() ? formatted : null) : null;
-      const state = status === 2 ? 'conversion_error' : status === 3 ? 'unavailable' : status === 4 ? 'all_null'
+      const state = status === 3 ? 'unavailable' : status === 4 ? 'all_null'
+        : status === 2 && hasConvertError ? 'conversion_error'
         : waiting && (value === null || chartReady === false) ? 'pending'
+        : status === 2 ? 'conversion_error'
         : chartReady === true || status === 0 && value !== null ? 'ready'
         : status === 0 ? 'empty' : 'unknown';
       return {state, status, value, text: formatted,

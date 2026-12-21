@@ -131,7 +131,7 @@ async function runStatisticsManage(page, task, runtime, poll, evaluate, surface,
   const q = task.parameters;
   const {action, document_id, workflow_id, node_id, output_port} = q;
   let changed = false, navigated = false, returned = false, view, stage;
-  let draftPending = false;
+  let draftPending = false, checkingLinks = false;
   const read = (step, arg) => {
     stage = step;
     return evaluate(page, task, runtime, surface, {task, step, arg, view});
@@ -172,6 +172,46 @@ async function runStatisticsManage(page, task, runtime, poll, evaluate, surface,
     await mouse(launcher);
     return local('inventory');
   };
+  const liveLinks = async (before, ids) => {
+    checkingLinks = true;
+    stage = 'report_statistics_live_links';
+    if (!before.links || before.links.includes(null)) throw Error('Report links unavailable');
+    const candidates = [...new Set(before.links)].filter(id => !ids || ids.includes(id));
+    const known = new Set(before.cards.map(card => card.guid));
+    if (candidates.some(id => !known.has(id))) throw Error('Report link has no matching card');
+
+    const linked = [];
+    for (const id of candidates) {
+      const point = await wait('report_card', id);
+      let confirmed = false;
+      stage = 'report_card';
+      try {
+        await mouse(point, {button: 'right'});
+        const button = await wait('report_show_button');
+        if (typeof button.disabled !== 'boolean') throw Error('Report link state unavailable');
+        confirmed = true;
+        if (!button.disabled) linked.push(id);
+      } finally {
+        const checkStage = stage;
+        try { await read('report_hide_menus'); } catch {}
+        try {
+          for (let depth = 0; depth < 5 && Date.now() < task.deadline; depth++) {
+            if (!await read('report_statistics_link_menu_open')) break;
+            await page.keyboard.press('Escape');
+          }
+        } catch {}
+        try {
+          await wait('clean_views', null, true);
+        } catch (error) {
+          if (confirmed) throw error;
+        } finally {
+          if (!confirmed) stage = checkStage;
+        }
+      }
+    }
+    checkingLinks = false;
+    return linked;
+  };
   const select = async ids => {
     if (await read('report_statistics_selected', ids)) return;
     for (const [index, id] of ids.entries()) {
@@ -205,9 +245,10 @@ async function runStatisticsManage(page, task, runtime, poll, evaluate, surface,
       const offset = q.offset ?? 0;
       if (offset > before.cards.length) return await finish({refusal: 'STATISTICS_OFFSET_OUT_OF_RANGE'});
       const cards = before.cards.slice(offset, offset + 40);
+      const linked = await liveLinks(before);
       return await finish({cards, total: before.cards.length, offset,
         next_offset: offset + cards.length < before.cards.length ? offset + cards.length : null,
-        commands: {copy: before.copy, cut: before.cut, paste: before.paste}, linked_view_guids: before.links});
+        commands: {copy: before.copy, cut: before.cut, paste: before.paste}, linked_view_guids: linked});
     }
     if (action === 'card_add') {
       await localClick('vendor');
@@ -227,15 +268,18 @@ async function runStatisticsManage(page, task, runtime, poll, evaluate, surface,
         if (button.directPort !== q.target_output_port) return await finish({refusal: 'VISUALIZER_INCOMPATIBLE_OUTPUT'});
         await mutate('button_point', 'btnPaste');
       }
+      const target = {target_node_id: q.target_node_id, target_output_port: q.target_output_port};
       if (clip.cut) {
-        const error = await local('cut_error');
-        await mouse(error);
-        await local('cut_refused', {before, requireLinks: true});
-        return await finish({outcome: 'studio_refused', studio_message: 'Не найден исходный модуль',
-          target_node_id: q.target_node_id, target_output_port: q.target_output_port});
+        const outcome = await local('cut_outcome', {before, clip});
+        if (outcome.refused) {
+          await mouse(outcome.refused);
+          await local('cut_refused', {before, requireLinks: true});
+          return await finish({outcome: 'studio_refused', studio_message: 'Не найден исходный модуль', ...target});
+        }
+        return await finish({pasted_view_guids: outcome.pasted, ...target});
       }
       const delta = await local('delta', {before, add: clip.kinds.length, kinds: clip.kinds, mixed: true});
-      return await finish({pasted_view_guids: delta.added, target_node_id: q.target_node_id, target_output_port: q.target_output_port});
+      return await finish({pasted_view_guids: delta.added, ...target});
     }
 
     const all = action === 'card_delete_all';
@@ -335,6 +379,13 @@ async function runStatisticsManage(page, task, runtime, poll, evaluate, surface,
         return await finish({view_guid: view, group_path: q.group_path, outcome: 'cancelled'});
       }
     }
+    const apply = q.decision === 'apply';
+    if (apply && (all || action === 'card_delete')) {
+      if (!before.links || before.links.includes(null)
+        || !q.allow_linked_delete && (await liveLinks(before, ids)).length) {
+        return await finish({refusal: 'STATISTICS_DELETE_LINKS_REQUIRE_CONFIRMATION'});
+      }
+    }
     const nativeAll = all && ids.length === before.cards.length;
     if (!nativeAll) await select(ids);
     if (action === 'card_rename') {
@@ -364,11 +415,6 @@ async function runStatisticsManage(page, task, runtime, poll, evaluate, surface,
       await local('delta', {before});
       return await finish({view_guids: ids, clipboard});
     }
-    const apply = q.decision === 'apply';
-    if (apply && (!before.links || before.links.includes(null)
-      || !q.allow_linked_delete && before.links.some(id => ids.includes(id)))) {
-      return await finish({refusal: 'STATISTICS_DELETE_LINKS_REQUIRE_CONFIRMATION'});
-    }
     const deletePoint = await wait('button_point', nativeAll ? 'btnDeleteAll' : 'btnDelete');
     if (!apply) draftPending = true;
     await mouse(deletePoint);
@@ -391,7 +437,7 @@ async function runStatisticsManage(page, task, runtime, poll, evaluate, surface,
       try { await graph(); } catch {}
     }
     stage = failedStage;
-    const uncertain = changed || draftPending || navigated && !returned && q.return_to_scenario
+    const uncertain = changed || draftPending || checkingLinks || navigated && !returned && q.return_to_scenario
       || failedStage === 'report_statistics_confirm'
       || failedStage?.startsWith('report_stat_view_selector_');
     return result(uncertain ? 'AMBIGUOUS' : 'NOT_APPLIED', uncertain ? task.uncertain : 'VISUALIZER_PREFLIGHT', {}, !uncertain);
