@@ -197,14 +197,19 @@ async function runStorageBrowse(page, task, runtime, poll, _evaluate, model, rea
       const overlays = ui.classifyOverlays(options);
       const shown = el => !el.closest('.x-hidden-offsets');
       const {expectedModal, expectedMenu} = options ?? {};
-      const blockingMasks = [...new Set([...overlays.blockingMasks, ...ui.all('.bg-mask-message,.bg-mask-slow')])]
+      const maskHosts = [formEl, ...(options?.maskHosts ?? [])].filter(Boolean);
+      const navigatorModal = expectedModal?.getAttribute('data-tid') === 'MF;MapTreeForm';
+      // The navigator uses a sibling mask under MF, outside ExtJS window management.
+      const masks = navigatorModal ? overlays.masks : overlays.blockingMasks;
+      const blockingMasks = [...new Set([...masks, ...ui.all('.bg-mask-message,.bg-mask-slow')])]
         .filter(mask => {
           if (!shown(mask)) return false;
-          if (expectedModal && formEl && mask === formEl
+          if (expectedModal && maskHosts.includes(mask)
             && mask.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg):not(.bg-mask-slow)')) return false;
           if (!mask.matches('.x-mask:not(.x-mask-msg):not(.bg-mask-message):not(.bg-mask-slow)') || ui.text(mask))
             return true;
           const parent = mask.parentElement;
+          if (navigatorModal) return parent?.getAttribute('data-tid') !== 'MF' || !parent.contains(expectedModal);
           const headerMask = formEl?.contains(mask) && parent?.matches('.x-column-header');
           const modalMask = expectedModal && (expectedModal.contains(mask) || parent?.contains(expectedModal)
             || formEl && parent?.contains(formEl));

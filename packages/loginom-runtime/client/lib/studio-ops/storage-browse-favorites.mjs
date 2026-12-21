@@ -108,6 +108,8 @@ export function storageFavoritesCommand(ui, before, request, task, readFavorites
     return expanded ? null : expander;
   };
   const preservesTabs = state => before.tabs.every(tab => tab.isConnected) && state.prepared.tab === before.prepared.tab;
+  const preservesOtherTabs = state => state.prepared.tab === before.prepared.tab && before.tab !== before.prepared.tab
+    && before.tabs.every(tab => tab === before.tab || tab.isConnected);
 
   const sameRoster = (current, baseline, except = null, sizeDelta = 0) => current && baseline
     && (current.store === baseline.store ? current.foreign === baseline.foreign
@@ -215,16 +217,20 @@ export function storageFavoritesCommand(ui, before, request, task, readFavorites
         const toolbar = msgPrefix + ';tlb;';
         const messageEl = ui.inside(box, msgPrefix + ';cnt;cnt;cmp');
         const message = text(messageEl);
-        let expected = 'Вы действительно хотите убрать выбранные элементы из "Избранного"?';
-        if (clear) expected = 'Очистить список избранных файлов и папок?';
+        let matchesQuestion = message === (clear ? 'Очистить список избранных файлов и папок?'
+          : 'Вы действительно хотите убрать выбранные элементы из "Избранного"?');
         if (go) {
-          expected = target.entry.kind === 'folder'
-            ? 'Не удалось найти папку "' + request.path + '". Возможно, она была переименована, перемещена или удалена. Вы хотите удалить её из списка избранных?'
-            : 'Не удалось найти файл "' + request.path + '". Возможно, он был переименован, перемещен или удален. Вы хотите удалить его из списка избранных?';
+          const parts = target.entry.kind === 'folder'
+            ? ['Не удалось найти папку "' + request.path + '".', 'Возможно, она была переименована, перемещена или удалена.',
+              'Вы хотите удалить её из списка избранных?']
+            : ['Не удалось найти файл "' + request.path + '".', 'Возможно, он был переименован, перемещен или удален.',
+              'Вы хотите удалить его из списка избранных?'];
+          // ExtJS renders the line breaks as <br>, which textContent omits.
+          matchesQuestion = ['', ' '].some(separator => message === parts.join(separator).replace(/\s+/g, ' '));
         }
         if (component?.$className !== 'Ext.window.MessageBox' || title !== 'Loginom 7.4.2'
           || (component.getTitle?.() ?? title) !== title
-          || message !== expected.replace(/\s+/g, ' ')
+          || !matchesQuestion
           || (go && !messageEl?.textContent.includes('"' + request.path + '"'))
           || ui.all('[data-tid]', box).some(element => {
             const tid = element.getAttribute('data-tid');
@@ -246,7 +252,8 @@ export function storageFavoritesCommand(ui, before, request, task, readFavorites
       verified: state => {
         if (answered) return state.card === before.card && state.favorites?.root === favorites.root
           && sameRoster(state.favorites, favorites, remove ? target.normalized : null, remove ? -1 : 0);
-        return go && preservesTabs(state) && state.directory === destination
+        return go && (state.tab === before.tab ? preservesTabs(state) : preservesOtherTabs(state))
+          && state.directory === destination
           && (target.entry.kind === 'folder' || state.entries.some(entry => entry.kind === 'file' && entry.path === request.path));
       },
       result: () => ({bookmark_result: go
@@ -281,6 +288,7 @@ export function storageFavoritesCommand(ui, before, request, task, readFavorites
     duplicate = baseline.byPath.get(normalized);
     need(!duplicate || duplicate.entry.path === request.path, 'The bookmark path has an ambiguous type');
   }
+  const reused = add ? baseline : previous?.prepared === before.prepared ? previous.view : null;
   const addBookmark = () => {
     const {record} = target;
     const fileScope = () => {
@@ -341,19 +349,27 @@ export function storageFavoritesCommand(ui, before, request, task, readFavorites
     }
   };
   const matchesGesture = state => {
-    if (!opened || !preservesTabs(state) || !state.tab.isConnected) return false;
+    if (!opened || !state.tab.isConnected || state.prepared.tab !== before.prepared.tab) return false;
+    const allTabsKept = before.tabs.every(tab => tab.isConnected);
     const added = state.tabs.filter(tab => !before.tabs.includes(tab));
-    if (state.tab === before.tab) return !!before.form && state.card === before.card && added.length === 0;
-    if (added.length) return added.length === 1 && added[0] === state.tab;
-    if (!add || state.tab !== previous.tab || state.card !== previous.card) return false;
+    if (state.tab === before.tab) return allTabsKept && !!before.form && state.card === before.card && added.length === 0;
+    if (added.length) return allTabsKept && added.length === 1 && added[0] === state.tab;
+    if (!reused || state.tab !== previous.tab || state.card !== previous.card) return false;
+    if (!(before.form ? preservesOtherTabs(state) : allTabsKept)) return false;
     const surface = state.favorites ?? state.favoritesSurface;
-    return surface?.root === baseline.root && surface.list === baseline.list
-      && surface.view === baseline.view && surface.store === baseline.store;
+    return surface?.root === reused.root && surface.list === reused.list
+      && surface.view === reused.view && surface.store === reused.store;
   };
   return {
     perform() {
       if (navigator) navigator.click();
       else visitTree();
+    },
+    dialog() {
+      if (opened || !navigator) return null;
+      const panel = one(exact('MF;MapTreeForm'));
+      const component = native(panel);
+      return component?.$className === 'bg.app.view.MapTreeForm' && component.modal === true ? panel : null;
     },
     advance(state) {
       if (opened) return;

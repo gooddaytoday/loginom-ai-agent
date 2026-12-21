@@ -14,7 +14,11 @@ const prefix = 'MF;TF-2';
 const filesTid = prefix + ';FileStorageForm';
 const name = 'Данные (2).csv';
 
-function storageFixture(assignedDirectories = {inputs: directory, packages: '/test-user/packages', exports: '/test-user/exports'}) {
+function storageFixture(assignedDirectories = {inputs: directory, packages: '/test-user/packages', exports: '/test-user/exports'},
+  filesTabIndex = 2) {
+  const tabTid = workspaceTabs + '-' + filesTabIndex;
+  const prefix = 'MF;TF-' + filesTabIndex;
+  const filesTid = prefix + ';FileStorageForm';
   const f = createStudioFixture({tabTid: workspaceTabs + '-1'});
   const {metadata, loginomUrl} = f.workspaceContext.studioWorkspace;
   const binding = createStorageBinding({
@@ -640,10 +644,10 @@ for (const late of [false, true]) test(late ? 'recovers a late return to the pre
   assert.equal(clicks, 1);
 });
 
-function mountFavorites(f, paths, storeOptions) {
-  const active = f.main.Items.Workspace.getActiveTab();
-  const tid = prefix + ';FavoritesForm';
-  const root = f.addElement(f.document.body, 'div', {tid});
+function mountFavorites(f, paths, storeOptions, active = f.main.Items.Workspace.getActiveTab()) {
+  const suffix = active.tab.el.dom.getAttribute('data-tid').slice(workspaceTabs.length);
+  const tid = 'MF;TF' + suffix + ';FavoritesForm';
+  const root = f.addElement(active.el?.dom ?? f.document.body, 'div', {tid});
   const records = paths.map((path, index) => {
     const folder = path.endsWith('/');
     const Title = path.replace(/\/$/, '').split('/').at(-1);
@@ -932,6 +936,230 @@ function favoritePrompt(f, message, yes, no, approve, reject = () => {}, prefix 
   }
   return box;
 }
+
+for (const mode of ['new', 'reuse', 'foreign dialog', 'foreign menu', 'non-modal',
+  'extra mask', 'mask text', 'drop another tab']) test('C11 navigator from the prepared scenario: ' + mode, async () => {
+  const f = storageFixture();
+  const workspace = f.main.Items.Workspace;
+  const destination = workspace.getActiveTab();
+  const destinationTab = destination.tab.el.dom;
+  const favorites = mountFavorites(f, [directory + '/Same.txt']);
+  const preparedTid = f.tab.getAttribute('data-tid');
+  const sibling = f.addElement(f.document.body, 'div', {tid: workspaceTabs + '-4'});
+  const reuse = mode === 'reuse' || mode === 'drop another tab';
+  if (reuse) assert.equal((await f.run('favorites', {directory: undefined})).status, 'SUCCEEDED');
+  else destinationTab.remove();
+  destinationTab.classList.remove('x-tab-active');
+  favorites.root.style.display = 'none';
+  f.tab.classList.add('x-tab-active');
+  workspace.getActiveTab = () => f.card;
+  const toolbar = f.addElement(f.document.body, 'div', {tid: 'MF;cntMain;tlbMainToolbar'});
+  const navigator = f.addElement(toolbar, 'button', {tid: 'MF;cntMain;tlbMainToolbar;btnNavigator', ext: {}});
+  let opens = 0;
+  let pollsAfterOpen = 0;
+  f.page.waitForTimeout = () => { throw Error('Fixture polling window ended'); };
+  navigator.click = () => {
+    const panel = f.addElement(f.document.body, 'div', {tid: 'MF;MapTreeForm',
+      ext: {$className: 'bg.app.view.MapTreeForm', modal: mode !== 'non-modal', floating: true}});
+    const mask = f.addElement(f.document.body, 'div', {className: 'x-mask x-border-box',
+      text: mode === 'mask text' ? 'Загрузка' : ''});
+    if (mode === 'extra mask') f.addElement(toolbar, 'div', {className: 'x-mask'});
+    if (mode === 'foreign dialog') f.showErrorDialog();
+    if (mode === 'foreign menu') f.addElement(f.document.body, 'div', {className: 'x-menu'});
+    const entry = f.addElement(panel, 'span', {
+      tid: 'MF;MapTreeForm;colNavigation_Сервер>Файлы>Избранное;TreeText', text: 'Избранное',
+    });
+    entry.click = () => {
+      opens++;
+      if (!reuse) f.document.body.appendChild(destinationTab);
+      if (mode === 'drop another tab') sibling.remove();
+      f.tab.classList.remove('x-tab-active');
+      destinationTab.classList.add('x-tab-active');
+      workspace.getActiveTab = () => destination;
+      favorites.activate();
+      f.page.waitForTimeout = () => {
+        if (++pollsAfterOpen === 2) {
+          mask.remove();
+          panel.remove();
+        }
+        if (pollsAfterOpen > 3) throw Error('Fixture polling window ended');
+      };
+    };
+  };
+  const result = await f.run('favorites_open', {directory: undefined, tab_tid: preparedTid});
+  if (mode === 'new' || mode === 'reuse') {
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(result.output.tab_tid, tabTid);
+    assert.deepEqual(result.output.favorites.entries.map(entry => entry.path), [directory + '/Same.txt']);
+    assert.equal(opens, 1);
+    assert.equal(pollsAfterOpen, 2);
+    assert.ok(f.tab.isConnected && sibling.isConnected);
+  } else {
+    assert.equal(result.status, 'AMBIGUOUS');
+    assert.equal(opens, mode === 'drop another tab' ? 1 : 0);
+  }
+});
+
+for (const [command, close] of [
+  ['favorites_open', 'source'], ['favorite_add', 'source'], ['favorite_go', 'source'],
+  ['favorites_open', 'prepared'], ['favorites_open', 'sibling'],
+  ['favorite_go', 'prepared'], ['favorite_go', 'sibling'],
+]) test('C11 existing destination for ' + command + ' when Studio closes ' + close, async () => {
+  const f = storageFixture(undefined, 3);
+  const workspace = f.main.Items.Workspace;
+  const filesCard = workspace.getActiveTab();
+  const filesTab = filesCard.tab.el.dom;
+  const favoritesTab = f.addElement(f.document.body, 'div', {tid: tabTid});
+  const favoritesCard = {Controller: {FController: {}}, tab: {el: {dom: favoritesTab}}};
+  const sibling = f.addElement(f.document.body, 'div', {tid: workspaceTabs + '-4'});
+  const path = f.item.data.FilePath;
+  const favorites = mountFavorites(f, command === 'favorite_go' ? [path] : [], undefined, favoritesCard);
+  const show = card => {
+    const files = card === filesCard;
+    filesTab.classList[files ? 'add' : 'remove']('x-tab-active');
+    favoritesTab.classList[files ? 'remove' : 'add']('x-tab-active');
+    f.formEl.style.display = files ? '' : 'none';
+    favorites.root.style.display = files ? 'none' : '';
+    workspace.getActiveTab = () => card;
+  };
+  show(favoritesCard);
+  assert.equal((await f.run('favorites', {directory: undefined, tab_tid: tabTid})).status, 'SUCCEEDED');
+  const go = command === 'favorite_go';
+  const source = go ? favoritesTab : filesTab;
+  let transitions = 0;
+  const switchTab = () => {
+    show(go ? filesCard : favoritesCard);
+    source.remove();
+    if (close === 'prepared') f.tab.remove();
+    if (close === 'sibling') sibling.remove();
+    transitions++;
+  };
+  if (go) {
+    favoriteMenu(f, favorites.nodes.get(favorites.records[0]), 'mn.i-1', 'Перейти', switchTab);
+  } else {
+    show(filesCard);
+    const tree = f.addElement(f.formEl, 'span', {
+      tid: 'MF;TF-3;FileStorageForm;MapTreeForm;colNavigation_Сервер>Файлы>Избранное;TreeText', text: 'Избранное',
+    });
+    tree.click = switchTab;
+    if (command === 'favorite_add') {
+      const cell = f.grid.children[0].children[0];
+      cell.rect = {x: 400, y: 80, width: 120, height: 28};
+      cell.click = () => f.selection.splice(0, f.selection.length, f.item);
+      favoriteMenu(f, cell, 'btnAddToFavorites', 'Добавить в избранное', () => {
+        const record = {data: {id: 1, Title: name, Description: path,
+          Data: {data: {qtip: path}}, IconCls: 'bg-icon-file-txt'}};
+        for (const model of [favorites.store.getData(), favorites.store.getData().getSource()]) model.items.push(record);
+        favorites.store.getCount = () => 1;
+        favorites.store.getTotalCount = () => 1;
+      });
+    }
+  }
+  f.page.waitForTimeout = () => { throw Error('Fixture polling window ended'); };
+  const result = await f.run(command, go ? {directory: undefined, path, tab_tid: tabTid}
+    : command === 'favorite_add' ? {path} : {});
+  assert.equal(transitions, 1);
+  if (close !== 'source') {
+    assert.equal(result.status, 'AMBIGUOUS');
+    return;
+  }
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.tab_tid, (go ? filesTab : favoritesTab).getAttribute('data-tid'));
+  assert.ok(!source.isConnected && f.tab.isConnected && sibling.isConnected);
+  if (go) {
+    assert.equal(result.output.bookmark_result, 'navigated');
+    assert.equal(result.output.directory, directory);
+  }
+  if (command === 'favorite_add') {
+    assert.equal(result.output.bookmark_result, 'added');
+    assert.deepEqual(result.output.favorites.entries.map(entry => entry.path), [path]);
+  }
+});
+
+for (const [mode, kind, confirm] of [
+  ['remove', 'file', false], ['remove', 'file', true],
+  ['missing', 'file', false], ['missing', 'file', true],
+  ['missing', 'folder', false], ['missing', 'folder', true],
+  ['no modal on FavoritesForm', 'file', true], ['no modal on TabForm', 'file', true],
+  ['mask on MF', 'file', true], ['mask on another form', 'file', true],
+  ['slow mask', 'file', true], ['mask text', 'file', true], ['combined mask', 'file', true],
+  ['wrong question', 'file', true], ['extra button', 'folder', true],
+]) test('C11 bookmark overlay: ' + mode + ', ' + kind + ', confirm=' + confirm, async () => {
+  const f = storageFixture();
+  const body = f.document.body;
+  const query = f.document.querySelectorAll.bind(f.document);
+  f.document.querySelectorAll = selector => body.matches(selector) ? [body, ...query(selector)] : query(selector);
+  const active = f.main.Items.Workspace.getActiveTab();
+  const tabForm = f.addElement(body, 'div', {tid: prefix});
+  active.el = {dom: tabForm};
+  const path = directory + '/Missing #2' + (kind === 'folder' ? '/' : '.txt');
+  const favorites = mountFavorites(f, [path]);
+  active.Controller.FController.View = {el: {dom: favorites.root}};
+  const target = favorites.records[0];
+  const removing = mode === 'remove';
+  const maskClass = 'bg-mask-message';
+  const orphanMaskHost = mode === 'no modal on TabForm' ? tabForm : favorites.root;
+  if (mode.startsWith('no modal')) {
+    orphanMaskHost.classList.add(maskClass);
+    const observed = await f.run('favorites', {directory: undefined});
+    assert.equal(observed.status, 'NOT_APPLIED');
+    orphanMaskHost.classList.remove(maskClass);
+  }
+  let responses = 0;
+  let polls = 0;
+  const respond = approve => {
+    responses++;
+    if (approve) {
+      for (const model of [favorites.store.getData(), favorites.store.getData().getSource()]) model.items.length = 0;
+      favorites.store.getCount = () => 0;
+      favorites.store.getTotalCount = () => 0;
+      favorites.nodes.get(target).remove();
+      favorites.selection.length = 0;
+    }
+  };
+  favoriteMenu(f, favorites.nodes.get(target), removing ? 'btnDelete' : 'mn.i-1',
+    removing ? 'Убрать из избранного' : 'Перейти', () => {
+      if (mode.startsWith('no modal')) {
+        orphanMaskHost.classList.add(maskClass);
+        return;
+      }
+      const message = removing ? 'Вы действительно хотите убрать выбранные элементы из "Избранного"?'
+        : kind === 'folder'
+          ? 'Не удалось найти папку "' + path + '".Возможно, она была переименована, перемещена или удалена.Вы хотите удалить её из списка избранных?'
+          : 'Не удалось найти файл "' + path + '".Возможно, он был переименован, перемещен или удален.Вы хотите удалить его из списка избранных?';
+      const box = favoritePrompt(f, mode === 'wrong question' ? message.replace('перемещен', 'скрыт') : message,
+        removing ? 'Убрать' : 'Удалить', removing ? 'Нет' : 'Оставить',
+        () => respond(true), () => respond(false), 'msgbox-1');
+      if (mode === 'extra button') f.addElement(box, 'button', {tid: 'msgbox-1;tlb;cancel', text: 'Отмена'});
+      favorites.root.classList.add(maskClass);
+      if (!removing) tabForm.classList.add(maskClass);
+      if (mode === 'mask on MF') body.classList.add(maskClass);
+      if (mode === 'mask on another form') f.addElement(body, 'div', {className: maskClass});
+      if (mode === 'slow mask') favorites.root.classList.add('bg-mask-slow');
+      if (mode === 'mask text') favorites.root.classList.add('x-mask-msg');
+      if (mode === 'combined mask') favorites.root.classList.add('x-mask');
+    });
+  f.page.waitForTimeout = () => {
+    polls++;
+    if (!responses || polls > 3) throw Error('Fixture polling window ended');
+    favorites.root.classList.remove(maskClass);
+    tabForm.classList.remove(maskClass);
+  };
+  const result = await f.run(removing ? 'favorite_remove' : 'favorite_go',
+    {directory: undefined, path, ...(removing ? {confirm} : {on_missing: confirm ? 'remove' : 'keep'})});
+  if (mode === 'remove' || mode === 'missing') {
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(result.output.bookmark_result, removing ? (confirm ? 'removed' : 'cancelled')
+      : (confirm ? 'missing_removed' : 'missing_kept'));
+    assert.equal(result.output.favorites.count, confirm ? 0 : 1);
+    assert.equal(responses, 1);
+    assert.ok(polls > 0);
+  } else {
+    assert.equal(result.status, 'AMBIGUOUS');
+    assert.equal(responses, 0);
+    if (mode.startsWith('no modal')) assert.equal(polls, 1);
+  }
+});
 
 for (const filename of ['Same.txt', 'Same #1.txt', 'Отчёты #2/']) test(
   'removes just the exact bookmark after explicit confirmation: ' + filename, async () => {

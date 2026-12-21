@@ -31,11 +31,16 @@ export function storageBrowseModel(ui, task, readFavorites, expectedOverlays, ve
   const prefix = 'MF;TF' + (match[1] ?? '');
   const filesTid = prefix + ';FileStorageForm';
   const form = controller?.FController;
-  const formEl = form?.FView?.el?.dom;
+  const formEl = form?.FView?.el?.dom ?? form?.View?.el?.dom;
   const sender = form?.FFileSenderManager;
   const filesRoot = one(exact(filesTid));
   const activeFilesEl = form?.constructor?.name === 'FileStorageForm' && filesRoot === formEl ? formEl : null;
-  const overlays = ui.filesOverlays(activeFilesEl, {prep, ...expectedOverlays});
+  const favoritesRoot = one(exact(prefix + ';FavoritesForm'));
+  const activeFavoritesEl = !filesRoot && (!formEl || favoritesRoot === formEl) ? favoritesRoot : null;
+  const cardEl = card?.el?.dom;
+  const activeTabFormEl = cardEl && one(exact(prefix)) === cardEl ? cardEl : null;
+  const maskHosts = [activeFilesEl, activeFavoritesEl, activeTabFormEl];
+  const overlays = ui.filesOverlays(activeFilesEl, {prep, ...expectedOverlays, maskHosts});
   need(overlays.foreignDialogs.length === 0 && overlays.menus.length === 0, 'Another Studio dialog or menu is open');
   const busy = overlays.blockingMasks.length > 0;
   const tabs = all('[data-tid]').filter(el =>
