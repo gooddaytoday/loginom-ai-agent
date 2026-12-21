@@ -1,0 +1,289 @@
+import {STUDIO_ID_SCHEMA as id} from './shared-browser.mjs';
+import {canvasBool as bool, canvasEnum as choice, canvasRuntimeOp} from './canvas-runtime-browser.mjs';
+
+const modes = ['panel', 'list', 'toggle_group', 'set_show_completed', 'delete_process', 'clear_terminated',
+  'cancel_all', 'show_node', 'read_error_details'];
+const rowModes = ['toggle_group', 'delete_process', 'show_node', 'read_error_details'];
+const processId = {type: 'string', maxLength: 128, pattern: '^[1-9][0-9]*(?:[.][1-9][0-9]*)*$'};
+const object = {type: 'object'};
+const required = {
+  panel: ['action'], list: [], toggle_group: ['process_id', 'expanded'], set_show_completed: ['show_completed'],
+  delete_process: ['process_id'], clear_terminated: ['confirm'], cancel_all: ['confirm', 'allowed_process_ids'],
+  show_node: ['process_id'], read_error_details: ['process_id'],
+};
+
+export const canvasRuntimeProcessesOp = canvasRuntimeOp('processes', modes, {
+  action: choice('inspect', 'open', 'close', 'pin', 'unpin'), process_id: processId, expanded: bool, show_completed: bool,
+  confirm: choice('yes', 'no'), allowed_process_ids: {type: 'array', minItems: 1, maxItems: 2000, uniqueItems: true, items: processId},
+}, processes, {
+  description: 'Inspect the Studio Process panel, manage its history or cancel only explicitly allowed processes proven to belong to the prepared scenario.',
+  writable: p => p.mode === 'cancel_all',
+  validate(p) {
+    const expected = required[p.mode];
+    if (!expected || expected.some(key => p[key] === undefined)
+      || Object.keys(p).some(key => !['operation_id', 'document_id', 'workflow_id', 'mode', ...expected].includes(key))) {
+      throw Error('Supply only the process parameters required by the mode');
+    }
+  },
+  output: {
+    open: bool, pinned: bool, show_completed: bool, rows: {type: 'array', items: object},
+    process_id: id, node_id: id, process: object, confirmed: bool,
+    affected_process_ids: {type: 'array', items: id}, message: {type: 'string'}, stack: {type: 'string'},
+  },
+  helpers: [cancelPlan, rowModes],
+});
+
+function cancelPlan(tree, owners, allowed) {
+  if (!tree) return null;
+  const ids = new Set(allowed);
+  const cancellable = tree.rows.filter(row => row.data?.CanCancelProcess === true);
+  const numbers = cancellable.map(row => String(row.data.id));
+  if (new Set(numbers).size !== numbers.length || numbers.some(id => !/^[1-9][0-9]*(?:[.][1-9][0-9]*)*$/.test(id))) return null;
+  const groups = tree.groups.filter(row => row.data?.CanCancelProcess === true);
+  if (!groups.length) return cancellable.length ? null : [];
+  const checked = new Set();
+  for (const group of groups) {
+    const d = group.data;
+    if (d.HasParentProcess !== false || d.ModelNode || d.loaded !== true || !ids.has(String(d.id))) return null;
+    const queue = [...group.childNodes];
+    let running = false;
+    checked.add(group);
+    for (const row of queue) {
+      if (checked.has(row)) return null;
+      checked.add(row);
+      const data = row.data;
+      if (data?.ModelNode) {
+        const owner = owners(data.ModelNode);
+        if (!owner) return null;
+        if (data.CanCancelProcess === true && owner.FRunning === true) running = true;
+      } else if (data?.loaded !== true || !row.childNodes.length) {
+        return null;
+      }
+      queue.push(...row.childNodes);
+    }
+    if (!running) return null;
+  }
+  return cancellable.every(row => checked.has(row) && ids.has(String(row.data.id))) ? cancellable : null;
+}
+
+async function processes(ui, p, api, plan, rowModes) {
+  const panel = () => ui.main.FConsolePanel;
+  const panelDom = () => panel()?.el?.dom;
+  const current = () => ({
+    open: ui.visible(panelDom()) && !panel()?.collapsed,
+    pinned: Boolean(ui.tid('ConsoleForm;btnUnpin', panelDom())),
+  });
+  const syncWindow = () => {
+    const root = panelDom();
+    if (ui.visible(root)) ui.allowWindow(root);
+  };
+  syncWindow();
+  ui.need(ui.idle(), 'Process panel blocked');
+  const getTree = async () => ui.poll(() => {
+    syncWindow();
+    return ui.idle() && api.readProgress();
+  });
+  const ensureOpen = async () => {
+    if (!current().open) ui.click(ui.tid('MainForm;btnProgress') ?? ui.tid('btnProgress'));
+    await ui.poll(() => { syncWindow(); return current().open && ui.idle(); });
+  };
+  if (p.mode === 'panel') {
+    const state = current();
+    if (p.action === 'inspect') return state;
+    if (p.action === 'open') await ensureOpen();
+    if (p.action === 'close' && state.open) {
+      ui.click(ui.tid('ConsoleForm;btnClose', panelDom()));
+      await ui.poll(() => !current().open && ui.idle());
+    }
+    if (p.action === 'pin' || p.action === 'unpin') {
+      await ensureOpen();
+      const pinned = p.action === 'pin';
+      if (current().pinned !== pinned) ui.click(ui.tid('ConsoleForm;' + (pinned ? 'btnPin' : 'btnUnpin'), panelDom()));
+      await ui.poll(() => { syncWindow(); return current().open && current().pinned === pinned && ui.idle(); });
+    }
+    return current();
+  }
+
+  const owner = proxy => {
+    const matches = ui.diagram.FNodes.FCollection.filter(node => node.data === proxy
+      || bg.ObjectEqualsCached?.(node.data, proxy) === true);
+    return matches.length === 1 ? matches[0] : null;
+  };
+  const id = row => String(row.data.id);
+  const commandName = {
+    cancel_all: 'mniCancelAllProcesses', clear_terminated: 'mniClearTerminatedProcesses',
+    delete_process: 'mniDelete', show_node: 'mniShowNodeToProcess', read_error_details: 'mniShowErrorDetails',
+    set_show_completed: 'mniShowCompletedProcesses',
+  };
+  const foreign = 'FOREIGN_OR_UNEXPECTED_ACTIVE_PROCESS';
+  const cancelPlan = () => plan(api.readProgress(), owner, p.allowed_process_ids);
+  let cancellation;
+  if (p.mode === 'cancel_all') {
+    cancellation = cancelPlan();
+    if (!cancellation) return api.refuse(foreign);
+    if (!cancellation.length) {
+      const {progress} = api.readProgress();
+      const menu = progress.Items?.mnContextMenu ?? progress.FContextMenu;
+      const item = menu?.getComponent?.(commandName.cancel_all);
+      return api.refuse('NO_CANCELLABLE_PROCESS', typeof item?.disabled === 'boolean' ? {menu_enabled: !item.disabled} : {});
+    }
+  }
+
+  // Check row eligibility before opening the panel or selecting a row whenever the tree is already available.
+  const panelBefore = current();
+  let tree = api.readProgress();
+  const identify = () => ui.one(tree.rows.filter(row => id(row) === p.process_id), 'process identity');
+  if (rowModes.includes(p.mode) && tree) {
+    const row = identify();
+    if (!row || (['toggle_group', 'delete_process'].includes(p.mode) && !tree.groups.includes(row))
+      || (p.mode === 'delete_process' && row.data.CanDeleteProcess !== true)
+      || (p.mode === 'show_node' && (!row.data.ModelNode || !owner(row.data.ModelNode)))
+      || (p.mode === 'read_error_details' && row.data.Status !== 5)) return api.refuse('PROCESS_COMMAND_UNAVAILABLE');
+  }
+  const terminated = root => root.groups.filter(row => row.data.CanDeleteProcess === true);
+  if (p.mode === 'clear_terminated' && tree && !terminated(tree).length) return api.refuse('NO_TERMINATED_PROCESS');
+  await ensureOpen();
+  tree = await getTree();
+  const record = rowModes.includes(p.mode) ? identify() : null;
+  if (rowModes.includes(p.mode)) ui.need(record, 'Process row unavailable');
+  const navigationTarget = p.mode === 'show_node' && record.data.ModelNode ? owner(record.data.ModelNode) : null;
+  if (p.mode === 'show_node') ui.need(navigationTarget, 'Process belongs to a different scenario');
+  const owned = row => row.data.ModelNode ? Boolean(owner(row.data.ModelNode))
+    : row.data.loaded === true && row.childNodes.length > 0 && row.childNodes.every(owned);
+  const rendered = row => typeof tree.store.indexOf === 'function' ? tree.store.indexOf(row) >= 0
+    : ui.visible(tree.grid.getView().getNode(row));
+  const showCompleted = () => {
+    const menu = tree.progress.Items?.mnContextMenu ?? tree.progress.FContextMenu;
+    const item = menu?.getComponent?.('mniShowCompletedProcesses');
+    return item?.checked ?? tree.progress.FShowCompletedProcesses;
+  };
+  const iso = value => {
+    if (value == null || value === 0 || value === '') return null;
+    const date = new Date(value);
+    return Number.isFinite(date.getTime()) ? date.toISOString() : null;
+  };
+  const describe = row => {
+    const {data} = row;
+    const node = data.ModelNode && owner(data.ModelNode);
+    const finish = iso(data.FinishTime);
+    return {
+      process_id: id(row), parent_id: row.parentNode && row.parentNode !== tree.root ? id(row.parentNode) : null,
+      name: api.diagnostic(data.Name ?? data.text), status: data.Status,
+      percent: data.Percent ?? null, percent_completed: data.PercentCompleted ?? null, infinite: data.Infinite === true,
+      start_time_iso: iso(data.StartTime), finish_time_iso: finish,
+      has_actual_finish_time: Boolean(finish && Date.parse(finish) > 0),
+      can_cancel: data.CanCancelProcess === true, can_delete: data.CanDeleteProcess === true,
+      error_message: api.diagnostic(data.ErrorMessage), expanded: row.isExpanded?.() === true,
+      visible_in_tree: rendered(row), owned_by_current_document: owned(row),
+      node_id: node?.FGuid ?? null,
+    };
+  };
+  const list = () => ({...current(), show_completed: showCompleted(), rows: tree.rows.map(describe)});
+  if (p.mode === 'list') return list();
+  if (p.mode === 'toggle_group') {
+    ui.need(record && tree.groups.includes(record), 'Process group unavailable');
+    const children = [...record.childNodes];
+    if (record.isExpanded() !== p.expanded) ui.mutate(() => p.expanded ? record.expand() : record.collapse());
+    await ui.poll(() => {
+      const observed = api.readProgress();
+      return observed?.rows.includes(record) && record.isExpanded() === p.expanded
+        && (!p.expanded || record.data.loaded === true)
+        && children.every(child => observed.rows.includes(child))
+        && record.childNodes.every(child => rendered(child) === p.expanded);
+    });
+    tree = await getTree();
+    return {process: describe(record), process_id: p.process_id};
+  }
+
+  const before = [...tree.groups];
+  const finished = terminated(tree);
+  const samePlan = () => {
+    const latest = cancelPlan();
+    return latest && latest.length === cancellation.length && latest.every(row => cancellation.includes(row));
+  };
+  if (cancellation) ui.need(samePlan(), foreign);
+  const previousSelection = tree.grid.getSelection();
+  const menu = await ui.rowMenu(tree.grid, record);
+  const command = ui.tid('mnContextMenu;' + commandName[p.mode], menu);
+  if (!ui.usable(command)) {
+    await ui.closeMenu(menu);
+    const selection = tree.grid.getSelection();
+    if (selection.length !== previousSelection.length || !previousSelection.every(row => selection.includes(row))) {
+      const selectionModel = tree.grid.getSelectionModel();
+      ui.mutate(() => {
+        if (previousSelection.length) selectionModel.select(previousSelection);
+        else selectionModel.deselectAll();
+      });
+      await ui.poll(() => {
+        const observed = tree.grid.getSelection();
+        return observed.length === previousSelection.length && previousSelection.every(row => observed.includes(row));
+      });
+    }
+    if (!panelBefore.open) {
+      ui.click(ui.tid('ConsoleForm;btnClose', panelDom()));
+      await ui.poll(() => !current().open && ui.idle());
+    }
+    ui.restored();
+    return api.refuse('PROCESS_COMMAND_UNAVAILABLE');
+  }
+  if (p.mode === 'set_show_completed') {
+    const check = ui.native(command);
+    if (check?.checked !== p.show_completed) ui.click(command, {menu});
+    await ui.closeMenu(menu);
+    tree = await getTree();
+    const active = rows => rows.filter(row => ![3, 4, 5].includes(row.data.Status)).map(id).sort().join(' ');
+    ui.need(check?.checked === p.show_completed && active(tree.groups) === active(before)
+      && finished.every(row => rendered(row) === p.show_completed)
+      && terminated(tree).every(row => rendered(row) === p.show_completed), 'Process history visibility unconfirmed');
+    return {...list(), show_completed: check.checked};
+  }
+  if (cancellation) ui.need(samePlan(), foreign);
+  if (p.mode === 'delete_process') ui.need(record?.data.CanDeleteProcess === true && tree.groups.includes(record),
+    'Process is no longer deletable');
+  ui.click(command, {menu});
+  if (p.mode === 'cancel_all' || p.mode === 'clear_terminated') {
+    const text = p.mode === 'cancel_all' ? /отмен|прерва|останов/iu : /очист|удал/iu;
+    const modal = await ui.poll(() => {
+      const dialog = ui.message(text);
+      if (dialog && ui.idle({modal: dialog, allowFormLockMask: true})) return dialog;
+      return null;
+    });
+    const stillOwned = !cancellation || samePlan();
+    ui.click(ui.tid('msgbox;tlb;' + (stillOwned ? p.confirm : 'no'), modal), {modal, allowFormLockMask: true});
+    await ui.poll(() => !ui.visible(modal) && ui.idle());
+    ui.need(stillOwned, foreign);
+    await ui.poll(() => {
+      const observed = api.readProgress();
+      if (!observed) return false;
+      if (cancellation) return cancellation.every(row => observed.rows.includes(row)
+        && (p.confirm === 'yes' ? row.data.Status === 4 : row.data.CanCancelProcess === true));
+      return p.confirm === 'yes' ? finished.every(row => !observed.groups.includes(row))
+        : before.every(row => observed.groups.includes(row));
+    });
+    return {confirmed: p.confirm === 'yes', affected_process_ids: (cancellation ?? finished).map(id)};
+  }
+  if (p.mode === 'delete_process') {
+    await ui.poll(() => {
+      const observed = api.readProgress();
+      return observed && !observed.groups.includes(record) && terminated(observed).length === finished.length - 1
+        && before.every(row => row === record || observed.groups.includes(row));
+    });
+    return {process_id: id(record), affected_process_ids: [id(record)]};
+  }
+  if (p.mode === 'show_node') {
+    await ui.poll(() => ui.idle() && ui.diagram.GetSelectedNodes().includes(navigationTarget));
+    return {process_id: id(record), node_id: navigationTarget.FGuid};
+  }
+  const content = await ui.poll(() => ui.tid('msgbox;cnt;cnt;MessagesView'));
+  const detail = content.closest('.x-message-box,.bg-dialog,[role="dialog"],[role="alertdialog"]');
+  ui.need(detail, 'Process diagnostics dialog unavailable');
+  const diagnostic = ui.native(content)?.Controller;
+  const result = {
+    process_id: id(record), process: describe(record),
+    message: api.diagnostic(diagnostic?.Message ?? content.textContent),
+    stack: api.diagnostic(diagnostic?.StackTrace ?? content.textContent),
+  };
+  ui.click(ui.tid('msgbox;tlb;ok', detail) ?? detail.querySelector('.x-tool-close'), {modal: detail, allowFormLockMask: true});
+  await ui.poll(() => !ui.visible(detail) && ui.idle());
+  return result;
+}

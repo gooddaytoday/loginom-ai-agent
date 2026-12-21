@@ -96,12 +96,14 @@ test('SCNC-137 inspects empty, regular, and submodel selections in a read-only d
     [['submodel-2', 'downstream'], 'collapse'],
   ]) {
     const {fixture, state, nodes} = stimulus({readOnly: true});
+    if (ids.length === 2) nodes[2].FIconCls = 'bg-vendor-icon-modelgeneric';
     state.annotations = [{id: 'selected-annotation'}];
     const original = [...state.annotations];
     const result = await invoke(fixture, 'inspect_command', ids);
     assert.equal(result.status, 'SUCCEEDED');
     assert.equal(result.output.expected_action, expected);
     assert.equal(result.output.would_cycle, false);
+    if (ids.includes('upstream')) assert.equal(result.output.graph_links[0].to.node, 'outside');
     assert.equal(result.effect_possible, false);
     assert.equal(state.clicks, 0);
     assert.deepEqual(state.selected, [nodes[1]]);
@@ -114,6 +116,8 @@ test('SCNC-146 waits for the compose mask before reporting retained boundary pat
   state.compose = () => {
     const mask = fixture.addElement(fixture.document.body, 'div', {className: 'bg-mask-message'});
     const submodel = {FGuid: 'created-submodel', FIconCls: 'bg-vendor-icon-modelgeneric', data: {}};
+    const port = {...links[0].FTargetPort, parent: submodel};
+    submodel.FPorts = [{FCollection: [port]}];
     const app = fixture.globals.bg.app;
     app.ModelGenericNodeTreeNode = class {};
     const tree = Object.assign(new app.ModelGenericNodeTreeNode(), {
@@ -128,7 +132,7 @@ test('SCNC-146 waits for the compose mask before reporting retained boundary pat
     fixture.main.FMapTree.FindInNodesLocator = data => data === submodel.data ? tree : null;
     diagram.FNodes.FCollection = [nodes[0], nodes[3], submodel];
     diagram.FLinks.FCollection = [{
-      ...links[0], FTargetPort: {...links[0].FTargetPort, parent: submodel},
+      ...links[0], FTargetPort: port,
     }];
     setTimeout(() => mask.remove(), 15);
   };

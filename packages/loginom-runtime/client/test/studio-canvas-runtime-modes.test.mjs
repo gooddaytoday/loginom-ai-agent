@@ -1,0 +1,789 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {runInNewContext} from 'node:vm';
+import {createStudioFixture} from './support/studio-fixture.mjs';
+import {findStudioOp} from '../lib/studio-ops/registry.mjs';
+
+for (const [area, modes] of Object.entries({
+  submodel: ['inspect_command', 'safe_collapse', 'inspect_ports', 'reorder_port', 'delete_port', 'insert_port'],
+  targets: ['read_target_config', 'set_save_own_configuration', 'configure_target', 'loop_threads', 'palette_navigate'],
+  activation: ['inspect_nodes_state', 'read_batch_mode', 'configure_batch_mode', 'teach_node'],
+  processes: ['panel', 'list', 'toggle_group', 'set_show_completed', 'delete_process', 'clear_terminated',
+    'cancel_all', 'show_node', 'read_error_details'],
+  preview: ['inspect', 'open', 'select_tab', 'set_view_mode', 'set_layout', 'select_canvas_target'],
+})) {
+  test(`Dock registers canvas runtime ${area} with all requested modes`, () => {
+    const op = findStudioOp('dock_canvas_runtime_' + area);
+    assert.ok(op);
+    assert.deepEqual(op.tool.inputSchema.properties.mode.enum, modes);
+    assert.equal(typeof op.validateReceipt, 'function');
+    assert.match(op.tool.description, new RegExp(`references/studio/canvas-runtime-${area}\\.md`));
+  });
+}
+
+function fixture(readOnly = false) {
+  const f = createStudioFixture({readOnly});
+  const screen = 'MF;TF-1;ModelForm';
+  let y = 55;
+  function dom(root, tid, options = {}) {
+    const {click, event, ...config} = options;
+    const element = f.addElement(root, 'div', {tid, ext: {}, ...config});
+    element.rect = {x: 400, y: y++, width: 145, height: 1};
+    const matches = element.matches.bind(element);
+    element.matches = selector => selector.split(',').some(part => {
+      const suffix = /^\[data-tid\$="([^"]*)"\]$/.exec(part.trim());
+      return suffix ? element.getAttribute('data-tid')?.endsWith(suffix[1]) : matches(part);
+    });
+    element.querySelector = query => element.querySelectorAll(query)[0] ?? null;
+    const visible = element.checkVisibility.bind(element);
+    element.checkVisibility = () => visible() && (!element.parentElement || element.parentElement.checkVisibility());
+    element.click = click ?? (() => {});
+    element.focus = () => { f.document.activeElement = element; };
+    element.dispatchEvent = e => { event?.(e); return true; };
+    return element;
+  }
+  const mainRoot = dom(f.document.body, screen);
+  const model = f.controller.FController;
+  const canvas = dom(mainRoot, screen + ';cmpDiagram');
+  canvas.scrollLeft = canvas.scrollTop = 0;
+  let cells = [];
+  const node = {
+    FGuid: 'own', FStatus: 4, FIconCls: 'bg-vendor-icon-neuralnet', FRunning: false,
+    FCell: {}, FPorts: [], FLabel: {FRawValue: 'Learning'},
+    data: {Status: 4, BatchProcOverrideMode: 0, BatchProcModes: 3},
+  };
+  const rect = dom(canvas, screen + ';Graph;Learning', {event: e => {
+    if (e.type === 'contextmenu') {
+      cells = [node.FCell];
+      model.FNodeContextMenu.el.dom.style.display = 'block';
+    }
+  }});
+  const graph = {
+    container: canvas, model: {},
+    view: {getState: () => ({shape: {node: rect}})},
+    getCellAt: () => node.FCell, getSelectionCells: () => cells,
+    setSelectionCells: next => { cells = next; },
+  };
+  const diagram = {
+    FmxGraph: graph, FNodes: {FCollection: [node]}, FLinks: {FCollection: []},
+    GetSelectedNodes: () => cells.includes(node.FCell) ? [node] : [],
+    SelectItems: list => { cells = list.map(node => node.FCell); },
+  };
+  model.FDiagram = diagram;
+  model.FView = {el: {dom: mainRoot}};
+  const native = el => f.components.get(el.id);
+  const hide = el => { el.style.display = 'none'; };
+  const show = el => { el.style.display = 'block'; };
+  const event = class { constructor(type, data) { Object.assign(this, {type}, data); } };
+  let operation = 0;
+  async function call(area, mode, props = {}, budget = 650) {
+    const op = findStudioOp('dock_canvas_runtime_' + area);
+    const request = {operation_id: 'test-' + ++operation, document_id: 'doc-1', workflow_id: 'wf-1', mode, ...props};
+    const {browserTask} = op.prepare(request, f.workspaceContext);
+    const code = op.browserCode({...browserTask, deadline: Date.now() + budget, operationId: request.operation_id});
+    const result = await new Function('page', 'return ' + code)({
+      evaluate: async expression => structuredClone(await runInNewContext(expression, {
+        ...f.globals, setTimeout, structuredClone, MouseEvent: event, KeyboardEvent: event,
+      })),
+    });
+    op.validateReceipt({parameters: request}, result);
+    assert.equal(result.output.package_saved, false);
+    return result;
+  }
+  function dialog(message, {yes, no, ok} = {}) {
+    const root = dom(f.document.body, 'dialog', {className: 'x-message-box'});
+    dom(root, 'msgbox;cnt;cnt', {text: message});
+    for (const [name, handler] of Object.entries({yes, no, ok})) {
+      if (handler) dom(root, 'msgbox;tlb;' + name, {click() { handler(); hide(root); }});
+    }
+    return root;
+  }
+  function field(root, tid, value, options = {}) {
+    const element = dom(root, tid, options);
+    const cmp = native(element);
+    cmp.getValue = () => value;
+    cmp.setValue = next => { value = next; options.change?.(next); };
+    return cmp;
+  }
+  return {...f, screen, mainRoot, model, canvas, node, diagram, graph, dom, native, hide, show, call, dialog, field};
+}
+
+function processFixture() {
+  const f = fixture();
+  const items = [];
+  const panel = f.dom(f.document.body, 'ConsoleForm');
+  const panelCmp = f.native(panel);
+  const tree = f.dom(panel, 'ConsoleForm;ProgressForm;trpProgress');
+  const grid = f.native(tree);
+  const root = {childNodes: items, data: {}};
+  const store = {getRoot: () => root, isLoading: () => false};
+  const actions = {menus: 0, confirmed: 0, click: 0};
+  const menu = f.dom(f.document.body, 'mnContextMenu', {className: 'x-menu'});
+  const nativeMenu = f.native(menu);
+  f.hide(menu);
+  nativeMenu.hide = () => f.hide(menu);
+  const showMenu = () => { actions.menus++; f.show(menu); };
+  tree.dispatchEvent = e => { if (e.type === 'contextmenu') showMenu(); };
+  let selected, completed = true;
+  const nodes = new Map();
+  grid.getStore = () => store;
+  grid.getView = () => ({
+    el: {dom: tree}, getNode: row => nodes.get(row), getRecord: el => [...nodes].find(([, v]) => v === el)?.[0],
+  });
+  grid.getSelection = () => selected ? [selected] : [];
+  function process(id, data, parent = root) {
+    const row = {data: {id, ...data}, parentNode: parent, childNodes: []};
+    parent.childNodes.push(row);
+    let expanded = true;
+    row.isExpanded = () => expanded;
+    row.expand = () => { expanded = true; row.childNodes.forEach(child => sync(child)); };
+    row.collapse = () => { expanded = false; row.childNodes.forEach(child => sync(child)); };
+    const element = f.dom(tree, 'row-' + id, {event(e) {
+      if (e.type === 'contextmenu') showMenu();
+      if (e.type === 'mousedown') selected = row;
+    }, click: () => { selected = row; }});
+    nodes.set(row, element);
+    return row;
+  }
+  function sync(row) {
+    const group = row.parentNode === root ? row : row.parentNode;
+    const element = nodes.get(row);
+    if ((completed || group.data.Status === 1) && (group === row || group.isExpanded())) f.show(element);
+    else f.hide(element);
+  }
+  const progress = {Items: {trpProgress: grid, mnContextMenu: nativeMenu}, FTreeStore: store};
+  panelCmp.Controller = {View: panelCmp, FProgressForm: progress};
+  f.main.FConsolePanel = panelCmp;
+  const controls = new Map();
+  nativeMenu.getComponent = name => controls.get(name);
+  function command(name, handler) {
+    const el = f.dom(menu, 'mnContextMenu;' + name, {click() {
+      actions.click++;
+      nativeMenu.hide();
+      handler();
+    }});
+    const cmp = f.native(el);
+    controls.set(name, cmp);
+    return cmp;
+  }
+  const cancel = command('mniCancelAllProcesses', () => f.dialog('Отменить все процессы?', {
+    yes() {
+      actions.confirmed++;
+      for (const row of items.flatMap(row => [row, ...row.childNodes])) {
+        if (row.data.CanCancelProcess) Object.assign(row.data, {Status: 4, CanCancelProcess: false});
+      }
+    },
+    no() { actions.confirmed++; },
+  }));
+  function erase(row) {
+    const list = row.parentNode.childNodes;
+    list.splice(list.indexOf(row), 1);
+    nodes.get(row).remove();
+  }
+  command('mniDelete', () => erase(selected));
+  command('mniClearTerminatedProcesses', () => f.dialog('Очистить завершённые процессы?', {
+    yes: () => items.filter(row => row.data.CanDeleteProcess).forEach(erase),
+    no() {},
+  }));
+  const toggle = command('mniShowCompletedProcesses', () => {
+    toggle.checked = completed = !completed;
+    for (const row of items.flatMap(row => [row, ...row.childNodes])) sync(row);
+  });
+  toggle.checked = completed;
+  command('mniShowNodeToProcess', () => f.diagram.SelectItems([f.node], []));
+  command('mniShowErrorDetails', () => {
+    const dialog = f.dialog('Ошибка', {ok() {}});
+    f.dom(dialog, 'msgbox;cnt;cnt;MessagesView', {text: 'authorization: Bearer fake-value\nошибка /tmp/fixture.txt'});
+  });
+  const unpin = f.dom(panel, 'ConsoleForm;btnUnpin', {click() { f.hide(unpin); f.show(pin); }});
+  const pin = f.dom(panel, 'ConsoleForm;btnPin', {click() { f.show(unpin); f.hide(pin); }});
+  f.hide(unpin);
+  f.dom(panel, 'ConsoleForm;btnClose', {click: () => f.hide(panel)});
+  f.dom(f.document.body, 'MF;MainForm;btnProgress', {click: () => f.show(panel)});
+  function group(proxy = f.node.data) {
+    const parent = process('1', {HasParentProcess: false, loaded: true, CanCancelProcess: true, Status: 1});
+    process('1.1', {ModelNode: proxy, HasParentProcess: true, CanCancelProcess: true, Status: 1}, parent);
+    f.node.FRunning = true;
+    return parent;
+  }
+  return {...f, actions, process, group, menu, cancel};
+}
+
+test('SCNC-222 refuses foreign, unloaded and unexpected root/child IDs before opening a menu', async () => {
+  for (const mode of ['foreign', 'unloaded', 'foreign_finished_child', 'no_running_owner', 'unlisted_root', 'unlisted_child']) {
+    const f = processFixture();
+    const parent = f.group(mode === 'foreign' ? {} : f.node.data);
+    if (mode === 'unloaded') parent.data.loaded = false;
+    if (mode === 'foreign_finished_child') f.process('1.2', {ModelNode: {}, CanCancelProcess: false, Status: 3}, parent);
+    if (mode === 'no_running_owner') f.node.FRunning = false;
+    const ids = ['1', '1.1'].filter((_, i) => mode !== ['unlisted_root', 'unlisted_child'][i]);
+    const result = await f.call('processes', 'cancel_all', {confirm: 'yes', allowed_process_ids: ids});
+    assert.equal(result.status, 'NOT_APPLIED', mode);
+    assert.equal(result.output.reason, 'FOREIGN_OR_UNEXPECTED_ACTIVE_PROCESS');
+    assert.equal(result.effect_possible, false);
+    assert.equal(f.actions.menus, 0);
+  }
+});
+
+test('SCNC-222 declines an empty panel without a menu and distinguishes No and Yes', async () => {
+  const empty = processFixture();
+  empty.cancel.disabled = true;
+  const refusal = await empty.call('processes', 'cancel_all', {confirm: 'yes', allowed_process_ids: ['1']});
+  assert.equal(refusal.status, 'NOT_APPLIED');
+  assert.equal(refusal.output.reason, 'NO_CANCELLABLE_PROCESS');
+  assert.equal(empty.actions.menus, 0);
+  for (const confirm of ['no', 'yes']) {
+    const f = processFixture();
+    const parent = f.group();
+    const result = await f.call('processes', 'cancel_all', {confirm, allowed_process_ids: ['1', '1.1']});
+    assert.equal(result.status, 'SUCCEEDED');
+    assert.equal(result.output.confirmed, confirm === 'yes');
+    assert.equal(parent.data.Status, confirm === 'yes' ? 4 : 1);
+    assert.deepEqual(f.actions, {menus: 1, confirmed: 1, click: 1});
+  }
+});
+
+test('SCNC-215–227 observes process history, menus, groups, timestamps and redacted diagnostics', async () => {
+  const f = processFixture();
+  const row = f.process('9', {HasParentProcess: false, loaded: true, CanDeleteProcess: true, Status: 5});
+  f.process('9.1', {ModelNode: f.node.data, Status: 5, FinishTime: '1899-12-30T00:00:00Z'}, row);
+  for (const [action, expected] of [['inspect', true], ['pin', true], ['unpin', true], ['close', false], ['open', true]]) {
+    const result = await f.call('processes', 'panel', {action});
+    assert.equal(result.status, 'SUCCEEDED', action);
+    assert.equal(result.output.open, expected);
+    if (action === 'pin' || action === 'unpin') assert.equal(result.output.pinned, action === 'pin');
+  }
+  for (const expanded of [false, true]) {
+    const toggle = await f.call('processes', 'toggle_group', {process_id: '9', expanded});
+    assert.equal(toggle.status, 'SUCCEEDED');
+    const list = await f.call('processes', 'list');
+    assert.equal(list.status, 'SUCCEEDED');
+    assert.equal(list.output.rows[1].visible_in_tree, expanded);
+    assert.equal(list.output.rows[1].has_actual_finish_time, false);
+  }
+  for (const show_completed of [false, true]) {
+    const result = await f.call('processes', 'set_show_completed', {show_completed});
+    assert.equal(result.status, 'SUCCEEDED');
+    assert.equal(result.output.show_completed, show_completed);
+  }
+  const jump = await f.call('processes', 'show_node', {process_id: '9.1'});
+  assert.equal(jump.output.node_id, 'own');
+  const error = await f.call('processes', 'read_error_details', {process_id: '9.1'});
+  assert.equal(error.status, 'SUCCEEDED');
+  assert.doesNotMatch(error.output.message + error.output.stack, /fake-value|fixture\.txt/);
+  const removed = await f.call('processes', 'delete_process', {process_id: '9'});
+  assert.equal(removed.status, 'SUCCEEDED');
+  f.process('10', {HasParentProcess: false, loaded: true, CanDeleteProcess: true, Status: 3});
+  for (const confirm of ['no', 'yes']) {
+    const result = await f.call('processes', 'clear_terminated', {confirm});
+    assert.equal(result.status, 'SUCCEEDED');
+    const history = await f.call('processes', 'list');
+    assert.equal(history.output.rows.length, confirm === 'no' ? 1 : 0);
+  }
+});
+
+function wizardFixture(f, makePage) {
+  const close = root => {
+    f.hide(root);
+    f.controller.FController = f.model;
+    f.controller.Node.data.node = f.workflow;
+  };
+  const button = f.dom(f.mainRoot, f.screen + ';btnSetup', {click() {
+    const {app} = f.globals.bg;
+    const owner = {FModelNode: f.node.data, ParentNode: f.workflow};
+    f.controller.Node.data.node = Object.assign(new app.WizardTreeNode(), {ParentNode: owner});
+    const root = f.dom(f.document.body, f.screen.replace(';ModelForm', ';WizrdMCF'));
+    const controller = {
+      FModelNode: f.node.data, FView: {el: {dom: root}}, FWizardItems: {FItems: []},
+    };
+    f.controller.FController = controller;
+    const {pages, apply, changed} = makePage(root, controller);
+    controller.FWizardItems.FItems = pages.map(FWizard => ({FWizard}));
+    f.dom(root, 'btnClose', {click() {
+      if (changed?.()) f.dialog('Вы действительно хотите закрыть мастер настройки?', {yes: () => close(root)});
+      else close(root);
+    }});
+    f.dom(root, 'btnDone', {click: () => apply(() => close(root))});
+  }});
+  return button;
+}
+
+function targetsFixture(reference = false) {
+  const f = fixture();
+  const first = {}, second = {};
+  f.node.FLabel.FRawValue = 'A';
+  const native = {ReferencedVendor: first, ReferencedNode: first, SaveOwnConfiguration: false};
+  wizardFixture(f, (root, controller) => {
+    const page = reference ? new (class ReferenceNodeComponentWizard {})() : new (class ExecNodeComponentWizard {})();
+    page.FComponent = native;
+    const pane = f.dom(root, 'pnlNodesTree');
+    const data = (name, proxy) => ({DisplayName: name, modelNode: proxy, vendor: proxy,
+      checked: native[reference ? 'ReferencedNode' : 'ReferencedVendor'] === proxy});
+    const rows = ['A', 'B'].map((name, i) => ({data: data(name, [first, second][i]), childNodes: []}));
+    const elements = new Map(rows.map(row => {
+      const el = f.dom(pane, 'tree-' + row.data.DisplayName);
+      f.dom(el, 'pnlNodesTree;TreeCheckbox', {click: () => {
+        const checked = row.data.checked;
+        for (const candidate of rows) candidate.data.checked = candidate === row && !checked;
+      }});
+      return [row, el];
+    }));
+    const fieldRoot = f.dom(root, 'group');
+    if (reference) f.hide(fieldRoot);
+    const check = f.field(fieldRoot, 'chkSaveOwnConfguration', native.SaveOwnConfiguration);
+    f.field(root, 'txtTextFilter', '', {change: term => { rows.forEach(row => row.data.visible = row.data.DisplayName.includes(term)); }});
+    f.field(root, 'txtDescriptionFilter', '', {change: term => {
+      rows.forEach(row => row.data.visible = term === '' || term === 'descr' && row.data.DisplayName === 'B');
+    }});
+    const tree = f.native(pane);
+    tree.getStore = () => ({getRoot: () => ({childNodes: rows})});
+    tree.getView = () => ({getNode: row => elements.get(row), getRecord: el => [...elements].find(([, v]) => v === el)?.[0]});
+    page.Items = {pnlNodesTree: tree};
+    return {pages: [page], apply(close) {
+      const selected = rows.find(row => row.data.checked)?.data;
+      if (!selected && !controller.IgnoreAbortExceptions) {
+        controller.IgnoreAbortExceptions = true;
+        const error = f.dom(root, 'btnError');
+        f.native(error).tooltip = reference ? 'Не выбран целевой узел.' : 'Не выбран целевой компонент.';
+        root.querySelectorAll('[data-tid="btnDone"]')[0].textContent = 'Всё равно продолжить';
+        return;
+      }
+      native[reference ? 'ReferencedNode' : 'ReferencedVendor'] = selected?.vendor ?? null;
+      native.SaveOwnConfiguration = check.getValue();
+      f.node.FLabel.FRawValue = selected?.DisplayName ?? 'No target';
+      close();
+    }};
+  });
+  return {...f, native, first, second};
+}
+
+test('SCNC-179, 185–189, 249 reads filters, refuses hidden flags, and verifies target and configuration apply/cancel', async () => {
+  const observer = targetsFixture(true);
+  const hidden = await observer.call('targets', 'set_save_own_configuration', {
+    node_id: 'own', action: 'apply', save_own_configuration: true,
+  });
+  assert.equal(hidden.status, 'NOT_APPLIED');
+  assert.equal(hidden.output.reason, 'SAVE_OWN_CONFIGURATION_HIDDEN');
+  assert.equal(hidden.effect_possible, false);
+  assert.equal(observer.native.SaveOwnConfiguration, false);
+  const f = targetsFixture();
+  const listed = await f.call('targets', 'read_target_config', {node_id: 'own', text_filter: 'B', description_filter: 'descr'});
+  assert.equal(listed.status, 'SUCCEEDED');
+  assert.deepEqual(listed.output.targets, [{path: ['B'], selected: false}]);
+  assert.equal(listed.output.load_limit, 4096);
+  assert.deepEqual(listed.output.target_path, ['A']);
+  for (const action of ['cancel', 'apply']) {
+    const flag = await f.call('targets', 'set_save_own_configuration', {node_id: 'own', action, save_own_configuration: true});
+    assert.equal(flag.status, 'SUCCEEDED', action);
+    assert.equal(f.native.SaveOwnConfiguration, action === 'apply');
+    assert.equal(f.native.ReferencedVendor, f.first);
+    const target = await f.call('targets', 'configure_target', {node_id: 'own', action, target_path: ['B']});
+    assert.equal(target.status, 'SUCCEEDED', action);
+    assert.equal(f.native.ReferencedVendor, action === 'apply' ? f.second : f.first);
+    assert.equal(target.output.label, action === 'apply' ? 'B' : 'A');
+  }
+});
+
+test('SCNC-181 uses the visible wizard warning and reads an empty target back', async () => {
+  for (const reference of [false, true]) {
+    const f = targetsFixture(reference);
+    const result = await f.call('targets', 'configure_target', {node_id: 'own', action: 'apply', allow_empty: true});
+    assert.equal(result.status, 'SUCCEEDED');
+    assert.equal(result.output.target_path, null);
+    assert.match(result.output.warning, /Не выбран целевой/);
+    const read = await f.call('targets', 'read_target_config', {node_id: 'own'});
+    assert.equal(read.status, 'SUCCEEDED');
+    assert.equal(read.output.target_path, null);
+  }
+});
+
+test('SCNC-198 reads Loop parameters and reopens them after apply or cancel', async () => {
+  const f = fixture();
+  const native = {parallel: false, threads: 0};
+  wizardFixture(f, (root) => {
+    const nodePage = new (class LoopNodeWizard {})();
+    const params = new (class LoopParamsWizard {})();
+    const parallel = f.field(root, 'LoopParamsWizard;pedParallelProcessing;ValueControl', native.parallel);
+    const threads = f.field(root, 'LoopParamsWizard;pedMaxThreadCount;ValueControl', native.threads);
+    threads.minValue = 1;
+    threads.getErrors = n => n >= 1 && n <= 16 ? [] : ['Threads out of range'];
+    for (const field of [parallel, threads]) f.hide(field.el.dom);
+    f.dom(root, 'btnNext', {click: () => { for (const field of [parallel, threads]) f.show(field.el.dom); }});
+    return {pages: [nodePage, params], apply(close) {
+      native.parallel = parallel.getValue(); native.threads = threads.getValue(); close();
+    }};
+  });
+  const result = await f.call('targets', 'loop_threads', {node_id: 'own', action: 'read'});
+  assert.equal(result.status, 'SUCCEEDED');
+  assert.equal(result.output.max_threads, 'autodetect');
+  for (const action of ['cancel', 'apply']) {
+    const result = await f.call('targets', 'loop_threads', {node_id: 'own', action, parallel_processing: true, max_threads: 4});
+    assert.equal(result.status, 'SUCCEEDED', action);
+    assert.deepEqual(native, action === 'cancel' ? {parallel: false, threads: 0} : {parallel: true, threads: 4});
+  }
+});
+
+test('SCNC-164 inspects the two palette commands, navigates to the native base and reports a stuck menu', async () => {
+  for (const action of ['inspect', 'go_to_base', 'stuck']) {
+    const f = fixture();
+    const tree = f.dom(f.mainRoot, 'ModelForm;pnlDerivedVendors');
+    const native = f.native(tree);
+    f.model.Items = {pnlDerivedVendors: native};
+    const vendor = {BaseComponent: {ParentNode: {Guid: f.node.FGuid}}};
+    const row = {data: {vendorGuid: 'vendor-1', vendor}};
+    f.model.IsDerivedVendorTreeNode = r => r === row;
+    const menu = f.dom(f.document.body, 'mnContextMenu', {className: 'x-menu'});
+    f.hide(menu);
+    f.native(menu).hide = action === 'stuck' ? () => {} : () => f.hide(menu);
+    let selected;
+    const rowDom = f.dom(tree, 'vendor-1', {
+      event: e => { if (e.type === 'contextmenu') f.show(menu); },
+      click: () => { selected = row; },
+    });
+    native.getStore = () => ({getRoot: () => ({cascadeBy: fn => fn(row)})});
+    native.getSelection = () => [selected];
+    native.getView = () => ({getNode: () => rowDom, getRecord: () => row});
+    f.dom(menu, 'mniGoToDerivedVendor', {click: () => { f.hide(menu); f.diagram.SelectItems([f.node], []); }});
+    const result = await f.call('targets', 'palette_navigate', {
+      action: action === 'stuck' ? 'inspect' : action, vendor_id: 'vendor-1',
+    }, action === 'stuck' ? 160 : 650);
+    assert.equal(result.status, action === 'stuck' ? 'AMBIGUOUS' : 'SUCCEEDED');
+    if (action === 'inspect') assert.equal(result.output.commands[0].enabled, true);
+    if (action === 'go_to_base') assert.equal(result.output.base_node_id, f.node.FGuid);
+    if (action === 'stuck') assert.equal(result.cleanup_complete, false);
+  }
+});
+
+function batchFixture(withError) {
+  const f = fixture();
+  Object.assign(f.globals.bg, {
+    TBGProcessingModes: {pmExecute: 1, pmTeach: 2, pmAll: 3},
+    TBGProcessingOverrideMode: {omDefault: 0, omAlwaysExecute: 1, omAlwaysTeach: 2},
+  });
+  const menu = f.dom(f.document.body, 'mn', {className: 'x-menu'});
+  f.hide(menu);
+  f.model.FNodeContextMenu = f.native(menu);
+  const names = ['rbDefinesByCommandLine', 'rbAlwaysRun', 'rbAlwaysTeach'];
+  f.dom(menu, 'mn;mniNodeBatchMode', {click() {
+    f.hide(menu);
+    const dialog = f.dom(f.document.body, 'ConfigureBatchProcModesForm', {className: 'x-window'});
+    let override = f.node.data.BatchProcOverrideMode;
+    for (const [i, name] of names.entries()) {
+      const field = f.field(dialog, 'ConfigureBatchProcModesForm;' + name, false, {text: name});
+      field.getValue = () => override === i;
+      field.setValue = value => { if (value) override = i; };
+    }
+    const run = f.field(dialog, 'chbRunBatchMode', Boolean(f.node.data.BatchProcModes & 1));
+    const teach = f.field(dialog, 'chbTeachBatchMode', Boolean(f.node.data.BatchProcModes & 2));
+    f.dom(dialog, 'btnCancel', {click: () => f.hide(dialog)});
+    f.dom(dialog, 'btnApply', {click() {
+      f.node.data.BatchProcOverrideMode = override;
+      f.node.data.BatchProcModes = Number(run.getValue()) + 2 * Number(teach.getValue());
+      f.hide(dialog);
+    }});
+  }});
+  f.dom(menu, 'mn;mniTeachNode', {click() {
+    f.hide(menu);
+    if (withError) f.dialog('Ошибка обучения: password=fixture-value /tmp/fixture.txt', {ok() {}});
+    else {
+      f.node.FRunning = true;
+      setTimeout(() => {
+        f.node.FRunning = false;
+        f.node.data.Status = 4;
+        f.node.FPorts[0].FCollection[0].FStatus = 1;
+      }, 10);
+    }
+  }});
+  f.node.data.Status = 1;
+  f.node.FPorts = [{FCollection: [{FGuid: 'output-model', FType: 1, FSubType: 2, FStatus: 0}]}];
+  return f;
+}
+
+test('SCNC-207–212 reads native batch bits, restores Cancel, applies independent flags and observes teaching', async () => {
+  const f = batchFixture(false);
+  const original = await f.call('activation', 'read_batch_mode', {node_id: 'own'});
+  assert.equal(original.status, 'SUCCEEDED');
+  assert.equal(original.output.override_mode, 'default');
+  for (const action of ['cancel', 'apply']) {
+    const result = await f.call('activation', 'configure_batch_mode', {node_id: 'own', action,
+      override_mode: 'always_teach', run_batch_mode: false, teach_batch_mode: true});
+    assert.equal(result.status, 'SUCCEEDED', action);
+    assert.equal(f.node.data.BatchProcModes, action === 'cancel' ? 3 : 2);
+    assert.equal(result.output.run_batch_mode, action === 'cancel');
+  }
+  const teach = await f.call('activation', 'teach_node', {node_id: 'own', wait_ms: 500});
+  assert.equal(teach.status, 'SUCCEEDED');
+  assert.equal(teach.output.node.active, true);
+  assert.equal(teach.output.node.ports[0].active, true);
+  const nodes = await f.call('activation', 'inspect_nodes_state');
+  assert.equal(nodes.output.nodes[0].ports[0].port_kind, 'model');
+  const error = batchFixture(true);
+  const failed = await error.call('activation', 'teach_node', {node_id: 'own', confirm_external_effects: true, wait_ms: 500});
+  assert.equal(failed.status, 'SUCCEEDED');
+  assert.match(failed.output.error_message, /Ошибка обучения/);
+  assert.doesNotMatch(failed.output.error_message, /fixture-value|fixture\.txt/);
+});
+
+function portsFixture(readOnly = false) {
+  const f = fixture(readOnly);
+  f.globals.bg.ext = {fakegrouping: {IsFakeRecord: record => record.fake === true}};
+  const row = (Name, SocketType, IsDerived = false, Optional = false) => ({
+    Name, SocketType, IsDerived, Optional, Caption: 'Таблица', DisplayName: Name,
+  });
+  const persisted = [row('inherited', 0, true), row('a', 0), row('b', 0), row('out', 1)];
+  const end = {FGuid: 'consumer'};
+  f.diagram.FNodes.FCollection.push(end);
+  const external = {
+    FGuid: 'link-out', FSourcePort: {FGuid: 'socket-out', parent: f.node, FType: 1, FSubType: 1, FPortIndex: 0},
+    FTargetPort: {FGuid: 'socket-in', parent: end, FType: 0, FSubType: 1},
+  };
+  f.node.FPorts = [{FCollection: [external.FSourcePort]}];
+  f.diagram.FLinks.FCollection.push(external);
+  let entries = 0;
+  wizardFixture(f, (root) => {
+    const page = new (class GenericModelComponentWizard {})();
+    const gridHost = f.dom(root, 'GenericModelComponentWizard;grdModelPorts');
+    const active = persisted.map(data => ({data: {...data}}));
+    if (!active.some(row => row.data.SocketType === 1)) active.push({fake: true, data: {SocketType: 1}});
+    const grid = f.native(gridHost);
+    let selected;
+    const elements = new Map();
+    const store = {getData: () => ({items: active}), getCount: () => active.length};
+    page.FSocketStore = store;
+    grid.getStore = () => store;
+    grid.getView = () => ({
+      getNode: record => elements.get(record),
+      getRecord: el => [...elements].find(([, v]) => v === el)?.[0],
+    });
+    grid.getSelection = () => [selected];
+    const menu = f.dom(root, 'mnContextMenu', {className: 'x-menu'});
+    f.native(menu).hide = () => f.hide(menu);
+    f.hide(menu);
+    function render(record) {
+      const element = f.dom(gridHost, 'port-row', {event(e) { if (e.type === 'contextmenu') f.show(menu); },
+        click: () => { selected = record; }});
+      f.dom(element, 'colOptional', {click: () => { record.data.Optional = !record.data.Optional; }});
+      elements.set(record, element);
+    }
+    active.forEach(render);
+    function command(name, action) {
+      f.dom(menu, 'mnContextMenu;' + name, {click() { f.hide(menu); entries++; action(); }});
+    }
+    command('MoveUp', () => {
+      const i = active.indexOf(selected);
+      active.splice(i - 1, 0, ...active.splice(i, 1));
+    });
+    command('MoveDown', () => {
+      const i = active.indexOf(selected);
+      active.splice(i + 1, 0, ...active.splice(i, 1));
+    });
+    command('mniDelete', () => active.splice(active.indexOf(selected), 1));
+    command('mniInsert', () => {
+      const i = active.indexOf(selected);
+      const record = {data: row('', selected.data.SocketType)};
+      if (selected.fake) active.splice(i, 1, record);
+      else active.splice(i, 0, record);
+      render(record);
+      const editor = f.dom(root, 'grdModelPorts;roweditor');
+      const name = f.field(editor, 'colName_cbx', '');
+      const label = f.field(editor, 'colDisplayName_txt', '');
+      f.dom(editor, 'roweditorbuttons;update', {click() {
+        record.data.Name = name.getValue(); record.data.DisplayName = label.getValue();
+        f.hide(editor);
+      }});
+    });
+    return {pages: [page], changed: () => entries > 0, apply(close) {
+      persisted.splice(0, persisted.length, ...active.filter(row => !row.fake).map(({data}) =>
+        ({...data, Name: data.Name || 'Unique'})));
+      if (!persisted.some(row => row.Name === 'out')) f.diagram.FLinks.FCollection.splice(0, 1);
+      close();
+    }};
+  });
+  return {...f, persisted, entries: () => entries};
+}
+
+test('SCNC-154, 157, 171 reads read-only ports, protects inherited rows and permits only optional table inputs', async () => {
+  const ro = portsFixture(true);
+  const read = await ro.call('submodel', 'inspect_ports', {node_id: 'own'});
+  assert.equal(read.status, 'SUCCEEDED');
+  assert.equal(read.output.input[0].inherited, true);
+  assert.equal(read.output.input[1].optional_editable, true);
+  assert.equal(read.output.output[0].optional_editable, false);
+  for (const mode of ['reorder_port', 'delete_port', 'insert_port']) {
+    const f = portsFixture();
+    const result = await f.call('submodel', mode, {node_id: 'own', action: 'apply',
+      ...(mode === 'insert_port' ? {port_direction: 'output', port_kind: 'table', optional: true}
+        : {port_direction: 'input', port_name: 'inherited', ...(mode === 'reorder_port' && {direction: 'down'})}),
+    });
+    assert.equal(result.status, 'NOT_APPLIED', mode);
+    assert.equal(result.effect_possible, false);
+    assert.equal(f.entries(), 0);
+  }
+});
+
+test('SCNC-148–153 applies and cancels reorder, deletion and insertion with native and graph readback', async () => {
+  for (const action of ['cancel', 'apply']) {
+    const f = portsFixture();
+    const move = await f.call('submodel', 'reorder_port', {node_id: 'own', action,
+      port_direction: 'input', port_name: 'b', direction: 'up'});
+    assert.equal(move.status, 'SUCCEEDED', action);
+    assert.deepEqual(move.output.input.map(row => row.name), action === 'cancel'
+      ? ['inherited', 'a', 'b'] : ['inherited', 'b', 'a']);
+    assert.equal(move.output.output[0].name, 'out');
+    const deletion = await f.call('submodel', 'delete_port', {node_id: 'own', action, port_direction: 'output', port_name: 'out'});
+    assert.equal(deletion.status, 'SUCCEEDED', action);
+    assert.equal(deletion.output.boundary_paths.length, action === 'apply' ? 0 : 1);
+    const insert = await f.call('submodel', 'insert_port', {node_id: 'own', action, port_direction: 'input',
+      port_kind: 'table', before_port_name: 'a', name: '', display_name: 'Caption', optional: true});
+    assert.equal(insert.status, 'SUCCEEDED', action);
+    assert.equal(insert.output.input.some(port => port.name === 'Unique' && port.optional && port.display_name === 'Caption'),
+      action === 'apply');
+  }
+});
+
+function previewFixture(useStorageFacade) {
+  const f = fixture(true);
+  let storedEnabled = false, storedPosition = 0, selectedTab = 0;
+  let facadeReads = 0;
+  f.globals.bg.UserStorage = {getItem: key => key === 'PreviewEnabled' ? String(storedEnabled) : String(storedPosition)};
+  if (useStorageFacade) f.globals.bg.app.previewStorage = {
+    GetPreviewEnabled: () => { facadeReads++; return storedEnabled; },
+    GetStoredPreviewPosition: () => { facadeReads++; return storedPosition; },
+  };
+  const window = f.dom(f.mainRoot, 'ModelForm;PreviewWindow', {className: 'x-window'});
+  const close = () => {
+    manager.FPreviewVisible = storedEnabled = false;
+    f.hide(window);
+    f.hide(root);
+  };
+  const root = f.dom(window, 'PreviewForm', {event: e => { if (e.key === 'Escape') close(); }});
+  const message = f.dom(root, 'status', {className: 'x-component'});
+  const manager = {
+    FPreviewForm: {FView: f.native(root), FCurrentPreviewNode: null},
+    FPreviewWindow: {FView: f.native(window)}, FPreviewPosition: 0, FPreviewVisible: false,
+  };
+  f.model.FPreviewManager = manager;
+  const tabs = [0, 1].map(i => {
+    const suffix = i ? '-' + i : '';
+    const button = f.dom(root, 'PreviewForm;p.h;t.br;tb' + suffix, {text: 'Output ' + i,
+      click: () => { selectedTab = i; tabs.forEach((tab, j) => { f.native(tab).active = i === j; }); }});
+    f.native(button).active = i === 0;
+    return button;
+  });
+  const dataset = f.dom(root, 'DataSetForm');
+  const grid = f.dom(dataset, 'DataSetForm;grdDataTable');
+  const form = f.dom(dataset, 'grdDataForm');
+  const attr = {data: {Name: 'Column', DisplayValue: 'Value'}};
+  f.hide(form);
+  const selectedRecord = {};
+  Object.assign(f.native(grid), {
+    getStore: () => ({indexOf: () => 6, getTotalCount: () => 999999 - selectedTab}),
+    getSelection: () => [selectedRecord],
+  });
+  f.native(form).getStore = () => ({getRange: () => [attr]});
+  f.native(dataset).Controller = {Items: {grdDataTable: f.native(grid)}, FColumnInfosStore: {getCount: () => 53}};
+  f.dom(dataset, 'DataSetForm;btnTable', {click() { f.hide(form); f.show(grid); }});
+  f.dom(dataset, 'DataSetForm;btnForm', {click() { f.hide(grid); f.show(form); }});
+  const refresh = entry => {
+    manager.FPreviewForm.FCurrentPreviewNode = entry?.FStatus === 4 ? entry : null;
+    message.textContent = !entry ? 'Выберите активный узел' : entry.FStatus === 4 ? '' : 'Узел не активирован';
+    if (message.textContent) f.hide(dataset);
+    else f.show(dataset);
+  };
+  f.dom(root, 'PreviewForm;p.h;btnClose', {click: close});
+  f.dom(window, 'PreviewWindow;p.h;btnDown', {click() {
+    manager.FPreviewPosition = storedPosition = 2;
+    root.remove();
+    f.mainRoot.appendChild(root);
+    f.hide(window);
+  }});
+  f.dom(root, 'PreviewForm;p.h;btnUp', {click() {
+    manager.FPreviewPosition = storedPosition = 1;
+    root.remove();
+    window.appendChild(root);
+    f.show(window);
+  }});
+  f.dom(window, 'p.h;maximize', {click: () => { manager.FPreviewPosition = storedPosition = 1; }});
+  f.dom(window, 'p.h;restore', {click: () => { manager.FPreviewPosition = storedPosition = 0; }});
+  const menu = f.dom(f.document.body, 'mn', {className: 'x-menu'});
+  f.hide(menu);
+  f.model.FNodeContextMenu = f.native(menu);
+  f.dom(menu, 'mn;mniShowDataPreview', {click() {
+    f.hide(menu);
+    f.show(root);
+    if (manager.FPreviewPosition !== 2) f.show(window);
+    manager.FPreviewVisible = storedEnabled = true;
+    refresh(f.node);
+  }});
+  const select = f.diagram.SelectItems;
+  f.diagram.SelectItems = nodes => { select(nodes); refresh(nodes[0]); };
+  close();
+  return {...f, facadeReads: () => facadeReads};
+}
+
+test('SCNC-228–236, 238 reads preview tabs, grid and form, placement, persisted settings and Escape focus', async () => {
+  for (const facade of [true, false]) {
+    const f = previewFixture(facade);
+    const initial = await f.call('preview', 'inspect');
+    assert.equal(initial.output.visible, false);
+    assert.equal(initial.output.stored_enabled, false);
+    assert.equal(f.facadeReads() > 0, facade);
+    const opened = await f.call('preview', 'open', {node_id: 'own'});
+    assert.equal(opened.status, 'SUCCEEDED');
+    assert.equal(opened.output.column_count, 53);
+    assert.equal(opened.output.total_rows, 999999);
+    const tab = await f.call('preview', 'select_tab', {tab_title: 'Output 1'});
+    assert.equal(tab.output.tabs[1].active, true);
+    assert.equal(tab.output.total_rows, 999998);
+    for (const view_mode of ['form', 'table']) {
+      const result = await f.call('preview', 'set_view_mode', {view_mode});
+      assert.equal(result.status, 'SUCCEEDED');
+      assert.equal(result.output.selected_row_index, 6);
+      if (view_mode === 'form') assert.deepEqual(result.output.form_fields, [{name: 'Column', value: 'Value'}]);
+    }
+    const selected = await f.call('preview', 'select_canvas_target', {node_id: null});
+    assert.match(selected.output.status_message, /Выберите активный узел/);
+    const repeat = await f.call('preview', 'select_canvas_target', {node_id: 'own'});
+    assert.equal(repeat.output.active_node_id, 'own');
+    for (const [layout, position] of [['maximize', 1], ['restore', 0], ['dock_bottom', 2]]) {
+      const result = await f.call('preview', 'set_layout', {layout});
+      assert.equal(result.status, 'SUCCEEDED', layout);
+      assert.equal(result.output.stored_position, position);
+      assert.equal(result.output.window_controls.has_dock_right, false);
+    }
+    const outside = await f.call('preview', 'set_layout', {layout: 'escape', focus_inside: false});
+    assert.equal(outside.output.visible, true);
+    const inside = await f.call('preview', 'set_layout', {layout: 'escape', focus_inside: true});
+    assert.equal(inside.output.visible, false);
+    assert.equal(inside.output.stored_enabled, false);
+    await f.call('preview', 'open', {node_id: 'own'});
+    const maximized = await f.call('preview', 'set_layout', {layout: 'maximize'});
+    assert.equal(maximized.status, 'SUCCEEDED');
+    assert.equal(maximized.output.stored_position, 1);
+    assert.equal(maximized.output.stored_enabled, true);
+  }
+  const f = previewFixture(false);
+  f.node.FStatus = 0;
+  f.node.data.Status = 1;
+  const inactive = await f.call('preview', 'open', {node_id: 'own'});
+  assert.equal(inactive.status, 'SUCCEEDED');
+  assert.match(inactive.output.status_message, /Узел не активирован/);
+  const closed = await f.call('preview', 'set_layout', {layout: 'close_button'});
+  assert.equal(closed.output.visible, false);
+});
+
+test('SCNC-222 rechecks process ownership immediately before confirming the shared cancellation', async () => {
+  const f = processFixture();
+  const parent = f.group();
+  const original = f.menu.querySelector('[data-tid="mnContextMenu;mniCancelAllProcesses"]');
+  const open = original.click;
+  original.click = () => {
+    open();
+    f.process('1.2', {ModelNode: {}, CanCancelProcess: true, Status: 1}, parent);
+  };
+  const result = await f.call('processes', 'cancel_all', {confirm: 'yes', allowed_process_ids: ['1', '1.1']});
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.effect_possible, true);
+  assert.equal(result.cleanup_complete, false);
+  assert.equal(parent.data.Status, 1);
+});

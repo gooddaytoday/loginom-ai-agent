@@ -1,3 +1,105 @@
+import {
+  makeStudioBrowserCode, makeStudioReceipt, makeStudioVerifyCode, prepareStudioScenario,
+  STUDIO_ID_SCHEMA as id, studioObjectSchema as shape,
+} from './shared-browser.mjs';
+import {createTextRedactor} from '../redact.mjs';
+
+export const canvasBool = {type: 'boolean'};
+export const canvasText = {type: 'string', maxLength: 400};
+export const canvasEnum = (...values) => ({enum: values});
+export const canvasInt = (minimum, maximum) => ({type: 'integer', minimum, maximum});
+
+export function canvasRuntimeOp(area, modes, fields, driver, {
+  description, validate, writable = () => true, output = {}, helpers = [], timeout = 30_000,
+}) {
+  const key = 'canvas_runtime.' + area;
+  const uncertain = 'CANVAS_RUNTIME_' + area.toUpperCase() + '_UNCONFIRMED';
+  const scope = {document_id: id, workflow_id: id, mode: canvasEnum(...modes)};
+  const args = [
+    dispatchCanvas, requireCanvas, canvasContext, readCanvasGraph, readProgressTree,
+    makeStudioReceipt, createTextRedactor, redactCanvasDiagnostic, driver, key, uncertain, ...helpers,
+  ];
+  return {
+    tool: {
+      name: 'dock_canvas_runtime_' + area,
+      description: description + ' See references/studio/canvas-runtime-' + area + '.md. Package saving is separate.',
+      inputSchema: shape({operation_id: id, ...scope, ...fields}, ['operation_id', ...Object.keys(scope)]),
+      annotations: {readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false},
+    },
+    action: {
+      action_key: key, revision: '1', capability: key, timeout_ms: timeout,
+      output_schema: shape({...scope, package_saved: {const: false}, ...output}, [...Object.keys(scope), 'package_saved']),
+    },
+    enabled: ({userProfile}) => Boolean(userProfile),
+    connectionGuard: 'in-receipt',
+    uncertainCode: uncertain,
+    inspectInstruction: 'Inspect the original operation before repeating any Studio gesture.',
+    prepare(request, context) {
+      validate(request);
+      const canWrite = writable(request);
+      return prepareStudioScenario(request, context, {writable: canWrite, extraTask: {writable: canWrite}});
+    },
+    browserCode: task => makeStudioBrowserCode(runCanvas, task, ...args),
+    verifyCode: task => makeStudioVerifyCode(runCanvas, task, ...args),
+    validateReceipt({parameters}, result) {
+      if (result.status !== 'SUCCEEDED') return;
+      const required = ['document_id', 'workflow_id', 'mode'];
+      if (parameters.node_id !== undefined && result.output.node_id !== undefined) required.push('node_id');
+      if (parameters.process_id !== undefined && result.output.process_id !== undefined) required.push('process_id');
+      const nodesMatch = parameters.node_ids === undefined
+        || JSON.stringify(parameters.node_ids) === JSON.stringify(result.output.node_ids);
+      if (!nodesMatch || required.some(key => result.output[key] !== parameters[key]) || result.output.package_saved !== false) {
+        throw Error('Canvas receipt differs from the admitted request');
+      }
+    },
+  };
+}
+
+async function runCanvas(page, task, runtime, _poll, _evaluate, dispatch, ...args) {
+  const constants = args.map(value => typeof value === 'function' ? value.toString() : JSON.stringify(value));
+  return page.evaluate(`(${dispatch})((${runtime})(${JSON.stringify(task)}),${JSON.stringify(task)},${constants.join(',')})`);
+}
+
+async function dispatchCanvas(rt, task, requireCanvas, context, readGraph, readProgress,
+  receipt, redactor, redactDiagnostic, driver, key, uncertain, ...helpers) {
+  const {document_id, workflow_id, mode} = task.parameters;
+  let ui;
+  const reply = (status, data, code) => receipt(task, {
+    actionKey: key, status, code, output: {document_id, workflow_id, mode, package_saved: false, ...data},
+    effectPossible: ui?.effect() || status === 'AMBIGUOUS', cleanupComplete: status !== 'AMBIGUOUS',
+  });
+  const refuse = (reason, data) => {
+    rt.need(!ui.effect(), 'Unverified gesture before refusal');
+    return reply('NOT_APPLIED', {...data, reason}, reason);
+  };
+  try {
+    const initial = requireCanvas(rt, task.writable);
+    ui = context(rt, task, initial, task.writable);
+    const cached = initial.prep.canvasRuntimeReceipts ??= new Map();
+    const previous = cached.get(key);
+    const signature = JSON.stringify(task.parameters);
+    if (task.verifyOnly) {
+      if (previous?.id === task.operationId && previous.signature === signature && previous.diagram === initial.diagram
+        && previous.result) return previous.result;
+      return reply('AMBIGUOUS', {}, uncertain);
+    }
+    rt.need(previous?.id !== task.operationId, 'Operation was already dispatched');
+    const entry = {id: task.operationId, signature, diagram: initial.diagram};
+    cached.set(key, entry);
+    const redact = redactor().text;
+    const value = await driver(ui, task.parameters, {
+      deadline: task.deadline, refuse, readGraph: () => readGraph(rt, initial.diagram),
+      readProgress: () => readProgress(initial.main),
+      diagnostic: text => redactDiagnostic(text, redact).slice(0, 3000),
+    }, ...helpers);
+    entry.result = value.status === 'NOT_APPLIED' ? value : reply('SUCCEEDED', value);
+    return entry.result;
+  } catch {
+    return ui?.effect() || task.verifyOnly
+      ? reply('AMBIGUOUS', {}, uncertain) : reply('NOT_APPLIED', {reason: 'CANVAS_RUNTIME_REFUSED'}, 'CANVAS_RUNTIME_REFUSED');
+  }
+}
+
 export function requireCanvas(rt, writable) {
   const session = rt.requireSession({writable});
   const {model, prefix, app} = session;
@@ -65,4 +167,229 @@ export function wouldCollapseCycle(ids, edges) {
     outside.push(...(successors.get(node) ?? []));
   }
   return false;
+}
+
+export function canvasContext(rt, task, initial, writable) {
+  const {prep, card, diagram, graph, model, form, prefix} = initial;
+  const allowedWindows = new Set();
+  const console = initial.main.FConsolePanel;
+  if (console && console.Controller?.View === console) allowedWindows.add(console.el?.dom);
+  let effect = false;
+  const mutate = fn => {
+    rt.need(Date.now() < task.deadline, 'Canvas operation deadline elapsed');
+    effect = true;
+    return fn();
+  };
+  const bound = (nested = false) => {
+    const current = rt.requireSession({writable, allowNested: nested});
+    rt.need(current.card === card && current.prep === prep
+      && (nested || current.model === model && model.FDiagram === diagram), 'Canvas owner changed');
+    return current;
+  };
+  const tid = (suffix, root = document) => root ? rt.one(
+    rt.all(`[data-tid=${JSON.stringify(suffix)}],[data-tid$=${JSON.stringify(';' + suffix)}]`, root), suffix,
+  ) : null;
+  const cmp = (suffix, root) => rt.native(tid(suffix, root));
+  const usable = el => rt.visible(el) && !el.disabled && !rt.native(el)?.disabled
+    && !el.closest?.('.x-btn-disabled,.x-item-disabled,.x-menu-item-disabled,[aria-disabled="true"]');
+  const idle = ({modal, menu, wizard, allowFormLockMask = false} = {}) => {
+    bound(Boolean(wizard));
+    const overlay = rt.classifyOverlays({prep, expectedModal: modal, ownedWizard: wizard});
+    rt.need(overlay.foreignDialogs.every(el => el === wizard || allowedWindows.has(el)) && overlay.menus.every(el => Array.isArray(menu) ? menu.includes(el) : el === menu),
+      'An unrelated Studio surface blocks the gesture');
+    return overlay.blockingMasks.every(mask => allowFormLockMask && modal && mask === form
+      && mask.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)'));
+  };
+  const poll = async (read, deadline = task.deadline) => {
+    while (Date.now() < Math.min(deadline, task.deadline)) {
+      const value = await read();
+      if (value !== null && value !== undefined && value !== false) return value;
+      await new Promise(resolve => setTimeout(resolve, 55));
+    }
+    throw Error('Canvas operation deadline elapsed');
+  };
+  const click = (el, options) => {
+    rt.need(idle(options) && usable(el) && typeof el.click === 'function', 'Studio control unavailable');
+    mutate(() => el.click());
+  };
+  const setField = (field, value, options) => {
+    rt.need(idle(options) && usable(field?.el?.dom) && typeof field.setValue === 'function',
+      'Studio field unavailable');
+    if (field.getValue() !== value) mutate(() => field.setValue(value));
+  };
+  const node = id => {
+    const result = rt.one(diagram.FNodes.FCollection.filter(entry => entry.FGuid === id), 'canvas node');
+    rt.need(result?.data, 'Canvas node unavailable');
+    return result;
+  };
+  const select = entry => {
+    rt.need(idle(), 'Canvas blocked');
+    if (entry && diagram.GetSelectedNodes().length === 1 && diagram.GetSelectedNodes()[0] === entry
+      && graph.getSelectionCells().length === 1) return;
+    if (entry || graph.getSelectionCells().length) mutate(() => diagram.SelectItems(entry ? [entry] : [], []));
+  };
+  const selectionCheckpoint = () => {
+    const cells = graph.getSelectionCells();
+    const {scrollLeft: left, scrollTop: top} = graph.container;
+    const {view} = graph;
+    const scale = view?.scale, x = view?.translate?.x, y = view?.translate?.y;
+    const moved = () => view?.scale !== scale || view?.translate?.x !== x || view?.translate?.y !== y;
+    return async () => {
+      rt.need(idle(), 'Canvas blocked during restoration');
+      mutate(() => {
+        graph.setSelectionCells(cells);
+        if (moved()) view.scaleAndTranslate(scale, x, y);
+        graph.container.scrollLeft = left;
+        graph.container.scrollTop = top;
+      });
+      await poll(() => {
+        const selected = graph.getSelectionCells();
+        return idle() && !moved() && selected.length === cells.length && cells.every(cell => selected.includes(cell))
+          && graph.container.scrollLeft === left && graph.container.scrollTop === top;
+      });
+      effect = false;
+    };
+  };
+  const menuFor = async (el, cmpFor, options, point = rt.hitPoint(el)) => {
+    rt.need(idle(options) && point, 'Context-menu target unavailable');
+    await poll(() => {
+      const menu = cmpFor();
+      return idle(options) && (!menu?.lastHide || Date.now() - menu.lastHide >= (menu.menuClickBuffer ?? 250));
+    });
+    const hit = document.elementFromPoint(point.x, point.y);
+    rt.need(el.contains(hit), 'Context-menu target obscured');
+    mutate(() => hit.dispatchEvent(new MouseEvent('contextmenu', {
+      bubbles: true, cancelable: true, button: 2, clientX: point.x, clientY: point.y,
+    })));
+    return poll(() => {
+      bound(Boolean(options?.wizard));
+      const menu = cmpFor()?.el?.dom;
+      return rt.visible(menu) && rt.native(menu) === cmpFor() && idle({...options, menu}) ? menu : null;
+    });
+  };
+  const closeMenu = async (menu, options) => {
+    if (!rt.visible(menu)) return;
+    const native = rt.native(menu);
+    rt.need(idle({...options, menu}) && typeof native?.hide === 'function', 'Cannot hide the owned menu');
+    mutate(() => native.hide());
+    await poll(() => !rt.visible(menu));
+  };
+  const nodeMenu = async (entry, port) => {
+    rt.need(idle(), 'Canvas blocked');
+    // NodesControls can cover a selected node's body.
+    if (!port && graph.getSelectionCells().length) select(null);
+    const target = port ?? entry;
+    let drawing = graph.view.getState(target.FCell)?.shape?.node;
+    if (!rt.hitPoint(drawing) && typeof diagram.ScrollObjToVisible === 'function') {
+      mutate(() => diagram.ScrollObjToVisible(entry));
+      drawing = graph.view.getState(target.FCell)?.shape?.node;
+    }
+    const body = !port && drawing?.querySelector?.('rect[width="56"]');
+    const hit = body && rt.hitPoint(body) ? body : drawing;
+    const point = rt.hitPoint(hit);
+    const bounds = graph.container.getBoundingClientRect();
+    rt.need(point && graph.getCellAt(point.x - bounds.x + (graph.container.scrollLeft ?? 0),
+      point.y - bounds.y + (graph.container.scrollTop ?? 0)) === target.FCell, 'Canvas hit has the wrong cell');
+    const popup = await menuFor(hit, () => port ? model.FPortContextMenu : model.FNodeContextMenu, undefined, point);
+    rt.need(port ? model.FCurrentPortMenu === port : diagram.GetSelectedNodes().includes(entry),
+      'Canvas menu has the wrong owner');
+    return popup;
+  };
+  const rowMenu = async (grid, record, options) => {
+    const view = grid.getView();
+    if (record && !view.getNode(record)) mutate(() => grid.ensureVisible(record, {select: false, focus: false}));
+    const target = await poll(() => {
+      if (!idle(options) || grid.getStore().updating > 0 || record?.isExpandingOrCollapsing) return null;
+      if (!record) return view.el?.dom;
+      const row = view.getNode(record);
+      return row && view.getRecord(row) === record ? row.querySelector('td') ?? row : null;
+    });
+    if (record) {
+      const point = rt.hitPoint(target);
+      rt.need(point, 'Grid row is obscured');
+      // View selection is handled by the cell's mousedown listener.
+      const hit = document.elementFromPoint(point.x, point.y);
+      mutate(() => hit.dispatchEvent(new MouseEvent('mousedown', {
+        bubbles: true, cancelable: true, button: 0, clientX: point.x, clientY: point.y,
+      })));
+      click(target, options);
+      await poll(() => grid.getSelection()[0] === record);
+    }
+    return menuFor(target, () => cmp('mnContextMenu'), options);
+  };
+  const message = (match, content = 'msgbox;cnt;cnt') => {
+    const element = tid(content);
+    const modal = element?.closest('.x-message-box,.bg-dialog,[role="dialog"],[role="alertdialog"]');
+    return modal && match.test(rt.text(element)) ? modal : null;
+  };
+  const confirm = async (match, choice, options) => {
+    const modal = await poll(() => {
+      const dialog = message(match);
+      return dialog && idle({...options, modal: dialog}) ? dialog : null;
+    });
+    click(tid('msgbox;tlb;' + choice, modal), {...options, modal});
+    await poll(() => !rt.visible(modal));
+  };
+  const openWizard = async (entry, pageName) => {
+    rt.need(!entry.FRunning && idle(), 'Node wizard is unavailable');
+    select(entry);
+    const setup = await poll(() => idle() && diagram.GetSelectedNodes().length === 1
+      && diagram.GetSelectedNodes()[0] === entry && usable(tid('ModelForm;btnSetup', form))
+      ? tid('ModelForm;btnSetup', form) : null);
+    click(setup);
+    return poll(() => {
+      const active = bound(true);
+      const wizard = active.model?.FView?.el?.dom;
+      if (!wizard || wizard === form || !rt.visible(wizard)
+        || wizard.getAttribute('data-tid') !== prefix + ';WizrdMCF') return null;
+      rt.need(active.active instanceof active.app.WizardTreeNode && active.active.ParentNode?.FModelNode
+        && (active.model.FModelNode === entry.data || bg.ObjectEqualsCached?.(active.model.FModelNode, entry.data) === true),
+      'Wrong node wizard');
+      const pages = active.model.FWizardItems?.FItems?.map(item => item.FWizard) ?? [];
+      const page = rt.one(pages.filter(item => pageName(item?.constructor?.name)), 'wizard page');
+      return page && idle({wizard}) ? {wizard, controller: active.model, page} : null;
+    });
+  };
+  const wizardClosed = wizard => !rt.visible(wizard) && bound(true).model === model && idle();
+  const closeWizard = async wizard => {
+    click(tid('btnClose', wizard), {wizard});
+    const result = await poll(() => wizardClosed(wizard) ? 'closed'
+      : message(/Вы действительно хотите закрыть мастер настройки\?/u) ? 'confirm' : null);
+    if (result === 'confirm') await confirm(/Вы действительно хотите закрыть мастер настройки\?/u, 'yes', {wizard});
+    await poll(() => wizardClosed(wizard));
+  };
+  return {
+    ...initial, ...rt, tid, cmp, bound, idle, usable, mutate, poll, click, setField, node, select,
+    nodeMenu, rowMenu, selectionCheckpoint, closeMenu, message, confirm, openWizard, closeWizard, wizardClosed,
+    allowWindow: window => allowedWindows.add(window),
+    effect: () => effect, restored: () => { effect = false; },
+  };
+}
+
+export function readProgressTree(main) {
+  const panel = main.FConsolePanel;
+  const controller = panel?.Controller;
+  const progress = controller?.FProgressForm;
+  const store = progress?.FTreeStore;
+  const grid = progress?.Items?.trpProgress;
+  const root = store?.getRoot?.();
+  if (!root || controller.View !== panel || grid?.getStore?.() !== store || store.isLoading?.()
+    || store.updating > 0 || root.data?.loading || !Array.isArray(root.childNodes)) return null;
+  const groups = [...root.childNodes];
+  const rows = [...groups];
+  const seen = new Set();
+  for (const row of rows) {
+    if (rows.length > 2000 || seen.has(row) || !Array.isArray(row.childNodes) || row.data?.loading
+      || row.isExpandingOrCollapsing) return null;
+    seen.add(row);
+    rows.push(...row.childNodes);
+  }
+  return {panel, controller, progress, store, grid, root, groups, rows};
+}
+
+export function redactCanvasDiagnostic(raw, redact) {
+  return redact(String(raw ?? '').replace(/\bBearer\s+[^\s"'&,;)}\]]+/gi, '[redacted]'))
+    .replace(/(?<![\w-])(password|passwd|pwd|secret|token|api[_-]?key|authorization)(["']?[ \t]*[:=])[ \t]*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'&,;)}\]]+)/gi, '$1$2 [redacted]')
+    .replace(/(["'])(?:file:\/\/|\/(?!\/)|[a-z]:[\\/]|\\\\)(?:(?!\1)[^\r\n])+\1/gi, '$1[redacted-path]$1')
+    .replace(/(?<![\w./\\%-])(?:file:\/\/(?:\/[a-z]:)?|\/(?!\/)|[a-z]:[\\/]|\\\\)(?!\s)[^\r\n"'<>|\],;]+/gi, '[redacted-path]');
 }

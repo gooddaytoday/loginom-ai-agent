@@ -1,222 +1,295 @@
-import {
-  makeStudioBrowserCode, makeStudioReceipt, makeStudioVerifyCode, prepareStudioScenario,
-  STUDIO_ID_SCHEMA as id, studioObjectSchema as shape,
-} from './shared-browser.mjs';
-import {readCanvasGraph, requireCanvas, wouldCollapseCycle} from './canvas-runtime-browser.mjs';
+import {STUDIO_ID_SCHEMA as id} from './shared-browser.mjs';
+import {canvasBool as bool, canvasText as text, canvasEnum as choice, canvasRuntimeOp,
+  wouldCollapseCycle} from './canvas-runtime-browser.mjs';
 
-const key = 'canvas_runtime.submodel';
-const mode = {enum: ['inspect_command', 'safe_collapse']};
-const scope = {document_id: id, workflow_id: id, mode};
+const modes = ['inspect_command', 'safe_collapse', 'inspect_ports', 'reorder_port', 'delete_port', 'insert_port'];
 const ids = {type: 'array', uniqueItems: true, maxItems: 200, items: id};
-const endpoint = shape({node: id, port: id, kind: {type: 'integer'}});
-const path = shape({direction: {enum: ['input', 'output']}, outside: endpoint, kind: {type: 'integer'}});
-const uncertainCode = 'CANVAS_RUNTIME_SUBMODEL_UNCONFIRMED';
-const functions = [runCommand, requireCanvas, readCanvasGraph, wouldCollapseCycle, makeStudioReceipt, key, uncertainCode];
+const rows = {type: 'array', items: {type: 'object'}};
 
-export const canvasRuntimeSubmodelOp = {
-  tool: {
-    name: 'dock_canvas_runtime_submodel',
-    description: 'Inspect the compose/expand command or collapse selected nodes with cycle protection in a prepared Studio 7.4.2 scenario. See references/studio/canvas-runtime-submodel.md. The package is never saved.',
-    inputSchema: shape({operation_id: id, ...scope, node_ids: ids}),
-    annotations: {readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false},
-  },
-  action: {
-    action_key: key, revision: '1', capability: key, timeout_ms: 30_000,
-    output_schema: {
-      oneOf: [
-        shape({...scope, node_ids: ids, enabled: {type: 'boolean'}, tooltip: {type: 'string'},
-          expected_action: {enum: ['collapse', 'expand', 'disabled']},
-          would_cycle: {type: 'boolean'}, package_saved: {const: false}}),
-        shape({...scope, node_ids: ids, submodel_id: id, boundary_paths: {type: 'array', items: path},
-          package_saved: {const: false}}),
-      ],
-    },
-  },
-  enabled: ({userProfile}) => Boolean(userProfile),
-  connectionGuard: 'in-receipt',
-  uncertainCode,
-  inspectInstruction: 'Inspect the original operation and its diagram before repeating the collapse gesture.',
-  prepare(request, context) {
-    if (request.mode === 'safe_collapse' && !request.node_ids.length) throw Error('Select at least one node');
-    return prepareStudioScenario(request, context, {writable: request.mode === 'safe_collapse'});
-  },
-  browserCode: task => makeStudioBrowserCode(runSubmodel, task, ...functions),
-  verifyCode: task => makeStudioVerifyCode(runSubmodel, task, ...functions),
-  validateReceipt({parameters}, outcome) {
-    if (outcome.status !== 'SUCCEEDED') return;
-    const o = outcome.output;
-    if (o.document_id !== parameters.document_id || o.workflow_id !== parameters.workflow_id
-      || o.mode !== parameters.mode || JSON.stringify(o.node_ids) !== JSON.stringify(parameters.node_ids)
-      || (parameters.mode === 'safe_collapse'
-        ? !o.submodel_id || o.node_ids.includes(o.submodel_id) || !outcome.effect_possible
-        : o.expected_action === undefined || outcome.effect_possible)) {
-      throw Error('The submodel receipt differs from the requested command');
-    }
-  },
+const fieldsByMode = {
+  inspect_command: ['node_ids'], safe_collapse: ['node_ids'], inspect_ports: ['node_id'],
+  reorder_port: ['node_id', 'action', 'port_direction', 'port_name', 'direction'],
+  delete_port: ['node_id', 'action', 'port_direction', 'port_name'],
+  insert_port: ['node_id', 'action', 'port_direction', 'port_kind', 'before_port_name', 'name', 'display_name', 'optional'],
 };
 
-async function runSubmodel(page, task, runtime, _poll, _evaluate, command, canvas, snapshot, cycle, receipt, key, uncertain) {
-  return page.evaluate(
-    `(${command})((${runtime})(${JSON.stringify(task)}),${JSON.stringify(task)},${canvas},${snapshot},${cycle},${receipt},${JSON.stringify(key)},${JSON.stringify(uncertain)})`,
-  );
+export const canvasRuntimeSubmodelOp = canvasRuntimeOp('submodel', modes, {
+  node_ids: ids, node_id: id, port_direction: choice('input', 'output'), port_name: text, before_port_name: text,
+  port_kind: choice('table', 'variables', 'tree'), name: {type: 'string', pattern: '^(?:[A-Za-z_][A-Za-z0-9_]{0,127})?$'},
+  display_name: text, optional: bool, direction: choice('up', 'down'), action: choice('apply', 'cancel'),
+}, submodel, {
+  description: 'Inspect the compose/expand command and its boundary links, collapse selected nodes with cycle protection, and read or edit submodel ports.',
+  writable: p => !['inspect_command', 'inspect_ports'].includes(p.mode),
+  validate(p) {
+    const fields = fieldsByMode[p.mode];
+    const required = p.mode === 'insert_port' ? fields.slice(0, 4) : fields;
+    if (!fields || required.some(key => p[key] === undefined)
+      || (p.mode === 'safe_collapse' && !p.node_ids.length)
+      || Object.keys(p).some(key => !['operation_id', 'document_id', 'workflow_id', 'mode', ...fields].includes(key))) {
+      throw Error('Supply only the submodel parameters required by the mode');
+    }
+  },
+  output: {
+    node_ids: ids, node_id: id, submodel_id: id, enabled: bool, tooltip: text,
+    expected_action: choice('collapse', 'expand', 'disabled'), would_cycle: bool, boundary_paths: rows,
+    graph_links: rows, applied: bool, input: rows, output: rows,
+  },
+  helpers: [runPorts, wouldCollapseCycle],
+});
+
+async function submodel(ui, p, api, ports, cycle) {
+  if (!['inspect_command', 'safe_collapse'].includes(p.mode)) return ports(ui, p, api);
+  const {diagram, graph, model, form, main, app, workflow} = ui;
+  const writable = p.mode === 'safe_collapse';
+  const generic = node => node.FIconCls === 'bg-vendor-icon-modelgeneric';
+  const ready = () => ui.idle() && !graph.isMouseDown && !graph.cellEditor?.editingCell
+    && !model.FCreateDraggedNodeStarted && !model.FDraggingOverGraph && !(model.FSynchronizeCount > 0)
+    && !(graph.model?.updateLevel > 0);
+  await ui.poll(ready);
+  const before = api.readGraph();
+  const nodes = p.node_ids.map(id => before.byId.get(id));
+  if (nodes.some(node => !node)) return api.refuse('CANVAS_RUNTIME_NODE_UNAVAILABLE');
+
+  const would_cycle = cycle(p.node_ids, before.edges);
+  if (writable && would_cycle) return api.refuse('SUBMODEL_COLLAPSE_CYCLE_BLOCKED');
+  if (writable && (nodes.length === 1 && generic(nodes[0])
+    || nodes.some(node => node.FLocked || node.FRunning || node === diagram.GenericInputNode
+      || node === diagram.GenericOutputNode || node.FIconCls === 'bg-vendor-icon-modelvariables'
+      || globalThis.mx?.Graph?.IsSideNode?.(node)))) return api.refuse('SUBMODEL_COLLAPSE_SELECTION_REFUSED');
+  const restore = ui.selectionCheckpoint();
+  const button = model.Items?.btnComposeExpandGenericModel;
+  const control = () => {
+    const el = ui.inside(form, ui.prefix + ';ModelForm;btnComposeExpandGenericModel');
+    ui.need(el && button?.el?.dom === el && ui.native(el) === button, 'The compose command is unavailable');
+    return el;
+  };
+  const exactSelection = () => {
+    const selected = diagram.GetSelectedNodes();
+    return selected.length === nodes.length && nodes.every(node => selected.includes(node))
+      && graph.getSelectionCells().length === nodes.length;
+  };
+  control();
+  if (!exactSelection()) ui.mutate(() => diagram.SelectItems(nodes, []));
+  const el = await ui.poll(() => ready() && exactSelection() && control());
+  ui.need(before.stamp === api.readGraph().stamp, 'The diagram changed');
+  const enabled = ui.usable(el);
+  const tooltip = api.diagnostic(button.getTooltip?.() ?? button.tooltip).slice(0, 400);
+  const moved = new Set(p.node_ids);
+  if (!writable || !enabled) {
+    if (ui.effect()) await restore();
+    if (writable) return api.refuse('SUBMODEL_COLLAPSE_COMMAND_DISABLED');
+    return {node_ids: p.node_ids, enabled, tooltip, would_cycle,
+      graph_links: before.edges.filter(edge => moved.has(edge.from.node) || moved.has(edge.to.node)),
+      expected_action: !enabled ? 'disabled' : nodes.length === 1 && generic(nodes[0]) ? 'expand' : 'collapse'};
+  }
+
+  ui.need(ui.hitPoint(el), 'The compose command is obstructed');
+  ui.click(el);
+  const boundary = (edges, inside) => edges
+    .filter(edge => inside.has(edge.from.node) !== inside.has(edge.to.node))
+    .map(edge => inside.has(edge.from.node)
+      ? {direction: 'output', outside: edge.to, kind: edge.from.kind}
+      : {direction: 'input', outside: edge.from, kind: edge.to.kind});
+  const sorted = rows => rows.map(row => JSON.stringify(row)).sort().join('\n');
+  const outsideEdges = (edges, inside) => edges.filter(edge => !inside.has(edge.from.node) && !inside.has(edge.to.node));
+  const boundary_paths = boundary(before.edges, moved);
+  return ui.poll(async () => {
+    if (!ready()) return null;
+    const after = api.readGraph();
+    const additions = [...after.byId.values()].filter(node => !before.byId.has(node.FGuid));
+    if (additions.length !== 1 || !generic(additions[0])) return null;
+    const [submodel] = additions, submodel_id = submodel.FGuid;
+    const expected = [...before.byId.keys()].filter(id => !moved.has(id));
+    if (after.byId.size !== expected.length + 1 || !expected.every(id => after.byId.has(id))) return null;
+    const composed = new Set([submodel_id]);
+    const occupied = after.edges.flatMap(edge => edge.from.node === submodel_id ? ['1:' + edge.from.port]
+      : edge.to.node === submodel_id ? ['0:' + edge.to.port] : []);
+    const declared = submodel.FPorts?.flatMap(group => group.FCollection)
+      .filter(port => port.FGuid && port.FSubType !== 10);
+    if (!declared || declared.length !== new Set(occupied).size
+      || declared.some(port => !occupied.includes(port.FType + ':' + port.FGuid))) return null;
+    if (sorted(boundary(after.edges, composed)) !== sorted(boundary_paths)
+      || sorted(outsideEdges(after.edges, composed)) !== sorted(outsideEdges(before.edges, moved))) return null;
+    const tree = main.FMapTree.FindInNodesLocator(submodel.data, app.ModelGenericNodeTreeNode);
+    const inner = tree?.UnitTreeNode?.WorkflowNode;
+    if (!(tree instanceof app.ModelGenericNodeTreeNode) || tree.ParentNode !== workflow
+      || tree.FModelNode !== submodel.data || tree.FGuid !== submodel_id
+      || !(inner instanceof app.WorkFlowTreeNode) || inner.ParentNode?.ParentNode !== tree) return null;
+    const collection = await inner.FWorkFlow?.Nodes;
+    if (await collection?.Count !== moved.size) return null;
+    const innerIds = await Promise.all(p.node_ids.map(async (_, i) => (await collection.Items(i)).Guid));
+    if (new Set(innerIds).size !== moved.size || !innerIds.every(id => moved.has(id))
+      || !ready() || api.readGraph().stamp !== after.stamp) return null;
+    return {submodel_id, node_ids: p.node_ids, boundary_paths};
+  });
 }
 
-async function runCommand(rt, task, canvas, snapshot, cycle, receipt, key, uncertain) {
-  const {document_id, workflow_id, mode, node_ids} = task.parameters;
-  const writable = mode === 'safe_collapse';
-  const base = {document_id, workflow_id, mode, node_ids, package_saved: false};
-  let effect = false;
-  const outcome = (status, output, code) => receipt(task, {
-    actionKey: key, status, output: {...base, ...output}, effectPossible: effect,
-    cleanupComplete: status !== 'AMBIGUOUS', code,
-  });
-  const refuse = reason => outcome('NOT_APPLIED', {reason}, reason);
-  const generic = node => node.FIconCls === 'bg-vendor-icon-modelgeneric';
-  let attempt;
-  try {
-    const current = canvas(rt, writable);
-    const {diagram, graph, form, model, prep, prefix, main, app, workflow} = current;
-    const sameCanvas = () => {
-      const active = canvas(rt, writable);
-      rt.need(active.diagram === diagram && active.graph === graph && active.form === form, 'The diagram changed');
-    };
-    const pending = () => graph.isMouseDown || graph.cellEditor?.editingCell
-      || model.FCreateDraggedNodeStarted || model.FDraggingOverGraph || model.FSynchronizeCount > 0
-      || graph.model?.updateLevel > 0;
-    const ready = () => {
-      sameCanvas();
-      const overlay = rt.classifyOverlays({prep});
-      rt.need(!overlay.dialogs.length && !overlay.menus.length, 'A Studio window blocks the diagram');
-      return !pending() && !overlay.blockingMasks.length;
-    };
-    const poll = async read => {
-      while (Date.now() < task.deadline) {
-        const value = await read();
-        if (value) return value;
-        await new Promise(resolve => setTimeout(resolve, 60));
-      }
-      throw Error('The diagram did not settle');
-    };
-    const receipts = prep.canvasRuntimeSubmodelReceipts ??= new Map();
-    const previous = receipts.get(task.operationId);
-    if (task.verifyOnly) {
-      effect = previous?.effect ?? true;
-      if (previous?.result && previous.stamp === snapshot(rt, diagram).stamp
-        && previous.diagram === diagram && previous.signature === JSON.stringify(task.parameters)) {
-        return previous.result;
-      }
-      return outcome('AMBIGUOUS', {}, uncertain);
+async function runPorts(ui, p, api) {
+  const entry = ui.node(p.node_id);
+  const scope = {node_id: p.node_id};
+  const restore = ui.selectionCheckpoint();
+  const open = () => ui.openWizard(entry, name => name === 'GenericModelComponentWizard');
+  const read = ({page, wizard}) => {
+    const grid = ui.cmp('GenericModelComponentWizard;grdModelPorts', wizard);
+    const store = grid?.getStore();
+    if (!store || store.isLoading?.() || store.updating > 0) return null;
+    ui.need(!page.FSocketStore || store === page.FSocketStore, 'Wrong port store');
+    const data = store.getData();
+    const records = data.items;
+    const source = data.getSource?.();
+    ui.need(Array.isArray(records) && records.length === store.getCount() && records.length <= 402
+      && (!source || source.items.length === records.length && records.every(record => source.items.includes(record))),
+    'Incomplete port store');
+    const fake = record => bg.ext.fakegrouping.IsFakeRecord(record);
+    const groups = {input: [], output: []};
+    for (const record of records) {
+      if (fake(record)) continue;
+      const d = record.data;
+      const direction = ['input', 'output'][d.SocketType];
+      const port_kind = {'Таблица': 'table', 'Переменные': 'variables', 'Дерево данных': 'tree'}[d.Caption];
+      ui.need(direction && port_kind && typeof d.IsDerived === 'boolean' && typeof d.Name === 'string'
+        && typeof d.DisplayName === 'string' && typeof d.Optional === 'boolean', 'Invalid port row');
+      groups[direction].push({record, value: {
+        name: d.Name, display_name: d.DisplayName, port_kind, optional: d.Optional, inherited: d.IsDerived,
+        optional_editable: !d.IsDerived && direction === 'input' && port_kind === 'table',
+        index: groups[direction].length,
+      }});
     }
-    rt.need(!previous, 'The original command already exists');
-    await poll(ready);
-    const before = snapshot(rt, diagram);
-    const nodes = node_ids.map(id => before.byId.get(id));
-    if (nodes.some(node => !node)) return refuse('CANVAS_RUNTIME_NODE_UNAVAILABLE');
-
-    const would_cycle = cycle(node_ids, before.edges);
-    if (writable && would_cycle) return refuse('SUBMODEL_COLLAPSE_CYCLE_BLOCKED');
-    if (writable && (!nodes.length || nodes.length === 1 && generic(nodes[0])
-      || nodes.some(node => node.FLocked || node.FRunning || node === diagram.GenericInputNode
-        || node === diagram.GenericOutputNode || node.FIconCls === 'bg-vendor-icon-modelvariables'
-        || globalThis.mx?.Graph?.IsSideNode?.(node)))) {
-      return refuse('SUBMODEL_COLLAPSE_SELECTION_REFUSED');
-    }
-    attempt = {diagram, signature: JSON.stringify(task.parameters), effect};
-    receipts.set(task.operationId, attempt);
-    const selectedCells = graph.getSelectionCells();
-    const toolbarTid = prefix + ';ModelForm;btnComposeExpandGenericModel';
-    const button = model.Items?.btnComposeExpandGenericModel;
-    const control = () => {
-      const el = rt.inside(form, toolbarTid);
-      rt.need(el && button?.el?.dom === el && rt.native(el) === button, 'The compose command is unavailable');
-      return el;
-    };
-    const unchanged = () => rt.need(before.stamp === snapshot(rt, diagram).stamp, 'The diagram changed');
-    const exactSelection = () => {
-      const selected = diagram.GetSelectedNodes();
-      return selected.length === nodes.length && nodes.every(node => selected.includes(node))
-        && graph.getSelectionCells().length === nodes.length;
-    };
-    const markEffect = () => { effect = attempt.effect = true; };
-    control();
-    if (!exactSelection()) {
-      markEffect();
-      diagram.SelectItems(nodes, []);
-    }
-    const el = await poll(() => {
-      if (!ready() || !exactSelection()) return null;
-      unchanged();
-      return control();
-    });
-    const enabled = button.disabled === false && !el.disabled
-      && !el.closest('.x-btn-disabled,[aria-disabled="true"]');
-    const tooltip = String(button.getTooltip?.() ?? button.tooltip ?? '').slice(0, 400);
-
-    const restoreSelection = async () => {
-      if (!effect) return;
-      graph.setSelectionCells(selectedCells);
-      await poll(() => {
-        if (!ready()) return false;
-        unchanged();
-        const restored = graph.getSelectionCells();
-        return restored.length === selectedCells.length && selectedCells.every(cell => restored.includes(cell));
-      });
-      effect = attempt.effect = false;
-    };
-
-    let result;
-    if (!writable || !enabled) {
-      await restoreSelection();
-      if (writable) return refuse('SUBMODEL_COLLAPSE_COMMAND_DISABLED');
-      result = outcome('SUCCEEDED', {
-        enabled, tooltip, would_cycle,
-        expected_action: !enabled ? 'disabled' : nodes.length === 1 && generic(nodes[0]) ? 'expand' : 'collapse',
-      });
-    } else {
-      rt.need(ready() && exactSelection() && rt.hitPoint(control()), 'The compose command is obstructed');
-      unchanged();
-      markEffect();
-      el.click();
-
-      const moved = new Set(node_ids);
-      const boundary = (edges, inside) => edges
-        .filter(edge => inside.has(edge.from.node) !== inside.has(edge.to.node))
-        .map(edge => inside.has(edge.from.node)
-          ? {direction: 'output', outside: edge.to, kind: edge.from.kind}
-          : {direction: 'input', outside: edge.from, kind: edge.to.kind});
-      const sorted = rows => rows.map(row => JSON.stringify(row)).sort().join('\n');
-      const outsideEdges = (edges, inside) => edges.filter(edge => !inside.has(edge.from.node) && !inside.has(edge.to.node));
-      const boundary_paths = boundary(before.edges, moved);
-      const proof = await poll(async () => {
-        if (!ready()) return null;
-        const after = snapshot(rt, diagram);
-        const additions = [...after.byId.values()].filter(node => !before.byId.has(node.FGuid));
-        if (additions.length !== 1 || !generic(additions[0])) return null;
-        const submodel_id = additions[0].FGuid;
-        const expected = [...before.byId.keys()].filter(id => !moved.has(id));
-        if (after.byId.size !== expected.length + 1 || !expected.every(id => after.byId.has(id))) return null;
-        const composed = new Set([submodel_id]);
-        if (sorted(boundary(after.edges, composed)) !== sorted(boundary_paths)
-          || sorted(outsideEdges(after.edges, composed)) !== sorted(outsideEdges(before.edges, moved))) return null;
-        const submodel = additions[0];
-        const tree = main.FMapTree.FindInNodesLocator(submodel.data, app.ModelGenericNodeTreeNode);
-        const inner = tree?.UnitTreeNode?.WorkflowNode;
-        if (!(tree instanceof app.ModelGenericNodeTreeNode) || tree.ParentNode !== workflow
-          || tree.FModelNode !== submodel.data || tree.FGuid !== submodel_id
-          || !(inner instanceof app.WorkFlowTreeNode) || inner.ParentNode?.ParentNode !== tree) return null;
-        const collection = await inner.FWorkFlow?.Nodes;
-        if (await collection?.Count !== moved.size) return null;
-        const innerIds = await Promise.all(node_ids.map(async (_, i) => (await collection.Items(i)).Guid));
-        if (new Set(innerIds).size !== moved.size || !innerIds.every(id => moved.has(id))
-          || !ready() || snapshot(rt, diagram).stamp !== after.stamp) return null;
-        return {submodel_id, boundary_paths};
-      });
-      result = outcome('SUCCEEDED', proof);
-    }
-    attempt.result = result;
-    attempt.stamp = snapshot(rt, diagram).stamp;
-    return result;
-  } catch {
-    return effect || task.verifyOnly ? outcome('AMBIGUOUS', {}, uncertain) : refuse('CANVAS_RUNTIME_SUBMODEL_REFUSED');
+    return {grid, records: [...records], groups, fake};
+  };
+  const values = ({groups}) => Object.fromEntries(Object.entries(groups)
+    .map(([direction, rows]) => [direction, rows.map(row => row.value)]));
+  const links = () => api.readGraph().edges.filter(edge => edge.from.node === p.node_id || edge.to.node === p.node_id);
+  const beforeLinks = links();
+  const opened = await open();
+  const {wizard} = opened;
+  const options = {wizard};
+  const state = await ui.poll(() => ui.idle(options) && read(opened));
+  const before = values(state);
+  const refuse = async reason => {
+    await ui.closeWizard(wizard);
+    await restore();
+    return api.refuse(reason);
+  };
+  if (p.mode === 'inspect_ports') {
+    await ui.closeWizard(wizard);
+    await restore();
+    return {...scope, ...before, boundary_paths: beforeLinks};
   }
+
+  const rows = state.groups[p.port_direction];
+  const find = name => ui.one(rows.filter(row => row.value.name === name), 'port name within its group');
+  const insert = p.mode === 'insert_port';
+  const port = insert ? p.before_port_name === undefined ? rows.at(-1) : find(p.before_port_name) : find(p.port_name);
+  if (!insert && (!port || port.value.inherited)) return refuse('SUBMODEL_PORT_PROTECTED');
+  const fake = insert && !port && p.before_port_name === undefined
+    ? ui.one(state.records.filter(record => state.fake(record)
+      && record.data.SocketType === (p.port_direction === 'input' ? 0 : 1)), 'empty port group') : null;
+  if (!port && !fake) return refuse('SUBMODEL_PORT_UNAVAILABLE');
+  if (insert && p.optional !== undefined && !(p.port_direction === 'input' && p.port_kind === 'table')) {
+    return refuse('SUBMODEL_OPTIONAL_PORT_UNEDITABLE');
+  }
+  const index = port?.value.index ?? 0;
+  let to = index, insertedIndex;
+  if (p.mode === 'reorder_port') {
+    to += p.direction === 'up' ? -1 : 1;
+    if (!rows[to] || rows[to].value.inherited) return refuse('SUBMODEL_PORT_POSITION_UNAVAILABLE');
+  }
+  let removed = [];
+  if (p.mode === 'delete_port') {
+    const directions = p.port_direction === 'input' ? 0 : 1;
+    const subtype = {table: 1, variables: 3}[port.value.port_kind];
+    const nativePorts = (entry.FPorts ?? []).flatMap(group => group.FCollection)
+      .filter(socket => socket.FType === directions && socket.FGuid && socket.FSubType !== 9 && socket.FSubType !== 10
+        && (subtype === undefined ? ![1, 3].includes(socket.FSubType) : socket.FSubType === subtype));
+    const sameKindIndex = rows.slice(0, index).filter(row => row.value.port_kind === port.value.port_kind).length;
+    const socket = nativePorts.find(candidate => candidate.FPortIndex === sameKindIndex) ?? nativePorts[sameKindIndex];
+    ui.need(socket && nativePorts.length === rows.filter(row => row.value.port_kind === port.value.port_kind).length,
+      'Cannot prove which graph socket belongs to the row');
+    removed = beforeLinks.filter(edge => (directions === 0 ? edge.to : edge.from).port === socket.FGuid);
+  }
+
+  const menu = await ui.rowMenu(state.grid, port?.record ?? fake, options);
+  const names = insert ? ['mniInsert'] : p.mode === 'delete_port' ? ['mniDelete']
+    : p.direction === 'up' ? ['MoveUp', 'mniMoveUp'] : ['MoveDown', 'mniMoveDown'];
+  const command = ui.one(names.map(name => ui.tid(name, menu)).filter(Boolean), 'port context command');
+  if (!ui.usable(command)) {
+    await ui.closeMenu(menu, options);
+    return refuse('SUBMODEL_PORT_COMMAND_UNAVAILABLE');
+  }
+  const expected = structuredClone(before);
+  const group = expected[p.port_direction];
+  ui.click(command, {...options, menu});
+  if (insert) {
+    const label = {table: 'Таблица', variables: 'Переменные', tree: 'Дерево данных'}[p.port_kind];
+    const submenu = ui.native(command)?.menu?.el?.dom;
+    if (submenu) {
+      const item = await ui.poll(() => ui.one(ui.all('.x-menu-item', submenu)
+        .filter(el => ui.text(el) === label), 'port kind'));
+      ui.click(item, {...options, menu: [menu, submenu]});
+    }
+    const editor = await ui.poll(() => ui.tid('grdModelPorts;roweditor', wizard));
+    const field = (name, value) => {
+      if (value !== undefined) ui.setField(ui.cmp(name, editor), value, options);
+    };
+    field('colName_cbx', p.name ?? '');
+    field('colDisplayName_txt', p.display_name);
+    ui.click(ui.tid('roweditorbuttons;update', wizard), options);
+    const inserted = await ui.poll(() => {
+      const rows = read(opened)?.groups[p.port_direction];
+      const candidates = rows?.filter(row => !state.records.includes(row.record)) ?? [];
+      return candidates.length === 1 ? candidates[0] : null;
+    });
+    ui.need(inserted.value.port_kind === p.port_kind && (p.name === undefined || !p.name || inserted.value.name === p.name)
+      && (p.display_name === undefined || inserted.value.display_name === p.display_name), 'Inserted port differs from request');
+    if (p.optional !== undefined && inserted.value.optional !== p.optional) {
+      const view = state.grid.getView();
+      const row = view.getNode(inserted.record);
+      ui.need(row && view.getRecord(row) === inserted.record, 'Inserted port row unavailable');
+      const cell = ui.one(ui.all('[data-tid]', row).filter(el => el.getAttribute('data-tid').includes('colOptional')),
+        'optional checkbox');
+      ui.click(cell, options);
+      inserted.value.optional = p.optional;
+    }
+    ui.need(!port || inserted.value.index === index, 'Port was inserted at the wrong position');
+    insertedIndex = inserted.value.index;
+    group.splice(insertedIndex, 0, inserted.value);
+  } else if (p.mode === 'delete_port') group.splice(index, 1);
+  else group.splice(to, 0, ...group.splice(index, 1));
+  group.forEach((value, i) => { value.index = i; });
+  const comparable = inventory => JSON.stringify(inventory);
+  await ui.poll(() => {
+    const draft = ui.idle(options) && read(opened);
+    return draft && comparable(values(draft)) === comparable(expected);
+  });
+  const apply = p.action === 'apply';
+  if (!apply) await ui.closeWizard(wizard);
+  else {
+    const next = ui.tid('btnNext', wizard);
+    if (ui.usable(next)) ui.click(next, options);
+    const done = await ui.poll(() => {
+      const button = ui.tid('btnDone', wizard);
+      return ui.idle(options) && ui.usable(button) ? button : null;
+    });
+    ui.click(done, options);
+    await ui.poll(() => ui.wizardClosed(wizard));
+  }
+  const reopened = await open();
+  const after = await ui.poll(() => ui.idle({wizard: reopened.wizard}) && read(reopened));
+  const result = values(after);
+  const wanted = apply ? expected : before;
+  if (apply && insert && !p.name) {
+    // Studio may assign a unique technical name only when committing the row.
+    const expectedGroup = wanted[p.port_direction];
+    const inserted = expectedGroup[insertedIndex];
+    if (!inserted.name) inserted.name = result[p.port_direction][insertedIndex]?.name;
+  }
+  ui.need(comparable(result) === comparable(wanted), 'Reopened port inventory differs');
+  await ui.closeWizard(reopened.wizard);
+  const afterLinks = links();
+  const intended = apply ? beforeLinks.filter(edge => !removed.includes(edge)) : beforeLinks;
+  const edgeStamp = list => list.map(edge => JSON.stringify(edge)).sort().join('\n');
+  ui.need(edgeStamp(afterLinks) === edgeStamp(intended), 'External port links differ');
+  if (!apply) await restore();
+  return {...scope, ...result, boundary_paths: afterLinks, applied: apply};
 }

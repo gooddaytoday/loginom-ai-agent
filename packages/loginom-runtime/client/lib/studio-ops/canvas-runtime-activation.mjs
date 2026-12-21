@@ -1,0 +1,169 @@
+import {STUDIO_ID_SCHEMA as id} from './shared-browser.mjs';
+import {canvasBool as bool, canvasEnum as choice, canvasInt, canvasRuntimeOp} from './canvas-runtime-browser.mjs';
+
+const modes = ['inspect_nodes_state', 'read_batch_mode', 'configure_batch_mode', 'teach_node'];
+const overrides = ['default', 'always_execute', 'always_teach'];
+const localVendors = ['calcdata', 'calcvariables', 'modelvariables', 'datatovariables', 'variablestodata',
+  'groupdata', 'filterdata', 'sorting', 'uniondata', 'coluniondata', 'reformcolumns', 'joindata', 'neuralnet'];
+
+export const canvasRuntimeActivationOp = canvasRuntimeOp('activation', modes, {
+  node_id: id, action: choice('apply', 'cancel'), override_mode: choice(...overrides),
+  run_batch_mode: bool, teach_batch_mode: bool, confirm_external_effects: bool, wait_ms: canvasInt(0, 85_000),
+}, activation, {
+  description: 'Read canvas node and port state, configure independent batch processing flags or train one node through its Studio menu.',
+  writable: p => p.mode === 'configure_batch_mode' || p.mode === 'teach_node',
+  timeout: 95_000,
+  validate(p) {
+    const changes = ['override_mode', 'run_batch_mode', 'teach_batch_mode'];
+    const extra = {
+      inspect_nodes_state: [], read_batch_mode: ['node_id'], configure_batch_mode: ['node_id', 'action', ...changes],
+      teach_node: ['node_id', 'confirm_external_effects', 'wait_ms'],
+    }[p.mode];
+    if (!extra || (p.mode !== 'inspect_nodes_state' && !p.node_id)
+      || (p.mode === 'configure_batch_mode' && (!p.action || !changes.some(field => p[field] !== undefined)))
+      || Object.keys(p).some(key => !['operation_id', 'document_id', 'workflow_id', 'mode', ...extra].includes(key))) {
+      throw Error('Supply only the activation parameters required by the mode');
+    }
+  },
+  output: {
+    node_id: id, nodes: {type: 'array', items: {type: 'object'}}, node: {type: 'object'},
+    override_mode: choice(...overrides), override_label: {type: 'string'}, run_batch_mode: bool, teach_batch_mode: bool,
+    applied: bool, error_message: {type: 'string'}, process_status: {type: ['integer', 'null']},
+  },
+  helpers: [localVendors],
+});
+
+async function activation(ui, p, api, localVendors) {
+  ui.need(ui.idle(), 'Canvas blocked');
+  const kind = node => String(node.FIconCls ?? '').replace(/^bg-vendor-icon-/, '');
+  const nodeState = async node => {
+    const status = await node.data.Status;
+    ui.need(Number.isInteger(status), 'Native node status unavailable');
+    const ports = node.FPorts?.flatMap(group => group.FCollection) ?? [];
+    return {
+      node_id: node.FGuid, label: api.diagnostic(node.FLabel?.FRawValue ?? await node.data.DisplayName),
+      kind: kind(node), is_connection: node.data.IsConnection === true
+        || node.FIsConnection === true || /connection$/i.test(kind(node)), status, active: status === 4,
+      ports: ports.filter(port => port.FGuid && port.FSubType !== 10).map(port => ({
+        port_id: port.FGuid, port_index: port.FPortIndex ?? null, direction: port.FType === 0 ? 'input' : 'output',
+        port_kind: {1: 'table', 2: 'model', 3: 'variables', 9: 'order'}[port.FSubType] ?? 'tree',
+        subtype: port.FSubType, status: port.FStatus, active: port.FStatus === 1,
+      })),
+    };
+  };
+  if (p.mode === 'inspect_nodes_state') {
+    const before = api.readGraph();
+    const nodes = await Promise.all([...before.byId.values()].map(nodeState));
+    ui.need(ui.idle() && api.readGraph().stamp === before.stamp, 'Canvas changed during status read');
+    return {nodes};
+  }
+  const node = ui.node(p.node_id);
+  const scope = {node_id: p.node_id};
+  if (node.FRunning || node.FLocked) return api.refuse('ACTIVATION_NODE_UNAVAILABLE');
+  if (p.mode === 'teach_node' && p.confirm_external_effects !== true) {
+    const graph = api.readGraph();
+    const safe = [...graph.byId.values()].every(item => localVendors.includes(kind(item)));
+    const derived = await Promise.all([...graph.byId.values()].map(async item => (await item.data.VendorMetadata)?.IsDerivedVendor));
+    if (!safe || derived.some(Boolean)) return api.refuse('EXTERNAL_EFFECTS_CONFIRMATION_REQUIRED');
+    ui.need(ui.idle() && api.readGraph().stamp === graph.stamp, 'Canvas changed during teaching preflight');
+  }
+  const restore = ui.selectionCheckpoint();
+  const menu = await ui.nodeMenu(node);
+  const teaching = p.mode === 'teach_node';
+  const command = ui.tid(teaching ? 'mn;mniTeachNode' : 'mn;mniNodeBatchMode', menu);
+  if (!ui.usable(command)) {
+    await ui.closeMenu(menu);
+    await restore();
+    return api.refuse(teaching ? 'TEACH_COMMAND_UNAVAILABLE' : 'BATCH_MODE_UNAVAILABLE');
+  }
+  if (teaching) {
+    const date = Date.now();
+    const deadline = Math.min(api.deadline, date + (p.wait_ms ?? 60_000));
+    const previous = await nodeState(node);
+    const old = new Set(api.readProgress()?.rows.map(row => String(row.data.id)) ?? []);
+    ui.click(command, {menu});
+    let ran = false;
+    return ui.poll(async () => {
+      const ownedDialog = ui.message(/ошиб|не настрой|не поддерж|обучен|выполнен/iu);
+      if (ownedDialog && ui.idle({modal: ownedDialog, allowFormLockMask: true})) {
+        const error_message = api.diagnostic(ui.tid('msgbox;cnt;cnt', ownedDialog)?.textContent);
+        ui.click(ui.tid('msgbox;tlb;ok', ownedDialog), {modal: ownedDialog, allowFormLockMask: true});
+        await ui.poll(() => !ui.visible(ownedDialog) && ui.idle());
+        return {...scope, node: await nodeState(node), error_message, process_status: null};
+      }
+      ran ||= node.FRunning === true;
+      if (node.FRunning || !ui.idle()) return null;
+      const current = await nodeState(node);
+      const process = api.readProgress()?.rows.find(row => !old.has(String(row.data.id)) && row.data.ModelNode
+        && (row.data.ModelNode === node.data || bg.ObjectEqualsCached?.(row.data.ModelNode, node.data) === true)
+        && [3, 4, 5].includes(row.data.Status));
+      if (!process && !ran && JSON.stringify(current) === JSON.stringify(previous)) return null;
+      let error = process?.data.ErrorMessage;
+      if (!error && current.status === 3 && typeof node.data.GetLastActivateExceptionInfo === 'function'
+        && typeof globalThis.Out === 'function') {
+        const info = new Out();
+        if (await node.data.GetLastActivateExceptionInfo(info, new Out())) {
+          const value = info.value ?? info.$;
+          error = [value?.Message, value?.StackTrace].filter(Boolean).join('\n');
+        }
+      }
+      ui.need(ui.idle() && ui.node(p.node_id) === node, 'Teaching target changed');
+      return {...scope, node: current, error_message: api.diagnostic(error), process_status: process?.data.Status ?? null};
+    }, deadline);
+  }
+
+  const override = {
+    default: ['rbDefinesByCommandLine', 'omDefault'],
+    always_execute: ['rbAlwaysRun', 'omAlwaysExecute'],
+    always_teach: ['rbAlwaysTeach', 'omAlwaysTeach'],
+  };
+  const names = {run_batch_mode: 'chbRunBatchMode', teach_batch_mode: 'chbTeachBatchMode'};
+  ui.click(command, {menu});
+  const dialog = await ui.poll(() => {
+    const box = ui.tid('ConfigureBatchProcModesForm');
+    return box && ui.idle({modal: box, allowFormLockMask: true}) ? box : null;
+  });
+  const options = {modal: dialog, allowFormLockMask: true};
+  const field = name => ui.cmp(name, dialog);
+  const read = () => {
+    const chosen = Object.entries(override).filter(([, [name]]) => field(name)?.getValue() === true);
+    ui.need(chosen.length === 1, 'Batch override radio state unavailable');
+    const [[override_mode, [name]]] = chosen;
+    const run_batch_mode = field(names.run_batch_mode)?.getValue();
+    const teach_batch_mode = field(names.teach_batch_mode)?.getValue();
+    ui.need(typeof run_batch_mode === 'boolean' && typeof teach_batch_mode === 'boolean', 'Batch checkbox state unavailable');
+    return {override_mode, run_batch_mode, teach_batch_mode, override_label: ui.text(ui.tid(name, dialog))};
+  };
+  const native = async () => {
+    const overrideMode = await node.data.BatchProcOverrideMode;
+    const modes = await node.data.BatchProcModes;
+    const values = bg.TBGProcessingModes, overrides = bg.TBGProcessingOverrideMode;
+    const key = Object.keys(override).find(name => overrides?.[override[name][1]] === overrideMode);
+    ui.need(key && overrideMode !== undefined && values?.pmAll !== undefined
+      && [values.pmAll, values.pmExecute, values.pmTeach, 0].includes(modes), 'Native batch mode unavailable');
+    return {
+      override_mode: key, run_batch_mode: modes === values.pmAll || modes === values.pmExecute,
+      teach_batch_mode: modes === values.pmAll || modes === values.pmTeach,
+    };
+  };
+  const before = read();
+  const matches = (left, right) => Object.keys(right).every(key => left[key] === right[key]);
+  ui.need(matches(before, await native()), 'The node settings and dialog disagree');
+  const apply = p.action === 'apply';
+  if (p.mode === 'configure_batch_mode' && p.override_mode && before.override_mode !== p.override_mode) {
+    ui.setField(field(override[p.override_mode][0]), true, options);
+  }
+  for (const [key, name] of Object.entries(names)) {
+    if (p[key] !== undefined) ui.setField(field(name), p[key], options);
+  }
+  const draft = read();
+  for (const field of ['override_mode', ...Object.keys(names)]) {
+    ui.need(draft[field] === (p[field] ?? before[field]), 'Batch draft differs from request');
+  }
+  ui.click(ui.tid(apply ? 'btnApply' : 'btnCancel', dialog), options);
+  await ui.poll(() => !ui.visible(dialog) && ui.idle());
+  const expected = apply ? draft : before;
+  await ui.poll(async () => matches(expected, await native()));
+  if (!apply) await restore();
+  return {...scope, ...expected, applied: apply};
+}
