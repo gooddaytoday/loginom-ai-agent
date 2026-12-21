@@ -17,6 +17,14 @@ export async function schedulerEntry(ui, {stage, task, prep, prepared, card, app
   need(state?.operationId === task.operationId, 'The scheduler entry lost its owner');
   const modal = one(ui.exact('MF;ModalWindow_JobEditor'), 'scheduler editor');
   const overlays = schedulerOverlays(modal, modal);
+  const toastMessages = () => overlays.infoToasts.flatMap(toast => {
+    const rootTid = toast.getAttribute('data-tid');
+    if (rootTid === null) {
+      return all('[data-tid]', toast).filter(el => /^toast(?:-\d+)?;cnt;cnt;cmp$/.test(el.getAttribute('data-tid')));
+    }
+    if (!/^toast(?:-\d+)?$/.test(rootTid)) return [];
+    return ui.exact(rootTid + ';cnt;cnt;cmp', toast);
+  });
   if (stage === 'outcome') {
     need(state.entryClicked, 'The add-task command was not invoked');
     if (overlays.menus.length) return null;
@@ -39,7 +47,7 @@ export async function schedulerEntry(ui, {stage, task, prep, prepared, card, app
     }
     if (overlays.blockingMasks.length) return null;
     if (task.packagePath == null && source === 'canvas_node' &&
-        ui.exact('toast;cnt;cnt;cmp').some(el => state.toasts.get(el) !== text(el) && draftText.test(text(el))))
+        toastMessages().some(el => state.toasts.get(el) !== text(el) && draftText.test(text(el))))
       return {draft: true, message: 'Studio requires the draft package to be saved before adding a task.'};
     // E8026 gives no user-visible result from the Navigator command.
     if (source === 'package_tree' && task.packagePath && Date.now() >= state.entryClicked + 1000 &&
@@ -245,7 +253,7 @@ export async function schedulerEntry(ui, {stage, task, prep, prepared, card, app
   point(ui.control(menu, itemTid));
   state.opening = true;
   state.infoToasts = overlays.infoToasts;
-  state.toasts = new Map(ui.exact('toast;cnt;cnt;cmp').map(el => [el, text(el)]));
+  state.toasts = new Map(toastMessages().map(el => [el, text(el)]));
   state.entryClicked = Date.now();
   item.click();
   return {invoked: true};

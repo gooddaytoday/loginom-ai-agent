@@ -1045,7 +1045,7 @@ const entryCases = [
 function mockContext(fixture, source, itemTid, {
   outcome, path, nodeGuid, nodeName = 'Node', nodeLabel = 'Node', treeGuidField = 'Guid', treeView = false,
   navigatorMask, canvasHit, canvasMask = '', storageView = false, messageBox, onOpen, onApply, nodeKey = nodeGuid,
-  nodeKeyDisabled,
+  nodeKeyDisabled, onInvoke,
 }) {
   const {document, addElement, card, main, pkg, components} = fixture;
   const nodeModel = {Name: Promise.resolve(nodeName)};
@@ -1194,6 +1194,7 @@ function mockContext(fixture, source, itemTid, {
       if (outcome === 'permission') schedulerMessage(fixture, 'У текущего пользователя отсутствуют права на пакетное выполнение');
       if (outcome === 'warning') schedulerMessage(fixture, 'Перед добавлением задачи необходимо сохранить пакет', {warning: true, ...messageBox});
       if (outcome === 'toast') fixture.showInfoToast('Перед добавлением задачи необходимо сохранить пакет');
+      onInvoke?.();
     };
   }};
   return {editor, fired, navigator, contextClicks: () => contextClicks};
@@ -1508,6 +1509,79 @@ for (const [source, presentation] of [['package_tree', 'warning'], ['packages_li
     assert.equal(editor.applied(), 0);
     assert.deepEqual(fired, presentation === 'missing' ? [] : [itemTid]);
     assert.deepEqual(fixture.root.childNodes, []);
+  });
+}
+
+const draftToastText = 'Перед добавлением задачи необходимо сохранить пакет "Package1"';
+
+function showDraftToast(fixture, tid, {rootTid = tid, color = 'warning', modal = false} = {}) {
+  const toast = fixture.addElement(fixture.document.body, 'div', {
+    tid: rootTid,
+    className: 'x-window bg-notify-msg-color-' + color + (modal ? ' x-message-box' : ''),
+    ext: {$className: 'Ext.window.Toast', modal},
+  });
+  fixture.addElement(toast, 'div', {tid: tid + ';cnt;cnt;cmp', text: draftToastText});
+}
+
+for (const {label, existing, invoke, draftRefusal, errorMessage} of [
+  {
+    label: 'recognizes a second warning with the same text',
+    existing: 'toast',
+    invoke: fixture => showDraftToast(fixture, 'toast-1'),
+    draftRefusal: true,
+  },
+  {
+    label: 'recognizes a numbered warning inside an untagged toast root',
+    invoke: fixture => showDraftToast(fixture, 'toast-2', {rootTid: null}),
+    draftRefusal: true,
+  },
+  {
+    label: 'ignores an unchanged warning',
+    existing: 'toast',
+  },
+  {
+    label: 'ignores an unchanged numbered warning',
+    existing: 'toast-1',
+  },
+  {
+    label: 'ignores numbered text outside a toast',
+    invoke: fixture => fixture.addElement(fixture.document.body, 'div', {
+      tid: 'toast-1;cnt;cnt;cmp', text: draftToastText,
+    }),
+  },
+  {
+    label: 'keeps a numbered error toast on the dialog path',
+    invoke: fixture => showDraftToast(fixture, 'toast-1', {color: 'error'}),
+    errorMessage: /Unknown dialog after scheduler entry/,
+  },
+  {
+    label: 'keeps a modal numbered warning on the dialog path',
+    invoke: fixture => showDraftToast(fixture, 'toast-1', {modal: true}),
+    errorMessage: /Unknown dialog after scheduler entry/,
+  },
+]) {
+  test(`LAB-6944 draft canvas create ${label}`, async () => {
+    const fixture = scheduler([]);
+    if (existing) showDraftToast(fixture, existing);
+    const itemTid = 'mn;mniAddSchedulerJobByNode';
+    const {editor, fired} = mockContext(fixture, 'canvas_node', itemTid, {
+      nodeGuid: otherGuid, onInvoke: () => invoke?.(fixture),
+    });
+
+    const result = await run(fixture, 'create', {
+      entry_source: 'canvas_node', node_guid: otherGuid, node_name: 'Node',
+    });
+
+    assert.deepEqual(fired, [itemTid]);
+    assert.equal(editor.applied(), 0);
+    if (draftRefusal) {
+      assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result.error));
+      assert.equal(result.error.code, 'SCHEDULER_DRAFT_PACKAGE_REFUSED');
+    } else {
+      assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result.error));
+      assert.equal(result.error.code, 'SCHEDULER_STATE_UNVERIFIED');
+      if (errorMessage) assert.match(result.error.message, errorMessage);
+    }
   });
 }
 
