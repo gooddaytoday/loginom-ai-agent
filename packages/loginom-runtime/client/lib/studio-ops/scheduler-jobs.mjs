@@ -76,7 +76,10 @@ export const schedulerJobsOp = {
       description: string,
       node_guid: address.properties.guid,
       node_name: string,
-      whole_package: {const: true},
+      whole_package: {
+        const: true,
+        description: 'For create or cancel_add, target the whole package without node_guid, node_name or canvas_node. Required with the exact saved package_path when edit converts a node task to the whole package.',
+      },
     }, ['operation_id', 'document_id', 'workflow_id', 'command']),
     annotations: {readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false},
   },
@@ -115,6 +118,14 @@ export const schedulerJobsOp = {
     const contextual = source !== 'scheduler';
     if (request.entry_source !== undefined && (!addCommands.includes(request.command) || !entrySources.includes(source)))
       throw Error('entry_source is only available when creating or cancelling a new task.');
+    if (request.whole_package) {
+      if (!addCommands.includes(request.command) && request.command !== 'edit')
+        throw Error('whole_package is only available for create, cancel_add, or edit.');
+      if (request.node_guid !== undefined || request.node_name !== undefined || source === 'canvas_node')
+        throw Error('whole_package cannot be combined with node_guid, node_name, or canvas_node.');
+      if (request.command === 'edit' && !request.package_path)
+        throw Error('Confirm the exact saved package path when changing a task to the whole package.');
+    }
     const nodeEntry = source === 'canvas_node' || source === 'package_tree';
     if ((source === 'canvas_node' && !request.node_guid) || (contextual && !nodeEntry && request.node_guid))
       throw Error('Use an exact node GUID for a canvas entry and a package target for a file or packages-list entry.');
@@ -124,15 +135,14 @@ export const schedulerJobsOp = {
       if (!acceptsNode || !request.node_guid || request.node_name === undefined)
         throw Error('A node selection requires an exact GUID and node name.');
     }
-    if (request.whole_package && (request.command !== 'edit' || !request.package_path))
-      throw Error('Confirm the exact saved package path when changing a task to the whole package.');
     const writable = ['create', 'edit', 'delete', ...changeCommands].includes(request.command);
     const prepared = prepareStudioScenario(request, context, {writable, extraTask: {key}});
     const preparedPath = prepared.checkpoint.packagePath;
     if (contextual && ((request.package_path !== undefined && request.package_path !== (preparedPath ?? '')) ||
         (source === 'storage' && !preparedPath)))
       throw Error('Use the exact prepared package for contextual entry.');
-    const needsSavedPath = request.whole_package || (request.command === 'create' && (!contextual || preparedPath));
+    const needsSavedPath = (request.command === 'edit' && request.whole_package) ||
+      (request.command === 'create' && (!contextual || Boolean(preparedPath)));
     if (needsSavedPath && (!request.package_path?.startsWith('/') || !/\.lgp$/i.test(request.package_path) ||
         request.package_path !== preparedPath))
       throw Error('Choose the exact saved path of the prepared package.');
@@ -353,7 +363,9 @@ async function runSchedulerEditor({task, page, read, wait, succeed, result, addi
         throw error;
       }
     }
-    const draft = changes ? await readProperties(read, task.parameters, !pickNode) : original;
+    // The new editor's node key was already checked and may be disabled.
+    const editorParameters = adding && whole_package ? {...task.parameters, whole_package: undefined} : task.parameters;
+    const draft = changes ? await readProperties(read, editorParameters, !pickNode) : original;
     const expectedKey = node_guid ?? (whole_package ? '' : target?.node_key ?? '');
     if (node_guid && !writing && draft.main.node_key !== original.main.node_key)
       throw Error('Cancel in the node picker changed the original key');

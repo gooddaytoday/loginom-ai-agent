@@ -21,7 +21,8 @@ Use `dock_scheduler_jobs` in the prepared Studio 7.4.2 user profile. Pass a new
   settings. `cancel_add` and `cancel_edit` inspect a draft and cancel. Optional
   `caption` and `description` can be previewed in those drafts.
 - `create` requires `package_path` equal to the exact saved path of the
-  prepared package. It creates a trigger-free definition. For an existing
+  prepared package when creating from the scheduler or on a saved package.
+  It creates a trigger-free definition. For an existing
   node, supply both `node_guid` and its exact observed `node_name` (empty for
   an unnamed node). The node must be rendered in the selector tree. Use the
   GUID cell's selection marker. `cancel_edit` can take the same two node
@@ -30,12 +31,15 @@ Use `dock_scheduler_jobs` in the prepared Studio 7.4.2 user profile. Pass a new
   `storage`, `package_tree`, `packages_list`, or `canvas_node`. Open the
   contextual view and expose the exact prepared package row or node. Use
   a GUID and exact node name for a canvas or Navigator node. The editor
-  must retain the prefilled package path and node key. A draft can show a
-  warning in the Navigator, a toast on the canvas, or no menu item in
-  the Packages list. Report `SCHEDULER_DRAFT_PACKAGE_REFUSED` or
+  must retain the prefilled package path and node key. For a whole-package
+  target, both commands accept `whole_package: true`. Omit `node_guid` and
+  `node_name` and use an entry source other than `canvas_node`. On a draft
+  package, omit `package_path`. A draft can show a warning in the Navigator,
+  a toast on the canvas, or no menu item in the Packages list. Report
+  `SCHEDULER_DRAFT_PACKAGE_REFUSED` or
   `SCHEDULER_PERMISSION_REFUSED` as a refusal, with no task created.
 - `edit` changes the caption and/or description of one owned trigger-free
-  task. For intentional conversion to the whole prepared package, use
+  task. Conversion from a node to the whole prepared package requires
   `whole_package: true` and its exact saved `package_path`. Check the
   persisted target and reopened editor before reporting the change.
 - `disable` and `enable` address the full supplied selection. Choose rows

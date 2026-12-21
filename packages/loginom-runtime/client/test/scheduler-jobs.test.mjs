@@ -52,6 +52,20 @@ function scheduler(records, {loaded = true, packagePath = null} = {}) {
   return {...fixture, panel, root, selected, store, tree, activateScheduler};
 }
 
+async function runWholePackage(fixture, command, params, execute = code => runInNewContext(code, fixture.globals)(fixture.page)) {
+  const runtime = createActionRuntime({...fixture.workspaceContext,
+    pinned: {actions: new Map(), selectors: new Map()}, execute,
+  });
+  try {
+    return await runtime.runStudioOp(findStudioOp('dock_scheduler_jobs'), {
+      operation_id: 'whole-package', document_id: 'doc-1', workflow_id: 'wf-1',
+      command, whole_package: true, ...params,
+    });
+  } catch (error) {
+    return runtime.requestFailure(error);
+  }
+}
+
 async function run(fixture, command = 'list', params = {}) {
   const op = findStudioOp('dock_scheduler_jobs');
   assert.ok(op?.enabled({userProfile: true}));
@@ -180,7 +194,7 @@ test('selects by owner and GUID and refuses foreign changes before selecting', a
   assert.deepEqual(fixture.selected, [own]);
 });
 
-function mockEditor(fixture, onApply, overrides = {}, buttonName = 'Add') {
+function mockEditor(fixture, onApply, overrides = {}, buttonName = 'Add', {nodeKeyDisabled = false} = {}) {
   const {addElement, document, panel} = fixture;
   const clickAt = (button, action) => {
     button.rect = {x: 700, y: 30, width: 120, height: 28};
@@ -212,6 +226,7 @@ function mockEditor(fixture, onApply, overrides = {}, buttonName = 'Add') {
       control.rect.y += (opened.length + tabs.findIndex(([id]) => id === tab) + 1) * 35;
       for (const [name, value] of Object.entries(fields)) {
         const cmp = {value: overrides[name] ?? value, getValue() { return this.value; }, setValue(value) { this.value = value; }, isValid: () => true};
+        if (name === 'edtNodeKey') cmp.disabled = nodeKeyDisabled;
         addElement(editor, 'input', {tid: j + ';' + name, ext: cmp});
       }
     }
@@ -908,6 +923,7 @@ const entryCases = [
 function mockContext(fixture, source, itemTid, {
   outcome, path, nodeGuid, nodeName = 'Node', nodeLabel = 'Node', treeGuidField = 'Guid', treeView = false,
   navigatorMask, canvasHit, canvasMask = '', storageView = false, messageBox, onOpen, onApply, nodeKey = nodeGuid,
+  nodeKeyDisabled,
 }) {
   const {document, addElement, card, main, pkg, components} = fixture;
   const nodeModel = {Name: Promise.resolve(nodeName)};
@@ -1029,7 +1045,7 @@ function mockContext(fixture, source, itemTid, {
   refresh.rect.x = 740;
   refresh.click = () => fixture.store.loadCount++;
   const editor = mockEditor(fixture, onApply,
-    {cbxPackageFileName: path ?? '', edtNodeKey: nodeKey ?? ''});
+    {cbxPackageFileName: path ?? '', edtNodeKey: nodeKey ?? ''}, 'Add', {nodeKeyDisabled});
   const add = document.querySelectorAll('[data-tid="' + prefix + ';btnAdd"]')[0];
   add.rect.x = 670;
   const fired = [];
@@ -1370,6 +1386,103 @@ for (const [source, presentation] of [['package_tree', 'warning'], ['packages_li
     assert.equal(editor.applied(), 0);
     assert.deepEqual(fired, presentation === 'missing' ? [] : [itemTid]);
     assert.deepEqual(fixture.root.childNodes, []);
+  });
+}
+
+for (const [source, presentation] of [['package_tree', 'warning'], ['packages_list', 'missing']]) {
+  for (const command of ['create', 'cancel_add']) {
+    test(`LAB-6901 ${command} whole_package refuses a draft from ${source} without saving`, async () => {
+      const fixture = scheduler([]);
+      const tid = 'mn;btnAddSchedulerJob';
+      const {editor, fired, contextClicks} = mockContext(fixture, source, tid, {outcome: presentation});
+      let saves = 0;
+      for (const name of ['btnSave', 'btnSaveAs']) {
+        const button = fixture.addElement(fixture.document.body, 'button', {tid: 'MF;cntMain;tlbMainToolbar;' + name, ext: {}});
+        button.rect.x = name === 'btnSave' ? 100 : 180;
+        button.click = () => { saves++; };
+      }
+
+      const result = await runWholePackage(fixture, command, {entry_source: source});
+
+      assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result.error));
+      assert.equal(result.error.code, 'SCHEDULER_DRAFT_PACKAGE_REFUSED');
+      assert.equal(result.effect_possible, false);
+      assert.equal(result.cleanup_complete, true);
+      assert.equal(contextClicks(), 1);
+      assert.deepEqual(fired, presentation === 'missing' ? [] : [tid]);
+      assert.equal(saves, 0);
+      assert.equal(editor.applied(), 0);
+      assert.deepEqual(fixture.root.childNodes, []);
+      assert.equal(fixture.document.querySelectorAll('.x-window, .x-menu').length, 0);
+    });
+  }
+}
+
+for (const source of ['scheduler', 'package_tree']) {
+  for (const command of ['create', 'cancel_add']) {
+    test(`LAB-6901 ${command} whole_package from ${source} with a disabled node key`, async () => {
+      const path = '/analyst/example.lgp';
+      const fixture = scheduler([], {packagePath: path});
+      const bind = bindRows(fixture);
+      const caption = 'Whole package job';
+      const onApply = modal => {
+        const row = job(ownGuid);
+        Object.assign(row.data, {Caption: caption, Enabled: true, NodeGuid: emptyGuid});
+        fixture.root.childNodes.push(row);
+        bind(row);
+        modal.remove();
+      };
+      const editor = source === 'scheduler'
+        ? mockEditor(fixture, onApply, {}, 'Add', {nodeKeyDisabled: true})
+        : mockContext(fixture, source, 'mn;btnAddSchedulerJob', {
+          outcome: 'editor', path, nodeKeyDisabled: true, onApply,
+        }).editor;
+      const persisted = mockEditor(fixture, undefined, {cbxPackageFileName: path, edtCaption: caption}, 'Edit');
+      fixture.document.querySelectorAll('[data-tid="' + prefix + ';btnEdit"]')[0].rect.x = 920;
+
+      const result = await runWholePackage(fixture, command, {entry_source: source, package_path: path, caption});
+
+      assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+      if (command === 'create') {
+        assert.equal(result.output.affected[0].node_key, '');
+        assert.equal(result.output.affected[0].node_guid, emptyGuid);
+        assert.equal(result.output.properties.main.node_key, '');
+        assert.equal(result.output.properties.main.caption, caption);
+        assert.equal(editor.applied(), 1);
+        assert.equal(persisted.applied(), 0);
+      } else {
+        assert.equal(result.output.draft.main.caption, caption);
+        assert.equal(result.output.draft.main.node_key, '');
+        assert.equal(editor.applied(), 0);
+        assert.deepEqual(fixture.root.childNodes, []);
+      }
+      assert.equal(fixture.document.querySelectorAll('[data-tid="MF;ModalWindow_JobEditor"]').length, 0);
+    });
+  }
+}
+
+const wholePackageJobs = [{user_name: 'analyst', guid: ownGuid}];
+for (const [command, label, params] of [
+  ['create', 'with both node fields', {node_guid: otherGuid, node_name: 'Node'}],
+  ['create', 'with a node GUID', {node_guid: otherGuid}],
+  ['cancel_add', 'with an empty node name', {node_name: ''}],
+  ['create', 'from a canvas node', {entry_source: 'canvas_node'}],
+  ['list', 'without an editor', {}],
+  ['inspect', 'for an existing task', {jobs: wholePackageJobs}],
+  ['cancel_edit', 'for an existing task', {jobs: wholePackageJobs}],
+  ['delete', 'for an existing task', {jobs: wholePackageJobs}],
+  ['edit', 'without a saved path', {jobs: wholePackageJobs}],
+  ['create', 'from the scheduler without a saved path', {entry_source: 'scheduler'}],
+  ['create', 'from a saved Navigator package without a saved path', {entry_source: 'package_tree'}],
+]) {
+  test(`LAB-6901 rejects ${command} whole_package ${label} before browser dispatch`, async () => {
+    const fixture = scheduler([job(ownGuid)], {packagePath: '/analyst/example.lgp'});
+    let browserCalls = 0;
+    const result = await runWholePackage(fixture, command, params, () => { browserCalls++; });
+    assert.equal(result.status, 'FAILED');
+    assert.equal(result.error.code, 'REQUEST_REJECTED');
+    assert.equal(result.effect_possible, false);
+    assert.equal(browserCalls, 0);
   });
 }
 
