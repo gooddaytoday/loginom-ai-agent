@@ -66,7 +66,7 @@ function fixture({active = [], history = [], incomplete = false, foreignLoad = f
     main.Items.Workspace.getActiveTab = () => card;
   };
   activateScheduler();
-  const stats = {run: 0, apply: 0, singleLoads: 0, groupLoads: 0, fetched: [], stopped: [], decisions: []};
+  const stats = {run: 0, apply: 0, cancel: 0, singleLoads: 0, groupLoads: 0, fetched: [], stopped: [], decisions: []};
   let x = 150;
   let y = 60;
   const place = el => {
@@ -180,8 +180,14 @@ function fixture({active = [], history = [], incomplete = false, foreignLoad = f
     for (const [kind, source, store] of [['active', holding, activeStore], ['log', finished, logStore]]) {
       const records = filter(source);
       const sorter = store.getSorters().first();
-      if (sorter) records.sort((a, b) => String(a.data[sorter.getProperty()]).localeCompare(
-        String(b.data[sorter.getProperty()]), 'en', {numeric: true}) * (sorter.getDirection() === 'DESC' ? -1 : 1));
+      if (sorter) {
+        const key = record => {
+          const value = record.data[sorter.getProperty()];
+          return value instanceof Date ? value.toISOString() : String(value);
+        };
+        records.sort((a, b) => key(a).localeCompare(key(b), 'en', {numeric: true}) *
+          (sorter.getDirection() === 'DESC' ? -1 : 1));
+      }
       sourceRows[kind] = records;
       if (kind === 'log') {
         cachedPages.clear();
@@ -330,8 +336,11 @@ function fixture({active = [], history = [], incomplete = false, foreignLoad = f
     }
     for (const suffix of ['grdStartAfterJobs', 'grdVariables'])
       addElement(editor, 'div', {tid: editorTid + ';' + suffix, ext: {getStore: () => makeStore([])}});
-    button(modal, windowTid + ';btnCancel', () => modal.remove());
-    button(modal, windowTid + ';btnApply', () => {
+    button(modal, windowTid + ';btnCancel', () => {
+      stats.cancel++;
+      modal.remove();
+    });
+    const apply = button(modal, windowTid + ';btnApply', () => {
       stats.apply++;
       if (execution.chkStopTimeout && execution.edtStopTimeoutCount === null) {
         dialog('Loginom 7.4.2', 'Значение тайм-аута остановки должно быть положительным', {ok: 'OK'}, () => {});
@@ -340,6 +349,9 @@ function fixture({active = [], history = [], incomplete = false, foreignLoad = f
       if (!execution.chkStopTimeout) Object.assign(execution, {edtStopTimeoutCount: 1, cbbStopTimeoutUnit: 4});
       saved.set(job, execution);
       modal.remove();
+    });
+    Object.defineProperty(apply, 'disabled', {
+      get: () => Object.keys(execution).every(field => execution[field] === saved.get(job)[field]),
     });
   });
   refreshStores();
@@ -489,6 +501,25 @@ for (const [finalStatus, canceled] of [[4, true], [3, false], [5, false]]) {
   });
 }
 
+for (const property of ['colLogSessionID', 'colLogStartTime']) {
+  test('stop_session finds session 201 beyond the list limit with ' + property + ' ASC', async () => {
+    const history = Array.from({length: 200}, (_, i) => entry(i + 1, 1, {StartTime: new Date(i * 1000)}));
+    const f = fixture({active: [session(201)], history});
+    ok(await f.run('sort_log', {jobs: [addr(1)], property, direction: 'ASC'}));
+    const stopped = ok(await f.run('stop_session', {job_guid: guid(1), session_id: 201}));
+    assert.equal(stopped.session_id, 201);
+    assert.equal(stopped.canceled, true);
+    assert.equal(stopped.final_status, 4);
+    assert.deepEqual(f.stats.stopped, [201]);
+    const listed = ok(await f.run('list_log', {jobs: [addr(1)]}));
+    assert.equal(listed.store_total, 201);
+    assert.equal(listed.items.length, 200);
+    assert.equal(listed.items.at(-1).SessionID, 200);
+    assert.equal(listed.complete, false);
+    assert.equal(listed.truncated, true);
+  });
+}
+
 function unconfirmed(result) {
   assert.equal(result.status, 'AMBIGUOUS', result.error?.message);
   assert.equal(result.error.code, 'SCHEDULER_SESSIONS_UNCONFIRMED');
@@ -606,6 +637,7 @@ test('edits and restores all execution settings, validates picker codes and pres
   const edited = ok(await f.run('edit_execution', {jobs, allow_save_package: true, stop_timeout_enabled: true,
     skip_overlapped_execution: true, teach: false, save_package: true, stop_timeout_count: 21, stop_timeout_unit: 2,
     history_count: 0, deactivate_upstream_on_completion: 1}));
+  assert.equal(edited.changed, true);
   assert.deepEqual(edited.execution, {skip_overlapped_execution: true, teach: false, save_package: true,
     stop_timeout_enabled: true, stop_timeout_count: 21, stop_timeout_unit: 2, history_count: 0,
     deactivate_upstream_on_completion: 1});
@@ -623,6 +655,20 @@ test('edits and restores all execution settings, validates picker codes and pres
   assert.equal(disabled.execution.stop_timeout_count, 1);
   assert.equal(disabled.execution.stop_timeout_unit, 4);
   assert.equal(f.stats.apply, 5);
+});
+
+test('edit_execution cancels an unchanged draft without applying', async () => {
+  const f = fixture();
+  const jobs = [addr(1)];
+  f.saved.get(f.jobs[0]).chkTeach = false;
+  const outcome = await f.run('edit_execution', {jobs, teach: false});
+  const output = ok(outcome);
+  assert.equal(output.changed, false);
+  assert.equal(output.execution.teach, false);
+  assert.equal(outcome.effect_possible, false);
+  assert.equal(f.stats.apply, 0);
+  assert.ok(f.stats.cancel > 0);
+  assert.deepEqual(f.fx.document.querySelectorAll('.x-window'), []);
 });
 
 test('acknowledges blank-timeout validation once and cancels the draft without persisting', async () => {

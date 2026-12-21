@@ -162,8 +162,8 @@ export async function schedulerRowAction({task, page, wait, waitUntil, active, l
   await wait('store:row', 'the addressed stop icon', scope, {...target, handle: 'stop'});
   await active(scope, items => !items.some(matchesSession));
   const final_status = await waitUntil('the terminal status of the addressed session', async () => {
-    const history = await log(scope);
-    return history.items.find(matchesSession)?.Status;
+    const entry = await log(scope, {find: matchesSession});
+    return entry?.Status;
   });
   const canceled = final_status === 4;
   return succeed({job_guid: item.JobGuid, session_id: item.SessionID, canceled, final_status,

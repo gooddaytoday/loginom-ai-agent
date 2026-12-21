@@ -111,7 +111,7 @@ export async function runSchedulerSessions(page, task, runtime, poll, evaluate, 
     };
     return pack(await tryRead('store:active', params, {kind: 'active'}));
   }
-  async function log(params, perJobPages = Infinity) {
+  async function log(params, {perJobPages = Infinity, find} = {}) {
     // The server exposes a single job scope per buffered history. Read each addressed job separately.
     const scopes = params.jobs?.map(job => ({...params, jobs: [job]})) ?? [params];
     const ids = new Set();
@@ -121,8 +121,9 @@ export async function runSchedulerSessions(page, task, runtime, poll, evaluate, 
     let total = 0;
     let knownTotal = true;
     let order;
-    let pages = params.max_pages ?? 8;
-    const limit = params.limit ?? 200;
+    // Exact session confirmation searches beyond the listing limits within the same deadline.
+    let pages = find ? Infinity : (params.max_pages ?? 8);
+    const limit = find ? Infinity : (params.limit ?? 200);
     for (const scope of scopes) {
       if (pages <= 0 || rows.length >= limit) {
         complete = false;
@@ -155,12 +156,17 @@ export async function runSchedulerSessions(page, task, runtime, poll, evaluate, 
         scopedTotal = window.total;
         if (window.items.length !== Math.max(0, Math.min(length, scopedTotal - start)) ||
             !collect(window.items, ids, sessions, rows)) break;
+        if (find) {
+          const entry = window.items.find(find);
+          if (entry) return entry;
+        }
         start += window.items.length;
       } while (start < scopedTotal && pages > 0 && scopePages < perJobPages && rows.length < limit);
       knownTotal &&= scopedTotal !== undefined;
       total += scopedTotal ?? 0;
       complete &&= scopedTotal !== undefined && start === scopedTotal;
     }
+    if (find) return null;
     return snapshot('log', rows, complete, {store_total: knownTotal ? total : null, selection_mode: 'SINGLE', ...order});
   }
 
@@ -201,7 +207,7 @@ export async function runSchedulerSessions(page, task, runtime, poll, evaluate, 
     if (targets.missing || targets.items.some(item => item.user_name !== task.account || item.enabled !== true))
       return refuse('SCHEDULER_RUN_REFUSED', 'Every requested job must exist, be enabled, and belong to the signed-in user.');
     const initialActive = await active(parameters);
-    const initialLog = await log(parameters, 1);
+    const initialLog = await log(parameters, {perJobPages: 1});
     for (const job of parameters.jobs) {
       const execution = await edit({task: {...task, parameters: {...parameters, jobs: [job]}}, read, wait, properties, forRun: true});
       if (execution.chkSavePackage !== false && parameters.allow_save_package !== true)

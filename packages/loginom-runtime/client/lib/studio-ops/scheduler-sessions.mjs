@@ -86,7 +86,7 @@ const sessionOutput = {...activeSnapshot, ...logSnapshot,
   job, jobs: array(job), cancelled: bool, mode: extra.mode,
   active_sessions: studioObjectSchema(activeSnapshot), job_guid: guid, entry_guid: guid, session_id: extra.session_id,
   summary: string, details: string, status: {type: 'integer'}, stopped: {const: true},
-  canceled: bool, final_status: {enum: [3, 4, 5]}, execution, draft: execution,
+  canceled: bool, final_status: {enum: [3, 4, 5]}, execution, draft: execution, changed: bool,
 };
 
 const browser = `(ui,task) => (${schedulerSessionsSurface})(ui,task,${schedulerStore},${schedulerEditor},${schedulerExecution},${schedulerSessionActions})`;

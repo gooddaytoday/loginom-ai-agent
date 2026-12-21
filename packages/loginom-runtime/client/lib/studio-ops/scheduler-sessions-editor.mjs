@@ -100,9 +100,15 @@ export async function editSchedulerExecution({task, read, wait, properties, refu
   const change = Object.keys(task.fields).filter(field => params[field] !== undefined);
   // Disabling the timeout hides its dependent fields. Read and set them before disabling it.
   if (params.stop_timeout_enabled === false) change.push(...change.splice(change.indexOf('stop_timeout_enabled'), 1));
+  const intended = {...baseline.execution};
+  for (const field of change) intended[task.fields[field]] = params[field];
+  const changed = !same(baseline.execution, intended);
+  const cancel = command === 'cancel_edit_execution';
+  const apply = !cancel && changed;
+  const fieldsToPatch = cancel || changed ? change : [];
   const openExecution = () => wait('editor:tab:execution', 'execution settings tab', params);
-  await openExecution();
-  for (const field of change) {
+  if (fieldsToPatch.length) await openExecution();
+  for (const field of fieldsToPatch) {
     const value = params[field];
     const request = {field, value};
     if (['stop_timeout_unit', 'deactivate_upstream_on_completion'].includes(field)) {
@@ -112,11 +118,8 @@ export async function editSchedulerExecution({task, read, wait, properties, refu
     } else await wait('editor:patch', 'execution field ' + field, params, request);
   }
   const draft = await properties(read, wait, params);
-  const intended = {...baseline.execution};
-  for (const field of change) intended[task.fields[field]] = params[field];
   if (!same({...baseline, execution: intended}, draft)) throw Error('The execution draft changed other settings.');
-  const cancel = command === 'cancel_edit_execution';
-  if (cancel) await close();
+  if (!apply) await close();
   else {
     await openExecution();
     effect();
@@ -131,11 +134,12 @@ export async function editSchedulerExecution({task, read, wait, properties, refu
   }
   const persisted = await open();
   await close();
-  if (!draft.execution.chkStopTimeout && !cancel) {
+  if (!draft.execution.chkStopTimeout && apply) {
     intended.edtStopTimeoutCount = 1;
     intended.cbbStopTimeoutUnit = 4;
   }
-  if (!same(cancel ? baseline : {...baseline, execution: intended}, persisted))
+  if (!same(apply ? {...baseline, execution: intended} : baseline, persisted))
     throw Error('The reopened editor differs from the expected settings.');
-  return succeed({job: target, execution: unpack(persisted), draft: unpack(draft), cancelled: cancel});
+  return succeed({job: target, execution: unpack(persisted), draft: unpack(draft), cancelled: cancel,
+    ...(cancel ? {} : {changed})});
 }

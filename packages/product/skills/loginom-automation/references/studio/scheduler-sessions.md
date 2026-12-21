@@ -45,7 +45,8 @@ Call `dock_scheduler_sessions` with a `command`.
 - `stop_session` takes a positive `session_id` and either `job_guid` or one
   owned `jobs: [{user_name, guid}]` address. If both are given, the GUIDs must
   agree. After the row's stop icon is clicked, the tool checks that the
-  session leaves ActiveSessions and reads its exact LogEntries status.
+  session leaves ActiveSessions and searches the job's LogEntries for the
+  exact session, including history beyond the listing limits.
   `final_status:4` yields `canceled:true`. A finish (3) or error (5) yields
   `canceled:false`.
 - `stop_jobs` confirms stopping sessions for the exact `jobs` selection.
@@ -74,6 +75,8 @@ one owned job in `jobs`. For edits pass only the fields to change.
 | `deactivate_upstream_on_completion` | 0 package default, 1 enabled, 2 disabled. |
 
 Setting `save_package:true` requires explicit `allow_save_package:true`.
+When all requested values already match, `edit_execution` closes via Cancel,
+verifies the persisted values, and returns `changed:false` without Apply.
 Cancel reopens the editor to verify the original values. Apply reopens it
 to verify the requested and neighboring values. A validation refusal
 returns `SCHEDULER_APPLY_REFUSED` after closing the message and canceling
