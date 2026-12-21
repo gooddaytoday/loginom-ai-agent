@@ -1325,8 +1325,8 @@ test('SCNC-17 reports a disabled scheduler entry without executing it', async ()
 });
 
 
-test('SCNC-21 expands the exact property branch and reads the new visible rows', async () => {
-  const {run, a, model, tree, stub, label, showStub, toggle, addElement, components} = inspectorFixture();
+function inspectorBranchFixture() {
+  const {run, page, a, model, tree, stub, label, showStub, toggle, addElement, components} = inspectorFixture();
   toggle.pressed = true;
   showStub();
   stub.style.display = label.style.display = 'none';
@@ -1335,21 +1335,111 @@ test('SCNC-21 expands the exact property branch and reads the new visible rows',
   model.FDiagram.SelectItems([a], []);
   model.FPropertyInspector.FModelNode = a.data;
   const root = {data:{text:'a'}};
-  const branch = {data:{text:'Входные порты'}, parentNode:root};
-  const leaf = {data:{text:'Источник', DisplayValue:'DataSource'}, parentNode:branch};
+  const branch = {data:{text:'Входные порты'}, parentNode:root, childNodes:[]};
+  const children = [
+    {data:{text:'Входной источник данных', DisplayValue:'DataSource'}, parentNode:branch},
+    {data:{text:'Управляющие переменные'}, parentNode:branch},
+  ];
+  const collapsed = [root, branch, ...Array.from({length:7}, (_, index) => (
+    {data:{text:'Свойство ' + (index + 1)}, parentNode:root}
+  ))];
+  const complete = [...collapsed.slice(0, 2), ...children, ...collapsed.slice(2)];
   let expanded = false;
+  let visible = collapsed;
   branch.isExpanded = () => expanded;
-  branch.expand = () => { expanded = true; };
-  const getRange = () => expanded ? [root, branch, leaf] : [root, branch];
+  branch.expand = deep => {
+    assert.equal(deep, false);
+    expanded = true;
+  };
+  const store = {
+    updating:0, getRoot:() => root, isLoading:() => false,
+    getRange:() => visible, getCount:() => visible.length,
+  };
   const tid = tree.getAttribute('data-tid');
-  components.get(tree.id).getStore = () => ({
-    getRoot:() => root, isLoading:() => false, getRange, getCount:() => getRange().length,
-  });
+  components.get(tree.id).getStore = () => store;
   addElement(tree, 'div', {tid:tid + ';headercontainer;text', text:'Свойство'});
   addElement(tree, 'div', {tid:tid + ';headercontainer;DisplayValue', text:'Значение'});
-  const result = await run('inspector', {action:'expand', node_id:'a', branch:['Входные порты']});
+  const expand = () => run('inspector', {action:'expand', node_id:'a', branch:['Входные порты']});
+  const read = () => run('inspector', {action:'read', node_id:'a'});
+  const showRows = records => { visible = records; };
+  return {expand, read, page, branch, store, children, complete, collapsed, showRows};
+}
+
+function assertInspectorRows(result, records) {
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
-  assert.deepEqual(result.output.rows.at(-1), {property:'Источник', value:'DataSource', depth:2});
+  assert.deepEqual(result.output.rows.map(row => row.property), records.map(record => record.data.text));
+}
+
+test('SCNC-21 waits for the inspector store to finish updating after expansion', async () => {
+  const {expand, page, branch, store, children, complete, showRows} = inspectorBranchFixture();
+  const markExpanded = branch.expand;
+  branch.expand = deep => {
+    store.updating = 1;
+    markExpanded(deep);
+  };
+  page.waitForTimeout = async () => {
+    assert.equal(branch.isExpanded(), true);
+    assert.equal(store.updating, 1);
+    assert.equal(store.getCount(), 9);
+    branch.childNodes = children;
+    showRows(complete);
+    store.updating = 0;
+  };
+  assertInspectorRows(await expand(), complete);
+});
+
+test('SCNC-21 read waits for the inspector store to finish preparing rows', async () => {
+  const {read, page, store, collapsed, showRows} = inspectorBranchFixture();
+  showRows(collapsed.slice(0, 1));
+  store.updating = 1;
+  page.waitForTimeout = async () => {
+    assert.equal(store.updating, 1);
+    showRows(collapsed);
+    store.updating = 0;
+  };
+  assertInspectorRows(await read(), collapsed);
+});
+
+test('SCNC-21 waits for branch loading and for every child to appear in the visible rows', async () => {
+  const {expand, page, branch, children, complete, collapsed, showRows} = inspectorBranchFixture();
+  const markExpanded = branch.expand;
+  let loading = false;
+  branch.isLoading = () => loading;
+  branch.expand = deep => {
+    markExpanded(deep);
+    loading = true;
+  };
+  let polls = 0;
+  page.waitForTimeout = async () => {
+    if (++polls === 1) {
+      loading = false;
+      branch.childNodes = children;
+      showRows([...collapsed.slice(0, 2), children[0], ...collapsed.slice(2)]);
+    } else {
+      assert.equal(polls, 2);
+      showRows(complete);
+    }
+  };
+  assertInspectorRows(await expand(), complete);
+  assert.equal(polls, 2);
+});
+
+test('SCNC-21 expands a collapsed branch whose children are already cached', async () => {
+  const {expand, page, branch, children, complete, showRows} = inspectorBranchFixture();
+  const markExpanded = branch.expand;
+  branch.childNodes = children;
+  branch.expand = deep => {
+    markExpanded(deep);
+    showRows(complete);
+  };
+  page.waitForTimeout = async () => assert.fail('A collapsed branch does not list its cached children');
+  const result = await expand();
+  assertInspectorRows(result, complete);
+  assert.equal(branch.isExpanded(), true);
+  assert.deepEqual(result.output.rows.slice(2, 4), [
+    {property:'Входной источник данных', value:'DataSource', depth:2},
+    {property:'Управляющие переменные', value:null, depth:2},
+  ]);
 });
 
 

@@ -73,11 +73,14 @@ function readInspector(rt, {task, apply}, surface, panelState, recordsFor) {
   }
   const expanded = branch.isExpanded?.();
   if (task.parameters.branch) {
+    if (!apply && branch.isLoading?.() === true) return null;
     rt.need(typeof expanded === 'boolean' && typeof branch.expand === 'function', 'The property row cannot be expanded');
     if (apply) {
       if (!expanded) branch.expand(false);
       return true;
     }
+    if (expanded === true && Array.isArray(branch.childNodes) &&
+      branch.childNodes.some(child => !records.includes(child))) return null;
   }
 
   const rows = records.map(record => {
@@ -114,6 +117,8 @@ export function inspectorRecords({tree, stub, element, owner}, node) {
     !node.data || owner.FModelNode !== node.data) return null;
   const store = tree.getStore?.();
   if (store?.isLoading?.() !== false) return null;
+  // The memory proxy stays idle while Studio fills the tree between beginUpdate and endUpdate.
+  if (store.updating > 0 || store.isUpdating?.() === true) return null;
   const root = tree.getRootNode?.() ?? store.getRoot?.();
   const records = store.getRange?.();
   if (!root || typeof node.FLabel?.FRawValue !== 'string' || root.data?.text !== node.FLabel.FRawValue ||
