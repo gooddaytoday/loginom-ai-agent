@@ -739,6 +739,49 @@ for (const timeout of [false,true]) {
   });
 }
 
+for (const [description,cancel,mode,retry] of [
+  ['reports uncertain cleanup when the server rejects cancellation',true,'reject',false],
+  ['reports an uncertain effect when the server rejects Done',false,'reject',false],
+  ['allows a new operation after a rejected cancellation',true,'reject',true],
+  ['reports uncertain cleanup when ending the operation throws',true,'throw',false],
+]) {
+  test('C12 '+description, {skip:!existsSync(browserPath)}, async t => {
+    const page = await openNativeVariablesPage(t,'calculator');
+    await page.evaluate(({cancel,mode})=>{
+      if (cancel) globalThis.testWizardError = 'abort';
+      globalThis.testThreeOutputPairs = true;
+      globalThis.testRollback = mode;
+    },{cancel,mode});
+    const input = {kind:'derived_output',port:0,port_guid:'derived-port',name:'CalcResult',change:'remove'};
+    const result = await runBrowser(input,page,10000);
+    assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+    assert.equal(result.error.code,'VARIABLE_MAPPING_UNCONFIRMED');
+    assert.equal(result.effect_possible,true);
+    assert.equal(result.cleanup_complete,false);
+    assert.equal(result.error.message,
+      'Studio failed to finish closing the variable wizard [stage=closed_wizard cleanup=closed_wizard]');
+    const gestures = ['open','remove','done',
+      ...(cancel?['close wizard','confirm close','end cancel']:['end done'])];
+    assert.deepEqual(await page.evaluate(()=>globalThis.testGestures),gestures);
+    const restored = () => page.evaluate(()=>globalThis.bg.EndOperationExNotify===globalThis.testOriginalEndOperation
+      && !Object.hasOwn(globalThis.bg,Symbol.for('loginom-dock.end-op-observer.v1')));
+    assert.equal(await restored(),true);
+    if (retry) {
+      await page.evaluate(()=>{
+        globalThis.testWizardError = null;
+        globalThis.testRollback = 'resolve';
+      });
+      const after = await runBrowser(input,page,8000);
+      assert.equal(after.status,'SUCCEEDED',JSON.stringify(after));
+      assert.equal(after.effect_possible,true);
+      assert.equal(after.cleanup_complete,true);
+      assert.equal(await restored(),true);
+      assert.deepEqual(await page.evaluate(()=>globalThis.testGestures),
+        [...gestures,'open','remove','done','end done','open','close wizard']);
+    }
+  });
+}
+
 for (const [mode,expected] of [['stale',3],['disabled',0],['populated',3]]) {
   test('C11 inspects engine output with '+mode+' sources', {skip:!existsSync(browserPath)}, async t => {
     const page = await openNativeVariablesPage(t,'calculator');
@@ -1703,9 +1746,15 @@ function nativeVariablesFixture(scope) {
     Application:{FInstance:{FMainForm:{FMapTree:{FServerConnection:connection},Items:{Workspace:{getActiveTab:()=>({Controller:controller})}}}}},
   };
   globalThis.testOriginalEndOperation = function(assist,cookie,delegate,cancel) {
-    if (this!==globalThis.bg || assist!=='assist' || cookie!=='cookie' || delegate!=='delegate' || cancel!==true)
-      throw new Error('Unexpected rollback call');
-    gestures.push('end cancel');
+    if (this!==globalThis.bg || assist!=='assist' || cookie!=='cookie' || delegate!=='delegate'
+      || cancel!==Boolean(globalThis.testWizardError)) throw new Error('Unexpected end operation call');
+    gestures.push(cancel?'end cancel':'end done');
+    if (globalThis.testRollback==='throw') throw new Error('Fixture end operation failure');
+    if (globalThis.testRollback==='reject' || globalThis.testRollback==='resolve') {
+      const result = globalThis.testRollback==='reject'
+        ? Promise.reject(new Error('Fixture end operation failure')) : Promise.resolve();
+      return Object.assign(result,{done(){result.catch(()=>{});}});
+    }
     const promise = new Promise(resolve=>{
       globalThis.testRollbackPending = true;
       globalThis.testCompleteRollback = ()=>{
@@ -2173,8 +2222,8 @@ function nativeVariablesFixture(scope) {
         gestures.push('confirm close');
         dialog.remove();
         returnToGraph();
-        if (globalThis.testRollback) globalThis.bg.EndOperationExNotify('assist','cookie','delegate',true).done();
         clearMask();
+        if (globalThis.testRollback) globalThis.bg.EndOperationExNotify('assist','cookie','delegate',true).done();
       });
       button(dialog,'msgbox;tlb;no','Нет',()=>{dialog.remove();clearMask();});
     });
@@ -2193,6 +2242,7 @@ function nativeVariablesFixture(scope) {
         setTimeout(()=>{node.FLocked=false;},180);
       }
       returnToGraph();
+      if (globalThis.testRollback) globalThis.bg.EndOperationExNotify('assist','cookie','delegate',false).done();
     });
     button(root,'Save','Save',()=>gestures.push('unexpected save'));
     button(root,'SaveAs','Save As',()=>gestures.push('unexpected save as'));

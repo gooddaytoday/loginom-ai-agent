@@ -802,6 +802,7 @@ function inspectVariablesMapping({task,step,detail},studio,observeFilter,Refusal
   const endObserver = bg?.[endObserverKey];
   if (step==='release') {
     endObserver?.activeOwners.delete(task.operationId);
+    endObserver?.failedOwners.delete(task.operationId);
     endObserver?.restore();
     return receipts?.delete(task.operationId);
   }
@@ -815,23 +816,37 @@ function inspectVariablesMapping({task,step,detail},studio,observeFilter,Refusal
     const tracker = {
       pending:0,
       activeOwners:new Set([task.operationId]),
+      failedOwners:new Set(),
       restore() {
         if (tracker.pending || tracker.activeOwners.size) return;
         if (bg.EndOperationExNotify===track) bg.EndOperationExNotify = original;
         delete bg[endObserverKey];
       },
     };
-    const settled = () => {
+    const recordFailure = () => {
+      for (const id of tracker.activeOwners) tracker.failedOwners.add(id);
+    };
+    const resolved = () => {
       tracker.pending--;
       tracker.restore();
     };
+    const rejected = () => {
+      recordFailure();
+      resolved();
+    };
     function track(...args) {
-      const result = Reflect.apply(original,this,args);
+      let result;
+      try {
+        result = Reflect.apply(original,this,args);
+      } catch (error) {
+        recordFailure();
+        throw error;
+      }
       try {
         if (typeof result?.then==='function') {
           const completion = Promise.resolve(result);
           tracker.pending++;
-          completion.then(settled,settled);
+          completion.then(resolved,rejected);
         }
       } catch {
         // A failure in the observer must leave the native result intact.
@@ -967,8 +982,10 @@ function inspectVariablesMapping({task,step,detail},studio,observeFilter,Refusal
         && node.FPorts.some(group=>group.FCollection.includes(owner.port))
         && owner.port.parent===node && owner.port.data===owner.portData && owner.port.FGuid===owner.guid,
         'The original variable node, port or diagram changed during closing');
+      if ((endObserver?.pending??0)>0) return null;
+      owned(!endObserver?.failedOwners.has(task.operationId),'Studio failed to finish closing the variable wizard');
       // Studio can restore the canvas while it still holds the wizard's node lock.
-      return node.FLocked===false && node.FRunning!==true && (endObserver?.pending??0)===0 ? true : null;
+      return node.FLocked===false && node.FRunning!==true ? true : null;
     }
     if (node?.FLocked===true && owner.guid && (!owner.node || owner.node===node)) return null;
     owned(node && node.FLocked===false && node.FRunning!==true && (!local || node.FIconCls==='bg-vendor-icon-modelvariables'),
