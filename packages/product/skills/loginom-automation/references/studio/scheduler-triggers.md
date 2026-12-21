@@ -19,7 +19,8 @@ For `return`, omit `jobs`.
 - `edit_triggers` edits the supplied sections in a single draft and applies
   the task definition. `cancel_edit_triggers` tests the same draft actions and
   discards them. Both reopen the task to verify its state, including neighboring
-  fields and the observed next start. Use a fresh operation ID for each request.
+  fields and the next start. Large edit receipts may omit transient UI metadata.
+  Use a fresh operation ID for each request.
 - `return` reactivates the prepared scenario.
 
 ## Schedule and startup
@@ -40,8 +41,8 @@ and months. `SCHEDULER_FILTER_UNAVAILABLE` means the draft was discarded.
 
 Use `days_of_week` with `mon` through `sun` or `btnMonday` through
 `btnSunday`, `days_of_month` with integers 1–31, and `months` with 1–12.
-Each group also accepts `select_all` or `deselect_all`. Use the separate
-`last_day_of_month` flag even if the group includes day 31. Panel collapse is a UI state.
+Each group accepts `select_all` or `deselect_all`. Set `last_day_of_month`
+separately, even for bulk day selections. Panel collapse is a UI state.
 At the top level, `startup` sets the task's start-on-server-startup switch.
 
 ## Completion dependencies
@@ -74,8 +75,8 @@ current `Index`.
 - `{op:"add", name, name_source?, data_type?, is_null?, value?}` creates a row.
   `name_source:"destination"` selects a name from the editor picker.
 - `{op:"edit", target, name?, data_type?, is_null?, value?}` changes one row.
-  `{op:"edit_multi", targets, data_type?, is_null?, value?}` sets a common
-  value or type for at least two rows and preserves their names.
+  `{op:"edit_multi", targets, data_type?, is_null?, value?}` requires a
+  common `value` or `is_null: true` for at least two rows. Names stay unchanged.
 - `{op:"filter", value:"part of name"}` filters rows. Use null to clear it.
   Address filtered rows by exact visible name. Review `filters[].after.hidden_selection`
   for rows still selected outside the visible set.

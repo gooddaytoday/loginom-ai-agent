@@ -4,27 +4,27 @@ export async function editTriggerSchedule(steps, patch, original) {
     const point = await step('schedule:date_hover', name);
     await page.mouse.move(point.x, point.y);
   };
-  const {filters, ...fields} = patch;
+  const {filters = {}, ...fields} = patch;
+  const setDate = async name => {
+    const desired = fields[name];
+    if (desired === null) await hoverDate(name);
+    await step('schedule:set', {name, desired});
+    await step('schedule:confirm', {name, desired});
+  };
   // Set cycle boundaries in an order that avoids rejecting a valid final pair.
   const backwards = fields.start_time && original.end_time && Date.parse(fields.start_time) > Date.parse(original.end_time);
   const names = backwards ? ['end_time', 'start_time'] : ['start_time', 'end_time'];
   for (const name of names) {
-    if (!Object.hasOwn(fields, name)) continue;
-    if (fields[name] === null) await hoverDate(name);
-    await step('schedule:set', {name, desired: fields[name]});
-    await step('schedule:confirm', {name, desired: fields[name]});
+    if (Object.hasOwn(fields, name) && !(name === 'start_time' && fields.start_time === null)) await setDate(name);
   }
   for (const name of ['repeat', 'start_if_missed'])
     if (Object.hasOwn(fields, name)) await step('schedule:set', {name, desired: fields[name]});
   if (fields.period_type !== undefined) {
-    if (fields.period_type === 1 && fields.period_count === undefined && original.period_count < 10)
-      refuse('SCHEDULER_FILTER_UNAVAILABLE', 'A millisecond period requires period_count >= 10.');
     await step('schedule:period_open');
     await step('schedule:period_pick', fields.period_type);
   }
   if (fields.period_count !== undefined)
     await step('schedule:set', {name: 'period_count', desired: fields.period_count});
-  if (!filters) return;
   const expanded = Object.keys(filters).some(name => name !== 'collapsed');
   const collapse = async desired => {
     const reply = await step('schedule:collapse', desired);
@@ -48,7 +48,9 @@ export async function editTriggerSchedule(steps, patch, original) {
     }
     for (const kind of ['days_of_week', 'days_of_month', 'months']) {
       const selection = filters[kind];
-      const last_day_of_month = kind === 'days_of_month' ? filters.last_day_of_month : undefined;
+      const last_day_of_month = kind === 'days_of_month'
+        ? filters.last_day_of_month ?? (typeof selection === 'string' ? original.filters.last_day_of_month : undefined)
+        : undefined;
       if (selection === undefined && last_day_of_month === undefined) continue;
       await tab(kind);
       await step('schedule:toggle_set', {kind, selection, last_day_of_month});
@@ -56,6 +58,7 @@ export async function editTriggerSchedule(steps, patch, original) {
   }
   if (filters.collapsed !== undefined || expanded && original.filters.collapsed)
     await collapse(filters.collapsed ?? original.filters.collapsed);
+  if (fields.start_time === null) await setDate('start_time');
 }
 
 export async function editTriggerGrid(steps, grid, operations) {
@@ -218,6 +221,11 @@ export async function editTriggerGrid(steps, grid, operations) {
     }
     const selected = before.filter(item => targets.some(target =>
       typeof target === 'number' ? target === item.Index : target === item.Name));
+    const inferredType = value !== undefined && selected.some(item => item.DataType === 0)
+      ? selected.find(item => item.DataType !== 0)?.DataType ??
+        (typeof value === 'boolean' ? 1 : typeof value === 'string' ? 5 : Number.isInteger(value) ? 4 : 3)
+      : undefined;
+    const valueType = data_type ?? inferredType;
     if (name_source === 'destination') {
       await step('variable:name_open');
       const picked = await step('variable:name_pick', name);
@@ -230,9 +238,9 @@ export async function editTriggerGrid(steps, grid, operations) {
     }
     if (is_null !== undefined || value !== undefined || data_type !== undefined)
       await step('variable:null', is_null === true);
-    if (data_type !== undefined) {
+    if (valueType !== undefined) {
       await step('variable:type_open');
-      await step('variable:type_pick', data_type);
+      await step('variable:type_pick', valueType);
     }
     if (value !== undefined) {
       const updated = await step('variable:value', value);
@@ -247,12 +255,12 @@ export async function editTriggerGrid(steps, grid, operations) {
     check(changed.length, changedNames.length);
     for (const row of changed) {
       const original = op === 'edit' ? selected[0] : selected.find(item => item.Name === row.Name);
-      if (original && data_type === undefined && is_null === undefined &&
+      if (original && data_type === undefined && is_null === undefined && !(original.DataType === 0 && value !== undefined) &&
           (row.DataType !== original.DataType || value === undefined && !same(row.Value, original.Value)))
         refuse('SCHEDULER_APPLY_REFUSED', 'Editing the variable changed its existing type or value.');
       if (is_null === true && (row.Value !== null || row.DataType !== 0) ||
           is_null === false && (row.Value === null || row.DataType === 0) ||
-          data_type !== undefined && row.DataType !== data_type ||
+          valueType !== undefined && row.DataType !== valueType ||
           value !== undefined && (value === false || typeof value === 'number'
             ? row.Value === null || String(row.Value) !== String(value)
             : data_type === 2 || row.DataType === 2

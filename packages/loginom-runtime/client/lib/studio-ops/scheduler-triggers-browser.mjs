@@ -165,7 +165,9 @@ export function triggersBrowser(ui, {stage, task, input}, scheduler, schedule, g
   const windowButton = (window, tid, name) => exact(tid + ';btn' + name, window);
   const cancel = windowButton(modal, windowTid, 'Cancel');
   if (stage === 'editor:ready') {
-    if (!hitPoint(cancel)) return null;
+    const mainTab = exact(prefix + ';t.br;tb', body);
+    const cmp = native(mainTab);
+    if (!hitPoint(cmp?.tab?.el?.dom ?? cmp?.el?.dom ?? mainTab) || !hitPoint(cancel)) return null;
     state.modal = modal;
     state.opening = false;
     return true;

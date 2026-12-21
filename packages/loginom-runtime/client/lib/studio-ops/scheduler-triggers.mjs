@@ -1,6 +1,6 @@
 import {
   makeStudioBrowserCode, makeStudioVerifyCode, makeStudioReceipt, prepareStudioScenario,
-  STUDIO_ID_SCHEMA, studioObjectSchema as object,
+  STUDIO_ID_SCHEMA, studioObjectSchema,
 } from './shared-browser.mjs';
 import {schedulerSurface} from './scheduler-jobs-browser.mjs';
 import {schedulerEditor} from './scheduler-jobs-editor.mjs';
@@ -19,7 +19,7 @@ const integer = (minimum, maximum) => ({type: 'integer', minimum, maximum});
 const index = integer(0, 100000);
 const string = {type: 'string', maxLength: 2048};
 const guid = {type: 'string', pattern: '^(?:\\{[0-9a-fA-F-]{36}\\}|[0-9a-fA-F-]{36})$'};
-const address = object({user_name: {type: 'string', minLength: 1, maxLength: 256}, guid});
+const address = studioObjectSchema({user_name: {type: 'string', minLength: 1, maxLength: 256}, guid});
 const date = {oneOf: [{type: 'string',
   pattern: '^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(?::\\d{2}(?:\\.\\d{1,3})?)?(?:Z|[+-]\\d{2}:\\d{2})?$'}, {const: null}]};
 const time = {oneOf: [{type: 'string', pattern: '^(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d)?$'}, {const: null}]};
@@ -28,19 +28,19 @@ const unique = (items, maxItems, minItems = 0) => ({...array(items, maxItems, mi
 const choose = (items, limit) => ({oneOf: [unique(items, limit), {enum: ['select_all', 'deselect_all']}]});
 const week = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
 const weekButtons = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
-const filters = object({
-  collapsed: bool, time: object({start: time, end: time}, []),
+const filters = studioObjectSchema({
+  collapsed: bool, time: studioObjectSchema({start: time, end: time}, []),
   days_of_week: choose({enum: [...week, ...weekButtons.map(day => 'btn' + day)]}, 7),
   days_of_month: choose(integer(1, 31), 31), last_day_of_month: bool, months: choose(integer(1, 12), 12),
 }, []);
-const schedule = object({start_time: date, end_time: date, repeat: bool, start_if_missed: bool,
+const schedule = studioObjectSchema({start_time: date, end_time: date, repeat: bool, start_if_missed: bool,
   period_count: integer(1, 2147483647), period_type: integer(1, 7), filters}, []);
 const pair = {predecessor_guid: guid, statuses: unique({enum: [3, 4, 5]}, 3, 1)};
-const edit = (name, keys, required = Object.keys(keys)) => object({op: {const: name}, ...keys}, ['op', ...required]);
+const edit = (name, keys, required = Object.keys(keys)) => studioObjectSchema({op: {const: name}, ...keys}, ['op', ...required]);
 const moves = ['move_up', 'move_down', 'remove'];
 const dependencies = array({oneOf: [
   edit('add', pair), edit('update', {index, ...pair}, ['index']),
-  edit('replace_all', {entries: array(object(pair), 30)}), ...moves.map(name => edit(name, {index})),
+  edit('replace_all', {entries: array(studioObjectSchema(pair), 30)}), ...moves.map(name => edit(name, {index})),
 ]}, 40, 1);
 const target = {oneOf: [index, string]};
 const variableValue = {name: string, name_source: {enum: ['manual', 'destination']}, data_type: integer(1, 5),
@@ -67,7 +67,7 @@ export const schedulerTriggersOp = {
   tool: {
     name: 'dock_scheduler_triggers',
     description: 'Read or edit triggers and variables of an owned Studio scheduler task. See references/studio/scheduler-triggers.md.',
-    inputSchema: object({
+    inputSchema: studioObjectSchema({
       operation_id: STUDIO_ID_SCHEMA, document_id: STUDIO_ID_SCHEMA, workflow_id: STUDIO_ID_SCHEMA, command,
       jobs: array(address, 1, 1), schedule, dependencies, startup: bool, variables, refresh: bool, allow_save_package: bool,
     }, ['operation_id', 'document_id', 'workflow_id', 'command']),
@@ -75,7 +75,7 @@ export const schedulerTriggersOp = {
   },
   action: {
     action_key: key, revision: '1', capability: key, timeout_ms: 60_000,
-    output_schema: object({document_id: STUDIO_ID_SCHEMA, command, package_saved: {const: false}, job: address,
+    output_schema: studioObjectSchema({document_id: STUDIO_ID_SCHEMA, command, package_saved: {const: false}, job: address,
       triggers: record, predecessors: record, destination_variables: record,
       filters: array(record, 40), cancelled: bool}, ['document_id', 'command', 'package_saved']),
   },
@@ -108,10 +108,12 @@ export const schedulerTriggersOp = {
         throw Error('Invalid predecessor GUID.');
     }
     for (const variable of variables ?? []) {
+      if (variable.op === 'edit_multi' && variable.value === undefined && variable.is_null !== true)
+        throw Object.assign(Error('Bulk variable editing requires an explicit value or is_null: true.'),
+          {code: 'REQUEST_REJECTED'});
       if (variable.is_null && (variable.value !== undefined || variable.data_type !== undefined) ||
           variable.name_source === 'destination' && !variable.name ||
-          variable.names && variable.selection ||
-          variable.op === 'edit_multi' && [variable.is_null, variable.value, variable.data_type].every(x => x === undefined))
+          variable.names && variable.selection)
         throw Error('Variable parameters conflict or specify no change.');
     }
     return prepared;

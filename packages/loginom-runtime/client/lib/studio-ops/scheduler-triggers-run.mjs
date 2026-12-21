@@ -34,7 +34,7 @@ export async function runSchedulerTriggers(page, task, runtime, poll, evaluate, 
       const row = await open(address);
       const current = await snapshot(row);
       await close();
-      if (!same(current, proof.observed))
+      if (!same(persistence(current), persistence(proof.observed)))
         refuse('SCHEDULER_TRIGGERS_UNCONFIRMED', 'The recorded scheduler result no longer matches.');
       return result({status: 'SUCCEEDED', output: proof.output, effectPossible: proof.effectPossible});
     }
@@ -58,7 +58,7 @@ export async function runSchedulerTriggers(page, task, runtime, poll, evaluate, 
     const original = await snapshot(row);
     if (command === 'inspect_triggers') {
       await close();
-      return await observed({triggers: original}, original);
+      return await observed(succeed({triggers: original}), original);
     }
     if (command === 'list_predecessors') {
       await tab('tabTriggers');
@@ -75,7 +75,7 @@ export async function runSchedulerTriggers(page, task, runtime, poll, evaluate, 
       const header = await step('grid:cell_finish', {grid: 'dependencies', kind: 'predecessor'});
       await page.mouse.click(header.x, header.y);
       await close();
-      return await observed({predecessors}, original);
+      return await observed(succeed({predecessors}), original);
     }
     if (command === 'list_dest_variables') {
       await tab('t.br;tb-1');
@@ -90,7 +90,7 @@ export async function runSchedulerTriggers(page, task, runtime, poll, evaluate, 
       await step('variable:cancel');
       await step('variable:closed');
       await close();
-      return await observed({destination_variables}, original);
+      return await observed(succeed({destination_variables}), original);
     }
     if (!editing) throw Error('Unknown scheduler trigger command.');
 
@@ -98,7 +98,7 @@ export async function runSchedulerTriggers(page, task, runtime, poll, evaluate, 
     if (commit && original.main.enabled && (original.dependencies.length || dependencies?.length)) {
       await close();
       graph = await readGraph(original.dependencies);
-      if (!same(original, await snapshot(await open(address))))
+      if (!same(persistence(original), persistence(await snapshot(await open(address)))))
         refuse('SCHEDULER_STATE_UNVERIFIED', 'The target changed while checking predecessor definitions.');
     }
     if (schedule || dependencies || startup !== undefined) await tab('tabTriggers');
@@ -125,12 +125,15 @@ export async function runSchedulerTriggers(page, task, runtime, poll, evaluate, 
     const draft = await snapshot(row);
     if (!same(draft.main, original.main) || !same(draft.execution, original.execution))
       refuse('SCHEDULER_STATE_UNVERIFIED', 'The editor changed the main or execution properties.');
-    if (oversized(draft))
-      refuse('SCHEDULER_STATE_UNVERIFIED', 'The complete scheduler state exceeds the reply limit.');
     if (draft.schedule.period_type === 1 && draft.schedule.period_count < 10)
       refuse('SCHEDULER_APPLY_REFUSED', 'Millisecond intervals require a period count of at least 10.');
+    const editReceipt = triggers => succeed({triggers, ...(commit ? {} : {cancelled: true}),
+      ...(filters?.length ? {filters} : {})}, commit);
     if (commit) {
       checkSafety(draft, original, graph);
+      // Reserve room for the longest ISO timestamp that the scheduler tree can return after Apply.
+      const next_start_time = draft.main.enabled ? '+275760-09-13T00:00:00.000Z' : null;
+      checkBudget(editReceipt({...draft, schedule: {...draft.schedule, next_start_time}}));
       await tab('tabTriggers');
       await tab('tabSchedule');
       applying = true;
@@ -147,12 +150,18 @@ export async function runSchedulerTriggers(page, task, runtime, poll, evaluate, 
     }
     const persisted = await snapshot(await open(address));
     await close();
-    if (commit ? !same(persistence(draft), persistence(persisted)) : !same(original, persisted))
+    if (!same(persistence(commit ? draft : original), persistence(persisted)))
       throw Error(commit ? 'The persisted trigger definition differs from the draft.' : 'The task changed despite Cancel.');
     if (!persisted.main.enabled && persisted.schedule.next_start_time !== null)
       throw Error('A disabled task unexpectedly has a next start time.');
-    return await observed({triggers: persisted, ...(commit ? {} : {cancelled: true}),
-      ...(filters?.length ? {filters} : {})}, persisted, commit);
+    const outcome = editReceipt(persisted);
+    if (commit && oversized(outcome)) {
+      // Reloaded store IDs and other UI metadata can grow independently of the verified definition.
+      const compact = persistence(persisted);
+      compact.schedule.next_start_time = persisted.schedule.next_start_time;
+      return await observed(editReceipt(compact), persisted);
+    }
+    return await observed(outcome, persisted);
   } catch (error) {
     let cleanup = !opened;
     if (opened && !applying) {
@@ -172,12 +181,15 @@ export async function runSchedulerTriggers(page, task, runtime, poll, evaluate, 
     return encodeURIComponent(JSON.stringify(data)).replace(/%[0-9A-F]{2}/g, 'x').length > 12000;
   }
 
-  async function observed(data, snapshot, effectPossible) {
-    const payload = output(data);
-    if (oversized(payload))
+  function checkBudget(outcome) {
+    if (oversized(outcome))
       refuse('SCHEDULER_STATE_UNVERIFIED', 'The complete scheduler result exceeds the reply limit.');
-    await read('proof:remember', {observed: snapshot, output: payload, effectPossible: Boolean(effectPossible)});
-    return succeed(data, effectPossible);
+  }
+
+  async function observed(outcome, snapshot) {
+    if (!commit) checkBudget(outcome);
+    await read('proof:remember', {observed: snapshot, output: outcome.output, effectPossible: outcome.effect_possible});
+    return outcome;
   }
 
   async function open(job) {

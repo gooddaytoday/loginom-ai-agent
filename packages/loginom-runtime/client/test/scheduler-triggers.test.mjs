@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
 import test from 'node:test';
 import {runInNewContext} from 'node:vm';
 import {createActionRuntime} from '../lib/executor.mjs';
@@ -10,19 +11,27 @@ const guid = '00000000-0000-4000-8000-000000000001';
 const address = {user_name: 'analyst', guid};
 const ids = {operation_id: 'triggers-1', document_id: 'doc-1', workflow_id: 'wf-1'};
 
-async function run(fixture, command, options = {}) {
-  const operation = findStudioOp(tool);
-  assert.equal(operation?.mutates_package, false);
+function schedulerRuntime(fixture, execute = code => runInNewContext(code, fixture.globals)(fixture.page)) {
   const evaluate = fixture.page.evaluate;
   fixture.page.evaluate = async (code, arg) => typeof code === 'string'
     ? structuredClone(await runInNewContext(code, fixture.globals))
     : evaluate(code, arg);
-  const runtime = createActionRuntime({...fixture.workspaceContext,
+  return createActionRuntime({...fixture.workspaceContext,
     pinned: {actions: new Map(), selectors: new Map()},
-    execute: code => runInNewContext(code, fixture.globals)(fixture.page),
+    execute,
   });
-  return runtime.runStudioOp(operation, {...ids, command, ...options});
 }
+
+async function run(fixture, command, options = {}) {
+  const operation = findStudioOp(tool);
+  assert.equal(operation?.mutates_package, false);
+  return schedulerRuntime(fixture).runStudioOp(operation, {...ids, command, ...options});
+}
+
+test('imports the scheduler schema helper by its exported name', async () => {
+  const source = await readFile(new URL('../lib/studio-ops/scheduler-triggers.mjs', import.meta.url), 'utf8');
+  assert.doesNotMatch(source, /\bstudioObjectSchema\s+as\s+/);
+});
 
 test('return confirms the prepared scenario without saving a package', async () => {
   const receipt = await run(createStudioFixture({readOnly: true}), 'return');
@@ -41,7 +50,8 @@ const monthButtons = ['January', 'February', 'March', 'April', 'May', 'June',
 const scheduledStart = '2030-01-03T08:00:00Z';
 
 function schedulerFixture({enabled = false, savable = false, packagePath = '/analyst/demo.lgp',
-  dependencies = [], variables = [], predecessorLinks = [], onApply, injectScheduleMask = false} = {}) {
+  dependencies = [], variables = [], predecessorLinks = [], onApply, injectScheduleMask = false,
+  reloadRowIds = false, delayedMainTab = false, disableFiltersWithoutStart = false} = {}) {
   const fixture = createStudioFixture({packagePath});
   const {addElement, document, components, makeStore, main, tab} = fixture;
   let number = 0;
@@ -49,6 +59,7 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
   let cancelled = 0;
   let acceptedMessages = 0;
   let refreshes = 0;
+  let editorLoads = 0;
   let pendingBlur;
   let delay;
   const cmp = el => components.get(el.id);
@@ -139,7 +150,11 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
   }
 
   function open(record) {
+    editorLoads++;
     const draft = structuredClone(record.settings);
+    if (reloadRowIds) {
+      for (const row of [...draft.dependencies, ...draft.variables]) row.$id += '-' + editorLoads;
+    }
     const outer = el(document.body, windowTid, {$className: 'bg.ext.view.ModalWindow', modal: true}, {className: 'x-window'});
     const form = el(outer, j, {$className: 'bg.app.scheduler.view.JobEditor'});
     button(outer, windowTid + ';p.h;p.t', () => { pendingBlur?.(); pendingBlur = null; });
@@ -152,15 +167,23 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
       const animating = el(form, null, {}, {className: 'x-animating-size'});
       delay = () => animating.remove();
     });
-    const active = name => name !== 'tabTime' || draft.cbbPeriodType < 5;
+    const active = name => {
+      if (['tabTime', 'tabWeek', 'tabDaysOfMonth', 'tabMonth'].includes(name) &&
+          disableFiltersWithoutStart && draft.edtStartTime === null) return false;
+      return name !== 'tabTime' || draft.cbbPeriodType < 5;
+    };
+    const pendingTabs = [];
     for (const name of ['t.br;tb', 't.br;tb-1', 't.br;tb-2', 'tabTriggers', 'tabSchedule',
       'pnlTriggers;t.br;tb', 'tabStartOnServerStartup', 'tabTime', 'tabWeek', 'tabDaysOfMonth', 'tabMonth']) {
-      button(form, j + ';' + name, () => {
+      const addTab = () => button(form, j + ';' + name, () => {
         if (name !== 'tabSchedule' || !injectScheduleMask) return;
         const mask = el(form, null, {}, {className: 'x-mask'});
         delay = () => mask.remove();
       }, {isDisabled: () => !active(name)});
+      if (name.endsWith('t.br;tb') && delayedMainTab) pendingTabs.push(addTab);
+      else addTab();
     }
+    if (pendingTabs.length) delay = () => pendingTabs.forEach(addTab => addTab());
     const changePeriod = value => {
       schedulePanel.style.display = value >= 6 ? 'none' : '';
       draft.cbbPeriodType = value;
@@ -178,7 +201,12 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
     period.getRawValue = () => labels[period.value - 1];
     button(form, j + ';cbbPeriodType;trg_picker', () => {
       const picker = list(form, 'JobEditor;cbbPeriodType;boundlist', labels.map((text, index) => ({Value: index + 1, text})),
-        ({Value}) => { period.setValue(Value); changePeriod(Value); picker.el.dom.remove(); });
+        ({Value}) => {
+          period.setValue(Value);
+          changePeriod(Value);
+          if (Value === 1 && draft.edtPeriodCount < 10) controls.edtPeriodCount.setValue(10);
+          picker.el.dom.remove();
+        });
       period.getPicker = () => picker;
     });
     for (const name of ['edtStartTime', 'edtEndTime', 'edtTimeFilterStart', 'edtTimeFilterEnd'])
@@ -300,6 +328,7 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
       }
       record.settings = {...draft, dependencies: deps.records.map(row => row.data),
         variables: variableGrid.records.map(row => ({...row.data, DestDataType: null}))};
+      if (typeof onApply === 'function') onApply(record.settings);
       const validWindow = !draft.edtEndTime || draft.edtEndTime >= draft.edtStartTime;
       record.data.NextStartTime = draft.chkEnabled && draft.edtStartTime && validWindow ? draft.edtStartTime : new Date(NaN);
       close();
@@ -475,8 +504,9 @@ for (const type of [1, 2, 3, 4, 5, 6, 7]) {
   });
 }
 
-test('discards a mixed edit and compares the reopened task and its next start', async () => {
-  const fixture = schedulerFixture({enabled: true, variables: [['Original', 4, 0]]});
+test('discards a mixed edit when the reopened stores issue new row IDs', async () => {
+  const fixture = schedulerFixture({enabled: true, variables: [['Original', 4, 0]],
+    dependencies: [[nextGuid, [3]]], reloadRowIds: true});
   const result = await run(fixture, 'cancel_edit_triggers', {jobs: [address], schedule: {
     start_time: scheduledStart, repeat: false,
   }, startup: true, variables: [{op: 'edit', target: 'Original', data_type: 4, value: 18}]});
@@ -487,6 +517,49 @@ test('discards a mixed edit and compares the reopened task and its next start', 
   assert.equal(result.output.triggers.schedule.next_start_time, null);
   assert.equal(result.output.triggers.variables[0].Value, 0);
   assert.equal(fixture.applied, 0);
+});
+
+test('rejects a receipt above the reply budget before clicking Apply', async () => {
+  const small = await run(schedulerFixture({variables: [['Payload', 5, '']]}), 'edit_triggers',
+    {jobs: [address], startup: true});
+  assert.equal(small.status, 'SUCCEEDED', small.error?.message);
+  const bytes = 12000 - Buffer.byteLength(JSON.stringify(small)) + 1;
+  const fixture = schedulerFixture({variables: [['Payload', 5, 'x'.repeat(bytes)]]});
+  const runtime = schedulerRuntime(fixture);
+  const result = await runtime.runStudioOp(findStudioOp(tool), {...ids, command: 'edit_triggers',
+    jobs: [address], startup: true});
+  assert.equal(fixture.applied, 0);
+  assert.equal(result.status, 'NOT_APPLIED', result.error?.message);
+  assert.match(result.error.message, /reply limit/);
+  assert.equal(runtime.hasUnsettledWork(), false);
+});
+
+test('includes filter evidence in the reply budget before clicking Apply', async () => {
+  const fixture = schedulerFixture({variables: [['Visible' + 'x'.repeat(2500), 4, 1], ['Hidden', 4, 2]]});
+  const result = await run(fixture, 'edit_triggers', {jobs: [address],
+    variables: Array.from({length: 5}, () => ({op: 'filter', value: 'Visible'}))});
+  assert.equal(fixture.applied, 0);
+  assert.equal(result.status, 'NOT_APPLIED', result.error?.message);
+  assert.match(result.error.message, /reply limit/);
+});
+
+test('keeps a verified receipt when reloaded row metadata grows past the reply budget', async () => {
+  const fixture = schedulerFixture({variables: [['Payload', 5, 'x'.repeat(10000)]],
+    onApply: settings => { settings.variables[0].$id += 'x'.repeat(1200); }});
+  const result = await run(fixture, 'edit_triggers', {jobs: [address], startup: true});
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.equal(fixture.applied, 1);
+  assert.equal(result.output.triggers.variables[0].Value, 'x'.repeat(10000));
+  assert.equal(result.output.triggers.variables[0].$id, undefined);
+  assert.equal(result.output.triggers.schedule.next_start_time, null);
+  assert.ok(Buffer.byteLength(JSON.stringify(result)) <= 12000);
+});
+
+test('waits for the main editor tab to render after Cancel is visible', async () => {
+  const fixture = schedulerFixture({delayedMainTab: true});
+  const result = await run(fixture, 'inspect_triggers', {jobs: [address]});
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.equal(result.output.triggers.main.caption, 'My task');
 });
 
 test('refuses time filters for code 5 and filters of any kind for code 6', async () => {
@@ -502,18 +575,32 @@ test('refuses time filters for code 5 and filters of any kind for code 6', async
   }
 });
 
-test('clears start and end dates and both historical-clock time filters', async () => {
-  const fixture = schedulerFixture();
+test('changes repeat and clears both time filters before clearing the start date', async () => {
+  const fixture = schedulerFixture({disableFiltersWithoutStart: true});
   Object.assign(fixture.primary.settings, {edtStartTime: new Date(scheduledStart), edtEndTime: new Date(scheduledStart),
     edtTimeFilterStart: new Date(1899, 11, 30, 22), edtTimeFilterEnd: new Date(1899, 11, 30, 6)});
   const outcome = await run(fixture, 'edit_triggers', {jobs: [address], schedule: {
-    start_time: null, end_time: null, filters: {time: {start: null, end: null}},
+    start_time: null, end_time: null, repeat: false, filters: {time: {start: null, end: null}},
   }});
   assert.equal(outcome.status, 'SUCCEEDED', outcome.error?.message);
   const {schedule} = outcome.output.triggers;
   assert.equal(schedule.start_time, null);
   assert.equal(schedule.end_time, null);
+  assert.equal(schedule.repeat, false);
   assert.deepEqual(schedule.filters.time, {start: null, end: null});
+});
+
+test('lets Studio raise the count to ten when switching from seconds to milliseconds', async () => {
+  const fixture = schedulerFixture();
+  Object.assign(fixture.primary.settings, {edtStartTime: new Date(scheduledStart), cbbPeriodType: 2});
+  const outcome = await run(fixture, 'edit_triggers', {jobs: [address], schedule: {period_type: 1}});
+  assert.equal(outcome.status, 'SUCCEEDED', outcome.error?.message);
+  assert.equal(outcome.output.triggers.schedule.period_type, 1);
+  assert.equal(outcome.output.triggers.schedule.period_count, 10);
+  const invalid = await run(fixture, 'edit_triggers', {operation_id: 'period-too-short', jobs: [address],
+    schedule: {period_type: 1, period_count: 9}});
+  assert.equal(invalid.status, 'NOT_APPLIED', invalid.error?.message);
+  assert.equal(fixture.applied, 1);
 });
 
 test('refuses active fast repetition and permits an explicitly bounded second schedule', async () => {
@@ -604,12 +691,14 @@ test('accepts a disabled self reference and replaces a removed predecessor', asy
 });
 
 test('accepts a verified acyclic enabled dependency', async () => {
-  const fixture = schedulerFixture({enabled: true, predecessorLinks: [[otherGuid, [3]]]});
+  const fixture = schedulerFixture({enabled: true, dependencies: [[nextGuid, [3]]],
+    variables: [['Keep', 5, 'value']], predecessorLinks: [[otherGuid, [3]]], reloadRowIds: true});
   const result = await run(fixture, 'edit_triggers', {jobs: [address], dependencies: [
-    {op: 'add', predecessor_guid: nextGuid, statuses: [3]},
+    {op: 'update', index: 0, statuses: [4]},
   ]});
   assert.equal(result.status, 'SUCCEEDED', result.error?.message);
   assert.equal(result.output.triggers.dependencies[0].JobGuid, nextGuid);
+  assert.deepEqual(result.output.triggers.dependencies[0].StatusesArray, [4]);
   assert.equal(fixture.applied, 1);
 });
 
@@ -674,6 +763,36 @@ test('edits variables individually and in bulk, verifies hidden selection and de
     [['BY', 0, null], ['A2', 4, 9]]);
 });
 
+test('rejects a type-only bulk change that would overwrite distinct values', async () => {
+  const fixture = schedulerFixture({variables: [['A', 5, '1'], ['B', 5, '2']]});
+  await assert.rejects(run(fixture, 'edit_triggers', {jobs: [address],
+    variables: [{op: 'edit_multi', targets: ['A', 'B'], data_type: 4}]}),
+    {code: 'REQUEST_REJECTED', message: /explicit value or is_null/});
+  assert.equal(fixture.applied, 0);
+  assert.deepEqual(fixture.primary.settings.variables.map(row => row.Value), ['1', '2']);
+});
+
+test('writes a non-null value to bulk rows with an existing NULL', async () => {
+  for (const patch of [{value: 7}, {is_null: false, value: 7, data_type: 4}]) {
+    const fixture = schedulerFixture({variables: [['A', 0, null], ['B', 4, 2]]});
+    const result = await run(fixture, 'edit_triggers', {jobs: [address],
+      variables: [{op: 'edit_multi', targets: ['A', 'B'], ...patch}]});
+    assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+    assert.deepEqual(result.output.triggers.variables.map(row => [row.Name, row.DataType, row.Value]),
+      [['A', 4, 7], ['B', 4, 7]]);
+  }
+});
+
+test('deselects all numbered days while preserving the separately selected last day', async () => {
+  const fixture = schedulerFixture();
+  Object.assign(fixture.primary.settings, {Day1: true, LastDayOfMonth: true});
+  const result = await run(fixture, 'edit_triggers', {jobs: [address],
+    schedule: {filters: {days_of_month: 'deselect_all'}}});
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.deepEqual(result.output.triggers.schedule.filters.days_of_month, []);
+  assert.equal(result.output.triggers.schedule.filters.last_day_of_month, true);
+});
+
 test('retains the calendar and overnight window through hours, days, weeks and hours again', async () => {
   const fixture = schedulerFixture();
   const inputs = [
@@ -709,30 +828,27 @@ test('refuses another account before opening an editor', async () => {
   assert.equal(fixture.cancelled, 0);
 });
 
-test('recovers a completed Apply after transport loses the reply without applying twice', async () => {
-  const fixture = schedulerFixture();
-  const evaluate = fixture.page.evaluate;
-  fixture.page.evaluate = async (code, arg) => typeof code === 'string'
-    ? structuredClone(await runInNewContext(code, fixture.globals))
-    : evaluate(code, arg);
-  let lost = false;
-  const runtime = createActionRuntime({...fixture.workspaceContext,
-    pinned: {actions: new Map(), selectors: new Map()},
-    execute: async code => {
+for (const reloadRowIds of [true, false]) {
+  const change = reloadRowIds ? 'store row IDs' : 'next start after a one-off run';
+  test('recovers a lost Apply reply with changed ' + change, async () => {
+    const fixture = schedulerFixture({enabled: true, variables: [['A', 4, 1]], reloadRowIds});
+    let lost = false;
+    const runtime = schedulerRuntime(fixture, async code => {
       const result = await runInNewContext(code, fixture.globals)(fixture.page);
       if (!lost && code.includes('function browserReceipt(') && !code.includes('"receipt_read":true')) {
         lost = true;
         throw Error('Transport lost the completed reply');
       }
       return result;
-    },
+    });
+    const result = await runtime.runStudioOp(findStudioOp(tool), {...ids, command: 'edit_triggers',
+      jobs: [address], startup: true, schedule: {start_time: scheduledStart, repeat: false}});
+    assert.equal(result.status, 'AMBIGUOUS');
+    assert.equal(fixture.applied, 1);
+    if (!reloadRowIds) fixture.primary.data.NextStartTime = new Date(NaN);
+    await runtime.inspect({operationId: ids.operation_id});
+    assert.equal(fixture.applied, 1);
+    assert.equal(fixture.primary.settings.chkStartOnServerStartup, true);
+    assert.equal(runtime.hasUnsettledWork(), false);
   });
-  const result = await runtime.runStudioOp(findStudioOp(tool), {...ids, command: 'edit_triggers',
-    jobs: [address], startup: true});
-  assert.equal(result.status, 'AMBIGUOUS');
-  assert.equal(fixture.applied, 1);
-  await runtime.inspect({operationId: ids.operation_id});
-  assert.equal(fixture.applied, 1);
-  assert.equal(fixture.primary.settings.chkStartOnServerStartup, true);
-  assert.equal(runtime.hasUnsettledWork(), false);
-});
+}
