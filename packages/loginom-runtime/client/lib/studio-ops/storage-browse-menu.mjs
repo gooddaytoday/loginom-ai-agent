@@ -241,10 +241,27 @@ export function storageBrowseShare(ui, before, _request, task) {
     return value;
   };
   let share;
+  let openAttempted = false;
+  const menuBuffered = () => {
+    const menu = buttonCmp?.menu;
+    if (menu?.lastHide == null) return false;
+    const buffer = Number.isFinite(menu.menuClickBuffer) ? menu.menuClickBuffer : 250;
+    if (buffer <= 0) return false;
+    const elapsed = typeof globalThis.Ext?.Date?.getElapsed === 'function'
+      ? globalThis.Ext.Date.getElapsed(menu.lastHide) : Date.now() - Number(menu.lastHide);
+    return Number.isFinite(elapsed) && elapsed < buffer;
+  };
+  const openPopup = () => {
+    const nav = one(exact(before.prefix + ';NavigationBar'));
+    need(control(nav, tid) === button && native(button) === buttonCmp && !filesOverlays(before.formEl).hasBlockingOverlay,
+      'The Files Share button changed');
+    openAttempted = true;
+    button.click();
+    if (!menuElement()) buttonCmp.showMenu?.();
+  };
   return {
     perform() {
-      button.click();
-      if (!menuElement()) buttonCmp.showMenu?.();
+      if (!menuBuffered()) openPopup();
     },
     menu() {
       const menu = menuElement();
@@ -252,6 +269,11 @@ export function storageBrowseShare(ui, before, _request, task) {
     },
     cleanup,
     advance() {
+      if (!openAttempted && !share) {
+        if (menuBuffered()) return false;
+        openPopup();
+        return true;
+      }
       const menu = menuElement();
       if (!menu || share) return false;
       const menuCmp = native(menu);

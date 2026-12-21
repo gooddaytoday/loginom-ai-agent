@@ -169,6 +169,11 @@ export function storageFavoritesCommand(ui, before, request, task, readFavorites
         && (clear || current.byPath.get(target.normalized)?.node === target.node && selection?.length === 1
           && selection[0] === target.record);
     };
+    const matchesMenuLabel = (item, labelPattern, domPattern = labelPattern) => {
+      if (!item || !domPattern.test(text(item))) return false;
+      const label = native(item)?.text;
+      return label == null || typeof label === 'string' && labelPattern.test(label.replace(/\s+/g, ' ').trim());
+    };
     let answered = false;
     let msgPrefix;
     return {
@@ -183,11 +188,18 @@ export function storageFavoritesCommand(ui, before, request, task, readFavorites
           element.click();
         }
         clickMenu(element, () => isolatedTarget() && before.workspace.getActiveTab() === before.card
-          && before.card.Controller === before.controller, menu => go
-          ? one(['mn;mn.i', 'mn;mn.i-1', 'mn;mn.i-2'].map(tid => ui.inside(menu, tid))
-            .filter(element => text(element) === 'Перейти'))
-          : clear ? one([ui.inside(menu, 'mn;mn.i')].filter(item => /^Очистить избранное(?:…|\.\.\.)?$/i.test(text(item))))
-            : control(menu, 'mn;btnDelete', 'Убрать из избранного'), clear ? point : ui.hitPoint(element));
+          && before.card.Controller === before.controller, menu => {
+          if (go) return one(['mn;mn.i', 'mn;mn.i-1', 'mn;mn.i-2'].map(tid => ui.inside(menu, tid))
+            .filter(item => matchesMenuLabel(item, /^Перейти$/, /^Перейти(?:\s*Enter)?$/)));
+          if (clear) {
+            const item = ui.inside(menu, 'mn;mn.i');
+            return matchesMenuLabel(item, /^Очистить избранное(?:…|\.\.\.)?$/i) ? item : null;
+          }
+          const item = control(menu, 'mn;btnDelete');
+          need(matchesMenuLabel(item, /^Убрать из избранного$/, /^Убрать из избранного(?:\s*Delete)?$/),
+            'Owned Studio control unavailable: mn;btnDelete');
+          return item;
+        }, clear ? point : ui.hitPoint(element));
       },
       dialog() {
         if (answered) return null;
@@ -203,13 +215,16 @@ export function storageFavoritesCommand(ui, before, request, task, readFavorites
         const toolbar = msgPrefix + ';tlb;';
         const messageEl = ui.inside(box, msgPrefix + ';cnt;cnt;cmp');
         const message = text(messageEl);
-        const expected = go
-          ? 'Не удалось найти файл "' + request.path + '". Возможно, он был переименован, перемещен или удален. Вы хотите удалить его из списка избранных?'
-          : 'Вы действительно хотите убрать выбранные элементы из "Избранного"?';
+        let expected = 'Вы действительно хотите убрать выбранные элементы из "Избранного"?';
+        if (clear) expected = 'Очистить список избранных файлов и папок?';
+        if (go) {
+          expected = target.entry.kind === 'folder'
+            ? 'Не удалось найти папку "' + request.path + '". Возможно, она была переименована, перемещена или удалена. Вы хотите удалить её из списка избранных?'
+            : 'Не удалось найти файл "' + request.path + '". Возможно, он был переименован, перемещен или удален. Вы хотите удалить его из списка избранных?';
+        }
         if (component?.$className !== 'Ext.window.MessageBox' || title !== 'Loginom 7.4.2'
           || (component.getTitle?.() ?? title) !== title
-          || !(clear ? /^Вы действительно хотите очистить (?:"Избранное"|«Избранное»|избранное)\?$/i.test(message)
-            : message === expected.replace(/\s+/g, ' '))
+          || message !== expected.replace(/\s+/g, ' ')
           || (go && !messageEl?.textContent.includes('"' + request.path + '"'))
           || ui.all('[data-tid]', box).some(element => {
             const tid = element.getAttribute('data-tid');
@@ -290,16 +305,24 @@ export function storageFavoritesCommand(ui, before, request, task, readFavorites
           : !previous.view.root?.isConnected && previous.card === before.card && previous.tab === before.tab);
     };
     clickMenu(target.cell, validSelection, menu => control(menu, 'mn;btnAddToFavorites', 'Добавить в избранное'));
-    need(fileScope() && !ui.filesOverlays(before.formEl).hasBlockingOverlay, 'The Files context changed after adding the bookmark');
+    const overlays = ui.filesOverlays(before.formEl);
+    const isTransientRootMask = mask => mask.getAttribute('data-tid') === 'MF'
+      && mask.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg):not(.bg-mask-slow)');
+    need(fileScope() && !overlays.foreignDialogs.length && !overlays.menus.length
+      && overlays.blockingMasks.every(isTransientRootMask), 'The Files context changed after adding the bookmark');
+    return overlays.blockingMasks.length > 0;
   };
+  let bookmarked = !add || !!duplicate;
   let opened = false;
   let boundSurface;
   let expanded = false;
   const open = target => {
     const isFavorite = element => usable(element) && text(element) === 'Избранное';
     need(isFavorite(target), 'The Favorites tree entry is unavailable');
-    if (add && !duplicate) {
-      addBookmark();
+    if (!bookmarked) {
+      const masked = addBookmark();
+      bookmarked = true;
+      if (masked) return;
       need(treeEntry() === target && isFavorite(target), 'The Favorites tree entry changed after adding the bookmark');
     }
     opened = true;
@@ -320,9 +343,12 @@ export function storageFavoritesCommand(ui, before, request, task, readFavorites
   const matchesGesture = state => {
     if (!opened || !preservesTabs(state) || !state.tab.isConnected) return false;
     const added = state.tabs.filter(tab => !before.tabs.includes(tab));
-    return state.tab === before.tab
-      ? !!before.form && state.card === before.card && added.length === 0
-      : added.length === 1 && added[0] === state.tab;
+    if (state.tab === before.tab) return !!before.form && state.card === before.card && added.length === 0;
+    if (added.length) return added.length === 1 && added[0] === state.tab;
+    if (!add || state.tab !== previous.tab || state.card !== previous.card) return false;
+    const surface = state.favorites ?? state.favoritesSurface;
+    return surface?.root === baseline.root && surface.list === baseline.list
+      && surface.view === baseline.view && surface.store === baseline.store;
   };
   return {
     perform() {

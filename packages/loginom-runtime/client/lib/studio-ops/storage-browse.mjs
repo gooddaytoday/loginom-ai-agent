@@ -200,6 +200,8 @@ async function runStorageBrowse(page, task, runtime, poll, _evaluate, model, rea
       const blockingMasks = [...new Set([...overlays.blockingMasks, ...ui.all('.bg-mask-message,.bg-mask-slow')])]
         .filter(mask => {
           if (!shown(mask)) return false;
+          if (expectedModal && formEl && mask === formEl
+            && mask.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg):not(.bg-mask-slow)')) return false;
           if (!mask.matches('.x-mask:not(.x-mask-msg):not(.bg-mask-message):not(.bg-mask-slow)') || ui.text(mask))
             return true;
           const parent = mask.parentElement;
