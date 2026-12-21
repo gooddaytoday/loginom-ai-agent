@@ -121,11 +121,23 @@ async function activation(ui, p, api, localVendors) {
         return false;
       };
       const rows = progress?.rows.filter(fresh) ?? [];
-      const processes = rows.filter(row => row.data.ModelNode
+      const sameModel = row => Boolean(row.data.ModelNode
         && (row.data.ModelNode === node.data || bg.ObjectEqualsCached?.(row.data.ModelNode, node.data) === true));
+      const rootOf = row => {
+        let current = row;
+        while (current.parentNode && current.parentNode !== progress.root) current = current.parentNode;
+        return current;
+      };
+      const groupRows = group => progress.rows.filter(row => rootOf(row) === group);
+      const isForeignGroup = group => {
+        const members = groupRows(group);
+        if (members.some(sameModel)) return false;
+        return members.every(row => row.data.ModelNode || (row.data.loaded === true && row.childNodes.length > 0));
+      };
+      const processes = rows.filter(sameModel);
       const process = processes.find(row => [3, 4, 5].includes(row.data.Status));
       if (!verifyOnly && !process && panelOpen) {
-        const group = progress.groups.find(row => fresh(row) && !row.data.ModelNode
+        const group = progress.groups.find(row => fresh(row) && !row.data.ModelNode && !isForeignGroup(row)
           && !expanded.has(String(row.data.id)) && row.isExpanded?.() === false && typeof row.expand === 'function');
         if (group) {
           expanded.add(String(group.data.id));
@@ -134,7 +146,10 @@ async function activation(ui, p, api, localVendors) {
         }
       }
       if (node.FRunning !== false) return null;
-      if ((verifyOnly || !process) && rows.some(row => row.data.Status === 1)) return null;
+      if (process) {
+        const ownGroup = rootOf(process);
+        if (groupRows(ownGroup).some(row => row.data.Status === 1)) return null;
+      } else if (rows.some(row => row.data.Status === 1 && !isForeignGroup(rootOf(row)))) return null;
       if (!process && (processes.length || !ran)) return null;
       const current = await nodeState(node, diagnostic);
       // Retraining may deactivate the node before the actual run starts.

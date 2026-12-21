@@ -86,7 +86,7 @@ async function targets(ui, p, api, walk, loop, palette, loadLimit, commands) {
   const names = ['ExecNodeComponentWizard', 'ReferenceNodeComponentWizard', 'LoopNodeWizard'];
   const open = () => ui.openWizard(entry, name => names.includes(name));
   const setup = await open();
-  if (p.mode === 'loop_threads') return {...scope, ...await loop(ui, p, setup, restore, open)};
+  if (p.mode === 'loop_threads') return loop(ui, p, api, setup, restore, open);
   const {wizard, page, controller} = setup;
   const options = {wizard};
   const reference = page.constructor.name === 'ReferenceNodeComponentWizard';
@@ -248,7 +248,7 @@ async function targets(ui, p, api, walk, loop, palette, loadLimit, commands) {
     label, save_own_configuration_visible, save_own_configuration: expectedFlag, applied: apply, ...(warning && {warning})};
 }
 
-async function configureLoopThreads(ui, p, setup, restore, open) {
+async function configureLoopThreads(ui, p, api, setup, restore, open) {
   const {wizard, page} = setup;
   ui.need(page.constructor.name === 'LoopNodeWizard', 'Loop wizard required');
   const options = {wizard};
@@ -282,14 +282,18 @@ async function configureLoopThreads(ui, p, setup, restore, open) {
   const before = read(fields);
   const automatic = p.max_threads === 'autodetect';
   const want = automatic ? autoValue : p.max_threads;
-  if (want !== undefined) {
-    ui.need((automatic || want >= before.min_threads) && !threads.getErrors?.(want)?.length,
-      'Invalid Loop thread count');
+  const rejectThreads = async () => {
+    await ui.closeWizard(wizard);
+    await restore();
+    return api.refuse('INVALID_LOOP_THREAD_COUNT');
+  };
+  if (want !== undefined && ((!automatic && want < before.min_threads) || threads.getErrors?.(want)?.length)) {
+    return rejectThreads();
   }
   if (p.parallel_processing !== undefined) ui.setField(parallel, p.parallel_processing, options);
   if (want !== undefined) {
     ui.setField(threads, want, options);
-    ui.need(threads.isValid?.() !== false, 'Invalid Loop thread count');
+    if (threads.isValid?.() === false) return rejectThreads();
   }
   const draft = read(fields);
   ui.need(draft.parallel_processing === (p.parallel_processing ?? before.parallel_processing)
@@ -306,7 +310,7 @@ async function configureLoopThreads(ui, p, setup, restore, open) {
     await ui.closeWizard(reopened.wizard);
   }
   if (!apply) await restore();
-  return {...(apply ? draft : before), applied: apply};
+  return {node_id: p.node_id, ...(apply ? draft : before), applied: apply};
 }
 
 async function paletteNavigate(ui, p, api, names) {

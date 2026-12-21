@@ -136,6 +136,10 @@ function processFixture() {
     el: {dom: tree}, getNode: row => nodes.get(row), getRecord: el => [...nodes].find(([, v]) => v === el)?.[0],
   });
   grid.getSelection = () => selected ? [selected] : [];
+  grid.getSelectionModel = () => ({
+    select: ([row]) => { selected = row; },
+    deselectAll: () => { selected = undefined; },
+  });
   function process(id, data, parent = root) {
     const row = {data: {id, ...data}, parentNode: parent, childNodes: []};
     parent.childNodes.push(row);
@@ -381,6 +385,61 @@ for (const [mode, process_id] of [['delete_process', '9'], ['show_node', '9.1'],
   }
 }
 
+for (const [mode, command] of [['show_node', 'mniShowNodeToProcess'], ['read_error_details', 'mniShowErrorDetails']]) {
+  for (const panelOpen of [true, false]) {
+    for (const outcome of ['visible', 'still hidden', 'command disabled']) {
+      test(`${mode} handles a collapsed visible group (${panelOpen ? 'open' : 'closed'} panel, ${outcome})`, async t => {
+        const f = processFixture();
+        const group = f.process('9', {HasParentProcess: false, loaded: true, Status: 5});
+        const child = f.process('9.1', {ModelNode: f.node.data, Status: 5}, group);
+        group.collapse();
+        const panel = f.main.FConsolePanel;
+        const {FTreeStore: store, Items: {trpProgress: grid, mnContextMenu: menu}} = panel.Controller.FProgressForm;
+        const view = grid.getView();
+        const childVisible = () => group.isExpanded() && !store.updating && outcome !== 'still hidden';
+        store.indexOf = row => row === group ? 0 : row === child && childVisible() ? 1 : -1;
+        grid.getView = () => ({...view, getNode: row => row === child && !childVisible() ? null : view.getNode(row)});
+        grid.ensureVisible = (row, {select, focus}) => {
+          assert.equal(row, child);
+          assert.equal(select, false);
+          assert.equal(focus, false);
+          store.updating = 1;
+          group.isExpandingOrCollapsing = true;
+          setTimeout(() => {
+            group.expand();
+            group.isExpandingOrCollapsing = false;
+            store.updating = 0;
+          }, 10);
+        };
+        const ensureVisible = t.mock.method(grid, 'ensureVisible');
+        if (outcome === 'command disabled') menu.getComponent(command).disabled = true;
+        if (!panelOpen) assert.equal((await f.call('processes', 'panel', {action: 'close'})).output.open, false);
+
+        const result = await f.call('processes', mode, {process_id: '9.1'});
+        assert.equal(ensureVisible.mock.callCount(), 1);
+        assert.equal(f.menu.checkVisibility(), false);
+        if (outcome === 'visible') {
+          assert.equal(result.status, 'SUCCEEDED');
+          assert.equal(result.output.process_id, '9.1');
+          assert.equal(mode === 'show_node' ? result.output.node_id : result.output.process.status,
+            mode === 'show_node' ? 'own' : 5);
+          assert.equal(f.actions.click, 1);
+        } else {
+          assert.equal(result.status, 'NOT_APPLIED');
+          assert.equal(result.output.reason, outcome === 'still hidden' ? 'PROCESS_ROW_NOT_VISIBLE' : 'PROCESS_COMMAND_UNAVAILABLE');
+          assert.equal(result.effect_possible, false);
+          assert.equal(result.cleanup_complete, true);
+          assert.equal(f.actions.menus, outcome === 'still hidden' ? 0 : 1);
+          assert.equal(f.actions.click, 0);
+          assert.equal(group.isExpanded(), false);
+          assert.equal(panel.el.dom.checkVisibility(), panelOpen);
+          assert.deepEqual(grid.getSelection(), []);
+        }
+      });
+    }
+  }
+}
+
 for (const [mode, props] of [
   ['toggle_group', {process_id: '9', expanded: true}],
   ['delete_process', {process_id: '1'}],
@@ -571,23 +630,39 @@ test('target and Loop reads refuse unsafe native node states before opening Setu
   }
 });
 
-test('SCNC-198 reads Loop parameters and reopens them after apply or cancel', async () => {
+function loopFixture({validateAfterEdit = false} = {}) {
   const f = fixture();
   f.node.data.Status = 1;
   const native = {parallel: false, threads: -1};
-  wizardFixture(f, (root) => {
+  let wizard;
+  wizardFixture(f, root => {
+    wizard = root;
     const nodePage = new (class LoopNodeWizard {})();
     const params = new (class LoopParamsWizard {})();
     const parallel = f.field(root, 'LoopParamsWizard;pedParallelProcessing;ValueControl', native.parallel);
     const threads = f.field(root, 'LoopParamsWizard;pedMaxThreadCount;ValueControl', native.threads);
     threads.minValue = 1;
-    threads.getErrors = n => n === -1 || n === '' || n >= 1 && n <= 16 ? [] : ['Threads out of range'];
+    const getErrors = n => n === -1 || n === '' || n >= 1 && n <= 16 ? [] : ['Threads out of range'];
+    if (validateAfterEdit) threads.isValid = () => getErrors(threads.getValue()).length === 0;
+    else threads.getErrors = getErrors;
     for (const field of [parallel, threads]) f.hide(field.el.dom);
     f.dom(root, 'btnNext', {click: () => { for (const field of [parallel, threads]) f.show(field.el.dom); }});
-    return {pages: [nodePage, params], apply(close) {
-      native.parallel = parallel.getValue(); native.threads = threads.getValue(); close();
-    }};
+    return {
+      pages: [nodePage, params],
+      changed: () => parallel.getValue() !== native.parallel || threads.getValue() !== native.threads,
+      apply(close) {
+        native.parallel = parallel.getValue();
+        native.threads = threads.getValue();
+        close();
+      },
+    };
   });
+  return {...f, settings: native, wizardOpen: () => wizard?.checkVisibility() ?? false};
+}
+
+test('SCNC-198 reads Loop parameters and reopens them after apply or cancel', async () => {
+  const f = loopFixture();
+  const native = f.settings;
   const result = await f.call('targets', 'loop_threads', {node_id: 'own', action: 'read'});
   assert.equal(result.status, 'SUCCEEDED');
   assert.equal(result.output.max_threads, 'autodetect');
@@ -607,6 +682,24 @@ test('SCNC-198 reads Loop parameters and reopens them after apply or cancel', as
   assert.equal(native.threads, -1);
 
 });
+
+for (const validateAfterEdit of [false, true]) {
+  test(`loop_threads discards an invalid native thread count ${validateAfterEdit ? 'after' : 'before'} setting the field`, async () => {
+    const f = loopFixture({validateAfterEdit});
+    const result = await f.call('targets', 'loop_threads', {
+      node_id: 'own', action: 'apply', parallel_processing: true, max_threads: 17,
+    });
+
+    assert.equal(result.status, 'NOT_APPLIED');
+    assert.equal(result.output.reason, 'INVALID_LOOP_THREAD_COUNT');
+    assert.equal(result.effect_possible, false);
+    assert.equal(result.cleanup_complete, true);
+    assert.equal(f.wizardOpen(), false);
+    assert.equal(f.controller.FController, f.model);
+    assert.deepEqual(f.graph.getSelectionCells(), []);
+    assert.deepEqual(f.settings, {parallel: false, threads: -1});
+  });
+}
 
 function paletteFixture(navigate, stuck = false) {
   const f = fixture();
@@ -908,6 +1001,89 @@ test('teach_node waits for an active group even when the baseline is loading', a
     clearTimeout(finishGroup);
   }
 });
+
+test('teach_node waits for its group after the child has finished without a baseline', async () => {
+  let group, finishGroup;
+  const f = batchFixture(false, {f: processFixture(), onTeach(f) {
+    store.isLoading = () => false;
+    group = f.process('1', {Status: 1, loaded: true});
+    f.process('1.1', {Status: 3, ModelNode: f.node.data}, group);
+    f.node.data.Status = 4;
+    finishGroup = setTimeout(() => { group.data.Status = 3; }, 120);
+  }});
+  const store = f.main.FConsolePanel.Controller.FProgressForm.FTreeStore;
+  store.isLoading = () => true;
+  try {
+    const result = await f.call('activation', 'teach_node', {node_id: 'own', wait_ms: 500});
+    assert.equal(result.status, 'SUCCEEDED');
+    assert.equal(result.output.process_status, 3);
+    assert.equal(group.data.Status, 3);
+  } finally {
+    clearTimeout(finishGroup);
+  }
+});
+
+test('teach_node leaves a collapsed foreign group alone while waiting for its own process', async t => {
+  let finishNode, expand;
+  const f = batchFixture(false, {f: processFixture(), onTeach(f) {
+    store.isLoading = () => false;
+    const foreign = f.process('2', {Status: 1, loaded: true});
+    f.process('2.1', {Status: 1, ModelNode: {}}, foreign);
+    foreign.collapse();
+    expand = t.mock.method(foreign, 'expand');
+    const own = f.process('1', {Status: 1, loaded: true});
+    const child = f.process('1.1', {Status: 1, ModelNode: f.node.data}, own);
+    f.node.FRunning = true;
+    finishNode = setTimeout(() => {
+      child.data.Status = own.data.Status = 3;
+      f.node.FRunning = false;
+      f.node.data.Status = 4;
+    }, 120);
+  }});
+  const store = f.main.FConsolePanel.Controller.FProgressForm.FTreeStore;
+  store.isLoading = () => true;
+  try {
+    const result = await f.call('activation', 'teach_node', {node_id: 'own', wait_ms: 500});
+    assert.equal(result.status, 'SUCCEEDED');
+    assert.equal(result.output.process_status, 3);
+    assert.equal(expand.mock.callCount(), 0);
+  } finally {
+    clearTimeout(finishNode);
+  }
+});
+
+for (const modelOnRoot of [false, true]) {
+  test(modelOnRoot ? 'teach_node verification waits for a group with the target on its root'
+    : 'teach_node verification ignores a foreign active group without a baseline', async () => {
+    const f = batchFixture(false, {f: processFixture(), onTeach(f) { f.node.FRunning = true; }});
+    const store = f.main.FConsolePanel.Controller.FProgressForm.FTreeStore;
+    store.isLoading = () => true;
+    const request = {
+      operation_id: 'teach-verify-group', document_id: 'doc-1', workflow_id: 'wf-1',
+      mode: 'teach_node', node_id: 'own', wait_ms: 10,
+    };
+    const op = findStudioOp('dock_canvas_runtime_activation');
+    const {browserTask} = op.prepare(request, f.workspaceContext);
+    const task = () => ({...browserTask, deadline: Date.now() + 650, operationId: request.operation_id});
+    const result = await new Function('page', 'return ' + op.browserCode(task()))(f.page);
+    assert.equal(result.status, 'AMBIGUOUS');
+
+    store.isLoading = () => false;
+    const group = f.process('1', {Status: 1, loaded: true, ...(modelOnRoot && {ModelNode: f.node.data})});
+    const child = modelOnRoot ? group : f.process('1.1', {Status: 1, ModelNode: f.node.data}, group);
+    const foreign = f.process('2', {Status: 1, ModelNode: {}});
+    f.node.FRunning = false;
+    f.node.data.Status = 4;
+    const verify = () => new Function('return ' + op.verifyCode(task()))()(f.page);
+    assert.equal((await verify()).status, 'AMBIGUOUS');
+    child.data.Status = group.data.Status = 3;
+
+    const verified = await verify();
+    assert.equal(verified.status, 'SUCCEEDED');
+    assert.equal(verified.output.process_status, 3);
+    assert.equal(foreign.data.Status, 1);
+  });
+}
 
 test('teach_node expands a live group without a baseline and reads its failed child', async t => {
   const f = batchFixture(false, {f: processFixture(), onTeach(f) {

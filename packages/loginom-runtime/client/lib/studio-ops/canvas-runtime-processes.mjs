@@ -161,18 +161,30 @@ async function processes(ui, p, api, plan, rowModes) {
     && (p.mode !== 'read_error_details' || row.data.Status === 5);
   const rendered = row => typeof tree.store.indexOf === 'function' ? tree.store.indexOf(row) >= 0
     : ui.visible(tree.grid.getView().getNode(row));
+  const ancestors = row => {
+    const list = [];
+    for (let parent = row?.parentNode; parent && parent !== tree.root; parent = parent.parentNode) list.push(parent);
+    return list;
+  };
+  const rootGroup = row => ancestors(row).at(-1) ?? row;
   const hiddenReason = p.mode === 'toggle_group' ? 'PROCESS_GROUP_FILTERED_OUT' : 'PROCESS_ROW_NOT_VISIBLE';
+  const collapsedToRestore = [];
   const refuseRow = async reason => {
-    if (!panelBefore.open) {
-      await closePanel();
-      ui.restored();
+    for (const ancestor of collapsedToRestore) {
+      if (ancestor.isExpanded() === false) continue;
+      ui.mutate(() => ancestor.collapse());
+      await ui.poll(() => ancestor.isExpanded() === false && !ancestor.isExpandingOrCollapsing && ui.idle());
     }
+    if (!panelBefore.open) await closePanel();
+    ui.restored();
     return api.refuse(reason);
   };
   if (rowMode && tree) {
     const row = identify();
     if (!eligible(row, targetOf(row))) return api.refuse('PROCESS_COMMAND_UNAVAILABLE');
-    if ((panelBefore.open || typeof tree.store.indexOf === 'function') && !rendered(row)) return api.refuse(hiddenReason);
+    if ((panelBefore.open || typeof tree.store.indexOf === 'function') && !rendered(rootGroup(row))) {
+      return api.refuse(hiddenReason);
+    }
   }
   const terminated = root => root.groups.filter(row => row.data.CanDeleteProcess === true);
   if (p.mode === 'clear_terminated' && tree && !terminated(tree).length) return api.refuse('NO_TERMINATED_PROCESS');
@@ -182,7 +194,7 @@ async function processes(ui, p, api, plan, rowModes) {
   const navigationTarget = targetOf(record);
   if (rowMode) {
     if (!eligible(record, navigationTarget)) return refuseRow('PROCESS_COMMAND_UNAVAILABLE');
-    if (!rendered(record)) return refuseRow(hiddenReason);
+    if (!rendered(rootGroup(record))) return refuseRow(hiddenReason);
   }
   const owned = row => row.data.ModelNode ? Boolean(owner(row.data.ModelNode))
     : row.data.loaded === true && row.childNodes.length > 0 && row.childNodes.every(owned);
@@ -236,6 +248,16 @@ async function processes(ui, p, api, plan, rowModes) {
     return latest && latest.length === cancellation.length && latest.every(row => cancellation.includes(row));
   };
   if (cancellation) ui.need(samePlan(), foreign);
+  if (rowMode && !rendered(record)) {
+    if (typeof tree.grid.ensureVisible === 'function') {
+      const parents = ancestors(record);
+      collapsedToRestore.push(...parents.filter(parent => parent.isExpanded?.() === false));
+      ui.mutate(() => tree.grid.ensureVisible(record, {select: false, focus: false}));
+      await ui.poll(() => ui.idle() && !(tree.store.updating > 0) && !record.isExpandingOrCollapsing
+        && !parents.some(parent => parent.isExpandingOrCollapsing));
+    }
+    if (!rendered(record)) return refuseRow(hiddenReason);
+  }
   const previousSelection = tree.grid.getSelection();
   const menu = await ui.rowMenu(tree.grid, record);
   const command = ui.tid('mnContextMenu;' + commandName[p.mode], menu);
@@ -253,9 +275,7 @@ async function processes(ui, p, api, plan, rowModes) {
         return observed.length === previousSelection.length && previousSelection.every(row => observed.includes(row));
       });
     }
-    if (!panelBefore.open) await closePanel();
-    ui.restored();
-    return api.refuse('PROCESS_COMMAND_UNAVAILABLE');
+    return refuseRow('PROCESS_COMMAND_UNAVAILABLE');
   }
   if (p.mode === 'set_show_completed') {
     const check = ui.native(command);
