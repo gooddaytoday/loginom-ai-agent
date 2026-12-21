@@ -31,8 +31,13 @@ export function schedulerDestination(ui, {card, app, overlays, target, request})
   if (!visible(graph?.container) || !graph.container.getAttribute('data-tid')?.endsWith(';ModelForm;cmpDiagram'))
     return null;
   let tree = card.Controller.Node?.data?.node;
-  const workflow = tree instanceof app.WorkFlowTreeNode ? tree : null;
-  for (let depth = 0; tree && !(tree instanceof app.PackageTreeNode) && depth < 32; depth++) tree = tree.ParentNode;
+  let workflow = tree instanceof app.WorkFlowTreeNode;
+  if (!workflow && !(request.command === 'open_node' && app.ModelNodeTreeNode &&
+      tree instanceof app.ModelNodeTreeNode)) return null;
+  for (let depth = 0; tree && !(tree instanceof app.PackageTreeNode) && depth < 32; depth++) {
+    tree = tree.ParentNode;
+    workflow ||= tree instanceof app.WorkFlowTreeNode;
+  }
   if (!(tree instanceof app.PackageTreeNode) || !workflow) return null;
   const observed = '/' + String(tree.PackageFileName ?? '').replaceAll('\\', '/').replace(/^\/+/, '');
   if (path !== observed) return null;

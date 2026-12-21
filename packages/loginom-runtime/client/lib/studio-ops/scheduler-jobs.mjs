@@ -290,6 +290,7 @@ async function runSchedulerEditor({task, page, read, wait, succeed, result, addi
   const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
   const sameGuid = (left, right) => [left, right].every(value => typeof value === 'string') &&
     left.replace(/[{}]/g, '').toLowerCase() === right.replace(/[{}]/g, '').toLowerCase();
+  const matchesContextualNodeKey = value => sameGuid(value, node_guid) || (Boolean(node_name) && value === node_name);
   const nodeNameMismatch = 'The node name does not match the requested GUID';
   const refuseNodeName = () => result({status: 'NOT_APPLIED', code: 'SCHEDULER_ADDRESS_REFUSED',
     message: nodeNameMismatch});
@@ -332,7 +333,7 @@ async function runSchedulerEditor({task, page, read, wait, succeed, result, addi
         original.main.node_key !== target.node_key || original.main.enabled !== target.enabled))
       throw Error('The opened editor does not match the selected task');
     if (adding && (original.main.package_path !== (contextual ? task.packagePath ?? '' : '') ||
-        (contextual && node_guid ? !sameGuid(original.main.node_key, node_guid) : original.main.node_key !== '')))
+        (contextual && node_guid ? !matchesContextualNodeKey(original.main.node_key) : original.main.node_key !== '')))
       throw Error('The new editor already has another target');
     const changes = writing || caption !== undefined || description !== undefined || node_guid !== undefined;
     const pickNode = node_guid && !contextual;
@@ -375,8 +376,11 @@ async function runSchedulerEditor({task, page, read, wait, succeed, result, addi
       return await succeed({...after, properties: original, ...(changes ? {draft} : {})});
     }
     const expectedPath = adding ? package_path : target.package_path;
+    const draftMatchesKey = contextual && node_guid ?
+      draft.main.node_key === original.main.node_key && matchesContextualNodeKey(draft.main.node_key) :
+      node_guid ? sameGuid(draft.main.node_key, expectedKey) : draft.main.node_key === expectedKey;
     if (!expectedPath || draft.main.package_path !== expectedPath ||
-        (node_guid ? !sameGuid(draft.main.node_key, expectedKey) : draft.main.node_key !== expectedKey) ||
+        !draftMatchesKey ||
         draft.main.enabled !== original.main.enabled ||
         caption !== undefined && draft.main.caption !== caption ||
         description !== undefined && draft.main.description !== description)
@@ -463,7 +467,8 @@ async function runSchedulerEditor({task, page, read, wait, succeed, result, addi
     const match = rows.length === before.length + Number(adding) && candidates.length === 1 &&
       unaffected.every(row => rows.some(next => same(next, row))) && candidates[0];
     const targetMatches = match && (node_guid ?
-      sameGuid(match.node_key, node_guid) && sameGuid(match.node_guid, node_guid) &&
+      (contextual ? matchesContextualNodeKey(match.node_key) : sameGuid(match.node_key, node_guid)) &&
+        sameGuid(match.node_guid, node_guid) &&
         (match.node_name === node_name || match.node_name === '') :
       adding || whole_package ?
         match.node_key === '' && isEmptyGuid(match.node_guid) && match.node_name === '' :

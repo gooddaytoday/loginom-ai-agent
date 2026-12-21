@@ -177,6 +177,9 @@ export function schedulerSurface(ui, {stage, expected, ...task}, editor, nodeSel
   if (deleteStage && stage !== 'delete_closed' && !confirmation && !overlays.dialogs.length) return null;
   if (stage === 'delete_closed' && confirmation && overlays.dialogs.length === 1 &&
       prep.schedulerJobs?.confirmation === confirmation) return null;
+  if ((stage === 'details' || task.parameters.command === 'delete' && (stage === 'select' || stage === 'selection')) &&
+      panel && !overlays.dialogs.length && !overlays.menus.length && overlays.blockingMasks.length &&
+      overlays.blockingMasks.every(mask => panel.contains(mask))) return null;
   if (['opened', 'refreshed', 'group_changed', 'delete_closed', 'updated_inventory',
     'active_tab', 'watch_active', 'idle'].includes(stage) &&
       !overlays.dialogs.length && !overlays.menus.length && overlays.blockingMasks.length) return null;

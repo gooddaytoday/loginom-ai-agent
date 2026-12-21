@@ -102,11 +102,11 @@ export async function deleteSchedulerJobs({task, read, wait, succeed, result, ou
   const refuse = message => result({status: 'NOT_APPLIED', code: 'SCHEDULER_DELETE_REFUSED', message});
   if (confirm) {
     try {
-      await read('details');
+      await wait('details', 'scheduler details panel');
       await wait('active_tab', 'active sessions tab');
       await wait('watch_active', 'active-session store');
-      await read('select');
-      await read('selection');
+      await wait('select', 'selected definitions for deletion');
+      await wait('selection', 'verified selection for deletion');
       const proof = await wait('idle', 'fresh complete active sessions for the exact selection', task.parameters, before);
       if (proof.refused) return refuse(proof.refused);
     } catch (error) {

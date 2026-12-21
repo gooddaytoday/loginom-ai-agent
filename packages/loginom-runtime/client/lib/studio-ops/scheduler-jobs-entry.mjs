@@ -162,15 +162,18 @@ export async function schedulerEntry(ui, {stage, task, prep, prepared, card, app
     const shape = node && graph.view?.getState?.(node.FCell)?.shape?.node;
     need(visible(shape) && canvas.contains(shape), 'The exact canvas node is not rendered');
     target = shape.matches('rect') ? shape : one(all('rect', shape), 'canvas node body');
+    const form = model?.FView?.el?.dom ?? card.el?.dom?.querySelector?.('[data-tid$=";ModelForm"]');
     canvasPoint = () => {
       need(visible(target) && canvas.contains(shape), 'The scheduler entry control is obscured');
       const rect = target.getBoundingClientRect();
       const x = rect.x + rect.width / 2;
       const y = rect.y + rect.height / 2;
       const hit = document.elementFromPoint(x, y);
-      need(hit && canvas.contains(hit) &&
+      need(hit &&
         !hit.closest('.x-mask,.x-mask-msg,.x-window,.bg-dialog,.x-message-box,.x-menu,[role="dialog"],[role="alertdialog"],[role="menu"]'),
       'The scheduler entry control is obscured');
+      if (hit === form) return null;
+      need(canvas.contains(hit), 'The scheduler entry control is obscured');
       const shapeTid = shape.getAttribute('data-tid');
       const hitTid = hit.closest('[data-tid]')?.getAttribute('data-tid');
       if (shape.contains(hit) || shapeTid &&
@@ -201,9 +204,11 @@ export async function schedulerEntry(ui, {stage, task, prep, prepared, card, app
       need(selection && record, 'Cannot select the contextual scheduler target');
       selection.select(record, false);
     }
+    const pt = canvasPoint ? canvasPoint() : point(target);
+    if (!pt) return null;
     state.target = target;
     state.record = record;
-    return {point: canvasPoint ? canvasPoint() : point(target)};
+    return {point: pt};
   }
   need(state.target === target && state.record === record &&
     (!grid || selection?.getSelection?.().length === 1 && selection.getSelection()[0] === record),
