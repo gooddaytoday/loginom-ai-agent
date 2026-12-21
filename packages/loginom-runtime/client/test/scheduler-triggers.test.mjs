@@ -50,7 +50,7 @@ const monthButtons = ['January', 'February', 'March', 'April', 'May', 'June',
 const scheduledStart = '2030-01-03T08:00:00Z';
 
 function schedulerFixture({enabled = false, savable = false, packagePath = '/analyst/demo.lgp',
-  dependencies = [], variables = [], predecessorLinks = [], onApply, injectScheduleMask = false,
+  dependencies = [], variables = [], predecessorLinks = [], onApply, onCancel, injectScheduleMask = false,
   reloadRowIds = false, delayedMainTab = false, disableFiltersWithoutStart = false} = {}) {
   const fixture = createStudioFixture({packagePath});
   const {addElement, document, components, makeStore, main, tab} = fixture;
@@ -319,7 +319,11 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
     button(form, j + ';btnAddVariable', () => variableEditor('JobNewVariableEditor'));
     button(form, j + ';btnEditVariable', () => variableEditor(variableGrid.selection.getSelection().length === 1 ?
       'JobVariableModifyEditor' : 'JobMultiVariableEditor'));
-    button(outer, windowTid + ';btnCancel', () => { cancelled++; close(); });
+    button(outer, windowTid + ';btnCancel', () => {
+      cancelled++;
+      close();
+      onCancel?.(record.data);
+    });
     button(outer, windowTid + ';btnApply', () => {
       applied++;
       if (onApply === 'refuse') {
@@ -827,6 +831,37 @@ test('refuses another account before opening an editor', async () => {
   assert.equal(fixture.applied, 0);
   assert.equal(fixture.cancelled, 0);
 });
+
+test('records a verified edit when a one-off run clears the next start before the receipt', async () => {
+  const fixture = schedulerFixture({enabled: true, onCancel: row => { row.NextStartTime = new Date(NaN); }});
+  const runtime = schedulerRuntime(fixture);
+  const result = await runtime.runStudioOp(findStudioOp(tool), {...ids, command: 'edit_triggers',
+    jobs: [address], startup: true, schedule: {start_time: scheduledStart, repeat: false}});
+
+  assert.equal(fixture.applied, 1);
+  assert.equal(fixture.cancelled, 1);
+  assert.ok(Number.isNaN(fixture.primary.data.NextStartTime.getTime()));
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.equal(result.output.triggers.startup, true);
+  assert.equal(result.output.triggers.schedule.next_start_time, new Date(scheduledStart).toISOString());
+  assert.equal(runtime.hasUnsettledWork(), false);
+});
+
+for (const [field, value] of Object.entries({
+  UserName: 'another-owner', Guid: '00000000-0000-4000-8000-000000000004',
+  Enabled: false, PackageFileName: '/analyst/other.lgp', NodeKey: 'other-node', Caption: 'Renamed task',
+})) {
+  test('refuses to record a verified edit when the selected task changes ' + field, async () => {
+    const fixture = schedulerFixture({enabled: true, onCancel: row => { row[field] = value; }});
+    const result = await run(fixture, 'edit_triggers', {jobs: [address], startup: true,
+      schedule: {start_time: scheduledStart, repeat: false}});
+
+    assert.equal(fixture.applied, 1);
+    assert.equal(fixture.cancelled, 1);
+    assert.equal(result.status, 'AMBIGUOUS');
+    assert.equal(result.error.code, 'SCHEDULER_STATE_UNVERIFIED');
+  });
+}
 
 for (const reloadRowIds of [true, false]) {
   const change = reloadRowIds ? 'store row IDs' : 'next start after a one-off run';

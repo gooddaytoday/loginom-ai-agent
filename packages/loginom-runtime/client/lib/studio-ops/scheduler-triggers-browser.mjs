@@ -10,8 +10,8 @@ export function triggersBrowser(ui, {stage, task, input}, scheduler, schedule, g
     const row = selection.items[0];
     const proof = prep.schedulerTriggersProof;
     if (stage === 'proof:read') return proof?.id === task.operationId ? proof : null;
-    need(row?.next_start_time === input.observed.schedule.next_start_time &&
-      row?.enabled === input.observed.main.enabled && row?.caption === input.observed.main.caption &&
+    // Studio clears next_start_time after a one-off run.
+    need(row?.enabled === input.observed.main.enabled && row?.caption === input.observed.main.caption &&
       row?.node_key === input.observed.main.node_key && row?.package_path === input.observed.main.package_path,
     'The scheduler row changed after reading the editor');
     prep.schedulerTriggersProof = {id: task.operationId, ...input};
