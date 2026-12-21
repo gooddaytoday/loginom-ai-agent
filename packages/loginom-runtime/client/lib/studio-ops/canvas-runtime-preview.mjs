@@ -1,4 +1,4 @@
-import {STUDIO_ID_SCHEMA as id} from './shared-browser.mjs';
+import {STUDIO_ID_SCHEMA as id, studioObjectSchema as shape} from './shared-browser.mjs';
 import {canvasBool as bool, canvasText as text, canvasEnum as choice, canvasInt, canvasRuntimeOp} from './canvas-runtime-browser.mjs';
 
 const modes = ['inspect', 'open', 'select_tab', 'set_view_mode', 'set_layout', 'select_canvas_target'];
@@ -27,10 +27,10 @@ export const canvasRuntimePreviewOp = canvasRuntimeOp('preview', modes, {
   },
   output: {
     visible: bool, position, position_code: choice(0, 1, 2), stored_enabled: bool, stored_position: choice(0, 1, 2),
-    active_node_id: nullable(id), status_message: text, tabs: {type: 'array', items: {type: 'object'}},
-    window_controls: {type: 'object'}, view_mode: nullable(choice('table', 'form')),
+    active_node_id: nullable(id), status_message: text, tabs: {type: 'array', items: shape({index: limit, title: text, active: bool})},
+    window_controls: shape({has_dock_bottom: bool, has_dock_right: {const: false}, maximized: bool, can_close: bool}), view_mode: nullable(choice('table', 'form')),
     column_count: nullable(limit), total_rows: nullable(limit), selected_row_index: nullable(limit),
-    form_fields: {type: 'array', items: {type: 'object'}}, focused_inside: bool,
+    form_fields: {type: 'array', items: shape({name: {type: 'string'}, value: {type: 'string'}})}, focused_inside: bool,
   },
   helpers: [previewStorage],
 });

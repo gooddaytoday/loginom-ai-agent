@@ -1,11 +1,19 @@
-import {STUDIO_ID_SCHEMA as id} from './shared-browser.mjs';
+import {STUDIO_ID_SCHEMA as id, studioObjectSchema as shape} from './shared-browser.mjs';
 import {canvasBool as bool, canvasEnum as choice, canvasRuntimeOp} from './canvas-runtime-browser.mjs';
 
 const modes = ['panel', 'list', 'toggle_group', 'set_show_completed', 'delete_process', 'clear_terminated',
   'cancel_all', 'show_node', 'read_error_details'];
 const rowModes = ['toggle_group', 'delete_process', 'show_node', 'read_error_details'];
 const processId = {type: 'string', maxLength: 128, pattern: '^[1-9][0-9]*(?:[.][1-9][0-9]*)*$'};
-const object = {type: 'object'};
+const string = {type: 'string'};
+const nullable = schema => ({oneOf: [schema, {const: null}]});
+const processRow = shape({
+  process_id: processId, parent_id: nullable(processId), name: string, status: nullable({type: 'integer'}),
+  percent: nullable({type: 'number'}), percent_completed: nullable({type: 'number'}), infinite: bool,
+  start_time_iso: nullable(string), finish_time_iso: nullable(string), has_actual_finish_time: bool,
+  can_cancel: bool, can_delete: bool, error_message: string, expanded: bool, visible_in_tree: bool,
+  owned_by_current_document: bool, node_id: nullable(id),
+});
 const required = {
   panel: ['action'], list: [], toggle_group: ['process_id', 'expanded'], set_show_completed: ['show_completed'],
   delete_process: ['process_id'], clear_terminated: ['confirm'], cancel_all: ['confirm', 'allowed_process_ids'],
@@ -26,8 +34,8 @@ export const canvasRuntimeProcessesOp = canvasRuntimeOp('processes', modes, {
     }
   },
   output: {
-    open: bool, pinned: bool, show_completed: bool, rows: {type: 'array', items: object},
-    process_id: id, node_id: id, process: object, confirmed: bool,
+    open: bool, pinned: bool, show_completed: bool, rows: {type: 'array', items: processRow},
+    process_id: processId, node_id: id, process: processRow, confirmed: bool,
     affected_process_ids: {type: 'array', items: id}, message: {type: 'string'}, stack: {type: 'string'},
   },
   helpers: [cancelPlan, rowModes],
@@ -168,8 +176,9 @@ async function processes(ui, p, api, plan, rowModes) {
     const finish = iso(data.FinishTime);
     return {
       process_id: id(row), parent_id: row.parentNode && row.parentNode !== tree.root ? id(row.parentNode) : null,
-      name: api.diagnostic(data.Name ?? data.text), status: data.Status,
-      percent: data.Percent ?? null, percent_completed: data.PercentCompleted ?? null, infinite: data.Infinite === true,
+      name: api.diagnostic(data.Name ?? data.text), status: Number.isInteger(data.Status) ? data.Status : null,
+      percent: Number.isFinite(data.Percent) ? data.Percent : null,
+      percent_completed: Number.isFinite(data.PercentCompleted) ? data.PercentCompleted : null, infinite: data.Infinite === true,
       start_time_iso: iso(data.StartTime), finish_time_iso: finish,
       has_actual_finish_time: Boolean(finish && Date.parse(finish) > 0),
       can_cancel: data.CanCancelProcess === true, can_delete: data.CanDeleteProcess === true,

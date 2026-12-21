@@ -1,8 +1,17 @@
-import {STUDIO_ID_SCHEMA as id} from './shared-browser.mjs';
+import {STUDIO_ID_SCHEMA as id, studioObjectSchema as shape} from './shared-browser.mjs';
 import {canvasBool as bool, canvasEnum as choice, canvasInt, canvasRuntimeOp} from './canvas-runtime-browser.mjs';
 
 const modes = ['inspect_nodes_state', 'read_batch_mode', 'configure_batch_mode', 'teach_node'];
 const overrides = ['default', 'always_execute', 'always_teach'];
+const integer = {type: 'integer'};
+const nullable = schema => ({oneOf: [schema, {const: null}]});
+const node = shape({
+  node_id: id, label: {type: 'string'}, kind: {type: 'string'}, is_connection: bool, status: integer, active: bool,
+  ports: {type: 'array', items: shape({
+    port_id: id, port_index: nullable(integer), direction: choice('input', 'output'),
+    port_kind: choice('table', 'model', 'variables', 'order', 'tree'), subtype: integer, status: nullable(integer), active: bool,
+  })},
+});
 const localVendors = ['calcdata', 'calcvariables', 'modelvariables', 'datatovariables', 'variablestodata',
   'groupdata', 'filterdata', 'sorting', 'uniondata', 'coluniondata', 'reformcolumns', 'joindata', 'neuralnet'];
 
@@ -26,9 +35,9 @@ export const canvasRuntimeActivationOp = canvasRuntimeOp('activation', modes, {
     }
   },
   output: {
-    node_id: id, nodes: {type: 'array', items: {type: 'object'}}, node: {type: 'object'},
+    node_id: id, nodes: {type: 'array', items: node}, node,
     override_mode: choice(...overrides), override_label: {type: 'string'}, run_batch_mode: bool, teach_batch_mode: bool,
-    applied: bool, error_message: {type: 'string'}, process_status: {type: ['integer', 'null']},
+    applied: bool, error_message: {type: 'string'}, process_status: nullable(integer),
   },
   helpers: [localVendors],
 });
@@ -47,7 +56,7 @@ async function activation(ui, p, api, localVendors) {
       ports: ports.filter(port => port.FGuid && port.FSubType !== 10).map(port => ({
         port_id: port.FGuid, port_index: port.FPortIndex ?? null, direction: port.FType === 0 ? 'input' : 'output',
         port_kind: {1: 'table', 2: 'model', 3: 'variables', 9: 'order'}[port.FSubType] ?? 'tree',
-        subtype: port.FSubType, status: port.FStatus, active: port.FStatus === 1,
+        subtype: port.FSubType, status: Number.isInteger(port.FStatus) ? port.FStatus : null, active: port.FStatus === 1,
       })),
     };
   };

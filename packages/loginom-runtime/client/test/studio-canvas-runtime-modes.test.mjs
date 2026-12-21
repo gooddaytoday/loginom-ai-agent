@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {runInNewContext} from 'node:vm';
 import {createStudioFixture} from './support/studio-fixture.mjs';
+import {validateActionParameters} from '../lib/action-catalog.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
 
 for (const [area, modes] of Object.entries({
@@ -79,6 +80,7 @@ function fixture(readOnly = false) {
   async function call(area, mode, props = {}, budget = 650) {
     const op = findStudioOp('dock_canvas_runtime_' + area);
     const request = {operation_id: 'test-' + ++operation, document_id: 'doc-1', workflow_id: 'wf-1', mode, ...props};
+    validateActionParameters(op.tool.inputSchema, request);
     const {browserTask} = op.prepare(request, f.workspaceContext);
     const code = op.browserCode({...browserTask, deadline: Date.now() + budget, operationId: request.operation_id});
     const result = await new Function('page', 'return ' + code)({
@@ -86,6 +88,7 @@ function fixture(readOnly = false) {
         ...f.globals, setTimeout, structuredClone, MouseEvent: event, KeyboardEvent: event,
       })),
     });
+    if (result.status === 'SUCCEEDED') validateActionParameters(op.action.output_schema, result.output, 'output');
     op.validateReceipt({parameters: request}, result);
     assert.equal(result.output.package_saved, false);
     return result;

@@ -1,4 +1,4 @@
-import {STUDIO_ID_SCHEMA as id} from './shared-browser.mjs';
+import {STUDIO_ID_SCHEMA as id, studioObjectSchema as shape} from './shared-browser.mjs';
 import {canvasBool as bool, canvasText as text, canvasEnum as choice, canvasInt, canvasRuntimeOp} from './canvas-runtime-browser.mjs';
 
 const modes = ['read_target_config', 'set_save_own_configuration', 'configure_target', 'loop_threads', 'palette_navigate'];
@@ -34,10 +34,10 @@ export const canvasRuntimeTargetsOp = canvasRuntimeOp('targets', modes, {
   },
   output: {
     node_id: id, target_path: nullable(path), label: text, load_limit: {const: 4096},
-    targets: {type: 'array', items: {type: 'object'}}, save_own_configuration_visible: bool,
+    targets: {type: 'array', items: shape({path, selected: bool})}, save_own_configuration_visible: bool,
     save_own_configuration: nullable(bool), warning: text, applied: bool,
     parallel_processing: bool, max_threads: maxThreads, min_threads: canvasInt(0, 2147483647),
-    vendor_id: id, commands: {type: 'array', items: {type: 'object'}}, base_node_id: id,
+    vendor_id: id, commands: {type: 'array', items: shape({name: choice('mniGoToDerivedVendor', 'mniGoToDerivedVendors'), enabled: bool})}, base_node_id: id,
   },
   helpers: [walkTargetTree, configureLoopThreads, paletteNavigate],
 });

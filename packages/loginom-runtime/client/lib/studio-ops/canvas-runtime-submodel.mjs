@@ -1,10 +1,17 @@
-import {STUDIO_ID_SCHEMA as id} from './shared-browser.mjs';
+import {STUDIO_ID_SCHEMA as id, studioObjectSchema as shape} from './shared-browser.mjs';
 import {canvasBool as bool, canvasText as text, canvasEnum as choice, canvasRuntimeOp,
   wouldCollapseCycle} from './canvas-runtime-browser.mjs';
 
 const modes = ['inspect_command', 'safe_collapse', 'inspect_ports', 'reorder_port', 'delete_port', 'insert_port'];
 const ids = {type: 'array', uniqueItems: true, maxItems: 200, items: id};
-const rows = {type: 'array', items: {type: 'object'}};
+const array = items => ({type: 'array', items});
+const endpoint = shape({node: id, port: id, kind: {type: 'integer'}});
+const edge = shape({id, from: endpoint, to: endpoint});
+const boundary = shape({direction: choice('input', 'output'), outside: endpoint, kind: {type: 'integer'}});
+const ports = array(shape({
+  name: text, display_name: text, port_kind: choice('table', 'variables', 'tree'),
+  optional: bool, inherited: bool, optional_editable: bool, index: {type: 'integer', minimum: 0},
+}));
 
 const fieldsByMode = {
   inspect_command: ['node_ids'], safe_collapse: ['node_ids'], inspect_ports: ['node_id'],
@@ -25,14 +32,15 @@ export const canvasRuntimeSubmodelOp = canvasRuntimeOp('submodel', modes, {
     const required = p.mode === 'insert_port' ? fields.slice(0, 4) : fields;
     if (!fields || required.some(key => p[key] === undefined)
       || (p.mode === 'safe_collapse' && !p.node_ids.length)
+      || (p.node_ids && new Set(p.node_ids).size !== p.node_ids.length)
       || Object.keys(p).some(key => !['operation_id', 'document_id', 'workflow_id', 'mode', ...fields].includes(key))) {
       throw Error('Supply only the submodel parameters required by the mode');
     }
   },
   output: {
     node_ids: ids, node_id: id, submodel_id: id, enabled: bool, tooltip: text,
-    expected_action: choice('collapse', 'expand', 'disabled'), would_cycle: bool, boundary_paths: rows,
-    graph_links: rows, applied: bool, input: rows, output: rows,
+    expected_action: choice('collapse', 'expand', 'disabled'), would_cycle: bool, boundary_paths: array({oneOf: [edge, boundary]}),
+    graph_links: array(edge), applied: bool, input: ports, output: ports,
   },
   helpers: [runPorts, wouldCollapseCycle],
 });
