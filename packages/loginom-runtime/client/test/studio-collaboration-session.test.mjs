@@ -65,12 +65,23 @@ function route(f, node, view) {
 }
 function menu(f, button, name, setup) {
   return control(f, f.document.body, toolTid(button), () => {
-    const root = f.addElement(f.document.body, 'div', {tid: 'MF;' + name, className: 'x-menu'});
+    const mask = f.addElement(f.document.body, 'div', {
+      className: 'x-mask x-border-box', attrs: {'data-sticky': 'true'},
+    });
+    const root = f.addElement(f.document.body, 'div', {tid: 'MF;' + name, className: 'x-menu', ext: {}});
+    const manager = f.globals.Ext.WindowManager;
+    manager.front = f.components.get(root.id);
+    manager.mask = {dom: mask};
+    const close = () => {
+      root.remove();
+      manager.front = null;
+      setTimeout(() => mask.remove(), 50);
+    };
     root.dispatchEvent = event => {
       assert.equal(event.key, 'Escape');
-      root.remove();
+      close();
     };
-    setup(root);
+    setup(root, close);
   });
 }
 function timerFixture({viewer = false, hiddenRetry = false} = {}) {
@@ -207,9 +218,9 @@ test('save all confirms the changed writable package, skips the reader and consu
   const old = toast(f, 'toast', 'info', 'Информация', 'Earlier notification');
   let saves = 0;
   let notice;
-  menu(f, 'btnPackagesMenu', 'MainMenuForm', root => {
+  menu(f, 'btnPackagesMenu', 'MainMenuForm', (root, close) => {
     control(f, root, 'MF;MainMenuForm;btnSaveAllPackages', () => {
-      root.remove();
+      close();
       saves++;
       f.pkg.Package.dirty = false;
       files.set(ownFile, {Size: 68, Time: new Date(1)});
@@ -219,6 +230,7 @@ test('save all confirms the changed writable package, skips the reader and consu
   });
   const {result, verify} = await run(f, workspace, {command: 'save_all', confirm_save: true});
   assert.equal(result.status, 'SUCCEEDED', result.error?.code);
+  assert.equal(f.document.querySelectorAll('.x-mask,.x-menu').length, 0);
   assert.deepEqual(result.output.saved_packages, [{path: ownFile, name: 'copy'}]);
   assert.deepEqual(result.output.skipped_read_only_packages, [{path: reader.PackageFileName, name: 'library'}]);
   assert.equal(result.output.package_saved, true);
@@ -227,6 +239,22 @@ test('save all confirms the changed writable package, skips the reader and consu
   assert.equal(old.isConnected, true);
   assert.deepEqual(await verify(), result);
   assert.equal(saves, 1);
+});
+
+test('save all leaves the menu untouched if a foreign or message mask appears', async () => {
+  for (const className of ['x-mask', 'x-mask x-mask-msg']) {
+    const f = createStudioFixture({packagePath: ownFile});
+    setPackages(f);
+    menu(f, 'btnPackagesMenu', 'MainMenuForm', root => {
+      const owner = className === 'x-mask' ? f.document.body : root;
+      f.addElement(owner, 'div', {className});
+      control(f, root, 'MF;MainMenuForm;btnSaveAllPackages');
+    });
+    const {result} = await run(f, workspace, {command: 'save_all', confirm_save: true});
+    assert.equal(result.error.code, 'COLLABORATION_MENU_BLOCKED');
+    assert.equal(result.effect_possible, false);
+    assert.equal(result.cleanup_complete, false);
+  }
 });
 
 test('workspace snapshot classifies controls and dismisses only a matching read-only warning', async () => {
@@ -242,6 +270,7 @@ test('workspace snapshot classifies controls and dismisses only a matching read-
     'Пакет "library" открыт только на чтение, потому что он уже открыт другим пользователем, либо к файлу есть доступ только на чтение. Сохранение возможно только под другим именем.');
   const {result} = await run(f, workspace, {command: 'inspect_state', dismiss_read_only_toast: true});
   assert.equal(result.status, 'SUCCEEDED', result.error?.code);
+  assert.equal(f.document.querySelectorAll('.x-mask,.x-menu').length, 0);
   assert.equal(result.output.packages[0].is_active, true);
   assert.equal(result.output.packages[1].read_only, true);
   assert.deepEqual(result.output.package_menu.btnSavePackage, {visible: true, disabled: true});
@@ -252,12 +281,34 @@ test('workspace snapshot classifies controls and dismisses only a matching read-
   assert.equal(innocent.isConnected, true);
 });
 
+test('workspace snapshot reports a non-modal error toast and still refuses a modal MessageBox', async () => {
+  const f = createStudioFixture({packagePath: ownFile});
+  setPackages(f);
+  menu(f, 'btnPackagesMenu', 'MainMenuForm', root => control(f, root, 'MF;MainMenuForm;btnOpenPackage'));
+  const text = 'Текущий пакет не сохранён';
+  const errorToast = toast(f, 'toast-1', 'error', 'Ошибка', text);
+  const {result, verify} = await run(f, workspace, {command: 'inspect_state'});
+  assert.equal(result.status, 'SUCCEEDED', result.error?.code);
+  assert.deepEqual(result.output.toasts, [{title: 'Ошибка', text, severity: 'error'}]);
+  assert.equal(errorToast.isConnected, true);
+  assert.deepEqual(await verify(), result);
+
+  const save = await run(f, workspace, {command: 'save_all', confirm_save: true, operation_id: 'error-open'});
+  assert.equal(save.result.status, 'NOT_APPLIED');
+  assert.equal(save.result.error.code, 'COLLABORATION_BLOCKED');
+  f.addElement(f.document.body, 'div', {tid: 'msgbox', className: 'x-window x-message-box',
+    ext: {$className: 'Ext.window.MessageBox', modal: true}});
+  const blocked = await run(f, workspace, {command: 'inspect_state', operation_id: 'modal-open'});
+  assert.equal(blocked.result.status, 'NOT_APPLIED');
+  assert.equal(blocked.result.error.code, 'COLLABORATION_BLOCKED');
+});
+
 test('password metadata probe focuses the new field and always cancels', async () => {
   const f = createStudioFixture();
   let dialog;
-  menu(f, 'btnAvatar', 'AppMenuForm', root => {
+  menu(f, 'btnAvatar', 'AppMenuForm', (root, close) => {
     control(f, root, 'MF;AppMenuForm;btnChangePassword', () => {
-      root.remove();
+      close();
       dialog = f.addElement(f.document.body, 'div', {tid: 'ChangePasswordForm', className: 'x-window'});
       for (const [name, readOnly] of [['edtOldPassword', false], ['edtNewPassword1', true], ['edtNewPassword2', true]]) {
         const field = f.addElement(dialog, 'div', {tid: 'ChangePasswordForm;' + name, ext: {
@@ -274,6 +325,7 @@ test('password metadata probe focuses the new field and always cancels', async (
   });
   const {result} = await run(f, workspace, {command: 'inspect_password_dialog', probe_focus: true});
   assert.equal(result.status, 'SUCCEEDED', result.error?.code);
+  assert.equal(f.document.querySelectorAll('.x-mask,.x-menu').length, 0);
   assert.equal(result.output.fields.edtNewPassword1.html_readonly, true);
   assert.equal(result.output.fields.edtNewPassword2.max_length, 1024);
   assert.equal(result.output.focus_probe.html_readonly, false);
@@ -309,8 +361,12 @@ test('library candidate inspection uses the full local store without selecting a
   assert.equal(f.controller.Node.data.node, f.workflow);
 });
 
-test('publish inspection returns to the same workflow tab and avoids all publication commands', async () => {
+test('publish inspection counts root packages with a method expanded and returns to the workflow tab', async () => {
   const f = createStudioFixture();
+  const store = {
+    getCount: () => 2,
+    getRoot: () => ({childNodes: [{childNodes: [{leaf: true}]}]}),
+  };
   f.main.Items.Workspace.getActiveTab = () => f.activeCard ?? f.card;
   control(f, f.document.body, toolTid('btnWebService'), () => {
     const tid = 'MF;TF-2;PublishedPackagesListForm';
@@ -319,13 +375,17 @@ test('publish inspection returns to the same workflow tab and avoids all publica
     f.tab.classList.remove('x-tab-active');
     f.tab.click = () => { f.activeCard = f.card; f.tab.classList.add('x-tab-active'); root.remove(); };
     control(f, root, tid + ';tbrActions;btnAdd', null, {isDisabled: () => true});
-    f.addElement(root, 'div', {tid: tid + ';trpPublishedPackagesList', ext: {getStore: () => ({getCount: () => 2})}});
+    f.addElement(root, 'div', {tid: tid + ';trpPublishedPackagesList', ext: {getStore: () => store}});
   });
   const {result} = await run(f, workspace, {command: 'inspect_publish'});
   assert.equal(result.status, 'SUCCEEDED', result.error?.code);
-  assert.equal(result.output.publication_count, 2);
+  assert.equal(result.output.publication_count, 1);
   assert.equal(result.output.can_publish, false);
   assert.equal(f.activeCard, f.card);
+  delete store.getRoot;
+  const fallback = await run(f, workspace, {command: 'inspect_publish', operation_id: 'simplified-store'});
+  assert.equal(fallback.result.status, 'SUCCEEDED', fallback.result.error?.code);
+  assert.equal(fallback.result.output.publication_count, 2);
 });
 
 test('collaboration tools fit the budgets and workspace rejects credentials as inputs', () => {

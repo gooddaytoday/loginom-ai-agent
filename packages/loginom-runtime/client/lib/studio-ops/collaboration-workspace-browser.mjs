@@ -87,8 +87,9 @@ export async function collaborationWorkspaceInStudio(ctx) {
         name => find(name, view));
       const publication_count = await wait(() => {
         const store = ui.native(find('trpPublishedPackagesList', view))?.getStore?.();
-        const count = store?.getCount?.();
-        return store?.isLoading?.() !== true && Number.isSafeInteger(count) && count >= 0 ? {count} : null;
+        if (!store || store.isLoading?.() === true) return null;
+        const count = typeof store.getRoot === 'function' ? store.getRoot()?.childNodes?.length : store.getCount?.();
+        return Number.isSafeInteger(count) && count >= 0 ? {count} : null;
       }, 'COLLABORATION_PUBLICATION_LIST_UNAVAILABLE');
       return {web_services_available: true, can_publish: !buttons.btnAdd.disabled, buttons,
         publication_count: publication_count.count};

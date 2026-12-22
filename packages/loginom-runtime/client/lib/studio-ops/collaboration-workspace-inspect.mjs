@@ -50,9 +50,27 @@ export async function collaborationContext(ui, task, perform) {
       const el = lookup(name);
       return [name, {visible: Boolean(el), disabled: disabled(el)}];
     }));
+    const menuMasks = menu => {
+      if (!menu) return [];
+      const component = ui.native(menu);
+      const manager = component?.zIndexManager ?? globalThis.Ext?.WindowManager;
+      const activeWindow = manager?.getActive?.() ?? manager?.front;
+      const backdrop = component && activeWindow === component ? manager.mask?.dom : null;
+      return ui.all('.x-mask:not(.x-mask-msg):not(.bg-mask-message)').filter(mask =>
+        !ui.text(mask) && (menu.contains(mask) || mask === backdrop));
+    };
+    const readableErrorToast = el => {
+      if (input.command !== 'inspect_state' || !/^toast(?:-\d+)?$/.test(tid(el) ?? '')
+        || !el.matches('.bg-notify-msg-color-error')
+        || el.matches('.x-message-box,.bg-dialog,[aria-modal="true"]')) return false;
+      const component = ui.native(el);
+      return component?.$className === 'Ext.window.Toast' && component.modal !== true;
+    };
     const clear = (modal = null, menu = null) => {
       const overlays = ui.classifyOverlays({prep, expectedModal: modal});
-      return !overlays.foreignDialogs.length && !overlays.blockingMasks.length
+      const allowedMasks = menuMasks(menu);
+      return overlays.foreignDialogs.every(readableErrorToast)
+        && overlays.blockingMasks.every(mask => allowedMasks.includes(mask))
         && overlays.menus.every(el => el === menu || el.contains(menu) || menu?.contains(el));
     };
     const wait = async (probe, code, ms = 2600) => {
@@ -80,21 +98,29 @@ export async function collaborationContext(ui, task, perform) {
       if (disabled(toolbar(button))) return read(null);
       const root = () => ui.one(ui.exact('MF;' + name));
       ui.need(!root(), 'COLLABORATION_MENU_ALREADY_OPEN');
+      const masks = new Set();
+      const rememberMasks = menu => menuMasks(menu).forEach(mask => masks.add(mask));
+      const closed = () => !root() && !Array.from(masks).some(ui.visible);
       const dismiss = async () => {
         const menu = root();
-        if (!menu) return;
-        guard();
-        ui.need(clear(null, menu), 'COLLABORATION_MENU_BLOCKED');
-        const target = menu.contains(document.activeElement) ? document.activeElement : menu;
-        target.dispatchEvent(new KeyboardEvent('keydown', {
-          key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true, cancelable: true,
-        }));
-        await wait(() => !root(), 'COLLABORATION_MENU_OPEN');
+        if (menu) {
+          guard();
+          ui.need(clear(null, menu), 'COLLABORATION_MENU_BLOCKED');
+          rememberMasks(menu);
+          const target = menu.contains(document.activeElement) ? document.activeElement : menu;
+          target.dispatchEvent(new KeyboardEvent('keydown', {
+            key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true, cancelable: true,
+          }));
+        }
+        if (!closed()) await wait(closed, 'COLLABORATION_MENU_OPEN');
       };
       cleanups.push(dismiss);
       click(toolbar(button));
       try {
-        return await read(await wait(root, 'COLLABORATION_MENU_UNAVAILABLE'));
+        const menu = await wait(root, 'COLLABORATION_MENU_UNAVAILABLE');
+        ui.need(clear(null, menu), 'COLLABORATION_MENU_BLOCKED');
+        rememberMasks(menu);
+        return await read(menu);
       } finally {
         await dismiss();
       }
