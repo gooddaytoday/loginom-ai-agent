@@ -1,15 +1,15 @@
 ---
 name: studio-component-map
-description: Build, resume and review Loginom Studio component coverage maps (v3) in Multica with two-family independence (OpenAI Astra/Sol + Gemini), functional-completeness filtering, and structured DOM/ExtJS passports for studio-orchestrator.
+description: Build, resume and review Loginom Studio component coverage maps (v3) in Multica with two-family independence (OpenAI Astra/Sol + Claude), functional-completeness filtering, and structured DOM/ExtJS passports for studio-orchestrator.
 ---
 
 # Карта компонентов Loginom Studio (схема v3)
 
-Ведёт функциональное исследование компонентов Loginom Studio в параллельном буфере (от 5 готовых карт впереди разработки): независимую функциональную опись двумя семействами моделей (`OpenAI` + `Gemini`), пакетный живой обход со сбором DOM/ExtJS-фактов, целевое независимое ревью рисков и приёмку в Multica.
+Ведёт функциональное исследование компонентов Loginom Studio в параллельном буфере (от 5 готовых карт впереди разработки): независимую функциональную опись двумя семействами моделей (`OpenAI` + `Claude`), пакетный живой обход со сбором DOM/ExtJS-фактов, целевое независимое ревью рисков и приёмку в Multica.
 
 ## Входы и режимы запуска
 
-1. **Новый компонент (или пополнение буфера):** создать дерево из 3 карточек на компонент (1 головная без исполнителя + Автор `OpenAI` + Независимый рецензент `Gemini`) и провести фазы 0–6 до принятой карты с DOM/ExtJS-паспортом.
+1. **Новый компонент (или пополнение буфера):** создать дерево из 3 карточек на компонент (1 головная без исполнителя + Автор `OpenAI` + Независимый рецензент `Claude`) и провести фазы 0–6 до принятой карты с DOM/ExtJS-паспортом.
 2. **Постфактум-сверка реализованного компонента (например, `postgresql`):** провести фазы 1–2 строго вслепую от существующего кода и PR компонента, заморозить наблюдения Studio и DOM/ExtJS-паспорт, и только в фазе 3 открыть код реализации для оценки `Агент` и сверки паспорта DOM/ExtJS с реальными селекторами адаптера.
 3. **Возобновление (номер головной карточки):** **сначала восстановить назначения, версии и уже зафиксированные доказательства** из журнала проекта, головной карточки, `issue children` и `issue runs` по всем рабочим карточкам; не создавать новые карточки и не повторять уже принятые этапы.
 
@@ -37,11 +37,11 @@ description: Build, resume and review Loginom Studio component coverage maps (v3
 ## Справочники и шаблоны
 
 - [Матрица покрытия и единый формат](references/coverage-matrix.md) — фильтр функциональной полноты v3, 15 направлений, 3 шкалы, паспорт DOM/ExtJS, таблицы, графы и подсчёт сводки.
-- [Порядок исследования (фазы 0–3)](references/research.md) — подготовка, независимая функциональная опись (`Astra` + `Gemini`), пакетный живой обход и снятие DOM/ExtJS (`Sol`), сборка карты (`Astra`) и постфактум-режим.
-- [Целевое независимое ревью и приёмка (фазы 4–6)](references/independent-review.md) — офлайн-сверка полноты и DOM (`Gemini` 4а), точечные живые повторы рисков (`Gemini` 4б), правки (`Sol`) и приёмка с автогейтами `map-tools.py`.
-- [Оркестрация в Multica](references/multica.md) — дерево из 3 карточек на компонент, пулы двух семейств (`OpenAI Astra/Sol` + `Gemini`), параллельный буфер, префлайт с политиками стенда, `--fresh`, возобновление, цикл PR-дискуссий и уборка.
+- [Порядок исследования (фазы 0–3)](references/research.md) — подготовка, независимая функциональная опись (`Astra` + `Claude`), пакетный живой обход и снятие DOM/ExtJS (`Sol`), сборка карты (`Astra`) и постфактум-режим.
+- [Целевое независимое ревью и приёмка (фазы 4–6)](references/independent-review.md) — офлайн-сверка полноты и DOM (`Claude` 4а), точечные живые повторы рисков (`Claude` 4б), правки (`Sol`) и приёмка с автогейтами `map-tools.py`.
+- [Оркестрация в Multica](references/multica.md) — дерево из 3 карточек на компонент, пулы двух семейств (`OpenAI Astra/Sol` + `Claude`), параллельный буфер, префлайт с политиками стенда, `--fresh`, возобновление, цикл PR-дискуссий и уборка.
 - [Разбор пилота и уточнение методики](references/retrospective.md) — историческая база (`LAB-5150`, `LAB-5215`, `LAB-5290`, `LAB-5327`), критерии v3, затраты и правки навыка.
-- Инструкции ролей в Multica: [author.md](templates/author.md) (`OpenAI`: `Astra` + `Sol`), [reviewer-gemini.md](templates/reviewer-gemini.md) (`Gemini`), [reviewer-astra.md](templates/reviewer-astra.md) (опциональный шаблон эскалации / архивная v2).
+- Инструкции ролей в Multica: [author.md](templates/author.md) (`OpenAI`: `Astra` + `Sol`), [reviewer-claude.md](templates/reviewer-claude.md) (`Claude`), [reviewer-astra.md](templates/reviewer-astra.md) (опциональный шаблон эскалации / архивная v2).
 - Шаблоны страниц репозитория: [component-readme.md](templates/component-readme.md), [actions.md](templates/actions.md), [technical.md](templates/technical.md).
 
 ## Связанные материалы репозитория
