@@ -266,8 +266,12 @@ export async function changePreviewColumns(driver, changes, readColumns) {
     }
   }
   if (move) {
-    driver.need(move.column !== move.target && desired.get(move.column)?.visible
-      && desired.get(move.target)?.visible, unavailable);
+    const source = desired.get(move.column);
+    const target = desired.get(move.target);
+    driver.need(source !== target && source?.visible && target?.visible, unavailable);
+    driver.need(!unlock.includes(move.column) || !target.locked, unavailable);
+    driver.need(!lock.includes(move.column) || target.locked, unavailable);
+    driver.need(!target.locked || source.locked || visible.some(c => c !== source && !c.locked), unavailable);
   }
   for (const [names, value] of [[show, true], [hide, false]]) {
     for (const name of names) {

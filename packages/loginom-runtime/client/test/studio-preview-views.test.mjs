@@ -337,6 +337,63 @@ test('uses the visible shared columns menu and targets duplicate labels by techn
   assert.deepEqual(gestures, ['open','other_key']);
 });
 
+test('prevalidates a move against the requested column groups', async t => {
+  const move = {column: 'latin_key', target: 'Probe', position: 'before'};
+  for (const [label, changes, initial] of [
+    ['move would undo unlock', {unlock_columns: ['latin_key'], lock_columns: ['Probe']}, 'source_locked'],
+    ['move would undo lock', {lock_columns: ['latin_key'], unlock_columns: ['Probe']}, 'target_locked'],
+    ['last visible free column', {}, 'last_free'],
+    ['another visible free column', {}, 'target_locked'],
+  ]) {
+    await t.test(label, async () => {
+      const ui = tableFixture();
+      const [probe, other] = ui.headers;
+      const locked = probe.ownerCt;
+      const normal = other.ownerCt;
+      const sourceLocked = initial === 'source_locked';
+      probe.locked = !sourceLocked;
+      probe.ownerCt = sourceLocked ? normal : locked;
+      other.hidden = initial === 'last_free';
+      const header = ui.addElement(ui.grid, 'div', {tid: 'DataSetForm;normalHeaderCt;latin_key',
+        ext: {dataIndex: 'latin_key', ownerCt: sourceLocked ? locked : normal, locked: sourceLocked}});
+      const latin = ui.components.get(header.id);
+      ui.headers.push(latin);
+      for (const [index, column] of ui.headers.entries()) {
+        const el = column.el.dom;
+        el.rect.x = 20 + index * 150;
+        const trigger = ui.addElement(el, 'div', {className: 'x-column-header-trigger'});
+        trigger.rect = {x: el.rect.x + 80, y: 20, width: 15, height: 28};
+      }
+      const gestures = [];
+      ui.page.mouse = {
+        async move() { gestures.push('move'); },
+        async click() { gestures.push('click'); },
+        async down() { gestures.push('down'); },
+        async up() {
+          gestures.push('up');
+          latin.ownerCt = probe.ownerCt;
+          latin.locked = probe.locked;
+          ui.headers.unshift(ui.headers.pop());
+        },
+      };
+      const result = await invoke(ui, 'dock_preview_table', {
+        action: 'configure_columns', ...changes, move_column: move,
+      });
+      if (label === 'another visible free column') {
+        assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+        assert.deepEqual(result.output.columns.map(({name, group}) => [name, group]),
+          [['latin_key', 'locked'], ['Probe', 'locked'], ['other_key', 'normal']]);
+        assert.deepEqual(gestures, ['move', 'down', 'move', 'up']);
+      } else {
+        assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+        assert.equal(result.error?.code, 'PREVIEW_COLUMN_UNAVAILABLE');
+        assert.equal(result.effect_possible, false);
+        assert.deepEqual(gestures, []);
+      }
+    });
+  }
+});
+
 function treeFixture() {
   const ui = previewFixture();
   const rootRecord = {data: {Index: '1'}};
