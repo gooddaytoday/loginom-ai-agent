@@ -524,6 +524,89 @@ test('searching the focused row clears other Checked marks through native select
   assert.equal(clicks, 1);
 });
 
+for (const [scenario, command, args] of [
+  ['A32 → A33 search', 'search', {query: 'данные'}],
+  ['virtualized search', 'search', {query: 'данные'}],
+  ['select', 'select', {name}],
+  ['move to the current endpoint', 'move', {movement: 'last'}],
+  ['disabled checkbox', 'select', {name}],
+  ['unchecked checkbox', 'select', {name}],
+  ['load generation changes after uncheck', 'select', {name}],
+]) test('sole checked and selected Files row: ' + scenario, async () => {
+  const f = storageFixture();
+  const row = f.grid.children[0];
+  const cell = row.children[0];
+  const mark = f.addElement(row, 'span', {className: 'x-grid-checkcolumn'});
+  const gestures = [];
+  f.globals.window = {};
+  f.globals.MouseEvent = class { constructor(type, data) { Object.assign(this, {type}, data); } };
+  mark.rect = {x: 400, y: 80, width: 20, height: 24};
+  mark.dispatchEvent = event => {
+    gestures.push(event.type);
+    if (gestures.slice(-3).join(',') !== 'mousedown,mouseup,click'
+      || event.clientX !== 410 || event.clientY !== 92) return;
+    const checked = !f.item.data.Checked;
+    f.item.data.Checked = checked;
+    mark.classList[checked ? 'add' : 'remove']('x-grid-checkcolumn-checked');
+    f.selection.splice(0, f.selection.length, ...(checked ? [f.item] : []));
+    f.position.record = checked ? f.item : null;
+    if (!checked && scenario === 'load generation changes after uncheck') f.store.loadCount++;
+  };
+  cell.click = () => {
+    gestures.push('cell.click');
+    if (f.selection.length === 1 && f.selection[0] === f.item) return;
+    f.selection.splice(0, f.selection.length, f.item);
+    f.position.record = f.item;
+    f.item.data.Checked = false;
+  };
+  let waits = 0;
+  f.page.waitForTimeout = () => {
+    if (++waits > 3) throw Error('Fixture polling window ended');
+  };
+
+  const marked = await f.run('check', {name, checked: true});
+  assert.equal(marked.status, 'SUCCEEDED', JSON.stringify(marked));
+  const flags = ({output}) => {
+    const entry = output.entries.find(entry => entry.name === name);
+    return [entry.selected, entry.focused, entry.checked];
+  };
+  assert.deepEqual(flags(marked), [true, true, true]);
+  assert.deepEqual(gestures.splice(0), ['mousedown', 'mouseup', 'click']);
+
+  if (scenario === 'virtualized search') {
+    row.style.display = 'none';
+    const view = f.globals.Ext.getCmp(f.grid.id);
+    view.ownerGrid = {
+      getView: () => view,
+      getStore: () => f.store,
+      ensureVisible(record, options) {
+        row.style.display = '';
+        options.callback(true, record, row);
+      },
+    };
+  }
+  if (scenario === 'disabled checkbox') mark.classList.add('x-grid-checkcolumn-disabled');
+  if (scenario === 'unchecked checkbox') mark.classList.remove('x-grid-checkcolumn-checked');
+
+  const result = await f.run(command, args);
+  if (scenario === 'disabled checkbox' || scenario === 'unchecked checkbox') {
+    assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+    assert.equal(result.effect_possible, false);
+    assert.deepEqual(gestures, []);
+    return;
+  }
+  if (scenario === 'load generation changes after uncheck') {
+    assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+    assert.equal(result.error.code, 'STORAGE_BROWSE_UNCONFIRMED');
+    assert.deepEqual(gestures, ['mousedown', 'mouseup', 'click']);
+    return;
+  }
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(gestures, ['mousedown', 'mouseup', 'click', 'cell.click']);
+  assert.deepEqual(flags(result), [true, true, false]);
+  if (command === 'search') assert.deepEqual(result.output.matches, [f.item.data.FilePath]);
+});
+
 for (const mode of ['offscreen target', 'recycled row', 'replaced model']) test(
   'search in the virtualized Files table: ' + mode, async () => {
   const f = storageFixture();

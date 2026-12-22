@@ -125,14 +125,41 @@ export function storageBrowseCommand(ui, before, request, task) {
     'The exact selected paths must be within assigned directories');
     return {details: {full_paths: targets.map(entry => entry.path + (entry.kind === 'file' ? '' : '/')).join('\n')}};
   }
-  const select = (row, details, range = null) => {
+  const select = (row, details, range = null, state = before) => {
     need(row?.cell && !row.cell.closest('.x-item-disabled,[aria-disabled="true"]'), 'The exact row is not rendered');
+    const pickedBefore = state.rows.filter(({entry}) => entry.selected);
+    const uncheckFirst = !range && pickedBefore.length === 1 && row.entry.selected && row.entry.checked;
+    const icon = uncheckFirst ? ui.one(ui.all('.x-grid-checkcolumn', row.node)) : null;
+    if (uncheckFirst) {
+      need(icon && !icon.closest('.x-item-disabled,.x-grid-checkcolumn-disabled,[aria-disabled="true"]')
+        && icon.classList.contains('x-grid-checkcolumn-checked'), 'The row checkbox differs from its record');
+    }
+    const {grid, view, store, directory} = state;
+    const loadCount = store.loadCount;
+    const sameModel = after => after.grid === grid && after.view === view && after.store === store
+      && after.directory === directory && after.store.loadCount === loadCount;
+    let reselected = false;
     return {
       details,
-      perform: () => range
-        ? row.cell.dispatchEvent(new MouseEvent('click', {bubbles: true, shiftKey: true}))
-        : row.cell.click(),
+      perform() {
+        if (uncheckFirst) clickAtCenter(icon);
+        else if (range) row.cell.dispatchEvent(new MouseEvent('click', {bubbles: true, shiftKey: true}));
+        else row.cell.click();
+      },
+      advance: uncheckFirst ? after => {
+        need(sameModel(after), 'The Files model changed during selection');
+        if (reselected) return false;
+        const current = after.rows.find(({record, entry}) => record === row.record
+          && entry.path === row.entry.path && entry.kind === row.entry.kind);
+        need(current, 'The exact row changed during selection');
+        if (current.entry.checked || current.entry.selected) return false;
+        need(current.cell && !current.cell.closest('.x-item-disabled,[aria-disabled="true"]'), 'The exact row is not rendered');
+        reselected = true;
+        current.cell.click();
+        return true;
+      } : undefined,
       verified: after => {
+        if (uncheckFirst && (!reselected || !sameModel(after))) return false;
         const picked = after.entries.filter(entry => entry.selected).map(entry => entry.path);
         const focused = after.entries.some(entry => entry.path === row.entry.path && entry.kind === row.entry.kind && entry.focused);
         return focused && (range ? picked.length === range.length && range.every(path => picked.includes(path))
@@ -192,11 +219,12 @@ export function storageBrowseCommand(ui, before, request, task) {
       },
       advance(after) {
         need(sameModel(after), 'The Files model changed during search');
-        if (selection || !renderedNode) return false;
+        if (selection) return selection.advance?.(after) ?? false;
+        if (!renderedNode) return false;
         const row = after.rows[index];
         need(row.node === renderedNode && grid.contains(row.node) && view.getRecord(row.node) === target.record,
           'The native search row changed');
-        selection = select(row);
+        selection = select(row, {}, null, after);
         selection.perform();
         return true;
       },
@@ -238,7 +266,8 @@ export function storageBrowseCommand(ui, before, request, task) {
       first: 0, last, previous: Math.max(index - 1, 0), next: Math.min(index + 1, last),
     }[request.movement];
     need(Number.isInteger(target), 'An explicit movement is required');
-    return target === index && rows[target].entry.selected ? {} : select(rows[target]);
+    return target === index && rows[target].entry.selected && rows.every(({entry}) => !entry.checked)
+      ? {} : select(rows[target]);
   }
   if (request.command === 'navigate') {
     const {destination} = request;
