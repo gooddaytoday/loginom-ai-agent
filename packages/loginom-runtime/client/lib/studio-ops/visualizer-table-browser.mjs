@@ -232,8 +232,6 @@ export async function tableSurface(rt,{task,step,arg,port,view},filterSurface,gr
   if (step==='grid') return actualPage && actualSort?{...actualPage,data_ready:dataReady,sort:actualSort}:null;
   if (step==='sort_applied') return Boolean(actualPage && JSON.stringify(actualSort)===JSON.stringify(arg));
   if (step==='preflight') {
-    if (q.unique_values && (!q.unique_values.field || !names.includes(q.unique_values.field)))
-      return {refusal:'VISUALIZER_FIELD_UNAVAILABLE'};
     if (q.search?.scope==='in_column' && !q.search.column) return {refusal:'TABLE_SEARCH_COLUMN_REQUIRED'};
     if (q.search?.column && !visibleColumns.some(col=>col.dataIndex===q.search.column))
       return {refusal:'VISUALIZER_FIELD_UNAVAILABLE'};
@@ -278,8 +276,11 @@ export async function tableSurface(rt,{task,step,arg,port,view},filterSurface,gr
       if (!records) return null;
       const found=records.find(r=>r.data.Name===arg);
       if (step==='validate_sort') {
-        const fields=[...rows,...records].filter(({data:d})=>names.includes(d.Name))
-          .map(({data:d})=>({name:d.Name,data_type:columnType(d.Name)??d.DataType}));
+        const fields=rows.flatMap(({data:d})=>{
+          const type=columnType(d.Name) || (names.includes(d.Name)?d.DataType:0);
+          return type?[{name:d.Name,data_type:type}]:[];
+        });
+        fields.push(...records.map(({data:d})=>({name:d.Name,data_type:d.DataType})));
         return filterSurface.validate(task,fields,fields);
       }
       if (!found) return null;

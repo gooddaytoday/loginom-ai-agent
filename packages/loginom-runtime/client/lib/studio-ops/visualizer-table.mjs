@@ -329,6 +329,10 @@ async function runTable(page,task,runtime,poll,evaluate,surface,groupsMatch,rece
     let unique;
     if (q.unique_values) {
       const {field,search,max_values}=q.unique_values;
+      if (!field || !initial.fields.some(candidate=>candidate.name===field)) {
+        await click('cancel_filter');
+        return await refuse('VISUALIZER_FIELD_UNAVAILABLE');
+      }
       await click('filter_add');
       await wait('filter_condition',{index:initial.rows,row:{field,operator:'in'}});
       await click('filter_picker');

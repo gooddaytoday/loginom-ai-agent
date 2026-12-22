@@ -489,7 +489,7 @@ function tableFixture({
   const names=['ID','City'];
   const fields=names.map((name,i)=>({data:{Value:name,DisplayText:name,DataType:i===0?4:5}}));
   if (floatField) {
-    names.push('PreciseAmount','RecordedAt');
+    names.push('PreciseAmount');
     fields.push(
       {data:{Value:'PreciseAmount',DisplayText:'PreciseAmount',DataType:3}},
       {data:{Value:'RecordedAt',DisplayText:'RecordedAt',DataType:2}},
