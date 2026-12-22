@@ -284,10 +284,12 @@ test('a stale sort and filter can be repaired in sequence on the same Table card
     {action:'search',search:{query:'A'}},{action:'read',page:2},{action:'read',page_action:'first'},
     {action:'unique_values',unique_values:{field:'ID'}},
   ]) {
-    const refused=await fixture.run(args);
+    const returned=fixture.scenarioReturns();
+    const refused=await fixture.run({...args,return_to_scenario:false});
     assert.equal(refused.status,'NOT_APPLIED',JSON.stringify(refused));
     assert.equal(refused.error.code,'TABLE_DATA_NOT_READY');
     assert.equal(refused.effect_possible,false);
+    assert.equal(fixture.scenarioReturns(),returned+1);
   }
   for (const args of [
     {action:'sort',sort:{keys:[{column:'Spare',direction:'desc'}]}},
@@ -309,6 +311,19 @@ test('a stale sort and filter can be repaired in sequence on the same Table card
   assert.equal(filtered.output.package_saved,false);
 });
 
+test('first and prev at page one leave the same Table open',async()=>{
+  const fixture=tableFixture();
+  for (const page_action of ['first','prev']) {
+    const result=await fixture.run({action:'read',page_action,return_to_scenario:false});
+    assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+    assert.equal(result.error.code,'VISUALIZER_PAGE_OUT_OF_RANGE');
+    assert.equal(result.effect_possible,false);
+    assert.equal(result.cleanup_complete,true);
+    assert.equal(fixture.scenarioReturns(),0);
+    assert.equal(fixture.cardOpens(),1);
+  }
+});
+
 test('relative paging uses enabled native buttons and refuses to cross the page boundaries',async()=>{
   const fixture=tableFixture({extraCities:['C','D']});
   const read=args=>fixture.run({action:'read',return_to_scenario:false,...args});
@@ -324,6 +339,8 @@ test('relative paging uses enabled native buttons and refuses to cross the page 
     assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
     assert.equal(result.error.code,'VISUALIZER_PAGE_OUT_OF_RANGE');
     assert.equal(result.effect_possible,false);
+    assert.equal(result.cleanup_complete,true);
+    assert.equal(fixture.scenarioReturns(),0);
   };
   await out('prev');
   await out('first');
@@ -333,9 +350,101 @@ test('relative paging uses enabled native buttons and refuses to cross the page 
   await move('first',1,false,true);
   await move('last',3,true,false);
   await out('last');
-  await move('last',3,true,false);
   await out('next');
-  assert.deepEqual(fixture.pagerClicks,['next','prev','last','first','last','last']);
+  const result=await read({});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.paging.page,3);
+  assert.equal(fixture.cardOpens(),1);
+  assert.deepEqual(fixture.pagerClicks,['next','prev','last','first','last']);
+});
+
+test('absolute paging refusals leave the ready Table open before and after a no-op filter',async()=>{
+  const fixture=tableFixture();
+  for (const action of [{action:'read'},{action:'filter',filter:{enabled:false}}]) {
+    const result=await fixture.run({...action,page:3,return_to_scenario:false});
+    assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+    assert.equal(result.error.code,'VISUALIZER_PAGE_OUT_OF_RANGE');
+    assert.equal(result.effect_possible,false);
+    assert.equal(result.cleanup_complete,true);
+    assert.equal(fixture.scenarioReturns(),0);
+    assert.equal(fixture.cardOpens(),1);
+  }
+  assert.equal(fixture.applies(),0);
+});
+
+test('cleanup proof for an open paging refusal binds the operation, request, ready page and grid',async()=>{
+  const fixture=tableFixture();
+  const args={operation_id:'boundary-proof',action:'read',page_action:'first',return_to_scenario:false};
+  const result=await fixture.run(args);
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.error.code,'VISUALIZER_PAGE_OUT_OF_RANGE');
+  assert.deepEqual(await fixture.verifyCleanup(args),result);
+  await assert.rejects(fixture.verifyCleanup({...args,operation_id:'other-proof'}),/Table proof unavailable/);
+  await assert.rejects(fixture.verifyCleanup({...args,page_action:'prev'}),/Table proof unavailable/);
+
+  fixture.setPage(1);
+  await assert.rejects(fixture.verifyCleanup(args),/Table cleanup unconfirmed/);
+  fixture.setPage(0);
+  fixture.invalidateData();
+  await assert.rejects(fixture.verifyCleanup(args),/Table cleanup unconfirmed/);
+  fixture.setPage(0);
+  const removeDialog=fixture.blockWithDialog();
+  await assert.rejects(fixture.verifyCleanup(args),/Table proof unavailable/);
+  removeDialog();
+  fixture.replaceGrid();
+  await assert.rejects(fixture.verifyCleanup(args),/Table cleanup unconfirmed/);
+  assert.equal(fixture.scenarioReturns(),0);
+});
+
+test('a refusal before the grid still returns to the graph',async()=>{
+  const fixture=tableFixture();
+  const args={operation_id:'missing-card',action:'read',view_guid:'33333333-3333-3333-3333-333333333333',
+    page_action:'first',return_to_scenario:false};
+  const result=await fixture.run(args);
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.error.code,'VISUALIZER_CARD_NOT_FOUND');
+  assert.equal(result.cleanup_complete,true);
+  assert.equal(fixture.scenarioReturns(),1);
+  assert.equal(fixture.cardOpens(),0);
+  assert.deepEqual(await fixture.verifyCleanup(args),result);
+  fixture.openCard();
+  await assert.rejects(fixture.verifyCleanup(args),/Table cleanup unconfirmed/);
+});
+
+test('a changed page at proof recording falls back to a confirmed graph',async()=>{
+  const fixture=tableFixture({beforeRemember:({setPage})=>setPage(1)});
+  const args={operation_id:'unconfirmed-page',action:'read',page_action:'first',return_to_scenario:false};
+  const result=await fixture.run(args);
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.error.code,'VISUALIZER_PREFLIGHT');
+  assert.equal(result.cleanup_complete,true);
+  assert.equal(fixture.scenarioReturns(),1);
+  await assert.rejects(fixture.verifyCleanup(args),/Table proof unavailable/);
+});
+
+test('a foreign dialog at proof recording leaves cleanup unconfirmed',async()=>{
+  const fixture=tableFixture({beforeRemember:({blockWithDialog})=>blockWithDialog()});
+  const args={operation_id:'blocked-page',action:'read',page_action:'first',return_to_scenario:false};
+  const result=await fixture.run(args);
+  assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+  assert.equal(result.effect_possible,false);
+  assert.equal(result.cleanup_complete,false);
+  assert.equal(fixture.scenarioReturns(),0);
+  assert.equal(fixture.openDialogs(),1);
+  await assert.rejects(fixture.verifyCleanup(args),/Table proof unavailable/);
+});
+
+test('explicit and default graph return close the Table after a paging refusal',async()=>{
+  const fixture=tableFixture();
+  for (const [index,options] of [{return_to_scenario:true},{}].entries()) {
+    const args={operation_id:'graph-boundary-'+index,action:'read',page_action:'first',...options};
+    const result=await fixture.run(args);
+    assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+    assert.equal(result.error.code,'VISUALIZER_PAGE_OUT_OF_RANGE');
+    assert.equal(result.cleanup_complete,true);
+    assert.equal(fixture.scenarioReturns(),index+1);
+    assert.deepEqual(await fixture.verifyCleanup(args),result);
+  }
 });
 
 test('relative paging refuses every direction on a single page and accepts absolute page 1',async()=>{
@@ -367,10 +476,12 @@ test('relative paging uses the navigator after applying a filter',async()=>{
 
 test('relative paging refuses a direction disabled by the applied filter',async()=>{
   const fixture=tableFixture();
-  const result=await fixture.run({action:'filter',filter:{enabled:true},page_action:'last'});
+  const result=await fixture.run({action:'filter',filter:{enabled:true},page_action:'last',return_to_scenario:false});
   assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
   assert.equal(result.error.code,'VISUALIZER_PAGE_OUT_OF_RANGE');
   assert.equal(result.effect_possible,true);
+  assert.equal(result.cleanup_complete,true);
+  assert.equal(fixture.scenarioReturns(),1);
   assert.equal(fixture.applies(),1);
   assert.deepEqual(fixture.pagerClicks,[]);
 });
@@ -518,14 +629,14 @@ function tableFixture({
   enabled=false,emptyFilter=false,repeatedCity=false,panelMask=false,listMask,delayedFilter=false,delayedOr=false,
   floatField=false,flagField=false,listNotice,uniqueCityValues=floatField?[null,'','Alpha','prealpha']:[null,'','A'],
   extraCities=[],rowIds,emptyRows=false,disableNext=false,delayedDelete=false,reopenedSort=false,brokenSchema=false,firstCity='A',secondCity=repeatedCity?firstCity:'B',listSelectionFailsOn,
-  startInViews=false,
+  startInViews=false,beforeRemember,
 }={}) {
   const ui=createStudioFixture();
   const {document,globals,controller,workflow,workspaceContext,makeStore}=ui;
   const scenario=controller.FController, prefix='MF;TF-1', nodeTid=prefix+';Graph;Source';
   const viewsTid=prefix+';ViewsForm', port='11111111-1111-1111-1111-111111111111';
   const view='22222222-2222-2222-2222-222222222222';
-  let serial=0, operation=0, applied=0, filterAdds=0, savedFilterDisposals=0, scenarioReturns=0;
+  let serial=0, operation=0, applied=0, filterAdds=0, savedFilterDisposals=0, scenarioReturns=0, cardOpens=0;
   const onPoll=[];
   const add=(parent,tid,click,ext=null,className='',tag='div')=>{
     const el=ui.addElement(parent,tag,{tid,ext,className});
@@ -661,6 +772,7 @@ function tableFixture({
     FViewDescList:{[view]:card},FCardsContextMenu:{},Items:{pnlVendors:dom(add(root,viewsTid+';vendors'))},
   });
   card.ViewerCard={FView:dom(add(portRoot,viewsTid+';ViewerCard',()=>{
+    cardOpens++;
     views.FActiveViewGuid=view;
     root.appendChild(table);
     setPage(0);
@@ -682,10 +794,11 @@ function tableFixture({
     controller.Node.data.node=workflow;
   },{_node:{data:{node:workflow}}});
   workspaceContext.studioWorkspace.metadata.workspacePreparation.state.workflow_ref.navigation_path=[{tid:crumb}];
-  if (startInViews) {
+  const openCard=()=>{
     visualizers.click();
     card.ViewerCard.FView.el.dom.click();
-  }
+  };
+  if (startInViews) openCard();
   let modal, draft=enabled, finishFilterLoad;
   const filterTid='MF;ModalWindow_BrowseFilter';
   const editor={FColumnInfoStore:makeStore(fields),GetEnable:()=>draft};
@@ -1031,8 +1144,13 @@ function tableFixture({
 
   // Fast-forward waits without skipping the runner's five-second cleanup budget.
   let elapsed=0;
+  const blockWithDialog=()=>{
+    const blocker=add(document.body,'MF;ModalWindow_Foreign',null,{},'x-window');
+    return ()=>blocker.remove();
+  };
   const page={
     evaluate:async code=>{
+      if (beforeRemember && code.includes('"step":"remember"')) beforeRemember({setPage,blockWithDialog});
       const result=structuredClone(await runInNewContext(code,{...globals,Date}));
       finishFilterLoad?.();
       finishFilterLoad=undefined;
@@ -1041,6 +1159,8 @@ function tableFixture({
     mouse:{click:async(x,y)=>document.elementFromPoint(x,y).click?.()},
     waitForTimeout:async ms=>{elapsed+=ms*50;onPoll.shift()?.();},
   };
+  const op=findStudioOp('dock_visualizer_table');
+  const request=args=>({document_id:'doc-1',workflow_id:'wf-1',node_id:'source',output_port:'Output_Data-0',...args});
   const runtime=createActionRuntime({studioWorkspace:workspaceContext.studioWorkspace,
     pinned:{actions:new Map(),selectors:new Map()},execute:code=>{
       elapsed=0;
@@ -1048,13 +1168,17 @@ function tableFixture({
       return runInNewContext(code,{Date:PollClock})(page);
     }});
   return {pagerClicks,listBulkClicks,listNoticeDismissals:()=>listDismissals,applies:()=>applied,savedFilterDisposals:()=>savedFilterDisposals,
-    filterAdds:()=>filterAdds,scenarioReturns:()=>scenarioReturns,
+    filterAdds:()=>filterAdds,scenarioReturns:()=>scenarioReturns,cardOpens:()=>cardOpens,
+    setPage,blockWithDialog,openCard,invalidateData:()=>{proxy.FViewDataInvalid=true;},
+    replaceGrid:()=>{base.Items.grdData={...base.Items.grdData};},
     openDialogs:()=>document.querySelectorAll('.x-window').length,
     missToastCloseClicks:()=>missToastCloseClicks,
     missToastClosed:()=>missToast?.isConnected===false,
-    run:args=>runtime.runStudioOp(findStudioOp('dock_visualizer_table'),{
-      operation_id:'table-'+ ++operation,document_id:'doc-1',workflow_id:'wf-1',
-      node_id:'source',output_port:'Output_Data-0',...args,
-    }),
+    run:args=>runtime.runStudioOp(op,request({operation_id:'table-'+ ++operation,...args})),
+    verifyCleanup:async args=>{
+      const {browserTask}=op.prepare(request(args),workspaceContext);
+      return runInNewContext(op.verifyCode({...browserTask,operationId:args.operation_id,
+        deadline:Date.now()+5000,verifyCleanupOnly:true}))(page);
+    },
   };
 }

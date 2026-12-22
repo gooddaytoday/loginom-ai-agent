@@ -96,28 +96,43 @@ export async function tableSurface(rt,{task,step,arg,port,view},filterSurface,gr
     prepare.tableTarget={node,output,outputTid,socket,tid};
     return {port:output.FGuid};
   }
-  if (step==='remember') {
+  const proof=prepare.tableProof;
+  const entry=step==='remember'?arg:step==='recover' && task.verifyCleanupOnly?proof:null;
+  const openBoundary=q.return_to_scenario===false && entry?.state?.data_ready===true
+    && entry.result.status==='NOT_APPLIED' && entry.result.effect_possible===false
+    && entry.result.error?.code==='VISUALIZER_PAGE_OUT_OF_RANGE'?entry.state:null;
+  const remember=grid=>{
+    prepare.tableProof={operation:task.operationId,signature:JSON.stringify(q),...arg,grid};
+    return true;
+  };
+  if (step==='remember' && !openBoundary) {
     const {result}=arg;
     if (!clear() || (result.output.returned_to_scenario || result.status!=='SUCCEEDED') && !onGraph) return false;
-    prepare.tableProof={operation:task.operationId,signature:JSON.stringify(q),...arg};
-    return true;
+    return remember();
   }
-  const proof=prepare.tableProof;
   if (step==='recover') {
     need(proof?.operation===task.operationId && proof.signature===JSON.stringify(q) && clear(),'Table proof unavailable');
     const result=proof.result;
     if (task.verifyCleanupOnly) {
-      need(result.status==='NOT_APPLIED' && onGraph,'Table cleanup unconfirmed');
-      return result;
+      if (!openBoundary) {
+        need(result.status==='NOT_APPLIED' && onGraph,'Table cleanup unconfirmed');
+        return result;
+      }
+    } else {
+      need(result.status==='SUCCEEDED','Table result unconfirmed');
+      if (result.output.returned_to_scenario) {
+        need(onGraph && target?.node.FGuid===q.node_id && target.output.FGuid===result.output.port_guid,
+          'Table graph changed');
+        return result;
+      }
+      ({port_guid:port,view_guid:view}=result.output);
     }
-    need(result.status==='SUCCEEDED','Table result unconfirmed');
-    if (result.output.returned_to_scenario) {
-      need(onGraph && target?.node.FGuid===q.node_id && target.output.FGuid===result.output.port_guid,
-        'Table graph changed');
-      return result;
-    }
-    ({port_guid:port,view_guid:view}=result.output);
   }
+  if (openBoundary) ({port,view}=openBoundary);
+  const checkView=matches=>{
+    if (openBoundary && step==='recover') need(matches,'Table cleanup unconfirmed');
+    return matches;
+  };
   if (step==='breadcrumb') return scenarioBreadcrumb();
   const {node,output,socket,tid}=target??{};
   need(port && output?.FGuid===port && output.parent===node && output.FCell?.parent===node.FCell
@@ -147,9 +162,9 @@ export async function tableSurface(rt,{task,step,arg,port,view},filterSurface,gr
     return select?(isSelected?{hover:select,point:select}:{point:select}):null;
   }
 
-  if (!inViews) return null;
+  if (!checkView(inViews)) return null;
   const panel=model.FPortList?.[port], portRoot=dom(panel?.Panel);
-  if (panel?.Type!==0 || !root.contains(portRoot) || tag(portRoot)!==viewsTid+';cntPorts;'+port) return null;
+  if (!checkView(panel?.Type===0 && root.contains(portRoot) && tag(portRoot)===viewsTid+';cntPorts;'+port)) return null;
   const cards=inventory.filter(([,card])=>card.PortPanel===panel.Panel && card.Vendor?.constructor?.name==='BrowseViewVendor');
   const card=cards.find(([id])=>id===view)?.[1];
   if (['inventory','vendor','add_card','new_card','card','source'].includes(step)) {
@@ -196,8 +211,8 @@ export async function tableSurface(rt,{task,step,arg,port,view},filterSurface,gr
   }
 
   const base=card?.BaseView;
-  if (model.FActiveViewGuid!==view || base?.constructor?.name!=='BrowseView' || base.FStatus!==4
-    || !root.contains(tableRoot) || !visible(tableRoot) || !/;BrowseView(?:-\d+)?$/.test(tag(tableRoot))) return null;
+  if (!checkView(model.FActiveViewGuid===view && base?.constructor?.name==='BrowseView' && base.FStatus===4
+    && root.contains(tableRoot) && visible(tableRoot) && /;BrowseView(?:-\d+)?$/.test(tag(tableRoot)))) return null;
   const controller=base.FBrowseViewSortingController;
   const store=base.FBrowseViewDataSourceController?.FDataStore, proxy=base.FBrowseViewDataProxyController;
   const grid=base.Items?.grdData;
@@ -237,6 +252,12 @@ export async function tableSurface(rt,{task,step,arg,port,view},filterSurface,gr
     return {keys:keys(rows),locale_aware:controller.FLocaleAware,buffer_whole:controller.FBufferWhole};
   };
   const actualPage=paging();
+  if (openBoundary) {
+    const matches=grid && dataReady && actualPage?.page===openBoundary.page && actualPage.page_count===openBoundary.page_count;
+    if (step==='remember') return Boolean(matches && remember(grid));
+    need(matches && proof.grid===grid,'Table cleanup unconfirmed');
+    return proof.result;
+  }
   const actualSort=sorting();
   if (step==='grid') return actualPage && actualSort?{...actualPage,data_ready:dataReady,sort:actualSort}:null;
   if (step==='sort_applied') return Boolean(actualPage && JSON.stringify(actualSort)===JSON.stringify(arg));

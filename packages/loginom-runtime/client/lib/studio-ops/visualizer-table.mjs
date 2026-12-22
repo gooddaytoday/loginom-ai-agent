@@ -247,12 +247,18 @@ async function runTable(page,task,runtime,poll,evaluate,surface,groupsMatch,rece
     returned=true;
   };
   const finish=async(result,state)=>{
-    if (opened && (result.status!=='SUCCEEDED' || q.return_to_scenario)) await graph();
-    if (!await inspect('remember',{result,state}) && result.status==='SUCCEEDED')
+    const succeeded=result.status==='SUCCEEDED';
+    const keepOpen=q.return_to_scenario===false && result.status==='NOT_APPLIED' && result.effect_possible===false
+      && result.error?.code==='VISUALIZER_PAGE_OUT_OF_RANGE' && state?.data_ready===true;
+    if (opened && !keepOpen && (!succeeded || q.return_to_scenario)) await graph();
+    const needsProof=keepOpen || succeeded;
+    if (!await inspect('remember',{result,state:needsProof?state:undefined}) && needsProof)
       throw Error('Table receipt could not be recorded');
     return result;
   };
-  const refuse=code=>finish(outcome(changed?'AMBIGUOUS':'NOT_APPLIED',code));
+  const refuse=(code,grid)=>finish(outcome(changed?'AMBIGUOUS':'NOT_APPLIED',code),grid && {
+    port,view,page:grid.page,page_count:grid.page_count,data_ready:grid.data_ready,
+  });
   if (task.verifyOnly) return inspect('recover');
   try {
     const findTarget=()=>poll(page,Math.min(task.deadline-5000,Date.now()+5000),
@@ -298,8 +304,9 @@ async function runTable(page,task,runtime,poll,evaluate,surface,groupsMatch,rece
     if (!before.data_ready && (q.search || q.unique_values || q.page>1 || q.page_action))
       return await refuse('TABLE_DATA_NOT_READY');
     if (q.page_action && q.action!=='filter' && !before['can_'+q.page_action])
-      return await refuse('VISUALIZER_PAGE_OUT_OF_RANGE');
-    if (q.page && q.action!=='filter' && q.page>before.page_count) return await refuse('VISUALIZER_PAGE_OUT_OF_RANGE');
+      return await refuse('VISUALIZER_PAGE_OUT_OF_RANGE',before);
+    if (q.page && q.action!=='filter' && q.page>before.page_count)
+      return await refuse('VISUALIZER_PAGE_OUT_OF_RANGE',before);
     const invalid=await wait('preflight');
     if (invalid.refusal) return await refuse(invalid.refusal);
     owned=true;
@@ -430,9 +437,9 @@ async function runTable(page,task,runtime,poll,evaluate,surface,groupsMatch,rece
     const current=await wait('grid');
     if (!current.data_ready && (q.page>1 || q.page_action)) return await refuse('TABLE_DATA_NOT_READY');
     if (q.page_action && !current['can_'+q.page_action])
-      return await refuse('VISUALIZER_PAGE_OUT_OF_RANGE');
+      return await refuse('VISUALIZER_PAGE_OUT_OF_RANGE',current);
     const destination={first:1,prev:current.page-1,next:current.page+1,last:current.page_count}[q.page_action]??q.page;
-    if (destination>current.page_count) return await refuse('VISUALIZER_PAGE_OUT_OF_RANGE');
+    if (destination>current.page_count) return await refuse('VISUALIZER_PAGE_OUT_OF_RANGE',current);
     if (destination!==undefined && destination!==current.page) {
       const transition=await wait('change_page',destination);
       if (transition.point) await mouse(transition.point);
