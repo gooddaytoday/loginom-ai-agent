@@ -31,6 +31,17 @@ test('reads locked columns and the requested page through the Dock action runtim
   assert.equal(refused.cleanup_complete,true);
 });
 
+test('reads an already open Table from ViewsForm without a prepared table target',async()=>{
+  const fixture=tableFixture({startInViews:true});
+  const result=await fixture.run({action:'read',return_to_scenario:false});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.created,false);
+  assert.equal(result.output.returned_to_scenario,false);
+  assert.equal(result.output.package_saved,false);
+  assert.deepEqual(result.output.table.rows,[['1','A'],['2','B']]);
+  assert.equal(fixture.scenarioReturns(),1);
+});
+
 test('filter toggle preserves conditions and reads a valid empty result',async()=>{
   const fixture=tableFixture({enabled:false});
   const result=await fixture.run({action:'filter',filter:{enabled:true}});
@@ -315,14 +326,53 @@ test('relative paging uses enabled native buttons and refuses to cross the page 
     assert.equal(result.effect_possible,false);
   };
   await out('prev');
+  await out('first');
   await move('next',2,true,true);
   await move('prev',1,false,true);
   await move('last',3,true,false);
   await move('first',1,false,true);
-  await move('first',1,false,true);
+  await move('last',3,true,false);
+  await out('last');
   await move('last',3,true,false);
   await out('next');
-  assert.deepEqual(fixture.pagerClicks,['next','prev','last','first','last']);
+  assert.deepEqual(fixture.pagerClicks,['next','prev','last','first','last','last']);
+});
+
+test('relative paging refuses every direction on a single page and accepts absolute page 1',async()=>{
+  const fixture=tableFixture();
+  const filtered=await fixture.run({action:'filter',filter:{groups:[[{field:'ID',operator:'between',lower:1,upper:1}]]}});
+  assert.equal(filtered.status,'SUCCEEDED',JSON.stringify(filtered));
+  const result=await fixture.run({action:'read',page:1});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.paging,{page:1,page_count:1,page_size:2,row_count:1,row_offset:0,
+    navigator_visible:false,can_first:false,can_prev:false,can_next:false,can_last:false});
+  for (const page_action of ['first','prev','next','last']) {
+    const refused=await fixture.run({action:'read',page_action});
+    assert.equal(refused.status,'NOT_APPLIED',JSON.stringify(refused));
+    assert.equal(refused.error.code,'VISUALIZER_PAGE_OUT_OF_RANGE');
+  }
+  assert.deepEqual(fixture.pagerClicks,[]);
+});
+
+test('relative paging uses the navigator after applying a filter',async()=>{
+  const fixture=tableFixture({extraCities:['C','D']});
+  const last=await fixture.run({action:'read',page:3,return_to_scenario:false});
+  assert.equal(last.status,'SUCCEEDED',JSON.stringify(last));
+  const result=await fixture.run({action:'filter',filter:{clear:true},page_action:'next'});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.paging.page,2);
+  assert.equal(fixture.applies(),1);
+  assert.deepEqual(fixture.pagerClicks,['next']);
+});
+
+test('relative paging refuses a direction disabled by the applied filter',async()=>{
+  const fixture=tableFixture();
+  const result=await fixture.run({action:'filter',filter:{enabled:true},page_action:'last'});
+  assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+  assert.equal(result.error.code,'VISUALIZER_PAGE_OUT_OF_RANGE');
+  assert.equal(result.effect_possible,true);
+  assert.equal(fixture.applies(),1);
+  assert.deepEqual(fixture.pagerClicks,[]);
 });
 
 test('relative paging falls back to the controller and rejects mixed addressing',async()=>{
@@ -468,13 +518,14 @@ function tableFixture({
   enabled=false,emptyFilter=false,repeatedCity=false,panelMask=false,listMask,delayedFilter=false,delayedOr=false,
   floatField=false,flagField=false,listNotice,uniqueCityValues=floatField?[null,'','Alpha','prealpha']:[null,'','A'],
   extraCities=[],rowIds,emptyRows=false,disableNext=false,delayedDelete=false,reopenedSort=false,brokenSchema=false,firstCity='A',secondCity=repeatedCity?firstCity:'B',listSelectionFailsOn,
+  startInViews=false,
 }={}) {
   const ui=createStudioFixture();
   const {document,globals,controller,workflow,workspaceContext,makeStore}=ui;
   const scenario=controller.FController, prefix='MF;TF-1', nodeTid=prefix+';Graph;Source';
   const viewsTid=prefix+';ViewsForm', port='11111111-1111-1111-1111-111111111111';
   const view='22222222-2222-2222-2222-222222222222';
-  let serial=0, operation=0, applied=0, filterAdds=0, savedFilterDisposals=0;
+  let serial=0, operation=0, applied=0, filterAdds=0, savedFilterDisposals=0, scenarioReturns=0;
   const onPoll=[];
   const add=(parent,tid,click,ext=null,className='',tag='div')=>{
     const el=ui.addElement(parent,tag,{tid,ext,className});
@@ -614,7 +665,7 @@ function tableFixture({
     root.appendChild(table);
     setPage(0);
   }))};
-  add(graph,nodeTid+';Visualizers',()=>{
+  const visualizers=add(graph,nodeTid+';Visualizers',()=>{
     graph.remove();
     document.body.appendChild(root);
     controller.FController=views;
@@ -622,6 +673,7 @@ function tableFixture({
   });
   const crumb='MF;SourceBreadcrumb';
   add(document.body,crumb,()=>{
+    scenarioReturns++;
     views.FActiveViewGuid=null;
     table.remove();
     root.remove();
@@ -630,6 +682,10 @@ function tableFixture({
     controller.Node.data.node=workflow;
   },{_node:{data:{node:workflow}}});
   workspaceContext.studioWorkspace.metadata.workspacePreparation.state.workflow_ref.navigation_path=[{tid:crumb}];
+  if (startInViews) {
+    visualizers.click();
+    card.ViewerCard.FView.el.dom.click();
+  }
   let modal, draft=enabled, finishFilterLoad;
   const filterTid='MF;ModalWindow_BrowseFilter';
   const editor={FColumnInfoStore:makeStore(fields),GetEnable:()=>draft};
@@ -992,7 +1048,7 @@ function tableFixture({
       return runInNewContext(code,{Date:PollClock})(page);
     }});
   return {pagerClicks,listBulkClicks,listNoticeDismissals:()=>listDismissals,applies:()=>applied,savedFilterDisposals:()=>savedFilterDisposals,
-    filterAdds:()=>filterAdds,
+    filterAdds:()=>filterAdds,scenarioReturns:()=>scenarioReturns,
     openDialogs:()=>document.querySelectorAll('.x-window').length,
     missToastCloseClicks:()=>missToastCloseClicks,
     missToastClosed:()=>missToast?.isConnected===false,

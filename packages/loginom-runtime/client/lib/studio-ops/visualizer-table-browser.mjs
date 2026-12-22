@@ -2,7 +2,13 @@
 export async function tableSurface(rt,{task,step,arg,port,view},filterSurface,groupsMatch) {
   const {need,visible,all,exact,one,native,hitPoint,requireSession,classifyOverlays,readCompleteStoreRows}=rt;
   const q=task.parameters;
-  const {prepare,app,model,active,workflow,prefix}=requireSession({allowNested:true});
+  let session;
+  try { session=requireSession({allowNested:true}); }
+  catch (error) {
+    if (step!=='target') throw error;
+    return classifyOverlays().hasBlockingOverlay?null:{refusal:'VISUALIZER_SCENARIO_REQUIRED'};
+  }
+  const {prepare,app,model,active,workflow,prefix}=session;
   const tag=el=>el?.getAttribute('data-tid');
   const end=(root,suffix)=>root?one(all('[data-tid]',root).filter(el=>tag(el).endsWith(';'+suffix)),suffix):null;
   const dom=cmp=>cmp?.el?.dom;
@@ -28,38 +34,46 @@ export async function tableSurface(rt,{task,step,arg,port,view},filterSurface,gr
   const onGraph=visible(graphRoot) && tag(graphRoot)===prefix+';ModelForm;cmpDiagram';
   const viewsTid=prefix+';ViewsForm';
   const root=dom(model?.FView);
+  const isViews=model?.constructor?.name==='ViewsForm' && visible(root) && tag(root)===viewsTid;
   const target=prepare.tableTarget;
   let nodeContext=active;
   while (nodeContext && nodeContext!==workflow && nodeContext.ParentNode!==workflow) nodeContext=nodeContext.ParentNode;
-  const inViews=target && model?.constructor?.name==='ViewsForm' && visible(root) && tag(root)===viewsTid
+  const inViews=target && isViews
     && model.FModelNode===target.node.data && nodeContext?.FGuid===target.node.FGuid
     && nodeContext.FModelNode===target.node.data;
   const inventory=Object.entries(model?.FViewDescList??{});
-  const activeBase=inViews && model.FViewDescList?.[model.FActiveViewGuid]?.BaseView;
+  const activeBase=isViews && model.FViewDescList?.[model.FActiveViewGuid]?.BaseView;
   const tableRoot=activeBase?.constructor?.name==='BrowseView'?dom(activeBase.FView):null;
   const tableOverlays=options=>{
     const overlay=classifyOverlays(options);
     if (!overlay.blockingMasks.includes(tableRoot)
-      || !tableRoot.matches?.('.bg-mask-message:not(.x-mask):not(.x-mask-msg)')) return overlay;
+      || !root.contains(tableRoot) || !tableRoot.matches?.('.bg-mask-message:not(.x-mask):not(.x-mask-msg)')) return overlay;
     const blockingMasks=overlay.blockingMasks.filter(el=>el!==tableRoot);
     return {...overlay,blockingMasks,
       hasBlockingOverlay:Boolean(overlay.foreignDialogs.length || overlay.menus.length || blockingMasks.length)};
   };
   const clear=()=>!tableOverlays().hasBlockingOverlay;
+  const scenarioBreadcrumb=()=>{
+    if (!isViews || active===workflow || !clear()) return null;
+    const tid=task.workflowRef.navigation_path?.at(-1)?.tid;
+    const el=tid?one(exact(tid)):null;
+    return native(el)?._node?.data?.node===workflow?hitPoint(el):null;
+  };
   if (step==='stable_graph') return onGraph && clear();
   if (step==='target') {
     if (!clear()) return null;
     if (!onGraph) {
-      if (!inViews || target.node.FGuid!==q.node_id || target.outputTid.split(';').at(-1)!==q.output_port) return null;
-      const activeView=model.FActiveViewGuid;
-      const panel=model.FPortList?.[target.output.FGuid]?.Panel;
-      const activeCards=inventory.filter(([,card])=>card.Vendor?.constructor?.name==='BrowseViewVendor' && card.PortPanel===panel);
-      if (!q.view_guid && activeCards.length>1) return {refusal:'VISUALIZER_CARD_REQUIRED'};
-      const card=model.FViewDescList?.[activeView];
-      if (!activeView || q.view_guid && q.view_guid!==activeView
-        || card?.Vendor?.constructor?.name!=='BrowseViewVendor'
-        || card.PortPanel!==panel) return null;
-      return {port:target.output.FGuid,view:activeView};
+      if (inViews && target.node.FGuid===q.node_id && target.outputTid.split(';').at(-1)===q.output_port) {
+        const activeView=model.FActiveViewGuid;
+        const panel=model.FPortList?.[target.output.FGuid]?.Panel;
+        const activeCards=inventory.filter(([,card])=>card.Vendor?.constructor?.name==='BrowseViewVendor' && card.PortPanel===panel);
+        if (!q.view_guid && activeCards.length>1) return {refusal:'VISUALIZER_CARD_REQUIRED'};
+        const card=model.FViewDescList?.[activeView];
+        if (activeView && (!q.view_guid || q.view_guid===activeView)
+          && card?.Vendor?.constructor?.name==='BrowseViewVendor' && card.PortPanel===panel)
+          return {port:target.output.FGuid,view:activeView};
+      }
+      return scenarioBreadcrumb()?{return_to_graph:true}:null;
     }
     const node=one(diagram.FNodes.FCollection.filter(node=>node.FGuid===q.node_id),'Table node');
     const drawing=node && graph.view.getState(node.FCell)?.shape?.node;
@@ -104,12 +118,7 @@ export async function tableSurface(rt,{task,step,arg,port,view},filterSurface,gr
     }
     ({port_guid:port,view_guid:view}=result.output);
   }
-  if (step==='breadcrumb') {
-    if (!inViews || !clear()) return null;
-    const tid=task.workflowRef.navigation_path?.at(-1)?.tid;
-    const el=tid?one(exact(tid)):null;
-    return native(el)?._node?.data?.node===workflow?hitPoint(el):null;
-  }
+  if (step==='breadcrumb') return scenarioBreadcrumb();
   const {node,output,socket,tid}=target??{};
   need(port && output?.FGuid===port && output.parent===node && output.FCell?.parent===node.FCell
     && node.FPorts.some(list=>list.FCollection.includes(output))

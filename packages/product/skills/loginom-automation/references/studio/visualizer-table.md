@@ -4,13 +4,13 @@ Use `dock_visualizer_table` on an active tabular output in the prepared writable
 
 - `view_guid` selects an existing Table on that port. With no ID, a single Table is selected. If several exist, pass the desired ID.
 - `create_if_missing` defaults to false for `read` and true for `sort`, `filter` and `search`. `unique_values` requires an existing card. An explicit unknown ID never creates a card.
-- `return_to_scenario` defaults to true. Use false to keep the current page and search cursor in Studio between calls. Every successful receipt includes `package_saved: false`.
+- When chaining calls on the same card (`read`, `unique_values`, `filter`, `sort`, `page_action`, `search`), use `return_to_scenario: false` between steps to keep the card open. Use `return_to_scenario: true` (default) on the final call to return to the graph. Every successful receipt includes `package_saved: false`.
 
 ## Read and pages
 
 Use `action: "read"` to read field names, current sort and filter, paging, selected cell and sample rows. `page` is 1-based and defaults to the current page. `max_rows` defaults to 20 (0–50) and `max_columns` to 10 (1–20). Empty results have page 1 and no rows. `paging.row_count` and `table.row_count` count the filtered table. The cells contain display text or JSON null. Sample rows are page-relative. Check `fields_truncated`, `rows_truncated` and `columns_truncated`. If `filter.condition_count` exceeds the returned number of conditions, the receipt omitted complete groups to fit its byte budget.
 
-Use `page_action: "first" | "prev" | "next" | "last"` instead of `page`. Previous on the first page and next on the last page return `VISUALIZER_PAGE_OUT_OF_RANGE`. Check `paging.navigator_visible` and `can_first`, `can_prev`, `can_next`, `can_last` before navigating. A single page hides the navigator.
+Use `page_action: "first" | "prev" | "next" | "last"` instead of `page`. `first` and `prev` on the first page, `next` and `last` on the last page, and any `page_action` on a single page return `VISUALIZER_PAGE_OUT_OF_RANGE`. Check `paging.navigator_visible` and `can_first`, `can_prev`, `can_next`, `can_last` before navigating. A single page hides the navigator.
 
 If a change in source schema leaves the card with `data_ready: false`, read returns the current fields and configured sort and filter, including stale references, with page 1 and zero rows. Clear or replace stale keys with `sort` and stale conditions with `filter`. Check `data_ready` after each operation because the other configuration may still refer to the old schema. Search, unique values and page navigation (including absolute `page > 1`) return `TABLE_DATA_NOT_READY` until the data are ready.
 

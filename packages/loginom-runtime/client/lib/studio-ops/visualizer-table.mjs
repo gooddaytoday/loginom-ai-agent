@@ -255,8 +255,21 @@ async function runTable(page,task,runtime,poll,evaluate,surface,groupsMatch,rece
   const refuse=code=>finish(outcome(changed?'AMBIGUOUS':'NOT_APPLIED',code));
   if (task.verifyOnly) return inspect('recover');
   try {
-    const target=await inspect('target');
-    if (!target || target.refusal) return await refuse(target?.refusal??'VISUALIZER_SCENARIO_REQUIRED');
+    const findTarget=()=>poll(page,Math.min(task.deadline-5000,Date.now()+5000),
+      ()=>inspect('target'),{label:'Table target'}).catch(error=>{
+      if (error.message==='Timed out waiting for Table target') return null;
+      throw error;
+    });
+    let target=await findTarget();
+    if (target?.return_to_graph) {
+      opened=true;
+      await graph();
+      opened=false;
+      returned=false;
+      target=await findTarget();
+    }
+    if (!target || target.return_to_graph || target.refusal)
+      return await refuse(target?.refusal??'VISUALIZER_SCENARIO_REQUIRED');
     ({port,view}=target);
     if (!view) {
       const position=await wait('select_node');
@@ -284,8 +297,7 @@ async function runTable(page,task,runtime,poll,evaluate,surface,groupsMatch,rece
     const before=await wait('grid');
     if (!before.data_ready && (q.search || q.unique_values || q.page>1 || q.page_action))
       return await refuse('TABLE_DATA_NOT_READY');
-    const relative={first:1,prev:before.page-1,next:before.page+1,last:before.page_count}[q.page_action];
-    if (relative!==undefined && (relative<1 || relative>before.page_count))
+    if (q.page_action && q.action!=='filter' && !before['can_'+q.page_action])
       return await refuse('VISUALIZER_PAGE_OUT_OF_RANGE');
     if (q.page && q.action!=='filter' && q.page>before.page_count) return await refuse('VISUALIZER_PAGE_OUT_OF_RANGE');
     const invalid=await wait('preflight');
@@ -417,7 +429,9 @@ async function runTable(page,task,runtime,poll,evaluate,surface,groupsMatch,rece
     await click('cancel_filter');
     const current=await wait('grid');
     if (!current.data_ready && (q.page>1 || q.page_action)) return await refuse('TABLE_DATA_NOT_READY');
-    const destination=q.page_action==='last'?current.page_count:relative??q.page;
+    if (q.page_action && !current['can_'+q.page_action])
+      return await refuse('VISUALIZER_PAGE_OUT_OF_RANGE');
+    const destination={first:1,prev:current.page-1,next:current.page+1,last:current.page_count}[q.page_action]??q.page;
     if (destination>current.page_count) return await refuse('VISUALIZER_PAGE_OUT_OF_RANGE');
     if (destination!==undefined && destination!==current.page) {
       const transition=await wait('change_page',destination);
