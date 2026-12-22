@@ -98,6 +98,7 @@ export async function runPreviewPanel(page, task, runtime, poll, evaluate, surfa
   };
 
   async function open(before) {
+    if (p.trigger === 'splitter' || p.trigger === 'f3') await read('check_open_target');
     if (p.trigger === 'splitter') {
       if (before.placement === 'docked_bottom') return before;
       await change(await read('splitter'));
@@ -164,7 +165,7 @@ export async function runPreviewPanel(page, task, runtime, poll, evaluate, surfa
     if (task.verifyOnly) {
       const proof = await read('verify');
       if (!proof) throw Error('PREVIEW_PANEL_UNCONFIRMED');
-      return receipt({status: 'SUCCEEDED', output: proof.output, effectPossible: proof.effect});
+      return receipt({status: 'SUCCEEDED', output: proof});
     }
     const before = await observe();
     let output = before;
@@ -174,8 +175,12 @@ export async function runPreviewPanel(page, task, runtime, poll, evaluate, surfa
       output = {...await observe(), menu};
     }
     if (p.action === 'open') output = await open(before);
-    if (p.action === 'set_placement') output = await place(before);
+    if (p.action === 'set_placement') {
+      if (p.placement === 'dock_bottom') await read('check_active_target');
+      output = await place(before);
+    }
     if (p.action === 'select_tab') {
+      await read('check_active_target');
       if (!before.visible) throw Error('PREVIEW_PANEL_NOT_OPEN');
       const tab = await read('tab');
       if (!tab.active) {
@@ -193,9 +198,9 @@ export async function runPreviewPanel(page, task, runtime, poll, evaluate, surfa
         && (p.node_ids === undefined || selectedIs(s.output.selected_canvas_nodes, p.node_ids))
         && (before.placement !== 'docked_bottom' || !guid || s.output.active_port_guid === guid));
     }
-    const result = receipt({status: 'SUCCEEDED', output, effectPossible: changed});
+    const result = receipt({status: 'SUCCEEDED', output});
     if (wireBytes(result) > budget) throw Error('PREVIEW_PANEL_BUDGET');
-    await poll(page, task.deadline, () => read('record', {effect: changed, output}), {label: 'Quick Preview readback'});
+    await poll(page, task.deadline, () => read('record', {output}), {label: 'Quick Preview readback'});
     return result;
   } catch (error) {
     let cleanup = true;

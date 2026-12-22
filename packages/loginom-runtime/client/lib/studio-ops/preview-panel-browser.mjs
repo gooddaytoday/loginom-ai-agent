@@ -13,7 +13,8 @@ export async function panelSurface(rt, {command, operationId, p, arg}) {
   const manager = model.FPreviewManager, form = manager?.FPreviewForm;
   const formEl = form?.FView?.el?.dom;
   const window = control('PreviewWindow'), win = native(window);
-  const panel = control('pnlDown'), panelCmp = native(panel);
+  const panels = document.querySelectorAll(`[data-tid=${JSON.stringify(root + 'pnlDown')}]`);
+  const panel = one([...panels].filter(el => el.isConnected), 'pnlDown'), panelCmp = native(panel);
   const inViewport = el => {
     const {x, y, width, height} = el.getBoundingClientRect();
     return width > 0 && height > 0 && x < innerWidth && y < innerHeight && x + width > 0 && y + height > 0;
@@ -96,6 +97,7 @@ export async function panelSurface(rt, {command, operationId, p, arg}) {
   };
   const checkExport = node => need(!['bg-vendor-icon-exporttextfile', 'bg-vendor-icon-exportexcelfile',
     'bg-vendor-icon-exportnative'].includes(node?.FIconCls), 'SCENARIO_EXPORT_PREVIEW_FORBIDDEN');
+  const lastPreviewNode = form?.FCurrentPreviewNode ?? manager?.FShowDataLastCall?.Node;
   const portTarget = (node, input) => {
     const order = p.port_kind === 'order';
     const orderPort = order && (input ? node.GetOrderInputPort?.() : node.GetOrderOutputPort?.());
@@ -184,23 +186,37 @@ export async function panelSurface(rt, {command, operationId, p, arg}) {
     if (command === 'record') {
       const saved = {...output, ...(arg.output.menu ? {menu: arg.output.menu} : {})};
       if (JSON.stringify(saved) !== JSON.stringify(arg.output)) return null;
-      prepare.previewPanelProof = {operationId, active, output: saved, effect: arg.effect};
+      prepare.previewPanelProof = {operationId, active, output: saved};
     }
     if (command === 'verify') {
       const proof = prepare.previewPanelProof;
       if (proof?.operationId !== operationId || proof.active !== active) return null;
       const observed = {...output, ...(proof.output.menu ? {menu: proof.output.menu} : {})};
-      return JSON.stringify(observed) === JSON.stringify(proof.output) ? {output: observed, effect: proof.effect} : null;
+      return JSON.stringify(observed) === JSON.stringify(proof.output) ? observed : null;
     }
     return {output, selected_port: selectedPort?.FGuid ?? null};
   }
   need(!blocked && !menuShown, 'PREVIEW_PANEL_OVERLAY');
 
+  if (command === 'check_open_target') {
+    for (const node of selectedNodes) checkExport(node);
+    const ids = p.node_ids ?? (p.node_id ? [p.node_id] : null);
+    if (ids?.length) {
+      for (const node of nodes) if (ids.includes(node.FGuid)) checkExport(node);
+    }
+    const usesLastPreview = ids ? ids.length === 0 : selectedNodes.length === 0 || p.keep_selection === false;
+    if (usesLastPreview || p.keep_focus) checkExport(lastPreviewNode);
+    return true;
+  }
+  if (command === 'check_active_target') {
+    checkExport(form?.FCurrentPreviewNode);
+    return true;
+  }
   if (command === 'target') {
     const nodeId = arg.node ?? p.node_id;
     const node = nodeId ? one(nodes.filter(node => node.FGuid === nodeId), 'canvas node') : null;
     if (nodeId) need(node, 'PREVIEW_PANEL_NODE_MISSING');
-    if (arg.preview) checkExport(node);
+    if (arg.preview || (p.action === 'select_canvas' && previewOpen)) checkExport(node);
     const port = arg.port ? portTarget(node, p.port_direction === 'input') : null;
     if (arg.port) need(port?.FGuid, 'PREVIEW_PANEL_PORT_MISSING');
     const cell = port?.FCell ?? node?.FCell;
@@ -217,7 +233,7 @@ export async function panelSurface(rt, {command, operationId, p, arg}) {
   if (command === 'keyboard') {
     if (arg.key === 'F3') {
       for (const node of selectedNodes) checkExport(node);
-      if (!selectedNodes.length) checkExport(form?.FCurrentPreviewNode ?? manager?.FShowDataLastCall?.Node);
+      if (!selectedNodes.length) checkExport(lastPreviewNode);
     }
     if (arg.focus === 'current') {
       need(inside || canvas.contains(focus), 'PREVIEW_PANEL_FOCUS_UNAVAILABLE');

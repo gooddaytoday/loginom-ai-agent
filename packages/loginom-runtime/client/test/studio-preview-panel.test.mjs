@@ -1,12 +1,22 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {runInNewContext} from 'node:vm';
+import {mkdtemp, readFile, rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {Client} from '@modelcontextprotocol/sdk/client/index.js';
+import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
+import {Server} from '@modelcontextprotocol/sdk/server/index.js';
+import {CallToolRequestSchema, ListToolsRequestSchema} from '@modelcontextprotocol/sdk/types.js';
+import {createBridge} from '../lib/bridge.mjs';
+import {createArtifactStore} from '../lib/artifacts.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
 import {createActionRuntime} from '../lib/executor.mjs';
+import {createBundledSkillFixture} from './support/bundled-skill-fixture.mjs';
 import {createStudioFixture} from './support/studio-fixture.mjs';
 
-function fixture() {
-  const f = createStudioFixture({readOnly: true});
+function fixture(options) {
+  const f = createStudioFixture({readOnly: true, ...options});
   const root = f.workspaceContext.studioWorkspace.metadata.workflowRef.prefix + ';ModelForm;';
   const add = (parent, tid, options) => f.addElement(parent, 'div', {tid, ...options});
   const canvas = add(f.document.body, root + 'cmpDiagram');
@@ -45,14 +55,17 @@ function fixture() {
     const code = op.verifyCode({...browserTask, operationId: lastRequest.operation_id, deadline: clock.now() + 5000});
     return runInNewContext(`(${code})(page)`, {page: f.page, Date: clock});
   };
-  return {...f, run, verify, add, addForm, root, canvas, window, panel, form, label, model, graph};
+  return {...f, run, verify, runtime, clock, add, addForm, root, canvas, window, panel, form, label, model, graph};
 }
 
 test('inspect separates an offset-hidden window and a collapsed panel from a visible panel in a read-only nested scenario', async () => {
   const f = fixture();
   f.controller.Node.data.node = {ParentNode: f.workflow};
+  f.panel.style.display = 'none';
+  assert.equal(f.panel.checkVisibility(), false);
   let result = await f.run('inspect');
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.equal(result.output.visible, false);
   assert.equal(result.output.state, 'closed');
   assert.equal(result.output.placement, 'closed');
   assert.equal(result.output.panel_collapsed, true);
@@ -61,6 +74,7 @@ test('inspect separates an offset-hidden window and a collapsed panel from a vis
 
   f.components.get(f.panel.id).collapsed = false;
   f.panel.classList.remove('x-collapsed');
+  f.panel.style.display = '';
   result = await f.run('inspect');
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
   assert.equal(result.output.state, 'no_selection');
@@ -70,8 +84,8 @@ test('inspect separates an offset-hidden window and a collapsed panel from a vis
   assert.equal(result.output.execution_started, false);
 });
 
-function interactiveFixture() {
-  const f = fixture();
+function interactiveFixture(options) {
+  const f = fixture(options);
   const {add, addForm, canvas, document, graph, model, panel, root, form, window, components} = f;
   const actions = [];
   let selection = [], ctrl = false, dockOnOpen = true, previewPort = null, menu = null;
@@ -125,6 +139,7 @@ function interactiveFixture() {
     const docked = placement === 'docked_bottom', floating = ['window', 'maximized'].includes(placement);
     model.FPreviewManager.FPreviewVisible = placement !== 'closed';
     panelCmp.collapsed = docked ? false : 'bottom';
+    panel.style.display = docked ? '' : 'none';
     if (docked) panel.classList.remove('x-collapsed');
     else panel.classList.add('x-collapsed');
     winCmp.hidden = !floating;
@@ -257,9 +272,86 @@ async function success(f, action, params) {
   return result.output;
 }
 
+test('opening Quick Preview after a confirmed Save keeps require_clean on bridge shutdown', async t => {
+  const path = '/test/packages/preview.lgp';
+  const f = interactiveFixture({packagePath: path, readOnly: false});
+  const {metadata, loginomUrl} = f.workspaceContext.studioWorkspace;
+  const {state} = metadata.workspacePreparation;
+  metadata.workspacePreparation.attempted = true;
+  Object.assign(metadata, {client: 'test', clientRevision: 'd'.repeat(64), skillRevision: 'a'.repeat(64),
+    targetIdentity: state.target, storageBinding: {document_id: state.document_id, loginom_account: state.loginom_account,
+      directories: {packages: '/test/packages', inputs: '/test/inputs', exports: '/test/exports'}}});
+  const directory = await mkdtemp(join(tmpdir(), 'studio-preview-cleanup-'));
+  t.after(() => rm(directory, {recursive: true, force: true}));
+  const resources = await createBundledSkillFixture(t);
+  const release = JSON.parse(await readFile(new URL('../../../product/loginom-release.json', import.meta.url), 'utf8'));
+  const browser = new Server({name: 'studio-fixture', version: '1'}, {capabilities: {tools: {}}});
+  browser.setRequestHandler(ListToolsRequestSchema, async () => ({tools: [
+    {name: 'browser_run_code_unsafe', inputSchema: {type: 'object'}},
+  ]}));
+  let discardPolicy;
+  browser.setRequestHandler(CallToolRequestSchema, async ({params}) => {
+    const {code} = params.arguments;
+    let value;
+    if (code.includes('function closeOwnedPackage')) {
+      const options = JSON.parse(code.match(/\)\(page,(\{[^\n]+\}),\d+\)$/)[1]);
+      discardPolicy = options.cliDiscard;
+      value = {version: 1, session_id: options.sessionId, document_id: options.documentId,
+        account: options.account, package_path: options.packagePath, status: 'BLOCKED', reason: 'UNSAVED_CHANGES',
+        package_closed: false, logged_out: false, unsaved_changes_discarded: false,
+        unsaved_mutations_discarded: false, packages_before: 1, packages_after: 1};
+    } else if (code.includes('"operation_id":"own-save"')) {
+      const preparing = code.includes('"mode":"prepare"');
+      value = {action_key: 'package.save_checkpoint', action_revision: '2', operation_id: 'own-save',
+        status: preparing ? 'NOT_APPLIED' : 'SUCCEEDED', phase: preparing ? 'prepared' : 'verified',
+        effect_possible: !preparing, cleanup_complete: true, error: null, trace: [],
+        ...(preparing ? {checkpoint: {workflow_ref: state.workflow_ref}, output: {}} : {output: {
+          package_ref: {kind: 'package', path, active_identity: path}, reopened: false,
+          workflow_preserved: true, save_completed: true, persisted_content_verified: false,
+        }})};
+    } else {
+      value = await runInNewContext(code, {Date: f.clock})(f.page);
+    }
+    return {content: [{type: 'text', text: JSON.stringify(value)}]};
+  });
+  const [browserTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const client = new Client({name: 'preview-agent', version: '1'});
+  let bridge;
+  try {
+    await browser.connect(serverTransport);
+    bridge = await createBridge({mode: 'executor-replay', resultProfile: 'user-v1', bundledCatalog: true,
+      loginomUrl, stateDir: directory, resources: resources.resources, closeSavedPackageOnShutdown: true,
+      actionManifestUri: release.actionManifestUri, actionManifestSha256: release.actionManifestSha256},
+    {directory, metadata, artifactStore: await createArtifactStore({directory: join(directory, 'input')}),
+      save: async () => {}}, {browserTransport});
+    const [agentTransport, bridgeTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([bridge.server.connect(bridgeTransport), client.connect(agentTransport)]);
+    const save = await client.callTool({name: 'dock_action_run', arguments: {operation_id: 'own-save',
+      action_key: 'package.save_checkpoint', parameters: {path, conflict_policy: 'replace'}}});
+    assert.equal(JSON.parse(save.content[0].text).status, 'SUCCEEDED', JSON.stringify(save));
+    const {structuredContent: preview} = await client.callTool({name: 'dock_preview_panel', arguments: {
+      operation_id: 'after-save', document_id: 'doc-1', workflow_id: 'wf-1', action: 'open', node_id: 'node-a',
+    }});
+    assert.equal(preview?.status, 'SUCCEEDED', JSON.stringify(preview));
+    assert.equal(bridge.hasUnsettledWork(), false);
+    const {package_cleanup: cleanup} = await bridge.close();
+    assert.equal(cleanup.save_operation_id, 'own-save');
+    assert.equal(discardPolicy, 'require_clean');
+    assert.equal(cleanup.reason, 'UNSAVED_CHANGES');
+    assert.equal(preview.effect_possible, false);
+  } finally {
+    await client.close();
+    await bridge?.close();
+    await browser.close();
+  }
+});
+
 test('opens directly in the panel, switches tabs with nonconsecutive TIDs and reads the new state', async () => {
   const f = interactiveFixture();
   const empty = await success(f, 'open', {node_id: 'node-a'});
+  const proof = await f.verify();
+  assert.equal(proof.status, 'SUCCEEDED');
+  assert.equal(proof.effect_possible, false);
   assert.equal(empty.state, 'empty_table');
   assert.equal(empty.placement, 'docked_bottom');
   assert.deepEqual(empty.summary, {row_count: 0, column_count: 1, variable_count: null, visible_tree_rows: null});
@@ -285,6 +377,17 @@ test('inspects an input port menu and dismisses it without choosing an item', as
   assert.deepEqual(proof.output.menu, output.menu);
   assert.deepEqual(f.actions, ['menu:node-a-input', 'Escape']);
   assert.equal(f.document.querySelectorAll('[data-tid="mn"]').length, 0);
+});
+
+test('opening with an unconfirmed gesture retains pending work', async t => {
+  const f = interactiveFixture();
+  const click = t.mock.method(f.page.mouse, 'dblclick', async () => { throw Error('Gesture reply lost'); });
+  const result = await f.run('open', {trigger: 'double_click', node_id: 'node-a'});
+  assert.equal(click.mock.callCount(), 1);
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.effect_possible, true);
+  assert.equal(result.cleanup_complete, false);
+  assert.equal(f.runtime.hasUnsettledWork(), true);
 });
 
 test('keeps focus and draft row number after Escape in the panel, then collapses from a cell', async () => {
@@ -338,6 +441,48 @@ test('blocks explicit export targets before opening a port menu or pressing F3',
   assert.deepEqual(f.actions, []);
 });
 
+async function assertExportRefused(t, f, action, params) {
+  const gestures = [f.page.mouse, f.page.keyboard].flatMap(device =>
+    Object.keys(device).map(method => t.mock.method(device, method)));
+  const result = await f.run(action, params);
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.error.code, 'SCENARIO_EXPORT_PREVIEW_FORBIDDEN');
+  assert.equal(result.effect_possible, false);
+  assert.equal(result.cleanup_complete, true);
+  assert.ok(gestures.every(gesture => gesture.mock.callCount() === 0));
+}
+
+for (const params of [{node_ids: ['node-b', 'node-a']}, {node_id: 'node-a', port_kind: 'table'}]) {
+  test('refuses selecting an export target with Quick Preview docked (' + Object.keys(params)[0] + ')', async t => {
+    const f = interactiveFixture();
+    f.entries[0].node.FIconCls = 'bg-vendor-icon-exportexcelfile';
+    await success(f, 'open', {node_id: 'node-b'});
+    await assertExportRefused(t, f, 'select_canvas', params);
+  });
+}
+
+for (const params of [{trigger: 'splitter'}, {trigger: 'f3', keep_selection: true},
+  {trigger: 'f3', node_ids: ['node-b']}]) {
+  test('refuses opening Quick Preview with an export node already selected (' + JSON.stringify(params) + ')', async t => {
+    const f = interactiveFixture();
+    f.entries[0].node.FIconCls = 'bg-vendor-icon-exportnative';
+    const selected = await success(f, 'select_canvas', {node_ids: ['node-a']});
+    assert.deepEqual(selected.selected_canvas_nodes, ['node-a']);
+    assert.equal(selected.visible, false);
+    await assertExportRefused(t, f, 'open', params);
+  });
+}
+
+for (const [action, params] of [['select_tab', {tab_index: 1}], ['set_placement', {placement: 'dock_bottom'}]]) {
+  test('refuses ' + action + ' on a collapsed Quick Preview retaining an export node', async t => {
+    const f = interactiveFixture();
+    await success(f, 'open', {node_id: 'node-a'});
+    await success(f, 'set_placement', {placement: 'collapse_splitter'});
+    f.entries[0].node.FIconCls = 'bg-vendor-icon-exporttextfile';
+    await assertExportRefused(t, f, action, params);
+  });
+}
+
 test('opens the splitter on a fresh session and uses F3 for an explicitly selected port', async () => {
   const f = interactiveFixture();
   const panel = await success(f, 'open', {trigger: 'splitter'});
@@ -346,6 +491,7 @@ test('opens the splitter on a fresh session and uses F3 for an explicitly select
   const port = await success(f, 'open', {trigger: 'f3', node_id: 'node-a', port_kind: 'table', port_index: 1});
   assert.equal(port.active_port_guid, 'node-a-1');
   const collapsed = await success(f, 'set_placement', {placement: 'collapse_splitter'});
+  assert.equal(f.panel.checkVisibility(), false);
   assert.equal(collapsed.panel_collapsed, true);
   assert.equal(collapsed.state, 'closed');
 });
