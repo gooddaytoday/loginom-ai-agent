@@ -36,5 +36,6 @@ export const visualizerRegressionOp = modelVisualizerOp({
     sort: studioObjectSchema({column: {enum: sortColumns}, direction: {enum: ['asc', 'desc']}}),
   },
   options: {row_offset: {...index, default: 0}, max_rows: {type: 'integer', minimum: 1, maximum: 100, default: 32}},
+  panelButtons: {show_model_info: 'btnShowModelInfo', show_model_steps: 'btnShowModelSteps'},
   surface: regressionSurface,
 });

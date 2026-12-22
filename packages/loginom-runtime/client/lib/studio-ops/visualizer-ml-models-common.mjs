@@ -9,7 +9,7 @@ const bool = {type: 'boolean'};
 const action = {enum: ['read', 'configure']};
 const guid = STUDIO_GUID_SCHEMA;
 
-export function modelVisualizerOp({key, description, fields, options = {}, providers, surface, validate}) {
+export function modelVisualizerOp({key, description, fields, options = {}, providers, surface, validate, panelButtons}) {
   const name = key.split('.').at(-1);
   const uncertain = 'VISUALIZER_UNCONFIRMED';
   return {
@@ -37,11 +37,12 @@ export function modelVisualizerOp({key, description, fields, options = {}, provi
     uncertainCode: uncertain,
     inspectInstruction: 'Inspect the original visualizer operation and verify the current Studio state before retrying.',
     prepare(request, context) {
-      const changes = Object.keys(fields).filter(key => Object.hasOwn(request, key));
-      for (const panel of ['show_settings', 'show_ratings']) {
-        const index = changes.indexOf(panel);
-        if (index >= 0 && request[panel] === false) changes.push(...changes.splice(index, 1));
-      }
+      const panels = Object.keys(panelButtons ?? {show_settings: true, show_ratings: true});
+      const changes = [
+        ...panels.filter(panel => request[panel] === true),
+        ...Object.keys(fields).filter(key => Object.hasOwn(request, key) && !panels.includes(key)),
+        ...panels.filter(panel => request[panel] === false),
+      ];
       if ((request.action === 'configure') !== Boolean(changes.length))
         throw Error('Supply visualizer settings only for configure.');
       if (request.view_guid && request.create_if_missing)
@@ -49,7 +50,7 @@ export function modelVisualizerOp({key, description, fields, options = {}, provi
       validate?.(request);
       const normalized = {allow_untrained: false, return_to_scenario: true, create_if_missing: false, ...request};
       return prepareStudioScenario(normalized, context, {
-        extraTask: {key, uncertain, providers, changes, wireBudget: USER_PREVIEW_WIRE_BUDGET, guidPattern: guid.pattern},
+        extraTask: {key, uncertain, providers, changes, panelButtons, wireBudget: USER_PREVIEW_WIRE_BUDGET, guidPattern: guid.pattern},
       });
     },
     browserCode: task => makeStudioBrowserCode(runModelVisualizer, task, modelSurface, surface, makeStudioReceipt),
@@ -62,7 +63,8 @@ export function modelVisualizerOp({key, description, fields, options = {}, provi
         || r.returned_to_scenario !== parameters.return_to_scenario
         || (parameters.view_guid && parameters.view_guid !== r.view_guid)
         || (r.created && (!parameters.create_if_missing || !outcome.effect_possible))
-        || (!r.trained && !parameters.allow_untrained))
+        || (!r.trained && !parameters.allow_untrained)
+        || (parameters.model_index !== undefined && r.report.model_index !== parameters.model_index))
         throw Error('Visualizer receipt differs from the admitted request.');
       if (previewWireSize(outcome) + Buffer.byteLength(JSON.stringify(outcome)) > USER_PREVIEW_WIRE_BUDGET - 1000)
         throw Error('Visualizer response exceeds budget');
@@ -77,9 +79,9 @@ async function runModelVisualizer(page, task, runtime, poll, evaluate, modelSurf
   let stage;
   const surface = {toString: () => '(rt,args)=>(' + modelSurface + ')(rt,args,' + details + ')'};
   const read = (step, extra) => evaluate(page, task, runtime, surface, {task, step, port, view, ...extra});
-  const wait = (step, extra) => {
+  const wait = (step, extra, deadline = task.deadline - (returning ? 0 : 5000)) => {
     stage = step;
-    return poll(page, task.deadline - (returning ? 0 : 5000), () => read(step, extra), {label: step});
+    return poll(page, deadline, () => read(step, extra), {label: step});
   };
   const click = p => page.mouse.click(p.x, p.y, {clickCount: p.clickCount ?? 1});
   async function restore() {
@@ -103,15 +105,20 @@ async function runModelVisualizer(page, task, runtime, poll, evaluate, modelSurf
     if (entered) await restore();
     return settle(changed ? 'FAILED' : 'NOT_APPLIED', code, {});
   };
-  const readReport = deadline => {
+  const readReport = (deadline, panels) => {
     let previous, stableSince;
     return poll(page, deadline, async () => {
       stage = 'snapshot';
       const snapshot = await read('snapshot');
-      for (const field of task.changes) {
-        if (!(await read('option', {field}))?.done) { previous = undefined; return null; }
+      if (!snapshot || snapshot.refusal
+        || (q.model_index !== undefined && snapshot.model_index !== q.model_index)
+        || Object.entries(panels ?? {}).some(([field, initial]) => snapshot[field] !== (q[field] ?? initial))) {
+        previous = undefined;
+        return null;
       }
-      if (!snapshot || snapshot.refusal) { previous = undefined; return null; }
+      for (const field of task.changes) {
+        if (!(await read('option', {field, verify: true}))?.done) { previous = undefined; return null; }
+      }
       const signature = JSON.stringify(snapshot);
       if (previous !== signature) {
         previous = signature;
@@ -120,6 +127,36 @@ async function runModelVisualizer(page, task, runtime, poll, evaluate, modelSurf
       if (Date.now() - stableSince >= 160) return snapshot;
       return null;
     });
+  };
+  const applyOption = async (field, control, extra = {}, deadline = task.deadline - 5000) => {
+    if (control.refusal) return control.refusal;
+    if (control.done) return;
+    changed = true;
+    if (control.point) await click(control.point);
+    else if (!(await read('option', {field, ...extra, apply: true}))?.applied) throw Error('Control changed');
+    if (control.input !== undefined) {
+      if (!(await read('option', {field, checkFocus: true}))?.focused) throw Error('Input focus changed');
+      await page.keyboard.press('ControlOrMeta+a');
+      await page.keyboard.insertText(control.input);
+      await page.keyboard.press('Tab');
+    }
+    await poll(page, deadline, async () => (await read('option', {field, ...extra}))?.done, {label: field});
+  };
+  const configure = async field => {
+    const control = await wait('option', {field});
+    if (!control.temporarySteps) return applyOption(field, control);
+    const setSteps = async (value, deadline) => {
+      const field = 'show_model_steps', extra = {value};
+      const button = await wait('option', {field, ...extra}, deadline);
+      return applyOption(field, button, extra, deadline);
+    };
+    try {
+      const refusal = await setSteps(true);
+      if (refusal) return refusal;
+      return await applyOption(field, await wait('option', {field}));
+    } finally {
+      if (await setSteps(false, task.deadline - 2500)) throw Error('Could not restore the steps panel');
+    }
   };
   const finish = (report, trained) => {
     const result = settle('SUCCEEDED', null, {
@@ -145,7 +182,7 @@ async function runModelVisualizer(page, task, runtime, poll, evaluate, modelSurf
     if (state.receipt) return state.receipt;
     ({port, view, created} = state);
     changed = q.action === 'configure' || created;
-    return finish(await readReport(task.deadline), state.trained);
+    return finish(await readReport(task.deadline, state.panels), state.trained);
   }
   try {
     const start = await wait('bind');
@@ -174,21 +211,10 @@ async function runModelVisualizer(page, task, runtime, poll, evaluate, modelSurf
     const ready = await wait('ready');
     if (ready.refusal) return await refuse(ready.refusal);
     for (const field of task.changes) {
-      const control = await wait('option', {field});
-      if (control.refusal) return await refuse(control.refusal);
-      if (control.done) continue;
-      changed = true;
-      if (control.point) await click(control.point);
-      else if (!(await read('option', {field, apply: true}))?.applied) throw Error('Control changed');
-      if (control.input !== undefined) {
-        if (!(await read('option', {field, checkFocus: true}))?.focused) throw Error('Input focus changed');
-        await page.keyboard.press('ControlOrMeta+a');
-        await page.keyboard.insertText(control.input);
-        await page.keyboard.press('Tab');
-      }
-      await poll(page, task.deadline - 5000, async () => (await read('option', {field}))?.done, {label: field});
+      const refusal = await configure(field);
+      if (refusal) return await refuse(refusal);
     }
-    const report = await readReport(task.deadline - 5000);
+    const report = await readReport(task.deadline - 5000, ready.panels);
     const result = finish(report, ready.trained);
     // Record the readback while the report is live. Recovery checks the requested final surface.
     await wait('remember', {receipt: result});
@@ -358,8 +384,10 @@ async function modelSurface(rt, args, details) {
   if (!trained && (binding.nodeActive || status !== 2)) return null;
   if (!trained && (!q.allow_untrained || q.action === 'configure')) return refuse('VISUALIZER_INACTIVE');
   if (step === 'ready') {
-    Object.assign(binding, {base, trained, port, view});
-    return {trained};
+    const panels = Object.fromEntries(Object.entries(task.panelButtons ?? {})
+      .map(([field, id]) => [field, base.Items?.[id]?.pressed ?? null]));
+    Object.assign(binding, {base, trained, port, view, panels});
+    return {trained, panels};
   }
   if (binding.base !== base || binding.trained !== trained) return null;
   if (step === 'remember') {
@@ -367,28 +395,28 @@ async function modelSurface(rt, args, details) {
       binding, receipt: args.receipt};
     return true;
   }
-  if (step === 'recover') return {port, view, trained, created: !!(proof?.binding?.created ?? binding.created)};
+  if (step === 'recover') return {port, view, trained, panels: binding.panels, created: !!(proof?.binding?.created ?? binding.created)};
   const item = id => base.Items?.[id];
   const val = cmp => cmp?.getValue?.() ?? null;
   const data = (record, key) => record?.get?.(key) ?? record?.data?.[key];
   const safe = value => typeof value === 'string' || typeof value === 'boolean' || Number.isFinite(value)
     ? value : value === Infinity ? '∞' : value === -Infinity ? '−∞' : null;
-  const storeRows = (store, allowLocalFilter = false) => {
+  const storeRows = store => {
     if (!store || store.isLoading?.() || store.updating > 0) return null;
     const checked = rt.readCompleteStoreRows(store, {maxItems: Number.MAX_SAFE_INTEGER});
     if (checked.complete) return checked.items;
-    if (checked.reason === 'store_loading_or_remote') return null;
+    // Local grids may use loadData without a proxy-load receipt.
+    if (checked.reason !== 'store_not_loaded') return null;
     const collection = store.getData?.(), items = collection?.items;
-    const count = store.getCount?.(), sourceCount = collection?.getSource?.()?.items?.length;
-    const filtered = store.isFiltered?.() || sourceCount > count;
-    if (allowLocalFilter && filtered) {
-      const rows = store.getRange?.() ?? items;
-      return Array.isArray(rows) && rows.length === count ? rows : null;
+    const count = store.getCount?.(), source = collection?.getSource?.();
+    if (!Array.isArray(items) || items.length !== count || store.isFiltered?.()
+      || (store.getTotalCount?.() ?? count) > count) return null;
+    if (source) {
+      if (!Array.isArray(source.items) || source.items.length !== count) return null;
+      const remaining = new Set(source.items);
+      if (!items.every(record => remaining.delete(record)) || remaining.size !== 0) return null;
     }
-    // Local grids are populated with loadData or tree updates without a proxy-load receipt.
-    if (checked.reason !== 'store_not_loaded' || filtered) return null;
-    return Array.isArray(items) && items.length === count
-      && (store.getTotalCount?.() ?? count) <= count && (sourceCount ?? count) === count ? items : null;
+    return items;
   };
   const columns = cmp => (cmp?.getVisibleColumns?.() ?? cmp?.headerCt?.getGridColumns?.() ?? [])
     .filter(col => !(col.isHidden?.() ?? col.hidden));
@@ -406,13 +434,13 @@ async function modelSurface(rt, args, details) {
   };
   const button = (cmp, value) => cmp?.pressed === value ? done : usable(cmp) ? click(dom(cmp)) : unavailable;
   const combo = (cmp, value, valueField = cmp?.valueField ?? 'Value') => {
+    const matches = storeRows(cmp?.getStore?.())?.filter(record => data(record, valueField) === value);
+    if (matches?.length !== 1) return unavailable;
     if (val(cmp) === value) return done;
     if (!usable(cmp) || !visible(dom(cmp)) || !reportRoot.contains(dom(cmp)) || !cmp.setValue) return unavailable;
-    const row = storeRows(cmp.getStore?.())?.find(record => data(record, valueField) === value);
-    if (!row) return unavailable;
     if (!args.apply) return {native: true};
     cmp.setValue(value);
-    if (val(cmp) === value) cmp.fireEvent?.('select', cmp, row);
+    if (val(cmp) === value) cmp.fireEvent?.('select', cmp, matches[0]);
     return {applied: true};
   };
   return details({rt, args, q, base, provider, trained, reportRoot, dom, usable, item, suffix, button,

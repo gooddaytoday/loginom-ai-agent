@@ -16,7 +16,7 @@ const request = {document_id: 'doc-1', workflow_id: 'wf-1', node_id: 'node-1', a
 
 export function modelFixture({
   kind = 'linear', trained = true, existing = true, readOnly = false, attribute = 'X'.repeat(12), setup,
-  loseReply = false, blockReturn = false,
+  loseReply = false, blockReturn = false, smallTree = false, refreshDelay = 0, sameMetrics = false,
 } = {}) {
   const ui = createStudioFixture({readOnly});
   const tool = kind === 'roc' ? 'dock_visualizer_binary_classification' : 'dock_visualizer_regression';
@@ -24,7 +24,7 @@ export function modelFixture({
   const icon = 'bg-vendor-icon-' + baseName.toLowerCase();
   const {document, controller, workflow, addElement, globals, workspaceContext, page, makeStore} = ui;
   const prefix = 'MF;TF-1', viewsTid = prefix + ';ViewsForm';
-  const handlers = new Map(), clicks = [];
+  const handlers = new Map(), clicks = [], mutations = [];
   let x = 200, y = 40;
   const onClick = (el, handler) => {
     el.rect = {x, y, width: 15, height: 15};
@@ -67,8 +67,8 @@ export function modelFixture({
     FPortList: {[portGuid]: {Type: 1, Panel: panel}},
     Items: {pnlVendors: {...dom(treeEl), getSelectionModel: () => ({getSelection: () => selected})}},
   });
-  const control = (id, properties = {}) => {
-    const el = addElement(report, 'div', {tid: report.getAttribute('data-tid') + ';' + id});
+  const control = (id, properties = {}, parent = report) => {
+    const el = addElement(parent, 'div', {tid: report.getAttribute('data-tid') + ';' + id});
     return base.Items[id] = Object.assign(properties, dom(el));
   };
   const combo = (id, options, valueField, init, selected = () => {}) => {
@@ -76,8 +76,11 @@ export function modelFixture({
     let value = init;
     return control(id, {
       valueField, getStore: () => makeStore(records), getValue: () => value,
-      setValue: next => { value = next; },
-      fireEvent: (event, cmp, row) => { if (event === 'select') selected(row); },
+      setValue: next => { mutations.push([id, 'setValue', next]); value = next; },
+      fireEvent: (event, cmp, row) => {
+        mutations.push([id, event]);
+        if (event === 'select') selected(row);
+      },
       getSelection: () => records.find(row => row.data[valueField] === value),
     });
   };
@@ -134,47 +137,111 @@ export function modelFixture({
     },
   });
 
-  if (setup) setup({ui, base, report, control, grid, combo, toggle, onClick});
+  const coefficientTree = (data, {collapsed = false, filtered = true, hideZeros = false} = {}) => {
+    const node = (data, expanded = true) => ({
+      data: {visible: !(hideZeros && data.FeatureIndex >= 2), ...data},
+      childNodes: [], isExpanded: () => expanded,
+    });
+    const root = node({});
+    const rows = data.map(row => node(row, row.text !== 'Category' || !collapsed));
+    const category = rows.find(row => row.data.text === 'Category');
+    for (const row of rows) {
+      const parent = row.data.FeatureIndex === 2 || row.data.FeatureIndex === 3 ? (category ?? root) : root;
+      row.parentNode = parent;
+      parent.childNodes.push(row);
+    }
+    if (smallTree && filtered) {
+      const excluded = node({text: 'Filtered record', visible: false});
+      excluded.parentNode = root;
+      root.childNodes.push(excluded);
+      rows.push(excluded);
+    }
+    const visibleRows = rows.filter(row => row.data.visible && row.parentNode.isExpanded());
+    const store = makeStore(rows, {visibleRows, filtered, totalCount: rows.length});
+    root.getTreeStore = () => store;
+    return Object.assign(store, {getRoot: () => root, getRange: () => visibleRows});
+  };
+  const state = {collapsed: false, filtered: true};
+  if (setup) setup({ui, base, report, control, grid, combo, toggle, onClick, coefficientTree});
   else {
-    let modelIndex = 0, selectedIndex = 0, metricsIndex = 0, coefficientIndex = 0, order;
+    let modelIndex = 0, selectedIndex = 0, dataIndex = 0, order, updateAt = 0;
+    const finalIndex = kind === 'logistic' ? 6 : 1;
     const steps = [{Index: 0, text: 'Start', Percent: 30, FactorChanged: 1, Factors: 1},
-      {Index: 1, text: 'Final', Percent: 90, FactorChanged: -1, Factors: 2}];
-    const modelSteps = grid('trpSteps', trained ? steps : []);
-    const stepRow = addElement(report, 'div', {className: 'bg-regress-final'});
-    addElement(stepRow, 'span', {className: 'x-progress-text-back', text: '90%'});
-    addElement(stepRow, 'span', {className: 'x-progress-text-front', text: '90%'});
-    modelSteps.getView = () => ({getNode: row => row.data.Index === 1 ? stepRow : null});
-    modelSteps.getSelectionModel = () => ({getSelection: () => [{data: steps[selectedIndex]}]});
-    let ticks = 0;
+      {Index: finalIndex, text: 'Final', Percent: 90, FactorChanged: -1, Factors: 2}];
+    const records = trained ? steps.map(data => ({data})) : [];
+    const modelSteps = control('trpSteps', {getStore: () => makeStore(records)});
+    const loading = () => time < updateAt;
     page.waitForTimeout = async ms => {
       time += ms;
-      ticks++;
-      if (ticks % 3 === 1) selectedIndex = modelIndex;
-      if (ticks % 3 === 2) metricsIndex = modelIndex;
-      if (ticks % 3 === 0) coefficientIndex = modelIndex;
+      if (!loading()) dataIndex = modelIndex;
     };
-    combo('cbxSelectedModel', trained ? steps : [], 'Index', trained ? 0 : null, row => { modelIndex = row.data.Index; });
+    const select = index => {
+      selectedIndex = modelIndex = index;
+      updateAt = time + refreshDelay;
+      if (!loading()) dataIndex = index;
+    };
+    const model = combo('cbxSelectedModel', trained ? steps.map(({Index}) => ({
+      Value: Index, DisplayText: String(Index),
+    })) : [], 'Value', trained ? 0 : null, row => select(row.data.Value));
     const limit = kind === 'logistic' ? 5 : 7;
-    combo('cbxStatParam', Array.from({length: limit}, (_, Value) => ({Value})), 'Value', 0);
-    grid('grdModelInfo', () => trained ? Array.from({length: 13}, (_, n) =>
-      ({Name: 'Metric ' + n, Value: 100 + n + metricsIndex})) : []);
-    grid('grdEventInfo', trained && kind === 'logistic' ? [{Value: 'Yes', IsEvent: true, Percent: 50, RefCounts: 11}] : []);
+    const criterion = combo('cbxStatParam', Array.from({length: limit}, (_, Value) => ({Value})), 'Value', 0);
+    const modelInfo = grid('grdModelInfo', () => trained ? Array.from({length: 13}, (_, n) =>
+      ({Name: 'Metric ' + n, Value: 100 + n + (sameMetrics ? 0 : dataIndex)})) : []);
+    const events = grid('grdEventInfo', trained && kind === 'logistic'
+      ? [{Value: 'Yes', IsEvent: true, Percent: 50, RefCounts: 11}] : []);
+    for (const cmp of [modelInfo, events, modelSteps]) {
+      cmp.isLoading = loading;
+    }
+    const infoPanel = control('cntModelInfo');
+    infoPanel.el.dom.appendChild(model.el.dom);
+    const criterionColumn = control('colStatParam', {}, modelSteps.el.dom);
+    criterionColumn.el.dom.appendChild(criterion.el.dom);
+    const stepRows = records.map((record, index) => {
+      const el = addElement(modelSteps.el.dom, 'div', {className: index ? 'bg-regress-final' : ''});
+      if (index) {
+        addElement(el, 'span', {className: 'x-progress-text-back', text: '90%'});
+        addElement(el, 'span', {className: 'x-progress-text-front', text: '90%'});
+      }
+      return onClick(el, () => {
+        model.setValue(record.data.Index);
+        select(record.data.Index);
+      });
+    });
+    modelSteps.getView = () => ({
+      getNode: row => stepRows[records.indexOf(row)],
+      getRecord: el => records[stepRows.indexOf(el)],
+    });
+    modelSteps.getSelectionModel = () => ({getSelection: () => records.filter(row => row.data.Index === selectedIndex)});
+    const showZeros = toggle('btnShowZeroValues', false);
+    const visibility = (controls, shown) => {
+      for (const cmp of controls) cmp.el.dom.style.display = shown ? '' : 'none';
+    };
+    toggle('btnShowModelInfo', true, shown => visibility([infoPanel, model], shown));
+    toggle('btnShowModelSteps', false, shown => visibility([modelSteps, criterionColumn, criterion], shown));
+    visibility([modelSteps, criterionColumn, criterion], false);
+    const table = toggle('btnTableView', false, value => { treeView.pressed = !value; });
+    const treeView = toggle('btnTreeView', true, value => { table.pressed = !value; });
+
     const stat = kind === 'linear' ? 'TStat' : 'WaldStat';
-    const coefficients = grid('trpReport', () => trained ? Array.from({length: 56}, (_, n) => ({
-      text: 'Coefficient ' + n, Attribute: attribute, FactorIndex: n - 1, FeatureIndex: n,
-      Coefficient: n ? coefficientIndex + n : 0, [stat]: n ? Infinity : 0,
-    })).sort((a, b) => order === 'DESC' ? b.FactorIndex - a.FactorIndex : a.FactorIndex - b.FactorIndex) : []);
+    const coefficients = control('trpReport', {isLoading: loading});
+    coefficients.getStore = () => {
+      const rows = trained ? Array.from({length: smallTree ? 5 : 56}, (_, n) => ({
+        text: smallTree && n === 1 ? 'Category' : 'Coefficient ' + n,
+        Attribute: attribute, FactorIndex: n - 1, FeatureIndex: n,
+        Coefficient: smallTree && n >= 2 ? 0 : n + dataIndex,
+        [stat]: n ? Infinity : 0,
+      })) : [];
+      if (order === 'DESC') rows.reverse();
+      return coefficientTree(rows, {
+        ...state, hideZeros: smallTree && !showZeros.pressed,
+      });
+    };
     const cols = [{itemId: 'colRepCoefficient', dataIndex: 'Coefficient', sort: direction => { order = direction; },
       getSortState: () => order}, {itemId: 'colRepWaldStat', dataIndex: stat}];
     coefficients.getVisibleColumns = () => cols;
-    toggle('btnShowZeroValues', false);
-    toggle('btnShowModelInfo', true);
-    toggle('btnShowModelSteps', false);
-    const table = toggle('btnTableView', false, value => { treeView.pressed = !value; });
-    const treeView = toggle('btnTreeView', true, value => { table.pressed = !value; });
   }
   let operation = 0;
-  return {clicks, desc, neighbor, views, controller, scenario, page, runtime,
+  return {clicks, mutations, state, document, desc, neighbor, views, controller, scenario, page, runtime,
     run(options = {}) {
       return runtime.runStudioOp(findStudioOp(tool), {...request, operation_id: 'model-' + ++operation, ...options});
     },
@@ -290,17 +357,24 @@ if (import.meta.main) {
   test('keeps empty coefficient statistics null with and without rendered cells', async () => {
     const zero = {Coefficient: 0, StdErr: 0, TStat: 0, PValue: 0, OddsRatio: 0, OddsLowerBound: 0, OddsUpperBound: 0};
     const keys = Object.keys(zero);
-    const fixture = modelFixture({setup({ui, report, grid, combo}) {
+    const fixture = modelFixture({setup({ui, report, grid, combo, control, coefficientTree}) {
       combo('cbxSelectedModel', [{Index: 0}], 'Index', 0);
       combo('cbxStatParam', [{Value: 0}], 'Value', 0);
       grid('trpSteps', []);
       grid('grdModelInfo', [{Name: 'Metric', Value: 1}]);
-      const coefficients = grid('trpReport', [
+      const rows = [
         {text: 'Virtual', IsNull: true, ...zero, OddsUpperBound: Infinity},
         {text: 'Empty', IsNull: true, ...zero},
-        {text: 'Zero', IsNull: false, ...zero},
+        {text: 'Zero', IsNull: false, ...zero, OddsLowerBound: -Infinity, OddsUpperBound: Infinity},
         {text: 'Empty cell', IsNull: false, ...zero},
-      ], {colRepNode: 'text', colRepCoefficient: 'Coefficient', colRepWaldStat: 'TStat'});
+      ];
+      const coefficients = control('trpReport', {
+        getStore: () => coefficientTree(rows),
+        getVisibleColumns: () => [
+          {itemId: 'colRepNode', dataIndex: 'text'}, {itemId: 'colRepCoefficient', dataIndex: 'Coefficient'},
+          {itemId: 'colRepWaldStat', dataIndex: 'TStat'},
+        ],
+      });
       const empty = ui.addElement(report, 'span', {className: 'bg-cell-null-value'});
       const label = ui.addElement(report, 'span', {text: 'Empty'});
       coefficients.getView = () => ({getCell({data}, {dataIndex}) {
@@ -316,7 +390,7 @@ if (import.meta.main) {
     assert.deepEqual(virtual.rendered, {});
     assert.deepEqual(empty.rendered, {text: 'Empty', Coefficient: null, TStat: null});
     assert.equal(empty.text, 'Empty');
-    assert.deepEqual(keys.map(key => numeric[key]), Object.values(zero));
+    assert.deepEqual(keys.map(key => numeric[key]), [0, 0, 0, 0, 0, '−∞', '∞']);
     assert.equal(renderedEmpty.Coefficient, null);
     assert.equal(renderedEmpty.TStat, 0);
   });
@@ -362,12 +436,12 @@ if (import.meta.main) {
         assert.equal(result.report.criteria.length, codes);
       }
       const result = succeeded(await fixture.run({
-        action: 'configure', model_index: 1, layout: 'table', show_model_info: false,
+        action: 'configure', model_index: kind === 'logistic' ? 6 : 1, layout: 'table', show_model_info: false,
         show_model_steps: true, show_zero_values: true, sort: {column: 'colRepCoefficient', direction: 'desc'},
       }));
-      assert.equal(result.report.model_index, 1);
-      assert.equal(result.report.model_info[0].Value, 101);
-      assert.equal(result.report.coefficients.rows[0].Coefficient, 56);
+      assert.equal(result.report.model_index, kind === 'logistic' ? 6 : 1);
+      assert.equal(result.report.model_info[0].Value, kind === 'logistic' ? 106 : 101);
+      assert.equal(result.report.coefficients.rows[0].Coefficient, kind === 'logistic' ? 61 : 56);
       assert.equal(result.report.layout, 'table');
       assert.equal(result.report.show_model_info, false);
       assert.equal(result.report.show_model_steps, true);
@@ -386,42 +460,204 @@ if (import.meta.main) {
     assert.equal(fixture.views.FViewDescList[neighborGuid], fixture.neighbor);
   });
 
-  test('reads the local coefficient filter after hiding zero values', async () => {
+  for (const kind of ['linear', 'logistic']) {
+    for (const layout of ['tree', 'table']) {
+      test(kind + ' reads 2 → 5 → 2 coefficients in ' + layout + ' mode and reopens with zeros', async () => {
+        const fixture = modelFixture({kind, smallTree: true});
+        const run = async show_zero_values => succeeded(await fixture.run({
+          action: 'configure', show_zero_values, layout,
+        })).report;
+        assert.equal((await run(false)).coefficients.total_rows, 2);
+        const shown = await run(true);
+        assert.equal(shown.layout, layout);
+        assert.equal(shown.coefficients.total_rows, 5);
+        assert.equal(succeeded(await fixture.run()).report.coefficients.total_rows, 5);
+        assert.equal((await run(false)).coefficients.total_rows, 2);
+      });
+    }
+  }
+
+  for (const filtered of [false, true]) {
+    test('paginates only expanded coefficient rows with filter active = ' + filtered, async () => {
+      const fixture = modelFixture({smallTree: true});
+      fixture.state.filtered = filtered;
+      const page = async row_offset => succeeded(await fixture.run({row_offset, max_rows: 2})).report.coefficients;
+      const options = {action: 'configure', show_zero_values: true};
+      succeeded(await fixture.run(options));
+      fixture.state.collapsed = true;
+      const first = await page(0), last = await page(2);
+      assert.equal(first.total_rows, 3);
+      assert.equal(first.truncated, true);
+      assert.equal(last.truncated, false);
+      assert.deepEqual([...first.rows, ...last.rows].map(row => row.FeatureIndex), [0, 1, 4]);
+      fixture.state.collapsed = false;
+      assert.deepEqual((await page(2)).rows.map(row => row.FeatureIndex), [2, 3]);
+    });
+  }
+
+  test('waits for the coefficient range to match its expanded tree', async () => {
     const fixture = modelFixture();
-    const {trpReport, btnShowZeroValues} = fixture.desc.BaseView.Items;
-    btnShowZeroValues.pressed = true;
+    const {trpReport} = fixture.desc.BaseView.Items;
     const getStore = trpReport.getStore;
+    let reads = 0;
     trpReport.getStore = () => {
       const store = getStore();
-      if (btnShowZeroValues.pressed) return store;
-      const collection = store.getData();
-      collection.items = collection.items.filter(row => row.data.Coefficient !== 0);
-      return {...store, isFiltered: () => true, getCount: () => collection.items.length, getData: () => collection};
+      if (++reads <= 5) store.getRange = () => store.getData().items.slice(1);
+      return store;
     };
-    const {report} = succeeded(await fixture.run({action: 'configure', show_zero_values: false, max_rows: 56}));
-    assert.equal(report.show_zero_values, false);
-    assert.equal(report.coefficients.total_rows, 55);
-    assert.ok(report.coefficients.rows.every(row => row.Coefficient !== 0));
+    const {report} = succeeded(await fixture.run());
+    assert.ok(reads > 5);
+    assert.equal(report.coefficients.total_rows, 56);
+    assert.equal(report.coefficients.rows[0].FeatureIndex, 0);
   });
 
-  test('reads and selects a model while the steps panel is hidden and has no selection', async () => {
+  test('waits for a local metrics store whose source differs from its visible records', async () => {
     const fixture = modelFixture();
-    const {trpSteps} = fixture.desc.BaseView.Items;
-    trpSteps.el.dom.style.display = 'none';
-    trpSteps.getSelectionModel = () => ({getSelection: () => []});
-    const outcome = await fixture.run({action: 'configure', show_model_steps: false, model_index: 1});
-    const {report} = succeeded(outcome);
+    const {grdModelInfo} = fixture.desc.BaseView.Items;
+    const getStore = grdModelInfo.getStore;
+    let reads = 0;
+    grdModelInfo.getStore = () => {
+      const store = getStore();
+      if (++reads <= 5) {
+        store.isLoaded = () => false;
+        store.complete = false;
+        store.getData().getSource().items[0] = {data: {Name: 'Old model', Value: 12}};
+      }
+      return store;
+    };
+    const {report} = succeeded(await fixture.run());
+    assert.ok(reads > 5);
+    assert.equal(report.model_info[0].Value, 100);
+  });
+
+  test('uses the Value combo with steps hidden and the step rows with info hidden', async () => {
+    const fixture = modelFixture();
+    const {cbxSelectedModel, trpSteps} = fixture.desc.BaseView.Items;
+    const select = async options => succeeded(await fixture.run({action: 'configure', ...options})).report;
+    const combo = await select({model_index: 1, show_model_steps: false});
+    assert.equal(combo.model_index, 1);
+    assert.equal(combo.model_info[0].Value, 101);
+    assert.equal(combo.coefficients.rows[0].Coefficient, 1);
+    assert.equal(combo.show_model_steps, false);
+    const grid = await select({model_index: 0, show_model_info: false, show_model_steps: true});
+    assert.equal(grid.model_index, 0);
+    assert.equal(grid.show_model_info, false);
+    assert.equal(grid.show_model_steps, true);
+    assert.equal(trpSteps.getSelectionModel().getSelection()[0].data.Index, 0);
+    assert.equal(cbxSelectedModel.getValue(), 0);
+    assert.equal(grid.model_info[0].Value, 100);
+    assert.equal(grid.coefficients.rows[0].Coefficient, 0);
+  });
+
+  test('uses Value by default and supports an explicit Index field', async () => {
+    for (const field of [undefined, 'Index']) {
+      const fixture = modelFixture();
+      const {cbxSelectedModel} = fixture.desc.BaseView.Items;
+      cbxSelectedModel.valueField = field;
+      if (field) {
+        const getStore = cbxSelectedModel.getStore;
+        cbxSelectedModel.getStore = () => {
+          const store = getStore();
+          for (const row of store.getData().items) row.data.Index = row.data.Value;
+          return store;
+        };
+      }
+      assert.equal(succeeded(await fixture.run({action: 'configure', model_index: 1})).report.model_index, 1);
+    }
+  });
+
+  test('opens steps for a standalone criterion or a model with both panels hidden', async () => {
+    const fixture = modelFixture();
+    const configure = async options => succeeded(await fixture.run({action: 'configure', ...options})).report;
+    await configure({show_model_info: false});
+    const criterion = await configure({criterion: 'bic'});
+    assert.equal(criterion.criterion, 'bic');
+    assert.equal(criterion.show_model_steps, false);
+    const opened = await configure({show_model_steps: true, criterion: 'aic'});
+    assert.equal(opened.criterion, 'aic');
+    assert.equal(opened.show_model_steps, true);
+    const hidden = await configure({show_model_steps: false, model_index: 1});
+    assert.equal(hidden.model_index, 1);
+    assert.equal(hidden.show_model_steps, false);
+    assert.equal(hidden.show_model_info, false);
+    const model = await configure({model_index: 0});
+    assert.equal(model.model_index, 0);
+    assert.equal(model.show_model_steps, false);
+  });
+
+  test('hides model info only after using its model combo', async () => {
+    const fixture = modelFixture();
+    const {report} = succeeded(await fixture.run({action: 'configure', show_model_info: false, model_index: 1}));
+    assert.equal(report.model_index, 1);
+    assert.equal(report.show_model_info, false);
     assert.equal(report.show_model_steps, false);
-    assert.equal(report.model_index, 1);
-    assert.equal(report.model_info[0].Value, 101);
   });
 
-  test('selects a regression model by Index when the combo has no valueField', async () => {
+  test('restores a temporarily opened steps panel when the criterion control throws', async () => {
     const fixture = modelFixture();
-    delete fixture.desc.BaseView.Items.cbxSelectedModel.valueField;
-    const {report} = succeeded(await fixture.run({action: 'configure', model_index: 1}));
-    assert.equal(report.model_index, 1);
+    const {cbxStatParam, btnShowModelSteps} = fixture.desc.BaseView.Items;
+    cbxStatParam.setValue = () => { throw Error('Criterion selection interrupted'); };
+    const result = await fixture.run({action: 'configure', criterion: 'bic'});
+    assert.equal(result.status, 'AMBIGUOUS');
+    assert.equal(btnShowModelSteps.pressed, false);
+    assert.equal(fixture.clicks.filter(tid => tid.endsWith(';btnShowModelSteps')).length, 2);
   });
+
+  test('refuses duplicate combo values even when the requested index is already displayed', async () => {
+    const fixture = modelFixture();
+    const {cbxSelectedModel} = fixture.desc.BaseView.Items;
+    const getStore = cbxSelectedModel.getStore;
+    cbxSelectedModel.getStore = () => {
+      const store = getStore(), items = store.getData().items;
+      items[1].data.Value = 0;
+      return store;
+    };
+    const result = await fixture.run({action: 'configure', model_index: 0});
+    assert.equal(result.error?.code, 'VISUALIZER_SETTING_UNAVAILABLE');
+    assert.deepEqual(fixture.mutations, []);
+  });
+
+  test('refuses a missing index and a step row outside its report', async () => {
+    const fixture = modelFixture();
+    assert.equal((await fixture.run({action: 'configure', model_index: 5})).error?.code,
+      'VISUALIZER_SETTING_UNAVAILABLE');
+    const {trpSteps} = fixture.desc.BaseView.Items;
+    const row = trpSteps.getView().getNode(trpSteps.getStore().getData().items[1]);
+    fixture.document.body.appendChild(row);
+    const result = await fixture.run({action: 'configure', show_model_steps: true, model_index: 1});
+    assert.equal(result.error?.code, 'VISUALIZER_SETTING_UNAVAILABLE');
+    assert.deepEqual(fixture.mutations, []);
+  });
+
+  for (const sameMetrics of [false, true]) {
+    test('waits for coefficients and metrics to settle, identical metrics = ' + sameMetrics, async () => {
+      const fixture = modelFixture({refreshDelay: 1000, sameMetrics});
+      const {report} = succeeded(await fixture.run({action: 'configure', model_index: 1, show_model_steps: true}));
+      assert.equal(report.model_index, 1);
+      assert.equal(report.steps.find(step => step.selected).Index, 1);
+      assert.equal(report.coefficients.rows[0].Coefficient, 1);
+      assert.equal(report.model_info[0].Value, sameMetrics ? 100 : 101);
+    });
+  }
+
+  for (const field of ['model_index', 'criterion']) {
+    test('open report recovery stays pending after manual ' + field + ' change', async () => {
+      const fixture = modelFixture({loseReply: true});
+      const options = {action: 'configure', return_to_scenario: false,
+        ...(field === 'model_index' ? {model_index: 1, show_model_steps: true} : {criterion: 'bic'})};
+      assert.equal((await fixture.run(options)).status, 'AMBIGUOUS');
+      const items = fixture.desc.BaseView.Items;
+      const control = field === 'model_index' ? items.cbxSelectedModel : items.cbxStatParam;
+      assert.notEqual(control.getValue(), 0);
+      assert.equal(succeeded(await fixture.verify(options)).report.show_model_steps, field === 'model_index');
+      control.setValue(0);
+      control.fireEvent('select', control, control.getSelection());
+      const effects = [...fixture.clicks, ...fixture.mutations];
+      assert.equal((await fixture.runtime.inspect({operationId: 'model-1'})).output.state, 'pending');
+      await assert.rejects(() => fixture.verify(options), /timed out/i);
+      assert.deepEqual([...fixture.clicks, ...fixture.mutations], effects);
+    });
+  }
 
   test('refuses mismatched, read-only and inactive models with explicit shell opt-in', async () => {
     const ui = modelFixture({trained: false});

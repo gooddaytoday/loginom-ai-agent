@@ -1,22 +1,33 @@
 export function regressionSurface(ui) {
   const {
-    rt, args, q, provider, trained, reportRoot, dom, usable, item, button, val, data, safe,
-    storeRows, columns, colId, cell, combo, unavailable, done,
+    rt, args, q, base, provider, trained, reportRoot, dom, usable, item, button, val, data, safe,
+    storeRows, columns, colId, cell, combo, click, unavailable, done,
   } = ui;
   const criterion = item('cbxStatParam');
   const model = item('cbxSelectedModel');
   const steps = item('trpSteps');
   const report = item('trpReport');
   const stepIndex = record => data(record, 'Index');
+  const modelField = model?.valueField ?? 'Value';
+  const visibleControl = cmp => rt.visible(dom(cmp)) && reportRoot.contains(dom(cmp));
+  const stepFor = (index, rows) => {
+    const matches = rows.filter(row => stepIndex(row) === index);
+    return matches.length === 1 ? matches[0] : null;
+  };
   const stepAgrees = (index, rows) => {
-    if (!rt.visible(dom(steps)) || rows?.length === 0) return true;
-    const selection = steps.getSelectionModel?.().getSelection?.();
-    return rows && selection?.length === 1 && stepIndex(selection[0]) === index;
+    if (!rows.length) return true;
+    const row = stepFor(index, rows);
+    if (!row) return false;
+    if (!visibleControl(steps)) return true;
+    const selection = steps.getSelectionModel?.()?.getSelection?.();
+    return selection?.length === 1 && selection[0] === row;
   };
   const selectedModel = () => {
-    const selection = model?.getSelection?.();
-    return stepIndex(selection) ?? val(model);
+    const value = val(model), selection = model?.getSelection?.();
+    return Number.isInteger(value) && (!selection || data(selection, modelField) === value) ? value : null;
   };
+  const useSteps = () => !args.verify && item('btnShowModelSteps')?.pressed === false
+    ? {temporarySteps: true} : unavailable;
   const criterionCode = value => typeof value === 'string' ? provider.criteria.indexOf(value) : value;
   const sortState = () => {
     const sorted = columns(report).map(col => ({
@@ -28,20 +39,34 @@ export function regressionSurface(ui) {
     return col && sorter ? {column: colId(col), direction: sorter.getDirection().toLowerCase()} : null;
   };
   if (args.step === 'option') {
-    const field = args.field, value = q[field];
+    const field = args.field, value = args.value ?? q[field];
     if (field === 'criterion') {
       const code = criterionCode(value);
-      return provider.criteria[code] ? combo(criterion, code) : {refusal: 'VISUALIZER_CRITERION_UNAVAILABLE'};
+      if (!provider.criteria[code]) return {refusal: 'VISUALIZER_CRITERION_UNAVAILABLE'};
+      if (val(criterion) !== code && !visibleControl(criterion)) return useSteps();
+      return combo(criterion, code);
     }
     if (field === 'model_index') {
-      if (selectedModel() === value) {
-        return stepAgrees(value, storeRows(steps?.getStore?.())) ? done : null;
+      const rows = storeRows(steps?.getStore?.());
+      if (!rows) return null;
+      const selected = selectedModel();
+      if (visibleControl(steps)) {
+        const row = stepFor(value, rows);
+        if (!row) return unavailable;
+        if (stepAgrees(value, rows)) return selected === value ? done : null;
+        if (args.verify || !usable(steps)) return unavailable;
+        const view = steps.getView?.(), node = view?.getNode?.(row);
+        const el = node?.dom ?? node;
+        if (!el || !dom(steps).contains(el) || (view.getRecord && view.getRecord(el) !== row)) return unavailable;
+        return click(el);
       }
-      const records = storeRows(model?.getStore?.());
-      if (!records) return null;
-      const row = records.find(record => stepIndex(record) === value);
-      const valueField = model.valueField ?? 'Index';
-      return row ? combo(model, data(row, valueField), valueField) : unavailable;
+      if (visibleControl(model)) return combo(model, value, modelField);
+      if (args.verify) {
+        const confirmed = selected === value && stepAgrees(value, rows)
+          && (rows.length > 0 || combo(model, value, modelField).done);
+        return confirmed ? done : unavailable;
+      }
+      return useSteps();
     }
     if (field === 'layout') return button(item(value === 'tree' ? 'btnTreeView' : 'btnTableView'), true);
     if (field === 'sort') {
@@ -63,8 +88,9 @@ export function regressionSurface(ui) {
   const modelInfo = item('grdModelInfo');
   const eventInfo = item('grdEventInfo');
   const grids = [steps, modelInfo, report, ...(provider.kind === 'logistic' ? [eventInfo] : [])];
-  const hideZeros = item('btnShowZeroValues')?.pressed === false;
-  const rows = grids.map(grid => storeRows(grid?.getStore?.(), grid === report && hideZeros));
+  if (trained && (base.FStatus !== 4
+    || grids.some(grid => grid?.isLoading?.() || grid?.updating > 0))) return null;
+  const rows = grids.map(grid => grid === report ? coefficientRows(grid?.getStore?.()) : storeRows(grid?.getStore?.()));
   if (trained && rows.some(list => !list)) return null;
   const [stepRows = [], metrics = [], coefficients = [], events = []] = rows.map(list => list ?? []);
   const selected = selectedModel();
@@ -127,4 +153,26 @@ export function regressionSurface(ui) {
       }),
     },
   };
+
+  function coefficientRows(store) {
+    if (!store || store.isLoading?.() || store.updating > 0 || store.isBufferedStore
+      || store.getRemoteFilter?.() || store.getProxy?.()?.enablePaging) return null;
+    const root = store.getRoot?.() ?? store.getRootNode?.();
+    const rows = store.getRange?.() ?? store.getData?.()?.items;
+    if (!root || (root.getTreeStore && root.getTreeStore() !== store)
+      || !Array.isArray(rows) || rows.length !== store.getCount?.()) return null;
+
+    // TreeStore's range is a projection of the expanded, locally filtered tree.
+    let index = 0;
+    const rootVisible = store.getRootVisible?.() ?? store.rootVisible === true;
+    const agrees = node => {
+      if (node !== root && data(node, 'visible') === false) return true;
+      if ((node !== root || rootVisible) && rows[index++] !== node) return false;
+      if (!Array.isArray(node.childNodes)) return false;
+      const expanded = node.isExpanded?.();
+      if (!node.childNodes.length || expanded === false) return true;
+      return expanded === true && node.childNodes.every(child => child.parentNode === node && agrees(child));
+    };
+    return agrees(root) && index === rows.length ? rows : null;
+  }
 }
