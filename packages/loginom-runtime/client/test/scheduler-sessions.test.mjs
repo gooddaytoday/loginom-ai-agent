@@ -14,6 +14,7 @@ test('both tool descriptions direct callers to open the scheduler before listing
   for (const name of ['dock_scheduler_sessions', 'dock_scheduler_run']) {
     assert.match(findStudioOp(name).tool.description,
       /\{user_name, guid\}.*dock_scheduler_jobs.*command="open".*then.*command="list"/);
+    assert.match(findStudioOp(name).tool.description, /omit entry_source on open\/list/i);
   }
 });
 
@@ -519,13 +520,31 @@ test('sort_log with an existing order refreshes the same scope without sorting a
   assert.equal(f.stats.logPrefetches, 2);
 });
 
+for (const [command, options, expectedIds] of [
+  ['list_log', {}, [1, 25]],
+  ['sort_log', {property: 'colLogSessionID', direction: 'DESC'}, [52, 28]],
+]) {
+  test(command + ' returns one history page by default', async () => {
+    const history = Array.from({length: 52}, (_, i) => entry(i + 1, 1));
+    const f = fixture({history});
+    const output = ok(await f.run(command, {root: true, ...options}));
+    assert.equal(output.items.length, 25);
+    assert.equal(output.complete, false);
+    assert.equal(output.truncated, true);
+    assert.equal(output.store_total, 52);
+    assert.deepEqual([output.items[0].SessionID, output.items.at(-1).SessionID], expectedIds);
+  });
+}
+
 test('walks multiple history pages, correctly classifies rows, and bounds partial reads', async () => {
   const history = Array.from({length: 52}, (_, i) => entry(i + 1, i % 2 + 1));
   history[2] = entry(3, 1, {SessionID: -1, Status: 0});
   history[51] = entry(52, 3, {Status: 5, ErrorMessage: 'Missing job test'});
   const f = fixture({history});
-  const listed = ok(await f.run('list_log', {root: true}));
+  const listed = ok(await f.run('list_log', {root: true, limit: 200}));
   assert.equal(listed.complete, true);
+  assert.equal(listed.truncated, false);
+  assert.equal(listed.items.length, 52);
   assert.equal(listed.store_total, 52);
   assert.equal(listed.total_observed, 52);
   assert.equal(listed.selection_mode, 'SINGLE');
@@ -536,7 +555,10 @@ test('walks multiple history pages, correctly classifies rows, and bounds partia
   assert.equal(limited.truncated, true);
   assert.equal(limited.items.length, 25);
   assert.equal(limited.store_total, 52);
-  const scopes = ok(await f.run('list_log', {jobs: [addr(1), addr(2)]}));
+  const paged = ok(await f.run('list_log', {root: true, max_pages: 3}));
+  assert.equal(paged.items.length, 52);
+  assert.equal(paged.complete, true);
+  const scopes = ok(await f.run('list_log', {jobs: [addr(1), addr(2)], limit: 200}));
   assert.equal(scopes.items.length, 51);
   assert.equal(scopes.complete, true);
   assert.equal(f.logStore.listenerCount(), 0);
@@ -545,7 +567,7 @@ test('walks multiple history pages, correctly classifies rows, and bounds partia
 test('reports incomplete windows and rejects duplicate history identities', async () => {
   const history = Array.from({length: 28}, (_, i) => entry(i + 1, 1));
   const f = fixture({history, incomplete: true});
-  const partial = ok(await f.run('list_log'));
+  const partial = ok(await f.run('list_log', {max_pages: 2}));
   assert.equal(partial.items.length, 25);
   assert.equal(partial.complete, false);
   const duplicate = fixture({history: [history[0], history[0]]});
@@ -642,7 +664,7 @@ for (const property of ['colLogSessionID', 'colLogStartTime']) {
     assert.equal(stopped.canceled, true);
     assert.equal(stopped.final_status, 4);
     assert.deepEqual(f.stats.stopped, [201]);
-    const listed = ok(await f.run('list_log', {jobs: [addr(1)]}));
+    const listed = ok(await f.run('list_log', {jobs: [addr(1)], limit: 200}));
     assert.equal(listed.store_total, 201);
     assert.equal(listed.items.length, 200);
     assert.equal(listed.items.at(-1).SessionID, 200);

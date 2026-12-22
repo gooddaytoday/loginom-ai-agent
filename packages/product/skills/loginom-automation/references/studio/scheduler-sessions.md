@@ -4,8 +4,9 @@ Prepare the intended Studio 7.4.2 workflow. Pass its `document_id` and
 `workflow_id` and a unique `operation_id` to each tool. From the scenario tab,
 first call `dock_scheduler_jobs(command:"open")`, then
 `dock_scheduler_jobs(command:"list")` for exact `{user_name, guid}` addresses.
-Calling `list` directly from the scenario tab returns an error. Use those
-addresses with `dock_scheduler_sessions` or `dock_scheduler_run`. See
+Omit `entry_source` on `open`/`list`. Calling `list` directly from the
+scenario tab returns an error. Use the addresses with
+`dock_scheduler_sessions` or `dock_scheduler_run`. See
 [the scheduler jobs guide](scheduler-jobs.md). Commands that change a job
 or session require the signed-in owner. Use `return` to restore the
 prepared scenario tab, including a nested workflow node.
@@ -18,8 +19,9 @@ Call `dock_scheduler_sessions` with a `command`.
   minimum height, and the active tab (`active` or `log`).
 - `list_active`, `list_log` accept `jobs` with 1–8 addresses or
   `root:true` for all visible jobs. The default is the root. A multi-job
-  history read walks individual server scopes in request order. Set
-  `max_pages` (1–20) or `limit` (1–500) to bound a history read.
+  history read walks individual server scopes in request order.
+  `list_log` and `sort_log` default to 25 entries (one server page).
+  Set `limit` (1–500) or `max_pages` (1–20) to override that default.
   Interpret an empty list as zero only when `complete:true`.
   `total_observed` counts returned records. `store_total` is the server
   count when available. `truncated:true` means the result is partial.

@@ -121,9 +121,11 @@ export async function runSchedulerSessions(page, task, runtime, poll, evaluate, 
     let total = 0;
     let knownTotal = true;
     let order;
+    const listing = command === 'list_log' || command === 'sort_log';
+    const defaultLimit = listing && params.max_pages === undefined ? 25 : 200;
     // Exact session confirmation searches beyond the listing limits within the same deadline.
     let pages = find ? Infinity : (params.max_pages ?? 8);
-    const limit = find ? Infinity : (params.limit ?? 200);
+    const limit = find ? Infinity : (params.limit ?? defaultLimit);
     for (const scope of scopes) {
       if (pages <= 0 || rows.length >= limit) {
         complete = false;

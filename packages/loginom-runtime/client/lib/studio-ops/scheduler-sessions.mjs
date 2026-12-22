@@ -54,7 +54,9 @@ const extra = {
   entry_guid: guid, session_id: integer(-1, Number.MAX_SAFE_INTEGER),
   property: {enum: [null, ...Object.keys(columns.active), ...Object.keys(columns.log)]},
   direction: {enum: ['ASC', 'DESC']}, source: {enum: ['active', 'log']},
-  max_pages: integer(1, 20), limit: integer(1, 500),
+  max_pages: integer(1, 20),
+  limit: {...integer(1, 500),
+    description: 'list_log and sort_log default to 25 entries (one server page). Set limit (1–500) or max_pages (1–20) to override the one-page default.'},
   mode: {enum: ['delete_and_stop', 'delete_only', 'cancel']}, ...settings,
 };
 
@@ -95,7 +97,7 @@ const browserArgs = [browser, makeStudioReceipt, readSchedulerProperties, editSc
 function createOperation(run) {
   const name = run ? 'dock_scheduler_run' : 'dock_scheduler_sessions';
   const key = run ? 'scheduler.run' : 'scheduler.sessions';
-  const guide = 'For {user_name, guid}, call dock_scheduler_jobs with command="open", then command="list". See references/studio/scheduler-sessions.md.';
+  const guide = 'For {user_name, guid}, call dock_scheduler_jobs with command="open", then command="list". Omit entry_source on open/list. See references/studio/scheduler-sessions.md.';
   return {
     mutates_package: run,
     tool: {
