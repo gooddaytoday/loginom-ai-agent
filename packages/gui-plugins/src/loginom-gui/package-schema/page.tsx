@@ -12,6 +12,7 @@ import type { PackageChangeActions } from "../package-changes-model"
 import type { PackageViewConnection } from "../package-view"
 import type { PackageSelection } from "../contract"
 import { copyText, type PackageCopy } from "../copy"
+import { importSourceLabel, uploadName } from "../import-source-label"
 import { guid, type Graph, type Node, type Port } from "./contract"
 import {
   buildDiagram,
@@ -40,7 +41,11 @@ function nodeLabel(node: Node, translate: Translate) {
 
   if (node.boundary_role === "output") return translate("submodelOutput")
 
-  return node.label || componentLabel(node, translate)
+  // A block without a title of its own is stored under its engine class: an import is then called by its file.
+  if (node.label && node.label !== node.type) return uploadName(node.label)
+  const file = importSourceLabel(node.text_import?.file_or_url)?.split(/[\\/]/).at(-1)
+
+  return file || componentLabel(node, translate)
 }
 
 function componentLabel(node: Node, translate: Translate) {

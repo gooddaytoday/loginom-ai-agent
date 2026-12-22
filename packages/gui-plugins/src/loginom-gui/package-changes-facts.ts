@@ -1,5 +1,6 @@
 import type { PackageReviewSchemas } from "@loginom-ai-agent/loginom-host/package-review"
 import type en from "./i18n/en"
+import { importSourceLabel, uploadName } from "./import-source-label"
 
 type Snapshot = PackageReviewSchemas["before"]
 
@@ -97,7 +98,7 @@ function settings(entry: SnapshotEntry, t: TranslateFacts): Facts {
     )
   }
 
-  const file = entry.text_import?.file_or_url
+  const file = importSourceLabel(entry.text_import?.file_or_url)
   add(
     "facts.file",
     entry.text_import?.hidden_source_changed
@@ -130,7 +131,9 @@ export function portLabel(direction: Direction, t: TranslateFacts, name?: string
     : t(direction === "input" ? "facts.input" : "facts.output")
 }
 
-export function peerLabel(label: string, t: TranslateFacts, portName?: string) {
+export function peerLabel(value: string, t: TranslateFacts, portName?: string) {
+  const label = uploadName(value)
+
   return portName ? t("facts.connectedPort", { name: label, port: portName }) : t("facts.quoted", { name: label })
 }
 
@@ -204,7 +207,7 @@ function snapshot(graph: Snapshot, t: TranslateFacts) {
 
     const componentKey = node.component && Object.hasOwn(components, node.component) && components[node.component]
     result.set(node.guid, {
-      label: node.label,
+      label: uploadName(node.label),
       component: componentKey ? t(componentKey) : node.component,
       settings: settings(node, t),
       ports,

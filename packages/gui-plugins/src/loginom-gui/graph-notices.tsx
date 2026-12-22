@@ -3,6 +3,7 @@ import { createLatest, type Context } from "@opencode/plugin/gui"
 import type { ToolRendererProps } from "@opencode/plugin/gui/builtin"
 import { Option, Schema } from "effect"
 import { createMemo, For, Show } from "solid-js"
+import { uploadName } from "./import-source-label"
 import { locateNode } from "./package-schema/machine"
 import type { PackageSchemaNavigation } from "./package-schema/renderer"
 
@@ -41,8 +42,9 @@ const readGraphFields = Schema.decodeUnknownOption(
   }),
 )
 
-export function readManualEdits(value: unknown) {
+export function readManualEdits(value: ToolRendererProps["metadata"]["loginom"]) {
   const fields = Option.getOrUndefined(readGraphFields(value))
+
   return Option.getOrUndefined(decodeManualEdits(fields?.manualEdits))
 }
 
@@ -92,7 +94,7 @@ export function GraphNotices(props: {
 
   const renames = createMemo(() => readSavedRenames(props.metadata.loginom))
 
-  const name = (label: string) => label.trim() || t("graph.node.unnamed")
+  const name = (label: string) => uploadName(label.trim()) || t("graph.node.unnamed")
 
   const summary = () => {
     const phrases = edits()
@@ -217,7 +219,7 @@ export function GraphNotices(props: {
 
 function editPhrase(t: Context["t"], edit: Edit, detailed = false) {
   const key = detailed ? `graph.detail.${edit.kind}` : `graph.edit.${edit.kind}`
-  const name = (label: string) => label.trim() || t("graph.node.unnamed")
+  const name = (label: string) => uploadName(label.trim()) || t("graph.node.unnamed")
 
   switch (edit.kind) {
     case "node_added":

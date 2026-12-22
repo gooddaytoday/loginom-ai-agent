@@ -1,3 +1,4 @@
+import { uploadName } from "./import-source-label"
 import { compareFacts, peerLabel, portLabel, snapshotFacts, type Direction, type FactRow, type TranslateFacts } from "./package-changes-facts"
 
 import { Option, Schema } from "effect"
@@ -142,14 +143,14 @@ export function nodeRows(changes: PackageChanges, t: TranslateFacts) {
     }
 
     if ((!facts.length && !linkChanges.length && !settingsUnavailable) || row.kind !== "changed" || row.rename) {
-      const beforeName = row.kind === "added" ? undefined : (row.rename?.from ?? before?.label ?? row.label)
-      const afterName = row.kind === "removed" ? undefined : (row.rename?.to ?? after?.label ?? row.label)
+      const beforeName = row.kind === "added" ? undefined : uploadName(row.rename?.from ?? before?.label ?? row.label)
+      const afterName = row.kind === "removed" ? undefined : uploadName(row.rename?.to ?? after?.label ?? row.label)
       facts.unshift({ label: t("facts.name"), before: beforeName, after: afterName, same: beforeName === afterName })
     }
 
     return {
       guid,
-      label: row.label,
+      label: uploadName(row.label),
       kind: row.kind,
       reasons: row.reasons,
       component: after?.component ?? before?.component,
