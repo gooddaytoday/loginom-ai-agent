@@ -915,6 +915,35 @@ class MergeGateTest(unittest.TestCase):
         self.assertEqual(code, 0, message)
         self.assertIn(f"CI_OK: PR #42 at {SHA}", message)
 
+    def test_studio_scoped_skips_use_pr_diff_after_base_advances(self):
+        _, git, commit = self.git_fixture()
+        gate_path = "scripts/studio-capabilities/merge-gate.py"
+        pr_base = commit({gate_path: "# original gate\n"})
+        studio_head = commit({STUDIO_OPS + "feature.mjs": "export {};\n"})
+        mixed_head = commit({"packages/desktop/src/main/app.ts": "export {};\n"})
+        git("checkout", "-q", "--detach", pr_base)
+        live_base = commit({gate_path: "# revised gate\n"})
+        fixture = {
+            "git": git, "pr_base": pr_base, "base": live_base, "merge_base": pr_base,
+            "paths": {"head-retest": []}, "checks": self.unexpanded_matrix_checks(),
+        }
+
+        qa_args = ("--qa-evidence-file", str(self.write_qa_evidence(studio_head)))
+        for flags, result in (((), f"CI_OK: PR #42 at {studio_head}"), (("--merge",), "MERGE_SHA=" + MERGE_SHA)):
+            with self.subTest(flags=flags):
+                command, _ = self.services(head=studio_head, **fixture)
+                code, message = self.check_pr(command, *qa_args, *flags, head=studio_head)
+                self.assertEqual(code, 0, message)
+                self.assertIn(result, message)
+
+        command, calls = self.services(head=mixed_head, **fixture)
+        qa_file = self.write_qa_evidence(mixed_head)
+        code, message = self.check_pr(command, "--qa-evidence-file", str(qa_file), "--merge", head=mixed_head)
+        self.assertEqual(code, 1, message)
+        self.assertIn("CI_FAILED:", message)
+        self.assertIn("(SKIPPED)", message)
+        self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
+
     def test_rejects_skipped_jobs_when_pr_touches_non_studio_paths(self):
         rows = [
             {"workflow": workflow, "event": event, "name": name,

@@ -192,11 +192,9 @@ def verify_pr_checks(pr, reviewed_sha):
 def verify_studio_scoped_skips(skipped, obligations):
     if not skipped:
         return
-    head = obligations["head"]
-    for base in {obligations["base"], obligations["merge_base"]}:
-        changed = file_changes(base, head)
-        if not changed or any(not path.startswith(STUDIO_SCOPED_PREFIXES) for path in changed):
-            raise RuntimeError("CI_FAILED: " + ", ".join(f"{row['name']} (SKIPPED)" for row in skipped))
+    changed = file_changes(obligations["merge_base"], obligations["head"])
+    if not changed or any(not path.startswith(STUDIO_SCOPED_PREFIXES) for path in changed):
+        raise RuntimeError("CI_FAILED: " + ", ".join(f"{row['name']} (SKIPPED)" for row in skipped))
 
 
 def multica_issue(issue):
