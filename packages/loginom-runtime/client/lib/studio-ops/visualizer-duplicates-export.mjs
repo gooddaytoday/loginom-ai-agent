@@ -100,19 +100,27 @@ export async function downloadDuplicates(page,task,ui) {
   await ui.wait('detail_menu','btnExport');
   const label = 'Экспорт в '+format.toUpperCase();
   const point = await ui.wait('detail_menu_point',['btnExport',label,format === 'xlsx' ? 'mn.ch' : 'mn.ch-1']);
-  const timeout = task.deadline-Date.now()-5000;
-  if (timeout <= 0) throw Error('ML_EXPORT_TIMEOUT');
-  const delivery = page.waitForEvent('download',{timeout});
-  delivery.catch(()=>{});
-  ui.markEffect();
-  await ui.mouse(point);
-  const download = await delivery;
+  await ui.wait('detail_export_start');
+  let download;
+  const receive = transfer=>{ download ??= transfer; };
+  page.on('download',receive);
   try {
+    ui.markEffect();
+    await ui.mouse(point);
+    await ui.waitFor('detail_export_download',async probe=>{
+      if (await probe('detail_export_warning')) throw Error('ML_EXPORT_WARNING');
+      return Boolean(download);
+    });
     await download.saveAs(task.tempDownloadPath);
     if (await download.failure()) throw Error('ML_EXPORT_DOWNLOAD_FAILED');
-    await ui.wait('detail_export_done');
+    const done = await ui.wait('detail_export_done');
+    if (done.toastClose) {
+      await ui.mouse(done.toastClose);
+      await ui.wait('ml_cleanup_settled');
+    }
     return {download:{format,file_name:task.fileName}};
   } finally {
-    await download.delete();
+    page.off('download',receive);
+    if (download) await download.delete();
   }
 }

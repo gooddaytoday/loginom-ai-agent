@@ -46,7 +46,10 @@ async function changeClusterProfiles(page,task,ui) {
     }
     await ui.toggle('btnComparison',true);
   }
-  if (q.action === 'detail') await ui.toggle('btnDetailing',true);
+  if (q.action === 'detail') {
+    await ui.wait('detail_track_mode',q.mode);
+    await ui.toggle('btnDetailing',true);
+  }
   if (q.range) {
     const suffix = {cluster:'Cluster',column:'Column',cell:'Cell'}[q.range.target];
     const changeBounds = q.range.min !== undefined || q.range.max !== undefined;
@@ -69,6 +72,7 @@ async function changeClusterProfiles(page,task,ui) {
     await ui.wait('detail_column_verified',q.column_menu);
   }
   if (q.cells) {
+    await ui.wait('detail_track_selection',q.cells);
     const points = [];
     for (const address of q.cells) {
       const point = await ui.wait('detail_cell',address);
@@ -87,8 +91,15 @@ async function changeClusterProfiles(page,task,ui) {
     await ui.wait('detail_selected',q.cells);
   }
   if (q.mode) await ui.menu('btnDetailingType',q.mode);
-  if (q.record) await ui.mutate('detail_button','EmbeddedBrowseForm;'+
-    {first:'btnSelectFirst',previous:'btnSelectPrev',next:'btnSelectNext',last:'btnSelectLast'}[q.record]);
+  if (q.record) {
+    const target = await ui.wait('detail_record_target',q.record);
+    if (target.refusal) return target;
+    if (!target.boundary) {
+      ui.markEffect();
+      await ui.mouse(target.point);
+      await ui.wait('detail_record_changed',target);
+    }
+  }
   if (q.scale) await ui.menu('btnHistogramScale',q.scale);
   for (const [key,id] of Object.entries(toggles)) await ui.toggle(id,q[key]);
   const snapshot = await ui.wait('detail_snapshot');

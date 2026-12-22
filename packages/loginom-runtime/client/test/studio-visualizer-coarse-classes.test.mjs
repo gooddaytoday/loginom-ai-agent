@@ -40,13 +40,24 @@ async function coarseFixture() {
   }};
   const base = Object.assign(new CoarseClassesView(),{FView:dom(scope),FStatus:4,Items:{cntView:{}},
     FCoarseClassViewer:viewer});
+  const scenario = f.controller.FController;
   f.controller.FController = Object.assign(new ViewsForm(),{
     FModelNode:node.data,FView:dom(root),FActiveViewGuid:view_id,
     FPortList:{[port_id]:{Type:1,Panel:panel}},
     FViewDescList:{[view_id]:{PortPanel:panel,Vendor:new CoarseClassesViewVendor(),BaseView:base}},
   });
   f.prepReceipt.chartManageBinding = {node,session:{controller:f.controller}};
+  const canvas = f.addElement(f.document.body,'div',{tid:'MF;TF-1;ModelForm;cmpDiagram'});
+  canvas.style.display = 'none';
+  const crumb = f.addElement(root,'div',{tid:'MF;TF-1;Navigation>Сценарий',ext:{_node:{data:{node:f.workflow}}}});
+  crumb.click = ()=>{
+    root.remove();
+    canvas.style.display = '';
+    f.controller.FController = scenario;
+  };
+  scenario.FDiagram = {FmxGraph:{container:canvas}};
   f.page.evaluate = async code=>structuredClone(await runInNewContext(code,f.globals));
+  f.page.mouse = {click:async (x,y)=>f.document.elementFromPoint(x,y).click()};
   const run = async options=>{
     const admitted = op.prepare({operation_id:'op-1',document_id:'doc-1',workflow_id:'wf-1',node_id:'node-1',
       view_guid:view_id,return_to_scenario:false,...options},f.workspaceContext);
@@ -107,4 +118,81 @@ for (const local of [false,true]) test('Coarse Classes waits for new intervals a
   assert.deepEqual(receipt.output.data.fields.rows,[disc.data,continuous.data]);
   assert.deepEqual(receipt.output.data.intervals.rows,[newBin.data]);
   assert.equal(receipt.output.data.summary,'11');
+});
+
+test('Coarse Classes refuses a collapsed fine picker before recording any effect', async ()=>{
+  const {f,viewer,run} = await coarseFixture();
+  const choice = viewer.Items.grdUsedColumns.getSelectionModel().getSelection()[0];
+  const combo = f.addElement(viewer.FView.el.dom,'div',{tid:'cbbUsedColumns',ext:{
+    getStore:()=>f.makeStore([choice]),select:()=>assert.fail('The hidden picker was used'),
+  }});
+  combo.style.display = 'none';
+  const result = await run({action:'field',field:'Field',field_source:'fine_chart'});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.effect_possible,false);
+  assert.equal(result.error.code,'COARSE_FIELD_PICKER_UNAVAILABLE');
+});
+
+test('Coarse Classes verifies the fine chart, intervals and sidebar after selecting W', async ()=>{
+  const {f,viewer,nested,run} = await coarseFixture();
+  const [z,w] = ['Z','W'].map(DisplayName=>({data:{DisplayName}}));
+  const {grdUsedColumns,grdBinning} = viewer.Items;
+  viewer.Items.btnClassParamsViewMode.activeItem.itemId = 'mniTrained';
+  let selected = z, option = z, rows = [{data:{Index:0,Mark:'Z range'}}], dispatched = 0, waits = 0;
+  let collapsing = false;
+  grdUsedColumns.getStore = ()=>f.makeStore([z,w]);
+  grdUsedColumns.getSelectionModel = ()=>({getSelection:()=>[selected]});
+  grdBinning.getStore = ()=>f.makeStore(rows);
+  const control = (parent,id,ext={})=>{
+    const el = f.addElement(parent,'div',{tid:id,ext});
+    el.rect = {x:150+25*parent.children.length,y:70,width:20,height:20};
+    return el;
+  };
+  const chart = control(nested,'cntFineClassesChart');
+  const svg = f.addElement(chart,'svg',{className:'main-svg'});
+  const label = f.addElement(svg,'text',{text:'Z'});
+  chart.querySelector = query=>chart.querySelectorAll(query)[0];
+  const status = control(nested,'lblStatus');
+  status.style.display = 'none';
+  const combo = control(nested,'cbbUsedColumns',{
+    valueField:'DisplayName',getValue:()=>option.data.DisplayName,getSelection:()=>option,
+    getStore:()=>f.makeStore([z,w]),select:value=>{option = value;},
+    fireEvent:(event,cmp,value)=>{
+      assert.equal(event,'select');
+      assert.equal(value,w);
+      dispatched++;
+      status.style.display = '';
+    },
+  });
+  const expand = control(nested,'btnExpandFineChart'), collapse = control(nested,'btnCollapseFineChart');
+  combo.style.display = collapse.style.display = 'none';
+  expand.click = ()=>{
+    expand.style.display = 'none';
+    combo.style.display = collapse.style.display = '';
+  };
+  collapse.click = ()=>{
+    collapsing = true;
+    combo.style.display = collapse.style.display = 'none';
+    expand.style.display = '';
+  };
+  f.page.mouse = {click:async (x,y)=>f.document.elementFromPoint(x,y).click()};
+  f.page.waitForTimeout = async ()=>{
+    assert.equal(dispatched,1);
+    if (collapsing) { selected = w; return; }
+    assert.ok(++waits <= 5);
+    if (waits === 1) status.style.display = 'none';
+    if (waits === 2) rows = [{data:{Index:1,Mark:'W range'}}];
+    if (waits === 3) label.textContent = 'W';
+  };
+  const layout = expanded=>run({action:'layout',chart:{kind:'fine',expanded}});
+  assert.equal((await layout(true)).status,'SUCCEEDED');
+  const result = await run({action:'field',field:'W',field_source:'fine_chart'});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.data.viewer_ready,true);
+  assert.deepEqual(result.output.data.intervals.rows,rows.map(row=>row.data));
+  assert.deepEqual(result.output.data.charts.fine.labels,['W']);
+  assert.ok(waits >= 3);
+  const collapsed = await layout(false);
+  assert.equal(collapsed.status,'SUCCEEDED',JSON.stringify(collapsed));
+  assert.equal(collapsed.output.data.selected_field,'W');
 });

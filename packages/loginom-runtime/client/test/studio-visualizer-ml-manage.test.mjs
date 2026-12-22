@@ -75,12 +75,33 @@ for (const action of ['report_show','report_reload']) {
   });
 }
 
-test('Report reload cancels the confirmation on an unexecuted node', async () => {
-  const ui = managementFixture({withReport:true,nodeStatus:2});
+for (const reloadMenu of ['enabled','disabled','hidden']) {
+  test('Report reload checks execution before opening a '+reloadMenu+' command', async ()=>{
+    const ui = managementFixture({withReport:true,nodeStatus:2,reloadMenu});
+    const result = await ui.run('report_reload',{view_guid:ui.cardId});
+    assert.equal(result.error?.code,'ML_REPORT_RELOAD_REQUIRES_EXECUTION',JSON.stringify(result));
+    assert.equal(result.status,'NOT_APPLIED');
+    assert.equal(result.effect_possible,false);
+    assert.equal(ui.reportsOpened(),0);
+  });
+}
+
+test('Report reload cancels the confirmation after the node becomes inactive', async () => {
+  const ui = managementFixture({withReport:true,deactivateOnConfirm:true});
   const result = await ui.run('report_reload',{view_guid:ui.cardId});
   assert.equal(result.error.code,'ML_REPORT_RELOAD_REQUIRES_EXECUTION');
   assert.equal(ui.reloadConfirmed(),false);
+  assert.equal(ui.reportsOpened(),1);
   assert.equal(ui.f.controller.Node.data.node,ui.f.workflow);
+});
+
+test('Report reload rejects a closed confirmation with no refresh of the ready report', async ()=>{
+  const ui = managementFixture({withReport:true,skipReload:true});
+  const result = await ui.run('report_reload',{view_guid:ui.cardId});
+  assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+  assert.equal(result.effect_possible,true);
+  assert.equal(result.cleanup_complete,true);
+  assert.equal(ui.reloadConfirmed(),true);
 });
 
 test('Card open waits for an executed node’s visualizer to become ready', async () => {
@@ -110,7 +131,7 @@ test('Duplicates create_if_missing opens a card from the collapsed Common catalo
 });
 
 function managementFixture({emptyComponent=false,withReport=false,withPaste=false,partialPaste=false,
-  transientReady=false,nodeStatus=4}={}) {
+  transientReady=false,nodeStatus=4,reloadMenu='enabled',deactivateOnConfirm=false,skipReload=false}={}) {
   const f = createStudioFixture();
   const prefix = 'MF;TF-1';
   const base = prefix+';ViewsForm';
@@ -125,7 +146,7 @@ function managementFixture({emptyComponent=false,withReport=false,withPaste=fals
   let index = 0, selected = null, vendorSelected = [], buffer, waits = 0;
   const warmed = [];
   const pasted = ['55555555-5555-4555-8555-555555555555','66666666-6666-4666-8666-666666666666'];
-  let pendingPaste = [], pendingReady, reloadConfirmed = false;
+  let pendingPaste = [], pendingReady, reloadConfirmed = false, reportsOpened = 0;
   const dom = el=>({el:{dom:el}});
   const element = (parent,tid,click,text='',ext={})=>{
     const el = f.addElement(parent,'div',{tid,ext,text});
@@ -232,12 +253,14 @@ function managementFixture({emptyComponent=false,withReport=false,withPaste=fals
     const card = element(root,reportTid+';ReportAnalyticCard');
     const entry = {FId:'report-1',FStatus:4,FDisplayName:'Дубликаты',FView:dom(card),view_guid:cardId};
     const report = Object.assign(new ReportsForm(),{FView:dom(root),FReportCards:{'report-1':entry}});
-    const showMenu = (id,action)=>{
+    const showMenu = (id,action,visibility='enabled')=>{
       const menu = element(body,prefix+';mn');
       menu.className = 'x-menu';
-      element(menu,prefix+';mn;'+id,()=>{menu.remove(); action();});
+      if (visibility !== 'hidden')
+        element(menu,prefix+';mn;'+id,()=>{menu.remove(); action();},'',{disabled:visibility === 'disabled'});
     };
     sourceName.click = ()=>showMenu('ShowInReportsItemId',()=>{
+      reportsOpened++;
       viewsRoot.remove();
       body.appendChild(root);
       f.controller.Node.data.node = reportsNode;
@@ -245,12 +268,13 @@ function managementFixture({emptyComponent=false,withReport=false,withPaste=fals
     });
     element(card,reportTid+';ReportAnalyticCard;dspViewerDisplayName',()=>{
       showMenu('btnReloadViewData',()=>{
-        entry.FStatus = 3;
+        if (!skipReload) entry.FStatus = 3;
+        if (deactivateOnConfirm) node.data.Status = 2;
         confirm('yes',nodeStatus === 4 ? 'Для обновления отчёта перевыполнить узел?' : 'Обновить отчёт?',()=>{
           reloadConfirmed = true;
           entry.FStatus = 4;
         });
-      });
+      },reloadMenu);
     },'Дубликаты');
     element(root,viewsCrumb,()=>{
       root.remove();
@@ -295,7 +319,7 @@ function managementFixture({emptyComponent=false,withReport=false,withPaste=fals
     if (pendingReady) pendingReady.FStatus = 4;
   };
   return {
-    component,table,cardId,views,f,pasted,waits:()=>waits,warmed:()=>warmed,buffer:()=>buffer,reloadConfirmed:()=>reloadConfirmed,
+    component,table,cardId,views,f,pasted,waits:()=>waits,warmed:()=>warmed,buffer:()=>buffer,reloadConfirmed:()=>reloadConfirmed,reportsOpened:()=>reportsOpened,
     async run(action,patch,tool='dock_visualizer_ml_manage') {
       const op = findStudioOp(tool);
       const prepared = op.prepare({operation_id:'op-1',document_id:'doc-1',workflow_id:'wf-1',node_id:'node-1',

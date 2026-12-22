@@ -1,5 +1,5 @@
 export function clusterProfilesSurface(rt,state,controls,window) {
-  const {step,arg,base,scope,overlay,task} = state;
+  const {step,arg,base,scope,task,binding,overlay} = state;
   const q = task.parameters;
   const ui = controls(rt,scope,base);
   const axis = ()=>ui.mode(ui.cmp('btnClusterGridPosition'));
@@ -24,13 +24,106 @@ export function clusterProfilesSurface(rt,state,controls,window) {
       row:ui.store(grid).indexOf?.(record),column:ui.columns(grid).indexOf(col),
     },true)).map(el=>el?.dom ?? el).find(el=>rt.visible(el)) ?? null;
   };
+  const panel = ui.cmp('pnlDetailing');
+  const panelRoot = ui.dom(panel);
+  const panelOpen = ()=>Boolean(panel && !panel.collapsed && rt.visible(panelRoot));
+  const detailMode = ui.mode(ui.cmp('btnDetailingType'));
+  const detailGridTids = {
+    dtBrowse:/(?:^|;)EmbeddedBrowseView(?:-\d+)?;grdData$/,
+    dtForm:/(?:^|;)EmbeddedBrowseForm(?:-\d+)?;grdDataDetail$/,
+    dtStatistics:/(?:^|;)EmbeddedStatView(?:-\d+)?;grdStatisticsIn(?:Columns|Rows)$/,
+  };
+  const detailElements = () => [...(panelRoot?.querySelectorAll('[data-tid]') ?? [])]
+    .filter(el=>Object.values(detailGridTids).some(tid=>tid.test(ui.tag(el))));
+  const detailGrid = ()=>{
+    const tid = detailGridTids[detailMode];
+    if (!tid || !panelOpen()) return null;
+    const grids = detailElements().filter(el=>rt.visible(el) && tid.test(ui.tag(el)));
+    if (detailMode === 'dtStatistics' && grids.length > 1) {
+      const inRows = ui.cmp('btnStatisticsInRows',panelRoot)?.pressed;
+      if (typeof inRows !== 'boolean') return null;
+      return rt.native(rt.one(grids.filter(el=>ui.tag(el).endsWith(inRows ? 'InRows' : 'InColumns'))));
+    }
+    return rt.native(rt.one(grids,'cluster detail grid'));
+  };
+  const detailRows = grid=>ui.store(grid)?.getRange?.() ?? ui.store(grid)?.getData?.()?.items;
+  const detailFields = grid=>ui.columns(grid).map(col=>col.dataIndex).filter(Boolean).slice(0,12);
+  const fingerprint = (grid,rows)=>JSON.stringify(rows.map(row=>ui.data(row,detailFields(grid))));
+  const snapshotGrid = (grid,options)=>{
+    if (!rt.visible(ui.dom(grid))) return null;
+    const fields = detailFields(grid);
+    return window(rt,ui.store(grid),q,row=>ui.data(row,fields),options);
+  };
+  const detailState = grid=>{
+    if (!grid) return null;
+    const el = ui.dom(grid), tid = ui.tag(el);
+    if (overlay.masks.some(mask=>mask === panelRoot || mask === scope) && !rt.hitPoint(el)) return null;
+    const ownerTid = tid.slice(0,tid.lastIndexOf(';'));
+    const owner = rt.native(rt.inside(panelRoot,ownerTid));
+    const controllers = [grid,grid.Controller,owner,owner?.Controller,base].filter(Boolean);
+    const proxy = controllers.find(c=>c.FBrowseViewDataProxyController)?.FBrowseViewDataProxyController;
+    if ([...controllers,proxy].some(c=>c?.FRequiredPrepareViewData || c?.FViewDataInvalid)) return null;
+    const rows = detailRows(grid), store = ui.store(grid);
+    if (!rows?.length || rows.length !== store?.getCount?.()
+      || detailMode !== 'dtBrowse' && (store.getTotalCount?.() ?? rows.length) !== rows.length) return null;
+    const data = snapshotGrid(grid,{allowUnloaded:true});
+    if (!data || !detailFields(grid).length) return null;
+    const pending = binding.clusterDetail;
+    const old = pending?.base === base ? pending.grids.get(el) : null;
+    const values = fingerprint(grid,rows);
+    if (old && old.values === values && old.rows.length === rows.length
+      && rows.every((row,index)=>row === old.rows[index])) return null;
+    const selected = controllers.find(c=>c.FBrowseViewDataGrid?.FCurrentSelectedCell)
+      ?.FBrowseViewDataGrid.FCurrentSelectedCell[0];
+    return {data, values, ownerTid, index:selected ?? proxy?.FPageIndex ?? null};
+  };
+  const selectionVisible = addresses=>addresses.every(address=>{
+    const el = cell(address);
+    return classes(el).length || Boolean(el && rt.all('[class]',el).some(node=>classes(node).length));
+  });
+  const rememberDetail = addresses=>{
+    const previous = binding.clusterDetail?.base === base ? binding.clusterDetail : null;
+    const grids = new Map(previous?.grids);
+    for (const el of detailElements()) {
+      if (grids.has(el)) continue;
+      const grid = rt.native(el), rows = detailRows(grid);
+      if (rows?.length) grids.set(el,{rows:[...rows],values:fingerprint(grid,rows)});
+    }
+    binding.clusterDetail = {base,grids};
+    if (addresses) binding.clusterSelection = {base,addresses};
+  };
+
+  if (step === 'ml_cancel_dialog') {
+    if (overlay.dialogs.length) return null;
+    if (overlay.menus.length === 1) {
+      const [menu] = overlay.menus;
+      const owned = ['btnClusterGridPosition','btnIndicator','btnDetailingType','btnHistogramScale'].map(id=>{
+        const button = ui.cmp(id);
+        return button?.getMenu?.() ?? button?.menu;
+      }).find(item=>ui.dom(item) === menu);
+      const column = binding.clusterColumn;
+      const columnMenu = [column?.menu,...(column?.headers ?? []).map(header=>header.menu)]
+        .find(item=>ui.dom(item) === menu);
+      const openMenu = owned ?? columnMenu;
+      if (!openMenu?.hide) return null;
+      openMenu.hide();
+      return {open:()=>rt.visible(menu)};
+    }
+    if (!arg?.failed || !panelOpen() || overlay.hasBlockingOverlay) return null;
+    const point = ui.point('btnDetailing');
+    return point ? {point,open:panelOpen} : null;
+  }
   if (['detail_button','detail_menu','detail_menu_point','detail_mode','detail_pressed'].includes(step))
     return ui.controlStep(step,arg,overlay);
   if (step === 'detail_column_menu_point') {
     if (overlay.dialogs.length || overlay.blockingMasks.length) return null;
-    const node = rt.one(overlay.menus.flatMap(menu=>rt.all('[data-tid]',menu)
-      .filter(el=>ui.tag(el).endsWith(';'+arg))),arg);
-    return rt.hitPoint(node);
+    if (overlay.menus.length !== 1) return null;
+    const [menu] = overlay.menus;
+    const node = rt.one(rt.all('[data-tid]',menu).filter(el=>ui.tag(el).endsWith(';'+arg)),arg);
+    const point = rt.hitPoint(node);
+    const owner = rt.native(menu);
+    if (point && owner && binding.clusterColumn) binding.clusterColumn.menu = owner;
+    return point;
   }
   if (overlay.hasBlockingOverlay) return null;
   if (step === 'detail_axis') return axis();
@@ -55,18 +148,41 @@ export function clusterProfilesSurface(rt,state,controls,window) {
     const el = cell(arg);
     return rt.hitPoint(el) ?? {refusal:'CLUSTER_CELL_UNAVAILABLE'};
   }
-  if (step === 'detail_selected') {
-    return arg.every(address=>{
-      const el = cell(address);
-      return classes(el).length || Boolean(el && rt.all('[class]',el).some(node=>classes(node).length));
-    });
+  if (step === 'detail_selected') return selectionVisible(arg);
+  if (step === 'detail_track_selection') {
+    const previous = binding.clusterSelection;
+    if (previous?.base !== base || JSON.stringify(previous.addresses) !== JSON.stringify(arg)
+      || !selectionVisible(arg)) rememberDetail(arg);
+    return true;
+  }
+  if (step === 'detail_track_mode') {
+    if (detailMode !== arg) rememberDetail();
+    return true;
+  }
+  if (step === 'detail_record_target' || step === 'detail_record_changed') {
+    const current = detailState(detailGrid());
+    if (!current || detailMode !== 'dtForm') return null;
+    if (step === 'detail_record_changed') return (current.index !== null && arg.index !== null && current.index !== arg.index)
+      || current.values !== arg.values;
+    const id = {first:'btnSelectFirst',previous:'btnSelectPrev',next:'btnSelectNext',last:'btnSelectLast'}[arg];
+    const button = ui.cmp(current.ownerTid+';'+id,panelRoot);
+    if (!button) return null;
+    if (ui.disabled(button)) return ['first','last'].includes(arg) ? {boundary:true}
+      : {refusal:'CLUSTER_RECORD_UNAVAILABLE'};
+    const point = rt.hitPoint(ui.dom(button));
+    return point ? {point,index:current.index,values:current.values} : null;
   }
   if (['detail_column_header','detail_column_menu','detail_column_verified'].includes(step)) {
     const grid = matrix();
     const column = rt.one(ui.columns(grid).filter(col=>col.dataIndex === arg.column || col.itemId === arg.column),arg.column);
     if (!column || column.hidden) return {refusal:'CLUSTER_COLUMN_UNAVAILABLE'};
     if (step === 'detail_column_header') return rt.hitPoint(ui.dom(column));
-    if (step === 'detail_column_menu') return rt.hitPoint(ui.dom(column)?.querySelector('.x-column-header-trigger'));
+    if (step === 'detail_column_menu') {
+      const header = column.ownerCt ?? grid.headerCt;
+      const headers = [header,grid.lockedGrid?.headerCt,grid.normalGrid?.headerCt].filter(Boolean);
+      binding.clusterColumn = {headers};
+      return rt.hitPoint(ui.dom(column)?.querySelector('.x-column-header-trigger'));
+    }
     if (arg.command === 'lockItem' || arg.command === 'unlockItem')
       return Boolean(column.locked ?? grid.lockedGrid?.headerCt?.getGridColumns?.().includes(column)) === (arg.command === 'lockItem');
     const sorters = ui.store(grid)?.getSorters?.()?.items ?? [];
@@ -84,22 +200,11 @@ export function clusterProfilesSurface(rt,state,controls,window) {
     const panel = ui.cmp('pnl'+name);
     return [name.toLowerCase(), Boolean(panel && !panel.collapsed && rt.visible(ui.dom(panel)))];
   }));
-  const detailMode = ui.mode(ui.cmp('btnDetailingType'));
-  const detailGridTid = {
-    dtBrowse:/(?:^|;)EmbeddedBrowseView(?:-\d+)?;grdData$/,
-    dtForm:/(?:^|;)EmbeddedBrowseForm(?:-\d+)?;grdDataDetail$/,
-    dtStatistics:/(?:^|;)EmbeddedStatView(?:-\d+)?;grdStatisticsInColumns$/,
-  }[detailMode];
-  const snapshotGrid = (grid,options)=>{
-    if (!rt.visible(ui.dom(grid))) return null;
-    const fields = ui.columns(grid).map(col=>col.dataIndex).filter(Boolean).slice(0,12);
-    return window(rt,ui.store(grid),q,row=>ui.data(row,fields),options);
-  };
-  const detailRoot = ui.dom(ui.cmp('pnlDetailing')) ?? scope;
-  const detailEl = panels.detailing && detailGridTid ? rt.one(
-    rt.all('[data-tid]',detailRoot).filter(el=>detailGridTid.test(ui.tag(el))),'cluster detail grid') : null;
-  const detailing = snapshotGrid(rt.native(detailEl),{allowUnloaded:true});
+  const selection = binding.clusterSelection;
+  const selected = selection?.base !== base || selectionVisible(selection.addresses);
+  const detailing = selected ? detailState(detailGrid())?.data ?? null : null;
   if (q.action === 'detail' && !detailing) return null;
+  if (detailing) delete binding.clusterDetail;
   const ranges = Object.fromEntries(Object.keys(index).map(target=>[target,{
     enabled:!pressed('btnFilter'+index[target]),
     limits:bounds(target).map(editor=>({value:ui.cell(editor?.getValue?.()),

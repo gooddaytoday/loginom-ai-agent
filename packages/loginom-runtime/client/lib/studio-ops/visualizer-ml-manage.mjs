@@ -98,6 +98,7 @@ async function manage(page,task,ui,inventory,reportAction) {
   ui.setView(view);
   if (action.startsWith('report_')) {
     if (action !== 'report_reload') return reportAction(page,task,ui,view);
+    if (!(await ui.wait('ml_node_execution_state')).executed) return {refusal:'ML_REPORT_RELOAD_REQUIRES_EXECUTION'};
     const mutate = ui.mutate;
     let refused;
     ui.mutate = async (step,arg) => {

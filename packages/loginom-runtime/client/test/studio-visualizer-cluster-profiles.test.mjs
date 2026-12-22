@@ -62,6 +62,7 @@ async function clusterFixture() {
     grdInRows:grid,btnClusterGridPosition:{activeItem:{itemId:'cgpRows'}},btnFilter:toggle('btnFilter',false),
     btnFilterCell:disabled,edtFilterCellMin:min,edtFilterCellMax:max,
   }});
+  const scenario = f.controller.FController;
   f.controller.FController = Object.assign(new ViewsForm(),{
     FModelNode:node.data,FView:dom(root),FActiveViewGuid:view_id,
     FPortList:{[port_id]:{Type:1,Panel:panel}},
@@ -71,15 +72,15 @@ async function clusterFixture() {
   f.page.evaluate = async code=>structuredClone(await runInNewContext(code,f.globals));
   f.page.mouse = {click:async (x,y)=>f.document.elementFromPoint(x,y).click()};
   f.page.waitForTimeout = async ()=>assert.fail('The observed controls should settle synchronously');
-  const run = async options=>{
+  const run = async (options,{Date:clock = Date,timeout = 15000} = {})=>{
     const admitted = op.prepare({operation_id:'op-1',document_id:'doc-1',workflow_id:'wf-1',node_id:'node-1',
       view_guid:view_id,return_to_scenario:false,...options},f.workspaceContext);
-    const task = {...admitted.browserTask,operationId:'op-1',deadline:Date.now()+15000};
-    const receipt = structuredClone(await runInNewContext(op.browserCode(task),{page:f.page}));
+    const task = {...admitted.browserTask,operationId:'op-1',deadline:clock.now()+timeout};
+    const receipt = structuredClone(await runInNewContext(op.browserCode(task),{page:f.page,Date:clock}));
     op.validateReceipt(admitted,receipt);
     return receipt;
   };
-  return {f,base,header,column,sorters,control,run};
+  return {f,base,header,column,sorters,control,run,root,scope,scenario};
 }
 
 test('Cluster Profiles enables the range editor by releasing the pressed filter button', async () => {
@@ -94,20 +95,99 @@ for (const [mode,gridId] of [
   ['dtBrowse','EmbeddedBrowseView-1;grdData'],
   ['dtForm','EmbeddedBrowseForm-2;grdDataDetail'],
   ['dtStatistics','EmbeddedStatView-3;grdStatisticsInColumns'],
-]) test('Cluster Profiles reads '+mode+' from a suffixed grid with local rows', async ()=>{
+  ['dtStatistics','EmbeddedStatView-3;grdStatisticsInRows'],
+]) test('Cluster Profiles compares then reads fresh '+gridId+' data', async ()=>{
   const {f,base,control,run} = await clusterFixture();
   const panel = base.Items.pnlDetailing = control('pnlDetailing');
   base.Items.btnDetailing = {pressed:true};
+  base.Items.btnComparison = {pressed:true};
   base.Items.btnDetailingType = {activeItem:{itemId:mode}};
+  const cell = control('matrix-cell').el.dom;
+  cell.click = ()=>cell.classList.add('bg-clusterprofiles-selection-1');
+  base.Items.grdInRows.getView = ()=>({getCell:()=>cell});
+  const proxy = {FRequiredPrepareViewData:false,FViewDataInvalid:false};
+  let rows = [{data:{Value:-1}}], waits = 0;
   const grid = control('pnlDetailing;'+gridId,{
-    getStore:()=>f.makeStore([{data:{Value:{Value:17,ValueText:'17'}}}],{loaded:false,totalCount:3}),
+    FBrowseViewDataProxyController:proxy,getStore:()=>f.makeStore(rows,{loaded:false}),
     getColumns:()=>[{dataIndex:'Value'}],
   });
   panel.el.dom.appendChild(grid.el.dom);
+  panel.el.dom.classList.add('bg-mask-message');
+  const compare = await run({action:'compare',cells:[{row:1,column:'DisplayName'}]});
+  assert.equal(compare.status,'SUCCEEDED',JSON.stringify(compare));
+  proxy.FViewDataInvalid = true;
+  f.page.waitForTimeout = async ()=>{
+    assert.ok(++waits <= 3);
+    if (waits === 1) proxy.FViewDataInvalid = false;
+    if (waits === 2) rows = [];
+    if (waits === 3) rows = [{data:{Value:{Value:17,ValueText:'17'}}}];
+  };
   const receipt = await run({action:'detail',mode});
   assert.equal(receipt.status,'SUCCEEDED',JSON.stringify(receipt));
   assert.equal(receipt.output.data.detail_mode,mode);
-  assert.deepEqual(receipt.output.data.detailing,{rows:[{Value:17}],row_count:3,row_offset:0,rows_truncated:true});
+  assert.deepEqual(receipt.output.data.detailing,{rows:[{Value:17}],row_count:1,row_offset:0,rows_truncated:false});
+});
+
+test('Cluster Profiles confirms navigation in a suffixed record form', async ()=>{
+  const {f,base,control,run} = await clusterFixture();
+  const panel = base.Items.pnlDetailing = control('pnlDetailing');
+  base.Items.btnDetailing = {pressed:true};
+  base.Items.btnDetailingType = {activeItem:{itemId:'dtForm'}};
+  const form = 'pnlDetailing;EmbeddedBrowseForm-2;';
+  let record = 1, clicks = 0;
+  const grid = control(form+'grdDataDetail',{
+    getStore:()=>f.makeStore([{data:{Value:record}}]),
+    getColumns:()=>[{dataIndex:'Value'}],
+  });
+  panel.el.dom.appendChild(grid.el.dom);
+  const next = control(form+'btnSelectNext');
+  panel.el.dom.appendChild(next.el.dom);
+  next.el.dom.click = ()=>{clicks++;};
+  f.page.waitForTimeout = async ()=>{assert.equal(clicks,1); record = 2;};
+  const receipt = await run({action:'detail',mode:'dtForm',record:'next'});
+  assert.equal(receipt.status,'SUCCEEDED',JSON.stringify(receipt));
+  assert.deepEqual(receipt.output.data.detailing.rows,[{Value:2}]);
+  assert.equal(clicks,1);
+  panel.el.dom.appendChild(control(form+'btnSelectLast',{disabled:true}).el.dom);
+  const last = await run({action:'detail',mode:'dtForm',record:'last'});
+  assert.equal(last.status,'SUCCEEDED',JSON.stringify(last));
+  assert.equal(last.effect_possible,false);
+  assert.deepEqual(last.output.data.detailing.rows,[{Value:2}]);
+});
+
+test('Cluster Profiles waits for its own panel and scenario crumb after the operation times out', async ()=>{
+  const {f,base,control,run,root,scope,scenario} = await clusterFixture();
+  const panel = base.Items.pnlDetailing = control('pnlDetailing');
+  const toggle = base.Items.btnDetailing = control('btnDetailing',{pressed:true});
+  base.Items.btnDetailingType = {activeItem:{itemId:'dtBrowse'}};
+  const canvas = f.addElement(f.document.body,'div',{tid:'MF;TF-1;ModelForm;cmpDiagram'});
+  canvas.style.display = 'none';
+  scenario.FDiagram = {FmxGraph:{container:canvas}};
+  const crumb = f.addElement(root,'div',{tid:'MF;TF-1;Navigation>Сценарий',ext:{_node:{data:{node:f.workflow}}}});
+  crumb.style.display = 'none';
+  const actions = [];
+  let now = Date.now(), waits = 0;
+  const clock = class extends Date { static now() { return now; } };
+  toggle.el.dom.click = ()=>actions.push('panel');
+  crumb.click = ()=>{
+    actions.push('scenario');
+    root.remove();
+    canvas.style.display = '';
+    f.controller.FController = scenario;
+  };
+  scope.classList.add('bg-mask-message');
+  f.page.waitForTimeout = async ()=>{
+    switch (++waits) {
+      case 1: now += 101; break;
+      case 2: assert.deepEqual(actions,['panel']); panel.collapsed = true; break;
+      case 3: assert.deepEqual(actions,['panel']); crumb.style.display = ''; break;
+      default: assert.fail('Unexpected poll at '+waits);
+    }
+  };
+  const receipt = await run({action:'detail',mode:'dtBrowse'},{Date:clock,timeout:5100});
+  assert.equal(receipt.cleanup_complete,true,JSON.stringify(receipt));
+  assert.deepEqual(actions,['panel','scenario']);
+  assert.match(receipt.error.message,/stage=detail_snapshot/);
 });
 
 for (const command of ['ascItem','lockItem']) {

@@ -79,12 +79,16 @@ async function runMl(page, task, runtime, poll, evaluate, browserSurface, driver
   const q = task.parameters;
   let changed = false, launched = false, returned = false, view, stage;
   const surface = {toString:()=>browserSurface};
+  const observe = (step,arg) => evaluate(page,task,runtime,surface,{task,step,arg,view});
   const read = (step,arg) => {
     stage = step;
-    return evaluate(page,task,runtime,surface,{task,step,arg,view});
+    return observe(step,arg);
   };
-  const wait = (step,arg,cleanup = false) => poll(page,task.deadline - (cleanup ? 0 : 5000),
-    ()=>read(step,arg),{label:step});
+  const waitFor = (step,probe,cleanup = false) => {
+    stage = step;
+    return poll(page,task.deadline - (cleanup ? 0 : 5000),()=>probe(observe),{label:step});
+  };
+  const wait = (step,arg,cleanup = false) => waitFor(step,()=>observe(step,arg),cleanup);
   const mouse = (point,options) => page.mouse.click(point.x,point.y,{clickCount:point.clickCount ?? 1,...options});
   const click = async (step,arg,options) => mouse(await wait(step,arg),options);
   const markEffect = () => { changed = true; };
@@ -93,15 +97,25 @@ async function runMl(page, task, runtime, poll, evaluate, browserSurface, driver
     markEffect();
     await mouse(point);
   };
-  const graph = async () => {
+  const cleanup = async failed=>{
+    for (let count=0; count<6; count++) {
+      const next = await read('ml_cancel_dialog',{failed});
+      if (!next) return;
+      if (next.point) await mouse(next.point);
+      await wait('ml_cleanup_settled',undefined,true);
+    }
+    throw Error('ML visualizer cleanup exceeded its step limit');
+  };
+  const graph = async (failed = false) => {
     if (!await read('graph')) {
-      await read('report_hide_menus');
+      if (task.kind) await cleanup(failed);
+      else await read('report_hide_menus');
       const views = await read('views_crumb');
       if (views) await mouse(views);
       const crumb = await read('scenario_crumb');
       if (crumb) await mouse(crumb);
       else if (await read('reports_navigation')) await wait('scenario_tree_return',undefined,true);
-      else await click('scenario_crumb');
+      else await mouse(await wait('scenario_crumb',undefined,true));
       await wait('graph',undefined,true);
     }
     returned = true;
@@ -125,7 +139,7 @@ async function runMl(page, task, runtime, poll, evaluate, browserSurface, driver
     phase:status === 'SUCCEEDED' && q.action === 'export' ? 'downloaded' : null,
   });
   const ui = {
-    read, wait, mouse, click, mutate, markEffect, graph, openViews,
+    read, wait, waitFor, mouse, click, mutate, markEffect, graph, openViews,
     effect:()=>changed, clearEffect:()=>{ changed = false; },
     setView:id=>{ view = id; },
     async select(ids, step = 'card_name', verify) {
@@ -211,14 +225,7 @@ async function runMl(page, task, runtime, poll, evaluate, browserSurface, driver
     const failed = stage;
     let clean = !launched;
     try {
-      if (launched && !returned) {
-        try {
-          for (let attempt=0; attempt<3; attempt++) {
-            if (!await read('ml_cancel_dialog')) break;
-          }
-        } catch {}
-        await graph();
-      }
+      if (launched && !returned) await graph(true);
       clean = true;
     } catch {}
     stage = failed;
@@ -293,8 +300,13 @@ function mlControls(rt, root, owner) {
       if (overlay.dialogs.length || overlay.blockingMasks.length) return null;
       const button = cmp(arg[0]);
       const menu = button?.getMenu?.() ?? button?.menu;
-      return overlay.menus.length === 1 && overlay.menus[0] === dom(menu)
-        ? menuPoint(button,arg[1],arg[2]) : null;
+      if (overlay.menus.length !== 1 || overlay.menus[0] !== dom(menu)) return null;
+      if (arg[0] === 'btnExport' && arg[2]) {
+        const item = cmp(arg[2],dom(menu));
+        const label = String(item?.getText?.() ?? item?.text ?? rt.text(item?.textEl?.dom ?? dom(item))).trim();
+        return disabled(item) || label !== arg[1] ? null : rt.hitPoint(dom(item));
+      }
+      return menuPoint(button,arg[1],arg[2]);
     }
     if (overlay.hasBlockingOverlay) return null;
     if (step === 'detail_button') return point(arg);
@@ -321,7 +333,26 @@ function mlControls(rt, root, owner) {
   };
   const data = (record,fields)=>Object.fromEntries(fields.filter(key=>Object.hasOwn(record.data,key))
     .map(key=>[key,cell(record.data[key])]));
-  return {tag,dom,el,cmp,point,grid,store,columns,mode,menuPoint,disabled,controlStep,cell,data};
+  const localOverlays = (roots,options)=>{
+    const current = rt.classifyOverlays(options);
+    const blockingMasks = current.blockingMasks.filter(mask=>{
+      if (!mask.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)')) return true;
+      if (rt.all('.x-mask,.x-mask-msg,.x-mask-loading,.x-loading-spinner,[role="progressbar"]',mask).length)
+        return true;
+      if (roots.includes(mask)) {
+        // Some panel roots keep this class. Their controls still need their own hit-test.
+        const loading = /^(?:загрузка|подготовка данных|пожалуйста, подождите|loading)(?:\.{3}|…)?$/i;
+        return Array.from(mask.childNodes ?? []).some(node=>node.nodeType === 3 && node.textContent.trim())
+          || (!mask.children?.length && Boolean(rt.text(mask)))
+          || rt.all('span,div',mask).some(el=>loading.test(rt.text(el)));
+      }
+      const style = typeof getComputedStyle === 'function' ? getComputedStyle(mask) : mask.style;
+      return !(roots.some(root=>root?.contains(mask)) && !rt.text(mask) && style?.pointerEvents === 'none');
+    });
+    return {...current,blockingMasks,
+      hasBlockingOverlay:Boolean(current.foreignDialogs.length || current.menus.length || blockingMasks.length)};
+  };
+  return {tag,dom,el,cmp,point,grid,store,columns,mode,menuPoint,disabled,controlStep,cell,data,localOverlays};
 }
 
 function mlWindow(rt,store,q,project,{allowUnloaded=false}={}) {

@@ -1,5 +1,6 @@
 import {studioObjectSchema} from './shared-browser.mjs';
 import {FILTER_OPERATORS} from '../filter-parameters.mjs';
+import {exportWarning} from './visualizer-table-layout-helpers.mjs';
 import {sameFilterGroups,tableFilter} from './visualizer-table-helpers.mjs';
 import {mlOperation,mlBool,mlInt,mlText,mlEnum,mlList,runMlDetail} from './visualizer-ml-common.mjs';
 import {duplicatesSurface} from './visualizer-duplicates-browser.mjs';
@@ -53,8 +54,8 @@ const baseOp = mlOperation({
   },
   driver:runMlDetail,
   surface:`(rt,state,control,window)=>(${duplicatesSurface})(rt,state,control,window,(${tableFilter})(),
-    ${sameFilterGroups},${JSON.stringify(FILTER_OPERATORS)})`,
-  helpers:[changeDuplicates,downloadDuplicates,flagNames,replaceFilter],
+    ${sameFilterGroups},${JSON.stringify(FILTER_OPERATORS)},${exportWarning})`,
+  helpers:[changeDuplicates,downloadDuplicates,flagNames,replaceFilter,sameFilterGroups],
   exportHooks:{beforeExecute:startDuplicatesExport},
 });
 
@@ -93,7 +94,7 @@ export const visualizerDuplicatesOp = {
   },
 };
 
-async function changeDuplicates(page,task,ui,download,flags,replaceFilter) {
+async function changeDuplicates(page,task,ui,download,flags,replaceFilter,groupsMatch) {
   const q = task.parameters;
   let evidence = {};
   if (q.action === 'export') return download(page,task,ui);
@@ -121,6 +122,7 @@ async function changeDuplicates(page,task,ui,download,flags,replaceFilter) {
       }
       ui.markEffect();
       await ui.mouse(apply);
+      await ui.wait('detail_dialog_closed');
       target.row = q.row_number;
     }
     await ui.wait('detail_focused',target);
@@ -180,7 +182,7 @@ async function changeDuplicates(page,task,ui,download,flags,replaceFilter) {
     evidence = {cancelled:Boolean(q.cancel)};
   }
   if (q.action === 'filter') {
-    const filtered = await replaceFilter(page,ui,q.filter,q.cancel);
+    const filtered = await replaceFilter(page,ui,q.filter,q.cancel,groupsMatch);
     if (filtered.refusal) return filtered;
     evidence = {filter:filtered,cancelled:Boolean(q.cancel)};
   }
@@ -201,13 +203,20 @@ async function changeDuplicates(page,task,ui,download,flags,replaceFilter) {
   return {...await ui.wait('detail_snapshot'),...evidence};
 }
 
-async function replaceFilter(page,ui,filter,cancel) {
+async function replaceFilter(page,ui,filter,cancel,groupsMatch) {
   await ui.click('detail_button','btnDataGridFilter');
   const before = await ui.wait('detail_filter_state',{saved:true});
-  const valid = await ui.wait('detail_validate_filter');
-  if (valid.refusal) {
+  const close = async ()=>{
     await ui.click('detail_cancel_filter');
     await ui.wait('detail_dialog_closed');
+  };
+  if (before.enabled === filter.enabled && groupsMatch(before.groups,filter.groups,before.fields)) {
+    await close();
+    return {enabled:before.enabled,groups:before.groups};
+  }
+  const valid = await ui.wait('detail_validate_filter');
+  if (valid.refusal) {
+    await close();
     return valid;
   }
   for (let i=before.rows-1;i>=0;i--) {
@@ -218,10 +227,11 @@ async function replaceFilter(page,ui,filter,cancel) {
   for (const [i,group] of filter.groups.entries()) {
     if (i) {
       await ui.click('detail_filter_or');
-      index++;
+      await ui.wait('detail_filter_rows',++index);
     }
     for (const row of group) {
       await ui.click('detail_filter_add');
+      await ui.wait('detail_filter_rows',index+1);
       await ui.wait('detail_filter_condition',{index,row});
       if (row.values || Object.hasOwn(row,'lower')) {
         await ui.click('detail_filter_picker');
@@ -249,13 +259,16 @@ async function replaceFilter(page,ui,filter,cancel) {
   const edited = await ui.wait('detail_filter_state');
   if (edited.enabled !== filter.enabled) await ui.click('detail_filter_enable');
   await ui.wait('detail_filter_matches',filter);
-  if (cancel) await ui.click('detail_cancel_filter');
-  else await ui.mutate('detail_apply_filter');
-  await ui.wait('detail_dialog_closed');
+  const emptyDisabled = !filter.groups.length && (await ui.wait('detail_filter_apply_state')).disabled;
+  if (cancel || emptyDisabled) await close();
+  else {
+    await ui.mutate('detail_apply_filter');
+    await ui.wait('detail_dialog_closed');
+    await ui.wait('detail_rows_ready');
+  }
   await ui.click('detail_button','btnDataGridFilter');
   const persisted = await ui.wait('detail_filter_state',{saved:true});
   await ui.wait('detail_filter_matches',cancel ? before : filter);
-  await ui.click('detail_cancel_filter');
-  await ui.wait('detail_dialog_closed');
+  await close();
   return {enabled:persisted.enabled,groups:persisted.groups};
 }

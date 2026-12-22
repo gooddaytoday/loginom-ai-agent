@@ -22,12 +22,18 @@ export const visualizerCoarseClassesOp = mlOperation({
 
 async function changeCoarseClasses(page,task,ui) {
   const q = task.parameters;
-  let field;
+  let field, fieldSource, sidebarField;
   if (q.action === 'field') {
-    ui.markEffect();
-    const selection = await ui.wait('detail_select',{field:q.field,source:q.field_source ?? 'sidebar'});
-    if (selection.refusal) return selection;
-    field = selection.field;
+    fieldSource = q.field_source ?? 'sidebar';
+    const target = {field:q.field,source:fieldSource};
+    const check = await ui.wait('detail_select_check',target);
+    if (check.refusal) return check;
+    field = check.field;
+    if (check.needsChange) {
+      ui.markEffect();
+      const selection = await ui.wait('detail_select',target);
+      if (selection.refusal) return selection;
+    }
   }
   if (q.action === 'layout') {
     await ui.toggle('btnShowSideBar',q.sidebar);
@@ -36,6 +42,7 @@ async function changeCoarseClasses(page,task,ui) {
       await ui.toggle(q.presentation === 'grid' ? 'btnShowClassParamsGrid' : 'btnShowClassParamsCharts',true);
     if (q.chart) {
       const {kind:chart,expanded} = q.chart;
+      if (chart === 'fine' && !expanded) sidebarField = (await ui.wait('detail_fine_selection')).field;
       const name = {fine:'Fine',woe:'Woe',iv:'Iv'}[chart];
       if (!await ui.read('detail_chart_state',{chart,expanded})) {
         await ui.mutate('detail_button','btn'+(expanded ? 'Expand' : 'Collapse')+name+'Chart');
@@ -44,5 +51,5 @@ async function changeCoarseClasses(page,task,ui) {
     }
   }
   if (q.sample) await ui.menu('btnClassParamsViewMode',{trained:'mniTrained',actual:'mniActual',trained_actual:'mniTrainedActual'}[q.sample]);
-  return ui.wait('detail_snapshot',{sample:q.sample,field});
+  return ui.wait('detail_snapshot',{sample:q.sample,field,fieldSource,sidebarField});
 }

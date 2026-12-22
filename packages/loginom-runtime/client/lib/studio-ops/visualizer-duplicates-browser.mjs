@@ -1,5 +1,5 @@
-export async function duplicatesSurface(rt,state,controls,window,filterTools,groupsMatch,operators) {
-  const {step,arg,base,scope,overlay,task} = state;
+export async function duplicatesSurface(rt,state,controls,window,filterTools,groupsMatch,operators,isExportWarning) {
+  const {step,arg,base,scope,overlay,task,binding} = state;
   const q = task.parameters;
   const ui = controls(rt,scope,base);
   const grid = ui.grid('grdData');
@@ -11,17 +11,13 @@ export async function duplicatesSurface(rt,state,controls,window,filterTools,gro
     const suffix = new RegExp('(?:^|;)ModalWindow_'+name+'(?:-\\d+)?$');
     return rt.one(overlay.dialogs.filter(el=>suffix.test(tag(el))),name);
   };
-  const dialogs = ['BrowseFormat','BrowseSorting','BrowseFilter','BrowseGoToLine'];
-  const dlg = dialogs.map(dialog).find(Boolean);
-  const tableOverlays = options=>{
-    const current = rt.classifyOverlays(options);
-    if (!current.blockingMasks.includes(scope) || !scope.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)'))
-      return current;
-    const blockingMasks = current.blockingMasks.filter(el=>el !== scope);
-    return {...current,blockingMasks,
-      hasBlockingOverlay:Boolean(current.foreignDialogs.length || current.menus.length || blockingMasks.length)};
+  const dialogName = {format:'BrowseFormat',sort:'BrowseSorting',filter:'BrowseFilter',go_to_row:'BrowseGoToLine'}[q.action];
+  const dlg = dialogName ? dialog(dialogName) : null;
+  const tableOverlays = options=>ui.localOverlays([scope],options);
+  const component = (root,id)=>{
+    const control = ui.cmp(id,root);
+    return id === 'BrowseFilter' ? ui.cmp('grdFilter',root) ?? control : control;
   };
-  const component = (root,id)=>ui.cmp(id,root);
   const point = (root,id)=>ui.point(id,root);
   const dataRows = (s,max=10000,{allowFiltered=false}={})=>{
     const checked = rt.readCompleteStoreRows(s,{maxItems:max});
@@ -35,21 +31,57 @@ export async function duplicatesSurface(rt,state,controls,window,filterTools,gro
     filterDialog:dialog('BrowseFilter'),dialog,button:(root,id)=>!ui.disabled(component(root,id)) ? point(root,id) : null,
     point,component,
     end:(root,id)=>ui.el(id,root),dataRows,groupsMatch};
-  if (step === 'ml_cancel_dialog') {
-    const cleanup = filterTools.cleanup(nav) ?? filterTools.search({...nav,step:'search_cleanup'});
-    if (cleanup?.point) { pageClick(cleanup.point); return true; }
-    if (!dlg) return clearOwnedMenu();
-    const cancel = overlay.dialogs.length === 1 && point(dlg,'btnCancel');
-    if (!cancel) return false;
-    pageClick(cancel);
+  const exportState = ()=>binding.duplicatesExport?.id === task.operationId ? binding.duplicatesExport : null;
+  const exportWarning = ()=>{
+    if (!exportState() || overlay.dialogs.length !== 1) return null;
+    const [modal] = overlay.dialogs;
+    return tag(modal) === 'msgbox' && isExportWarning(rt.text(modal))
+      && rt.inside(modal,'msgbox;tlb;yes') && rt.inside(modal,'msgbox;tlb;no') ? modal : null;
+  };
+  const exportToast = ()=>overlay.infoToasts.find(el=>exportState() && !exportState().toasts.has(el)
+    && (tag(el).startsWith(tag(scope)+';') || tag(el) === 'toast' && /экспорт|выгруз/i.test(rt.text(el))));
+  if (step === 'detail_export_start') {
+    if (overlay.dialogs.length || overlay.blockingMasks.length) return null;
+    binding.duplicatesExport = {id:task.operationId,toasts:new Set(overlay.infoToasts)};
     return true;
   }
-  function pageClick(p) { document.elementFromPoint(p.x,p.y)?.click(); }
-  function clearOwnedMenu() {
-    const menu = ui.cmp('btnExport')?.menu;
-    if (!overlay.menus.includes(ui.dom(menu))) return false;
-    menu.hide();
-    return true;
+  if (step === 'detail_export_warning') return Boolean(exportState() && overlay.dialogs.length);
+  if (step === 'ml_cancel_dialog') {
+    const filter = nav.filterDialog;
+    const nested = filter && (dialog('ValueListEditor') ?? dialog('BetweenValuesEditor'));
+    const owned = nested ?? dlg ?? exportWarning();
+    const dismiss = (target,p)=>p ? {point:p,open:()=>rt.visible(target)} : null;
+    if (owned) {
+      const current = tableOverlays({expectedModal:owned,ownedWizard:owned});
+      if (current.foreignDialogs.some(el=>el !== filter || !nested)
+        || current.menus.length || current.blockingMasks.some(el=>!nested || !filter.contains(el) || rt.text(el)))
+        return null;
+      const cancel = owned === dlg || nested ? nav.button(owned,'btnCancel')
+        : rt.hitPoint(rt.inside(owned,'msgbox;tlb;no'));
+      return dismiss(owned,cancel);
+    }
+    if (q.action === 'search') {
+      const result = filterTools.search({...nav,step:'search_cleanup'});
+      const hit = result?.point && document.elementFromPoint(result.point.x,result.point.y);
+      const target = [...overlay.menus,...overlay.infoToasts,...overlay.dialogs].find(el=>hit && el.contains(hit));
+      if (target && overlay.dialogs.length <= 1 && !overlay.blockingMasks.length) return dismiss(target,result.point);
+    }
+    if (overlay.hasBlockingOverlay === false) {
+      const toast = exportToast();
+      if (toast) return dismiss(toast,rt.hitPoint(rt.inside(toast,'toast;p.h;close')));
+    }
+    if (overlay.dialogs.length || overlay.menus.length !== 1) return null;
+    const [menu] = overlay.menus;
+    const button = ui.cmp('btnExport');
+    const native = q.action === 'export' ? button?.getMenu?.() ?? button?.menu
+      : q.action === 'go_to_row' && /(?:^|;)mnContextData$/.test(tag(menu)) ? rt.native(menu) : null;
+    if (menu !== ui.dom(native) || !native?.hide) return null;
+    native.hide();
+    return {open:()=>rt.visible(menu)};
+  }
+  if (step === 'detail_filter_apply_state') {
+    const apply = component(nav.filterDialog,'btnApply');
+    return apply ? {disabled:ui.disabled(apply)} : null;
   }
   if (step.startsWith('detail_search_')) return filterTools.search(nav);
   if (step.startsWith('detail_filter_') || ['detail_validate_filter','detail_apply_filter','detail_cancel_filter',
@@ -61,13 +93,16 @@ export async function duplicatesSurface(rt,state,controls,window,filterTools,gro
       ? {refusal:'VISUALIZER_FIELD_UNAVAILABLE'} : {};
   }
   if (step === 'detail_go_menu') {
-    if (overlay.dialogs.length || overlay.blockingMasks.length) return null;
-    const menu = overlay.menus[0];
-    if (overlay.menus.length !== 1 || !/(?:^|;)mnContextData$/.test(tag(menu))) return null;
-    const item = component(menu,'mnContextData;mniGoToLine') ?? component(menu,'mniGoToLine');
-    if (item) return ui.disabled(item) ? null : rt.hitPoint(ui.dom(item));
-    return rt.hitPoint(rt.one(rt.all('.x-menu-item',menu)
-      .filter(el=>/^перейти к строке(?:\.{3}|…)?$/i.test(rt.text(el)))));
+    const current = tableOverlays();
+    if (current.dialogs.length || current.blockingMasks.length || current.menus.length !== 1) return null;
+    const [menu] = current.menus;
+    if (!/(?:^|;)mnContextData$/.test(tag(menu))) return null;
+    const item = component(menu,'mnContextData;mn.i-2')
+      ?? component(menu,'mnContextData;mniGoToLine') ?? component(menu,'mniGoToLine');
+    const label = String(item?.getText?.() ?? item?.text ?? rt.text(item?.textEl?.dom ?? ui.dom(item)))
+      .trim().replace(/\s*Ctrl\s*\+\s*G$/i,'');
+    return !ui.disabled(item) && /^перейти к строке(?:\.{3}|…)?$/i.test(label)
+      ? rt.hitPoint(ui.dom(item)) : null;
   }
   if (dlg) {
     const owned = tableOverlays({expectedModal:dlg,ownedWizard:dlg});
@@ -112,11 +147,17 @@ export async function duplicatesSurface(rt,state,controls,window,filterTools,gro
     if (dlg === dialog('BrowseGoToLine') && step === 'detail_line') {
       const input = component(dlg,'BrowseGoToLine;cbbRowNo');
       if (!input) return null;
-      const max = input.maxValue ?? base.FBrowseViewDataProxyController?.FTotalRowCount ?? store?.getTotalCount?.();
-      if (!Number.isSafeInteger(max) || arg < (input.minValue ?? 1) || arg > max)
-        return {refusal:'TABLE_ROW_OUT_OF_RANGE'};
+      const range = component(dlg,'BrowseGoToLine;lblRowsRange');
+      const limits = String(range?.getText?.() ?? range?.text ?? rt.text(ui.dom(range)))
+        .match(/[0-9]+/g)?.map(Number);
+      const min = Math.max(input.minValue ?? 1,limits?.length === 2 ? limits[0] : 1);
+      const max = Math.min(input.maxValue ?? Infinity,limits?.length === 2 ? limits[1] : Infinity,
+        base.FBrowseViewDataProxyController?.FTotalRowCount ?? store?.getTotalCount?.() ?? Infinity);
+      if (!Number.isSafeInteger(max) || arg < min || arg > max) return {refusal:'TABLE_ROW_OUT_OF_RANGE'};
       input.setValue(arg);
-      return input.isValid?.() === false ? {refusal:'TABLE_ROW_OUT_OF_RANGE'} : point(dlg,'btnApply');
+      const apply = component(dlg,'btnApply');
+      if (input.isValid?.() === false || ui.disabled(apply)) return {refusal:'TABLE_ROW_OUT_OF_RANGE'};
+      return rt.hitPoint(ui.dom(apply));
     }
     if (dlg === dialog('BrowseSorting')) {
       const draft = component(dlg,'grdSorting'), records = dataRows(ui.store(draft),9);
@@ -149,16 +190,15 @@ export async function duplicatesSurface(rt,state,controls,window,filterTools,gro
     return null;
   }
   if (['detail_button','detail_menu','detail_menu_point','detail_pressed'].includes(step))
-    return ui.controlStep(step,arg,overlay);
+    return ui.controlStep(step,arg,tableOverlays());
   if (step === 'detail_export_done') {
-    clearOwnedMenu();
-    const toast = overlay.infoToasts.find(el=>tag(el).startsWith(tag(scope)+';'));
-    if (toast) {
-      const close = rt.inside(toast,'toast;p.h;close');
-      if (rt.hitPoint(close)) close.click();
-      return false;
-    }
-    return !overlay.hasBlockingOverlay;
+    if (overlay.hasBlockingOverlay) return null;
+    const toast = exportToast();
+    if (!toast) return {done:true};
+    const toastClose = rt.hitPoint(rt.inside(toast,'toast;p.h;close'));
+    if (!toastClose) return null;
+    binding.mlClosing = ()=>rt.visible(toast);
+    return {toastClose};
   }
   if (overlay.hasBlockingOverlay || !grid || store?.isLoading?.()) return null;
 
@@ -211,18 +251,34 @@ export async function duplicatesSurface(rt,state,controls,window,filterTools,gro
     }
     return !col.hidden === arg.visible;
   }
-  if (step !== 'detail_snapshot') return null;
   if (proxy?.FRequiredPrepareViewData || proxy?.FViewDataInvalid) return null;
+  if (step === 'detail_rows_ready') return Boolean(store && (store.getCount?.() === 0 || recordAt(0)));
+  if (step !== 'detail_snapshot') return null;
   const names = [...new Set(visible.slice(0,12).map(columnName).concat('$RowIndex','$RecIndex'))];
   const rowCount = proxy?.FTotalRowCount ?? store?.getTotalCount?.();
   const start = q.row_offset ?? offset;
   if (!Number.isSafeInteger(rowCount) || !store) return null;
   const duplicateName = duplicate?.dataIndex ?? base.FDuplicateColumnName ?? 'Duplicate';
   const contradictionName = contradiction?.dataIndex ?? base.FContradictionColumnName ?? 'Contradiction';
+  const parseValue = raw=>{
+    const value = typeof raw === 'string' ? raw.trim().toLowerCase() : raw;
+    if (value == null || value === '') return null;
+    if ([true,1,'1','true','да','истина'].includes(value)) return true;
+    if ([false,0,'0','false','нет','ложь'].includes(value)) return false;
+    throw Error('Invalid duplicate flag');
+  };
+  const parseFlag = raw=>{
+    if (!raw || typeof raw !== 'object') return parseValue(raw);
+    if (raw.IsNull === true) return null;
+    const value = parseValue(raw.Value), text = parseValue(raw.ValueText);
+    if (value !== null && text !== null && value !== text) throw Error('Conflicting duplicate flag');
+    return value ?? text;
+  };
   const has = (data,flag,index)=>{
-    const value = ui.cell(data[flag]);
-    return [true,1,'1','да','true'].includes(typeof value === 'string' ? value.trim().toLowerCase() : value)
-      || Number(ui.cell(data[index])) > 0;
+    const value = parseFlag(data[flag]);
+    const grouped = Number(ui.cell(data[index])) > 0;
+    if (value === false && grouped) throw Error('Conflicting duplicate group');
+    return value ?? grouped;
   };
   const rows = [];
   for (let i=Math.max(start,offset); i<Math.min(rowCount,start+(q.max_rows ?? 10)); i++) {

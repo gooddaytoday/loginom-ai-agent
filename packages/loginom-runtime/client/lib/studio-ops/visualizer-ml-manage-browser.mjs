@@ -1,26 +1,46 @@
 export async function mlViewsSurface(rt,state,chartSurface,reportSurface,vendors,detail,controls,window) {
   const {step,arg,task,view} = state;
   const q = task.parameters;
-  if (['reports_navigation','scenario_tree_return','report_hide_menus','report_has_card','scenario_crumb','graph',
-    'owned_surface','source'].includes(step) || step.startsWith('report_'))
+  if (q.action === 'report_reload' && ['report_command','reload_yes','report_reloaded'].includes(step)) {
+    const b = globalThis.__loginomDockPreparationV1?.receipts?.get(task.sourceOperation)?.chartManageBinding;
+    if (b?.id !== task.operationId || b.node.FGuid !== q.node_id) return null;
+    const model = b.session.controller.FController;
+    const entry = Object.values(model?.FReportCards ?? {}).find(card=>card.FId === b.reportTarget?.id);
+    const result = await chartSurface(rt,state,reportSurface);
+    if (step === 'report_command') {
+      if (result && !result.disabled && entry)
+        b.mlReload = {entry,view:entry.FView,wasReady:entry.FStatus === 4};
+      return result;
+    }
+    const proof = b.mlReload;
+    if (step === 'reload_yes') {
+      const overlay = rt.classifyOverlays();
+      if (!result || overlay.dialogs.length !== 1) return null;
+      const [dialog] = overlay.dialogs;
+      if ((await b.node.data.Status) !== 4) {
+        const cancel = rt.hitPoint(rt.inside(dialog,'msgbox;tlb;no'));
+        return cancel ? {refusal:'ML_REPORT_RELOAD_REQUIRES_EXECUTION',cancel} : null;
+      }
+      if (!proof || !entry) return null;
+      proof.dialog = dialog;
+      proof.refreshing = proof.wasReady && entry.FStatus !== 4;
+      return result;
+    }
+    if (!proof?.dialog || rt.visible(proof.dialog) || !entry) return null;
+    if (entry.FStatus !== 4) proof.refreshing = true;
+    return result && (proof.refreshing || entry !== proof.entry || entry.FView !== proof.view);
+  }
+  if (['reports_navigation','scenario_tree_return','report_hide_menus','report_has_card','graph',
+    'owned_surface','source','reload_yes'].includes(step) || step.startsWith('report_'))
     return chartSurface(rt,state,reportSurface);
 
-  if (step === 'reload_yes') {
-    const point = await chartSurface(rt,state,reportSurface);
-    const overlay = rt.classifyOverlays();
-    const b = globalThis.__loginomDockPreparationV1?.receipts?.get(task.sourceOperation)?.chartManageBinding;
-    if (point && overlay.dialogs.length === 1 && (await b?.node.data.Status) !== 4) {
-      const cancel = rt.hitPoint(rt.inside(overlay.dialogs[0],'msgbox;tlb;no'));
-      return cancel ? {refusal:'ML_REPORT_RELOAD_REQUIRES_EXECUTION',cancel} : null;
-    }
-    return point;
-  }
   if (['button_state','button_point','rename_field','delete_yes','message_ok','clean_views','card_name',
     'card_renamed','enter_chart','cloned','paste_menu','paste_port','deleted'].includes(step))
     return chartSurface(rt,state,reportSurface);
-  const overlay = rt.classifyOverlays();
-  const clear = !overlay.hasBlockingOverlay;
-  if (step === 'views_crumb' && clear) return chartSurface(rt,state,reportSurface);
+  let overlay = rt.classifyOverlays();
+  let clear = !overlay.hasBlockingOverlay;
+  if ((step === 'scenario_crumb' && (!task.kind || clear)) || (step === 'views_crumb' && clear))
+    return chartSurface(rt,state,reportSurface);
   if (step === 'ml_remember' || step === 'ml_recover') {
     const prepare = globalThis.__loginomDockPreparationV1?.receipts?.get(task.sourceOperation);
     const binding = prepare?.chartManageBinding;
@@ -32,6 +52,12 @@ export async function mlViewsSurface(rt,state,chartSurface,reportSurface,vendors
     const result = step === 'ml_remember' ? arg : proof?.receipt;
     const card = model.FViewDescList?.[model.FActiveViewGuid]?.BaseView;
     const scope = card?.FView?.el?.dom;
+    if (['duplicates','cluster_profiles'].includes(task.kind) && model.FActiveViewGuid === result?.output?.data?.view_guid
+      && card?.constructor?.name === vendors[task.kind][1] && rt.visible(scope)) {
+      const ui = controls(rt,scope,card);
+      overlay = ui.localOverlays([scope,ui.dom(ui.cmp('pnlDetailing'))]);
+      clear = !overlay.hasBlockingOverlay;
+    }
     const empty = result?.output?.data?.ready === false && model.FActiveViewGuid === result.output.data.view_guid
       && card?.FStatus === 2 && !overlay.dialogs.length && !overlay.menus.length
       && overlay.blockingMasks.every(mask=>scope?.contains(mask) && !rt.text(mask));
@@ -86,6 +112,20 @@ export async function mlViewsSurface(rt,state,chartSurface,reportSurface,vendors
     && kind(activeDesc) === task.kind && base?.constructor?.name === vendors[task.kind][1] && scope && root.contains(scope)
     && rt.visible(scope);
 
+  if (ownedDetail && ['duplicates','cluster_profiles'].includes(task.kind)) {
+    const ui = controls(rt,scope,base);
+    overlay = ui.localOverlays([scope,ui.dom(ui.cmp('pnlDetailing'))]);
+    clear = !overlay.hasBlockingOverlay;
+    if (clear && ['views_crumb','scenario_crumb'].includes(step))
+      return chartSurface({...rt,classifyOverlays:()=>overlay},state,reportSurface);
+  }
+  if (step === 'scenario_crumb') return chartSurface(rt,state,reportSurface);
+  if (step === 'ml_cleanup_settled') {
+    if (b.id !== task.operationId || !b.mlClosing || b.mlClosing()) return false;
+    delete b.mlClosing;
+    return true;
+  }
+
   // The untrained view can have its own empty-grid mask. Foreign overlays still block.
   const empty = base?.FStatus === 2 && !overlay.dialogs.length && !overlay.menus.length
     && overlay.blockingMasks.every(mask=>scope?.contains(mask) && !rt.text(mask));
@@ -100,13 +140,19 @@ export async function mlViewsSurface(rt,state,chartSurface,reportSurface,vendors
     return model.FActiveViewGuid;
   }
   if (b.id !== task.operationId) return null;
+  if (step === 'ml_node_execution_state') return {executed:(await b.node.data.Status) === 4};
   if (step === 'ml_ready') {
     if (!ownedDetail || model.FActiveViewGuid !== view || !clear && !empty) return null;
     return readiness();
   }
   if ((step.startsWith('detail_') || step === 'ml_cancel_dialog') && detail && ownedDetail
-    && model.FActiveViewGuid === view && base.FStatus === 4)
-    return detail(rt,{...state,base,scope,overlay,binding:b},controls,window);
+    && model.FActiveViewGuid === view && base.FStatus === 4) {
+    if (step === 'ml_cancel_dialog' && b.mlClosing) return {};
+    const result = await detail(rt,{...state,base,scope,overlay,binding:b},controls,window);
+    if (step !== 'ml_cancel_dialog' || !result?.open) return result;
+    b.mlClosing = result.open;
+    return {point:result.point};
+  }
 
   if (step === 'ml_inventory') {
     if (!clear || model.FActiveViewGuid || !model.FCardsContextMenu) return null;
