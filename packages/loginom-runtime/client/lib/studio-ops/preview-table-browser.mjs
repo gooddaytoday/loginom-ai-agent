@@ -101,9 +101,11 @@ export function previewSurface(rt, payload, tableForm, structured) {
   };
   const selectionValue = (cell, raw) => {
     const {display_text: text, value_truncated: truncated} = value(cell, raw);
-    return {text, truncated};
+    const rendered = cell.textContent ?? '';
+    const full_text = raw === '' && rendered === '\u00a0' ? '' : rendered;
+    return {text, truncated, full_text};
   };
-  const selectionValues = (anchor, {phase, cells}, resolve, selected, rowNumber) => {
+  const selectionValues = (anchor, {phase, cells, clipboardText}, resolve, selected, rowNumber) => {
     const targets = cells.map(resolve);
     const valid = targets.every(target => target?.record && onScreen(target.el));
     rt.need(valid, 'PREVIEW_CELL_UNAVAILABLE');
@@ -121,8 +123,9 @@ export function previewSurface(rt, payload, tableForm, structured) {
       anchor.selectionText = JSON.stringify([rowNumber, values]);
     } else {
       rt.need(anchor.selectionText === JSON.stringify([rowNumber, values]), 'PREVIEW_CELL_UNAVAILABLE');
+      if (clipboardText !== undefined) anchor.clipboardText = clipboardText;
     }
-    return values;
+    return phase === 'capture' ? values : true;
   };
   const dtype = code => ({1: 'boolean', 2: 'datetime', 3: 'real', 4: 'integer', 5: 'string', 6: 'variant'})[code] ?? null;
   const disabled = el => !el || rt.native(el)?.disabled === true || el.disabled
@@ -350,7 +353,7 @@ export function previewSurface(rt, payload, tableForm, structured) {
   }
   if (step === 'recover') {
     rt.need(anchor.proof && JSON.stringify(result) === JSON.stringify(anchor.proof.state), 'PREVIEW_UNCONFIRMED');
-    return {completed: anchor.proof.completed, clipboardText: anchor.proof.clipboardText};
+    return {completed: anchor.proof.completed, clipboardText: anchor.clipboardText};
   }
   return result;
 }

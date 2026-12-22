@@ -254,9 +254,12 @@ export async function copyPreviewSelection(driver, q, state, target = null) {
   }
   if (!target && q.probe_readonly_edit !== 'delete') await confirm(async () => exact(await selection()));
   const values = await get('selection_values', {cells, phase: 'capture'});
-  const verifySelection = () => get('selection_values', {cells, phase: 'verify'});
-  const display_text = values.reduce((text, entry, i) => text + (i === 0 ? ''
-    : cells[i].row === cells[i - 1].row ? '\t' : '\n') + entry.text, '');
+  const verifySelection = clipboardText => get('selection_values', {cells, phase: 'verify', clipboardText});
+  const joinSelection = textFor => values.map((entry, i) => {
+    const separator = i === 0 ? '' : cells[i].row === cells[i - 1].row ? '\t' : '\n';
+    return separator + textFor(entry);
+  }).join('');
+  const display_text = joinSelection(entry => entry.text);
   const extra = {display_text, copied_text: null, clipboard_changed: false};
   if (values.some(entry => entry.truncated)) extra.value_truncated = true;
   if (q.copy || target || q.probe_readonly_edit === 'paste') {
@@ -301,8 +304,14 @@ export async function copyPreviewSelection(driver, q, state, target = null) {
   }
   const after = await readClipboard();
   extra.clipboard_changed = after !== before;
-  await verifySelection();
-  need(!extra.clipboard_changed || !q.focus_toolbar && after === display_text, 'PREVIEW_CLIPBOARD_UNEXPECTED');
-  if (extra.clipboard_changed) extra.copied_text = after;
+  const expected_copy = joinSelection(entry => entry.full_text);
+  const matchesCopy = !q.focus_toolbar && after === expected_copy;
+  // Keep the full clipboard proof in the browser so recovery can verify the exact copy.
+  await verifySelection(extra.clipboard_changed && matchesCopy ? after : undefined);
+  need(!extra.clipboard_changed || matchesCopy, 'PREVIEW_CLIPBOARD_UNEXPECTED');
+  if (extra.clipboard_changed) {
+    extra.copied_text = joinSelection(({text, full_text}) => full_text.length > text.length
+      ? full_text.slice(0, text.length).replace(/[\uD800-\uDBFF]$/u, '') : full_text);
+  }
   return extra;
 }

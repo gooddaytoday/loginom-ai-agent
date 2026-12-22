@@ -67,16 +67,19 @@ function mockClipboard(ui, readSelection) {
   return () => clipboard;
 }
 
-async function checkLongCopy(ui, tool, args, text, readClipboard) {
+async function checkLongCopy(ui, tool, args, text, readClipboard, responseTruncated = true) {
   const result = await invoke(ui, tool, args);
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
   assert.equal(result.output.clipboard_changed, true);
-  assert.equal(result.output.response_truncated, true);
+  assert.equal(result.output.response_truncated, responseTruncated ? true : undefined);
   assert.equal(result.output.value_truncated, true);
   assert.equal(readClipboard(), text);
-  for (const prefix of [result.output.display_text, result.output.copied_text]) {
-    assert.ok(prefix.length > 0 && prefix.length < text.length && text.startsWith(prefix));
-    assert.ok(prefix.isWellFormed());
+  const wire = JSON.stringify(result);
+  assert.doesNotMatch(wire, /"(?:full_text|expected_copy)"\s*:/);
+  assert.ok(!wire.includes(text));
+  for (const preview of [result.output.display_text, result.output.copied_text]) {
+    assert.ok(preview.length > 0 && preview.length <= 5000 && text.startsWith(preview.replace(/…$/u, '')));
+    assert.ok(preview.isWellFormed());
   }
   assert.deepEqual(await invoke(ui, tool, args, true), result);
   assert.equal((await invoke(ui, tool)).status, 'SUCCEEDED');
@@ -158,6 +161,16 @@ function probeFixture(options) {
   ui.page.keyboard = {async press(key) { gestures.push(key); }};
   return {...ui, cell, record, gestures, clipboard: () => clipboard};
 }
+
+test('copies a grid cell longer than 5000 characters', async () => {
+  const ui = probeFixture();
+  const text = 'a'.repeat(6000);
+  ui.cell.textContent = text;
+  const readClipboard = mockClipboard(ui, () => ui.cell.textContent);
+  await checkLongCopy(ui, 'dock_preview_table', {
+    action: 'select_and_copy', surface: 'grid', columns: ['Probe'], copy: true,
+  }, text, readClipboard, false);
+});
 
 const probe = (ui, kind) => invoke(ui, 'dock_preview_table', {action: 'select_and_copy', surface: 'grid',
   columns: ['Probe'], probe_readonly_edit: kind});
@@ -429,7 +442,7 @@ test('reads all record keys for the count and refuses disabled navigation', asyn
   assert.equal(clipped.output.display_text, 'a'.repeat(4999) + '…');
   assert.equal(clipped.output.value_truncated, true);
   assert.equal(clipped.output.response_truncated, undefined);
-  const longText = '界'.repeat(5000);
+  const longText = '界'.repeat(6000);
   cells[54].textContent = longText;
   await checkLongCopy(ui, 'dock_preview_table', {
     action: 'select_and_copy', surface: 'form', columns: ['Column54'], copy: true,
@@ -590,7 +603,7 @@ test('reads truncation flags in VariablesForm and enforces headless clipboard ac
     selected = ui.document.elementFromPoint(x, y);
     selected.classList.add('x-grid-cell-selected');
   }};
-  mockClipboard(ui, () => selected.textContent);
+  const readClipboard = mockClipboard(ui, () => selected.textContent);
   for (const [i, column] of ['Value', 'ValueVariant'].entries()) {
     const copy = await invoke(ui, 'dock_preview_structured', {action: 'copy_cell', column, row: i + 1});
     assert.equal(copy.status, 'SUCCEEDED', JSON.stringify(copy));
@@ -600,6 +613,10 @@ test('reads truncation flags in VariablesForm and enforces headless clipboard ac
     const show = await invoke(ui, 'dock_preview_structured', {action: 'configure_columns', show_columns: [column]});
     assert.equal(show.status, 'SUCCEEDED', JSON.stringify(show));
   }
+  const longText = '界'.repeat(6000);
+  cells[5].textContent = longText;
+  await checkLongCopy(ui, 'dock_preview_structured', {action: 'copy_cell', column: 'Value', row: 6},
+    longText, readClipboard);
   const conflict = await invoke(ui, 'dock_preview_structured', {
     action: 'configure_columns', show_columns: ['Value'], hide_columns: ['ValueVariant'],
   });
@@ -820,7 +837,7 @@ test('reacquires a tree path and copies rendered text without altering its chara
   const same = await invoke(ui, 'dock_preview_structured', {action: 'copy_cell', path_id: 'Root>0'});
   assert.equal(same.output.clipboard_changed, false);
   assert.equal(same.output.copied_text, null);
-  const longText = '界🙂'.repeat(1666) + '界界';
+  const longText = '界🙂'.repeat(2000);
   ui.lines[1].children[2].textContent = longText;
   await checkLongCopy(ui, 'dock_preview_structured', {action: 'copy_cell', path_id: 'Root>0'}, longText, readClipboard);
   ui.page.context = () => ({async grantPermissions() { throw Error('Clipboard permission denied'); }});
@@ -990,8 +1007,11 @@ test('does not send form input keystrokes to a substituted focus target', async 
 test('refuses disappeared copy targets and unrelated clipboard text', async () => {
   for (const fault of ['disappear', 'deselect', 'clipboard']) {
     const ui = probeFixture();
+    const sharedPrefix = 'a'.repeat(5000);
+    ui.cell.textContent = sharedPrefix + ' selected';
     let copied = false;
-    const clipboard = mockClipboard(ui, () => { copied = true; return 'unrelated clipboard'; });
+    const otherText = sharedPrefix + ' unrelated clipboard';
+    const clipboard = mockClipboard(ui, () => { copied = true; return otherText; });
     const grant = ui.page.context;
     ui.page.context = () => ({async grantPermissions(...args) {
       await grant().grantPermissions(...args);
@@ -1003,7 +1023,7 @@ test('refuses disappeared copy targets and unrelated clipboard text', async () =
     });
     assert.equal(result.error?.code, fault === 'clipboard' ? 'PREVIEW_CLIPBOARD_UNEXPECTED' : 'PREVIEW_CELL_UNAVAILABLE');
     assert.equal(copied, fault === 'clipboard');
-    assert.equal(clipboard(), fault === 'clipboard' ? 'unrelated clipboard' : 'fixture baseline');
+    assert.equal(clipboard(), fault === 'clipboard' ? otherText : 'fixture baseline');
   }
 });
 
