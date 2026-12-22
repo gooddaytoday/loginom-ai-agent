@@ -166,7 +166,13 @@ export function registerComposer(
               )}
             </For>
           </Show>
-          <Button type="button" variant="ghost-muted" size="small" onClick={() => catalog(props.input)}>
+          {/* The package's own page keeps the choice; the catalog starts over without it. */}
+          <Button
+            type="button"
+            variant="ghost-muted"
+            size="small"
+            onClick={() => (props.diagram ? props.diagram() : catalog(props.input))}
+          >
             {ctx.t("composerMore")}
           </Button>
           <Show when={props.source === "loginom"}>
