@@ -32,14 +32,65 @@ test('reads locked columns and the requested page through the Dock action runtim
 });
 
 test('reads an already open Table from ViewsForm without a prepared table target',async()=>{
-  const fixture=tableFixture({startInViews:true});
+  const fixture=tableFixture({initialView:'table'});
+  assert.equal(fixture.tableTarget(),undefined);
   const result=await fixture.run({action:'read',return_to_scenario:false});
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
   assert.equal(result.output.created,false);
   assert.equal(result.output.returned_to_scenario,false);
   assert.equal(result.output.package_saved,false);
   assert.deepEqual(result.output.table.rows,[['1','A'],['2','B']]);
+  assert.equal(fixture.scenarioReturns(),0);
+  assert.equal(fixture.cardOpens(),1);
+  assert.equal(fixture.tableTarget()?.output.FGuid,result.output.port_guid);
+
+  const next={operation_id:'open-table-next',action:'read',page_action:'next',return_to_scenario:false};
+  const moved=await fixture.run(next);
+  assert.equal(moved.status,'SUCCEEDED',JSON.stringify(moved));
+  assert.equal(moved.output.paging.page,2);
+  assert.deepEqual(await fixture.verify(next),moved);
+
+  const boundary={...next,operation_id:'open-table-boundary'};
+  const refused=await fixture.run(boundary);
+  assert.equal(refused.status,'NOT_APPLIED',JSON.stringify(refused));
+  assert.equal(refused.error.code,'VISUALIZER_PAGE_OUT_OF_RANGE');
+  assert.equal(refused.cleanup_complete,true);
+  assert.deepEqual(await fixture.verifyCleanup(boundary),refused);
+  assert.equal(fixture.scenarioReturns(),0);
+  assert.equal(fixture.cardOpens(),1);
+
+  const close={operation_id:'open-table-return',action:'read',return_to_scenario:true};
+  const closed=await fixture.run(close);
+  assert.equal(closed.status,'SUCCEEDED',JSON.stringify(closed));
+  assert.equal(closed.output.returned_to_scenario,true);
+  assert.deepEqual(await fixture.verify(close),closed);
   assert.equal(fixture.scenarioReturns(),1);
+  assert.equal(fixture.cardOpens(),1);
+});
+
+for (const initialView of ['other node','other port','non-table view','another table','no workflow diagram','overview']) {
+  test(`returns to the graph from ViewsForm with ${initialView} before opening the requested Table`,async()=>{
+    const fixture=tableFixture({initialView});
+    assert.equal(fixture.tableTarget(),undefined);
+    const opens=fixture.cardOpens();
+    const result=await fixture.run({action:'read',return_to_scenario:false,
+      ...(initialView==='another table'?{view_guid:fixture.view}:{})});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.equal(result.output.view_guid,fixture.view);
+    assert.equal(result.output.returned_to_scenario,false);
+    assert.equal(fixture.scenarioReturns(),1);
+    assert.equal(fixture.cardOpens(),opens+1);
+  });
+}
+
+test('requires a view GUID with two Tables on the open port and no prepared table target',async()=>{
+  const fixture=tableFixture({initialView:'another table'});
+  const result=await fixture.run({action:'read',return_to_scenario:false});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.error.code,'VISUALIZER_CARD_REQUIRED');
+  assert.equal(fixture.scenarioReturns(),0);
+  assert.equal(fixture.cardOpens(),1);
+  assert.equal(fixture.tableTarget(),undefined);
 });
 
 test('filter toggle preserves conditions and reads a valid empty result',async()=>{
@@ -629,10 +680,10 @@ function tableFixture({
   enabled=false,emptyFilter=false,repeatedCity=false,panelMask=false,listMask,delayedFilter=false,delayedOr=false,
   floatField=false,flagField=false,listNotice,uniqueCityValues=floatField?[null,'','Alpha','prealpha']:[null,'','A'],
   extraCities=[],rowIds,emptyRows=false,disableNext=false,delayedDelete=false,reopenedSort=false,brokenSchema=false,firstCity='A',secondCity=repeatedCity?firstCity:'B',listSelectionFailsOn,
-  startInViews=false,beforeRemember,
+  initialView,beforeRemember,
 }={}) {
   const ui=createStudioFixture();
-  const {document,globals,controller,workflow,workspaceContext,makeStore}=ui;
+  const {document,globals,controller,workflow,workspaceContext,makeStore,prepReceipt}=ui;
   const scenario=controller.FController, prefix='MF;TF-1', nodeTid=prefix+';Graph;Source';
   const viewsTid=prefix+';ViewsForm', port='11111111-1111-1111-1111-111111111111';
   const view='22222222-2222-2222-2222-222222222222';
@@ -653,9 +704,11 @@ function tableFixture({
   const node={FGuid:'source',FCell:{},data:{Status:4}};
   const output={FGuid:port,parent:node,FCell:{parent:node.FCell},FType:1,data:{Socket:{Status:3}}};
   node.FPorts=[{FCollection:[output]}];
-  scenario.FDiagram={FNodes:{FCollection:[node]},TestIdentifier:{GetId:()=>nodeTid+';Output_Data-0'},
+  scenario.FDiagram={FNodes:{FCollection:[node]},TestIdentifier:{GetId:cell=>
+    cell===node.FCell?nodeTid:cell===output.FCell?nodeTid+';Output_Data-0':null},
     FmxGraph:{container:graph,getSelectionCells:()=>[node.FCell],
       view:{getState:()=>({shape:{node:drawing}})}}};
+  workflow.FCustomForm=scenario;
   const root=add(document.body,viewsTid);
   const table=add(root,viewsTid+';BrowseView');
   table.textContent='Таблица';
@@ -798,7 +851,26 @@ function tableFixture({
     visualizers.click();
     card.ViewerCard.FView.el.dom.click();
   };
-  if (startInViews) openCard();
+  if (initialView==='overview') visualizers.click();
+  else if (initialView) openCard();
+  if (initialView==='other node') {
+    const otherModel={Status:4};
+    controller.Node.data.node={ParentNode:workflow,FGuid:'other-source',FModelNode:otherModel};
+    controller.FController=Object.assign(new ViewsForm(),views,{FModelNode:otherModel});
+  }
+  if (['other port','non-table view','another table'].includes(initialView)) {
+    const otherView='33333333-3333-3333-3333-333333333333';
+    const otherCard={...card};
+    if (initialView==='other port') {
+      const otherPort='44444444-4444-4444-4444-444444444444';
+      otherCard.PortPanel=dom(add(root,viewsTid+';cntPorts;'+otherPort));
+      views.FPortList[otherPort]={Type:0,Panel:otherCard.PortPanel};
+    }
+    if (initialView==='non-table view') otherCard.Vendor={};
+    views.FViewDescList[otherView]=otherCard;
+    views.FActiveViewGuid=otherView;
+  }
+  if (initialView==='no workflow diagram') workflow.FCustomForm=new globals.bg.app.ModelForm();
   let modal, draft=enabled, finishFilterLoad;
   const filterTid='MF;ModalWindow_BrowseFilter';
   const editor={FColumnInfoStore:makeStore(fields),GetEnable:()=>draft};
@@ -1167,18 +1239,20 @@ function tableFixture({
       class PollClock extends Date { static now(){return Date.now()+elapsed;} }
       return runInNewContext(code,{Date:PollClock})(page);
     }});
-  return {pagerClicks,listBulkClicks,listNoticeDismissals:()=>listDismissals,applies:()=>applied,savedFilterDisposals:()=>savedFilterDisposals,
+  const verify=async(args,verifyCleanupOnly=false)=>{
+    const {browserTask}=op.prepare(request(args),workspaceContext);
+    return runInNewContext(op.verifyCode({...browserTask,operationId:args.operation_id,
+      deadline:Date.now()+5000,verifyCleanupOnly}))(page);
+  };
+  return {view,pagerClicks,listBulkClicks,listNoticeDismissals:()=>listDismissals,applies:()=>applied,savedFilterDisposals:()=>savedFilterDisposals,
     filterAdds:()=>filterAdds,scenarioReturns:()=>scenarioReturns,cardOpens:()=>cardOpens,
+    tableTarget:()=>prepReceipt.tableTarget,
     setPage,blockWithDialog,openCard,invalidateData:()=>{proxy.FViewDataInvalid=true;},
     replaceGrid:()=>{base.Items.grdData={...base.Items.grdData};},
     openDialogs:()=>document.querySelectorAll('.x-window').length,
     missToastCloseClicks:()=>missToastCloseClicks,
     missToastClosed:()=>missToast?.isConnected===false,
     run:args=>runtime.runStudioOp(op,request({operation_id:'table-'+ ++operation,...args})),
-    verifyCleanup:async args=>{
-      const {browserTask}=op.prepare(request(args),workspaceContext);
-      return runInNewContext(op.verifyCode({...browserTask,operationId:args.operation_id,
-        deadline:Date.now()+5000,verifyCleanupOnly:true}))(page);
-    },
+    verify,verifyCleanup:args=>verify(args,true),
   };
 }

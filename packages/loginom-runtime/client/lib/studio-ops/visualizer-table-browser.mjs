@@ -63,17 +63,46 @@ export async function tableSurface(rt,{task,step,arg,port,view},filterSurface,gr
   if (step==='target') {
     if (!clear()) return null;
     if (!onGraph) {
-      if (inViews && target.node.FGuid===q.node_id && target.outputTid.split(';').at(-1)===q.output_port) {
-        const activeView=model.FActiveViewGuid;
-        const panel=model.FPortList?.[target.output.FGuid]?.Panel;
-        const activeCards=inventory.filter(([,card])=>card.Vendor?.constructor?.name==='BrowseViewVendor' && card.PortPanel===panel);
-        if (!q.view_guid && activeCards.length>1) return {refusal:'VISUALIZER_CARD_REQUIRED'};
-        const card=model.FViewDescList?.[activeView];
-        if (activeView && (!q.view_guid || q.view_guid===activeView)
-          && card?.Vendor?.constructor?.name==='BrowseViewVendor' && card.PortPanel===panel)
-          return {port:target.output.FGuid,view:activeView};
+      const backToGraph=()=>scenarioBreadcrumb()?{return_to_graph:true}:null;
+      if (!isViews || nodeContext?.FGuid!==q.node_id || nodeContext.FModelNode!==model.FModelNode)
+        return backToGraph();
+      let current=inViews && target.outputTid.split(';').at(-1)===q.output_port?target:null;
+      if (!current) {
+        const form=workflow.FCustomForm;
+        const wfDiag=form instanceof app.ModelForm?form.FDiagram:null;
+        const node=wfDiag?.FNodes?.FCollection?.find(node=>node.FGuid===q.node_id && node.data===model.FModelNode);
+        const tid=node && wfDiag.TestIdentifier?.GetId?.(node.FCell);
+        if (!tid?.startsWith(prefix+';Graph;')) return backToGraph();
+        const outputTid=tid+';'+q.output_port;
+        const outputs=node.FPorts.flatMap(list=>list.FCollection).filter(candidate=>
+          candidate.FType===1 && candidate.parent===node && candidate.FCell?.parent===node.FCell
+          && wfDiag.TestIdentifier?.GetId?.(candidate.FCell)===outputTid);
+        if (outputs.length!==1) return backToGraph();
+        const [output]=outputs;
+        if (q.output_port.startsWith('Output_Var-')) return {refusal:'VISUALIZER_VARIABLE_PORT'};
+        if (q.output_port.startsWith('Output_DataTree-')) return {refusal:'VISUALIZER_TREE_PORT'};
+        const socket=await output.data.Socket;
+        if (node.FRunning || await node.data.Status!==4 || await socket?.Status!==3)
+          return {refusal:'VISUALIZER_INACTIVE'};
+        current={node,output,outputTid,socket,tid};
       }
-      return scenarioBreadcrumb()?{return_to_graph:true}:null;
+      const port=current.output.FGuid;
+      const panel=model.FPortList?.[port], portRoot=dom(panel?.Panel);
+      if (panel?.Type!==0 || !root.contains(portRoot) || tag(portRoot)!==viewsTid+';cntPorts;'+port)
+        return backToGraph();
+      const activeCards=inventory.filter(([,card])=>card.Vendor?.constructor?.name==='BrowseViewVendor'
+        && card.PortPanel===panel.Panel);
+      if (!q.view_guid && activeCards.length>1) return {refusal:'VISUALIZER_CARD_REQUIRED'};
+      const activeView=model.FActiveViewGuid;
+      const card=model.FViewDescList?.[activeView];
+      if (!activeView || q.view_guid && q.view_guid!==activeView
+        || card?.Vendor?.constructor?.name!=='BrowseViewVendor' || card.PortPanel!==panel.Panel)
+        return backToGraph();
+      if (current!==target) {
+        need(requireSession({allowNested:true}).model===model && clear(),'Table view changed');
+        prepare.tableTarget=current;
+      }
+      return {port,view:activeView};
     }
     const node=one(diagram.FNodes.FCollection.filter(node=>node.FGuid===q.node_id),'Table node');
     const drawing=node && graph.view.getState(node.FCell)?.shape?.node;
