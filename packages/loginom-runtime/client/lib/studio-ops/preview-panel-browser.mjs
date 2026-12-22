@@ -203,9 +203,12 @@ export async function panelSurface(rt, {command, operationId, p, arg}) {
     for (const node of selectedNodes) checkExport(node);
     const ids = p.node_ids ?? (p.node_id ? [p.node_id] : null);
     for (const id of ids ?? []) {
-      const node = nodes.find(node => node.FGuid === id);
+      const node = one(nodes.filter(node => node.FGuid === id), 'canvas node');
       need(node, 'PREVIEW_PANEL_NODE_MISSING');
       checkExport(node);
+      if (p.node_id === id && (p.port_kind || p.port_index !== undefined || p.port_direction)) {
+        need(portTarget(node, p.port_direction === 'input')?.FGuid, 'PREVIEW_PANEL_PORT_MISSING');
+      }
     }
     const usesLastPreview = ids ? ids.length === 0 : selectedNodes.length === 0 || p.keep_selection === false;
     if (usesLastPreview || p.keep_focus) checkExport(lastPreviewNode);

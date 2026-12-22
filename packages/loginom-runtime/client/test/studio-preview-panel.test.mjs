@@ -526,6 +526,30 @@ for (const placement of ['window', 'maximized']) {
   });
 }
 
+for (const placement of ['window', 'maximized']) {
+  test('F3 preserves the ' + placement + ' preview when the requested port is missing', async t => {
+    const f = interactiveFixture();
+    f.dockOnOpen = false;
+    await success(f, 'open', {node_id: 'node-a', port_kind: 'table', port_index: 1});
+    if (placement === 'maximized') await success(f, 'set_placement', {placement: 'maximize'});
+    const before = await success(f, 'inspect');
+    assert.equal(before.placement, placement);
+    assert.equal(before.active_port_guid, 'node-a-1');
+    const gestures = [f.page.mouse, f.page.keyboard].flatMap(device =>
+      Object.keys(device).map(method => t.mock.method(device, method)));
+
+    const result = await f.run('open', {trigger: 'f3', node_id: 'node-a', port_kind: 'table', port_index: 2});
+    assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result.error));
+    assert.equal(result.error.code, 'PREVIEW_PANEL_PORT_MISSING');
+    assert.equal(result.effect_possible, false);
+    assert.ok(gestures.every(gesture => gesture.mock.callCount() === 0));
+    const after = await success(f, 'inspect');
+    assert.equal(after.placement, placement);
+    assert.equal(after.active_port_guid, before.active_port_guid);
+    assert.deepEqual(after.selected_canvas_nodes, before.selected_canvas_nodes);
+  });
+}
+
 test('F3 with keep_focus preserves placement and active port', async () => {
   const f = interactiveFixture();
   f.dockOnOpen = false;
