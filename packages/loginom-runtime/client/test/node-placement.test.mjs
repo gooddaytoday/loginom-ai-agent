@@ -103,6 +103,47 @@ function gapFixture(occupied=[]){
  }});
  return {adapter,request,graph};
 }
+// D74: a canvas as Loginom draws it: the body, its ports at both sides and the caption above. Zoomed and scrolled.
+function drawnFixture({scale=1,scroll={x:0,y:0}}={}){
+ const view={scale,translate:{x:0,y:0}},prefix='MF;TF-1',workflow_ref={workflow_id:'wf',prefix};
+ const nodes=[['source','imports.excel','Sales',128,120,[],[0]],['next','transform.group_data','Fact by day',304,120,[0],[0]]]
+  .map(([id,type,label,x,y,inputs,outputs])=>({ref:{document_id:'doc',workflow_id:'wf',node_id:id},type,label,position:{x,y},inputs,outputs,locked:false}));
+ const graph={complete:true,interaction_ready:true,document_id:'doc',workflow_ref,nodes,links:[{source:'source',output:0,target:'next',input:0}]};
+ const drawing=(tid,x,y,width,height)=>{const left=x*scale-scroll.x,top=y*scale-scroll.y;
+  return {getAttribute:()=>tid,getBoundingClientRect:()=>({x:left,y:top,left,top,width:width*scale,height:height*scale,right:left+width*scale,bottom:top+height*scale})};};
+ const drawings=nodes.flatMap(({label,position:{x,y}})=>{const tid=prefix+';Graph;'+label.replaceAll(' ','_');
+  return [drawing(tid,x,y,56,76),drawing(tid+';Label',x-20,y-37,96,32),drawing(tid+';Input_Data-0',x-16,y+12,15,24),drawing(tid+';Output_Data-0',x+57,y+26,15,24)];});
+ // The link itself crosses the canvas; it is not an obstacle.
+ drawings.push(drawing(prefix+';Graph;Sales|Output_Data-0|Fact_by_day|Input_Data-0',200,0,2000,2000));
+ const box={x:0,y:0,left:0,right:800,top:0,bottom:600,width:800,height:600};
+ const canvas={getBoundingClientRect:()=>box,querySelectorAll:()=>drawings,scrollLeft:scroll.x,scrollTop:scroll.y};
+ const cells=new Map(nodes.map(node=>[node.ref.node_id,{FGuid:node.ref.node_id,FCell:{tid:prefix+';Graph;'+node.label.replaceAll(' ','_')}}]));
+ const FDiagram={FNodes:{FCollection:[...cells.values()]},FmxGraph:{container:canvas,view:{...view,getState:cell=>({shape:{node:{getAttribute:()=>cell.tid}}})}}};
+ const context={innerWidth:800,innerHeight:600,document:{elementFromPoint:()=>canvas},
+  bg:{app:{Application:{FInstance:{FMainForm:{Items:{Workspace:{getActiveTab:()=>({Controller:{FController:{FDiagram}}})}}}}}}}};
+ const adapter=createNodeTargetBrowserAdapter({build:'7.4.2',execute:async code=>code.includes('async function readGraph')?graph
+  :runInNewContext('('+code+')',context)({locator:()=>({evaluate:async(fn,arg)=>fn(canvas,arg)})})});
+ const place=async(target,sources)=>structuredClone(await adapter.choosePosition({document_id:'doc',workflow_ref,target,
+  inputs:sources.map((node_id,input)=>({source:{document_id:'doc',workflow_id:'wf',node_id},output:0,input}))},graph,Date.now()+10000));
+ return {place,nodes};
+}
+for(const view of [{},{scale:.5,scroll:{x:40,y:24}}])test('D74 new nodes follow their links on the drawn canvas: '+JSON.stringify(view),async()=>{
+ const {place}=drawnFixture(view),type='transform.calculator';
+ assert.deepEqual(await place({kind:'new',type,label:'Forecast'},['next']),{x:480,y:120},'a chain continues on its row');
+ assert.deepEqual(await place({kind:'new',type,label:'Branch'},['source']),{x:304,y:248},'a second branch takes the next row');
+ assert.deepEqual(await place({kind:'new',type,label:'Day',position:{x:248,y:112}},['source']),{x:304,y:248},'a covered place is not used');
+ assert.deepEqual(await place({kind:'new',type,label:'Day',position:{x:600,y:400}},['source']),{x:600,y:400},'a free place the user named is kept');
+ assert.deepEqual(await place({kind:'new',type:'imports.excel',label:'Clients'},[]),{x:128,y:248},'tables without inputs form the first column');
+});
+test('D74 a named place stays as named on an empty canvas',async()=>{
+ const f=gapFixture();f.request.target={kind:'new',type:'imports.text',position:{x:320,y:280}};
+ assert.deepEqual(structuredClone(await f.adapter.choosePosition(f.request,f.graph,Date.now()+10000)),{x:320,y:280});
+});
+test('D74 an existing node is not an obstacle to its own move',async()=>{
+ const {place,nodes}=drawnFixture();
+ assert.deepEqual(await place({kind:'existing',type:'transform.group_data',ref:nodes[1].ref},['source']),{x:304,y:120});
+});
+
 test('D32 automatic placement reserves the whole REST footprint above an observed encoder port',async()=>{
  const f=gapFixture([{left:80,right:136,top:160,bottom:244},{left:140,right:149,top:192,bottom:204}]);
  const p=await f.adapter.choosePosition(f.request,f.graph,Date.now()+10000);

@@ -931,6 +931,7 @@ export async function readNodeTargetLinkValidation(page, context, parameters, en
     return {state:value===true?'ready':value===false?'rejected':'pending',
       point:{x:box.x+box.width/2,y:box.y+box.height/2},
       marker_cell:{id:cellId(handler.marker?.validState?.cell),target:handler.marker?.validState?.cell===target.port.FCell},
+      native_target:!!handler.marker?.validState?.cell,
       target_cell_id:cellId(target.port.FCell),
       target_ready:handler.error==null&&handler.marker?.validState?.cell===target.port.FCell};
   },{context,parameters,endpointsOnly});
@@ -1751,6 +1752,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
           if(settled.state!=='ready'||!settled.target_ready){
             // Private, single-entry evidence; never add native IDs to the reply.
             page[Symbol.for('loginom-dock.node-target-link-diagnostic')]={operation_id:task.operation_id,before:validation,after:settled};
+            record('link_target_not_ready',{state:settled.state,native_target:settled.native_target});
             throw Error('Validated link target is no longer ready');
           }
           record('link_validation_settled',{attempt:attempt+1});
@@ -5590,6 +5592,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       signal?.throwIfAborted();
       const operationId=request.operation_id;
       checkId(operationId);
+      const positionsBefore=explicitPositions;
       if(request.target?.position!==undefined)explicitPositions=true;
       let operation=operations.get(operationId);
       const {handler}=validateNodeApplyRequest(request,nodeApplyHandlers,{fresh:!operation&&!resume});
@@ -5885,6 +5888,9 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
                   await sourcePreflight();
                   if(preflight?.target_inputs||preflight?.target_variable_inputs)throw Error('Checkpointed source preflight cannot replace target inputs');
                 }}:{})});
+              // The layout did not keep the place named for this new node (D74), so it does not hold the draft's layout either.
+              const named=targetRequest.target.kind==='new'&&targetRequest.target.position,placed=operation.targetPhase?.newPosition;
+              if(named&&placed&&(placed.x!==named.x||placed.y!==named.y))explicitPositions=positionsBefore;
               const checkpoint=operation.targetPhase?.final_graph,nodeId=result.node?.ref?.node_id;
               if(result.status==='SUCCEEDED'&&!result.replayed&&request.finish==='execute'&&operation.nodeOutputWitnesses
                 &&checkpoint?.links.filter(link=>link.target===nodeId).length===1&&ctx.deadline-now()>2000){

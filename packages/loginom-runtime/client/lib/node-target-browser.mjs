@@ -5,6 +5,7 @@ import {activatePreparedWorkflow,needsPreparedWorkflowActivation} from './node-w
 import {bindAddOnlyDrop,readAddOnlyDrop,settleAddOnlyDrop} from './node-add-only-window.mjs';
 import {exportPaletteScroll} from './text-export-palette.mjs';
 import {schemaRowCountEvent} from './schema-row-counts.mjs';
+import {layoutPosition,nodeFootprint} from './node-layout.mjs';
 import {nodePlacementViewport,nodePlacementPoint,nodePlacementPosition,nodePlacementGap,nodePlacementOverflow,revealNodePlacement,samePlacementGraph} from './node-placement.mjs';
 
 // Read cached graph objects and rendered SVG only. Never dereference the data
@@ -1260,6 +1261,35 @@ export function createNodeTargetBrowserAdapter({execute,origin,build,pinned,reco
     if(navigation?.unreachable)return {status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,reason:'link_ports_unreachable',error:navigation.unreachable};
     return {bound,hoverTask,dragScroll:navigation?.drag_scroll};
   };
+  // Boxes of everything drawn on the canvas, in model coordinates: bodies, captions, ports and notes, but not links.
+  // `except` leaves out the drawings of the node that is about to move.
+  const canvasBoxes=(tid,except,deadline)=>call(`async page=>page.locator('[data-tid='+${JSON.stringify(JSON.stringify(tid))}+']').evaluate((e,except)=>{
+    const view=(${nodePlacementViewport.toString()})(e),own=except&&bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.FController.FDiagram;
+    const cell=own?.FNodes.FCollection.filter(n=>n.FGuid===except)[0]?.FCell,body=cell&&own.FmxGraph.view.getState(cell)?.shape?.node?.getAttribute('data-tid');
+    if(except&&!body)return null;
+    const model=(value,origin,scroll,shift)=>(value-origin+scroll)/view.scale-shift;
+    return [...e.querySelectorAll('[data-tid*=";Graph;"]')].filter(n=>{const id=n.getAttribute('data-tid');return !id.includes('|')&&id!==body&&!id.startsWith(body+';');})
+      .map(n=>n.getBoundingClientRect()).filter(b=>b.width>2&&b.height>2)
+      .map(b=>({left:model(b.left,view.x,view.scroll.x,view.translate.x),right:model(b.right,view.x,view.scroll.x,view.translate.x),
+        top:model(b.top,view.y,view.scroll.y,view.translate.y),bottom:model(b.bottom,view.y,view.scroll.y,view.translate.y)}));
+  },${JSON.stringify(except??null)})`,deadline).catch(()=>null);
+  // The place along the links for a new node, or for an existing one whose port another node covers.
+  const layoutPlace=async(value,graph,tid,deadline,reserved=[])=>{
+    const moving=value.target.kind==='existing'?value.target.ref.node_id:undefined,others=graph.nodes.filter(n=>n.ref.node_id!==moving);
+    // On an empty canvas the grid search below picks the first visible place.
+    if(!others.length||others.some(n=>!Number.isFinite(n.position?.x)||!Number.isFinite(n.position?.y)))return null;
+    const obstacles=await canvasBoxes(tid,moving,deadline);
+    // Each node draws at least a body; fewer boxes mean an unmeasured canvas.
+    if(!Array.isArray(obstacles)||obstacles.length<others.length)return null;
+    const own=graph.nodes.find(n=>n.ref.node_id===moving),size=n=>nodeFootprint({type:n.type,label:n.label,inputs:(n.inputs?.length??0)+(n.variable_inputs?.length??0),
+      outputs:(n.outputs?.length??0)+(n.variable_outputs?.length??0)});
+    return layoutPosition({nodes:others.map(n=>({id:n.ref.node_id,...n.position,height:size(n).height,scenario:n.type==='variables.user'||n.boundary_role!==undefined})),
+      links:[...graph.links,...graph.variable_links??[]].map(e=>[e.source,e.target]).filter(ids=>!ids.includes(moving)),
+      sources:[...value.inputs,...value.variable_inputs??[]].map(i=>i.source.node_id),
+      footprint:own?size(own):nodeFootprint({type:value.target.type,label:value.target.label}),
+      obstacles:[...obstacles,...reserved.map(p=>({left:p.x-32,right:p.x+96,top:p.y-40,bottom:p.y+160}))],
+      requested:own?undefined:value.target.position,min:NODE_POSITION_MIN});
+  };
   return {
     async needsWorkflowActivation(value,ctx){
       ctx.signal?.throwIfAborted();
@@ -1298,6 +1328,11 @@ export function createNodeTargetBrowserAdapter({execute,origin,build,pinned,reco
       if(!samePlacementGraph(graph,await observeGraph(value,deadline),{allowOutputBoundaryRelayout:false}))
         throw Object.assign(Error('Graph changed before automatic placement'),{code:'NODE_PLACEMENT_GRAPH_CHANGED'});
       const tid=value.workflow_ref.prefix+';ModelForm;cmpDiagram';
+      // Lay the node out along its links first (D74). The grid search below knows only the visible canvas and stays
+      // for a canvas whose drawings cannot be measured or leave no such place.
+      const laidOut=await layoutPlace(value,graph,tid,deadline,reserved);
+      if(laidOut)return laidOut;
+      if(value.target.kind==='new'&&value.target.position)return structuredClone(value.target.position);
       return call(`async page=>page.locator('[data-tid='+${JSON.stringify(JSON.stringify(tid))}+']').evaluate(e=>{
         const b=e.getBoundingClientRect(),width=Math.min(b.right,innerWidth)-b.x,height=Math.min(b.bottom,innerHeight)-b.y;
         const view=(${nodePlacementViewport.toString()})(e);

@@ -60,8 +60,18 @@ export function lostDragOwner(effect,receipt){
  const observed=/Link validation drag owner changed: [a-z_,]+; observed=(\{[^}]*\})/.exec(String(receipt.error?.message??''))?.[1];
  try{const o=JSON.parse(observed);return o.connection_first===false&&o.source_cell===false;}catch{return false;}
 }
+// D74 (the owner's scenario): another node covered the input port, so the held link never found a native target and was
+// released over none. The capability reports that state before the release; as above, only an equal graph settles it.
+export function releasedOffTarget(effect,receipt){
+ if(effect?.kind!=='connect'||receipt?.action_key!=='link.create'||receipt.operation_id!==effect.id
+  ||receipt.phase!=='applying'||receipt.cleanup_complete!==true||receipt.output?.added_links?.length
+  ||receipt.error?.message!=='Validated link target is no longer ready')return false;
+ const events=receipt.trace??[],at=events.findLastIndex(e=>e.event==='link_target_not_ready');
+ return at>=0&&events[at].state==='ready'&&events[at].native_target===false&&events.slice(at).some(e=>e.event==='mouse_released');
+}
+const releasedWithoutLink=(effect,receipt)=>receipt?.status==='AMBIGUOUS'&&(lostDragOwner(effect,receipt)||releasedOffTarget(effect,receipt));
 export function unchangedLinkAttempt(effect,receipt,before,after){
- if(!lostDragOwner(effect,receipt)||after?.complete!==true||after.interaction_ready!==true
+ if(!releasedWithoutLink(effect,receipt)||after?.complete!==true||after.interaction_ready!==true
   ||!before||!sameDomainGraph(before,after))return null;
  return {...receipt,status:'NOT_APPLIED',effect_possible:false,native_status:'AMBIGUOUS',refusal_proof:'complete_unchanged_graph'};
 }
@@ -388,7 +398,7 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
       let receipt;
       try { receipt = normalizeGraphRefusal(effect,await adapter.mutate(effect, operation.deadline, signal)); }
       catch (error) { await commit(); throw error; }
-      if(lostDragOwner(effect,receipt)){
+      if(releasedWithoutLink(effect,receipt)){
         state.pending.receipt=structuredClone(receipt);await commit();
         receipt=unchangedLinkAttempt(effect,receipt,before,await observe())??receipt;
       }
@@ -411,8 +421,10 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
         // is allowed unless this exact gesture was proved not dispatched.
         // A refused deletion is reported, never re-dispatched under a new receipt.
         // Unreachable ports repeat the same navigation result; do not retry.
-        if(refresh<2&&kind!=='delete_node'&&receipt.reason!=='link_ports_unreachable'){original=after;continue;}
-        throw new Error('Graph gesture refused before effect: '+((typeof receipt.error==='string'?receipt.error:receipt.error?.message)??'unknown precondition'));
+        if(refresh<2&&kind!=='delete_node'&&receipt.reason!=='link_ports_unreachable'&&!receipt.placement_refusal?.suggested_position){original=after;continue;}
+        throw Object.assign(new Error('Graph gesture refused before effect: '+((typeof receipt.error==='string'?receipt.error:receipt.error?.message)??'unknown precondition')),
+          releasedOffTarget(effect,receipt)?{graph_refusal:'link_target_covered'}:{},
+          receipt.placement_refusal?.suggested_position?{suggested_position:structuredClone(receipt.placement_refusal.suggested_position)}:{});
       }
       state.pending.receipt = structuredClone(receipt);
       await commit();
@@ -568,7 +580,9 @@ let capacity=request.target.kind==='new'?NODE_TYPES[request.target.type].tabular
         if(!NODE_TYPES[request.target.type].additional_tabular_inputs||input!==capacity)throw new Error('Additional tabular inputs must be contiguous');
         capacity++;
       }
-      if(request.target.kind==='new' && !request.target.position){
+      // The program owns the layout: a place named in the request is kept only when it is free and right of its
+      // sources, otherwise the new node goes where its links lead (D74).
+      if(request.target.kind==='new' && (!request.target.position||typeof adapter.choosePosition==='function')){
         if(typeof adapter.choosePosition!=='function')throw Error('target.position: automatic placement is unavailable in this driver');
         try{state.newPosition=await adapter.choosePosition(request,graph,operation.deadline,signal);}
         catch(error){
@@ -591,11 +605,18 @@ let capacity=request.target.kind==='new'?NODE_TYPES[request.target.type].tabular
      }
     }
     if (!state.targetId) {
-      const after = await change('create', {...request.target,position:request.target.position??state.newPosition,...(addOnly?{add_only:true}:{})}, (_before, _after, _effect, proof) => {
+      const create=()=>change('create', {...request.target,position:state.newPosition??request.target.position,...(addOnly?{add_only:true}:{})}, (_before, _after, _effect, proof) => {
         rememberCreatedTarget(state,proof);
         return true;
       });
-      graph = after;
+      try{graph=await create();}
+      catch(error){
+        // The canvas cannot show the chosen place even at minimum zoom; nothing was created. Take the free place
+        // that the refusal measured instead of handing the choice to the model.
+        if(!state.newPosition||!error.suggested_position||state.pending||state.targetId)throw error;
+        state.newPosition=error.suggested_position;
+        graph=await create();
+      }
     }
     if(state.add_only_unowned_links)throw Error('The new node has links that were not proved by its create receipt. Release this operation to preserve them.');
     // An automatic service choice is not the caller's requested connection.
@@ -614,14 +635,14 @@ let capacity=request.target.kind==='new'?NODE_TYPES[request.target.type].tabular
       });
     }
     target = node(graph, state.targetId);
-    const moved=state.receipts.findLast(r=>r.kind==='move'&&same(r.parameters.ref,target.ref)&&same(r.parameters.position,request.target.position));
-    if (request.target.position && !adapter.positionMatches(target, request.target.position,moved?{...moved,receipt:moved.receipt.receipt??moved.receipt}:undefined)) {
-      graph = await change('move', { ref: target.ref, position: request.target.position }, (before, after, effect) => {
-        const current = node(after, state.targetId), original = node(before, state.targetId);
-        return adapter.positionMatches(current, request.target.position, effect) && same(domainNode({ ...current, position: original.position }), domainNode(original))
-          && unchangedExcept(before, after, [state.targetId]);
-      });
-    }
+    const moveTarget=position=>change('move', { ref: target.ref, position }, (before, after, effect) => {
+      const current = node(after, state.targetId), original = node(before, state.targetId);
+      return adapter.positionMatches(current, position, effect) && same(domainNode({ ...current, position: original.position }), domainNode(original))
+        && unchangedExcept(before, after, [state.targetId]);
+    });
+    const wanted=state.newPosition??request.target.position;
+    const moved=state.receipts.findLast(r=>r.kind==='move'&&same(r.parameters.ref,target.ref)&&same(r.parameters.position,wanted));
+    if (wanted && !adapter.positionMatches(target, wanted,moved?{...moved,receipt:moved.receipt.receipt??moved.receipt}:undefined))graph = await moveTarget(wanted);
     const desired = request.inputs.map(i => ({ source: i.source.node_id, output: i.output, target: state.targetId, input: i.input }));
     // Deleting a pre-existing link first is irreversible here: refuse while it
     // remains if its new pair cannot share the canvas even at minimum zoom.
@@ -653,6 +674,20 @@ let capacity=request.target.kind==='new'?NODE_TYPES[request.target.type].tabular
       graph = await change('remove_link', { edge }, (before, after) => !after.links.some(e => edgeKey(e) === edgeKey(edge))
         && unchangedExcept(before, after, [], [edgeKey(edge)]));
     }
+    // Another node drawn over this input takes the released link (D74). Every attempt is proved to leave the graph
+    // unchanged; then move this target to a free place once and draw the link there.
+    let clearedInput=false;
+    const connectClear=async edge=>{
+      try{return await change('connect',{edge});}
+      catch(error){
+        if(clearedInput||error.graph_refusal!=='link_target_covered'||typeof adapter.choosePosition!=='function')throw error;
+        clearedInput=true;
+        const position=await adapter.choosePosition({...request,target:{...request.target,kind:'existing',ref:node(graph,state.targetId).ref}},graph,operation.deadline,signal);
+        if(!position)throw error;
+        target=node(graph,state.targetId);graph=await moveTarget(position);
+        return change('connect',{edge});
+      }
+    };
     for (const edge of desired) {
       if (graph.links.some(e => edgeKey(e) === edgeKey(edge))) continue;
       target = node(graph, state.targetId);
@@ -664,7 +699,7 @@ let capacity=request.target.kind==='new'?NODE_TYPES[request.target.type].tabular
             && unchangedExcept(before, after, [state.targetId]);
         });
       }
-      try { graph = await change('connect', { edge }); }
+      try { graph = await connectClear(edge); }
       catch (error) {
         // 2.4: the old link was removed first. Only a connect proved refused before any effect lets
         // this request reconnect that same link; an uncertain connect stays pending and never repeats.

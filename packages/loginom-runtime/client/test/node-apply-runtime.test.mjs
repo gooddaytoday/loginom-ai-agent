@@ -56,6 +56,20 @@ function fixture({execute=async()=>{throw Error('Unexpected public transport')},
  return {runtime,adapter,calls,events,graph,drivers,handler,handlers,failRecord:p=>{failRecord=p}};
 }
 
+// D74: Loginom orders a draft at its first Save unless a place was named. A named place that the layout refused, because it
+// covered another node or lay left of its source, is not the user's layout and must not keep the draft unordered.
+for(const kept of [true,false])test('D74 a named place holds the draft layout only when it was used: '+kept,async()=>{
+ const codes=[],f=fixture({pinnedActions:actions,execute:async code=>{codes.push(code);throw Error('captured');}});
+ f.adapter.choosePosition=async value=>kept?value.target.position:{x:504,y:120};
+ const result=await f.runtime.runNodeApply(request());
+ assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+ assert.deepEqual(f.graph.nodes[0].position,kept?{x:320,y:280}:{x:504,y:120});
+ await f.runtime.run('package.save_checkpoint',{path:'/user/data/packages/first.lgp',conflict_policy:'fail'},{operationId:'save'}).catch(()=>{});
+ const saves=codes.filter(code=>code.includes('"arrangement_positioned":'));
+ assert.ok(saves.length>0);
+ assert.ok(saves.every(code=>code.includes('"arrangement_positioned":'+kept)));
+});
+
 for(const variant of ['neighbour','new','during_gesture','changed_again'])test('step check after confirmed creation and manual caption change: '+variant,async()=>{
  const edited=variant==='new'?'new':'neighbour';
  let editedOnce=false;

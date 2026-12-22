@@ -562,6 +562,70 @@ for(const fault of ['none','moved','cleanup_missing','link_made','owner_seen'])t
   assert.equal(result.status,'SUCCEEDED',result.error);assert.equal(f.operation.targetPhase.refusals?.length??0,0);
  }else{assert.equal(result.status,'AMBIGUOUS');assert.ok(f.operation.targetPhase.pending);}
 });
+// D74 (the owner's «Факт по дням» step): a new node drawn over the input port of the next one. The held link found no
+// native target, was released over none and changed nothing, yet it stayed unresolved and closed the chat for writes.
+const offTarget=(effect,native_target=false)=>({action_key:'link.create',operation_id:effect.id,status:'AMBIGUOUS',phase:'applying',effect_possible:true,cleanup_complete:true,
+ output:{},error:{code:'CAPABILITY_ERROR',message:'Validated link target is no longer ready'},
+ trace:[{event:'port_drag_attempt'},{event:'link_target_not_ready',state:'ready',native_target},{event:'mouse_released'}]});
+function coveredInput(){
+ const f=fixture();f.graph.interaction_ready=true;f.graph.nodes[0].position={x:120,y:120};
+ f.graph.nodes.push({ref:ref('target'),type:'transform.group_data',label:'Fact',position:{x:304,y:120},inputs:[0],outputs:[0],locked:false});
+ f.graph.nodes.push({ref:ref('middle'),type:'transform.calculator',label:'Middle',position:{x:248,y:112},inputs:[0],outputs:[0],locked:false});
+ f.graph.links.push({source:'source',output:0,target:'target',input:0},{source:'source',output:0,target:'middle',input:0});
+ const r={document_id:'doc',workflow_ref:workflow,target:{kind:'existing',type:'transform.group_data',ref:ref('target')},inputs:[{source:ref('middle'),output:0,input:0,replace_existing:true}]};
+ return {f,r};
+}
+test('D74 a link to an input covered by another node moves the target to a free place and is drawn there',async()=>{
+ const {f,r}=coveredInput(),mutate=f.adapter.mutate,chosen=[];
+ f.adapter.choosePosition=async value=>{chosen.push(value.target.kind);return {x:424,y:248};};
+ f.adapter.mutate=async effect=>{if(effect.kind==='connect'&&f.graph.nodes[1].position.x===304){f.calls.push('covered');return offTarget(effect);}return mutate(effect);};
+ const result=await f.run(r);
+ assert.equal(result.status,'SUCCEEDED',result.error);
+ assert.deepEqual(f.calls,['remove_link','covered','covered','covered','move','connect']);
+ assert.deepEqual(chosen,['existing']);
+ assert.deepEqual(f.graph.nodes[1].position,{x:424,y:248});
+ assert.ok(f.graph.links.some(e=>e.source==='middle'&&e.target==='target'));
+ assert.equal(f.graph.links.length,2,'other links stay');
+});
+test('D74 a target that stays covered gets its previous link back and stays resolved',async()=>{
+ const {f,r}=coveredInput(),mutate=f.adapter.mutate;
+ f.adapter.choosePosition=async()=>({x:424,y:248});
+ f.adapter.mutate=async effect=>effect.kind==='connect'&&effect.parameters.edge.source==='middle'?offTarget(effect):mutate(effect);
+ const result=await f.run(r);
+ assert.equal(result.pending,null);assert.match(result.error,/the replaced link was restored/);
+ assert.ok(f.graph.links.some(e=>e.source==='source'&&e.target==='target'));
+});
+for(const fault of ['none','moved','cleanup_missing','link_made','other_port','old_receipt'])test('D74 an off-target release is settled only by an unchanged graph: '+fault,async()=>{
+ const {f,r}=coveredInput(),mutate=f.adapter.mutate;
+ f.adapter.mutate=async effect=>{
+  if(effect.kind!=='connect')return mutate(effect);
+  if(fault==='moved')f.graph.nodes[2].position={x:8,y:8};
+  if(fault==='link_made')f.graph.links.push(effect.parameters.edge);
+  const receipt=offTarget(effect,fault==='other_port');
+  if(fault==='cleanup_missing')receipt.cleanup_complete=false;
+  if(fault==='old_receipt')receipt.trace=[{event:'mouse_released'}];
+  return receipt;
+ };
+ const result=await f.run(r);
+ if(fault==='none')assert.equal(result.pending,null,'nothing is left to reconcile');
+ else if(fault!=='link_made'){assert.equal(result.status,'AMBIGUOUS');assert.notEqual(result.pending,null,'an unproved release stays pending');}
+});
+test('D74 a new node goes to the place the layout chose, also when the request named a covered one',async()=>{
+ const f=fixture();f.adapter.choosePosition=async value=>{assert.deepEqual(value.target.position,{x:160,y:160});return {x:304,y:248};};
+ const result=await f.run();
+ assert.equal(result.status,'SUCCEEDED',result.error);
+ assert.deepEqual(f.graph.nodes[1].position,{x:304,y:248});assert.ok(!f.calls.includes('move'),'and is not moved back');
+});
+test('D74 a chosen place outside the reachable canvas gives way to the measured free one',async()=>{
+ const f=fixture(),mutate=f.adapter.mutate;f.adapter.choosePosition=async()=>({x:5584,y:120});
+ f.adapter.mutate=async effect=>{
+  if(effect.kind!=='create'||effect.parameters.position.x!==5584)return mutate(effect);
+  f.calls.push('refused');return {status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,error:'Requested position is outside the reachable canvas',placement_refusal:{suggested_position:{x:960,y:376}}};
+ };
+ const result=await f.run();
+ assert.equal(result.status,'SUCCEEDED',result.error);
+ assert.deepEqual(f.calls.slice(0,2),['refused','create']);assert.deepEqual(f.graph.nodes[1].position,{x:960,y:376});
+});
 for(const changed of [false,true])test('D40 inspection settles a lost released link drag only on an unchanged graph: '+changed,async()=>{
  const {inspectNodeTarget}=await import('../lib/node-target.mjs');
  const f=fixture(),mutate=f.adapter.mutate;let receipt;

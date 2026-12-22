@@ -24,9 +24,10 @@ test('model schema inventory pins W1 variable inputs and excludes private cold w
  // beta-stabilize 1a adds optional top-level remove_inputs to apply and resume (+1437 full, +538 compact).
  // beta-stabilize D27 admits an empty text export qualifier for raw JSON lines (+6 full, 0 compact).
  // beta-stabilize D45 admits datetime variables and manual fields in the variables column union (+22 full, 0 compact).
+ // beta-stabilize D74 tells the model to leave the place of a new node to the program (+76 full, +38 compact).
  for(const [tools,bytes,hash] of [
-  [nodeApiTools,223211,'4e487189e301b9363435d3c9c4a4e1689741b91efc0096f16033e97f65a9ec87'],
-  [nodeApiTools.map(userNodeTool),15404,'8c46b93475b79c40806a2ccac55062c78cdd125365732f614175a6a3393e92da'],
+  [nodeApiTools,223287,'3205b0a2bf78f72eae05ea7c8fb9a28f4d1a54270ab88e5bcce39f6a487d37dc'],
+  [nodeApiTools.map(userNodeTool),15442,'3d3afa12ffdaf66c8d0eebb1424a926e289576177e6a909fec940541a7e75e2e'],
  ]){
   const json=JSON.stringify(tools.map(t=>t.inputSchema));
   assert.equal(Buffer.byteLength(json),bytes);
