@@ -21,7 +21,7 @@ export function writeIntent(input, workspace, { owner, uploadPath, knownOperatio
   const { name, arguments: args } = input;
   const prepare = name === 'dock_prepare';
   const copyForEdit = prepare && args?.copy_for_edit === true;
-  if (name === 'dock_node_stop' || name === 'dock_node_cancel' ||
+  if (name === 'dock_node_stop' || name === 'dock_node_cancel' || name === 'dock_artifact_delivery_cancel' ||
       name === 'dock_operation_recover' && args?.strategy === 'abandon_operation')
     return { effect: 'control', owner, operationId: args?.operation_id };
   if (isReadCall(input)) return { effect: 'read' };
@@ -47,7 +47,8 @@ export function writeIntent(input, workspace, { owner, uploadPath, knownOperatio
 }
 
 // An executed node read is a write without step facts, so its own settled receipt from dock_node_wait or a resolved
-// dock_operation_inspect settles it. A failed run with complete cleanup releases the chat; its effect stays uncertain.
+// dock_operation_inspect settles it; dock_artifact_delivery_status does the same for an asynchronous delivery. A failed run with complete
+// cleanup releases the chat; its effect stays uncertain.
 export function executedReadVerdict(reply, operationId) {
   let result = reply?.structuredContent;
   if (!result && reply?.content?.[0]?.type === 'text') {

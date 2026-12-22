@@ -1226,9 +1226,12 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               }
             }
             const readID = !write && !step && !result.recoveryPending &&
-              (input.name === "dock_node_wait" || input.name === "dock_operation_inspect") ? requestedOperationId : undefined
+              (input.name === "dock_node_wait" || input.name === "dock_operation_inspect" ||
+                input.name === "dock_artifact_delivery_status") ? requestedOperationId : undefined
             const read = readID ? writes.find(run.chat, undefined, readID) : undefined
-            const readVerdict = read?.operation === "dock_node_read" ? executedReadVerdict(result.result, readID) : undefined
+            // An upload over 16 MiB replies while it still runs; the retained status of the same job settles its write.
+            const settles = input.name === "dock_artifact_delivery_status" ? "dock_artifact_deliver" : "dock_node_read"
+            const readVerdict = read?.operation === settles ? executedReadVerdict(result.result, readID) : undefined
             if (read && readVerdict && read.status === "unknown" && read.receipt.fresh && read.generation === lease.generation &&
               "writeOwner" in result && result.writeOwner === read.receipt.owner && writes.reserveCheck(read)) {
               try { await writes.finish(read, readVerdict) }

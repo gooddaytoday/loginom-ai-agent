@@ -865,6 +865,118 @@ test.each(["verified", "refused", "ambiguous", "cleanup-unconfirmed", "repeat-de
   15000,
 )
 
+// D66: a file over 16 MiB starts asynchronously, so its delivery write settles from the retained status of the same job.
+test.each(["ready", "failed", "cancelled", "uncertain", "other-operation", "other-owner"])(
+  "an asynchronous delivery settles its own write from the delivery status: %s",
+  async (scenario) => {
+    const node = process.env.LOGINOM_AI_AGENT_TEST_NODE
+    if (!node) throw Error("Set LOGINOM_AI_AGENT_TEST_NODE to the pinned Node binary")
+    const directory = await mkdtemp(join(tmpdir(), "loginom-delivery-status-"))
+    const resources = join(directory, "resources")
+    const calls = join(directory, "calls.txt")
+    await mkdir(join(resources, "runtime/src"), { recursive: true })
+    await stageKnowledgeFixture(resources)
+    await mkdir(join(resources, "bin"))
+    await symlink(node, join(resources, "bin/node"))
+    await Bun.write(join(resources, "resource-manifest.json"), JSON.stringify({ endpoint: "http://example.test" }))
+    await Bun.write(join(resources, "runtime/src/managed-entry.mjs"), `
+      import { appendFileSync } from 'node:fs';
+      import { writeIntent, writeReplyVerdict } from ${JSON.stringify(new URL("../../loginom-runtime/client/lib/write-outcome.mjs", import.meta.url).href)};
+      import { compactNodeResult } from ${JSON.stringify(new URL("../../loginom-runtime/client/lib/user-results.mjs", import.meta.url).href)};
+      const scenario = ${JSON.stringify(scenario)};
+      const owner = '10000000-0000-4000-8000-000000000000';
+      const foreign = '20000000-0000-4000-8000-000000000000';
+      const workspace = {document_id:'doc',workflow_ref:{workflow_id:'wf'},package_ref:{path:'/user/report.lgp',persisted:true}};
+      const total = 17 * 1024 * 1024;
+      const error = {failed:'LOGINOM_UPLOAD_FAILED',cancelled:'LOGINOM_UPLOAD_CANCELLED',uncertain:'LOGINOM_UPLOAD_UNCERTAIN'}[scenario];
+      let polls = 0;
+      // The job snapshot of createArtifactDelivery for a large upload.
+      const job = (id, settled) => ({operation_id:id,state:settled ? 'settled' : 'running',phase:'upload',upload_operation_id:id+':upload',
+        status:!settled ? 'authorizing' : error ? scenario : 'ready',bytes:settled && !error ? total : 0,total_bytes:total,percent:0,
+        elapsed_ms:0,deadline_at:1,poll_after_ms:5000,error:settled && error ? {code:error,message:error} : null,
+        outcome:!settled ? null : error
+          ? {status:scenario === 'uncertain' ? 'AMBIGUOUS' : 'FAILED',code:error,cleanup_complete:scenario !== 'uncertain',
+              effect_possible:scenario === 'uncertain',upload_completion_verified:false}
+          : {status:'SUCCEEDED',upload_operation_id:id+':upload',destination:'/user/sales.xlsx',bytes:total,
+              upload_completion_verified:true,cleanup_complete:true}});
+      process.on('message', ({id,operation,input}) => {
+        const send = result => process.send({id,result});
+        if (operation === 'start') return send({protocol:1,generation:input.generation,chat:input.chat,ready:true});
+        if (operation === 'close') return process.send({id,result:{closed:true}}, () => process.disconnect());
+        if (operation === 'list') return send({prepared:true,tools:['dock_artifact_deliver','dock_artifact_delivery_status',
+          'dock_artifact_delivery_cancel','dock_node_apply'].map(name=>({name,inputSchema:{type:'object'}}))});
+        if (operation === 'write-outcome.prepare') return send(input.name === 'dock_prepare' ? {effect:'read'} :
+          writeIntent(input, workspace, {owner,knownOperation:()=>false}));
+        if (operation !== 'call') return;
+        if (input.name === 'dock_prepare') return send({result:{},recoveryPending:false,activeWork:false});
+        const {operation_id} = input.arguments;
+        appendFileSync(${JSON.stringify(calls)}, input.name + ' ' + operation_id + '\\n');
+        const settled = input.name === 'dock_artifact_delivery_status' && ++polls > 1;
+        const reply = input.name === 'dock_artifact_deliver' && operation_id === 'next'
+          ? {operation_id,state:'settled',outcome:{status:'SUCCEEDED',cleanup_complete:true}} : job(operation_id, settled);
+        const result = {content:[{type:'text',text:JSON.stringify(compactNodeResult(reply))}]};
+        send({result,recoveryPending:settled ? scenario === 'uncertain' : reply.state === 'running',activeWork:!settled,
+          ...(input.observeOnly ? {writeOwner:scenario === 'other-owner' ? foreign : owner} : {}),
+          ...(input.writeReceipt ? {writeVerdict:writeReplyVerdict(result,input.name,input.arguments)} : {})});
+      });
+    `)
+    const root = join(directory, "profile")
+    const codec = credentials("linux")
+    const store = connectionStore(join(root, "connection"), codec)
+    await store.stage({ generation: 1, revision: 1, url: "http://example.test", username: "user", apiKey: "fixture", password: "" })
+    await store.activate(1)
+    const host = await createLoginomHost({ root, resources, codec, environment: {}, desktopWriteOutcomes: true })
+    const requests = new EventEmitter()
+    const replies = new EventEmitter()
+    const port = loginomHostPort({
+      postMessage: (value) => replies.emit("message", { data: value }),
+      on: requests.on.bind(requests),
+      start() {},
+    }, host)
+    const client = transport({
+      postMessage: (value) => requests.emit("message", { data: value }),
+      on: replies.on.bind(replies),
+      start() {},
+    })
+    const chat = createHash("sha256").update("chat").digest("hex")
+    const call = (name: string, args: object) =>
+      client.request("call", { run: "one", name, args, userMessage: "msg_original" })
+    const deliver = (operation_id: string) =>
+      call("dock_artifact_deliver", { operation_id, artifact_id: "artifact", upload_grant_id: "grant", budget_ms: 180000 })
+    const status = (operation_id: string) => call("dock_artifact_delivery_status", { operation_id })
+    try {
+      await waitForKnowledge(host)
+      await client.request("acquire", { run: "one", session: "chat" })
+      await prepareRun(client, "one")
+      await deliver("delivery")
+      const original = host.writes!.pending(chat)[0]
+      expect(original).toMatchObject({ operation: "dock_artifact_deliver", status: "unknown", receipt: { operationID: "delivery" } })
+      // A running transfer keeps its write and still refuses the next one.
+      await status("delivery")
+      expect(host.writes!.pending(chat)).toHaveLength(1)
+      await expect(deliver("next")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
+      // Cancellation controls the same job, so its own unknown write must not refuse it.
+      if (scenario === "cancelled") {
+        await expect(call("dock_artifact_delivery_cancel", { operation_id: "other" })).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
+        await call("dock_artifact_delivery_cancel", { operation_id: "delivery" })
+        expect(host.writes!.pending(chat)).toHaveLength(1)
+      }
+      await status(scenario === "other-operation" ? "other" : "delivery")
+      const verdict = ({ ready: "applied", failed: "not_applied", cancelled: "not_applied" } as Record<string, string>)[scenario]
+      expect(host.writes!.find(chat, original.id)?.status).toBe((verdict ?? "unknown") as typeof original.status)
+      if (!verdict) await expect(deliver("next")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
+      else await expect(deliver("next")).resolves.not.toHaveProperty("isError")
+      expect((await readFile(calls, "utf8")).trim().split("\n").includes("dock_artifact_deliver next")).toBe(!!verdict)
+    } finally {
+      client.close()
+      await port.close()
+      await host.close()
+      await rm(directory, { recursive: true, force: true })
+    }
+  },
+  15000,
+)
+
 test.each(["verified", "missing-proof", "wrong-operation", "lost-reply", "still-active"])("Desktop browser recovery retains one write until verified: %s", async (ending) => {
   const node = process.env.LOGINOM_AI_AGENT_TEST_NODE
   if (!node) throw Error("Set LOGINOM_AI_AGENT_TEST_NODE to the pinned Node binary")
