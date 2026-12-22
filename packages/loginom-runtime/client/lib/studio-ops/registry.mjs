@@ -31,6 +31,7 @@ import {collaborationWorkspaceOp} from './collaboration-workspace.mjs';
 import {scenarioInsertAutolinkOp} from './scenario-insert-autolink.mjs';
 import {derivedComponentOp} from './derived-component.mjs';
 import {scenarioPreviewOp} from './scenario-preview.mjs';
+import {previewPanelOp} from './preview-panel.mjs';
 import {scenarioExecutionOp} from './scenario-execution.mjs';
 import {visualizerTableOp} from './visualizer-table.mjs';
 import {visualizerTableLayoutOp} from './visualizer-table-layout.mjs';
@@ -73,6 +74,7 @@ export const STUDIO_OPS = Object.freeze([
   scenarioInsertAutolinkOp,
   derivedComponentOp,
   scenarioPreviewOp,
+  previewPanelOp,
   scenarioExecutionOp,
   connectionManageOp,
   connectionUiOp,

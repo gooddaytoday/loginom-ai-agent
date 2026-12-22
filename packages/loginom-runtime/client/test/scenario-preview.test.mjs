@@ -16,7 +16,7 @@ const ref={prefix,tab_tid:tabTid,workflow_id:'workflow',navigation_path:[]};
 const args={operation_id:'preview',document_id:'document',workflow_id:'workflow',node_id:'node',port_kind:'table',port_index:1};
 
 function fixture({kind='table',values=[17],dataType=typeof values[0]==='string'?5:4,treeValues=[42],allowClose=true,startForm=false,
-  hoverTarget,cold=false,selectionOverlay=false,untaggedPort=false,portIndex=1,treeArray=false}={}) {
+  hoverTarget,cold=false,selectionOverlay=false,untaggedPort=false,portIndex=1,treeArray=false,directDock=false}={}) {
   const effects=[];
   const elements=[];
   const components=new Map();
@@ -38,7 +38,7 @@ function fixture({kind='table',values=[17],dataType=typeof values[0]==='string'?
       return operator==='^'?tid?.startsWith(key):operator==='$'?tid?.endsWith(key):tid===key;
     });
   };
-  let stage='graph',hit;
+  let stage='graph',hit,docked=false;
   const preview=()=>['preview','form','pinned'].includes(stage);
   const tab=element(tabTid),root=element(diagramTid),body=element(nodeTid,root);
   const suffix={table:'Data',variables:'Var',tree:'DataTree'}[kind];
@@ -50,10 +50,15 @@ function fixture({kind='table',values=[17],dataType=typeof values[0]==='string'?
   element('mn;mniShowDataPreview',menu,()=>stage==='menu',()=>{
     manager.FPreviewForm=form;
     stage=startForm?'form':'preview';
+    if(directDock){docked=true;view.parent=panel;}
     effects.push('preview');
   });
-  const window=element(windowTid,null,()=>preview()&&stage!=='pinned');
-  element(windowTid+';p.h;close',window,()=>preview()&&stage!=='pinned',()=>{if(allowClose)stage='graph';effects.push('close');});
+  const panel=element(prefix+';ModelForm;pnlDown',null,()=>preview()&&docked);
+  components.set(panel.id,{el:{dom:panel},get collapsed(){return docked&&preview()?false:'bottom';}});
+  const window=element(windowTid,null,()=>preview()&&(directDock||!docked));
+  components.set(window.id,{el:{dom:window},get hidden(){return !preview()||docked;}});
+  if(directDock)window.classList.contains=c=>c==='x-hidden-offsets';
+  element(windowTid+';p.h;close',window,()=>preview()&&!docked,()=>{if(allowClose)stage='graph';effects.push('close');});
 
   const node={FGuid:'node',data:{Status:4},FRunning:false,FStatus:0,FIconCls:'bg-vendor-icon-filter',FCell:{el:body}};
   const output=(el,index)=>({FGuid:'port'+index,FType:1,FSubType:{table:1,variables:3,tree:5}[kind],FPortIndex:index,parent:node,
@@ -71,7 +76,11 @@ function fixture({kind='table',values=[17],dataType=typeof values[0]==='string'?
   const firstCell=element(dataset.id+';normalHeaderCt;Id_0',grid,()=>stage==='preview'&&values.length>0);
   element(dataset.id+';btnForm',dataset,()=>stage==='preview'&&kind==='table',()=>{stage='form';effects.push('form');});
   const formGrid=element(dataset.id+';grdDataForm',dataset,()=>stage==='form');
-  element(view.id+';btnDown',view,preview,()=>{stage='pinned';effects.push('pin');});
+  element(view.id+';btnDown',view,preview,()=>{stage='pinned';docked=true;view.parent=panel;effects.push('pin');});
+  element(view.id+';p.h;btnClose',view,()=>preview()&&docked,()=>{
+    if(allowClose)stage='graph';
+    effects.push('close panel');
+  });
   const schema=[{isModel:true,data:{Name:'Id',DisplayName:'ID',DataType:dataType}}];
   const source={AsVariant:async row=>values[row]};
   const data={FView:{el:{dom:dataset}},FModelNode:node.data,FColumnInfosStore:{isLoading:()=>false,getCount:()=>1,getData:()=>({items:schema})},
@@ -546,6 +555,17 @@ test('explicit pin leaves the same preview docked and never dispatches close',as
   assert.equal(next.error.code,'SCENARIO_PREVIEW_UNAVAILABLE');
   assert.match(next.error.message,/\[ready\/preview_already_open\]$/);
   assert.deepEqual(f.effects,['hover','contextmenu','preview','pin']);
+});
+
+test('reads a preview mounted directly in the bottom panel and honors pin',async t=>{
+  for(const pin of [false,true])await t.test('pin='+pin,async()=>{
+    const f=fixture({directDock:true});
+    const result=await run(f,{...args,pin});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+    assert.equal(result.output.pinned,pin);
+    assert.equal(result.output.ports[0].sample[0][0].value,'17');
+    assert.deepEqual(f.effects,['hover','contextmenu','preview',...(pin?[]:['close panel'])]);
+  });
 });
 
 test('CLI cleanup closes a writable package without Save after a pinned or temporary preview',async t=>{

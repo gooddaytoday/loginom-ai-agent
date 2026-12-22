@@ -225,7 +225,12 @@ async function inspectPreview({task,mode,readers,binding,wireBudget},need) {
   const manager=model.FPreviewManager,form=manager?.FPreviewForm;
   const nativeWindow=manager?.FPreviewWindow?.FView?.el?.dom;
   const windows=exact(prefix+';ModelForm;PreviewWindow'),window=one(windows);
-  const previewClosed=!windows.length&&!visible(nativeWindow)&&!manager?.FPreviewVisible;
+  const windowVisible=el=>visible(el)&&Ext.getCmp(el.id)?.hidden!==true&&!el.classList.contains('x-hidden-offsets');
+  const panel=one(exact(prefix+';ModelForm;pnlDown'));
+  const formRoot=form?.FView?.el?.dom;
+  const docked=()=>visible(panel)&&!Ext.getCmp(panel.id)?.collapsed&&!panel.classList.contains('x-collapsed')
+    &&visible(formRoot)&&panel.contains(formRoot);
+  const previewClosed=!windows.some(windowVisible)&&!windowVisible(nativeWindow)&&!docked();
   const menus=exact('mn'),menu=one(menus);
   const dialogs=find('.x-window,.bg-dialog,.x-message-box,[role="dialog"],.bg-mask-message,.x-mask-msg');
   need(!dialogs.some(el=>el!==window&&!window?.contains(el)),'dialog_open');
@@ -295,7 +300,8 @@ async function inspectPreview({task,mode,readers,binding,wireBudget},need) {
   if(!portGuid)Object.assign(binding,{graph,node,nodeCell,nodeData:node.data,port,portCell,portData:port.data,guid:port.FGuid});
   const ownsPreview=()=>model.FPreviewManager===manager&&manager?.FPreviewForm===form
     &&form?.FCurrentPreviewNode===node&&form.FCurrentPreviewPort===port;
-  const ownsWindow=()=>visible(window)&&window===nativeWindow&&ownsPreview();
+  const ownsWindow=()=>windowVisible(window)&&window===nativeWindow&&window.contains(formRoot);
+  const ownsSurface=()=>manager?.FPreviewVisible&&ownsPreview()&&(ownsWindow()||docked());
   const point=(element,hitReason,acceptHit=hit=>element.contains(hit),bounds)=>{
     need(visible(element)&&!element.matches(':disabled,[aria-disabled="true"],.x-btn-disabled,.x-menu-item-disabled'),'target_unavailable');
     const {x,y,width,height}=bounds??element.getBoundingClientRect(),px=x+width/2,py=y+height/2;
@@ -305,7 +311,7 @@ async function inspectPreview({task,mode,readers,binding,wireBudget},need) {
 
   if(mode==='ready'||mode==='port'||mode==='confirm'){
     const confirming=mode==='confirm';
-    if(confirming)need(ownsWindow(),'preview_owner_mismatch');
+    if(confirming)need(ownsSurface(),'preview_owner_mismatch');
     else{
       need(previewClosed,'preview_already_open');
       need(!menus.length,'menu_already_open');
@@ -321,7 +327,7 @@ async function inspectPreview({task,mode,readers,binding,wireBudget},need) {
       need(node.FCell===nodeCell&&port.FCell===portCell&&ownedOutput(port),'port_identity_mismatch');
     }
     if(confirming){
-      need(ownsWindow(),'preview_owner_mismatch');
+      need(ownsSurface(),'preview_owner_mismatch');
       return true;
     }
     const drawn=drawing(portCell);
@@ -349,18 +355,19 @@ async function inspectPreview({task,mode,readers,binding,wireBudget},need) {
     return true;
   }
   if(mode==='close'){
-    if(!windows.length&&!visible(nativeWindow))return null;
-    need(ownsWindow(),'preview_owner_mismatch');
-    const close=inside(window,'p.h;close');
+    if(previewClosed)return true;
+    need(ownsSurface(),'preview_owner_mismatch');
+    const close=docked()?inside(formRoot,'PreviewForm;p.h;btnClose'):inside(window,'p.h;close');
     need(close,'close_control_missing');
     close.click();
     return true;
   }
   if(!manager?.FPreviewVisible||!ownsPreview())return {pending:'preview_owner_mismatch'};
-  if(mode==='pinned')return !windows.length&&!visible(nativeWindow)&&visible(form.FView?.el?.dom)?true:{pending:'preview_not_docked'};
-  if(!ownsWindow())return {pending:'preview_window_missing'};
+  if(mode==='pinned')return docked()?true:{pending:'preview_not_docked'};
+  if(!ownsSurface())return {pending:'preview_surface_missing'};
   need(!node.FRunning,'node_running');
   if(mode==='pin'){
+    if(docked())return true;
     const button=inside(window,'btnDown');
     need(button&&!button.matches(':disabled,[aria-disabled="true"],.x-btn-disabled'),'pin_control_unavailable');
     button.click();
@@ -370,34 +377,34 @@ async function inspectPreview({task,mode,readers,binding,wireBudget},need) {
     const cmp=element&&Ext.getCmp(element.id);
     return cmp?.el?.dom===element?cmp:null;
   };
-  const dataGrid=inside(window,{table:'grdDataTable',variables:'grdValuePreview',tree:'trpTreePreview'}[port_kind]);
+  const dataGrid=inside(formRoot,{table:'grdDataTable',variables:'grdValuePreview',tree:'trpTreePreview'}[port_kind]);
   const decode=(0,eval)('('+readers.decode+')');
   const base={port:port_index,port_guid:port.FGuid,port_kind};
 
   if(port_kind==='table'){
-    const dataset=inside(window,'DataSetForm');
+    const dataset=inside(formRoot,'DataSetForm');
     const data=native(dataset)?.Controller,source=data?.FDataSource,table=data?.FDataTable;
     const rowCount=table?.FTotalRowCount;
     if(!data)return {pending:'dataset_form_missing'};
     if(!source||source!==table?.FDataSource||!Number.isSafeInteger(rowCount)||rowCount<0)return {pending:'dataset_not_ready'};
     need(data.FModelNode===node.data&&Object.values(form.FFormCache).includes(data),'dataset_form_mismatch');
-    const recordForm=inside(window,'grdDataForm');
+    const recordForm=inside(formRoot,'grdDataForm');
     if(mode==='first_row'||mode==='table_view'){
       if(mode==='first_row'&&!rowCount)return false;
       if(recordForm){
-        if(!window.contains(document.activeElement))native(recordForm)?.focus?.();
-        need(window.contains(document.activeElement),'record_form_focus');
+        if(!formRoot.contains(document.activeElement))native(recordForm)?.focus?.();
+        need(formRoot.contains(document.activeElement),'record_form_focus');
         return 'form';
       }
       if(!dataGrid)return null;
       if(mode==='table_view')return 'grid';
-      if(!inside(window,'btnForm'))return null;
+      if(!inside(formRoot,'btnForm'))return null;
       const first=find('[data-tid^='+JSON.stringify(dataset.getAttribute('data-tid')+';normalHeaderCt;')+']')
         .find(el=>dataGrid.contains(el)&&el.getAttribute('data-tid').endsWith('_0'));
       return first?point(first,'first_row_hit_test'):null;
     }
     if(mode==='show_form'){
-      const button=inside(window,'btnForm');
+      const button=inside(formRoot,'btnForm');
       need(button&&!button.matches(':disabled,[aria-disabled="true"],.x-btn-disabled'),'record_form_control_unavailable');
       button.click();
       return true;
@@ -416,7 +423,7 @@ async function inspectPreview({task,mode,readers,binding,wireBudget},need) {
     need(new Set(schema.map(c=>c.name.toLowerCase())).size===schema.length,'column_name_ambiguous');
     const awaitTask=async value=>typeof value?.continueWith==='function'
       ?new Promise((resolve,reject)=>value.continueWith(t=>{try{resolve(t.getAwaitedResult());}catch(e){reject(e);}})):await value;
-    const stable=()=>need(ownsWindow()&&!node.FRunning&&data.FDataSource===source
+    const stable=()=>need(ownsSurface()&&!node.FRunning&&data.FDataSource===source
       &&data.FDataTable===table&&table.FTotalRowCount===rowCount&&store.getData().items===records&&Date.now()<task.deadline-4000,'dataset_changed');
     const sample=[],limit=view==='first_row'?1:Math.min(task.sampleRows,Math.floor(1000/schema.length));
     const encoder=new TextEncoder();
@@ -446,7 +453,7 @@ async function inspectPreview({task,mode,readers,binding,wireBudget},need) {
   }
   if(!dataGrid)return {pending:'preview_grid_missing'};
   if(port_kind==='variables'){
-    const store=native(dataGrid)?.getStore?.(),variables=native(inside(window,'VariablesForm'))?.Controller;
+    const store=native(dataGrid)?.getStore?.(),variables=native(inside(formRoot,'VariablesForm'))?.Controller;
     if(!variables)return {pending:'variables_form_missing'};
     if(!store||store.isLoading()||store.complete!==true||!(store.loadCount>=1))return {pending:'variables_store_loading'};
     need(variables.FModelNode===node.data&&store===variables.FVariablesStore&&Object.values(form.FFormCache).includes(variables),'variables_form_mismatch');
@@ -455,7 +462,7 @@ async function inspectPreview({task,mode,readers,binding,wireBudget},need) {
     if(store.getData().items.some(record=>record.data.DataType===6)){
       const metadata=read(store,'preview',decode,false,{metadataOnly:true});
       const records=store.getData().items.slice();
-      const stable=()=>need(ownsPreview()&&visible(window)&&!node.FRunning&&visible(dataGrid)&&!store.isLoading()
+      const stable=()=>need(ownsSurface()&&!node.FRunning&&visible(dataGrid)&&!store.isLoading()
         &&store.getData().items.length===records.length&&records.every((r,i)=>r===store.getData().items[i])
         &&JSON.stringify(read(store,'preview',decode,false,{metadataOnly:true}))===JSON.stringify(metadata),'variables_changed');
       const readCells=(0,eval)('('+readers.variableCells+')');
@@ -473,7 +480,7 @@ async function inspectPreview({task,mode,readers,binding,wireBudget},need) {
   const proxies=[];
   let nativeReader;
   const track=proxy=>{need(proxy,'tree_proxy_missing');proxies.push(proxy);return proxy;};
-  const live=()=>need(ownsPreview()&&visible(window)&&visible(dataGrid)&&!node.FRunning&&Date.now()<task.deadline-4000,'tree_preview_changed');
+  const live=()=>need(ownsSurface()&&visible(dataGrid)&&!node.FRunning&&Date.now()<task.deadline-4000,'tree_preview_changed');
   const call=async fn=>{live();const value=await fn();live();return value;};
   try{
     const output=await call(async()=>track(await port.data.get_Output()));
