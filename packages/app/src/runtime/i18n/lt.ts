@@ -686,7 +686,7 @@ export const dict = {
   "settings.about.firstIllustrated": "Pirmą kartą iliustruotas Londone, Anglijoje",
   "settings.about.website": "loginom.ru",
   "settings.about.trademark": "OpenCode yra registruotasis Anomaly Innovations, Inc. prekės ženklas.",
-  "settings.about.typeset": "Rinkinys „Inter“ ir „IBM Plex Mono“.",
+  "settings.about.typeset": "Rinkinys „Source Sans“ ir „IBM Plex Mono“.",
   "settings.about.tagline": "AI negali sukurti puikios programinės įrangos be jūsų",
   "settings.about.copyright": "© Anomaly Innovations, Inc.",
   "project.settings.title": "Redaguoti projektą",

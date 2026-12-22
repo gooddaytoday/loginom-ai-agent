@@ -673,7 +673,7 @@ export const dict = {
   "settings.about.firstIllustrated": "Бори аввал дар Лондон, Англия мусаввар шудааст",
   "settings.about.website": "loginom.ru",
   "settings.about.trademark": "OpenCode тамғаи тиҷории бақайдгирифтаи Anomaly Innovations, Inc. мебошад.",
-  "settings.about.typeset": "Бо Inter ва IBM Plex Mono ҳуруфчинӣ шудааст",
+  "settings.about.typeset": "Бо Source Sans ва IBM Plex Mono ҳуруфчинӣ шудааст",
   "settings.about.tagline": "AI бе шумо нармафзори олӣ сохта наметавонад",
   "settings.about.copyright": "© Anomaly Innovations, Inc.",
   "project.settings.title": "Таҳрири лоиҳа",

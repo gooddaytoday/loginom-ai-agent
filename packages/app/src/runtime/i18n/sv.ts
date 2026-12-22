@@ -146,7 +146,7 @@ export const dict = {
   "settings.about.firstIllustrated": "Först illustrerad i London, England",
   "settings.about.website": "loginom.ru",
   "settings.about.trademark": "OpenCode är ett registrerat varumärke som tillhör Anomaly Innovations, Inc.",
-  "settings.about.typeset": "Satt med Inter och IBM Plex Mono",
+  "settings.about.typeset": "Satt med Source Sans och IBM Plex Mono",
   "settings.about.tagline": "AI kan inte bygga fantastisk programvara utan dig",
   "settings.about.copyright": "© Anomaly Innovations, Inc.",
   "project.settings.title": "Redigera projekt",

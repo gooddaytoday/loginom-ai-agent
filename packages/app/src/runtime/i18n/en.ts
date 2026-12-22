@@ -1023,7 +1023,7 @@ export const dict = {
   "settings.about.website": "loginom.ru",
   "settings.about.description": "Loginom AI Agent — desktop assistant for Loginom workflows",
   "settings.about.trademark": "OpenCode is a registered trademark of Anomaly Innovations, Inc.",
-  "settings.about.typeset": "Typeset in Inter and IBM Plex Mono",
+  "settings.about.typeset": "Typeset in Source Sans and IBM Plex Mono",
   "settings.about.notices.title": "Third-party notices",
   "settings.about.notices.description": "Loginom AI Agent includes the following open source software.",
   "settings.about.notices.license": "License text",

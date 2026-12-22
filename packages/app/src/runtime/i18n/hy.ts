@@ -670,7 +670,7 @@ export const dict = {
   "settings.about.firstIllustrated": "Առաջին անգամ նկարազարդվել է Լոնդոնում, Անգլիա",
   "settings.about.website": "loginom.ru",
   "settings.about.trademark": "OpenCode-ը Anomaly Innovations, Inc.-ի գրանցված ապրանքային նշանն է։",
-  "settings.about.typeset": "Շարված է Inter և IBM Plex Mono տառատեսակներով",
+  "settings.about.typeset": "Շարված է Source Sans և IBM Plex Mono տառատեսակներով",
   "settings.about.tagline": "AI-ը չի կարող հիանալի ծրագրակազմ ստեղծել առանց ձեզ",
   "settings.about.copyright": "© Anomaly Innovations, Inc.",
   "project.settings.title": "Խմբագրել նախագիծը",

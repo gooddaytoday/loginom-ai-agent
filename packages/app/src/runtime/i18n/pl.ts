@@ -693,7 +693,7 @@ export const dict = {
   "settings.about.firstIllustrated": "Pierwsza ilustracja w Londynie, w Anglii",
   "settings.about.website": "loginom.ru",
   "settings.about.trademark": "OpenCode jest zastrzeżonym znakiem towarowym firmy Anomaly Innovations, Inc.",
-  "settings.about.typeset": "Zestaw w Inter i IBM Plex Mono",
+  "settings.about.typeset": "Zestaw w Source Sans i IBM Plex Mono",
   "settings.about.tagline": "AI nie może zbudować świetnego oprogramowania bez Ciebie",
   "settings.about.copyright": "© Anomaly Innovations, Inc.",
   "project.settings.title": "Edytuj projekt",

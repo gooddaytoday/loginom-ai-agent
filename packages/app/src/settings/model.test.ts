@@ -218,16 +218,16 @@ test.each(["local", "dev", "beta", "prod", undefined] as const)("Recent availabi
   expect(recentSessionsAvailable("web", channel)).toBe(false)
 })
 
-test("font defaults are Inter and IBM Plex Mono", () => {
-  expect(sansDefault).toBe("Inter")
+test("font defaults are Source Sans Pro and IBM Plex Mono", () => {
+  expect(sansDefault).toBe("Source Sans Pro")
   expect(monoDefault).toBe("IBM Plex Mono")
 })
 
 test.each([
-  { name: "sans", family: sansFontFamily, font: undefined, prefix: '"Inter", ' },
-  { name: "sans", family: sansFontFamily, font: "", prefix: '"Inter", ' },
-  { name: "sans", family: sansFontFamily, font: "   ", prefix: '"Inter", ' },
-  { name: "sans", family: sansFontFamily, font: "Custom Sans", prefix: '"Custom Sans", "Inter", ' },
+  { name: "sans", family: sansFontFamily, font: undefined, prefix: '"Source Sans Pro", "Inter", ' },
+  { name: "sans", family: sansFontFamily, font: "", prefix: '"Source Sans Pro", "Inter", ' },
+  { name: "sans", family: sansFontFamily, font: "   ", prefix: '"Source Sans Pro", "Inter", ' },
+  { name: "sans", family: sansFontFamily, font: "Custom Sans", prefix: '"Custom Sans", "Source Sans Pro", "Inter", ' },
   { name: "mono", family: monoFontFamily, font: undefined, prefix: '"IBM Plex Mono", ' },
   { name: "mono", family: monoFontFamily, font: "", prefix: '"IBM Plex Mono", ' },
   { name: "mono", family: monoFontFamily, font: "   ", prefix: '"IBM Plex Mono", ' },

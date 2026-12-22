@@ -670,7 +670,7 @@ export const dict = {
   "settings.about.firstIllustrated": "ຮູບ​ພາບ​ຄັ້ງ​ທໍາ​ອິດ​ໃນ​ລອນ​ດອນ​, ປະ​ເທດ​ອັງ​ກິດ​",
   "settings.about.website": "loginom.ru",
   "settings.about.trademark": "OpenCode ເປັນເຄື່ອງໝາຍການຄ້າທີ່ຈົດທະບຽນຂອງ Anomaly Innovations, Inc.",
-  "settings.about.typeset": "Typeset ໃນ Inter ແລະ IBM Plex Mono",
+  "settings.about.typeset": "Typeset ໃນ Source Sans ແລະ IBM Plex Mono",
   "settings.about.tagline": "AI ບໍ່ສາມາດສ້າງຊອບແວທີ່ດີໄດ້, ຖ້າບໍ່ມີທ່ານ",
   "settings.about.copyright": "© Anomaly Innovations, Inc.",
   "project.settings.title": "ແກ້ໄຂໂຄງການ",

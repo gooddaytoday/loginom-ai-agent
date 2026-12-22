@@ -676,7 +676,7 @@ export const dict = {
   "settings.about.firstIllustrated": "Pirmo reizi ilustrēts Londonā, Anglijā",
   "settings.about.website": "loginom.ru",
   "settings.about.trademark": "OpenCode ir Anomaly Innovations, Inc. reģistrēta preču zīme.",
-  "settings.about.typeset": "Salikums Inter un IBM Plex Mono",
+  "settings.about.typeset": "Salikums Source Sans un IBM Plex Mono",
   "settings.about.tagline": "AI nevar izveidot lielisku programmatūru bez jums",
   "settings.about.copyright": "© Anomaly Innovations, Inc.",
   "project.settings.title": "Rediģēt projektu",

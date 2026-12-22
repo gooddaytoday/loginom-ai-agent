@@ -668,7 +668,7 @@ export const dict = {
   "settings.about.firstIllustrated": "Ilkinji gezek London, Angliýada suratlandyryldy",
   "settings.about.website": "loginom.ru",
   "settings.about.trademark": "OpenCode Anomaly Innovations, Inc. kompaniýasynyň bellige alnan söwda nyşanydyr.",
-  "settings.about.typeset": "Inter we IBM Plex Mono bilen düzüldi",
+  "settings.about.typeset": "Source Sans we IBM Plex Mono bilen düzüldi",
   "settings.about.tagline": "AI sizsiz ajaýyp programma üpjünçiligini döredip bilmez",
   "settings.about.copyright": "© Anomaly Innovations, Inc.",
   "project.settings.title": "Taslamany redaktirle",

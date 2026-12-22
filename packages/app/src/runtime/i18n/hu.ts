@@ -679,7 +679,7 @@ export const dict = {
   "settings.about.firstIllustrated": "Először Londonban, Angliában illusztrálták",
   "settings.about.website": "loginom.ru",
   "settings.about.trademark": "A OpenCode a Anomaly Innovations, Inc. bejegyzett védjegye.",
-  "settings.about.typeset": "Betűkészlet Inter és IBM Plex Mono nyelven",
+  "settings.about.typeset": "Betűkészlet Source Sans és IBM Plex Mono nyelven",
   "settings.about.tagline": "Az AI nem tud nagyszerű szoftvert készíteni nélküled",
   "settings.about.copyright": "© Anomaly Innovations, Inc.",
   "project.settings.title": "Projekt szerkesztése",

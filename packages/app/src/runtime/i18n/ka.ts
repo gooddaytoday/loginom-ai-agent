@@ -669,7 +669,7 @@ export const dict = {
   "settings.about.firstIllustrated": "პირველად ილუსტრირდა ლონდონში, ინგლისი",
   "settings.about.website": "loginom.ru",
   "settings.about.trademark": "OpenCode არის Anomaly Innovations, Inc.-ის რეგისტრირებული სავაჭრო ნიშანი.",
-  "settings.about.typeset": "აწყობილია Inter და IBM Plex Mono შრიფტებით",
+  "settings.about.typeset": "აწყობილია Source Sans და IBM Plex Mono შრიფტებით",
   "settings.about.tagline": "AI ვერ შექმნის შესანიშნავ პროგრამულ უზრუნველყოფას თქვენ გარეშე",
   "settings.about.copyright": "© Anomaly Innovations, Inc.",
   "project.settings.title": "პროექტის რედაქტირება",

@@ -681,7 +681,7 @@ export const dict = {
   "settings.about.firstIllustrated": "အင်္ဂလန်နိုင်ငံ လန်ဒန်မြို့မှာ ပထမဆုံး သရုပ်ဖော်ခဲ့ပါတယ်။",
   "settings.about.website": "loginom.ru",
   "settings.about.trademark": "OpenCode သည် Anomaly Innovations, Inc ၏ မှတ်ပုံတင်ထားသော ကုန်အမှတ်တံဆိပ်တစ်ခုဖြစ်သည်။",
-  "settings.about.typeset": "Inter နှင့် IBM Plex Mono တွင် အမျိုးအစားအစုံ",
+  "settings.about.typeset": "Source Sans နှင့် IBM Plex Mono တွင် အမျိုးအစားအစုံ",
   "settings.about.tagline": "AI သည် သင်မပါဘဲ ကောင်းမွန်သော ဆော့ဖ်ဝဲလ်ကို မတည်ဆောက်နိုင်ပါ။",
   "settings.about.copyright": "© Anomaly Innovations, Inc.",
   "project.settings.title": "ပရောဂျက်ကို တည်းဖြတ်ပါ။",

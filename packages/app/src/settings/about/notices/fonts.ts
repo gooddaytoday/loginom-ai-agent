@@ -50,6 +50,13 @@ export const fonts = {
       copyright: ["Copyright 2011 The Roboto Project Authors (https://github.com/googlefonts/roboto-classic)"],
     },
     {
+      name: "Source Sans Pro",
+      url: "https://github.com/adobe-fonts/source-sans",
+      copyright: [
+        "Copyright 2010-2020 Adobe (http://www.adobe.com/), with Reserved Font Name 'Source'. All Rights Reserved. Source is a trademark of Adobe in the United States and/or other countries.",
+      ],
+    },
+    {
       name: "Source Sans 3",
       url: "https://github.com/adobe-fonts/source-sans",
       copyright: [

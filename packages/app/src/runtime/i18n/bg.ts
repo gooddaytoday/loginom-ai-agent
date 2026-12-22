@@ -675,7 +675,7 @@ export const dict = {
   "settings.about.firstIllustrated": "Първо илюстрирано в Лондон, Англия",
   "settings.about.website": "loginom.ru",
   "settings.about.trademark": "OpenCode е регистрирана търговска марка на Anomaly Innovations, Inc.",
-  "settings.about.typeset": "Набор в Inter и IBM Plex Mono",
+  "settings.about.typeset": "Набор в Source Sans и IBM Plex Mono",
   "settings.about.tagline": "AI не може да създаде страхотен софтуер без вас",
   "settings.about.copyright": "© Anomaly Innovations, Inc.",
   "project.settings.title": "Редактиране на проект",

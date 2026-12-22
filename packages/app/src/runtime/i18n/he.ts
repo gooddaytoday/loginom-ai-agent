@@ -683,7 +683,7 @@ export const dict = {
   "settings.about.firstIllustrated": "אויר לראשונה ב-\u2068London, England\u2069",
   "settings.about.website": "\u2068loginom.ru\u2069",
   "settings.about.trademark": "\u2068OpenCode\u2069 הוא סימן מסחרי רשום של \u2068Anomaly Innovations, Inc.\u2069",
-  "settings.about.typeset": "סודר בגופנים \u2068Inter\u2069 ו-\u2068IBM Plex Mono\u2069",
+  "settings.about.typeset": "סודר בגופנים \u2068Source Sans\u2069 ו-\u2068IBM Plex Mono\u2069",
   "settings.about.tagline": "בינה מלאכותית לא יכולה לבנות תוכנה מעולה בלעדיך",
   "settings.about.copyright": "© \u2068Anomaly Innovations, Inc.\u2069",
   "project.settings.title": "ערוך פרויקט",

@@ -672,7 +672,7 @@ export const dict = {
   "settings.about.firstIllustrated": "Fyrst myndskreytt í London á Englandi",
   "settings.about.website": "loginom.ru",
   "settings.about.trademark": "OpenCode er skráð vörumerki Anomaly Innovations, Inc.",
-  "settings.about.typeset": "Tegund í Inter og IBM Plex Mono",
+  "settings.about.typeset": "Tegund í Source Sans og IBM Plex Mono",
   "settings.about.tagline": "AI getur ekki smíðað frábæran hugbúnað án þín",
   "settings.about.copyright": "© Anomaly Innovations, Inc.",
   "project.settings.title": "Breyta verkefni",

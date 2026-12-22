@@ -682,7 +682,7 @@ export const dict = {
   "settings.about.firstIllustrated": "پہلی بار لندن، انگلینڈ میں مصور کیا گیا",
   "settings.about.website": "loginom.ru",
   "settings.about.trademark": "OpenCode، Anomaly Innovations, Inc. کا رجسٹرڈ ٹریڈ مارک ہے۔",
-  "settings.about.typeset": "Inter اور IBM Plex Mono میں ٹائپ سیٹ",
+  "settings.about.typeset": "Source Sans اور IBM Plex Mono میں ٹائپ سیٹ",
   "settings.about.tagline": "آپ کے بغیر AI بہترین سافٹ ویئر نہیں بنا سکتا",
   "settings.about.copyright": "© Anomaly Innovations, Inc.",
   "project.settings.title": "پروجیکٹ میں ترمیم کریں",

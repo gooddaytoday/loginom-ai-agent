@@ -657,7 +657,7 @@ export const dict = {
   "settings.about.firstIllustrated": "መጀመሪያ ምስል የተሰራለት በለንደን፣ እንግሊዝ",
   "settings.about.website": "loginom.ru",
   "settings.about.trademark": "OpenCode የAnomaly Innovations, Inc. የተመዘገበ የንግድ ምልክት ነው።",
-  "settings.about.typeset": "በInter እና IBM Plex Mono ተሰድሯል",
+  "settings.about.typeset": "በSource Sans እና IBM Plex Mono ተሰድሯል",
   "settings.about.tagline": "ያለ እርስዎ AI ምርጥ ሶፍትዌር መገንባት አይችልም",
   "settings.about.copyright": "© Anomaly Innovations, Inc.",
   "project.settings.title": "ፕሮጀክት አርትዕ",

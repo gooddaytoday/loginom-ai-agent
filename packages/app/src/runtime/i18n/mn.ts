@@ -674,7 +674,7 @@ export const dict = {
   "settings.about.firstIllustrated": "Анх Английн Лондон хотод зурагласан",
   "settings.about.website": "loginom.ru",
   "settings.about.trademark": "OpenCode нь Anomaly Innovations, Inc.-ийн бүртгэлтэй барааны тэмдэг юм.",
-  "settings.about.typeset": "Inter болон IBM Plex Mono үсгийн хэвээр өрсөн",
+  "settings.about.typeset": "Source Sans болон IBM Plex Mono үсгийн хэвээр өрсөн",
   "settings.about.tagline": "Тангүйгээр AI гайхалтай програм хангамж бүтээж чадахгүй",
   "settings.about.copyright": "© Anomaly Innovations, Inc.",
   "project.settings.title": "Төслийг засах",

@@ -142,7 +142,7 @@ export const dict = {
   "settings.about.firstIllustrated": "Kuvitettu ensimmäisen kerran Lontoossa, Englannissa",
   "settings.about.website": "loginom.ru",
   "settings.about.trademark": "OpenCode on Anomaly Innovations, Inc:n rekisteröity tavaramerkki.",
-  "settings.about.typeset": "Kirjasinlajit Inter ja IBM Plex Mono",
+  "settings.about.typeset": "Kirjasinlajit Source Sans ja IBM Plex Mono",
   "settings.about.tagline": "Tekoäly ei voi rakentaa erinomaista ohjelmistoa ilman sinua",
   "settings.about.copyright": "© Anomaly Innovations, Inc.",
   "project.settings.title": "Muokkaa projektia",

@@ -676,7 +676,7 @@ export const dict = {
   "settings.about.firstIllustrated": "İlk dəfə London, İngiltərədə illüstrasiya olunub",
   "settings.about.website": "loginom.ru",
   "settings.about.trademark": "OpenCode, Anomaly Innovations, Inc. şirkətinin qeydiyyatdan keçmiş ticarət nişanıdır.",
-  "settings.about.typeset": "Inter və IBM Plex Mono şriftləri ilə tərtib olunub",
+  "settings.about.typeset": "Source Sans və IBM Plex Mono şriftləri ilə tərtib olunub",
   "settings.about.tagline": "Siz olmadan AI möhtəşəm proqram təminatı yarada bilməz",
   "settings.about.copyright": "© Anomaly Innovations, Inc.",
   "project.settings.title": "Layihəni redaktə et",

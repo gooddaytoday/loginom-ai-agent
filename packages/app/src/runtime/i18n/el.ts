@@ -679,7 +679,7 @@ export const dict = {
   "settings.about.firstIllustrated": "Εικονογραφήθηκε για πρώτη φορά στο Λονδίνο της Αγγλίας",
   "settings.about.website": "loginom.ru",
   "settings.about.trademark": "Το OpenCode είναι σήμα κατατεθέν της Anomaly Innovations, Inc.",
-  "settings.about.typeset": "Δακτυλογράφηση σε Inter και IBM Plex Mono",
+  "settings.about.typeset": "Δακτυλογράφηση σε Source Sans και IBM Plex Mono",
   "settings.about.tagline": "Το AI δεν μπορεί να δημιουργήσει εξαιρετικό λογισμικό, χωρίς εσάς",
   "settings.about.copyright": "© Anomaly Innovations, Inc.",
   "project.settings.title": "Επεξεργασία έργου",

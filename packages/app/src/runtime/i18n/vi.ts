@@ -680,7 +680,7 @@ export const dict = {
   "settings.about.firstIllustrated": "Minh họa đầu tiên ở London, Anh",
   "settings.about.website": "loginom.ru",
   "settings.about.trademark": "OpenCode là nhãn hiệu đã đăng ký của Anomaly Innovations, Inc.",
-  "settings.about.typeset": "Bộ sắp chữ trong Inter và IBM Plex Mono",
+  "settings.about.typeset": "Bộ sắp chữ trong Source Sans và IBM Plex Mono",
   "settings.about.tagline": "AI không thể xây dựng phần mềm tuyệt vời nếu không có bạn",
   "settings.about.copyright": "© Anomaly Đổi mới, Inc.",
   "project.settings.title": "Chỉnh sửa dự án",

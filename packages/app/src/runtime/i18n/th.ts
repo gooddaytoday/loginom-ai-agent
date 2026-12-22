@@ -732,7 +732,7 @@ export const dict = {
   "settings.about.firstIllustrated": "ภาพประกอบครั้งแรกในลอนดอน ประเทศอังกฤษ",
   "settings.about.website": "loginom.ru",
   "settings.about.trademark": "OpenCode เป็นเครื่องหมายการค้าจดทะเบียนของ Anomaly Innovations, Inc.",
-  "settings.about.typeset": "เรียงพิมพ์ใน Inter และ IBM Plex Mono",
+  "settings.about.typeset": "เรียงพิมพ์ใน Source Sans และ IBM Plex Mono",
   "settings.about.tagline": "AI ไม่สามารถสร้างซอฟต์แวร์ที่ยอดเยี่ยมได้หากไม่มีคุณ",
   "settings.about.copyright": "© Anomaly Innovations, Inc.",
   "project.settings.title": "แก้ไขโครงการ",

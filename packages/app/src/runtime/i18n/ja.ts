@@ -685,7 +685,7 @@ export const dict = {
   "settings.about.firstIllustrated": "イングランド、ロンドンで最初のイラスト",
   "settings.about.website": "loginom.ru",
   "settings.about.trademark": "OpenCodeはAnomaly Innovations, Inc.の登録商標です。",
-  "settings.about.typeset": "InterおよびIBM Plex Monoのタイプセット",
+  "settings.about.typeset": "Source SansおよびIBM Plex Monoのタイプセット",
   "settings.about.tagline": "AIはあなたなしで素晴らしいソフトウェアを構築することはできません",
   "settings.about.copyright": "© Anomaly Innovations, Inc.",
   "project.settings.title": "プロジェクトを編集",

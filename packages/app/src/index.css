@@ -32,6 +32,34 @@
   font-style: normal;
 }
 
+/* The Loginom interface font. Its glyphs are smaller than Inter's at the same size; size-adjust keeps the UI metrics. */
+@font-face {
+  font-family: "Source Sans Pro";
+  src: url("/assets/SourceSansPro-Regular.woff2") format("woff2");
+  font-weight: 100 500;
+  font-style: normal;
+  font-display: swap;
+  size-adjust: 107%;
+}
+
+@font-face {
+  font-family: "Source Sans Pro";
+  src: url("/assets/SourceSansPro-Semibold.woff2") format("woff2");
+  font-weight: 501 660;
+  font-style: normal;
+  font-display: swap;
+  size-adjust: 107%;
+}
+
+@font-face {
+  font-family: "Source Sans Pro";
+  src: url("/assets/SourceSansPro-Bold.woff2") format("woff2");
+  font-weight: 661 900;
+  font-style: normal;
+  font-display: swap;
+  size-adjust: 107%;
+}
+
 @font-face {
   font-family: "Inter";
   src: url("/assets/Inter.ttf") format("truetype");

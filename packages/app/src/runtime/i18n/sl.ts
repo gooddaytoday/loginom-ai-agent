@@ -695,7 +695,7 @@ export const dict = {
   "settings.about.firstIllustrated": "Prvič ilustrirano v Londonu v Angliji",
   "settings.about.website": "loginom.ru",
   "settings.about.trademark": "OpenCode je registrirana blagovna znamka Anomaly Innovations, Inc.",
-  "settings.about.typeset": "Vrsta v Inter in IBM Plex Mono",
+  "settings.about.typeset": "Vrsta v Source Sans in IBM Plex Mono",
   "settings.about.tagline": "AI ne more zgraditi odlične programske opreme brez vas",
   "settings.about.copyright": "© Anomaly Innovations, Inc.",
   "project.settings.title": "Uredi projekt",
