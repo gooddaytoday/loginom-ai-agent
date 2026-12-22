@@ -96,7 +96,7 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
   ajaxStores = false, incompleteStore, localRefresh, filteredTypes = false, variableGridFilter,
   lowDestTotal = false, disabledApply = false, nullVariableIndex = false, pluginCommit = false,
   mirrorJobGuid = false, ambiguousTypeList = false, variableDraftValue,
-  destMouseOnly = false, destInitiallySelected = false, coldNamePicker = false,
+  destMouseOnly = false, destInitiallySelected = false, includeNullDestination = false, coldNamePicker = false,
   cellSelection = false, delayedTimeClear = false, canonicalizeFloat = false, deletedCellOnly = false} = {}) {
   const fixture = createStudioFixture({packagePath});
   const {addElement, document, components, makeStore, main, tab} = fixture;
@@ -473,6 +473,8 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
         {Index: 0, Name: 'Target', DisplayName: 'Target label', DataType: 4, Value: 0, Selected: false},
         {Index: 1, Name: 'Flag', DisplayName: 'Flag label', DataType: 1, Value: false, Selected: false},
       ];
+      if (includeNullDestination)
+        candidates.push({Index: 2, Name: 'pNull', DisplayName: 'Null label', DataType: 5, Value: null, Selected: false});
       for (const candidate of candidates) candidate.Selected = destInitiallySelected;
       if (localRefresh === 'empty') candidates.length = 0;
       const records = candidates.map(data => ({data}));
@@ -1213,6 +1215,32 @@ test('selects destination variables via bulk, inverse, refresh and exact names',
   assert.deepEqual(result.output.triggers.variables.map(row => [row.Name, row.DataType, row.Value]), [['Flag', 1, false]]);
   assert.equal(fixture.refreshes, 1);
 });
+
+for (const [label, DataType, Value, status] of [
+  ['accepts the canonical null', 0, null, 'SUCCEEDED'],
+  ['rejects the uncanonicalized null', 5, null, 'AMBIGUOUS'],
+  ['rejects a changed value', 0, 'x', 'AMBIGUOUS'],
+]) {
+  test(`select_dest ${label} on reopen`, async () => {
+    const fixture = schedulerFixture({includeNullDestination: true, onApply: settings => {
+      const [row] = settings.variables;
+      assert.deepEqual([row.Name, row.DataType, row.Value], ['pNull', 5, null]);
+      Object.assign(row, {DataType, Value});
+    }});
+    const result = await run(fixture, 'edit_triggers', {jobs: [address], variables: [
+      {op: 'select_dest', names: ['pNull']},
+    ]});
+    assert.equal(fixture.applied, 1);
+    assert.equal(result.status, status, result.error?.message);
+    if (status === 'SUCCEEDED') {
+      const [row] = result.output.triggers.variables;
+      assert.deepEqual([row.Name, row.DataType, row.Value], ['pNull', 0, null]);
+    } else {
+      assert.equal(result.error.code, 'SCHEDULER_STATE_UNVERIFIED');
+      assert.match(result.error.message, /The persisted trigger definition differs from the draft/);
+    }
+  });
+}
 
 for (const selection of ['select_all', 'deselect_all']) {
   test(`accepts idempotent ${selection} with the bulk selector button disabled`, async () => {

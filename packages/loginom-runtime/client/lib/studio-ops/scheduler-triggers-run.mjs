@@ -345,7 +345,9 @@ export async function runSchedulerTriggers(page, task, runtime, poll, evaluate, 
     const before = persistence(expected);
     const after = persistence(observed);
     // Studio can renumber both grids by store position when reopening the editor.
-    return same({...before, dependencies: indexByPosition(before.dependencies), variables: indexByPosition(before.variables)},
+    const expectedVariables = indexByPosition(before.variables)
+      .map(item => item.Value === null ? {...item, DataType: 0} : item);
+    return same({...before, dependencies: indexByPosition(before.dependencies), variables: expectedVariables},
       {...after, dependencies: indexByPosition(after.dependencies), variables: indexByPosition(after.variables)});
   }
 
