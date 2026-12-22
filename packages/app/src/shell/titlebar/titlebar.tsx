@@ -447,6 +447,22 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement; width: n
 
             const toggleHome = () => tabs.toggleHome({ home: layout.route().type === "home", current: currentTab() })
 
+            // The product has no Home page: without an open conversation it shows the start screen, with the draft the
+            // user left there, if any.
+            createEffect(() => {
+              const conn = managedConnection()
+
+              if (!conn || mobile() || layout.route().type !== "home") return
+              if (global.serverCtx(ServerConnection.key(conn))?.sdk.connection.status() !== "connected") return
+
+              untrack(() => {
+                const draft = tabsStore.findLast((tab) => tab.type === "draft" && !tab.projectPage)
+
+                if (draft) tabs.select(draft)
+                else openNewTab()
+              })
+            })
+
             const verticalTabStrip = (
               highlightActive?: () => boolean,
               onNavigate?: () => void,

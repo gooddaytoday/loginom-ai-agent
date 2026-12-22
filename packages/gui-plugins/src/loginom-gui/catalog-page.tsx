@@ -1,16 +1,79 @@
 import type { SkillCard } from "@loginom-ai-agent/loginom-agent/own-skills"
 import { builtinContext } from "@opencode/plugin/gui/builtin"
-import { usePlugin } from "@opencode/plugin/gui"
+import { usePlugin, type IconName } from "@opencode/plugin/gui"
 import { Checkbox } from "@opencode/ui/checkbox"
 import { Icon } from "@opencode/ui/icon"
 import { createMemo, createSignal, For, Show } from "solid-js"
 import type definition from "./index"
-import { catalogItems, isReady, kinds, stageDEntriesEnabled, tabs, tiers, type Kind, type Tab, type Tier } from "./catalog"
+import {
+  catalogItems,
+  isReady,
+  kinds,
+  stageDEntriesEnabled,
+  tabs,
+  tiers,
+  type Kind,
+  type Tab,
+  type Tier,
+} from "./catalog"
 import { catalogFilters, type CatalogOperation, type SkillAction } from "./catalog-machine"
 import { useCatalogProfile } from "./catalog-profile"
 
 const chip =
-  "rounded-md border border-v2-border-border-muted px-2.5 py-1.5 text-sm hover:bg-v2-background-bg-layer-02 aria-pressed:bg-v2-background-bg-layer-02 aria-pressed:font-semibold"
+  "rounded-lg border border-transparent px-2.5 py-1.5 text-[13px] leading-[18px] font-medium text-v2-text-text-muted hover:text-v2-text-text-base aria-pressed:border-v2-state-border-danger aria-pressed:bg-v2-state-bg-danger aria-pressed:text-v2-text-text-accent"
+
+const section =
+  "-mb-px border-b-2 border-transparent px-0.5 pt-1 pb-3 text-[14px] leading-5 font-medium text-v2-text-text-muted hover:text-v2-text-text-base aria-pressed:border-v2-text-text-accent aria-pressed:text-v2-text-text-accent"
+
+const card =
+  "flex min-w-0 flex-col gap-3 rounded-xl border border-v2-border-border-base bg-v2-background-bg-button-neutral p-4"
+
+const tag =
+  "rounded-md border border-v2-border-border-base px-2 py-1 text-[13px] leading-4 font-medium text-v2-text-text-muted"
+
+/** Icon and tint of an entry: a color names what the entry does, so cards differ at a glance. */
+const marks: Record<(typeof catalogItems)[number]["id"], { icon: IconName; color: string }> = {
+  "loginom-automation": { icon: "branch", color: "--v2-state-fg-success" },
+  "loginom-dashboard": { icon: "window-analytics", color: "--v2-state-fg-warning" },
+  "package-review": { icon: "shield", color: "--v2-state-fg-info" },
+  "workflow-refactor": { icon: "edit", color: "--v2-agent-writer-solid" },
+  "package-improve": { icon: "sliders", color: "--v2-state-fg-success" },
+  "regression-studio": { icon: "circle-check", color: "--v2-state-fg-info" },
+  "scenario-tournament": { icon: "split", color: "--v2-state-fg-warning" },
+  "migration-bridge": { icon: "code", color: "--v2-agent-writer-solid" },
+  "data-enrichment": { icon: "link", color: "--v2-text-text-accent" },
+}
+
+const tierColors: Record<(typeof tiers)[number], string> = {
+  loginom: "--v2-text-text-accent",
+  verified: "--v2-state-fg-info",
+  community: "--v2-state-fg-warning",
+  own: "--v2-text-text-muted",
+}
+
+function Mark(props: { icon: IconName; color: string; large?: boolean }) {
+  return (
+    <span
+      class="grid shrink-0 place-items-center bg-[color-mix(in_srgb,var(--mark)_12%,transparent)] text-[color:var(--mark)]"
+      classList={{ "size-11 rounded-xl": props.large, "size-10 rounded-[10px]": !props.large }}
+      style={{ "--mark": `var(${props.color})` }}
+    >
+      <Icon name={props.icon} size={props.large ? "large" : "normal"} />
+    </span>
+  )
+}
+
+function TierBadge(props: { value: (typeof tiers)[number]; label: string }) {
+  return (
+    <span
+      class="flex w-fit items-center gap-1.5 rounded-md border border-[color-mix(in_srgb,var(--mark)_25%,transparent)] bg-[color-mix(in_srgb,var(--mark)_9%,transparent)] px-2 py-0.5 text-[13px] leading-[18px] font-medium text-[color:var(--mark)]"
+      style={{ "--mark": `var(${tierColors[props.value]})` }}
+    >
+      <span aria-hidden="true" class="size-1.5 rounded-full bg-current" />
+      {props.label}
+    </span>
+  )
+}
 
 const skillOriginLabels = {
   scratch: "catalog.kind.skill",
@@ -53,16 +116,16 @@ export function CatalogDetail(props: {
     >
       <div class="flex flex-col gap-4 text-sm leading-5">
         <section>
-          <h3 class="font-semibold">{t("catalog.how")}</h3>
+          <h3 class="font-medium">{t("catalog.how")}</h3>
           <p>{t(`catalog.explain.${props.kind}`)}</p>
         </section>
         <section>
-          <h3 class="font-semibold">{t("catalog.who")}</h3>
+          <h3 class="font-medium">{t("catalog.who")}</h3>
           <p>{props.author ?? t(`catalog.tier.${props.tier}`)}</p>
           <p>{t(`catalog.trust.${props.tier}`)}</p>
         </section>
         <section>
-          <h3 class="font-semibold">{t("catalog.permissions")}</h3>
+          <h3 class="font-medium">{t("catalog.permissions")}</h3>
           <dl class="grid gap-3 sm:grid-cols-2">
             <div>
               <dt class="font-medium">{t("catalog.can")}</dt>
@@ -75,7 +138,7 @@ export function CatalogDetail(props: {
           </dl>
         </section>
         <section>
-          <h3 class="font-semibold">{t("catalog.compatibility")}</h3>
+          <h3 class="font-medium">{t("catalog.compatibility")}</h3>
           <p>{props.copy.compatibility}</p>
           <p class="text-v2-text-text-muted">{t("catalog.noEvidence")}</p>
         </section>
@@ -107,9 +170,7 @@ export default function CatalogPage() {
 
   const stageD = stageDEntriesEnabled()
 
-  const entries = stageD
-    ? catalogItems
-    : catalogItems.filter((item) => item.installed || item.kind === "connection")
+  const entries = stageD ? catalogItems : catalogItems.filter((item) => item.installed || item.kind === "connection")
 
   const source = createMemo(() => {
     if (tab() === "mine") return []
@@ -127,8 +188,8 @@ export default function CatalogPage() {
 
       if (kind() && item.kind !== kind()) return false
 
-      return [t(`catalog.item.${item.id}.title`), t(`catalog.item.${item.id}.description`), item.id].some(
-        (value) => value.toLocaleLowerCase().includes(search),
+      return [t(`catalog.item.${item.id}.title`), t(`catalog.item.${item.id}.description`), item.id].some((value) =>
+        value.toLocaleLowerCase().includes(search),
       )
     })
   })
@@ -241,13 +302,11 @@ export default function CatalogPage() {
       <section class="mx-auto flex w-full max-w-6xl flex-col gap-5 px-4 py-6 sm:px-8 sm:py-8">
         <header class="flex flex-wrap items-start justify-between gap-3">
           <div class="flex flex-col gap-2">
-            <h1 class="text-20-medium flex items-center gap-2 text-v2-text-text-base">
-              <span class="grid size-9 shrink-0 place-items-center rounded-lg bg-v2-background-bg-layer-03">
-                <Icon name="archive" />
-              </span>
+            <h1 class="flex items-center gap-3 text-[32px] leading-10 font-[700] text-v2-text-text-base">
+              <Mark icon="cube" color="--v2-text-text-accent" large />
               {t("catalog.title")}
             </h1>
-            <p class="text-sm text-v2-text-text-muted">{t("catalog.description")}</p>
+            <p class="text-[15px] leading-6 text-v2-text-text-muted">{t("catalog.description")}</p>
           </div>
           <ui.Button icon="plus" onClick={() => router.openPage("new-skill")}>
             {t("catalog.create")}
@@ -257,11 +316,11 @@ export default function CatalogPage() {
         <div
           role="group"
           aria-label={t("catalog.sections")}
-          class="flex flex-wrap gap-2 border-b border-v2-border-border-muted pb-3"
+          class="flex flex-wrap gap-6 border-b border-v2-border-border-base"
         >
           <For each={tabs}>
             {(value) => (
-              <button type="button" class={chip} aria-pressed={tab() === value} onClick={() => selectTab(value)}>
+              <button type="button" class={section} aria-pressed={tab() === value} onClick={() => selectTab(value)}>
                 {t(`catalog.tab.${value}`)}
               </button>
             )}
@@ -271,14 +330,14 @@ export default function CatalogPage() {
         <div class="flex flex-col gap-3">
           <input
             type="search"
-            class="w-full rounded-md border border-v2-border-border-muted bg-v2-background-bg-layer-01 px-3 py-2 text-sm"
+            class="w-full max-w-[380px] rounded-lg border border-v2-border-border-base bg-v2-background-bg-button-neutral px-3 py-2 text-sm"
             aria-label={t("catalog.search")}
             placeholder={t("catalog.searchPlaceholder")}
             value={query()}
             onInput={(event) => setQuery(event.currentTarget.value)}
           />
           <div role="group" aria-label={t("catalog.who")} class="flex flex-wrap items-center gap-2">
-            <span class="text-sm font-semibold">{t("catalog.who")}</span>
+            <span class="w-28 text-[13px] font-medium">{t("catalog.who")}</span>
             <button type="button" class={chip} aria-pressed={!tier()} onClick={() => setTier(undefined)}>
               {t("catalog.all")}
             </button>
@@ -291,7 +350,7 @@ export default function CatalogPage() {
             </For>
           </div>
           <div role="group" aria-label={t("catalog.type")} class="flex flex-wrap items-center gap-2">
-            <span class="text-sm font-semibold">{t("catalog.type")}</span>
+            <span class="w-28 text-[13px] font-medium">{t("catalog.type")}</span>
             <button type="button" class={chip} aria-pressed={!kind()} onClick={() => setKind(undefined)}>
               {t("catalog.all")}
             </button>
@@ -330,28 +389,27 @@ export default function CatalogPage() {
             </div>
           }
         >
-          <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
             <For each={items()}>
               {(item) => (
-                <article class="flex min-w-0 flex-col gap-3 rounded-lg border border-v2-border-border-muted bg-v2-background-bg-layer-01 p-4">
-                  <div class="flex items-center gap-2 text-xs text-v2-text-text-muted">
-                    <span class="grid size-8 shrink-0 place-items-center rounded-lg bg-v2-background-bg-layer-03">
-                      <Icon name="file-document" />
-                    </span>
-                    {t(`catalog.kind.${item.kind}`)}
+                <article class={card}>
+                  <div class="flex items-center gap-2">
+                    <Mark {...marks[item.id]} />
+                    <span class={tag}>{t(`catalog.kind.${item.kind}`)}</span>
                   </div>
-                  <h2 class="text-16-medium text-v2-text-text-base">{t(`catalog.item.${item.id}.title`)}</h2>
-                  <p class="flex-1 text-sm leading-5 text-v2-text-text-muted">{t(`catalog.item.${item.id}.description`)}</p>
-                  <p class="text-sm font-medium">{t(`catalog.tier.${item.tier}`)}</p>
+                  <h2 class="text-[16px] leading-6 font-[700] text-v2-text-text-base">
+                    {t(`catalog.item.${item.id}.title`)}
+                  </h2>
+                  <p class="flex-1 text-sm leading-5 text-v2-text-text-muted">
+                    {t(`catalog.item.${item.id}.description`)}
+                  </p>
+                  <TierBadge value={item.tier} label={t(`catalog.tier.${item.tier}`)} />
                   <p class="text-xs leading-4 text-v2-text-text-muted">{t("catalog.noEvidence")}</p>
                   <div class="flex flex-wrap items-center justify-between gap-2">
                     <ui.Button disabled={!isReady(item)} onClick={() => open(item)}>
                       {t(`catalog.use.${item.kind}`)}
                     </ui.Button>
-                    <Show
-                      when={isReady(item)}
-                      fallback={<span class="text-sm font-medium">{t("catalog.soon")}</span>}
-                    >
+                    <Show when={isReady(item)} fallback={<span class="text-sm font-medium">{t("catalog.soon")}</span>}>
                       <span class="text-xs text-v2-text-text-muted">{t("catalog.available")}</span>
                     </Show>
                   </div>
@@ -360,14 +418,12 @@ export default function CatalogPage() {
             </For>
             <For each={own()}>
               {(skill) => (
-                <article class="flex min-w-0 flex-col gap-3 break-words rounded-lg border border-v2-border-border-muted bg-v2-background-bg-layer-01 p-4">
-                  <div class="flex items-center gap-2 text-xs text-v2-text-text-muted">
-                    <span class="grid size-8 shrink-0 place-items-center rounded-lg bg-v2-background-bg-layer-03">
-                      <Icon name="file-document" />
-                    </span>
-                    {t(skillOriginLabels[skill.origin])}
+                <article class={`${card} break-words`}>
+                  <div class="flex items-center gap-2">
+                    <Mark icon="file-document" color="--v2-text-text-muted" />
+                    <span class={tag}>{t(skillOriginLabels[skill.origin])}</span>
                   </div>
-                  <h2 class="text-16-medium text-v2-text-text-base">{skill.name}</h2>
+                  <h2 class="text-[16px] leading-6 font-[700] text-v2-text-text-base">{skill.name}</h2>
                   <p class="flex-1 text-sm leading-5 text-v2-text-text-muted">{skill.description}</p>
                   <div class="flex flex-wrap gap-2 text-xs">
                     <span class="rounded-md bg-v2-background-bg-layer-02 px-2 py-1">{t("catalog.tier.own")}</span>

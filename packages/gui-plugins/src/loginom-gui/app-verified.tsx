@@ -89,7 +89,7 @@ function AppVerified(input: TurnResultProps) {
               {(report) => (
                 <section
                   aria-label={ctx.t(hasFacts() ? "verified.title" : "verified.unchecked")}
-                  class="mt-6 mb-3 w-full min-w-0 rounded-lg border border-v2-border-border-base px-3 py-2.5"
+                  class="mt-6 mb-3 w-full min-w-0 rounded-xl border border-v2-border-border-base bg-v2-background-bg-button-neutral px-4 py-3"
                 >
                   <Show when={report().facts.length > 0}>
                     <h3 class="flex items-center gap-1.5 text-14-medium text-v2-state-fg-success">

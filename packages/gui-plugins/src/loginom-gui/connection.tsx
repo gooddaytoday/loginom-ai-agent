@@ -7,7 +7,19 @@ import { BuiltinSlot, ToolRenderer } from "@opencode/plugin/gui/builtin"
 import { Button } from "@opencode/ui/button"
 import { actionCardFocusClass, focusElement, holdActionFocus } from "@opencode/ui/focus"
 // oxlint-disable-next-line no-restricted-imports -- Move focus before Solid disables the active button and settle after it renders the enabled controls.
-import { createComputed, createEffect, createMemo, createSignal, createUniqueId, lazy, onCleanup, onMount, Show, Suspense, type Accessor } from "solid-js"
+import {
+  createComputed,
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  lazy,
+  onCleanup,
+  onMount,
+  Show,
+  Suspense,
+  type Accessor,
+} from "solid-js"
 import type definition from "./index"
 import { profileService } from "./target"
 
@@ -18,7 +30,10 @@ const isPublicStand = (status: Status) =>
 
 const Settings = lazy(() => import("./page"))
 
-export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>>[0], hasActiveWork: Accessor<boolean>) {
+export function createConnection(
+  ctx: Parameters<Plugin.Setup<typeof definition>>[0],
+  hasActiveWork: Accessor<boolean>,
+) {
   // The picker checks its own active account. Reload it when this UI finishes setup or recovery.
   const [connectionVersion, setConnectionVersion] = createSignal(0)
   const service = profileService(ctx, { activated, abandoned, refreshOnReturn: refresh })
@@ -70,7 +85,7 @@ export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>
   }
 
   function cancelContinuation() {
-    setIntent((action) => action && "turn" in action ? { ...action, turn: undefined } : action)
+    setIntent((action) => (action && "turn" in action ? { ...action, turn: undefined } : action))
   }
 
   function abandoned() {
@@ -99,8 +114,10 @@ export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>
 
     if (document.hidden && !focused && !activating && !(sessionMatches && hasActiveWork())) return
 
-    if (state.awaitingActivation ||
-        (!settingsOpen && !settingsOrigin() && (sessionMatches || visibleChips > 0 || visibleDiagrams > 0)))
+    if (
+      state.awaitingActivation ||
+      (!settingsOpen && !settingsOrigin() && (sessionMatches || visibleChips > 0 || visibleDiagrams > 0))
+    )
       dispatch({ type: "refresh", now: Date.now(), background: true, preserveDraft: settingsOpen })
   }
 
@@ -162,7 +179,9 @@ export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>
 
     try {
       do {
-        const messages = await target.message.list(cursor ? { sessionID, cursor } : { sessionID, order: "desc" }, { signal })
+        const messages = await target.message.list(cursor ? { sessionID, cursor } : { sessionID, order: "desc" }, {
+          signal,
+        })
         const latest = messages.data.find((message) => message.type === "user" || message.type === "synthetic")
 
         if (latest) {
@@ -185,7 +204,14 @@ export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>
   }
 
   function connect(turn?: Turn) {
-    if ((!publicStand() && !savedServer()) || page().connected || page().busy || page().awaitingActivation || page().status?.recoveryPending) return
+    if (
+      (!publicStand() && !savedServer()) ||
+      page().connected ||
+      page().busy ||
+      page().awaitingActivation ||
+      page().status?.recoveryPending
+    )
+      return
     const target = client()
 
     if (!target) return
@@ -209,8 +235,15 @@ export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>
         confirm: ctx.t("finishRecovery"),
       })
 
-      if (!confirmed || ctx.signal.aborted || target !== client() || !page().canRecover ||
-        status.revision !== page().status?.revision || status.recoveryToken !== page().status?.recoveryToken) return
+      if (
+        !confirmed ||
+        ctx.signal.aborted ||
+        target !== client() ||
+        !page().canRecover ||
+        status.revision !== page().status?.revision ||
+        status.recoveryToken !== page().status?.recoveryToken
+      )
+        return
 
       if (turn || !settingsOpen) setIntent(turn ? { source: "card", client: target, turn } : undefined)
       dispatch({ type: "recover", input: { revision: status.revision, token: status.recoveryToken } })
@@ -304,7 +337,9 @@ export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>
         aria-labelledby={titleID}
       >
         <h3 id={titleID} class="flex items-center gap-2 text-14-medium text-text-strong">
-          <span aria-hidden="true" class="text-v2-state-fg-warning"><ctx.ui.Icon name="arrow-up-right" /></span>
+          <span aria-hidden="true" class="text-v2-state-fg-warning">
+            <ctx.ui.Icon name="arrow-up-right" />
+          </span>
           {ctx.t("connectTitle")}
         </h3>
         <Show
@@ -312,7 +347,12 @@ export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>
           fallback={
             <div class="flex flex-wrap gap-2">
               <Show when={page().status?.recoveryToken}>
-                <Button variant="contrast" data-primary-action disabled={!canRecover()} onClick={() => void recover(props.turn)}>
+                <Button
+                  variant="contrast"
+                  data-primary-action
+                  disabled={!canRecover()}
+                  onClick={() => void recover(props.turn)}
+                >
                   {ctx.t("finishRecovery")}
                 </Button>
               </Show>
@@ -341,13 +381,10 @@ export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>
           </Show>
           <div class="flex flex-wrap gap-2">
             <Show when={publicStand() || savedServer()}>
-              <Button
-                variant="contrast"
-                data-primary-action
-                disabled={working()}
-                onClick={() => connect(props.turn)}
-              >
-                {ctx.t(page().checking ? "checking" : page().saving ? "saving" : publicStand() ? "connectPublic" : "connect")}
+              <Button variant="contrast" data-primary-action disabled={working()} onClick={() => connect(props.turn)}>
+                {ctx.t(
+                  page().checking ? "checking" : page().saving ? "saving" : publicStand() ? "connectPublic" : "connect",
+                )}
               </Button>
             </Show>
             <Button
@@ -450,13 +487,16 @@ export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>
           type="button"
           aria-label={ctx.t("connectionStatus")}
           aria-description={page().reachable ? undefined : ctx.t("disconnected")}
-          class="flex h-[30px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full border ps-1.5 pe-2.5 text-[13px] font-semibold text-v2-text-text-base"
+          class="flex h-[30px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full border ps-1.5 pe-2.5 text-[13px] font-medium text-v2-text-text-base"
           classList={{
             "border-transparent hover:bg-v2-overlay-simple-overlay-hover": page().reachable,
             "border-v2-state-border-warning bg-v2-state-bg-warning": !page().reachable,
           }}
         >
-          <span aria-hidden="true" class={page().reachable ? "text-v2-state-fg-success" : "text-[color:var(--v2-yellow-600)]"}>
+          <span
+            aria-hidden="true"
+            class={page().reachable ? "text-v2-state-fg-success" : "text-[color:var(--v2-yellow-600)]"}
+          >
             <ctx.ui.Icon name="status-dot" />
           </span>
           <span>{ctx.t(page().reachable ? "title" : "chipDisconnected")}</span>
@@ -470,9 +510,11 @@ export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>
             <Show when={page().status?.username}>{(name) => <span>{name()}</span>}</Show>
             <Show when={page().status?.folder}>{(folder) => <span class="max-w-full truncate">{folder()}</span>}</Show>
             <ctx.ui.Button
-              disabled={page().status?.recoveryToken
-                ? !page().canRecover
-                : page().busy || (!!direct() && page().awaitingActivation && !page().status?.recoveryPending)}
+              disabled={
+                page().status?.recoveryToken
+                  ? !page().canRecover
+                  : page().busy || (!!direct() && page().awaitingActivation && !page().status?.recoveryPending)
+              }
               onClick={() => {
                 setOpen(false)
 
@@ -482,7 +524,15 @@ export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>
                 else openSettings()
               }}
             >
-              {ctx.t(page().status?.recoveryToken ? "finishRecovery" : page().status?.recoveryPending ? "checkStatus" : direct() ? "connect" : "connectionSettings")}
+              {ctx.t(
+                page().status?.recoveryToken
+                  ? "finishRecovery"
+                  : page().status?.recoveryPending
+                    ? "checkStatus"
+                    : direct()
+                      ? "connect"
+                      : "connectionSettings",
+              )}
             </ctx.ui.Button>
           </Popover.Content>
         </Popover.Portal>
@@ -520,7 +570,9 @@ export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>
     watchDiagramConnection() {
       visibleDiagrams += 1
       refresh()
-      onCleanup(() => { visibleDiagrams -= 1 })
+      onCleanup(() => {
+        visibleDiagrams -= 1
+      })
     },
     packageViewConnection(serverID: string) {
       const status = page().status
@@ -532,8 +584,7 @@ export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>
       return server()?.id === serverID && page().loading
     },
     refreshFromPicker() {
-      if (!settingsOpen && !confirmingRecovery)
-        dispatch({ type: "refresh", now: Date.now(), background: true })
+      if (!settingsOpen && !confirmingRecovery) dispatch({ type: "refresh", now: Date.now(), background: true })
     },
     pickerCard(reopen: () => void, close: () => void) {
       return <ConnectionCard openOwn={() => openSettings({ source: "picker", reopen }, close)} />
