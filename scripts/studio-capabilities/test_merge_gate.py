@@ -21,6 +21,8 @@ PROTECTED = "packages/schema/file, name.ts"
 APPROVAL = f"https://studio.example.invalid/lab/issues/{ISSUE}#comment-{COMMENT}"
 WAVE_APPROVAL = APPROVAL.replace(ISSUE, WAVE)
 MERGE_SHA = "d" * 40
+LIVE_BASE_API = "repos/{owner}/{repo}/git/ref/heads/studio-capabilities"
+MERGE_COMMIT_API = f"repos/{{owner}}/{{repo}}/commits/{MERGE_SHA}"
 STUDIO_OPS = "packages/loginom-runtime/client/lib/studio-ops/"
 REGISTRY = STUDIO_OPS + "registry.mjs"
 SKILL = "packages/product/skills/loginom-automation/SKILL.md"
@@ -86,7 +88,7 @@ class MergeGateTest(unittest.TestCase):
     def pr_status(self, **changes):
         return {
             "state": "OPEN", "isDraft": False, "baseRefName": "studio-capabilities",
-            "headRefOid": SHA, "baseRefOid": BASE_SHA, **changes,
+            "headRefOid": SHA, "baseRefOid": BASE_SHA, "mergeable": "MERGEABLE", **changes,
         }
 
     def check_pr(self, command, *args, head=SHA, owner_env="", server_env=""):
@@ -125,6 +127,34 @@ class MergeGateTest(unittest.TestCase):
         self.assertIn("HEAD_CHANGED", message)
         self.assertEqual([args[:3] for args in calls], [("gh", "pr", "view")])
 
+    def test_requires_mergeable_pr_at_both_checks(self):
+        for state, expected, marker in (
+            ("CONFLICTING", 1, "MERGE_CONFLICT"),
+            ("UNKNOWN", 2, "CI_PENDING"),
+            ("UNRECOGNIZED", 2, "CI_PENDING"),
+            (None, 2, "CI_PENDING"),
+        ):
+            for after_checks in (False, True):
+                with self.subTest(state=state, after_checks=after_checks):
+                    command, calls = self.services()
+
+                    def state_response(*args, **kwargs):
+                        has_checked_ci = any(call[:3] == ("gh", "pr", "checks") for call in calls)
+                        response = command(*args, **kwargs)
+                        if args[:3] == ("gh", "pr", "view") and has_checked_ci == after_checks:
+                            status = json.loads(response)
+                            if state is None:
+                                status.pop("mergeable")
+                            else:
+                                status["mergeable"] = state
+                            return json.dumps(status)
+                        return response
+
+                    code, message = self.check_pr(state_response, "--merge")
+                    self.assertEqual(code, expected, message)
+                    self.assertIn(marker, message)
+                    self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
+
     def test_reports_failed_checks_even_if_other_checks_are_pending(self):
         for state in ("FAILURE", "CANCELLED", "TIMED_OUT"):
             with self.subTest(state=state):
@@ -142,7 +172,7 @@ class MergeGateTest(unittest.TestCase):
         new_files=("docs/studio-capabilities/map.md",),
         comment_author="owner", comment_type="member", content="Разрешаю изменение из карточки.",
         merged=True, git=None, head=SHA, base=BASE_SHA, merge_base=None, server_url="https://studio.example.invalid",
-        review_threads=(), codex_state=DEFAULT_CODEX,
+        review_threads=(), codex_state=DEFAULT_CODEX, pr_base=None,
     ):
         calls = []
         rows = checks if checks is not None else [
@@ -178,7 +208,7 @@ class MergeGateTest(unittest.TestCase):
                         headRefOid=head,
                     ))
                 return json.dumps(self.pr_status(**{
-                    "headRefOid": head, "baseRefOid": base, **(pr_changes or {}),
+                    "headRefOid": head, "baseRefOid": pr_base or base, **(pr_changes or {}),
                 }))
             if args[:3] == ("gh", "pr", "checks"):
                 return json.dumps(rows)
@@ -204,6 +234,10 @@ class MergeGateTest(unittest.TestCase):
                     "user": {"login": "chatgpt-codex-connector[bot]", "type": "Bot"},
                     "body": f"<!-- codex-review-state:v1 {json.dumps(effective_codex)} -->",
                 }]])
+            if args == ("gh", "api", LIVE_BASE_API):
+                return json.dumps({"object": {"sha": base}})
+            if args == ("gh", "api", MERGE_COMMIT_API):
+                return json.dumps({"parents": [{"sha": base}, {"sha": head}]})
             if args[:2] == ("gh", "api"):
                 self.assertIn(f"/commits/{head}/check-runs?", args[2])
                 return json.dumps([{"check_runs": [
@@ -216,6 +250,8 @@ class MergeGateTest(unittest.TestCase):
                 return ""
             if args[0] == "git" and git:
                 return git(*args[1:], **kwargs)
+            if args == ("git", "merge-base", "--is-ancestor", pr_base or base, base):
+                return ""
             if args[:2] == ("git", "diff"):
                 if "--name-only" in args:
                     return "".join(path + "\0" for path in new_files)
@@ -247,7 +283,12 @@ class MergeGateTest(unittest.TestCase):
         code, message = self.check_pr(command, "--merge")
         self.assertEqual(code, 0)
         self.assertIn("MERGE_SHA=" + MERGE_SHA, message)
-        self.assertEqual(calls[-2], ("gh", "pr", "merge", "42", "--merge", "--match-head-commit", SHA))
+        live_ref = ("gh", "api", LIVE_BASE_API)
+        self.assertEqual(calls.count(live_ref), 2)
+        self.assertLess(calls.index(live_ref), next(i for i, args in enumerate(calls) if args[:2] == ("git", "fetch")))
+        self.assertEqual(calls[-5][:3], ("gh", "pr", "view"))
+        self.assertEqual(calls[-4:-2], [live_ref, ("gh", "pr", "merge", "42", "--merge", "--match-head-commit", SHA)])
+        self.assertEqual(calls[-1], ("gh", "api", MERGE_COMMIT_API))
 
         command, _ = self.services(merged=False)
         code, message = self.check_pr(command, "--merge")
@@ -260,6 +301,22 @@ class MergeGateTest(unittest.TestCase):
         self.assertIn("CI_HEAD_MISMATCH", message)
         self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
 
+    def test_refuses_to_report_merge_sha_for_unexpected_parents(self):
+        for parents in ((BASE_SHA, "c" * 40), ("c" * 40, SHA), (SHA, BASE_SHA), (BASE_SHA, SHA, "c" * 40)):
+            with self.subTest(parents=parents):
+                command, calls = self.services()
+
+                def wrong_parents(*args, **kwargs):
+                    if args == ("gh", "api", MERGE_COMMIT_API):
+                        return json.dumps({"parents": [{"sha": parent} for parent in parents]})
+                    return command(*args, **kwargs)
+
+                code, message = self.check_pr(wrong_parents, "--merge")
+                self.assertEqual(code, 1, message)
+                self.assertIn("MERGE_RACE", message)
+                self.assertNotIn("MERGE_SHA=", message)
+                self.assertIn(("gh", "pr", "merge", "42", "--merge", "--match-head-commit", SHA), calls)
+
     def test_merges_with_both_exact_review_passes(self):
         command, calls = self.services()
         with TemporaryDirectory() as directory:
@@ -270,7 +327,7 @@ class MergeGateTest(unittest.TestCase):
             )
         self.assertEqual(code, 0, message)
         self.assertIn("MERGE_SHA=" + MERGE_SHA, message)
-        self.assertEqual(calls[-2], ("gh", "pr", "merge", "42", "--merge", "--match-head-commit", SHA))
+        self.assertEqual(calls[-3], ("gh", "pr", "merge", "42", "--merge", "--match-head-commit", SHA))
 
     def test_refuses_a_fail_even_with_both_exact_review_passes(self):
         with TemporaryDirectory() as directory:
@@ -348,7 +405,7 @@ class MergeGateTest(unittest.TestCase):
                 )
                 self.assertEqual(code, 0, message)
                 self.assertIn("MERGE_SHA=" + MERGE_SHA, message)
-                self.assertEqual(calls[-2], ("gh", "pr", "merge", "42", "--merge", "--match-head-commit", SHA))
+                self.assertEqual(calls[-3], ("gh", "pr", "merge", "42", "--merge", "--match-head-commit", SHA))
 
             for reviewer in ("CODEX_REVIEW", "CURSOR_REVIEW", "GEMINI_REVIEW"):
                 with self.subTest(bypass_without_flag=reviewer):
@@ -390,7 +447,7 @@ class MergeGateTest(unittest.TestCase):
                 code, message = self.check_pr(command, *rebase_args, "--merge", head=head)
                 self.assertEqual(code, 0, message)
                 self.assertIn("MERGE_SHA=" + MERGE_SHA, message)
-                self.assertEqual(calls[-2], ("gh", "pr", "merge", "42", "--merge", "--match-head-commit", head))
+                self.assertEqual(calls[-3], ("gh", "pr", "merge", "42", "--merge", "--match-head-commit", head))
 
             for reviewer in ("CODEX_REVIEW", "CURSOR_REVIEW", "GEMINI_REVIEW"):
                 for fail_sha in (head, previous):
@@ -417,6 +474,93 @@ class MergeGateTest(unittest.TestCase):
                 code, message = self.check_pr(moved, "--merge")
                 self.assertEqual(code, 1)
                 self.assertIn(failure, message)
+                self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
+
+    def test_refuses_obligations_computed_on_different_refs(self):
+        for field in ("base", "head"):
+            with self.subTest(field=field):
+                command, calls = self.services()
+
+                def stale_obligations(*args, **kwargs):
+                    response = command(*args, **kwargs)
+                    if args[:3] == ("python3", "scripts/node-acceptance/required-checks.py", "list"):
+                        return json.dumps({**json.loads(response), field: "c" * 40})
+                    return response
+
+                code, message = self.check_pr(stale_obligations, "--merge")
+                self.assertEqual(code, 1, message)
+                self.assertIn("BASE_CHANGED", message)
+                self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
+
+    def test_refuses_pr_base_outside_live_branch_history(self):
+        _, git, commit = self.git_fixture()
+        original = commit({"README.md": "common"})
+        pr_base = commit({"old-base.txt": "old base"})
+        head = commit({"docs/feature.md": "PR"})
+        git("checkout", "-q", "--detach", original)
+        live_base = commit({"live-base.txt": "rewritten base"})
+        command, calls = self.services(git=git, head=head, base=live_base, pr_base=pr_base, merge_base=original)
+        code, message = self.check_pr(command, "--merge", head=head)
+        self.assertEqual(code, 1, message)
+        self.assertIn("BASE_CHANGED", message)
+        self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
+
+    def test_refuses_live_branch_movement_with_unchanged_pr_base(self):
+        live_ref = ("gh", "api", LIVE_BASE_API)
+        for flags in ((), ("--merge",)):
+            with self.subTest(flags=flags):
+                command, calls = self.services()
+
+                def moved(*args, **kwargs):
+                    already_read = live_ref in calls
+                    response = command(*args, **kwargs)
+                    if args == live_ref and already_read:
+                        return json.dumps({"object": {"sha": "c" * 40}})
+                    return response
+
+                code, message = self.check_pr(moved, *flags)
+                self.assertEqual(code, 1, message)
+                self.assertIn("BASE_CHANGED", message)
+                self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
+
+    def test_github_api_errors_block_merge_or_its_confirmation(self):
+        for endpoint, merge_attempted in ((LIVE_BASE_API, False), (MERGE_COMMIT_API, True)):
+            with self.subTest(endpoint=endpoint):
+                command, calls = self.services()
+
+                def failed_api(*args, **kwargs):
+                    if args == ("gh", "api", endpoint):
+                        raise RuntimeError(f"GitHub API unavailable for {endpoint}")
+                    return command(*args, **kwargs)
+
+                code, message = self.check_pr(failed_api, "--merge")
+                self.assertEqual(code, 1, message)
+                self.assertIn(f"GitHub API unavailable for {endpoint}", message)
+                self.assertNotIn("MERGE_SHA=", message)
+                self.assertEqual(any(args[:3] == ("gh", "pr", "merge") for args in calls), merge_attempted)
+
+    def test_refuses_invalid_live_branch_sha(self):
+        for sha in (None, "invalid"):
+            with self.subTest(sha=sha):
+                command, calls = self.services()
+
+                def invalid_ref(*args, **kwargs):
+                    if args == ("gh", "api", LIVE_BASE_API):
+                        return json.dumps({"object": {"sha": sha}})
+                    return command(*args, **kwargs)
+
+                code, message = self.check_pr(invalid_ref, "--merge")
+                self.assertEqual(code, 1, message)
+                self.assertIn("no valid live branch SHA", message)
+                self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
+
+    def test_requires_rebase_for_overlapping_paths(self):
+        for flags in ((), ("--merge",)):
+            with self.subTest(flags=flags):
+                command, calls = self.services(paths={"head-retest": ["shared.txt"]})
+                code, message = self.check_pr(command, *flags)
+                self.assertEqual(code, 1, message)
+                self.assertIn("REBASE_REQUIRED", message)
                 self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
 
     def test_public_protected_paths_require_an_owner_comment_even_for_additions(self):
@@ -562,6 +706,15 @@ class MergeGateTest(unittest.TestCase):
         self.assertEqual(self.check_pr(command, *review_args, head=head)[0], 1)
         code, message = self.check_pr(command, *rebase_args, head=head)
         self.assertEqual(code, 0, message)
+
+        git("checkout", "-q", "--detach", base)
+        advanced_base = commit({"unrelated.txt": "new upstream change"})
+        command, _ = self.services(
+            git=git, head=head, base=advanced_base, merge_base=base, pr_base=base,
+        )
+        code, message = self.check_pr(command, *rebase_args, "--merge", head=head)
+        self.assertEqual(code, 0, message)
+        self.assertIn("MERGE_SHA=" + MERGE_SHA, message)
 
         evidence.write_text(passes + f"CODEX_REVIEW=FAIL:{head}\n", encoding="utf-8")
         code, message = self.check_pr(command, *rebase_args, head=head)
@@ -762,6 +915,35 @@ class MergeGateTest(unittest.TestCase):
         self.assertEqual(code, 0, message)
         self.assertIn(f"CI_OK: PR #42 at {SHA}", message)
 
+    def test_studio_scoped_skips_use_pr_diff_after_base_advances(self):
+        _, git, commit = self.git_fixture()
+        gate_path = "scripts/studio-capabilities/merge-gate.py"
+        pr_base = commit({gate_path: "# original gate\n"})
+        studio_head = commit({STUDIO_OPS + "feature.mjs": "export {};\n"})
+        mixed_head = commit({"packages/desktop/src/main/app.ts": "export {};\n"})
+        git("checkout", "-q", "--detach", pr_base)
+        live_base = commit({gate_path: "# revised gate\n"})
+        fixture = {
+            "git": git, "pr_base": pr_base, "base": live_base, "merge_base": pr_base,
+            "paths": {"head-retest": []}, "checks": self.unexpanded_matrix_checks(),
+        }
+
+        qa_args = ("--qa-evidence-file", str(self.write_qa_evidence(studio_head)))
+        for flags, result in (((), f"CI_OK: PR #42 at {studio_head}"), (("--merge",), "MERGE_SHA=" + MERGE_SHA)):
+            with self.subTest(flags=flags):
+                command, _ = self.services(head=studio_head, **fixture)
+                code, message = self.check_pr(command, *qa_args, *flags, head=studio_head)
+                self.assertEqual(code, 0, message)
+                self.assertIn(result, message)
+
+        command, calls = self.services(head=mixed_head, **fixture)
+        qa_file = self.write_qa_evidence(mixed_head)
+        code, message = self.check_pr(command, "--qa-evidence-file", str(qa_file), "--merge", head=mixed_head)
+        self.assertEqual(code, 1, message)
+        self.assertIn("CI_FAILED:", message)
+        self.assertIn("(SKIPPED)", message)
+        self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
+
     def test_rejects_skipped_jobs_when_pr_touches_non_studio_paths(self):
         rows = [
             {"workflow": workflow, "event": event, "name": name,
@@ -828,7 +1010,7 @@ class MergeGateTest(unittest.TestCase):
                 code_skip, message_skip = self.check_pr(command_skip, "--allow-bot-review-skip", "--merge")
                 self.assertEqual(code_skip, 0, message_skip)
                 self.assertIn("MERGE_SHA=" + MERGE_SHA, message_skip)
-                self.assertEqual(calls_skip[-2], ("gh", "pr", "merge", "42", "--merge", "--match-head-commit", SHA))
+                self.assertEqual(calls_skip[-3], ("gh", "pr", "merge", "42", "--merge", "--match-head-commit", SHA))
 
     def test_blocks_on_codex_unresolved_findings_or_failed_security_review_on_head(self):
         cases = (
@@ -886,7 +1068,7 @@ class MergeGateTest(unittest.TestCase):
                 self.assertEqual(code, 0, message)
                 self.assertIn(expected, message)
                 if "--merge" in extra_args:
-                    self.assertEqual(calls[-2], ("gh", "pr", "merge", "42", "--merge", "--match-head-commit", SHA))
+                    self.assertEqual(calls[-3], ("gh", "pr", "merge", "42", "--merge", "--match-head-commit", SHA))
 
     def test_non_product_pr_with_advanced_base_passes_without_qa_and_validates_explicit_qa(self):
         _, git, commit = self.git_fixture()
@@ -902,11 +1084,14 @@ class MergeGateTest(unittest.TestCase):
         advanced_base = commit({STUDIO_OPS + "unrelated.mjs": "export const unrelatedOp = {};\n"})
 
         with self.subTest(case="non_product_pr_2102_regression_with_advanced_base"):
-            command, calls = self.services(git=git, head=head, base=advanced_base, merge_base=original_base)
+            command, calls = self.services(
+                git=git, head=head, base=advanced_base, merge_base=original_base, pr_base=original_base,
+                paths={"head-retest": []},
+            )
             code, message = self.check_pr(command, "--merge", head=head)
             self.assertEqual(code, 0, message)
             self.assertIn("MERGE_SHA=" + MERGE_SHA, message)
-            self.assertEqual(calls[-2], ("gh", "pr", "merge", "42", "--merge", "--match-head-commit", head))
+            self.assertEqual(calls[-3], ("gh", "pr", "merge", "42", "--merge", "--match-head-commit", head))
 
         with self.subTest(case="explicit_qa_file_still_validated_on_non_product_pr"):
             bad_qa = self.write_qa_evidence(head, lines=[f"CLI_BUILD=PASS:{head}"])

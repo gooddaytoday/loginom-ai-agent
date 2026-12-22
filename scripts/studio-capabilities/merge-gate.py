@@ -102,18 +102,31 @@ def run(*args, binary=False):
     return result.stdout
 
 
-def pr_base(pr, reviewed_sha):
+def verify_pr_state(pr, reviewed_sha):
     status = json.loads(run(
-        "gh", "pr", "view", str(pr), "--json", "state,isDraft,baseRefName,headRefOid,baseRefOid",
+        "gh", "pr", "view", str(pr), "--json", "state,isDraft,baseRefName,headRefOid,baseRefOid,mergeable",
     ))
     if status["state"] != "OPEN" or status["isDraft"] is not False or status["baseRefName"] != BASE:
         raise RuntimeError(f"PR #{pr} must be open, ready for review, and target {BASE}")
     if status["headRefOid"] != reviewed_sha:
         raise RuntimeError(f"HEAD_CHANGED: PR #{pr} is no longer at {reviewed_sha}")
-    base = status["baseRefOid"]
-    if not SHA.fullmatch(base):
+    base = status.get("baseRefOid")
+    if not isinstance(base, str) or not SHA.fullmatch(base):
         raise RuntimeError(f"PR #{pr} has no valid base SHA")
+    mergeable = status.get("mergeable")
+    if mergeable == "CONFLICTING":
+        raise RuntimeError(f"MERGE_CONFLICT: PR #{pr} conflicts with {BASE}")
+    if mergeable != "MERGEABLE":
+        raise CIPending(f"CI_PENDING: mergeability of PR #{pr} is pending ({mergeable})")
     return base
+
+
+def live_branch_head(branch):
+    ref = json.loads(run("gh", "api", f"repos/{{owner}}/{{repo}}/git/ref/heads/{branch}"))
+    head = ref["object"]["sha"]
+    if not isinstance(head, str) or not SHA.fullmatch(head):
+        raise RuntimeError(f"{branch} has no valid live branch SHA")
+    return head
 
 
 def commit_checks(head, name=None):
@@ -179,11 +192,9 @@ def verify_pr_checks(pr, reviewed_sha):
 def verify_studio_scoped_skips(skipped, obligations):
     if not skipped:
         return
-    head = obligations["head"]
-    for base in {obligations["base"], obligations["merge_base"]}:
-        changed = file_changes(base, head)
-        if not changed or any(not path.startswith(STUDIO_SCOPED_PREFIXES) for path in changed):
-            raise RuntimeError("CI_FAILED: " + ", ".join(f"{row['name']} (SKIPPED)" for row in skipped))
+    changed = file_changes(obligations["merge_base"], obligations["head"])
+    if not changed or any(not path.startswith(STUDIO_SCOPED_PREFIXES) for path in changed):
+        raise RuntimeError("CI_FAILED: " + ", ".join(f"{row['name']} (SKIPPED)" for row in skipped))
 
 
 def multica_issue(issue):
@@ -429,7 +440,8 @@ def check_pr(args):
     previous_sha = args.allow_trivial_rebase_from
     if previous_sha is not None and not SHA.fullmatch(previous_sha):
         raise RuntimeError("REVIEW_REQUIRED: provide a 40-character lowercase SHA for --allow-trivial-rebase-from")
-    base = pr_base(args.pr, args.reviewed_sha)
+    pr_base_sha = verify_pr_state(args.pr, args.reviewed_sha)
+    target_base = live_branch_head(BASE)
     if args.require_code_review or previous_sha or args.review_evidence_file is not None:
         verify_code_review(args.review_evidence_file, args.reviewed_sha, previous_sha)
     skipped_checks = verify_pr_checks(args.pr, args.reviewed_sha)
@@ -441,17 +453,25 @@ def check_pr(args):
         "python3", "scripts/node-acceptance/required-checks.py", "list",
         "--base", f"origin/{BASE}", "--head", args.reviewed_sha, "--json",
     ))
-    if obligations["head"] != args.reviewed_sha or obligations["base"] != base:
+    if obligations["head"] != args.reviewed_sha or obligations["base"] != target_base:
         raise RuntimeError("BASE_CHANGED: acceptance obligations were calculated on different refs")
+    try:
+        run("git", "merge-base", "--is-ancestor", pr_base_sha, target_base)
+    except RuntimeError as error:
+        raise RuntimeError("BASE_CHANGED: the PR base is not an ancestor of the live branch") from error
+    if obligations.get("paths", {}).get("head-retest"):
+        raise RuntimeError("REBASE_REQUIRED: the PR and live base changed overlapping paths")
     verify_studio_scoped_skips(skipped_checks, obligations)
     if previous_sha:
-        verify_trivial_rebase(previous_sha, args.reviewed_sha, base)
+        verify_trivial_rebase(previous_sha, args.reviewed_sha, obligations["merge_base"])
     verify_approval(obligations, args)
     verify_pr_reviews(args.pr, args.reviewed_sha, allow_bot_review_skip=args.allow_bot_review_skip)
     if classify_pr_requires_qa(obligations, args.reviewed_sha) or args.qa_evidence_file is not None:
         verify_qa_evidence(args.qa_evidence_file, args.reviewed_sha)
-    if pr_base(args.pr, args.reviewed_sha) != base:
-        raise RuntimeError("BASE_CHANGED: the PR base advanced during checks")
+    if verify_pr_state(args.pr, args.reviewed_sha) != pr_base_sha:
+        raise RuntimeError("BASE_CHANGED: the PR base changed during checks")
+    if live_branch_head(BASE) != target_base:
+        raise RuntimeError(f"BASE_CHANGED: {BASE} changed during checks")
     if args.merge:
         run("gh", "pr", "merge", str(args.pr), "--merge", "--match-head-commit", args.reviewed_sha)
         merged = json.loads(run(
@@ -459,8 +479,16 @@ def check_pr(args):
         ))
         merge_sha = (merged["mergeCommit"] or {}).get("oid", "")
         if (merged["state"] != "MERGED" or merged["baseRefName"] != BASE
-                or merged["headRefOid"] != args.reviewed_sha or not SHA.fullmatch(merge_sha)):
+                or merged["headRefOid"] != args.reviewed_sha
+                or not isinstance(merge_sha, str) or not SHA.fullmatch(merge_sha)):
             raise RuntimeError(f"MERGE_UNCONFIRMED: check the resulting state of PR #{args.pr}")
+        commit = json.loads(run("gh", "api", f"repos/{{owner}}/{{repo}}/commits/{merge_sha}"))
+        parents = [parent["sha"] for parent in commit["parents"]]
+        if parents != [target_base, args.reviewed_sha]:
+            raise RuntimeError(
+                f"MERGE_RACE: commit {merge_sha} has parents {parents}, "
+                f"expected {[target_base, args.reviewed_sha]}"
+            )
         print(f"MERGE_SHA={merge_sha}")
         return
     print(f"CI_OK: PR #{args.pr} at {args.reviewed_sha}")
