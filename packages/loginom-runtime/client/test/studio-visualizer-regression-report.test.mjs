@@ -9,7 +9,7 @@ const componentGuid='22222222-2222-2222-2222-222222222222';
 const neighborGuid='33333333-3333-3333-3333-333333333333';
 const request={operation_id:'read-report',document_id:'doc',workflow_id:'flow',node_id:'node'};
 
-function fixture({intercept='0,666667',coefficient='1,500000',r2='0,964286',rawValues,
+function fixture({intercept='0,666667',coefficient='1,500000',r2='0,964286',rawValues,constantState='Включена',
   active=true,linear=true,existing=true,replaceComponent=false,lostReturn=false,treeMode=false,infoHidden=false,
   upOnly=false,wrapCells=false,retainedNode=false,blocked=false,replaceCanvasOnReturn=false,arrange}={}) {
   const events=[];
@@ -98,11 +98,11 @@ function fixture({intercept='0,666667',coefficient='1,500000',r2='0,964286',rawV
   };
   const base=Object.assign(new LinRegressReportView(),{FView:dom(reportEl),FStatus:4,Items:{
     grdModelInfo:grid('grdModelInfo',[['colModelParam','Name'],['colModelValue','Value']],[
-      ['Константа','Включена'],['Коэффициент детерминации (скорр.)','0,928571'],
+      ['Константа',constantState],['Коэффициент детерминации (скорр.)','0,928571'],
       ['Коэффициент детерминации',r2],
     ]),
     trpReport:grid('trpReport',[[treeMode?'colRepNode':'colRepAttribute','Attribute'],['colRepCoefficient','Coefficient']],
-      [['Константа',intercept],['n',coefficient]]),
+      [...(intercept===null?[]:[['Константа',intercept]]),['n',coefficient]]),
   }});
   const infoButton=element(reportEl.tid+';btnShowModelInfo',reportEl);
   base.Items.btnShowModelInfo={...dom(infoButton),get pressed(){return infoShown;}};
@@ -361,4 +361,12 @@ for (const [retainedNode,returnEvents] of [
   assert.equal(recovered.output.r_squared,'0,964286');
   assert.equal(studio.runtime.hasUnsettledWork(),false);
   assert.deepEqual(studio.events,['ViewsForm','Regression report',...returnEvents]);
+});
+
+test('VIEW-09 reads a report when Studio labels the absent intercept Исключена',async()=>{
+  const studio=fixture({intercept:null,constantState:'Исключена'});
+  const result=await studio.run();
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.intercept,null);
+  assert.deepEqual(result.output.coefficients,[{predictor:'n',value:'1,500000'}]);
 });

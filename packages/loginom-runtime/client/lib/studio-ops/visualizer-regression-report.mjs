@@ -499,7 +499,7 @@ function regressionSession(task) {
     const constants=factors.filter(([label])=>label==='Константа');
     if (r2.length!==1 || !numeric(r2[0][1]) || constants.length>1 || (constants.length && !numeric(constants[0][1]))) return null;
     const intercept=constants[0]?.[1]??null;
-    if (intercept===null && !info.some(([label,value])=>label==='Константа' && value==='Выключена')) return null;
+    if (intercept===null && !info.some(([label,value])=>label==='Константа' && ['Выключена', 'Исключена'].includes(value))) return null;
     const coefficients=factors.filter(([label])=>label!=='Константа').map(([predictor,value])=>({predictor,value}));
     if (coefficients.length>32 || coefficients.some(({predictor,value})=>!predictor || predictor.length>160 || !numeric(value)))
       return null;
