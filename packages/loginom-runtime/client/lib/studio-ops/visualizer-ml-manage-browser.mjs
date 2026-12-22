@@ -8,7 +8,8 @@ export async function mlViewsSurface(rt,state,chartSurface,reportSurface,vendors
   if (step === 'reload_yes') {
     const point = await chartSurface(rt,state,reportSurface);
     const overlay = rt.classifyOverlays();
-    if (point && overlay.dialogs.length === 1 && /перевыполн|выполнить (?:узел|сценарий)|обуч/i.test(rt.text(overlay.dialogs[0]))) {
+    const b = globalThis.__loginomDockPreparationV1?.receipts?.get(task.sourceOperation)?.chartManageBinding;
+    if (point && overlay.dialogs.length === 1 && (await b?.node.data.Status) !== 4) {
       const cancel = rt.hitPoint(rt.inside(overlay.dialogs[0],'msgbox;tlb;no'));
       return cancel ? {refusal:'ML_REPORT_RELOAD_REQUIRES_EXECUTION',cancel} : null;
     }
@@ -101,8 +102,7 @@ export async function mlViewsSurface(rt,state,chartSurface,reportSurface,vendors
   if (b.id !== task.operationId) return null;
   if (step === 'ml_ready') {
     if (!ownedDetail || model.FActiveViewGuid !== view || !clear && !empty) return null;
-    if (base.FStatus === 2 || base.FStatus === 4) return {ready:base.FStatus === 4};
-    return null;
+    return readiness();
   }
   if ((step.startsWith('detail_') || step === 'ml_cancel_dialog') && detail && ownedDetail
     && model.FActiveViewGuid === view && base.FStatus === 4)
@@ -186,8 +186,13 @@ export async function mlViewsSurface(rt,state,chartSurface,reportSurface,vendors
   if (step === 'ml_status') {
     if (!clear && !empty || !activeDesc || model.FActiveViewGuid !== view
       || activeDesc.PortPanel !== selected?.[1].Panel || base?.constructor?.name !== vendors[kind(activeDesc)]?.[1]
-      || !rt.visible(scope) || !scope && root.contains(scope)) return null;
-    return [2,4].includes(base.FStatus) ? {ready:base.FStatus === 4} : null;
+      || !rt.visible(scope) || !root.contains(scope)) return null;
+    return readiness();
+  }
+  async function readiness() {
+    if (base.FStatus === 4) return {ready:true};
+    if (base.FStatus === 2 && (await b.node.data.Status) !== 4) return {ready:false};
+    return null;
   }
   if (step === 'ml_clipboard') {
     if (!clear || model.FActiveViewGuid) return null;
@@ -225,9 +230,17 @@ export async function mlViewsSurface(rt,state,chartSurface,reportSurface,vendors
     if (!clear || !selected) return null;
     const ids = rows(selected).map(row=>row.view_guid);
     const added = ids.filter(id=>!arg.before.includes(id));
-    if (added.length) return {ids:added};
+    if (added.length >= arg.clip.ids.length) return {ids:added};
     const warning = overlay.infoToasts.some(toast=>!b.pasteSeenToasts?.has(toast) && /не\s*совместим/i.test(rt.text(toast)));
-    if (warning) return {ids:[]};
+    if (warning) return {ids:added};
+    if (added.length) {
+      const now = Date.now();
+      const last = b.partialPaste;
+      if (!last || last.ids.length !== added.length || added.some(id=>!last.ids.includes(id)))
+        b.partialPaste = {ids:added,since:now};
+      return now - b.partialPaste.since >= 350 ? {ids:added} : null;
+    }
+    b.partialPaste = null;
     const paste = model.Items?.btnPaste;
     const consumed = paste?.disabled === true || paste?.isDisabled?.() === true;
     if (arg.clip.incompatible && (!arg.clip.cut || consumed)) return {ids:[]};

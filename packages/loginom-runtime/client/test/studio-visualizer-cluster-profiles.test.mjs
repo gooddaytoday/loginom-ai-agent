@@ -79,7 +79,7 @@ async function clusterFixture() {
     op.validateReceipt(admitted,receipt);
     return receipt;
   };
-  return {f,header,column,sorters,run};
+  return {f,base,header,column,sorters,control,run};
 }
 
 test('Cluster Profiles enables the range editor by releasing the pressed filter button', async () => {
@@ -88,6 +88,26 @@ test('Cluster Profiles enables the range editor by releasing the pressed filter 
   assert.equal(receipt.status,'SUCCEEDED',JSON.stringify(receipt));
   assert.equal(receipt.output.data.ranges.cell.enabled,true);
   assert.deepEqual(receipt.output.data.ranges.cell.limits.map(l=>[l.value,l.disabled]),[[2,false],[30,false]]);
+});
+
+for (const [mode,gridId] of [
+  ['dtBrowse','EmbeddedBrowseView-1;grdData'],
+  ['dtForm','EmbeddedBrowseForm-2;grdDataDetail'],
+  ['dtStatistics','EmbeddedStatView-3;grdStatisticsInColumns'],
+]) test('Cluster Profiles reads '+mode+' from a suffixed grid with local rows', async ()=>{
+  const {f,base,control,run} = await clusterFixture();
+  const panel = base.Items.pnlDetailing = control('pnlDetailing');
+  base.Items.btnDetailing = {pressed:true};
+  base.Items.btnDetailingType = {activeItem:{itemId:mode}};
+  const grid = control('pnlDetailing;'+gridId,{
+    getStore:()=>f.makeStore([{data:{Value:{Value:17,ValueText:'17'}}}],{loaded:false,totalCount:3}),
+    getColumns:()=>[{dataIndex:'Value'}],
+  });
+  panel.el.dom.appendChild(grid.el.dom);
+  const receipt = await run({action:'detail',mode});
+  assert.equal(receipt.status,'SUCCEEDED',JSON.stringify(receipt));
+  assert.equal(receipt.output.data.detail_mode,mode);
+  assert.deepEqual(receipt.output.data.detailing,{rows:[{Value:17}],row_count:3,row_offset:0,rows_truncated:true});
 });
 
 for (const command of ['ascItem','lockItem']) {

@@ -85,14 +85,20 @@ export function clusterProfilesSurface(rt,state,controls,window) {
     return [name.toLowerCase(), Boolean(panel && !panel.collapsed && rt.visible(ui.dom(panel)))];
   }));
   const detailMode = ui.mode(ui.cmp('btnDetailingType'));
-  const detailGrid = {dtBrowse:'EmbeddedBrowseView;grdData',dtForm:'EmbeddedBrowseForm;grdDataDetail',
-    dtStatistics:'EmbeddedStatView;grdStatisticsInColumns'}[detailMode];
-  const snapshotGrid = (id,fields)=>{
-    const grid = id && ui.grid(id);
-    return rt.visible(ui.dom(grid)) ? window(rt,ui.store(grid),q,row=>ui.data(row,
-      fields ?? ui.columns(grid).map(col=>col.dataIndex).filter(Boolean).slice(0,12))) : null;
+  const detailGridTid = {
+    dtBrowse:/(?:^|;)EmbeddedBrowseView(?:-\d+)?;grdData$/,
+    dtForm:/(?:^|;)EmbeddedBrowseForm(?:-\d+)?;grdDataDetail$/,
+    dtStatistics:/(?:^|;)EmbeddedStatView(?:-\d+)?;grdStatisticsInColumns$/,
+  }[detailMode];
+  const snapshotGrid = (grid,options)=>{
+    if (!rt.visible(ui.dom(grid))) return null;
+    const fields = ui.columns(grid).map(col=>col.dataIndex).filter(Boolean).slice(0,12);
+    return window(rt,ui.store(grid),q,row=>ui.data(row,fields),options);
   };
-  const detailing = panels.detailing ? snapshotGrid(detailGrid) : null;
+  const detailRoot = ui.dom(ui.cmp('pnlDetailing')) ?? scope;
+  const detailEl = panels.detailing && detailGridTid ? rt.one(
+    rt.all('[data-tid]',detailRoot).filter(el=>detailGridTid.test(ui.tag(el))),'cluster detail grid') : null;
+  const detailing = snapshotGrid(rt.native(detailEl),{allowUnloaded:true});
   if (q.action === 'detail' && !detailing) return null;
   const ranges = Object.fromEntries(Object.keys(index).map(target=>[target,{
     enabled:!pressed('btnFilter'+index[target]),
@@ -103,8 +109,8 @@ export function clusterProfilesSurface(rt,state,controls,window) {
     'bg-histogram-total-data','bg-histogram-residue','bg-histogram-total-residue','bg-histogram-null',
     'bg-histogram-total-null'];
   const comparison = panels.comparison ? {
-    indicators:snapshotGrid('grdIndicators'),
-    discrete:snapshotGrid('grdDiscreteHistogram'),
+    indicators:snapshotGrid(ui.grid('grdIndicators')),
+    discrete:snapshotGrid(ui.grid('grdDiscreteHistogram')),
     scale:ui.mode(ui.cmp('btnHistogramScale')),
     layers:Object.fromEntries(histogramLayers.map(cls=>[cls,
       rt.all('svg.bg-histogram .'+cls,scope).filter(rt.visible).length])),

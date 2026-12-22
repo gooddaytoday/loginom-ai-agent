@@ -99,7 +99,7 @@ export async function downloadDuplicates(page,task,ui) {
   const format = task.parameters.format;
   await ui.wait('detail_menu','btnExport');
   const label = 'Экспорт в '+format.toUpperCase();
-  const point = await ui.wait('detail_menu_point',['btnExport',label]);
+  const point = await ui.wait('detail_menu_point',['btnExport',label,format === 'xlsx' ? 'mn.ch' : 'mn.ch-1']);
   const timeout = task.deadline-Date.now()-5000;
   if (timeout <= 0) throw Error('ML_EXPORT_TIMEOUT');
   const delivery = page.waitForEvent('download',{timeout});

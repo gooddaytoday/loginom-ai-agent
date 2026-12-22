@@ -3,7 +3,7 @@ export async function coarseClassesSurface(rt,state,controls,window) {
   const q = task.parameters;
   const viewer = base.FCoarseClassViewer;
   const root = viewer?.FView?.el?.dom ?? viewer?.el?.dom;
-  if (!rt.visible(root) || !scope.contains(root) || !root.getAttribute('data-tid')?.endsWith(';CoarseClassesViewer'))
+  if (!rt.visible(root) || !scope.contains(root) || !/(?:^|;)CoarseClassesViewer(?:-\d+)?$/.test(root.getAttribute('data-tid')))
     return null;
   const ui = controls(rt,root,viewer);
   const fields = ui.grid('grdUsedColumns');
@@ -45,8 +45,13 @@ export async function coarseClassesSurface(rt,state,controls,window) {
 
   if (step === 'detail_select') {
     const gridRows = rt.readCompleteStoreRows(records,{maxItems:10000});
-    if (!gridRows.complete) return null;
-    const matches = gridRows.items.filter(row=>row.data.DisplayName === arg.field || row.data.Name === arg.field);
+    const rows = gridRows.complete ? gridRows.items
+      : gridRows.reason === 'store_not_loaded' ? records.getRange?.() : null;
+    if (!Array.isArray(rows) || records.updating > 0) return null;
+    if (!gridRows.complete && (rows.length !== records.getCount?.() || rows.length > 10000
+      || (records.getTotalCount?.() ?? rows.length) > rows.length
+      || (records.getData?.()?.getSource?.()?.items?.length ?? rows.length) !== rows.length)) return null;
+    const matches = rows.filter(row=>row.data.DisplayName === arg.field || row.data.Name === arg.field);
     if (matches.length !== 1) return {refusal:'COARSE_FIELD_UNAVAILABLE'};
     const row = matches[0];
     const expected = row.data.DisplayName;
@@ -100,7 +105,8 @@ export async function coarseClassesSurface(rt,state,controls,window) {
   }
   const columns = binColumns();
   if (source && source !== 'trained' && !columns.some(id=>id.startsWith('Actual'))) return null;
-  const used = window(rt,records,q,row=>ui.data(row,['DisplayName','Name','TotalIV','ActualTotalIV','Significance','IsLocked']));
+  const used = window(rt,records,q,row=>ui.data(row,['DisplayName','Name','TotalIV','ActualTotalIV','Significance','IsLocked']),
+    {allowUnloaded:true});
   const intervals = window(rt,ui.store(bins),q,row=>ui.data(row,binFields(columns)));
   if (!used || !intervals) return null;
   if (transition?.operationId === task.operationId) delete binding.coarseField;

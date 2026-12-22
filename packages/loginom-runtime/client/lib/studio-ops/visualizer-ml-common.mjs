@@ -278,12 +278,14 @@ function mlControls(rt, root, owner) {
   const columns = component=>component?.getColumnManager?.()?.getColumns?.() ?? component?.getColumns?.() ?? [];
   const mode = button=>button?.getActiveItem?.()?.itemId ?? button?.activeItem?.itemId
     ?? (button?.menu?.items?.items ?? []).find(item=>item.checked)?.itemId ?? null;
-  const menuPoint = (button,id) => {
+  const menuPoint = (button,id,itemTid) => {
     const menu = button?.getMenu?.() ?? button?.menu;
     if (!rt.visible(dom(menu))) return null;
     const item = rt.one((menu.items?.items ?? []).filter(i=>i.itemId === id || i.getItemId?.() === id
-      || rt.text(dom(i)) === id),id);
-    return rt.hitPoint(dom(item));
+      || i.text === id || rt.text(dom(i)) === id
+      || itemTid && (tag(dom(i)) === itemTid || tag(dom(i)).endsWith(';'+itemTid))),id)
+      ?? (itemTid ? cmp(itemTid,dom(menu)) : null);
+    return disabled(item) ? null : rt.hitPoint(dom(item));
   };
   const disabled = c=>!c || c.disabled === true || c.isDisabled?.() === true;
   const controlStep = (step,arg,overlay)=>{
@@ -291,7 +293,8 @@ function mlControls(rt, root, owner) {
       if (overlay.dialogs.length || overlay.blockingMasks.length) return null;
       const button = cmp(arg[0]);
       const menu = button?.getMenu?.() ?? button?.menu;
-      return overlay.menus.every(node=>node === dom(menu)) ? menuPoint(button,arg[1]) : null;
+      return overlay.menus.length === 1 && overlay.menus[0] === dom(menu)
+        ? menuPoint(button,arg[1],arg[2]) : null;
     }
     if (overlay.hasBlockingOverlay) return null;
     if (step === 'detail_button') return point(arg);
@@ -308,17 +311,22 @@ function mlControls(rt, root, owner) {
     }
     return null;
   };
-  const cell = value=>value === undefined || value === null ? null
-    : typeof value === 'string' ? value.slice(0,120)
-    : typeof value === 'boolean' || Number.isFinite(value) ? value
-    : value instanceof Date && Number.isFinite(+value) ? value.toISOString() : null;
+  const cell = raw=>{
+    const value = raw && typeof raw === 'object' && !(raw instanceof Date)
+      ? raw.IsNull === true ? null : raw.Value ?? raw.ValueText ?? null
+      : raw;
+    if (typeof value === 'string') return value.slice(0,120);
+    if (typeof value === 'boolean' || Number.isFinite(value)) return value;
+    return value instanceof Date && Number.isFinite(+value) ? value.toISOString() : null;
+  };
   const data = (record,fields)=>Object.fromEntries(fields.filter(key=>Object.hasOwn(record.data,key))
     .map(key=>[key,cell(record.data[key])]));
   return {tag,dom,el,cmp,point,grid,store,columns,mode,menuPoint,disabled,controlStep,cell,data};
 }
 
-function mlWindow(rt,store,q,project) {
-  if (!store || store.isLoading?.() || store.isLoaded?.() === false) return null;
+function mlWindow(rt,store,q,project,{allowUnloaded=false}={}) {
+  if (!store || store.isLoading?.() || store.updating > 0 || !allowUnloaded && store.isLoaded?.() === false)
+    return null;
   const items = store.getRange?.() ?? store.getData?.()?.items;
   const loaded = store.getCount?.();
   const total = store.getTotalCount?.() ?? loaded;

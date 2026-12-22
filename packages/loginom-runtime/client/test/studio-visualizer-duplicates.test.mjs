@@ -15,10 +15,11 @@ test('Duplicates rejects a search restricted to an unspecified column', () => {
   assert.throws(()=>op.prepare({...request,search:{query:'apple',scope:'in_column'}},f.workspaceContext),/SEARCH_COLUMN_REQUIRED/);
 });
 
-for (const [format, bytes] of [
+const exportFixtures = [
   ['xlsx',Buffer.concat([Buffer.from([0x50,0x4b,3,4]),Buffer.from('[Content_Types].xml')])],
   ['html',Buffer.from('<!DOCTYPE html><html></html>')],
-]) {
+];
+for (const [format, bytes] of exportFixtures) {
   test('Duplicates publishes only a verified '+format+' export and cleans staging', async t=>{
     const {mkdtemp,readFile,readdir,rm,writeFile} = await import('node:fs/promises');
     const {createHash} = await import('node:crypto');
@@ -117,8 +118,53 @@ test('Duplicates reads both flags and native indices when either role list is em
   ]);
 });
 
+function lockingDuplicatesFixture() {
+  const ui = duplicatesFixture();
+  const badge = ui.control(ui.scope,'ContradictionHeader',null,{dataIndex:'Conflicting',
+    hide() { this.hidden = true; },show() { this.hidden = false; }}, {className:'bg-duplicates-con-col'});
+  const dup = {dataIndex:'Duplicate',tdCls:'bg-duplicates-dup-col',
+    hide() { this.hidden = true; },show() { this.hidden = false; }};
+  const group = {dataIndex:'DupGroup',cls:'bg-duplicates-dup-col'};
+  ui.grid.getColumns = ()=>[];
+  ui.grid.lockedGrid = {headerCt:{getGridColumns:()=>[{dataIndex:'Key',cls:'bg-duplicates-input-col'},group]}};
+  ui.grid.normalGrid = {headerCt:{getGridColumns:()=>[
+    {dataIndex:'Result',tdCls:'bg-duplicates-output-col'},dup,badge,
+  ]}};
+  delete ui.base.FDuplicateColumnName;
+  delete ui.base.FContradictionColumnName;
+  ui.base.FOutputColumnNames = [];
+  ui.record.data = {Key:{IsNull:false,Value:'a',ValueText:'a'},
+    Result:{IsNull:true,Value:'stale'},Duplicate:{Value:true,ValueText:'Да'},
+    Conflicting:{ValueText:'Да'},DupGroup:{Value:3}};
+  return {ui,dup,badge,group};
+}
+
+test('Duplicates reads wrapped values and class-based roles across a locking grid', async ()=>{
+  const {ui} = lockingDuplicatesFixture();
+  const receipt = await ui.run({action:'read'});
+  assert.equal(receipt.status,'SUCCEEDED',JSON.stringify(receipt));
+  assert.deepEqual(receipt.output.data.table.rows,[
+    {row:1,duplicate:true,contradiction:true,values:{Key:'a',Result:null,Duplicate:true,Conflicting:'Да',DupGroup:3}},
+  ]);
+  assert.deepEqual(receipt.output.data.columns.map(c=>[c.name,c.role]),[
+    ['Key','input'],['DupGroup','duplicate'],['Result','output'],['Duplicate','duplicate'],['Conflicting','contradiction'],
+  ]);
+});
+
+test('Duplicates hides and shows the flag without changing the group column', async ()=>{
+  const {ui,dup,badge,group} = lockingDuplicatesFixture();
+  for (const [kind,column] of [['duplicate',dup],['contradiction',badge]]) {
+    for (const visible of [false,true]) {
+      const receipt = await ui.run({action:'layout',flag:{kind,visible}});
+      assert.equal(receipt.status,'SUCCEEDED',JSON.stringify(receipt));
+      assert.equal(!column.hidden,visible);
+      assert.equal(group.hidden,undefined);
+    }
+  }
+});
+
 function filterFixture(ui,{interruptList=false}={}) {
-  const {f,button,dialog,control} = ui;
+  const {f,button,dialog,control,scope} = ui;
   let saved = {enabled:false,rows:[]}, pressed = 0;
   const record = data=>({data});
   const fields = [record({Value:'Key',DataType:5})];
@@ -150,7 +196,13 @@ function filterFixture(ui,{interruptList=false}={}) {
       FFilterItemsStore:dynamicStore(draft.rows),FColumnInfoStore:dynamicStore(fields),
       FCellEditing:plugin,GetEnable:()=>draft.enabled,
     }}});
-    child(root,'BrowseFilter',null,{getColumnManager:()=>({getColumns:()=>columns})});
+    let deleting;
+    const grid = child(root,'BrowseFilter',null,{getColumnManager:()=>({getColumns:()=>columns}),
+      getView:()=>({getNode:row=>{ deleting = row; return grid.el.dom; }})});
+    const cell = f.addElement(grid.el.dom,'td');
+    cell.setAttribute('data-columnid','colDelete');
+    control(cell,'delete-condition',()=>draft.rows.splice(draft.rows.indexOf(deleting),1),{}, {className:'x-action-col-icon'});
+    child(root,'btnAddOR',()=>draft.rows.push(record({IsOperatorRecord:true})));
     child(root,'btnAdd',()=>draft.rows.push(record({Name:'Key',DataType:5,RelationType:4,CompareValue:'K'})));
     child(root,'chkEnableFilter;DisplayEl',()=>{draft.enabled = !draft.enabled;});
     child(root,'btnApply',()=>{saved = draft; root.remove();});
@@ -158,6 +210,8 @@ function filterFixture(ui,{interruptList=false}={}) {
     child(root,'PropTriggerEditor;pickerfield;trg_picker',()=>{
       const values = [];
       const list = dialog('ValueListEditor-1');
+      scope.classList.add('bg-mask-message');
+      const close = ()=>{ scope.classList.remove('bg-mask-message'); list.remove(); };
       let pending;
       const enter = addInput(child(list,'VariantFieldEditor;value').el.dom,value=>{pending = value;});
       child(list,'grdCheckList',null,{getStore:()=>dynamicStore(values)});
@@ -170,9 +224,9 @@ function filterFixture(ui,{interruptList=false}={}) {
       }};
       child(list,'btnApply',()=>{
         plugin.context.record.data.CompareValueList = values.map(row=>row.data.Value);
-        list.remove();
+        close();
       });
-      child(list,'btnCancel',()=>list.remove());
+      child(list,'btnCancel',close);
     });
   });
   function addInput(parent,setValue) {
@@ -182,7 +236,8 @@ function filterFixture(ui,{interruptList=false}={}) {
     return input;
   }
   function dynamicStore(rows) {
-    return {...f.makeStore(rows),getRange:()=>rows,getCount:()=>rows.length};
+    return {...f.makeStore(rows,{loaded:false,filtered:true}),getRange:()=>rows,getCount:()=>rows.length,
+      getData:()=>({items:rows,getSource:()=>({items:rows})})};
   }
   return {pressed:()=>pressed};
 }
@@ -205,6 +260,28 @@ for (const [label,condition,cancel] of [
   });
 }
 
+test('Duplicates applies AND/OR with a list, cancels a replacement, and resets the saved filter', async ()=>{
+  const ui = duplicatesFixture();
+  const filterUI = filterFixture(ui);
+  const groups = [
+    [{field:'Key',operator:'in',values:['New']},{field:'Key',operator:'=',value:'Other'}],
+    [{field:'Key',operator:'=',value:'K'}],
+  ];
+  const expected = {enabled:true,groups:groups.map(group=>group.map(row=>({...row,case_sensitive:false})))};
+  const applied = await ui.run({action:'filter',filter:{enabled:true,groups}});
+  assert.equal(applied.status,'SUCCEEDED',JSON.stringify(applied));
+  assert.deepEqual(applied.output.data.filter,expected);
+  assert.equal(filterUI.pressed(),1);
+
+  const reset = {enabled:false,groups:[]};
+  const cancelled = await ui.run({action:'filter',filter:reset,cancel:true});
+  assert.equal(cancelled.status,'SUCCEEDED',JSON.stringify(cancelled));
+  assert.deepEqual(cancelled.output.data.filter,expected);
+  const cleared = await ui.run({action:'filter',filter:reset});
+  assert.equal(cleared.status,'SUCCEEDED',JSON.stringify(cleared));
+  assert.deepEqual(cleared.output.data.filter,reset);
+});
+
 test('Duplicates closes the nested editor and its filter after an interrupted edit', async ()=>{
   const ui = duplicatesFixture();
   filterFixture(ui,{interruptList:true});
@@ -214,22 +291,52 @@ test('Duplicates closes the nested editor and its filter after an interrupted ed
   assert.equal(ui.f.document.querySelectorAll('.x-window').length,0);
 });
 
-test('Duplicates reads back an applied width from the BrowseFormat dialog', async ()=>{
+test('Duplicates applies numeric format controls and rolls them back on cancel', async ()=>{
   const ui = duplicatesFixture();
-  let width = 30;
+  let width = 30, displayFormat = '';
+  const applied = [];
+  let ready = false;
+  ui.f.page.waitForTimeout = async ()=>{
+    assert.equal(ready,false);
+    ready = true;
+  };
   ui.button('btnDataGridFormat',()=>{
+    ready = false;
     const root = ui.dialog('BrowseFormat-2');
-    const field = {data:{Name:'Key',Width:width}};
-    let selected, draftWidth = width;
+    const field = {data:{Name:'Key',Width:width,DisplayFormat:displayFormat}};
+    let selected, draftWidth = width, decimals, thousands, maskMode = true;
     ui.control(root,'grdFields',null,{getStore:()=>ui.f.makeStore([field]),
       getSelectionModel:()=>({getSelection:()=>[selected],select:row=>{selected = row;}})});
     ui.control(root,'edtWidth',null,{getValue:()=>draftWidth,setValue:value=>{draftWidth = value;}});
-    ui.control(root,'btnApply',()=>{width = draftWidth; root.remove();});
+    const format = ui.control(root,'BrowseFormatPanel;cntFormat;cnt-1').el.dom;
+    let enabled = false;
+    ui.control(format,'BrowseFormatPanel;cntFormat;cnt-1;chb',null,{isDisabled:()=>!ready,setValue:value=>{enabled = value;}});
+    ui.control(root,'cbFormatStr',null,{isDisabled:()=>!enabled,setValue:value=>{maskMode = value;}});
+    ui.control(root,'edtDecimalDigit',null,{isDisabled:()=>!enabled || maskMode,
+      getValue:()=>decimals,setValue:value=>{decimals = value;}});
+    ui.control(root,'cbThousand',null,{isDisabled:()=>!enabled || maskMode,
+      getValue:()=>thousands,setValue:value=>{thousands = value;}});
+    const mask = ()=>decimals === undefined ? displayFormat : String(decimals)+'/'+String(thousands);
+    ui.control(root,'edtFormatStr',null,{getValue:mask});
+    ui.control(root,'btnApply',()=>{
+      width = draftWidth;
+      displayFormat = mask();
+      applied.push({decimals,thousands});
+      root.remove();
+    });
     ui.control(root,'btnCancel',()=>root.remove());
   });
-  const result = await ui.run({action:'format',format_spec:{column:'Key',width:60}});
+  const format_spec = {column:'Key',width:60,decimals:2,thousands_separator:true};
+  const result = await ui.run({action:'format',format_spec});
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
   assert.equal(result.output.data.format.width,60);
+  assert.deepEqual(applied,[{decimals:2,thousands:true}]);
+  const cancelled = await ui.run({action:'format',format_spec:{...format_spec,width:100,decimals:3},cancel:true});
+  assert.equal(cancelled.status,'SUCCEEDED',JSON.stringify(cancelled));
+  assert.equal(cancelled.output.data.cancelled,true);
+  assert.equal(cancelled.output.data.format.display_format,displayFormat);
+  assert.equal(width,60);
+  assert.equal(applied.length,1);
 });
 
 test('Duplicates reads back the sorting options applied in BrowseSorting', async ()=>{
@@ -256,13 +363,14 @@ test('Duplicates jumps to a row through BrowseGoToLine', async ()=>{
   ui.grid.getStore = ()=>ui.f.makeStore([ui.record,{data:{Key:'K',$RowIndex:2}}]);
   const cell = ui.control(ui.scope,'cell',()=>{
     const menu = ui.f.addElement(ui.f.document.body,'div',{tid:'MF;mnContextData',className:'x-menu'});
-    ui.control(menu,'go-to-row',()=>{
+    const entry = ui.control(menu,'MF;mnContextData;mniGoToLine',()=>{
       menu.remove();
       const root = ui.dialog('BrowseGoToLine');
       let row;
       ui.control(root,'BrowseGoToLine;cbbRowNo',null,{maxValue:2,setValue:value=>{row = value;}});
       ui.control(root,'btnApply',()=>{focus.FCurrentSelectedCell = [row-1,'Key']; root.remove();});
-    },{},{text:'Перейти к строке'});
+    },{},{text:'Перейти к строке',className:'x-menu-item'});
+    ui.control(entry.el.dom,'MF;mnContextData;mniGoToLine;text',null,{}, {text:'Перейти к строке'});
   }).el.dom;
   ui.grid.getView = ()=>({getCell:()=>cell});
   const result = await ui.run({action:'go_to_row',row_number:2});
@@ -270,7 +378,7 @@ test('Duplicates jumps to a row through BrowseGoToLine', async ()=>{
   assert.equal(result.output.data.focused_cell.row,2);
 });
 
-test('Duplicates inspect publishes a lost downloaded receipt once and cleans staging', async t=>{
+for (const [format,bytes] of exportFixtures) test('Duplicates verifies the '+format+' export from its Studio menu item', async t=>{
   const {mkdtemp,readFile,readdir,rm,writeFile} = await import('node:fs/promises');
   const {tmpdir} = await import('node:os');
   const {join} = await import('node:path');
@@ -279,39 +387,44 @@ test('Duplicates inspect publishes a lost downloaded receipt once and cleans sta
   const artifacts = await mkdtemp(join(tmpdir(),'duplicates-inspect-'));
   t.after(()=>rm(artifacts,{recursive:true,force:true}));
   f.workspaceContext.studioWorkspace.metadata.artifacts = artifacts;
-  const bytes = '<!DOCTYPE html><html></html>';
+  const interrupt = format === 'html';
   let resolveDownload, downloads = 0, lost = false;
   const exportButton = button('btnExport',null,{showMenu() {
     const menu = f.addElement(f.document.body,'div',{tid:'MF;btnExport;mn',className:'x-menu'});
-    const entry = control(menu,'MF;btnExport;mn;html',()=>{
+    const entries = exportFixtures.map(([kind],index)=>control(menu,index ? 'mn.ch-1' : 'mn.ch',()=>{
+      assert.equal(kind,format);
       downloads++;
       menu.remove();
       resolveDownload({saveAs:path=>writeFile(path,bytes),failure:async()=>null,delete:async()=>{}});
-    },{},{text:'Экспорт в HTML'});
-    this.menu = {el:{dom:menu},hide:()=>menu.remove(),items:{items:[entry]}};
+    }));
+    this.menu = {el:{dom:menu},hide:()=>menu.remove(),items:{items:entries}};
   }});
   exportButton.getMenu = ()=>exportButton.menu;
   f.page.waitForEvent = ()=>new Promise(resolve=>{resolveDownload = resolve;});
   const runtime = createActionRuntime({...f.workspaceContext,pinned:{actions:new Map(),selectors:new Map()},
     execute:async code=>{
       const result = await runInNewContext(code,{})(f.page);
-      if (result.phase === 'downloaded' && !lost) {
+      if (interrupt && result.phase === 'downloaded' && !lost) {
         lost = true;
         throw Error('Fixture lost the download response');
       }
       return structuredClone(result);
     }});
-  const result = await runtime.runStudioOp(op,{...request,action:'export',format:'html'});
-  assert.equal(lost,true,JSON.stringify(result));
-  assert.equal(result.error?.code,'ML_VISUALIZER_UNCONFIRMED');
+  const result = await runtime.runStudioOp(op,{...request,action:'export',format});
   const inspect = ()=>runtime.inspect({operationId:request.operation_id});
-  const {output:{state,outcome}} = await inspect();
-  assert.equal(state,'resolved',JSON.stringify(outcome));
+  let outcome = result;
+  if (interrupt) {
+    assert.equal(lost,true,JSON.stringify(result));
+    assert.equal(result.error?.code,'ML_VISUALIZER_UNCONFIRMED');
+    const {output} = await inspect();
+    assert.equal(output.state,'resolved',JSON.stringify(output.outcome));
+    outcome = output.outcome;
+    assert.deepEqual((await inspect()).output.outcome,outcome);
+  }
   assert.equal(outcome.status,'SUCCEEDED',JSON.stringify(outcome));
   assert.equal(outcome.phase,'verified');
   assert.equal(outcome.output.data.export.temp_cleaned,true);
-  assert.equal(await readFile(join(artifacts,outcome.output.data.export.relative_path),'utf8'),bytes);
-  assert.deepEqual(await readdir(join(artifacts,'ml-visualizer-exports')),['duplicates.html']);
-  assert.deepEqual((await inspect()).output.outcome,outcome);
+  assert.deepEqual(await readFile(join(artifacts,outcome.output.data.export.relative_path)),bytes);
+  assert.deepEqual(await readdir(join(artifacts,'ml-visualizer-exports')),['duplicates.'+format]);
   assert.equal(downloads,1);
 });

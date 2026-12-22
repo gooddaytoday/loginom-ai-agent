@@ -74,7 +74,8 @@ test('Coarse Classes reads the nested viewer after actual statistics finish load
   assert.equal(receipt.output.data.fields.rows[0].IsLocked,true);
 });
 
-test('Coarse Classes waits for new field intervals and their grid repaint', async ()=>{
+for (const local of [false,true]) test('Coarse Classes waits for new intervals and repaint'+
+  (local ? ' with a suffixed viewer and local field store' : ''), async ()=>{
   const {f,viewer,nested,run} = await coarseFixture();
   const disc = {data:{DisplayName:'Disc'}}, continuous = {data:{DisplayName:'ContFloat'}};
   const oldBin = {data:{Index:0,Mark:'[A]',Total:12}};
@@ -86,7 +87,8 @@ test('Coarse Classes waits for new field intervals and their grid repaint', asyn
   let selected = disc, rows = [oldBin], waits = 0;
   const {grdUsedColumns,grdBinning,btnClassParamsViewMode} = viewer.Items;
   btnClassParamsViewMode.activeItem.itemId = 'mniTrained';
-  grdUsedColumns.getStore = ()=>f.makeStore([disc,continuous]);
+  if (local) nested.setAttribute('data-tid',nested.getAttribute('data-tid')+'-1');
+  grdUsedColumns.getStore = ()=>({...f.makeStore([disc,continuous],{loaded:!local}),getRange:()=>[disc,continuous]});
   grdUsedColumns.getSelectionModel = ()=>({getSelection:()=>[selected],select:field=>{selected = field;}});
   grdBinning.getStore = ()=>f.makeStore(rows);
   grdBinning.getColumns = ()=>[{dataIndex:'Total'}];
@@ -102,6 +104,7 @@ test('Coarse Classes waits for new field intervals and their grid repaint', asyn
   const receipt = await run({action:'field',field:'ContFloat'});
   assert.equal(receipt.status,'SUCCEEDED',JSON.stringify(receipt));
   assert.equal(receipt.output.data.selected_field,'ContFloat');
+  assert.deepEqual(receipt.output.data.fields.rows,[disc.data,continuous.data]);
   assert.deepEqual(receipt.output.data.intervals.rows,[newBin.data]);
   assert.equal(receipt.output.data.summary,'11');
 });

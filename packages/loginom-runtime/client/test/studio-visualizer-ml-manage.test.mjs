@@ -48,6 +48,21 @@ test('Adding an ML vendor to the tabular port verifies Studio’s incompatibilit
   assert.equal(Object.keys(ui.views.FViewDescList).length,2);
 });
 
+test('Group paste returns both GUIDs when Studio adds the cards across two polls', async () => {
+  const ui = managementFixture({withPaste:true});
+  const result = await ui.run('card_paste',{port:ui.component});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.data.pasted_view_guids,ui.pasted);
+});
+
+test('Group paste returns the accepted GUID after a partial paste settles', async () => {
+  const ui = managementFixture({withPaste:true,partialPaste:true});
+  const result = await ui.run('card_paste',{port:ui.component});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.data.pasted_view_guids,ui.pasted.slice(0,1));
+  assert.ok(ui.waits() >= 5);
+});
+
 for (const action of ['report_show','report_reload']) {
   test(action+' returns from ReportsForm to the scenario', async ()=>{
     const ui = managementFixture({withReport:true});
@@ -60,6 +75,30 @@ for (const action of ['report_show','report_reload']) {
   });
 }
 
+test('Report reload cancels the confirmation on an unexecuted node', async () => {
+  const ui = managementFixture({withReport:true,nodeStatus:2});
+  const result = await ui.run('report_reload',{view_guid:ui.cardId});
+  assert.equal(result.error.code,'ML_REPORT_RELOAD_REQUIRES_EXECUTION');
+  assert.equal(ui.reloadConfirmed(),false);
+  assert.equal(ui.f.controller.Node.data.node,ui.f.workflow);
+});
+
+test('Card open waits for an executed node’s visualizer to become ready', async () => {
+  const ui = managementFixture({transientReady:true,nodeStatus:4});
+  const result = await ui.run('card_open_check',{view_guid:ui.cardId,return_to_scenario:false});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.data.ready,true);
+});
+
+test('Duplicates reads the trained card after its transient empty state', async ()=>{
+  const ui = managementFixture({transientReady:true});
+  const result = await ui.run('read',{view_guid:ui.cardId,allow_untrained:true,return_to_scenario:false},
+    'dock_visualizer_duplicates');
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.data.ready,true);
+  assert.equal(result.output.data.table.row_count,1);
+});
+
 test('Duplicates create_if_missing opens a card from the collapsed Common catalog', async ()=>{
   const ui = managementFixture({emptyComponent:true});
   const result = await ui.run('read',{create_if_missing:true,allow_untrained:true,return_to_scenario:false},
@@ -70,7 +109,8 @@ test('Duplicates create_if_missing opens a card from the collapsed Common catalo
   assert.equal(ui.views.FActiveViewGuid,ui.cardId);
 });
 
-function managementFixture({emptyComponent=false,withReport=false}={}) {
+function managementFixture({emptyComponent=false,withReport=false,withPaste=false,partialPaste=false,
+  transientReady=false,nodeStatus=4}={}) {
   const f = createStudioFixture();
   const prefix = 'MF;TF-1';
   const base = prefix+';ViewsForm';
@@ -84,6 +124,8 @@ function managementFixture({emptyComponent=false,withReport=false}={}) {
   const body = f.document.body;
   let index = 0, selected = null, vendorSelected = [], buffer, waits = 0;
   const warmed = [];
+  const pasted = ['55555555-5555-4555-8555-555555555555','66666666-6666-4666-8666-666666666666'];
+  let pendingPaste = [], pendingReady, reloadConfirmed = false;
   const dom = el=>({el:{dom:el}});
   const element = (parent,tid,click,text='',ext={})=>{
     const el = f.addElement(parent,'div',{tid,ext,text});
@@ -101,7 +143,7 @@ function managementFixture({emptyComponent=false,withReport=false}={}) {
     f.controller.FController = scenario;
   },'Сценарий',{_node:{data:{node:f.workflow}}});
   f.workspaceContext.studioWorkspace.metadata.workflowRef.navigation_path = [{tid:viewsCrumb}];
-  const node = {FGuid:'node-1',FCell:{},data:{}};
+  const node = {FGuid:'node-1',FCell:{},data:{Status:emptyComponent ? 2 : nodeStatus}};
   const drawing = element(graph,nodeTid,()=>{ selected = node.FCell; });
   class ViewsForm {}
   class DuplicatesViewVendor {}
@@ -134,6 +176,7 @@ function managementFixture({emptyComponent=false,withReport=false}={}) {
     const modal = element(body,'msgbox',undefined,message,{modal:true});
     modal.className = 'x-message-box';
     element(modal,'msgbox;tlb;'+kind,()=>{ modal.remove(); done?.(); });
+    if (kind === 'yes') element(modal,'msgbox;tlb;no',()=>modal.remove());
   };
   if (emptyComponent) {
     class DuplicatesView {}
@@ -153,6 +196,32 @@ function managementFixture({emptyComponent=false,withReport=false}={}) {
       views.FViewDescList[cardId].BaseView = Object.assign(new DuplicatesView(),{
         FView:dom(element(viewsRoot,base+';DuplicatesView')),FStatus:2,
       });
+    };
+  }
+  if (transientReady) {
+    class DuplicatesView {}
+    sourceCard.click = ()=>{
+      views.FActiveViewGuid = cardId;
+      pendingReady = views.FViewDescList[cardId].BaseView = Object.assign(new DuplicatesView(),{
+        FView:dom(element(viewsRoot,base+';DuplicatesView')),FStatus:2,
+        Items:{grdData:{getStore:()=>f.makeStore([{data:{Key:'trained'}}]),getColumns:()=>[{dataIndex:'Key'}]}},
+      });
+    };
+  }
+  if (withPaste) {
+    const started = Date.now();
+    f.globals.Date = class extends Date { static now() { return started + 80*waits; } };
+    buffer = {WorkFlow:f.workflow,Nodes:[cardId,tableId].map(id=>({get_Guid:()=>id}))};
+    const paste = views.Items.btnPaste = button('btnPaste');
+    paste.showMenu = ()=>{
+      const menu = element(body,base+';btnPasteMenu');
+      menu.className = 'x-menu';
+      const target = element(menu,base+';btnPasteMenu;'+component,()=>{
+        menu.remove();
+        views.FViewDescList[pasted[0]] = {...views.FViewDescList[cardId]};
+        if (!partialPaste) pendingPaste = pasted.slice(1);
+      });
+      paste.menu = {items:{items:[dom(target)]}};
     };
   }
   if (withReport) {
@@ -177,7 +246,10 @@ function managementFixture({emptyComponent=false,withReport=false}={}) {
     element(card,reportTid+';ReportAnalyticCard;dspViewerDisplayName',()=>{
       showMenu('btnReloadViewData',()=>{
         entry.FStatus = 3;
-        confirm('yes','Перечитать отчет?',()=>{entry.FStatus = 4;});
+        confirm('yes',nodeStatus === 4 ? 'Для обновления отчёта перевыполнить узел?' : 'Обновить отчёт?',()=>{
+          reloadConfirmed = true;
+          entry.FStatus = 4;
+        });
       });
     },'Дубликаты');
     element(root,viewsCrumb,()=>{
@@ -216,9 +288,14 @@ function managementFixture({emptyComponent=false,withReport=false}={}) {
   }};
   f.page.evaluate = async code=>structuredClone(await runInNewContext(code,f.globals));
   f.page.mouse = {click:async (x,y)=>f.document.elementFromPoint(x,y).click?.()};
-  f.page.waitForTimeout = async ()=>{ if (++waits > 10) throw Error('Fixture could not settle'); };
+  f.page.waitForTimeout = async ()=>{
+    if (++waits > 10) throw Error('Fixture could not settle');
+    const next = pendingPaste.shift();
+    if (next) views.FViewDescList[next] = {...views.FViewDescList[cardId]};
+    if (pendingReady) pendingReady.FStatus = 4;
+  };
   return {
-    component,table,cardId,views,f,warmed:()=>warmed,buffer:()=>buffer,
+    component,table,cardId,views,f,pasted,waits:()=>waits,warmed:()=>warmed,buffer:()=>buffer,reloadConfirmed:()=>reloadConfirmed,
     async run(action,patch,tool='dock_visualizer_ml_manage') {
       const op = findStudioOp(tool);
       const prepared = op.prepare({operation_id:'op-1',document_id:'doc-1',workflow_id:'wf-1',node_id:'node-1',
