@@ -230,8 +230,11 @@ export async function editTriggerGrid(steps, grid, operations) {
     if (is_null !== undefined || value !== undefined || data_type !== undefined)
       await step('variable:null', is_null === true);
     if (valueType !== undefined) {
-      await step('variable:type_open');
-      await step('variable:type_pick', valueType);
+      const {point: trigger} = await step('variable:type_open');
+      await page.mouse.click(trigger.x, trigger.y);
+      const {point: option} = await step('variable:type_pick', valueType);
+      await page.mouse.click(option.x, option.y);
+      await step('variable:type_ready', valueType);
     }
     if (value !== undefined) {
       const updated = await step('variable:value', value);
@@ -252,13 +255,31 @@ export async function editTriggerGrid(steps, grid, operations) {
       if (is_null === true && (row.Value !== null || row.DataType !== 0) ||
           is_null === false && (row.Value === null || row.DataType === 0) ||
           valueType !== undefined && row.DataType !== valueType ||
-          value !== undefined && (value === false || typeof value === 'number'
-            ? row.Value === null || String(row.Value) !== String(value)
-            : data_type === 2 || row.DataType === 2
-              ? Date.parse(row.Value) !== Date.parse(value) : row.Value !== value))
+          value !== undefined && !matchesVariableValue(row, value))
         refuse('SCHEDULER_APPLY_REFUSED', 'The saved draft value differs from the requested value or type.');
     }
     check(entries(after.filter(item => !changedNames.includes(item.Name))),
       entries(before.filter(item => !selected.some(entry => entry.Name === item.Name))));
+  }
+  function matchesVariableValue({DataType, Value}, requested) {
+    if (Value === null) return false;
+    switch (DataType) {
+      case 1:
+        return String(Value) === String(requested);
+      case 2:
+        return Date.parse(Value) === new Date(requested).getTime();
+      case 3:
+        return String(Value) === String(Number(requested));
+      case 4: {
+        const actual = String(Value);
+        const expected = String(requested).trim();
+        const integer = /^[+-]?\d+$/;
+        return actual === expected || integer.test(actual) && integer.test(expected) && BigInt(actual) === BigInt(expected);
+      }
+      case 5:
+        return Value === String(requested);
+      default:
+        return false;
+    }
   }
 }

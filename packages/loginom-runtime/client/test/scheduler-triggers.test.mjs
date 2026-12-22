@@ -95,7 +95,7 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
   schedulerMask, dateBlur = false, nullDependencyIndex = false, autoEditDependency = false, renumberDependencies = false,
   ajaxStores = false, incompleteStore, localRefresh, filteredTypes = false, variableGridFilter,
   lowDestTotal = false, disabledApply = false, nullVariableIndex = false, pluginCommit = false,
-  mirrorJobGuid = false} = {}) {
+  mirrorJobGuid = false, ambiguousTypeList = false} = {}) {
   const fixture = createStudioFixture({packagePath});
   const {addElement, document, components, makeStore, main, tab} = fixture;
   let number = 0;
@@ -104,6 +104,8 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
   let acceptedMessages = 0;
   let refreshes = 0;
   let destCancelled = 0;
+  let variableCancelled = 0;
+  let variableApplied = 0;
   let editorLoads = 0;
   let pendingBlur;
   let delay;
@@ -507,16 +509,48 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
       });
       const nullValue = field(modal, tid + ';cbxNullValue', selected[0]?.data.DataType === 0);
       button(modal, tid + ';cbxNullValue;DisplayEl', () => nullValue.setValue(!nullValue.getValue()));
-      const val = field(modal, tid + ';pgcValue;txt', selected[0]?.data.Value ?? '', {disabled: () => nullValue.getValue()});
-      button(modal, tid + ';pgcValue;txt;trg_SetDataTypeTrigger', () => {
-        const options = list(modal, tid + ';pgcValue;txt;boundlist', [1, 2, 3, 4, 5].map(Value => ({Value})),
-          ({Value}) => { dataType = Value; options.el.dom.remove(); });
-      });
-      button(modal, tid + ';btnCancel', () => modal.remove());
+      const menus = [];
+      const hideMenus = () => {
+        for (const menu of menus) menu.el.dom.style.display = 'none';
+      };
+      let val;
+      let trigger;
+      function renderValue(initial) {
+        val?.el.dom.remove();
+        trigger?.remove();
+        const valueTid = tid + ';pgcValue;' + ['cbx', 'datetimefield', 'num', 'Int64Field', 'txt'][dataType - 1];
+        val = field(modal, valueTid, initial, {
+          disabled: () => nullValue.getValue(),
+          change(next) {
+            if (dataType === 2) assert.equal(Object.prototype.toString.call(next), '[object Date]');
+            else if (dataType === 4) assert.ok(Number.isInteger(next) || /^[+-]?\d+$/.test(next));
+            else assert.equal(typeof next, {1: 'boolean', 3: 'number', 5: 'string'}[dataType]);
+          },
+        });
+        const openMenu = () => {
+          const menuTid = tid + ';pgcValue;txt;boundlist';
+          const types = [1, 2, 3, 4, 5].map(Value => ({Value}));
+          menus.push(list(document.body, menuTid, types, ({Value}) => {
+            hideMenus();
+            const renderType = () => {
+              dataType = Value;
+              renderValue([null, false, '', 0, 0, ''][dataType]);
+            };
+            if (Value === dataType) renderType();
+            else delay = renderType;
+          }));
+          if (ambiguousTypeList) menus.push(list(document.body, menuTid, types, () => {}));
+        };
+        trigger = button(modal, valueTid + ';trg_SetDataTypeTrigger', dataType === 3 || dataType === 4 ? () => {} : openMenu);
+        trigger.mouseClick = openMenu;
+      }
+      renderValue(selected[0]?.data.Value ?? '');
+      button(modal, tid + ';btnCancel', () => { variableCancelled++; hideMenus(); modal.remove(); });
       button(modal, tid + ';btnApply', () => {
+        variableApplied++;
         const nextType = nullValue.getValue() ? 0 : dataType;
         const raw = val.getValue();
-        const value = [null, raw === 'true', raw, Number(raw), Number(raw), raw][nextType];
+        const value = nextType === 0 ? null : typeof raw?.toISOString === 'function' ? raw.toISOString() : raw;
         if (adding) {
           variableGrid.records.push({data: {$id: 'var-' + number, Name: name.getValue(), Value: value,
             Index: nullVariableIndex ? null : undefined, DestDisplayName: '', DestDataType: null, DataType: nextType}});
@@ -536,7 +570,10 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
     button(box, 'msgbox-1;tlb;ok', () => { acceptedMessages++; box.remove(); });
   }
   fixture.page.mouse = {
-    click: async (x, y) => document.elementFromPoint(x, y).click?.(),
+    click: async (x, y) => {
+      const hit = document.elementFromPoint(x, y);
+      (hit.mouseClick ?? hit.click)?.call(hit);
+    },
     move: async (x, y) => document.elementFromPoint(x, y).hover?.(),
   };
   fixture.page.waitForTimeout = async ms => {
@@ -548,6 +585,7 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
   };
   return {...fixture, primary, get applied() {return applied;}, get cancelled() {return cancelled;},
     get destCancelled() {return destCancelled;},
+    get variableCancelled() {return variableCancelled;}, get variableApplied() {return variableApplied;},
     get acceptedMessages() {return acceptedMessages;}, get refreshes() {return refreshes;},
     get waited() {return waited;}, refreshListeners, completedCells};
 }
@@ -1090,6 +1128,69 @@ test('preserves explicit variable types and NULL, including a zero and Boolean f
   ]});
   assert.equal(result.status, 'SUCCEEDED', result.error?.message);
   assert.deepEqual(result.output.triggers.variables.map(row => [row.DataType, row.Value]), [...values, [0, null]]);
+});
+
+test('adds all five native variable types with hidden type menus left by earlier editors', async () => {
+  const fixture = schedulerFixture();
+  const values = [[1, true], [2, '2030-01-03T08:00:00.000Z'], [3, 3.5], [4, 42], [5, 'hello']];
+  const result = await run(fixture, 'edit_triggers', {jobs: [address], variables: [
+    ...values.map(([data_type, value]) => ({op: 'add', name: 'Value' + data_type, data_type, value})),
+    {op: 'add', name: 'ExactInt64', data_type: 4, value: ' 9223372036854775807 '},
+  ]});
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.deepEqual(result.output.triggers.variables.map(row => [row.DataType, row.Value]),
+    [...values, [4, '9223372036854775807']]);
+});
+
+const switchedDate = '2030-01-03T08:00:00.000Z';
+for (const [from, initial, to, value, expected] of [
+  [3, 3.5, 5, 'text', 'text'],
+  [4, 42, 1, 'true', true],
+  [1, false, 2, switchedDate, switchedDate],
+]) {
+  test(`switches the native variable editor from type ${from} to ${to}`, async () => {
+    const fixture = schedulerFixture({variables: [['Existing', from, initial]]});
+    const result = await run(fixture, 'edit_triggers', {jobs: [address], variables: [
+      {op: 'edit', target: 'Existing', data_type: to, value},
+    ]});
+    assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+    assert.deepEqual(result.output.triggers.variables.map(row => [row.Name, row.DataType, row.Value]),
+      [['Existing', to, expected]]);
+  });
+}
+
+for (const [data_type, value, message] of [
+  [1, 'maybe', /Invalid boolean variable value/],
+  [2, 'tomorrow', /Invalid datetime variable value/],
+  [4, 1.5, /Invalid integer variable value/],
+  [4, '1.5', /Invalid integer variable value/],
+]) {
+  test(`cancels the variable editor for invalid type ${data_type} value ${JSON.stringify(value)}`, async () => {
+    const fixture = schedulerFixture();
+    const result = await run(fixture, 'edit_triggers', {jobs: [address], variables: [
+      {op: 'add', name: 'Invalid', data_type, value},
+    ]});
+    assert.equal(result.status, 'NOT_APPLIED', result.error?.message);
+    assert.equal(result.error.code, 'SCHEDULER_APPLY_REFUSED');
+    assert.match(result.error.message, message);
+    assert.equal(result.cleanup_complete, true);
+    assert.equal(fixture.variableCancelled, 1);
+    assert.equal(fixture.variableApplied, 0);
+    assert.equal(fixture.applied, 0);
+  });
+}
+
+test('cancels the variable editor when two type menus are visible', async () => {
+  const fixture = schedulerFixture({ambiguousTypeList: true});
+  const result = await run(fixture, 'edit_triggers', {jobs: [address], variables: [
+    {op: 'add', name: 'Ambiguous', data_type: 1, value: true},
+  ]});
+  assert.equal(result.status, 'NOT_APPLIED', result.error?.message);
+  assert.match(result.error.message, /Ambiguous .*boundlist/);
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(fixture.variableCancelled, 1);
+  assert.equal(fixture.variableApplied, 0);
+  assert.equal(fixture.applied, 0);
 });
 
 test('refuses blank, whitespace and duplicate names before applying', async () => {

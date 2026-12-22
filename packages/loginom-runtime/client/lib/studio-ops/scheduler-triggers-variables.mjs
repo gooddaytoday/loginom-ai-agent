@@ -135,7 +135,15 @@ export function triggersVariables(stage, ctx) {
 
   const name = native(bySuffix(nested, 'edtName'));
   const nullField = native(bySuffix(nested, 'cbxNullValue'));
-  const value = () => native(bySuffix(nested, 'pgcValue;txt'));
+  const suffixByType = {1: 'cbx', 2: 'datetimefield', 3: 'num', 4: 'Int64Field', 5: 'txt'};
+  const widget = /;pgcValue;(txt|cbx|datetimefield|num|Int64Field)$/;
+  const valueField = () => {
+    const el = one(all('[data-tid]', nested).filter(el => widget.test(el.getAttribute('data-tid'))),
+      'variable value field');
+    return {el, cmp: native(el)};
+  };
+  const typeList = () => one(all('[data-tid]').filter(el => el.getAttribute('data-tid').endsWith(';pgcValue;txt;boundlist')),
+    'pgcValue;txt;boundlist');
   need(name && nullField, 'The variable editor fields are unavailable');
   if (state.variableCommand === 'edit_multi')
     need(!enabled(name) && name.getValue() === null, 'Multi-edit would change a variable name');
@@ -172,23 +180,65 @@ export function triggersVariables(stage, ctx) {
     need(nullField.getValue() === input, 'The variable NULL setting did not take effect');
     return true;
   }
-  if (stage === 'type_open') return click(bySuffix(nested, 'pgcValue;txt;trg_SetDataTypeTrigger'));
+  if (stage === 'type_open') {
+    const trigger = one(all('[data-tid]', nested).filter(el =>
+      /;pgcValue;(?:txt|cbx|datetimefield|num|Int64Field);trg_SetDataTypeTrigger$/.test(el.getAttribute('data-tid'))),
+      'variable type trigger');
+    if (!trigger) return null;
+    need(enabled(native(trigger) ?? trigger) && !trigger.closest('.bg-trigger-disabled'),
+      'The variable type trigger is disabled');
+    const point = hitPoint(trigger);
+    return point ? {point} : null;
+  }
   if (stage === 'type_pick') {
-    const list = native(bySuffix(document, 'pgcValue;txt;boundlist'));
-    if (!list || !ui.visible(list.el.dom)) return null;
+    const list = native(typeList());
+    if (!list) return null;
     const complete = readLocalStore(list.getStore?.(), {maxItems: 10, allowLocalFilter: true});
     need(complete.complete, 'The variable type list is incomplete');
     const record = one(complete.items.filter(item => item.data.Value === input), 'variable type');
     need(record, 'Requested variable type is absent');
-    return click(list.getNode?.(record));
+    const point = hitPoint(list.getNode?.(record));
+    return point ? {point} : null;
+  }
+  if (stage === 'type_ready') {
+    if (typeList()) return null;
+    const {el, cmp} = valueField();
+    return el?.getAttribute('data-tid').endsWith(';pgcValue;' + suffixByType[input]) && enabled(cmp) ? true : null;
   }
   if (stage === 'value') {
-    // The value editor uses the type chosen with the native menu to parse its text.
-    const editor = value();
-    need(enabled(editor) && !editor.readOnly, 'The variable value field is disabled');
-    editor.setValue(String(input));
-    editor.inputEl?.dom?.blur();
-    return editor.isValid?.() === false ? {invalid: String(editor.getActiveError?.() || 'Invalid variable value')} : true;
+    const {el, cmp} = valueField();
+    need(enabled(cmp) && !cmp.readOnly, 'The variable value field is disabled');
+    const suffix = el.getAttribute('data-tid').match(widget)[1];
+    let value = input;
+    switch (suffix) {
+      case 'cbx':
+        if (input === 'true' || input === 'false') value = input === 'true';
+        if (typeof value !== 'boolean') return {invalid: 'Invalid boolean variable value'};
+        break;
+      case 'datetimefield':
+        value = input instanceof Date ? input : new Date(input);
+        if (Number.isNaN(value.getTime())) return {invalid: 'Invalid datetime variable value'};
+        break;
+      case 'num':
+        value = Number(input);
+        if (!Number.isFinite(value)) return {invalid: 'Invalid numeric variable value'};
+        break;
+      case 'Int64Field':
+        if (typeof input === 'string') value = input.trim();
+        if (!(typeof value === 'string' ? /^[+-]?\d+$/.test(value) : Number.isInteger(value)))
+          return {invalid: 'Invalid integer variable value'};
+        break;
+      case 'txt':
+        value = String(input);
+        break;
+    }
+    if (suffix === 'datetimefield' || suffix === 'num' || suffix === 'Int64Field') {
+      cmp.focus?.();
+      cmp.inputEl?.dom?.focus?.();
+    }
+    cmp.setValue(value);
+    cmp.inputEl?.dom?.blur?.();
+    return cmp.isValid?.() === false ? {invalid: String(cmp.getActiveError?.() || 'Invalid variable value')} : true;
   }
   if (stage === 'apply') {
     if (state.variableCommand !== 'edit_multi') {
