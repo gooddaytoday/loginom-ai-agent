@@ -50,7 +50,8 @@ export default function Packages(props: {
   return (
     <main class="h-full min-h-0 w-full overflow-auto">
       <div class="mx-auto flex w-full max-w-[960px] flex-col gap-5 px-4 py-6 sm:px-8">
-        <header class="flex flex-wrap items-center justify-between gap-3">
+        {/* Actions start under the title: notices appear at the top right and must not cover them. */}
+        <header class="flex flex-col items-start gap-3">
           <h1 class="text-xl font-semibold">{ctx.t("packages.title")}</h1>
           <div class="flex flex-wrap gap-2">
             <ui.Button variant="contrast" onClick={props.choose}>
