@@ -6,6 +6,7 @@ import {modelFixture} from './studio-visualizer-regression.test.mjs';
 test('Dock exposes binary classification with all nine charts and eight cutoff rules',()=>{
   const op = findStudioOp('dock_visualizer_binary_classification');
   assert.equal(op?.action.action_key, 'visualizer.binary_classification');
+  assert.equal(typeof op.verifyCode, 'function');
   assert.ok(op.enabled({userProfile:true}));
   assert.ok(Buffer.byteLength(op.tool.description) <= 1024);
   assert.deepEqual(op.tool.inputSchema.properties.cutoff_type.oneOf[0].enum, [0,1,2,3,5,6,7,8]);
@@ -143,9 +144,13 @@ test('reads and selects each typed chart, retaining Plotly summaries when both d
 
 test('reads the plot message and empty parameters when both datasets are off', async () => {
   const ui = rocFixture({hideEmptyPlot: true});
-  const report = await roc(ui, {action: 'configure', train: false, test: false});
+  const report = await roc(ui, {
+    action: 'configure', train: false, test: false, cutoff_type: 'manual', manual_cutoff: 0.25,
+  });
   assert.equal(report.train, false);
   assert.equal(report.test, false);
+  assert.equal(report.manual_cutoff, 0.25);
+  assert.deepEqual(report.effective_cutoff, {train: null, test: null});
   assert.equal(report.plot, null);
   assert.equal(report.plot_message, 'Выберите выборку');
   assert.deepEqual(report.params, []);

@@ -1,5 +1,5 @@
 import {
-  STUDIO_GUID_SCHEMA, STUDIO_ID_SCHEMA, makeStudioBrowserCode, makeStudioReceipt,
+  STUDIO_GUID_SCHEMA, STUDIO_ID_SCHEMA, makeStudioBrowserCode, makeStudioReceipt, makeStudioVerifyCode,
   prepareStudioScenario, studioObjectSchema,
 } from './shared-browser.mjs';
 import {previewWireSize, USER_PREVIEW_WIRE_BUDGET} from '../user-preview-budget.mjs';
@@ -53,6 +53,7 @@ export function modelVisualizerOp({key, description, fields, options = {}, provi
       });
     },
     browserCode: task => makeStudioBrowserCode(runModelVisualizer, task, modelSurface, surface, makeStudioReceipt),
+    verifyCode: task => makeStudioVerifyCode(runModelVisualizer, task, modelSurface, surface, makeStudioReceipt),
     validateReceipt({parameters}, outcome) {
       if (outcome.status !== 'SUCCEEDED') return;
       const r = outcome.output;
@@ -71,7 +72,8 @@ export function modelVisualizerOp({key, description, fields, options = {}, provi
 
 async function runModelVisualizer(page, task, runtime, poll, evaluate, modelSurface, details, receipt) {
   const q = task.parameters;
-  let entered = false, changed = false, created = false, returning = false, returned = false, port, view;
+  let entered = false, changed = false, created = false, returning = false, returned = false, keepBinding = false;
+  let port, view;
   let stage;
   const surface = {toString: () => '(rt,args)=>(' + modelSurface + ')(rt,args,' + details + ')'};
   const read = (step, extra) => evaluate(page, task, runtime, surface, {task, step, port, view, ...extra});
@@ -101,6 +103,50 @@ async function runModelVisualizer(page, task, runtime, poll, evaluate, modelSurf
     if (entered) await restore();
     return settle(changed ? 'FAILED' : 'NOT_APPLIED', code, {});
   };
+  const readReport = deadline => {
+    let previous, stableSince;
+    return poll(page, deadline, async () => {
+      stage = 'snapshot';
+      const snapshot = await read('snapshot');
+      for (const field of task.changes) {
+        if (!(await read('option', {field}))?.done) { previous = undefined; return null; }
+      }
+      if (!snapshot || snapshot.refusal) { previous = undefined; return null; }
+      const signature = JSON.stringify(snapshot);
+      if (previous !== signature) {
+        previous = signature;
+        stableSince = Date.now();
+      }
+      if (Date.now() - stableSince >= 160) return snapshot;
+      return null;
+    });
+  };
+  const finish = (report, trained) => {
+    const result = settle('SUCCEEDED', null, {
+      document_id: q.document_id, workflow_id: q.workflow_id, node_id: q.node_id, action: q.action,
+      port_guid: port, view_guid: view, trained, created, returned_to_scenario: q.return_to_scenario,
+      save: 0, save_as: 0, wizard: 0, report,
+    });
+    const bytes = text => encodeURIComponent(text).replace(/%[\da-f]{2}/gi, 'x').length;
+    const fits = () => {
+      const json = JSON.stringify(result);
+      return bytes(json) + bytes(JSON.stringify({result: json})) <= task.wireBudget - 1000;
+    };
+    // MCP sends both copies of the receipt, with extra space needed for the envelope.
+    while (!fits()) {
+      if (!report.coefficients?.rows.length) throw Error('Visualizer response exceeds budget');
+      report.coefficients.rows.pop();
+      report.coefficients.truncated = true;
+    }
+    return result;
+  };
+  if (task.verifyOnly) {
+    const state = await poll(page, task.deadline, () => read('recover'), {label: 'visualizer proof'});
+    if (state.receipt) return state.receipt;
+    ({port, view, created} = state);
+    changed = q.action === 'configure' || created;
+    return finish(await readReport(task.deadline), state.trained);
+  }
   try {
     const start = await wait('bind');
     if (start.refusal) return await refuse(start.refusal);
@@ -142,40 +188,11 @@ async function runModelVisualizer(page, task, runtime, poll, evaluate, modelSurf
       }
       await poll(page, task.deadline - 5000, async () => (await read('option', {field}))?.done, {label: field});
     }
-    let previous, stableSince;
-    const report = await poll(page, task.deadline - 5000, async () => {
-      stage = 'snapshot';
-      const snapshot = await read('snapshot');
-      for (const field of task.changes) {
-        if (!(await read('option', {field}))?.done) { previous = undefined; return null; }
-      }
-      if (!snapshot || snapshot.refusal) { previous = undefined; return null; }
-      const signature = JSON.stringify(snapshot);
-      if (previous !== signature) {
-        previous = signature;
-        stableSince = Date.now();
-      }
-      if (Date.now() - stableSince >= 160) return snapshot;
-      return null;
-    });
+    const report = await readReport(task.deadline - 5000);
+    const result = finish(report, ready.trained);
+    // Record the readback while the report is live. Recovery checks the requested final surface.
+    await wait('remember', {receipt: result});
     if (q.return_to_scenario) await restore();
-    const output = {
-      document_id: q.document_id, workflow_id: q.workflow_id, node_id: q.node_id, action: q.action,
-      port_guid: port, view_guid: view, trained: ready.trained, created, returned_to_scenario: returned,
-      save: 0, save_as: 0, wizard: 0, report,
-    };
-    const result = settle('SUCCEEDED', null, output);
-    const bytes = text => encodeURIComponent(text).replace(/%[\da-f]{2}/gi, 'x').length;
-    const fits = () => {
-      const json = JSON.stringify(result);
-      return bytes(json) + bytes(JSON.stringify({result: json})) <= task.wireBudget - 1000;
-    };
-    // MCP sends both copies of the receipt, with extra space needed for the envelope.
-    while (!fits()) {
-      if (!report.coefficients?.rows.length) throw Error('Visualizer response exceeds budget');
-      report.coefficients.rows.pop();
-      report.coefficients.truncated = true;
-    }
     return result;
   } catch {
     const failed = stage;
@@ -184,20 +201,24 @@ async function runModelVisualizer(page, task, runtime, poll, evaluate, modelSurf
     }
     stage = failed;
     const clean = !entered || returned;
-    return settle(changed || !clean ? 'AMBIGUOUS' : 'NOT_APPLIED',
-      changed || !clean ? task.uncertain : 'VISUALIZER_UNAVAILABLE', {}, clean);
+    keepBinding = changed || !clean;
+    return settle(keepBinding ? 'AMBIGUOUS' : 'NOT_APPLIED',
+      keepBinding ? task.uncertain : 'VISUALIZER_UNAVAILABLE', {}, clean);
   } finally {
-    await read('release').catch(() => {});
+    if (!keepBinding) await read('release').catch(() => {});
   }
 }
 
 async function modelSurface(rt, args, details) {
-  const {task, step, port, view} = args, q = task.parameters;
+  const {task, step} = args, q = task.parameters;
   const {visible, all, one, inside, hitPoint, need} = rt;
   const {app, prepare, model, workflow, prefix} = rt.requireSession({allowNested: true});
-  const binding = prepare.modelVisualizerBinding;
+  const request = JSON.stringify(q);
+  const matches = proof => proof?.operationId === task.operationId && proof.key === task.key && proof.request === request;
+  const proof = task.verifyOnly && matches(prepare.modelVisualizerProof) ? prepare.modelVisualizerProof : null;
+  const binding = proof?.binding ?? prepare.modelVisualizerBinding;
   if (step === 'release') {
-    if (binding?.id === task.operationId) delete prepare.modelVisualizerBinding;
+    if (matches(binding)) delete prepare.modelVisualizerBinding;
     return true;
   }
   if (rt.classifyOverlays().hasBlockingOverlay) return null;
@@ -220,13 +241,19 @@ async function modelSurface(rt, args, details) {
     const drawing = graph.view.getState(node.FCell)?.shape?.node;
     const tid = tag(drawing);
     if (!tid.startsWith(prefix + ';Graph;') || !canvas.contains(drawing)) return null;
-    prepare.modelVisualizerBinding = {id: task.operationId, model, node, nodeActive, canvas, tid, provider};
+    prepare.modelVisualizerBinding = {operationId: task.operationId, key: task.key, request,
+      model, node, nodeActive, canvas, tid, provider};
     return {bound: true};
   }
-  if (binding?.id !== task.operationId) return null;
+  if (!matches(binding)) return null;
   const {node, tid, provider} = binding;
   const sameGraph = onGraph && model === binding.model && canvas === binding.canvas
     && diagram.FNodes.FCollection.includes(node);
+  if (step === 'recover' && onGraph)
+    return proof && sameGraph && !node.FRunning && q.return_to_scenario
+      ? {receipt: proof.receipt} : null;
+  if (step === 'recover' && q.return_to_scenario) return null;
+  const {port, view} = step === 'recover' ? binding : args;
   if (step === 'graph') return sameGraph;
   if (step === 'node' || step === 'launch') {
     if (!sameGraph || node.FRunning) return null;
@@ -300,6 +327,7 @@ async function modelSurface(rt, args, details) {
     if (!added.length) return null;
     need(added.length === 1 && validGuid(added[0][0]) && cardMatches(added[0][1]), 'Unexpected visualizer addition');
     binding.inventory = inventory;
+    binding.created = true;
     return added[0][0];
   }
   need(previous.length === inventory.length, 'Visualizer cards changed');
@@ -330,10 +358,16 @@ async function modelSurface(rt, args, details) {
   if (!trained && (binding.nodeActive || status !== 2)) return null;
   if (!trained && (!q.allow_untrained || q.action === 'configure')) return refuse('VISUALIZER_INACTIVE');
   if (step === 'ready') {
-    Object.assign(binding, {base, trained});
+    Object.assign(binding, {base, trained, port, view});
     return {trained};
   }
   if (binding.base !== base || binding.trained !== trained) return null;
+  if (step === 'remember') {
+    prepare.modelVisualizerProof = {operationId: task.operationId, key: task.key, request,
+      binding, receipt: args.receipt};
+    return true;
+  }
+  if (step === 'recover') return proof ? {receipt: proof.receipt} : {port, view, trained, created: !!binding.created};
   const item = id => base.Items?.[id];
   const val = cmp => cmp?.getValue?.() ?? null;
   const data = (record, key) => record?.get?.(key) ?? record?.data?.[key];

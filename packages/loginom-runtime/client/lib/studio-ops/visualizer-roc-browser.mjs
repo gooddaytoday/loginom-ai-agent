@@ -27,11 +27,12 @@ export function rocSurface(ui) {
     if (typeof value !== 'string' || !/^[+-]?\d+(?:[.,]\d+)?%?$/.test(value.trim())) return null;
     return Number(value.trim().replace(',', '.').replace('%', '')) / (value.trim().endsWith('%') ? 100 : 1);
   };
-  const effective = () => {
-    const row = paramsRows()?.find(record => data(record, 'Name') === 'Значение');
+  const effective = (rows = paramsRows()) => {
+    const row = rows?.find(record => data(record, 'Name') === 'Значение');
     return [numeric(data(row, 'ValueTrain')), numeric(data(row, 'ValueTest'))];
   };
   const near = (a, b) => a !== null && Math.abs(a - b) < 0.0000051;
+  const noDatasets = val(control('chkDataSetTrain')) === false && val(control('chkDataSetTest')) === false;
 
   if (args.step === 'option') {
     const field = args.field, value = q[field];
@@ -70,11 +71,13 @@ export function rocSurface(ui) {
       if (val(cutoff) !== 1 || !usable(input) || !usable(slider)) return unavailable;
       const editor = input.inputEl?.dom ?? suffix(dom(input), 'InputEl');
       if (args.checkFocus) return {focused: !!editor && document.activeElement === editor};
-      const [train, test] = effective();
+      const rows = paramsRows(), modes = effective(rows);
       const sliderValue = numeric(val(slider));
       const expected = Math.round(value * 10000) / 10000;
-      if (sliderValue !== null && Math.abs(sliderValue - expected) < 1e-8 && [train, test].some(mode => mode !== null)
-        && [train, test].every(mode => mode === null || near(mode, expected))) return done;
+      const ratingsAgree = modes.some(mode => mode !== null)
+        && modes.every(mode => mode === null || near(mode, expected));
+      if (sliderValue !== null && Math.abs(sliderValue - expected) < 1e-8
+        && (ratingsAgree || (noDatasets && !rows?.length))) return done;
       const target = click(editor);
       return target.point ? {...target, input: String(value).replace('.', input.decimalSeparator ?? ',')} : target;
     }
@@ -96,7 +99,6 @@ export function rocSurface(ui) {
   const confusion = control('trpConfusionMatrix');
   const recognition = control('grdRecognition');
   const grids = [paramsRows(), storeRows(confusion?.getStore?.()), storeRows(recognition?.getStore?.())];
-  const noDatasets = val(control('chkDataSetTrain')) === false && val(control('chkDataSetTest')) === false;
   if (trained && (chartCode === null || grids.some(rows => !rows) || (!noDatasets && (!plot || !grids[0].length))))
     return null;
   const [params, matrix, recognized] = grids.map(rows => rows ?? []);
@@ -115,7 +117,7 @@ export function rocSurface(ui) {
     range: Array.isArray(value.range) ? value.range.slice(0, 2).map(short) : null,
     fixedrange: short(value.fixedrange), scaleanchor: short(value.scaleanchor),
   } : null;
-  const values = effective();
+  const values = effective(params);
   return {
     chart_type: charts[chartCode] ?? null, chart_code: chartCode === null ? null : Number(chartCode),
     title: title('txtChartTitle'), event: title('txtSubtitleEvent'),

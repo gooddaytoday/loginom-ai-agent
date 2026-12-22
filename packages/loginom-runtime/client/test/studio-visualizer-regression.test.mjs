@@ -16,6 +16,7 @@ const request = {document_id: 'doc-1', workflow_id: 'wf-1', node_id: 'node-1', a
 
 export function modelFixture({
   kind = 'linear', trained = true, existing = true, readOnly = false, attribute = 'X'.repeat(12), setup,
+  loseReply = false, blockReturn = false,
 } = {}) {
   const ui = createStudioFixture({readOnly});
   const tool = kind === 'roc' ? 'dock_visualizer_binary_classification' : 'dock_visualizer_regression';
@@ -96,6 +97,7 @@ export function modelFixture({
   const crumb = addElement(document.body, 'button', {tid: crumbTid, ext: {_node: {data: {node: workflow}}}});
   workspaceContext.studioWorkspace.metadata.workspacePreparation.state.workflow_ref.navigation_path = [{tid: crumbTid}];
   onClick(crumb, () => {
+    if (blockReturn) throw Error('Scenario navigation interrupted');
     controller.FController = scenario;
     controller.Node.data.node = workflow;
     views.FActiveViewGuid = null;
@@ -121,7 +123,15 @@ export function modelFixture({
   page.evaluate = async code => structuredClone(await runInNewContext(code, globals));
   const runtime = createActionRuntime({
     ...workspaceContext, now: () => time, pinned: {actions: new Map(), selectors: new Map()},
-    execute: async code => structuredClone(await runInNewContext(code, {Date: clock})(page)),
+    execute: async code => {
+      const result = structuredClone(await runInNewContext(code, {Date: clock})(page));
+      if (loseReply && result.status === 'SUCCEEDED'
+        && result.action_key === 'visualizer.regression') {
+        loseReply = false;
+        throw Error('Visualizer reply lost');
+      }
+      return result;
+    },
   });
 
   if (setup) setup({ui, base, report, control, grid, combo, toggle, onClick});
@@ -164,9 +174,16 @@ export function modelFixture({
     const treeView = toggle('btnTreeView', true, value => { table.pressed = !value; });
   }
   let operation = 0;
-  return {clicks, desc, neighbor, views, controller, scenario, page,
+  return {clicks, desc, neighbor, views, controller, scenario, page, runtime,
     run(options = {}) {
       return runtime.runStudioOp(findStudioOp(tool), {...request, operation_id: 'model-' + ++operation, ...options});
+    },
+    async verify(options = {}) {
+      const op = findStudioOp(tool);
+      const parameters = {...request, operation_id: 'model-1', ...options};
+      const {browserTask} = op.prepare(parameters, {studioWorkspace: workspaceContext.studioWorkspace});
+      const code = op.verifyCode({...browserTask, operationId: parameters.operation_id, deadline: time + 5000});
+      return runInNewContext(code, {Date: clock})(page);
     },
   };
 }
@@ -179,6 +196,43 @@ function succeeded(result) {
 }
 
 if (import.meta.main) {
+  test('recovers a lost configuration reply on the original scenario without further clicks', async () => {
+    const ui = modelFixture({loseReply: true});
+    const options = {action: 'configure', show_zero_values: true};
+    assert.equal((await ui.run(options)).status, 'AMBIGUOUS');
+    const clicks = [...ui.clicks];
+    const inspection = await ui.runtime.inspect({operationId: 'model-1'});
+    assert.equal(inspection.output.state, 'resolved');
+    const result = inspection.output.outcome;
+    assert.equal(succeeded(result).report.show_zero_values, true);
+    assert.equal(result.phase, 'verified');
+    assert.equal(result.cleanup_complete, true);
+    assert.deepEqual(await ui.verify(options), result);
+    await assert.rejects(() => ui.verify({...options, operation_id: 'foreign'}), /proof/i);
+    ui.controller.FController = Object.assign(new ui.scenario.constructor(), ui.scenario);
+    await assert.rejects(() => ui.verify(options), /proof/i);
+    assert.deepEqual(ui.clicks, clicks);
+  });
+
+  test('verifies an open report after a snapshot timeout without reapplying settings', async () => {
+    const ui = modelFixture({blockReturn: true});
+    const options = {action: 'configure', return_to_scenario: false, show_zero_values: true};
+    const {grdModelInfo, btnShowZeroValues} = ui.desc.BaseView.Items;
+    const getStore = grdModelInfo.getStore;
+    grdModelInfo.getStore = () => null;
+    assert.equal((await ui.run(options)).status, 'AMBIGUOUS');
+    assert.equal(ui.controller.FController, ui.views);
+    grdModelInfo.getStore = getStore;
+    const clicks = [...ui.clicks];
+    const result = await ui.verify(options);
+    assert.equal(succeeded(result).report.show_zero_values, true);
+    assert.equal(result.phase, 'verified');
+    assert.equal(result.cleanup_complete, true);
+    btnShowZeroValues.pressed = false;
+    await assert.rejects(() => ui.verify(options), /timed out/i);
+    assert.deepEqual(ui.clicks, clicks);
+  });
+
   test('Dock exposes the full regression report separately from VIEW-09',()=>{
     const op = findStudioOp('dock_visualizer_regression');
     assert.equal(op?.action.action_key, 'visualizer.regression');
