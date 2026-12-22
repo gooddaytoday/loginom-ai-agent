@@ -45,11 +45,15 @@ const fields = {
 };
 const settings = {
   skip_overlapped_execution: bool, teach: bool, save_package: bool, stop_timeout_enabled: bool,
-  stop_timeout_count: integer(1, 2147483647), stop_timeout_unit: {enum: [2, 3, 4, 5]},
-  history_count: integer(0, 2147483647), deactivate_upstream_on_completion: {enum: [0, 1, 2]},
+  stop_timeout_count: integer(1, 2147483647), stop_timeout_unit: {enum: [2, 3, 4, 5],
+    description: '2=seconds, 3=minutes, 4=hours, 5=days.'},
+  history_count: integer(0, 2147483647), deactivate_upstream_on_completion: {enum: [0, 1, 2],
+    description: '0=package default, 1=enabled (force deactivate), 2=disabled.'},
 };
 const extra = {
-  root: {const: true},
+  root: {const: true,
+    description: 'Only for list_active, sort_active, list_log, or sort_log; cannot be combined with jobs; ' +
+      'omit on return, panel_state, show_details, hide_details, and all other commands.'},
   job_guid: {...guid, description: 'Job GUID for a row command. For stop_session, one owned jobs address can supply it instead.'},
   entry_guid: guid, session_id: integer(-1, Number.MAX_SAFE_INTEGER),
   property: {enum: [null, ...Object.keys(columns.active), ...Object.keys(columns.log)]},
@@ -106,7 +110,10 @@ function createOperation(run) {
         ? 'Manually run exactly 1–8 owned enabled scheduler jobs. Confirm their intended external effects first. Package saving requires explicit allow_save_package.'
         : 'Inspect scheduler panels and sessions by exact address. Sort, inspect errors, navigate, stop, delete with an explicit mode, or configure execution.') + ' ' + guide,
       inputSchema: studioObjectSchema(run ? {...common, wait_for_session_ms: integer(0, 10000)} :
-        {...common, jobs: {...common.jobs, description: 'Exact job addresses. For stop_session provide one owned address, matching job_guid if supplied.'},
+        {...common, jobs: {...common.jobs,
+          description: 'Provide exactly 1 address for inspect_execution, edit_execution, cancel_edit_execution, ' +
+            'stop_session (matching job_guid if supplied), or sort_log — call separately per job; ' +
+            '1–8 for list_active, list_log, sort_active, stop_jobs, cancel_stop_jobs, delete_running.'},
           command: {enum: commands}, ...extra}, [...ids, run ? 'jobs' : 'command']),
       annotations: {readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: run},
     },
@@ -167,9 +174,12 @@ function createOperation(run) {
           accepted.add('allow_save_package');
           Object.keys(settings).forEach(name => accepted.add(name));
         }
-        if (Object.keys(request).some(name => !accepted.has(name))) throw Error('Unexpected parameters for this scheduler command.');
+        const unexpected = Object.keys(request).filter(name => !accepted.has(name));
+        if (unexpected.length) throw Error(`Unexpected parameter(s) for command "${command}": ${unexpected.join(', ')}.`);
         if (request.jobs && request.root) throw Error('Choose either exact jobs or root.');
-        if (editing ? request.jobs?.length !== 1 : !readers.includes(command) && selections.includes(command) && !request.jobs?.length)
+        if (editing && request.jobs?.length !== 1)
+          throw Error('Execution settings commands accept exactly one job address in jobs; call separately for each job.');
+        if (!readers.includes(command) && selections.includes(command) && !request.jobs?.length)
           throw Error('Provide the exact task addresses.');
         if (command === 'edit_execution' && !settingKeys.length) throw Error('Choose execution settings to edit.');
         if (request.save_package === true && request.allow_save_package !== true)

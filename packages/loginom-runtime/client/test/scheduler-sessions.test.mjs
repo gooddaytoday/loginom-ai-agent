@@ -18,6 +18,17 @@ test('both tool descriptions direct callers to open the scheduler before listing
   }
 });
 
+test('session input schema explains execution enum values and command-specific addressing', () => {
+  const {properties} = findStudioOp('dock_scheduler_sessions').tool.inputSchema;
+  assert.equal(properties.deactivate_upstream_on_completion.description,
+    '0=package default, 1=enabled (force deactivate), 2=disabled.');
+  assert.equal(properties.stop_timeout_unit.description, '2=seconds, 3=minutes, 4=hours, 5=days.');
+  assert.equal(properties.root.description,
+    'Only for list_active, sort_active, list_log, or sort_log; cannot be combined with jobs; omit on return, panel_state, show_details, hide_details, and all other commands.');
+  assert.equal(properties.jobs.description,
+    'Provide exactly 1 address for inspect_execution, edit_execution, cancel_edit_execution, stop_session (matching job_guid if supplied), or sort_log — call separately per job; 1–8 for list_active, list_log, sort_active, stop_jobs, cancel_stop_jobs, delete_running.');
+});
+
 const prefix = 'MF;TF-2;SchedulerForm';
 const windowTid = 'MF;ModalWindow_JobEditor';
 const editorTid = windowTid + ';JobEditor';
@@ -75,7 +86,7 @@ function fixture({active = [], history = [], incomplete = false, foreignLoad = f
   };
   activateScheduler();
   const stats = {run: 0, apply: 0, cancel: 0, singleLoads: 0, groupLoads: 0, fetched: [], stopped: [], decisions: [],
-    logSorts: 0, logPrefetches: 0, revealed: [], mouseClicks: 0};
+    logSorts: 0, logPrefetches: 0, revealed: [], mouseClicks: 0, browserCalls: 0};
   let x = 150;
   let y = 60;
   const place = el => {
@@ -420,7 +431,10 @@ function fixture({active = [], history = [], incomplete = false, foreignLoad = f
   });
   refreshStores();
   const runOperation = createActionRuntime({...fx.workspaceContext, pinned: {actions: new Map(), selectors: new Map()},
-    execute: code => runInNewContext(code, fx.globals)(fx.page)});
+    execute: code => {
+      stats.browserCalls++;
+      return runInNewContext(code, fx.globals)(fx.page);
+    }});
   let requestNo = 0;
   async function run(command, params = {}, operationId = 'sessions-' + ++requestNo) {
     const op = findStudioOp(command === 'run' ? 'dock_scheduler_run' : 'dock_scheduler_sessions');
@@ -450,6 +464,35 @@ test('reads details geometry, hides and restores it, and returns to a nested pre
   assert.equal(ok(await f.run('return')).command, 'return');
   assert.equal(f.fx.main.Items.Workspace.getActiveTab(), f.fx.card);
 });
+
+test('return rejects root before browser execution and names the unexpected parameter', async () => {
+  const f = fixture();
+  for (const [parameters, unexpected] of [
+    [{root: true}, 'root'],
+    [{root: true, jobs: [addr(1)]}, 'root, jobs'],
+  ]) {
+    const result = await f.run('return', parameters);
+    assert.equal(result.error?.code, 'REQUEST_REJECTED');
+    assert.equal(result.error.message, `Unexpected parameter(s) for command "return": ${unexpected}.`);
+  }
+  assert.equal(f.stats.browserCalls, 0);
+});
+
+for (const command of ['inspect_execution', 'edit_execution']) {
+  for (const [label, parameters] of [
+    ['two job addresses', {jobs: [addr(1), addr(2)]}],
+    ['no job address', {}],
+  ]) {
+    test(command + ' rejects ' + label + ' before browser execution and explains how to retry', async () => {
+      const f = fixture();
+      const result = await f.run(command, parameters);
+      assert.equal(result.error?.code, 'REQUEST_REJECTED');
+      assert.equal(result.error.message,
+        'Execution settings commands accept exactly one job address in jobs; call separately for each job.');
+      assert.equal(f.stats.browserCalls, 0);
+    });
+  }
+}
 
 test('active sessions load the exact single and grouped selection and release store observers', async () => {
   const f = fixture({active: [session(1), session(2, 2)]});
