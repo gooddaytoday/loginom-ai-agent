@@ -33,6 +33,46 @@ test('imports the scheduler schema helper by its exported name', async () => {
   assert.doesNotMatch(source, /\bstudioObjectSchema\s+as\s+/);
 });
 
+const schema = findStudioOp(tool).tool.inputSchema.properties;
+const dependencyAdd = schema.dependencies.items.oneOf.find(option => option.properties.op.const === 'add');
+const variableAdd = schema.variables.items.oneOf.find(option => option.properties.op.const === 'add');
+for (const [field, description, expected] of [
+  ['tool', findStudioOp(tool).tool.description,
+    /dock_scheduler_jobs with command="open", then command="list" \(omit entry_source on open\/list\)/],
+  ['period_type', schema.schedule.properties.period_type.description,
+    /1=milliseconds \(min period_count 10\), 2=seconds, 3=minutes, 4=hours, 5=days, 6=weeks, 7=months/],
+  ['statuses', dependencyAdd.properties.statuses.description, /3=completed, 4=cancelled\/timed out, 5=error/],
+  ['data_type', variableAdd.properties.data_type.description,
+    /1=Boolean, 2=DateTime, 3=Float, 4=Integer, 5=String\. Omit when is_null:true/],
+  ['jobs', schema.jobs.description, /Exactly one owned task address.*Omit jobs on command="return"/],
+  ['refresh', schema.refresh.description, /Only for command="list_dest_variables"\. Omit on all other commands/],
+  ['allow_save_package', schema.allow_save_package.description,
+    /Only for command="edit_triggers".*save_package enabled.*explicitly authorized.*Omit on all other commands/],
+]) {
+  test(`scheduler trigger description explains ${field}`, () => {
+    assert.match(description ?? '', expected);
+  });
+}
+
+for (const [command, options, message] of [
+  ['return', {}, /Omit jobs when command is "return"/],
+  ['edit_triggers', {}, /"edit_triggers" requires at least one section: schedule, dependencies, startup, or variables/],
+  ['inspect_triggers', {schedule: {repeat: false}},
+    /Section parameters .* only valid for edit_triggers or cancel_edit_triggers, not "inspect_triggers"/],
+  ['inspect_triggers', {variables: [{op: 'add', name: 'Example'}]},
+    /Section parameters .* only valid for edit_triggers or cancel_edit_triggers, not "inspect_triggers"/],
+  ['inspect_triggers', {refresh: true}, /"refresh" is only valid for command="list_dest_variables"/],
+  ['cancel_edit_triggers', {startup: false, allow_save_package: true},
+    /"allow_save_package" is only valid for command="edit_triggers"/],
+]) {
+  test(`rejects scheduler trigger command parameters before browser work: ${command} ${JSON.stringify(options)}`, async () => {
+    const execute = test.mock.fn();
+    const runtime = schedulerRuntime(createStudioFixture(), execute);
+    await assert.rejects(runtime.runStudioOp(findStudioOp(tool), {...ids, command, jobs: [address], ...options}), message);
+    assert.equal(execute.mock.callCount(), 0);
+  });
+}
+
 test('return confirms the prepared scenario without saving a package', async () => {
   const receipt = await run(createStudioFixture({readOnly: true}), 'return');
   assert.equal(receipt.status, 'SUCCEEDED', receipt.error?.message);

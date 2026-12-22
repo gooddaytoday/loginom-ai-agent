@@ -34,8 +34,12 @@ const filters = studioObjectSchema({
   days_of_month: choose(integer(1, 31), 31), last_day_of_month: bool, months: choose(integer(1, 12), 12),
 }, []);
 const schedule = studioObjectSchema({start_time: date, end_time: date, repeat: bool, start_if_missed: bool,
-  period_count: integer(1, 2147483647), period_type: integer(1, 7), filters}, []);
-const pair = {predecessor_guid: guid, statuses: unique({enum: [3, 4, 5]}, 3, 1)};
+  period_count: integer(1, 2147483647),
+  period_type: {...integer(1, 7),
+    description: '1=milliseconds (min period_count 10), 2=seconds, 3=minutes, 4=hours, 5=days, 6=weeks, 7=months.'},
+  filters}, []);
+const pair = {predecessor_guid: guid, statuses: {...unique({enum: [3, 4, 5]}, 3, 1),
+  description: 'Completion statuses: 3=completed, 4=cancelled/timed out, 5=error.'}};
 const edit = (name, keys, required = Object.keys(keys)) => studioObjectSchema({op: {const: name}, ...keys}, ['op', ...required]);
 const moves = ['move_up', 'move_down', 'remove'];
 const dependencies = array({oneOf: [
@@ -43,7 +47,9 @@ const dependencies = array({oneOf: [
   edit('replace_all', {entries: array(studioObjectSchema(pair), 30)}), ...moves.map(name => edit(name, {index})),
 ]}, 40, 1);
 const target = {oneOf: [index, string]};
-const variableValue = {name: string, name_source: {enum: ['manual', 'destination']}, data_type: integer(1, 5),
+const variableValue = {name: string, name_source: {enum: ['manual', 'destination']},
+  data_type: {...integer(1, 5),
+    description: 'Variable data type: 1=Boolean, 2=DateTime, 3=Float, 4=Integer, 5=String. Omit when is_null:true.'},
   is_null: bool, value: {oneOf: [string, {type: 'number'}, bool]}};
 const {name: _name, name_source: _source, ...multiValue} = variableValue;
 const variables = array({oneOf: [
@@ -66,10 +72,19 @@ export const schedulerTriggersOp = {
   mutates_package: false,
   tool: {
     name: 'dock_scheduler_triggers',
-    description: 'Read or edit triggers and variables of an owned Studio scheduler task. See references/studio/scheduler-triggers.md.',
+    description: 'Read or edit triggers and variables of an owned Studio scheduler task. ' +
+      'For {user_name, guid}, call dock_scheduler_jobs with command="open", then command="list" (omit entry_source on open/list). ' +
+      'See references/studio/scheduler-triggers.md.',
     inputSchema: studioObjectSchema({
       operation_id: STUDIO_ID_SCHEMA, document_id: STUDIO_ID_SCHEMA, workflow_id: STUDIO_ID_SCHEMA, command,
-      jobs: array(address, 1, 1), schedule, dependencies, startup: bool, variables, refresh: bool, allow_save_package: bool,
+      jobs: {...array(address, 1, 1),
+        description: 'Exactly one owned task address [{user_name, guid}] for inspect_triggers, list_predecessors, ' +
+          'list_dest_variables, edit_triggers, cancel_edit_triggers. Omit jobs on command="return".'},
+      schedule, dependencies, startup: bool, variables,
+      refresh: {...bool, description: 'Only for command="list_dest_variables". Omit on all other commands.'},
+      allow_save_package: {...bool,
+        description: 'Only for command="edit_triggers" when the task has save_package enabled and the user ' +
+          'explicitly authorized future package saves. Omit on all other commands.'},
     }, ['operation_id', 'document_id', 'workflow_id', 'command']),
     annotations: {readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false},
   },
@@ -85,13 +100,21 @@ export const schedulerTriggersOp = {
     const {command, jobs, schedule, dependencies, startup, variables, refresh, allow_save_package} = request;
     const editing = command === 'edit_triggers' || command === 'cancel_edit_triggers';
     const prepared = prepareStudioScenario(request, context, {writable: editing, build: '7.4.2', extraTask: {key}});
-    if (command === 'return' ? jobs !== undefined :
-      jobs?.length !== 1 || jobs[0].user_name !== prepared.checkpoint.account || !validGuid(jobs[0].guid))
+    if (command === 'return' && jobs !== undefined)
+      throw Error('Omit jobs when command is "return".');
+    if (command !== 'return' &&
+        (jobs?.length !== 1 || jobs[0].user_name !== prepared.checkpoint.account || !validGuid(jobs[0].guid)))
       throw Error('Provide exactly one task address owned by the authenticated Loginom account.');
     const patch = [schedule, dependencies, startup, variables].some(value => value !== undefined);
-    if (editing !== patch || refresh !== undefined && command !== 'list_dest_variables' ||
-        allow_save_package !== undefined && command !== 'edit_triggers')
-      throw Error('Parameters do not match the scheduler command.');
+    if (editing && !patch)
+      throw Error(`Command "${command}" requires at least one section: schedule, dependencies, startup, or variables.`);
+    if (!editing && patch)
+      throw Error('Section parameters (schedule, dependencies, startup, variables) ' +
+        `are only valid for edit_triggers or cancel_edit_triggers, not "${command}".`);
+    if (refresh !== undefined && command !== 'list_dest_variables')
+      throw Error(`Parameter "refresh" is only valid for command="list_dest_variables", not "${command}".`);
+    if (allow_save_package !== undefined && command !== 'edit_triggers')
+      throw Error(`Parameter "allow_save_package" is only valid for command="edit_triggers", not "${command}".`);
     for (const date of [schedule?.start_time, schedule?.end_time])
       if (date != null && !Number.isFinite(Date.parse(date))) throw Error('Invalid scheduler date.');
     if (schedule?.filters?.days_of_week && Array.isArray(schedule.filters.days_of_week)) {
