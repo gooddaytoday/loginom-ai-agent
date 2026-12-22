@@ -37,7 +37,11 @@ export function triggersVariables(stage, ctx) {
     return true;
   }
   need(state.nestedEditor === nested, 'The nested editor has not been verified');
-  if (stage === 'cancel') return click(cancel);
+  if (stage === 'cancel') {
+    state.destRefresh?.dispose();
+    state.destRefresh = null;
+    return click(cancel);
+  }
 
   if (state.variableCommand === 'select_dest') {
     const selector = one([...nested.querySelectorAll('[data-tid]')].map(native).filter(cmp =>
@@ -45,12 +49,28 @@ export function triggersVariables(stage, ctx) {
     const destGrid = selector?.getView && selector?.getStore ? selector : one(
       [...nested.querySelectorAll('[data-tid]')].map(native).filter(cmp => cmp?.getView && cmp?.getStore), 'destination grid');
     const store = destGrid?.getStore();
-    if (stage === 'refreshed' && state.destRefresh?.failed) {
-      state.destRefresh.dispose();
+    const ready = store && !store.isLoading?.();
+    if (stage === 'refreshed') {
+      const before = state.destRefresh;
+      need(before, 'Destination refresh was not started');
+      if (before.failed) {
+        before.dispose();
+        state.destRefresh = null;
+        throw Error('Destination variables refresh failed');
+      }
+      const masked = all('.x-mask, .x-mask-msg', nested).some(mask => mask.matches('.x-mask-msg') || ui.text(mask));
+      // Warming an already empty selector may emit no store event.
+      const now = Date.now();
+      const stayedEmpty = before.beforeCount === 0 && store?.getCount?.() === 0;
+      const complete = ready && !masked && (before.done || store.loadCount > before.loadCount ||
+        stayedEmpty && now - before.startedAt >= 600);
+      if (!complete && !(input?.deadline != null && now >= input.deadline)) return null;
+      before.dispose();
       state.destRefresh = null;
-      throw Error('Destination variables refresh failed');
+      if (!complete) throw Error('Destination variables refresh timed out');
+      return true;
     }
-    if (!store || store.isLoading?.()) return null;
+    if (!ready) return null;
     if (stage === 'refresh') {
       const button = bySuffix(nested, 'btnRefresh');
       if (!hitPoint(button)) return null;
@@ -78,18 +98,6 @@ export function triggersVariables(stage, ctx) {
       state.destRefresh = refresh;
       if (subscribed) for (const [event, listener] of Object.entries(listeners)) store.on(event, listener);
       button.click();
-      return true;
-    }
-    if (stage === 'refreshed') {
-      const before = state.destRefresh;
-      need(before, 'Destination refresh was not started');
-      if (all('.x-mask, .x-mask-msg', nested).some(mask => mask.matches('.x-mask-msg') || ui.text(mask))) return null;
-      // Warming an already empty selector may emit no store event.
-      const stayedEmpty = before.beforeCount === 0 && store.getCount?.() === 0;
-      if (!before.done && !(store.loadCount > before.loadCount) &&
-          (!stayedEmpty || Date.now() - before.startedAt < 600)) return null;
-      before.dispose();
-      state.destRefresh = null;
       return true;
     }
     const items = rows(store, ['Index', 'Name', 'DisplayName', 'DataType', 'Value', 'Selected']);

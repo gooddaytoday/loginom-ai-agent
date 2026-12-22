@@ -93,7 +93,7 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
   dependencies = [], variables = [], predecessorLinks = [], onApply, onCancel, injectScheduleMask = false,
   reloadRowIds = false, delayedMainTab = false, disableFiltersWithoutStart = false,
   schedulerMask, dateBlur = false, nullDependencyIndex = false, autoEditDependency = false, renumberDependencies = false,
-  ajaxStores = false, incompleteStore, localRefresh, filteredTypes = false, filteredVariables = false,
+  ajaxStores = false, incompleteStore, localRefresh, filteredTypes = false, variableGridFilter,
   lowDestTotal = false, disabledApply = false, nullVariableIndex = false, pluginCommit = false,
   mirrorJobGuid = false} = {}) {
   const fixture = createStudioFixture({packagePath});
@@ -103,6 +103,7 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
   let cancelled = 0;
   let acceptedMessages = 0;
   let refreshes = 0;
+  let destCancelled = 0;
   let editorLoads = 0;
   let pendingBlur;
   let delay;
@@ -398,7 +399,12 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
       ['colAfterJobStatuses', (record, cell) => cellEditor(record, cell, true)], ['colDeleteAfterJobTrigger', remove],
     ]);
     const variableGrid = grid('grdVariables', draft.variables, [['colDeleteVariable', remove]]);
-    if (filteredVariables) variableGrid.nativeStore.isFiltered = () => true;
+    if (variableGridFilter) {
+      const {nativeStore} = variableGrid;
+      nativeStore.isFiltered = () => true;
+      if (variableGridFilter === 'hidden') variableGrid.filterBy('keep');
+      if (variableGridFilter === 'no-source') nativeStore.getData = () => ({items: nativeStore.getRange()});
+    }
     button(form, j + ';btnAddStartAfterJobTrigger', () => {
       const data = {$id: 'dep-' + number, JobGuid: pluginCommit ? '00000000-0000-0000-0000-000000000000' : null,
         JobGuid2: record.data.Guid, Statuses: 8, StatusesArray: [3]};
@@ -480,7 +486,7 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
         if (!localRefresh) destStore.loadCount++;
         refreshes++;
       });
-      button(modal, tid + ';btnCancel', () => modal.remove());
+      button(modal, tid + ';btnCancel', () => { destCancelled++; modal.remove(); });
       button(modal, tid + ';btnApply', () => {
         for (const {Name, Value, DataType, DisplayName, Selected} of candidates)
           if (Selected) variableGrid.records.push({data: {$id: 'var-' + number + Name, Name, Value, DataType,
@@ -536,11 +542,12 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
   fixture.page.waitForTimeout = async ms => {
     const resume = delay;
     delay = null;
-    if (!resume && localRefresh && waited < 640) { waited += ms; return; }
+    if (!resume && localRefresh) { waited += ms; return; }
     if (!resume) throw Error('Unexpected Studio wait');
     resume();
   };
   return {...fixture, primary, get applied() {return applied;}, get cancelled() {return cancelled;},
+    get destCancelled() {return destCancelled;},
     get acceptedMessages() {return acceptedMessages;}, get refreshes() {return refreshes;},
     get waited() {return waited;}, refreshListeners, completedCells};
 }
@@ -628,12 +635,24 @@ test('refuses a loaded store whose positive total is smaller than its row count'
   assert.equal(result.cleanup_complete, true);
 });
 
-test('refuses a filtered variable grid', async () => {
-  const fixture = schedulerFixture({filteredVariables: true, variables: [['Keep', 5, 'value']]});
-  const result = await run(fixture, 'inspect_triggers', {jobs: [address]});
-  assert.equal(result.status, 'NOT_APPLIED', result.error?.message);
-  assert.match(result.error.message, /scheduler store cannot be read in full/);
-});
+const variableRows = [['Keep', 5, 'value'], ['Other', 4, 17]];
+for (const variables of [[], variableRows]) {
+  test(`Studio 7.4.2 reads a chained variable grid with an empty filter (${variables.length} rows)`, async () => {
+    const fixture = schedulerFixture({variableGridFilter: 'empty', variables});
+    const result = await run(fixture, 'inspect_triggers', {jobs: [address]});
+    assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+    assert.deepEqual(result.output.triggers.variables.map(row => row.Name), variables.map(([name]) => name));
+  });
+}
+
+for (const variableGridFilter of ['hidden', 'no-source']) {
+  test(`refuses an unverifiable filtered variable grid (${variableGridFilter})`, async () => {
+    const fixture = schedulerFixture({variableGridFilter, variables: variableRows});
+    const result = await run(fixture, 'inspect_triggers', {jobs: [address]});
+    assert.equal(result.status, 'NOT_APPLIED', result.error?.message);
+    assert.match(result.error.message, /scheduler store cannot be read in full/);
+  });
+}
 
 test('Studio 7.4.2 chooses a variable type from a locally populated Ajax store', async () => {
   const fixture = schedulerFixture({ajaxStores: true});
@@ -697,14 +716,33 @@ test('rejects a failed destination load even if datachanged fired first', async 
   assert.equal(fixture.refreshListeners.size, 0);
 });
 
-test('keeps waiting for refresh evidence when a nonempty destination store is silent', async () => {
-  const fixture = schedulerFixture({localRefresh: 'silent'});
-  const result = await run(fixture, 'list_dest_variables', {jobs: [address], refresh: true});
-  assert.equal(result.status, 'NOT_APPLIED', result.error?.message);
-  assert.ok(fixture.waited > 600);
-  assert.equal(result.cleanup_complete, true);
-  assert.equal(fixture.refreshListeners.size, 0);
-});
+for (const [command, options] of [
+  ['list_dest_variables', {refresh: true}],
+  ['edit_triggers', {variables: [{op: 'select_dest', refresh: true}]}],
+]) {
+  test(`cancels both editors after a silent nonempty destination refresh times out (${command})`, async () => {
+    const fixture = schedulerFixture({localRefresh: 'silent'});
+    const result = await run(fixture, command, {jobs: [address], ...options});
+    assert.deepEqual({
+      status: result.status,
+      cleanup_complete: result.cleanup_complete,
+      effect_possible: result.effect_possible,
+      listeners: fixture.refreshListeners.size,
+      destCancelled: fixture.destCancelled,
+      editorCancelled: fixture.cancelled,
+    }, {
+      status: 'NOT_APPLIED',
+      cleanup_complete: true,
+      effect_possible: false,
+      listeners: 0,
+      destCancelled: 1,
+      editorCancelled: 1,
+    }, result.error?.message);
+    assert.match(result.error.message, /Timed out waiting for variable:refreshed|Destination variables refresh timed out/);
+    assert.ok(fixture.waited > 600 && fixture.waited <= 10_000);
+    assert.equal(fixture.applied, 0);
+  });
+}
 
 test('lists predecessor GUIDs and closes the temporary row without writing it', async () => {
   const fixture = schedulerFixture();

@@ -66,7 +66,10 @@ export function triggersBrowser(ui, {stage, task, input}, scheduler, schedule, g
   }), suffix);
   const modal = one(ui.exact(windowTid), 'task editor');
   const nested = state.nestedTid && one(ui.exact(state.nestedTid), 'variable editor');
-  if (stage === 'editor:cancel') state.destRefresh?.dispose();
+  if (stage === 'editor:cancel') {
+    state.destRefresh?.dispose();
+    state.destRefresh = null;
+  }
   const overlays = ui.classifyOverlays({expectedModal: nested || modal, ownedWizard: modal});
   const busy = overlays.blockingMasks.filter(mask => {
     if (passiveSchedulerMask(mask, state.panel)) return false;
@@ -156,11 +159,12 @@ export function triggersBrowser(ui, {stage, task, input}, scheduler, schedule, g
   const readLocalStore = (store, {maxItems, allowLocalFilter = false}) => {
     if (!store || store.isLoading?.() === true || store.isBufferedStore === true || store.getRemoteFilter?.() === true)
       return {complete: false, items: [], reason: 'store_loading_or_remote'};
-    const filtered = store.isFiltered?.() === true;
-    if (filtered && !allowLocalFilter) return {complete: false, items: [], reason: 'store_filtered'};
     const collection = store.getData?.();
     const source = collection?.getSource?.();
     const count = store.getCount?.();
+    const filtered = store.isFiltered?.() === true &&
+      !(Array.isArray(source?.items) && source.items.length === count);
+    if (filtered && !allowLocalFilter) return {complete: false, items: [], reason: 'store_filtered'};
     const expectedCount = filtered ? source?.items?.length : count;
     const total = typeof store.getTotalCount === 'function' ? store.getTotalCount() : undefined;
     if (total != null && total !== 0 && total !== expectedCount)

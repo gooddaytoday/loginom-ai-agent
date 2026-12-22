@@ -6,7 +6,16 @@ export async function runSchedulerTriggers(page, task, runtime, poll, evaluate, 
   const result = options => receipt(task, {actionKey: task.key, ...options});
   const read = (stage, input, job = address) => evaluate(page, task, runtime, surface,
     {stage, input, task: {...task, parameters: {...request, jobs: job ? [job] : undefined}}});
-  const step = (stage, input, job) => poll(page, task.deadline, () => read(stage, input, job), {label: stage});
+  const step = (stage, input, job) => {
+    if (stage !== 'variable:refreshed')
+      return poll(page, task.deadline, () => read(stage, input, job), {label: stage});
+    // Both listing and editing need time to cancel the selector and the task editor.
+    const now = Date.now();
+    const remaining = Math.max(0, task.deadline - now);
+    const reserve = Math.max(1, Math.min(5_000, Math.floor(remaining / 2)));
+    const refreshDeadline = Math.min(task.deadline - reserve, now + 10_000);
+    return poll(page, refreshDeadline, () => read(stage, {deadline: refreshDeadline}, job), {label: stage});
+  };
   const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
   const normalizeGuid = value => String(value ?? '').replace(/[{}]/g, '').toLowerCase();
   const refuse = (code, message) => { throw Object.assign(Error(message), {code}); };
