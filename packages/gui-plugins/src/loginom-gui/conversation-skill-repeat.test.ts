@@ -64,10 +64,17 @@ test("the record names the package, the file and the columns, and keeps the orig
     "Продажи.csv",
     "Итог по регионам",
     "Регион | Сумма",
+    // Without this skill the chat has no Loginom tools.
+    "`loginom-automation`",
+    "loginom_dock_prepare",
     "copy_for_edit: true",
     "Never save over",
   ])
     expect(draft.instructions).toContain(part)
+
+  // Running the copy must not write over the files of the first run.
+  const exporting = repeatDraft({ ...facts, exportName: "Отчёт.xlsx" }, (name) => name).instructions
+  expect(exporting).toContain("Before running, give every export node a new file name, keeping .xlsx")
 
   const long = repeatDraft({ ...facts, packagePath: `/user/<${"я".repeat(300)}>.lgp` }, (name) => name.repeat(5))
   expect(long.name.length).toBeLessThanOrEqual(80)
