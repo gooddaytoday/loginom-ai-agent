@@ -1154,6 +1154,7 @@ export default {
   "changes.openFailed": "Не удалось открыть пакет в Loginom.",
   "changes.title": "Изменения пакета",
   "packageReview.title": "Итог проверки · {{name}}",
+  "packageReview.request": "Проверить пакет «{{name}}»",
   "packageReview.openSchema": "Открыть схему",
   "packageReview.question": "Вопрос {{index}} из {{total}}",
   "packageReview.decide": "Решите сами",

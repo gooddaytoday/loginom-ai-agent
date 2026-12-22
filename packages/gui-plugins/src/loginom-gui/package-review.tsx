@@ -336,7 +336,9 @@ function FindingRow(props: { finding: Finding; editor?: Editor }) {
             </p>
           </Show>
           <p class="min-w-0 text-v2-text-text-muted wrap-anywhere whitespace-pre-line">{props.finding.evidence}</p>
-          <For each={props.finding.approaches}>
+          {/* What the chosen answer does; a note's advice has nothing to choose, so it is read in full. */}
+          <For each={props.finding.approaches.filter((item) =>
+            props.finding.kind === "note" || !props.editor || item.id === selection()?.approachId)}>
             {(item) => <p class="min-w-0 text-v2-text-text-muted wrap-anywhere">{`${item.label}: ${item.description}`}</p>}
           </For>
           <Show when={props.finding.kind !== "note" && props.editor}>

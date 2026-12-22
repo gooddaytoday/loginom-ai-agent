@@ -11,6 +11,7 @@ import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
 import { createMemo, createSignal, For, onCleanup, Show, type Accessor, type Signal } from "solid-js"
 import { improveAction, reviewAction, stageDEntriesEnabled, upcomingPackageActions } from "./catalog"
+import { sendPackageReview } from "./package-review-start"
 import type { PackageAction, PackageSelection, RemotePackageSelection } from "./contract"
 import type definition from "./index"
 import { readPackageFile } from "./local-package"
@@ -259,13 +260,27 @@ export function registerComposer(
 
                   if (current && ctx.sessions.current()?.visit !== current.visit) return
 
-                  if (action.id === reviewAction.id || action.id === improveAction.id) {
-                    const review = action.id === reviewAction.id
-                    const prompt = ctx.t(review ? "composerReviewPrompt" : "composerImprovePrompt", {
-                      path: JSON.stringify(entry.package.path),
+                  // The check starts at once: in this conversation when it is free, else `run` opens a new one.
+                  if (
+                    action.id === reviewAction.id && current && !current.pending &&
+                    current.server.data.session.status(current.id) !== "running"
+                  ) {
+                    setSelection(undefined)
+                    await sendPackageReview(current.server.client, current.id, {
+                      prompt: ctx.t("composerReviewPrompt", { path: JSON.stringify(entry.package.path) }),
+                      display: ctx.t("packageReview.request", { name: entry.package.name }),
+                    }, AbortSignal.any([ctx.signal, AbortSignal.timeout(15_000)])).catch(() => {
+                      if (ctx.signal.aborted) return
+                      setSelection(entry)
+                      ctx.toast.show({ variant: "error", title: ctx.t("failed") })
                     })
-                    const candidates = review ? [reviewAction.id] : ["workflow-refactor", "loginom-automation"]
-                    const skill = candidates.find((id) => input.hasSkill(id))
+
+                    return
+                  }
+
+                  if (action.id === improveAction.id) {
+                    const prompt = ctx.t("composerImprovePrompt", { path: JSON.stringify(entry.package.path) })
+                    const skill = ["workflow-refactor", "loginom-automation"].find((id) => input.hasSkill(id))
 
                     if (skill) {
                       input.appendSkillPrompt(skill, prompt)

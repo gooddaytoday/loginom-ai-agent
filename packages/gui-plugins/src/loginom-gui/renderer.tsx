@@ -60,6 +60,7 @@ import { registerStartScreen } from "./start-screen"
 import setupPackageChanges from "./package-changes-renderer"
 import { createReplacementRequests } from "./package-changes-replacements"
 import { setupPackageReview } from "./package-review-renderer"
+import { sendPackageReview } from "./package-review-start"
 import { registerStepFailure } from "./step-failure/register"
 import { createStepProtection } from "./step-busy"
 import { registerSteps } from "./step-renderer"
@@ -156,7 +157,6 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     server: string
     sessionID: string
     prompt: string
-    skill?: typeof reviewAction.id
   }>()
 
   const [opened, setOpened] = createSignal<{ server: string; sessionID: string; selection: RemotePackageSelection }>()
@@ -186,12 +186,9 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
       if (ctx.signal.aborted || router.path() !== path) return
       setOpened({ server: server.id, sessionID: session.id, selection })
-      setDraftPrompt({
-        server: server.id,
-        sessionID: session.id,
-        prompt: ctx.t(`${action.packageLabel}Prompt`, { path: JSON.stringify(selection.package.path) }),
-        skill: action.id === reviewAction.id ? reviewAction.id : undefined,
-      })
+      const prompt = ctx.t(`${action.packageLabel}Prompt`, { path: JSON.stringify(selection.package.path) })
+      const review = action.id === reviewAction.id
+      if (!review) setDraftPrompt({ server: server.id, sessionID: session.id, prompt })
       builtinContext(ctx).tabs.open({ server: server.id, id: session.id }, {
         focus: true,
         onUnavailable: () => {
@@ -200,6 +197,12 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
           if (draftPrompt()?.sessionID === session.id) setDraftPrompt(undefined)
         },
       })
+
+      if (review)
+        await sendPackageReview(server.client, session.id, {
+          prompt,
+          display: ctx.t("packageReview.request", { name: selection.package.name }),
+        }, signal)
     } catch {
       if (!ctx.signal.aborted) ctx.toast.show({ variant: "error", title: ctx.t("failed") })
     } finally {
@@ -243,13 +246,6 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
         },
         ({ draft, screen }) => {
           setDraftPrompt(undefined)
-
-          if (draft.skill && input.hasSkill(draft.skill)) {
-            input.appendSkillPrompt(draft.skill, draft.prompt)
-
-            return
-          }
-
           screen.composer.insert(draft.prompt)
           screen.composer.focus()
         },

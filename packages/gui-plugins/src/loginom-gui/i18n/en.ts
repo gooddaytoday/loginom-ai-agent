@@ -1144,6 +1144,7 @@ export default {
   "changes.openFailed": "Could not open this package in Loginom.",
   "changes.title": "Package changes",
   "packageReview.title": "Review results · {{name}}",
+  "packageReview.request": "Review package “{{name}}”",
   "packageReview.openSchema": "Open diagram",
   "packageReview.question": "Question {{index}} of {{total}}",
   "packageReview.decide": "You decide",
