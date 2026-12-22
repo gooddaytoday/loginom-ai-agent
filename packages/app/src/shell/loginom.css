@@ -1,20 +1,75 @@
-/* The look of the product shell, from the accepted mockup (prototype-source, site/styles.css). The shell sets
+/* The look of the product shell: the brand book's colours and type (brandbook.loginom.ru) in two characters: a white sheet with hairlines by day, slate with a red glow by night. The shell sets
    data-product="loginom" while it shows the managed desktop navigation, so other layouts keep the OpenCode look. */
 [data-product="loginom"] {
   --loginom-paper: var(--v2-background-bg-base);
   --loginom-sheet: var(--v2-background-bg-base);
+  --loginom-side: var(--v2-background-bg-base);
+  --loginom-logo: url("./loginom-logo.svg");
 
-  [data-theme="loginom"][data-color-scheme="light"] & {
-    --loginom-sheet: var(--v2-background-bg-layer-01);
-  }
-
-  [data-theme="loginom"][data-color-scheme="dark"] & {
-    --loginom-paper: var(--v2-background-bg-layer-01);
-  }
-
-  /* The sidebar: a quiet column with a hairline to the page. */
+  /* The sidebar: the product's mark, then rows on the page's own sheet behind a hairline. */
   & [data-slot="vertical-tabs-sidebar"][data-state="open"] {
     border-inline-end: 1px solid var(--v2-border-border-base);
+  }
+
+  & [data-slot="vertical-tabs-sidebar"] {
+    & :is([data-slot="vertical-tabs-mount"], [data-slot="vertical-tabs-peek-surface"]) {
+      background: var(--loginom-side);
+    }
+
+    & :has(> [data-action="new-conversation"])::before {
+      content: "";
+      height: 26px;
+      margin: 0 12px 13px;
+      background: var(--loginom-logo) left center / contain no-repeat;
+    }
+  }
+
+  /* By night the sidebar goes darker than the page, over the brand's line drawing, and takes light inks of its own. */
+  [data-color-scheme="dark"] & {
+    --loginom-paper: var(--v2-background-bg-layer-01);
+    --loginom-side: #25262e;
+    --loginom-logo: url("./loginom-logo-white.svg");
+
+    & [data-slot="vertical-tabs-sidebar"] {
+      border: 0;
+      --v2-background-bg-deep: var(--loginom-side);
+      --color-v2-background-bg-deep: var(--loginom-side);
+      --v2-text-text-base: #ffffff;
+      --color-v2-text-text-base: #ffffff;
+      --v2-text-text-muted: #c3c8d5;
+      --color-v2-text-text-muted: #c3c8d5;
+      --v2-text-text-faint: #b0b7c6;
+      --color-v2-text-text-faint: #b0b7c6;
+      --v2-text-text-accent: #ffffff;
+      --color-v2-text-text-accent: #ffffff;
+      --v2-icon-icon-base: #ffffff;
+      --color-v2-icon-icon-base: #ffffff;
+      --v2-icon-icon-muted: #c3c8d5;
+      --color-v2-icon-icon-muted: #c3c8d5;
+      --v2-background-bg-layer-02: #ffffff1f;
+      --color-v2-background-bg-layer-02: #ffffff1f;
+      --v2-background-bg-button-neutral: transparent;
+      --color-v2-background-bg-button-neutral: transparent;
+      --v2-overlay-simple-overlay-hover: #ffffff14;
+      --color-v2-overlay-simple-overlay-hover: #ffffff14;
+      --v2-state-bg-danger: #ffffff1f;
+      --color-v2-state-bg-danger: #ffffff1f;
+      --v2-border-border-base: #ffffff33;
+      --color-v2-border-border-base: #ffffff33;
+      --v2-state-fg-warning: #f4ca9e;
+      --color-v2-state-fg-warning: #f4ca9e;
+      --v2-state-fg-info: #a3c5e2;
+      --color-v2-state-fg-info: #a3c5e2;
+      color: #ffffff;
+    }
+
+    & [data-slot="vertical-tabs-mount"] {
+      background: url("./loginom-lines.svg") left -46px bottom -34px / 330px no-repeat var(--loginom-side);
+    }
+
+    & [data-component="new-session"] {
+      background: radial-gradient(90% 60% at 60% 112%, #7d2b29, transparent) var(--v2-background-bg-base);
+    }
   }
 
   & [data-action="new-conversation"] {
@@ -22,10 +77,10 @@
     margin-block-end: 6px;
     gap: 10px;
     padding-inline: 11px 8px;
-    border: 1px solid var(--v2-state-border-danger);
+    border: 1px solid var(--v2-border-border-base);
     border-radius: 8px;
     background: var(--v2-background-bg-button-neutral);
-    color: var(--v2-text-text-accent);
+    color: var(--v2-text-text-base);
     font-size: 15px;
     font-weight: 600;
 
@@ -36,7 +91,7 @@
 
     &:hover,
     &:focus-visible {
-      background: var(--v2-state-bg-danger);
+      background: var(--v2-background-bg-layer-02);
     }
   }
 
@@ -50,8 +105,8 @@
     font-weight: 600;
 
     &[aria-current="page"] {
-      background: var(--v2-state-bg-danger);
-      color: var(--v2-text-text-accent);
+      background: var(--v2-background-bg-layer-02);
+      color: var(--v2-text-text-base);
     }
   }
 
@@ -75,8 +130,8 @@
         border-radius: 8px;
 
         &[data-selected] {
-          background: var(--v2-state-bg-danger);
-          color: var(--v2-text-text-accent);
+          background: var(--v2-background-bg-layer-02);
+          color: var(--v2-text-text-base);
           font-weight: 600;
         }
       }
@@ -161,7 +216,7 @@
     }
   }
 
-  /* The conversation: a paper header with a hairline, and the user's words in the brand tint. */
+  /* The conversation: a paper header with a hairline, and the user's words on a quiet tint. */
   & [data-session-title] {
     padding-bottom: 0;
 
@@ -206,9 +261,8 @@
   }
 
   & [data-component="user-message"] [data-slot="user-message-text"] {
-    border: 1px solid var(--v2-state-border-danger);
-    border-radius: 12px 12px 2px;
-    background: var(--v2-state-bg-danger);
+    border-radius: 12px;
+    background: var(--v2-background-bg-layer-02);
   }
 
   /* The page title and the connection share one bar, as the conversation header does. */
