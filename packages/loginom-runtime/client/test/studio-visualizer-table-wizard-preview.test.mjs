@@ -68,14 +68,25 @@ function makePreview({
     controller.Node.data.node = workflow;
   };
 
+  function hidePreview() {
+    cmp(preview).hidden = true;
+    preview.style.display = 'none';
+    cmp(preview).emit('hide');
+  }
+
   function showPreview() {
     events.push('open-preview');
     if (!preview) {
       preview = addElement(document.body, 'div', {tid: formTid, className: 'x-window', ext: {}});
+      const listeners = {hide: new Set(), destroy: new Set()};
+      Object.assign(cmp(preview), {
+        on: (event, listener) => listeners[event].add(listener),
+        un: (event, listener) => listeners[event].delete(listener),
+        emit: event => { for (const listener of listeners[event]) listener(); },
+      });
       button(preview, formTid + ';p.h;close', () => {
         events.push('close-preview');
-        cmp(preview).hidden = true;
-        preview.style.display = 'none';
+        hidePreview();
       });
     }
     preview.style.display = 'block';
@@ -192,16 +203,19 @@ function makePreview({
     const first = addElement(wizard, 'div', {tid: base + ';JavaScriptColumnsWizard'});
     if (wizardMasks) {
       wizard.className = 'bg-mask-message';
-      const disabledColumns = addElement(first, 'div', {className: 'x-item-disabled'});
+      const disabledColumns = addElement(wizard, 'div', {className: 'x-item-disabled'});
       addElement(disabledColumns, 'div', {className: 'x-mask'});
     }
     if (loadingMask) addElement(first, 'div', {className: loadingMask});
+    const columnSettings = {DefaultUsageType: 'Input'};
+    const columnStore = fixture.makeStore([{data: columnSettings}]);
+    addElement(first, 'div', {tid: base + ';JavaScriptColumnsWizard;grdColumns',
+      ext: {getStore: () => columnStore}});
     if (noPreview) return;
     const next = button(wizard, base + ';btnNext', () => {
       if (missNext) return;
       events.push('next');
-      if (!wizardMasks) first.remove();
-      else first.attrs['data-tid'] = '';
+      first.style.display = 'none';
       next.remove();
       const code = addElement(wizard, 'div', {tid: base + ';JavaScriptCodeWizard'});
       const editor = addElement(code, 'div', {className: 'CodeMirror'});
@@ -210,7 +224,10 @@ function makePreview({
       const input = Object.assign(addElement(code, 'input'), {type: 'text', value: 'original text'});
       const checkbox = Object.assign(addElement(code, 'input'), {type: 'checkbox', value: 'on', checked: false});
       const radio = Object.assign(addElement(code, 'input'), {type: 'radio', value: 'on', checked: false});
-      fields = {code, editor, input, checkbox, radio};
+      const extCheck = addElement(code, 'input', {tid: base + ';BooleanPropEdit;ValueControl',
+        attrs: {type: 'button', role: 'checkbox'}, className: 'x-form-type-checkbox'});
+      extCheck.type = 'button';
+      fields = {code, editor, input, checkbox, radio, extCheck, columnSettings};
       button(code, base + ';JavaScriptCodeWizard;btnPreview', showPreview).disabled = disabledPreview;
     });
     if (coverNext) {
@@ -277,7 +294,19 @@ function makePreview({
     return runtime.runStudioOp(findStudioOp(toolName), input);
   };
   return {run, events, document, prefix: formTid, preview: () => preview, columns: () => columns, node,
-    closeWizard, showWizard, fields: () => fields, setScriptError: value => { scriptError = value; }};
+    closeWizard, showWizard, fields: () => fields,
+    reopenManually(replace) {
+      if (replace) {
+        cmp(preview).emit('destroy');
+        preview.remove();
+        preview = null;
+      } else {
+        hidePreview();
+      }
+      showPreview();
+    },
+    setScriptError: value => { scriptError = value; },
+  };
 }
 
 test('reads displayed cells across the entire capped preview and returns to the graph', async () => {
@@ -397,9 +426,36 @@ test('returns from a clean pre-existing wizard on explicit request', async () =>
   assert.ok(studio.events.includes('close-wizard'));
 });
 
+test('keeps the draft after preview continuity is broken', async t => {
+  for (const [mode, closePreview, replace] of [
+    ['tool closes preview', true, false],
+    ['user hides and reopens the same dialog', false, false],
+    ['user destroys and replaces the dialog', false, true],
+  ]) {
+    await t.test(mode, async () => {
+      const studio = makePreview({closeConfirm: true});
+      const opened = await studio.run({
+        close_preview: closePreview, return_to_scenario: false, max_rows: 0,
+      });
+      assert.equal(opened.status, 'SUCCEEDED');
+      assert.equal(opened.output.preview_open, !closePreview);
+      if (!closePreview) {
+        const dialog = studio.preview();
+        studio.reopenManually(replace);
+        assert.equal(studio.preview() === dialog, !replace);
+      }
+
+      const result = await studio.run({return_to_scenario: true, max_rows: 0});
+      assert.equal(result.error?.code, 'WIZARD_PREVIEW_UNSAVED_CHANGES');
+      assert.equal(result.output.wizard_open, true);
+      assert.equal(studio.events.at(-1), 'keep-draft');
+    });
+  }
+});
+
 test('returns from the same tool-opened wizard on a later explicit request', async () => {
   const studio = makePreview({closeConfirm: true});
-  const opened = await studio.run({return_to_scenario: false, max_rows: 0});
+  const opened = await studio.run({return_to_scenario: false, close_preview: false, max_rows: 0});
   assert.equal(opened.status, 'SUCCEEDED');
   assert.equal(opened.output.wizard_opened_by_tool, true);
   assert.equal(opened.output.wizard_open, true);
@@ -415,10 +471,10 @@ test('returns from the same tool-opened wizard on a later explicit request', asy
 
 test('keeps ownership through a successful column call in the same unchanged wizard', async () => {
   const studio = makePreview({closeConfirm: true});
-  const opened = await studio.run({return_to_scenario: false, max_rows: 0});
+  const opened = await studio.run({return_to_scenario: false, close_preview: false, max_rows: 0});
   assert.equal(opened.status, 'SUCCEEDED');
   const configured = await studio.run({
-    action: 'columns', columns: {hide: ['Spare']}, return_to_scenario: false, max_rows: 0,
+    action: 'columns', columns: {hide: ['Spare']}, return_to_scenario: false, close_preview: false, max_rows: 0,
   });
   assert.equal(configured.status, 'SUCCEEDED');
   assert.equal(configured.output.wizard_open, true);
@@ -433,6 +489,25 @@ test('keeps ownership through a successful column call in the same unchanged wiz
   assert.equal(studio.document.querySelectorAll('[data-tid="MF;TF-1;WizrdMCF"]').length, 0);
 });
 
+test('tracks a tool-reopened preview when it stays open for the next call', async t => {
+  for (const manualReopen of [false, true]) {
+    await t.test(manualReopen ? 'user breaks continuity' : 'preview stays open', async () => {
+      const studio = makePreview({closeConfirm: true});
+      const stay = {return_to_scenario: false, close_preview: false, max_rows: 0};
+      assert.equal((await studio.run(stay)).status, 'SUCCEEDED');
+      const reopened = await studio.run({...stay, reopen_preview: true});
+      assert.equal(reopened.status, 'SUCCEEDED');
+      assert.equal(reopened.output.preview_open, true);
+      assert.equal(studio.events.filter(event => event === 'open-preview').length, 2);
+      if (manualReopen) studio.reopenManually(false);
+
+      const result = await studio.run({return_to_scenario: true, max_rows: 0});
+      assert.equal(result.error?.code, manualReopen ? 'WIZARD_PREVIEW_UNSAVED_CHANGES' : undefined);
+      assert.equal(result.output.returned_to_scenario, !manualReopen);
+    });
+  }
+});
+
 test('declines discarding edits to a wizard left open by the tool', async t => {
   for (const [field, property, value] of [
     ['editor', 'value', 'edited script'],
@@ -442,7 +517,7 @@ test('declines discarding edits to a wizard left open by the tool', async t => {
   ]) {
     await t.test(field, async () => {
       const studio = makePreview({closeConfirm: true});
-      assert.equal((await studio.run({return_to_scenario: false, max_rows: 0})).status, 'SUCCEEDED');
+      assert.equal((await studio.run({return_to_scenario: false, close_preview: false, max_rows: 0})).status, 'SUCCEEDED');
       const control = studio.fields()[field];
       control[property] = value;
 
@@ -456,11 +531,91 @@ test('declines discarding edits to a wizard left open by the tool', async t => {
   }
 });
 
+test('keeps edits to mounted ExtJS wizard controls and stores', async t => {
+  for (const [label, change, value] of [
+    ['hidden column settings', ({columnSettings}) => { columnSettings.DefaultUsageType = 'Output'; },
+      ({columnSettings}) => columnSettings.DefaultUsageType === 'Output'],
+    ['ExtJS checkbox', ({extCheck}) => extCheck.classList.add('x-form-cb-checked'),
+      ({extCheck}) => extCheck.classList.contains('x-form-cb-checked')],
+  ]) {
+    await t.test(label, async () => {
+      const studio = makePreview({closeConfirm: true});
+      const opened = await studio.run({return_to_scenario: false, close_preview: false, max_rows: 0});
+      assert.equal(opened.status, 'SUCCEEDED');
+      change(studio.fields());
+
+      const result = await studio.run({return_to_scenario: true, max_rows: 0});
+      assert.equal(result.error?.code, 'WIZARD_PREVIEW_UNSAVED_CHANGES');
+      assert.equal(result.output.wizard_open, true);
+      assert.equal(studio.events.at(-1), 'keep-draft');
+      assert.ok(value(studio.fields()));
+    });
+  }
+});
+
+test('keeps a late edit when returning to the graph in one call', async () => {
+  const studio = makePreview({closeConfirm: true, beforeCloseConfirm: ({editor}) => {
+    editor.value = 'late edit from the graph';
+  }});
+  const result = await studio.run({return_to_scenario: true, max_rows: 0});
+  assert.equal(result.error?.code, 'WIZARD_PREVIEW_UNSAVED_CHANGES');
+  assert.equal(result.output.wizard_open, true);
+  assert.equal(studio.events.at(-1), 'keep-draft');
+  assert.equal(studio.fields().editor.CodeMirror.getValue(), 'late edit from the graph');
+});
+
+test('keeps the wizard open when the editor snapshot cannot be read', async () => {
+  const studio = makePreview({closeConfirm: true, beforeCloseConfirm: ({editor}) => {
+    editor.CodeMirror.getValue = () => { throw Error('editor unavailable'); };
+  }});
+  const result = await studio.run({return_to_scenario: true, max_rows: 0});
+  assert.equal(result.error?.code, 'WIZARD_PREVIEW_UNSAVED_CHANGES');
+  assert.equal(result.output.wizard_open, true);
+  assert.equal(studio.events.at(-1), 'keep-draft');
+});
+
+test('keeps the preview and ownership after a pre-mutation refusal and returns on reopen', async t => {
+  for (const [suffix, hide] of [
+    ['INVALID', ['ID']],
+    ['COLUMN_UNAVAILABLE', ['missing']],
+    ['COLUMN_AMBIGUOUS', ['Category']],
+  ]) {
+    await t.test(suffix, async () => {
+      const studio = makePreview({closeConfirm: true,
+        labels: ['ID', 'Precise amount', 'Event date', 'Category', 'Category']});
+      const stay = {return_to_scenario: false, close_preview: false, max_rows: 0};
+      const opened = await studio.run({...stay, action: 'columns', columns: {pin: ['ID'], hide: ['4']}});
+      assert.equal(opened.status, 'SUCCEEDED');
+      assert.equal(opened.output.preview_open, true);
+      const dialog = studio.preview();
+      const events = [...studio.events];
+
+      const refused = await studio.run({...stay, action: 'columns', columns: {hide}});
+      assert.equal(refused.status, 'NOT_APPLIED');
+      assert.equal(refused.error?.code, 'WIZARD_PREVIEW_' + suffix);
+      assert.deepEqual(refused.output, {
+        wizard_open: true, preview_open: true, returned_to_scenario: false, package_saved: false,
+      });
+      assert.equal(dialog.style.display, 'block');
+      assert.equal(studio.columns()[0].locked, true);
+      assert.equal(studio.columns()[4].hidden, true);
+      assert.deepEqual(studio.events, events);
+
+      const result = await studio.run({reopen_preview: true, return_to_scenario: true, max_rows: 0});
+      assert.equal(result.status, 'SUCCEEDED', result.error?.code);
+      assert.equal(result.output.wizard_opened_by_tool, false);
+      assert.equal(result.output.returned_to_scenario, true);
+      assert.equal(result.output.wizard_open, false);
+      assert.equal(studio.document.querySelectorAll('[data-tid="MF;TF-1;WizrdMCF"]').length, 0);
+    });
+  }
+});
+
 test('rechecks edits made after entry before choosing a close confirmation', async () => {
   const studio = makePreview({closeConfirm: true, beforeCloseConfirm: ({editor}) => {
     editor.value = 'late edit';
   }});
-  assert.equal((await studio.run({return_to_scenario: false, max_rows: 0})).status, 'SUCCEEDED');
+  assert.equal((await studio.run({return_to_scenario: false, close_preview: false, max_rows: 0})).status, 'SUCCEEDED');
 
   const result = await studio.run({return_to_scenario: true, max_rows: 0});
   assert.equal(result.error?.code, 'WIZARD_PREVIEW_UNSAVED_CHANGES');
@@ -471,11 +626,11 @@ test('rechecks edits made after entry before choosing a close confirmation', asy
 
 test('revokes ownership when the wizard page changes, even if it is restored later', async () => {
   const studio = makePreview({closeConfirm: true});
-  assert.equal((await studio.run({return_to_scenario: false, max_rows: 0})).status, 'SUCCEEDED');
+  assert.equal((await studio.run({return_to_scenario: false, close_preview: false, max_rows: 0})).status, 'SUCCEEDED');
   const {code} = studio.fields();
   const originalPage = code.getAttribute('data-tid');
   code.setAttribute('data-tid', originalPage.replace(/;[^;]+$/, ';OtherWizard'));
-  assert.equal((await studio.run({return_to_scenario: false, max_rows: 0})).status, 'SUCCEEDED');
+  assert.equal((await studio.run({return_to_scenario: false, close_preview: false, max_rows: 0})).status, 'SUCCEEDED');
   code.setAttribute('data-tid', originalPage);
 
   const result = await studio.run({return_to_scenario: true, max_rows: 0});
@@ -489,10 +644,10 @@ test('revokes wizard ownership after a preview error leaves the wizard open', as
     await t.test(previouslyOpened ? 'error on a later call' : 'error on the opening call', async () => {
       const studio = makePreview({closeConfirm: true});
       if (previouslyOpened) {
-        assert.equal((await studio.run({return_to_scenario: false, max_rows: 0})).status, 'SUCCEEDED');
+        assert.equal((await studio.run({return_to_scenario: false, close_preview: false, max_rows: 0})).status, 'SUCCEEDED');
       }
       studio.setScriptError(true);
-      const failed = await studio.run({return_to_scenario: false, max_rows: 0});
+      const failed = await studio.run({return_to_scenario: false, reopen_preview: previouslyOpened, max_rows: 0});
       assert.equal(failed.error?.code, 'WIZARD_PREVIEW_ERROR');
       assert.equal(studio.fields().editor.isConnected, true);
       studio.setScriptError(false);
@@ -507,7 +662,7 @@ test('revokes wizard ownership after a preview error leaves the wizard open', as
 
 test('keeps the tool-opened wizard when a later call omits return_to_scenario', async () => {
   const studio = makePreview({closeConfirm: true});
-  assert.equal((await studio.run({return_to_scenario: false, max_rows: 0})).status, 'SUCCEEDED');
+  assert.equal((await studio.run({return_to_scenario: false, close_preview: false, max_rows: 0})).status, 'SUCCEEDED');
 
   const result = await studio.run({max_rows: 0});
   assert.equal(result.status, 'SUCCEEDED');
@@ -518,7 +673,7 @@ test('keeps the tool-opened wizard when a later call omits return_to_scenario', 
 
 test('keeps a user wizard reopened for the same node after closing the tool-owned instance', async () => {
   const studio = makePreview({closeConfirm: true});
-  assert.equal((await studio.run({return_to_scenario: false, max_rows: 0})).status, 'SUCCEEDED');
+  assert.equal((await studio.run({return_to_scenario: false, close_preview: false, max_rows: 0})).status, 'SUCCEEDED');
   studio.closeWizard();
   studio.showWizard();
 
