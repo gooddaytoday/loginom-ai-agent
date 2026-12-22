@@ -4,13 +4,13 @@ import {runInNewContext} from 'node:vm';
 import {createActionRuntime} from '../lib/executor.mjs';
 import {createStudioFixture} from './support/studio-fixture.mjs';
 import {boundTableReceipt} from '../lib/studio-ops/visualizer-table-helpers.mjs';
-import {previewWireSize} from '../lib/user-preview-budget.mjs';
+import {previewWireSize, USER_PREVIEW_WIRE_BUDGET} from '../lib/user-preview-budget.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
 
 test('Dock registers Table and refuses an empty list before opening Studio',()=>{
   const op=findStudioOp('dock_visualizer_table');
   assert.ok(op);
-  assert.deepEqual(op.tool.inputSchema.properties.action.enum,['read','sort','filter','search']);
+  assert.deepEqual(op.tool.inputSchema.properties.action.enum,['read','sort','filter','search','unique_values']);
   assert.throws(()=>op.prepare({
     action:'filter',filter:{groups:[[{field:'City',operator:'in',values:[]}]]},
   },{}),/nonempty.*values/i);
@@ -20,7 +20,8 @@ test('reads locked columns and the requested page through the Dock action runtim
   const fixture=tableFixture();
   const result=await fixture.run({action:'read',page:2,max_rows:1});
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
-  assert.deepEqual(result.output.paging,{page:2,page_count:2,page_size:2,row_count:3,row_offset:2});
+  assert.deepEqual(result.output.paging,{page:2,page_count:2,page_size:2,row_count:3,row_offset:2,
+    navigator_visible:true,can_first:true,can_prev:true,can_next:false,can_last:false});
   assert.deepEqual(result.output.table.columns,[{name:'ID',label:'ID'},{name:'City',label:'City'}]);
   assert.deepEqual(result.output.table.rows,[['3',null]]);
   assert.equal(result.output.returned_to_scenario,true);
@@ -39,6 +40,9 @@ test('filter toggle preserves conditions and reads a valid empty result',async()
   });
   assert.equal(result.output.paging.page_count,1);
   assert.equal(result.output.table.row_count,0);
+  assert.equal(result.output.data_ready,true);
+  assert.equal(result.output.paging.navigator_visible,false);
+  for (const flag of ['can_first','can_prev','can_next','can_last']) assert.equal(result.output.paging[flag],false);
   assert.deepEqual(result.output.table.rows,[]);
   const disabled=await fixture.run({action:'filter',filter:{enabled:false}});
   assert.equal(disabled.status,'SUCCEEDED',JSON.stringify(disabled));
@@ -252,9 +256,201 @@ test('UTF-8 receipt bounding works in the serialized browser with whole groups a
   assert.equal(result.output.filter.groups.length,0);
 });
 
+test('a stale sort and filter can be repaired in sequence on the same Table card',async()=>{
+  const fixture=tableFixture({brokenSchema:true});
+  const read=await fixture.run({action:'read'});
+  assert.equal(read.status,'SUCCEEDED',JSON.stringify(read));
+  const emptyPaging={page:1,page_count:1,page_size:2,row_count:0,row_offset:0,
+    navigator_visible:false,can_first:false,can_prev:false,can_next:false,can_last:false};
+  assert.equal(read.output.data_ready,false);
+  assert.deepEqual(read.output.paging,emptyPaging);
+  assert.deepEqual(read.output.table.rows,[]);
+  assert.equal(read.output.table.row_count,0);
+  assert.deepEqual(read.output.fields.map(field=>field.name),['ID','City']);
+  assert.deepEqual(read.output.sort.keys,[{column:'Spare',direction:'asc',case_sensitive:true}]);
+  assert.deepEqual(read.output.filter.groups,[[{field:'Spare',operator:'>',value:10}]]);
+  for (const args of [
+    {action:'search',search:{query:'A'}},{action:'read',page:2},{action:'read',page_action:'first'},
+    {action:'unique_values',unique_values:{field:'ID'}},
+  ]) {
+    const refused=await fixture.run(args);
+    assert.equal(refused.status,'NOT_APPLIED',JSON.stringify(refused));
+    assert.equal(refused.error.code,'TABLE_DATA_NOT_READY');
+    assert.equal(refused.effect_possible,false);
+  }
+  for (const args of [
+    {action:'sort',sort:{keys:[{column:'Spare',direction:'desc'}]}},
+    {action:'filter',filter:{groups:[[{field:'Spare',operator:'>',value:10}]]}},
+  ]) {
+    const refused=await fixture.run(args);
+    assert.equal(refused.error?.code,'VISUALIZER_FIELD_UNAVAILABLE');
+  }
+  const sorted=await fixture.run({action:'sort',sort:{clear:true}});
+  assert.equal(sorted.status,'SUCCEEDED',JSON.stringify(sorted));
+  assert.equal(sorted.output.data_ready,false);
+  assert.deepEqual(sorted.output.sort.keys,[]);
+  assert.deepEqual(sorted.output.paging,emptyPaging);
+  const filtered=await fixture.run({action:'filter',filter:{groups:[[{field:'ID',operator:'>',value:1}]]}});
+  assert.equal(filtered.status,'SUCCEEDED',JSON.stringify(filtered));
+  assert.equal(filtered.output.view_guid,read.output.view_guid);
+  assert.equal(filtered.output.data_ready,true);
+  assert.deepEqual(filtered.output.table.rows,[['2','B'],['3',null]]);
+  assert.equal(filtered.output.package_saved,false);
+});
+
+test('relative paging uses enabled native buttons and refuses to cross the page boundaries',async()=>{
+  const fixture=tableFixture({extraCities:['C','D']});
+  const read=args=>fixture.run({action:'read',return_to_scenario:false,...args});
+  const move=async(page_action,page,can_prev,can_next)=>{
+    const result=await read({page_action});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.deepEqual(result.output.paging,{page,page_count:3,page_size:2,row_count:5,row_offset:(page-1)*2,
+      navigator_visible:true,can_first:can_prev,can_prev,can_next,can_last:can_next});
+    assert.equal(result.output.table.rows[0][0],String((page-1)*2+1));
+  };
+  const out=async page_action=>{
+    const result=await read({page_action});
+    assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+    assert.equal(result.error.code,'VISUALIZER_PAGE_OUT_OF_RANGE');
+    assert.equal(result.effect_possible,false);
+  };
+  await out('prev');
+  await move('next',2,true,true);
+  await move('prev',1,false,true);
+  await move('last',3,true,false);
+  await move('first',1,false,true);
+  await move('first',1,false,true);
+  await move('last',3,true,false);
+  await out('next');
+  assert.deepEqual(fixture.pagerClicks,['next','prev','last','first','last']);
+});
+
+test('relative paging falls back to the controller and rejects mixed addressing',async()=>{
+  const op=findStudioOp('dock_visualizer_table');
+  assert.throws(()=>op.prepare({action:'read',page:1,page_action:'next'},{}),/page_action/);
+  const fixture=tableFixture({disableNext:true});
+  const result=await fixture.run({action:'read',page_action:'next'});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.paging.page,2);
+  assert.deepEqual(fixture.pagerClicks,[]);
+});
+
+test('unique values reads and searches the native list without applying either dialog',async()=>{
+  const fixture=tableFixture({listMask:'x-mask',floatField:true});
+  const read=(field,args={})=>fixture.run({action:'unique_values',return_to_scenario:false,
+    unique_values:{field,...args}});
+  for (const [field,args,expected] of [
+    ['City',{}, {available:true,search:null,total_count:4,filtered_count:4,values:[null,'','Alpha','prealpha'],values_truncated:false}],
+    ['City',{search:'ALPHA',max_values:1}, {available:true,search:'ALPHA',total_count:4,filtered_count:2,values:['Alpha'],values_truncated:true}],
+    ['City',{search:'missing'}, {available:true,search:'missing',total_count:4,filtered_count:0,values:[],values_truncated:false}],
+    ['ID',{search:'',max_values:0}, {available:true,search:'',total_count:3,filtered_count:3,values:[],values_truncated:true}],
+    ['RecordedAt',{}, {available:true,search:null,total_count:1,filtered_count:1,values:['2025-01-02T03:04:05.006'],values_truncated:false}],
+    ['PreciseAmount',{}, {available:false,search:null,total_count:0,filtered_count:0,values:[],values_truncated:false}],
+  ]) {
+    const result=await read(field,args);
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.deepEqual(result.output.unique_values,{field,limit_reached:false,...expected});
+    assert.deepEqual(result.output.filter.groups,[[{field:'ID',operator:'>',value:9}]]);
+    assert.equal(result.effect_possible,false);
+    assert.equal(result.output.package_saved,false);
+    assert.equal(fixture.openDialogs(),0);
+  }
+  assert.equal((await read('Missing')).error?.code,'VISUALIZER_FIELD_UNAVAILABLE');
+  assert.equal((await read('')).error?.code,'VISUALIZER_FIELD_UNAVAILABLE');
+  assert.equal(fixture.applies(),0);
+});
+
+for (const listNotice of ['toast','msgbox',null]) {
+  test(`10,000 list values with ${listNotice??'no notice'} report the Studio limit accurately`,async()=>{
+    const fixture=tableFixture({listNotice,uniqueCityValues:Array.from({length:10000},(_,i)=>'Distinct'+i)});
+    const result=await fixture.run({action:'unique_values',unique_values:{field:'City',search:'Distinct9999'}});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.deepEqual(result.output.unique_values,{field:'City',available:true,search:'Distinct9999',
+      total_count:10000,filtered_count:1,limit_reached:Boolean(listNotice),values:['Distinct9999'],values_truncated:false});
+    assert.equal(fixture.listNoticeDismissals(),listNotice?1:0);
+    assert.equal(fixture.openDialogs(),0);
+  });
+}
+
+test('unique values are shortened to the receipt budget',async()=>{
+  const fixture=tableFixture({uniqueCityValues:['small','📊'.repeat(22000)]});
+  const result=await fixture.run({action:'unique_values',unique_values:{field:'City'}});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.unique_values.values,['small']);
+  assert.equal(result.output.unique_values.filtered_count,2);
+  assert.equal(result.output.unique_values.values_truncated,true);
+  assert.ok(previewWireSize(result)+Buffer.byteLength(JSON.stringify(result))<=USER_PREVIEW_WIRE_BUDGET-1000);
+});
+
+for (const [mode,excluded,wanted] of [
+  ['invert',['A'],[null,'']],['invert',[],[null,'','A']],['all',undefined,[null,'','A']],
+]) {
+  test(`list selection ${mode} with ${JSON.stringify(excluded)} uses Studio's applied selection`,async()=>{
+    const fixture=tableFixture();
+    const operator=mode==='all'?'not_in':'in';
+    const row={field:'City',operator,selection_mode:mode,load_unique_values:true,
+      ...(excluded===undefined?{}:{values:excluded})};
+    const result=await fixture.run({action:'filter',filter:{groups:[[row]]}});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.deepEqual(result.output.filter.groups,[[{field:'City',operator,case_sensitive:false,values:wanted}]]);
+    assert.deepEqual(fixture.listBulkClicks,[mode]);
+    assert.equal(fixture.applies(),1);
+  });
+}
+
+test('bulk list selection cancels on an empty result or unavailable list',async()=>{
+  for (const [fixture,row] of [
+    [tableFixture(),{field:'City',selection_mode:'invert',values:[null,'','A']}],
+    [tableFixture({emptyFilter:true,emptyRows:true,uniqueCityValues:[]}),{field:'City',selection_mode:'all'}],
+    [tableFixture({floatField:true}),{field:'PreciseAmount',selection_mode:'all'}],
+  ]) {
+    const result=await fixture.run({action:'filter',filter:{groups:[[
+      {operator:'in',load_unique_values:true,...row},
+    ]]}});
+    assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+    assert.equal(result.error.code,'TABLE_FILTER_VALUE_INVALID');
+    assert.equal(result.cleanup_complete,true);
+    assert.equal(result.effect_possible,false);
+    assert.equal(fixture.applies(),0);
+    assert.equal(fixture.openDialogs(),0);
+  }
+});
+
+test('bulk list selection checks its operands and the budget can omit whole groups',async()=>{
+  const op=findStudioOp('dock_visualizer_table');
+  for (const row of [
+    {operator:'in',selection_mode:'all',values:[],load_unique_values:true},
+    {operator:'in',selection_mode:'invert',values:[]},
+    {operator:'in',selection_mode:'all'},
+    {operator:'>',selection_mode:'exact',value:'A'},
+  ]) {
+    assert.throws(()=>op.prepare({action:'filter',filter:{groups:[[{field:'City',...row}]]}},{}),
+      /selection_mode|load_unique_values|values/);
+  }
+  const fixture=tableFixture({uniqueCityValues:['small','📊'.repeat(22000)]});
+  const result=await fixture.run({action:'filter',filter:{groups:[[
+    {field:'City',operator:'in',selection_mode:'all',load_unique_values:true},
+  ]]}});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.filter.condition_count,1);
+  assert.deepEqual(result.output.filter.groups,[]);
+});
+
+for (const [lower,upper,rows] of [[100,10,[]],[7,7,[['7','A']]]]) {
+  test(`between accepts ${lower} through ${upper} with Studio's result rows`,async()=>{
+    const fixture=tableFixture({rowIds:[7,8,9]});
+    const groups=[[{field:'ID',operator:'between',lower,upper}]];
+    const result=await fixture.run({action:'filter',filter:{groups}});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.deepEqual(result.output.filter.groups,groups);
+    assert.deepEqual(result.output.table.rows,rows);
+  });
+}
+
 function tableFixture({
   enabled=false,emptyFilter=false,repeatedCity=false,panelMask=false,listMask,delayedFilter=false,delayedOr=false,
-  delayedDelete=false,reopenedSort=false,firstCity='A',secondCity=repeatedCity?firstCity:'B',listSelectionFailsOn,
+  floatField=false,listNotice,uniqueCityValues=floatField?[null,'','Alpha','prealpha']:[null,'','A'],
+  extraCities=[],rowIds,emptyRows=false,disableNext=false,delayedDelete=false,reopenedSort=false,brokenSchema=false,firstCity='A',secondCity=repeatedCity?firstCity:'B',listSelectionFailsOn,
 }={}) {
   const ui=createStudioFixture();
   const {document,globals,controller,workflow,workspaceContext,makeStore}=ui;
@@ -292,27 +488,64 @@ function tableFixture({
   class BrowseView {}
   const names=['ID','City'];
   const fields=names.map((name,i)=>({data:{Value:name,DisplayText:name,DataType:i===0?4:5}}));
+  if (floatField) {
+    names.push('PreciseAmount','RecordedAt');
+    fields.push(
+      {data:{Value:'PreciseAmount',DisplayText:'PreciseAmount',DataType:3}},
+      {data:{Value:'RecordedAt',DisplayText:'RecordedAt',DataType:2}},
+    );
+  }
   fields.push({data:{Value:'',DisplayText:'Номер строки',DataType:4,RowNumberer:1}});
   let conditions=emptyFilter?[]:[{data:{Name:'ID',RelationType:2,CompareValue:9,DataType:4,RowNumberer:0}}];
+  if (brokenSchema) conditions=[{data:{Name:'Spare',RelationType:2,CompareValue:10,DataType:4,RowNumberer:0}}];
   if (delayedOr) conditions.push(
     {data:{IsOperatorRecord:true}},
     {data:{Name:'City',RelationType:4,CompareValue:'A',DataType:5,RowNumberer:0}},
   );
   let draftConditions=[],draftFilterTotal=0;
   const proxy={FPageIndex:0,FPageSize:2,FRequiredPrepareViewData:false,FViewDataInvalid:false};
-  const records=[firstCity,secondCity,null].map((city,i)=>({data:{$RowIndex:i,ID:{ValueText:String(i+1)},City:{ValueText:city}}}));
-  let sortRecords=reopenedSort?['City','ID'].map((Name,SortDirection)=>({
+  const records=emptyRows?[]:[firstCity,secondCity,null,...extraCities]
+    .map((city,i)=>({data:{$RowIndex:i,ID:{ValueText:String(rowIds?.[i]??i+1)},City:{ValueText:city}}}));
+  let sortRecords=brokenSchema?[{data:{Name:'Spare',SortDirection:0,CaseSensitive:true,DataType:0}}]:reopenedSort?['City','ID'].map((Name,SortDirection)=>({
     data:{Name,SortDirection,CaseSensitive:true,DataType:0},
   })):[],locale=true,buffer=false;
+  const renderedRows=()=>{
+    if (!enabled) return sortRecords.length?[records[1],records[0],...records.slice(2)]:records;
+    const interval=conditions.find(row=>row.data.RelationType===8)?.data;
+    if (!interval) {
+      if (!brokenSchema) return [];
+      const comparison=conditions.find(row=>row.data.Name==='ID')?.data.CompareValue;
+      return records.filter(row=>Number(row.data.ID.ValueText)>comparison);
+    }
+    return records.filter(row=>Number(row.data.ID.ValueText)>=interval.CompareValueLowerBound
+      && Number(row.data.ID.ValueText)<=interval.CompareValueUpperBound);
+  };
   const store={loadCount:0,isLoading:()=>false,getAt:i=>{
     const index=proxy.FPageIndex*2+i;
-    const row=(sortRecords.length?[records[1],records[0],records[2]]:records)[index];
-    return enabled || !row?null:{data:{...row.data,$RowIndex:index}};
+    const row=renderedRows()[index];
+    return row?{data:{...row.data,$RowIndex:index}}:null;
   }};
+  let toolbar;
+  const pagerClicks=[];
   const setPage=i=>{
     proxy.FPageIndex=i;
-    proxy.FTotalRowCount=enabled?0:3;
-    store.totalCount=enabled?0:Math.min(2,3-i*2);
+    const staleSort=sortRecords.some(row=>row.data.Name==='Spare');
+    const staleFilter=conditions.some(row=>row.data.Name==='Spare');
+    proxy.FViewDataInvalid=staleSort || staleFilter;
+    proxy.FRequiredPrepareViewData=!staleSort && staleFilter;
+    if (proxy.FViewDataInvalid) table.classList.add('bg-mask-message');
+    else if (brokenSchema) table.classList.remove('bg-mask-message');
+    const count=proxy.FViewDataInvalid?0:renderedRows().length;
+    if (toolbar) toolbar.hidden=count<=proxy.FPageSize;
+    if (proxy.FViewDataInvalid) {
+      table.textContent='Данные не готовы';
+      proxy.FTotalRowCount=staleSort?0:30;
+      store.totalCount=undefined;
+      return;
+    }
+    table.textContent='Таблица';
+    proxy.FTotalRowCount=count;
+    store.totalCount=Math.min(2,count-i*2);
     store.loadCount++;
   };
   setPage(0);
@@ -337,6 +570,19 @@ function tableFixture({
     dispose:async()=>{savedFilterDisposals++;},
   });
   base.FBrowseViewPagingPanel={Owner:base,SetPageIndex:setPage};
+  toolbar=add(table,viewsTid+';BrowseView;BrowseViewPagingPanel;tbrPaging');
+  const lastIndex=()=>Math.ceil(proxy.FTotalRowCount/proxy.FPageSize)-1;
+  for (const [action,button,target] of [
+    ['first','btnFirstPage',()=>0],['prev','btnPrevPage',()=>proxy.FPageIndex-1],
+    ['next','btnNextPage',()=>proxy.FPageIndex+1],['last','btnLastPage',lastIndex],
+  ]) {
+    add(toolbar,viewsTid+';BrowseView;'+button,()=>{
+      pagerClicks.push(action);
+      setPage(target());
+    },{isDisabled:()=>action==='next' && disableNext || target()===proxy.FPageIndex
+      || target()<0 || target()>lastIndex()});
+  }
+  setPage(0);
   const card={PortPanel:panel,Vendor:new BrowseViewVendor(),BaseView:base};
   const views=Object.assign(new ViewsForm(),{
     FModelNode:node.data,FView:dom(root),FPortList:{[port]:{Type:0,Panel:panel}},
@@ -431,7 +677,7 @@ function tableFixture({
       const data=record.data;
       if (column.itemId==='colField' || column.itemId==='colRelationType') {
         const isField=column.itemId==='colField';
-        const choices=isField?fields:[0,1,2,3,4,8,10].map(Value=>({data:{Value}}));
+        const choices=isField?fields:[0,1,2,3,4,8,10,11].map(Value=>({data:{Value}}));
         this.field={
           isXType:type=>type==='combobox',valueField:'Value',
           getStore:()=>({
@@ -475,14 +721,26 @@ function tableFixture({
   },{});
   const listTid='MF;ModalWindow_ValueListEditor';
   const list=add(document.body,listTid,null,{},'x-window');
-  let listRows=[],listOpenings=0;
-  const listGrid=add(list,listTid+';ValueListEditor;grdCheckList',null,{
-    getStore:()=>makeStore(listRows),getView:()=>({getNode:record=>record.el}),
+  let listRows=[],listOpenings=0,listQuery='',filteredListRows=null,listDismissals=0;
+  add(list,listTid+';ValueListEditor;txtFilterValue',null,{
+    getValue:()=>listQuery,
+    setValue:value=>{
+      listQuery=value;
+      onPoll.push(()=>{filteredListRows=listRows.filter(row=>
+        String(row.data.Value??'').toLowerCase().includes(value.toLowerCase()));});
+    },
   });
-  const listValues=[null,'','A'];
+  const listGrid=add(list,listTid+';ValueListEditor;grdCheckList',null,{
+    getStore:()=>({
+      ...makeStore(filteredListRows??listRows),isFiltered:()=>filteredListRows!==null,
+    }),getView:()=>({getNode:record=>record.el}),
+  });
   const fillList=()=>{
-    listRows=listValues.map(Value=>{
+    const field=plugin.context.record.data.Name;
+    const values=field==='ID'?[1,2,3]:field==='RecordedAt'?[new Date(2025,0,2,3,4,5,6)]:uniqueCityValues;
+    listRows=values.map(Value=>{
       const record={data:{Value,Checked:Boolean(listMask && Value===null),Valid:true}};
+      if (values.length>200) return record;
       record.el=add(listGrid,null);
       const check=add(record.el,null,()=>{
         if (listOpenings!==listSelectionFailsOn) record.data.Checked=!record.data.Checked;
@@ -490,6 +748,15 @@ function tableFixture({
       check.setAttribute('data-columnid','colChecked');
       return record;
     });
+    if (listNotice) {
+      const isToast=listNotice==='toast';
+      const notice=add(document.body,listNotice,null,{},isToast?'bg-notify-msg-color-info':'x-message-box');
+      notice.textContent='Показаны только первые 10 000 из 10 001 уникальных значений';
+      add(notice,isToast?'toast;p.h;close':'msgbox;tlb;ok',()=>{
+        listDismissals++;
+        onPoll.push(()=>notice.remove());
+      });
+    }
   };
   add(list,listTid+';ValueListEditor;btnGetValueList',()=>{
     if (!listMask) return fillList();
@@ -498,12 +765,19 @@ function tableFixture({
       const mask=add(list,null,null,null,listMask);
       onPoll.push(()=>mask.remove());
     });
-  },{});
+  },{isDisabled:()=>plugin.context.record.data.DataType===3});
   add(list,listTid+';ValueListEditor;btnAdd',()=>assert.fail('Manual entry preceded the unique values response'),{});
   add(list,listTid+';ValueListEditor;btnUncheckAll',()=>{
     assert.equal(list.querySelectorAll('.x-mask,.x-mask-msg').length,0,'Cleared selection while loading');
     for (const row of listRows) row.data.Checked=false;
   },{});
+  const listBulkClicks=[];
+  for (const [name,mode] of [['btnCheckAll','all'],['btnReverseCheck','invert']]) {
+    add(list,listTid+';ValueListEditor;'+name,()=>{
+      listBulkClicks.push(mode);
+      for (const row of listRows) row.data.Checked=mode==='all' || !row.data.Checked;
+    },{});
+  }
   add(list,listTid+';btnApply',()=>{
     plugin.context.record.data.CompareValueList=listRows.filter(row=>row.data.Checked).map(row=>row.data.Value);
     list.remove();
@@ -528,6 +802,10 @@ function tableFixture({
       document.body.appendChild(range);
       return;
     }
+    for (const row of listRows) row.el?.remove();
+    listRows=[];
+    filteredListRows=null;
+    listQuery='';
     const previous=list.getAttribute('data-tid');
     listOpenings++;
     const tid=listOpenings===1?listTid:listTid+'-'+(listOpenings-1);
@@ -676,7 +954,7 @@ function tableFixture({
   let elapsed=0;
   const page={
     evaluate:async code=>{
-      const result=structuredClone(await runInNewContext(code,globals));
+      const result=structuredClone(await runInNewContext(code,{...globals,Date}));
       finishFilterLoad?.();
       finishFilterLoad=undefined;
       return result;
@@ -690,7 +968,7 @@ function tableFixture({
       class PollClock extends Date { static now(){return Date.now()+elapsed;} }
       return runInNewContext(code,{Date:PollClock})(page);
     }});
-  return {applies:()=>applied,savedFilterDisposals:()=>savedFilterDisposals,
+  return {pagerClicks,listBulkClicks,listNoticeDismissals:()=>listDismissals,applies:()=>applied,savedFilterDisposals:()=>savedFilterDisposals,
     openDialogs:()=>document.querySelectorAll('.x-window').length,
     missToastCloseClicks:()=>missToastCloseClicks,
     missToastClosed:()=>missToast?.isConnected===false,

@@ -197,19 +197,30 @@ export async function tableSurface(rt,{task,step,arg,port,view},filterSurface,gr
       !['colRowNumberer','colRecNumber'].includes(col.itemId??col.getItemId?.()));
   const names=base.FBrowseViewColumnsController?.FColumnNames;
   const visibleColumns=columns.filter(col=>names?.includes(col.dataIndex));
+  const dataReady=proxy?.FViewDataInvalid===false && proxy.FRequiredPrepareViewData===false;
   const paging=()=>{
-    if (!clear() || !Array.isArray(names) || !store || store.isLoading?.()!==false
-      || proxy?.FRequiredPrepareViewData!==false || proxy.FViewDataInvalid!==false) return null;
-    const {FTotalRowCount:row_count,FPageSize:page_size,FPageIndex:index}=proxy;
-    if (![row_count,page_size,index].every(n=>Number.isSafeInteger(n)&&n>=0) || !page_size) return null;
+    if (!clear() || !Array.isArray(names) || store?.isLoading?.()!==false) return null;
+    const page_size=proxy?.FPageSize;
+    if (!Number.isSafeInteger(page_size) || page_size<1) return null;
+    const navigation=(page,pageCount)=>{
+      const navigator_visible=pageCount>1 && visible(end(tableRoot,'tbrPaging'));
+      const can_prev=navigator_visible && page>1, can_next=navigator_visible && page<pageCount;
+      return {navigator_visible,can_first:can_prev,can_prev,can_next,can_last:can_next};
+    };
+    if (proxy.FViewDataInvalid===true)
+      return {page:1,page_count:1,page_size,row_count:0,row_offset:0,...navigation(1,1)};
+    if (!dataReady) return null;
+    const {FTotalRowCount:row_count,FPageIndex:index}=proxy;
+    if (![row_count,index].every(n=>Number.isSafeInteger(n)&&n>=0)) return null;
     const row_offset=index*page_size, page_count=Math.max(1,Math.ceil(row_count/page_size));
     if (index>=page_count || store.totalCount!==Math.min(page_size,Math.max(0,row_count-row_offset))) return null;
-    return {page:index+1,page_count,page_size,row_count,row_offset};
+    return {page:index+1,page_count,page_size,row_count,row_offset,...navigation(index+1,page_count)};
   };
   const columnType=name=>base.ViewColumnsStore?.findRecord?.('Name',name,0,false,true,true)?.data?.DataType;
   const keys=(rows)=>rows?.map(({data:{Name,SortDirection,CaseSensitive,DataType}})=>({
     column:Name,direction:SortDirection===1?'desc':'asc',
-    case_sensitive:[5,6].includes(DataType || columnType(Name)) && Boolean(CaseSensitive),
+    case_sensitive:Boolean(CaseSensitive) &&
+      ([5,6].includes(DataType || columnType(Name)) || !DataType && !names?.includes(Name)),
   }));
   const sorting=()=>{
     const rows=dataRows(controller?.FSortingStore,9);
@@ -218,9 +229,11 @@ export async function tableSurface(rt,{task,step,arg,port,view},filterSurface,gr
   };
   const actualPage=paging();
   const actualSort=sorting();
-  if (step==='grid') return actualPage && actualSort?{...actualPage,sort:actualSort}:null;
+  if (step==='grid') return actualPage && actualSort?{...actualPage,data_ready:dataReady,sort:actualSort}:null;
   if (step==='sort_applied') return Boolean(actualPage && JSON.stringify(actualSort)===JSON.stringify(arg));
   if (step==='preflight') {
+    if (q.unique_values && (!q.unique_values.field || !names.includes(q.unique_values.field)))
+      return {refusal:'VISUALIZER_FIELD_UNAVAILABLE'};
     if (q.search?.scope==='in_column' && !q.search.column) return {refusal:'TABLE_SEARCH_COLUMN_REQUIRED'};
     if (q.search?.column && !visibleColumns.some(col=>col.dataIndex===q.search.column))
       return {refusal:'VISUALIZER_FIELD_UNAVAILABLE'};
@@ -265,7 +278,8 @@ export async function tableSurface(rt,{task,step,arg,port,view},filterSurface,gr
       if (!records) return null;
       const found=records.find(r=>r.data.Name===arg);
       if (step==='validate_sort') {
-        const fields=[...records,...rows].map(({data:d})=>({name:d.Name,data_type:d.DataType}));
+        const fields=[...rows,...records].filter(({data:d})=>names.includes(d.Name))
+          .map(({data:d})=>({name:d.Name,data_type:columnType(d.Name)??d.DataType}));
         return filterSurface.validate(task,fields,fields);
       }
       if (!found) return null;
@@ -286,8 +300,15 @@ export async function tableSurface(rt,{task,step,arg,port,view},filterSurface,gr
     const pager=base.FBrowseViewPagingPanel;
     need(arg<=actualPage.page_count && pager?.Owner===base && typeof pager.SetPageIndex==='function','Paging unavailable');
     target.pageLoad={store,count:store.loadCount,first:store.getAt(0)};
+    const action=q.page_action;
+    const relative={first:1,prev:actualPage.page-1,next:actualPage.page+1,last:actualPage.page_count}[action];
+    if (arg===relative) {
+      const id={first:'btnFirstPage',prev:'btnPrevPage',next:'btnNextPage',last:'btnLastPage'}[action];
+      const p=button(end(tableRoot,'tbrPaging'),id);
+      if (p) return {point:p};
+    }
     pager.SetPageIndex(arg-1);
-    return true;
+    return {};
   }
   if (step==='page_ready') {
     const before=target.pageLoad;
@@ -303,11 +324,12 @@ export async function tableSurface(rt,{task,step,arg,port,view},filterSurface,gr
   const state=step==='snapshot'?arg:proof.state;
   if (base.FBrowseViewFilterController?.GetEnable()!==state.filter.enabled) return null;
   const preview=visibleColumns.slice(0,q.max_columns);
-  const rowLength=Math.min(q.max_rows,store.totalCount);
+  const pageRows=dataReady?store.totalCount:0;
+  const rowLength=Math.min(q.max_rows,pageRows);
   const records=Array.from({length:rowLength},(_,i)=>store.getAt(i));
   if (records.some((row,i)=>!row?.data || row.data.$RowIndex!==i+(records[0]?.data?.$RowIndex===0?0:actualPage.row_offset))) return null;
   const [index,col]=base.FBrowseViewDataGrid?.FCurrentSelectedCell??[];
-  const row=index>=0 && index<store.totalCount?store.getAt(index):null;
+  const row=index>=0 && index<pageRows?store.getAt(index):null;
   const selected_cell=row?.data && names.includes(col)
     ?{row_index:index,column:col,value:value(row,col),value_truncated:false}:null;
   if (state.search?.matched && !selected_cell) return null;
@@ -315,15 +337,15 @@ export async function tableSurface(rt,{task,step,arg,port,view},filterSurface,gr
     columns:preview.map(c=>({name:c.dataIndex,label:c.text??c.dataIndex})),
     rows:records.map(row=>preview.map(c=>value(row,c.dataIndex))),
     column_count:visibleColumns.length,row_count:actualPage.row_count,
-    rows_truncated:rowLength<store.totalCount,columns_truncated:preview.length<visibleColumns.length,
+    rows_truncated:rowLength<pageRows,columns_truncated:preview.length<visibleColumns.length,
   };
   const selected=state.search && !state.search.matched?null:selected_cell;
-  const result={fields:state.filter.fields,paging:actualPage,sort:actualSort,table,selected_cell:selected,
+  const result={data_ready:dataReady,fields:state.filter.fields,paging:actualPage,sort:actualSort,table,selected_cell:selected,
     filter:{enabled:state.filter.enabled,condition_count:state.filter.groups.flat().length,groups:state.filter.groups},
     ...(state.search?{search:{...state.search,selected_cell:selected}}:{})};
   if (step==='recover') {
     const original=proof.result.output;
-    need(JSON.stringify(actualPage)===JSON.stringify(original.paging)
+    need(dataReady===original.data_ready && JSON.stringify(actualPage)===JSON.stringify(original.paging)
       && JSON.stringify(actualSort)===JSON.stringify(original.sort)
       && base.FBrowseViewFilterController.GetEnable()===original.filter.enabled
       && JSON.stringify(table.rows.slice(0,original.table.rows.length).map(row=>row.slice(0,original.table.columns.length)))
