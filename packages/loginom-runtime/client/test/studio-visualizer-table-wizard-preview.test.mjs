@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {runInNewContext} from 'node:vm';
-import {validateActionParameters} from '../lib/action-catalog.mjs';
+import {createActionRuntime} from '../lib/executor.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
 import {previewWireSize, USER_PREVIEW_WIRE_BUDGET} from '../lib/user-preview-budget.mjs';
 import {createStudioFixture} from './support/studio-fixture.mjs';
@@ -177,21 +177,22 @@ function makePreview({
     }, 'Да');
   });
   if (startInWizard) showWizard();
-  const run = async (args = {}) => {
-    const operation = findStudioOp(toolName);
-    const input = {...request, ...args};
-    const prepared = operation.prepare(input, fixture.workspaceContext);
-    const page = {
-      ...fixture.page,
-      async evaluate(code) {
-        return structuredClone(await runInNewContext(code, globals));
-      },
-    };
-    const task = {...prepared.browserTask, operationId: input.operation_id, deadline: Date.now() + 10_000};
-    const result = await eval(operation.browserCode(task));
-    if (result.status === 'SUCCEEDED') validateActionParameters(operation.action.output_schema, result.output);
-    operation.validateReceipt(prepared, result);
-    return result;
+  const page = {
+    ...fixture.page,
+    async evaluate(code) {
+      return structuredClone(await runInNewContext(code, globals));
+    },
+  };
+  const runtime = createActionRuntime({
+    studioWorkspace: fixture.workspaceContext.studioWorkspace,
+    pinned: {actions: new Map(), selectors: new Map()},
+    execute: async code => structuredClone(await runInNewContext(code, {Buffer})(page)),
+  });
+  let operation = 0;
+  const run = (args = {}) => {
+    const input = {...request, operation_id: 'preview-call-' + ++operation, ...args};
+    if (input.node_id === undefined) delete input.node_id;
+    return runtime.runStudioOp(findStudioOp(toolName), input);
   };
   return {run, events, document, prefix: formTid, preview: () => preview, columns: () => columns, node};
 }
@@ -282,20 +283,23 @@ test('returns from a clean pre-existing wizard on explicit request', async () =>
   assert.ok(studio.events.includes('close-wizard'));
 });
 
-test('keeps unsaved changes in a pre-existing wizard when asked to return to the graph', async () => {
+test('keeps the existing draft and permits a follow-up read in the same Dock session', async () => {
   const studio = makePreview({startInWizard: true, closeConfirm: true});
   const result = await studio.run({return_to_scenario: true, max_rows: 0});
   assert.equal(result.status, 'NOT_APPLIED');
   assert.equal(result.error.code, 'WIZARD_PREVIEW_UNSAVED_CHANGES');
-  assert.equal(result.cleanup_complete, false);
   assert.equal(result.effect_possible, false);
-  assert.equal(result.output.wizard_open, true);
-  assert.equal(result.output.preview_open, false);
-  assert.equal(result.output.returned_to_scenario, false);
+  assert.deepEqual(result.output, {
+    wizard_open: true, preview_open: false, returned_to_scenario: false, package_saved: false,
+  });
   assert.equal(studio.document.querySelectorAll('[data-tid="MF;TF-1;WizrdMCF"]').length, 1);
   assert.equal(studio.document.querySelectorAll('.x-message-box').length, 0);
   assert.deepEqual(studio.events.slice(-2), ['close-preview', 'keep-draft']);
   assert.ok(!studio.events.includes('close-wizard'));
+  const next = await studio.run({return_to_scenario: false, max_rows: 0});
+  assert.equal(next.status, 'SUCCEEDED');
+  assert.equal(next.output.wizard_open, true);
+  assert.equal(result.cleanup_complete, true);
 });
 
 test('reports the column effect if a draft prevents the return to the graph', async () => {
@@ -303,13 +307,17 @@ test('reports the column effect if a draft prevents the return to the graph', as
   const result = await studio.run({
     action: 'columns', columns: {hide: ['Spare']}, return_to_scenario: true, max_rows: 0,
   });
-  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.status, 'FAILED');
   assert.equal(result.error.code, 'WIZARD_PREVIEW_UNSAVED_CHANGES');
   assert.equal(result.effect_possible, true);
-  assert.equal(result.cleanup_complete, false);
-  assert.equal(result.output.wizard_open, true);
+  assert.equal(result.cleanup_complete, true);
+  assert.deepEqual(result.output, {
+    wizard_open: true, preview_open: false, returned_to_scenario: false, package_saved: false,
+  });
   assert.ok(studio.events.includes('hide'));
   assert.equal(studio.events.at(-1), 'keep-draft');
+  const next = await studio.run({return_to_scenario: false, max_rows: 0});
+  assert.equal(next.status, 'SUCCEEDED');
 });
 
 test('refuses an active graph node before selection and deactivates only with opt-in', async () => {
@@ -375,7 +383,7 @@ test('script failure preserves the draft when the requested return is refused', 
   const result = await studio.run({return_to_scenario: true});
   assert.equal(result.status, 'NOT_APPLIED');
   assert.equal(result.error.code, 'WIZARD_PREVIEW_UNSAVED_CHANGES');
-  assert.equal(result.cleanup_complete, false);
+  assert.equal(result.cleanup_complete, true);
   assert.equal(result.output.wizard_open, true);
   assert.equal(result.output.preview_open, false);
   assert.equal(result.output.returned_to_scenario, false);
@@ -424,6 +432,45 @@ test('rejects invalid column plans before any menu command', async () => {
     assert.throws(() => op.prepare({...request, action: 'columns', columns}, context), /WIZARD_PREVIEW_INVALID/);
   }
   assert.throws(() => op.prepare({...request, columns: {hide: ['ID']}}, context), /WIZARD_PREVIEW_INVALID/);
+});
+
+for (const [side, hide] of [
+  ['locked', ['ID']],
+  ['normal', ['Precise amount', 'Event date', 'Category', 'Spare']],
+]) {
+  test('refuses to hide the last visible header on the ' + side + ' side', async () => {
+    const studio = makePreview({startInWizard: true});
+    const columns = changes => studio.run({action: 'columns', columns: changes, close_preview: false, max_rows: 0});
+    const pinned = await columns({pin: ['ID']});
+    assert.equal(pinned.status, 'SUCCEEDED');
+    assert.equal(pinned.output.preview_open, true);
+
+    const result = await columns({hide});
+    assert.equal(result.status, 'NOT_APPLIED');
+    assert.equal(result.error.code, 'WIZARD_PREVIEW_INVALID');
+    assert.equal(result.effect_possible, false);
+    assert.ok(!studio.events.includes('hide'));
+
+    const layout = await studio.run({close_preview: false, max_rows: 0});
+    assert.equal(layout.status, 'SUCCEEDED');
+    assert.deepEqual(layout.output.columns, pinned.output.columns);
+    assert.equal(studio.events.filter(event => event === 'open-preview').length, 1);
+    assert.equal((await columns({unpin: ['ID']})).status, 'SUCCEEDED');
+  });
+}
+
+test('hides and restores a pinned column while another locked header stays visible', async () => {
+  const studio = makePreview({startInWizard: true});
+  const columns = changes => studio.run({action: 'columns', columns: changes, close_preview: false, max_rows: 0});
+  assert.equal((await columns({pin: ['ID', 'Precise amount']})).status, 'SUCCEEDED');
+  const hidden = await columns({hide: ['ID']});
+  assert.equal(hidden.status, 'SUCCEEDED');
+  assert.deepEqual(hidden.output.columns.find(col => col.index === '0'),
+    {index: '0', label: 'ID', visible: false, pinned: true});
+  const shown = await columns({show: ['ID']});
+  assert.equal(shown.status, 'SUCCEEDED');
+  assert.deepEqual(shown.output.columns.find(col => col.index === '0'),
+    {index: '0', label: 'ID', visible: true, pinned: true});
 });
 
 test('truncates the UTF-8 wire receipt with whole rows and consistent column limits', async () => {

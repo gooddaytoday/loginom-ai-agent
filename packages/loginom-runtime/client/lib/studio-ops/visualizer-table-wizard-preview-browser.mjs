@@ -56,7 +56,7 @@ export async function previewSurface(rt, {task, step, arg, nodeId}) {
   }
   if (step === 'entry' || step === 'setup') {
     if (!ready) return step === 'entry' ? refuse('SCENARIO_REQUIRED') : null;
-    if (step === 'entry' && wizard) return {node_id: ownerId, wizard: true};
+    if (step === 'entry' && wizard) return {node_id: ownerId, wizard: true, preview: Boolean(preview)};
     const diagram = onGraph && model.FDiagram;
     const node = rt.one(diagram?.FNodes?.FCollection?.filter(n => n.FGuid === targetId) ?? []);
     if (!node) return refuse('SCENARIO_REQUIRED');
@@ -235,8 +235,8 @@ export async function runWizardPreview(page, task, runtime, poll, evaluate, surf
       return null;
     }, true);
   };
-  const unsavedChanges = state => outcome(deactivated || edited ? 'AMBIGUOUS' : 'NOT_APPLIED',
-    state, 'WIZARD_PREVIEW_UNSAVED_CHANGES', false);
+  const unsavedChanges = state => outcome(deactivated || edited ? 'FAILED' : 'NOT_APPLIED',
+    state, 'WIZARD_PREVIEW_UNSAVED_CHANGES');
   const openPreview = async () => {
     let current = await get('wizard');
     const visited = new Set();
@@ -273,6 +273,13 @@ export async function runWizardPreview(page, task, runtime, poll, evaluate, surf
     }
     let table = await openPreview();
     const plan = planColumns(table.columns, q.columns, task.commands);
+    if (!plan) {
+      if (initial.preview && !q.close_preview && !shouldReturn()) {
+        const state = await get('finish', {wizard: true, preview: true}, true);
+        return outcome('NOT_APPLIED', state, 'WIZARD_PREVIEW_INVALID');
+      }
+      throw Error('WIZARD_PREVIEW_INVALID');
+    }
     for (const {command, index, key, value} of plan) {
       await get('column', {command, index});
       edited = true;
@@ -359,7 +366,13 @@ export async function runWizardPreview(page, task, runtime, poll, evaluate, surf
         col[key] = value;
       }
     }
-    if (plan.length && !intended.some(col => col.visible)) throw Error('WIZARD_PREVIEW_INVALID');
+    if (plan.length) {
+      for (const pinned of [true, false]) {
+        const side = intended.filter(col => col.pinned === pinned);
+        // A hidden column needs a visible header on its own side to be restored.
+        if (side.length && !side.some(col => col.visible)) return null;
+      }
+    }
     return plan;
   }
 }
