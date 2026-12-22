@@ -5,13 +5,13 @@ import {validateActionParameters} from '../lib/action-catalog.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
 import {createStudioFixture} from './support/studio-fixture.mjs';
 
-async function run(fixture, tool, parameters) {
+async function run(fixture, tool, parameters, timeout = 1800) {
   const operation = findStudioOp(tool);
   assert.ok(operation, tool);
   const request = {document_id: 'doc-1', workflow_id: 'wf-1', operation_id: 'attempt', ...parameters};
   validateActionParameters(operation.tool.inputSchema, request);
   const prepared = operation.prepare(request, fixture.workspaceContext);
-  const task = {...prepared.browserTask, operationId: request.operation_id, deadline: Date.now() + 1800};
+  const task = {...prepared.browserTask, operationId: request.operation_id, deadline: Date.now() + timeout};
   const page = {...fixture.page, evaluate: async code =>
     structuredClone(await runInNewContext(code, {...fixture.globals, setTimeout, KeyboardEvent: class {}}))};
   const result = structuredClone(await runInNewContext('async page => ' + operation.browserCode(task))(page));
@@ -248,34 +248,83 @@ test('save all refuses both running packages and unsaved drafts with no click', 
   }
 });
 
-test('save all confirms the changed writable package, skips the reader and consumes only new info', async () => {
+test('save all reports a changed active tab before clicking', async () => {
+  const f = createStudioFixture({packagePath: ownFile});
+  setPackages(f);
+  const clicks = [];
+  control(f, f.document.body, toolTid('btnPackagesMenu'), () => clicks.push('btnPackagesMenu'));
+  f.main.Items.Workspace.getActiveTab = () => ({Controller: f.controller});
+  const {result} = await run(f, workspace, {command: 'save_all', confirm_save: true});
+  assert.equal(result.status, 'NOT_APPLIED');
+  assert.equal(result.error.code, 'COLLABORATION_SESSION_CHANGED');
+  assert.equal(result.effect_possible, false);
+  assert.deepEqual(clicks, []);
+});
+
+const skipNotice = name => 'Нельзя сохранить пакет "' + name + '", открытый только на чтение, без изменения имени';
+
+test('save all verifies each reader by name and dismisses only its new skip notice', async () => {
   const f = createStudioFixture({packagePath: ownFile});
   const reader = savedReader();
-  const files = setPackages(f, [reader]);
-  const old = toast(f, 'toast', 'info', 'Информация', 'Earlier notification');
+  const another = {...savedReader(), PackageFileName: '/Common/another.lgp', PackageName: 'another'};
+  const files = setPackages(f, [reader, another]);
+  const old = toast(f, 'toast', 'info', 'Информация', skipNotice(another.PackageName));
   let saves = 0;
-  let notice;
+  const notices = [];
+  const foreign = [];
   menu(f, 'btnPackagesMenu', 'MainMenuForm', (root, close) => {
     control(f, root, 'MF;MainMenuForm;btnSaveAllPackages', () => {
       close();
       saves++;
       f.pkg.Package.dirty = false;
       files.set(ownFile, {Size: 68, Time: new Date(1)});
-      notice = toast(f, 'toast-1', 'info', 'Информация',
-        'Нельзя сохранить пакет "library", открытый только на чтение, без изменения имени');
+      notices.push(toast(f, 'toast-1', 'info', 'Информация', skipNotice(reader.PackageName)));
+      foreign.push(toast(f, 'toast-2', 'info', 'Информация', skipNotice('copy')),
+        toast(f, 'toast-3', 'info', 'Другое', skipNotice(another.PackageName)),
+        toast(f, 'toast-4', 'info', 'Информация', 'Unrelated information'));
+      setTimeout(() => {
+        notices.push(toast(f, 'toast-5', 'info', 'Информация', skipNotice(another.PackageName)));
+      }, 120);
     });
   });
   const {result, verify} = await run(f, workspace, {command: 'save_all', confirm_save: true});
   assert.equal(result.status, 'SUCCEEDED', result.error?.code);
   assert.equal(f.document.querySelectorAll('.x-mask,.x-menu').length, 0);
   assert.deepEqual(result.output.saved_packages, [{path: ownFile, name: 'copy'}]);
-  assert.deepEqual(result.output.skipped_read_only_packages, [{path: reader.PackageFileName, name: 'library'}]);
+  assert.deepEqual(result.output.skipped_read_only_packages, [reader, another].map(node =>
+    ({path: node.PackageFileName, name: node.PackageName})));
   assert.equal(result.output.package_saved, true);
-  assert.equal(result.output.notices.length, 1);
-  assert.equal(notice.isConnected, false);
+  assert.deepEqual(result.output.notices.map(notice => notice.text),
+    [skipNotice(reader.PackageName), skipNotice(another.PackageName)]);
+  assert.equal(notices.length, 2);
+  assert.ok(notices.every(notice => !notice.isConnected));
+  assert.ok(foreign.every(notice => notice.isConnected));
   assert.equal(old.isConnected, true);
   assert.deepEqual(await verify(), result);
   assert.equal(saves, 1);
+});
+
+test('save all reports an ambiguous effect after one click when a reader has no matching notice', async () => {
+  const f = createStudioFixture({packagePath: ownFile});
+  const reader = savedReader();
+  const another = {...savedReader(), PackageFileName: '/Common/another.lgp', PackageName: 'another'};
+  setPackages(f, [reader, another]);
+  const clicks = [];
+  menu(f, 'btnPackagesMenu', 'MainMenuForm', (root, close) => {
+    control(f, root, 'MF;MainMenuForm;btnSaveAllPackages', () => {
+      clicks.push('btnSaveAllPackages');
+      close();
+      f.pkg.Package.dirty = false;
+      toast(f, 'toast-1', 'info', 'Информация', skipNotice(reader.PackageName));
+      toast(f, 'toast-2', 'info', 'Информация', skipNotice(reader.PackageName));
+      toast(f, 'toast-3', 'info', 'Информация', skipNotice('unrelated'));
+    });
+  });
+  const {result} = await run(f, workspace, {command: 'save_all', confirm_save: true}, 450);
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.error.code, 'SAVE_ALL_UNCONFIRMED');
+  assert.equal(result.effect_possible, true);
+  assert.deepEqual(clicks, ['btnSaveAllPackages']);
 });
 
 test('save all leaves the menu untouched if a foreign or message mask appears', async () => {
@@ -316,6 +365,49 @@ test('workspace snapshot classifies controls and dismisses only a matching read-
   assert.equal(result.output.toasts.length, 2);
   assert.equal(readOnly.isConnected, false);
   assert.equal(innocent.isConnected, true);
+});
+
+test('workspace snapshot finds the first existing spelling of each storage root', async () => {
+  for (const [account, available, expected] of [
+    ['analyst', ['/analyst', '/common', '/temp'], ['/analyst', '/common', '/temp']],
+    ['analyst', ['/analyst', '/Common', '/common', '/temp'], ['/analyst', '/Common', '/temp']],
+    ['common', ['/common', '/Temp', '/temp'], ['/common', '/Temp']],
+    ['analyst', ['/common', '/Temp'], ['/common', '/Temp']],
+  ]) {
+    const f = createStudioFixture({packagePath: ownFile, account});
+    setPackages(f);
+    f.prepReceipt.stepSession.nativeSession.get_FileStorage = () => ({
+      DirectoryExists: path => available.includes(path),
+    });
+    const {result} = await run(f, workspace, {command: 'inspect_state'});
+    assert.equal(result.status, 'SUCCEEDED', result.error?.code);
+    assert.deepEqual(result.output.storage_roots, expected);
+  }
+});
+
+test('workspace snapshot refuses failed storage reads or a session change during a probe', async () => {
+  for (const failure of ['get_FileStorage', 'DirectoryExists', 'session changed']) {
+    const f = createStudioFixture({packagePath: ownFile});
+    setPackages(f);
+    const {nativeSession, connection} = f.prepReceipt.stepSession;
+    nativeSession.get_FileStorage = async () => {
+      if (failure === 'get_FileStorage') throw Error('Storage unavailable');
+      return {DirectoryExists: async path => {
+        if (path !== '/temp') return path === '/analyst';
+        if (failure === 'DirectoryExists') throw Error('Directory unavailable');
+        connection.UserName = 'another-account';
+        return true;
+      }};
+    };
+    const {result} = await run(f, workspace, {command: 'inspect_state'});
+    assert.equal(result.status, 'NOT_APPLIED', failure);
+    if (failure === 'session changed') {
+      assert.equal(result.error?.code, 'COLLABORATION_SESSION_CHANGED');
+    } else {
+      assert.equal(result.error.code, 'COLLABORATION_STORAGE_ROOTS_UNAVAILABLE');
+    }
+    assert.equal(result.effect_possible, false);
+  }
 });
 
 test('workspace snapshot reports a non-modal error toast and still refuses a modal MessageBox', async () => {
@@ -374,6 +466,10 @@ test('password metadata probe focuses the new field and always cancels', async (
 
 test('library candidate inspection uses the full local store without selecting a package', async () => {
   const f = createStudioFixture({packagePath: ownFile});
+  const reader = savedReader();
+  setPackages(f, [reader]);
+  delete reader.PackageName;
+  reader.Text = 'Occupied library';
   const tid = 'MF;TF-1;ReferencesListForm';
   const root = f.addElement(f.document.body, 'div', {tid, className: 'bg-mask-message'});
   const references = new (class ReferencesTreeNode {})();
@@ -390,8 +486,11 @@ test('library candidate inspection uses the full local store without selecting a
     const backdrop = f.addElement(main, 'div', {className: 'x-mask'});
     dialog = f.addElement(main, 'div', {tid: 'AddPackageLinkForm', className: 'x-window'});
     const candidates = f.makeStore([
-      {data: {text: 'Open library', package: 'available', filename: '/Common/available.lgp'}},
-      {data: {text: 'Busy library', package: 'occupied', filename: ''}},
+      {data: {text: 'Writable display label', package: f.pkg.Package, filename: ownFile}},
+      {data: {text: 'Busy label (только чтение)', package: reader.Package, filename: ''}},
+      {data: {text: 'Display label', package: 'string library', filename: ''}},
+      {data: {text: 'Display label', package: {PackageName: null, DisplayName: 'Named library'}, filename: ''}},
+      {data: {text: 'Text library (только чтение)', package: {}, filename: ''}},
     ], {loaded: false, loadCount: 0});
     f.addElement(dialog, 'div', {tid: 'AddPackageLinkForm;grdOpenPackages', ext: {getStore: () => candidates}});
     control(f, dialog, 'AddPackageLinkForm;btnApply');
@@ -402,14 +501,16 @@ test('library candidate inspection uses the full local store without selecting a
   });
   const {result} = await run(f, workspace, {command: 'inspect_library_candidates'});
   assert.equal(result.status, 'SUCCEEDED', result.error?.code);
-  assert.deepEqual(result.output.candidates.map(item => item.selectable_path), [true, false]);
+  assert.deepEqual(result.output.candidates.map(item => item.package_name),
+    ['copy', 'Occupied library', 'string library', 'Named library', 'Text library']);
+  assert.deepEqual(result.output.candidates.map(item => item.selectable_path), [true, false, false, false, false]);
   assert.equal(result.output.package_saved, false);
   assert.equal(dialog.isConnected, false);
   assert.equal(f.document.querySelectorAll('.x-mask-msg').length, 0);
   assert.equal(f.controller.Node.data.node, f.workflow);
 });
 
-test('publish inspection waits for a new tab to mount, then closes it and restores the workflow tab', async () => {
+function publishFixture(formName) {
   const f = createStudioFixture();
   const store = {
     getCount: () => 2,
@@ -436,13 +537,18 @@ test('publish inspection waits for a new tab to mount, then closes it and restor
     items.push(card);
     tabs.setActiveTab(card);
     setTimeout(() => {
-      const tid = 'MF;TF-2;PublishedPackagesListForm';
+      const tid = 'MF;TF-2;' + formName;
       const root = f.addElement(f.document.body, 'div', {tid});
       form.FView = {el: {dom: root}};
       control(f, root, tid + ';tbrActions;btnAdd', null, {isDisabled: () => true});
       f.addElement(root, 'div', {tid: tid + ';trpPublishedPackagesList', ext: {getStore: () => store}});
     }, 60);
   });
+  return {f, items, store};
+}
+
+test('publish inspection waits for a new tab to mount, then closes it and restores the workflow tab', async () => {
+  const {f, items, store} = publishFixture('PublishedPackagesListForm');
   const {result} = await run(f, workspace, {command: 'inspect_publish'});
   assert.equal(result.status, 'SUCCEEDED', result.error?.code);
   assert.equal(result.output.publication_count, 1);
@@ -454,6 +560,16 @@ test('publish inspection waits for a new tab to mount, then closes it and restor
   const fallback = await run(f, workspace, {command: 'inspect_publish', operation_id: 'simplified-store'});
   assert.equal(fallback.result.status, 'SUCCEEDED', fallback.result.error?.code);
   assert.equal(fallback.result.output.publication_count, 2);
+});
+
+test('publish inspection leaves a newly opened foreign tab intact', async () => {
+  const {f, items} = publishFixture('NavigatorForm');
+  const {result} = await run(f, workspace, {command: 'inspect_publish'}, 4000);
+  assert.equal(result.status, 'NOT_APPLIED');
+  assert.equal(result.error.code, 'COLLABORATION_FORM_UNAVAILABLE');
+  assert.equal(f.activeCard, f.card);
+  assert.equal(items.length, 2);
+  assert.equal(f.document.querySelectorAll('[data-tid="MF;TF-2;NavigatorForm"]').length, 1);
 });
 
 test('collaboration tools fit the budgets and workspace rejects credentials as inputs', () => {

@@ -47,6 +47,28 @@ export async function collaborationWorkspaceInStudio(ctx) {
   };
 
   if (command === 'inspect_state') {
+    const roots = new Set();
+    try {
+      guard();
+      const storage = await session.get_FileStorage();
+      const account = map.FServerConnection.UserName;
+      const pairs = [['/Common', '/common'], ['/Temp', '/temp']];
+      if (account && !/[\\/]/.test(account) && account !== '.' && account !== '..') pairs.unshift(['/' + account]);
+      for (const variants of pairs) {
+        for (const root of variants) {
+          guard();
+          const exists = roots.has(root) || await storage.DirectoryExists(root) === true;
+          guard();
+          if (exists) {
+            roots.add(root);
+            break;
+          }
+        }
+      }
+    } catch {
+      guard();
+      refuse('COLLABORATION_STORAGE_ROOTS_UNAVAILABLE');
+    }
     const packages = await Promise.all(packageNodes().map(async node => ({...packageState(node), modified: await modified(node)})));
     const visibleToasts = toasts();
     if (input.dismiss_read_only_toast) {
@@ -63,21 +85,8 @@ export async function collaborationWorkspaceInStudio(ctx) {
       controls(packageButtons, name => scoped(root, name)));
     const app_menu = await readMenu('btnAvatar', 'AppMenuForm', root =>
       controls(appButtons, name => scoped(root, name)));
-    const storage_roots = [];
-    // Probe the standard roots through this user's session, including their own root.
-    try {
-      const storage = await session.get_FileStorage();
-      const account = map.FServerConnection.UserName;
-      const roots = ['/Common', '/Temp'];
-      if (account && !/[\\/]/.test(account) && account !== '.' && account !== '..') roots.unshift('/' + account);
-      for (const root of new Set(roots)) {
-        guard();
-        if (await storage.DirectoryExists(root) === true) storage_roots.push(root);
-      }
-    } catch {
-      storage_roots.length = 0;
-    }
-    return {packages, package_menu, app_menu, toolbar: toolbarState, toasts: visibleToasts.map(t => t.output), storage_roots};
+    return {packages, package_menu, app_menu, toolbar: toolbarState, toasts: visibleToasts.map(t => t.output),
+      storage_roots: [...roots]};
   }
   if (command === 'inspect_publish') {
     const button = toolbar('btnWebService');
@@ -147,9 +156,23 @@ export async function collaborationWorkspaceInStudio(ctx) {
       const view = await wait(dialog, 'COLLABORATION_LIBRARY_DIALOG_UNAVAILABLE');
       const candidates = await wait(() => clear(view) && rows(view, 'grdOpenPackages'),
         'COLLABORATION_LIBRARY_STORE_INCOMPLETE');
+      let nodes;
+      const candidateName = (value, text) => {
+        if (typeof value === 'string') return value;
+        if (value && typeof value === 'object') {
+          nodes ??= packageNodes();
+          const match = nodes.find(node => node.Package === value);
+          if (match) return packageState(match).name;
+          for (const field of ['PackageName', 'DisplayName', 'Name', 'Text']) {
+            if (typeof value[field] === 'string' && value[field]) return value[field];
+          }
+        }
+        return text.replace(/ \(только чтение\)$/, '');
+      };
       const output = candidates.map(({data}) => {
         const filename = typeof data.filename === 'string' ? data.filename : null;
-        return {text: String(data.text ?? ''), package_name: String(data.package ?? ''), filename,
+        const text = typeof data.text === 'string' ? data.text : '';
+        return {text, package_name: candidateName(data.package, text), filename,
           selectable_path: Boolean(filename)};
       });
       await close(view);
@@ -184,11 +207,15 @@ export async function collaborationWorkspaceInStudio(ctx) {
     item.modified = await modified(item.node);
     item.file = await timestamp(item);
   }
+  const expectedNotices = baseline.filter(({state}) => state.read_only).map(({state}) =>
+    ('Нельзя сохранить пакет "' + state.name + '", открытый только на чтение, без изменения имени').replace(/\s+/g, ' '));
   const oldToasts = new Map(toasts().map(({el, output}) => [el, JSON.stringify(output)]));
   const notices = new Map();
   const collectNotices = () => {
     for (const toast of toasts()) {
-      if (toast.output.severity === 'info' && oldToasts.get(toast.el) !== JSON.stringify(toast.output)) {
+      const {severity, title, text} = toast.output;
+      if (severity === 'info' && title === 'Информация' && expectedNotices.includes(text)
+        && oldToasts.get(toast.el) !== JSON.stringify(toast.output)) {
         notices.set(toast.el, toast);
       }
     }
@@ -222,14 +249,17 @@ export async function collaborationWorkspaceInStudio(ctx) {
     proof.guard();
     return samePackages() && proof.clear() && {saved, skipped};
   };
-  const readerCount = baseline.filter(({state}) => state.read_only).length;
   const {saved, skipped} = await wait(async () => {
     collectNotices();
     const result = await verifyState();
     collectNotices();
-    const skippedNotices = Array.from(notices.values()).reduce((count, {output}) =>
-      count + [...output.text.matchAll(/Нельзя сохранить пакет ".+?", открытый только на чтение, без изменения имени/g)].length, 0);
-    return skippedNotices >= readerCount && result;
+    const confirmed = Array.from(notices.values(), ({output}) => output.text);
+    for (const expected of expectedNotices) {
+      const index = confirmed.indexOf(expected);
+      if (index === -1) return null;
+      confirmed.splice(index, 1);
+    }
+    return result;
   }, 'SAVE_ALL_UNCONFIRMED', 10_000);
   for (const toast of notices.values()) {
     if (ui.visible(toast.el) && toasts().some(current => current.el === toast.el

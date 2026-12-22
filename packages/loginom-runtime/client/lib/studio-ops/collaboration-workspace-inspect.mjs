@@ -16,8 +16,15 @@ export async function collaborationContext(ui, task, perform) {
   let cleanupError;
   const cleanups = [];
   const refuse = code => { throw Error(code); };
+  const requireSession = () => ui.requireSession({writable: false, allowNested: true});
   try {
-    const source = ui.requireSession({writable: false, allowNested: true});
+    let source;
+    try {
+      source = requireSession();
+    } catch (failure) {
+      if (task.parameters.command === 'save_all') refuse('COLLABORATION_SESSION_CHANGED');
+      throw failure;
+    }
     const {app, prep, prepare, owner, pkg, main, conn, card, controller, active, tab, prefix, path} = source;
     const workspace = main.Items.Workspace;
     const session = conn.Session;
@@ -179,13 +186,14 @@ export async function collaborationContext(ui, task, perform) {
       };
       cleanups.push(async () => {
         guard();
-        const shouldClose = openedTab && !tabsBefore.has(openedTab);
-        if (shouldClose || workspace.getActiveTab() !== card) {
+        const newTab = openedTab && !tabsBefore.has(openedTab) ? openedTab : null;
+        if (newTab || workspace.getActiveTab() !== card) {
           await wait(() => clear(), 'COLLABORATION_CLEANUP_UNCONFIRMED');
-          if (shouldClose) workspace.remove(openedTab);
+          const shouldClose = newTab && matchesForm(form(newTab));
+          if (shouldClose) workspace.remove(newTab);
           if (workspace.getActiveTab() !== card) workspace.setActiveTab(card);
           await wait(() => workspace.getActiveTab() === card
-            && (!shouldClose || !workspace.items?.items?.includes(openedTab)), 'COLLABORATION_TAB_CHANGED');
+            && (!shouldClose || !workspace.items?.items?.includes(newTab)), 'COLLABORATION_TAB_CHANGED');
         }
         extraTab = null;
         await show(active);
@@ -221,7 +229,7 @@ export async function collaborationContext(ui, task, perform) {
       try {
         await wait(() => workspace.getActiveTab() === card && current() === active && clear(),
           'COLLABORATION_CLEANUP_UNCONFIRMED', 2500);
-        ui.requireSession({writable: false, allowNested: true});
+        requireSession();
       } catch (failure) {
         cleanupError ??= failure;
       }
@@ -264,8 +272,10 @@ export async function collaborationContext(ui, task, perform) {
   }
   const code = [error, cleanupError].map(failure => failure?.message)
     .find(message => /^[A-Z][A-Z_]+$/.test(message ?? ''));
+  const snapshotRefusedBeforeMenus = task.parameters.command === 'inspect_state'
+    && error?.message === 'COLLABORATION_SESSION_CHANGED' && cleanups.length === 0;
   return {
-    status: effectPossible || !cleanupComplete ? 'AMBIGUOUS' : 'NOT_APPLIED',
+    status: effectPossible || (!cleanupComplete && !snapshotRefusedBeforeMenus) ? 'AMBIGUOUS' : 'NOT_APPLIED',
     code: code ?? (cleanupComplete ? 'COLLABORATION_UNCONFIRMED' : 'COLLABORATION_CLEANUP_UNCONFIRMED'),
     effectPossible,
     cleanupComplete,
