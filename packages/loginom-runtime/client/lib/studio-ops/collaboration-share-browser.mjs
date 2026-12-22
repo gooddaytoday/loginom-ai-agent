@@ -87,7 +87,9 @@ export async function shareSurface(rt,{task,stage,clickFailed},parse,patterns) {
       guard();
       const value=check();
       if (value) return value;
-      await new Promise(resolve=>setTimeout(resolve,30));
+      const remaining=until-Date.now();
+      if (remaining<=0) break;
+      await new Promise(resolve=>setTimeout(resolve,Math.min(30,remaining)));
     } while (Date.now()<until);
     throw Error(typeof code==='function'?code():code);
   };
@@ -241,16 +243,24 @@ export async function shareSurface(rt,{task,stage,clickFailed},parse,patterns) {
     }
     state.target=active();
     const {prefix}=state.target;
-    const openMenu=()=>{
-      guard();
+    const checkOpenContext=()=>{
       need(same(active(),state.target),'SHARE_WORKSPACE_CHANGED');
       need(clear() && !form(prefix),'SHARE_UI_BLOCKED');
+    };
+    const readyButton=()=>{
       const control=button(prefix);
-      need(control && rt.hitPoint(control),'SHARE_BUTTON_UNAVAILABLE');
+      return control && rt.hitPoint(control)?control:null;
+    };
+    const openMenu=control=>{
+      guard();
+      checkOpenContext();
       state.clicked=true;
       control.click();
     };
-    openMenu();
+    openMenu(await wait(()=>{
+      checkOpenContext();
+      return readyButton();
+    },'SHARE_BUTTON_UNAVAILABLE',1000));
     // ExtJS can ignore clicks while a new tab initializes or just after closing the menu.
     const retryDelay=300;
     let retryAt=Date.now()+retryDelay;
@@ -258,7 +268,9 @@ export async function shareSurface(rt,{task,stage,clickFailed},parse,patterns) {
     const retryOpen=(response)=>{
       if (response) retriesLeft=0;
       if (retriesLeft>0 && Date.now()>=retryAt && clear()) {
-        openMenu();
+        const control=readyButton();
+        if (!control) return;
+        openMenu(control);
         retriesLeft--;
         retryAt=Date.now()+retryDelay;
       }

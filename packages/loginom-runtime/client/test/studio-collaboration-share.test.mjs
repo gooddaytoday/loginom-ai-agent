@@ -156,9 +156,17 @@ function shareFixture({path='/analyst/demo.lgp', readOnly=false, denied=false, l
     const {workflow_id,...input}={...command,...request};
     return runtime.runStudioOp(findStudioOp('dock_collaboration_share'),workflow_id?{...input,workflow_id}:input);
   };
-  return {...f,runtime,run,share,absoluteUrl,shown,workspace,opened:()=>opened,clicked:()=>clicked,
+  return {...f,runtime,run,share,otherShare,tabRoot,absoluteUrl,shown,workspace,opened:()=>opened,clicked:()=>clicked,
     openAttempts:()=>openAttempts,emptyCloses:()=>emptyCloses,saves:()=>saves,
     clean:()=>!menu?.isConnected&&!toast?.isConnected};
+}
+
+function coverShareButton(f, isCovered, button=f.share) {
+  const hitTest=f.document.elementFromPoint.bind(f.document);
+  f.document.elementFromPoint=(x,y)=>{
+    const hit=hitTest(x,y);
+    return hit===button && isCovered()?f.tabRoot:hit;
+  };
 }
 
 test('reads the actual Share fields from a prepared read-only package and closes the menu',async () => {
@@ -281,6 +289,58 @@ test('Share reopens a buffered menu for consecutive absolute and relative copies
   assert.equal(f.clean(),true);
 });
 
+test('Share waits for the TabForm redraw after closing the previous menu',async () => {
+  const f=shareFixture();
+  const read=await f.run();
+  assert.equal(read.status,'SUCCEEDED',JSON.stringify(read));
+  assert.equal(f.clean(),true);
+  let hits=0;
+  coverShareButton(f,()=>{
+    assert.equal(f.openAttempts(),1);
+    return ++hits===1;
+  });
+  const copy=await f.run({operation_id:'copy-after-redraw',command:'copy',link_kind:'relative'});
+  assert.equal(copy.status,'SUCCEEDED',JSON.stringify(copy));
+  assert.equal(copy.output.copied_url,relative);
+  assert.equal(hits,2);
+  assert.equal(f.openAttempts(),2);
+  assert.equal(f.clicked(),1);
+  assert.equal(f.saves(),0);
+  assert.equal(f.clean(),true);
+});
+
+test('Share times out without clicking when TabForm keeps covering the button',async () => {
+  const f=shareFixture();
+  coverShareButton(f,()=>true);
+  const started=performance.now();
+  const result=await f.run({command:'copy',link_kind:'absolute'});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.error.code,'SHARE_BUTTON_UNAVAILABLE');
+  assert.ok(performance.now()-started>=950,'Share returned before the readiness timeout');
+  assert.equal(f.openAttempts(),0);
+  assert.equal(f.clicked(),0);
+  assert.equal(f.saves(),0);
+});
+
+for (const [label,code,interrupt] of [
+  ['a foreign overlay','SHARE_UI_BLOCKED',f=>f.addElement(f.document.body,'div',{className:'x-window'})],
+  ['an active tab change','SHARE_WORKSPACE_CHANGED',f=>f.main.ShowNode(f.main.FMapStore.GetNodeByRef(f.pkg))],
+]) test('Share stops waiting for button readiness on '+label,async () => {
+  const f=shareFixture();
+  let hits=0;
+  coverShareButton(f,()=>{
+    if (++hits===1) queueMicrotask(()=>interrupt(f));
+    return true;
+  });
+  const result=await f.run({command:'copy',link_kind:'absolute'});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.error.code,code);
+  assert.equal(hits,1);
+  assert.equal(f.openAttempts(),0);
+  assert.equal(f.clicked(),0);
+  assert.equal(f.saves(),0);
+});
+
 test('Share reopens a buffered menu after reading a shared workflow and still refuses relative copy',async () => {
   const f=shareFixture({path:'/temp/demo.lgp',readOnly:true,menuReopenDelay:250});
   const read=await f.run();
@@ -325,12 +385,15 @@ test('Share stops after five retries when the new workflow tab never responds',a
   assert.equal(f.clean(),true);
 });
 
-test('Share closes a stuck empty form once and copies from the reopened form',async () => {
+test('Share closes a stuck empty form and retries through a blocked button hit-test',async () => {
   const f=shareFixture({emptyOpens:1,hideDelay:90,escapeOnly:true,menuReopenDelay:300});
   f.controller.Node=f.main.FMapStore.GetNodeByRef(f.pkg);
+  let retryHits=0;
+  coverShareButton(f,()=>f.emptyCloses()>0 && ++retryHits===1,f.otherShare);
   const result=await f.run({command:'copy',link_kind:'relative',target:'workflow',module_id:'Unit2'});
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
   assert.equal(result.output.copied_url,relative);
+  assert.equal(retryHits,2);
   assert.equal(f.openAttempts(),2);
   assert.equal(f.emptyCloses(),1);
   assert.equal(f.clicked(),1);
