@@ -55,7 +55,7 @@ export function TabPreviewPopover(props: {
   orientation?: "horizontal" | "vertical"
 }) {
   const language = useLanguage()
-  const mobile = createMediaQuery("(max-width: 767px)")
+  const mobile = createMediaQuery("(max-width: 639px)")
   let triggerEl: HTMLDivElement | undefined
   const owner: TabPreviewOwner = { close: () => props.onOpenChange(false) }
   const open = () => props.open && !mobile()

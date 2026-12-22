@@ -1,5 +1,5 @@
 import { produce, reconcile, unwrap } from "solid-js/store"
-import { createEffect, createMemo } from "solid-js"
+import { createEffect, createMemo, createSignal } from "solid-js"
 import { createMediaQuery } from "@solid-primitives/media"
 import { Effect, Option, Predicate, Schema, SchemaGetter } from "effect"
 import { createSimpleContext } from "@opencode/ui/context"
@@ -371,6 +371,9 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
   init: () => {
     const [store, setStore, , ready] = persisted({ key: "settings.v3" }, settingsPersistence, defaultSettings)
 
+    const [sidebarRoom, setRoom] = createSignal(true)
+    const [sidebarNarrow, setSidebarNarrow] = createSignal(false)
+
     const sidebarOrganizeOptions: SidebarOrganize[] = recentSessionsAvailable(
       usePlatform().platform,
       import.meta.env.VITE_OPENCODE_CHANNEL,
@@ -514,9 +517,16 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
         setTabLayout(value: TabLayout) {
           setStore("appearance", "tabLayout", value)
         },
-        sidebarOpen: withFallback(() => store.appearance?.sidebarOpen, true),
+        // A window too narrow for both keeps its own answer, closed until asked, so the saved one returns with the room.
+        sidebarOpen: () => (sidebarRoom() ? (store.appearance?.sidebarOpen ?? true) : sidebarNarrow()),
         setSidebarOpen(value: boolean) {
-          setStore("appearance", "sidebarOpen", value)
+          if (sidebarRoom()) setStore("appearance", "sidebarOpen", value)
+          else setSidebarNarrow(value)
+        },
+        setSidebarRoom(value: boolean) {
+          if (value === sidebarRoom()) return
+          setSidebarNarrow(false)
+          setRoom(value)
         },
         reduceMotion,
         setReduceMotion(value: ReduceMotion) {

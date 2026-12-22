@@ -238,7 +238,7 @@ const unsafeCSS = `
   color: var(--diffs-selection-number-fg);
 }
 
-@media (max-width: 767px) {
+@media (max-width: 639px) {
   /* File annotations share the code column; reclaim the number gutter. Pierre only measures column widths for
      scrolling files with annotations, so derive the gutter from the code grid width instead. */
   [data-file][data-overflow='wrap'] [data-code] {

@@ -670,6 +670,7 @@ export default {
   "proxy.socks-only": "The background service cannot use a SOCKS-only system proxy.",
   "proxy.unavailable": "The system proxy setting is unavailable.",
   "proxy.writeFailed": "Could not save the system proxy setting.",
+  startHeading: "What shall we do in Loginom?",
   startExamples: "Example tasks",
   startDismiss: "Hide example tasks",
   startProject: "Project: {{name}}",

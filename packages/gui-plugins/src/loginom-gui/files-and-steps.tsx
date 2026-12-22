@@ -127,7 +127,7 @@ function FilesAndSteps(props: Pick<PanelProps, "session"> & { dialog?: true }) {
 
 export function registerFilesAndSteps(ctx: Parameters<Plugin.Setup<typeof definition>>[0]) {
   const key = `${ctx.id}:${panelID}`
-  const overlay = createMediaQuery("(max-width: 1000px)")
+  const overlay = createMediaQuery("(max-width: 639px)")
 
   const tab: PanelTab = {
     id: panelID,

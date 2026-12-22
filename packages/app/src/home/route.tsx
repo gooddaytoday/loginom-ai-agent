@@ -11,7 +11,7 @@ import { createHomeSessionsController } from "./sessions/controller"
 import { HomeSessions } from "./sessions/region"
 
 export function Home() {
-  const mobile = createMediaQuery("(max-width: 767px)")
+  const mobile = createMediaQuery("(max-width: 639px)")
   const home = createHomeController()
   const projects = createHomeProjectsController(home)
   const sessions = createHomeSessionsController(home)

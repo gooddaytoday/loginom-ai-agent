@@ -307,7 +307,7 @@ export function CurrentUserMessageDisplay(props: {
   const copyText = () => (props.voice ? props.text : props.message.text)
 
   // Mobile shows the current agent and model in the composer and switch notices, so repeating them per message is noise.
-  const mobile = createMediaQuery("(max-width: 767px)")
+  const mobile = createMediaQuery("(max-width: 639px)")
 
   const agentItems = createMemo<MetaItem[]>(() => {
     const agent = agentLabel(props.agent, data.agents)
@@ -1211,7 +1211,7 @@ export function AssistantTextContent(props: {
   })
 
   // Mobile omits the per-response agent and model; see CurrentUserMessageDisplay.
-  const mobile = createMediaQuery("(max-width: 767px)")
+  const mobile = createMediaQuery("(max-width: 639px)")
 
   const meta = createMemo<MetaItem[]>(() => [
     ...(mobile() ? [] : labels()),

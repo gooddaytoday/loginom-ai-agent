@@ -25,7 +25,7 @@ export function useSessionModel() {
   const shellTabs = useTabs()
   const layout = useSessionLayout()
   const location = useWorkspaceLocation()
-  const isDesktop = createMediaQuery("(min-width: 768px)")
+  const isDesktop = createMediaQuery("(min-width: 640px)")
   const sessionID = createMemo(() => layout.params.id)
 
   const info = createMemo(() => {

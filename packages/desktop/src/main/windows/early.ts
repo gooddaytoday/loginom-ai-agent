@@ -7,7 +7,7 @@ import { resolveExternalURL } from "../files/external-url"
 import { windowArguments } from "./bootstrap"
 import { WINDOW_IDS_KEY } from "../storage/keys"
 import { getStore } from "../storage/store"
-import { platformFrame, storedBackgroundColor, storedZoomLevel, tone } from "./defaults"
+import { minimumWindowSize, platformFrame, storedBackgroundColor, storedZoomLevel, tone } from "./defaults"
 import {
   initialEarlyWindowState,
   isEarlyWindowClosed,
@@ -94,6 +94,7 @@ export function createEarlyWindow() {
     y: state.y,
     width: state.width,
     height: state.height,
+    ...minimumWindowSize,
     show: !deferReveal,
     autoHideMenuBar: true,
     title: APP_NAME,

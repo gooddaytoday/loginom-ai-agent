@@ -185,7 +185,7 @@ function retainSelectedRows(indexes: Set<number>, rowKeys: Accessor<readonly str
 export function createTimelineVirtualizer(input: Input) {
   const language = useLanguage()
   const active = () => input.active?.() !== false
-  const isDesktop = createMediaQuery("(min-width: 768px)")
+  const isDesktop = createMediaQuery("(min-width: 640px)")
   const extraHeaderHeight = input.extraHeaderHeight ?? (() => 0)
   const topOffset = () => (input.showHeader() ? 64 + extraHeaderHeight() : isDesktop() ? 0 : 16)
   // Reserved below the last row: a 36px lane for the live status row and its background hint, a 14px gap, then the

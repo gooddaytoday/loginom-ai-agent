@@ -30,7 +30,7 @@
   padding-inline: max(0px, calc((100% - 1048px) / 2));
 }
 
-@media (max-width: 767px) {
+@media (max-width: 639px) {
   .settings-screen {
     --settings-mobile-inner-inset: 8px;
   }

@@ -2229,7 +2229,7 @@ for (const viewport of narrowViewports) {
     })
     const controls = page.locator('[data-slot="composer-controls"]')
     const connection = controls.getByRole("button", { name: "Подключение Loginom", exact: true })
-    const status = connection.getByText("Не подключён", { exact: true })
+    const status = connection.getByText("Loginom не подключён", { exact: true })
     const model = controls.locator('[data-action="composer-model"]')
     await expect(status).toBeVisible()
     await expect.soft(status).toBeInViewport({ ratio: 1 })

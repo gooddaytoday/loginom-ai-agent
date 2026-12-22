@@ -514,7 +514,7 @@ for (const { width, height, mode, scenario } of [
     const card = page.getByRole("region", { name: "Подключиться к Loginom" })
     await expect(card).toHaveCount(0)
     await expect(toolbar.locator('[data-action="composer-model"]')).toBeVisible()
-    await expect(pill.getByText("Не подключён", { exact: true })).toBeInViewport({ ratio: 1 })
+    await expect(pill.getByText("Loginom не подключён", { exact: true })).toBeInViewport({ ratio: 1 })
     await pill.click()
     const connection = page.getByRole("dialog", { name: "Loginom", exact: true })
     await expect(connection.getByText(recovering ? address : "https://app.loginom.ai/", { exact: true })).toBeVisible()
@@ -729,7 +729,7 @@ for (const { width, height, mode, scenario } of [
     await expect(card).toHaveCount(0)
     await expect(page.getByText("Подключено", { exact: true })).toHaveCount(2)
     await expect(pill).toBeVisible()
-    await expect(pill.getByText("Не подключён", { exact: true })).toHaveCount(0)
+    await expect(pill.getByText("Loginom не подключён", { exact: true })).toHaveCount(0)
     await expect.poll(() => captures).toEqual(continuation)
     expect(checks).toEqual([
       {
@@ -780,7 +780,7 @@ for (const { width, height, mode, scenario } of [
       await expect(page.getByRole("textbox", { name: "Адрес", exact: true })).toHaveValue(address)
       await expect(page.getByRole("textbox", { name: "Пользователь", exact: true })).toHaveValue(username)
     } else {
-      await expect(pill.getByText("Не подключён", { exact: true })).toBeVisible()
+      await expect(pill.getByText("Loginom не подключён", { exact: true })).toBeVisible()
     }
   })
 }
@@ -940,7 +940,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     await expect(settings).toBeVisible()
     await expect(editor).toHaveCount(0)
     await expect(chip).toHaveCount(1)
-    await expect(chip.getByText("Не подключён", { exact: true })).toBeInViewport({ ratio: 1 })
+    await expect(chip.getByText("Loginom не подключён", { exact: true })).toBeInViewport({ ratio: 1 })
     await expect.poll(async () => {
       const [loginom, screen] = await Promise.all([chip.boundingBox(), settings.boundingBox()])
 
@@ -1093,7 +1093,7 @@ test("Loginom package picker connects before listing packages and keeps the sele
   })
 
   const chip = page.getByRole("button", { name: "Подключение Loginom", exact: true })
-  await expect(chip.getByText("Не подключён", { exact: true })).toBeVisible()
+  await expect(chip.getByText("Loginom не подключён", { exact: true })).toBeVisible()
   await editor.fill("Проверь пакет")
   await page.locator('[data-action="composer-attach"], [data-action="composer-attach-file"]').filter({ visible: true }).click()
   await page.getByRole("menuitem", { name: "Выбрать пакет из Loginom…", exact: true }).click()
@@ -1160,7 +1160,7 @@ async function openLoginomConnection(page: Page, options: {
   })
 
   const chip = page.locator('[data-slot="composer-controls"]').getByRole("button", { name: "Подключение Loginom", exact: true })
-  const disconnected = chip.getByText("Не подключён", { exact: true })
+  const disconnected = chip.getByText("Loginom не подключён", { exact: true })
   await expect(chip).toBeVisible()
   // Mount the composer chip while the startup probe is still in flight.
   composerMounted.resolve()

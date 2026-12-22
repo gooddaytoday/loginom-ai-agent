@@ -13,6 +13,9 @@ import { getStore } from "../storage/store"
 // SAFETY: loginom.json is the default theme of the product, which the UI package loads as a DesktopTheme too.
 const defaultTheme = loginomThemeJson as DesktopTheme
 
+// The renderer's desktop layout needs 640px; a narrower window would show the phone layout, without the sidebar.
+export const minimumWindowSize = { minWidth: 640, minHeight: 480 }
+
 // Match the renderer's 36px titlebar plus its former 8px content inset.
 export const titlebarHeight = 44
 

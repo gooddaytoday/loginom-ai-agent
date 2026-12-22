@@ -74,6 +74,8 @@ const macTrafficLightsGap = 10
 
 // The toggle's 28px plus a 4px gap before the header contents.
 const slotWidth = 32
+// Search stands beside the toggle, in the header's row: under it, it would lie over the page.
+const searchWidth = 32
 
 // The shell's 8px inline inset plus the session header's 10px start padding.
 const contentStart = 18
@@ -228,7 +230,7 @@ function useCollapsedSlot() {
   const platform = usePlatform()
   const settings = useSettings()
   const managedConnection = useManagedNavigationConnection()
-  const desktop = createMediaQuery("(min-width: 768px)")
+  const desktop = createMediaQuery("(min-width: 640px)")
   const windows = () => platform.platform === "desktop" && platform.os === "windows"
   const mac = () => platform.platform === "desktop" && platform.os === "macos" && !platform.windowFullscreen?.()
 
@@ -241,8 +243,9 @@ function useCollapsedSlot() {
         ? macVerticalTrafficLights(platform.webviewZoom?.() ?? 1).width / (platform.webviewZoom?.() ?? 1) +
           macTrafficLightsGap -
           contentStart +
-          slotWidth
-        : slotWidth,
+          slotWidth +
+          searchWidth
+        : slotWidth + searchWidth,
   }
 }
 
@@ -317,7 +320,7 @@ export function CollapsedSidebarToggle() {
         class={`absolute top-[calc(var(--shell-top-inset,8px)+10px)] start-[calc(var(--shell-inline-inset,8px)+10px)] z-40 flex shrink-0 justify-end`}
         inert={slot.open()}
       >
-        <div class="flex shrink-0 flex-col items-center gap-1 pe-1">
+        <div class="flex shrink-0 items-center gap-1 pe-1">
           <SidebarToggle handoff="in" />
           <Show when={!slot.open()}>
             <SidebarSearchButton />

@@ -561,7 +561,7 @@ button.session-service-dot {
   outline: none;
 }
 
-@media (max-width: 767px) {
+@media (max-width: 639px) {
   [data-component="session-summary-panel"] .session-summary-row,
   .session-service-pane .session-service-row,
   .session-service-pane .session-service-config,

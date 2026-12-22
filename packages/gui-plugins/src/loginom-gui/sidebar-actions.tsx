@@ -1,5 +1,6 @@
 import { createKeyed } from "@opencode/plugin/gui"
 import { Button } from "@opencode/ui/button"
+import { TextInput } from "@opencode/ui/text-input"
 import { Icon } from "@opencode/ui/icon"
 import { Menu } from "@opencode/ui/menu"
 import { createSignal, For, Show, type JSX } from "solid-js"
@@ -241,7 +242,7 @@ export function SidebarActionDialog(props: { actions: SidebarActions; text: Side
     <dialog
       ref={dialog}
       aria-label={props.text(view()?.prompt.type ?? "actions")}
-      class="pointer-events-auto m-auto w-[min(26rem,calc(100%-2rem))] rounded-lg bg-v2-background-bg-base p-4 text-v2-text-text-base shadow-lg backdrop:bg-black/40"
+      class="pointer-events-auto m-auto w-[min(480px,calc(100%-2rem))] rounded-[6px] bg-v2-background-bg-layer-01 p-4 text-v2-text-text-base shadow-lg backdrop:bg-black/40"
       onCancel={(event) => {
         event.preventDefault()
         props.actions.dispatch({ type: "cancel" })
@@ -267,11 +268,13 @@ export function SidebarActionDialog(props: { actions: SidebarActions; text: Side
                 })
               }}
             >
-              <h2 class="font-medium">{title}</h2>
+              <h2 class="text-[15px] font-medium leading-5">{title}</h2>
               <Show
                 when={deleting}
                 fallback={
-                  <input
+                  <TextInput
+                    appearance="large"
+                    class="!w-full self-stretch"
                     name="title"
                     required
                     autofocus
@@ -279,7 +282,7 @@ export function SidebarActionDialog(props: { actions: SidebarActions; text: Side
                     disabled={blocked()}
                     value={prompt.type === "rename" ? prompt.title : ""}
                     aria-label={prompt.type === "rename" ? title : props.text("projectName")}
-                    class="rounded border border-v2-border-border-muted bg-transparent px-2 py-1"
+                    autocomplete="off"
                   />
                 }
               >

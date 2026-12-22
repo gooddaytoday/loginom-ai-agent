@@ -56,7 +56,7 @@ export function SideRegion(props: {
   const language = useLanguage()
   const { view, params } = useSessionLayout()
 
-  const isDesktop = createMediaQuery("(min-width: 768px)")
+  const isDesktop = createMediaQuery("(min-width: 640px)")
   const tabsOpen = createMemo(() => isDesktop() && view().side.opened())
   const tabsVisible = createMemo(() => tabsOpen() || !!props.present)
   // Once shown, the contents stay mounted while the region is hidden, so reopening doesn't rebuild them mid-flight.

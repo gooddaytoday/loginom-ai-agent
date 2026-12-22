@@ -4,7 +4,6 @@ import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
 import { For, Show, createSignal, onCleanup } from "solid-js"
 import type definition from "./index"
-import { LoginomWordmark } from "./wordmark"
 import salesDemo from "./sales-demo.csv?raw"
 
 const exampleOrigin = "loginom-gui.example"
@@ -54,17 +53,11 @@ export const registerStartScreen: Plugin.Setup<typeof definition> = (ctx) => {
 
   ctx.add(BuiltinSlot, {
     at: "session.new.heading",
+    // The task comes first: the window and the dock already carry the product's name and mark.
     render: () => (
-      <div
-        class="flex items-center justify-center gap-2.5 text-v2-text-text-base"
-        role="img"
-        aria-label="Loginom | AI Agent"
-      >
-        <LoginomWordmark />
-        <span class="border-s border-v2-border-border-base ps-2.5 text-lg font-semibold text-v2-text-text-muted">
-          AI Agent
-        </span>
-      </div>
+      <h1 class="text-center text-[28px] font-[600] leading-8 text-v2-text-text-base @max-xl:text-[22px]">
+        {ctx.t("startHeading")}
+      </h1>
     ),
   })
 

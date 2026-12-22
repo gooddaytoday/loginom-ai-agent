@@ -111,7 +111,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement; width: n
 
   const dialog = useDialog()
   const location = useLocation()
-  const mobile = createMediaQuery("(max-width: 767px)")
+  const mobile = createMediaQuery("(max-width: 639px)")
   const bottom = createMemo(() => mobile() && settings.general.mobileTitlebarPosition() === "bottom")
   const mobileTop = createMemo(() => platform.platform === "web" && mobile() && !bottom())
 
@@ -733,9 +733,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement; width: n
                 </Show>
                 <Show when={windows() && props.verticalTabs}>
                   <div class="relative flex shrink-0 items-center">
-                    <div classList={{ "absolute z-40 start-0 top-full mt-1": !settings.appearance.sidebarOpen() }}>
-                      <SidebarSearchButton />
-                    </div>
+                    <SidebarSearchButton />
                     <SidebarToggle />
                   </div>
                 </Show>

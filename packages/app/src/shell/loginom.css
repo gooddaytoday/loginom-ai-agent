@@ -85,6 +85,7 @@
 
   /* The composer: a paper card, the project at the start, Loginom and the model at the end, a square send button. */
   & [data-component="composer"] {
+    container: composer / inline-size;
     --v2-background-bg-base: var(--loginom-paper);
     --color-v2-background-bg-base: var(--loginom-paper);
     border: 1px solid var(--v2-border-border-base);
@@ -111,9 +112,39 @@
       height: 34px;
       border-radius: 8px;
     }
+
+    /* A narrow field names the model without its provider, then leaves the model to the settings. */
+    @container composer (width < 30rem) {
+      & [data-action="composer-model"] > span:first-child > :not(:last-child) {
+        display: none;
+      }
+    }
+
+    @container composer (width < 24rem) {
+      & :is([data-action="composer-model"], [data-action="composer-model-variant"]) {
+        display: none;
+      }
+    }
   }
 
   & [data-component="new-session"] {
+    /* In flow, so a low or narrow window scrolls the examples and never lays the tip over them. */
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+
+    & > :has([data-slot="new-session-composer"]) {
+      position: static;
+      flex: 1 0 auto;
+      padding-block: clamp(24px, 22vh, 25%) 24px;
+    }
+
+    & > :has(> [data-component="new-session-tip"]) {
+      position: static;
+      flex: none;
+      padding-block-end: 16px;
+    }
+
     /* The folder of a conversation without a project is the app's own; a worktree still names its branch. */
     & [data-slot="new-session-composer"] > :last-child:not(:first-child):not(:has(button)) {
       display: none;
@@ -143,6 +174,34 @@
 
     & + .session-header-fade {
       margin-top: 0;
+    }
+
+    /* One row at any width: the title shortens, and the folder leaves last. */
+    @container session-header (width < 50rem) {
+      & .session-header-layout:has(.session-location-project-navigation) {
+        display: flex;
+
+        & > .session-header-location {
+          max-inline-size: 50%;
+        }
+
+        & > .session-header-title {
+          margin-inline-end: 0;
+        }
+      }
+    }
+
+    @container session-header (width < 42rem) {
+      & .session-header-location:not(:has([data-slot="session-title-ancestors"])) {
+        display: none;
+      }
+    }
+
+    /* Beside an open side pane in a small window the title keeps the row; the controls return with the room. */
+    @container session-header (width < 24rem) {
+      & .session-header-actions {
+        display: none;
+      }
     }
   }
 

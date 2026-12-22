@@ -231,7 +231,7 @@ export const SettingsGeneral: Component = () => {
   const platform = usePlatform()
   const settings = useSettings()
   const managedConnection = useManagedNavigationConnection()
-  const mobile = createMediaQuery("(max-width: 767px)")
+  const mobile = createMediaQuery("(max-width: 639px)")
   const desktop = createMemo(() => platform.platform === "desktop")
 
   const pinchZoom = createOptimisticSetting({

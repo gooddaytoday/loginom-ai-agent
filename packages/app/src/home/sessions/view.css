@@ -1,4 +1,4 @@
-@media (max-width: 767px) {
+@media (max-width: 639px) {
   [data-component="home-session-row-container"][data-project-name="true"],
   [data-component="home-session-row-container"][data-project-name="true"] [data-component="home-session-row"],
   [data-component="home-session-row-container"][data-project-name="true"] [data-slot="home-session-editor"],

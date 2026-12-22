@@ -547,7 +547,7 @@ function clearComposer(input: ComposerSubmitInput, draft: CapturedDraft, kind: S
   target.mode.set("normal")
   input.closePopover()
 
-  if (window.matchMedia("(max-width: 767px)").matches) input.editor()?.blur()
+  if (window.matchMedia("(max-width: 639px)").matches) input.editor()?.blur()
 
   return { cleared, following, edited: !!following } satisfies ClearedComposer
 }

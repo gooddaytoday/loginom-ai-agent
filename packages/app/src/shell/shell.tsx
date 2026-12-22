@@ -1,4 +1,4 @@
-import { createEffect, Show, startTransition, Suspense, type ParentProps } from "solid-js"
+import { createComputed, createEffect, Show, startTransition, Suspense, type ParentProps } from "solid-js"
 import { createStore } from "solid-js/store"
 import { createMediaQuery } from "@solid-primitives/media"
 import { ResizeHandle } from "@opencode/ui/resize-handle"
@@ -48,7 +48,11 @@ export default function Layout(props: ParentProps) {
   const global = useGlobal()
   const servers = useServers()
   const tabs = useTabs()
-  const mobile = createMediaQuery("(max-width: 767px)")
+  const mobile = createMediaQuery("(max-width: 639px)")
+
+  // The product docks the sidebar only while the page beside it keeps its width; see `sidebarOpen` in the settings.
+  const roomy = createMediaQuery("(min-width: 1000px)")
+  createComputed(() => preferences.appearance.setSidebarRoom(!managedConnection() || roomy()))
 
   const toastHeader = createToastHeaderClearance()
   createTipToasts()
@@ -244,7 +248,8 @@ export default function Layout(props: ParentProps) {
         "--shell-inline-inset": product() ? "0px" : mobile() ? "1px" : "8px",
         "--session-header-inset-end": verticalTabs() ? "10px" : "12px",
         "--sidebar-inset-start": "11px",
-        "--sidebar-inset-end": "3px",
+        // The product has no gap between the sidebar and the page, so its rows keep both margins equal themselves.
+        "--sidebar-inset-end": product() ? "11px" : "3px",
         "--sidebar-divider-bleed":
           preferences.appearance.tabLayout() === "inbox" || organizedSidebar() ? "var(--shell-inline-inset)" : "0px",
         // A bottom mobile titlebar leaves main's top edge to the safe area. Native Windows chrome supplies the gap;

@@ -1,7 +1,8 @@
 import { Button } from "@opencode/ui/button"
 import { createKeyed } from "@opencode/plugin/gui"
 import { useDialog } from "@opencode/ui/context/dialog"
-import { Dialog, DialogBody, DialogFooter, DialogHeader, DialogTitle } from "@opencode/ui/dialog"
+import { Dialog, DialogBody, DialogFooter, DialogHeader, DialogTitleGroup } from "@opencode/ui/dialog"
+import { TextInput } from "@opencode/ui/text-input"
 import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
 import { Predicate } from "effect"
@@ -131,13 +132,15 @@ function NewProjectDialog(props: { text: SidebarText; onCreate(name: string, sig
   }
 
   return (
-    <Dialog>
-      <DialogHeader>
-        <DialogTitle>{props.text("newProject")}</DialogTitle>
+    <Dialog fit containerClass="!max-w-[calc(100vw-32px)]">
+      <DialogHeader hideClose>
+        <DialogTitleGroup title={props.text("newProject")} />
       </DialogHeader>
-      <form class="flex flex-col" onSubmit={submit}>
-        <DialogBody class="flex flex-col gap-2">
-          <input
+      <form class="contents" onSubmit={submit}>
+        <DialogBody class="gap-2 px-4">
+          <TextInput
+            appearance="large"
+            class="!w-full self-stretch"
             name="name"
             autofocus
             required
@@ -145,21 +148,21 @@ function NewProjectDialog(props: { text: SidebarText; onCreate(name: string, sig
             disabled={form().type === "saving"}
             aria-label={props.text("projectName")}
             placeholder={props.text("projectName")}
-            class="min-w-0 rounded border border-v2-border-border-muted bg-transparent px-2 py-1"
+            autocomplete="off"
           />
           <Show when={issue()}>
             {(reason) => (
-              <p role="alert">
+              <p role="alert" class="text-v2-state-fg-danger">
                 {props.text(reason() === "timedOut" ? "projectCreateTimedOut" : "projectCreateFailed")}
               </p>
             )}
           </Show>
         </DialogBody>
         <DialogFooter>
-          <Button type="button" variant="ghost" size="small" onClick={() => dialog.close()}>
+          <Button type="button" variant="ghost" onClick={() => dialog.close()}>
             {props.text("cancelProject")}
           </Button>
-          <Button type="submit" size="small" disabled={form().type === "saving"}>
+          <Button type="submit" variant="contrast" disabled={form().type === "saving"}>
             {props.text("createProject")}
           </Button>
         </DialogFooter>

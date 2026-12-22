@@ -677,6 +677,7 @@ export default {
   "proxy.socks-only": "Фоновая служба не может использовать системный прокси, доступный только по SOCKS.",
   "proxy.unavailable": "Настройка системного прокси недоступна.",
   "proxy.writeFailed": "Не удалось сохранить настройку системного прокси.",
+  startHeading: "Что сделать в Loginom?",
   startExamples: "Примеры задач",
   startDismiss: "Скрыть примеры задач",
   startProject: "Проект: {{name}}",

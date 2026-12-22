@@ -190,7 +190,7 @@ function ComposerModelControl(props: {
 }) {
   // A preview paints the chip in its resting state, and the loaded names replace it in place.
   const shouldAnimate = createMemo<boolean>((previous) => previous ?? (props.loading && !props.preview))
-  const mobile = createMediaQuery("(max-width: 767px)")
+  const mobile = createMediaQuery("(max-width: 639px)")
   const dialog = useDialog()
 
   const open = (detail: number) => {

@@ -193,7 +193,6 @@ test("keeps the project name while toggling review in a nested session", async (
   const row = header.locator(".session-header-layout")
   const project = header.locator('[data-slot="session-location-project"]')
   const review = page.getByRole("button", { name: "Toggle review", exact: true })
-  await expect(header.getByRole("group", { name: "Timeline detail", exact: true })).toBeVisible()
   await expect(project).toBeVisible()
   const width = await row.evaluate((element) => element.getBoundingClientRect().width)
   await header.screenshot({ path: test.info().outputPath("nested-header-before-review.png") })
@@ -237,20 +236,21 @@ for (const sidebarOpen of [false, true]) {
     const header = page.locator("[data-session-title]")
     const row = header.locator(".session-header-layout")
     const project = row.locator('[data-slot="session-location-project"]')
-    const detail = header.getByRole("group", { name: "Подробность ленты", exact: true })
     const review = page.getByRole("button", { name: "Показать или скрыть изменения", exact: true })
     const projectPage = page.getByRole("tab", { name: "Разговоры", exact: true })
 
     await expect(header.getByRole("heading", { name: grandchildTitle, exact: true })).toBeVisible()
-    await expect(page.locator('[data-slot="vertical-tabs-sidebar"]')).toHaveAttribute("data-state", sidebar)
-    if (sidebarOpen) await expect(page.getByRole("region", { name: "Проекты", exact: true })).toBeVisible()
+    const panel = page.locator('[data-slot="vertical-tabs-sidebar"]')
 
     for (const width of [890, 1280, 1366, 1440, 1920]) {
       await page.setViewportSize({ width, height: 900 })
+      // A window under 1000 px gives the sidebar's room to the page and returns it with the room.
+      await expect(panel).toHaveAttribute("data-state", width < 1000 ? "closed" : sidebar)
+      if (sidebarOpen && width >= 1000)
+        await expect(page.getByRole("region", { name: "Проекты", exact: true })).toBeVisible()
       await expect(project).toHaveText(name)
       await expect(project).toBeVisible()
       await expect(project).toBeInViewport()
-      await expect(detail).toBeInViewport()
       await page.screenshot({ path: test.info().outputPath(`loginom-${sidebar}-${width}.png`) })
     }
 
@@ -266,15 +266,11 @@ for (const sidebarOpen of [false, true]) {
     await expect(review).toHaveAttribute("aria-expanded", "true")
     await expect(project).toBeVisible()
     await expect(project).toBeInViewport()
-    const detailed = detail.getByRole("button", { name: "Подробно", exact: true })
-    await detailed.click()
-    await expect(detailed).toHaveAttribute("aria-pressed", "true")
     await review.click()
 
     await expect(review).toHaveAttribute("aria-expanded", "false")
     await expect(project).toBeVisible()
     await expect(project).toBeInViewport()
-    await expect(detail).toBeInViewport()
     await project.click()
     await expect(projectPage).toBeVisible()
     await expect(page.getByRole("heading", { name, exact: true, level: 1 })).toBeVisible()
@@ -322,11 +318,14 @@ for (const width of [390, 768, 1024, 1280, 1440]) {
       const mobile = width === 390
       const titlebar = page.locator('[data-slot="mobile-tabs-trigger"]')
       const header = page.locator(mobile ? '[data-slot="session-location-bar"]' : "[data-session-title]")
-      const detail = header.getByRole("group", { name: "Подробность ленты", exact: true })
       const currentTitle = (name: string) =>
         mobile ? titlebar.getByText(name, { exact: true }) : header.getByRole("heading", { name, exact: true })
       if (!mobile) {
-        await expect(page.locator('[data-slot="vertical-tabs-sidebar"]')).toHaveAttribute("data-state", sidebar)
+        // A window under 1000 px gives the sidebar's room to the page.
+        await expect(page.locator('[data-slot="vertical-tabs-sidebar"]')).toHaveAttribute(
+          "data-state",
+          width < 1000 ? "closed" : sidebar,
+        )
       }
 
       await page.locator(`a[href="${childPath}"]`).click()
@@ -335,23 +334,6 @@ for (const width of [390, 768, 1024, 1280, 1440]) {
       await page.evaluate(async () => {
         await document.fonts.ready
       })
-
-      // Hiding the switch should not free a row above the conversation.
-      const heights = await detail.evaluate((element) => {
-        const header = element.closest("[data-session-title], [data-slot=session-location-bar]")
-
-        if (!header) throw new Error("Missing session header")
-
-        const withDetail = header.getBoundingClientRect().height
-        const previous = element.style.display
-        element.style.display = "none"
-        const withoutDetail = header.getBoundingClientRect().height
-        element.style.display = previous
-
-        return { withDetail, withoutDetail }
-      })
-
-      expect(heights.withDetail).toBe(heights.withoutDetail)
 
       const project = header.locator('[data-slot="session-location-project"]')
       const parent = header.getByRole("button", { name: parentName, exact: true })
@@ -387,9 +369,6 @@ for (const width of [390, 768, 1024, 1280, 1440]) {
         await expect(page.locator('[data-slot="mobile-tabs-drawer"]')).toBeHidden()
       }
 
-      const detailed = detail.getByRole("button", { name: "Подробно", exact: true })
-      await detailed.click()
-      await expect(detailed).toHaveAttribute("aria-pressed", "true")
       await parent.click()
       await expect(currentTitle(parentName)).toBeVisible()
       await expect(project).toBeInViewport({ ratio: 1 })

@@ -10,6 +10,7 @@ import { WINDOW_IDS_KEY } from "../storage/keys"
 import { windowDataFile } from "../../shared/ipc-transport"
 import { isQuitting, needsQuitConfirmation, type State } from "../lifecycle/machine"
 import { windowArguments } from "./bootstrap"
+import { minimumWindowSize } from "./defaults"
 import {
   getBackgroundColor,
   getPinchZoomEnabled,
@@ -141,6 +142,7 @@ export const mainWindows = Effect.fn("Window.make")(function* (input: {
         y: state.y,
         width: state.width,
         height: state.height,
+        ...minimumWindowSize,
         show: false,
         autoHideMenuBar: true,
         ...appearance,

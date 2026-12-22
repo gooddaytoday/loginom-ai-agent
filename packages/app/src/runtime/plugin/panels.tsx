@@ -251,7 +251,7 @@ export function createRegion(input: {
   }
 
   // Narrow screens never select a transient tab: a stored one falls back like a missing tab.
-  const desktop = createMediaQuery("(min-width: 768px)")
+  const desktop = createMediaQuery("(min-width: 640px)")
 
   const active = createMemo(() => {
     const value = input.tabs().active()

@@ -16,11 +16,18 @@ const REVIEW_PANE_WIDTH_FIT = 480
 
 const REVIEW_PANE_WIDTH_FIT_SPLIT = 800
 
+// A row with no room for both minimums narrows the conversation, not the side pane: text wraps, a pane's controls don't.
+const chatFloorCss = `min(${SESSION_PANEL_WIDTH_MIN}px, 100% - ${SIDE_PANE_WIDTH_MIN + 8}px)`
+
+function chatFloor(available: number, minimum = SESSION_PANEL_WIDTH_MIN) {
+  return Math.min(minimum, Math.max(0, available - SIDE_PANE_WIDTH_MIN))
+}
+
 export function sessionPanelWidthMax(input: { available: number; split: boolean; resized: boolean }) {
-  if (input.resized) return Math.max(SESSION_PANEL_WIDTH_MIN, input.available - SIDE_PANE_WIDTH_MIN)
+  if (input.resized) return Math.max(chatFloor(input.available), input.available - SIDE_PANE_WIDTH_MIN)
   const pane = input.split ? REVIEW_PANE_WIDTH_FIT_SPLIT : REVIEW_PANE_WIDTH_FIT
 
-  return Math.max(SESSION_PANEL_WIDTH_FIT, input.available - pane)
+  return Math.max(chatFloor(input.available, SESSION_PANEL_WIDTH_FIT), input.available - pane)
 }
 
 // The same limit in CSS, against the pane row's width less its 8px gap, so the chat panel follows the row on the frame
@@ -30,12 +37,12 @@ export function sessionPanelWidthCss(input: { width: number; split: boolean; res
   const pane = input.resized ? SIDE_PANE_WIDTH_MIN : input.split ? REVIEW_PANE_WIDTH_FIT_SPLIT : REVIEW_PANE_WIDTH_FIT
 
   // The outer floor raises a width stored below the minimum, e.g. dragged before it rose.
-  return `max(${SESSION_PANEL_WIDTH_MIN}px, min(${input.width}px, max(${minimum}px, 100% - ${pane + 8}px)))`
+  return `max(${chatFloorCss}, min(${input.width}px, max(min(${minimum}px, 100% - ${SIDE_PANE_WIDTH_MIN + 8}px), 100% - ${pane + 8}px)))`
 }
 
 // A panel with a side width of its own: the chat panel takes the rest of the row, keeping at least its minimum.
 export function sidePanelWidthCss(side: number) {
-  return `max(${SESSION_PANEL_WIDTH_MIN}px, 100% - ${Math.max(SIDE_PANE_WIDTH_MIN, side) + 8}px)`
+  return `max(${chatFloorCss}, 100% - ${Math.max(SIDE_PANE_WIDTH_MIN, side) + 8}px)`
 }
 
 // `available` is undefined until the layout row is first measured; render the
