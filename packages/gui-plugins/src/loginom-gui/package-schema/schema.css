@@ -310,3 +310,24 @@
 .loginom-schema-beside-back {
   margin-bottom: 8px;
 }
+
+.loginom-schema-zoom {
+  display: flex;
+  justify-content: flex-end;
+  padding: 4px 8px;
+}
+
+.loginom-schema-sizer {
+  margin-inline: auto;
+}
+
+.loginom-schema-card.is-error,
+.loginom-schema-mark.is-error {
+  border-color: var(--text-diff-delete-base);
+  color: var(--text-diff-delete-base);
+}
+
+/* The border stays visible when a large diagram is shrunk to fit. */
+.loginom-schema-card.is-error {
+  border-width: max(2px, calc(2px / var(--loginom-schema-scale, 1)));
+}

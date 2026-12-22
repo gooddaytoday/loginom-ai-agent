@@ -140,6 +140,7 @@ export function buildDiagram(graph: Graph, parent?: Node) {
     // Pad the chords by the cubic's maximum horizontal interpolation error.
     const error = (0.75 * Math.abs(curve.to.x - curve.from.x - 3 * bend)) / steps ** 2
     const points = Array.from({ length: steps + 1 }, (_, step) => linkPoint(curve, step / steps))
+
     const segments = points.slice(1).map((end, index) => {
       const start = points[index]
 
@@ -163,6 +164,13 @@ export function buildDiagram(graph: Graph, parent?: Node) {
 }
 
 export type Diagram = ReturnType<typeof buildDiagram>
+
+/** How far the whole diagram must shrink to be seen at once; it is never enlarged. */
+export function fitScale(diagram: { width: number; height: number }, box: { width: number; height: number }) {
+  if (box.width <= 0 || box.height <= 0) return 1
+
+  return Math.min(1, box.width / diagram.width, box.height / diagram.height)
+}
 
 export type LinkLabelAnchor = { x: number; y: number; width: number; compact: boolean }
 

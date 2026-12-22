@@ -19,11 +19,13 @@ import {
   cardWidth,
   componentKey,
   componentName,
+  fitScale,
   linkLabelAnchor,
   nativePortKey,
   type Diagram,
   type LinkLabelAnchor,
 } from "./graph"
+import { markOf, nodeMarks, type NodeMarks } from "./marks"
 import { settings } from "./settings"
 import type definition from "../index"
 import { locateSavedNode, type Event, type LoadResult, type SessionRequest, type SessionTarget, type State } from "./machine"
@@ -194,6 +196,8 @@ function WorkflowView(props: {
   packageCopy?: PackageCopy
   copyPackage?: () => void
   copyText?: (text: string) => void
+  fit?: boolean
+  marks?: NodeMarks
 }) {
   const i18n = useI18n()
   const numberFormat = createMemo(() => new Intl.NumberFormat(i18n.locale()))
@@ -203,6 +207,7 @@ function WorkflowView(props: {
   )
 
   let details: HTMLDivElement | undefined
+  let viewport: HTMLDivElement | undefined
 
   const snapshot = () => props.state.snapshot
 
@@ -306,6 +311,12 @@ function WorkflowView(props: {
     if (mark) return props.t(`schema.${mark}`)
   }
 
+  const stepDescription = (node: Node) => {
+    const mark = stepMark(node)
+
+    if (mark) return props.t(`schema.mark.${mark}`)
+  }
+
   const originalEdges = createMemo(
     () => new Set(workflowAt(diff()?.before.workflows ?? [], path())?.links.map(linkKey)),
   )
@@ -314,11 +325,28 @@ function WorkflowView(props: {
 
   const [overflow, setOverflow] = createSignal(false)
   const [narrow, setNarrow] = createSignal(false)
+  const [width, setWidth] = createSignal(0)
+  const [enlarged, setEnlarged] = createSignal(false)
+  const fitHeight = () => Math.round(window.innerHeight * 0.6)
+
+  const wholeScale = () => {
+    const current = diagram()
+
+    return props.fit && current ? fitScale(current, { width: width(), height: fitHeight() }) : 1
+  }
+
+  const scale = () => (enlarged() ? 1 : wholeScale())
+
+  const stepMark = (node: Node) =>
+    showingChanges()
+      ? undefined
+      : markOf(node, props.marks ?? new Map(), workflow()?.submodels.find((child) => child.key.at(-1) === node.guid))
 
   const counts = createMemo(() => {
     const current = diagram()
 
-    if (!current || comparison()?.mode === "before") return []
+    // Numbers shrunk below reading size only clutter the whole view.
+    if (!current || comparison()?.mode === "before" || scale() < 0.7) return []
 
     const occupied: LinkLabelAnchor[] = []
 
@@ -438,15 +466,38 @@ function WorkflowView(props: {
       <Show when={diagram()} keyed fallback={<p class="loginom-schema-section">{props.t("noNodes")}</p>}>
         {(current) => (
           <>
+            <Show when={wholeScale() < 1}>
+              <div class="loginom-schema-zoom">
+                <Button
+                  type="button"
+                  size="small"
+                  variant="ghost"
+                  onClick={() => {
+                    setEnlarged(!enlarged())
+                    queueMicrotask(() =>
+                      viewport
+                        ?.querySelector('[aria-pressed="true"], .is-error, .is-marked')
+                        ?.scrollIntoView({ block: "nearest", inline: "center" }),
+                    )
+                  }}
+                >
+                  {props.t(enlarged() ? "schema.whole" : "schema.enlarge")}
+                </Button>
+              </div>
+            </Show>
             <div
               class="loginom-schema-viewport"
+              style={props.fit ? { "max-height": `${fitHeight()}px` } : undefined}
               role="region"
               aria-label={props.t(
                 comparison() ? (showingChanges() ? "schema.graphAfter" : "schema.graphBefore") : "schema",
               )}
               tabIndex={0}
               ref={(element) => {
+                viewport = element
+
                 const observer = new ResizeObserver(() => {
+                  setWidth(element.clientWidth)
                   setOverflow(element.scrollWidth > element.clientWidth)
                   setNarrow(element.clientWidth < 400)
                 })
@@ -466,7 +517,25 @@ function WorkflowView(props: {
                 })
               }}
             >
-              <div class="loginom-schema-canvas" style={{ width: `${current.width}px`, height: `${current.height}px` }}>
+              <div
+                class="loginom-schema-sizer"
+                style={
+                  scale() < 1
+                    ? { width: `${current.width * scale()}px`, height: `${current.height * scale()}px`, overflow: "hidden" }
+                    : undefined
+                }
+              >
+              <div
+                class="loginom-schema-canvas"
+                style={{
+                  width: `${current.width}px`,
+                  height: `${current.height}px`,
+                  "--loginom-schema-scale": scale(),
+                  transform: scale() < 1 ? `scale(${scale()})` : undefined,
+                  "transform-origin": "0 0",
+                  "margin-inline": scale() < 1 ? "0" : undefined,
+                }}
+              >
                 <svg data-slot="diagram-links" aria-hidden="true" width={current.width} height={current.height}>
                   <For each={current.links}>
                     {(link) => {
@@ -500,6 +569,11 @@ function WorkflowView(props: {
                       <>
                         <Show when={marked(item.node)}>
                           <span class="loginom-schema-mark">{props.t("finding")}</span>
+                        </Show>
+                        <Show when={stepMark(item.node)}>
+                          {(mark) => (
+                            <span class={`loginom-schema-mark is-${mark()}`}>{props.t(`schema.mark.${mark()}`)}</span>
+                          )}
                         </Show>
                         <Show when={changeMark(item.node)}>
                           {(mark) => (
@@ -557,11 +631,13 @@ function WorkflowView(props: {
                           "is-marked": marked(item.node),
                           "is-submodel": componentKey(item.node) === "modelgeneric",
                           "is-added": changeMark(item.node) === "added",
-                          "is-changed": changeMark(item.node) === "changed",
+                          "is-changed": changeMark(item.node) === "changed" || stepMark(item.node) === "changed",
+                          "is-error": stepMark(item.node) === "error",
                           "is-removed": changeMark(item.node) === "removed",
                         }}
                         aria-label={title}
-                        aria-description={description(item.node)}
+                        title={scale() < 1 ? title : undefined}
+                        aria-description={description(item.node) ?? stepDescription(item.node)}
                         aria-pressed={props.state.selected === index}
                         style={style}
                         ref={(element) => {
@@ -586,6 +662,7 @@ function WorkflowView(props: {
                   }}
                 </For>
               </div>
+              </div>
               <Show when={fallbackCounts().length > 0}>
                 <div class="loginom-schema-link-count-fallback">
                   <For each={fallbackCounts()}>{(count) => <LinkCount {...count} />}</For>
@@ -593,7 +670,7 @@ function WorkflowView(props: {
               </Show>
             </div>
             <p class="loginom-schema-section loginom-schema-muted">
-              {props.t("legend")} {overflow() && props.t("scroll")}
+              {props.t("legend")} {overflow() && scale() === 1 && props.t("scroll")}
             </p>
           </>
         )}
@@ -669,6 +746,8 @@ type DiagramProps = {
   copyPackage?: () => void
   copyText?: (text: string) => void
   comparison?: { session: MountedSession; actions: PackageChangeActions; replacements: ReplacementRequests }
+  fit?: boolean
+  marks?: NodeMarks
   viewConnection?: PackageViewConnection
 }
 
@@ -697,6 +776,8 @@ function SchemaDiagram(props: DiagramProps) {
             packageCopy={props.packageCopy?.()}
             copyPackage={props.copyPackage}
             copyText={props.copyText}
+            fit={props.fit}
+            marks={props.marks}
           />
         )}
       </Show>
@@ -841,6 +922,13 @@ export function BesideSchema(props: {
     return props.read(request, signal)
   })
 
+  const marks = createMemo(() => {
+    const data = props.session.server.data.session
+    const id = props.session.id
+
+    return nodeMarks(data.message.list(id), data.get(id)?.revert?.messageID)
+  })
+
   createKeyed(
     () => ({ id: props.session.id, client: props.session.server.client, target: props.target() }),
     ({ target }) => {
@@ -880,7 +968,7 @@ export function BesideSchema(props: {
           </div>
         )}
       </Show>
-      <SchemaDiagram {...model} t={ctx.t} copyText={(text) => void copyText(ctx, text)} />
+      <SchemaDiagram {...model} t={ctx.t} copyText={(text) => void copyText(ctx, text)} fit marks={marks()} />
     </section>
   )
 }
