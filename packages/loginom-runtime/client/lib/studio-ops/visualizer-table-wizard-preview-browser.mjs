@@ -1,5 +1,10 @@
 export async function previewSurface(rt, {task, step, arg, nodeId}) {
   const refuse = suffix => ({refusal: 'WIZARD_PREVIEW_' + suffix});
+  if (step === 'disown') {
+    const prep = globalThis.__loginomDockPreparationV1;
+    if (prep?.document === document && prep.id === task.documentId) prep.wizardTablePreviewOwned = null;
+    return true;
+  }
   let session;
   try { session = rt.requireSession({allowNested: true}); }
   catch (error) {
@@ -15,11 +20,37 @@ export async function previewSurface(rt, {task, step, arg, nodeId}) {
   const ownerId = wizard && app.WizardTreeNode && active instanceof app.WizardTreeNode
     && owner?.ParentNode === workflow && model?.FView?.el?.dom === wizard
     && model.FModelNode && model.FModelNode === owner.FModelNode && owner.FGuid;
-  const owned = prep.wizardTablePreviewOwned;
-  const toolOwned = Boolean(owned && owned.wizard === wizard && owned.nodeId === ownerId);
-  if (owned && !toolOwned) prep.wizardTablePreviewOwned = null;
   const onGraph = !wizard && active === workflow && model instanceof app.ModelForm
     && rt.visible(model.FView?.el?.dom);
+  if (onGraph) prep.wizardTablePreviewOwned = null;
+  const wizardPage = controls => controls.map(el => el.getAttribute('data-tid'))
+    .find(tid => /;[^;]+Wizard$/.test(tid)) ?? null;
+  function wizardSnapshot(wizard) {
+    if (!wizard) return null;
+    const page = wizardPage(rt.all('[data-tid]', wizard));
+    if (!page) return null;
+    try {
+      const editors = [...wizard.querySelectorAll('.CodeMirror')].map(el => el.CodeMirror?.getValue?.());
+      if (editors.some(value => typeof value !== 'string')) return null;
+      const fields = [...wizard.querySelectorAll('input, textarea, select')].map(el => [
+        el.tagName, el.type, el.value,
+        el.type === 'checkbox' || el.type === 'radio' ? el.checked : null,
+        el.multiple && el.tagName === 'SELECT' ? [...el.selectedOptions].map(option => option.value) : null,
+      ]);
+      const editable = [...wizard.querySelectorAll('[contenteditable="true"]')].map(el => el.textContent);
+      return JSON.stringify({page, editors, fields, editable});
+    } catch {
+      return null;
+    }
+  }
+  function ownsWizard(snapshot) {
+    const owned = prep.wizardTablePreviewOwned;
+    const matches = Boolean(snapshot && ownerId && owned?.wizard === wizard
+      && owned.nodeId === ownerId && owned.snapshot === snapshot);
+    if (!matches) prep.wizardTablePreviewOwned = null;
+    return matches;
+  }
+  const toolOwned = step === 'entry' && ownsWizard(wizardSnapshot(wizard));
   const targetId = nodeId ?? q.node_id;
   if (wizard && (!ownerId || targetId && targetId !== ownerId)) return refuse('SCENARIO_REQUIRED');
   const dialog = rt.one(rt.exact(previewTid).filter(el => rt.native(el)?.hidden !== true));
@@ -66,8 +97,12 @@ export async function previewSurface(rt, {task, step, arg, nodeId}) {
     return state;
   }
   if (step === 'record') {
-    if (!matches(arg.output)) return refuse('UNCONFIRMED');
-    prep.wizardTablePreviewReceipt = arg;
+    const {result, owned} = arg;
+    if (!matches(result.output)) return refuse('UNCONFIRMED');
+    const snapshot = result.output.wizard_open ? wizardSnapshot(wizard) : null;
+    const stillOwned = ownsWizard(snapshot);
+    if (snapshot && (owned || stillOwned)) prep.wizardTablePreviewOwned = {wizard, nodeId: ownerId, snapshot};
+    prep.wizardTablePreviewReceipt = result;
     return true;
   }
   if (step === 'entry' || step === 'setup') {
@@ -88,10 +123,7 @@ export async function previewSurface(rt, {task, step, arg, nodeId}) {
     return point(setup);
   }
   if (step === 'opened' || step === 'deactivation') {
-    if (step === 'opened' && wizard && ready) {
-      if (q.return_to_scenario === false) prep.wizardTablePreviewOwned = {wizard, nodeId: ownerId};
-      return {wizard: true};
-    }
+    if (step === 'opened' && wizard && ready) return {wizard: true};
     if (!onGraph || overlays.dialogs.length !== 1) return null;
     const prompt = overlays.dialogs[0];
     const message = button(prompt, 'msgbox;cnt;cnt;cmp') ?? button(prompt, 'msgbox;cnt;cnt');
@@ -118,11 +150,13 @@ export async function previewSurface(rt, {task, step, arg, nodeId}) {
     const message = button(prompt, 'msgbox;cnt;cnt;cmp') ?? button(prompt, 'msgbox;cnt;cnt');
     if (rt.text(message) !== 'Вы действительно хотите закрыть мастер настройки?'
       || modalBlocked(wizard, prompt)) return null;
-    const allowDiscard = arg.allow_discard && (arg.opened || toolOwned);
+    const stillOwned = ownsWizard(wizardSnapshot(wizard));
+    const allowDiscard = arg.allow_discard && (arg.opened || stillOwned);
     const choices = allowDiscard ? ['yes'] : ['no', 'cancel'];
     const answer = choices.map(id => button(prompt, 'msgbox;tlb;' + id))
       .find(el => rt.text(el) === (allowDiscard ? 'Да' : 'Нет') && enabled(el));
     const hit = point(answer);
+    if (hit) prep.wizardTablePreviewOwned = null;
     return hit ? {answer: allowDiscard ? 'yes' : 'no', point: hit} : null;
   }
   if (!wizard) return null;
@@ -158,7 +192,7 @@ export async function previewSurface(rt, {task, step, arg, nodeId}) {
     return {
       available: Boolean(enabled(previewButton)),
       advance: !previewButton && Boolean(enabled(next)),
-      page: controls.map(el => el.getAttribute('data-tid')).find(tid => /;[^;]+Wizard$/.test(tid)) ?? null,
+      page: wizardPage(controls),
     };
   }
   if (preview?.Controller?.FLoaded !== true || !store || store.isLoading?.()) return null;
@@ -266,8 +300,12 @@ export async function runWizardPreview(page, task, runtime, poll, evaluate, surf
     actionKey: task.key, status, output: {...output, package_saved: false}, code, message, cleanupComplete,
     effectPossible: status === 'AMBIGUOUS' || deactivated || edited,
   });
-  const fits = output => {
-    const json = JSON.stringify(outcome('SUCCEEDED', output));
+  const fits = (output, {assumeFullRows = false} = {}) => {
+    const json = JSON.stringify(outcome('SUCCEEDED', {
+      ...output,
+      columns_truncated: output.columns.length < output.columns_total,
+      rows_truncated: !assumeFullRows && (output.rows.length < output.row_count || output.row_cap_reached),
+    }));
     return utf8Bytes(JSON.stringify({result: json})) + utf8Bytes(json) <= task.budget;
   };
   function utf8Bytes(text) {
@@ -333,6 +371,7 @@ export async function runWizardPreview(page, task, runtime, poll, evaluate, surf
     const plan = planColumns(table.columns, q.columns, task.commands);
     if (!plan) {
       if (initial.preview && !q.close_preview && !shouldReturn()) {
+        await step('disown');
         const state = await get('finish', {wizard: true, preview: true}, true);
         return outcome('NOT_APPLIED', state, 'WIZARD_PREVIEW_INVALID');
       }
@@ -364,7 +403,7 @@ export async function runWizardPreview(page, task, runtime, poll, evaluate, surf
       columns: [...table.columns.filter(c => c.visible), ...table.columns.filter(c => !c.visible)].slice(0, q.max_columns),
       rows: [], capabilities: task.capabilities,
     };
-    while (data.columns.length && !fits(data)) data.columns.pop();
+    while (data.columns.length && !fits(data, {assumeFullRows: true})) data.columns.pop();
     data.columns_truncated = data.columns.length < data.columns_total;
     const indices = data.columns.filter(c => c.visible).map(c => c.index);
     for (let row = 0; indices.length && row < Math.min(q.max_rows, table.row_count); row++) {
@@ -384,12 +423,13 @@ export async function runWizardPreview(page, task, runtime, poll, evaluate, surf
     }
     Object.assign(data, await get('finish', {wizard: data.wizard_open, preview: data.preview_open}, true));
     const result = outcome('SUCCEEDED', data);
-    checked(await step('record', result));
+    checked(await step('record', {result, owned: opened}));
     return result;
   } catch (error) {
     const code = /^WIZARD_(?:PREVIEW_[A-Z_]+|DEACTIVATION_REQUIRED)$/.test(error.message) ? error.message : task.uncertain;
     let state = {};
     try {
+      await step('disown');
       if (toast) await get('error-toast', null, true);
       if (previewRequested) await closePreview();
       if ((initial?.wizard || opened) && shouldReturn()) state = await closeWizard();

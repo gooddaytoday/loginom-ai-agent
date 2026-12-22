@@ -22,7 +22,7 @@ test('registers wizard preview with the guarded Studio action runtime', () => {
 
 function makePreview({
   startInWizard = false, active = false, noPreview = false, disabledPreview = false,
-  scriptError = false, closeConfirm = false, lotsOfText = false, sourceRows = 120,
+  scriptError = false, closeConfirm = false, beforeCloseConfirm, rowText = () => '', sourceRows = 120,
   wizardMasks = false, loadingMask, closeLoadingMask, deactivationMask,
   physicalOnly = false, missNext = false, coverNext = false, modalRace = false, strictMenu = false,
   buffered = false, missingRow, storeCounts = {}, wrappedCell = false, unknownHeaders = false, virtualRow,
@@ -55,10 +55,11 @@ function makePreview({
   const button = (parent, tid, handler, text) =>
     wireButton(addElement(parent, 'button', {tid, text, ext: {}}), handler);
   const records = Array.from({length: sourceRows}, (_, i) => ({
-    data: [i + 1, 123.456789, '2025-01-02T09:15:37', i ? '' : null, lotsOfText ? 'я"'.repeat(3700) : ''],
+    data: [i + 1, 123.456789, '2025-01-02T09:15:37', i ? '' : null, rowText(i)],
   })).slice(0, 100);
   let columns;
   let wizard, preview;
+  let fields;
   const cmp = el => components.get(el.id);
   const closeWizard = () => {
     events.push('close-wizard');
@@ -79,6 +80,7 @@ function makePreview({
     }
     preview.style.display = 'block';
     Object.assign(cmp(preview), {hidden: false, Controller: {FLoaded: true}});
+    for (const panel of preview.querySelectorAll(`[data-tid="${formTid};PreviewPanel;cntErrorInfo"]`)) panel.remove();
     if (scriptError) {
       events.push('error');
       const toast = addElement(document.body, 'div', {className: 'x-window bg-notify-msg-color-error',
@@ -142,7 +144,7 @@ function makePreview({
             }
             if (record !== row) return null;
             const display = [String(record.data[0]), '123,46', '02.01.2025, 09:15', '\u00a0',
-              lotsOfText ? record.data[4] : '\u00a0'];
+              record.data[4] || '\u00a0'];
             column.inner.textContent = display[Number(column.dataIndex)];
             return wrappedCell ? {dom: column.cell} : column.cell;
           },
@@ -168,6 +170,7 @@ function makePreview({
     controller.FController = {FView: {el: {dom: wizard}}, FModelNode: node.data};
     button(wizard, base + ';btnClose', () => {
       if (!closeConfirm) return closeWizard();
+      beforeCloseConfirm?.(fields);
       const confirmation = fixture.showCloseConfirm(wizard);
       if (closeLoadingMask) addElement(wizard, 'div', {className: closeLoadingMask});
       const dismiss = () => {
@@ -201,6 +204,13 @@ function makePreview({
       else first.attrs['data-tid'] = '';
       next.remove();
       const code = addElement(wizard, 'div', {tid: base + ';JavaScriptCodeWizard'});
+      const editor = addElement(code, 'div', {className: 'CodeMirror'});
+      editor.value = 'original script';
+      editor.CodeMirror = {getValue: () => editor.value};
+      const input = Object.assign(addElement(code, 'input'), {type: 'text', value: 'original text'});
+      const checkbox = Object.assign(addElement(code, 'input'), {type: 'checkbox', value: 'on', checked: false});
+      const radio = Object.assign(addElement(code, 'input'), {type: 'radio', value: 'on', checked: false});
+      fields = {code, editor, input, checkbox, radio};
       button(code, base + ';JavaScriptCodeWizard;btnPreview', showPreview).disabled = disabledPreview;
     });
     if (coverNext) {
@@ -267,7 +277,7 @@ function makePreview({
     return runtime.runStudioOp(findStudioOp(toolName), input);
   };
   return {run, events, document, prefix: formTid, preview: () => preview, columns: () => columns, node,
-    closeWizard, showWizard};
+    closeWizard, showWizard, fields: () => fields, setScriptError: value => { scriptError = value; }};
 }
 
 test('reads displayed cells across the entire capped preview and returns to the graph', async () => {
@@ -401,6 +411,98 @@ test('returns from the same tool-opened wizard on a later explicit request', asy
   assert.equal(result.output.wizard_open, false);
   assert.equal(studio.document.querySelectorAll('[data-tid="MF;TF-1;WizrdMCF"]').length, 0);
   assert.equal(studio.events.at(-1), 'close-wizard');
+});
+
+test('keeps ownership through a successful column call in the same unchanged wizard', async () => {
+  const studio = makePreview({closeConfirm: true});
+  const opened = await studio.run({return_to_scenario: false, max_rows: 0});
+  assert.equal(opened.status, 'SUCCEEDED');
+  const configured = await studio.run({
+    action: 'columns', columns: {hide: ['Spare']}, return_to_scenario: false, max_rows: 0,
+  });
+  assert.equal(configured.status, 'SUCCEEDED');
+  assert.equal(configured.output.wizard_open, true);
+  assert.equal(configured.output.wizard_opened_by_tool, false);
+  assert.ok(studio.events.includes('hide'));
+
+  const result = await studio.run({return_to_scenario: true, max_rows: 0});
+  assert.equal(result.status, 'SUCCEEDED');
+  assert.equal(result.output.wizard_opened_by_tool, false);
+  assert.equal(result.output.returned_to_scenario, true);
+  assert.equal(result.output.wizard_open, false);
+  assert.equal(studio.document.querySelectorAll('[data-tid="MF;TF-1;WizrdMCF"]').length, 0);
+});
+
+test('declines discarding edits to a wizard left open by the tool', async t => {
+  for (const [field, property, value] of [
+    ['editor', 'value', 'edited script'],
+    ['input', 'value', 'edited text'],
+    ['checkbox', 'checked', true],
+    ['radio', 'checked', true],
+  ]) {
+    await t.test(field, async () => {
+      const studio = makePreview({closeConfirm: true});
+      assert.equal((await studio.run({return_to_scenario: false, max_rows: 0})).status, 'SUCCEEDED');
+      const control = studio.fields()[field];
+      control[property] = value;
+
+      const result = await studio.run({return_to_scenario: true, max_rows: 0});
+      assert.equal(result.error?.code, 'WIZARD_PREVIEW_UNSAVED_CHANGES');
+      assert.equal(result.output.wizard_open, true);
+      assert.equal(studio.events.at(-1), 'keep-draft');
+      assert.equal(control.isConnected, true);
+      assert.equal(control[property], value);
+    });
+  }
+});
+
+test('rechecks edits made after entry before choosing a close confirmation', async () => {
+  const studio = makePreview({closeConfirm: true, beforeCloseConfirm: ({editor}) => {
+    editor.value = 'late edit';
+  }});
+  assert.equal((await studio.run({return_to_scenario: false, max_rows: 0})).status, 'SUCCEEDED');
+
+  const result = await studio.run({return_to_scenario: true, max_rows: 0});
+  assert.equal(result.error?.code, 'WIZARD_PREVIEW_UNSAVED_CHANGES');
+  assert.equal(result.output.wizard_open, true);
+  assert.equal(studio.events.at(-1), 'keep-draft');
+  assert.equal(studio.fields().editor.CodeMirror.getValue(), 'late edit');
+});
+
+test('revokes ownership when the wizard page changes, even if it is restored later', async () => {
+  const studio = makePreview({closeConfirm: true});
+  assert.equal((await studio.run({return_to_scenario: false, max_rows: 0})).status, 'SUCCEEDED');
+  const {code} = studio.fields();
+  const originalPage = code.getAttribute('data-tid');
+  code.setAttribute('data-tid', originalPage.replace(/;[^;]+$/, ';OtherWizard'));
+  assert.equal((await studio.run({return_to_scenario: false, max_rows: 0})).status, 'SUCCEEDED');
+  code.setAttribute('data-tid', originalPage);
+
+  const result = await studio.run({return_to_scenario: true, max_rows: 0});
+  assert.equal(result.error?.code, 'WIZARD_PREVIEW_UNSAVED_CHANGES');
+  assert.equal(result.output.wizard_open, true);
+  assert.equal(studio.events.at(-1), 'keep-draft');
+});
+
+test('revokes wizard ownership after a preview error leaves the wizard open', async t => {
+  for (const previouslyOpened of [false, true]) {
+    await t.test(previouslyOpened ? 'error on a later call' : 'error on the opening call', async () => {
+      const studio = makePreview({closeConfirm: true});
+      if (previouslyOpened) {
+        assert.equal((await studio.run({return_to_scenario: false, max_rows: 0})).status, 'SUCCEEDED');
+      }
+      studio.setScriptError(true);
+      const failed = await studio.run({return_to_scenario: false, max_rows: 0});
+      assert.equal(failed.error?.code, 'WIZARD_PREVIEW_ERROR');
+      assert.equal(studio.fields().editor.isConnected, true);
+      studio.setScriptError(false);
+
+      const result = await studio.run({return_to_scenario: true, max_rows: 0});
+      assert.equal(result.error?.code, 'WIZARD_PREVIEW_UNSAVED_CHANGES');
+      assert.equal(result.output.wizard_open, true);
+      assert.equal(studio.events.at(-1), 'keep-draft');
+    });
+  }
 });
 
 test('keeps the tool-opened wizard when a later call omits return_to_scenario', async () => {
@@ -654,7 +756,7 @@ test('requires a pinned column to be visible before unpinning it', async () => {
 });
 
 test('truncates the UTF-8 wire receipt in a browserCode VM without Buffer', async () => {
-  const studio = makePreview({lotsOfText: true});
+  const studio = makePreview({rowText: () => 'я"'.repeat(3700)});
   const result = await studio.run({max_rows: 100});
   assert.equal(result.status, 'SUCCEEDED');
   assert.ok(previewWireSize(result) + Buffer.byteLength(JSON.stringify(result)) <= USER_PREVIEW_WIRE_BUDGET - 1000);
@@ -669,6 +771,27 @@ test('truncates the UTF-8 wire receipt in a browserCode VM without Buffer', asyn
   assert.deepEqual(limited.output.rows, [['1', '123,46']]);
 });
 
+
+test('drops the final row when a complete receipt would exceed the wire budget by one byte', async () => {
+  const budget = USER_PREVIEW_WIRE_BUDGET - 1000;
+  const wireBytes = result => previewWireSize(result) + Buffer.byteLength(JSON.stringify(result));
+  const complete = await makePreview({sourceRows: 20}).run();
+  assert.equal(complete.status, 'SUCCEEDED');
+  assert.equal(complete.output.rows.length, 20);
+  assert.equal(complete.output.rows_truncated, false);
+  const lastCell = 'a'.repeat((budget + 1 - wireBytes(complete)) / 2);
+  complete.output.rows[19][4] = lastCell;
+  assert.equal(wireBytes(complete), 45_001);
+  complete.output.rows_truncated = true;
+  assert.equal(wireBytes(complete), 44_999);
+
+  const result = await makePreview({sourceRows: 20, rowText: i => i === 19 ? lastCell : ''}).run();
+  assert.equal(result.status, 'SUCCEEDED', result.error?.code);
+  assert.equal(result.output.row_count, 20);
+  assert.equal(result.output.rows_truncated, true);
+  assert.deepEqual(result.output.rows, complete.output.rows.slice(0, 19));
+  assert.ok(wireBytes(result) <= budget);
+});
 
 test('uses physical mouse clicks from Setup through deactivation to closing both windows', async () => {
   const studio = makePreview({active: true, physicalOnly: true, closeConfirm: true});
