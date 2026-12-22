@@ -69,7 +69,7 @@ export const schedulerJobsOp = {
       document_id: STUDIO_ID_SCHEMA,
       workflow_id: STUDIO_ID_SCHEMA,
       command: {enum: commands},
-      entry_source: {enum: entrySources},
+      entry_source: {enum: entrySources, description: 'Only for create or cancel_add; omit on open, list, and other commands.'},
       jobs: {type: 'array', minItems: 1, maxItems: 8, items: address},
       package_path: string,
       caption: string,

@@ -79,6 +79,23 @@ async function run(fixture, command = 'list', params = {}) {
   return receipt;
 }
 
+test('entry_source is documented for job creation and rejected on open and list', async () => {
+  const op = findStudioOp('dock_scheduler_jobs');
+  const fixture = scheduler([]);
+  let browserCalls = 0;
+  const runtime = createActionRuntime({...fixture.workspaceContext,
+    pinned: {actions: new Map(), selectors: new Map()}, execute: () => { browserCalls++; }});
+  for (const command of ['open', 'list']) {
+    const result = await runtime.runStudioOp(op, {operation_id: 'jobs-' + command, document_id: 'doc-1',
+      workflow_id: 'wf-1', command, entry_source: 'scheduler'}).catch(error => runtime.requestFailure(error));
+    assert.equal(result.error?.code, 'REQUEST_REJECTED');
+    assert.equal(result.effect_possible, false);
+  }
+  assert.equal(browserCalls, 0);
+  assert.match(op.tool.inputSchema.properties.entry_source.description ?? '',
+    /only for create or cancel_add; omit on open, list/i);
+});
+
 test('reads distinct task addresses in a collapsed, loaded tree', async () => {
   const {output, status} = await run(scheduler([job(ownGuid), job(otherGuid, 'other')]));
   assert.equal(status, 'SUCCEEDED');
