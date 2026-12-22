@@ -83,6 +83,8 @@ export type SessionRevertEvent =
   | { readonly type: "revert.staged"; readonly messageID: string }
   | { readonly type: "revert.cleared" }
   | { readonly type: "revert.committed" }
+  /** The person went to another conversation. */
+  | { readonly type: "left" }
   | { readonly type: "disposed" }
 
 export type SessionRevertEffect =
@@ -210,6 +212,10 @@ export function transitionSessionRevert(state: SessionRevertState, event: Sessio
       { type: "toast.fail" },
     ])
   }
+
+  // The toast is about the conversation it was raised in.
+  if (event.type === "left")
+    return state.status === "restored" ? changed(state, [{ type: "toast.dismiss" }]) : unchanged(state)
 
   if (event.type === "disposed") {
     if (state.status === "idle") return unchanged(state)

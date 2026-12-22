@@ -344,7 +344,7 @@ const source = {
   "ui.message.forkMessage": "Fork from here",
   "ui.message.forkMessage.description": "New conversation with the history up to this point",
   "ui.message.revertMessage": "Revert to here",
-  "ui.message.undoMessage": "Undo",
+  "ui.message.undoMessage": "Edit question",
   "ui.message.moreActions": "More actions",
   "ui.message.moveToQueue": "Move to queue",
   "ui.message.pending": "Pending",

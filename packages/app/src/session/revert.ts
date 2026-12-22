@@ -1,6 +1,6 @@
 import type { SessionMessageUser } from "@opencode/client/promise"
 import { toaster } from "@opencode/ui/toast"
-import { createMemo, createSignal, onCleanup, untrack } from "solid-js"
+import { createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js"
 import { useComposerState } from "@/composer/persistence"
 import { useData } from "@/runtime/server/current"
 import { useServerSDK } from "@/runtime/server/client"
@@ -52,6 +52,15 @@ export function createSessionRevert(input: {
       revertMessageID: input.session.data.revertMessageID(),
     })
   })
+
+  createEffect(
+    on(
+      () => input.session.identity.params.id,
+      (_, previous) => {
+        if (previous) dispatch(previous, { type: "left" })
+      },
+    ),
+  )
 
   onCleanup(
     data.on("session.revert.staged", (event) =>
@@ -156,6 +165,9 @@ export function createSessionRevert(input: {
 
     // Rewinding also puts the files back, so offer the way out right where it happened.
     if (effect.type === "toast.showRewound") {
+      // A rewind that lands after the person left says nothing over another conversation.
+      if (input.session.identity.params.id !== sessionID) return
+
       rewound = {
         sessionID,
         id: showToast({

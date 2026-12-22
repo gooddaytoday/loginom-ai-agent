@@ -222,7 +222,7 @@ export const dict = {
   "ui.message.forkMessage": "Ответвить",
   "ui.message.forkMessage.description": "Новый разговор с историей до этого места",
   "ui.message.revertMessage": "Сбросить до этого момента",
-  "ui.message.undoMessage": "Отменить",
+  "ui.message.undoMessage": "Изменить вопрос",
   "ui.message.moreActions": "Другие действия",
   "ui.message.moveToQueue": "Переместить в очередь",
   "ui.message.pending": "Ожидает",

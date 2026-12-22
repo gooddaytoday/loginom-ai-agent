@@ -363,3 +363,10 @@ describe("selectCursorAfterRevert", () => {
     expect(selectCursorAfterRevert({ messages, inboxIDs: new Set(["msg_3"]) }, undefined)).toBe("msg_2")
   })
 })
+
+test("leaving the conversation takes its rewind toast along and keeps what was rewound", () => {
+  const step = last([rewindTo("msg_2"), rewound(1, "draft"), { type: "left" }])
+
+  expect(step.effects).toEqual([{ type: "toast.dismiss" }])
+  expect(step.state.status).toBe("restored")
+})
