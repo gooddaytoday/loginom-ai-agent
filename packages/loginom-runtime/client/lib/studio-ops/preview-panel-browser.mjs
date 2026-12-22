@@ -72,7 +72,8 @@ export async function panelSurface(rt, {command, operationId, p, arg}) {
       : focus.closest(cellSelector) || focus.closest('.x-grid-view,.x-grid-item') ? 'cell'
         : focus.closest('.x-toolbar,.x-tab-bar,.x-panel-header,.x-window-header') ? 'toolbar' : 'window';
   const statusLabels = previewOpen ? matching(formEl, /;PreviewForm;pnl(?:-\d+)?;(?:cnt;)?label$/) : [];
-  const message = statusLabels.map(text).find(value => /Выберите активный узел|Узел не активирован/i.test(value)) ?? '';
+  const message = statusLabels.map(text).find(value =>
+    /Выберите активный узел|У этого узла нет выходных портов|Узел не активирован/i.test(value)) ?? '';
   const tabEls = previewOpen ? matching(formEl, /;PreviewForm;p\.h;t\.br;tb(?:-\d+)?$/) : [];
   const tabs = tabEls.map((el, index) => {
     const tab = native(el);
@@ -150,7 +151,7 @@ export async function panelSurface(rt, {command, operationId, p, arg}) {
       visible_tree_rows: count(treeStore?.getCount?.() ?? (tree ? all('.x-grid-row', tree).length : null)),
     };
     const inactive = /Узел не активирован/i.test(message);
-    const noSelection = /Выберите активный узел/i.test(message) && !tabs.length;
+    const noSelection = /Выберите активный узел|У этого узла нет выходных портов/i.test(message) && !tabs.length;
     const view = record ? 'form' : grid ? 'grid' : variables ? 'variables' : tree ? 'tree' : null;
     const expectedKind = view === 'grid' || view === 'form' ? 'table' : view;
     if (previewOpen && !noSelection && (!activeNode || !activePort || tabs.filter(tab => tab.active).length !== 1)) return null;
@@ -201,8 +202,10 @@ export async function panelSurface(rt, {command, operationId, p, arg}) {
   if (command === 'check_open_target') {
     for (const node of selectedNodes) checkExport(node);
     const ids = p.node_ids ?? (p.node_id ? [p.node_id] : null);
-    if (ids?.length) {
-      for (const node of nodes) if (ids.includes(node.FGuid)) checkExport(node);
+    for (const id of ids ?? []) {
+      const node = nodes.find(node => node.FGuid === id);
+      need(node, 'PREVIEW_PANEL_NODE_MISSING');
+      checkExport(node);
     }
     const usesLastPreview = ids ? ids.length === 0 : selectedNodes.length === 0 || p.keep_selection === false;
     if (usesLastPreview || p.keep_focus) checkExport(lastPreviewNode);

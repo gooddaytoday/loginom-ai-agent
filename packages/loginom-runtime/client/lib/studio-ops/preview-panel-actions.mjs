@@ -105,6 +105,9 @@ export async function runPreviewPanel(page, task, runtime, poll, evaluate, surfa
     }
     if (p.trigger === 'f3') {
       const hasTarget = p.node_ids !== undefined || p.node_id || p.keep_selection === false;
+      if (hasTarget && !p.keep_focus && (before.placement === 'window' || before.placement === 'maximized')) {
+        await place(before, 'close');
+      }
       const target = hasTarget ? await select(true) : null;
       const guid = target?.guid;
       const expectedNodes = !guid && !p.keep_focus ? targetIds : [];
@@ -224,8 +227,8 @@ export async function runPreviewPanel(page, task, runtime, poll, evaluate, surfa
     const uncertain = changed || !cleanup || task.verifyOnly;
     const message = String(error.message);
     const code = uncertain ? 'PREVIEW_PANEL_UNCONFIRMED'
-      : /^(?:PREVIEW_PANEL_[A-Z_]+|SCENARIO_EXPORT_PREVIEW_FORBIDDEN)$/.test(message) ? message
-        : 'PREVIEW_PANEL_UNAVAILABLE';
+      : message.match(/\b(?:PREVIEW_PANEL_[A-Z_]+|SCENARIO_EXPORT_PREVIEW_FORBIDDEN)\b/)?.[0]
+        ?? 'PREVIEW_PANEL_UNAVAILABLE';
     return receipt({status: uncertain ? 'AMBIGUOUS' : 'NOT_APPLIED', code, effectPossible: uncertain,
       cleanupComplete: !uncertain});
   }

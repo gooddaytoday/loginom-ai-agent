@@ -38,7 +38,13 @@ function fixture(options) {
   const clock = class extends Date { static now() { return Date.now() + elapsed; } };
   f.globals.Date = clock;
   f.page.waitForTimeout = async ms => { elapsed += ms; };
-  f.page.evaluate = async expression => structuredClone(await runInNewContext(expression, f.globals));
+  f.page.evaluate = async expression => {
+    try {
+      return structuredClone(await runInNewContext(expression, f.globals));
+    } catch (error) {
+      throw Error(`page.evaluate: Error: ${error.message}\n    at evaluate`);
+    }
+  };
   const runtime = createActionRuntime({pinned: {actions: new Map(), selectors: new Map()},
     studioWorkspace: f.workspaceContext.studioWorkspace,
     execute: code => runInNewContext(`(${code})(page)`, {page: f.page, Date: clock})});
@@ -162,6 +168,7 @@ function interactiveFixture(options) {
     else panel.classList.add('x-collapsed');
     winCmp.hidden = !floating;
     winCmp.maximized = placement === 'maximized';
+    backdrop.style.display = floating ? '' : 'none';
     components.get(titleTool.id).type = winCmp.maximized ? 'restore' : 'maximize';
     if (floating) window.classList.remove('x-hidden-offsets');
     else window.classList.add('x-hidden-offsets');
@@ -183,12 +190,14 @@ function interactiveFixture(options) {
     for (const [index, tab] of tabBar.entries()) box(tab, x + 25 + 100 * index, y + (floating ? 35 : 5), 90, 20);
   }
 
-  function show(port) {
+  function show(port, emptyNode = false) {
     previewPort = port;
     previewForm.FCurrentPreviewNode = port?.parent;
     previewForm.FCurrentPreviewPort = port;
     const inactivePort = port && port.rows === null;
     f.label.style.display = port ? 'none' : '';
+    f.label.textContent = emptyNode ? 'У этого узла нет выходных портов'
+      : 'Выберите активный узел, чтобы увидеть его данные';
     inactive.style.display = inactivePort ? '' : 'none';
     dataset.style.display = port && !inactivePort ? '' : 'none';
     grid.style.display = dataset.style.display;
@@ -214,18 +223,14 @@ function interactiveFixture(options) {
   restore.click = () => mount('window');
   down.click = () => mount('docked_bottom');
   windowClose.click = () => {
-    backdrop.style.display = 'none';
+    actions.push('close');
     mount('closed');
   };
   split.click = () => panelCmp.collapsed ? show(previewPort) : mount('closed');
   toggle.click = () => { const cmp = components.get(inspector.id); cmp.hidden = !cmp.hidden; };
-  const backdrop = box(add(document.body, null, {className: 'x-mask x-border-box'}), 20, 350, 770, 100);
-  backdrop.style.display = 'none';
+  const backdrop = box(add(document.body, null, {className: 'x-mask x-border-box'}), 20, 100, 430, 350);
   f.WindowManager.mask = {dom: backdrop};
-  backdrop.click = () => {
-    backdrop.style.display = 'none';
-    mount('closed');
-  };
+  backdrop.click = () => mount('closed');
   const dismiss = () => {
     menu?.remove();
     menu = null;
@@ -263,7 +268,8 @@ function interactiveFixture(options) {
       if (!panelCmp.collapsed) {
         const node = entries.find(entry => entry.node.FCell === cell);
         const selectedPort = selection.length === 1 ? port ?? node?.output[0] : null;
-        updatePreview(() => show(selectedPort), options?.canvasPreviewDelayPolls);
+        const emptyNode = selection.length === 1 && node?.output.length === 0;
+        updatePreview(() => show(selectedPort, emptyNode), options?.canvasPreviewDelayPolls);
       }
     },
     async dblclick(x, y) { show(findPort(graph.getCellAt(x, y - canvas.rect.y))); },
@@ -286,7 +292,7 @@ function interactiveFixture(options) {
     },
   };
   mount('closed');
-  return {...f, entries, actions, input, backdrop, set dockOnOpen(value) { dockOnOpen = value; }};
+  return {...f, entries, actions, input, set dockOnOpen(value) { dockOnOpen = value; }};
 }
 
 async function success(f, action, params) {
@@ -432,7 +438,6 @@ test('restores a maximized window with the same tool and verifies closure after 
   await success(f, 'open', {node_id: 'node-a'});
   assert.equal((await success(f, 'set_placement', {placement: 'maximize'})).placement, 'maximized');
   assert.equal((await success(f, 'set_placement', {placement: 'restore'})).placement, 'window');
-  f.backdrop.style.display = '';
   const closed = await success(f, 'set_placement', {placement: 'backdrop_click'});
   assert.equal(closed.state, 'closed');
   assert.deepEqual(closed.selected_canvas_nodes, ['node-a']);
@@ -457,7 +462,6 @@ for (const {name, nodeIds, activeNode, state} of [
   {name: 'single node', nodeIds: ['node-b'], activeNode: 'node-b', state: 'inactive'},
   {name: 'cleared selection', nodeIds: [], activeNode: null, state: 'no_selection'},
   {name: 'multiple nodes', nodeIds: ['node-a', 'node-b'], activeNode: null, state: 'no_selection'},
-  {name: 'submodel without outputs', nodeIds: ['node-empty'], activeNode: null, state: 'no_selection'},
 ]) {
   test('select_canvas waits for the docked preview after selecting ' + name, async () => {
     // One interval confirms canvas selection, then two polls can still see the old preview.
@@ -474,6 +478,25 @@ for (const {name, nodeIds, activeNode, state} of [
   });
 }
 
+test('select_canvas reads a submodel without outputs and can return to a working port', async () => {
+  const f = interactiveFixture({canvasPreviewDelayPolls: 3});
+  await success(f, 'open', {node_id: 'node-a'});
+
+  const empty = await success(f, 'select_canvas', {node_ids: ['node-empty']});
+  assert.equal(empty.placement, 'docked_bottom');
+  assert.deepEqual(empty.selected_canvas_nodes, ['node-empty']);
+  assert.equal(empty.state, 'no_selection');
+  assert.equal(empty.status_message, 'У этого узла нет выходных портов');
+  assert.equal(empty.active_node_id, null);
+  assert.equal(empty.active_port_guid, null);
+  assert.deepEqual(empty.tabs, []);
+
+  const restored = await success(f, 'select_canvas', {node_id: 'node-a', port_kind: 'table', port_index: 1});
+  assert.equal(restored.placement, 'docked_bottom');
+  assert.equal(restored.active_node_id, 'node-a');
+  assert.equal(restored.active_port_guid, 'node-a-1');
+});
+
 for (const target of [{node_id: 'node-b'}, {node_ids: ['node-b', 'node-a']}]) {
   test('F3 waits for the selected preview node (' + Object.keys(target)[0] + ')', async () => {
     const f = interactiveFixture({f3DelayPolls: 2});
@@ -485,20 +508,27 @@ for (const target of [{node_id: 'node-b'}, {node_ids: ['node-b', 'node-a']}]) {
   });
 }
 
-test('F3 in a preview window waits for a single selected canvas node and its preview', async () => {
-  const f = interactiveFixture({f3DelayPolls: 2});
-  f.dockOnOpen = false;
-  const before = await success(f, 'open', {node_id: 'node-a'});
-  assert.equal(before.placement, 'window');
-  assert.equal(before.active_node_id, 'node-a');
+for (const placement of ['window', 'maximized']) {
+  test('F3 replaces the ' + placement + ' preview and confirms a single selected canvas node', async () => {
+    const f = interactiveFixture({f3DelayPolls: 2});
+    f.dockOnOpen = false;
+    const before = await success(f, 'open', {node_id: 'node-a'});
+    assert.equal(before.placement, 'window');
+    assert.equal(before.active_node_id, 'node-a');
+    if (placement === 'maximized') {
+      assert.equal((await success(f, 'set_placement', {placement: 'maximize'})).placement, placement);
+    }
 
-  const after = await success(f, 'open', {trigger: 'f3', node_ids: ['node-a', 'node-b']});
-  assert.equal(after.active_node_id, 'node-b');
-  assert.deepEqual(after.selected_canvas_nodes, ['node-b']);
-});
+    const after = await success(f, 'open', {trigger: 'f3', node_ids: ['node-a', 'node-b']});
+    assert.deepEqual(f.actions.slice(-2), ['close', 'F3']);
+    assert.equal(after.active_node_id, 'node-b');
+    assert.deepEqual(after.selected_canvas_nodes, ['node-b']);
+  });
+}
 
 test('F3 with keep_focus preserves placement and active port', async () => {
   const f = interactiveFixture();
+  f.dockOnOpen = false;
   const before = await success(f, 'open', {node_id: 'node-a', port_index: 1});
   f.input.focus();
   const after = await success(f, 'open', {trigger: 'f3', keep_focus: true});
@@ -506,6 +536,28 @@ test('F3 with keep_focus preserves placement and active port', async () => {
   assert.equal(after.active_port_guid, before.active_port_guid);
   assert.equal(after.focused_inside, true);
 });
+
+for (const [target, code] of [
+  ['node-b', 'SCENARIO_EXPORT_PREVIEW_FORBIDDEN'],
+  ['node-missing', 'PREVIEW_PANEL_NODE_MISSING'],
+]) {
+  test('F3 preserves an open window when a target is rejected with ' + code, async () => {
+    const f = interactiveFixture();
+    f.dockOnOpen = false;
+    f.entries[1].node.FIconCls = 'bg-vendor-icon-exportexcelfile';
+    const before = await success(f, 'open', {node_id: 'node-a'});
+
+    const result = await f.run('open', {trigger: 'f3', node_ids: ['node-a', target]});
+    assert.equal(result.status, 'NOT_APPLIED');
+    assert.equal(result.error.code, code);
+    assert.equal(result.effect_possible, false);
+    assert.deepEqual(f.actions, ['menu:node-a-0']);
+    const after = await success(f, 'inspect');
+    assert.equal(after.placement, 'window');
+    assert.equal(after.active_port_guid, before.active_port_guid);
+    assert.deepEqual(after.selected_canvas_nodes, before.selected_canvas_nodes);
+  });
+}
 
 test('blocks explicit export targets before opening a port menu or pressing F3', async () => {
   const f = interactiveFixture();
