@@ -83,6 +83,7 @@ Suggest the next step in the reply. Simple delivery requires no profile, scan, o
 | Scenario ports | [Port labels, output counts, and execution order](references/studio/scenario-ports-order.md) |
 | Derived components | [Create, place, update or reset](references/studio/derived-components.md) |
 | Access modifiers | [Modules, derived definitions, package links, search and properties](references/studio/access-modifiers.md) |
+| Collaboration session | [Autosave, workspace and role inspection, shared libraries and Save All](references/studio/collaboration-session.md) |
 | Visualizers | [Open or configure a Table, Statistics, Data Quality, Chart or Cube](references/studio/visualizers.md) |
 | Chart | [Configure chart data, X, orientation and series](references/studio/visualizer-chart.md) |
 | Chart files, cards and reports | [Export charts and manage cards and reports](references/studio/visualizer-chart-manage.md) |
