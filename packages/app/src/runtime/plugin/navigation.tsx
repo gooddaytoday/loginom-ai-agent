@@ -11,7 +11,7 @@ import { ServerConnection } from "@/runtime/server/registry"
 import { useGlobal, type ServerCtx } from "@/runtime/server/runtime"
 import { useServer } from "@/runtime/server/current"
 import { sessionLabel } from "@/session/title"
-import { sessionStatus } from "@/shell/layout/project-avatar-state"
+import { sessionStatus, type SessionSidebarStatus } from "@/shell/layout/project-avatar-state"
 import { setSidebarConversationActivity } from "@/shell/sidebar-peek"
 import { useLayout } from "@/shell/state/layout"
 import { createProjectSessionActions } from "@/shell/tabs/project-sessions"
@@ -73,6 +73,15 @@ export function hiddenWorkspace(ctx: ServerCtx | undefined, directory: string | 
     ctx.data.project.list({ includeHidden: true }).find((item) => pathKey(item.canonical) === key)
 
   return project ? project.experimental?.hidden === true : undefined
+}
+
+/** A turn that ended well while the person was elsewhere; opening the conversation reads it. */
+export function finishedUnseen(
+  ctx: ServerCtx,
+  session: SessionInfo,
+  input: { status: SessionSidebarStatus; active: boolean },
+) {
+  return !input.active && input.status === "unread" && (ctx.data.session.get(session.id) ?? session).outcome !== "failed"
 }
 
 /** A conversation listed by itself: its folder is the app's own, or it is the home folder. */
@@ -318,6 +327,13 @@ export function PluginNavigation(props: {
       void current.data.project.sync({ includeHidden: true }).catch(() => undefined)
   })
 
+  const statusOf = (current: ServerCtx, session: SessionInfo) =>
+    sessionStatus(current, session.id, {
+      root: true,
+      autoApprove: settings.permissions.autoApproves(projectSettingsKey(current.sdk.scope, session.projectID)),
+      snapshot: session,
+    })
+
   const sessions = createMemo(() => {
     const current = ctx()
 
@@ -381,15 +397,12 @@ export function PluginNavigation(props: {
                     )
                   },
                   get activity() {
-                    const status = sessionStatus(current, session.id, {
-                      root: true,
-                      autoApprove: settings.permissions.autoApproves(
-                        projectSettingsKey(current.sdk.scope, session.projectID),
-                      ),
-                      snapshot: session,
-                    })
+                    const status = statusOf(current, session)
 
                     return status === "running" || status === "input" ? status : "idle"
+                  },
+                  get done() {
+                    return finishedUnseen(current, session, { status: statusOf(current, session), active: this.active })
                   },
                 }))
               },

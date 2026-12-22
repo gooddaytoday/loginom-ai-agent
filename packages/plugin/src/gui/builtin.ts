@@ -550,6 +550,8 @@ export type NavigationSession = {
   active: boolean
   /** The current progress or input state. */
   activity: NavigationActivity
+  /** Finished while the person was elsewhere and not opened since. */
+  done?: boolean
 }
 
 type RegisterWorkspace = (input: { directory: string; hidden: boolean }) => Promise<void>

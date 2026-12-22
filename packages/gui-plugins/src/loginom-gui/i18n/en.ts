@@ -526,6 +526,7 @@ export default {
   projectAddSourceFailed: "Could not add the file. Check whether a file with that name already exists.",
   conversationWaiting: "Waiting for a reply",
   conversationRunning: "Agent is working",
+  conversationDone: "Done",
   packages: "Packages",
   schema: "Package diagram",
   conversationSchema: "Conversation diagram",

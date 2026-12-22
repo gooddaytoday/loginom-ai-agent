@@ -536,6 +536,7 @@ export default {
   projectAddSourceFailed: "Не удалось добавить файл. Проверьте, нет ли файла с таким именем.",
   conversationWaiting: "Ждёт ответа",
   conversationRunning: "Агент работает",
+  conversationDone: "Готово",
   packages: "Пакеты",
   schema: "Схема пакета",
   conversationSchema: "Схема разговора",

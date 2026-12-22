@@ -27,6 +27,7 @@ export type SidebarConversation = {
   created: number
   active: boolean
   activity: SidebarActivity
+  done?: boolean
 }
 
 export type SidebarProject = {
@@ -249,6 +250,9 @@ export function ConversationSidebar(props: {
               <span class="block truncate text-xs text-v2-text-text-muted" aria-hidden="true">
                 {props.text(item().activity === "input" ? "conversationWaiting" : "conversationRunning")}
               </span>
+            </Show>
+            <Show when={item().activity === "idle" && item().done}>
+              <span class="block truncate text-xs text-v2-text-text-muted">{props.text("conversationDone")}</span>
             </Show>
           </span>
           {props.renderAttention?.(item)}

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
+import type { SessionInfo } from "@opencode/client/promise"
 import type { ServerCtx } from "@/runtime/server/runtime"
-import { hiddenConversation, hiddenWorkspace } from "./navigation"
+import { finishedUnseen, hiddenConversation, hiddenWorkspace } from "./navigation"
 
 const home = "/data/analyst"
 const registered = [
@@ -30,4 +31,21 @@ test("conversations of the home folder stay in the conversation list, outside pr
   expect(hiddenConversation(ctx, { projectID: "home", location: { directory: home } })).toBe(true)
   expect(hiddenConversation(ctx, { projectID: "not-synced", location: { directory: home } })).toBe(true)
   expect(hiddenConversation(ctx, { projectID: "sales", location: { directory: "/work/sales" } })).toBe(false)
+})
+
+test("a conversation that finished out of sight is marked until it is opened", () => {
+  const finished = (unread: boolean, outcome: "success" | "failed", active: boolean) =>
+    finishedUnseen(
+      {
+        data: { session: { get: () => ({ outcome }) } },
+        notification: { session: { unread: () => unread } },
+      } as unknown as ServerCtx,
+      { id: "ses", outcome } as SessionInfo,
+      { status: unread ? "unread" : "idle", active },
+    )
+
+  expect(finished(true, "success", false)).toBe(true)
+  expect(finished(true, "failed", false)).toBe(false)
+  expect(finished(true, "success", true)).toBe(false)
+  expect(finished(false, "success", false)).toBe(false)
 })
