@@ -77,7 +77,7 @@ for (const product of [true, false]) {
 
     if (product) {
       await openDraft(page, input)
-      await expect(page.getByRole("img", { name: "Loginom | AI Agent" })).toBeVisible()
+      await expect(page.getByRole("heading", { name: "What shall we do in Loginom?", exact: true })).toBeVisible()
     } else {
       const stockDraft = "draft_stock_suggestions"
       const directory = "C:/OpenCode/DraftSuggestions"

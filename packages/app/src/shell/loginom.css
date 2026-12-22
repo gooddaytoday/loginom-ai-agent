@@ -243,6 +243,11 @@
         & > .session-header-title {
           margin-inline-end: 0;
         }
+
+        /* A long ancestor trail gives way first: the project keeps a few readable letters. */
+        & .session-location-project-navigation {
+          min-inline-size: 96px;
+        }
       }
     }
 

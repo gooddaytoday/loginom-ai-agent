@@ -324,7 +324,7 @@ test.describe("location", () => {
     // The 130 px Files and steps button (#1674) shifts the collapse thresholds.
     const worktreeHiddenWidth = 780
     const projectHiddenWidth = 710
-    const titleTruncatedWidth = 575
+    const titleTruncatedWidth = 520
 
     // Keep the viewport fixed: a pane can narrow a session independently of the window.
     for (const state of [

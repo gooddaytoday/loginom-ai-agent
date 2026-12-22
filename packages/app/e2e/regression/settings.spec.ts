@@ -944,7 +944,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     await expect.poll(async () => {
       const [loginom, screen] = await Promise.all([chip.boundingBox(), settings.boundingBox()])
 
-      return !!loginom && !!screen && loginom.y < screen.y && loginom.x >= screen.x + screen.width / 2
+      return !!loginom && !!screen && loginom.y < screen.y && loginom.x + loginom.width >= screen.x + screen.width - 24
     }).toBe(true)
     await page.screenshot({ path: testInfo.outputPath(`loginom-settings-${viewport.width}.png`) })
     await chip.click()

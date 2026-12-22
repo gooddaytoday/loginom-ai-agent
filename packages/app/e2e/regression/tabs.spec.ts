@@ -2361,7 +2361,7 @@ test("vertical tabs resize, scroll, show shortcut hints, and navigate", async ({
     await expect(sidebar).toHaveCSS("width", width)
   }
 
-  await resize(-44, "196px")
+  await resize(-76, "196px")
   await resize(-40, "156px")
 
   for (const name of ["Home", "New session"]) {
@@ -3338,7 +3338,7 @@ for (const row of [
   { name: "top tabs", width: 1280, settings: { appearance: { tabLayout: "horizontal" } }, position: { x: 14, y: 15 } },
   {
     name: "a bottom titlebar",
-    width: 700,
+    width: 630,
     settings: { general: { mobileTitlebarPosition: "bottom" } },
     position: { x: 14, y: 14 },
   },
