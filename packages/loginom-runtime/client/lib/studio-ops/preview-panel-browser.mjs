@@ -228,7 +228,7 @@ export async function panelSurface(rt, {command, operationId, p, arg}) {
       return {covered: true, guid: port.FGuid};
     }
     need(point, 'PREVIEW_PANEL_CANVAS_TARGET_UNAVAILABLE');
-    return {...point, guid: port?.FGuid ?? null};
+    return {...point, guid: port?.FGuid ?? null, hasOutputs: !arg.port && Boolean(node && portTarget(node, false))};
   }
   if (command === 'keyboard') {
     if (arg.key === 'F3') {

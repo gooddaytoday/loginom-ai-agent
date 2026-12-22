@@ -11,6 +11,7 @@ export function previewPanelWireBytes(receipt) {
 
 export async function runPreviewPanel(page, task, runtime, poll, evaluate, surface, makeReceipt, wireBytes, budget) {
   const p = task.parameters;
+  const targetIds = p.node_ids ?? (p.node_id ? [p.node_id] : []);
   const receipt = patch => makeReceipt(task, {actionKey: 'preview.panel', ...patch});
   const read = (command, arg) => evaluate(page, task, runtime, surface, {command, arg, p, operationId: task.operationId});
   const until = task.deadline - 2000;
@@ -69,23 +70,21 @@ export async function runPreviewPanel(page, task, runtime, poll, evaluate, surfa
       const point = await port(preview);
       await change(point);
       await observe(s => s.selected_port === point.guid || s.output.active_port_guid === point.guid);
-      return point.guid;
+      return point;
     }
-    const ids = p.node_ids ?? (p.node_id ? [p.node_id] : []);
-    const targets = ids.length ? ids : [null];
+    const targets = targetIds.length ? targetIds : [null];
     // Resolve all requested nodes before the first selection click.
     for (const node of targets) await read('target', {node, preview});
-    for (const [index, node] of targets.entries()) {
+    const firstTarget = await read('target', {node: targets[0], preview});
+    await change(firstTarget);
+    for (const node of targets.slice(1)) {
       const point = await read('target', {node, preview});
-      if (index === 0) await change(point);
-      else {
-        await page.keyboard.down('Control');
-        try { await change(point); }
-        finally { await page.keyboard.up('Control'); }
-      }
+      await page.keyboard.down('Control');
+      try { await change(point); }
+      finally { await page.keyboard.up('Control'); }
     }
-    await observe(s => selectedIs(s.output.selected_canvas_nodes, ids));
-    return null;
+    await observe(s => selectedIs(s.output.selected_canvas_nodes, targetIds));
+    return firstTarget;
   };
   const key = async (name, focus) => {
     const target = await read('keyboard', {key: name, focus});
@@ -106,12 +105,19 @@ export async function runPreviewPanel(page, task, runtime, poll, evaluate, surfa
     }
     if (p.trigger === 'f3') {
       const hasTarget = p.node_ids !== undefined || p.node_id || p.keep_selection === false;
-      const guid = hasTarget ? await select(true) : null;
-      const expectedNodes = !guid && !p.keep_focus ? p.node_ids ?? (p.node_id ? [p.node_id] : []) : [];
+      const target = hasTarget ? await select(true) : null;
+      const guid = target?.guid;
+      const expectedNodes = !guid && !p.keep_focus ? targetIds : [];
       await key('F3', p.keep_focus ? 'inside' : 'canvas');
-      return observe(({output}) => output.visible && (!guid || output.active_port_guid === guid)
-        && (!expectedNodes.length || expectedNodes.includes(output.active_node_id))
-        && (!p.keep_focus || output.placement === before.placement && output.active_port_guid === before.active_port_guid));
+      return observe(({output}) => {
+        if (!output.visible || (guid && output.active_port_guid !== guid)) return false;
+        if (p.keep_focus) return output.placement === before.placement && output.active_port_guid === before.active_port_guid;
+        if (expectedNodes.length === 0) return true;
+        if (expectedNodes.length === 1) return output.active_node_id === expectedNodes[0];
+        return output.selected_canvas_nodes.length === 1
+          && expectedNodes.includes(output.active_node_id)
+          && output.active_node_id === output.selected_canvas_nodes[0];
+      });
     }
     const candidate = await read('target', {port: true, preview: true, probe: true});
     if (candidate.covered) {
@@ -193,12 +199,19 @@ export async function runPreviewPanel(page, task, runtime, poll, evaluate, surfa
       }
     }
     if (p.action === 'select_canvas') {
-      const guid = p.node_ids !== undefined || p.node_id ? await select(false) : null;
+      const target = p.node_ids !== undefined || p.node_id ? await select(false) : null;
+      const guid = target?.guid;
       if (p.toggle_inspector) await change(await read('inspector'));
-      output = await observe(s => (!p.toggle_inspector || s.output.inspector_visible !== before.inspector_visible)
-        && (!guid || s.selected_port === guid || s.output.active_port_guid === guid)
-        && (p.node_ids === undefined || selectedIs(s.output.selected_canvas_nodes, p.node_ids))
-        && (before.placement !== 'docked_bottom' || !guid || s.output.active_port_guid === guid));
+      output = await observe(({output, selected_port}) => {
+        if (p.toggle_inspector && output.inspector_visible === before.inspector_visible) return false;
+        if (p.node_ids !== undefined && !selectedIs(output.selected_canvas_nodes, targetIds)) return false;
+        if (before.placement !== 'docked_bottom' || !target) {
+          return !guid || selected_port === guid || output.active_port_guid === guid;
+        }
+        if (guid) return output.active_port_guid === guid;
+        if (targetIds.length === 1 && target.hasOutputs) return output.active_node_id === targetIds[0];
+        return output.state === 'no_selection';
+      });
     }
     const result = receipt({status: 'SUCCEEDED', output});
     if (wireBytes(result) > budget) throw Error('PREVIEW_PANEL_BUDGET');

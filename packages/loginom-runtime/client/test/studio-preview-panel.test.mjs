@@ -89,14 +89,22 @@ function interactiveFixture(options) {
   const {add, addForm, canvas, document, graph, model, panel, root, form, window, components} = f;
   const actions = [];
   let selection = [], ctrl = false, dockOnOpen = true, previewPort = null, menu = null;
-  let pendingF3, pollsUntilF3;
+  let pendingPreview, pollsUntilPreview;
   const waitForTimeout = f.page.waitForTimeout;
   f.page.waitForTimeout = async ms => {
     await waitForTimeout(ms);
-    if (pendingF3 && --pollsUntilF3 === 0) {
-      pendingF3();
-      pendingF3 = null;
+    if (pendingPreview && --pollsUntilPreview === 0) {
+      pendingPreview();
+      pendingPreview = null;
     }
+  };
+  const updatePreview = (apply, delay) => {
+    if (!delay) {
+      apply();
+      return;
+    }
+    pollsUntilPreview = delay;
+    pendingPreview = apply;
   };
   const box = (el, x, y, width = 24, height = 20) => Object.assign(el, {rect: {x, y, width, height}});
   const insideBox = (rect, x, y) => x >= rect.x && x <= rect.x + rect.width && y >= rect.y && y <= rect.y + rect.height;
@@ -121,6 +129,7 @@ function interactiveFixture(options) {
   const entries = [
     {id: 'node-a', x: 100, labels: ['Amber', 'Indigo'], rows: 0},
     {id: 'node-b', x: 250, labels: ['Inactive'], rows: null},
+    {id: 'node-empty', x: 380, labels: []},
   ].map(({id, x, labels, rows}) => {
     const shape = box(add(canvas, f.root + 'Graph;' + id), x, 155, 65, 30);
     const node = {FGuid: id, FCell: {shape}, data: {}};
@@ -225,7 +234,7 @@ function interactiveFixture(options) {
   const findPort = point => allPorts.find(port => port.FCell === point);
   f.page.mouse = {
     async move() {},
-    async click(x, y, options) {
+    async click(x, y, clickOptions) {
       const hit = document.elementFromPoint(x, y);
       if (!canvas.contains(hit)) {
         if (hit.click) hit.click();
@@ -234,7 +243,7 @@ function interactiveFixture(options) {
       }
       const cell = graph.getCellAt(x, y - canvas.rect.y);
       const port = findPort(cell);
-      if (options?.button === 'right') {
+      if (clickOptions?.button === 'right') {
         menu = box(add(document.body, 'mn', {className: 'x-menu', ext: {}}), 820, 130, 170, 140);
         model.FPortContextMenu = components.get(menu.id);
         model.FCurrentPortMenu = port;
@@ -253,7 +262,8 @@ function interactiveFixture(options) {
       canvas.focus();
       if (!panelCmp.collapsed) {
         const node = entries.find(entry => entry.node.FCell === cell);
-        show(selection.length === 1 ? port ?? node?.output[0] : null);
+        const selectedPort = selection.length === 1 ? port ?? node?.output[0] : null;
+        updatePreview(() => show(selectedPort), options?.canvasPreviewDelayPolls);
       }
     },
     async dblclick(x, y) { show(findPort(graph.getCellAt(x, y - canvas.rect.y))); },
@@ -267,10 +277,10 @@ function interactiveFixture(options) {
         if (form.contains(document.activeElement)) return;
         const cell = panelCmp.collapsed ? selection.at(-1) : selection[0];
         const port = findPort(cell) ?? entries.find(entry => entry.node.FCell === cell)?.output[0] ?? previewPort;
-        if (options?.f3DelayPolls) {
-          pollsUntilF3 = options.f3DelayPolls;
-          pendingF3 = () => show(port);
-        } else show(port);
+        updatePreview(() => {
+          if (selection.length > 1) selection = [cell];
+          show(port);
+        }, options?.f3DelayPolls);
       } else if (menu) dismiss();
       else if (panelCmp.collapsed || document.activeElement === cell) mount('closed');
     },
@@ -443,6 +453,27 @@ test('uses Ctrl selection for F3 and separates the inspector toggle from preview
   assert.equal(cleared.placement, 'docked_bottom');
 });
 
+for (const {name, nodeIds, activeNode, state} of [
+  {name: 'single node', nodeIds: ['node-b'], activeNode: 'node-b', state: 'inactive'},
+  {name: 'cleared selection', nodeIds: [], activeNode: null, state: 'no_selection'},
+  {name: 'multiple nodes', nodeIds: ['node-a', 'node-b'], activeNode: null, state: 'no_selection'},
+  {name: 'submodel without outputs', nodeIds: ['node-empty'], activeNode: null, state: 'no_selection'},
+]) {
+  test('select_canvas waits for the docked preview after selecting ' + name, async () => {
+    // One interval confirms canvas selection, then two polls can still see the old preview.
+    const f = interactiveFixture({canvasPreviewDelayPolls: 3});
+    const before = await success(f, 'open', {node_id: 'node-a'});
+    assert.equal(before.placement, 'docked_bottom');
+    assert.equal(before.active_node_id, 'node-a');
+
+    const after = await success(f, 'select_canvas', {node_ids: nodeIds});
+    assert.equal(after.placement, 'docked_bottom');
+    assert.deepEqual(after.selected_canvas_nodes, nodeIds);
+    assert.equal(after.active_node_id, activeNode);
+    assert.equal(after.state, state);
+  });
+}
+
 for (const target of [{node_id: 'node-b'}, {node_ids: ['node-b', 'node-a']}]) {
   test('F3 waits for the selected preview node (' + Object.keys(target)[0] + ')', async () => {
     const f = interactiveFixture({f3DelayPolls: 2});
@@ -453,6 +484,18 @@ for (const target of [{node_id: 'node-b'}, {node_ids: ['node-b', 'node-a']}]) {
     assert.equal(after.active_node_id, 'node-b');
   });
 }
+
+test('F3 in a preview window waits for a single selected canvas node and its preview', async () => {
+  const f = interactiveFixture({f3DelayPolls: 2});
+  f.dockOnOpen = false;
+  const before = await success(f, 'open', {node_id: 'node-a'});
+  assert.equal(before.placement, 'window');
+  assert.equal(before.active_node_id, 'node-a');
+
+  const after = await success(f, 'open', {trigger: 'f3', node_ids: ['node-a', 'node-b']});
+  assert.equal(after.active_node_id, 'node-b');
+  assert.deepEqual(after.selected_canvas_nodes, ['node-b']);
+});
 
 test('F3 with keep_focus preserves placement and active port', async () => {
   const f = interactiveFixture();
