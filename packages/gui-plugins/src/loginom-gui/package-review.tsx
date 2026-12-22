@@ -17,6 +17,7 @@ import {
   initialReviewSelectionState,
   isCustomFindingSelection,
   removeCustomItem,
+  reviewHeadline,
   selectAllFindings,
   selectedCount,
   selectErrorFindings,
@@ -163,15 +164,10 @@ export function PackageReviewCard(props: {
         </Show>
       </header>
 
+      <ReviewHeadline report={props.report} />
+
       <Show when={!submitted()}>
-        <div class="flex min-w-0 flex-wrap items-center justify-between gap-2">
-          <p class="min-w-0 text-12-regular text-v2-text-text-muted wrap-anywhere">
-            {ctx.t("packageReview.counts", {
-              errors: grouped().error.length,
-              structure: grouped().structure.length,
-              readability: grouped().readability.length,
-            })}
-          </p>
+        <div class="flex min-w-0 flex-wrap items-center justify-end gap-2">
           <Show when={props.openStoredSchema}>
             <Button size="small" variant="outline" icon="branch" class={chipClass} onClick={openSchema}>
               {ctx.t("packageReview.openSchema")}
@@ -304,6 +300,26 @@ export function PackageReviewCard(props: {
         )}
       </Show>
     </section>
+  )
+}
+
+function ReviewHeadline(props: { report: PackageReviewReport }) {
+  const ctx = usePlugin<typeof definition>()
+  const headline = createMemo(() => reviewHeadline(props.report))
+  const text = () => {
+    const value = headline()
+    if (value.kind === "impact") return value.text
+    if (value.kind === "clean") return ctx.t("packageReview.headline.clean")
+    return ctx.plural(`packageReview.headline.${value.kind}`, value.count, {})
+  }
+
+  return (
+    <div class="flex min-w-0 flex-col gap-0.5">
+      <p data-review-headline class="min-w-0 text-[20px] leading-7 font-[600] wrap-anywhere">{text()}</p>
+      <Show when={!headline().priced}>
+        <p class="min-w-0 text-v2-text-text-muted wrap-anywhere">{ctx.t("packageReview.unpriced")}</p>
+      </Show>
+    </div>
   )
 }
 

@@ -124,6 +124,22 @@ describe("package review report and plan", () => {
     )
   })
 
+  // The card states a number or «Ошибка» only for what the agent calculated on a copy; older reports carry neither.
+  test("reads the calculation fields and accepts a number only with a calculated error", () => {
+    const calculated = {
+      ...report,
+      impact: "Отчёт завышает выручку на 96 500 ₽",
+      findings: [
+        { ...finding, category: "error" as const, group: "total" as const, confirmed: true },
+        { ...finding, id: "keep", approaches: [approach, { id: "no", label: "Не менять", description: "Оставить.", keep: true }] },
+      ],
+    }
+    expect(readPackageReviewReport(calculated)).toEqual(calculated)
+    expect(validateReviewFindings(calculated)).toBeUndefined()
+    expect(validateReviewFindings({ ...report, impact: calculated.impact })).toContain("confirmed")
+    expect(validateReviewFindings({ ...report, findings: [{ ...finding, confirmed: true }] })).toContain("category error")
+  })
+
   test("requires unique finding IDs and at least one uniquely identified approach per finding", () => {
     expect(validateReviewFindings({ ...report, findings: [finding, finding] })).toContain(
       `Duplicate finding ID: ${finding.id}`,

@@ -15,6 +15,7 @@ import {
   initialReviewSelectionState,
   isCustomFindingSelection,
   removeCustomItem,
+  reviewHeadline,
   selectAllFindings,
   selectErrorFindings,
   selectedCount,
@@ -349,4 +350,22 @@ test("history lookup skips pre-review, non-user, invalid and unrelated submissio
     { id: "msg_review", type: "user" },
     { id: "msg_plan", type: "user", metadata: { [packageReviewPlanMarker]: plan } },
   ], "msg_review")).toBeUndefined()
+})
+
+const many = (count: number, finding: PackageReviewReport["findings"][number]) =>
+  Array.from({ length: count }, (_, index) => ({ ...finding, id: `${finding.id}-${index}` }))
+
+test("the top line states a number only from a calculation, and says so when there is none", () => {
+  const impact = "Отчёт завышает выручку на 96 500 ₽"
+  const confirmed = { ...error, confirmed: true }
+
+  expect(reviewHeadline({ ...report, findings: [] })).toEqual({ kind: "clean", priced: true })
+  expect(reviewHeadline({ ...report, impact, findings: [confirmed] })).toEqual({ kind: "impact", text: impact, priced: true })
+  // A number without a calculated finding is not shown.
+  expect(reviewHeadline({ ...report, impact })).toEqual({ kind: "findings", count: 3, priced: false })
+  // A report saved before these fields: no number and nothing is called an error.
+  expect(reviewHeadline({ ...report, findings: many(12, error) })).toEqual({ kind: "findings", count: 12, priced: false })
+  expect(reviewHeadline({ ...report, findings: [confirmed, structure] })).toEqual({ kind: "errors", count: 1, priced: false })
+  // Nothing that changes a number: no remark about numbers.
+  expect(reviewHeadline({ ...report, findings: [readability] })).toEqual({ kind: "findings", count: 1, priced: true })
 })

@@ -23,6 +23,25 @@ export type ReviewSelectionState = {
     | { kind: "failed"; id: string; plan: PackageReviewPlan }
 }
 
+// Reports saved before `group`: only a defect the inspection itself confirmed is said to distort the total.
+export function findingGroup(finding: Finding) {
+  if (finding.group) return finding.group
+  if (finding.category === "readability") return "reading"
+  return finding.category === "error" && (finding.kind ?? "fix") === "fix" ? "total" : "future"
+}
+
+/** The card's top line. `priced: false` means that numbers could change and nobody has calculated how much. */
+export function reviewHeadline(report: PackageReviewReport) {
+  const errors = report.findings.filter((finding) => finding.confirmed).length
+  if (!report.findings.length) return { kind: "clean" as const, priced: true }
+  if (report.impact && errors) return { kind: "impact" as const, text: report.impact, priced: true }
+  const priced = !report.findings.some(
+    (finding) => findingGroup(finding) === "total" || (finding.kind === "decision" && findingGroup(finding) !== "reading"),
+  )
+  if (errors) return { kind: "errors" as const, count: errors, priced }
+  return { kind: "findings" as const, count: report.findings.length, priced }
+}
+
 // Owner decision base-skills-set: one «Исправить» button. Fixes and decisions start with their recommended approach,
 // notes are never selectable, and all selected items run in a row.
 export function initialReviewSelectionState(report?: PackageReviewReport): ReviewSelectionState {

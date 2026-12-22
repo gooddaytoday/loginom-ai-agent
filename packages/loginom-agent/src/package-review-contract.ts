@@ -10,6 +10,9 @@ export const PackageReviewSeverity = Schema.Literals(["high", "medium", "low"])
 // Owner decision base-skills-set: a fix the agent makes, a decision the analyst answers, or a note. Without a kind, a fix.
 export const PackageReviewKind = Schema.Literals(["fix", "decision", "note"])
 
+// What a finding costs the analyst: the number is wrong now, the package breaks on new data, or it is hard to read.
+export const PackageReviewGroup = Schema.Literals(["total", "future", "reading"])
+
 export const PackageReviewNodeRef = Schema.Struct({
   label: Schema.NonEmptyString,
   guid: Schema.optionalKey(Schema.NonEmptyString),
@@ -21,6 +24,8 @@ export const PackageReviewApproach = Schema.Struct({
   label: Schema.NonEmptyString,
   description: Schema.NonEmptyString,
   recommended: Schema.optionalKey(Schema.Boolean),
+  // The answer that changes nothing («Оставить как есть»): the finding then leaves the fix.
+  keep: Schema.optionalKey(Schema.Boolean),
 })
 
 export const PackageReviewFinding = Schema.Struct({
@@ -28,6 +33,9 @@ export const PackageReviewFinding = Schema.Struct({
   category: PackageReviewCategory,
   kind: Schema.optionalKey(PackageReviewKind),
   severity: PackageReviewSeverity,
+  group: Schema.optionalKey(PackageReviewGroup),
+  // Only what a calculation on a copy showed; without it a finding is not called an error.
+  confirmed: Schema.optionalKey(Schema.Boolean),
   title: Schema.NonEmptyString,
   evidence: Schema.NonEmptyString,
   nodes: Schema.Array(PackageReviewNodeRef),
@@ -42,6 +50,8 @@ export const PackageReviewReport = Schema.Struct({
   packageName: Schema.NonEmptyString,
   summary: Schema.NonEmptyString,
   inspectedIn: Schema.Literal("headless-browser"),
+  // The consequence in numbers, taken from a calculation on a copy.
+  impact: Schema.optionalKey(Schema.NonEmptyString),
   exportsPresent: Schema.Array(PackageReviewExportRef),
   findings: Schema.Array(PackageReviewFinding),
 })
@@ -83,10 +93,16 @@ export function readPackageReviewPlan(input: unknown) {
 export function validateReviewFindings(report: PackageReviewReport): string | undefined {
   if (report.findings.length > 40) return "The review report can contain at most 40 findings."
 
+  if (report.impact && !report.findings.some((finding) => finding.confirmed))
+    return "impact requires a finding confirmed by a calculation on a copy; omit impact when nothing was calculated."
+
   const findingIDs = new Set<string>()
   for (const finding of report.findings) {
     if (findingIDs.has(finding.id)) return `Duplicate finding ID: ${finding.id}.`
     findingIDs.add(finding.id)
+
+    if (finding.confirmed && finding.category !== "error")
+      return `Finding ${finding.id}: only category error can be confirmed.`
 
     if (finding.kind === "decision" && finding.approaches.length < 2)
       return `Decision ${finding.id} requires at least two answers.`
