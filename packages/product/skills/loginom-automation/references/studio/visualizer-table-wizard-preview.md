@@ -17,7 +17,7 @@ The preview supports visibility and pinning. Sorting, filtering, search and form
 
 ## Adjust temporary columns
 
-Use `action: "columns"` with `columns: {hide, show, pin, unpin}`. Each command is an optional array of exact displayed labels or zero-based string indices. Use an unambiguous index when a label is repeated. Keep at least one visible data column on each side (pinned or unpinned) that contains columns. A plan that would hide the last visible column on either side is refused before any column change. Show a hidden column before pinning it, either in the same request or in a preceding call. Use unique targets within each list. Hiding and showing, hiding and pinning, and pinning and unpinning the same target are conflicts.
+Use `action: "columns"` with `columns: {hide, show, pin, unpin}`. Each command is an optional array of exact displayed labels or zero-based string indices. Use an unambiguous index when a label is repeated. Keep at least one visible data column on each side (pinned or unpinned) that contains columns. A plan that would hide the last visible column on either side is refused before any column change. Show a hidden column before pinning or unpinning it, either in the same request or in a preceding call. Use unique targets within each list. Hiding and showing, hiding and pinning, and pinning and unpinning the same target are conflicts.
 
 Set `reopen_preview: true` with either action to close and reopen the same preview and read the reset layout. Visibility and pinning changes are temporary and reset on reopening.
 

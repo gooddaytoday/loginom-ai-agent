@@ -179,7 +179,7 @@ export async function previewSurface(rt, {task, step, arg, nodeId}) {
     if (field[key] === value) return true;
     // Hidden columns are available through a rendered header on the same side.
     const hdr = field.part.headerCt;
-    const anchor = (field.visible ? field.col : hdr.getVisibleGridColumns().find(col => rt.visible(col.el?.dom)));
+    const anchor = field.visible ? field.col : pin ? null : hdr.getVisibleGridColumns().find(col => rt.visible(col.el?.dom));
     if (!rt.visible(anchor?.el?.dom)) return refuse('INVALID');
     hdr.showMenuBy(null, anchor.el.dom, anchor);
     const menu = hdr.getMenu();
@@ -357,8 +357,10 @@ export async function runWizardPreview(page, task, runtime, poll, evaluate, surf
         if (matches.length > 1) throw Error('WIZARD_PREVIEW_COLUMN_AMBIGUOUS');
         const col = matches[0];
         if (seen.has(col.index) || resolved.some(p => p.index === col.index
-          && (p.key === key && p.value !== value || p.command === 'pin' && command === 'hide'))
-          || key === 'pinned' && value && !col.visible) throw Error('WIZARD_PREVIEW_INVALID');
+          && (p.key === key && p.value !== value || p.command === 'pin' && command === 'hide'))) {
+          throw Error('WIZARD_PREVIEW_INVALID');
+        }
+        if (key === 'pinned' && !col.visible) return null;
         seen.add(col.index);
         const change = {command, index: col.index, key, value};
         resolved.push(change);

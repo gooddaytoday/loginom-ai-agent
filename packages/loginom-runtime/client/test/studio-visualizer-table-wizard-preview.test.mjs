@@ -473,6 +473,31 @@ test('hides and restores a pinned column while another locked header stays visib
     {index: '0', label: 'ID', visible: true, pinned: true});
 });
 
+test('requires a pinned column to be visible before unpinning it', async () => {
+  const studio = makePreview({startInWizard: true});
+  const columns = changes => studio.run({action: 'columns', columns: changes, close_preview: false, max_rows: 0});
+  assert.equal((await columns({pin: ['ID', 'Precise amount']})).status, 'SUCCEEDED');
+  const hidden = await columns({hide: ['ID']});
+  assert.equal(hidden.status, 'SUCCEEDED');
+
+  const refused = await columns({unpin: ['ID']});
+  assert.equal(refused.status, 'NOT_APPLIED');
+  assert.equal(refused.error.code, 'WIZARD_PREVIEW_INVALID');
+  assert.equal(refused.effect_possible, false);
+  assert.ok(!studio.events.includes('unlockItem'));
+
+  const layout = await studio.run({close_preview: false, max_rows: 0});
+  assert.equal(layout.status, 'SUCCEEDED');
+  assert.deepEqual(layout.output.columns, hidden.output.columns);
+
+  const shown = await columns({show: ['ID'], unpin: ['ID']});
+  assert.equal(shown.status, 'SUCCEEDED');
+  assert.deepEqual(shown.output.columns.find(col => col.index === '0'),
+    {index: '0', label: 'ID', visible: true, pinned: false});
+  assert.deepEqual(shown.output.columns.find(col => col.index === '1'),
+    {index: '1', label: 'Precise amount', visible: true, pinned: true});
+});
+
 test('truncates the UTF-8 wire receipt with whole rows and consistent column limits', async () => {
   const studio = makePreview({lotsOfText: true});
   const result = await studio.run({max_rows: 100});
