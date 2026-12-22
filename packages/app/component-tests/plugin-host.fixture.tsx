@@ -359,7 +359,18 @@ export function mountPlugins(input: {
         </Show>
         <PluginSlot at="window.bottom" input={{}} />
         <div data-testid="draft-heading">
-          <PluginSlot at="session.new.heading" input={{}} />
+          <PluginSlot
+            at="session.new.heading"
+            input={{
+              draftState: (_key, init) => init(),
+              hasPromptText: () => false,
+              insertPrompt: () => undefined,
+              onStarted: () => () => undefined,
+              conversations: () => [],
+              openSession: () => undefined,
+              start: () => undefined,
+            }}
+          />
         </div>
         {input.surface?.()}
       </Show>

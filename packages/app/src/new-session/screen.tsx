@@ -12,6 +12,7 @@ import { createNewSessionWorkspaceController } from "./workspace/controller"
 import { useNewSessionCommands } from "./commands"
 import { createDraftMcpControls } from "./mcp"
 import { createNewSessionConversations } from "./conversations"
+import { createDraftStart } from "./draft-start"
 
 /** The draft-only Session page. Submitting promotes the draft into a real Session. */
 export default function NewSessionPage(props: { draftId: string }) {
@@ -111,6 +112,14 @@ export default function NewSessionPage(props: { draftId: string }) {
     })
   })
   const recent = createNewSessionConversations()
+
+  const insertPrompt = (text: string, origin: string) => {
+    tabs.updateDraft(props.draftId, { promptOrigin: origin })
+    model.onInput(text, [{ type: "text", content: text, start: 0, end: text.length }, ...model.attachments()], text.length)
+    model.restoreFocus()
+  }
+
+  const startDraft = createDraftStart(model, insertPrompt)
   const ready = Promise.resolve()
 
   const [suspendUntilPromptReady] = createResource(
@@ -131,15 +140,8 @@ export default function NewSessionPage(props: { draftId: string }) {
           below={{
             draftState: (key, init) => tabs.state(draft, `new-session-below:${key}`, init),
             hasPromptText,
-            insertPrompt: (text, origin) => {
-              tabs.updateDraft(props.draftId, { promptOrigin: origin })
-              model.onInput(
-                text,
-                [{ type: "text", content: text, start: 0, end: text.length }, ...model.attachments()],
-                text.length,
-              )
-              model.restoreFocus()
-            },
+            insertPrompt,
+            start: startDraft,
             onStarted: (listener) => {
               started.add(listener)
 

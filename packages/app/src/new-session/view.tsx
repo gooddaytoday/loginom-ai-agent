@@ -85,7 +85,7 @@ export function NewSessionView(props: {
   const contributed = (at: BuiltinSlot["at"]) => host.items(BuiltinSlot).some((item) => item.value.at === at)
   const scrollable = () => !!props.projectPageDirectory || contributed("session.new.below")
   const projectInToolbar = () => contributed("session.new.composer.project")
-  const placeholder = { render: () => <PluginSlot at="session.new.composer.placeholder" input={{}} /> }
+  const placeholder = { render: () => <PluginSlot at="session.new.composer.placeholder" input={props.below} /> }
 
   const [wordmark, setWordmark] = createSignal(createWordmarkState(false))
   const [logo, setLogo] = createSignal<HTMLDivElement>()
@@ -155,7 +155,7 @@ export function NewSessionView(props: {
             <div class={NEW_SESSION_CONTENT_WIDTH}>
               <PluginSlot
                 at="session.new.heading"
-                input={{}}
+                input={props.below}
                 fallback={
                   <NewSessionWordmark
                     ref={setLogo}

@@ -990,6 +990,49 @@ export interface BeforeSessionClose {
  */
 export const BeforeSessionClose = Registry.define<BeforeSessionClose>("session.beforeClose")
 
+/** The draft that the slots of the new session screen fill. */
+export interface NewSessionSlotInput {
+  /**
+   * Keeps state for the lifetime of this draft tab, including when its route unmounts.
+   * @param key - A stable, plugin-prefixed name for the state.
+   * @param init - Creates the state on first access in this draft.
+   */
+  draftState<T>(key: string, init: () => T): T
+  /** Whether the draft prompt contains any non-whitespace text. */
+  hasPromptText(): boolean
+  /**
+   * Prefills the draft and tags its origin without submitting it.
+   * @param text - The replacement text, leaving attachments in place.
+   * @param origin - A plugin-prefixed identifier for the source of the text.
+   */
+  insertPrompt(text: string, origin: string): void
+  /**
+   * Listen for successful promotion of this draft. Returns a function that unregisters the listener.
+   * @param listener - Receives the origin captured at submit time, if any.
+   */
+  onStarted(listener: (origin: string | undefined) => void): () => void
+  /**
+   * Top-level conversations on the draft's server, unordered. Undefined until the first load answers, so an empty
+   * list means there really are none.
+   */
+  conversations(): readonly NavigationSession[] | undefined
+  /**
+   * Opens a conversation from `conversations`.
+   *
+   * @param id - Session ID from the list.
+   */
+  openSession(id: string): void
+  /**
+   * Sends the draft with `text` at its start, keeping what the user already typed and attached. Waits for `file` to
+   * upload first; if the upload fails, the text stays in the field unsent.
+   *
+   * @param text - The task.
+   * @param origin - A plugin-prefixed identifier for the source of the text.
+   * @param file - A file to attach before sending.
+   */
+  start(text: string, origin: string, file?: File): void
+}
+
 /** The slots of `SlotMap`, and those only built-ins fill. */
 export interface BuiltinSlotMap extends SlotMap {
   /** An extension below the last timeline row, tied to its owning session and route visibility. */
@@ -1035,47 +1078,16 @@ export interface BuiltinSlotMap extends SlotMap {
     readonly icon: IconName
   }
   /** Replaces the wordmark above the draft composer. */
-  readonly "session.new.heading": Record<string, never>
+  readonly "session.new.heading": NewSessionSlotInput
   /** Replaces the empty normal-mode draft hint. */
-  readonly "session.new.composer.placeholder": Record<string, never>
+  readonly "session.new.composer.placeholder": NewSessionSlotInput
   /** Replaces the project picker's label and moves the picker into the composer toolbar. */
   readonly "session.new.composer.project": {
     /** Display name of the selected project. */
     readonly project: string
   }
   /** Content below the draft composer and its location controls. */
-  readonly "session.new.below": {
-    /**
-     * Keeps state for the lifetime of this draft tab, including when its route unmounts.
-     * @param key - A stable, plugin-prefixed name for the state.
-     * @param init - Creates the state on first access in this draft.
-     */
-    draftState<T>(key: string, init: () => T): T
-    /** Whether the draft prompt contains any non-whitespace text. */
-    hasPromptText(): boolean
-    /**
-     * Prefills the draft and tags its origin without submitting it.
-     * @param text - The replacement text, leaving attachments in place.
-     * @param origin - A plugin-prefixed identifier for the source of the text.
-     */
-    insertPrompt(text: string, origin: string): void
-    /**
-     * Listen for successful promotion of this draft. Returns a function that unregisters the listener.
-     * @param listener - Receives the origin captured at submit time, if any.
-     */
-    onStarted(listener: (origin: string | undefined) => void): () => void
-    /**
-     * Top-level conversations on the draft's server, unordered. Undefined until the first load answers, so an empty
-     * list means there really are none.
-     */
-    conversations(): readonly NavigationSession[] | undefined
-    /**
-     * Opens a conversation from `conversations`.
-     *
-     * @param id - Session ID from the list.
-     */
-    openSession(id: string): void
-  }
+  readonly "session.new.below": NewSessionSlotInput
 }
 
 /** A `Slot` that may also fill the slots only built-ins use. */

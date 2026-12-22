@@ -216,11 +216,6 @@
       }
     }
 
-    & [data-slot="start-example"] {
-      min-height: 72px;
-      align-content: center;
-      background: var(--loginom-paper);
-    }
   }
 
   /* The conversation: a paper header with a hairline, and the user's words on a quiet tint. */
