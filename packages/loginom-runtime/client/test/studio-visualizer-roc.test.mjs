@@ -51,7 +51,7 @@ function rocFixture({trained = true, testSet = true, acceptsCutoff = true} = {})
       press(key) {
         assert.ok(focus);
         if (key === 'Tab') {
-          if (acceptsCutoff) manual = typed;
+          if (acceptsCutoff) manual = Number(typed.toFixed(4));
           focus = false;
         }
       },
@@ -139,8 +139,16 @@ test('keeps a rejected manual value unconfirmed and returns to the scenario', as
   const ui = rocFixture({acceptsCutoff: false});
   const result = await ui.run({action: 'configure', cutoff_type: 'manual', manual_cutoff: 0.37});
   assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.error.code, 'VISUALIZER_UNCONFIRMED');
   assert.equal(result.cleanup_complete, true);
   assert.equal(ui.controller.FController, ui.scenario);
+});
+
+test('confirms the four-decimal manual cutoff committed on blur', async () => {
+  const ui = rocFixture();
+  const report = await roc(ui, {action: 'configure', cutoff_type: 'manual', manual_cutoff: 0.123456});
+  assert.equal(report.manual_cutoff, 0.1235);
+  assert.deepEqual(report.effective_cutoff, {train: 0.1235, test: 0.1235});
 });
 
 test('configures ranges, count/fraction units, panels and legend visibility', async () => {

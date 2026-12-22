@@ -70,8 +70,9 @@ export function rocSurface(ui) {
       if (args.checkFocus) return {focused: !!editor && document.activeElement === editor};
       const [train, test] = effective();
       const sliderValue = numeric(val(slider));
-      if (sliderValue !== null && Math.abs(sliderValue - value) < 1e-8 && [train, test].some(mode => mode !== null)
-        && [train, test].every(mode => mode === null || near(mode, value))) return done;
+      const expected = Math.round(value * 10000) / 10000;
+      if (sliderValue !== null && Math.abs(sliderValue - expected) < 1e-8 && [train, test].some(mode => mode !== null)
+        && [train, test].every(mode => mode === null || near(mode, expected))) return done;
       const target = click(editor);
       return target.point ? {...target, input: String(value).replace('.', input.decimalSeparator ?? ',')} : target;
     }

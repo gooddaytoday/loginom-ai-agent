@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {runInNewContext} from 'node:vm';
+import {actionReply} from '../lib/bridge.mjs';
 import {createActionRuntime} from '../lib/executor.mjs';
+import {boundedUserToolReply} from '../lib/user-response-budget.mjs';
 import {previewWireSize, USER_PREVIEW_WIRE_BUDGET} from '../lib/user-preview-budget.mjs';
+import {compactActionResult} from '../lib/user-results.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
 import {createStudioFixture} from './support/studio-fixture.mjs';
 
@@ -11,7 +14,9 @@ const viewGuid = '22222222-2222-2222-2222-222222222222';
 const neighborGuid = '33333333-3333-3333-3333-333333333333';
 const request = {document_id: 'doc-1', workflow_id: 'wf-1', node_id: 'node-1', action: 'read'};
 
-export function modelFixture({kind = 'linear', trained = true, existing = true, readOnly = false, setup} = {}) {
+export function modelFixture({
+  kind = 'linear', trained = true, existing = true, readOnly = false, attribute = 'X'.repeat(12), setup,
+} = {}) {
   const ui = createStudioFixture({readOnly});
   const tool = kind === 'roc' ? 'dock_visualizer_binary_classification' : 'dock_visualizer_regression';
   const baseName = {linear: 'LinRegressReportView', logistic: 'LogRegressReportView', roc: 'ROCView'}[kind];
@@ -146,7 +151,7 @@ export function modelFixture({kind = 'linear', trained = true, existing = true, 
     grid('grdEventInfo', trained && kind === 'logistic' ? [{Value: 'Yes', IsEvent: true, Percent: 50, RefCounts: 11}] : []);
     const stat = kind === 'linear' ? 'TStat' : 'WaldStat';
     const coefficients = grid('trpReport', () => trained ? Array.from({length: 56}, (_, n) => ({
-      text: 'Coefficient ' + n, Attribute: 'X'.repeat(12), FactorIndex: n - 1, FeatureIndex: n,
+      text: 'Coefficient ' + n, Attribute: attribute, FactorIndex: n - 1, FeatureIndex: n,
       Coefficient: n ? coefficientIndex + n : 0, [stat]: n ? Infinity : 0,
     })).sort((a, b) => order === 'DESC' ? b.FactorIndex - a.FactorIndex : a.FactorIndex - b.FactorIndex) : []);
     const cols = [{itemId: 'colRepCoefficient', dataIndex: 'Coefficient', sort: direction => { order = direction; },
@@ -179,6 +184,63 @@ if (import.meta.main) {
     assert.equal(op?.action.action_key, 'visualizer.regression');
     assert.ok(op.enabled({userProfile:true}));
     assert.ok(Buffer.byteLength(op.tool.description) <= 1024);
+  });
+
+  test('fits both MCP copies of a coefficient page and resumes at the first unread row', async () => {
+    const fixture = modelFixture({kind: 'logistic', attribute: 'Признак "X" '.repeat(17)});
+    const readPage = async row_offset => {
+      const outcome = await fixture.run({max_rows: 56, row_offset});
+      succeeded(outcome);
+      const result = compactActionResult(outcome);
+      const reply = {...actionReply(result, {userProfile: true}), structuredContent: result};
+      const delivered = boundedUserToolReply(reply, {tool: 'dock_visualizer_regression'});
+      assert.notEqual(delivered.isError, true, delivered.isError ? delivered.content[0].text : undefined);
+      assert.ok(Buffer.byteLength(JSON.stringify(delivered)) <= USER_PREVIEW_WIRE_BUDGET);
+      return delivered.structuredContent.output.report.coefficients;
+    };
+
+    const first = await readPage(0);
+    assert.equal(first.total_rows, 56);
+    assert.equal(first.truncated, true);
+    assert.ok(first.rows.length > 0 && first.rows.length < first.total_rows);
+    const second = await readPage(first.rows.length);
+    assert.equal(second.truncated, false);
+    assert.deepEqual([...first.rows, ...second.rows].map(row => row.FeatureIndex),
+      Array.from({length: 56}, (_, index) => index));
+  });
+
+  test('keeps empty coefficient statistics null with and without rendered cells', async () => {
+    const zero = {Coefficient: 0, StdErr: 0, TStat: 0, PValue: 0, OddsRatio: 0, OddsLowerBound: 0, OddsUpperBound: 0};
+    const keys = Object.keys(zero);
+    const fixture = modelFixture({setup({ui, report, grid, combo}) {
+      combo('cbxSelectedModel', [{Index: 0}], 'Index', 0);
+      combo('cbxStatParam', [{Value: 0}], 'Value', 0);
+      grid('trpSteps', []);
+      grid('grdModelInfo', [{Name: 'Metric', Value: 1}]);
+      const coefficients = grid('trpReport', [
+        {text: 'Virtual', IsNull: true, ...zero, OddsUpperBound: Infinity},
+        {text: 'Empty', IsNull: true, ...zero},
+        {text: 'Zero', IsNull: false, ...zero},
+        {text: 'Empty cell', IsNull: false, ...zero},
+      ], {colRepNode: 'text', colRepCoefficient: 'Coefficient', colRepWaldStat: 'TStat'});
+      const empty = ui.addElement(report, 'span', {className: 'bg-cell-null-value'});
+      const label = ui.addElement(report, 'span', {text: 'Empty'});
+      coefficients.getView = () => ({getCell({data}, {dataIndex}) {
+        if (data.text === 'Empty') return dataIndex === 'text' ? label : empty;
+        if (data.text === 'Empty cell' && dataIndex === 'Coefficient') return empty;
+        return null;
+      }});
+    }});
+
+    const {report} = succeeded(await fixture.run());
+    const [virtual, empty, numeric, renderedEmpty] = report.coefficients.rows;
+    for (const row of [virtual, empty]) assert.deepEqual(keys.map(key => row[key]), Array(keys.length).fill(null), row.text);
+    assert.deepEqual(virtual.rendered, {});
+    assert.deepEqual(empty.rendered, {text: 'Empty', Coefficient: null, TStat: null});
+    assert.equal(empty.text, 'Empty');
+    assert.deepEqual(keys.map(key => numeric[key]), Object.values(zero));
+    assert.equal(renderedEmpty.Coefficient, null);
+    assert.equal(renderedEmpty.TStat, 0);
   });
 
   for (const [kind, statistic, codes] of [['linear', 'TStat', 7], ['logistic', 'WaldStat', 5]]) {

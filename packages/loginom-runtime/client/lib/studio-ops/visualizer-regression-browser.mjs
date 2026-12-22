@@ -67,6 +67,7 @@ export function regressionSurface(ui) {
   const fields = columns(report);
   const stat = fields.find(col => colId(col) === 'colRepWaldStat');
   const statistic = provider.kind === 'linear' ? 'TStat' : 'WaldStat';
+  const statistics = ['Coefficient', 'StdErr', statistic, 'PValue', 'OddsRatio', 'OddsLowerBound', 'OddsUpperBound'];
   if (stat && stat.dataIndex !== statistic) return null;
   const offset = q.row_offset ?? 0;
   const records = coefficients.slice(offset, offset + (q.max_rows ?? 32));
@@ -104,15 +105,16 @@ export function regressionSurface(ui) {
       rows: records.map(row => {
         const rendered = {};
         const values = selectFields(row, ['text', 'Attribute', 'FactorIndex', 'FeatureIndex', 'IsNull']);
+        const nullRow = values.IsNull === true;
         for (const col of fields) {
           const key = col.dataIndex, el = cell(report, row, col);
-          const isNull = el?.matches?.('.bg-cell-null-value') || el?.querySelector?.('.bg-cell-null-value');
+          const isNull = (nullRow && statistics.includes(key))
+            || el?.matches?.('.bg-cell-null-value') || el?.querySelector?.('.bg-cell-null-value');
           if (el) rendered[key] = isNull ? null : rt.text(el);
           values[key] = isNull ? null : safe(data(row, key));
         }
-        // Some visible cells are virtualized. Preserve the underlying values for those rows.
-        for (const key of ['Coefficient', 'StdErr', statistic, 'PValue', 'OddsRatio', 'OddsLowerBound', 'OddsUpperBound']) {
-          if (!Object.hasOwn(values, key)) values[key] = safe(data(row, key));
+        for (const key of statistics) {
+          if (!Object.hasOwn(values, key)) values[key] = nullRow ? null : safe(data(row, key));
         }
         return {...values, rendered};
       }),

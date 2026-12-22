@@ -2,7 +2,7 @@ import {
   STUDIO_GUID_SCHEMA, STUDIO_ID_SCHEMA, makeStudioBrowserCode, makeStudioReceipt,
   prepareStudioScenario, studioObjectSchema,
 } from './shared-browser.mjs';
-import {USER_PREVIEW_WIRE_BUDGET} from '../user-preview-budget.mjs';
+import {previewWireSize, USER_PREVIEW_WIRE_BUDGET} from '../user-preview-budget.mjs';
 
 const identity = {document_id: STUDIO_ID_SCHEMA, workflow_id: STUDIO_ID_SCHEMA, node_id: STUDIO_ID_SCHEMA};
 const bool = {type: 'boolean'};
@@ -63,6 +63,8 @@ export function modelVisualizerOp({key, description, fields, options = {}, provi
         || (r.created && (!parameters.create_if_missing || !outcome.effect_possible))
         || (!r.trained && !parameters.allow_untrained))
         throw Error('Visualizer receipt differs from the admitted request.');
+      if (previewWireSize(outcome) + Buffer.byteLength(JSON.stringify(outcome)) > USER_PREVIEW_WIRE_BUDGET - 1000)
+        throw Error('Visualizer response exceeds budget');
     },
   };
 }
@@ -163,10 +165,13 @@ async function runModelVisualizer(page, task, runtime, poll, evaluate, modelSurf
       save: 0, save_as: 0, wizard: 0, report,
     };
     const result = settle('SUCCEEDED', null, output);
-    const bytes = () => encodeURIComponent(JSON.stringify({result: JSON.stringify(result)}))
-      .replace(/%[\da-f]{2}/gi, 'x').length;
-    // Leave space for the tool envelope and keep offsets valid when trimming a page.
-    while (bytes() > task.wireBudget - 2048) {
+    const bytes = text => encodeURIComponent(text).replace(/%[\da-f]{2}/gi, 'x').length;
+    const fits = () => {
+      const json = JSON.stringify(result);
+      return bytes(json) + bytes(JSON.stringify({result: json})) <= task.wireBudget - 1000;
+    };
+    // MCP sends both copies of the receipt, with extra space needed for the envelope.
+    while (!fits()) {
       if (!report.coefficients?.rows.length) throw Error('Visualizer response exceeds budget');
       report.coefficients.rows.pop();
       report.coefficients.truncated = true;
