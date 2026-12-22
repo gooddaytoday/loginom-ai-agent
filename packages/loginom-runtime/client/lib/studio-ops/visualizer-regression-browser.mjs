@@ -54,11 +54,16 @@ export function regressionSurface(ui) {
         const row = stepFor(value, rows);
         if (!row) return unavailable;
         if (stepAgrees(value, rows)) return selected === value ? done : null;
-        if (args.verify || !usable(steps)) return unavailable;
-        const view = steps.getView?.(), node = view?.getNode?.(row);
-        const el = node?.dom ?? node;
-        if (!el || !dom(steps).contains(el) || (view.getRecord && view.getRecord(el) !== row)) return unavailable;
-        return click(el);
+        if (args.verify) return unavailable;
+        if (usable(steps)) {
+          const view = steps.getView?.(), node = view?.getNode?.(row);
+          const el = node?.dom ?? node;
+          if (el && dom(steps).contains(el) && (!view.getRecord || view.getRecord(el) === row)) {
+            const control = click(el);
+            if (control.point) return control;
+          }
+        }
+        return visibleControl(model) ? combo(model, value, modelField) : unavailable;
       }
       if (visibleControl(model)) return combo(model, value, modelField);
       if (args.verify) {

@@ -127,6 +127,18 @@ export function modelFixture({
   const runtime = createActionRuntime({
     ...workspaceContext, now: () => time, pinned: {actions: new Map(), selectors: new Map()},
     execute: async code => {
+      if (code.includes('function workspaceUiCapability(')) {
+        return {
+          status: 'SUCCEEDED', action_key: 'workspace.observe', action_revision: '1',
+          operation_id: code.match(/"operation_id":"([^"]+)"/)?.[1],
+          phase: 'observed', effect_possible: false, error: null, trace: [],
+          output: {
+            authenticated: true, origin: globals.location.origin, loginom_build: globals.bg.app.Version,
+            workflow_ref: workspaceContext.studioWorkspace.metadata.workflowRef,
+            ui: {elements: []}, nodes: [], links: [],
+          },
+        };
+      }
       const result = structuredClone(await runInNewContext(code, {Date: clock})(page));
       if (loseReply && result.status === 'SUCCEEDED'
         && result.action_key === 'visualizer.regression') {
@@ -260,6 +272,14 @@ function succeeded(result) {
   assert.deepEqual([result.output.package_saved, result.output.save, result.output.save_as, result.output.wizard],
     [false, 0, 0, 0]);
   return result.output;
+}
+
+function unrenderStep(trpSteps, index) {
+  const view = trpSteps.getView();
+  trpSteps.getView = () => ({
+    ...view,
+    getNode: row => row.data.Index === index ? null : view.getNode(row),
+  });
 }
 
 if (import.meta.main) {
@@ -549,6 +569,33 @@ if (import.meta.main) {
     assert.equal(grid.coefficients.rows[0].Coefficient, 0);
   });
 
+  for (const [kind, index] of [['linear', 1], ['logistic', 6]]) {
+    for (const [rowState, hideSteps] of [['unrendered', false], ['unclickable', false], ['unrendered', true]]) {
+      test(`${kind} uses the model combo for an ${rowState} step (hide steps: ${hideSteps})`, async () => {
+        const fixture = modelFixture({kind});
+        const {trpSteps, cbxSelectedModel} = fixture.desc.BaseView.Items;
+        const configure = async options => succeeded(await fixture.run({action: 'configure', ...options})).report;
+        await configure({show_model_steps: true});
+        if (rowState === 'unrendered') {
+          unrenderStep(trpSteps, index);
+        } else {
+          const row = trpSteps.getStore().getData().items.find(row => row.data.Index === index);
+          trpSteps.getView().getNode(row).rect.width = 0;
+        }
+
+        const report = await configure({model_index: index, ...(hideSteps && {show_model_steps: false})});
+        assert.deepEqual(fixture.mutations, [['cbxSelectedModel', 'setValue', index], ['cbxSelectedModel', 'select']]);
+        assert.equal(cbxSelectedModel.getValue(), index);
+        assert.deepEqual(trpSteps.getSelectionModel().getSelection().map(row => row.data.Index), [index]);
+        assert.equal(report.model_index, index);
+        assert.equal(report.steps.find(step => step.selected).Index, index);
+        assert.equal(report.model_info[0].Value, 100 + index);
+        assert.equal(report.coefficients.rows[0].Coefficient, index);
+        assert.equal(report.show_model_steps, !hideSteps);
+      });
+    }
+  }
+
   test('uses Value by default and supports an explicit Index field', async () => {
     for (const field of [undefined, 'Index']) {
       const fixture = modelFixture();
@@ -617,17 +664,39 @@ if (import.meta.main) {
     assert.deepEqual(fixture.mutations, []);
   });
 
-  test('refuses a missing index and a step row outside its report', async () => {
+  test('refuses an unrendered or detached step with the model combo hidden', async () => {
     const fixture = modelFixture();
-    assert.equal((await fixture.run({action: 'configure', model_index: 5})).error?.code,
-      'VISUALIZER_SETTING_UNAVAILABLE');
+    succeeded(await fixture.run({action: 'configure', show_model_steps: true, show_model_info: false}));
     const {trpSteps} = fixture.desc.BaseView.Items;
     const row = trpSteps.getView().getNode(trpSteps.getStore().getData().items[1]);
+    fixture.clicks.length = 0;
+    const select = async () => {
+      const result = await fixture.run({action: 'configure', model_index: 1});
+      assert.equal(result.error?.code, 'VISUALIZER_SETTING_UNAVAILABLE');
+      assert.equal(result.status, 'NOT_APPLIED');
+      assert.equal(result.effect_possible, false);
+    };
     fixture.document.body.appendChild(row);
-    const result = await fixture.run({action: 'configure', show_model_steps: true, model_index: 1});
-    assert.equal(result.error?.code, 'VISUALIZER_SETTING_UNAVAILABLE');
+    await select();
+    unrenderStep(trpSteps, 1);
+    await select();
+    assert.ok(!fixture.clicks.some(tid => tid.endsWith(';btnShowModelSteps')));
     assert.deepEqual(fixture.mutations, []);
   });
+
+  for (const [rowState, replacement] of [['duplicate', 1], ['missing', 5]]) {
+    test(`refuses a ${rowState} step index still present in the model combo`, async () => {
+      const fixture = modelFixture();
+      succeeded(await fixture.run({action: 'configure', show_model_steps: true}));
+      const {trpSteps} = fixture.desc.BaseView.Items;
+      trpSteps.getStore().getData().items[rowState === 'duplicate' ? 0 : 1].data.Index = replacement;
+      const result = await fixture.run({action: 'configure', model_index: 1});
+      assert.equal(result.error?.code, 'VISUALIZER_SETTING_UNAVAILABLE');
+      assert.equal(result.status, 'NOT_APPLIED');
+      assert.equal(result.effect_possible, false);
+      assert.deepEqual(fixture.mutations, []);
+    });
+  }
 
   for (const sameMetrics of [false, true]) {
     test('waits for coefficients and metrics to settle, identical metrics = ' + sameMetrics, async () => {
@@ -652,12 +721,34 @@ if (import.meta.main) {
       assert.equal(succeeded(await fixture.verify(options)).report.show_model_steps, field === 'model_index');
       control.setValue(0);
       control.fireEvent('select', control, control.getSelection());
+      if (field === 'model_index') unrenderStep(items.trpSteps, 1);
       const effects = [...fixture.clicks, ...fixture.mutations];
       assert.equal((await fixture.runtime.inspect({operationId: 'model-1'})).output.state, 'pending');
       await assert.rejects(() => fixture.verify(options), /timed out/i);
       assert.deepEqual([...fixture.clicks, ...fixture.mutations], effects);
     });
   }
+
+  test('recovery cannot select an unrendered step through the model combo', async () => {
+    const fixture = modelFixture({blockReturn: true});
+    const {grdModelInfo, cbxSelectedModel, trpSteps} = fixture.desc.BaseView.Items;
+    const getStore = grdModelInfo.getStore;
+    grdModelInfo.getStore = () => null;
+    const options = {action: 'configure', return_to_scenario: false, show_model_steps: true, model_index: 1};
+    assert.equal((await fixture.run(options)).status, 'AMBIGUOUS');
+    assert.equal(fixture.controller.FController, fixture.views);
+    grdModelInfo.getStore = getStore;
+    cbxSelectedModel.setValue(0);
+    cbxSelectedModel.fireEvent('select', cbxSelectedModel, cbxSelectedModel.getSelection());
+    unrenderStep(trpSteps, 1);
+    const effects = [...fixture.clicks, ...fixture.mutations];
+    const observed = await fixture.runtime.observe({scope: 'all'});
+    await assert.rejects(() => fixture.runtime.recover('model-1', {
+      strategy: 'accept_observed_state', recoveryOperationId: 'recover-model',
+      observationId: observed.output.observation_id,
+    }), /timed out waiting for Studio state/i);
+    assert.deepEqual([...fixture.clicks, ...fixture.mutations], effects);
+  });
 
   test('refuses mismatched, read-only and inactive models with explicit shell opt-in', async () => {
     const ui = modelFixture({trained: false});
