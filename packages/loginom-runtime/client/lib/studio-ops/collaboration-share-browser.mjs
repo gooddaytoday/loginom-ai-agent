@@ -251,13 +251,16 @@ export async function shareSurface(rt,{task,stage,clickFailed},parse,patterns) {
       control.click();
     };
     openMenu();
-    // ExtJS ignores a reopen click within 250 ms of closing the menu.
-    let retryAt=Date.now()+280;
+    // ExtJS can ignore clicks while a new tab initializes or just after closing the menu.
+    const retryDelay=300;
+    let retryAt=Date.now()+retryDelay;
+    let retriesLeft=5;
     const retryOpen=(response)=>{
-      if (response) retryAt=Infinity;
-      else if (Date.now()>=retryAt && clear()) {
-        retryAt=Infinity;
+      if (response) retriesLeft=0;
+      if (retriesLeft>0 && Date.now()>=retryAt && clear()) {
         openMenu();
+        retriesLeft--;
+        retryAt=Date.now()+retryDelay;
       }
     };
 

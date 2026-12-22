@@ -10,12 +10,15 @@ const relative = 'https://studio.example.invalid/app/#packages/./demo.lgp/Unit2/
 const command = {operation_id:'share-1', document_id:'doc-1', workflow_id:'wf-1', command:'read'};
 
 function shareFixture({path='/analyst/demo.lgp', readOnly=false, denied=false, loseReply=false, escapeOnly=false,
-  loadingMask=false, draftFormRemains=false, bufferedMenu=false} = {}) {
+  loadingMask=false, draftFormRemains=false, bufferedMenu=false, newTabShareDelay=0} = {}) {
   const f = createStudioFixture({packagePath:path, readOnly});
   const body = f.document.body;
   let clipboard = null;
   let clicked = 0;
   let opened = 0;
+  let openAttempts = 0;
+  let saves = 0;
+  let tabOpenedAt = -Infinity;
   const shown = [];
   let menu;
   let closedAt=-Infinity;
@@ -45,10 +48,12 @@ function shareFixture({path='/analyst/demo.lgp', readOnly=false, denied=false, l
     active.tab.el.dom.classList.add('x-tab-active');
   };
   f.main.FMapStore={GetNodeByRef:pkg=>pkg===f.pkg?pkgRecord:null};
+  f.main.DoSavePackage=f.main.DoSavePackageAs=()=>{ saves++; };
   f.main.ShowNode=async target=>{
     shown.push(target.data.node);
     otherCard.Controller.Node=target;
     workspace.setActiveTab(otherCard);
+    tabOpenedAt=Date.now();
   };
   const share = f.addElement(body, 'button', {tid:'MF;TF-1;share', ext:{disabled:false}});
   const otherShare=f.addElement(body,'button',{tid:'MF;TF-2;share',ext:{disabled:false}});
@@ -69,6 +74,8 @@ function shareFixture({path='/analyst/demo.lgp', readOnly=false, denied=false, l
     const local=absoluteUrl.replace('/Unit2/workflow',tail);
     const personal=relative.replace('/Unit2/workflow',tail);
     if (menu?.isConnected) { if (!escapeOnly) closeMenu(); return; }
+    openAttempts++;
+    if (active===otherCard && Date.now()-tabOpenedAt<newTabShareDelay) return;
     if (bufferedMenu && Date.now()-closedAt<250) return;
     opened++;
     menu = f.addElement(body, 'div', {tid:tab+';share;mn',className:'x-menu'});
@@ -141,6 +148,7 @@ function shareFixture({path='/analyst/demo.lgp', readOnly=false, denied=false, l
     return runtime.runStudioOp(findStudioOp('dock_collaboration_share'),workflow_id?{...input,workflow_id}:input);
   };
   return {...f,runtime,run,share,absoluteUrl,shown,workspace,opened:()=>opened,clicked:()=>clicked,
+    openAttempts:()=>openAttempts,saves:()=>saves,
     clean:()=>!menu?.isConnected&&!toast?.isConnected};
 }
 
@@ -275,6 +283,36 @@ test('Share reopens a buffered menu after reading a shared workflow and still re
   assert.equal(copy.error.code,'SHARE_RELATIVE_URL_UNAVAILABLE');
   assert.equal(f.clicked(),0);
   assert.equal(f.opened(),2);
+  assert.equal(f.clean(),true);
+});
+
+for (const command of ['read','copy']) test('Share can '+command+' when a new workflow tab takes 700 ms to become ready',async () => {
+  const f=shareFixture({newTabShareDelay:700});
+  f.controller.Node=f.main.FMapStore.GetNodeByRef(f.pkg);
+  const result=await f.run({command,target:'workflow',module_id:'Unit2',
+    ...(command==='copy'?{link_kind:'relative'}:{})});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.target_path,'Unit2/workflow');
+  assert.equal(result.output.absolute_url,absolute);
+  if (command==='copy') assert.equal(result.output.copied_url,relative);
+  assert.equal(f.clicked(),command==='copy'?1:0);
+  assert.equal(f.saves(),0);
+  assert.equal(f.opened(),1);
+  assert.equal(f.workspace.getActiveTab(),f.card);
+  assert.equal(f.clean(),true);
+});
+
+test('Share stops after five retries when the new workflow tab never responds',async () => {
+  const f=shareFixture({newTabShareDelay:Infinity});
+  f.controller.Node=f.main.FMapStore.GetNodeByRef(f.pkg);
+  const result=await f.run({command:'copy',link_kind:'absolute',target:'workflow',module_id:'Unit2'});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.error.code,'SHARE_FORM_UNAVAILABLE');
+  assert.equal(result.effect_possible,false);
+  assert.equal(f.openAttempts(),6);
+  assert.equal(f.clicked(),0);
+  assert.equal(f.saves(),0);
+  assert.equal(f.workspace.getActiveTab(),f.card);
   assert.equal(f.clean(),true);
 });
 
