@@ -1,8 +1,11 @@
 import {
   createComputed,
   createContext,
+  createEffect,
   createSignal,
   onCleanup,
+  on,
+  onMount,
   untrack,
   useContext,
   type Accessor,
@@ -12,6 +15,7 @@ import { useDialog } from "@opencode/ui/context/dialog"
 import { setCursorPosition } from "@/composer/editor/dom"
 import {
   createComposerFocusState,
+  needsRealComposerFocus,
   transitionComposerFocus,
   type ComposerFocusEffect,
   type ComposerFocusEvent,
@@ -47,6 +51,42 @@ export function useComposerFocus(sessionID: string) {
   focus.dispatch({ type: "target.changed", target: sessionID })
 
   return focus
+}
+
+// The session composer's side of the machine: it mounts, and reports when it can take focus.
+export function bindSessionComposerFocus(
+  focus: ComposerFocus,
+  input: {
+    sessionID: string
+    element: Accessor<HTMLElement | undefined>
+    editable: Accessor<boolean>
+    ready: Accessor<boolean>
+    cursor: Accessor<number>
+    /** Whether the field takes focus back once a permission request or a question that replaced it is answered. */
+    returns: Accessor<boolean>
+  },
+) {
+  const dialog = useDialog()
+  focus.bindReal({ target: () => input.sessionID, element: input.element, editable: input.editable })
+  onMount(() => focus.dispatch({ type: "real.mounted", target: input.sessionID }))
+
+  createEffect(
+    on(
+      input.editable,
+      (editable, before) => {
+        if (editable && before === false && input.returns())
+          focus.dispatch({ type: "real.mounted", target: input.sessionID })
+      },
+      { defer: true },
+    ),
+  )
+
+  createEffect(() => {
+    if (!needsRealComposerFocus(focus.state(), input.sessionID)) return
+
+    if (!input.ready() || !input.element() || !input.editable() || dialog.active) return
+    focus.dispatch({ type: "real.ready", target: input.sessionID, cursor: untrack(input.cursor) })
+  })
 }
 
 // The tab link that opened the session passes focus on, unless it sits in a dialog, such as the mobile tabs drawer

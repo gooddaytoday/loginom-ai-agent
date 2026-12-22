@@ -1,5 +1,4 @@
-import { createEffect, createMemo, createSignal, on, onMount, untrack, type Accessor } from "solid-js"
-import { useDialog } from "@opencode/ui/context/dialog"
+import { createEffect, createMemo, createSignal, on, untrack, type Accessor } from "solid-js"
 import type { ComposerControls } from "@/composer/adapter"
 import { setCursorPosition } from "@/composer/editor/dom"
 import { promptLength } from "@/composer/prompt-parts"
@@ -11,8 +10,7 @@ import { useServer } from "@/runtime/server/current"
 import { useCommand } from "@/shell/commands/command"
 import { useTabs } from "@/shell/tabs/tabs"
 import { createActiveComposerAdapter } from "./adapter"
-import { useComposerFocus } from "./focus"
-import { needsRealComposerFocus } from "./focus-machine"
+import { bindSessionComposerFocus, useComposerFocus } from "./focus"
 import { createSessionQueue } from "./queue"
 import { queueRecoveryRequests } from "./queue-recovery"
 import { createSessionComposerRegionController } from "./session-composer-region-controller"
@@ -24,7 +22,6 @@ export function createSessionComposerController(input: {
   dock: Parameters<typeof createSessionComposerRegionController>[0]
 }) {
   const settings = useSettings()
-  const dialog = useDialog()
   const language = useLanguage()
   const command = useCommand()
   const recovery = queueRecoveryRequests(useTabs(), useServer().key, input.sessionID)
@@ -105,14 +102,13 @@ export function createSessionComposerController(input: {
 
   // This controller is recreated when a session becomes active, which is when its composer takes focus
   // (focus-machine.ts). It waits for the draft, the editor and any request dock or dialog to clear.
-  focus.bindReal({ target: () => input.sessionID, element: editor, editable })
-  onMount(() => focus.dispatch({ type: "real.mounted", target: input.sessionID }))
-  createEffect(() => {
-    if (!needsRealComposerFocus(focus.state(), input.sessionID)) return
-
-    if (!adapter.ready() || !editor() || !editable() || dialog.active) return
-    const cursor = untrack(() => adapter.state.cursor() ?? promptLength(adapter.state.current()))
-    focus.dispatch({ type: "real.ready", target: input.sessionID, cursor })
+  bindSessionComposerFocus(focus, {
+    sessionID: input.sessionID,
+    element: editor,
+    editable,
+    ready: () => adapter.ready(),
+    cursor: () => adapter.state.cursor() ?? promptLength(adapter.state.current()),
+    returns: () => !!composer.product?.(),
   })
   // Requests hide the view without disposing its draft or queue edit.
   createEffect(on(editable, () => composer.clearDrag()))
