@@ -5,6 +5,7 @@ import { Predicate } from "effect"
 import { createMemo, For, mergeProps } from "solid-js"
 import { useLanguage } from "@/runtime/i18n/language"
 import { usePluginHost, type Item } from "@/runtime/plugin/host"
+import { useManagedNavigationConnection } from "@/runtime/plugin/navigation"
 import { Contribution } from "@/runtime/plugin/render"
 
 type RendererEntry = {
@@ -41,6 +42,8 @@ export function createToolRenderers(
 ): ToolRenderers {
   const host = usePluginHost()
   const language = useLanguage()
+  // Plain words instead of tool names belong to the product, whose conversations run on the managed connection.
+  const managed = useManagedNavigationConnection()
   const wrapped = new WeakMap<Item<ToolRenderer>, ToolRenderContribution>()
 
   const items = createMemo(() => {
@@ -241,7 +244,7 @@ export function createToolRenderers(
     find: (name, status, metadata, stopped) => items().find(name, status, metadata, stopped)?.renderer,
     separate: () => items().separate,
     get activity() {
-      return items().activity
+      return managed() ? items().activity : undefined
     },
     project: (messages) => items().project(messages),
   }
