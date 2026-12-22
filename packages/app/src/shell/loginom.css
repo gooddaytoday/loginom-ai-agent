@@ -1,0 +1,173 @@
+/* The look of the product shell, from the accepted mockup (prototype-source, site/styles.css). The shell sets
+   data-product="loginom" while it shows the managed desktop navigation, so other layouts keep the OpenCode look. */
+[data-product="loginom"] {
+  --loginom-paper: var(--v2-background-bg-base);
+  --loginom-sheet: var(--v2-background-bg-base);
+
+  [data-theme="loginom"][data-color-scheme="light"] & {
+    --loginom-sheet: var(--v2-background-bg-layer-01);
+  }
+
+  [data-theme="loginom"][data-color-scheme="dark"] & {
+    --loginom-paper: var(--v2-background-bg-layer-01);
+  }
+
+  /* The sidebar: a quiet column with a hairline to the page. */
+  & [data-slot="vertical-tabs-sidebar"][data-state="open"] {
+    border-inline-end: 1px solid var(--v2-border-border-base);
+  }
+
+  & [data-action="new-conversation"] {
+    height: 38px;
+    margin-block-end: 6px;
+    gap: 10px;
+    padding-inline: 11px 8px;
+    border: 1px solid var(--v2-state-border-danger);
+    border-radius: 8px;
+    background: var(--v2-background-bg-button-neutral);
+    color: var(--v2-text-text-accent);
+    font-size: 15px;
+    font-weight: 600;
+
+    & [data-component="icon"],
+    & svg {
+      color: inherit;
+    }
+
+    &:hover,
+    &:focus-visible {
+      background: var(--v2-state-bg-danger);
+    }
+  }
+
+  & :is([data-slot="page-nav-item"], [data-action="sidebar-settings"]) {
+    height: 36px;
+    gap: 10px;
+    padding-inline: 12px;
+    border-radius: 8px;
+    color: var(--v2-text-text-muted);
+    font-size: 15px;
+    font-weight: 600;
+
+    &[aria-current="page"] {
+      background: var(--v2-state-bg-danger);
+      color: var(--v2-text-text-accent);
+    }
+  }
+
+  /* Pages fill the window beside the sidebar on a tinted sheet; the header, cards and the composer stay on paper. */
+  & main {
+    background: var(--loginom-sheet);
+
+    & :is(.rounded-\[10px\].bg-v2-background-bg-base, .settings-screen) {
+      --v2-background-bg-base: var(--loginom-sheet);
+      --color-v2-background-bg-base: var(--loginom-sheet);
+      border-radius: 0;
+      box-shadow: none;
+    }
+
+    & .settings-screen {
+      --v2-background-bg-layer-01: var(--loginom-paper);
+      --color-v2-background-bg-layer-01: var(--loginom-paper);
+
+      & .settings-sidebar [data-slot="tabs-v2-trigger"] {
+        min-height: 34px;
+        border-radius: 8px;
+
+        &[data-selected] {
+          background: var(--v2-state-bg-danger);
+          color: var(--v2-text-text-accent);
+          font-weight: 600;
+        }
+      }
+    }
+  }
+
+  /* The composer: a paper card, the project at the start, Loginom and the model at the end, a square send button. */
+  & [data-component="composer"] {
+    --v2-background-bg-base: var(--loginom-paper);
+    --color-v2-background-bg-base: var(--loginom-paper);
+    border: 1px solid var(--v2-border-border-base);
+    border-radius: 12px;
+    box-shadow: 0 8px 26px #3739430a;
+
+    & [data-slot="composer-toolbar"] {
+      height: 52px;
+      padding-inline: 10px;
+    }
+
+    & [data-slot="composer-controls-content"] {
+      justify-content: flex-end;
+      gap: 4px;
+
+      & > :has([data-action="prompt-project"]),
+      & > [data-action="prompt-project"] {
+        margin-inline-end: auto;
+      }
+    }
+
+    & [data-action="composer-submit"] {
+      width: 34px;
+      height: 34px;
+      border-radius: 8px;
+    }
+  }
+
+  & [data-component="new-session"] {
+    /* The folder of a conversation without a project is the app's own; a worktree still names its branch. */
+    & [data-slot="new-session-composer"] > :last-child:not(:first-child):not(:has(button)) {
+      display: none;
+    }
+
+    & .max-w-\[880px\] {
+      max-width: 720px;
+    }
+
+    & [data-slot="start-example"] {
+      min-height: 72px;
+      align-content: center;
+      background: var(--loginom-paper);
+    }
+  }
+
+  /* The conversation: a paper header with a hairline, and the user's words in the brand tint. */
+  & [data-session-title] {
+    padding-bottom: 0;
+
+    & > :first-child {
+      height: 48px;
+      padding-inline: 12px;
+      border-block-end: 1px solid var(--v2-border-border-base);
+      background: var(--loginom-paper);
+    }
+
+    & + .session-header-fade {
+      margin-top: 0;
+    }
+  }
+
+  & [data-component="user-message"] [data-slot="user-message-text"] {
+    border: 1px solid var(--v2-state-border-danger);
+    border-radius: 12px 12px 2px;
+    background: var(--v2-state-bg-danger);
+  }
+
+  /* The page title and the connection share one bar, as the conversation header does. */
+  & [data-slot="window-header"][data-page] {
+    align-items: center;
+    height: 48px;
+    padding: 0 22px;
+    border-block-end: 1px solid var(--v2-border-border-base);
+    background: var(--loginom-paper);
+  }
+
+  & [data-slot="window-header-title"] {
+    flex: 1;
+    min-width: 0;
+    align-self: stretch;
+    display: flex;
+    align-items: center;
+    font-size: 15px;
+    font-weight: 600;
+  }
+}

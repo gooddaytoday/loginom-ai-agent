@@ -758,6 +758,7 @@ export default {
   retry: "Обновить подключение",
   connected: "Подключён как {{username}} · папка {{folder}}",
   disconnected: "Не подключён",
+  chipDisconnected: "Loginom не подключён",
   verified: "Проверено, ещё не сохранено",
   loading: "Загружаем подключение…",
   pending: "Сохранено. Новое подключение заработает после текущего хода агента.",

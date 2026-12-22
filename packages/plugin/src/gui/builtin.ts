@@ -766,6 +766,8 @@ export interface Page {
   readonly nav?: {
     /** Sort position in app navigation; defaults to zero. */
     readonly order?: number
+    /** Icon before the label; without one, only the label shows. */
+    readonly icon?: IconName
   }
   /** Renders the page inside the plugin's contribution boundary. */
   render(): JSX.Element

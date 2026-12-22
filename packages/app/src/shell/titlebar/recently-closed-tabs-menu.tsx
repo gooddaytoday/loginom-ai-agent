@@ -34,11 +34,15 @@ export function RecentlyClosedTabsMenu(props: MenuProps & { newTabTitle?: string
       {(title) => (
         <button
           type="button"
+          data-action="new-conversation"
           class="flex h-7 w-full items-center gap-2 rounded-md px-2 text-start text-sm hover:bg-v2-overlay-simple-overlay-hover"
           onClick={props.onNewTab}
         >
-          <Icon name="plus" size="small" />
-          {title()}
+          <Icon name="edit" />
+          <span class="min-w-0 flex-1 truncate">{title()}</span>
+          <Show when={props.keybind?.length}>
+            <Keybind keys={props.keybind ?? []} variant="neutral" dir="ltr" aria-hidden="true" />
+          </Show>
         </button>
       )}
     </Show>

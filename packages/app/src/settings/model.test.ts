@@ -92,7 +92,7 @@ describe("settings schema", () => {
     expect(decode({})).toEqual({
       general: {
         timelineDetail: timelinePresets[2].value,
-        showCustomAgents: true,
+        showCustomAgents: false,
         showTurnDiffs: false,
         backgroundActivity: "left",
         timelineWidth: "comfortable",

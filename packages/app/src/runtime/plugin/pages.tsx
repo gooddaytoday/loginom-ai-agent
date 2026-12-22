@@ -1,4 +1,5 @@
 import { For, Show, createMemo, createSignal } from "solid-js"
+import { Icon } from "@opencode/ui/icon"
 import { useNavigate } from "@solidjs/router"
 import { Page } from "@opencode/plugin/gui/builtin"
 import { Button } from "@opencode/ui/button"
@@ -119,14 +120,16 @@ export function PluginPageNav(props: { horizontal?: boolean; onNavigate?: () => 
           {(entry) => (
             <button
               type="button"
-              class="h-7 rounded-[6px] px-2 text-start text-[13px] leading-4 text-v2-text-text-base hover:bg-v2-background-bg-layer-02 focus-visible:bg-v2-background-bg-layer-02 aria-[current=page]:bg-v2-background-bg-layer-02"
+              data-slot="page-nav-item"
+              class="flex h-7 items-center gap-2 rounded-[6px] px-2 text-start text-[13px] leading-4 text-v2-text-text-base hover:bg-v2-background-bg-layer-02 focus-visible:bg-v2-background-bg-layer-02 aria-[current=page]:bg-v2-background-bg-layer-02"
               aria-current={active() === entry ? "page" : undefined}
               onClick={() => {
                 openPage(entry.plugin, entry.value.id)
                 props.onNavigate?.()
               }}
             >
-              {entry.value.title}
+              <Show when={entry.value.nav?.icon}>{(icon) => <Icon name={icon()} class="shrink-0" />}</Show>
+              <span class="min-w-0 truncate">{entry.value.title}</span>
             </button>
           )}
         </For>

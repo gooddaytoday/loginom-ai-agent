@@ -39,7 +39,9 @@ export type SidebarProject = {
 export type SidebarText = (key: keyof typeof en) => string
 
 const row =
-  "flex min-w-0 min-h-7 w-full items-center gap-2 rounded-md px-2 text-start text-sm hover:bg-v2-overlay-simple-overlay-hover focus-visible:bg-v2-overlay-simple-overlay-hover"
+  "flex min-w-0 min-h-8 w-full items-center gap-2.5 rounded-lg px-2.5 py-1 text-start text-[14px] leading-5 hover:bg-v2-overlay-simple-overlay-hover focus-visible:bg-v2-overlay-simple-overlay-hover"
+
+const heading = "px-2.5 pb-1 text-[13px] leading-5 font-normal text-v2-text-text-muted"
 
 const projectActions =
   "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100 max-sm:size-6 max-sm:shrink-0"
@@ -224,7 +226,7 @@ export function ConversationSidebar(props: {
         <button
           type="button"
           class={row}
-          classList={{ "ps-7": !!project() && !inPinned, "bg-v2-overlay-simple-overlay-hover": item().active }}
+          classList={{ "ps-9": !!project() && !inPinned, "bg-v2-background-bg-layer-02": item().active }}
           aria-current={item().active ? "page" : undefined}
           onClick={() => {
             const id = owner?.()
@@ -239,6 +241,11 @@ export function ConversationSidebar(props: {
             </span>
             <Show when={inPinned && project()}>
               <span class="block truncate text-xs text-v2-text-text-muted">{project()?.title}</span>
+            </Show>
+            <Show when={item().activity !== "idle"}>
+              <span class="block truncate text-xs text-v2-text-text-muted" aria-hidden="true">
+                {props.text(item().activity === "input" ? "conversationWaiting" : "conversationRunning")}
+              </span>
             </Show>
           </span>
           {props.renderAttention?.(item)}
@@ -320,7 +327,7 @@ export function ConversationSidebar(props: {
                     aria-expanded={limit() > 0}
                     onClick={() => expand({ type: "toggle", id })}
                   >
-                    <Icon name="folder" size="small" class="shrink-0" />
+                    <Icon name="folder" class="shrink-0" />
                     <span class="min-w-0 flex-1 truncate" dir="auto">
                       {project().title}
                     </span>
@@ -373,20 +380,20 @@ export function ConversationSidebar(props: {
     >
       <Show when={pinnedProjects().length || pinnedSessions().length}>
         <section aria-label={props.text("pinned")}>
-          <h2 class="px-2 text-sm font-medium text-v2-text-text-muted">{props.text("pinned")}</h2>
+          <h2 class={heading}>{props.text("pinned")}</h2>
           {projectRows(() => pinnedProjects().map((project) => project.id))}
           {conversations(pinnedSessions, undefined, true)}
         </section>
       </Show>
       <section aria-label={props.text("projects")}>
-        <h2 class="px-2 text-sm font-medium text-v2-text-text-muted">{props.text("projects")}</h2>
+        <h2 class={heading}>{props.text("projects")}</h2>
         <button
           type="button"
           class={row}
           aria-haspopup="dialog"
           onClick={() => dialog.show(() => <NewProjectDialog text={props.text} onCreate={props.onCreate} />)}
         >
-          <Icon name="folder-add-left" size="small" />
+          <Icon name="folder-add-left" class="shrink-0" />
           {props.text("newProject")}
         </button>
         {projectRows(() =>
@@ -394,7 +401,7 @@ export function ConversationSidebar(props: {
         )}
       </section>
       <section aria-label={props.text("conversations")}>
-        <h2 class="px-2 text-sm font-medium text-v2-text-text-muted">{props.text("conversations")}</h2>
+        <h2 class={heading}>{props.text("conversations")}</h2>
         {conversations(() => loose().filter((item) => !pinned(sessionPin(item.id))))}
       </section>
       <Show when={props.actions}>{(actions) => <SidebarActionDialog actions={actions()} text={props.text} />}</Show>

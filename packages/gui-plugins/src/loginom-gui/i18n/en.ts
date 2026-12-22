@@ -751,6 +751,7 @@ export default {
   retry: "Reload connection",
   connected: "Connected as {{username}} · folder {{folder}}",
   disconnected: "Disconnected",
+  chipDisconnected: "Loginom not connected",
   verified: "Checked, not yet saved",
   loading: "Loading connection…",
   pending: "Saved. The new connection will take effect after the current turn.",

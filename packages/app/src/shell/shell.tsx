@@ -14,6 +14,7 @@ import { useSettings } from "@/settings/model"
 import { PluginServerCover } from "@/runtime/plugin/server-shell"
 import { useManagedNavigationConnection, useShellNavigation } from "@/runtime/plugin/navigation"
 import { PluginSlot } from "@/runtime/plugin/render"
+import { useActivePluginPage } from "@/runtime/plugin/pages"
 import { COMMAND_SEARCH_ID, useCommand } from "@/shell/commands/command"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useGlobal } from "@/runtime/server/runtime"
@@ -36,6 +37,7 @@ export const sidebarToggleCommand = { id: "sidebar.toggle", keybind: "mod+shift+
 export default function Layout(props: ParentProps) {
   const platform = usePlatform()
   const navigation = useShellNavigation()
+  const page = useActivePluginPage()
   const managedConnection = useManagedNavigationConnection()
   const settings = useSettingsSurface()
   const preferences = useSettings()
@@ -212,13 +214,23 @@ export default function Layout(props: ParentProps) {
   ])
   const bottomTitlebar = () => mobile() && preferences.general.mobileTitlebarPosition() === "bottom"
   const dragInset = () => windowDragEnabled(platform) && !mobile()
+  // The product shell draws its pages edge to edge beside the sidebar; shell/loginom.css holds the rest of its look.
+  const product = () => !!managedConnection() && !mobile()
+  // A conversation names itself in its own header; every other page is named in the shell's.
+  const title = () => {
+    if (!product()) return
+    if (settings.active()) return language.t("sidebar.settings")
+
+    return page()?.value.title
+  }
 
   return (
     <div
+      data-product={product() ? "loginom" : undefined}
       class="relative bg-v2-background-bg-deep flex-1 min-h-0 min-w-0 flex flex-col select-none [&_input]:select-text [&_textarea]:select-text [&_[contenteditable]]:select-text"
       style={{
         // Mobile panels only need clearance for their outer border.
-        "--shell-inline-inset": mobile() ? "1px" : "8px",
+        "--shell-inline-inset": product() ? "0px" : mobile() ? "1px" : "8px",
         "--session-header-inset-end": verticalTabs() ? "10px" : "12px",
         "--sidebar-inset-start": "11px",
         "--sidebar-inset-end": "3px",
@@ -226,14 +238,17 @@ export default function Layout(props: ParentProps) {
           preferences.appearance.tabLayout() === "inbox" || organizedSidebar() ? "var(--shell-inline-inset)" : "0px",
         // A bottom mobile titlebar leaves main's top edge to the safe area. Native Windows chrome supplies the gap;
         // retain outer-outline clearance.
-        "--shell-top-inset": bottomTitlebar()
+        "--shell-top-inset":
+          product() || bottomTitlebar()
+            ? "0px"
+            : platform.platform === "desktop" && platform.os === "windows"
+              ? "1px"
+              : "8px",
+        "--shell-bottom-inset": product()
           ? "0px"
-          : platform.platform === "desktop" && platform.os === "windows"
-            ? "1px"
-            : "8px",
-        "--shell-bottom-inset": bottomTitlebar()
-          ? "8px"
-          : "max(0px, calc(8px - var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px))))",
+          : bottomTitlebar()
+            ? "8px"
+            : "max(0px, calc(8px - var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px))))",
       }}
     >
       <Titlebar verticalTabs={verticalTabs() ? { mount: state.tabsMount, width: state.tabsWidth } : undefined} />
@@ -319,7 +334,18 @@ export default function Layout(props: ParentProps) {
               : "var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px))",
           }}
         >
-          <div class="flex w-full shrink-0 justify-end px-3 pt-1 empty:hidden">
+          <div
+            data-slot="window-header"
+            data-page={title() ? "" : undefined}
+            class="flex w-full shrink-0 justify-end px-3 pt-1 empty:hidden"
+          >
+            <Show when={title()}>
+              {(text) => (
+                <span data-slot="window-header-title" data-tauri-drag-region>
+                  {text()}
+                </span>
+              )}
+            </Show>
             <PluginSlot at="window.header.end" input={{}} />
           </div>
           <PluginServerCover>

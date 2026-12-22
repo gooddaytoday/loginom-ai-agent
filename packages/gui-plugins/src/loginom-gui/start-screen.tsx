@@ -12,39 +12,39 @@ const salesDemoDownload = "data:text/csv;charset=utf-8," + encodeURIComponent(sa
 
 const examples = [
   {
-    title: "startBuildTogether",
-    detail: "startBuildTogetherDetail",
-    prompt: "startBuildTogetherPrompt",
-    icon: "branch",
-    color: "--v2-avatar-bg-blue",
-  },
-  {
     title: "startAbc",
     detail: "startAbcDetail",
     prompt: "startAbcPrompt",
     icon: "bullet-list",
-    color: "--v2-avatar-bg-red",
+    color: "--v2-text-text-accent",
   },
   {
     title: "startDocument",
     detail: "startDocumentDetail",
     prompt: "startDocumentPrompt",
     icon: "file-document",
-    color: "--v2-avatar-bg-green",
+    color: "--v2-state-fg-success",
   },
   {
     title: "startScenario",
     detail: "startScenarioDetail",
     prompt: "startScenarioPrompt",
     icon: "branch",
-    color: "--v2-avatar-bg-blue",
+    color: "--v2-state-fg-info",
   },
   {
     title: "startQuality",
     detail: "startQualityDetail",
     prompt: "startQualityPrompt",
     icon: "check",
-    color: "--v2-avatar-bg-purple",
+    color: "--v2-agent-writer-solid",
+  },
+  {
+    title: "startBuildTogether",
+    detail: "startBuildTogetherDetail",
+    prompt: "startBuildTogetherPrompt",
+    icon: "branch",
+    color: "--v2-state-fg-info",
   },
 ] as const
 
@@ -79,7 +79,9 @@ export const registerStartScreen: Plugin.Setup<typeof definition> = (ctx) => {
       <>
         <span class="sr-only">{ctx.t("startProject", { name: input.project })}</span>
         <Icon name="folder" size="small" class="shrink-0" />
-        <span class="truncate" aria-hidden="true">{input.project}</span>
+        <span class="truncate" aria-hidden="true">
+          {input.project}
+        </span>
         <Icon name="chevron-down" size="small" class="shrink-0" />
       </>
     ),
@@ -132,6 +134,8 @@ export const registerStartScreen: Plugin.Setup<typeof definition> = (ctx) => {
                 {(example) => (
                   <button
                     type="button"
+                    data-slot="start-example"
+                    classList={{ "@min-xl:col-span-2": example.title === "startBuildTogether" }}
                     class="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-2.5 rounded-[10px] border border-v2-border-border-base px-3 py-2.5 text-start hover:bg-v2-overlay-simple-overlay-hover"
                     onClick={() => {
                       const buildsTogether = example.title === "startBuildTogether"
@@ -147,8 +151,10 @@ export const registerStartScreen: Plugin.Setup<typeof definition> = (ctx) => {
                     >
                       <Icon name={example.icon} />
                     </span>
-                    <strong class="text-sm font-semibold text-v2-text-text-base">{ctx.t(example.title)}</strong>
-                    <span class="text-xs text-v2-text-text-muted">{ctx.t(example.detail)}</span>
+                    <strong class="text-[15px] leading-5 font-semibold text-v2-text-text-base">
+                      {ctx.t(example.title)}
+                    </strong>
+                    <span class="text-[13px] leading-5 text-v2-text-text-muted">{ctx.t(example.detail)}</span>
                   </button>
                 )}
               </For>

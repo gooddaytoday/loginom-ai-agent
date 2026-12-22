@@ -47,6 +47,9 @@ import { useSessionTabAvatarState } from "@/shell/layout/project-avatar-state"
 import { ActivityRing } from "@opencode/ui/activity-ring"
 import { RecentlyClosedTabsMenu } from "./recently-closed-tabs-menu"
 import { useSettingsDialog } from "@/settings/command"
+import { useSettingsSurface } from "@/settings/surface"
+import { isPluginTab } from "@/settings/route"
+import { createSettingsPages } from "@/runtime/plugin/settings-pages"
 import { TitlebarItems, useTitlebarItems } from "@/runtime/plugin/titlebar-items"
 import { PluginPageNav, useActivePluginPage } from "@/runtime/plugin/pages"
 import { createRouteTabSync } from "./route-sync"
@@ -58,7 +61,7 @@ import {
   type MobileTabsEvent,
 } from "./mobile-tabs-machine"
 
-export const newTabCommand = { id: "tab.new", keybind: "mod+t,mod+n" }
+export const newTabCommand = { id: "tab.new", keybind: "mod+n,mod+t" }
 
 /** Search projects: a draft searches in place; everywhere else it opens a new draft with the project picker open. */
 export const projectSearchCommand = { id: "project.select", keybind: "mod+shift+o" }
@@ -93,6 +96,19 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement; width: n
   const newConversation = () => navigation()?.value.newSessionTitle ?? language.t("command.session.new")
 
   const openSettings = useSettingsDialog()
+  const settingsSurface = useSettingsSurface()
+  const settingsPages = createSettingsPages()
+
+  // The product's settings open on its first own page, the connection it cannot work without.
+  const productSettings = () => {
+    const first = settingsPages
+      .pages()
+      .filter((item) => item.value.group === "work")
+      .toSorted((a, b) => (a.value.order ?? 0) - (b.value.order ?? 0))[0]?.value.id
+
+    return first && isPluginTab(first, settingsPages.tabs()) ? first : undefined
+  }
+
   const dialog = useDialog()
   const location = useLocation()
   const mobile = createMediaQuery("(max-width: 767px)")
@@ -291,7 +307,9 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement; width: n
                   await tabs.newDraft({ server, directory: chosen, draftID }, "", model)
                 } catch (error) {
                   if (hidden !== false)
-                    await policy.discardDraft({ directory: chosen, forget: () => forget(chosen) }).catch(() => undefined)
+                    await policy
+                      .discardDraft({ directory: chosen, forget: () => forget(chosen) })
+                      .catch(() => undefined)
                   throw error
                 }
               }
@@ -509,9 +527,10 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement; width: n
                 id: "home.toggle",
                 title: language.t("home.title"),
                 category: language.t("command.category.view"),
-                keybind: windows() || (managedConnection() && navigation()?.value.sidebarShortcut === "mod+b")
-                  ? "alt+home"
-                  : "mod+b",
+                keybind:
+                  windows() || (managedConnection() && navigation()?.value.sidebarShortcut === "mod+b")
+                    ? "alt+home"
+                    : "mod+b",
                 hidden: true,
                 onSelect: () => {
                   if (layout.route().type !== "home") layout.home.searchFocus.request()
@@ -937,7 +956,10 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement; width: n
                                     aria-hidden="true"
                                   />
                                 </Show>
-                                <Show when={homeInSidebarHeader()} fallback={<div class="flex-1" />}>
+                                <Show
+                                  when={homeInSidebarHeader() && !managedConnection()}
+                                  fallback={<div class="flex-1" />}
+                                >
                                   <div class="min-w-0 flex-1">{homeButton(true)}</div>
                                 </Show>
                                 <SidebarSearchButton />
@@ -945,7 +967,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement; width: n
                               </div>
                             </Show>
                             <div class="flex w-full shrink-0 flex-col gap-[3px]">
-                              <Show when={!homeInSidebarHeader()}>{homeButton(true)}</Show>
+                              <Show when={!homeInSidebarHeader() && !managedConnection()}>{homeButton(true)}</Show>
                               <RecentlyClosedTabsMenu
                                 vertical
                                 onNewTab={openNewTab}
@@ -984,10 +1006,12 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement; width: n
                             <Show when={managedConnection()}>
                               <button
                                 type="button"
+                                data-action="sidebar-settings"
+                                aria-current={settingsSurface.active() ? "page" : undefined}
                                 class="mt-2 flex h-7 w-full shrink-0 items-center gap-2 rounded-md px-2 text-start text-sm hover:bg-v2-overlay-simple-overlay-hover"
-                                onClick={() => openSettings()}
+                                onClick={() => settingsSurface.open(productSettings())}
                               >
-                                <Icon name="settings-gear" size="small" />
+                                <Icon name="settings-gear" />
                                 {language.t("sidebar.settings")}
                               </button>
                             </Show>

@@ -550,7 +550,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
   ctx.add(Page, {
     id: "catalog",
-    nav: {},
+    nav: { icon: "grid-plus" },
     get title() {
       return ctx.t("catalog.title")
     },

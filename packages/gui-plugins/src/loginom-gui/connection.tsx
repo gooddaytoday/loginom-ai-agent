@@ -450,15 +450,16 @@ export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>
           type="button"
           aria-label={ctx.t("connectionStatus")}
           aria-description={page().reachable ? undefined : ctx.t("disconnected")}
-          class="flex min-h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 text-xs text-text-base hover:bg-surface-raised-base-hover"
+          class="flex h-[30px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full border ps-1.5 pe-2.5 text-[13px] font-semibold text-v2-text-text-base"
+          classList={{
+            "border-transparent hover:bg-v2-overlay-simple-overlay-hover": page().reachable,
+            "border-v2-state-border-warning bg-v2-state-bg-warning": !page().reachable,
+          }}
         >
-          <span aria-hidden="true" class={page().reachable ? "text-v2-state-fg-success" : "text-v2-state-fg-warning"}>
+          <span aria-hidden="true" class={page().reachable ? "text-v2-state-fg-success" : "text-[color:var(--v2-yellow-600)]"}>
             <ctx.ui.Icon name="status-dot" />
           </span>
-          <span class="flex flex-col items-start leading-3 sm:flex-row sm:items-center sm:gap-1">
-            <span>{ctx.t("title")}</span>
-            <Show when={!page().reachable}><span>{ctx.t("disconnected")}</span></Show>
-          </span>
+          <span>{ctx.t(page().reachable ? "title" : "chipDisconnected")}</span>
         </Popover.Trigger>
         <Popover.Portal>
           <Popover.Content

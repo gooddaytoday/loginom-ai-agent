@@ -11,7 +11,8 @@ import { loginomStepPhrase } from "./step-phrase"
 
 const decodeReport = Schema.decodeUnknownSync(Report)
 
-const verificationLink = "max-w-full cursor-pointer break-words text-left align-top text-v2-text-text-accent underline-offset-2 hover:underline"
+const verificationLink =
+  "max-w-full cursor-pointer break-words text-left align-top text-v2-text-text-accent underline-offset-2 hover:underline"
 
 function AppVerified(input: TurnResultProps) {
   const ctx = usePlugin<typeof definition>()
@@ -45,7 +46,9 @@ function AppVerified(input: TurnResultProps) {
     <Show when={request()} keyed>
       {({ client, location, sessionID }) => {
         const verification = createAppVerification(async (signal) =>
-          decodeReport(await client.rpc(AppVerifiedRpc).summary({ sessionID, promptID: input.promptID }, { location, signal })),
+          decodeReport(
+            await client.rpc(AppVerifiedRpc).summary({ sessionID, promptID: input.promptID }, { location, signal }),
+          ),
         )
 
         const report = () => verification.view().report
@@ -55,6 +58,22 @@ function AppVerified(input: TurnResultProps) {
         const gaps = createMemo(
           () => report()?.notVerified.filter((gap) => hasFacts() || gap.status === "unconfirmed") ?? [],
         )
+
+        // The same limit applies to many reads: name it once with their number; each click shows the next one.
+        const limits = createMemo(() => {
+          const groups = new Map<string, NonNullable<ReturnType<typeof gaps>[number]["call"]>[]>()
+
+          for (const gap of gaps()) {
+            const subject = ctx.t(`verified.reason.${gap.reason}`)
+            const label = gap.reason === "unreadTableRows" ? subject : ctx.t(`verified.gap.${gap.status}`, { subject })
+            const calls = groups.get(label) ?? []
+
+            if (gap.call) calls.push(gap.call)
+            groups.set(label, calls)
+          }
+
+          return [...groups].map(([label, calls]) => ({ label, calls }))
+        })
 
         return (
           <>
@@ -112,26 +131,22 @@ function AppVerified(input: TurnResultProps) {
                   <Show when={gaps().length > 0}>
                     <p class="text-13-regular text-v2-text-text-muted">
                       <strong>{ctx.t("verified.unchecked")}</strong>
-                      <For each={gaps()}>
-                        {(gap) => {
-                          const subject = ctx.t(`verified.reason.${gap.reason}`)
-
-                          const label =
-                            gap.reason === "unreadTableRows" ? subject : ctx.t(`verified.gap.${gap.status}`, { subject })
+                      <For each={limits()}>
+                        {(limit) => {
+                          let next = 0
 
                           return (
                             <>
                               {" · "}
-                              <Show when={gap.call} fallback={label}>
-                                {(call) => (
-                                  <button
-                                    type="button"
-                                    class={verificationLink}
-                                    onClick={() => input.revealTool(call())}
-                                  >
-                                    {label}
-                                  </button>
-                                )}
+                              <Show when={limit.calls.length > 0} fallback={limit.label}>
+                                <button
+                                  type="button"
+                                  class={verificationLink}
+                                  onClick={() => input.revealTool(limit.calls[next++ % limit.calls.length]!)}
+                                >
+                                  {limit.label}
+                                  {limit.calls.length > 1 ? ` (${limit.calls.length})` : ""}
+                                </button>
                               </Show>
                             </>
                           )

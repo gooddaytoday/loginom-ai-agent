@@ -327,7 +327,7 @@ export const settingsPersistence = Persistence.migrate(
 export const defaultSettings: Settings = {
   general: {
     timelineDetail: { ...timelinePresets[2].value },
-    showCustomAgents: true,
+    showCustomAgents: false,
     showTurnDiffs: false,
     backgroundActivity: "left",
     timelineWidth: "comfortable",
