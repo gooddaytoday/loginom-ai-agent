@@ -523,6 +523,46 @@ test('nested Share URLs resolve the full native package path',async t=>{
   }
 });
 
+test('a root Share URL replaces a fresh draft with the package tab despite a ModelForm mask class',async t=>{
+  const f=await browserFixture(t);
+  const targetTabTid='MF;cntMain;cntWorkspace;Workspace;t.br;tb-4';
+  await f.page.evaluate(targetTabTid=>{
+    const main=bg.app.Application.FInstance.FMainForm;
+    const source=__loginomDockPreparationV1.receipts.get('prepare');
+    const targetTab=document.querySelector('[data-tid="MF;cntMain;cntWorkspace;Workspace;t.br;tb"]');
+    targetTab.dataset.tid=targetTabTid;
+    const root=document.createElement('section');
+    root.dataset.tid='MF;TF-1';
+    const model=document.createElement('div');
+    model.dataset.tid='MF;TF-1;ModelForm';
+    model.textContent='Draft';
+    root.append(model);
+    document.body.append(root);
+    const showNode=main.ShowNode;
+    main.ShowNode=async target=>{
+      await showNode(target);
+      root.className=model.className='bg-mask-message';
+    };
+    const closePackage=main.FMapTree.ClosePackage;
+    main.FMapTree.ClosePackage=async (...args)=>{
+      const closed=await closePackage(...args);
+      if(closed && args[0]===source.packageNode)root.remove();
+      return closed;
+    };
+  },targetTabTid);
+  const result=await f.runtime.runStudioOp(op,{operation_id:'open-root-from-draft',url:loginomUrl+'#packages/./sales.lgp'});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.target_kind,'package');
+  assert.equal(result.output.target_path,'');
+  assert.equal(result.output.tab_tid,targetTabTid);
+  assert.ok(result.trace.some(step=>step.event==='draft_package_replaced'));
+  assert.equal(f.metadata.workflowRef,null);
+  assert.equal(f.metadata.workspacePreparation.state.workflow_ref,null);
+  assert.equal(f.metadata.workspacePreparation.state.package_tab_tid,targetTabTid);
+  assert.deepEqual(await f.page.evaluate(()=>studioCalls),
+    {opened:['/worker/sales.lgp'],shown:['package'],saves:0,closeRequests:[null]});
+});
+
 test('both share formats open exact target kinds and reuse each open package',async t=>{
   const targets=[
     ['','package'],['variables','variables'],['references','references'],

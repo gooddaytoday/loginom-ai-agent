@@ -9,7 +9,8 @@ const absolute = 'https://studio.example.invalid/app/#packages/analyst/demo.lgp/
 const relative = 'https://studio.example.invalid/app/#packages/./demo.lgp/Unit2/workflow';
 const command = {operation_id:'share-1', document_id:'doc-1', workflow_id:'wf-1', command:'read'};
 
-function shareFixture({path='/analyst/demo.lgp', readOnly=false, denied=false, loseReply=false, escapeOnly=false} = {}) {
+function shareFixture({path='/analyst/demo.lgp', readOnly=false, denied=false, loseReply=false, escapeOnly=false,
+  loadingMask=false, draftFormRemains=false} = {}) {
   const f = createStudioFixture({packagePath:path, readOnly});
   const body = f.document.body;
   let clipboard = null;
@@ -47,6 +48,14 @@ function shareFixture({path='/analyst/demo.lgp', readOnly=false, denied=false, l
   const share = f.addElement(body, 'button', {tid:'MF;TF-1;share', ext:{disabled:false}});
   const otherShare=f.addElement(body,'button',{tid:'MF;TF-2;share',ext:{disabled:false}});
   otherShare.rect.y=90;
+  const tabRoot=f.addElement(body,'div',{tid:'MF;TF-1'});
+  const modelForm=f.addElement(tabRoot,'div',{tid:'MF;TF-1;ModelForm'});
+  tabRoot.rect.y=modelForm.rect.y=200;
+  if (loadingMask) {
+    const disabledColumn=f.addElement(body,'div',{tid:'HomePage;colActionClean',className:'x-item-disabled'});
+    const mask=f.addElement(disabledColumn,'div',{className:'x-mask x-border-box'});
+    disabledColumn.rect.y=mask.rect.y=240;
+  }
   share.click=otherShare.click=()=>{
     const tab=active===f.card?'MF;TF-1':'MF;TF-2';
     const node=active.Controller.Node.data.node;
@@ -56,17 +65,38 @@ function shareFixture({path='/analyst/demo.lgp', readOnly=false, denied=false, l
     const personal=relative.replace('/Unit2/workflow',tail);
     if (menu?.isConnected) { if (!escapeOnly) menu.remove(); return; }
     opened++;
+    menu = f.addElement(body, 'div', {tid:tab+';share;mn',className:'x-menu'});
+    const form = f.addElement(menu, 'div', {tid:tab+';ShareForm'});
     if (!path) {
-      toast = f.addElement(body, 'div', {tid:'toast-2',className:'x-window bg-notify-msg-color-error',
-        ext:{$className:'Ext.window.Toast'}});
-      f.addElement(toast, 'div', {tid:'toast-2;p.h;p.t',text:'Ошибка'});
-      f.addElement(toast, 'div', {tid:'toast-2;cnt;cnt;cmp'});
-      f.addElement(toast, 'div', {tid:'toast-2;cnt;cnt;MessagesView',text:'Текущий пакет не сохранён'});
-      f.addElement(toast, 'button', {tid:'toast-2;p.h;close'}).click = () => toast.remove();
+      for (const label of ['Absolute','Relative'])
+        Object.assign(f.addElement(form,'input',{tid:'ShareForm;txt'+label+'Url'}),{value:''});
+      tabRoot.classList.add('bg-mask-message');
+      setTimeout(()=>{
+        if (!draftFormRemains) menu.remove();
+        tabRoot.classList.remove('bg-mask-message');
+        toast = f.addElement(body, 'div', {tid:'toast-2',className:'x-window bg-notify-msg-color-error',
+          ext:{$className:'Ext.window.Toast'}});
+        f.addElement(toast, 'div', {tid:'toast-2;p.h;p.t',text:'Ошибка'});
+        f.addElement(toast, 'div', {tid:'toast-2;cnt;cnt;cmp'});
+        f.addElement(toast, 'div', {tid:'toast-2;cnt;cnt;MessagesView',text:'Текущий пакет не сохранён'});
+        f.addElement(toast, 'button', {tid:'toast-2;p.h;close'}).click = () => {
+          toast.remove();
+          const mask=f.addElement(tabRoot,'div',{className:'x-mask-msg',text:'Загрузка'});
+          setTimeout(()=>mask.remove(),60);
+        };
+      },30);
       return;
     }
-    menu = f.addElement(body, 'div', {tid:'share;mn',className:'x-menu'});
-    const form = f.addElement(menu, 'div', {tid:tab+';ShareForm'});
+    if (loadingMask) {
+      tabRoot.classList.add('bg-mask-message');
+      modelForm.classList.add('bg-mask-message');
+      const message=f.addElement(tabRoot,'div',{className:'x-mask-msg',text:'Загрузка'});
+      setTimeout(()=>{
+        tabRoot.classList.remove('bg-mask-message');
+        modelForm.classList.remove('bg-mask-message');
+        message.remove();
+      },60);
+    }
     for (const [label,url,hidden] of [['Absolute',local,false],['Relative',personal,path.startsWith('/temp/')]]) {
       const field = f.addElement(form, 'div', {tid:'ShareForm;txt'+label+'Url'});
       if (hidden) field.style.display = 'none';
@@ -123,8 +153,35 @@ test('reads the actual Share fields from a prepared read-only package and closes
   assert.equal(f.clean(),true);
 });
 
-test('draft read observes and closes the numbered error toast while draft copy skips the clipboard',async () => {
-  const f=shareFixture({path:null});
+test('saved Share waits for the tab loading mask and ignores a disabled column mask',async () => {
+  const f=shareFixture({loadingMask:true,escapeOnly:true});
+  const read=await f.run();
+  assert.equal(read.status,'SUCCEEDED',JSON.stringify(read));
+  assert.equal(read.output.absolute_url,absolute);
+  assert.equal(f.clean(),true);
+  const copy=await f.run({operation_id:'copy-saved',command:'copy',link_kind:'relative'});
+  assert.equal(copy.status,'SUCCEEDED',JSON.stringify(copy));
+  assert.equal(copy.output.copied_url,relative);
+  assert.equal(f.clicked(),1);
+  assert.equal(f.clean(),true);
+});
+
+test('Share refuses to open behind a global ExtJS backdrop',async () => {
+  for (const root of [null,'MF']) {
+    const f=shareFixture();
+    const parent=root?f.addElement(f.document.body,'div',{tid:root}):f.document.body;
+    const mask=f.addElement(parent,'div',{className:'x-mask x-border-box'});
+    const result=await f.run();
+    assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+    assert.equal(result.error.code,'SHARE_UI_BLOCKED');
+    assert.equal(f.opened(),0);
+    assert.equal(mask.isConnected,true);
+  }
+});
+
+for (const draftFormRemains of [false,true]) test(
+  'draft Share handles the numbered error toast '+(draftFormRemains?'alongside the form':'after the form closes'),async () => {
+  const f=shareFixture({path:null,draftFormRemains});
   const read=await f.run();
   assert.equal(read.status,'SUCCEEDED',JSON.stringify(read));
   const {package_ref, ...notice}=read.output;
@@ -134,6 +191,7 @@ test('draft read observes and closes the numbered error toast while draft copy s
   const copy=await f.run({operation_id:'copy-draft',command:'copy',link_kind:'absolute'});
   assert.equal(copy.status,'NOT_APPLIED',JSON.stringify(copy));
   assert.equal(copy.error.code,'SHARE_DRAFT_UNSAVED');
+  assert.equal(copy.cleanup_complete,true);
   assert.equal(f.clicked(),0);
   assert.equal(f.clean(),true);
 });

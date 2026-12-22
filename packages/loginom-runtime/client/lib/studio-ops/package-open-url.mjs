@@ -169,6 +169,15 @@ async function openShareTarget(page,task) {
       return !(component?.el?.dom===picker && component?.hidden===true
         && [...prep.receipts.values()].some(r=>r.openDialogElement===picker && r.openDialog===component));
     };
+    const blockingMask=mask=>{
+      if(!isBlocking(mask))return false;
+      if(mask.matches('.x-mask-msg'))return true;
+      if(mask.matches('.x-mask'))
+        return !!mask.textContent?.trim() || mask.parentElement===document.body
+          || mask.parentElement?.getAttribute('data-tid')==='MF';
+      // The old tab can retain this class until its verified draft is closed.
+      return !/^MF;TF(?:-\d+)?(?:;[A-Za-z]+Form)?$/.test(mask.getAttribute('data-tid')??'');
+    };
     const blockingWindows=()=>[...document.querySelectorAll('[role="dialog"],.x-window,.bg-dialog,.x-message-box,.x-toast,[data-tid="toast"],[data-tid^="toast-"]')]
       .filter(e=>isBlocking(e) && (e.matches('[role="dialog"],.x-window,.bg-dialog,.x-message-box,.x-toast')
         || /^toast(?:-\d+)?$/.test(e.getAttribute('data-tid')??'')));
@@ -244,7 +253,7 @@ async function openShareTarget(page,task) {
             opening.dismissed=dismissOpenWarning(box);
             if(!opening.dismissed)throw uiBlocked(box);
           }
-        }else if(!opening?.pending && ![...document.querySelectorAll('.bg-mask-message,.x-mask-msg')].some(isBlocking))return;
+        }else if(!opening?.pending && ![...document.querySelectorAll('.bg-mask-message,.x-mask,.x-mask-msg')].some(blockingMask))return;
         await new Promise(resolve=>setTimeout(resolve,Math.min(25,timeLeft())));
       }
     };

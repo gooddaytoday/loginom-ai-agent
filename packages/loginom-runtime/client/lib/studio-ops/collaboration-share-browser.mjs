@@ -59,10 +59,24 @@ export async function shareSurface(rt,{task,stage,clickFailed},parse,patterns) {
   const form=prefix=>one(exact(prefix+';ShareForm'));
   const button=prefix=>one(exact(prefix+';share'));
   const menu=prefix=>one([...exact('share;mn'),...exact(prefix+';share;mn')]);
-  const clear=()=>!classifyOverlays({prep}).hasBlockingOverlay && !menu(active().prefix);
-  const ownedOnly=(panel,toast,shareMenu=panel && menu(active().prefix))=>{
+  const tabLoading=(mask,prefix)=>{
+    const tid=mask.getAttribute('data-tid');
+    return mask.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)')
+      && (tid===prefix || tid?.startsWith(prefix+';'));
+  };
+  const hasBlockingMask=(overlays,prefix)=>overlays.blockingMasks.some(mask=>{
+    if (tabLoading(mask,prefix)) return false;
+    return !(mask.matches('.x-mask:not(.x-mask-msg)') && !text(mask)
+      && mask.parentElement!==document.body && mask.parentElement?.getAttribute('data-tid')!=='MF');
+  });
+  const clear=()=>{
+    const {prefix}=active();
     const overlays=classifyOverlays({prep});
-    need(!overlays.blockingMasks.length && overlays.menus.every(item=>item===shareMenu)
+    return !overlays.dialogs.length && !overlays.menus.length
+      && !hasBlockingMask(overlays,prefix) && !menu(prefix);
+  };
+  const ownedOnly=(overlays,panel,shareMenu,toast)=>{
+    need(overlays.menus.every(item=>item===shareMenu)
       && overlays.dialogs.every(item=>item===toast || item===panel),'SHARE_UI_BLOCKED');
     if (panel && shareMenu) need(shareMenu.contains(panel),'SHARE_UI_BLOCKED');
   };
@@ -74,8 +88,9 @@ export async function shareSurface(rt,{task,stage,clickFailed},parse,patterns) {
       if (value) return value;
       await new Promise(resolve=>setTimeout(resolve,30));
     } while (Date.now()<until);
-    throw Error(code);
+    throw Error(typeof code==='function'?code():code);
   };
+  const maskTimeout=(prefix,code)=>()=>hasBlockingMask(classifyOverlays({prep}),prefix)?'SHARE_UI_BLOCKED':code;
   const call=async fn=>{
     let timer;
     try {
@@ -133,14 +148,14 @@ export async function shareSurface(rt,{task,stage,clickFailed},parse,patterns) {
     const panel=state.clicked && form(prefix);
     const shareMenu=state.clicked && menu(prefix);
     if (!escaped && (panel || shareMenu)) {
-      ownedOnly(panel,null,shareMenu);
+      ownedOnly(classifyOverlays({prep}),panel,shareMenu);
       button(prefix)?.click();
       if (form(prefix) || menu(prefix)) {
         state.pendingResult=result;
         return {escape:true};
       }
     }
-    await wait(()=>!form(prefix) && clear(),'SHARE_UI_BLOCKED');
+    await wait(()=>!form(prefix) && !menu(prefix) && clear(),'SHARE_UI_BLOCKED');
     if (state.original && !same(active(),state.original)
       && (q.return_to_scenario || result.status!=='SUCCEEDED')) {
       const {card,record,node}=state.original;
@@ -176,7 +191,9 @@ export async function shareSurface(rt,{task,stage,clickFailed},parse,patterns) {
       need(state?.id===task.operationId && !state.result && same(active(),state.target),'SHARE_UNCONFIRMED');
       const panel=form(state.target.prefix);
       need(panel,'SHARE_COPY_PANEL_CLOSED');
-      ownedOnly(panel);
+      const overlays=classifyOverlays({prep});
+      ownedOnly(overlays,panel,menu(state.target.prefix));
+      need(!hasBlockingMask(overlays,state.target.prefix),'SHARE_UI_BLOCKED');
       if (clickFailed) throw Error('SHARE_COPY_UNCONFIRMED');
       let observed;
       let timer;
@@ -230,23 +247,26 @@ export async function shareSurface(rt,{task,stage,clickFailed},parse,patterns) {
 
     if (!package_ref.persisted) {
       const notice=await wait(()=>{
-        need(!form(prefix),'SHARE_DRAFT_UNCONFIRMED');
-        const toast=one(classifyOverlays({prep}).errorDialogs.filter(element=>{
+        need(same(active(),state.target),'SHARE_WORKSPACE_CHANGED');
+        const panel=form(prefix);
+        const overlays=classifyOverlays({prep});
+        const toast=one(overlays.errorDialogs.filter(element=>{
           const tid=element.getAttribute('data-tid')??'';
           return /^toast(?:-\d+)?$/.test(tid) && native(element)?.$className==='Ext.window.Toast';
         }));
+        ownedOnly(overlays,panel,menu(prefix),toast);
         if (!toast) return null;
         const tid=toast.getAttribute('data-tid');
         const notice_heading=text(inside(toast,tid+';p.h;p.t'));
         const notice_text=text(inside(toast,tid+';cnt;cnt;MessagesView'))||text(inside(toast,tid+';cnt;cnt;cmp'));
         if (!notice_heading || !notice_text) return null;
         need(notice_heading==='Ошибка' && notice_text==='Текущий пакет не сохранён','SHARE_DRAFT_UNCONFIRMED');
-        ownedOnly(null,toast);
+        need(!panel || !field(panel,'Absolute')?.value && !field(panel,'Relative')?.value,'SHARE_DRAFT_UNCONFIRMED');
         const close=inside(toast,tid+';p.h;close');
         need(close && !disabled(close),'SHARE_DRAFT_UNCONFIRMED');
         close.click();
         return {notice_heading,notice_text};
-      },'SHARE_DRAFT_UNCONFIRMED');
+      },maskTimeout(prefix,'SHARE_DRAFT_UNCONFIRMED'));
       const output={...notice,package_ref,share_available:false,saved:false,
         absolute_url:null,relative_url:null,has_relative_url:false};
       return await finish(q.command==='copy'?
@@ -255,12 +275,14 @@ export async function shareSurface(rt,{task,stage,clickFailed},parse,patterns) {
 
     const fields=await wait(()=>{
       need(same(active(),state.target),'SHARE_WORKSPACE_CHANGED');
+      const overlays=classifyOverlays({prep});
       const panel=form(prefix);
-      if (!panel) return null;
-      ownedOnly(panel);
+      ownedOnly(overlays,panel,menu(prefix));
+      if (!panel || hasBlockingMask(overlays,prefix) || overlays.masks.some(mask=>tabLoading(mask,prefix)))
+        return null;
       const absolute=field(panel,'Absolute'), relative=field(panel,'Relative');
       return absolute?.value && (!relative || relative.value)?{panel,absolute,relative}:null;
-    },'SHARE_FORM_UNAVAILABLE');
+    },maskTimeout(prefix,'SHARE_FORM_UNAVAILABLE'));
     const {panel,absolute,relative}=fields;
     need(absolute.readOnly && (!relative || relative.readOnly),'SHARE_FIELDS_UNVERIFIED');
     const parsed=parse(absolute.value,task.origin,task.account,patterns);
