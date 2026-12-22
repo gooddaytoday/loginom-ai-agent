@@ -1,4 +1,4 @@
-import { usePlugin, type MountedSession, type Plugin } from "@opencode/plugin/gui"
+import { createKeyed, useDrawer, usePlugin, type MountedSession, type Plugin } from "@opencode/plugin/gui"
 import { Button } from "@opencode/ui/button"
 import { useI18n } from "@opencode/ui/context/i18n"
 import { Icon } from "@opencode/ui/icon"
@@ -11,7 +11,7 @@ import { nodeRows } from "../package-changes-data"
 import type { PackageChangeActions } from "../package-changes-model"
 import type { PackageViewConnection } from "../package-view"
 import type { PackageSelection } from "../contract"
-import type { PackageCopy } from "../copy"
+import { copyText, type PackageCopy } from "../copy"
 import { guid, type Node, type Port } from "./contract"
 import {
   buildDiagram,
@@ -26,7 +26,7 @@ import {
 } from "./graph"
 import { settings } from "./settings"
 import type definition from "../index"
-import { locateSavedNode, type Event, type State } from "./machine"
+import { locateSavedNode, type Event, type LoadResult, type SessionRequest, type SessionTarget, type State } from "./machine"
 import { createSchemaModel, readStoredSchema } from "./model"
 
 type Translate = Parameters<Plugin.Setup<typeof definition>>[0]["t"]
@@ -818,5 +818,69 @@ export function SelectedPackageDiagram(props: {
       <div ref={diagram}><SchemaDiagram {...model} t={ctx.t} embedded /></div>
       {props.renderVariables(nodeAction)}
     </>
+  )
+}
+
+export type BesideTarget = SessionTarget & { preview?: { client: unknown; snapshot: LoadResult["snapshot"] } }
+
+/** The diagram next to the conversation. It reads again when a turn settles and never blanks what is on screen. */
+export function BesideSchema(props: {
+  session: MountedSession
+  target: Accessor<BesideTarget>
+  read: (request: SessionRequest, signal: AbortSignal) => Promise<LoadResult>
+}) {
+  const ctx = usePlugin<typeof definition>()
+  const drawer = useDrawer()
+
+  const model = createSchemaModel(async (request, signal) => {
+    if (!("sessionID" in request)) return { snapshot: null }
+    const preview = props.target().preview
+
+    if (preview && preview.client === props.session.server.client) return { snapshot: preview.snapshot }
+
+    return props.read(request, signal)
+  })
+
+  createKeyed(
+    () => ({ id: props.session.id, client: props.session.server.client, target: props.target() }),
+    ({ target }) => {
+      const { preview: _preview, ...focus } = target
+
+      model.load({
+        sessionID: props.session.id,
+        serverID: props.session.server.id,
+        directory: props.session.directory,
+        ...focus,
+      })
+    },
+    { equals: (a, b) => a.id === b.id && a.client === b.client && a.target === b.target },
+  )
+
+  // The key changes when a turn ends, which is when the package may have changed.
+  createKeyed(
+    () => {
+      const data = props.session.server.data.session
+
+      if (data.status(props.session.id) !== "idle") return
+
+      return data.message.list(props.session.id).findLast((message) => message.type === "assistant")?.id
+    },
+    () => model.refresh(),
+  )
+
+  return (
+    <section class="loginom-schema-beside" aria-label={ctx.t("schema")} data-scrollable={drawer ? "" : undefined}>
+      <Show when={drawer}>
+        {(mobile) => (
+          <div class="loginom-schema-beside-back">
+            <Button type="button" size="small" variant="neutral" onClick={() => mobile().close()}>
+              <Icon name="outline-chevron-left" size="small" />
+              {ctx.t("schema.toChat")}
+            </Button>
+          </div>
+        )}
+      </Show>
+      <SchemaDiagram {...model} t={ctx.t} copyText={(text) => void copyText(ctx, text)} />
+    </section>
   )
 }

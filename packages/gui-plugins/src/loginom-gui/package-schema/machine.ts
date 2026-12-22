@@ -41,6 +41,7 @@ export type Event =
   | { type: "mode"; mode: Comparison["mode"] }
   | ({ type: "loaded"; request: Request } & LoadResult)
   | { type: "failed"; request: Request }
+  | ({ type: "refreshed"; request: Request } & LoadResult)
   | { type: "close" }
   | { type: "module"; workflow: Workflow }
   | { type: "select"; index: number }
@@ -187,6 +188,21 @@ export function transition(state: State, event: Event): State {
       const path = snapshot.source === "saved" ? snapshot.workflows.slice(0, 1) : []
 
       return { status: "ready", request: state.request, snapshot, path }
+    }
+
+    // A diagram already on screen is replaced only by a newer one, so it never blinks or disappears.
+    case "refreshed": {
+      if (state.status !== "ready" || state.request !== event.request || !event.snapshot) return state
+      const snapshot = event.snapshot
+
+      const guid = (state.path.at(-1) ?? (state.snapshot.source === "window" ? state.snapshot.workflow : undefined))
+        ?.nodes[state.selected ?? -1]?.guid
+
+      const kept = snapshot.source === "saved" ? pathIn(snapshot.workflows, state.path) : []
+      const nodes = snapshot.source === "window" ? snapshot.workflow.nodes : (kept.at(-1)?.nodes ?? [])
+      const index = guid ? nodes.findIndex((node) => node.guid === guid && !node.boundary_role) : -1
+
+      return { ...state, snapshot, path: kept, selected: index === -1 ? undefined : index }
     }
 
     case "module":

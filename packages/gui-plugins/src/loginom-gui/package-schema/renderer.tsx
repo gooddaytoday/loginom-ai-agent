@@ -1,10 +1,10 @@
-import { CodeBlock, Slot, Style, createKeyed, createLatest, type MountedSession, type Plugin, type ServerRef } from "@opencode/plugin/gui"
+import { CodeBlock, Panel, Slot, Style, createKeyed, createLatest, type PanelTab, type MountedSession, type Plugin, type ServerRef } from "@opencode/plugin/gui"
 import { Page, builtinContext } from "@opencode/plugin/gui/builtin"
 import { Button } from "@opencode/ui/button"
 import { focusElement } from "@opencode/ui/focus"
 import { uuid } from "@opencode/util/uuid"
 import { Option, Predicate } from "effect"
-import { createMemo, createResource, lazy, onCleanup, onMount, Suspense } from "solid-js"
+import { createMemo, createResource, createSignal, lazy, onCleanup, onMount, Suspense } from "solid-js"
 import { copyText, isInvalidSession, readPackageCopy, reportUnavailableCopy, samePackage } from "../copy"
 import type { ChangesWithSchema } from "../package-changes-data"
 import type { PackageChangeActions } from "../package-changes-model"
@@ -14,12 +14,17 @@ import { PackageSchema, readFinding, type Snapshot, type StepNode } from "./cont
 import { transition, type LoadResult, type SessionRequest, type SessionTarget, type State, type StoredRequest } from "./machine"
 import { createSchemaModel, readStoredSchema } from "./model"
 import type definition from "../index"
+import type { BesideTarget } from "./page"
 import { decodeFacts, nativeFailure, verifiedFailureNode } from "../step-phrase"
 import styles from "./schema.css?inline"
 
 const pageID = "package-schema"
 
 const SchemaPage = lazy(() => import("./page"))
+
+const BesideSchema = lazy(() => import("./page").then((page) => ({ default: page.BesideSchema })))
+
+const panelID = "schema"
 
 type SchemaPreview = { client: ServerRef["client"]; snapshot: Extract<Snapshot, { source: "saved" }> }
 
@@ -75,6 +80,7 @@ function schemaOpener(button: HTMLButtonElement) {
 function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements: ReplacementRequests, connected: PackageViewConnection, watchConnection: () => void) {
   ctx.add(Style, styles)
   const { router, timeline } = builtinContext(ctx)
+
   const visits = new Map<string, {
     request: SessionRequest | StoredRequest
     client?: ServerRef["client"]
@@ -509,10 +515,60 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
     },
   })
 
+  const panelKey = `${ctx.id}:${panelID}`
+  // What the diagram beside each conversation was last asked to point at.
+  const [targets, setTargets] = createSignal(new Map<string, BesideTarget>())
+  const wholePackage: BesideTarget = {}
+
+  const panelTab: PanelTab = {
+    id: panelID,
+    closable: "hover",
+    get title() {
+      return ctx.t("schema.short")
+    },
+  }
+
+  const beside = (session: MountedSession, target: BesideTarget = {}) => {
+    setTargets(new Map(targets()).set(session.key, target))
+    ctx.layout.open(panelKey, session)
+  }
+
+  const besideOpen = (session: MountedSession) => ctx.layout.state(panelKey, session) === "visible"
+
+  const toggleBeside = (session: MountedSession) => {
+    if (besideOpen(session)) return ctx.layout.toggle(panelKey, session)
+
+    ctx.layout.open(panelKey, session)
+  }
+
+  ctx.add(Panel, {
+    id: panelID,
+    region: "side",
+    width: 440,
+    mobile: {
+      get title() {
+        return ctx.t("schema.short")
+      },
+      kind: "drawer",
+      order: 34,
+      icon: "branch",
+    },
+    list: (input) => (input.open.includes(panelID) ? [panelTab] : []),
+    render: (props) => (
+      <Suspense fallback={<p class="p-3" role="status">{ctx.t("schemaLoading")}</p>}>
+        <BesideSchema
+          session={props.session}
+          target={() => targets().get(props.session.key) ?? wholePackage}
+          read={readSchema}
+        />
+      </Suspense>
+    ),
+  })
+
   ctx.add(Slot, {
     at: "session.location.menu",
     render: (input) => (
-      <ctx.ui.MenuItem label={ctx.t("conversationSchema")} icon="branch" onSelect={() => open(input.session)} />
+      <ctx.ui.MenuItem label={ctx.t("conversationSchema")} icon="branch" onSelect={() => beside(input.session)} />
     ),
   })
 
@@ -534,7 +590,7 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
             onClick={(event: MouseEvent & { currentTarget: HTMLButtonElement }) => {
               const session = block.session
 
-              if (session) open(session, { finding }, { button: event.currentTarget })
+              if (session) beside(session, { finding })
             }}
           >
             {ctx.t("showOnSchema")}
@@ -558,8 +614,10 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
       if (connection)
         openVisit({ serverID: session.server.id, path, generation: connection.generation, returnSessionID: session.id })
     },
-    openNode: (session: MountedSession, node: StepNode | string, preview?: SchemaPreview, button?: HTMLButtonElement) =>
-      open(session, Predicate.isString(node) ? { targetGuid: node } : { node }, { preview, button }),
+    openNode: (session: MountedSession, node: StepNode | string, preview?: SchemaPreview) =>
+      beside(session, { ...(Predicate.isString(node) ? { targetGuid: node } : { node }), preview }),
+    toggleBeside,
+    besideOpen,
     canOpen(sessionKey: string | undefined, node: StepNode) {
       const target = availabilityTarget()
       const value = availability.latest

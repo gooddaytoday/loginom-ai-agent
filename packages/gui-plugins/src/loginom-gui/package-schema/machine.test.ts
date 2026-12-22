@@ -82,6 +82,7 @@ test("a node reference binds to one matching node in its observed workflow or ve
   const target = { document_id: "document", workflow_id: "workflow", node_id: nodeGuid }
   const node = { guid: nodeGuid, label: "Filter", type: "TBGFilterDataEngine", ports: [], position: null }
   const observed = { document_id: target.document_id, workflow_id: target.workflow_id }
+
   const window = {
     source: "window",
     scope: "active_workflow",
@@ -90,7 +91,9 @@ test("a node reference binds to one matching node in its observed workflow or ve
     package: { name: "Sales" },
     workflow: { ...observed, navigation_path: [], nodes: [node], links: [] },
   } satisfies Snapshot
+
   const workflow = { key: ["workflow"], label: "Workflow", nodes: [node], links: [], submodels: [] }
+
   const saved = {
     source: "saved",
     scope: "package",
@@ -99,6 +102,7 @@ test("a node reference binds to one matching node in its observed workflow or ve
     package: { name: "Sales", guid: packageGuid },
     workflows: [workflow],
   } satisfies Snapshot
+
   const bound = { ...saved, target: observed }
   const opened = { ...request, node: target }
   const loading = transition({ status: "closed" }, { type: "open", request: opened })
@@ -159,4 +163,28 @@ test("switches to the original workflow and keeps the selected node by GUID", ()
   expect(showOriginal(1)).toMatchObject({ status: "ready", path: [{ nodes: [original] }], selected: 0 })
   expect(showOriginal(0)).toMatchObject({ status: "ready", selected: undefined })
   expect(transition(showOriginal(1), { type: "mode", mode: "after" })).toMatchObject({ status: "ready", selected: 1 })
+})
+
+test("a diagram on screen is replaced by a newer read and survives an empty one", () => {
+  const node = (guid: string) => ({ guid, label: guid, position: null, type: "", ports: [] })
+
+  const saved = (guids: string[]) => ({
+    source: "saved" as const,
+    scope: "package" as const,
+    complete: true as const,
+    observed_at: "2026-11-27T00:00:00.000Z",
+    package: { name: "Sales", guid: packageGuid },
+    workflows: [{ key: ["module"], label: "Module", links: [], submodels: [], nodes: guids.map(node) }],
+  })
+
+  const loading = transition({ status: "closed" }, { type: "open", request })
+  const ready = transition(loading, { type: "loaded", request, snapshot: saved(["a", "b"]) })
+  const selected = transition(ready, { type: "select", index: 1 })
+
+  expect(transition(selected, { type: "refreshed", request, snapshot: null })).toBe(selected)
+
+  const next = transition(selected, { type: "refreshed", request, snapshot: saved(["new", "a", "b"]) })
+
+  expect(next).toMatchObject({ status: "ready", selected: 2 })
+  expect(next.status === "ready" && next.path[0]?.nodes.length).toBe(3)
 })

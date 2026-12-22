@@ -179,7 +179,7 @@ function StepActions(props: { node: StepNode; openNode: OpenNode; sessionKey?: s
     const session = ctx.sessions.current()
 
     if (session && (!props.sessionKey || session.key === props.sessionKey))
-      props.openNode(session, props.node, undefined, event.currentTarget)
+      props.openNode(session, props.node)
   }
 
   return (

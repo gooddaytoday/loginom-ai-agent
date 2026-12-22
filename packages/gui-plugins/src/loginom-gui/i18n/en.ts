@@ -319,6 +319,8 @@ export default {
     "The conversation “{{conversation}}” was deleted. Closing “{{package}}” could not be confirmed. If the package is still open, switch to its Loginom window from the taskbar or with Alt+Tab. Close it in Loginom and save any changes you want to keep.",
   "close.savedNote": "You saved “{{package}}” before closing",
   "close.discardedNote": "Closed without saving",
+  "schema.short": "Diagram",
+  "schema.toChat": "Back to chat",
   "schema.changesTitle": "Changes in “{{name}}”",
   "schema.mode": "Diagram view",
   "schema.withChanges": "With changes",

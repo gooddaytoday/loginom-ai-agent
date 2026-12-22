@@ -325,6 +325,8 @@ export default {
     "Разговор «{{conversation}}» удалён. Закрытие пакета «{{package}}» не подтверждено. Если пакет остался открыт, переключитесь на его окно Loginom через панель задач или Alt+Tab. Закройте пакет в Loginom и при необходимости сохраните изменения.",
   "close.savedNote": "Вы сохранили «{{package}}» перед закрытием",
   "close.discardedNote": "Закрыто без сохранения",
+  "schema.short": "Схема",
+  "schema.toChat": "К чату",
   "schema.changesTitle": "Изменения в «{{name}}»",
   "schema.mode": "Что показать",
   "schema.withChanges": "С изменениями",

@@ -150,7 +150,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   registerNodeContext(ctx)
   setupTurnPresentation(ctx, failure.confirmed)
   windowSetup(ctx)
-  packageWindows.open = registerPackageWindows(ctx, operationActive, packageSchema.openNode)
+  packageWindows.open = registerPackageWindows(ctx, operationActive, packageSchema)
 
   const [draftPrompt, setDraftPrompt] = createSignal<{
     server: string
@@ -158,6 +158,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     prompt: string
     skill?: typeof reviewAction.id
   }>()
+
   const [opened, setOpened] = createSignal<{ server: string; sessionID: string; selection: RemotePackageSelection }>()
   const router = builtinContext(ctx).router
   let openingPackageAction = false

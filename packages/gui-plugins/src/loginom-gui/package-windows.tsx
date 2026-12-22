@@ -303,7 +303,7 @@ function observe(session: MountedSession, busy: () => boolean) {
 export function registerPackageWindows(
   ctx: Parameters<Plugin.Setup<typeof definition>>[0],
   busy: () => boolean,
-  openNode: ReturnType<typeof setupPackageSchema>["openNode"],
+  pane: Pick<ReturnType<typeof setupPackageSchema>, "openNode" | "toggleBeside" | "besideOpen">,
 ) {
   const [observation, setObservation] = createSignal<ReturnType<typeof observe>>()
   const [closing, setClosing] = createSignal(false)
@@ -480,6 +480,17 @@ export function registerPackageWindows(
             class="mx-3 flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 border-b border-v2-border-border-base px-2 py-1.5 text-xs text-v2-text-text-base md:mx-6"
           >
             <Show when={name()}>{(label) => <strong class="min-w-0 break-words">{label()}</strong>}</Show>
+            <Show when={name()}>
+              <Button
+                type="button"
+                size="small"
+                variant={pane.besideOpen(input.session) ? "neutral" : "ghost"}
+                aria-pressed={pane.besideOpen(input.session)}
+                onClick={() => pane.toggleBeside(input.session)}
+              >
+                {ctx.t("schema.short")}
+              </Button>
+            </Show>
             <Show when={path()}>
               {(value) => <span class="min-w-0 max-w-full break-all text-v2-text-text-muted">{value()}</span>}
             </Show>
@@ -550,7 +561,7 @@ export function registerPackageWindows(
 
                       return () => {
                         if (variableTarget() === target)
-                          openNode(input.session, { ...owner, node_id: nodeID }, {
+                          pane.openNode(input.session, { ...owner, node_id: nodeID }, {
                             client: target.client,
                             snapshot: { ...snapshot, target: owner },
                           })

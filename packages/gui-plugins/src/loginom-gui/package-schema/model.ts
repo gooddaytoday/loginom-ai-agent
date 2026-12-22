@@ -43,7 +43,24 @@ export function createSchemaModel(read: (request: Request, signal: AbortSignal) 
     )
   }
 
+  const refresh = () => {
+    const current = untrack(state)
+
+    if (current.status === "closed") return
+
+    if (current.status !== "ready") return load({ ...current.request })
+    controller?.abort()
+    const attempt = new AbortController()
+    controller = attempt
+    const request = current.request
+    void Promise.try(() => read(request, attempt.signal)).then(
+      (result) => dispatch({ type: "refreshed", request, ...result }),
+      () => {},
+    )
+  }
+
   return {
+    refresh,
     state,
     dispatch,
     load,

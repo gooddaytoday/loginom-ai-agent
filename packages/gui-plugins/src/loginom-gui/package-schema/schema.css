@@ -297,3 +297,16 @@
   justify-items: start;
   gap: 8px;
 }
+
+.loginom-schema-beside {
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: auto;
+  padding: 8px;
+  color: var(--v2-text-text-base);
+}
+
+.loginom-schema-beside-back {
+  margin-bottom: 8px;
+}
