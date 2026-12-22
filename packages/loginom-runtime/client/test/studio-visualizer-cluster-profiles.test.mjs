@@ -216,6 +216,42 @@ test('Cluster Profiles waits for a stale hidden form after changing the selected
   assert.equal(waits,1);
 });
 
+test('Cluster Profiles waits for the hidden form after two cluster changes', async ()=>{
+  const {f,base,control,run,grids,detail} = await clusterDetailModesFixture();
+  const matrix = base.Items.grdInRows;
+  const rows = ['One','Two','Three'].map((DisplayName,index)=>({data:{Index:index+1,DisplayName}}));
+  const cells = rows.map(({data})=>control('matrix-cell-'+data.Index).el.dom);
+  const selected = 'bg-clusterprofiles-selection-1';
+  const browse = grids.get('dtBrowse');
+  const form = grids.get('dtForm');
+  matrix.getStore = ()=>f.makeStore(rows);
+  matrix.getView = ()=>({getCell:row=>cells[row.data.Index-1]});
+  cells[0].classList.add(selected);
+  cells.slice(1).forEach((cell,index)=>{
+    cell.click = ()=>{
+      cells[index].classList.remove(selected);
+      cell.classList.add(selected);
+      browse.store = f.makeStore([{data:{Value:'C'+(index+2)}}]);
+    };
+  });
+
+  await detail('dtBrowse','C1');
+  for (const row of [2,3]) {
+    const compare = await run({action:'compare',cells:[{row,column:'DisplayName'}]});
+    assert.equal(compare.status,'SUCCEEDED',JSON.stringify(compare));
+    assert.deepEqual(compare.output.data.detailing.rows,[{Value:'C'+row}]);
+    if (row === 2) form.store = f.makeStore([{data:{Value:'C2'}}]);
+  }
+
+  let waits = 0;
+  f.page.waitForTimeout = async ()=>{
+    assert.equal(++waits,1);
+    form.store = f.makeStore([{data:{Value:'C3'}}]);
+  };
+  await detail('dtForm','C3');
+  assert.equal(waits,1);
+});
+
 test('Cluster Profiles confirms navigation in a suffixed record form', async ()=>{
   const {f,base,control,run} = await clusterFixture();
   const panel = base.Items.pnlDetailing = control('pnlDetailing');

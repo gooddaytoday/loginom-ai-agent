@@ -87,10 +87,10 @@ export function clusterProfilesSurface(rt,state,controls,window) {
     const el = cell(address);
     return classes(el).length || Boolean(el && rt.all('[class]',el).some(node=>classes(node).length));
   });
-  const rememberSelection = addresses=>{
+  const rememberSelection = (addresses,refresh)=>{
     const pending = pendingDetail() ?? {base,grids:new Map()};
     for (const el of detailElements()) {
-      if (pending.grids.has(el)) continue;
+      if (!refresh && pending.grids.has(el)) continue;
       const snapshot = captureDetail(rt.native(el));
       if (snapshot) pending.grids.set(el,snapshot);
     }
@@ -156,8 +156,8 @@ export function clusterProfilesSurface(rt,state,controls,window) {
   if (step === 'detail_selected') return selectionVisible(arg);
   if (step === 'detail_track_selection') {
     const previous = binding.clusterSelection;
-    if (previous?.base !== base || JSON.stringify(previous.addresses) !== JSON.stringify(arg)
-      || !selectionVisible(arg)) rememberSelection(arg);
+    const changed = previous?.base !== base || JSON.stringify(previous.addresses) !== JSON.stringify(arg);
+    if (changed || !selectionVisible(arg)) rememberSelection(arg,changed);
     return true;
   }
   if (step === 'detail_track_mode') {
