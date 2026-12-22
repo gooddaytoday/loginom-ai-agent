@@ -706,8 +706,19 @@ test('reads fully cached BufferedStores and refuses gaps, incomplete counts and 
     assert.equal(result.error.code, 'WIZARD_PREVIEW_UNCONFIRMED');
     assert.equal(result.output.returned_to_scenario, true);
   }
-  const unknownTotal = await makePreview({buffered: true, sourceRows: 1, storeCounts: {total: undefined}}).run();
-  assert.equal(unknownTotal.status, 'SUCCEEDED');
+});
+
+test('refuses BufferedStores with an unknown total', async t => {
+  for (const sourceRows of [0, 1]) {
+    for (const total of [undefined, null]) {
+      await t.test(`count=${sourceRows}, total=${total}`, async () => {
+        const result = await makePreview({buffered: true, sourceRows, storeCounts: {total}}).run();
+        assert.equal(result.status, 'AMBIGUOUS');
+        assert.equal(result.error.code, 'WIZARD_PREVIEW_UNCONFIRMED');
+        assert.equal(result.output.returned_to_scenario, true);
+      });
+    }
+  }
 });
 
 test('reads formatted cell text when Ext returns an element wrapper', async () => {

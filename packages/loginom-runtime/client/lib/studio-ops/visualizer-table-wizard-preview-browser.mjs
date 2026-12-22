@@ -160,7 +160,7 @@ export async function previewSurface(rt, {task, step, arg, nodeId}) {
   if (store.isBufferedStore) {
     const count = store.getCount?.();
     const total = store.getTotalCount?.();
-    if (!Number.isInteger(count) || count < 0 || count > 100 || total != null && total !== count) return null;
+    if (!Number.isInteger(count) || count < 0 || count > 100 || total !== count) return null;
     items = Array.from({length: count}, (_, i) => store.getAt?.(i));
     if (items.some(record => !record)) return null;
   } else {
