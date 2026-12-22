@@ -13,7 +13,7 @@ async function run(fixture, tool, parameters) {
   const prepared = operation.prepare(request, fixture.workspaceContext);
   const task = {...prepared.browserTask, operationId: request.operation_id, deadline: Date.now() + 1800};
   const page = {...fixture.page, evaluate: async code =>
-    structuredClone(await runInNewContext(code, {...fixture.globals, setTimeout, KeyboardEvent: TestKeyEvent}))};
+    structuredClone(await runInNewContext(code, {...fixture.globals, setTimeout, KeyboardEvent: class {}}))};
   const result = structuredClone(await runInNewContext('async page => ' + operation.browserCode(task))(page));
   if (result.status === 'SUCCEEDED') validateActionParameters(operation.action.output_schema, result.output);
   operation.validateReceipt(prepared, result);
@@ -45,9 +45,6 @@ const autosave = 'dock_collaboration_autosave';
 const workspace = 'dock_collaboration_workspace';
 const toolTid = name => 'MF;cntMain;tlbMainToolbar;' + name;
 const ownFile = '/analyst/copy.lgp';
-class TestKeyEvent {
-  constructor(type, options) { Object.assign(this, {type, ...options}); }
-}
 function control(f, root, tid, click, ext = {}, text = '') {
   const button = f.addElement(root, 'button', {tid, ext, text});
   button.click = click ?? (() => assert.fail('Unexpected click on ' + tid));
@@ -63,6 +60,19 @@ function route(f, node, view) {
   };
   view.style.display = 'none';
 }
+function studioRouteMasks(f, view, {persistent = false} = {}) {
+  const tab = f.addElement(f.document.body, 'div', {tid: 'MF;TF-1', className: 'bg-mask-message'});
+  const disabled = f.addElement(view, 'div', {className: 'x-item-disabled'});
+  f.addElement(disabled, 'div', {className: 'x-mask x-border-box'});
+  const show = f.controller.DoShowNode;
+  f.controller.DoShowNode = record => {
+    show(record);
+    if (record.data.node !== f.workflow) return;
+    f.addElement(tab, 'div', {tid: 'MF;TF-1;ModelForm', className: 'bg-mask-message'});
+    const loading = f.addElement(tab, 'div', {className: 'x-mask-msg', text: 'Загрузка'});
+    if (!persistent) setTimeout(() => loading.remove(), 60);
+  };
+}
 function menu(f, button, name, setup) {
   return control(f, f.document.body, toolTid(button), () => {
     const mask = f.addElement(f.document.body, 'div', {
@@ -72,45 +82,52 @@ function menu(f, button, name, setup) {
     const manager = f.globals.Ext.WindowManager;
     manager.front = f.components.get(root.id);
     manager.mask = {dom: mask};
-    const close = () => {
+    const close = (keepBackdrop = false) => {
       root.remove();
-      manager.front = null;
-      setTimeout(() => mask.remove(), 50);
+      if (!keepBackdrop) {
+        manager.front = null;
+        setTimeout(() => mask.remove(), 50);
+      }
     };
-    root.dispatchEvent = event => {
-      assert.equal(event.key, 'Escape');
-      close();
-    };
-    setup(root, close);
+    manager.front.hide = close;
+    root.dispatchEvent = () => true;
+    setup(root, close, mask);
   });
 }
-function timerFixture({viewer = false, hiddenRetry = false} = {}) {
+function timerFixture({viewer = false, hiddenRetry = false, persistentMask = false} = {}) {
   const f = createStudioFixture({readOnly: viewer});
   const parent = {};
   f.pkg.ParentNode = parent;
-  const root = f.addElement(f.document.body, 'div', {tid: 'MF;TF-1;PackagesListForm'});
+  const root = f.addElement(f.document.body, 'div', {tid: 'MF;TF-1;PackagesListForm', className: 'bg-mask-message'});
   route(f, parent, root);
+  studioRouteMasks(f, root, {persistent: persistentMask});
   f.state = {enabled: true, period: 5, opens: 0, applies: 0};
   if (viewer) return f;
   const button = control(f, root, 'MF;TF-1;PackagesListForm;btnAutoSave', () => {
     if (++f.state.opens === 1 && hiddenRetry) return;
     let {enabled, period} = f.state;
     const tid = 'MF;TF-1;PackagesListForm;PackagesAutoSavePanel';
-    const panel = f.addElement(root, 'div', {tid, className: 'x-menu'});
+    const menuTid = 'MF;TF-1;PackagesListForm;btnAutoSave;mn';
+    const menu = f.addElement(f.document.body, 'div', {tid: menuTid, className: 'x-menu'});
+    const panel = f.addElement(menu, 'div', {tid});
+    const close = () => {
+      panel.remove();
+      setTimeout(() => menu.remove(), 45);
+    };
     const checkbox = f.addElement(panel, 'div', {tid: tid + ';chbEnableAutoSave', ext: {getValue: () => enabled}});
     f.addElement(checkbox, 'input', {tid: tid + ';chbEnableAutoSave;InputEl'}).click = () => { enabled = !enabled; };
     f.addElement(panel, 'input', {tid: tid + ';edtAutoSavePeriod', ext: {
       getValue: () => period, isDisabled: () => !enabled, isValid: () => Number.isInteger(period),
       setValue: value => { assert.equal(enabled, true); period = value; },
     }});
-    control(f, panel, tid + ';btnCancel', () => panel.remove());
+    control(f, panel, tid + ';btnCancel', close);
     control(f, panel, tid + ';btnApply', () => {
       f.state.applies++;
       f.state.enabled = enabled;
       f.state.period = enabled ? period : 5;
       if (enabled) button.classList.add('x-btn-pressed');
       else button.classList.remove('x-btn-pressed');
-      panel.remove();
+      close();
     });
   });
   button.classList.add('x-btn-pressed');
@@ -126,6 +143,26 @@ test('Viewer gets a timer availability receipt and returns to the workflow', asy
   assert.equal(f.controller.Node.data.node, f.workflow);
   const configure = await run(f, autosave, {command: 'configure', enabled: true});
   assert.equal(configure.result.error.code, 'AUTOSAVE_UNAVAILABLE');
+});
+
+test('timer read cancels the panel and waits for the workflow to be ready', async () => {
+  const f = timerFixture();
+  const {result} = await run(f, autosave, {command: 'read'});
+  assert.equal(result.status, 'SUCCEEDED', result.error?.code);
+  assert.equal(result.output.period_minutes, 5);
+  assert.equal(f.controller.Node.data.node, f.workflow);
+  assert.equal(f.document.querySelectorAll('.x-menu,.x-mask-msg').length, 0);
+  assert.equal(f.state.applies, 0);
+});
+
+test('a remaining loading mask on the restored workflow reports the cleanup error', async () => {
+  const f = timerFixture({persistentMask: true});
+  const {result} = await run(f, autosave, {command: 'read'});
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.error.code, 'COLLABORATION_CLEANUP_UNCONFIRMED');
+  assert.equal(result.cleanup_complete, false);
+  assert.equal(f.controller.Node.data.node, f.workflow);
+  assert.equal(f.document.querySelectorAll('.x-menu').length, 0);
 });
 
 test('timer retry, apply and panel readback confirm period at the upper boundary', async () => {
@@ -306,10 +343,12 @@ test('workspace snapshot reports a non-modal error toast and still refuses a mod
 test('password metadata probe focuses the new field and always cancels', async () => {
   const f = createStudioFixture();
   let dialog;
-  menu(f, 'btnAvatar', 'AppMenuForm', (root, close) => {
+  menu(f, 'btnAvatar', 'AppMenuForm', (root, close, mask) => {
     control(f, root, 'MF;AppMenuForm;btnChangePassword', () => {
-      close();
-      dialog = f.addElement(f.document.body, 'div', {tid: 'ChangePasswordForm', className: 'x-window'});
+      dialog = f.addElement(f.document.body, 'div', {tid: 'ChangePasswordForm', className: 'x-window', ext: {}});
+      const manager = f.globals.Ext.WindowManager;
+      manager.front = f.components.get(dialog.id);
+      setTimeout(() => close(true), 50);
       for (const [name, readOnly] of [['edtOldPassword', false], ['edtNewPassword1', true], ['edtNewPassword2', true]]) {
         const field = f.addElement(dialog, 'div', {tid: 'ChangePasswordForm;' + name, ext: {
           readOnly: false, isValid: () => true,
@@ -320,7 +359,7 @@ test('password metadata probe focuses the new field and always cancels', async (
         f.components.get(field.id).inputEl = {dom: input};
       }
       control(f, dialog, 'ChangePasswordForm;btnApply', null, {disabled: true});
-      control(f, dialog, 'ChangePasswordForm;btnCancel', () => dialog.remove());
+      control(f, dialog, 'ChangePasswordForm;btnCancel', () => { dialog.remove(); mask.remove(); });
     });
   });
   const {result} = await run(f, workspace, {command: 'inspect_password_dialog', probe_focus: true});
@@ -336,52 +375,81 @@ test('password metadata probe focuses the new field and always cancels', async (
 test('library candidate inspection uses the full local store without selecting a package', async () => {
   const f = createStudioFixture({packagePath: ownFile});
   const tid = 'MF;TF-1;ReferencesListForm';
-  const root = f.addElement(f.document.body, 'div', {tid});
+  const root = f.addElement(f.document.body, 'div', {tid, className: 'bg-mask-message'});
   const references = new (class ReferencesTreeNode {})();
   f.pkg.FSubNodes = {FItems: [references]};
   route(f, references, root);
+  studioRouteMasks(f, root);
   const store = f.makeStore([{data: {Title: 'Existing', HintPath: 'existing.lgp'}}], {loaded: false, loadCount: 0});
   f.addElement(root, 'div', {tid: tid + ';ListView', ext: {getStore: () => store}});
+  const other = f.addElement(f.document.body, 'div', {tid: 'MF;TF-2;ReferencesListForm'});
+  control(f, other, 'MF;TF-2;ReferencesListForm;btnAdd');
   let dialog;
   control(f, root, tid + ';btnAdd', () => {
-    dialog = f.addElement(f.document.body, 'div', {tid: 'AddPackageLinkForm', className: 'x-window'});
+    const main = f.addElement(f.document.body, 'div', {tid: 'MF'});
+    const backdrop = f.addElement(main, 'div', {className: 'x-mask'});
+    dialog = f.addElement(main, 'div', {tid: 'AddPackageLinkForm', className: 'x-window'});
     const candidates = f.makeStore([
       {data: {text: 'Open library', package: 'available', filename: '/Common/available.lgp'}},
       {data: {text: 'Busy library', package: 'occupied', filename: ''}},
     ], {loaded: false, loadCount: 0});
     f.addElement(dialog, 'div', {tid: 'AddPackageLinkForm;grdOpenPackages', ext: {getStore: () => candidates}});
     control(f, dialog, 'AddPackageLinkForm;btnApply');
-    control(f, dialog, 'AddPackageLinkForm;btnCancel', () => dialog.remove());
+    control(f, dialog, 'AddPackageLinkForm;btnCancel', () => {
+      dialog.remove();
+      setTimeout(() => backdrop.remove(), 45);
+    });
   });
   const {result} = await run(f, workspace, {command: 'inspect_library_candidates'});
   assert.equal(result.status, 'SUCCEEDED', result.error?.code);
   assert.deepEqual(result.output.candidates.map(item => item.selectable_path), [true, false]);
   assert.equal(result.output.package_saved, false);
   assert.equal(dialog.isConnected, false);
+  assert.equal(f.document.querySelectorAll('.x-mask-msg').length, 0);
   assert.equal(f.controller.Node.data.node, f.workflow);
 });
 
-test('publish inspection counts root packages with a method expanded and returns to the workflow tab', async () => {
+test('publish inspection waits for a new tab to mount, then closes it and restores the workflow tab', async () => {
   const f = createStudioFixture();
   const store = {
     getCount: () => 2,
     getRoot: () => ({childNodes: [{childNodes: [{leaf: true}]}]}),
   };
-  f.main.Items.Workspace.getActiveTab = () => f.activeCard ?? f.card;
+  const tabs = f.main.Items.Workspace;
+  const items = [f.card];
+  tabs.items = {items};
+  f.activeCard = f.card;
+  tabs.getActiveTab = () => f.activeCard;
+  tabs.setActiveTab = card => {
+    f.activeCard = card;
+    if (card === f.card) f.tab.classList.add('x-tab-active');
+    else f.tab.classList.remove('x-tab-active');
+  };
+  tabs.remove = card => {
+    assert.notEqual(card, f.card);
+    items.splice(items.indexOf(card), 1);
+    card.Controller.FController.FView.el.dom.remove();
+  };
   control(f, f.document.body, toolTid('btnWebService'), () => {
-    const tid = 'MF;TF-2;PublishedPackagesListForm';
-    const root = f.addElement(f.document.body, 'div', {tid});
-    f.activeCard = {Controller: {FController: {FView: {el: {dom: root}}}}};
-    f.tab.classList.remove('x-tab-active');
-    f.tab.click = () => { f.activeCard = f.card; f.tab.classList.add('x-tab-active'); root.remove(); };
-    control(f, root, tid + ';tbrActions;btnAdd', null, {isDisabled: () => true});
-    f.addElement(root, 'div', {tid: tid + ';trpPublishedPackagesList', ext: {getStore: () => store}});
+    const form = {FView: null};
+    const card = {Controller: {FController: form}};
+    items.push(card);
+    tabs.setActiveTab(card);
+    setTimeout(() => {
+      const tid = 'MF;TF-2;PublishedPackagesListForm';
+      const root = f.addElement(f.document.body, 'div', {tid});
+      form.FView = {el: {dom: root}};
+      control(f, root, tid + ';tbrActions;btnAdd', null, {isDisabled: () => true});
+      f.addElement(root, 'div', {tid: tid + ';trpPublishedPackagesList', ext: {getStore: () => store}});
+    }, 60);
   });
   const {result} = await run(f, workspace, {command: 'inspect_publish'});
   assert.equal(result.status, 'SUCCEEDED', result.error?.code);
   assert.equal(result.output.publication_count, 1);
   assert.equal(result.output.can_publish, false);
   assert.equal(f.activeCard, f.card);
+  assert.deepEqual(items, [f.card]);
+  assert.equal(f.document.querySelectorAll('[data-tid="MF;TF-2;PublishedPackagesListForm"]').length, 0);
   delete store.getRoot;
   const fallback = await run(f, workspace, {command: 'inspect_publish', operation_id: 'simplified-store'});
   assert.equal(fallback.result.status, 'SUCCEEDED', fallback.result.error?.code);

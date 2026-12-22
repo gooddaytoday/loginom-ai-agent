@@ -22,18 +22,31 @@ export async function collaborationAutosaveInStudio(ctx) {
       return {button_available: false, enabled: null, period_minutes: null,
         period_disabled: null, button_pressed: null, valid: null};
     }
-    const panel = () => find('PackagesAutoSavePanel');
-    const menu = view => view?.closest('.x-menu,[role="menu"]') ?? find('btnAutoSave;mn');
+    const exact = name => find(name, document, {exact: true});
+    const buttonMenu = () => exact(button.getAttribute('data-tid') + ';mn') ?? exact('btnAutoSave;mn');
+    const panelName = 'PackagesAutoSavePanel';
+    const panel = () => find(panelName, buttonMenu() ?? root)
+      ?? exact(root.getAttribute('data-tid') + ';' + panelName) ?? exact(panelName);
+    const menu = view => view?.closest('.x-menu,[role="menu"]') ?? buttonMenu();
+    const closed = () => !panel() && !buttonMenu() && clear();
+    const cancel = async view => {
+      await close(view, menu(view));
+      await wait(closed, 'AUTOSAVE_PANEL_CLOSE_UNCONFIRMED');
+    };
     ui.need(!panel(), 'AUTOSAVE_PANEL_ALREADY_OPEN');
-    cleanups.push(async () => { const view = panel(); await close(view, menu(view)); });
+    cleanups.push(() => cancel(panel()));
+    const ready = () => {
+      const view = panel();
+      return view && clear(view, menu(view)) && view;
+    };
     const open = async () => {
       click(button);
       try {
-        return await wait(panel, 'AUTOSAVE_PANEL_HIDDEN', 250);
+        return await wait(ready, 'AUTOSAVE_PANEL_HIDDEN', 250);
       } catch (error) {
-        if (error.message !== 'AUTOSAVE_PANEL_HIDDEN') throw error;
+        if (error.message !== 'AUTOSAVE_PANEL_HIDDEN' || panel()) throw error;
         click(button, {menu: menu()});
-        return wait(panel, 'AUTOSAVE_PANEL_HIDDEN');
+        return wait(ready, 'AUTOSAVE_PANEL_HIDDEN');
       }
     };
     const checkbox = view => ui.native(find('chbEnableAutoSave', view));
@@ -53,7 +66,7 @@ export async function collaborationAutosaveInStudio(ctx) {
     const view = await open();
     const before = read(view);
     if (input.command === 'read') {
-      await close(view, menu(view));
+      await cancel(view);
       return before;
     }
     const {enabled, period_minutes: period, apply = true} = input;
@@ -80,14 +93,14 @@ export async function collaborationAutosaveInStudio(ctx) {
       && draft.period_minutes >= 1 && draft.period_minutes <= 35000
       && (period === undefined || draft.period_minutes === period))), 'AUTOSAVE_INVALID_PERIOD');
 
-    if (!apply) await close(view, menu(view));
+    if (!apply) await cancel(view);
     else {
       click(find('btnApply', view), {modal: view, menu: menu(view), effect: true});
-      await wait(() => !panel() && clear() && pressed() === enabled, 'AUTOSAVE_APPLY_UNCONFIRMED');
+      await wait(() => closed() && pressed() === enabled, 'AUTOSAVE_APPLY_UNCONFIRMED');
     }
     const readback = await open();
     const after = read(readback);
-    await close(readback, menu(readback));
+    await cancel(readback);
     ui.need(apply
       ? after.enabled === enabled && after.button_pressed === enabled && after.period_disabled === !enabled
         && (!enabled || (after.valid && after.period_minutes === draft.period_minutes))

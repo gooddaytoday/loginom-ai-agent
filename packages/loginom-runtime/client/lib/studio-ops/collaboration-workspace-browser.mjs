@@ -96,13 +96,13 @@ export async function collaborationWorkspaceInStudio(ctx) {
     });
   }
   if (command === 'inspect_password_dialog') {
-    const dialog = () => find('ChangePasswordForm');
+    const dialog = () => find('ChangePasswordForm', document, {exact: true});
     cleanups.push(() => close(dialog()));
     await readMenu('btnAvatar', 'AppMenuForm', root => {
       const button = scoped(root, 'btnChangePassword');
       if (disabled(button)) refuse('CHANGE_PASSWORD_UNAVAILABLE');
       click(button, {menu: root});
-    });
+    }, {closesMenu: true, expectedModal: dialog});
     const view = await wait(dialog, 'CHANGE_PASSWORD_DIALOG_UNAVAILABLE');
     const readField = name => {
       const el = find(name, view);
@@ -141,11 +141,12 @@ export async function collaborationWorkspaceInStudio(ctx) {
         return records && {rows: records.map(({data}) => [data.Title, data.HintPath, data.VersionMask])};
       };
       const before = await wait(snapshot, 'COLLABORATION_REFERENCES_INCOMPLETE');
-      const dialog = () => find('AddPackageLinkForm');
+      const dialog = () => find('AddPackageLinkForm', document, {exact: true});
       cleanups.push(() => close(dialog()));
       click(find('btnAdd', root));
       const view = await wait(dialog, 'COLLABORATION_LIBRARY_DIALOG_UNAVAILABLE');
-      const candidates = await wait(() => rows(view, 'grdOpenPackages'), 'COLLABORATION_LIBRARY_STORE_INCOMPLETE');
+      const candidates = await wait(() => clear(view) && rows(view, 'grdOpenPackages'),
+        'COLLABORATION_LIBRARY_STORE_INCOMPLETE');
       const output = candidates.map(({data}) => {
         const filename = typeof data.filename === 'string' ? data.filename : null;
         return {text: String(data.text ?? ''), package_name: String(data.package ?? ''), filename,
@@ -198,7 +199,7 @@ export async function collaborationWorkspaceInStudio(ctx) {
     ui.need(input.confirm_save === true && samePackages(), 'SAVE_ALL_PACKAGE_IDENTITY_UNVERIFIED');
     click(button, {menu: root, effect: true});
     collectNotices();
-  });
+  }, {closesMenu: true});
   const verifyState = async (proof = {guard, clear, stat}) => {
     proof.guard();
     if (!proof.clear() || !samePackages()) return null;

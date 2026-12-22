@@ -13,6 +13,7 @@ export async function collaborationContext(ui, task, perform) {
   let cleanupComplete = true;
   let output;
   let error;
+  let cleanupError;
   const cleanups = [];
   const refuse = code => { throw Error(code); };
   try {
@@ -40,9 +41,13 @@ export async function collaborationContext(ui, task, perform) {
       'COLLABORATION_SESSION_CHANGED');
     };
     const tid = el => el.getAttribute('data-tid');
-    const find = (name, root = document) => ui.one(ui.all('[data-tid]', root)
-      .filter(el => tid(el) === name || tid(el).endsWith(';' + name)), name);
-    const toolbar = name => ui.one(ui.exact('MF;cntMain;tlbMainToolbar;' + name), name);
+    const find = (name, root = document, {exact = false} = {}) => {
+      const matches = exact ? ui.exact(name, root)
+        : ui.all('[data-tid]', root).filter(el => tid(el) === name || tid(el).endsWith(';' + name));
+      ui.need(matches.length <= 1, 'COLLABORATION_CONTROL_AMBIGUOUS');
+      return matches[0] ?? null;
+    };
+    const toolbar = name => find('MF;cntMain;tlbMainToolbar;' + name, document, {exact: true});
     const disabled = el => !ui.visible(el) || el.disabled === true
       || ui.native(el)?.isDisabled?.() === true || ui.native(el)?.disabled === true
       || Boolean(el.closest('.x-item-disabled,.x-btn-disabled,.x-menu-item-disabled,[aria-disabled="true"]'));
@@ -66,11 +71,22 @@ export async function collaborationContext(ui, task, perform) {
       const component = ui.native(el);
       return component?.$className === 'Ext.window.Toast' && component.modal !== true;
     };
+    const localMask = mask => {
+      if (workspace.getActiveTab() === card && mask.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)')) {
+        const name = tid(mask);
+        if (name === prefix || ['ModelForm', 'PackagesListForm', 'ReferencesListForm']
+          .some(form => name === prefix + ';' + form)) return true;
+      }
+      const parent = mask.parentElement;
+      return parent && parent !== document.body && tid(parent) !== 'MF'
+        && mask.matches('.x-mask:not(.x-mask-msg):not(.bg-mask-message)')
+        && !ui.text(mask) && disabled(parent);
+    };
     const clear = (modal = null, menu = null) => {
       const overlays = ui.classifyOverlays({prep, expectedModal: modal});
       const allowedMasks = menuMasks(menu);
       return overlays.foreignDialogs.every(readableErrorToast)
-        && overlays.blockingMasks.every(mask => allowedMasks.includes(mask))
+        && overlays.blockingMasks.every(mask => allowedMasks.includes(mask) || localMask(mask))
         && overlays.menus.every(el => el === menu || el.contains(menu) || menu?.contains(el));
     };
     const wait = async (probe, code, ms = 2600) => {
@@ -92,25 +108,28 @@ export async function collaborationContext(ui, task, perform) {
     const close = async (modal, menu = null) => {
       if (!ui.visible(modal)) return;
       click(find('btnCancel', modal), {modal, menu});
-      await wait(() => !ui.visible(modal), 'COLLABORATION_DIALOG_OPEN');
+      await wait(() => !ui.visible(modal) && clear(null, menu), 'COLLABORATION_DIALOG_OPEN');
     };
-    const readMenu = async (button, name, read) => {
+    const readMenu = async (button, name, read, {closesMenu = false, expectedModal = () => null} = {}) => {
       if (disabled(toolbar(button))) return read(null);
-      const root = () => ui.one(ui.exact('MF;' + name));
+      const root = () => find('MF;' + name, document, {exact: true});
       ui.need(!root(), 'COLLABORATION_MENU_ALREADY_OPEN');
       const masks = new Set();
       const rememberMasks = menu => menuMasks(menu).forEach(mask => masks.add(mask));
-      const closed = () => !root() && !Array.from(masks).some(ui.visible);
+      const closed = () => {
+        if (root()) return false;
+        const modalMasks = menuMasks(expectedModal());
+        return !Array.from(masks).some(mask => ui.visible(mask) && !modalMasks.includes(mask));
+      };
       const dismiss = async () => {
         const menu = root();
         if (menu) {
           guard();
-          ui.need(clear(null, menu), 'COLLABORATION_MENU_BLOCKED');
+          ui.need(clear(expectedModal(), menu), 'COLLABORATION_MENU_BLOCKED');
           rememberMasks(menu);
-          const target = menu.contains(document.activeElement) ? document.activeElement : menu;
-          target.dispatchEvent(new KeyboardEvent('keydown', {
-            key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true, cancelable: true,
-          }));
+          const component = ui.native(menu);
+          if (typeof component?.hide === 'function') component.hide();
+          else click(toolbar(button), {modal: expectedModal(), menu});
         }
         if (!closed()) await wait(closed, 'COLLABORATION_MENU_OPEN');
       };
@@ -120,7 +139,9 @@ export async function collaborationContext(ui, task, perform) {
         const menu = await wait(root, 'COLLABORATION_MENU_UNAVAILABLE');
         ui.need(clear(null, menu), 'COLLABORATION_MENU_BLOCKED');
         rememberMasks(menu);
-        return await read(menu);
+        const result = await read(menu);
+        if (closesMenu && !closed()) await wait(closed, 'COLLABORATION_MENU_OPEN');
+        return result;
       } finally {
         await dismiss();
       }
@@ -139,26 +160,40 @@ export async function collaborationContext(ui, task, perform) {
       await show(node);
       const form = await wait(() => {
         const view = controller.FController?.FView?.el?.dom;
-        return view === find(prefix + ';' + formName) && clear() && view;
+        return ui.visible(view) && tid(view) === prefix + ';' + formName && clear() && view;
       }, 'COLLABORATION_FORM_UNAVAILABLE');
       return read(form);
     };
     const observeTab = async (button, formName, read) => {
       const form = target => target?.Controller?.FController?.FView?.el?.dom;
-      extraTab = target => {
-        const name = form(target)?.getAttribute('data-tid');
+      const matchesForm = view => {
+        const name = view && tid(view);
         return name === formName || name?.endsWith(';' + formName);
+      };
+      const tabsBefore = new Set(workspace.items?.items ?? []);
+      let openedTab;
+      extraTab = target => {
+        if (!target || target === card) return false;
+        if (!openedTab && (!tabsBefore.has(target) || matchesForm(form(target)))) openedTab = target;
+        return target === openedTab;
       };
       cleanups.push(async () => {
         guard();
-        if (workspace.getActiveTab() !== card) click(tab);
-        await wait(() => workspace.getActiveTab() === card, 'COLLABORATION_TAB_CHANGED');
+        const shouldClose = openedTab && !tabsBefore.has(openedTab);
+        if (shouldClose || workspace.getActiveTab() !== card) {
+          await wait(() => clear(), 'COLLABORATION_CLEANUP_UNCONFIRMED');
+          if (shouldClose) workspace.remove(openedTab);
+          if (workspace.getActiveTab() !== card) workspace.setActiveTab(card);
+          await wait(() => workspace.getActiveTab() === card
+            && (!shouldClose || !workspace.items?.items?.includes(openedTab)), 'COLLABORATION_TAB_CHANGED');
+        }
+        extraTab = null;
         await show(active);
       });
       click(button);
       return read(await wait(() => {
-        const currentCard = workspace.getActiveTab();
-        return extraTab(currentCard) && ui.visible(form(currentCard)) && clear() && form(currentCard);
+        const view = form(workspace.getActiveTab());
+        return matchesForm(view) && ui.visible(view) && clear() && view;
       }, 'COLLABORATION_FORM_UNAVAILABLE'));
     };
     const stat = async (storage, file) => {
@@ -181,14 +216,16 @@ export async function collaborationContext(ui, task, perform) {
 
     const finish = async () => {
       for (const cleanup of cleanups.reverse()) {
-        try { await cleanup(); } catch { cleanupComplete = false; }
+        try { await cleanup(); } catch (failure) { cleanupError ??= failure; }
       }
       try {
+        await wait(() => workspace.getActiveTab() === card && current() === active && clear(),
+          'COLLABORATION_CLEANUP_UNCONFIRMED', 2500);
         ui.requireSession({writable: false, allowNested: true});
-        ui.need(current() === active && clear(), 'COLLABORATION_CLEANUP_UNCONFIRMED');
-      } catch {
-        cleanupComplete = false;
+      } catch (failure) {
+        cleanupError ??= failure;
       }
+      cleanupComplete = !cleanupError;
     };
     if (task.verifyOnly) {
       const record = records.get(task.operationId);
@@ -225,10 +262,11 @@ export async function collaborationContext(ui, task, perform) {
   } catch (failure) {
     error = failure;
   }
-  const code = error?.message;
+  const code = [error, cleanupError].map(failure => failure?.message)
+    .find(message => /^[A-Z][A-Z_]+$/.test(message ?? ''));
   return {
     status: effectPossible || !cleanupComplete ? 'AMBIGUOUS' : 'NOT_APPLIED',
-    code: /^[A-Z][A-Z_]+$/.test(code ?? '') ? code : 'COLLABORATION_UNCONFIRMED',
+    code: code ?? (cleanupComplete ? 'COLLABORATION_UNCONFIRMED' : 'COLLABORATION_CLEANUP_UNCONFIRMED'),
     effectPossible,
     cleanupComplete,
   };
