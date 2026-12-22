@@ -89,6 +89,15 @@ function interactiveFixture(options) {
   const {add, addForm, canvas, document, graph, model, panel, root, form, window, components} = f;
   const actions = [];
   let selection = [], ctrl = false, dockOnOpen = true, previewPort = null, menu = null;
+  let pendingF3, pollsUntilF3;
+  const waitForTimeout = f.page.waitForTimeout;
+  f.page.waitForTimeout = async ms => {
+    await waitForTimeout(ms);
+    if (pendingF3 && --pollsUntilF3 === 0) {
+      pendingF3();
+      pendingF3 = null;
+    }
+  };
   const box = (el, x, y, width = 24, height = 20) => Object.assign(el, {rect: {x, y, width, height}});
   const insideBox = (rect, x, y) => x >= rect.x && x <= rect.x + rect.width && y >= rect.y && y <= rect.y + rect.height;
   const tabBar = [];
@@ -256,8 +265,12 @@ function interactiveFixture(options) {
       actions.push(key);
       if (key === 'F3') {
         if (form.contains(document.activeElement)) return;
-        const cell = selection.at(-1);
-        show(findPort(cell) ?? entries.find(entry => entry.node.FCell === cell)?.output[0] ?? previewPort);
+        const cell = panelCmp.collapsed ? selection.at(-1) : selection[0];
+        const port = findPort(cell) ?? entries.find(entry => entry.node.FCell === cell)?.output[0] ?? previewPort;
+        if (options?.f3DelayPolls) {
+          pollsUntilF3 = options.f3DelayPolls;
+          pendingF3 = () => show(port);
+        } else show(port);
       } else if (menu) dismiss();
       else if (panelCmp.collapsed || document.activeElement === cell) mount('closed');
     },
@@ -428,6 +441,27 @@ test('uses Ctrl selection for F3 and separates the inspector toggle from preview
   const cleared = await success(f, 'select_canvas', {node_ids: []});
   assert.equal(cleared.state, 'no_selection');
   assert.equal(cleared.placement, 'docked_bottom');
+});
+
+for (const target of [{node_id: 'node-b'}, {node_ids: ['node-b', 'node-a']}]) {
+  test('F3 waits for the selected preview node (' + Object.keys(target)[0] + ')', async () => {
+    const f = interactiveFixture({f3DelayPolls: 2});
+    f.dockOnOpen = Boolean(target.node_ids);
+    const before = await success(f, 'open', {node_id: 'node-a'});
+    assert.equal(before.active_node_id, 'node-a');
+    const after = await success(f, 'open', {trigger: 'f3', ...target});
+    assert.equal(after.active_node_id, 'node-b');
+  });
+}
+
+test('F3 with keep_focus preserves placement and active port', async () => {
+  const f = interactiveFixture();
+  const before = await success(f, 'open', {node_id: 'node-a', port_index: 1});
+  f.input.focus();
+  const after = await success(f, 'open', {trigger: 'f3', keep_focus: true});
+  assert.equal(after.placement, before.placement);
+  assert.equal(after.active_port_guid, before.active_port_guid);
+  assert.equal(after.focused_inside, true);
 });
 
 test('blocks explicit export targets before opening a port menu or pressing F3', async () => {

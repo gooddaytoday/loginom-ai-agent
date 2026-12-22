@@ -107,8 +107,10 @@ export async function runPreviewPanel(page, task, runtime, poll, evaluate, surfa
     if (p.trigger === 'f3') {
       const hasTarget = p.node_ids !== undefined || p.node_id || p.keep_selection === false;
       const guid = hasTarget ? await select(true) : null;
+      const expectedNodes = !guid && !p.keep_focus ? p.node_ids ?? (p.node_id ? [p.node_id] : []) : [];
       await key('F3', p.keep_focus ? 'inside' : 'canvas');
       return observe(({output}) => output.visible && (!guid || output.active_port_guid === guid)
+        && (!expectedNodes.length || expectedNodes.includes(output.active_node_id))
         && (!p.keep_focus || output.placement === before.placement && output.active_port_guid === before.active_port_guid));
     }
     const candidate = await read('target', {port: true, preview: true, probe: true});
