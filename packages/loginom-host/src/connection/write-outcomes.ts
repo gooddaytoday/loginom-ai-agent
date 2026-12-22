@@ -103,7 +103,10 @@ export async function writeOutcomes(
       const entry = Schema.decodeUnknownSync(Record)(JSON.parse(await handle.readFile("utf8")))
       if (name !== `${entry.id}.json`) throw Error("LOGINOM_WRITE_JOURNAL_INVALID")
       const copyScope = entry.copyScope ?? (entry.copyRetryKey ? await historicalCopyScope?.(entry.generation) : undefined)
-      entries.set(entry.id, { ...entry, ...(copyScope && { copyScope }) })
+      // D71: earlier builds journaled a download of a server file as a write. It changes nothing in Loginom, so its
+      // unknown outcome must not hold the chat or the package.
+      const download = entry.status === "unknown" && entry.operation.startsWith("dock_storage_download_")
+      entries.set(entry.id, { ...entry, ...(copyScope && { copyScope }), ...(download && { status: "not_applied" as const }) })
       lastEvent = Math.max(lastEvent, entry.createdAt, entry.settledAt ?? 0, entry.dispatchedAt ?? 0)
     } finally {
       await handle.close()

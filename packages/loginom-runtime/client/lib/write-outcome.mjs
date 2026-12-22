@@ -3,6 +3,8 @@ import { stepWriteTool } from './step-retry.mjs';
 const reads = new Set(['dock_workspace_observe', 'dock_action_describe', 'dock_operation_inspect',
   'dock_node_status', 'dock_node_wait', 'dock_node_source', 'dock_node_context', 'dock_artifact_delivery_status',
   'dock_storage_source', 'dock_storage_list', 'dock_storage_download_status', 'dock_storage_download_wait',
+  // They fill, stop or drop a private local copy of a server file; Loginom itself does not change (D71).
+  'dock_storage_download_start', 'dock_storage_download_cancel', 'dock_storage_download_cleanup',
   'browser_snapshot', 'browser_find', 'browser_take_screenshot', 'browser_wait_for']);
 
 export function savedPackagePath(value) {

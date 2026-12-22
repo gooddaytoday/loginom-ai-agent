@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { writeReplyVerdict } from '../lib/write-outcome.mjs';
+import { writeIntent, writeReplyVerdict } from '../lib/write-outcome.mjs';
+import { serverDownloadTools } from '../lib/storage-policy.mjs';
 
 test('non-step write replies distinguish no effect from committed and uncertain effects', () => {
   const reply = (status, effect_possible, cleanup_complete) => ({
@@ -27,4 +28,13 @@ test('a Save without a step receipt settles only a refusal before dispatch with 
   assert.equal(writeReplyVerdict(reply(false, true), 'dock_action_run', args, false), undefined);
   assert.equal(writeReplyVerdict(reply(true, true), 'dock_action_run', args, true), undefined);
   assert.equal(writeReplyVerdict(reply(false, false), 'dock_action_run', args, true), undefined);
+});
+
+// D71: copying a server file into the private local cache changes nothing in Loginom. Counted as a write, its first
+// `running` reply left the chat with an unknown write that nothing could settle.
+test('no server file tool is a write to Loginom', () => {
+  assert.ok(serverDownloadTools.length >= 7);
+  for (const { name } of serverDownloadTools)
+    assert.deepEqual(writeIntent({ name, arguments: { operation_id: 'download' } }, { package_ref: { path: '/user/a.lgp' } },
+      { owner: 'owner', knownOperation: () => false }), { effect: 'read' }, name);
 });

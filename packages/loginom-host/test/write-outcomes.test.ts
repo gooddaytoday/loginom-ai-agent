@@ -153,3 +153,25 @@ test("D41 the write that refused a call is its first blocker; a running write of
   await expect(writes.begin(node(other, "waits", "/user/C.lgp"))).rejects.not.toMatchObject({ details: { operationId: expect.anything() } })
   writes.release(running)
 })
+
+test("an old unknown record of a server file download no longer holds the chat or its package", async () => {
+  const { directory, writes } = await journal()
+  const step = (operation: string, operationID: string) => ({
+    chat: owner, server, generation: 1, turn: "msg", call: operationID, effect: "other" as const, operation, paths: ["/user/a.lgp"],
+    receipt: { owner: randomUUID(), operationID, fresh: true },
+    baseline: { document: "document", workflow: "workflow", packagePath: "/user/a.lgp", savedDigest: null, draft: false },
+  })
+  const download = await writes.begin(step("dock_storage_download_start", "download"))
+  await writes.dispatch(download)
+  writes.release(download)
+  expect(writes.pending(owner)).toHaveLength(1)
+
+  const reopened = await writeOutcomes(join(directory, "write-outcomes"))
+  expect(reopened.pending(owner)).toEqual([])
+  expect(reopened.hasPending(server)).toBe(false)
+  const delivery = await reopened.begin(step("dock_artifact_deliver", "delivery"))
+  await reopened.dispatch(delivery)
+  reopened.release(delivery)
+  // A real write keeps its unknown outcome across the same restart.
+  expect((await writeOutcomes(join(directory, "write-outcomes"))).pending(owner)).toHaveLength(1)
+})
