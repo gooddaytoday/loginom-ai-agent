@@ -21,6 +21,7 @@ import { diagnoseConnection } from './diagnostics.mjs';
 import { browserDownloadEnvironment } from './browser-launch.mjs';
 import { actionDescribeTool, pinActionCatalog, assertCatalogTarget, validateActionParameters, BUNDLED_CATALOG_RELEASES } from './action-catalog.mjs';
 import { createActionRuntime, parseCapabilityResult, saveResultForDiagnostics } from './executor.mjs';
+import { runBrowserCapability } from './browser-unload-dialog.mjs';
 import {createCandidateNodeSupport} from './node-support.mjs';
 import {NODE_ADD_ONLY_MODE,NODE_TYPES} from './node-contracts.mjs';
 import {readGraph} from './node-target-browser.mjs';
@@ -324,9 +325,9 @@ export async function createBridge(config, session, { browserTransport: managedB
         targetOrigin: config.loginomUrl ? new URL(config.loginomUrl).origin : undefined, execute: async (code, { onPendingReconnect, onStorageIdentityRefusal, ...options } = {}) => {
         const binding=session.metadata.storageBinding;
         if(config.storageDirectories&&!binding&&onStorageIdentityRefusal)return onStorageIdentityRefusal;
-        const response = await browser.callTool({ name: 'browser_run_code_unsafe', arguments: {
-          code: config.storageDirectories ? withStorageIdentity(code, binding, options.storageSession, onPendingReconnect, onStorageIdentityRefusal) : code,
-        } }, undefined, options);
+        const response = await runBrowserCapability(browser,
+          config.storageDirectories ? withStorageIdentity(code, binding, options.storageSession, onPendingReconnect, onStorageIdentityRefusal) : code,
+          options, { onDeclined: ({ started }) => recordExecution({ phase: 'browser_leave_page_declined', started }) });
         try{return parseCapabilityResult(response,{redactor});}
         catch(error){
           if(error.message==='Pinned browser capability returned no typed result'){
