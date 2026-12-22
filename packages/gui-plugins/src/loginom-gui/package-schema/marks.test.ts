@@ -1,6 +1,6 @@
 import type { SessionMessageAssistantTool, SessionMessageInfo } from "@opencode/client/promise"
 import { expect, test } from "bun:test"
-import { nodeMarks } from "./marks"
+import { nodeMarks, stepTargets } from "./marks"
 
 const first = "11111111-1111-4111-8111-111111111111"
 
@@ -67,4 +67,10 @@ test("a later successful run answers the failure and reading or undone steps mar
 
   expect(nodeMarks(messages).size).toBe(0)
   expect(nodeMarks([step("msg_1", done("add", second))], "msg_1").size).toBe(0)
+})
+
+test("a diagram is looked up for every workflow a step names, not only for failed ones", () => {
+  const targets = stepTargets([step("msg_1", done("configure", first)), step("msg_2", done("read", second))])
+
+  expect([...targets.values()]).toEqual([{ ...owner, node_id: second }])
 })

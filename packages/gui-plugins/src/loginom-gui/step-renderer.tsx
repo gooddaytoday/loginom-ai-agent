@@ -135,7 +135,7 @@ export function registerSteps(
   })
 }
 
-function StepActions(props: { node: StepNode; openNode: OpenNode; sessionKey?: string; showMenu: boolean }) {
+function StepActions(props: { node: StepNode; openNode: OpenNode; sessionKey?: string; showMenu: boolean; onSchema: boolean }) {
   const ctx = usePlugin<typeof definition>()
   const [request, setRequest] = createSignal<{ serverID: string; sessionID: string; directory: string }>()
   const [path] = createResource(request, (location) => readPackageCopy(ctx, location))
@@ -187,9 +187,11 @@ function StepActions(props: { node: StepNode; openNode: OpenNode; sessionKey?: s
 
   return (
     <>
-      <Button type="button" size="small" variant="ghost" data-loginom-schema-opener onClick={showNode}>
-        {ctx.t("showOnSchema")}
-      </Button>
+      <Show when={props.onSchema}>
+        <Button type="button" size="small" variant="ghost" data-loginom-schema-opener onClick={showNode}>
+          {ctx.t("showOnSchema")}
+        </Button>
+      </Show>
       <Show when={props.showMenu}>
         <Menu
           modal={false}
@@ -446,6 +448,7 @@ function Step(
               openNode={props.packageSchema.openNode}
               sessionKey={props.sessionKey}
               showMenu={!failed()}
+              onSchema={props.packageSchema.canOpen(props.sessionKey, current())}
             />
           </div>
         )}

@@ -1,7 +1,7 @@
 import type { SessionMessageInfo } from "@opencode/client/promise"
 import { Option } from "effect"
 import { decodeFacts, nativeFailure, verifiedFailureNode } from "../step-phrase"
-import { guid, readStepNode, type Node, type Workflow } from "./contract"
+import { guid, readStepNode, type Node, type StepNode, type Workflow } from "./contract"
 
 export type NodeMarks = ReadonlyMap<string, "error" | "changed">
 
@@ -39,6 +39,32 @@ export function nodeMarks(messages: readonly SessionMessageInfo[], revert?: stri
   }
 
   return marks
+}
+
+export function workflowKey(node: StepNode) {
+  return JSON.stringify([node.document_id, node.workflow_id])
+}
+
+/** One node per workflow that a step of this conversation names, so its diagram can be checked before offering it. */
+export function stepTargets(messages: readonly SessionMessageInfo[]) {
+  const targets = new Map<string, StepNode>()
+
+  for (const message of messages) {
+    if (message.type !== "assistant") continue
+
+    for (const part of message.content) {
+      if (part.type !== "tool" || !part.name.startsWith("loginom_")) continue
+
+      if (part.state.status !== "completed" && part.state.status !== "error") continue
+      const metadata = part.state.metadata ?? {}
+      const failed = verifiedFailureNode(nativeFailure(Option.getOrUndefined(decodeFacts(metadata.loginom))))
+      const node = failed ?? Option.getOrUndefined(readStepNode(metadata))
+
+      if (node) targets.set(workflowKey(node), node)
+    }
+  }
+
+  return targets
 }
 
 /** A node's own mark; a submodel also carries an error from inside it. */

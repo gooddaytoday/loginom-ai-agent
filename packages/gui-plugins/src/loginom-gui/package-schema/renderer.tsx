@@ -3,7 +3,7 @@ import { Page, builtinContext } from "@opencode/plugin/gui/builtin"
 import { Button } from "@opencode/ui/button"
 import { focusElement } from "@opencode/ui/focus"
 import { uuid } from "@opencode/util/uuid"
-import { Option, Predicate } from "effect"
+import { Predicate } from "effect"
 import { createMemo, createResource, createSignal, lazy, onCleanup, onMount, Suspense } from "solid-js"
 import { copyText, isInvalidSession, readPackageCopy, reportUnavailableCopy, samePackage } from "../copy"
 import type { ChangesWithSchema } from "../package-changes-data"
@@ -12,10 +12,10 @@ import type { ReplacementRequests } from "../package-changes-replacements"
 import { PackageViewButton, type PackageViewConnection } from "../package-view"
 import { PackageSchema, readFinding, type Snapshot, type StepNode } from "./contract"
 import { transition, type LoadResult, type SessionRequest, type SessionTarget, type State, type StoredRequest } from "./machine"
+import { stepTargets, workflowKey } from "./marks"
 import { createSchemaModel, readStoredSchema } from "./model"
 import type definition from "../index"
 import type { BesideTarget } from "./page"
-import { decodeFacts, nativeFailure, verifiedFailureNode } from "../step-phrase"
 import styles from "./schema.css?inline"
 
 const pageID = "package-schema"
@@ -54,10 +54,6 @@ function sessionRequest(session: Pick<MountedSession, "id" | "server" | "directo
 
 function nodeRequest(session: MountedSession, node: StepNode): SessionRequest {
   return { ...sessionRequest(session), node }
-}
-
-function workflowKey(node: StepNode) {
-  return JSON.stringify([node.document_id, node.workflow_id])
 }
 
 const openerSelector = "[data-loginom-schema-opener]"
@@ -282,20 +278,7 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
 
       const messages = session.server.data.session.message.list(session.id)
       const latest = messages.findLast((message) => message.type === "assistant")
-      const targets = new Map<string, StepNode>()
-
-      for (const message of messages) {
-        if (message.type !== "assistant") continue
-
-        for (const part of message.content) {
-          if (part.type !== "tool" || !part.name.startsWith("loginom_")) continue
-
-          if (part.state.status !== "error" && part.state.status !== "completed") continue
-          const node = verifiedFailureNode(nativeFailure(Option.getOrUndefined(decodeFacts(part.state.metadata?.loginom))))
-
-          if (node) targets.set(workflowKey(node), node)
-        }
-      }
+      const targets = stepTargets(messages)
 
       if (targets.size)
         return {
