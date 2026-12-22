@@ -95,7 +95,7 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
   schedulerMask, dateBlur = false, nullDependencyIndex = false, autoEditDependency = false, renumberDependencies = false,
   ajaxStores = false, incompleteStore, localRefresh, filteredTypes = false, variableGridFilter,
   lowDestTotal = false, disabledApply = false, nullVariableIndex = false, pluginCommit = false,
-  mirrorJobGuid = false, ambiguousTypeList = false} = {}) {
+  mirrorJobGuid = false, ambiguousTypeList = false, variableDraftValue} = {}) {
   const fixture = createStudioFixture({packagePath});
   const {addElement, document, components, makeStore, main, tab} = fixture;
   let number = 0;
@@ -528,7 +528,7 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
           },
         });
         const openMenu = () => {
-          const menuTid = tid + ';pgcValue;txt;boundlist';
+          const menuTid = (multi ? valueTid : tid + ';pgcValue;txt') + ';boundlist';
           const types = [1, 2, 3, 4, 5].map(Value => ({Value}));
           menus.push(list(document.body, menuTid, types, ({Value}) => {
             hideMenus();
@@ -550,7 +550,8 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
         variableApplied++;
         const nextType = nullValue.getValue() ? 0 : dataType;
         const raw = val.getValue();
-        const value = nextType === 0 ? null : typeof raw?.toISOString === 'function' ? raw.toISOString() : raw;
+        const value = nextType === 0 ? null
+          : variableDraftValue ?? (typeof raw?.toISOString === 'function' ? raw.toISOString() : raw);
         if (adding) {
           variableGrid.records.push({data: {$id: 'var-' + number, Name: name.getValue(), Value: value,
             Index: nullVariableIndex ? null : undefined, DestDisplayName: '', DestDataType: null, DataType: nextType}});
@@ -1142,6 +1143,37 @@ test('adds all five native variable types with hidden type menus left by earlier
     [...values, [4, '9223372036854775807']]);
 });
 
+test('preserves empty strings and accepts valid calendar dates and decimal values', async () => {
+  const fixture = schedulerFixture();
+  const values = [
+    [5, '', ''],
+    [2, '2030-01-15T09:00:00.000Z', '2030-01-15T09:00:00.000Z'],
+    [2, '2028-02-29T10:00:00Z', '2028-02-29T10:00:00.000Z'],
+    [2, '2028-02-29T10:00:00.12+02:30', '2028-02-29T07:30:00.120Z'],
+    [2, '2028-02-29T10:00', new Date(2028, 1, 29, 10).toISOString()],
+    [3, ' +.35e1 ', 3.5],
+  ];
+  const result = await run(fixture, 'edit_triggers', {jobs: [address], variables:
+    values.map(([data_type, value], index) => ({op: 'add', name: 'Value' + index, data_type, value})),
+  });
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.deepEqual(result.output.triggers.variables.map(row => [row.DataType, row.Value]),
+    values.map(([dataType, , expected]) => [dataType, expected]));
+});
+
+test('refuses a DateTime draft value that rolls over to the requested date', async () => {
+  const fixture = schedulerFixture({variableDraftValue: '2026-02-30T12:00:00.000Z'});
+  const result = await run(fixture, 'edit_triggers', {jobs: [address], variables: [
+    {op: 'add', name: 'Date', data_type: 2, value: '2026-03-02T12:00:00.000Z'},
+  ]});
+  assert.equal(result.status, 'NOT_APPLIED', result.error?.message);
+  assert.equal(result.error.code, 'SCHEDULER_APPLY_REFUSED');
+  assert.match(result.error.message, /draft value differs/);
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(fixture.variableApplied, 1);
+  assert.equal(fixture.applied, 0);
+});
+
 const switchedDate = '2030-01-03T08:00:00.000Z';
 for (const [from, initial, to, value, expected] of [
   [3, 3.5, 5, 'text', 'text'],
@@ -1160,10 +1192,13 @@ for (const [from, initial, to, value, expected] of [
 }
 
 for (const [data_type, value, message] of [
+  ...[0, 1, ''].map(value => [1, value, /Invalid boolean variable value/]),
   [1, 'maybe', /Invalid boolean variable value/],
-  [2, 'tomorrow', /Invalid datetime variable value/],
-  [4, 1.5, /Invalid integer variable value/],
-  [4, '1.5', /Invalid integer variable value/],
+  ...[false, true, 0, '', ' ', 'tomorrow', '2026-02-30T12:00:00.000Z', '2026-02-29T10:00:00.000Z',
+    '2026-04-31T12:00+02:30', '2028-02-29T24:00Z', '2028-02-29T10:00+24:00',
+  ].map(value => [2, value, /Invalid datetime variable value/]),
+  ...['', ' ', false, true, '0x10', '12abc', '1e999'].map(value => [3, value, /Invalid numeric variable value/]),
+  ...[false, true, '', ' ', 1.5, '1.5'].map(value => [4, value, /Invalid integer variable value/]),
 ]) {
   test(`cancels the variable editor for invalid type ${data_type} value ${JSON.stringify(value)}`, async () => {
     const fixture = schedulerFixture();
@@ -1218,6 +1253,16 @@ test('edits variables individually and in bulk, verifies hidden selection and de
   assert.deepEqual(result.output.filters[0].after.hidden_selection, ['BX', 'BY']);
   assert.deepEqual(result.output.triggers.variables.map(row => [row.Name, row.DataType, row.Value]),
     [['BY', 0, null], ['A2', 4, 9]]);
+});
+
+test('edits mixed variable types through the bulk Int64Field type menu', async () => {
+  const fixture = schedulerFixture({variables: [['vInt', 4, 42], ['vFloat', 3, 3.5]]});
+  const result = await run(fixture, 'edit_triggers', {jobs: [address], variables: [
+    {op: 'edit_multi', targets: ['vInt', 'vFloat'], data_type: 4, value: 99},
+  ]});
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.deepEqual(result.output.triggers.variables.map(row => [row.Name, row.DataType, row.Value]),
+    [['vInt', 4, 99], ['vFloat', 4, 99]]);
 });
 
 test('rejects a type-only bulk change that would overwrite distinct values', async () => {

@@ -254,32 +254,15 @@ export async function editTriggerGrid(steps, grid, operations) {
         refuse('SCHEDULER_APPLY_REFUSED', 'Editing the variable changed its existing type or value.');
       if (is_null === true && (row.Value !== null || row.DataType !== 0) ||
           is_null === false && (row.Value === null || row.DataType === 0) ||
-          valueType !== undefined && row.DataType !== valueType ||
-          value !== undefined && !matchesVariableValue(row, value))
+          valueType !== undefined && row.DataType !== valueType)
+        refuse('SCHEDULER_APPLY_REFUSED', 'The saved draft value differs from the requested value or type.');
+    }
+    if (value !== undefined) {
+      const {matches} = await step('variable:match', {rows: changed, requested: value});
+      if (!matches)
         refuse('SCHEDULER_APPLY_REFUSED', 'The saved draft value differs from the requested value or type.');
     }
     check(entries(after.filter(item => !changedNames.includes(item.Name))),
       entries(before.filter(item => !selected.some(entry => entry.Name === item.Name))));
-  }
-  function matchesVariableValue({DataType, Value}, requested) {
-    if (Value === null) return false;
-    switch (DataType) {
-      case 1:
-        return String(Value) === String(requested);
-      case 2:
-        return Date.parse(Value) === new Date(requested).getTime();
-      case 3:
-        return String(Value) === String(Number(requested));
-      case 4: {
-        const actual = String(Value);
-        const expected = String(requested).trim();
-        const integer = /^[+-]?\d+$/;
-        return actual === expected || integer.test(actual) && integer.test(expected) && BigInt(actual) === BigInt(expected);
-      }
-      case 5:
-        return Value === String(requested);
-      default:
-        return false;
-    }
   }
 }

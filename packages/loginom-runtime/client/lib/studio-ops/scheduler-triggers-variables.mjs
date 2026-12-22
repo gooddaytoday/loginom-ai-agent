@@ -3,6 +3,12 @@ export function triggersVariables(stage, ctx) {
   const {need, native, one, all, hitPoint} = ui;
   const windows = {select_dest: 'DestVariablesSelector', add: 'JobNewVariableEditor',
     edit: 'JobVariableModifyEditor', edit_multi: 'JobMultiVariableEditor'};
+  const suffixByType = {1: 'cbx', 2: 'datetimefield', 3: 'num', 4: 'Int64Field', 5: 'txt'};
+  const integer = /^[+-]?\d+$/;
+  if (stage === 'match') {
+    need(!nested, 'The variable editor is still open');
+    return {matches: input.rows.every(row => matchesVariableValue(row, input.requested))};
+  }
   const grid = field('grdVariables');
   const records = () => grid.getStore().getRange();
   if (stage === 'open') {
@@ -135,15 +141,15 @@ export function triggersVariables(stage, ctx) {
 
   const name = native(bySuffix(nested, 'edtName'));
   const nullField = native(bySuffix(nested, 'cbxNullValue'));
-  const suffixByType = {1: 'cbx', 2: 'datetimefield', 3: 'num', 4: 'Int64Field', 5: 'txt'};
   const widget = /;pgcValue;(txt|cbx|datetimefield|num|Int64Field)$/;
   const valueField = () => {
     const el = one(all('[data-tid]', nested).filter(el => widget.test(el.getAttribute('data-tid'))),
       'variable value field');
     return {el, cmp: native(el)};
   };
-  const typeList = () => one(all('[data-tid]').filter(el => el.getAttribute('data-tid').endsWith(';pgcValue;txt;boundlist')),
-    'pgcValue;txt;boundlist');
+  const typeList = () => one(all('[data-tid]').filter(el =>
+    /;pgcValue;(?:txt|cbx|datetimefield|num|Int64Field);boundlist$/.test(el.getAttribute('data-tid'))),
+    'pgcValue boundlist');
   need(name && nullField, 'The variable editor fields are unavailable');
   if (state.variableCommand === 'edit_multi')
     need(!enabled(name) && name.getValue() === null, 'Multi-edit would change a variable name');
@@ -209,28 +215,10 @@ export function triggersVariables(stage, ctx) {
     const {el, cmp} = valueField();
     need(enabled(cmp) && !cmp.readOnly, 'The variable value field is disabled');
     const suffix = el.getAttribute('data-tid').match(widget)[1];
-    let value = input;
-    switch (suffix) {
-      case 'cbx':
-        if (input === 'true' || input === 'false') value = input === 'true';
-        if (typeof value !== 'boolean') return {invalid: 'Invalid boolean variable value'};
-        break;
-      case 'datetimefield':
-        value = input instanceof Date ? input : new Date(input);
-        if (Number.isNaN(value.getTime())) return {invalid: 'Invalid datetime variable value'};
-        break;
-      case 'num':
-        value = Number(input);
-        if (!Number.isFinite(value)) return {invalid: 'Invalid numeric variable value'};
-        break;
-      case 'Int64Field':
-        if (typeof input === 'string') value = input.trim();
-        if (!(typeof value === 'string' ? /^[+-]?\d+$/.test(value) : Number.isInteger(value)))
-          return {invalid: 'Invalid integer variable value'};
-        break;
-      case 'txt':
-        value = String(input);
-        break;
+    const value = parseVariableValue(suffix, input);
+    if (value === undefined) {
+      const type = {cbx: 'boolean', datetimefield: 'datetime', num: 'numeric', Int64Field: 'integer', txt: 'string'}[suffix];
+      return {invalid: 'Invalid ' + type + ' variable value'};
     }
     if (suffix === 'datetimefield' || suffix === 'num' || suffix === 'Int64Field') {
       cmp.focus?.();
@@ -253,4 +241,75 @@ export function triggersVariables(stage, ctx) {
     return click(apply);
   }
   throw Error('Unknown variable editor step');
+
+  function parseVariableValue(suffix, input) {
+    switch (suffix) {
+      case 'cbx':
+        if (typeof input === 'boolean') return input;
+        if (input === 'true' || input === 'false') return input === 'true';
+        return undefined;
+      case 'datetimefield':
+        return parseDateTime(input);
+      case 'num': {
+        const text = typeof input === 'string' ? input.trim() : '';
+        const decimal = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
+        const number = typeof input === 'number' ? input : decimal.test(text) ? Number(text) : NaN;
+        return Number.isFinite(number) ? number : undefined;
+      }
+      case 'Int64Field': {
+        if (typeof input === 'number' && Number.isInteger(input)) return input;
+        const text = typeof input === 'string' ? input.trim() : '';
+        return integer.test(text) ? text : undefined;
+      }
+      case 'txt':
+        return ['string', 'number', 'boolean'].includes(typeof input) ? String(input) : undefined;
+      default:
+        return undefined;
+    }
+  }
+
+  function parseDateTime(input) {
+    if (input instanceof Date) return Number.isNaN(input.getTime()) ? undefined : input;
+    if (typeof input !== 'string') return undefined;
+    const text = input.trim();
+    const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?(Z|[+-](\d{2}):(\d{2}))?$/.exec(text);
+    if (!match) return undefined;
+    const [, y, m, d, h, min, s = '0', fraction = '', zone, offsetHours = '0', offsetMinutes = '0'] = match;
+    const [year, month, day, hour, minute, second] = [y, m, d, h, min, s].map(Number);
+    const ms = Number(fraction.padEnd(3, '0'));
+    if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59 ||
+        Number(offsetHours) > 23 || Number(offsetMinutes) > 59) return undefined;
+
+    // Validate the calendar fields independently of the timezone offset.
+    const check = new Date(Date.UTC(year, month - 1, day, hour, minute, second, ms));
+    if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day ||
+        check.getUTCHours() !== hour || check.getUTCMinutes() !== minute || check.getUTCSeconds() !== second)
+      return undefined;
+    return zone ? new Date(text) : new Date(year, month - 1, day, hour, minute, second, ms);
+  }
+
+  function matchesVariableValue({DataType, Value}, requested) {
+    const suffix = suffixByType[DataType];
+    const expected = parseVariableValue(suffix, requested);
+    const actual = parseVariableValue(suffix, Value);
+    if (expected === undefined || actual === undefined) return false;
+    switch (DataType) {
+      case 1:
+        return actual === expected;
+      case 2:
+        return actual.getTime() === expected.getTime();
+      case 3:
+        return String(Value) === String(expected);
+      case 4: {
+        const actualText = String(Value);
+        const expectedText = String(expected);
+        return actualText === expectedText ||
+          integer.test(actualText) && integer.test(expectedText) && BigInt(actualText) === BigInt(expectedText);
+      }
+      case 5:
+        return Value === expected;
+      default:
+        return false;
+    }
+  }
 }
