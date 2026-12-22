@@ -2247,9 +2247,17 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       checkpointOwner:{tabTid:before.workflow_ref.tab_tid, workflowIds},
     })).modified;
     await read();
-    if (task.arrangement_backward === true) {
-      await arrangeOwned(before, { first: false });
+    const arranged = task.arrangement_backward === true;
+    if (arranged) await arrangeOwned(before, { first: false });
+    // A changed graph is refused before the package menu opens: Escape does not close that menu, and its cleanup would
+    // hold the Save until its deadline. After the ordering, wait until the redraw shows the same graph twice in a row;
+    // the first Save spends that time in its file dialog.
+    const settled = Math.min(deadline, Date.now() + (arranged ? 8000 : 0));
+    for (let equal = 0; equal < (arranged ? 2 : 1);) {
+      equal = await packageCheckpoint().then(current => same(current, before), () => false) ? equal + 1 : 0;
       ensureDeadline();
+      if (!equal && Date.now() >= settled) throw Error('Package changed after save preflight');
+      if (arranged && equal < 2) await wait(150);
     }
     saveStage = 'open_save_menu';
     const button = nativeSaveButton();

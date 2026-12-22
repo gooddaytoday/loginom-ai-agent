@@ -40,7 +40,13 @@ async function fixture(t) {
     graph.style.minHeight = '100px';
     const layout = child('button',prefix+';ModelForm;btnLayout','Автоматическое упорядочивание узлов');
     let arrangements = 0;
-    layout.onclick = () => { arrangements++; modified = true; };
+    // Loginom redraws the graph for a moment after its ordering button; a node is not on the canvas until it ends.
+    layout.onclick = () => {
+      arrangements++;
+      modified = true;
+      const drawn = nodes.splice(0, 1);
+      setTimeout(() => nodes.unshift(...drawn), 400);
+    };
     const menuButton = child('button','MF;cntMain;tlbMainToolbar;btnPackagesMenu','Пакеты');
     const menu = child('section');
     menu.hidden = true;
@@ -159,6 +165,25 @@ for(const {name,intent='new_draft',extra,arranged} of [
   assert.equal(await page.evaluate(() => checkpointFixture.arrangements())-before,arranged);
   assert.equal((await readState()).modified,false,'the ordered layout is saved');
   assert.deepEqual((await page.evaluate(() => checkpointFixture.persisted())).nodes,['Orders','Customers']);
+});
+
+test('a graph changed after the checkpoint is refused at once, before the package menu opens', options, async t => {
+  const {page, save, readState} = await fixture(t);
+  // The user edits the scenario after the Save took its checkpoint.
+  await page.evaluate(() => {
+    const read = globalThis.bg.app.Application.FInstance.FMainForm.FMapTree.FServerConnection.Session.IsPackageModified;
+    globalThis.bg.app.Application.FInstance.FMainForm.FMapTree.FServerConnection.Session.IsPackageModified = async pkg => {
+      const value = await read(pkg);
+      if (!globalThis.editedByHand) { globalThis.editedByHand = true; checkpointFixture.addNode('Manual'); }
+      return value;
+    };
+  });
+  const started = Date.now(), second = await save('turn-2');
+  assert.equal(second.status,'FAILED',JSON.stringify(second));
+  assert.equal(second.error.message,'Package changed after save preflight');
+  assert.equal(second.effect_possible,false);
+  assert.ok(Date.now()-started<15000);
+  assert.equal((await readState()).modified,true);
 });
 
 test('a checkpoint to a foreign existing path still rejects replacement', options, async t => {
