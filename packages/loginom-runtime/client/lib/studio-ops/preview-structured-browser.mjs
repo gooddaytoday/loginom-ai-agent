@@ -1,5 +1,5 @@
 export function structuredSurface(rt, ui, root, {step, arg, task}) {
-  const {local, tid, point, value, display, dtype, resolveColumns, rowsFrom, cellFor, columnAction} = ui;
+  const {local, tid, point, value, selectionValue, display, dtype, resolveColumns, rowsFrom, cellFor, columnAction} = ui;
   const variables = local(root, 'grdValuePreview');
   const tree = local(root, 'trpTreePreview');
   rt.need(Boolean(variables) !== Boolean(tree), 'PREVIEW_STRUCTURED_REQUIRED');
@@ -35,7 +35,7 @@ export function structuredSurface(rt, ui, root, {step, arg, task}) {
   }
   const cell = target => withColumn(tree ? nodeAt(target)?.row : rows.find(r => r.index === target.row), target.column);
   if (step === 'cell_point') return point(cell(arg), 'PREVIEW_CELL_UNAVAILABLE');
-  if (step === 'selection_values') return arg.map(target => display(cell(target)));
+  if (step === 'selection_values') return arg.map(target => selectionValue(cell(target)));
   if (step === 'sort_order') {
     // The DOM must follow the store after a redraw, including within expanded branches.
     const view = grid.getView?.();

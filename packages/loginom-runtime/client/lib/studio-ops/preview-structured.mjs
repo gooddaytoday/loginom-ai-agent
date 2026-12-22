@@ -153,7 +153,12 @@ async function runPreview(page, task, runtime, poll, evaluate, surface, run, for
     const success = () => result({status: 'SUCCEEDED', output});
     const bytes = () => {
       const serial = JSON.stringify(success());
-      return new TextEncoder().encode(JSON.stringify({result: serial}) + serial).length;
+      let length = 0;
+      for (const char of JSON.stringify({result: serial}) + serial) {
+        const code = char.codePointAt(0);
+        length += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+      }
+      return length;
     };
     for (const key of ['sample','fields','rows','visible_nodes']) {
       if (!output[key]?.length || bytes() <= task.budget) continue;

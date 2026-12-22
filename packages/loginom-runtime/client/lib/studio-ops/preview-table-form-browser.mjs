@@ -1,6 +1,6 @@
 export function tableFormSurface(rt, ui, context, {step, arg, task}) {
   const {dataset, formEl, grid, store, base, formInputs} = context;
-  const {local, tid, point, value, display, dtype, disabled, resolveColumns, rowsFrom, cellFor, columnAction} = ui;
+  const {local, tid, point, value, selectionValue, dtype, disabled, resolveColumns, rowsFrom, cellFor, columnAction} = ui;
   const names = {colFormDisplayName: 'display_name', colFormName: 'name', colFormValue: 'value', Col0: 'position'};
   const columns = resolveColumns(grid, names);
   const fields = columns.filter(c => ['display_name','name'].includes(c.name));
@@ -51,10 +51,14 @@ export function tableFormSurface(rt, ui, context, {step, arg, task}) {
   const rendered = new Map(rows.map(row => [row.record, row]));
   const positionCell = name => cellFor(rows.find(r => r.record.data.Name === name), valueColumn);
   if (step === 'cell_point') return point(positionCell(arg.column), 'PREVIEW_CELL_UNAVAILABLE');
-  if (step === 'selection_values') return arg.map(target => display(positionCell(target.column)));
+  if (step === 'selection_values') return arg.map(target => selectionValue(positionCell(target.column)));
   if (step === 'move_item') {
-    const suffix = arg === 'up' ? 'mn.i' : 'mn.i-1';
-    const item = rt.one(ui.overlays.menus.flatMap(e => rt.all('[data-tid]', e).filter(el => tid(el) === suffix)));
+    const {menus} = ui.overlays;
+    const menu = rt.one(menus.filter(el => el.getAttribute('data-tid')?.endsWith(';grdDataForm;mn')));
+    const up = arg === 'up';
+    const named = menu && local(menu, up ? 'mniMoveUp' : 'mniMoveDown');
+    const legacy = up ? 'mn.i' : 'mn.i-1';
+    const item = named ?? rt.one(menus.map(el => local(el, legacy)).filter(Boolean));
     return point(item, 'PREVIEW_FIELD_UNAVAILABLE');
   }
   const rowInputText = rowInput?.value ?? '';
@@ -205,10 +209,11 @@ export async function copyPreviewSelection(driver, q, state, target = null) {
     const current = await read();
     need(current.row_number === q.row, 'PREVIEW_CELL_UNAVAILABLE');
   }
-  const texts = await get('selection_values', cells);
-  const display_text = texts.reduce((text, cell, i) => text + (i === 0 ? ''
-    : cells[i].row === cells[i - 1].row ? '\t' : '\n') + cell, '');
+  const values = await get('selection_values', cells);
+  const display_text = values.reduce((text, entry, i) => text + (i === 0 ? ''
+    : cells[i].row === cells[i - 1].row ? '\t' : '\n') + entry.text, '');
   const extra = {display_text, copied_text: null, clipboard_changed: false};
+  if (values.some(entry => entry.truncated)) extra.value_truncated = true;
   if (q.copy || target || q.probe_readonly_edit === 'paste') {
     try {
       await page.context().grantPermissions(['clipboard-read','clipboard-write'], {origin: driver.origin});
@@ -219,13 +224,15 @@ export async function copyPreviewSelection(driver, q, state, target = null) {
     catch { throw Error('PREVIEW_CLIPBOARD_DENIED'); }
   };
   if (q.probe_readonly_edit) {
-    await get('edit_proof', {cells});
-    if (q.probe_readonly_edit === 'delete') await page.keyboard.press('Delete');
-    else {
+    if (q.probe_readonly_edit === 'delete') {
+      await get('edit_proof', {cells});
+      await page.keyboard.press('Delete');
+    } else {
       const previous = await readClipboard();
       const write = text => page.evaluate(s => navigator.clipboard.writeText(s), text);
       try {
         await write('preview-readonly-probe');
+        await get('edit_proof', {cells});
         await page.keyboard.press('ControlOrMeta+v');
       } finally { await write(previous); }
     }

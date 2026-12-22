@@ -65,6 +65,10 @@ export function previewSurface(rt, payload, tableForm, structured) {
         && (display_text.length >= 5000 || display_text.length >= 4999 && display_text.endsWith('\ufffd…')),
       contains_replacement: display_text.includes('\ufffd')};
   };
+  const selectionValue = (cell, raw) => {
+    const {display_text: text, value_truncated: truncated} = value(cell, raw);
+    return {text, truncated};
+  };
   const dtype = code => ({1: 'boolean', 2: 'datetime', 3: 'real', 4: 'integer', 5: 'string', 6: 'variant'})[code] ?? null;
   const disabled = el => !el || rt.native(el)?.disabled === true || el.disabled
     || Boolean(el.closest('.x-item-disabled,.x-btn-disabled,.x-menu-item-disabled,[aria-disabled="true"]'));
@@ -73,7 +77,10 @@ export function previewSurface(rt, payload, tableForm, structured) {
     const result = [];
     for (const item of items) {
       const row = project(item);
-      remaining -= new TextEncoder().encode(JSON.stringify(JSON.stringify(row))).length;
+      for (const char of JSON.stringify(JSON.stringify(row))) {
+        const code = char.codePointAt(0);
+        remaining -= code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+      }
       if (remaining < 0) break;
       result.push(row);
     }
@@ -91,7 +98,7 @@ export function previewSurface(rt, payload, tableForm, structured) {
       const ownerType = tid(owner?.el?.dom);
       const locked = Boolean(owner && (owner === grid.lockedGrid?.headerCt || ownerType === 'lockedHeaderCt')
         || cmp.locked && owner !== grid.normalGrid?.headerCt && ownerType !== 'normalHeaderCt');
-      return [{cmp, el, name: name ?? '__row_number__', label: cmp.text ?? '',
+      return [{cmp, el, name: name || '__row_number__', label: cmp.text ?? '',
         visible: cmp.hidden !== true && rt.visible(el), locked}];
     });
   };
@@ -124,7 +131,9 @@ export function previewSurface(rt, payload, tableForm, structured) {
   };
 
   const columnAction = (columns, formHeader = false) => {
-    const col = columns.find(c => c.name === arg?.name);
+    const col = arg?.name === undefined
+      ? columns.find(c => c.visible && c.name !== '__row_number__' && c.cmp.menuDisabled !== true)
+      : columns.find(c => c.name === arg.name);
     const unavailable = 'PREVIEW_COLUMN_UNAVAILABLE';
     if (step === 'check_item') {
       rt.need(col, unavailable);
@@ -154,7 +163,7 @@ export function previewSurface(rt, payload, tableForm, structured) {
     }
     return point(local(col.el, 'HeaderTrg') ?? rt.all('.x-column-header-trigger', col.el)[0], unavailable);
   };
-  const ui = {local, tid, onScreen, point, value, display, dtype, disabled, resolveColumns, rowsFrom, cellFor,
+  const ui = {local, tid, onScreen, point, value, selectionValue, display, dtype, disabled, resolveColumns, rowsFrom, cellFor,
     columnAction, overlays, limited};
   const dataset = local(root, 'DataSetForm');
   const gridEl = dataset && local(dataset, 'grdDataTable');
@@ -207,8 +216,13 @@ export function previewSurface(rt, payload, tableForm, structured) {
       const cell = ({row, column}) => cellFor(rows.find(r => r.index === row), visible.find(c => c.name === column));
       const rawValue = target => rows.find(r => r.index === target.row)?.record.data?.[target.column];
       if (step === 'cell_point') return point(cell(arg), 'PREVIEW_CELL_UNAVAILABLE');
-      if (step === 'selection_values') return arg.map(target => value(cell(target), rawValue(target)).display_text);
+      if (step === 'selection_values') return arg.map(target => selectionValue(cell(target), rawValue(target)));
       if (step === 'edit_proof') {
+        if (!arg.verify && !gridEl.contains(document.activeElement)) {
+          cell(arg.cells[0])?.focus?.();
+          if (!gridEl.contains(document.activeElement)) (grid.getFocusEl?.()?.dom ?? gridEl).focus?.();
+          rt.need(gridEl.contains(document.activeElement), 'PREVIEW_FOCUS_UNAVAILABLE');
+        }
         const captured = JSON.stringify(arg.cells.map(target => [rawValue(target), display(cell(target))]),
           (_key, v) => typeof v === 'bigint' ? String(v) : v);
         if (arg.verify) return captured === anchor.editProof;
@@ -277,8 +291,7 @@ export async function changePreviewColumns(driver, changes, readColumns) {
     for (const name of names) {
       const columns = readColumns(await driver.read());
       if (columns.find(c => c.name === name).visible === value) continue;
-      const header = columns.find(c => c.visible && c.name !== '__row_number__');
-      await driver.header(header.name);
+      await driver.header();
       await driver.hover(await driver.get('menu', {item: 'columnItem'}));
       await driver.click(await driver.wait('check_item', {name}));
       await driver.dismiss();

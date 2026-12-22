@@ -10,7 +10,6 @@ const request = {operation_id: 'preview', document_id: 'doc-1', workflow_id: 'wf
 
 function previewFixture({window = false} = {}) {
   const ui = createStudioFixture({readOnly: true});
-  ui.globals.TextEncoder = TextEncoder;
   const parent = ui.addElement(ui.document.body, 'div', {
     tid: window ? 'ModelForm;PreviewWindow' : 'ModelForm;pnlDown',
     className: window ? 'x-window' : '', ext: {},
@@ -29,9 +28,8 @@ async function invoke(ui, name, args = {}, verify = false) {
   validateActionParameters(op.tool.inputSchema, parameters);
   const draft = op.prepare(parameters, ui.workspaceContext);
   const task = {...draft.browserTask, operationId: request.operation_id, deadline: Date.now() + 2000};
-  const receipt = verify
-    ? await runInNewContext(op.verifyCode(task))(ui.page)
-    : await runInNewContext(op.browserCode(task), {page: ui.page, TextEncoder});
+  const code = verify ? op.verifyCode(task) : `async page => ${op.browserCode(task)}`;
+  const receipt = await runInNewContext(code, {})(ui.page);
   if (receipt.status === 'SUCCEEDED') {
     validateActionParameters(op.action.output_schema, receipt.output, 'output');
     assert.ok(previewWireSize(receipt) + Buffer.byteLength(JSON.stringify(receipt)) <= task.budget);
@@ -104,6 +102,60 @@ test('reads an active empty locked grid in the dock on a read-only package', asy
   assert.deepEqual(receipt.output.columns.map(({name, group}) => [name, group]),
     [['Probe', 'locked'], ['other_key', 'normal']]);
   assert.equal(receipt.output.package_saved, false);
+});
+
+test('reads an empty dataIndex row numberer with a schema-valid column name', async () => {
+  const ui = tableFixture();
+  const header = ui.addElement(ui.grid, 'div', {tid: 'DataSetForm;lockedHeaderCt;colRowNo',
+    ext: {dataIndex: '', menuDisabled: true, ownerCt: ui.headers[0].ownerCt}});
+  ui.headers.unshift(ui.components.get(header.id));
+  const receipt = await invoke(ui, 'dock_preview_table');
+  assert.equal(receipt.status, 'SUCCEEDED', JSON.stringify(receipt));
+  assert.equal(receipt.output.columns[0].name, '__row_number__');
+});
+
+test('probes grid edits only while focus is inside the grid', async t => {
+  for (const [probe, canFocus] of [['delete', true], ['delete', false], ['paste', false]]) {
+    await t.test(`${probe}, focus ${canFocus ? 'available' : 'unavailable'}`, async () => {
+      const ui = tableFixture();
+      const record = {data: {Probe: 'unchanged'}};
+      const store = ui.makeStore([record]);
+      ui.components.get(ui.grid.id).getStore = () => store;
+      const view = ui.addElement(ui.grid, 'div', {tid: 'grdDataTable;tbl', ext: {getRecord: () => record}});
+      const line = ui.addElement(view, 'div', {className: 'x-grid-row'});
+      const cell = ui.addElement(line, 'div', {tid: 'lockedHeaderCt;Probe_0',
+        className: 'x-grid-cell', text: record.data.Probe});
+      cell.rect.x = 400;
+      ui.document.activeElement = ui.document.body;
+      cell.focus = () => { if (canFocus) ui.document.activeElement = cell; };
+      ui.page.mouse = {async click(x, y) {
+        assert.equal(ui.document.elementFromPoint(x, y), cell);
+        cell.classList.add('x-grid-cell-selected');
+      }};
+      const presses = [];
+      let clipboard = 'fixture baseline';
+      ui.page.context = () => ({async grantPermissions() {}});
+      const evaluate = ui.page.evaluate;
+      ui.page.evaluate = async (code, arg) => {
+        if (code === 'navigator.clipboard.readText()') return clipboard;
+        if (typeof code === 'function') { clipboard = arg; return; }
+        return evaluate(code, arg);
+      };
+      ui.page.keyboard = {async press(key) { presses.push(key); }};
+      const receipt = await invoke(ui, 'dock_preview_table', {action: 'select_and_copy', surface: 'grid',
+        columns: ['Probe'], probe_readonly_edit: probe});
+      assert.equal(clipboard, 'fixture baseline');
+      if (canFocus) {
+        assert.equal(receipt.status, 'SUCCEEDED', JSON.stringify(receipt));
+        assert.equal(receipt.output.readonly_edit_unchanged, true);
+        assert.ok(ui.document.activeElement === cell);
+        assert.deepEqual(presses, ['Delete']);
+      } else {
+        assert.deepEqual(presses, []);
+        assert.equal(receipt.error?.code, 'PREVIEW_FOCUS_UNAVAILABLE');
+      }
+    });
+  }
 });
 
 test('refuses the collapsed dock and the off-screen floated window', async () => {
@@ -210,8 +262,47 @@ function formFixture(fieldCount, totalRows) {
     return cell;
   });
   ui.addElement(ui.dataset, 'button', {tid: 'DataSetForm;btnForm', className: 'x-btn-pressed'});
-  return {...ui, form, dataTable, cells};
+  return {...ui, form, dataTable, cells, records};
 }
+
+test('moves a form field through the record context menu in both directions', async t => {
+  for (const [direction, suffix, start] of [
+    ['up', 'mniMoveUp', 1], ['down', 'mniMoveDown', 0], ['down', 'mn;mn.i-1', 0],
+  ]) {
+    await t.test(suffix, async () => {
+      const ui = formFixture(2, 1);
+      const label = ui.addElement(ui.form, 'div', {tid: 'grdDataForm;colFormDisplayName', ext: {}});
+      const manager = ui.components.get(ui.form.id).getColumnManager();
+      const columns = manager.getColumns();
+      columns.unshift(ui.components.get(label.id));
+      ui.components.get(ui.form.id).getColumnManager = () => ({getColumns: () => columns});
+      const menu = ui.addElement(ui.document.body, 'div', {tid: 'DataSetForm;grdDataForm;mn', className: 'x-menu'});
+      const item = ui.addElement(menu, 'div', {tid: 'DataSetForm;' + suffix});
+      item.rect.x = 600;
+      menu.style.display = item.style.display = 'none';
+      ui.page.mouse = {async click(x, y, options) {
+        const hit = ui.document.elementFromPoint(x, y);
+        if (options?.button === 'right') {
+          assert.equal(hit, ui.cells[start]);
+          menu.style.display = item.style.display = '';
+          return;
+        }
+        assert.equal(hit, item);
+        ui.records.reverse();
+        menu.style.display = item.style.display = 'none';
+      }};
+      ui.page.keyboard = {async press(key) {
+        assert.equal(key, 'Escape');
+        menu.style.display = item.style.display = 'none';
+      }};
+      const result = await invoke(ui, 'dock_preview_table', {
+        action: 'form_configure', move_field: {name: 'Column' + start, direction},
+      });
+      assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+      assert.deepEqual(result.output.fields.map(field => field.name), ['Column1', 'Column0']);
+    });
+  }
+});
 
 test('reads all record keys for the count and refuses disabled navigation', async () => {
   const ui = formFixture(55, 1);
@@ -250,6 +341,17 @@ test('reads all record keys for the count and refuses disabled navigation', asyn
     assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
     assert.equal(result.output.copied_text, indexes.map(i => 'Value' + i).join('\n'));
   }
+  const selection = {action: 'select_and_copy', surface: 'form', columns: ['Column54'], copy: false};
+  const short = await invoke(ui, 'dock_preview_table', selection);
+  assert.equal(short.status, 'SUCCEEDED', JSON.stringify(short));
+  assert.equal(short.output.display_text, 'Value54');
+  assert.equal(short.output.value_truncated, undefined);
+  cells[54].textContent = 'a'.repeat(6000);
+  const clipped = await invoke(ui, 'dock_preview_table', selection);
+  assert.equal(clipped.status, 'SUCCEEDED', JSON.stringify(clipped));
+  assert.equal(clipped.output.display_text, 'a'.repeat(4999) + '…');
+  assert.equal(clipped.output.value_truncated, true);
+  assert.equal(clipped.output.response_truncated, undefined);
   const longText = '界'.repeat(5000);
   cells[54].textContent = longText;
   await checkLongCopy(ui, 'dock_preview_table', {
@@ -439,7 +541,7 @@ test('uses the visible shared columns menu and targets duplicate labels by techn
         assert.equal(i, 1);
         gestures.push('other_key');
         ui.components.get(hit.id).checked = false;
-        ui.headers[i].hidden = true;
+        ui.components.get(headers[i].id).hidden = true;
         headers[i].style.display = 'none';
       }
     },
@@ -461,12 +563,20 @@ test('uses the visible shared columns menu and targets duplicate labels by techn
     assert.equal(result.effect_possible, false);
     assert.deepEqual(gestures, []);
   }
+  const rowNo = ui.addElement(ui.grid, 'div', {tid: 'DataSetForm;lockedHeaderCt;colRowNo',
+    ext: {dataIndex: '', menuDisabled: true, ownerCt: ui.headers[0].ownerCt}});
+  rowNo.rect.x = 800;
+  const disabledHeader = ui.addElement(ui.grid, 'div', {tid: 'DataSetForm;lockedHeaderCt;fixed',
+    ext: {dataIndex: 'fixed', text: 'Технический', menuDisabled: true, ownerCt: ui.headers[0].ownerCt}});
+  disabledHeader.rect.x = 950;
+  ui.headers.unshift(ui.components.get(rowNo.id), ui.components.get(disabledHeader.id));
   const result = await invoke(ui, 'dock_preview_table', {action: 'configure_columns', hide_columns: ['other_key']});
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
   assert.equal(result.effect_possible, false);
-  assert.deepEqual(result.output.columns.map(c => c.visible), [true, false]);
+  assert.deepEqual(result.output.columns.map(({name, visible}) => [name, visible]),
+    [['__row_number__', true], ['fixed', true], ['Probe', true], ['other_key', false]]);
   assert.deepEqual(gestures, ['open','other_key']);
-  const refused = await invoke(ui, 'dock_preview_table', {action: 'configure_columns', hide_columns: ['Probe']});
+  const refused = await invoke(ui, 'dock_preview_table', {action: 'configure_columns', hide_columns: ['Probe', 'fixed']});
   assert.equal(refused.error?.code, 'PREVIEW_COLUMN_UNAVAILABLE');
   assert.equal(refused.effect_possible, false);
   assert.deepEqual(gestures, ['open','other_key']);
