@@ -270,7 +270,11 @@ function Option(props: {
   )
 }
 
-export const SessionQuestionDockExperimental: Component<{ request: FormInfo; onSubmit: () => void }> = (props) => {
+export const SessionQuestionDockExperimental: Component<{
+  request: FormInfo
+  onSubmit: () => void
+  keepOnEscape?: boolean
+}> = (props) => {
   const language = useLanguage()
   const command = useCommand()
 
@@ -623,7 +627,12 @@ export const SessionQuestionDockExperimental: Component<{ request: FormInfo; onS
   const nav = (event: KeyboardEvent) => {
     if (event.defaultPrevented) return
 
-    const intent = questionKey(event, { mac: IS_MAC, zone: zone(event.target), count: count() })
+    const intent = questionKey(event, {
+      mac: IS_MAC,
+      zone: zone(event.target),
+      count: count(),
+      keepOnEscape: props.keepOnEscape,
+    })
 
     if (intent.type === "none") return
 
@@ -1148,7 +1157,7 @@ export const SessionQuestionDockExperimental: Component<{ request: FormInfo; onS
         }
         footer={
           <>
-            <Button variant="ghost" size="large" disabled={sending()} onClick={reject} aria-keyshortcuts="Escape">
+            <Button variant="ghost" size="large" disabled={sending()} onClick={reject} aria-keyshortcuts={props.keepOnEscape ? undefined : "Escape"}>
               {language.t("ui.common.dismiss")}
             </Button>
             <div data-slot="question-footer-actions">

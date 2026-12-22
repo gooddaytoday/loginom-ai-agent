@@ -24,12 +24,13 @@ type Key = Pick<
 // Enter commits it and moves on. Answers act on key down, so Space never waits for its release.
 export function questionKey(
   event: Key,
-  context: { mac: boolean; zone: QuestionKeyZone; count: number },
+  context: { mac: boolean; zone: QuestionKeyZone; count: number; keepOnEscape?: boolean },
 ): QuestionKeyIntent {
   // Enter and Escape during IME composition confirm or cancel the composition; Safari reports those as keyCode 229.
   if (event.isComposing || event.keyCode === 229) return { type: "none" }
 
-  if (event.key === "Escape") return { type: "dismiss" }
+  // Dismissing a question stops the agent's turn, which the Loginom product leaves to an explicit button.
+  if (event.key === "Escape") return context.keepOnEscape ? { type: "none" } : { type: "dismiss" }
 
   const back = context.mac
     ? event.metaKey && !event.ctrlKey && !event.altKey && event.key === "["

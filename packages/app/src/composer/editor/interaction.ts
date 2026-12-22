@@ -69,6 +69,8 @@ export type ComposerEditorView = {
     /** False while a send, client command or quote is underway, so the composer cannot submit it twice. */
     canSubmit?: Accessor<boolean>
     working?: Accessor<boolean>
+    /** False where only the Stop button and Ctrl+G stop the agent. Escape still cancels a held send. */
+    escapeStops?: Accessor<boolean>
     queue?: ComposerQueue
     quote?: {
       available: Accessor<boolean>
@@ -547,7 +549,7 @@ export function createComposerEditor(input: {
     const stop =
       (input.view.submit.working?.() || input.view.submit.held?.()) &&
       ((event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "g") ||
-        event.key === "Escape")
+        (event.key === "Escape" && (input.view.submit.held?.() || input.view.submit.escapeStops?.() !== false)))
 
     if (stop) {
       event.preventDefault()

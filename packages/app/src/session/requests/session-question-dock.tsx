@@ -11,7 +11,7 @@ import { createQuestionDock } from "./question-controller"
 import { SessionQuestionDockClassic } from "./session-question-dock-classic"
 import { SessionQuestionDockExperimental } from "./session-question-dock-experimental"
 
-type Props = { request: FormInfo; onSubmit: () => void }
+type Props = { request: FormInfo; onSubmit: () => void; keepOnEscape?: boolean }
 
 const decodeTranslations = Schema.decodeUnknownOption(
   Schema.Record(

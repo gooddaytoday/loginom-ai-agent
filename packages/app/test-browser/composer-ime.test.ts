@@ -63,3 +63,39 @@ test.each([
     value.dispose()
   }
 })
+
+test.each([
+  { name: "stops by default", escapeStops: undefined, working: true, held: false, stops: 1 },
+  { name: "leaves the agent working when Escape does not stop", escapeStops: false, working: true, held: false, stops: 0 },
+  { name: "still cancels a held send", escapeStops: false, working: false, held: true, stops: 1 },
+])("Escape $name", (row) => {
+  const value = createRoot((dispose) => {
+    const [calls, setCalls] = createStore({ stops: 0 })
+
+    const editor = createComposerEditor({
+      store: createStore<ComposerPersistedState>({ prompt: [], context: { items: [] } }),
+      commands: () => [],
+      context: () => [],
+      searchContextFiles: () => [],
+      view: {
+        submit: {
+          working: () => row.working,
+          held: () => row.held,
+          stopping: () => false,
+          escapeStops: row.escapeStops === undefined ? undefined : () => !!row.escapeStops,
+          onSubmit() {},
+          onStop: () => setCalls("stops", (count) => count + 1),
+        },
+      },
+    })
+
+    return { editor, calls, dispose }
+  })
+
+  try {
+    value.editor.onKeyDown(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }))
+    expect(value.calls.stops).toBe(row.stops)
+  } finally {
+    value.dispose()
+  }
+})

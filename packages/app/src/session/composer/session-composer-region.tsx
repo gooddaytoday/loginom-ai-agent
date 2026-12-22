@@ -2,6 +2,7 @@ import type { OpenCodeClient } from "@opencode/client/promise"
 import { PermissionDock } from "@opencode/plugin/gui/builtin"
 import { useLanguage } from "@/runtime/i18n/language"
 import { usePluginHost } from "@/runtime/plugin/host"
+import { useManagedNavigationConnection } from "@/runtime/plugin/navigation"
 import { Contribution } from "@/runtime/plugin/render"
 import { createMemo, Show, type JSX } from "solid-js"
 import { SessionElicitationDock } from "@/session/requests/session-elicitation-dock"
@@ -43,6 +44,7 @@ export function SessionComposerRegion(props: {
   const controller = props.controller
   const settings = useSettings()
   const host = props.permission && usePluginHost()
+  const product = props.permission && useManagedNavigationConnection()
   const language = useLanguage()
 
   const face = createMemo(() => {
@@ -86,7 +88,13 @@ export function SessionComposerRegion(props: {
                   card
                   class={controller.child() ? "mb-2" : undefined}
                 >
-                  {(request) => <SessionQuestionDock request={request} onSubmit={controller.onResponseSubmit} />}
+                  {(request) => (
+                    <SessionQuestionDock
+                      request={request}
+                      onSubmit={controller.onResponseSubmit}
+                      keepOnEscape={!!product?.()}
+                    />
+                  )}
                 </Grow>
 
                 <Grow when={current().elicitation} fade card class={controller.child() ? "mb-2" : undefined}>

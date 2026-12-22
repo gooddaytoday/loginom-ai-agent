@@ -104,3 +104,18 @@ describe("questionKey", () => {
     expect(press("Tab", { zone: "custom" })).toEqual({ type: "none" })
   })
 })
+
+test("Escape does nothing where dismissing the form would stop the agent", () => {
+  const event = {
+    key: "Escape",
+    keyCode: 27,
+    repeat: false,
+    metaKey: false,
+    ctrlKey: false,
+    altKey: false,
+    shiftKey: false,
+    isComposing: false,
+  }
+
+  expect(questionKey(event, { mac: false, zone: "option", count: 2, keepOnEscape: true })).toEqual({ type: "none" })
+})

@@ -114,7 +114,11 @@ function Option(props: {
   )
 }
 
-export const SessionQuestionDockClassic: Component<{ request: FormInfo; onSubmit: () => void }> = (props) => {
+export const SessionQuestionDockClassic: Component<{
+  request: FormInfo
+  onSubmit: () => void
+  keepOnEscape?: boolean
+}> = (props) => {
   const language = useLanguage()
   const command = useCommand()
 
@@ -317,7 +321,7 @@ export const SessionQuestionDockClassic: Component<{ request: FormInfo; onSubmit
   const nav = (event: KeyboardEvent) => {
     if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
 
-    if (event.key === "Escape") {
+    if (event.key === "Escape" && !props.keepOnEscape) {
       event.preventDefault()
       reject()
 
@@ -552,7 +556,7 @@ export const SessionQuestionDockClassic: Component<{ request: FormInfo; onSubmit
         }
         footer={
           <>
-            <Button variant="ghost" size="large" disabled={sending()} onClick={reject} aria-keyshortcuts="Escape">
+            <Button variant="ghost" size="large" disabled={sending()} onClick={reject} aria-keyshortcuts={props.keepOnEscape ? undefined : "Escape"}>
               {language.t("ui.common.dismiss")}
             </Button>
             <div data-slot="question-footer-actions">

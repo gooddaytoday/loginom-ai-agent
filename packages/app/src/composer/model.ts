@@ -36,10 +36,13 @@ import { createComposerHistory } from "./history/store"
 import { createComposerSubmit, submissionText } from "./submit"
 import { composerSubmitView } from "./machine"
 import { useAttachmentDestination } from "./attachments/destination"
+import { useManagedNavigationConnection } from "@/runtime/plugin/navigation"
 import { parseClientSlashCommand, parseSlashCommand } from "./client-slash-command"
 
 export type ComposerModel = ComposerEditorModel & {
   readonly draft: object
+  /** The composer of the Loginom product, whose layout and keys differ from the OpenCode one. */
+  readonly product?: () => boolean
   readonly trialSkill?: () => string | undefined
   readonly model: ComposerControls["model"]
   readonly extension?: {
@@ -83,6 +86,8 @@ export function createComposerModel(
   const platform = usePlatform()
   const serverSDK = useServerSDK()
   const tabs = useTabs()
+  const managedConnection = useManagedNavigationConnection()
+  const product = () => !!managedConnection()
   const prompt = adapter.state
   // Editor actions write the captured store directly, rather than going through the context methods.
   createEffect(
@@ -583,6 +588,7 @@ export function createComposerModel(
         busy: () => submitView().busy,
         canSubmit: () => submitView().canSubmit && (mode() === "shell" || !modelLimited()),
         working: adapter.working,
+        escapeStops: () => !product(),
         queue: options?.queue,
         quote:
           adapter.kind === "active-session"
@@ -635,7 +641,7 @@ export function createComposerModel(
     return part?.type === "skill" ? part.name : undefined
   }
 
-  const model = Object.assign(controller, { draft: prompt.identity, trialSkill })
+  const model = Object.assign(controller, { draft: prompt.identity, trialSkill, product })
 
   const extension: NonNullable<ComposerModel["extension"]> = {
     customFile: (file) => referenceMime(file.filename) === file.mime,
