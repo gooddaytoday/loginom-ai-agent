@@ -193,8 +193,14 @@ export function triggersVariables(stage, ctx) {
       /;pgcValue;(?:txt|cbx|datetimefield|num|Int64Field);trg_SetDataTypeTrigger$/.test(el.getAttribute('data-tid'))),
       'variable type trigger');
     if (!trigger) return null;
-    need(enabled(native(trigger) ?? trigger) && !trigger.closest('.bg-trigger-disabled'),
-      'The variable type trigger is disabled');
+    if (!enabled(native(trigger) ?? trigger) || trigger.closest('.bg-trigger-disabled')) {
+      if (input?.locked) {
+        const {el, cmp} = valueField();
+        if (el?.getAttribute('data-tid').endsWith(';pgcValue;' + suffixByType[input.valueType]) && enabled(cmp))
+          return {already: true};
+      }
+      need(false, 'The variable type trigger is disabled');
+    }
     const point = hitPoint(trigger);
     return point ? {point} : null;
   }

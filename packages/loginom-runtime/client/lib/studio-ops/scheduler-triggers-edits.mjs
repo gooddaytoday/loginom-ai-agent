@@ -237,10 +237,14 @@ export async function editTriggerGrid(steps, grid, operations) {
     if (is_null !== undefined || value !== undefined || data_type !== undefined)
       await step('variable:null', is_null === true);
     if (valueType !== undefined) {
-      const {point: trigger} = await step('variable:type_open');
-      await page.mouse.click(trigger.x, trigger.y);
-      const {point: option} = await step('variable:type_pick', valueType);
-      await page.mouse.click(option.x, option.y);
+      const locked = name_source === 'destination' ||
+        (selected.length > 0 && selected.every(item => item.DestDataType != null && item.DestDataType === valueType));
+      const {already, point: trigger} = await step('variable:type_open', {valueType, locked});
+      if (!already) {
+        await page.mouse.click(trigger.x, trigger.y);
+        const {point: option} = await step('variable:type_pick', valueType);
+        await page.mouse.click(option.x, option.y);
+      }
       await step('variable:type_ready', valueType);
     }
     if (value !== undefined) {

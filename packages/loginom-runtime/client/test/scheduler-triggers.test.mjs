@@ -97,7 +97,8 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
   lowDestTotal = false, disabledApply = false, nullVariableIndex = false, pluginCommit = false,
   mirrorJobGuid = false, ambiguousTypeList = false, variableDraftValue,
   destMouseOnly = false, destInitiallySelected = false, includeNullDestination = false, coldNamePicker = false,
-  cellSelection = false, delayedTimeClear = false, canonicalizeFloat = false, deletedCellOnly = false} = {}) {
+  cellSelection = false, delayedTimeClear = false, canonicalizeFloat = false, deletedCellOnly = false,
+  disableVariableTypeTrigger = false} = {}) {
   const fixture = createStudioFixture({packagePath});
   const {addElement, document, components, makeStore, main, tab} = fixture;
   let number = 0;
@@ -526,6 +527,7 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
       const tid = 'MF;ModalWindow_' + editorName;
       const modal = el(document.body, tid, {$className: 'bg.ext.view.ModalWindow'}, {className: 'x-window'});
       let dataType = selected[0]?.data.DataType || 5;
+      let destinationPicked = false;
       const name = field(modal, tid + ';' + editorName + ';edtName', multi ? null : selected[0]?.data.Name ?? '', {
         disabled: () => multi, valid: () => typeof name.getValue() === 'string' && !/\s/.test(name.getValue()) && !!name.getValue(),
       });
@@ -540,6 +542,9 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
               picker = list(modal, nameTid + ';boundlist-1', [{Value: {Name: 'Target'}}], ({Value}) => {
                 name.setValue(Value.Name);
                 picker.el.dom.remove();
+                destinationPicked = true;
+                dataType = 4;
+                renderValue(0);
               });
             };
           });
@@ -581,6 +586,10 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
         };
         trigger = button(modal, valueTid + ';trg_SetDataTypeTrigger', dataType === 3 || dataType === 4 ? () => {} : openMenu);
         trigger.mouseClick = openMenu;
+        if (destinationPicked || disableVariableTypeTrigger || selected.some(({data}) => data.DestDataType != null)) {
+          trigger.classList.add('bg-trigger-disabled');
+          trigger.click = trigger.mouseClick = () => assert.fail('Clicked a disabled variable type trigger');
+        }
       }
       renderValue(selected[0]?.data.Value ?? '');
       button(modal, tid + ';btnCancel', () => { variableCancelled++; hideMenus(); modal.remove(); });
@@ -1215,6 +1224,41 @@ test('selects destination variables via bulk, inverse, refresh and exact names',
   assert.deepEqual(result.output.triggers.variables.map(row => [row.Name, row.DataType, row.Value]), [['Flag', 1, false]]);
   assert.equal(fixture.refreshes, 1);
 });
+
+test('edits a selected package variable using its locked type', async () => {
+  const fixture = schedulerFixture();
+  const result = await run(fixture, 'edit_triggers', {jobs: [address], variables: [
+    {op: 'select_dest', names: ['Flag']},
+    {op: 'edit', target: 'Flag', data_type: 1, value: true},
+  ]});
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.equal(fixture.applied, 1);
+  const [row] = result.output.triggers.variables;
+  assert.deepEqual([row.Name, row.DataType, row.Value], ['Flag', 1, true]);
+});
+
+for (const [label, fixtureOptions, variables] of [
+  ['different package type', {}, [
+    {op: 'select_dest', names: ['Flag']},
+    {op: 'edit', target: 'Flag', data_type: 5, value: 'x'},
+  ]],
+  ['matching manual type', {variables: [['Flag', 1, false]], disableVariableTypeTrigger: true}, [
+    {op: 'edit', target: 'Flag', data_type: 1, value: true},
+  ]],
+  ['different type on destination add', {coldNamePicker: true}, [
+    {op: 'add', name: 'Target', name_source: 'destination', data_type: 5, value: 'x'},
+  ]],
+]) {
+  test(`refuses a ${label} when the variable type trigger is disabled`, async () => {
+    const fixture = schedulerFixture(fixtureOptions);
+    const result = await run(fixture, 'edit_triggers', {jobs: [address], variables});
+    assert.equal(result.status, 'NOT_APPLIED', result.error?.message);
+    assert.equal(result.error.code, 'SCHEDULER_STATE_UNVERIFIED');
+    assert.match(result.error.message, /The variable type trigger is disabled/);
+    assert.equal(fixture.variableApplied, 0);
+    assert.equal(fixture.applied, 0);
+  });
+}
 
 for (const [label, DataType, Value, status] of [
   ['accepts the canonical null', 0, null, 'SUCCEEDED'],
