@@ -239,7 +239,7 @@ async function openShareTarget(page,task) {
       button.click();
       return dismissal;
     };
-    const waitUnblocked=async(opening)=>{
+    const waitUnblocked=async(opening,until=task.deadline)=>{
       while(true){
         guard();
         const windows=blockingWindows();
@@ -254,7 +254,9 @@ async function openShareTarget(page,task) {
             if(!opening.dismissed)throw uiBlocked(box);
           }
         }else if(!opening?.pending && ![...document.querySelectorAll('.bg-mask-message,.x-mask,.x-mask-msg')].some(blockingMask))return;
-        await new Promise(resolve=>setTimeout(resolve,Math.min(25,timeLeft())));
+        const remaining=until-Date.now();
+        if(remaining<=0)throw Error('SHARE_TIMEOUT');
+        await new Promise(resolve=>setTimeout(resolve,Math.min(25,remaining)));
       }
     };
     const bounded=async run=>{
@@ -451,10 +453,14 @@ async function openShareTarget(page,task) {
       const record={source,path:task.target_path,phase:'effect_possible',targetNode:target.data.node,packageNode:pkg,readOnlyWarning,
         boundPackagePath:task.package_path,stepSession:owner,request:JSON.stringify({session:task.sessionId})};
       prep.receipts.set(task.operationId,record);
-      // Use the same native controller entry point as the navigator and the built-in share resolver.
-      effect=true;
-      await bounded(()=>main.ShowNode(target));
-      await waitUnblocked();
+      const showTarget=async()=>{
+        effect=true;
+        await bounded(()=>main.ShowNode(target));
+        await waitUnblocked();
+      };
+      // PackageListForm's tree listener can throw if the draft is closed after showing the root.
+      const closeDraftBeforeShow=openedByUs && !task.target_path;
+      if(!closeDraftBeforeShow)await showTarget();
       if(openedByUs){
         const clean=draftIsSafe() && await bounded(()=>conn.Session.IsPackageModified(nativeDraft))===false;
         await waitUnblocked();
@@ -464,14 +470,30 @@ async function openShareTarget(page,task) {
           return {effect:false,code:'SHARE_PACKAGE_SWITCH_REFUSED'};
         }
         if(!nativePackage || pkg.Package!==nativePackage || !openedInventoryMatches())throw Error('SHARE_CLOSE_UNCONFIRMED');
-        snapshot(record);
+        if(!closeDraftBeforeShow)snapshot(record);
         rollback=null;
         const closed=await bounded(()=>map.ClosePackage(draft,false,true));
         await waitUnblocked();
         if(closed!==true)throw Error('SHARE_CLOSE_UNCONFIRMED');
         record.draftReplaced=true;
       }
-      const output=snapshot(record);
+      if(closeDraftBeforeShow){
+        target=store.GetNodeByRef(pkg);
+        if(target?.data?.node!==pkg)throw Error('SHARE_TARGET_UNVERIFIED');
+        await showTarget();
+      }
+      const settleUntil=Math.min(task.deadline,Date.now()+(closeDraftBeforeShow?500:0));
+      let output;
+      while(!output){
+        try {
+          output=snapshot(record);
+        } catch(error) {
+          const remaining=settleUntil-Date.now();
+          if(remaining<=0 || error?.message!=='SHARE_TARGET_UNVERIFIED')throw error;
+          await new Promise(resolve=>setTimeout(resolve,Math.min(25,remaining)));
+          await waitUnblocked(undefined,settleUntil);
+        }
+      }
       if(source.workflowId)for(const r of prep.receipts.values())if(r!==record && r.workflowId===source.workflowId)r.phase='superseded';
       record.phase='verified';
       return {output,effect,draftReplaced:record.draftReplaced};

@@ -563,6 +563,47 @@ test('a root Share URL replaces a fresh draft with the package tab despite a Mod
     {opened:['/worker/sales.lgp'],shown:['package'],saves:0,closeRequests:[null]});
 });
 
+for(const settles of [true,false])test(`a root Share URL closes the draft once when the package tab ${settles?'settles after a redraw':'never settles'}`,async t=>{
+  const f=await browserFixture(t);
+  await f.page.evaluate(settles=>{
+    const main=bg.app.Application.FInstance.FMainForm;
+    const map=main.FMapTree, store=main.FMapStore;
+    const draft=map.PackageNodes.Items(0);
+    const getNode=store.GetNodeByRef, closePackage=map.ClosePackage, showNode=main.ShowNode;
+    map.ClosePackage=async (...args)=>{
+      const closed=await closePackage(...args);
+      if(closed && args[0]===draft){
+        if(studioCalls.shown.includes('package'))throw Error('Значение ObjectId не закэшировано');
+        const pkg=map.PackageNodes.Items(0);
+        const rebuilt={...getNode(pkg)};
+        store.GetNodeByRef=node=>node===pkg?rebuilt:getNode(node);
+      }
+      return closed;
+    };
+    main.ShowNode=async target=>{
+      if(target!==store.GetNodeByRef(target.data.node))throw Error('Stale package record');
+      await showNode(target);
+      if(map.PackageNodes.Count!==1)return;
+      const tab=document.querySelector('[data-tid="MF;cntMain;cntWorkspace;Workspace;t.br;tb"]');
+      tab.classList.remove('x-tab-active');
+      if(settles)setTimeout(()=>tab.classList.add('x-tab-active'),120);
+    };
+  },settles);
+  const result=await f.runtime.runStudioOp(op,{operation_id:'root-tab-redraw',url:loginomUrl+'#packages/./sales.lgp'});
+  assert.equal(result.status,settles?'SUCCEEDED':'AMBIGUOUS',JSON.stringify(result));
+  if(settles){
+    assert.equal(result.output.target_kind,'package');
+    assert.equal(result.output.target_path,'');
+    assert.ok(result.trace.some(step=>step.event==='draft_package_replaced'));
+  }else{
+    assert.equal(result.error.code,'SHARE_TARGET_UNVERIFIED');
+    assert.equal(result.effect_possible,true);
+    assert.equal(result.cleanup_complete,false);
+  }
+  assert.deepEqual(await f.page.evaluate(()=>studioCalls),
+    {opened:['/worker/sales.lgp'],shown:['package'],saves:0,closeRequests:[null]});
+});
+
 test('both share formats open exact target kinds and reuse each open package',async t=>{
   const targets=[
     ['','package'],['variables','variables'],['references','references'],

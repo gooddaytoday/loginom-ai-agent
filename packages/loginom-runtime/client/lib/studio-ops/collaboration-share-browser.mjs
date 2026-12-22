@@ -59,13 +59,14 @@ export async function shareSurface(rt,{task,stage,clickFailed},parse,patterns) {
   const form=prefix=>one(exact(prefix+';ShareForm'));
   const button=prefix=>one(exact(prefix+';share'));
   const menu=prefix=>one([...exact('share;mn'),...exact(prefix+';share;mn')]);
-  const tabLoading=(mask,prefix)=>{
+  const unmaskedTab=(mask,prefix)=>{
     const tid=mask.getAttribute('data-tid');
     return mask.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)')
-      && (tid===prefix || tid?.startsWith(prefix+';'));
+      && (tid===prefix || tid?.startsWith(prefix+';'))
+      && native(mask)?.isMasked?.()===false;
   };
   const hasBlockingMask=(overlays,prefix)=>overlays.blockingMasks.some(mask=>{
-    if (tabLoading(mask,prefix)) return false;
+    if (unmaskedTab(mask,prefix)) return false;
     return !(mask.matches('.x-mask:not(.x-mask-msg)') && !text(mask)
       && mask.parentElement!==document.body && mask.parentElement?.getAttribute('data-tid')!=='MF');
   });
@@ -240,10 +241,25 @@ export async function shareSurface(rt,{task,stage,clickFailed},parse,patterns) {
     }
     state.target=active();
     const {prefix}=state.target;
-    const control=button(prefix);
-    need(control && rt.hitPoint(control),'SHARE_BUTTON_UNAVAILABLE');
-    state.clicked=true;
-    control.click();
+    const openMenu=()=>{
+      guard();
+      need(same(active(),state.target),'SHARE_WORKSPACE_CHANGED');
+      need(clear() && !form(prefix),'SHARE_UI_BLOCKED');
+      const control=button(prefix);
+      need(control && rt.hitPoint(control),'SHARE_BUTTON_UNAVAILABLE');
+      state.clicked=true;
+      control.click();
+    };
+    openMenu();
+    // ExtJS ignores a reopen click within 250 ms of closing the menu.
+    let retryAt=Date.now()+280;
+    const retryOpen=(response)=>{
+      if (response) retryAt=Infinity;
+      else if (Date.now()>=retryAt && clear()) {
+        retryAt=Infinity;
+        openMenu();
+      }
+    };
 
     if (!package_ref.persisted) {
       const notice=await wait(()=>{
@@ -254,7 +270,9 @@ export async function shareSurface(rt,{task,stage,clickFailed},parse,patterns) {
           const tid=element.getAttribute('data-tid')??'';
           return /^toast(?:-\d+)?$/.test(tid) && native(element)?.$className==='Ext.window.Toast';
         }));
-        ownedOnly(overlays,panel,menu(prefix),toast);
+        const shareMenu=menu(prefix);
+        ownedOnly(overlays,panel,shareMenu,toast);
+        retryOpen(panel || shareMenu || toast);
         if (!toast) return null;
         const tid=toast.getAttribute('data-tid');
         const notice_heading=text(inside(toast,tid+';p.h;p.t'));
@@ -277,8 +295,10 @@ export async function shareSurface(rt,{task,stage,clickFailed},parse,patterns) {
       need(same(active(),state.target),'SHARE_WORKSPACE_CHANGED');
       const overlays=classifyOverlays({prep});
       const panel=form(prefix);
-      ownedOnly(overlays,panel,menu(prefix));
-      if (!panel || hasBlockingMask(overlays,prefix) || overlays.masks.some(mask=>tabLoading(mask,prefix)))
+      const shareMenu=menu(prefix);
+      ownedOnly(overlays,panel,shareMenu);
+      retryOpen(panel || shareMenu);
+      if (!panel || hasBlockingMask(overlays,prefix))
         return null;
       const absolute=field(panel,'Absolute'), relative=field(panel,'Relative');
       return absolute?.value && (!relative || relative.value)?{panel,absolute,relative}:null;

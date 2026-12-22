@@ -10,7 +10,7 @@ const relative = 'https://studio.example.invalid/app/#packages/./demo.lgp/Unit2/
 const command = {operation_id:'share-1', document_id:'doc-1', workflow_id:'wf-1', command:'read'};
 
 function shareFixture({path='/analyst/demo.lgp', readOnly=false, denied=false, loseReply=false, escapeOnly=false,
-  loadingMask=false, draftFormRemains=false} = {}) {
+  loadingMask=false, draftFormRemains=false, bufferedMenu=false} = {}) {
   const f = createStudioFixture({packagePath:path, readOnly});
   const body = f.document.body;
   let clipboard = null;
@@ -18,7 +18,12 @@ function shareFixture({path='/analyst/demo.lgp', readOnly=false, denied=false, l
   let opened = 0;
   const shown = [];
   let menu;
+  let closedAt=-Infinity;
   let toast;
+  const closeMenu=()=>{
+    menu.remove();
+    closedAt=Date.now();
+  };
   const absoluteUrl = path?.startsWith('/temp/') ? absolute.replace('/analyst/', '/temp/') : absolute;
   const unit={ParentNode:f.pkg,GetNodeName:()=>['Unit2']};
   f.workflow.ParentNode=unit;
@@ -63,7 +68,8 @@ function shareFixture({path='/analyst/demo.lgp', readOnly=false, denied=false, l
       '/Unit2/'+node.GetNodeName() : node===f.workflow?'/Unit2/workflow':'/'+node.GetNodeName();
     const local=absoluteUrl.replace('/Unit2/workflow',tail);
     const personal=relative.replace('/Unit2/workflow',tail);
-    if (menu?.isConnected) { if (!escapeOnly) menu.remove(); return; }
+    if (menu?.isConnected) { if (!escapeOnly) closeMenu(); return; }
+    if (bufferedMenu && Date.now()-closedAt<250) return;
     opened++;
     menu = f.addElement(body, 'div', {tid:tab+';share;mn',className:'x-menu'});
     const form = f.addElement(menu, 'div', {tid:tab+';ShareForm'});
@@ -72,7 +78,7 @@ function shareFixture({path='/analyst/demo.lgp', readOnly=false, denied=false, l
         Object.assign(f.addElement(form,'input',{tid:'ShareForm;txt'+label+'Url'}),{value:''});
       tabRoot.classList.add('bg-mask-message');
       setTimeout(()=>{
-        if (!draftFormRemains) menu.remove();
+        if (!draftFormRemains) closeMenu();
         tabRoot.classList.remove('bg-mask-message');
         toast = f.addElement(body, 'div', {tid:'toast-2',className:'x-window bg-notify-msg-color-error',
           ext:{$className:'Ext.window.Toast'}});
@@ -116,7 +122,7 @@ function shareFixture({path='/analyst/demo.lgp', readOnly=false, denied=false, l
     evaluate:async (fn,arg) => structuredClone(await runInNewContext(
       typeof fn==='string' ? fn : `(${fn})(${JSON.stringify(arg)})`,f.globals)),
     mouse:{click:async (x,y)=>f.document.elementFromPoint(x,y).click()},
-    keyboard:{press:async key=>{ assert.equal(key,'Escape'); menu.remove(); }},
+    keyboard:{press:async key=>{ assert.equal(key,'Escape'); closeMenu(); }},
   };
   const runtime = createActionRuntime({
     pinned:{actions:new Map(),selectors:new Map()},
@@ -166,6 +172,37 @@ test('saved Share waits for the tab loading mask and ignores a disabled column m
   assert.equal(f.clean(),true);
 });
 
+test('a persistent unmasked active tab allows Share read and copy',async () => {
+  const f=shareFixture();
+  const mask=f.addElement(f.document.body,'div',{tid:'MF;TF-1;ModelForm',className:'bg-mask-message',
+    ext:{isMasked:()=>false}});
+  mask.rect.y=250;
+  const read=await f.run();
+  assert.equal(read.status,'SUCCEEDED',JSON.stringify(read));
+  assert.equal(read.output.absolute_url,absolute);
+  const copy=await f.run({operation_id:'copy-unmasked',command:'copy',link_kind:'relative'});
+  assert.equal(copy.status,'SUCCEEDED',JSON.stringify(copy));
+  assert.equal(copy.output.copied_url,relative);
+  assert.equal(f.clicked(),1);
+  assert.equal(f.clean(),true);
+  assert.equal(mask.isConnected,true);
+});
+
+for (const [label,tid,ext] of [
+  ['native mask is active','MF;TF-1',{isMasked:()=>true}],
+  ['native mask state is unknown','MF;TF-1',{}],
+  ['unmasked element belongs to another tab','MF;TF-2',{isMasked:()=>false}],
+]) test('Share remains blocked when the '+label,async () => {
+  const f=shareFixture();
+  const mask=f.addElement(f.document.body,'div',{tid,className:'bg-mask-message',ext});
+  mask.rect.y=250;
+  const result=await f.run();
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.error.code,'SHARE_UI_BLOCKED');
+  assert.equal(f.opened(),0);
+  assert.equal(mask.isConnected,true);
+});
+
 test('Share refuses to open behind a global ExtJS backdrop',async () => {
   for (const root of [null,'MF']) {
     const f=shareFixture();
@@ -181,7 +218,7 @@ test('Share refuses to open behind a global ExtJS backdrop',async () => {
 
 for (const draftFormRemains of [false,true]) test(
   'draft Share handles the numbered error toast '+(draftFormRemains?'alongside the form':'after the form closes'),async () => {
-  const f=shareFixture({path:null,draftFormRemains});
+  const f=shareFixture({path:null,draftFormRemains,bufferedMenu:true});
   const read=await f.run();
   assert.equal(read.status,'SUCCEEDED',JSON.stringify(read));
   const {package_ref, ...notice}=read.output;
@@ -211,6 +248,34 @@ test('a shared read-only package exposes only the absolute link and restores the
   assert.equal(f.clicked(),0);
   assert.equal(f.clean(),true);
   assert.equal(f.workspace.getActiveTab(),f.card);
+});
+
+test('Share reopens a buffered menu for consecutive absolute and relative copies',async () => {
+  const f=shareFixture({bufferedMenu:true});
+  const first=await f.run({command:'copy',link_kind:'absolute'});
+  assert.equal(first.status,'SUCCEEDED',JSON.stringify(first));
+  assert.equal(first.output.copied_url,absolute);
+  assert.equal(f.clicked(),1);
+  const second=await f.run({operation_id:'copy-next',command:'copy',link_kind:'relative'});
+  assert.equal(second.status,'SUCCEEDED',JSON.stringify(second));
+  assert.equal(second.output.copied_url,relative);
+  assert.equal(f.clicked(),2);
+  assert.equal(f.opened(),2);
+  assert.equal(f.clean(),true);
+});
+
+test('Share reopens a buffered menu after reading a shared workflow and still refuses relative copy',async () => {
+  const f=shareFixture({path:'/temp/demo.lgp',readOnly:true,bufferedMenu:true});
+  const read=await f.run();
+  assert.equal(read.status,'SUCCEEDED',JSON.stringify(read));
+  assert.equal(read.output.absolute_url,f.absoluteUrl);
+  assert.equal(read.output.has_relative_url,false);
+  const copy=await f.run({operation_id:'copy-shared-next',command:'copy',link_kind:'relative'});
+  assert.equal(copy.status,'NOT_APPLIED',JSON.stringify(copy));
+  assert.equal(copy.error.code,'SHARE_RELATIVE_URL_UNAVAILABLE');
+  assert.equal(f.clicked(),0);
+  assert.equal(f.opened(),2);
+  assert.equal(f.clean(),true);
 });
 
 for (const [link_kind,denied,url] of [['relative',false,relative],['absolute',true,absolute]]) {
