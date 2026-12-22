@@ -44,6 +44,8 @@ test("a step self-check uses a summary unless the card or request needs rows", a
 test("automation guidance scopes package saving to a request or the full-source checkpoint", async () => {
   const finish = skill.split("## Завершение\n")[1]
   expect(finish).toContain("Итоговый пакет сохраняй только по явной просьбе пользователя")
+  // Owner blocker 22.12.2026: the full calculation stayed unsaved while the server kept the agent's sample checkpoint.
+  expect(finish).toContain("; checkpoint выборки обнови.")
   expect(finish).toContain("Для сохранения вызови `package.save_checkpoint` и дождись\nквитанции")
   expect(finish).toContain("`package.save_as` с переоткрытием нужен при соответствующем запросе")
   const root = new URL("../skills/loginom-automation/", import.meta.url)
@@ -52,6 +54,7 @@ test("automation guidance scopes package saving to a request or the full-source 
     expect(reference, path).toContain("Если пользователь запросил результат по всему файлу")
     expect(reference, path).toContain("промежуточный checkpoint")
   }
+  expect(await Bun.file(new URL("references/large-files.md", root)).text()).toContain("Промежуточный checkpoint хранит выборку: обнови его")
   const automaticSave = [
     /сохрани (?:готовый |настроенный )?пакет (?:после|отдельно|в конце)|(?:и|затем) сохрани пакет/i,
     /затем (?:штатный )?Save\b|Save (?:— )?после чтения|Save выполняй отдельно/i,
