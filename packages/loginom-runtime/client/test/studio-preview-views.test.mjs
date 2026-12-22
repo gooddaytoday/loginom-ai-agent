@@ -311,6 +311,63 @@ test('reports the committed form row after search blurs a pending row input', as
   assert.equal(copy.output.display_text, 'Value from row 5');
 });
 
+test('refuses to copy a different form row committed by the selection click', async () => {
+  const ui = formFixture(1, 10);
+  const [valueCell] = ui.cells;
+  const tool = 'dock_preview_table';
+  let committedRow = 2;
+  ui.dataTable.getSelectionModel = () => ({getCurrentPosition: () => ({row: committedRow - 1})});
+  const field = ui.addElement(ui.dataset, 'div', {tid: 'DataSetForm;fldRowNumber'});
+  const rowInput = ui.addElement(field, 'input');
+  rowInput.rect.x = 250;
+  rowInput.value = '2';
+  ui.page.mouse = {async click(x, y) {
+    const target = ui.document.elementFromPoint(x, y);
+    if (target === valueCell) {
+      if (ui.document.activeElement === rowInput) {
+        committedRow = Number(rowInput.value);
+        valueCell.textContent = 'Value from row ' + committedRow;
+      }
+      valueCell.classList.add('x-grid-cell-selected');
+    }
+    ui.document.activeElement = target;
+  }};
+  const readClipboard = mockClipboard(ui, () => valueCell.textContent);
+  const press = ui.page.keyboard.press;
+  ui.page.keyboard = {
+    async press(key) { if (key !== 'ControlOrMeta+a') await press(key); },
+    async type(text) { rowInput.value = text; },
+  };
+  const keepRow = row_input => invoke(ui, tool, {action: 'form_navigate', row_input, commit: 'keep'});
+  const copy = {action: 'select_and_copy', surface: 'form', columns: ['Column0'], copy: true};
+
+  const kept = await keepRow('5');
+  assert.equal(kept.status, 'SUCCEEDED', JSON.stringify(kept));
+  assert.equal(kept.output.row_number, 2);
+  assert.equal(kept.output.row_input_text, '5');
+
+  const refused = await invoke(ui, tool, {...copy, row: 2});
+  assert.equal(committedRow, 5);
+  assert.equal(refused.error?.code, 'PREVIEW_CELL_UNAVAILABLE', JSON.stringify(refused));
+  assert.equal(readClipboard(), 'fixture baseline');
+
+  const matching = await invoke(ui, tool, {...copy, row: 5});
+  assert.equal(matching.status, 'SUCCEEDED', JSON.stringify(matching));
+  assert.equal(matching.output.display_text, 'Value from row 5');
+  assert.equal(matching.output.copied_text, 'Value from row 5');
+  assert.equal(readClipboard(), 'Value from row 5');
+
+  const next = await keepRow('6');
+  assert.equal(next.status, 'SUCCEEDED', JSON.stringify(next));
+  assert.equal(next.output.row_number, 5);
+  const implicit = await invoke(ui, tool, copy);
+  assert.equal(implicit.status, 'SUCCEEDED', JSON.stringify(implicit));
+  assert.equal(implicit.output.row_number, 6);
+  assert.equal(implicit.output.display_text, 'Value from row 6');
+  assert.equal(implicit.output.copied_text, 'Value from row 6');
+  assert.equal(readClipboard(), 'Value from row 6');
+});
+
 test('reads truncation flags in VariablesForm and enforces headless clipboard access', async () => {
   const ui = previewFixture();
   const record = {data: {Name: 'Expr1', DisplayName: 'Результат', DataType: 3, ValueVariant: 1234.5, Description: ''}};

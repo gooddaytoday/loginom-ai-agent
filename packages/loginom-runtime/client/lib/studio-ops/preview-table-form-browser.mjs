@@ -201,6 +201,10 @@ export async function copyPreviewSelection(driver, q, state, target = null) {
   const selection = () => read().then(s => rowNumbers && s.selected_row_numbers?.length
     ? s.selected_row_numbers.map(row => ({row, column: '__row_number__'})) : s.selection?.cells);
   if (!target) await confirm(async () => exact(await selection()));
+  if (!target && q.surface === 'form' && q.row !== undefined) {
+    const current = await read();
+    need(current.row_number === q.row, 'PREVIEW_CELL_UNAVAILABLE');
+  }
   const texts = await get('selection_values', cells);
   const display_text = texts.reduce((text, cell, i) => text + (i === 0 ? ''
     : cells[i].row === cells[i - 1].row ? '\t' : '\n') + cell, '');
