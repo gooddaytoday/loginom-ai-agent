@@ -59,6 +59,9 @@ async function changeClusterProfiles(page,task,ui) {
     }
   }
   if (q.column_menu) {
+    const header = await ui.wait('detail_column_header',q.column_menu);
+    if (header.refusal) return header;
+    await page.mouse.move(header.x,header.y);
     const point = await ui.wait('detail_column_menu',q.column_menu);
     if (point.refusal) return point;
     await ui.mouse(point);

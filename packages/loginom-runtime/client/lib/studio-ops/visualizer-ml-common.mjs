@@ -30,7 +30,7 @@ export function mlOperation({key, tool, description, actions, fields = {}, defau
   const output = studioObjectSchema({
     ...identity, action:mlEnum(...Object.keys(actions)), returned_to_scenario:mlBool,
     package_saved:{const:false}, save:{const:0}, save_as:{const:0}, wizard:{const:0},
-    data:{type:'object'},
+    data:{type:'object', additionalProperties:true},
   });
   const browserSurface = `(rt,state)=>(${mlViewsSurface})(rt,state,${chartManageSurface},${reportSurface},
     ${JSON.stringify(mlVendors)},${surface ?? null},${mlControls},${mlWindow})`;
@@ -57,10 +57,10 @@ export function mlOperation({key, tool, description, actions, fields = {}, defau
       validate?.(q);
       return prepareStudioScenario(q, context, {extraTask:{key, kind:kind ?? null, uncertain}});
     },
-    validateReceipt({parameters:q}, receipt) {
+    validateReceipt({parameters:q}, receipt, phase = 'verified') {
       if (receipt.status !== 'SUCCEEDED') return;
       const out = receipt.output;
-      if (receipt.phase !== 'verified' || !receipt.cleanup_complete
+      if (receipt.phase !== phase || !receipt.cleanup_complete
         || Object.keys(identity).some(k => out[k] !== q[k]) || out.action !== q.action
         || out.returned_to_scenario !== q.return_to_scenario || out.package_saved !== false
         || out.save !== 0 || out.save_as !== 0 || out.wizard !== 0
@@ -212,7 +212,11 @@ async function runMl(page, task, runtime, poll, evaluate, browserSurface, driver
     let clean = !launched;
     try {
       if (launched && !returned) {
-        try { await read('ml_cancel_dialog'); } catch {}
+        try {
+          for (let attempt=0; attempt<3; attempt++) {
+            if (!await read('ml_cancel_dialog')) break;
+          }
+        } catch {}
         await graph();
       }
       clean = true;
@@ -234,6 +238,7 @@ export async function runMlDetail(page,task,ui,inventory,action,...helpers) {
     view ??= matches[0]?.view_guid;
     if (!view && !q.create_if_missing) return {refusal:'VISUALIZER_CARD_NOT_FOUND'};
     if (!view) {
+      await ui.wait('ml_expand_catalog');
       const vendor = await ui.wait('ml_vendor',task.kind);
       if (vendor.refusal) return vendor;
       await ui.mouse(vendor);

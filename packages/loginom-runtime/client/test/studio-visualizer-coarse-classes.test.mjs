@@ -12,7 +12,7 @@ test('Coarse Classes admits actual statistics only for the statistics action', (
   assert.throws(()=>op.prepare({...request,action:'read'},f.workspaceContext),/INVALID_ACTION_OPTIONS/);
 });
 
-test('Coarse Classes reads the nested viewer after actual statistics finish loading', async () => {
+async function coarseFixture() {
   const {runInNewContext} = await import('node:vm');
   const op = findStudioOp('dock_visualizer_coarse_classes');
   const f = createStudioFixture();
@@ -28,12 +28,13 @@ test('Coarse Classes reads the nested viewer after actual statistics finish load
   const bin = {data:{Index:-1,Mark:'NULL',ActualTotal:0}};
   const panel = {el:{dom:port}};
   const dom = el=>({el:{dom:el}});
-  let waits = 0;
   class ViewsForm {}
   class CoarseClassesViewVendor {}
   class CoarseClassesView {}
+  const sidebar = f.addElement(nested,'div');
   const viewer = {FView:dom(nested),ActualStatLoaded:false,Items:{
-    grdUsedColumns:{getStore:()=>f.makeStore([field]),getSelectionModel:()=>({getSelection:()=>[field]})},
+    grdUsedColumns:{el:dom(sidebar).el,getStore:()=>f.makeStore([field]),
+      getSelectionModel:()=>({getSelection:()=>[field]})},
     grdBinning:{getStore:()=>f.makeStore([bin]),getColumns:()=>[{dataIndex:'ActualTotal'}]},
     btnClassParamsViewMode:{activeItem:{itemId:'mniActual'}},
   }};
@@ -46,19 +47,61 @@ test('Coarse Classes reads the nested viewer after actual statistics finish load
   });
   f.prepReceipt.chartManageBinding = {node,session:{controller:f.controller}};
   f.page.evaluate = async code=>structuredClone(await runInNewContext(code,f.globals));
+  const run = async options=>{
+    const admitted = op.prepare({operation_id:'op-1',document_id:'doc-1',workflow_id:'wf-1',node_id:'node-1',
+      view_guid:view_id,return_to_scenario:false,...options},f.workspaceContext);
+    const task = {...admitted.browserTask,operationId:'op-1',deadline:Date.now()+15000};
+    const receipt = structuredClone(await runInNewContext(op.browserCode(task),{page:f.page}));
+    op.validateReceipt(admitted,receipt);
+    return receipt;
+  };
+  return {f,viewer,bin,nested,run};
+}
+
+test('Coarse Classes reads the nested viewer after actual statistics finish loading', async ()=>{
+  const {f,viewer,bin,run} = await coarseFixture();
+  let waits = 0;
   f.page.waitForTimeout = async ()=>{
     assert.equal(++waits,1);
     bin.data.ActualTotal = 10;
     viewer.ActualStatLoaded = true;
   };
-  const admitted = op.prepare({operation_id:'op-1',document_id:'doc-1',workflow_id:'wf-1',node_id:'node-1',
-    action:'statistics',sample:'actual',view_guid:view_id,return_to_scenario:false},f.workspaceContext);
-  const task = {...admitted.browserTask,operationId:'op-1',deadline:Date.now()+15000};
-  const receipt = structuredClone(await runInNewContext(op.browserCode(task),{page:f.page}));
+  const receipt = await run({action:'statistics',sample:'actual'});
   assert.equal(receipt.status,'SUCCEEDED',JSON.stringify(receipt));
   assert.equal(waits,1);
   assert.equal(receipt.output.data.actual_stat_loaded,true);
   assert.deepEqual(receipt.output.data.intervals.rows,[{Index:-1,Mark:'NULL',ActualTotal:10}]);
   assert.equal(receipt.output.data.fields.rows[0].IsLocked,true);
-  op.validateReceipt(admitted,receipt);
+});
+
+test('Coarse Classes waits for new field intervals and their grid repaint', async ()=>{
+  const {f,viewer,nested,run} = await coarseFixture();
+  const disc = {data:{DisplayName:'Disc'}}, continuous = {data:{DisplayName:'ContFloat'}};
+  const oldBin = {data:{Index:0,Mark:'[A]',Total:12}};
+  const newBin = {data:{Index:1,Mark:'(0, 10]',LowBorder:0,HighBorder:10,Total:11}};
+  const node = f.addElement(nested,'div',{text:'[A] 12'});
+  const summary = f.addElement(nested,'div',{
+    tid:nested.getAttribute('data-tid')+';grdBinning;summaryBar',text:'12',
+  });
+  let selected = disc, rows = [oldBin], waits = 0;
+  const {grdUsedColumns,grdBinning,btnClassParamsViewMode} = viewer.Items;
+  btnClassParamsViewMode.activeItem.itemId = 'mniTrained';
+  grdUsedColumns.getStore = ()=>f.makeStore([disc,continuous]);
+  grdUsedColumns.getSelectionModel = ()=>({getSelection:()=>[selected],select:field=>{selected = field;}});
+  grdBinning.getStore = ()=>f.makeStore(rows);
+  grdBinning.getColumns = ()=>[{dataIndex:'Total'}];
+  grdBinning.getView = ()=>({getNodes:()=>[node]});
+  f.page.waitForTimeout = async ()=>{
+    assert.ok(++waits <= 5,'Expected the new grid to settle');
+    if (waits === 1) rows = [newBin];
+    if (waits === 2) {
+      node.textContent = '(0, 10] 11';
+      summary.textContent = '11';
+    }
+  };
+  const receipt = await run({action:'field',field:'ContFloat'});
+  assert.equal(receipt.status,'SUCCEEDED',JSON.stringify(receipt));
+  assert.equal(receipt.output.data.selected_field,'ContFloat');
+  assert.deepEqual(receipt.output.data.intervals.rows,[newBin.data]);
+  assert.equal(receipt.output.data.summary,'11');
 });

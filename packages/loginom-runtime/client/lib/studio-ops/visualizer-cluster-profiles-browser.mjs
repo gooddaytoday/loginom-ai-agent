@@ -61,10 +61,11 @@ export function clusterProfilesSurface(rt,state,controls,window) {
       return classes(el).length || Boolean(el && rt.all('[class]',el).some(node=>classes(node).length));
     });
   }
-  if (step === 'detail_column_menu' || step === 'detail_column_verified') {
+  if (['detail_column_header','detail_column_menu','detail_column_verified'].includes(step)) {
     const grid = matrix();
     const column = rt.one(ui.columns(grid).filter(col=>col.dataIndex === arg.column || col.itemId === arg.column),arg.column);
     if (!column || column.hidden) return {refusal:'CLUSTER_COLUMN_UNAVAILABLE'};
+    if (step === 'detail_column_header') return rt.hitPoint(ui.dom(column));
     if (step === 'detail_column_menu') return rt.hitPoint(ui.dom(column)?.querySelector('.x-column-header-trigger'));
     if (arg.command === 'lockItem' || arg.command === 'unlockItem')
       return Boolean(column.locked ?? grid.lockedGrid?.headerCt?.getGridColumns?.().includes(column)) === (arg.command === 'lockItem');

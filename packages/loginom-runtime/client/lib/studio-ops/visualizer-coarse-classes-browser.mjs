@@ -1,5 +1,5 @@
 export async function coarseClassesSurface(rt,state,controls,window) {
-  const {step,arg,base,scope,overlay,task} = state;
+  const {step,arg,base,scope,overlay,task,binding} = state;
   const q = task.parameters;
   const viewer = base.FCoarseClassViewer;
   const root = viewer?.FView?.el?.dom ?? viewer?.el?.dom;
@@ -18,6 +18,27 @@ export async function coarseClassesSurface(rt,state,controls,window) {
     const node = chart(kind);
     return rt.visible(node) && Boolean(node.querySelector('svg.main-svg'));
   };
+  const binColumns = ()=>ui.columns(bins).filter(col=>!col.hidden).map(col=>col.dataIndex).filter(Boolean);
+  const binFields = columns=>[...new Set(['Index','Mark','LowBorder','HighBorder','Total','Rate','WoE','IV',...columns])];
+  const summary = ()=>rt.text(ui.el('grdBinning;summaryBar'));
+  const binning = ()=>{
+    const store = ui.store(bins);
+    if (!store || store.isLoading?.() || store.isLoaded?.() === false) return null;
+    const rows = store.getRange?.() ?? store.getData?.()?.items;
+    if (!rows || rows.length !== store.getCount?.()) return null;
+    const nodes = bins.getView?.()?.getNodes?.() ?? [];
+    const keys = binFields(binColumns());
+    return {rows:[...rows], nodes:[...nodes], data:JSON.stringify(rows.map(row=>ui.data(row,keys))),
+      display:JSON.stringify([nodes.map(node=>rt.text(node)),summary()])};
+  };
+  const selectField = (field,select)=>{
+    if (binding.coarseField?.operationId === task.operationId) return true;
+    const before = binning();
+    if (!before) return false;
+    binding.coarseField = {operationId:task.operationId,viewer,field,before};
+    select();
+    return true;
+  };
   if (['detail_button','detail_menu','detail_menu_point','detail_mode','detail_pressed'].includes(step))
     return ui.controlStep(step,arg,overlay);
   if (overlay.hasBlockingOverlay) return null;
@@ -35,14 +56,14 @@ export async function coarseClassesSurface(rt,state,controls,window) {
       const option = (values?.getRange?.() ?? values?.getData?.()?.items ?? [])
         .find(item=>item.data.DisplayName === expected || item.data.Name === row.data.Name && row.data.Name !== undefined);
       if (!option || !combo.valueField || !combo.select) return {refusal:'COARSE_FIELD_UNAVAILABLE'};
-      combo.select(option);
       const value = option.get?.(combo.valueField) ?? option.data[combo.valueField];
+      if (combo.getValue?.() !== value && !selectField(expected,()=>combo.select(option))) return null;
       return combo.getValue?.() === value ? {field:expected} : null;
     }
     if (!rt.visible(ui.dom(fields))) return {refusal:'COARSE_FIELD_LIST_HIDDEN'};
     const selection = fields.getSelectionModel?.();
     if (!selection?.select) return {refusal:'COARSE_FIELD_UNAVAILABLE'};
-    if (selected() !== row) selection.select(row);
+    if (selected() !== row && !selectField(expected,()=>selection.select(row))) return null;
     return selected() === row ? {field:expected} : null;
   }
   if (step === 'detail_chart_state') {
@@ -58,16 +79,35 @@ export async function coarseClassesSurface(rt,state,controls,window) {
   if (source && source !== 'trained' && actual !== true || arg?.sample && source !== arg.sample) return null;
   if (arg?.field && selected()?.data?.DisplayName !== arg.field && combo?.getSelection?.()?.data?.DisplayName !== arg.field)
     return null;
-  const columns = ui.columns(bins).filter(col=>!col.hidden).map(col=>col.dataIndex).filter(Boolean);
+  const transition = binding.coarseField;
+  if (arg?.field && transition?.operationId === task.operationId) {
+    if (transition.viewer !== viewer || transition.field !== arg.field) return null;
+    const current = binning();
+    const before = transition.before;
+    const differs = (a,b)=>a.length !== b.length || a.some((item,index)=>item !== b[index]);
+    if (!current || (before.rows.length && !current.rows.length)
+      || (current.data === before.data && !differs(current.rows,before.rows))
+      || (before.nodes.length && (!current.nodes.length
+        || current.display === before.display && !differs(current.nodes,before.nodes)))) {
+      transition.last = null;
+      return null;
+    }
+    const last = transition.last;
+    transition.last = current;
+    // The store can change before Ext paints the interval rows and summary.
+    if (!last || current.data !== last.data || current.display !== last.display
+      || differs(current.nodes,last.nodes)) return null;
+  }
+  const columns = binColumns();
   if (source && source !== 'trained' && !columns.some(id=>id.startsWith('Actual'))) return null;
   const used = window(rt,records,q,row=>ui.data(row,['DisplayName','Name','TotalIV','ActualTotalIV','Significance','IsLocked']));
-  const intervals = window(rt,ui.store(bins),q,row=>ui.data(row,
-    [...new Set(['Index','Mark','LowBorder','HighBorder','Total','Rate','WoE','IV',...columns])]));
+  const intervals = window(rt,ui.store(bins),q,row=>ui.data(row,binFields(columns)));
   if (!used || !intervals) return null;
-  return {viewer_ready:true, selected_field:selected()?.data?.DisplayName ?? combo?.getSelection?.()?.data?.DisplayName ?? null,
+  if (transition?.operationId === task.operationId) delete binding.coarseField;
+  return {viewer_ready:true, selected_field:arg?.field ?? selected()?.data?.DisplayName ?? combo?.getSelection?.()?.data?.DisplayName ?? null,
     fields:used, intervals, visible_columns:columns, sample:source, actual_stat_loaded:actual === true,
     sidebar:Boolean(ui.cmp('btnShowSideBar')?.pressed), counts:Boolean(ui.cmp('btnShowEventRate')?.pressed),
-    summary:rt.text(ui.el('grdBinning;summaryBar')).slice(0,500),
+    summary:summary().slice(0,500),
     charts:Object.fromEntries(['fine','woe','iv'].map(kind=>{
       const node = chart(kind);
       const labels = chartState(kind) ? rt.all('svg.main-svg text',node).slice(0,16).map(el=>rt.text(el).slice(0,80)) : [];

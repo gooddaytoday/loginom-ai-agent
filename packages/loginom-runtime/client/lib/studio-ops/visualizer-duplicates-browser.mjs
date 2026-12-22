@@ -6,8 +6,10 @@ export async function duplicatesSurface(rt,state,controls,window,filterTools,gro
   const store = ui.store(grid) ?? base.FBrowseViewDataSourceController?.FDataStore;
   const columns = ui.columns(grid);
   const tag = ui.tag;
-  const dialog = name=>rt.one(overlay.dialogs.filter(el=>tag(el).split(';').at(-1) === 'ModalWindow_'+name
-    && (scope.contains(el) || tag(el).startsWith(tag(scope)+';') || tag(el) === 'ModalWindow_'+name)),name);
+  const dialog = name=>{
+    const suffix = new RegExp('(?:^|;)ModalWindow_'+name+'(?:-\\d+)?$');
+    return rt.one(overlay.dialogs.filter(el=>suffix.test(tag(el))),name);
+  };
   const dialogs = ['BrowseFormat','BrowseSorting','BrowseFilter','BrowseGoToLine'];
   const dlg = dialogs.map(dialog).find(Boolean);
   const tableOverlays = options=>rt.classifyOverlays(options);
@@ -28,13 +30,16 @@ export async function duplicatesSurface(rt,state,controls,window,filterTools,gro
     const cleanup = filterTools.cleanup(nav) ?? filterTools.search({...nav,step:'search_cleanup'});
     if (cleanup?.point) { pageClick(cleanup.point); return true; }
     if (!dlg) return clearOwnedMenu();
-    if (overlay.dialogs.length === 1 && point(dlg,'btnCancel')) ui.dom(component(dlg,'btnCancel'))?.click();
+    const cancel = overlay.dialogs.length === 1 && point(dlg,'btnCancel');
+    if (!cancel) return false;
+    pageClick(cancel);
     return true;
   }
   function pageClick(p) { document.elementFromPoint(p.x,p.y)?.click(); }
   function clearOwnedMenu() {
     const menu = ui.cmp('btnExport')?.menu;
-    if (overlay.menus.includes(ui.dom(menu))) menu.hide();
+    if (!overlay.menus.includes(ui.dom(menu))) return false;
+    menu.hide();
     return true;
   }
   if (step.startsWith('detail_search_')) return filterTools.search(nav);

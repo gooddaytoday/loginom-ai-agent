@@ -48,7 +48,29 @@ test('Adding an ML vendor to the tabular port verifies Studio’s incompatibilit
   assert.equal(Object.keys(ui.views.FViewDescList).length,2);
 });
 
-function managementFixture() {
+for (const action of ['report_show','report_reload']) {
+  test(action+' returns from ReportsForm to the scenario', async ()=>{
+    const ui = managementFixture({withReport:true});
+    const result = await ui.run(action,{view_guid:ui.cardId,return_to_scenario:true});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.equal(result.output.returned_to_scenario,true);
+    assert.equal(result.output.data.in_reports,true);
+    assert.equal(ui.f.controller.Node.data.node,ui.f.workflow);
+    if (action === 'report_reload') assert.equal(result.output.data.reloaded,true);
+  });
+}
+
+test('Duplicates create_if_missing opens a card from the collapsed Common catalog', async ()=>{
+  const ui = managementFixture({emptyComponent:true});
+  const result = await ui.run('read',{create_if_missing:true,allow_untrained:true,return_to_scenario:false},
+    'dock_visualizer_duplicates');
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.data.created,true);
+  assert.equal(result.output.data.view_guid,ui.cardId);
+  assert.equal(ui.views.FActiveViewGuid,ui.cardId);
+});
+
+function managementFixture({emptyComponent=false,withReport=false}={}) {
   const f = createStudioFixture();
   const prefix = 'MF;TF-1';
   const base = prefix+';ViewsForm';
@@ -89,7 +111,7 @@ function managementFixture() {
   const componentPanel = dom(port);
   const tablePanel = dom(tabular);
   const sourceCard = element(port,base+';ViewerCard-1');
-  element(sourceCard,base+';ViewerCard-1;dspViewerDisplayName',()=>{},'Дубликаты');
+  const sourceName = element(sourceCard,base+';ViewerCard-1;dspViewerDisplayName',()=>{},'Дубликаты');
   const dataCard = element(tabular,base+';ViewerCard-2');
   element(dataCard,base+';ViewerCard-2;dspViewerDisplayName',()=>{},'Таблица');
   const tree = element(viewsRoot,base+';pnlVendors');
@@ -113,6 +135,59 @@ function managementFixture() {
     modal.className = 'x-message-box';
     element(modal,'msgbox;tlb;'+kind,()=>{ modal.remove(); done?.(); });
   };
+  if (emptyComponent) {
+    class DuplicatesView {}
+    delete views.FViewDescList[cardId];
+    sourceCard.remove();
+    row.remove();
+    const common = {isExpanded:()=>row.parentElement === tree,expand:()=>tree.appendChild(row)};
+    views.Items.pnlVendors.getRootNode = ()=>({findChild:()=>({findChild:()=>common})});
+    const add = element(port,base+';ViewerAddCard-1',()=>{
+      port.appendChild(sourceCard);
+      add.remove();
+      views.FViewDescList[cardId] = {PortPanel:componentPanel,Vendor:new DuplicatesViewVendor(),
+        ViewerCard:{FView:dom(sourceCard)}};
+    });
+    sourceCard.click = ()=>{
+      views.FActiveViewGuid = cardId;
+      views.FViewDescList[cardId].BaseView = Object.assign(new DuplicatesView(),{
+        FView:dom(element(viewsRoot,base+';DuplicatesView')),FStatus:2,
+      });
+    };
+  }
+  if (withReport) {
+    class ReportsForm {}
+    const reportsNode = {activeNodeCls:'ReportsTreeNode',ParentNode:f.pkg};
+    const reportTid = prefix+';ReportsForm';
+    const root = element(body,reportTid);
+    const card = element(root,reportTid+';ReportAnalyticCard');
+    const entry = {FId:'report-1',FStatus:4,FDisplayName:'Дубликаты',FView:dom(card),view_guid:cardId};
+    const report = Object.assign(new ReportsForm(),{FView:dom(root),FReportCards:{'report-1':entry}});
+    const showMenu = (id,action)=>{
+      const menu = element(body,prefix+';mn');
+      menu.className = 'x-menu';
+      element(menu,prefix+';mn;'+id,()=>{menu.remove(); action();});
+    };
+    sourceName.click = ()=>showMenu('ShowInReportsItemId',()=>{
+      viewsRoot.remove();
+      body.appendChild(root);
+      f.controller.Node.data.node = reportsNode;
+      f.controller.FController = report;
+    });
+    element(card,reportTid+';ReportAnalyticCard;dspViewerDisplayName',()=>{
+      showMenu('btnReloadViewData',()=>{
+        entry.FStatus = 3;
+        confirm('yes','Перечитать отчет?',()=>{entry.FStatus = 4;});
+      });
+    },'Дубликаты');
+    element(root,viewsCrumb,()=>{
+      root.remove();
+      body.appendChild(graph);
+      f.controller.Node.data.node = f.workflow;
+      f.controller.FController = scenario;
+    },'Сценарий',{_node:{data:{node:f.workflow}}});
+    root.remove();
+  }
   element(tabular,base+';ViewerAddCard-8',()=>confirm('ok','Выбран несовместимый с портом визуализатор'));
   views.Items.btnDeleteAll = button('btnDeleteAll',
     ()=>confirm('yes','Удалить все визуализаторы?',()=>{ views.FViewDescList = {}; }));
@@ -144,8 +219,8 @@ function managementFixture() {
   f.page.waitForTimeout = async ()=>{ if (++waits > 10) throw Error('Fixture could not settle'); };
   return {
     component,table,cardId,views,f,warmed:()=>warmed,buffer:()=>buffer,
-    async run(action,patch) {
-      const op = findStudioOp('dock_visualizer_ml_manage');
+    async run(action,patch,tool='dock_visualizer_ml_manage') {
+      const op = findStudioOp(tool);
       const prepared = op.prepare({operation_id:'op-1',document_id:'doc-1',workflow_id:'wf-1',node_id:'node-1',
         action,...patch},f.workspaceContext);
       const task = {...prepared.browserTask,operationId:'op-1',deadline:Date.now()+15000};

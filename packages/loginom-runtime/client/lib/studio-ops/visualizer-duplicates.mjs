@@ -54,8 +54,8 @@ const baseOp = mlOperation({
   driver:runMlDetail,
   surface:`(rt,state,control,window)=>(${duplicatesSurface})(rt,state,control,window,(${tableFilter})(),
     ${sameFilterGroups},${JSON.stringify(FILTER_OPERATORS)})`,
-  helpers:[changeDuplicates,downloadDuplicates,flagNames],
-  exportHooks:{beforeExecute:startDuplicatesExport,finalize:finishDuplicatesExport,cleanup:cleanupDuplicatesExport},
+  helpers:[changeDuplicates,downloadDuplicates,flagNames,replaceFilter],
+  exportHooks:{beforeExecute:startDuplicatesExport},
 });
 
 export const visualizerDuplicatesOp = {
@@ -70,9 +70,30 @@ export const visualizerDuplicatesOp = {
     }
     return prepared;
   },
+  validateDownload(operation,receipt) {
+    const {download} = receipt.output?.data ?? {};
+    if (operation.parameters.action !== 'export' || !operation.exportPaths || receipt.status !== 'SUCCEEDED'
+      || receipt.operation_id !== operation.id || receipt.action_key !== operation.action.action_key
+      || receipt.action_revision !== operation.action.revision || !receipt.effect_possible
+      || download?.format !== operation.parameters.format || download?.file_name !== operation.exportPaths.fileName)
+      throw Error('ML_EXPORT_UNCONFIRMED');
+    baseOp.validateReceipt(operation,receipt,'downloaded');
+  },
+  validateReceipt(operation,receipt) {
+    if (operation.transportUncertain && receipt.phase === 'downloaded') return this.validateDownload(operation,receipt);
+    baseOp.validateReceipt(operation,receipt);
+  },
+  finalize(operation,receipt) {
+    operation.mlExportReceiptReceived = true;
+    return finishDuplicatesExport(operation,receipt);
+  },
+  cleanup(operation) {
+    // A lost browser reply can still have a completed download available for inspect.
+    if (!operation.transportUncertain || operation.mlExportReceiptReceived) cleanupDuplicatesExport(operation);
+  },
 };
 
-async function changeDuplicates(page,task,ui,download,flags) {
+async function changeDuplicates(page,task,ui,download,flags,replaceFilter) {
   const q = task.parameters;
   let evidence = {};
   if (q.action === 'export') return download(page,task,ui);
@@ -159,7 +180,7 @@ async function changeDuplicates(page,task,ui,download,flags) {
     evidence = {cancelled:Boolean(q.cancel)};
   }
   if (q.action === 'filter') {
-    const filtered = await replaceFilter(ui,q.filter,q.cancel);
+    const filtered = await replaceFilter(page,ui,q.filter,q.cancel);
     if (filtered.refusal) return filtered;
     evidence = {filter:filtered,cancelled:Boolean(q.cancel)};
   }
@@ -180,7 +201,7 @@ async function changeDuplicates(page,task,ui,download,flags) {
   return {...await ui.wait('detail_snapshot'),...evidence};
 }
 
-async function replaceFilter(ui,filter,cancel) {
+async function replaceFilter(page,ui,filter,cancel) {
   await ui.click('detail_button','btnDataGridFilter');
   const before = await ui.wait('detail_filter_state',{saved:true});
   const valid = await ui.wait('detail_validate_filter');
@@ -209,8 +230,11 @@ async function replaceFilter(ui,filter,cancel) {
           if (clear.point) await ui.mouse(clear.point);
           for (const value of row.values) {
             const choice = await ui.wait('detail_list_choose',{value});
-            if (choice.add) await ui.wait('detail_list_enter',{value});
             if (choice.point) await ui.mouse(choice.point);
+            if (choice.add) {
+              await ui.wait('detail_list_enter',{value});
+              await page.keyboard.press('Enter');
+            }
             await ui.wait('detail_list_selected',{value});
           }
           await ui.wait('detail_list_exact',row.values);

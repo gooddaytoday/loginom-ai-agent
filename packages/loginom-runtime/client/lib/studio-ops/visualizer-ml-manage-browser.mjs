@@ -19,6 +19,7 @@ export async function mlViewsSurface(rt,state,chartSurface,reportSurface,vendors
     return chartSurface(rt,state,reportSurface);
   const overlay = rt.classifyOverlays();
   const clear = !overlay.hasBlockingOverlay;
+  if (step === 'views_crumb' && clear) return chartSurface(rt,state,reportSurface);
   if (step === 'ml_remember' || step === 'ml_recover') {
     const prepare = globalThis.__loginomDockPreparationV1?.receipts?.get(task.sourceOperation);
     const binding = prepare?.chartManageBinding;
@@ -105,7 +106,7 @@ export async function mlViewsSurface(rt,state,chartSurface,reportSurface,vendors
   }
   if ((step.startsWith('detail_') || step === 'ml_cancel_dialog') && detail && ownedDetail
     && model.FActiveViewGuid === view && base.FStatus === 4)
-    return detail(rt,{...state,base,scope,overlay},controls,window);
+    return detail(rt,{...state,base,scope,overlay,binding:b},controls,window);
 
   if (step === 'ml_inventory') {
     if (!clear || model.FActiveViewGuid || !model.FCardsContextMenu) return null;

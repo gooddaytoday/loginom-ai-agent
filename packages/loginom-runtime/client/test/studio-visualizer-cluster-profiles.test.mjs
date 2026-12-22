@@ -12,7 +12,7 @@ test('Cluster Profiles rejects inverted ranges before touching Studio', () => {
   assert.throws(()=>op.prepare({...request,range:{...request.range,min:11}},f.workspaceContext),/INVALID_RANGE/);
 });
 
-test('Cluster Profiles enables the range editor by releasing the pressed filter button', async () => {
+async function clusterFixture() {
   const {runInNewContext} = await import('node:vm');
   const op = findStudioOp('dock_visualizer_cluster_profiles');
   const f = createStudioFixture();
@@ -51,8 +51,13 @@ test('Cluster Profiles enables the range editor by releasing the pressed filter 
   };
   const min = editor('edtFilterCellMin',0);
   const max = editor('edtFilterCellMax',100);
-  const grid = control('grdInRows',{getStore:()=>f.makeStore([{data:{Index:1,DisplayName:'One'}}]),
-    getColumns:()=>[{dataIndex:'DisplayName'}]});
+  const column = control('column-1',{dataIndex:'DisplayName'});
+  const header = column.el.dom;
+  header.querySelector = query=>header.querySelectorAll(query)[0] ?? null;
+  const store = f.makeStore([{data:{Index:1,DisplayName:'One'}}]);
+  const sorters = [];
+  store.getSorters = ()=>({items:sorters});
+  const grid = control('grdInRows',{getStore:()=>store,getColumns:()=>[column]});
   const base = Object.assign(new ClusterProfilesView(),{FView:dom(scope),FStatus:4,Items:{
     grdInRows:grid,btnClusterGridPosition:{activeItem:{itemId:'cgpRows'}},btnFilter:toggle('btnFilter',false),
     btnFilterCell:disabled,edtFilterCellMin:min,edtFilterCellMax:max,
@@ -66,12 +71,47 @@ test('Cluster Profiles enables the range editor by releasing the pressed filter 
   f.page.evaluate = async code=>structuredClone(await runInNewContext(code,f.globals));
   f.page.mouse = {click:async (x,y)=>f.document.elementFromPoint(x,y).click()};
   f.page.waitForTimeout = async ()=>assert.fail('The observed controls should settle synchronously');
-  const admitted = op.prepare({operation_id:'op-1',document_id:'doc-1',workflow_id:'wf-1',node_id:'node-1',
-    action:'filter',range:{target:'cell',enabled:true,min:2,max:30},view_guid:view_id,return_to_scenario:false},f.workspaceContext);
-  const task = {...admitted.browserTask,operationId:'op-1',deadline:Date.now()+15000};
-  const receipt = structuredClone(await runInNewContext(op.browserCode(task),{page:f.page}));
+  const run = async options=>{
+    const admitted = op.prepare({operation_id:'op-1',document_id:'doc-1',workflow_id:'wf-1',node_id:'node-1',
+      view_guid:view_id,return_to_scenario:false,...options},f.workspaceContext);
+    const task = {...admitted.browserTask,operationId:'op-1',deadline:Date.now()+15000};
+    const receipt = structuredClone(await runInNewContext(op.browserCode(task),{page:f.page}));
+    op.validateReceipt(admitted,receipt);
+    return receipt;
+  };
+  return {f,header,column,sorters,run};
+}
+
+test('Cluster Profiles enables the range editor by releasing the pressed filter button', async () => {
+  const ui = await clusterFixture();
+  const receipt = await ui.run({action:'filter',range:{target:'cell',enabled:true,min:2,max:30}});
   assert.equal(receipt.status,'SUCCEEDED',JSON.stringify(receipt));
   assert.equal(receipt.output.data.ranges.cell.enabled,true);
   assert.deepEqual(receipt.output.data.ranges.cell.limits.map(l=>[l.value,l.disabled]),[[2,false],[30,false]]);
-  op.validateReceipt(admitted,receipt);
 });
+
+for (const command of ['ascItem','lockItem']) {
+  test('Cluster Profiles opens the header menu after hover for '+command, async ()=>{
+    const {f,header,column,sorters,run} = await clusterFixture();
+    const trigger = f.addElement(header,'div',{className:'x-column-header-trigger'});
+    trigger.rect = {...header.rect,x:header.rect.x+15,width:10};
+    trigger.style.display = 'none';
+    f.page.mouse.move = async (x,y)=>{
+      assert.equal(f.document.elementFromPoint(x,y),header);
+      trigger.style.display = '';
+    };
+    trigger.click = ()=>{
+      const menu = f.addElement(f.document.body,'div',{className:'x-menu'});
+      const item = f.addElement(menu,'div',{tid:'MF;mn;'+command});
+      item.click = ()=>{
+        if (command === 'ascItem') sorters.push({property:'DisplayName',direction:'ASC'});
+        else column.locked = true;
+        menu.remove();
+      };
+    };
+    const receipt = await run({action:'layout',column_menu:{column:'DisplayName',command}});
+    assert.equal(receipt.status,'SUCCEEDED',JSON.stringify(receipt));
+    if (command === 'ascItem') assert.equal(sorters[0].direction,'ASC');
+    else assert.equal(receipt.output.data.columns[0].locked,true);
+  });
+}
