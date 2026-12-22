@@ -15,6 +15,9 @@ export async function previewSurface(rt, {task, step, arg, nodeId}) {
   const ownerId = wizard && app.WizardTreeNode && active instanceof app.WizardTreeNode
     && owner?.ParentNode === workflow && model?.FView?.el?.dom === wizard
     && model.FModelNode && model.FModelNode === owner.FModelNode && owner.FGuid;
+  const owned = prep.wizardTablePreviewOwned;
+  const toolOwned = Boolean(owned && owned.wizard === wizard && owned.nodeId === ownerId);
+  if (owned && !toolOwned) prep.wizardTablePreviewOwned = null;
   const onGraph = !wizard && active === workflow && model instanceof app.ModelForm
     && rt.visible(model.FView?.el?.dom);
   const targetId = nodeId ?? q.node_id;
@@ -69,7 +72,7 @@ export async function previewSurface(rt, {task, step, arg, nodeId}) {
   }
   if (step === 'entry' || step === 'setup') {
     if (!ready) return step === 'entry' ? refuse('SCENARIO_REQUIRED') : null;
-    if (step === 'entry' && wizard) return {node_id: ownerId, wizard: true, preview: Boolean(preview)};
+    if (step === 'entry' && wizard) return {node_id: ownerId, wizard: true, preview: Boolean(preview), tool_owned: toolOwned};
     const diagram = onGraph && model.FDiagram;
     const node = rt.one(diagram?.FNodes?.FCollection?.filter(n => n.FGuid === targetId) ?? []);
     if (!node) return refuse('SCENARIO_REQUIRED');
@@ -85,7 +88,10 @@ export async function previewSurface(rt, {task, step, arg, nodeId}) {
     return point(setup);
   }
   if (step === 'opened' || step === 'deactivation') {
-    if (step === 'opened' && wizard && ready) return {wizard: true};
+    if (step === 'opened' && wizard && ready) {
+      if (q.return_to_scenario === false) prep.wizardTablePreviewOwned = {wizard, nodeId: ownerId};
+      return {wizard: true};
+    }
     if (!onGraph || overlays.dialogs.length !== 1) return null;
     const prompt = overlays.dialogs[0];
     const message = button(prompt, 'msgbox;cnt;cnt;cmp') ?? button(prompt, 'msgbox;cnt;cnt');
@@ -112,11 +118,12 @@ export async function previewSurface(rt, {task, step, arg, nodeId}) {
     const message = button(prompt, 'msgbox;cnt;cnt;cmp') ?? button(prompt, 'msgbox;cnt;cnt');
     if (rt.text(message) !== 'Вы действительно хотите закрыть мастер настройки?'
       || modalBlocked(wizard, prompt)) return null;
-    const choices = arg.allow_discard ? ['yes'] : ['no', 'cancel'];
+    const allowDiscard = arg.allow_discard && (arg.opened || toolOwned);
+    const choices = allowDiscard ? ['yes'] : ['no', 'cancel'];
     const answer = choices.map(id => button(prompt, 'msgbox;tlb;' + id))
-      .find(el => rt.text(el) === (arg.allow_discard ? 'Да' : 'Нет') && enabled(el));
+      .find(el => rt.text(el) === (allowDiscard ? 'Да' : 'Нет') && enabled(el));
     const hit = point(answer);
-    return hit ? {answer: arg.allow_discard ? 'yes' : 'no', point: hit} : null;
+    return hit ? {answer: allowDiscard ? 'yes' : 'no', point: hit} : null;
   }
   if (!wizard) return null;
   const toast = rt.one(rt.all('.x-window.bg-notify-msg-color-error')
@@ -187,6 +194,10 @@ export async function previewSurface(rt, {task, step, arg, nodeId}) {
         continue;
       }
       const view = field.part.getView();
+      if (!view.getNode?.(record)) {
+        field.part.ensureVisible(record, {animate: false});
+        return null;
+      }
       const cell = view.getCell(record, field.col, true);
       const cellEl = cell?.dom ?? cell;
       const inner = cellEl && rt.one(rt.all('.x-grid-cell-inner', cellEl));
@@ -233,7 +244,7 @@ export async function previewSurface(rt, {task, step, arg, nodeId}) {
   }
   return null;
 }
-export async function runWizardPreview(page, task, runtime, poll, evaluate, surface, receipt, wireSize) {
+export async function runWizardPreview(page, task, runtime, poll, evaluate, surface, receipt) {
   const q = task.parameters;
   let nodeId, initial, opened = false, deactivated = false, edited = false, previewRequested = false;
   let toast = false, message;
@@ -256,9 +267,17 @@ export async function runWizardPreview(page, task, runtime, poll, evaluate, surf
     effectPossible: status === 'AMBIGUOUS' || deactivated || edited,
   });
   const fits = output => {
-    const result = outcome('SUCCEEDED', output);
-    return wireSize(result) + Buffer.byteLength(JSON.stringify(result)) <= task.budget;
+    const json = JSON.stringify(outcome('SUCCEEDED', output));
+    return utf8Bytes(JSON.stringify({result: json})) + utf8Bytes(json) <= task.budget;
   };
+  function utf8Bytes(text) {
+    let length = 0;
+    for (const char of text) {
+      const code = char.codePointAt(0);
+      length += code < 128 ? 1 : code < 2048 ? 2 : code < 65536 ? 3 : 4;
+    }
+    return length;
+  }
   let previewClose, wizardClose;
   const closePreview = () => previewClose ??= (async () => {
     await act('close-preview', null, true);
@@ -266,7 +285,8 @@ export async function runWizardPreview(page, task, runtime, poll, evaluate, surf
   })();
   const closeWizard = () => wizardClose ??= (async () => {
     await act('close-wizard', null, true);
-    const state = await get('wizard-closed', {allow_discard: opened}, true);
+    const allowDiscard = opened || Boolean(q.return_to_scenario === true && initial?.tool_owned);
+    const state = await get('wizard-closed', {allow_discard: allowDiscard, opened}, true);
     if (!state.answer) return state;
     await click(state.point);
     return get('wizard-closed', {answer: state.answer}, true);

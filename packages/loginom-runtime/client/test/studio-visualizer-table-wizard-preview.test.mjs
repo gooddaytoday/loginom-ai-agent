@@ -25,7 +25,7 @@ function makePreview({
   scriptError = false, closeConfirm = false, lotsOfText = false, sourceRows = 120,
   wizardMasks = false, loadingMask, closeLoadingMask, deactivationMask,
   physicalOnly = false, missNext = false, coverNext = false, modalRace = false, strictMenu = false,
-  buffered = false, missingRow, storeCounts = {}, wrappedCell = false, unknownHeaders = false,
+  buffered = false, missingRow, storeCounts = {}, wrappedCell = false, unknownHeaders = false, virtualRow,
   labels = ['ID', 'Precise amount', 'Event date', 'Category', 'Spare'],
 } = {}) {
   const fixture = createStudioFixture();
@@ -135,7 +135,11 @@ function makePreview({
           getMenu: () => menu,
         },
         getView: () => ({
+          getNode: record => record === row ? grid : null,
           getCell(record, column) {
+            if (record === records[virtualRow] && record !== row) {
+              throw TypeError("Cannot read properties of null (reading 'down')");
+            }
             if (record !== row) return null;
             const display = [String(record.data[0]), '123,46', '02.01.2025, 09:15', '\u00a0',
               lotsOfText ? record.data[4] : '\u00a0'];
@@ -253,7 +257,7 @@ function makePreview({
     pinned: {actions: new Map(), selectors: new Map()},
     execute: async code => {
       elapsed = 0;
-      return structuredClone(await runInNewContext(code, {Buffer, Date: clock})(page));
+      return structuredClone(await runInNewContext(code, {Buffer: undefined, Date: clock})(page));
     },
   });
   let operation = 0;
@@ -262,7 +266,8 @@ function makePreview({
     if (input.node_id === undefined) delete input.node_id;
     return runtime.runStudioOp(findStudioOp(toolName), input);
   };
-  return {run, events, document, prefix: formTid, preview: () => preview, columns: () => columns, node};
+  return {run, events, document, prefix: formTid, preview: () => preview, columns: () => columns, node,
+    closeWizard, showWizard};
 }
 
 test('reads displayed cells across the entire capped preview and returns to the graph', async () => {
@@ -286,6 +291,14 @@ test('reads displayed cells across the entire capped preview and returns to the 
   assert.deepEqual(studio.events, ['select', 'setup', 'open-wizard', 'next', 'open-preview', 'close-preview', 'close-wizard']);
   assert.equal(studio.preview().isConnected, true);
   assert.equal(studio.preview().style.display, 'none');
+});
+
+test('renders BufferedRenderer row 56 before reading its cells', async () => {
+  const studio = makePreview({buffered: true, virtualRow: 56});
+  const result = await studio.run({max_rows: 100});
+  assert.equal(result.status, 'SUCCEEDED');
+  assert.equal(result.output.rows.length, 100);
+  assert.deepEqual(result.output.rows[56], ['57', '123,46', '02.01.2025, 09:15', '', '']);
 });
 
 test('reads from the graph with the wizard root mask and disabled columns mask', async () => {
@@ -372,6 +385,47 @@ test('returns from a clean pre-existing wizard on explicit request', async () =>
   assert.equal(result.output.rows.length, 0);
   assert.equal(result.output.rows_truncated, true);
   assert.ok(studio.events.includes('close-wizard'));
+});
+
+test('returns from the same tool-opened wizard on a later explicit request', async () => {
+  const studio = makePreview({closeConfirm: true});
+  const opened = await studio.run({return_to_scenario: false, max_rows: 0});
+  assert.equal(opened.status, 'SUCCEEDED');
+  assert.equal(opened.output.wizard_opened_by_tool, true);
+  assert.equal(opened.output.wizard_open, true);
+
+  const result = await studio.run({return_to_scenario: true, max_rows: 0});
+  assert.equal(result.status, 'SUCCEEDED');
+  assert.equal(result.output.wizard_opened_by_tool, false);
+  assert.equal(result.output.returned_to_scenario, true);
+  assert.equal(result.output.wizard_open, false);
+  assert.equal(studio.document.querySelectorAll('[data-tid="MF;TF-1;WizrdMCF"]').length, 0);
+  assert.equal(studio.events.at(-1), 'close-wizard');
+});
+
+test('keeps the tool-opened wizard when a later call omits return_to_scenario', async () => {
+  const studio = makePreview({closeConfirm: true});
+  assert.equal((await studio.run({return_to_scenario: false, max_rows: 0})).status, 'SUCCEEDED');
+
+  const result = await studio.run({max_rows: 0});
+  assert.equal(result.status, 'SUCCEEDED');
+  assert.equal(result.output.wizard_opened_by_tool, false);
+  assert.equal(result.output.returned_to_scenario, false);
+  assert.equal(result.output.wizard_open, true);
+});
+
+test('keeps a user wizard reopened for the same node after closing the tool-owned instance', async () => {
+  const studio = makePreview({closeConfirm: true});
+  assert.equal((await studio.run({return_to_scenario: false, max_rows: 0})).status, 'SUCCEEDED');
+  studio.closeWizard();
+  studio.showWizard();
+
+  const result = await studio.run({return_to_scenario: true, max_rows: 0});
+  assert.equal(result.status, 'NOT_APPLIED');
+  assert.equal(result.error.code, 'WIZARD_PREVIEW_UNSAVED_CHANGES');
+  assert.equal(result.output.wizard_open, true);
+  assert.equal(studio.document.querySelectorAll('[data-tid="MF;TF-1;WizrdMCF"]').length, 1);
+  assert.equal(studio.events.at(-1), 'keep-draft');
 });
 
 test('keeps the existing draft and permits a follow-up read in the same Dock session', async () => {
@@ -599,7 +653,7 @@ test('requires a pinned column to be visible before unpinning it', async () => {
     {index: '1', label: 'Precise amount', visible: true, pinned: true});
 });
 
-test('truncates the UTF-8 wire receipt with whole rows and consistent column limits', async () => {
+test('truncates the UTF-8 wire receipt in a browserCode VM without Buffer', async () => {
   const studio = makePreview({lotsOfText: true});
   const result = await studio.run({max_rows: 100});
   assert.equal(result.status, 'SUCCEEDED');

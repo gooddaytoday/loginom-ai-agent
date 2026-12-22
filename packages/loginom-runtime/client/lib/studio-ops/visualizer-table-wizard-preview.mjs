@@ -20,7 +20,7 @@ const capabilities = {
   sort: false, filter: false, format: false, search: false, column_visibility: true, column_pin: true,
 };
 const identity = {document_id: id, workflow_id: id, node_id: id};
-const args = [previewSurface, makeStudioReceipt, previewWireSize];
+const args = [previewSurface, makeStudioReceipt];
 
 export const visualizerTableWizardPreviewOp = {
   tool: {
