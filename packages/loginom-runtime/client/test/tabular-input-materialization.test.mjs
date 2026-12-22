@@ -1,3 +1,4 @@
+import {journalCopy} from '../lib/execution-journal.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
@@ -50,7 +51,7 @@ function fixture({materialized=false,executionFails=false,mappings=[],finish='ex
     requireValue:(v,m)=>{if(!v)throw Error(m);},verified:v=>({verified:true,cleanup_complete:true,effect_possible:false,...v}),
     control:(s,key,verb)=>{const es=s.ui.elements.filter(e=>e.tid===s.wizard.root_tid+';'+key&&e.allowed_actions.includes(verb));if(es.length!==1)throw Error('control '+key);return es[0];},
     createNodeProcedure:()=>channel,calculatorParametersSchema:{},calculatorConfigurationReadback:()=>{},validateCalculatorParameters:()=>{},
-    inputMappingGraph:g=>g,inputMappingOrigin:()=>'origin',inputMappingState:()=>({}),sameInputRecovery:()=>true,
+    inputMappingGraph:g=>g,inputMappingOrigin:()=>'origin',inputMappingState:()=>({}),sameInputRecovery:()=>true,journalCopy,
     resolveConfiguredOutputMapping,configureOutputFields:async()=>{throw Error('no field edits expected');},
     reorderOutputFields:async()=>{throw Error('no reorder expected');},
     configureOutputAutosync:async(c,value)=>{calls.push('autosync:'+value);return {autosync:value};},

@@ -101,5 +101,12 @@ test('prepared recovery proof survives the real redacted durable journal without
   assert.equal(verifyInputMappingFinish(persisted.checkpoint,finish()).operation_id,'op:n7');
   const op=operation();op.nodeApplyDrivers={recoverInputMapping:async()=>({verified:true,cleanup_complete:true,finish:{settings_applied:true,execution_started:false},recovery:{verified:true}})};
   await reconcileInputMappingPhase({operation:op,now:()=>1,record});assert.equal(op.nodeApply.pending,null);
+  // D67: the journal masks a formula that compares a …Key field; the live phase keeps the original text.
+  const masked=operation(),formula='IF(MonthKey = 202612, DayNet, 0)';
+  masked.nodeApplyDrivers={recoverInputMapping:async()=>({verified:true,cleanup_complete:true,finish:{settings_applied:true,execution_started:false},recovery:{verified:true},expressions:[{name:'B',formula}]})};
+  await reconcileInputMappingPhase({operation:masked,now:()=>1,record});assert.equal(masked.nodeApply.pending,null);
+  assert.equal(masked.nodeApply.phases.at(-1).value.expressions[0].formula,formula);
+  const lost=operation();lost.nodeApplyDrivers=masked.nodeApplyDrivers;
+  await assert.rejects(reconcileInputMappingPhase({operation:lost,now:()=>1,record:async e=>{const ack=await record(e);ack.receipt.value.expressions=[];return ack;}}),/journal acknowledgement differs/);
  }finally{await rm(directory,{recursive:true,force:true});}
 });

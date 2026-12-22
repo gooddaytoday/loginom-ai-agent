@@ -1,5 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createExecutionJournal } from '../lib/execution-journal.mjs';
 import { createNodeProcedure } from '../lib/node-procedure.mjs';
 import { validateTextImportRequest } from '../lib/text-import-procedure.mjs';
 import { readImportDefinitionPages, readOutputDefinitionPages } from '../lib/import-definition-pages.mjs';
@@ -45,7 +49,7 @@ test('input definition rediscovery retains its native owner and original deadlin
  }
 });
 
-function fixture({ recordFailure, onRecord, executeFailure, changedDocument, foreignReceipt, movingEpoch, dialogsAtRead, readRefusal, onRead, wait = async () => {}, staleReads = 0, staleEffect = false, loadingSamples = 0, maxSteps = 8, signal, sharedOperation, now = () => 1, monotonicNow } = {}) {
+function fixture({ journal, recordFailure, onRecord, executeFailure, changedDocument, foreignReceipt, movingEpoch, dialogsAtRead, readRefusal, onRead, wait = async () => {}, staleReads = 0, staleEffect = false, loadingSamples = 0, maxSteps = 8, signal, sharedOperation, now = () => 1, monotonicNow } = {}) {
   const events = [], records = []; let reads = 0;
   const operation = sharedOperation ?? { id: 'parent', action: { action_key: 'node.import.configure', revision: '1' },
     deadline: 10000, checkpoint: { workflow_ref: { prefix: 'MF;TF-1', tab_tid: 'tab' }, document_id: 'doc' } };
@@ -55,7 +59,7 @@ function fixture({ recordFailure, onRecord, executeFailure, changedDocument, for
       elements: [{ ref: 'ui-button', allowed_actions: ['click'] }] } };
   const channel = createNodeProcedure({ operation, maxSteps, signal, now, monotonicNow, wait,
     targetOrigin: 'http://example.test', targetBuild: '7.4.2',
-    record: async entry => { events.push(entry.phase); if (recordFailure && entry.phase === recordFailure) throw new Error('disk failure'); records.push(entry); await onRecord?.(entry); return structuredClone(entry); },
+    record: async entry => { events.push(entry.phase); if (recordFailure && entry.phase === recordFailure) throw new Error('disk failure'); records.push(entry); await onRecord?.(entry); return journal ? journal(entry) : structuredClone(entry); },
     wrapMutation: (code, options) => { events.push('wrapped'); return { code, options }; },
     execute: async (code, options) => {
       if (typeof code === 'string') { reads++;
@@ -70,6 +74,24 @@ function fixture({ recordFailure, onRecord, executeFailure, changedDocument, for
     } });
   return { channel, operation, events, records, state };
 }
+// D67: the journal masks `MonthKey = 202612` as a key assignment, so the prepared step matches its masked copy.
+for(const changed of [false,true])test('a formula that compares a …Key field '+(changed?'still requires its own journal record':'reaches the browser unmasked'),async t=>{
+  const directory=await mkdtemp(join(tmpdir(),'node-procedure-key-'));t.after(()=>rm(directory,{recursive:true,force:true}));
+  const text='IF(MonthKey = 202612 and SaleDate < Expr.Cutoff, DayNet, 0)',record=createExecutionJournal({directory,metadata:{}});
+  const f=fixture({journal:async entry=>{
+    const saved=await record(entry);
+    if(changed&&entry.phase==='node_step_prepared')saved.action.text='IF(MonthKey = [redacted], 0, 0)';
+    return saved;
+  }});
+  f.state.ui.elements[0].allowed_actions=['replace_expression'];
+  await f.channel.observe({condition:'editor usable',ready:()=>true});
+  const step=f.channel.act({verb:'replace_expression',ref:'ui-button',text});
+  if(changed){await assert.rejects(step,/not durably preserved/);assert.ok(!f.events.includes('mutated'));return;}
+  await step;
+  assert.ok(f.events.includes('mutated'));
+  assert.equal(f.records.find(r=>r.phase==='node_step_prepared').action.text,text);
+  assert.match(await readFile(join(directory,'execution-events.jsonl'),'utf8'),/MonthKey = \[redacted\]/);
+});
 test('a disappearing read root permits at most two rediscoveries without gestures',async()=>{
   for(const staleReads of [1,2,3]) {
     const f=fixture({staleReads});

@@ -1,3 +1,4 @@
+import {journalCopy} from './execution-journal.mjs';
 import {outputMappingOrigin,outputMappingState,outputRecoveryCalculatorState,verifyOutputMappingFinish,outputRecoveryBoundary,sameOutputRecovery} from './node-output-mapping-recovery.mjs';
 import {readCalculatorOutputMapping} from './calculator-output-source.mjs';
 import {selectPreparedGraphNode} from './node-graph-selection.mjs';
@@ -64,7 +65,7 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
    workflow_ref:operation.nodeApply.request.workflow_ref},operation.deadline),operation.nodeApply.node);
   const recordInput=async(phase,details)=>{
    const e={operation_id:operation.id,action_key:'node.apply',action_revision:operation.nodeApply.request.contract_revision,phase,...details};
-   const ack=await onRecord(e);requireValue(ack&&sameInputRecovery(e,Object.fromEntries(Object.keys(e).map(k=>[k,ack[k]]))),'Input recovery journal acknowledgement differs');
+   const ack=await onRecord(e);requireValue(ack&&sameInputRecovery(journalCopy(e,ack),Object.fromEntries(Object.keys(e).map(k=>[k,ack[k]]))),'Input recovery journal acknowledgement differs');
   };
   const enter=ctx=>{activeSignal=ctx.signal;operation.deadline=ctx.deadline;
    channel??=createNodeProcedure({operation,execute,record:onRecord,now,maxSteps:4096,targetOrigin,targetBuild,

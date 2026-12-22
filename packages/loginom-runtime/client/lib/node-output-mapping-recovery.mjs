@@ -1,3 +1,4 @@
+import {journalCopy} from './execution-journal.mjs';
 const need=(value,message)=>{if(!value)throw Error('Output mapping recovery: '+message);};
 const canonical=x=>Array.isArray(x)?x.map(canonical):x&&typeof x==='object'?Object.fromEntries(Object.keys(x).sort().map(k=>[k,canonical(x[k])])):x;
 export const sameOutputRecovery=(a,b)=>JSON.stringify(canonical(a))===JSON.stringify(canonical(b));
@@ -57,7 +58,7 @@ export async function reconcileOutputMappingPhase({operation,readReceipt,record,
  const receipt={phase:'output_mapping',receipt_id:pending.receipt_id,status:'verified',effect_possible:true,value};
  const event={operation_id:operation.id,action_key:'node.apply',action_revision:s.request.contract_revision,
   phase:'node_phase_completed',signature:s.signature,receipt};
- const ack=await record(event);need(ack&&sameOutputRecovery(event,Object.fromEntries(Object.keys(event).map(k=>[k,ack[k]]))),'phase journal acknowledgement differs');
+ const ack=await record(event);need(ack&&sameOutputRecovery(journalCopy(event,ack),Object.fromEntries(Object.keys(event).map(k=>[k,ack[k]]))),'phase journal acknowledgement differs');
  s.phases.push(structuredClone(receipt));s.pending=null;s.cleanup_complete=true;s.effect_possible=true;s.output_mapping_recovered=true;
  operation.cleanupConfirmed=true;operation.transportUncertain=false;
  return value;
