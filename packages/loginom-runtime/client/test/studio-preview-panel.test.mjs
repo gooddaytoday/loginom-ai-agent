@@ -95,7 +95,7 @@ function interactiveFixture(options) {
   const {add, addForm, canvas, document, graph, model, panel, root, form, window, components} = f;
   const actions = [];
   let selection = [], ctrl = false, dockOnOpen = true, previewPort = null, menu = null;
-  let pendingPreview, pollsUntilPreview;
+  let pendingPreview, pollsUntilPreview, f3PreviewPort;
   const waitForTimeout = f.page.waitForTimeout;
   f.page.waitForTimeout = async ms => {
     await waitForTimeout(ms);
@@ -254,7 +254,11 @@ function interactiveFixture(options) {
         model.FCurrentPortMenu = port;
         const item = (tid, label) => add(menu, 'mn;' + tid, {className: 'x-menu-item', text: label, ext: {}});
         if (port.FType === 1) {
-          item('mniShowDataPreview', 'Быстрый просмотр F3').click = () => { dismiss(); show(port); };
+          item('mniShowDataPreview', 'Быстрый просмотр F3').click = () => {
+            dismiss();
+            if (options?.selectPortOnMenu) selection = [port.parent.FCell, port.FCell];
+            show(port);
+          };
         } else {
           item('mniConfigurePort', 'Настроить');
           item('mniEditPortDisplayName', 'Переименовать');
@@ -263,6 +267,8 @@ function interactiveFixture(options) {
         actions.push('menu:' + port.FGuid);
         return;
       }
+      if (panelCmp.collapsed && winCmp.hidden && port && selection.length === 2
+          && selection.includes(port.parent.FCell) && selection.includes(port.FCell)) return;
       selection = cell ? (ctrl ? [...selection, cell] : [cell]) : [];
       canvas.focus();
       if (!panelCmp.collapsed) {
@@ -285,14 +291,16 @@ function interactiveFixture(options) {
         const port = findPort(cell) ?? entries.find(entry => entry.node.FCell === cell)?.output[0] ?? previewPort;
         updatePreview(() => {
           if (selection.length > 1) selection = [cell];
-          show(port);
+          show(f3PreviewPort ?? port);
         }, options?.f3DelayPolls);
       } else if (menu) dismiss();
       else if (panelCmp.collapsed || document.activeElement === cell) mount('closed');
     },
   };
   mount('closed');
-  return {...f, entries, actions, input, set dockOnOpen(value) { dockOnOpen = value; }};
+  return {...f, entries, actions, input,
+    set dockOnOpen(value) { dockOnOpen = value; },
+    set f3PreviewPort(value) { f3PreviewPort = value; }};
 }
 
 async function success(f, action, params) {
@@ -549,6 +557,107 @@ for (const placement of ['window', 'maximized']) {
     assert.deepEqual(after.selected_canvas_nodes, before.selected_canvas_nodes);
   });
 }
+
+test('F3 reopens the port selected by the preview menu with one key press and no mouse gestures', async t => {
+  const f = interactiveFixture({selectPortOnMenu: true});
+  f.dockOnOpen = false;
+  const {node, output: [, port]} = f.entries[0];
+  const target = {node_id: node.FGuid, port_kind: 'table', port_index: 1};
+  const opened = await success(f, 'open', {trigger: 'port_menu', ...target});
+  assert.equal(opened.active_port_guid, port.FGuid);
+  assert.deepEqual(f.graph.getSelectionCells(), [node.FCell, port.FCell]);
+  const closed = await success(f, 'set_placement', {placement: 'close'});
+  assert.equal(closed.visible, false);
+  assert.deepEqual(f.graph.getSelectionCells(), [node.FCell, port.FCell]);
+
+  f.input.focus();
+  const focus = t.mock.method(f.canvas, 'focus');
+  const move = t.mock.method(f.page.mouse, 'move');
+  const click = t.mock.method(f.page.mouse, 'click');
+  const press = t.mock.method(f.page.keyboard, 'press');
+  const after = await success(f, 'open', {trigger: 'f3', ...target});
+  assert.equal(after.visible, true);
+  assert.equal(after.active_node_id, node.FGuid);
+  assert.equal(after.active_port_guid, port.FGuid);
+  assert.equal(after.package_saved, false);
+  assert.equal(after.execution_started, false);
+  assert.equal(focus.mock.callCount(), 1);
+  assert.equal(f.document.activeElement, f.canvas);
+  assert.equal(move.mock.callCount(), 0);
+  assert.equal(click.mock.callCount(), 0);
+  assert.deepEqual(press.mock.calls.map(call => call.arguments[0]), ['F3']);
+});
+
+test('F3 closes a floating preview and reuses the port still selected on the canvas', async t => {
+  const f = interactiveFixture({selectPortOnMenu: true});
+  f.dockOnOpen = false;
+  const target = {node_id: 'node-a', port_kind: 'table', port_index: 1};
+  const opened = await success(f, 'open', {trigger: 'port_menu', ...target});
+  assert.equal(opened.placement, 'window');
+  const move = t.mock.method(f.page.mouse, 'move');
+  const click = t.mock.method(f.page.mouse, 'click');
+  const after = await success(f, 'open', {trigger: 'f3', ...target});
+  assert.equal(after.visible, true);
+  assert.equal(after.active_node_id, target.node_id);
+  assert.equal(after.active_port_guid, opened.active_port_guid);
+  assert.equal(move.mock.callCount(), 0);
+  assert.equal(click.mock.callCount(), 1);
+  assert.deepEqual(f.actions.slice(-2), ['close', 'F3']);
+});
+
+for (const wrongNode of [false, true]) {
+  test(wrongNode ? 'F3 rejects a preview of the wrong node with the same port GUID'
+    : 'F3 selects the requested node even when the previous node has the same port GUID', async t => {
+    const f = interactiveFixture({selectPortOnMenu: true});
+    f.dockOnOpen = false;
+    const {node: initialNode, output: [, initialPort]} = f.entries[0];
+    const {node: targetNode, output: [targetPort]} = f.entries[1];
+    targetPort.FGuid = initialPort.FGuid;
+    targetPort.FPortIndex = 1;
+    if (wrongNode) f.f3PreviewPort = initialPort;
+    await success(f, 'open', {trigger: 'port_menu', node_id: initialNode.FGuid, port_kind: 'table', port_index: 1});
+    await success(f, 'set_placement', {placement: 'close'});
+    assert.deepEqual(f.graph.getSelectionCells(), [initialNode.FCell, initialPort.FCell]);
+    const click = t.mock.method(f.page.mouse, 'click');
+    const press = t.mock.method(f.page.keyboard, 'press');
+
+    const result = await f.run('open', {trigger: 'f3', node_id: targetNode.FGuid, port_kind: 'table', port_index: 1});
+    assert.equal(click.mock.callCount(), 1);
+    assert.deepEqual(f.graph.getSelectionCells(), [targetPort.FCell]);
+    assert.deepEqual(press.mock.calls.map(call => call.arguments[0]), ['F3']);
+    if (wrongNode) {
+      assert.equal(result.status, 'AMBIGUOUS');
+      assert.equal(result.error.code, 'PREVIEW_PANEL_UNCONFIRMED');
+      assert.equal(result.effect_possible, true);
+      assert.equal(result.cleanup_complete, false);
+    } else {
+      assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+      assert.equal(result.output.visible, true);
+      assert.equal(result.output.active_node_id, targetNode.FGuid);
+      assert.equal(result.output.active_port_guid, targetPort.FGuid);
+    }
+  });
+}
+
+test('F3 reports a focus refusal on the selected port without retrying or sending gestures', async t => {
+  const f = interactiveFixture({selectPortOnMenu: true});
+  f.dockOnOpen = false;
+  const target = {node_id: 'node-a', port_kind: 'table', port_index: 1};
+  await success(f, 'open', {trigger: 'port_menu', ...target});
+  await success(f, 'set_placement', {placement: 'close'});
+  f.input.focus();
+  const focus = t.mock.method(f.canvas, 'focus', () => {});
+  const gestures = [f.page.mouse, f.page.keyboard].flatMap(device =>
+    Object.keys(device).map(method => t.mock.method(device, method)));
+
+  const result = await f.run('open', {trigger: 'f3', ...target});
+  assert.equal(result.status, 'NOT_APPLIED');
+  assert.equal(result.error.code, 'PREVIEW_PANEL_FOCUS_UNAVAILABLE');
+  assert.equal(result.effect_possible, false);
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(focus.mock.callCount(), 1);
+  assert.ok(gestures.every(gesture => gesture.mock.callCount() === 0));
+});
 
 test('F3 with keep_focus preserves placement and active port', async () => {
   const f = interactiveFixture();

@@ -55,7 +55,11 @@ export async function panelSurface(rt, {command, operationId, p, arg}) {
   const selectedNodes = selection.map(cell => nodes.find(node => node.FCell === cell
     || (node.FCell === cell.parent && ports(node).some(port => port.FCell === cell)))).filter(Boolean);
   const selectedIds = [...new Set(selectedNodes.map(node => node.FGuid))];
-  const selectedPort = selection.length === 1 ? ports(selectedNodes[0]).find(port => port.FCell === selection[0]) : null;
+  const soleNode = selectedIds.length === 1 ? selectedNodes[0] : null;
+  const selectedPorts = ports(soleNode).filter(port => selection.includes(port.FCell));
+  const selectedPort = selectedPorts.length === 1
+    && selection.every(cell => cell === soleNode.FCell || cell === selectedPorts[0].FCell)
+    ? selectedPorts[0] : null;
   const inspector = control('PropertyInspector');
   const inspectorVisible = Boolean(inspector && native(inspector)?.hidden !== true && inViewport(inspector));
   const focus = document.activeElement;
@@ -202,17 +206,23 @@ export async function panelSurface(rt, {command, operationId, p, arg}) {
   if (command === 'check_open_target') {
     for (const node of selectedNodes) checkExport(node);
     const ids = p.node_ids ?? (p.node_id ? [p.node_id] : null);
+    let targetPort;
     for (const id of ids ?? []) {
       const node = one(nodes.filter(node => node.FGuid === id), 'canvas node');
       need(node, 'PREVIEW_PANEL_NODE_MISSING');
       checkExport(node);
       if (p.node_id === id && (p.port_kind || p.port_index !== undefined || p.port_direction)) {
-        need(portTarget(node, p.port_direction === 'input')?.FGuid, 'PREVIEW_PANEL_PORT_MISSING');
+        targetPort = portTarget(node, p.port_direction === 'input');
+        need(targetPort?.FGuid, 'PREVIEW_PANEL_PORT_MISSING');
       }
     }
     const usesLastPreview = ids ? ids.length === 0 : selectedNodes.length === 0 || p.keep_selection === false;
     if (usesLastPreview || p.keep_focus) checkExport(lastPreviewNode);
-    return true;
+    return {
+      port_guid: targetPort?.FGuid ?? null,
+      port_selected: Boolean(p.port_direction !== 'input' && targetPort && selectedPort
+        && soleNode.FGuid === p.node_id && selectedPort.FCell === targetPort.FCell),
+    };
   }
   if (command === 'check_active_target') {
     checkExport(form?.FCurrentPreviewNode);

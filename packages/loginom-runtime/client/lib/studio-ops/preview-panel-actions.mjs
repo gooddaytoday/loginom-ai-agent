@@ -45,6 +45,10 @@ export async function runPreviewPanel(page, task, runtime, poll, evaluate, surfa
     }, {label: 'Quick Preview'});
   };
   const selectedIs = (actual, expected) => actual.length === expected.length && expected.every(id => actual.includes(id));
+  const hasPortTarget = p.node_id && (p.port_kind || p.port_index !== undefined);
+  const selectedPortIs = ({output, selected_port}, guid) =>
+    selected_port === guid && selectedIs(output.selected_canvas_nodes, [p.node_id]);
+  const activePortIs = (output, guid) => output.active_port_guid === guid && output.active_node_id === p.node_id;
   const port = async preview => {
     const target = {port: true, preview};
     const before = await read('target', target);
@@ -66,10 +70,10 @@ export async function runPreviewPanel(page, task, runtime, poll, evaluate, surfa
     menuAttempted = false;
   };
   const select = async preview => {
-    if (p.node_id && (p.port_kind || p.port_index !== undefined)) {
+    if (hasPortTarget) {
       const point = await port(preview);
       await change(point);
-      await observe(s => s.selected_port === point.guid || s.output.active_port_guid === point.guid);
+      await observe(s => selectedPortIs(s, point.guid) || activePortIs(s.output, point.guid));
       return point;
     }
     const targets = targetIds.length ? targetIds : [null];
@@ -97,23 +101,25 @@ export async function runPreviewPanel(page, task, runtime, poll, evaluate, surfa
   };
 
   async function open(before) {
-    if (p.trigger === 'splitter' || p.trigger === 'f3') await read('check_open_target');
     if (p.trigger === 'splitter') {
+      await read('check_open_target');
       if (before.placement === 'docked_bottom') return before;
       await change(await read('splitter'));
       return observe(s => s.output.placement === 'docked_bottom');
     }
     if (p.trigger === 'f3') {
+      let checked = await read('check_open_target');
       const hasTarget = p.node_ids !== undefined || p.node_id || p.keep_selection === false;
       if (hasTarget && !p.keep_focus && (before.placement === 'window' || before.placement === 'maximized')) {
-        await place(before, 'close');
+        before = await place(before, 'close');
+        if (hasPortTarget) checked = await read('check_open_target');
       }
-      const target = hasTarget ? await select(true) : null;
-      const guid = target?.guid;
+      const alreadySelected = !before.visible && hasPortTarget && checked.port_selected;
+      const guid = alreadySelected ? checked.port_guid : hasTarget ? (await select(true)).guid : null;
       const expectedNodes = !guid && !p.keep_focus ? targetIds : [];
       await key('F3', p.keep_focus ? 'inside' : 'canvas');
       return observe(({output}) => {
-        if (!output.visible || (guid && output.active_port_guid !== guid)) return false;
+        if (!output.visible || (guid && !activePortIs(output, guid))) return false;
         if (p.keep_focus) return output.placement === before.placement && output.active_port_guid === before.active_port_guid;
         if (expectedNodes.length === 0) return true;
         if (expectedNodes.length === 1) return output.active_node_id === expectedNodes[0];
@@ -209,9 +215,9 @@ export async function runPreviewPanel(page, task, runtime, poll, evaluate, surfa
         if (p.toggle_inspector && output.inspector_visible === before.inspector_visible) return false;
         if (p.node_ids !== undefined && !selectedIs(output.selected_canvas_nodes, targetIds)) return false;
         if (before.placement !== 'docked_bottom' || !target) {
-          return !guid || selected_port === guid || output.active_port_guid === guid;
+          return !guid || selectedPortIs({output, selected_port}, guid) || activePortIs(output, guid);
         }
-        if (guid) return output.active_port_guid === guid;
+        if (guid) return activePortIs(output, guid);
         if (targetIds.length === 1 && target.hasOutputs) return output.active_node_id === targetIds[0];
         return output.state === 'no_selection';
       });
