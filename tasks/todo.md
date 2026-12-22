@@ -4,20 +4,21 @@
 
 ## Блокеры
 
-- [ ] **D66** — загрузка большого файла (около 200 тысяч строк) оставляет исход записи неизвестным
-  (`UPLOAD_SERVER_VERIFICATION_REQUIRED`), и `LOGINOM_CALL_UNCERTAIN` блокирует следующие записи. После правки — сборка владельцу.
-- [ ] **D67** — `NODE_APPLY_STOPPED` («Prepared step was not durably preserved after redaction»), `transform.calculator`.
-- [ ] **D68** — `NODE_APPLY_STOPPED` («Pinned browser capability returned no typed result»), `transform.calculator` и
+- [x] **D66** — загрузка большого файла (около 200 тысяч строк) оставляет исход записи неизвестным
+  и `LOGINOM_CALL_UNCERTAIN` блокирует следующие записи: хост не закрывал запись по ответу о готовности.
+- [x] **D67** — `NODE_APPLY_STOPPED` («Prepared step was not durably preserved after redaction»), `transform.calculator`.
+- [x] **D68** — `NODE_APPLY_STOPPED` («Pinned browser capability returned no typed result»), `transform.calculator` и
   `programming.javascript`.
-- [ ] **D69** — `LOGINOM_HOST_REQUEST_FAILED` при ожидании импорта.
-- [ ] **D64** — поиск файла выгрузки в большой папке сдаётся после трёх отказов `UI_EPOCH_CHANGED`. Правка готова, не применена.
-- [ ] **D65** — перерисовка узла JavaScript до щелчка заканчивается `NODE_RELEASE_REFUSED`. Правка готова, не применена;
-  доделать снятие после показа узла с доказанно неизменным графом.
+- [x] **D69** — `LOGINOM_HOST_REQUEST_FAILED` при ожидании импорта. Не сбой: чат остановлен пользователем.
+- [x] **D64** — поиск файла выгрузки в большой папке сдаётся после трёх отказов `UI_EPOCH_CHANGED`. Исправлено.
+- [x] **D65** — перерисовка узла JavaScript до щелчка заканчивается `NODE_RELEASE_REFUSED`. Исправлено,
+  включая снятие после показа узла с доказанно неизменным графом.
+- [x] **D70** — узел JavaScript останавливался с неизвестным исходом, если Loginom на миг занимал страницу после щелчка.
 
 ## Готовность
 
-- [ ] Добавлен тест с большим файлом на синтетических данных.
-- [ ] D60–D69 внесены в known-failures.md.
+- [x] Добавлен тест с большим файлом на синтетических данных.
+- [x] D60–D70 внесены в known-failures.md.
 - [ ] Установлена одна Бета с правками и восстановлением через браузер.
 - [ ] Владелец прошёл свой сценарий без блокеров.
 
