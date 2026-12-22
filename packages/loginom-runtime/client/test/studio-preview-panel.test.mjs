@@ -1,0 +1,351 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {runInNewContext} from 'node:vm';
+import {findStudioOp} from '../lib/studio-ops/registry.mjs';
+import {createActionRuntime} from '../lib/executor.mjs';
+import {createStudioFixture} from './support/studio-fixture.mjs';
+
+function fixture() {
+  const f = createStudioFixture({readOnly: true});
+  const root = f.workspaceContext.studioWorkspace.metadata.workflowRef.prefix + ';ModelForm;';
+  const add = (parent, tid, options) => f.addElement(parent, 'div', {tid, ...options});
+  const canvas = add(f.document.body, root + 'cmpDiagram');
+  canvas.rect = {x: 0, y: 80, width: 800, height: 600};
+  const panel = add(f.document.body, root + 'pnlDown', {className: 'x-collapsed', ext: {collapsed: 'bottom'}});
+  const window = add(f.document.body, root + 'PreviewWindow', {className: 'x-window x-hidden-offsets', ext: {hidden: true}});
+  window.rect = {x: -10000, y: -10000, width: 300, height: 250};
+  const form = add(panel, root + 'PreviewWindow;PreviewForm', {ext: {}});
+  const addForm = (suffix, options) => add(form, form.getAttribute('data-tid') + ';' + suffix, options);
+  const label = addForm('pnl;label', {text: 'Выберите активный узел, чтобы увидеть его данные'});
+  const graph = {container: canvas, getSelectionCells: () => []};
+  const model = f.controller.FController;
+  model.FDiagram = {FmxGraph: graph, FNodes: {FCollection: []}};
+  model.FPreviewManager = {FPreviewVisible: true, FPreviewWindow: {FView: f.components.get(window.id)},
+    FPreviewForm: {FView: f.components.get(form.id)}};
+  f.globals.bg.app.previewStorage = new Map([['PreviewEnabled', true], ['PreviewPosition_v2', 2]]);
+  Object.assign(f.globals, {innerWidth: 1280, innerHeight: 800});
+  let elapsed = 0;
+  const clock = class extends Date { static now() { return Date.now() + elapsed; } };
+  f.globals.Date = clock;
+  f.page.waitForTimeout = async ms => { elapsed += ms; };
+  f.page.evaluate = async expression => structuredClone(await runInNewContext(expression, f.globals));
+  const runtime = createActionRuntime({pinned: {actions: new Map(), selectors: new Map()},
+    studioWorkspace: f.workspaceContext.studioWorkspace,
+    execute: code => runInNewContext(`(${code})(page)`, {page: f.page, Date: clock})});
+  let id = 0, lastRequest;
+  const run = (action, params = {}) => {
+    const op = findStudioOp('dock_preview_panel');
+    assert.ok(op, 'registered preview panel');
+    lastRequest = {operation_id: 'preview-' + ++id, document_id: 'doc-1', workflow_id: 'wf-1', action, ...params};
+    return runtime.runStudioOp(op, lastRequest);
+  };
+  const verify = () => {
+    const op = findStudioOp('dock_preview_panel');
+    const {browserTask} = op.prepare(lastRequest, f.workspaceContext);
+    const code = op.verifyCode({...browserTask, operationId: lastRequest.operation_id, deadline: clock.now() + 5000});
+    return runInNewContext(`(${code})(page)`, {page: f.page, Date: clock});
+  };
+  return {...f, run, verify, add, addForm, root, canvas, window, panel, form, label, model, graph};
+}
+
+test('inspect separates an offset-hidden window and a collapsed panel from a visible panel in a read-only nested scenario', async () => {
+  const f = fixture();
+  f.controller.Node.data.node = {ParentNode: f.workflow};
+  let result = await f.run('inspect');
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.equal(result.output.state, 'closed');
+  assert.equal(result.output.placement, 'closed');
+  assert.equal(result.output.panel_collapsed, true);
+  assert.equal(result.output.stored_enabled, true);
+  assert.equal(result.output.stored_position, 2);
+
+  f.components.get(f.panel.id).collapsed = false;
+  f.panel.classList.remove('x-collapsed');
+  result = await f.run('inspect');
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.equal(result.output.state, 'no_selection');
+  assert.equal(result.output.placement, 'docked_bottom');
+  assert.deepEqual(result.output.tabs, []);
+  assert.equal(result.output.package_saved, false);
+  assert.equal(result.output.execution_started, false);
+});
+
+function interactiveFixture() {
+  const f = fixture();
+  const {add, addForm, canvas, document, graph, model, panel, root, form, window, components} = f;
+  const actions = [];
+  let selection = [], ctrl = false, dockOnOpen = true, previewPort = null, menu = null;
+  const box = (el, x, y, width = 24, height = 20) => Object.assign(el, {rect: {x, y, width, height}});
+  const insideBox = (rect, x, y) => x >= rect.x && x <= rect.x + rect.width && y >= rect.y && y <= rect.y + rect.height;
+  const tabBar = [];
+  const previewForm = model.FPreviewManager.FPreviewForm;
+  const panelCmp = components.get(panel.id), winCmp = components.get(window.id);
+  const titleTool = add(window, root + 'PreviewWindow;p.h;maximize', {ext: {type: 'maximize'}});
+  const down = add(window, root + 'PreviewWindow;p.h;btnDown');
+  const windowClose = add(window, root + 'PreviewWindow;p.h;close');
+  const restore = addForm('p.h;btnRestore');
+  const splitter = box(add(document.body, root + 'pnlWorkarea;bordersplitter-1'), 5, 720, 120, 26);
+  const split = box(add(splitter, null, {className: 'x-collapse-el'}), 5, 720);
+  const inspector = box(add(document.body, root + 'PropertyInspector', {ext: {hidden: true}}), 815, 80);
+  const toggle = box(add(document.body, root + 'btnTogglePropInspector'), 100, 25);
+  const dataset = addForm('pnl-1;DataSetForm', {ext: {}});
+  const grid = add(dataset, dataset.getAttribute('data-tid') + ';grdDataTable');
+  const cell = add(grid, null, {className: 'x-grid-cell x-grid-cell-selected'});
+  const field = add(dataset, dataset.getAttribute('data-tid') + ';fldRowNumber');
+  const input = f.addElement(field, 'input');
+  input.value = '5';
+  const inactive = addForm('pnl-2;cnt;label', {text: 'Узел не активирован'});
+  const entries = [
+    {id: 'node-a', x: 100, labels: ['Amber', 'Indigo'], rows: 0},
+    {id: 'node-b', x: 250, labels: ['Inactive'], rows: null},
+  ].map(({id, x, labels, rows}) => {
+    const shape = box(add(canvas, f.root + 'Graph;' + id), x, 155, 65, 30);
+    const node = {FGuid: id, FCell: {shape}, data: {}};
+    const output = labels.map((label, index) => {
+      const portEl = box(add(canvas, shape.getAttribute('data-tid') + ';Output_Data-' + index), x + 70, 155 + index * 27);
+      return {FGuid: id + '-' + index, FPortIndex: index, FType: 1, FSubType: 1, parent: node, label, rows,
+        FCell: {shape: portEl, parent: node.FCell}};
+    });
+    const inEl = box(add(canvas, shape.getAttribute('data-tid') + ';Input_Data-0'), x - 26, 155);
+    const inputPort = {FGuid: id + '-input', FPortIndex: 0, FType: 0, FSubType: 1, parent: node,
+      FCell: {shape: inEl, parent: node.FCell}};
+    node.FPorts = [{FCollection: output}, {FCollection: [inputPort]}];
+    return {node, output, inputPort};
+  });
+  const allPorts = entries.flatMap(entry => [...entry.output, entry.inputPort]);
+  const allCells = [...allPorts.map(port => port.FCell), ...entries.map(entry => entry.node.FCell)];
+  model.FDiagram.FNodes.FCollection = entries.map(entry => entry.node);
+  Object.assign(graph, {
+    getSelectionCells: () => selection,
+    getCellAt: (x, y) => allCells.find(c => insideBox(c.shape.rect, x + canvas.rect.x, y + canvas.rect.y)) ?? null,
+    view: {getState: cell => ({shape: {node: cell.shape}})},
+  });
+
+  function mount(placement) {
+    const docked = placement === 'docked_bottom', floating = ['window', 'maximized'].includes(placement);
+    model.FPreviewManager.FPreviewVisible = placement !== 'closed';
+    panelCmp.collapsed = docked ? false : 'bottom';
+    if (docked) panel.classList.remove('x-collapsed');
+    else panel.classList.add('x-collapsed');
+    winCmp.hidden = !floating;
+    winCmp.maximized = placement === 'maximized';
+    components.get(titleTool.id).type = winCmp.maximized ? 'restore' : 'maximize';
+    if (floating) window.classList.remove('x-hidden-offsets');
+    else window.classList.add('x-hidden-offsets');
+    const x = floating ? 450 : 0, y = floating ? 125 : 485;
+    box(panel, 0, 485, 440, 220);
+    box(window, floating ? x : -10000, y, 440, 220);
+    (floating ? window : panel).appendChild(form);
+    box(form, x, y + (floating ? 30 : 0), 440, 190);
+    box(titleTool, x + 300, y + 4);
+    box(down, x + 335, y + 4);
+    box(windowClose, x + 405, y + 4);
+    box(restore, x + 370, y + 4);
+    box(dataset, x + 10, y + 50, 375, 155);
+    box(grid, x + 10, y + 90, 375, 100);
+    box(cell, x + 20, y + 100);
+    box(field, x + 100, y + 55, 55, 20);
+    box(input, x + 100, y + 55, 55, 20);
+    cell.focus = input.focus = canvas.focus = function () { document.activeElement = this; };
+    for (const [index, tab] of tabBar.entries()) box(tab, x + 25 + 100 * index, y + (floating ? 35 : 5), 90, 20);
+  }
+
+  function show(port) {
+    previewPort = port;
+    previewForm.FCurrentPreviewNode = port?.parent;
+    previewForm.FCurrentPreviewPort = port;
+    const inactivePort = port && port.rows === null;
+    f.label.style.display = port ? 'none' : '';
+    inactive.style.display = inactivePort ? '' : 'none';
+    dataset.style.display = port && !inactivePort ? '' : 'none';
+    grid.style.display = dataset.style.display;
+    components.get(dataset.id).Controller = {
+      FModelNode: port?.parent.data,
+      FDataTable: {FTotalRowCount: port?.rows},
+      FColumnInfosStore: f.makeStore([{}]),
+    };
+    for (const tab of tabBar.splice(0)) tab.remove();
+    const outputs = port?.parent.FPorts[0].FCollection ?? [];
+    for (const [index, output] of outputs.entries()) {
+      const tid = index ? 'p.h;t.br;tb-7' : 'p.h;t.br;tb';
+      const tab = addForm(tid, {text: output.label, className: output === port ? 'x-tab-active' : ''});
+      tab.click = () => show(output);
+      tabBar.push(tab);
+    }
+    const placement = !winCmp.hidden ? (winCmp.maximized ? 'maximized' : 'window')
+      : panelCmp.collapsed ? (dockOnOpen ? 'docked_bottom' : 'window') : 'docked_bottom';
+    mount(placement);
+  }
+
+  titleTool.click = () => mount(winCmp.maximized ? 'window' : 'maximized');
+  restore.click = () => mount('window');
+  down.click = () => mount('docked_bottom');
+  windowClose.click = () => {
+    backdrop.style.display = 'none';
+    mount('closed');
+  };
+  split.click = () => panelCmp.collapsed ? show(previewPort) : mount('closed');
+  toggle.click = () => { const cmp = components.get(inspector.id); cmp.hidden = !cmp.hidden; };
+  const backdrop = box(add(document.body, null, {className: 'x-mask x-border-box'}), 20, 350, 770, 100);
+  backdrop.style.display = 'none';
+  f.WindowManager.mask = {dom: backdrop};
+  backdrop.click = () => {
+    backdrop.style.display = 'none';
+    mount('closed');
+  };
+  const dismiss = () => {
+    menu?.remove();
+    menu = null;
+    model.FCurrentPortMenu = null;
+  };
+  const findPort = point => allPorts.find(port => port.FCell === point);
+  f.page.mouse = {
+    async move() {},
+    async click(x, y, options) {
+      const hit = document.elementFromPoint(x, y);
+      if (!canvas.contains(hit)) {
+        if (hit.click) hit.click();
+        else hit.focus?.();
+        return;
+      }
+      const cell = graph.getCellAt(x, y - canvas.rect.y);
+      const port = findPort(cell);
+      if (options?.button === 'right') {
+        menu = box(add(document.body, 'mn', {className: 'x-menu', ext: {}}), 820, 130, 170, 140);
+        model.FPortContextMenu = components.get(menu.id);
+        model.FCurrentPortMenu = port;
+        const item = (tid, label) => add(menu, 'mn;' + tid, {className: 'x-menu-item', text: label, ext: {}});
+        if (port.FType === 1) {
+          item('mniShowDataPreview', 'Быстрый просмотр F3').click = () => { dismiss(); show(port); };
+        } else {
+          item('mniConfigurePort', 'Настроить');
+          item('mniEditPortDisplayName', 'Переименовать');
+          components.get(item('mniDeletePort', 'Удалить').id).disabled = true;
+        }
+        actions.push('menu:' + port.FGuid);
+        return;
+      }
+      selection = cell ? (ctrl ? [...selection, cell] : [cell]) : [];
+      canvas.focus();
+      if (!panelCmp.collapsed) {
+        const node = entries.find(entry => entry.node.FCell === cell);
+        show(selection.length === 1 ? port ?? node?.output[0] : null);
+      }
+    },
+    async dblclick(x, y) { show(findPort(graph.getCellAt(x, y - canvas.rect.y))); },
+  };
+  f.page.keyboard = {
+    async down(code) { assert.equal(code, 'Control'); ctrl = true; },
+    async up(code) { assert.equal(code, 'Control'); ctrl = false; },
+    async press(key) {
+      actions.push(key);
+      if (key === 'F3') {
+        if (form.contains(document.activeElement)) return;
+        const cell = selection.at(-1);
+        show(findPort(cell) ?? entries.find(entry => entry.node.FCell === cell)?.output[0] ?? previewPort);
+      } else if (menu) dismiss();
+      else if (panelCmp.collapsed || document.activeElement === cell) mount('closed');
+    },
+  };
+  mount('closed');
+  return {...f, entries, actions, input, backdrop, set dockOnOpen(value) { dockOnOpen = value; }};
+}
+
+async function success(f, action, params) {
+  const result = await f.run(action, params);
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  return result.output;
+}
+
+test('opens directly in the panel, switches tabs with nonconsecutive TIDs and reads the new state', async () => {
+  const f = interactiveFixture();
+  const empty = await success(f, 'open', {node_id: 'node-a'});
+  assert.equal(empty.state, 'empty_table');
+  assert.equal(empty.placement, 'docked_bottom');
+  assert.deepEqual(empty.summary, {row_count: 0, column_count: 1, variable_count: null, visible_tree_rows: null});
+  const second = await success(f, 'select_tab', {tab_title: 'Indigo'});
+  assert.equal(second.active_port_guid, 'node-a-1');
+  assert.deepEqual(second.tabs.map(tab => tab.active), [false, true]);
+  const inactive = await success(f, 'open', {trigger: 'double_click', node_id: 'node-b', port_kind: 'table'});
+  assert.equal(inactive.state, 'inactive');
+  assert.equal(inactive.status_message, 'Узел не активирован');
+  assert.equal(inactive.view_kind, null);
+});
+
+test('inspects an input port menu and dismisses it without choosing an item', async () => {
+  const f = interactiveFixture();
+  const output = await success(f, 'inspect_port_menu', {node_id: 'node-a', port_kind: 'table', port_direction: 'input'});
+  assert.equal(output.menu.has_preview, false);
+  assert.equal(output.menu.has_configure, true);
+  assert.equal(output.menu.has_rename, true);
+  assert.equal(output.menu.has_delete, true);
+  assert.equal(output.menu.items.find(item => item.tid === 'mn;mniDeletePort').disabled, true);
+  const proof = await f.verify();
+  assert.equal(proof.status, 'SUCCEEDED');
+  assert.deepEqual(proof.output.menu, output.menu);
+  assert.deepEqual(f.actions, ['menu:node-a-input', 'Escape']);
+  assert.equal(f.document.querySelectorAll('[data-tid="mn"]').length, 0);
+});
+
+test('keeps focus and draft row number after Escape in the panel, then collapses from a cell', async () => {
+  const f = interactiveFixture();
+  await success(f, 'open', {node_id: 'node-a'});
+  const input = await success(f, 'set_placement', {placement: 'escape', focus_target: 'row_number'});
+  assert.equal(input.placement, 'docked_bottom');
+  assert.equal(input.focused_control, 'row_number');
+  assert.equal(f.input.value, '5');
+  const closed = await success(f, 'set_placement', {placement: 'escape', focus_target: 'cell'});
+  assert.equal(closed.placement, 'closed');
+  assert.equal(closed.panel_collapsed, true);
+});
+
+test('restores a maximized window with the same tool and verifies closure after clicking its backdrop', async () => {
+  const f = interactiveFixture();
+  f.dockOnOpen = false;
+  await success(f, 'select_canvas', {node_ids: ['node-a']});
+  await success(f, 'open', {node_id: 'node-a'});
+  assert.equal((await success(f, 'set_placement', {placement: 'maximize'})).placement, 'maximized');
+  assert.equal((await success(f, 'set_placement', {placement: 'restore'})).placement, 'window');
+  f.backdrop.style.display = '';
+  const closed = await success(f, 'set_placement', {placement: 'backdrop_click'});
+  assert.equal(closed.state, 'closed');
+  assert.deepEqual(closed.selected_canvas_nodes, ['node-a']);
+  assert.equal(f.window.checkVisibility(), true);
+});
+
+test('uses Ctrl selection for F3 and separates the inspector toggle from preview placement', async () => {
+  const f = interactiveFixture();
+  const selected = await success(f, 'select_canvas', {node_ids: ['node-a', 'node-b'], toggle_inspector: true});
+  assert.deepEqual(selected.selected_canvas_nodes, ['node-a', 'node-b']);
+  assert.equal(selected.inspector_visible, true);
+  assert.equal(selected.state, 'closed');
+  const opened = await success(f, 'open', {trigger: 'f3', keep_selection: true});
+  assert.equal(opened.state, 'inactive');
+  assert.equal(opened.active_node_id, 'node-b');
+  const cleared = await success(f, 'select_canvas', {node_ids: []});
+  assert.equal(cleared.state, 'no_selection');
+  assert.equal(cleared.placement, 'docked_bottom');
+});
+
+test('blocks explicit export targets before opening a port menu or pressing F3', async () => {
+  const f = interactiveFixture();
+  f.entries[0].node.FIconCls = 'bg-vendor-icon-exportexcelfile';
+  for (const options of [{node_id: 'node-a'}, {trigger: 'f3', node_ids: ['node-a']}]) {
+    const result = await f.run('open', options);
+    assert.equal(result.status, 'NOT_APPLIED');
+    assert.equal(result.error.code, 'SCENARIO_EXPORT_PREVIEW_FORBIDDEN');
+  }
+  assert.deepEqual(f.actions, []);
+});
+
+test('opens the splitter on a fresh session and uses F3 for an explicitly selected port', async () => {
+  const f = interactiveFixture();
+  const panel = await success(f, 'open', {trigger: 'splitter'});
+  assert.equal(panel.state, 'no_selection');
+  assert.equal(panel.placement, 'docked_bottom');
+  const port = await success(f, 'open', {trigger: 'f3', node_id: 'node-a', port_kind: 'table', port_index: 1});
+  assert.equal(port.active_port_guid, 'node-a-1');
+  const collapsed = await success(f, 'set_placement', {placement: 'collapse_splitter'});
+  assert.equal(collapsed.panel_collapsed, true);
+  assert.equal(collapsed.state, 'closed');
+});
