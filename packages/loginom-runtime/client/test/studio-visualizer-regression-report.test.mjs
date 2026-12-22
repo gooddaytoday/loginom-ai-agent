@@ -363,10 +363,17 @@ for (const [retainedNode,returnEvents] of [
   assert.deepEqual(studio.events,['ViewsForm','Regression report',...returnEvents]);
 });
 
-test('VIEW-09 reads a report when Studio labels the absent intercept Исключена',async()=>{
-  const studio=fixture({intercept:null,constantState:'Исключена'});
+for (const intercept of [null,'']) test('VIEW-09 reads an excluded intercept '+(intercept===null?'without a row':'with an empty cell'),async()=>{
+  const studio=fixture({intercept,constantState:'Исключена'});
   const result=await studio.run();
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
   assert.equal(result.output.intercept,null);
   assert.deepEqual(result.output.coefficients,[{predictor:'n',value:'1,500000'}]);
+});
+
+test('VIEW-09 requires a numeric intercept unless Studio marks it excluded or disabled',async()=>{
+  for (const [intercept,constantState] of [['bad','Исключена'],['','Включена']]) {
+    const result=await fixture({intercept,constantState}).run();
+    assert.equal(result.error?.code,'REGRESSION_REPORT_UNAVAILABLE',JSON.stringify(result));
+  }
 });

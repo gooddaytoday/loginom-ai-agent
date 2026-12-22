@@ -244,6 +244,14 @@ if (import.meta.main) {
   });
 
   for (const [kind, statistic, codes] of [['linear', 'TStat', 7], ['logistic', 'WaldStat', 5]]) {
+    test(kind + ' waits for an active report to finish loading', async () => {
+      const fixture = modelFixture({kind});
+      let polls = 0;
+      Object.defineProperty(fixture.desc.BaseView, 'FStatus', {get: () => ++polls <= 2 ? 2 : 4});
+      const outcome = await fixture.run({allow_untrained: true});
+      assert.equal(succeeded(outcome).trained, true);
+    });
+
     test(kind + ' creates the right card and reads a long coefficient window', async () => {
       const fixture = modelFixture({kind, existing: false});
       const missing = await fixture.run();
@@ -289,6 +297,53 @@ if (import.meta.main) {
       assert.deepEqual(result.report.sort_state, {column: 'colRepCoefficient', direction: 'desc'});
     });
   }
+
+  test('reports a missing explicit card GUID without creating a card', async () => {
+    const fixture = modelFixture();
+    for (const view_guid of [neighborGuid, '44444444-4444-4444-4444-444444444444']) {
+      const result = await fixture.run({view_guid});
+      assert.equal(result.status, 'NOT_APPLIED');
+      assert.equal(result.error.code, 'VISUALIZER_CARD_NOT_FOUND');
+    }
+    assert.equal(fixture.views.FViewDescList[neighborGuid], fixture.neighbor);
+  });
+
+  test('reads the local coefficient filter after hiding zero values', async () => {
+    const fixture = modelFixture();
+    const {trpReport, btnShowZeroValues} = fixture.desc.BaseView.Items;
+    btnShowZeroValues.pressed = true;
+    const getStore = trpReport.getStore;
+    trpReport.getStore = () => {
+      const store = getStore();
+      if (btnShowZeroValues.pressed) return store;
+      const collection = store.getData();
+      collection.items = collection.items.filter(row => row.data.Coefficient !== 0);
+      return {...store, isFiltered: () => true, getCount: () => collection.items.length, getData: () => collection};
+    };
+    const {report} = succeeded(await fixture.run({action: 'configure', show_zero_values: false, max_rows: 56}));
+    assert.equal(report.show_zero_values, false);
+    assert.equal(report.coefficients.total_rows, 55);
+    assert.ok(report.coefficients.rows.every(row => row.Coefficient !== 0));
+  });
+
+  test('reads and selects a model while the steps panel is hidden and has no selection', async () => {
+    const fixture = modelFixture();
+    const {trpSteps} = fixture.desc.BaseView.Items;
+    trpSteps.el.dom.style.display = 'none';
+    trpSteps.getSelectionModel = () => ({getSelection: () => []});
+    const outcome = await fixture.run({action: 'configure', show_model_steps: false, model_index: 1});
+    const {report} = succeeded(outcome);
+    assert.equal(report.show_model_steps, false);
+    assert.equal(report.model_index, 1);
+    assert.equal(report.model_info[0].Value, 101);
+  });
+
+  test('selects a regression model by Index when the combo has no valueField', async () => {
+    const fixture = modelFixture();
+    delete fixture.desc.BaseView.Items.cbxSelectedModel.valueField;
+    const {report} = succeeded(await fixture.run({action: 'configure', model_index: 1}));
+    assert.equal(report.model_index, 1);
+  });
 
   test('refuses mismatched, read-only and inactive models with explicit shell opt-in', async () => {
     const ui = modelFixture({trained: false});

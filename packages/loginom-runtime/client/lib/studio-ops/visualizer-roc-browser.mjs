@@ -1,9 +1,11 @@
 export function rocSurface(ui) {
   const {
-    rt, args, q, provider, trained, reportRoot, dom, usable, item, suffix, button, val, data, safe,
+    rt, args, q, base, provider, trained, reportRoot, dom, usable, item, suffix, button, val, data, safe,
     storeRows, columns, colId, cell, combo, click, unavailable, done,
   } = ui;
-  const control = id => item(id) ?? rt.native(suffix(reportRoot, id));
+  const control = id => item(id) ?? rt.native(suffix(reportRoot, id)) ?? base.FView?.down?.('#' + id)
+    ?? rt.native(rt.one([...reportRoot.querySelectorAll('[data-tid]')].filter(el =>
+      (el.getAttribute('data-tid') ?? '').endsWith(';' + id)), id));
   const chartGroup = control('rgpROCChartType');
   const radios = chartGroup?.getBoxes?.() ?? chartGroup?.items?.items ?? [];
   const selectedChart = () => radios.find(radio => val(radio) === true)?.inputValue ?? null;
@@ -15,7 +17,7 @@ export function rocSurface(ui) {
   const units = {confusion_units: ['btnConfusionMatrixSwitch', 'count'], recognition_units: ['btnRecognitionTableSwitch', 'fraction']};
   const shown = cmp => cmp ? !Boolean(cmp.getCollapsed?.() ?? cmp.collapsed) : null;
   const plotRoot = dom(control('cmpPlotArea'));
-  const plot = plotRoot && rt.one(rt.all('.js-plotly-plot', plotRoot), 'ROC plot');
+  const plot = rt.visible(plotRoot) ? rt.one(rt.all('.js-plotly-plot', plotRoot), 'ROC plot') : null;
   const curves = Array.isArray(plot?.data) ? plot.data : [];
   const paramsGrid = control('grdParams');
   const paramsRows = () => storeRows(paramsGrid?.getStore?.());
@@ -94,7 +96,9 @@ export function rocSurface(ui) {
   const confusion = control('trpConfusionMatrix');
   const recognition = control('grdRecognition');
   const grids = [paramsRows(), storeRows(confusion?.getStore?.()), storeRows(recognition?.getStore?.())];
-  if (trained && (!plot || chartCode === null || grids.some(rows => !rows) || !grids[0].length)) return null;
+  const noDatasets = val(control('chkDataSetTrain')) === false && val(control('chkDataSetTest')) === false;
+  if (trained && (chartCode === null || grids.some(rows => !rows) || (!noDatasets && (!plot || !grids[0].length))))
+    return null;
   const [params, matrix, recognized] = grids.map(rows => rows ?? []);
   const short = value => typeof value === 'string' ? value.slice(0, 256) : safe(value);
   const fields = (row, keys) => Object.fromEntries(keys.map(key => [key, short(data(row, key))]));
@@ -133,6 +137,7 @@ export function rocSurface(ui) {
         display_text: el ? short(rt.text(el)) : null};
     }),
     recognition_total: recognized.length,
+    plot_message: rt.visible(dom(control('cmpPlotMessage'))) ? title('cmpPlotMessage') : null,
     plot: plot ? {
       series_total: curves.length,
       series: curves.slice(0, 24).map((curve, index) => {

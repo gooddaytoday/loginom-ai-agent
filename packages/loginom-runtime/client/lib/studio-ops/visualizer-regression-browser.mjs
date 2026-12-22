@@ -7,9 +7,12 @@ export function regressionSurface(ui) {
   const model = item('cbxSelectedModel');
   const steps = item('trpSteps');
   const report = item('trpReport');
-  const stepSelection = () => steps?.getSelectionModel?.().getSelection?.() ?? [];
   const stepIndex = record => data(record, 'Index');
-  const stepAgrees = index => stepSelection().length === 1 && stepIndex(stepSelection()[0]) === index;
+  const stepAgrees = (index, rows) => {
+    if (!rt.visible(dom(steps)) || rows?.length === 0) return true;
+    const selection = steps.getSelectionModel?.().getSelection?.();
+    return rows && selection?.length === 1 && stepIndex(selection[0]) === index;
+  };
   const selectedModel = () => {
     const selection = model?.getSelection?.();
     return stepIndex(selection) ?? val(model);
@@ -31,11 +34,14 @@ export function regressionSurface(ui) {
       return provider.criteria[code] ? combo(criterion, code) : {refusal: 'VISUALIZER_CRITERION_UNAVAILABLE'};
     }
     if (field === 'model_index') {
-      if (selectedModel() === value) return stepAgrees(value) ? done : null;
+      if (selectedModel() === value) {
+        return stepAgrees(value, storeRows(steps?.getStore?.())) ? done : null;
+      }
       const records = storeRows(model?.getStore?.());
       if (!records) return null;
       const row = records.find(record => stepIndex(record) === value);
-      return row ? combo(model, data(row, model.valueField ?? 'Index')) : unavailable;
+      const valueField = model.valueField ?? 'Index';
+      return row ? combo(model, data(row, valueField), valueField) : unavailable;
     }
     if (field === 'layout') return button(item(value === 'tree' ? 'btnTreeView' : 'btnTableView'), true);
     if (field === 'sort') {
@@ -57,13 +63,14 @@ export function regressionSurface(ui) {
   const modelInfo = item('grdModelInfo');
   const eventInfo = item('grdEventInfo');
   const grids = [steps, modelInfo, report, ...(provider.kind === 'logistic' ? [eventInfo] : [])];
-  const rows = grids.map(grid => storeRows(grid?.getStore?.()));
+  const hideZeros = item('btnShowZeroValues')?.pressed === false;
+  const rows = grids.map(grid => storeRows(grid?.getStore?.(), grid === report && hideZeros));
   if (trained && rows.some(list => !list)) return null;
   const [stepRows = [], metrics = [], coefficients = [], events = []] = rows.map(list => list ?? []);
   const selected = selectedModel();
   const code = val(criterion);
   if (trained && (selected === null || !provider.criteria[code] || !metrics.length
-    || (stepRows.length && !stepAgrees(selected)))) return null;
+    || !stepAgrees(selected, stepRows))) return null;
   const fields = columns(report);
   const stat = fields.find(col => colId(col) === 'colRepWaldStat');
   const statistic = provider.kind === 'linear' ? 'TStat' : 'WaldStat';

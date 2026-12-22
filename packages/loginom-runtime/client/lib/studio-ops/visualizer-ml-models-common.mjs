@@ -214,12 +214,13 @@ async function modelSurface(rt, args, details) {
     const node = one(diagram.FNodes.FCollection.filter(row => row.FGuid === q.node_id), 'model node');
     const provider = task.providers[node?.FIconCls];
     if (!provider) return refuse('VISUALIZER_NODE_TYPE');
-    if (node.FRunning || ((!q.allow_untrained || q.action === 'configure') && await node.data.Status !== 4))
+    const nodeActive = (await node.data.Status) === 4;
+    if (node.FRunning || ((!q.allow_untrained || q.action === 'configure') && !nodeActive))
       return refuse('VISUALIZER_INACTIVE');
     const drawing = graph.view.getState(node.FCell)?.shape?.node;
     const tid = tag(drawing);
     if (!tid.startsWith(prefix + ';Graph;') || !canvas.contains(drawing)) return null;
-    prepare.modelVisualizerBinding = {id: task.operationId, model, node, canvas, tid, provider};
+    prepare.modelVisualizerBinding = {id: task.operationId, model, node, nodeActive, canvas, tid, provider};
     return {bound: true};
   }
   if (binding?.id !== task.operationId) return null;
@@ -286,7 +287,8 @@ async function modelSurface(rt, args, details) {
     const cards = inventory.filter(([id, desc]) => cardMatches(desc) && (!q.view_guid || q.view_guid === id));
     if (cards.length > 1) return refuse('VISUALIZER_CARD_AMBIGUOUS');
     const view = cards[0]?.[0] ?? null;
-    if (view ? !validGuid(view) : q.view_guid || !q.create_if_missing) return refuse('VISUALIZER_CARD_REQUIRED');
+    if (!view && q.view_guid) return refuse('VISUALIZER_CARD_NOT_FOUND');
+    if (view ? !validGuid(view) : !q.create_if_missing) return refuse('VISUALIZER_CARD_REQUIRED');
     return {port, view};
   }
   if (ports.length !== 1 || ports[0][0] !== port || ports[0][1].Panel !== binding.panel || node.FRunning) return null;
@@ -323,8 +325,9 @@ async function modelSurface(rt, args, details) {
   const base = desc.BaseView, reportRoot = dom(base?.FView);
   if (viewId !== view || base?.constructor?.name !== provider.base || !visible(reportRoot)
     || !root.contains(reportRoot)) return null;
-  const trained = base.FStatus === 4;
-  if (!trained && base.FStatus !== 2) return null;
+  const status = base.FStatus;
+  const trained = status === 4;
+  if (!trained && (binding.nodeActive || status !== 2)) return null;
   if (!trained && (!q.allow_untrained || q.action === 'configure')) return refuse('VISUALIZER_INACTIVE');
   if (step === 'ready') {
     Object.assign(binding, {base, trained});
@@ -336,15 +339,22 @@ async function modelSurface(rt, args, details) {
   const data = (record, key) => record?.get?.(key) ?? record?.data?.[key];
   const safe = value => typeof value === 'string' || typeof value === 'boolean' || Number.isFinite(value)
     ? value : value === Infinity ? '∞' : value === -Infinity ? '−∞' : null;
-  const storeRows = store => {
+  const storeRows = (store, allowLocalFilter = false) => {
+    if (!store || store.isLoading?.() || store.updating > 0) return null;
     const checked = rt.readCompleteStoreRows(store, {maxItems: Number.MAX_SAFE_INTEGER});
     if (checked.complete) return checked.items;
-    // Local grids are populated with loadData or tree updates without a proxy-load receipt.
-    if (checked.reason !== 'store_not_loaded' || store.isFiltered?.() || store.updating > 0) return null;
+    if (checked.reason === 'store_loading_or_remote') return null;
     const collection = store.getData?.(), items = collection?.items;
-    return Array.isArray(items) && items.length === store.getCount?.()
-      && (store.getTotalCount?.() ?? items.length) <= items.length
-      && (collection.getSource?.()?.items?.length ?? items.length) === items.length ? items : null;
+    const count = store.getCount?.(), sourceCount = collection?.getSource?.()?.items?.length;
+    const filtered = store.isFiltered?.() || sourceCount > count;
+    if (allowLocalFilter && filtered) {
+      const rows = store.getRange?.() ?? items;
+      return Array.isArray(rows) && rows.length === count ? rows : null;
+    }
+    // Local grids are populated with loadData or tree updates without a proxy-load receipt.
+    if (checked.reason !== 'store_not_loaded' || filtered) return null;
+    return Array.isArray(items) && items.length === count
+      && (store.getTotalCount?.() ?? count) <= count && (sourceCount ?? count) === count ? items : null;
   };
   const columns = cmp => (cmp?.getVisibleColumns?.() ?? cmp?.headerCt?.getGridColumns?.() ?? [])
     .filter(col => !(col.isHidden?.() ?? col.hidden));
@@ -361,10 +371,10 @@ async function modelSurface(rt, args, details) {
     return point ? {point} : unavailable;
   };
   const button = (cmp, value) => cmp?.pressed === value ? done : usable(cmp) ? click(dom(cmp)) : unavailable;
-  const combo = (cmp, value) => {
+  const combo = (cmp, value, valueField = cmp?.valueField ?? 'Value') => {
     if (val(cmp) === value) return done;
     if (!usable(cmp) || !visible(dom(cmp)) || !reportRoot.contains(dom(cmp)) || !cmp.setValue) return unavailable;
-    const row = storeRows(cmp.getStore?.())?.find(record => data(record, cmp.valueField ?? 'Value') === value);
+    const row = storeRows(cmp.getStore?.())?.find(record => data(record, valueField) === value);
     if (!row) return unavailable;
     if (!args.apply) return {native: true};
     cmp.setValue(value);

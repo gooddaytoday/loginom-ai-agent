@@ -12,9 +12,9 @@ test('Dock exposes binary classification with all nine charts and eight cutoff r
   assert.equal(op.tool.inputSchema.properties.chart_type.oneOf[1].enum.length, 9);
 });
 
-function rocFixture({trained = true, testSet = true, acceptsCutoff = true} = {}) {
+function rocFixture({trained = true, testSet = true, acceptsCutoff = true, hideEmptyPlot = false} = {}) {
   const cutoffCodes = [0,1,2,3,5,6,7,8];
-  const ui = modelFixture({kind: 'roc', trained, setup({ui, report, control, grid, combo, toggle, onClick}) {
+  const ui = modelFixture({kind: 'roc', trained, setup({ui, base, report, control, grid, combo, toggle, onClick}) {
     const {addElement, page} = ui;
     const tid = report.getAttribute('data-tid');
     let chartType = '0', manual = 0.5;
@@ -26,16 +26,21 @@ function rocFixture({trained = true, testSet = true, acceptsCutoff = true} = {})
       return {inputValue: String(code), getValue: () => chartType === String(code), el: {dom: el}};
     });
     chart.getBoxes = () => radios;
-    const checkbox = (id, value, disabled = false) => {
+    const checkbox = (id, value, disabled = false, change = () => {}) => {
       const cmp = control(id, {getValue: () => value, disabled});
       const display = addElement(cmp.el.dom, 'span', {tid: tid + ';' + id + ';DisplayEl'});
       const input = addElement(cmp.el.dom, 'input', {tid: tid + ';' + id + ';InputEl'});
       onClick(input, () => assert.fail('DisplayEl owns the checkbox click'));
-      onClick(display, () => { value = !value; });
+      onClick(display, () => { value = !value; change(); });
       return cmp;
     };
-    checkbox('chkDataSetTrain', true);
-    checkbox('chkDataSetTest', testSet, !testSet);
+    const hidePlot = () => hideEmptyPlot && !trainBox.getValue() && !testBox.getValue();
+    const refreshPlot = () => {
+      plotRoot.el.dom.style.display = hidePlot() ? 'none' : '';
+      plotMessage.el.dom.style.display = hidePlot() ? '' : 'none';
+    };
+    const trainBox = checkbox('chkDataSetTrain', true, false, refreshPlot);
+    const testBox = checkbox('chkDataSetTest', testSet, !testSet, refreshPlot);
     checkbox('chkProbCorrection', false);
     const cumulative = checkbox('chkCumulative', false);
     const ranges = combo('cbxNBins', [0,1,2].map(Value => ({Value})), 'Value', 0);
@@ -59,12 +64,17 @@ function rocFixture({trained = true, testSet = true, acceptsCutoff = true} = {})
     for (const [id, splitter] of [['pnlSettings', 'bordersplitter'], ['pnlRatings', 'bordersplitter-1']]) {
       const panel = control(id, {collapsed: false});
       const split = addElement(report, 'div', {tid: tid + ';pnl;' + splitter});
-      onClick(addElement(split, 'button', {className: 'x-collapse-el'}), () => { panel.collapsed = !panel.collapsed; });
+      onClick(addElement(split, 'button', {className: 'x-collapse-el'}), () => {
+        panel.collapsed = !panel.collapsed;
+        for (const el of [panel.el.dom, ...panel.el.dom.children]) {
+          el.style.display = panel.collapsed ? 'none' : '';
+        }
+      });
     }
     const confusion = toggle('btnConfusionMatrixSwitch', false);
     const recognition = toggle('btnRecognitionTableSwitch', false);
     const threshold = () => cutoff.getValue() === 1 ? manual : (cutoff.getValue() + 1) / 10;
-    grid('grdParams', () => trained ? [
+    grid('grdParams', () => trained && !hidePlot() ? [
       {Name: 'Значение', ValueTrain: threshold(), ValueTest: testSet ? threshold() : null, Category: 0},
     ] : []);
     grid('trpConfusionMatrix', () => trained ? [
@@ -73,10 +83,19 @@ function rocFixture({trained = true, testSet = true, acceptsCutoff = true} = {})
     const rec = grid('grdRecognition', trained ? [
       {DataSetCaption: 'Обучение', Recognized: 28, All: 50, RecognizedProportion: 0.56},
     ] : [], {colRecognized: 'Recognized'});
+    for (const id of ['trpConfusionMatrix', 'grdRecognition', 'btnConfusionMatrixSwitch', 'btnRecognitionTableSwitch']) {
+      const cmp = base.Items[id];
+      base.Items.pnlRatings.el.dom.appendChild(cmp.el.dom);
+      cmp.el.dom.id = id;
+      ui.components.set(id, cmp);
+      delete base.Items[id];
+    }
     rec.getView = () => ({getCell: () => ({textContent: recognition.pressed ? '28/50' : '56%'})});
     control('txtChartTitle', {getText: () => 'Диаграмма ' + chartType});
     control('txtSubtitleEvent', {getText: () => 'Событие'});
     const plotRoot = control('cmpPlotArea');
+    const plotMessage = control('cmpPlotMessage', {getText: () => 'Выберите выборку'});
+    refreshPlot();
     const plot = addElement(plotRoot.el.dom, 'div', {className: 'js-plotly-plot'});
     const train = {name: 'Обучение', x: [0,0.5,1], y: [0,0.75,1]};
     plot.data = trained ? [train, ...(testSet ? [{name: 'Тест', x: [0,1], y: [0,1]}] : [])] : [];
@@ -113,12 +132,23 @@ test('reads and selects each typed chart, retaining Plotly summaries when both d
   assert.equal(report.test, false);
   assert.equal(report.probability_correction, true);
   assert.equal(report.plot.series_total, 2);
+  assert.equal(report.plot_message, null);
   assert.deepEqual(report.plot.series[0].last, [1,1]);
   assert.equal(report.plot.xaxis.title, 'FPR');
   assert.equal(report.plot.yaxis.scaleanchor, 'x');
   assert.equal(report.plot.annotations[0].text, 'AUC');
   assert.equal(report.plot.context.scrollZoom, false);
   assert.equal(ui.clicks.filter(tid => tid.endsWith(';DisplayEl')).length, 3);
+});
+
+test('reads the plot message and empty parameters when both datasets are off', async () => {
+  const ui = rocFixture({hideEmptyPlot: true});
+  const report = await roc(ui, {action: 'configure', train: false, test: false});
+  assert.equal(report.train, false);
+  assert.equal(report.test, false);
+  assert.equal(report.plot, null);
+  assert.equal(report.plot_message, 'Выберите выборку');
+  assert.deepEqual(report.params, []);
 });
 
 test('sets each cutoff rule and confirms a manual cutoff in the slider and score grid', async () => {
@@ -171,6 +201,8 @@ test('configures ranges, count/fraction units, panels and legend visibility', as
   const percent = await roc(ui, {action: 'configure', show_settings: true, show_ratings: true, cumulative: false,
     confusion_units: 'percent', recognition_units: 'percent', legend: {series_index: 0, visible: true}});
   assert.equal(percent.confusion_matrix[0].Event, 26);
+  assert.equal(percent.show_settings, true);
+  assert.equal(percent.show_ratings, true);
   assert.equal(percent.recognition[0].display_text, '56%');
   assert.equal(percent.plot.series[0].visible, true);
 });
