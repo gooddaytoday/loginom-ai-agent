@@ -64,16 +64,13 @@ export function tableFormSurface(rt, ui, context, {step, arg, task}) {
   };
   if (step === 'cell_point' || step === 'field_menu_point') {
     const hit = point(resolve(arg).el, 'PREVIEW_CELL_UNAVAILABLE');
-    if (step === 'field_menu_point') ui.ownMenuFrom([formEl]);
+    if (step === 'field_menu_point') ui.ownMenuFrom([formEl], 'form_field');
     return hit;
   }
   if (step === 'move_item') {
-    const {menus} = ui.overlays;
-    const menu = rt.one(menus.filter(el => el.getAttribute('data-tid')?.endsWith(';grdDataForm;mn')));
+    const menu = ui.overlays.menus.includes(anchor.menuRoot) ? anchor.menuRoot : null;
     const up = arg === 'up';
-    const named = menu && local(menu, up ? 'mniMoveUp' : 'mniMoveDown');
-    const legacy = up ? 'mn.i' : 'mn.i-1';
-    const item = named ?? rt.one(menus.map(el => local(el, legacy)).filter(Boolean));
+    const item = menu && (local(menu, up ? 'mniMoveUp' : 'mniMoveDown') ?? local(menu, up ? 'mn.i' : 'mn.i-1'));
     return point(item, 'PREVIEW_FIELD_UNAVAILABLE');
   }
   const rowInputText = rowInput?.value ?? '';
@@ -93,6 +90,7 @@ export function tableFormSurface(rt, ui, context, {step, arg, task}) {
     ? pending.committedRow
     : actual >= 1 && actual <= base.total_rows && Number.isInteger(actual) ? actual : null;
   const currentMatch = row => row.elements.some(el => el.classList.contains('bg-gridmenu-curmatch')
+    || el.closest('.x-grid-item')?.classList.contains('bg-gridmenu-curmatch')
     || rt.all('.bg-gridmenu-curmatch', el).length > 0);
   const active = rows.find(currentMatch)?.record.data.Name ?? null;
   const isMatch = row => row?.elements.some(el => rt.all('span.bg-gridmenu-searched', el).length > 0)
@@ -292,7 +290,7 @@ export async function copyPreviewSelection(driver, q, state, target = null) {
   if (!q.copy && !target) return extra;
   const before = await readClipboard();
   if (q.focus_toolbar) await get('toolbar_focus');
-  await verifySelection();
+  await get('selection_values', {cells, phase: 'verifyBeforeCopy'});
   await page.keyboard.press('ControlOrMeta+c');
   await page.waitForTimeout(250);
   const status = await get('clipboard_status');

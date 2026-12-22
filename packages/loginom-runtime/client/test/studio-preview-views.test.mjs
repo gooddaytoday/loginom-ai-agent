@@ -172,6 +172,56 @@ test('copies a grid cell longer than 5000 characters', async () => {
   }, text, readClipboard, false);
 });
 
+test('accepts a grid copy after Ctrl+C remounts the same selected cell', async t => {
+  for (const fault of [null, 'record', 'data-tid', 'text', 'selection', 'before copy']) {
+    await t.test(fault ?? 'same selection', async () => {
+      const ui = probeFixture();
+      const line = ui.cell.parentElement;
+      const text = ui.cell.textContent;
+      const replaceCell = () => {
+        const view = line.parentElement;
+        const record = fault === 'record' ? {data: {...ui.record.data}} : ui.record;
+        const replacements = ui.makeStore([record]);
+        ui.components.get(view.id).getRecord = () => record;
+        ui.components.get(ui.grid.id).getStore = () => replacements;
+        const newLine = ui.addElement(view, 'tr', {className: 'x-grid-row'});
+        const newCell = ui.addElement(newLine, 'td', {
+          tid: fault === 'data-tid' ? 'differentHeaderCt;Probe_0' : ui.cell.getAttribute('data-tid'),
+          className: fault === 'selection' ? 'x-grid-cell' : 'x-grid-cell x-grid-cell-selected',
+          text: fault === 'text' ? 'changed' : text,
+        });
+        newCell.rect = {...ui.cell.rect};
+        line.remove();
+      };
+      let copied = false;
+      const readClipboard = mockClipboard(ui, () => {
+        copied = true;
+        replaceCell();
+        return text;
+      });
+      if (fault === 'before copy') {
+        const grant = ui.page.context;
+        ui.page.context = () => ({async grantPermissions(...args) {
+          await grant().grantPermissions(...args);
+          replaceCell();
+        }});
+      }
+      const args = {action: 'select_and_copy', surface: 'grid', columns: ['Probe'], copy: true};
+      const result = await invoke(ui, 'dock_preview_table', args);
+      assert.equal(ui.cell.isConnected, false);
+      assert.equal(copied, fault !== 'before copy');
+      if (fault) {
+        assert.equal(result.error?.code, 'PREVIEW_CELL_UNAVAILABLE');
+        return;
+      }
+      assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+      assert.equal(result.output.copied_text, text);
+      assert.equal(readClipboard(), text);
+      assert.deepEqual(await invoke(ui, 'dock_preview_table', args, true), result);
+    });
+  }
+});
+
 const probe = (ui, kind) => invoke(ui, 'dock_preview_table', {action: 'select_and_copy', surface: 'grid',
   columns: ['Probe'], probe_readonly_edit: kind});
 
@@ -341,11 +391,12 @@ function formFixture(fieldCount, totalRows) {
   const header = ui.addElement(form, 'div', {tid: 'grdDataForm;colFormValue', ext: {}});
   ui.components.get(form.id).getColumnManager = () => ({getColumns: () => [ui.components.get(header.id)]});
   const view = ui.addElement(form, 'div', {tid: 'grdDataForm;tbl', ext: {
-    getRecord: line => records[view.children.indexOf(line)],
+    getRecord: line => records[view.children.indexOf(line.parentElement)],
   }});
   const cells = records.map((record, i) => {
-    const line = ui.addElement(view, 'div', {className: 'x-grid-row'});
-    const cell = ui.addElement(line, 'div', {
+    const item = ui.addElement(view, 'table', {className: 'x-grid-item'});
+    const line = ui.addElement(item, 'tr', {className: 'x-grid-row'});
+    const cell = ui.addElement(line, 'td', {
       tid: 'grdDataForm;colFormValue_' + i, className: 'x-grid-cell', text: record.data.Value,
     });
     cell.rect = line.rect = {x: 400, y: 80 + i * 12, width: 120, height: 12};
@@ -356,42 +407,88 @@ function formFixture(fieldCount, totalRows) {
 }
 
 test('moves a form field through the record context menu in both directions', async t => {
-  for (const [direction, suffix, start] of [
-    ['up', 'mniMoveUp', 1], ['down', 'mniMoveDown', 0], ['down', 'mn;mn.i-1', 0],
+  for (const [direction, suffix, start, menuTid, fault] of [
+    ['up', 'mniMoveUp', 1, 'DataSetForm;grdDataForm;mn'],
+    ['down', 'mniMoveDown', 0, 'DataSetForm;grdDataForm;mn'],
+    ['down', 'mn.i-1', 0, 'DataSetForm;grdDataForm;mn'],
+    ['up', 'mn.i', 1, 'mn'],
+    ['down', 'mn.i-1', 0, 'mn'],
+    ['down', 'mn.i-1', 0, 'mn', 'missing signature'],
+    ['down', 'mn.i-1', 0, 'mn', 'second menu'],
   ]) {
-    await t.test(suffix, async () => {
+    await t.test(fault ?? menuTid + ';' + suffix, async () => {
       const ui = formFixture(2, 1);
       const label = ui.addElement(ui.form, 'div', {tid: 'grdDataForm;colFormDisplayName', ext: {}});
       const manager = ui.components.get(ui.form.id).getColumnManager();
       const columns = manager.getColumns();
       columns.unshift(ui.components.get(label.id));
       ui.components.get(ui.form.id).getColumnManager = () => ({getColumns: () => columns});
-      const menu = ui.addElement(ui.document.body, 'div', {tid: 'DataSetForm;grdDataForm;mn', className: 'x-menu'});
-      const item = ui.addElement(menu, 'div', {tid: 'DataSetForm;' + suffix});
+      const menu = ui.addElement(ui.document.body, 'div', {tid: menuTid, className: 'x-menu'});
+      const item = ui.addElement(menu, 'div', {tid: menuTid + ';' + suffix});
       item.rect.x = 600;
-      menu.style.display = item.style.display = 'none';
+      const elements = [menu, item];
+      if (menuTid === 'mn' && fault !== 'missing signature') {
+        for (const name of ['btnTable', 'btnForm', direction === 'up' ? 'mn.i-1' : 'mn.i']) {
+          elements.push(ui.addElement(menu, 'div', {tid: 'mn;' + name}));
+        }
+      }
+      if (fault === 'second menu') {
+        elements.push(ui.addElement(ui.document.body, 'div', {tid: 'Graph;mn', className: 'x-menu'}));
+      }
+      const showMenu = visible => elements.forEach(el => { el.style.display = visible ? '' : 'none'; });
+      showMenu(false);
+      const gestures = [];
       ui.page.mouse = {async click(x, y, options) {
         const hit = ui.document.elementFromPoint(x, y);
         if (options?.button === 'right') {
           assert.equal(hit, ui.cells[start]);
-          menu.style.display = item.style.display = '';
+          gestures.push('open');
+          showMenu(true);
           return;
         }
+        gestures.push('move');
         assert.equal(hit, item);
         ui.records.reverse();
-        menu.style.display = item.style.display = 'none';
+        showMenu(false);
       }};
       ui.page.keyboard = {async press(key) {
         assert.equal(key, 'Escape');
-        menu.style.display = item.style.display = 'none';
+        gestures.push(key);
+        showMenu(false);
       }};
       const result = await invoke(ui, 'dock_preview_table', {
         action: 'form_configure', move_field: {name: 'Column' + start, direction},
       });
+      if (fault) {
+        assert.equal(result.error?.code, 'PREVIEW_MENU_OPEN');
+        assert.deepEqual(gestures, ['open']);
+        return;
+      }
       assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
       assert.deepEqual(result.output.fields.map(field => field.name), ['Column1', 'Column0']);
     });
   }
+});
+
+test('rejects the unqualified DataSetForm menu for a column action', async () => {
+  const ui = tableFixture();
+  const header = ui.headers[0].el.dom;
+  const trigger = ui.addElement(header, 'div', {className: 'x-column-header-trigger'});
+  ui.headers[1].el.dom.rect.x = 170;
+  trigger.rect = {x: 120, y: 20, width: 15, height: 28};
+  const gestures = [];
+  ui.page.mouse = {async move() {}, async click(x, y) {
+    assert.equal(ui.document.elementFromPoint(x, y), trigger);
+    gestures.push('open');
+    const menu = ui.addElement(ui.document.body, 'div', {tid: 'mn', className: 'x-menu'});
+    for (const name of ['btnTable', 'btnForm', 'mn.i', 'mn.i-1']) {
+      ui.addElement(menu, 'div', {tid: 'mn;' + name});
+    }
+  }};
+  ui.page.keyboard = {async press(key) { gestures.push(key); }};
+  const result = await invoke(ui, 'dock_preview_table', {action: 'configure_columns', unlock_columns: ['Probe']});
+  assert.equal(result.error?.code, 'PREVIEW_MENU_OPEN');
+  assert.deepEqual(gestures, ['open']);
 });
 
 test('reads all record keys for the count and refuses disabled navigation', async () => {
@@ -822,13 +919,26 @@ test('reacquires a tree path and copies rendered text without altering its chara
   let clicked;
   ui.page.mouse = {async click(x, y) {
     clicked = ui.document.elementFromPoint(x, y);
-    if (clicked === expander) ui.lines[0].classList.add('x-grid-tree-node-expanded');
+    if (clicked === expander) {
+      const {classList} = ui.lines[0];
+      if (classList.contains('x-grid-tree-node-expanded')) classList.remove('x-grid-tree-node-expanded');
+      else classList.add('x-grid-tree-node-expanded');
+    }
     else clicked.classList.add('x-grid-cell-selected');
   }};
   const readClipboard = mockClipboard(ui, () => clicked.textContent);
   const expanded = await invoke(ui, 'dock_preview_structured', {action: 'toggle_tree_node', path_id: 'Root', expanded: true});
   assert.equal(expanded.status, 'SUCCEEDED', JSON.stringify(expanded));
   assert.equal(expanded.output.visible_nodes[0].expanded, true);
+  const toggle = {action: 'toggle_tree_node', path_id: 'Root', expanded: false};
+  await assert.rejects(invoke(ui, 'dock_preview_structured', {...toggle, kind: 'variables'}),
+    /PREVIEW_INVALID_ARGUMENTS/);
+  const collapsed = await invoke(ui, 'dock_preview_structured', {...toggle, kind: 'tree'});
+  assert.equal(collapsed.status, 'SUCCEEDED', JSON.stringify(collapsed));
+  assert.equal(collapsed.output.visible_nodes[0].expanded, false);
+  const reopened = await invoke(ui, 'dock_preview_structured', {...toggle, kind: 'tree', expanded: true});
+  assert.equal(reopened.status, 'SUCCEEDED', JSON.stringify(reopened));
+  assert.equal(reopened.output.visible_nodes[0].expanded, true);
   const copied = await invoke(ui, 'dock_preview_structured', {action: 'copy_cell', path_id: 'Root>0'});
   assert.equal(copied.status, 'SUCCEEDED', JSON.stringify(copied));
   assert.equal(copied.output.clipboard_changed, true);
@@ -897,46 +1007,54 @@ test('refuses a nonempty tree when rendered rows cannot be associated with nativ
   assert.equal(result.effect_possible, false);
 });
 
-test('navigates real form search highlights with Ext spinner-disabled classes', async () => {
-  const ui = formFixture(2, 1);
-  const title = ui.addElement(ui.form, 'div', {tid: 'grdDataForm;colFormDisplayName', ext: {}});
-  const form = ui.components.get(ui.form.id);
-  const [value] = form.getColumnManager().getColumns();
-  form.getColumnManager = () => ({getColumns: () => [value, ui.components.get(title.id)]});
-  const field = ui.addElement(ui.dataset, 'div', {tid: 'DataSetForm;fldDisplayNameSearch'});
-  const input = ui.addElement(field, 'input');
-  input.value = 'Метка';
-  const lines = ui.cells.map(cell => cell.parentElement);
-  const arrows = ['up', 'down'].map((dir, i) => {
-    const arrow = ui.addElement(field, 'div', {className: 'x-form-spinner-' + dir + ' x-form-spinner-' + dir + '-disabled'});
-    arrow.rect.x = 630 + 130 * i;
-    return arrow;
-  });
-  let active = -1, matches = 0, clicks = 0;
-  ui.page.mouse = {async click(x, y) {
-    ++clicks;
-    const next = active + (ui.document.elementFromPoint(x, y) === arrows[0] ? -1 : 1);
-    if (next < 0 || next >= matches) return;
-    lines[active]?.classList.remove('bg-gridmenu-curmatch');
-    active = next;
-    lines[active].classList.add('bg-gridmenu-curmatch');
-  }};
-  const navigate = direction => invoke(ui, 'dock_preview_table', {action: 'form_search', navigate: direction});
-  const empty = await navigate('next');
-  assert.equal(empty.error?.code, 'PREVIEW_SEARCH_UNAVAILABLE');
-  assert.equal(clicks, 0);
-  for (const [i, line] of lines.entries()) {
-    matches = i + 1;
-    ui.addElement(line, 'span', {className: 'bg-gridmenu-searched'});
-    const result = await navigate('next');
-    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
-    assert.equal(active, i);
-    const edge = await navigate('next');
-    assert.equal(edge.error?.code, 'PREVIEW_SEARCH_UNAVAILABLE');
-    assert.equal(active, i);
+test('navigates form search matches marked on the grid item', async t => {
+  for (const field of ['display_name', 'name']) {
+    await t.test(field, async () => {
+      const ui = formFixture(2, 1);
+      const header = field === 'name' ? 'colFormName' : 'colFormDisplayName';
+      const title = ui.addElement(ui.form, 'div', {tid: 'grdDataForm;' + header, ext: {}});
+      const form = ui.components.get(ui.form.id);
+      const [value] = form.getColumnManager().getColumns();
+      form.getColumnManager = () => ({getColumns: () => [value, ui.components.get(title.id)]});
+      const search = field === 'name' ? 'fldNameSearch' : 'fldDisplayNameSearch';
+      const searchField = ui.addElement(ui.dataset, 'div', {tid: 'DataSetForm;' + search});
+      const input = ui.addElement(searchField, 'input');
+      input.value = field === 'name' ? 'Column' : 'Метка';
+      const lines = ui.cells.map(cell => cell.parentElement);
+      const items = lines.map(line => line.parentElement);
+      const arrows = ['up', 'down'].map((dir, i) => {
+        const arrow = ui.addElement(searchField, 'div', {className: 'x-form-spinner-' + dir + ' x-form-spinner-' + dir + '-disabled'});
+        arrow.rect.x = 630 + 130 * i;
+        return arrow;
+      });
+      let active = -1, matches = 0, clicks = 0;
+      ui.page.mouse = {async click(x, y) {
+        ++clicks;
+        const next = active + (ui.document.elementFromPoint(x, y) === arrows[0] ? -1 : 1);
+        if (next < 0 || next >= matches) return;
+        items[active]?.classList.remove('bg-gridmenu-curmatch');
+        active = next;
+        items[active].classList.add('bg-gridmenu-curmatch');
+      }};
+      const navigate = direction => invoke(ui, 'dock_preview_table', {action: 'form_search', field, navigate: direction});
+      const empty = await navigate('next');
+      assert.equal(empty.error?.code, 'PREVIEW_SEARCH_UNAVAILABLE');
+      assert.equal(clicks, 0);
+      for (const [i, line] of lines.entries()) {
+        matches = i + 1;
+        ui.addElement(line, 'span', {className: 'bg-gridmenu-searched'});
+        const result = await navigate('next');
+        assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+        assert.equal(active, i);
+        const edge = await navigate('next');
+        assert.equal(edge.error?.code, 'PREVIEW_SEARCH_UNAVAILABLE');
+        assert.equal(active, i);
+        assert.equal(clicks, (i + 1) * 2);
+      }
+      assert.equal((await navigate('prev')).status, 'SUCCEEDED');
+      assert.equal(active, 0);
+    });
   }
-  assert.equal((await navigate('prev')).status, 'SUCCEEDED');
-  assert.equal(active, 0);
 });
 
 test('shows a form Name column without an element and waits for the column submenu trigger', async () => {

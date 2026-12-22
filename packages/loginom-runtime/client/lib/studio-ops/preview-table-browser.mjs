@@ -63,11 +63,17 @@ export function previewSurface(rt, payload, tableForm, structured) {
   const menuStep = ['menu', 'check_item', 'move_item'].includes(step);
   if (menuStep && overlays.menus.length) {
     const menuTid = el => el.getAttribute('data-tid');
+    const formFieldMenu = anchor.menuKind === 'form_field';
+    const isFormMenu = el => formFieldMenu && menuTid(el) === 'mn'
+      && local(el, 'btnTable') && local(el, 'btnForm')
+      && (local(el, 'mniMoveUp') || local(el, 'mn.i'))
+      && (local(el, 'mniMoveDown') || local(el, 'mn.i-1'));
+    if (formFieldMenu) rt.need(overlays.menus.length === 1, 'PREVIEW_MENU_OPEN');
     anchor.menuRoot ??= rt.one(overlays.menus.filter(el => (anchor.menuOwners ?? []).some(owner =>
-      menuTid(el) === owner + ';mn')), 'preview menu');
+      menuTid(el) === owner + ';mn') || isFormMenu(el)), 'preview menu');
     const owned = anchor.menuRoot;
-    rt.need(owned && overlays.menus.every(el => el === owned || owned.contains(el)
-      || menuTid(el) === menuTid(owned) + ';columnItem;mn'), 'PREVIEW_MENU_OPEN');
+    rt.need(owned && overlays.menus.every(el => el === owned || !formFieldMenu && (owned.contains(el)
+      || menuTid(el) === menuTid(owned) + ';columnItem;mn')), 'PREVIEW_MENU_OPEN');
   }
   rt.need(!overlays.menus.length || menuStep, deleteProof ? deleteCode : 'PREVIEW_MENU_OPEN');
   if (step === 'clipboard_status') return {denied: false};
@@ -79,8 +85,9 @@ export function previewSurface(rt, payload, tableForm, structured) {
 
   const menuItem = name => rt.one([...new Set(overlays.menus.flatMap(menu =>
     rt.all('[data-tid]', menu).filter(el => tid(el) === name && onScreen(el))))], name);
-  const ownMenuFrom = elements => {
+  const ownMenuFrom = (elements, kind = null) => {
     anchor.menuOwners = elements.map(el => el?.getAttribute('data-tid')).filter(Boolean);
+    anchor.menuKind = kind;
     anchor.menuRoot = null;
   };
   const point = (el, code = 'PREVIEW_CONTROL_UNAVAILABLE') => {
@@ -109,20 +116,28 @@ export function previewSurface(rt, payload, tableForm, structured) {
     const targets = cells.map(resolve);
     const valid = targets.every(target => target?.record && onScreen(target.el));
     rt.need(valid, 'PREVIEW_CELL_UNAVAILABLE');
+    const snapshot = () => targets.map(target => ({...target, tid: target.el.getAttribute('data-tid')}));
     if (phase === 'pin') {
-      anchor.selectionTargets = targets;
+      anchor.selectionTargets = snapshot();
       return true;
     }
     const original = anchor.selectionTargets;
-    const sameTargets = !original || original.length === targets.length && targets.every((target, i) =>
-      target.el === original[i].el && target.record === original[i].record);
+    // Studio can remount the selected grid cells after Ctrl+C.
+    const allowRemount = phase === 'verify' && q.surface === 'grid';
+    const sameTargets = !original || original.length === targets.length && targets.every((target, i) => {
+      const previous = original[i];
+      if (target.record !== previous.record) return false;
+      if (previous.el.isConnected !== false) return target.el === previous.el;
+      return allowRemount && previous.tid && target.el.getAttribute('data-tid') === previous.tid;
+    });
     rt.need(sameTargets && selected, 'PREVIEW_CELL_UNAVAILABLE');
     const values = targets.map(({el, raw}) => selectionValue(el, raw));
     if (phase === 'capture') {
-      anchor.selectionTargets = targets;
+      anchor.selectionTargets = snapshot();
       anchor.selectionText = JSON.stringify([rowNumber, values]);
     } else {
       rt.need(anchor.selectionText === JSON.stringify([rowNumber, values]), 'PREVIEW_CELL_UNAVAILABLE');
+      if (allowRemount) anchor.selectionTargets = snapshot();
       if (clipboardText !== undefined) anchor.clipboardText = clipboardText;
     }
     return phase === 'capture' ? values : true;

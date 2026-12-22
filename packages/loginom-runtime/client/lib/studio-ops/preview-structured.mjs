@@ -209,7 +209,7 @@ export const previewStructuredOp = previewOperation({
     read: shape({kind}, []),
     sort: shape({kind, column: name, direction: directions}, ['kind', 'direction']),
     configure_columns: shape({kind, ...columnChanges}, []),
-    toggle_tree_node: shape({...address, expanded: bool}, ['expanded']),
+    toggle_tree_node: shape({kind, ...address, expanded: bool}, ['expanded']),
     copy_cell: shape({kind, ...address, row, column: name}, []),
   },
   outputs: [
@@ -228,6 +228,7 @@ export const previewStructuredOp = previewOperation({
   validate(q) {
     const addresses = [q.path_id, q.index_label, q.row].filter(x => x !== undefined).length;
     if ((q.action === 'toggle_tree_node' || q.action === 'copy_cell') && addresses !== 1
+      || q.action === 'toggle_tree_node' && q.kind === 'variables'
       || q.kind === 'tree' && q.row !== undefined || q.kind === 'variables' && (q.path_id || q.index_label))
       throw Error('PREVIEW_INVALID_ARGUMENTS');
   },
