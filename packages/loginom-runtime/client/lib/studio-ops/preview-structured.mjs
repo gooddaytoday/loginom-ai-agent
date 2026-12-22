@@ -17,7 +17,7 @@ export const nullable = schema => ({oneOf: [schema, {const: null}]});
 const list = (items, maxItems = 50) => ({type: 'array', items, maxItems});
 export const names = {...list(name), minItems: 1, uniqueItems: true};
 export const columnChanges = {show_columns: names, hide_columns: names};
-export const copyOutput = {display_text: str, copied_text: nullable(str), clipboard_changed: bool};
+export const copyOutput = {display_text: str, copied_text: nullable(str), clipboard_changed: bool, value_truncated: bool};
 const kind = {enum: ['variables', 'tree']};
 const directions = {enum: ['asc', 'desc', 'clear']};
 const address = {path_id: name, index_label: name};
@@ -139,9 +139,10 @@ async function runPreview(page, task, runtime, poll, evaluate, surface, run, for
       return result({status: 'NOT_APPLIED'});
     }
     if (task.verifyOnly) {
-      const recovered = await get('recover');
-      if (recovered.output.clipboard_changed)
-        need(await page.evaluate('navigator.clipboard.readText()') === recovered.output.copied_text, 'PREVIEW_UNCONFIRMED');
+      const {completed: recovered, clipboardText} = await get('recover');
+      if (recovered.output.clipboard_changed) {
+        need(await page.evaluate('navigator.clipboard.readText()') === clipboardText, 'PREVIEW_UNCONFIRMED');
+      }
       return recovered;
     }
     const extra = await run(driver, q, form, configure, copy);
@@ -149,7 +150,7 @@ async function runPreview(page, task, runtime, poll, evaluate, surface, run, for
     const state = await read();
     const {mode_pressed, visible_row_numbers, selected_row_numbers, ...details} = state;
     const output = {document_id: q.document_id, workflow_id: q.workflow_id, ...details, ...extra};
-    const success = () => result({status: 'SUCCEEDED', output, effectPossible: changed});
+    const success = () => result({status: 'SUCCEEDED', output});
     const bytes = () => {
       const serial = JSON.stringify(success());
       return new TextEncoder().encode(JSON.stringify({result: serial}) + serial).length;
@@ -161,9 +162,28 @@ async function runPreview(page, task, runtime, poll, evaluate, surface, run, for
       while (output[key].length && bytes() > task.budget) output[key].pop();
       if (key === 'fields') output.fields_truncated = true;
     }
+    if (typeof extra.display_text === 'string' && bytes() > task.budget) {
+      output.response_truncated = output.value_truncated = true;
+      const keys = ['display_text', 'copied_text'].filter(key => typeof extra[key] === 'string');
+      const limitText = limit => {
+        for (const key of keys) {
+          output[key] = extra[key].length <= limit ? extra[key]
+            : extra[key].slice(0, limit).replace(/[\uD800-\uDBFF]$/u, '');
+        }
+      };
+      let low = 0;
+      let high = Math.max(...keys.map(key => extra[key].length));
+      while (low < high) {
+        const limit = Math.ceil((low + high) / 2);
+        limitText(limit);
+        if (bytes() <= task.budget) low = limit;
+        else high = limit - 1;
+      }
+      limitText(low);
+    }
     need(bytes() <= task.budget, 'PREVIEW_WIRE_BUDGET');
     const completed = success();
-    await get('save', {state, receipt: completed});
+    await get('save', {state, completed, clipboardText: extra.copied_text});
     return completed;
   } catch (error) {
     let cleanupComplete = true;
@@ -171,8 +191,8 @@ async function runPreview(page, task, runtime, poll, evaluate, surface, run, for
     const code = String(error.message).match(/\bPREVIEW_[A-Z_]+\b/)?.[0] ?? 'PREVIEW_UNCONFIRMED';
     const status = code === 'PREVIEW_CLIPBOARD_DENIED' && cleanupComplete && changed ? 'FAILED'
       : changed || !cleanupComplete ? 'AMBIGUOUS' : 'NOT_APPLIED';
-    return result({status,
-      effectPossible: changed, cleanupComplete, code});
+    const ambiguous = status === 'AMBIGUOUS';
+    return result({status, effectPossible: ambiguous, cleanupComplete: !ambiguous, code});
   }
 }
 

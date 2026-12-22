@@ -61,7 +61,8 @@ export function previewSurface(rt, payload, tableForm, structured) {
   const value = (cell, raw) => {
     const display_text = raw === '' && display(cell) === '\u00a0' ? '' : display(cell);
     return {display_text, is_null: raw === null || raw === undefined && display_text === '<null>',
-      value_truncated: display_text.length >= 5000 && display_text.endsWith('…'),
+      value_truncated: display_text.endsWith('…')
+        && (display_text.length >= 5000 || display_text.length >= 4999 && display_text.endsWith('\ufffd…')),
       contains_replacement: display_text.includes('\ufffd')};
   };
   const dtype = code => ({1: 'boolean', 2: 'datetime', 3: 'real', 4: 'integer', 5: 'string', 6: 'variant'})[code] ?? null;
@@ -235,25 +236,39 @@ export function previewSurface(rt, payload, tableForm, structured) {
   }
   if (step === 'recover') {
     rt.need(anchor.proof && JSON.stringify(result) === JSON.stringify(anchor.proof.state), 'PREVIEW_UNCONFIRMED');
-    return anchor.proof.receipt;
+    return {completed: anchor.proof.completed, clipboardText: anchor.proof.clipboardText};
   }
   return result;
 }
 
 export async function changePreviewColumns(driver, changes, readColumns) {
-  const original = readColumns(await driver.read());
-  const desired = new Map(original.map(c => [c.name, c.visible]));
+  const columns = readColumns(await driver.read()).filter(c => c.name !== '__row_number__');
+  const desired = new Map(columns.map(c => [c.name, {...c}]));
   const show = changes.show_columns ?? [];
   const hide = changes.hide_columns ?? [];
   const lock = changes.lock_columns ?? [];
   const unlock = changes.unlock_columns ?? [];
+  const move = changes.move_column;
   const unavailable = 'PREVIEW_COLUMN_UNAVAILABLE';
   for (const name of [...show, ...hide, ...lock, ...unlock]) {
-    driver.need(desired.has(name) && name !== '__row_number__', unavailable);
+    driver.need(desired.has(name), unavailable);
   }
-  for (const name of show) desired.set(name, true);
-  for (const name of hide) desired.set(name, false);
-  driver.need(original.some(c => c.name !== '__row_number__' && desired.get(c.name)), unavailable);
+  for (const name of show) desired.get(name).visible = true;
+  for (const name of hide) desired.get(name).visible = false;
+  const visible = [...desired.values()].filter(c => c.visible);
+  driver.need(visible.length > 0, unavailable);
+  for (const [names, value] of [[unlock, false], [lock, true]]) {
+    for (const name of names) {
+      const column = desired.get(name);
+      if (column.locked === value) continue;
+      driver.need(column.visible && (!value || visible.some(c => c !== column && !c.locked)), unavailable);
+      column.locked = value;
+    }
+  }
+  if (move) {
+    driver.need(move.column !== move.target && desired.get(move.column)?.visible
+      && desired.get(move.target)?.visible, unavailable);
+  }
   for (const [names, value] of [[show, true], [hide, false]]) {
     for (const name of names) {
       const columns = readColumns(await driver.read());

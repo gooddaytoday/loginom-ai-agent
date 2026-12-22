@@ -49,6 +49,7 @@ export function tableFormSurface(rt, ui, context, {step, arg, task}) {
   rt.need(Array.isArray(records) && records.length === store.getCount?.() && store.isLoading?.() !== true,
     'PREVIEW_TABLE_NOT_READY');
   if (step === 'field_position') return records.findIndex(r => r.data.Name === arg);
+  if (step === 'form_field_names') return records.map(r => r.data.Name);
   const rows = rowsFrom(grid, formEl);
   const valueColumn = columns.find(c => c.name === 'value');
   const rendered = new Map(rows.map(row => [row.record, row]));
@@ -181,11 +182,12 @@ export async function copyPreviewSelection(driver, q, state, target = null) {
       cells = visibleRows.flatMap(row => indexes.map(i => ({row, column: available[i]})));
     } else {
       need(q.row === undefined || q.row === state.row_number, 'PREVIEW_CELL_UNAVAILABLE');
-      const positions = (q.columns ?? state.fields.slice(0, 1).map(f => f.name))
-        .map(name => state.fields.findIndex(f => f.name === name)).sort((a,b) => a - b);
+      const available = await get('form_field_names');
+      const positions = (q.columns ?? available.slice(0, 1))
+        .map(name => available.indexOf(name)).sort((a,b) => a - b);
       need(positions[0] >= 0 && positions.at(-1) - positions[0] + 1 === positions.length,
         'PREVIEW_CELL_UNAVAILABLE');
-      cells = positions.map(i => ({row: i + 1, column: state.fields[i].name}));
+      cells = positions.map(i => ({row: i + 1, column: available[i]}));
     }
   }
   const from = await get('cell_point', cells[0]);

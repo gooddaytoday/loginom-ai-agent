@@ -3,6 +3,7 @@ import test from 'node:test';
 import {runInNewContext} from 'node:vm';
 import {validateActionParameters} from '../lib/action-catalog.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
+import {previewWireSize} from '../lib/user-preview-budget.mjs';
 import {createStudioFixture} from './support/studio-fixture.mjs';
 
 const request = {operation_id: 'preview', document_id: 'doc-1', workflow_id: 'wf-1', action: 'read'};
@@ -31,9 +32,41 @@ async function invoke(ui, name, args = {}, verify = false) {
   const receipt = verify
     ? await runInNewContext(op.verifyCode(task))(ui.page)
     : await runInNewContext(op.browserCode(task), {page: ui.page, TextEncoder});
-  if (receipt.status === 'SUCCEEDED') validateActionParameters(op.action.output_schema, receipt.output, 'output');
+  if (receipt.status === 'SUCCEEDED') {
+    validateActionParameters(op.action.output_schema, receipt.output, 'output');
+    assert.ok(previewWireSize(receipt) + Buffer.byteLength(JSON.stringify(receipt)) <= task.budget);
+  }
   op.validateReceipt({parameters: draft.parameters}, receipt);
   return JSON.parse(JSON.stringify(receipt));
+}
+
+function mockClipboard(ui, readSelection) {
+  let clipboard = 'fixture baseline';
+  ui.page.context = () => ({async grantPermissions(grants) {
+    assert.deepEqual(Array.from(grants), ['clipboard-read','clipboard-write']);
+  }});
+  const evaluate = ui.page.evaluate;
+  ui.page.evaluate = async (...args) => args[0] === 'navigator.clipboard.readText()' ? clipboard : evaluate(...args);
+  ui.page.keyboard = {async press(key) {
+    assert.equal(key, 'ControlOrMeta+c');
+    clipboard = readSelection();
+  }};
+  return () => clipboard;
+}
+
+async function checkLongCopy(ui, tool, args, text, readClipboard) {
+  const result = await invoke(ui, tool, args);
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.clipboard_changed, true);
+  assert.equal(result.output.response_truncated, true);
+  assert.equal(result.output.value_truncated, true);
+  assert.equal(readClipboard(), text);
+  for (const prefix of [result.output.display_text, result.output.copied_text]) {
+    assert.ok(prefix.length > 0 && prefix.length < text.length && text.startsWith(prefix));
+    assert.ok(prefix.isWellFormed());
+  }
+  assert.deepEqual(await invoke(ui, tool, args, true), result);
+  assert.equal((await invoke(ui, tool)).status, 'SUCCEEDED');
 }
 
 function tableFixture(options) {
@@ -95,6 +128,33 @@ test('verification confirms the same visible result without replay', async () =>
   assert.equal(changed.error?.code, 'PREVIEW_UNCONFIRMED');
 });
 
+test('mode changes leave the package clean and an unconfirmed gesture requires recovery', async () => {
+  const ui = tableFixture();
+  const args = {action: 'set_mode', view_mode: 'form'};
+  const button = ui.addElement(ui.dataset, 'button', {tid: 'DataSetForm;btnForm'});
+  button.rect.y = 370;
+  ui.page.mouse = {async click() { throw Error('PREVIEW_UNCONFIRMED'); }};
+  const uncertain = await invoke(ui, 'dock_preview_table', args);
+  assert.equal(uncertain.status, 'AMBIGUOUS');
+  assert.equal(uncertain.effect_possible, true);
+  assert.equal(uncertain.cleanup_complete, false);
+
+  ui.page.mouse = {async click(x, y) {
+    assert.equal(ui.document.elementFromPoint(x, y), button);
+    ui.grid.remove();
+    ui.components.get(ui.dataset.id).Controller = {FDataTable: {FTotalRowCount: 0}};
+    ui.addElement(ui.dataset, 'div', {tid: 'DataSetForm;grdDataForm', ext: {
+      getStore: () => ui.makeStore([]),
+    }});
+    button.classList.add('x-btn-pressed');
+  }};
+  const result = await invoke(ui, 'dock_preview_table', args);
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.effect_possible, false);
+  assert.equal(result.cleanup_complete, true);
+  assert.deepEqual(await invoke(ui, 'dock_preview_table', args, true), result);
+});
+
 test('reads localized grid cells from each half without duplicating row counts', async () => {
   const ui = tableFixture();
   const records = [{data: {Probe: null, other_key: false}}];
@@ -114,6 +174,14 @@ test('reads localized grid cells from each half without duplicating row counts',
   assert.equal(receipt.output.visible_rows_count, 1);
   assert.deepEqual(receipt.output.sample[0].cells.map(c => [c.column, c.display_text, c.is_null]),
     [['Probe', '<null>', true], ['other_key', 'false', false]]);
+
+  const truncated = 'я'.repeat(4997) + '\ufffd…';
+  ui.grid.querySelectorAll('.x-grid-cell')[1].textContent = truncated;
+  const result = await invoke(ui, 'dock_preview_table');
+  const cell = result.output.sample[0].cells[1];
+  assert.equal(cell.display_text, truncated);
+  assert.equal(cell.contains_replacement, true);
+  assert.equal(cell.value_truncated, true);
 });
 
 test('reads all record keys for the count and refuses disabled navigation', async () => {
@@ -122,11 +190,24 @@ test('reads all record keys for the count and refuses disabled navigation', asyn
   const dataset = ui.components.get(ui.dataset.id);
   dataset.Controller = {FDataTable: {FTotalRowCount: 1}};
   const records = Array.from({length: 55}, (_, i) => ({data: {
-    Name: 'Column' + i, DisplayName: 'Метка', DataType: 5, Value: '',
+    Name: 'Column' + i, DisplayName: 'Метка', DataType: 5, Value: 'Value' + i,
   }}));
-  ui.addElement(ui.dataset, 'div', {tid: 'DataSetForm;grdDataForm', ext: {
-    getStore: () => ui.makeStore(records), getColumnManager: () => ({getColumns: () => []}),
+  const form = ui.addElement(ui.dataset, 'div', {tid: 'DataSetForm;grdDataForm', ext: {
+    getStore: () => ui.makeStore(records),
   }});
+  const header = ui.addElement(form, 'div', {tid: 'grdDataForm;colFormValue', ext: {}});
+  ui.components.get(form.id).getColumnManager = () => ({getColumns: () => [ui.components.get(header.id)]});
+  const view = ui.addElement(form, 'div', {tid: 'grdDataForm;tbl', ext: {
+    getRecord: line => records[view.children.indexOf(line)],
+  }});
+  const cells = records.map((record, i) => {
+    const line = ui.addElement(view, 'div', {className: 'x-grid-row'});
+    const cell = ui.addElement(line, 'div', {
+      tid: 'grdDataForm;colFormValue_' + i, className: 'x-grid-cell', text: record.data.Value,
+    });
+    cell.rect = line.rect = {x: 400, y: 80 + i * 12, width: 120, height: 12};
+    return cell;
+  });
   ui.addElement(ui.dataset, 'button', {tid: 'DataSetForm;btnForm', className: 'x-btn-pressed'});
   ui.addElement(ui.dataset, 'button', {tid: 'DataSetForm;tlbDataPreview;btnSelectLast', ext: {disabled: true}});
   const receipt = await invoke(ui, 'dock_preview_table');
@@ -138,6 +219,35 @@ test('reads all record keys for the count and refuses disabled navigation', asyn
   assert.equal(refused.status, 'NOT_APPLIED');
   assert.equal(refused.effect_possible, false);
   assert.equal(refused.error?.code, 'PREVIEW_NAVIGATION_DISABLED');
+
+  let pointer, start;
+  const select = (first, last) => {
+    for (const [i, cell] of cells.entries()) {
+      cell.classList.remove('x-grid-cell-selected');
+      if (i >= first && i <= last) cell.classList.add('x-grid-cell-selected');
+    }
+  };
+  const indexAt = (x, y) => cells.indexOf(ui.document.elementFromPoint(x, y));
+  ui.page.mouse = {
+    async click(x, y) { const i = indexAt(x, y); select(i, i); },
+    async move(x, y) { pointer = indexAt(x, y); },
+    async down() { start = pointer; },
+    async up() { select(start, pointer); },
+  };
+  const readClipboard = mockClipboard(ui, () => cells.filter(cell => cell.classList.contains('x-grid-cell-selected'))
+    .map(cell => cell.textContent).join('\n'));
+  for (const indexes of [[50], [54], [49, 50]]) {
+    const result = await invoke(ui, 'dock_preview_table', {
+      action: 'select_and_copy', surface: 'form', columns: indexes.map(i => 'Column' + i), copy: true,
+    });
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(result.output.copied_text, indexes.map(i => 'Value' + i).join('\n'));
+  }
+  const longText = '界'.repeat(5000);
+  cells[54].textContent = longText;
+  await checkLongCopy(ui, 'dock_preview_table', {
+    action: 'select_and_copy', surface: 'form', columns: ['Column54'], copy: true,
+  }, longText, readClipboard);
 });
 
 test('autodetects VariablesForm and enforces headless clipboard access', async () => {
@@ -200,8 +310,25 @@ test('uses the visible shared columns menu and targets duplicate labels by techn
     },
   };
   ui.page.keyboard = {async press(key) { assert.equal(key, 'Escape'); closeMenu(); }};
+  const move = {column: 'Probe', target: 'other_key', position: 'after'};
+  for (const changes of [
+    {hide_columns: ['other_key'], move_column: move},
+    {hide_columns: ['other_key'], move_column: {...move, column: 'other_key', target: 'Probe'}},
+    {hide_columns: ['Probe', 'other_key']},
+    {hide_columns: ['other_key'], move_column: {...move, target: '__row_number__'}},
+    {hide_columns: ['other_key'], move_column: {...move, target: 'unknown'}},
+    {hide_columns: ['other_key'], lock_columns: ['other_key']},
+    {hide_columns: ['Probe'], lock_columns: ['other_key']},
+  ]) {
+    const result = await invoke(ui, 'dock_preview_table', {action: 'configure_columns', ...changes});
+    assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+    assert.equal(result.error?.code, 'PREVIEW_COLUMN_UNAVAILABLE');
+    assert.equal(result.effect_possible, false);
+    assert.deepEqual(gestures, []);
+  }
   const result = await invoke(ui, 'dock_preview_table', {action: 'configure_columns', hide_columns: ['other_key']});
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.effect_possible, false);
   assert.deepEqual(result.output.columns.map(c => c.visible), [true, false]);
   assert.deepEqual(gestures, ['open','other_key']);
   const refused = await invoke(ui, 'dock_preview_table', {action: 'configure_columns', hide_columns: ['Probe']});
@@ -253,21 +380,12 @@ test('reacquires a tree path and copies rendered text without altering its chara
   const ui = treeFixture();
   const expander = ui.addElement(ui.lines[0].children[1], 'span', {className: 'x-tree-expander'});
   expander.rect = {...ui.lines[0].children[1].rect};
-  let clipboard = 'fixture baseline';
   let clicked;
   ui.page.mouse = {async click(x, y) {
     clicked = ui.document.elementFromPoint(x, y);
     if (clicked === expander) ui.lines[0].classList.add('x-grid-tree-node-expanded');
   }};
-  ui.page.context = () => ({async grantPermissions(grants) {
-    assert.deepEqual(Array.from(grants), ['clipboard-read','clipboard-write']);
-  }});
-  const evaluate = ui.page.evaluate;
-  ui.page.evaluate = async (...args) => args[0] === 'navigator.clipboard.readText()' ? clipboard : evaluate(...args);
-  ui.page.keyboard = {async press(key) {
-    assert.equal(key, 'ControlOrMeta+c');
-    clipboard = clicked.textContent;
-  }};
+  const readClipboard = mockClipboard(ui, () => clicked.textContent);
   const expanded = await invoke(ui, 'dock_preview_structured', {action: 'toggle_tree_node', path_id: 'Root', expanded: true});
   assert.equal(expanded.status, 'SUCCEEDED', JSON.stringify(expanded));
   assert.equal(expanded.output.visible_nodes[0].expanded, true);
@@ -279,6 +397,15 @@ test('reacquires a tree path and copies rendered text without altering its chara
   const same = await invoke(ui, 'dock_preview_structured', {action: 'copy_cell', path_id: 'Root>0'});
   assert.equal(same.output.clipboard_changed, false);
   assert.equal(same.output.copied_text, null);
+  const longText = '界🙂'.repeat(1666) + '界界';
+  ui.lines[1].children[2].textContent = longText;
+  await checkLongCopy(ui, 'dock_preview_structured', {action: 'copy_cell', path_id: 'Root>0'}, longText, readClipboard);
+  ui.page.context = () => ({async grantPermissions() { throw Error('Clipboard permission denied'); }});
+  const denied = await invoke(ui, 'dock_preview_structured', {action: 'copy_cell', path_id: 'Root>0'});
+  assert.equal(denied.status, 'FAILED');
+  assert.equal(denied.error?.code, 'PREVIEW_CLIPBOARD_DENIED');
+  assert.equal(denied.effect_possible, false);
+  assert.equal(denied.cleanup_complete, true);
 });
 
 test('sorts a tree from a shared menu carrying the first header prefix', async () => {
@@ -306,6 +433,7 @@ test('sorts a tree from a shared menu carrying the first header prefix', async (
   }};
   const result = await invoke(ui, 'dock_preview_structured', {action: 'sort', kind: 'tree', direction: 'desc'});
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.effect_possible, false);
   assert.equal(result.output.columns[1].sort, 'DESC');
   assert.deepEqual(result.output.visible_nodes.map(node => node.path_id), ['Root','Root>1','Root>0']);
 });
