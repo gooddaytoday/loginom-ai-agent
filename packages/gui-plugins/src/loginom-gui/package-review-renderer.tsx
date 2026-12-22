@@ -1,7 +1,4 @@
 import {
-  packageReviewMarker,
-  packageReviewReportTool,
-  readPackageReviewReport,
   type PackageReviewReport,
 } from "@loginom-ai-agent/loginom-agent/package-review"
 import { createKeyed, type Plugin } from "@opencode/plugin/gui"
@@ -9,7 +6,7 @@ import { onIdle, TurnResultRenderer } from "@opencode/plugin/gui/builtin"
 import { createMemo, createSignal, lazy, onCleanup, Show, Suspense } from "solid-js"
 import type definition from "./index"
 import type { PackageReviewDraft } from "./package-review"
-import { findSubmittedPlan, initialReviewSelectionState } from "./package-review-machine"
+import { findReview, findSubmittedPlan, initialReviewSelectionState } from "./package-review-machine"
 import type { PackageSchemaNavigation } from "./package-schema/renderer"
 import type { PackageViewConnection } from "./package-view"
 
@@ -61,22 +58,15 @@ export function setupPackageReview(
   ctx.add(TurnResultRenderer, {
     render(props) {
       const review = createMemo(() => {
-        for (const message of props.messages.toReversed()) {
-          for (const part of message.content.toReversed()) {
-            if (part.type !== "tool" || part.name !== packageReviewReportTool || part.state.status !== "completed")
-              continue
+        const found = findReview(props.messages)
 
-            const report = readPackageReviewReport(part.state.metadata?.[packageReviewMarker])
-
-            if (report) {
-              return {
-                key: JSON.stringify([props.session.key, message.id, part.id]),
-                turnID: message.id,
-                report,
-              }
-            }
+        return (
+          found && {
+            key: JSON.stringify([props.session.key, found.messageID, found.partID]),
+            turnID: found.messageID,
+            report: found.report,
           }
-        }
+        )
       })
 
       const turnID = createMemo(() => review()?.turnID)

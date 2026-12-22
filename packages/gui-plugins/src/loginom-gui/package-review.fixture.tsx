@@ -15,8 +15,23 @@ const report: PackageReviewReport = {
   exportsPresent: [{ label: "Выгрузка отчёта по продажам", module: "Продажи" }],
   findings: [
     {
+      id: "period",
+      category: "error",
+      kind: "decision",
+      group: "total",
+      severity: "high",
+      title: "Считать 31 марта целиком?",
+      evidence: "Условие отбора задано датой без времени.",
+      nodes: [{ label: "Период итогового отчёта", module: "Продажи" }],
+      approaches: [
+        { id: "days", label: "Да, весь день", description: "Включить все продажи за 31 марта.", recommended: true },
+        { id: "keep", label: "Оставить как есть", description: "Не менять условие.", keep: true },
+      ],
+    },
+    {
       id: "missing-source-link",
       category: "error",
+      group: "total",
       severity: "high",
       title: "Не подключён справочник городов",
       evidence: "У узла «Соединение с городами» вход «Справочник» пуст. Импорт «Справочник городов» расположен в том же модуле.",
@@ -31,6 +46,7 @@ const report: PackageReviewReport = {
     {
       id: "duplicate-date-filter",
       category: "structure",
+      group: "future",
       severity: "medium",
       title: "Повторяется фильтр по дате продажи",
       evidence: "Узлы «Регионы» и «Города» читают один импорт. В обоих узлах задан интервал с 1 января по 31 марта 2026 года.",
@@ -57,6 +73,7 @@ const report: PackageReviewReport = {
     {
       id: "hardcoded-dates",
       category: "structure",
+      group: "future",
       severity: "medium",
       title: "Границы отчётного периода заданы вручную",
       evidence: "В ветке итогового отчёта нижняя и верхняя границы периода сохранены как значения в условии отбора.",
@@ -70,6 +87,7 @@ const report: PackageReviewReport = {
     {
       id: "generic-node-name",
       category: "readability",
+      group: "reading",
       severity: "low",
       title: "Имя «Узел14» скрывает назначение узла",
       evidence: "Узел группирует продажи по регионам и рассчитывает сумму поля «Выручка».",
