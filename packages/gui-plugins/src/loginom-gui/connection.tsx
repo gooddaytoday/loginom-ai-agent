@@ -464,6 +464,8 @@ export function createConnection(
 
   function ConnectionChip(props: { placement: "top-start" | "bottom-end" }) {
     const [open, setOpen] = createSignal(false)
+    // In the message field a working connection is only its green dot; a broken one says so in words.
+    const quiet = () => props.placement === "top-start" && page().reachable
     const direct = () => !page().connected && (publicStand() || savedServer())
 
     visibleChips += 1
@@ -487,8 +489,10 @@ export function createConnection(
           type="button"
           aria-label={ctx.t("connectionStatus")}
           aria-description={page().reachable ? undefined : ctx.t("disconnected")}
-          class="flex h-[30px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full border ps-1.5 pe-2.5 text-[13px] font-medium text-v2-text-text-base"
+          class="flex h-[30px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full border ps-1.5 text-[13px] font-medium text-v2-text-text-base"
           classList={{
+            "pe-2.5": !quiet(),
+            "pe-1.5": quiet(),
             "border-transparent hover:bg-v2-overlay-simple-overlay-hover": page().reachable,
             "border-v2-state-border-warning bg-v2-state-bg-warning": !page().reachable,
           }}
@@ -499,7 +503,9 @@ export function createConnection(
           >
             <ctx.ui.Icon name="status-dot" />
           </span>
-          <span>{ctx.t(page().reachable ? "title" : "chipDisconnected")}</span>
+          <Show when={!quiet()}>
+            <span>{ctx.t(page().reachable ? "title" : "chipDisconnected")}</span>
+          </Show>
         </Popover.Trigger>
         <Popover.Portal>
           <Popover.Content

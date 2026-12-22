@@ -36,6 +36,7 @@ import { createComposerHistory } from "./history/store"
 import { createComposerSubmit, submissionText } from "./submit"
 import { composerSubmitView } from "./machine"
 import { useAttachmentDestination } from "./attachments/destination"
+import { inOwnProject } from "./field"
 import { useManagedNavigationConnection } from "@/runtime/plugin/navigation"
 import { parseClientSlashCommand, parseSlashCommand } from "./client-slash-command"
 
@@ -43,6 +44,8 @@ export type ComposerModel = ComposerEditorModel & {
   readonly draft: object
   /** The composer of the Loginom product, whose layout and keys differ from the OpenCode one. */
   readonly product?: () => boolean
+  /** Whether the draft is in a project the person created; the product's field names no other. */
+  readonly ownProject?: () => boolean
   readonly trialSkill?: () => string | undefined
   readonly model: ComposerControls["model"]
   readonly extension?: {
@@ -643,7 +646,12 @@ export function createComposerModel(
     return part?.type === "skill" ? part.name : undefined
   }
 
-  const model = Object.assign(controller, { draft: prompt.identity, trialSkill, product })
+  const model = Object.assign(controller, {
+    draft: prompt.identity,
+    trialSkill,
+    product,
+    ownProject: () => inOwnProject(sdk().directory, server.ctx.projects.used(), server.ctx.sync.data.path.home),
+  })
 
   const extension: NonNullable<ComposerModel["extension"]> = {
     customFile: (file) => referenceMime(file.filename) === file.mime,

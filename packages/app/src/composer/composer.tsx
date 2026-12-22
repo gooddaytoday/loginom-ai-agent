@@ -10,6 +10,7 @@ import { Menu } from "@opencode/ui/menu"
 import { Slash } from "@opencode/ui/slash"
 import { Tooltip } from "@opencode/ui/tooltip"
 import { ComposerEditor } from "./editor/editor"
+import { modelTrouble } from "./field"
 import { DialogSelectModel, ModelSelectorDrawer } from "@/providers/models/select-dialog"
 import { DialogSelectModelUnpaid } from "@/providers/models/unpaid"
 import { formatKeybind, useCommand } from "@/shell/commands/command"
@@ -34,6 +35,8 @@ export function Composer(props: {
   suggestionViewport?: () => HTMLElement | undefined
   placeholder?: { render: () => JSX.Element }
   toolbar?: JSX.Element
+  /** The conversation so far, once no turn is running. */
+  messages?: Parameters<typeof modelTrouble>[0]["messages"]
 }) {
   const dialog = useDialog()
   const command = useCommand()
@@ -96,6 +99,42 @@ export function Composer(props: {
     return { provider: preview ? preview.provider : props.model.model.providerName, model: modelName() }
   }
 
+  const product = () => !!props.model.product?.()
+
+  const trouble = createMemo(() => {
+    const current = props.model.model.selection.current()
+
+    return modelTrouble({
+      loading: props.model.model.loading,
+      limited: !!props.model.modelStatus,
+      current: current && { id: current.id, providerID: current.provider.id },
+      messages: props.messages ?? [],
+    })
+  })
+
+  const openUnpaid = () => dialog.show(() => <DialogSelectModelUnpaid model={props.model.model.selection} />)
+
+  // The last line of the «+» menu, which stands in for the model and effort chips of the field.
+  const menuModel = () => {
+    if (props.model.model.loading) return
+    const effort = props.model.view.variant?.current()
+    const model = modelName()
+
+    return {
+      label:
+        effort && effort !== "default"
+          ? language.t("composer.loginom.model.effort", { model, effort })
+          : language.t("composer.loginom.model", { model }),
+      shortcut: command.keybind("model.choose"),
+      // The free models' dialog has no effort picker, so the menu carries one.
+      effort: props.model.model.paid ? undefined : language.t("composer.loginom.effort"),
+      onSelect: () => {
+        if (!props.model.model.paid) return void openUnpaid()
+        void dialog.show(() => <DialogSelectModel model={props.model.model.selection} />, props.model.restoreFocus)
+      },
+    }
+  }
+
   return (
     <div class="flex flex-col gap-3">
       <Show when={!props.readOnly && props.model.mode() === "normal" && props.model.extension} keyed>
@@ -136,7 +175,7 @@ export function Composer(props: {
         borderUnderlay={props.borderUnderlay}
         readOnly={props.readOnly}
         class={props.class}
-        product={props.model.product?.()}
+        product={product() ? { trouble: trouble(), model: menuModel() } : undefined}
         modelControlsVisible={!props.model.model.loading || !!props.model.model.preview}
         attachKeybind={command.keybindParts("file.attach")}
         attachShortcut={command.keybind("file.attach")}
@@ -147,23 +186,25 @@ export function Composer(props: {
         suggestionBoundary={props.suggestionBoundary}
         suggestionViewport={props.suggestionViewport}
         placeholder={props.placeholder}
-        toolbar={props.toolbar}
+        toolbar={product() && !props.model.ownProject?.() ? undefined : props.toolbar}
         modelControl={
           <>
             <Show when={host}>
               <PluginSlot at="composer.model.before" input={{}} />
             </Show>
-            <ComposerModelControl
-              loading={props.model.model.loading}
-              preview={!!props.model.model.preview}
-              paid={props.model.model.paid}
-              title={language.t("command.model.choose")}
-              keybind={command.keybindParts("model.choose")}
-              model={props.model.model.selection}
-              label={modelLabel()}
-              onClose={props.model.restoreFocus}
-              onUnpaidClick={() => dialog.show(() => <DialogSelectModelUnpaid model={props.model.model.selection} />)}
-            />
+            <Show when={!product() || trouble()}>
+              <ComposerModelControl
+                loading={props.model.model.loading}
+                preview={!!props.model.model.preview}
+                paid={props.model.model.paid}
+                title={language.t("command.model.choose")}
+                keybind={command.keybindParts("model.choose")}
+                model={props.model.model.selection}
+                label={modelLabel()}
+                onClose={props.model.restoreFocus}
+                onUnpaidClick={openUnpaid}
+              />
+            </Show>
           </>
         }
       />

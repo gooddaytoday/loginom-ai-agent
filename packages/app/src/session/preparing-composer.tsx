@@ -5,11 +5,13 @@ import { getCursorPosition } from "@/composer/editor/dom"
 import { createComposerEditor } from "@/composer/editor/interaction"
 import { promptLength } from "@/composer/prompt-parts"
 import { PluginSlot } from "@/runtime/plugin/render"
+import { useManagedNavigationConnection } from "@/runtime/plugin/navigation"
 import type { PendingSession } from "@/shell/tabs/tabs"
 import { isTitlebarTabLink, useComposerFocus } from "./composer/focus"
 
 export function PreparingComposer(props: { sessionID: string; pending: PendingSession }) {
   const focus = useComposerFocus(props.sessionID)
+  const managedConnection = useManagedNavigationConnection()
   const [element, setElement] = createSignal<HTMLElement>()
 
   const editor = createComposerEditor({
@@ -70,6 +72,7 @@ export function PreparingComposer(props: { sessionID: string; pending: PendingSe
         <ComposerEditor
           controller={editor}
           modelControlsVisible={false}
+          product={managedConnection() ? { trouble: false } : undefined}
           toolbar={<PluginSlot at="composer.model.before" input={{}} />}
         />
       </div>

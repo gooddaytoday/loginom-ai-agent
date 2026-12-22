@@ -635,6 +635,7 @@ export function ActiveSessionComposerRegion(props: {
                   borderUnderlay
                   readOnly={props.model.queue.undoing()}
                   suggestionBoundary={props.suggestionBoundary}
+                  messages={props.session.data.working() ? undefined : props.session.history.messages()}
                 />
               </VoiceComposer>
             </div>

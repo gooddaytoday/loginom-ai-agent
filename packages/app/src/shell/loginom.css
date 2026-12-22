@@ -138,14 +138,58 @@
     }
   }
 
-  /* The composer: a paper card, the project at the start, Loginom and the model at the end, a square send button. */
+  /* The composer: an ink-framed card by day, a soft one by night; «+», the text and a square send button. */
   & [data-component="composer"] {
     container: composer / inline-size;
     --v2-background-bg-base: var(--loginom-paper);
     --color-v2-background-bg-base: var(--loginom-paper);
-    border: 1px solid var(--v2-border-border-base);
-    border-radius: 12px;
-    box-shadow: 0 8px 26px #3739430a;
+    border: 1.5px solid var(--v2-text-text-base);
+    border-radius: 14px;
+    box-shadow: none;
+
+    [data-color-scheme="dark"] & {
+      border-color: transparent;
+    }
+
+    /* A project chip needs the width of its own row below the text. */
+    &[data-row]:not(:has([data-action="prompt-project"])) {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr) auto auto;
+      align-items: end;
+
+      & [data-slot="composer-content"] {
+        grid-area: 1 / 2;
+        min-width: 0;
+      }
+
+      & [data-slot="composer-toolbar"] {
+        display: contents;
+      }
+
+      & :is([data-slot="composer-add"], [data-slot="composer-controls"], [data-slot="composer-actions"]) {
+        grid-row: 1;
+        height: 52px;
+      }
+
+      & [data-slot="composer-add"] {
+        grid-column: 1;
+        padding-inline-start: 8px;
+      }
+
+      & [data-slot="composer-controls"] {
+        grid-column: 3;
+        margin: 0;
+      }
+
+      & [data-slot="composer-actions"] {
+        grid-column: 4;
+        padding-inline: 4px 8px;
+      }
+
+      & [data-component="composer-scroll"] > * {
+        padding: 16px 8px;
+      }
+    }
 
     & [data-slot="composer-toolbar"] {
       height: 52px;

@@ -77,6 +77,14 @@ const MobilePanelDrawer = lazy(async () => {
 
 type ComposerMode = "normal" | "shell"
 
+type ComposerModelItem = {
+  label: string
+  shortcut?: string
+  /** Titles a submenu of efforts, where the model picker offers none. */
+  effort?: string
+  onSelect: () => void
+}
+
 const COMPOSER_SUGGESTION_MAX_HEIGHT = 320
 
 const COMPOSER_SUGGESTION_GAP = 8
@@ -104,8 +112,12 @@ export type ComposerEditorProps = {
   placeholder?: { render: () => JSX.Element }
   toolbar?: JSX.Element
   modelControlsVisible?: boolean
-  /** The Loginom product's field: Stop stays on screen while the agent works, also over a typed message. */
-  product?: boolean
+  /**
+   * The Loginom product's field, which holds «+», the text and send: the model and effort wait in the «+» menu unless
+   * the model is in `trouble`, the agent switch is left to its shortcut and command, and Stop stays on screen while the
+   * agent works, also over a typed message.
+   */
+  product?: { trouble: boolean; model?: ComposerModelItem }
   attachKeybind?: string[]
   attachShortcut?: string
   alternateKeybind?: string[]
@@ -273,6 +285,16 @@ export function ComposerEditor(props: ComposerEditorProps) {
       <form
         ref={composer}
         data-component={props.inlineEditLabel ? "session-queue-edit-form" : "composer"}
+        // At rest the product's field is one line: «+», the text, send.
+        data-row={
+          props.product &&
+          !props.product.trouble &&
+          !view.submit.working?.() &&
+          !view.submit.queue?.editing() &&
+          historyHeight() === undefined
+            ? ""
+            : undefined
+        }
         data-dock-border-underlay={props.borderUnderlay ? "true" : undefined}
         class="group/composer relative w-full"
         style={{ height: historyHeight() === undefined ? undefined : `${historyHeight()}px` }}
@@ -511,6 +533,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
             >
               <Show when={!touch()}>
                 <div
+                  data-slot="composer-add"
                   class="flex shrink-0 items-center"
                   aria-hidden={mode() === "shell"}
                   inert={mode() === "shell" ? true : undefined}
@@ -530,6 +553,8 @@ export function ComposerEditor(props: ComposerEditorProps) {
                     onContext={props.controller.openContext}
                     onShell={props.controller.openShell}
                     addItems={props.addItems}
+                    model={props.product?.model}
+                    efforts={view.variant}
                   />
                 </div>
               </Show>
@@ -553,7 +578,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
                   class="flex h-full w-max min-w-full items-center gap-0.5"
                 >
                   {props.toolbar}
-                  <Show when={view.agent} keyed>
+                  <Show when={props.product ? undefined : view.agent} keyed>
                     {(control) => (
                       <ComposerEditorConfiguredSelect
                         fitMenuToOptions
@@ -565,7 +590,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
                   </Show>
                   <Show when={props.modelControlsVisible ?? true}>
                     {props.modelControl}
-                    <Show when={view.variant} keyed>
+                    <Show when={!props.product || props.product.trouble ? view.variant : undefined} keyed>
                       {(control) => (
                         <Show when={control.options().length > 1}>
                           <ComposerEditorConfiguredSelect
@@ -671,11 +696,22 @@ export function ComposerEditor(props: ComposerEditorProps) {
       <Show when={!props.inlineEditLabel && touch()}>
         <Show
           when={dock()}
-          fallback={<ComposerEditorTouchBar controller={props.controller} addItems={props.addItems} />}
+          fallback={
+            <ComposerEditorTouchBar
+              controller={props.controller}
+              addItems={props.addItems}
+              model={props.product?.model}
+            />
+          }
         >
           {(mount) => (
             <Portal mount={mount()}>
-              <ComposerEditorTouchBar controller={props.controller} addItems={props.addItems} docked />
+              <ComposerEditorTouchBar
+                controller={props.controller}
+                addItems={props.addItems}
+                model={props.product?.model}
+                docked
+              />
             </Portal>
           )}
         </Show>
@@ -1144,6 +1180,8 @@ function ComposerEditorAddMenu(props: {
   onContext: () => void
   onShell: () => void
   addItems?: ComposerAddItems
+  model?: ComposerModelItem
+  efforts?: ComposerSelectControl
 }) {
   const focus = pointerFocusReturn()
   let trigger: HTMLElement | undefined
@@ -1193,6 +1231,40 @@ function ComposerEditorAddMenu(props: {
             <Menu.Item onSelect={props.onShell} shortcut="!">
               {props.shellLabel}
             </Menu.Item>
+            <Show when={props.model}>
+              {(model) => (
+                <>
+                  <Menu.Separator />
+                  <Show when={model().effort && (props.efforts?.options().length ?? 0) > 1 ? props.efforts : undefined}>
+                    {(efforts) => (
+                      <Menu.Sub>
+                        <Menu.SubTrigger>{model().effort}</Menu.SubTrigger>
+                        <Menu.Portal>
+                          <Menu.SubContent>
+                            <Menu.RadioGroup value={efforts().current()} onChange={efforts().onSelect}>
+                              <For each={efforts().options()}>
+                                {(option) => (
+                                  <Menu.RadioItem value={option.id} class="capitalize">
+                                    {option.label}
+                                  </Menu.RadioItem>
+                                )}
+                              </For>
+                            </Menu.RadioGroup>
+                          </Menu.SubContent>
+                        </Menu.Portal>
+                      </Menu.Sub>
+                    )}
+                  </Show>
+                  <Menu.Item
+                    data-action="composer-menu-model"
+                    shortcut={model().shortcut}
+                    onSelect={() => runFromAddMenu(() => trigger)(model().onSelect)}
+                  >
+                    <span class="max-w-[260px] truncate">{model().label}</span>
+                  </Menu.Item>
+                </>
+              )}
+            </Show>
           </Menu.Content>
         </Menu.Portal>
       </Menu>
@@ -1802,6 +1874,7 @@ function ComposerEditorTouchBar(props: {
   controller: ComposerEditorModel
   docked?: boolean
   addItems?: ComposerAddItems
+  model?: ComposerModelItem
 }) {
   const i18n = useI18n()
   const view = props.controller.view
@@ -1892,6 +1965,16 @@ function ComposerEditorTouchBar(props: {
                     <Menu.Item onSelect={props.controller.attach}>{i18n.t("ui.promptInput.attachments")}</Menu.Item>
                   </Show>
                   {items().render(runFromAddMenu(() => trigger))}
+                  <Show when={props.model}>
+                    {(model) => (
+                      <>
+                        <Menu.Separator />
+                        <Menu.Item onSelect={() => runFromAddMenu(() => trigger)(model().onSelect)}>
+                          {model().label}
+                        </Menu.Item>
+                      </>
+                    )}
+                  </Show>
                 </Menu.Content>
               </Menu.Portal>
             </Menu>
