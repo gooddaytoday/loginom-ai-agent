@@ -32,7 +32,7 @@ With `action: "filter"`, `filter.groups` replaces the conditions and enables the
 
 ## Inspect unique values
 
-Use `action: "unique_values"` with `unique_values.field` set to a live technical field. The operation reads the native filter list and cancels both dialogs. Some fields such as Float return `available: false`. Use optional `search` (0–256 characters) to narrow the list in Studio, and `max_values` (default 50, 0–200) to cap returned values. Read `total_count` before search and `filtered_count` after search. `limit_reached` records Studio's notice that it returned only the first 10,000 values. `values_truncated` indicates that the receipt returned fewer than `filtered_count`, including when the byte budget shortened the list.
+Use `action: "unique_values"` with `unique_values.field` set to a live technical field. The operation reads the native filter list and cancels any dialogs it opens. Continuous Float and logical (FLAG) fields return `available: false`. Use optional `search` (0–256 characters) to narrow the list in Studio, and `max_values` (default 50, 0–200) to cap returned values. Read `total_count` before search and `filtered_count` after search. `limit_reached` records Studio's notice that it returned only the first 10,000 values. `values_truncated` indicates that the receipt returned fewer than `filtered_count`, including when the byte budget shortened the list.
 
 ## Search
 

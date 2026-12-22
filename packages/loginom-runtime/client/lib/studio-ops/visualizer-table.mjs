@@ -329,21 +329,26 @@ async function runTable(page,task,runtime,poll,evaluate,surface,groupsMatch,rece
     let unique;
     if (q.unique_values) {
       const {field,search,max_values}=q.unique_values;
-      if (!field || !initial.fields.some(candidate=>candidate.name===field)) {
+      const meta=initial.fields.find(candidate=>candidate.name===field);
+      if (!field || !meta) {
         await click('cancel_filter');
         return await refuse('VISUALIZER_FIELD_UNAVAILABLE');
       }
-      await click('filter_add');
-      await wait('filter_condition',{index:initial.rows,row:{field,operator:'in'}});
-      await click('filter_picker');
-      const loaded=await loadList(before.row_count>0);
-      if (loaded && search) await wait('list_search',search);
-      const sampled=loaded?await wait('list_sample',{search,max_values}):{filtered_count:0,values:[]};
+      let loaded=null, sampled={filtered_count:0,values:[]};
+      // Studio has no list operators for logical fields (FLAG).
+      if (meta.data_type!==1) {
+        await click('filter_add');
+        await wait('filter_condition',{index:initial.rows,row:{field,operator:'in'}});
+        await click('filter_picker');
+        loaded=await loadList(before.row_count>0);
+        if (loaded && search) await wait('list_search',search);
+        if (loaded) sampled=await wait('list_sample',{search,max_values});
+        await click('cancel_list');
+        await wait('nested_closed');
+      }
       unique={field,available:loaded!==null,search:search??null,total_count:loaded?.count??0,
         limit_reached:loaded?.limit_reached??false,...sampled,
         values_truncated:sampled.values.length<sampled.filtered_count};
-      await click('cancel_list');
-      await wait('nested_closed');
     }
     if (q.action==='filter') {
       const cancelDraft=async(code,nested=false)=>{

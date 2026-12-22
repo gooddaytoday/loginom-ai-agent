@@ -360,6 +360,23 @@ test('unique values reads and searches the native list without applying either d
   assert.equal(fixture.applies(),0);
 });
 
+test('unique values for a logical field returns unavailable without creating a filter draft',async()=>{
+  const fixture=tableFixture({flagField:true});
+  const result=await fixture.run({action:'unique_values',return_to_scenario:false,
+    unique_values:{field:'IsActive',search:'true'}});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.unique_values,{
+    field:'IsActive',available:false,search:'true',total_count:0,limit_reached:false,
+    filtered_count:0,values:[],values_truncated:false,
+  });
+  assert.deepEqual(result.output.filter.groups,[[{field:'ID',operator:'>',value:9}]]);
+  assert.equal(result.effect_possible,false);
+  assert.equal(result.output.package_saved,false);
+  assert.equal(fixture.filterAdds(),0);
+  assert.equal(fixture.applies(),0);
+  assert.equal(fixture.openDialogs(),0);
+});
+
 for (const listNotice of ['toast','msgbox',null]) {
   test(`10,000 list values with ${listNotice??'no notice'} report the Studio limit accurately`,async()=>{
     const fixture=tableFixture({listNotice,uniqueCityValues:Array.from({length:10000},(_,i)=>'Distinct'+i)});
@@ -449,7 +466,7 @@ for (const [lower,upper,rows] of [[100,10,[]],[7,7,[['7','A']]]]) {
 
 function tableFixture({
   enabled=false,emptyFilter=false,repeatedCity=false,panelMask=false,listMask,delayedFilter=false,delayedOr=false,
-  floatField=false,listNotice,uniqueCityValues=floatField?[null,'','Alpha','prealpha']:[null,'','A'],
+  floatField=false,flagField=false,listNotice,uniqueCityValues=floatField?[null,'','Alpha','prealpha']:[null,'','A'],
   extraCities=[],rowIds,emptyRows=false,disableNext=false,delayedDelete=false,reopenedSort=false,brokenSchema=false,firstCity='A',secondCity=repeatedCity?firstCity:'B',listSelectionFailsOn,
 }={}) {
   const ui=createStudioFixture();
@@ -457,7 +474,7 @@ function tableFixture({
   const scenario=controller.FController, prefix='MF;TF-1', nodeTid=prefix+';Graph;Source';
   const viewsTid=prefix+';ViewsForm', port='11111111-1111-1111-1111-111111111111';
   const view='22222222-2222-2222-2222-222222222222';
-  let serial=0, operation=0, applied=0, savedFilterDisposals=0;
+  let serial=0, operation=0, applied=0, filterAdds=0, savedFilterDisposals=0;
   const onPoll=[];
   const add=(parent,tid,click,ext=null,className='',tag='div')=>{
     const el=ui.addElement(parent,tag,{tid,ext,className});
@@ -494,6 +511,10 @@ function tableFixture({
       {data:{Value:'PreciseAmount',DisplayText:'PreciseAmount',DataType:3}},
       {data:{Value:'RecordedAt',DisplayText:'RecordedAt',DataType:2}},
     );
+  }
+  if (flagField) {
+    names.push('IsActive');
+    fields.push({data:{Value:'IsActive',DisplayText:'IsActive',DataType:1}});
   }
   fields.push({data:{Value:'',DisplayText:'Номер строки',DataType:4,RowNumberer:1}});
   let conditions=emptyFilter?[]:[{data:{Name:'ID',RelationType:2,CompareValue:9,DataType:4,RowNumberer:0}}];
@@ -677,7 +698,8 @@ function tableFixture({
       const data=record.data;
       if (column.itemId==='colField' || column.itemId==='colRelationType') {
         const isField=column.itemId==='colField';
-        const choices=isField?fields:[0,1,2,3,4,8,10,11].map(Value=>({data:{Value}}));
+        const relationCodes=data.DataType===1?[6,7,22,23]:[0,1,2,3,4,8,10,11];
+        const choices=isField?fields:relationCodes.map(Value=>({data:{Value}}));
         this.field={
           isXType:type=>type==='combobox',valueField:'Value',
           getStore:()=>({
@@ -716,6 +738,7 @@ function tableFixture({
   };
   editor.FCellEditing=plugin;
   add(filterGrid,filterTid+';BrowseFilter;btnAdd',()=>{
+    filterAdds++;
     draftConditions.push({data:{Name:'',DisplayName:'',RowNumberer:0,DataType:0,RelationType:4,CaseSensitive:false}});
     draftFilterTotal=Math.max(draftFilterTotal,draftConditions.length);
   },{});
@@ -969,6 +992,7 @@ function tableFixture({
       return runInNewContext(code,{Date:PollClock})(page);
     }});
   return {pagerClicks,listBulkClicks,listNoticeDismissals:()=>listDismissals,applies:()=>applied,savedFilterDisposals:()=>savedFilterDisposals,
+    filterAdds:()=>filterAdds,
     openDialogs:()=>document.querySelectorAll('.x-window').length,
     missToastCloseClicks:()=>missToastCloseClicks,
     missToastClosed:()=>missToast?.isConnected===false,
