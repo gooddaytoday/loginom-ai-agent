@@ -359,6 +359,7 @@ export function PluginNavigation(props: {
                   title: sessionLabel(session),
                   directory: current.projects.forSession(session)?.worktree ?? session.location.directory,
                   created: session.time.created,
+                  updated: session.time.updated ?? session.time.created,
                   get hiddenProject() {
                     return !!current.data.project.get(session.projectID)?.experimental?.hidden
                   },

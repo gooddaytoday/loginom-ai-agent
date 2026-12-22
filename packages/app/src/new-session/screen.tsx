@@ -11,6 +11,7 @@ import { NewSessionView } from "./view"
 import { createNewSessionWorkspaceController } from "./workspace/controller"
 import { useNewSessionCommands } from "./commands"
 import { createDraftMcpControls } from "./mcp"
+import { createNewSessionConversations } from "./conversations"
 
 /** The draft-only Session page. Submitting promotes the draft into a real Session. */
 export default function NewSessionPage(props: { draftId: string }) {
@@ -109,6 +110,7 @@ export default function NewSessionPage(props: { draftId: string }) {
       setSearch({ ...search, prompt: undefined })
     })
   })
+  const recent = createNewSessionConversations()
   const ready = Promise.resolve()
 
   const [suspendUntilPromptReady] = createResource(
@@ -143,6 +145,8 @@ export default function NewSessionPage(props: { draftId: string }) {
 
               return () => started.delete(listener)
             },
+            conversations: recent.conversations,
+            openSession: recent.openSession,
           }}
         />
       </div>

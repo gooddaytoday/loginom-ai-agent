@@ -534,6 +534,8 @@ export type NavigationSession = {
   hiddenProject: boolean
   /** Creation time in epoch milliseconds. */
   created: number
+  /** Time of the last change in epoch milliseconds. */
+  updated: number
   /** Whether this session is active in the shell. */
   active: boolean
   /** The current progress or input state. */
@@ -1052,6 +1054,17 @@ export interface BuiltinSlotMap extends SlotMap {
      * @param listener - Receives the origin captured at submit time, if any.
      */
     onStarted(listener: (origin: string | undefined) => void): () => void
+    /**
+     * Top-level conversations on the draft's server, unordered. Undefined until the first load answers, so an empty
+     * list means there really are none.
+     */
+    conversations(): readonly NavigationSession[] | undefined
+    /**
+     * Opens a conversation from `conversations`.
+     *
+     * @param id - Session ID from the list.
+     */
+    openSession(id: string): void
   }
 }
 

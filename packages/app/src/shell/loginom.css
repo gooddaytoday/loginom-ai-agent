@@ -209,6 +209,13 @@
       max-width: 720px;
     }
 
+    /* The smallest window keeps the question, the field and the first conversation in view. */
+    @media (max-height: 560px) {
+      & > :has([data-slot="new-session-composer"]) {
+        padding-block-start: 16px;
+      }
+    }
+
     & [data-slot="start-example"] {
       min-height: 72px;
       align-content: center;

@@ -4,6 +4,7 @@ import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
 import { For, Show, createSignal, onCleanup } from "solid-js"
 import type definition from "./index"
+import { recentRows, startCase } from "./start-model"
 import salesDemo from "./sales-demo.csv?raw"
 
 const exampleOrigin = "loginom-gui.example"
@@ -101,59 +102,117 @@ export const registerStartScreen: Plugin.Setup<typeof definition> = (ctx) => {
         }),
       )
 
-      return (
-        <Show when={visible()}>
-          <section aria-label={ctx.t("startExamples")} class="mt-2">
-            <div class="mb-2 flex items-center justify-between">
-              <h2 class="text-sm! font-semibold! text-v2-text-text-muted!">{ctx.t("startExamples")}</h2>
-              <IconButton
-                icon={<Icon name="close" />}
-                variant="ghost-muted"
-                aria-label={ctx.t("startDismiss")}
-                onClick={() =>
-                  progress.update((draft) => {
-                    draft.dismissed = true
-                  })
-                }
-              />
-            </div>
-            <Show when={showSalesDemo()}>
-              <a class="mb-2 inline-flex text-sm underline" href={salesDemoDownload} download="sales-demo.csv">
-                sales-demo.csv
-              </a>
-            </Show>
-            <div class="grid grid-cols-1 gap-2 @min-xl:grid-cols-2">
-              <For each={examples}>
-                {(example) => (
-                  <button
-                    type="button"
-                    data-slot="start-example"
-                    classList={{ "@min-xl:col-span-2": example.title === "startBuildTogether" }}
-                    class="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-2.5 rounded-[10px] border border-v2-border-border-base px-3 py-2.5 text-start hover:bg-v2-overlay-simple-overlay-hover"
-                    onClick={() => {
-                      const buildsTogether = example.title === "startBuildTogether"
+      const rows = () => recentRows(input.conversations() ?? [], Date.now())
 
-                      if (buildsTogether && showSalesDemo() && input.hasPromptText()) return
-                      input.insertPrompt(ctx.t(example.prompt), exampleOrigin)
-                      setShowSalesDemo(buildsTogether)
-                    }}
-                  >
-                    <span
-                      class="row-span-2 grid size-8 place-items-center rounded-lg bg-[color-mix(in_srgb,var(--example-accent)_13%,transparent)] text-[color:var(--example-accent)]"
-                      style={{ "--example-accent": `var(${example.color})` }}
+      const line = (row: ReturnType<typeof rows>[number]) => {
+        if (row.waits) return ctx.t("startWaiting")
+
+        if (row.when === "yesterday") return ctx.t("startYesterday")
+
+        if (row.when === "today")
+          return ctx.t("startToday", {
+            time: new Intl.DateTimeFormat(ctx.locale.locale(), { hour: "numeric", minute: "2-digit" }).format(
+              row.updated,
+            ),
+          })
+
+        return new Intl.DateTimeFormat(ctx.locale.locale(), { day: "numeric", month: "long" }).format(row.updated)
+      }
+
+      return (
+        <>
+          <Show when={startCase(input.conversations()) === "day"}>
+            <section aria-label={ctx.t("startContinue")} class="mt-3">
+              <h2 class="text-[15px]! font-normal! text-v2-text-text-muted!">{ctx.t("startContinue")}</h2>
+              <ul class="mt-1">
+                <For each={rows().map((row) => row.id)}>
+                  {(id) => {
+                    const row = () => rows().find((item) => item.id === id)
+
+                    return (
+                      <Show when={row()}>
+                        {(row) => (
+                          <li class="border-t border-v2-border-border-base">
+                            <button
+                              type="button"
+                              data-slot="start-conversation"
+                              class="grid w-full min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 rounded-sm py-2 text-start hover:bg-v2-overlay-simple-overlay-hover"
+                              onClick={() => input.openSession(id)}
+                            >
+                              <strong class="truncate text-[16px] leading-6 font-semibold text-v2-text-text-base">
+                                {row().title}
+                              </strong>
+                              <Show when={row().waits}>
+                                <span class="col-start-2 row-span-2 row-start-1 font-semibold text-v2-text-text-accent">
+                                  {ctx.t("startAnswer")}
+                                </span>
+                              </Show>
+                              <span class="col-start-1 truncate text-[14px] leading-5 text-v2-text-text-muted">
+                                {line(row())}
+                              </span>
+                            </button>
+                          </li>
+                        )}
+                      </Show>
+                    )
+                  }}
+                </For>
+              </ul>
+            </section>
+          </Show>
+          <Show when={startCase(input.conversations()) === "first" && visible()}>
+            <section aria-label={ctx.t("startExamples")} class="mt-2">
+              <div class="mb-2 flex items-center justify-between">
+                <h2 class="text-sm! font-semibold! text-v2-text-text-muted!">{ctx.t("startExamples")}</h2>
+                <IconButton
+                  icon={<Icon name="close" />}
+                  variant="ghost-muted"
+                  aria-label={ctx.t("startDismiss")}
+                  onClick={() =>
+                    progress.update((draft) => {
+                      draft.dismissed = true
+                    })
+                  }
+                />
+              </div>
+              <Show when={showSalesDemo()}>
+                <a class="mb-2 inline-flex text-sm underline" href={salesDemoDownload} download="sales-demo.csv">
+                  sales-demo.csv
+                </a>
+              </Show>
+              <div class="grid grid-cols-1 gap-2 @min-xl:grid-cols-2">
+                <For each={examples}>
+                  {(example) => (
+                    <button
+                      type="button"
+                      data-slot="start-example"
+                      classList={{ "@min-xl:col-span-2": example.title === "startBuildTogether" }}
+                      class="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-2.5 rounded-[10px] border border-v2-border-border-base px-3 py-2.5 text-start hover:bg-v2-overlay-simple-overlay-hover"
+                      onClick={() => {
+                        const buildsTogether = example.title === "startBuildTogether"
+
+                        if (buildsTogether && showSalesDemo() && input.hasPromptText()) return
+                        input.insertPrompt(ctx.t(example.prompt), exampleOrigin)
+                        setShowSalesDemo(buildsTogether)
+                      }}
                     >
-                      <Icon name={example.icon} />
-                    </span>
-                    <strong class="text-[15px] leading-5 font-semibold text-v2-text-text-base">
-                      {ctx.t(example.title)}
-                    </strong>
-                    <span class="text-[13px] leading-5 text-v2-text-text-muted">{ctx.t(example.detail)}</span>
-                  </button>
-                )}
-              </For>
-            </div>
-          </section>
-        </Show>
+                      <span
+                        class="row-span-2 grid size-8 place-items-center rounded-lg bg-[color-mix(in_srgb,var(--example-accent)_13%,transparent)] text-[color:var(--example-accent)]"
+                        style={{ "--example-accent": `var(${example.color})` }}
+                      >
+                        <Icon name={example.icon} />
+                      </span>
+                      <strong class="text-[15px] leading-5 font-semibold text-v2-text-text-base">
+                        {ctx.t(example.title)}
+                      </strong>
+                      <span class="text-[13px] leading-5 text-v2-text-text-muted">{ctx.t(example.detail)}</span>
+                    </button>
+                  )}
+                </For>
+              </div>
+            </section>
+          </Show>
+        </>
       )
     },
   })
