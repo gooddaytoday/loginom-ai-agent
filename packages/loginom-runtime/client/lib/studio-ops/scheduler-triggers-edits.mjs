@@ -177,15 +177,22 @@ export async function editTriggerGrid(steps, grid, operations) {
       if (operation.selection) {
         const expected = items.map(candidate => operation.selection === 'invert' ? !candidate.Selected
           : operation.selection === 'select_all');
-        await step('variable:dest_bulk', operation.selection);
+        if (items.some((candidate, index) => candidate.Selected !== expected[index]))
+          await step('variable:dest_bulk', operation.selection);
         ({items} = await step('variable:candidates'));
         check(items.map(candidate => candidate.Selected), expected);
       }
       if (operation.names) {
         if (operation.names.some(name => !items.some(candidate => candidate.Name === name)))
           refuse('SCHEDULER_APPLY_REFUSED', 'A requested package variable is absent.');
-        for (const candidate of items)
-          await step('variable:dest_name', {name: candidate.Name, selected: operation.names.includes(candidate.Name)});
+        for (const candidate of items) {
+          const selection = {name: candidate.Name, selected: operation.names.includes(candidate.Name)};
+          const {point} = await step('variable:dest_name', selection);
+          if (point) {
+            await page.mouse.click(point.x, point.y);
+            await step('variable:dest_name_confirm', selection);
+          }
+        }
         ({items} = await step('variable:candidates'));
         check(items.filter(item => item.Selected).map(item => item.Name).sort(), [...operation.names].sort());
       }
@@ -252,13 +259,14 @@ export async function editTriggerGrid(steps, grid, operations) {
       if (original && data_type === undefined && is_null === undefined && !(original.DataType === 0 && value !== undefined) &&
           (row.DataType !== original.DataType || value === undefined && !same(row.Value, original.Value)))
         refuse('SCHEDULER_APPLY_REFUSED', 'Editing the variable changed its existing type or value.');
+      const canonicalFloat = valueType === 3 && value !== undefined && row.DataType === 4;
       if (is_null === true && (row.Value !== null || row.DataType !== 0) ||
           is_null === false && (row.Value === null || row.DataType === 0) ||
-          valueType !== undefined && row.DataType !== valueType)
+          valueType !== undefined && row.DataType !== valueType && !canonicalFloat)
         refuse('SCHEDULER_APPLY_REFUSED', 'The saved draft value differs from the requested value or type.');
     }
     if (value !== undefined) {
-      const {matches} = await step('variable:match', {rows: changed, requested: value});
+      const {matches} = await step('variable:match', {rows: changed, requested: value, requestedType: valueType});
       if (!matches)
         refuse('SCHEDULER_APPLY_REFUSED', 'The saved draft value differs from the requested value or type.');
     }

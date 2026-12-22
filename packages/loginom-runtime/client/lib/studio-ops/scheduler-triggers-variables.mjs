@@ -7,7 +7,7 @@ export function triggersVariables(stage, ctx) {
   const integer = /^[+-]?\d+$/;
   if (stage === 'match') {
     need(!nested, 'The variable editor is still open');
-    return {matches: input.rows.every(row => matchesVariableValue(row, input.requested))};
+    return {matches: input.rows.every(row => matchesVariableValue(row, input.requested, input.requestedType))};
   }
   const grid = field('grdVariables');
   const records = () => grid.getStore().getRange();
@@ -113,19 +113,20 @@ export function triggersVariables(stage, ctx) {
       return click(bySuffix(nested, {select_all: 'btnSelectAll', deselect_all: 'btnDeselectAll',
         invert: 'btnInvertSelected'}[input]));
     }
-    if (stage === 'dest_name') {
+    if (stage === 'dest_name' || stage === 'dest_name_confirm') {
       const record = one(store.getRange().filter(entry => entry.data.Name === input.name), 'destination variable');
       need(record, 'Destination variable is missing');
-      if (record.data.Selected === input.selected) return true;
+      if (record.data.Selected === input.selected) return {done: true};
+      if (stage === 'dest_name_confirm') return null;
       const view = destGrid.getView();
       const node = view.getNode(record);
       need(node && view.getRecord(node) === record, 'Destination variable is not rendered');
       const cell = one(all('[data-tid]', node).filter(el => /;colSelect(?:_.*)?$/.test(el.getAttribute('data-tid'))),
         'destination checkbox cell');
       const checkbox = cell?.querySelector('.x-grid-checkcolumn') ?? cell;
-      if (!click(checkbox)) return null;
-      need(record.data.Selected === input.selected, 'Destination selection did not take effect');
-      return true;
+      checkbox?.scrollIntoView?.({block: 'nearest', inline: 'nearest'});
+      const point = hitPoint(checkbox);
+      return point ? {point} : null;
     }
     if (stage === 'dest_apply') {
       const chosen = items.filter(item => item.Selected);
@@ -170,6 +171,7 @@ export function triggersVariables(stage, ctx) {
     const complete = readLocalStore(store, {maxItems: 200});
     if (store?.isLoading?.()) return null;
     need(complete.complete, 'The variable name list is incomplete');
+    if (state.requestedNames && complete.items.some(item => item.data.Value === '\0')) return null;
     if (!complete.items.some(item => item.data.Value?.Name === input) && !state.requestedNames) {
       const fetch = one(complete.items.filter(item => item.data.Value === '\0'), 'load variable names item');
       if (fetch) {
@@ -269,31 +271,34 @@ export function triggersVariables(stage, ctx) {
   }
 
   function parseDateTime(input) {
-    if (input instanceof Date) return Number.isNaN(input.getTime()) ? undefined : input;
+    if (input instanceof Date) return input.getMilliseconds() === 0 ? input : undefined;
     if (typeof input !== 'string') return undefined;
     const text = input.trim();
-    const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3})0*)?)?(Z|[+-](\d{2}):(\d{2}))?$/.exec(text);
+    const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.0+)?)?(Z|[+-](\d{2}):(\d{2}))?$/.exec(text);
     if (!match) return undefined;
-    const [, y, m, d, h, min, s = '0', fraction = '', zone, offsetHours = '0', offsetMinutes = '0'] = match;
+    const [, y, m, d, h, min, s = '0', zone, offsetHours = '0', offsetMinutes = '0'] = match;
     const [year, month, day, hour, minute, second] = [y, m, d, h, min, s].map(Number);
-    const ms = Number(fraction.padEnd(3, '0'));
     if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59 ||
         Number(offsetHours) > 23 || Number(offsetMinutes) > 59) return undefined;
 
     // Validate the calendar fields independently of the timezone offset.
-    const check = new Date(Date.UTC(year, month - 1, day, hour, minute, second, ms));
+    const check = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
     if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day ||
         check.getUTCHours() !== hour || check.getUTCMinutes() !== minute || check.getUTCSeconds() !== second)
       return undefined;
-    if (!zone) return new Date(year, month - 1, day, hour, minute, second, ms);
-    const seconds = s.padStart(2, '0');
-    const millis = String(ms).padStart(3, '0');
-    return new Date(y + '-' + m + '-' + d + 'T' + h + ':' + min + ':' + seconds + '.' + millis + zone);
+    if (!zone) return new Date(year, month - 1, day, hour, minute, second);
+    return new Date(y + '-' + m + '-' + d + 'T' + h + ':' + min + ':' + s.padStart(2, '0') + zone);
   }
 
-  function matchesVariableValue({DataType, Value}, requested) {
+  function matchesVariableValue({DataType, Value}, requested, requestedType) {
     const suffix = suffixByType[DataType];
-    const expected = parseVariableValue(suffix, requested);
+    let expected = parseVariableValue(suffix, requested);
+    if (requestedType === 3 && DataType === 4) {
+      // Studio can store a whole Float as Integer. Preserve exact integer text when supplied.
+      const number = parseVariableValue('num', requested);
+      if (!Number.isInteger(number)) return false;
+      expected ??= number;
+    }
     const actual = parseVariableValue(suffix, Value);
     if (expected === undefined || actual === undefined) return false;
     switch (DataType) {

@@ -206,7 +206,8 @@ export function triggersBrowser(ui, {stage, task, input}, scheduler, schedule, g
     const list = cmp.getPicker?.();
     const el = list?.el?.dom;
     if (!visible(el)) return null;
-    need(el.getAttribute('data-tid')?.endsWith(listSuffix), 'Unexpected scheduler list');
+    const tid = el.getAttribute('data-tid');
+    need(tid?.replace(/-\d+$/, '').endsWith(listSuffix), 'Unexpected scheduler list');
     const store = list.getStore?.();
     const items = readLocalStore(store, {maxItems: 200});
     if (!items.complete && store?.isLoading?.()) return null;

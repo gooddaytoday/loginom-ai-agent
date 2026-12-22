@@ -95,7 +95,9 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
   schedulerMask, dateBlur = false, nullDependencyIndex = false, autoEditDependency = false, renumberDependencies = false,
   ajaxStores = false, incompleteStore, localRefresh, filteredTypes = false, variableGridFilter,
   lowDestTotal = false, disabledApply = false, nullVariableIndex = false, pluginCommit = false,
-  mirrorJobGuid = false, ambiguousTypeList = false, variableDraftValue} = {}) {
+  mirrorJobGuid = false, ambiguousTypeList = false, variableDraftValue,
+  destMouseOnly = false, destInitiallySelected = false, coldNamePicker = false,
+  cellSelection = false, delayedTimeClear = false, canonicalizeFloat = false, deletedCellOnly = false} = {}) {
   const fixture = createStudioFixture({packagePath});
   const {addElement, document, components, makeStore, main, tab} = fixture;
   let number = 0;
@@ -138,7 +140,7 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
       isDisabled: disabled, isValid: valid ?? (() => true), getErrors: () => [], ...extra,
     }, {tag: 'input'}));
   };
-  const store = records => {
+  const store = (records, singleCell = false) => {
     const selected = [];
     let filter = '';
     const viewNodes = new Map();
@@ -152,7 +154,10 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
     };
     const selection = {
       deselectAll: () => selected.splice(0),
-      select: targets => selected.splice(0, selected.length, ...targets),
+      select(targets) {
+        if (singleCell && Array.isArray(targets)) return;
+        selected.splice(0, selected.length, ...[targets].flat());
+      },
       getSelection: () => [...selected],
     };
     return {records, view, viewNodes, nativeStore, selection, filterBy: value => { filter = (value ?? '').toLowerCase(); }};
@@ -301,7 +306,15 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
       period.getPicker = () => picker;
     });
     for (const name of ['edtStartTime', 'edtEndTime', 'edtTimeFilterStart', 'edtTimeFilterEnd'])
-      button(form, j + ';' + name + ';trg_clear', () => controls[name].setValue(null));
+      button(form, j + ';' + name + ';trg_clear', () => {
+        if (delayedTimeClear && name === 'edtTimeFilterEnd') {
+          delay = () => controls[name].setValue(null);
+        } else {
+          controls[name].setValue(null);
+        }
+      });
+    if (delayedTimeClear) controls.edtTimeFilterStart.getErrors = () =>
+      Boolean(draft.edtTimeFilterStart) !== Boolean(draft.edtTimeFilterEnd) ? ['Не указана граница временного интервала'] : [];
 
     const buttons = names => names.map(name => {
       const toggle = button(form, j + ';btn' + name, () => { cmp(toggle).pressed = !cmp(toggle).pressed; }, {pressed: false});
@@ -319,7 +332,7 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
     }
 
     const grid = (name, data, columns) => {
-      const state = store(data.map(data => ({data})));
+      const state = store(data.map(data => ({data})), cellSelection && name === 'grdStartAfterJobs');
       const editing = {get editing() { return Boolean(pendingBlur); }, completeEdit() { pendingBlur?.(); }};
       const container = el(form, j + ';' + name, {getView: () => state.view, getStore: () => state.nativeStore,
         getSelectionModel: () => state.selection, findPlugin: pluginCommit ? () => editing : undefined});
@@ -355,8 +368,12 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
     };
     function cellEditor(record, cell, status) {
       if (!status && (!record.data.JobGuid || record.data.JobGuid === 'deleted')) {
-        el(cell, null, {id: 'bg-cell-err-tool-tip-2-JobGuid'}, {attrs: {
-          'data-errorqtip': record.data.JobGuid ? 'Задача удалена' : 'Задача не выбрана'}});
+        if (deletedCellOnly && record.data.JobGuid) {
+          el(cell, null, {}, {className: 'x-grid-cell-inner bg-grid-cell-invalid', text: 'Задача удалена'});
+        } else {
+          el(cell, null, {id: 'bg-cell-err-tool-tip-2-JobGuid'}, {attrs: {
+            'data-errorqtip': record.data.JobGuid ? 'Задача удалена' : 'Задача не выбрана'}});
+        }
       }
       cell.click = () => {
         const tid = j + (status ? ';grdStartAfterJobs;tbl;celleditor-1;tagfield' : ';grdStartAfterJobs;tbl;celleditor;cbx');
@@ -456,6 +473,7 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
         {Index: 0, Name: 'Target', DisplayName: 'Target label', DataType: 4, Value: 0, Selected: false},
         {Index: 1, Name: 'Flag', DisplayName: 'Flag label', DataType: 1, Value: false, Selected: false},
       ];
+      for (const candidate of candidates) candidate.Selected = destInitiallySelected;
       if (localRefresh === 'empty') candidates.length = 0;
       const records = candidates.map(data => ({data}));
       const dest = store(records);
@@ -473,12 +491,14 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
         const node = el(body, null);
         node.record = record;
         dest.viewNodes.set(record, node);
-        button(node, tid + ';colSelect_' + record.data.Index, () => { record.data.Selected = !record.data.Selected; });
+        const toggle = () => { record.data.Selected = !record.data.Selected; };
+        const checkbox = button(node, tid + ';colSelect_' + record.data.Index, destMouseOnly ? () => {} : toggle);
+        checkbox.mouseClick = toggle;
       }
       for (const [name, value] of [['SelectAll', true], ['DeselectAll', false], ['InvertSelected', null]])
         button(body, tid + ';btn' + name, () => {
           for (const record of records) record.data.Selected = value ?? !record.data.Selected;
-        });
+        }, {isDisabled: () => value !== null && candidates.every(({Selected}) => Selected === value)});
       button(body, tid + ';btnRefresh', () => {
         if (localRefresh === 'failed') {
           refreshListeners.get('datachanged')?.();
@@ -507,6 +527,22 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
       const name = field(modal, tid + ';' + editorName + ';edtName', multi ? null : selected[0]?.data.Name ?? '', {
         disabled: () => multi, valid: () => typeof name.getValue() === 'string' && !/\s/.test(name.getValue()) && !!name.getValue(),
       });
+      if (coldNamePicker && adding) {
+        const nameTid = tid + ';' + editorName + ';edtName';
+        let picker;
+        name.getPicker = () => picker;
+        button(modal, nameTid + ';trg_picker', () => {
+          picker = list(modal, nameTid + ';boundlist', [{Value: '\0', Description: 'Получить список'}], () => {
+            delay = () => {
+              picker.el.dom.remove();
+              picker = list(modal, nameTid + ';boundlist-1', [{Value: {Name: 'Target'}}], ({Value}) => {
+                name.setValue(Value.Name);
+                picker.el.dom.remove();
+              });
+            };
+          });
+        });
+      }
       const nullValue = field(modal, tid + ';cbxNullValue', selected[0]?.data.DataType === 0);
       button(modal, tid + ';cbxNullValue;DisplayEl', () => nullValue.setValue(!nullValue.getValue()));
       const menus = [];
@@ -548,8 +584,9 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
       button(modal, tid + ';btnCancel', () => { variableCancelled++; hideMenus(); modal.remove(); });
       button(modal, tid + ';btnApply', () => {
         variableApplied++;
-        const nextType = nullValue.getValue() ? 0 : dataType;
         const raw = val.getValue();
+        const draftType = canonicalizeFloat && dataType === 3 && Number.isInteger(raw) ? 4 : dataType;
+        const nextType = nullValue.getValue() ? 0 : draftType;
         const value = nextType === 0 ? null
           : variableDraftValue ?? (typeof raw?.toISOString === 'function' ? raw.toISOString() : raw);
         if (adding) {
@@ -939,6 +976,18 @@ test('changes repeat and clears both time filters before clearing the start date
   assert.deepEqual(schedule.filters.time, {start: null, end: null});
 });
 
+test('waits for both overnight time boundaries to clear before reading cross-field errors', async () => {
+  const fixture = schedulerFixture({delayedTimeClear: true});
+  Object.assign(fixture.primary.settings, {
+    edtTimeFilterStart: new Date(1899, 11, 30, 22), edtTimeFilterEnd: new Date(1899, 11, 30, 6),
+  });
+  const result = await run(fixture, 'edit_triggers', {jobs: [address], schedule: {
+    filters: {time: {start: null, end: null}},
+  }});
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.deepEqual(result.output.triggers.schedule.filters.time, {start: null, end: null});
+});
+
 test('lets Studio raise the count to ten when switching from seconds to milliseconds', async () => {
   const fixture = schedulerFixture();
   Object.assign(fixture.primary.settings, {edtStartTime: new Date(scheduledStart), cbbPeriodType: 2});
@@ -1028,7 +1077,7 @@ test('persists an end before, equal to, and after the start or clears it', async
 for (const date of [
   '2030-02-30T08:00:00Z', '2026-02-29T08:00:00Z', '2030-04-31T08:00:00Z',
   '2030-01-01T25:00:00Z', '2030-01-01T08:00:00+24:00', '2030-01-01T08:00:00.1234Z',
-  '2030-01-01T08:00:00.0001Z',
+  '2030-01-01T08:00:00.0001Z', '2030-01-01T08:00:00.123Z', '2030-01-01T08:00:00.123000Z',
 ]) {
   for (const boundary of ['start_time', 'end_time']) {
     test(`rejects invalid scheduler ${boundary} ${date} before browser work`, async () => {
@@ -1037,7 +1086,7 @@ for (const date of [
       const runtime = schedulerRuntime(fixture, execute);
       await assert.rejects(runtime.runStudioOp(findStudioOp(tool), {...ids, command: 'edit_triggers',
         jobs: [address], schedule: {[boundary]: date},
-      }), {code: 'REQUEST_REJECTED', message: 'Invalid scheduler date.'});
+      }), {code: 'REQUEST_REJECTED', message: /Invalid scheduler date.*whole seconds/});
       assert.equal(execute.mock.callCount(), 0);
       assert.equal(fixture.applied, 0);
     });
@@ -1047,8 +1096,8 @@ for (const date of [
 for (const [start_time, end_time, expectedStart, expectedEnd] of [
   ['2030-01-03T08:00:00.000000Z', '2030-01-03T08:30:00Z',
     '2030-01-03T08:00:00.000Z', '2030-01-03T08:30:00.000Z'],
-  ['2030-01-15T09:00:00+03:00', '2030-01-15T09:00:00.123000Z',
-    '2030-01-15T06:00:00.000Z', '2030-01-15T09:00:00.123Z'],
+  ['2030-01-15T09:00:30+03:00', '2030-01-15T09:00:30.000Z',
+    '2030-01-15T06:00:30.000Z', '2030-01-15T09:00:30.000Z'],
   ['2030-01-15T09:00:00', '2030-01-15T10:00:00',
     new Date(2030, 0, 15, 9).toISOString(), new Date(2030, 0, 15, 10).toISOString()],
 ]) {
@@ -1063,6 +1112,23 @@ for (const [start_time, end_time, expectedStart, expectedEnd] of [
     assert.equal(fixture.applied, 1);
   });
 }
+
+test('moves a dependency selected through a single-cell model', async () => {
+  const fixture = schedulerFixture({dependencies: [[nextGuid, [3]], [otherGuid, [5]]], cellSelection: true});
+  const result = await run(fixture, 'edit_triggers', {jobs: [address], dependencies: [
+    {op: 'move_down', index: 0},
+  ]});
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.deepEqual(result.output.triggers.dependencies.map(row => row.JobGuid), [otherGuid, nextGuid]);
+});
+
+test('reports a deleted predecessor from its invalid cell', async () => {
+  const fixture = schedulerFixture({dependencies: [['deleted', [3]]], deletedCellOnly: true});
+  const result = await run(fixture, 'inspect_triggers', {jobs: [address]});
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.equal(result.output.triggers.dependencies[0].invalid, true);
+  assert.equal(result.output.triggers.dependencies[0].validation, 'Задача удалена');
+});
 
 test('sets and reorders completion dependencies, commits by blur, and deletes the addressed row', async () => {
   const fixture = schedulerFixture({dependencies: [[nextGuid, [3]], ['deleted', [5]]]});
@@ -1137,7 +1203,7 @@ test('distinguishes a mirrored predecessor GUID from a real self reference and a
 });
 
 test('selects destination variables via bulk, inverse, refresh and exact names', async () => {
-  const fixture = schedulerFixture();
+  const fixture = schedulerFixture({destMouseOnly: true});
   const result = await run(fixture, 'edit_triggers', {jobs: [address], variables: [
     {op: 'select_dest', selection: 'select_all', cancel: true},
     {op: 'select_dest', selection: 'invert', cancel: true},
@@ -1148,6 +1214,27 @@ test('selects destination variables via bulk, inverse, refresh and exact names',
   assert.equal(fixture.refreshes, 1);
 });
 
+for (const selection of ['select_all', 'deselect_all']) {
+  test(`accepts idempotent ${selection} with the bulk selector button disabled`, async () => {
+    const fixture = schedulerFixture({destInitiallySelected: selection === 'select_all'});
+    const result = await run(fixture, 'cancel_edit_triggers', {jobs: [address], variables: [
+      {op: 'select_dest', selection, cancel: true},
+    ]});
+    assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+    assert.equal(fixture.destCancelled, 1);
+    assert.equal(fixture.applied, 0);
+  });
+}
+
+test('loads a cold destination name picker and selects from its replacement', async () => {
+  const fixture = schedulerFixture({coldNamePicker: true});
+  const result = await run(fixture, 'edit_triggers', {jobs: [address], variables: [
+    {op: 'add', name: 'Target', name_source: 'destination', data_type: 4, value: 0},
+  ]});
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.deepEqual(result.output.triggers.variables.map(row => [row.Name, row.DataType, row.Value]), [['Target', 4, 0]]);
+});
+
 test('empty destination selection is refused without applying', async () => {
   const fixture = schedulerFixture();
   const result = await run(fixture, 'edit_triggers', {jobs: [address], variables: [
@@ -1155,6 +1242,7 @@ test('empty destination selection is refused without applying', async () => {
   ]});
   assert.equal(result.status, 'NOT_APPLIED', result.error?.message);
   assert.equal(result.error.code, 'SCHEDULER_APPLY_REFUSED');
+  assert.match(result.error.message, /Apply is disabled for an empty selection/);
   assert.equal(fixture.applied, 0);
 });
 
@@ -1168,6 +1256,27 @@ test('preserves explicit variable types and NULL, including a zero and Boolean f
   ]});
   assert.equal(result.status, 'SUCCEEDED', result.error?.message);
   assert.deepEqual(result.output.triggers.variables.map(row => [row.DataType, row.Value]), [...values, [0, null]]);
+});
+
+test('accepts verified Integer rows for whole Floats and preserves fractional Floats', async () => {
+  const fixture = schedulerFixture({canonicalizeFloat: true});
+  const values = [0, 5, '0', '5', '5.0', '5e0', 3.5];
+  const result = await run(fixture, 'edit_triggers', {jobs: [address], variables:
+    values.map((value, index) => ({op: 'add', name: 'Float' + index, data_type: 3, value})),
+  });
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.deepEqual(result.output.triggers.variables.map(row => [row.DataType, row.Value]),
+    [[4, 0], [4, 5], [4, 0], [4, 5], [4, 5], [4, 5], [3, 3.5]]);
+});
+
+test('refuses a canonicalized Float whose Integer value differs from the request', async () => {
+  const fixture = schedulerFixture({canonicalizeFloat: true, variableDraftValue: 6});
+  const result = await run(fixture, 'edit_triggers', {jobs: [address], variables: [
+    {op: 'add', name: 'Float', data_type: 3, value: 5},
+  ]});
+  assert.equal(result.status, 'NOT_APPLIED', result.error?.message);
+  assert.equal(result.error.code, 'SCHEDULER_APPLY_REFUSED');
+  assert.equal(fixture.applied, 0);
 });
 
 test('adds all five native variable types with hidden type menus left by earlier editors', async () => {
@@ -1188,7 +1297,7 @@ test('preserves empty strings and accepts valid calendar dates and decimal value
     [5, '', ''],
     [2, '2030-01-15T09:00:00.000Z', '2030-01-15T09:00:00.000Z'],
     [2, '2028-02-29T10:00:00Z', '2028-02-29T10:00:00.000Z'],
-    [2, '2028-02-29T10:00:00.12+02:30', '2028-02-29T07:30:00.120Z'],
+    [2, '2028-02-29T10:00:30.000+02:30', '2028-02-29T07:30:30.000Z'],
     [2, '2028-02-29T10:00', new Date(2028, 1, 29, 10).toISOString()],
     [3, ' +.35e1 ', 3.5],
   ];
@@ -1213,14 +1322,14 @@ test('refuses a DateTime draft value that rolls over to the requested date', asy
   assert.equal(fixture.applied, 0);
 });
 
-test('preserves the exact DateTime value when fractional seconds have trailing zeros', async () => {
+test('preserves DateTime seconds when the ISO timestamp has trailing zeros', async () => {
   const fixture = schedulerFixture();
   const result = await run(fixture, 'edit_triggers', {jobs: [address], variables: [
-    {op: 'add', name: 'Date', data_type: 2, value: '2028-02-29T10:00:00.123000Z'},
+    {op: 'add', name: 'Date', data_type: 2, value: '2028-02-29T10:00:30.000000Z'},
   ]});
   assert.equal(result.status, 'SUCCEEDED', result.error?.message);
   assert.deepEqual(result.output.triggers.variables.map(row => [row.DataType, row.Value]),
-    [[2, '2028-02-29T10:00:00.123Z']]);
+    [[2, '2028-02-29T10:00:30.000Z']]);
 });
 
 const switchedDate = '2030-01-03T08:00:00.000Z';
@@ -1240,13 +1349,38 @@ for (const [from, initial, to, value, expected] of [
   });
 }
 
+for (const value of [
+  false, true, 0, '', ' ', 'tomorrow', '2026-02-30T12:00:00.000Z', '2026-02-29T10:00:00.000Z',
+  '2026-04-31T12:00+02:30', '2028-02-29T24:00Z', '2028-02-29T10:00+24:00',
+  '2028-02-29T10:00:00.123Z', '2028-02-29T10:00:00.123000Z',
+  '2028-02-29T10:00:00.1234Z', '2028-02-29T10:00:00.0001Z',
+]) {
+  test(`rejects invalid explicit DateTime ${JSON.stringify(value)} before browser work`, async () => {
+    const execute = test.mock.fn();
+    const runtime = schedulerRuntime(createStudioFixture(), execute);
+    await assert.rejects(runtime.runStudioOp(findStudioOp(tool), {...ids, command: 'edit_triggers',
+      jobs: [address], variables: [{op: 'add', name: 'Invalid', data_type: 2, value}],
+    }), {code: 'REQUEST_REJECTED', message: /Invalid DateTime variable value.*whole seconds/});
+    assert.equal(execute.mock.callCount(), 0);
+  });
+}
+
+for (const change of [{op: 'edit', target: 'First'}, {op: 'edit_multi', targets: ['First', 'Second']}]) {
+  test(`refuses subsecond DateTime in ${change.op} without an explicit type`, async () => {
+    const fixture = schedulerFixture({variables: [['First', 2, switchedDate], ['Second', 2, switchedDate]]});
+    const result = await run(fixture, 'edit_triggers', {jobs: [address], variables: [
+      {...change, value: '2028-02-29T10:00:30.123Z'},
+    ]});
+    assert.equal(result.status, 'NOT_APPLIED', result.error?.message);
+    assert.match(result.error.message, /Invalid datetime variable value/);
+    assert.equal(result.cleanup_complete, true);
+    assert.equal(fixture.applied, 0);
+  });
+}
+
 for (const [data_type, value, message] of [
   ...[0, 1, ''].map(value => [1, value, /Invalid boolean variable value/]),
   [1, 'maybe', /Invalid boolean variable value/],
-  ...[false, true, 0, '', ' ', 'tomorrow', '2026-02-30T12:00:00.000Z', '2026-02-29T10:00:00.000Z',
-    '2026-04-31T12:00+02:30', '2028-02-29T24:00Z', '2028-02-29T10:00+24:00',
-    '2028-02-29T10:00:00.1234Z', '2028-02-29T10:00:00.0001Z',
-  ].map(value => [2, value, /Invalid datetime variable value/]),
   ...['', ' ', false, true, '0x10', '12abc', '1e999'].map(value => [3, value, /Invalid numeric variable value/]),
   ...[false, true, '', ' ', 1.5, '1.5'].map(value => [4, value, /Invalid integer variable value/]),
 ]) {

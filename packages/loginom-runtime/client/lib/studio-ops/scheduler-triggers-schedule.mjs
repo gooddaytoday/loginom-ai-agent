@@ -98,8 +98,9 @@ export function triggersSchedule(stage, ctx) {
     for (const [name, id] of Object.entries(timeFields)) {
       const expected = input[name]?.length === 8 && input[name].endsWith(':00') ? input[name].slice(0, 5) : input[name];
       if (Object.hasOwn(input, name) && clock(id) !== expected) return null;
-      if (field(id).getErrors?.().length) return {invalid: true};
     }
+    for (const id of Object.values(timeFields))
+      if (field(id).getErrors?.().length) return {invalid: true};
     return true;
   }
   if (stage === 'toggle_set') {

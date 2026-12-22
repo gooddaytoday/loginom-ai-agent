@@ -3,7 +3,7 @@
 Use `dock_scheduler_triggers` in a prepared Studio 7.4.2 workspace. First use
 `dock_scheduler_jobs` to open the scheduler and locate the exact visible task.
 Pass `operation_id`, `document_id`, `workflow_id`, `command`, and
-`jobs: [{user_name, guid}]`. The owner must be the authenticated user. Expand the loaded tree if needed.
+`jobs: [{user_name, guid}]`. The task must belong to the authenticated user.
 For `return`, omit `jobs`.
 
 - `inspect_triggers` reads the four editor tabs and closes the editor. Read
@@ -25,9 +25,10 @@ For `return`, omit `jobs`.
 
 ## Schedule and startup
 
-Pass `schedule` with the fields to change. Dates are ISO timestamps. An offset
-sets an absolute instant. A timestamp without an offset uses the browser zone,
-returned as `browser_timezone`. Use null to clear a date. Set `repeat: false`
+Schedule dates and DateTime variables use ISO timestamps in whole seconds.
+Studio accepts .000 and rejects nonzero fractions. An ISO timestamp without
+an offset uses the browser zone (`browser_timezone`).
+Use null to clear a schedule date. Set `repeat: false`
 for one start and `start_if_missed: true` for catch-up. Clearing the start
 disables both switches. Set `period_count` and `period_type` for a repeated
 start. Codes 1–7 mean milliseconds, seconds, minutes, hours, days, weeks, and
@@ -84,10 +85,10 @@ current `Index`.
   `{op:"remove", target}` operate on a single row.
 
 Set `is_null: true` alone for a missing value (DataType 0, Value null).
-Types 1–5 mean Boolean, DateTime, Float, Integer, and String. Preserve false,
-0, and empty text as values. Use ISO text for DateTime. Blank names, spaces,
-and case-insensitive duplicates are refused. Destination display names can
-persist even when Studio returns a null destination type on reopening.
+Types 1–5 mean Boolean, DateTime, Float, Integer, and String. Studio may store
+a whole Float as Integer (4). False, 0, and empty text are values. Blank names,
+spaces, and case-insensitive duplicates are refused. A destination label may
+persist with a null type.
 
 ## Apply and verify
 

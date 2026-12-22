@@ -20,9 +20,9 @@ const index = integer(0, 100000);
 const string = {type: 'string', maxLength: 2048};
 const guid = {type: 'string', pattern: '^(?:\\{[0-9a-fA-F-]{36}\\}|[0-9a-fA-F-]{36})$'};
 const address = studioObjectSchema({user_name: {type: 'string', minLength: 1, maxLength: 256}, guid});
-// Enforce exact millisecond precision in prepare() alongside calendar validity.
-const date = {oneOf: [{type: 'string',
-  pattern: '^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(?::\\d{2}(?:\\.\\d+)?)?(?:Z|[+-]\\d{2}:\\d{2})?$'}, {const: null}]};
+// Validate whole seconds and the calendar in prepare().
+const date = {description: 'ISO timestamp in whole seconds (e.g. .000 is accepted), or null to clear.',
+  oneOf: [{type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(?::\\d{2}(?:\\.\\d+)?)?(?:Z|[+-]\\d{2}:\\d{2})?$'}, {const: null}]};
 const time = {oneOf: [{type: 'string', pattern: '^(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d)?$'}, {const: null}]};
 const array = (items, maxItems, minItems = 0) => ({type: 'array', items, minItems, maxItems});
 const unique = (items, maxItems, minItems = 0) => ({...array(items, maxItems, minItems), uniqueItems: true});
@@ -50,8 +50,9 @@ const dependencies = array({oneOf: [
 const target = {oneOf: [index, string]};
 const variableValue = {name: string, name_source: {enum: ['manual', 'destination']},
   data_type: {...integer(1, 5),
-    description: 'Variable data type: 1=Boolean, 2=DateTime, 3=Float, 4=Integer, 5=String. Omit when is_null:true.'},
-  is_null: bool, value: {oneOf: [string, {type: 'number'}, bool]}};
+    description: 'Variable data type: 1=Boolean, 2=DateTime, 3=Float, 4=Integer, 5=String. Omit when is_null:true. DateTime uses whole seconds.'},
+  is_null: bool, value: {description: 'DateTime values are ISO timestamps in whole seconds.',
+    oneOf: [string, {type: 'number'}, bool]}};
 const {name: _name, name_source: _source, ...multiValue} = variableValue;
 const variables = array({oneOf: [
   edit('select_dest', {names: unique(string, 100), selection: {enum: ['select_all', 'deselect_all', 'invert']},
@@ -70,7 +71,7 @@ const normalizeGuid = value => String(value ?? '').replace(/[{}]/g, '').toLowerC
 const validGuid = value => /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(normalizeGuid(value));
 
 function validIsoDate(value) {
-  const iso = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,3}0*)?)?(?:Z|[+-](\d{2}):(\d{2}))?$/;
+  const iso = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.0+)?)?(?:Z|[+-](\d{2}):(\d{2}))?$/;
   const match = iso.exec(value);
   if (!match) return false;
   const [, y, m, d, h, min, s = '0', offsetHours = '0', offsetMinutes = '0'] = match;
@@ -133,7 +134,8 @@ export const schedulerTriggersOp = {
       throw Error(`Parameter "allow_save_package" is only valid for command="edit_triggers", not "${command}".`);
     for (const date of [schedule?.start_time, schedule?.end_time])
       if (date != null && !validIsoDate(date))
-        throw Object.assign(Error('Invalid scheduler date.'), {code: 'REQUEST_REJECTED'});
+        throw Object.assign(Error('Invalid scheduler date. Studio requires ISO timestamps in whole seconds.'),
+          {code: 'REQUEST_REJECTED'});
     if (schedule?.filters?.days_of_week && Array.isArray(schedule.filters.days_of_week)) {
       const normalized = schedule.filters.days_of_week.map(day => day.startsWith('btn') ? day.slice(3, 6).toLowerCase() : day);
       if (new Set(normalized).size !== normalized.length) throw Error('A weekday filter contains duplicate days.');
@@ -148,6 +150,10 @@ export const schedulerTriggersOp = {
         throw Error('Invalid predecessor GUID.');
     }
     for (const variable of variables ?? []) {
+      if (variable.data_type === 2 && variable.value !== undefined &&
+          (typeof variable.value !== 'string' || !validIsoDate(variable.value.trim())))
+        throw Object.assign(Error('Invalid DateTime variable value. Studio requires ISO timestamps in whole seconds.'),
+          {code: 'REQUEST_REJECTED'});
       if (variable.op === 'edit_multi' && variable.value === undefined && variable.is_null !== true)
         throw Object.assign(Error('Bulk variable editing requires an explicit value or is_null: true.'),
           {code: 'REQUEST_REJECTED'});

@@ -43,16 +43,17 @@ export function triggersGrids(stage, ctx) {
       const marker = [...node.querySelectorAll('[id],[class],[data-errorqtip],[data-qtip]')].find(el =>
         new RegExp('bg-cell-err-tool-tip-\\d+-' + errorKey).test(el.id + ' ' + el.className));
       const errorTip = marker && [marker, ...marker.querySelectorAll('[data-errorqtip],[data-qtip],[title]')];
+      const invalidCell = node.querySelector('.bg-grid-cell-invalid');
       const validation = errorTip?.map?.(el => el.getAttribute('data-errorqtip') ?? el.getAttribute('data-qtip') ??
         el.getAttribute('title') ?? ui.text(el)).find(Boolean);
       const indexed = {...record, Index: typeof record.Index === 'number' ? record.Index : index};
-      if (variables) return {...indexed, invalid: Boolean(marker || node.querySelector('.bg-grid-cell-invalid')),
+      if (variables) return {...indexed, invalid: Boolean(marker || invalidCell),
         validation: validation || null};
       const predecessor = normalizeGuid(record.JobGuid);
       const missing = !predecessor || predecessor === '00000000-0000-0000-0000-000000000000';
-      const invalid = Boolean(marker) || missing;
+      const invalid = Boolean(marker || invalidCell) || missing;
       return {...indexed, invalid, validation: !invalid ? null
-        : /Задача (не выбрана|удалена)/.exec(validation ?? '')?.[0] ??
+        : /Задача (не выбрана|удалена)/.exec(validation || ui.text(invalidCell))?.[0] ??
           (missing ? 'Задача не выбрана' : 'Задача удалена'),
       self_reference: !missing && predecessor === currentGuid};
     });
@@ -115,7 +116,7 @@ export function triggersGrids(stage, ctx) {
     const targets = input.targets.map(address);
     ui.need(new Set(targets).size === targets.length, 'Duplicate scheduler selection');
     model.deselectAll();
-    model.select(targets, false);
+    model.select(targets.length === 1 ? targets[0] : targets, false);
     const selected = model.getSelection();
     ui.need(selected.length === targets.length && targets.every(item => selected.includes(item)),
       'The selected rows differ from the requested address');
