@@ -294,17 +294,46 @@ export async function shareSurface(rt,{task,stage,clickFailed},parse,patterns) {
         {...refusal('SHARE_DRAFT_UNSAVED'),output:{...output,package_saved:false}}:success(output));
     }
 
+    let emptySince=null;
+    let closingEmpty=false;
     const fields=await wait(()=>{
       need(same(active(),state.target),'SHARE_WORKSPACE_CHANGED');
       const overlays=classifyOverlays({prep});
       const panel=form(prefix);
       const shareMenu=menu(prefix);
       ownedOnly(overlays,panel,shareMenu);
-      retryOpen(panel || shareMenu);
-      if (!panel || hasBlockingMask(overlays,prefix))
+      if (closingEmpty) {
+        if (!panel && !shareMenu && clear()) {
+          closingEmpty=false;
+          emptySince=null;
+          retryAt=Date.now()+retryDelay;
+        }
         return null;
-      const absolute=field(panel,'Absolute'), relative=field(panel,'Relative');
-      return absolute?.value && (!relative || relative.value)?{panel,absolute,relative}:null;
+      }
+      if (!panel && !shareMenu) {
+        emptySince=null;
+        retryOpen(false);
+        return null;
+      }
+      if (hasBlockingMask(overlays,prefix)) {
+        emptySince=null;
+        return null;
+      }
+      const absolute=panel && field(panel,'Absolute'), relative=panel && field(panel,'Relative');
+      if (absolute?.value && (!relative || relative.value)) return {panel,absolute,relative};
+      if (absolute?.value || relative?.value) {
+        emptySince=null;
+        return null;
+      }
+      emptySince??=Date.now();
+      // On a fresh tab, an opened Share menu can stay empty until it is reopened.
+      if (retriesLeft>0 && Date.now()-emptySince>=350) {
+        closingEmpty=true;
+        const nativeMenu=native(shareMenu);
+        if (typeof nativeMenu?.hide==='function') nativeMenu.hide();
+        else button(prefix)?.click();
+      }
+      return null;
     },maskTimeout(prefix,'SHARE_FORM_UNAVAILABLE'));
     const {panel,absolute,relative}=fields;
     need(absolute.readOnly && (!relative || relative.readOnly),'SHARE_FIELDS_UNVERIFIED');

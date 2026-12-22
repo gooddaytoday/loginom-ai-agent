@@ -10,22 +10,29 @@ const relative = 'https://studio.example.invalid/app/#packages/./demo.lgp/Unit2/
 const command = {operation_id:'share-1', document_id:'doc-1', workflow_id:'wf-1', command:'read'};
 
 function shareFixture({path='/analyst/demo.lgp', readOnly=false, denied=false, loseReply=false, escapeOnly=false,
-  loadingMask=false, draftFormRemains=false, bufferedMenu=false, newTabShareDelay=0} = {}) {
+  loadingMask=false, draftFormRemains=false, menuReopenDelay=0, newTabShareDelay=0, emptyOpens=0, hideDelay=0} = {}) {
   const f = createStudioFixture({packagePath:path, readOnly});
   const body = f.document.body;
   let clipboard = null;
   let clicked = 0;
   let opened = 0;
   let openAttempts = 0;
+  let emptyCloses = 0;
   let saves = 0;
   let tabOpenedAt = -Infinity;
   const shown = [];
   let menu;
   let closedAt=-Infinity;
   let toast;
-  const closeMenu=()=>{
-    menu.remove();
-    closedAt=Date.now();
+  const closeMenu=(delay=0)=>{
+    if (opened<=emptyOpens) emptyCloses++;
+    const closingMenu=menu;
+    const close=()=>{
+      closingMenu.remove();
+      closedAt=Date.now();
+    };
+    if (delay) setTimeout(close,delay);
+    else close();
   };
   const absoluteUrl = path?.startsWith('/temp/') ? absolute.replace('/analyst/', '/temp/') : absolute;
   const unit={ParentNode:f.pkg,GetNodeName:()=>['Unit2']};
@@ -76,9 +83,11 @@ function shareFixture({path='/analyst/demo.lgp', readOnly=false, denied=false, l
     if (menu?.isConnected) { if (!escapeOnly) closeMenu(); return; }
     openAttempts++;
     if (active===otherCard && Date.now()-tabOpenedAt<newTabShareDelay) return;
-    if (bufferedMenu && Date.now()-closedAt<250) return;
+    if (Date.now()-closedAt<menuReopenDelay) return;
     opened++;
-    menu = f.addElement(body, 'div', {tid:tab+';share;mn',className:'x-menu'});
+    const empty=opened<=emptyOpens;
+    menu = f.addElement(body, 'div', {tid:tab+';share;mn',className:'x-menu',
+      ext:empty && hideDelay?{hide:()=>closeMenu(hideDelay)}:undefined});
     const form = f.addElement(menu, 'div', {tid:tab+';ShareForm'});
     if (!path) {
       for (const label of ['Absolute','Relative'])
@@ -113,7 +122,7 @@ function shareFixture({path='/analyst/demo.lgp', readOnly=false, denied=false, l
     for (const [label,url,hidden] of [['Absolute',local,false],['Relative',personal,path.startsWith('/temp/')]]) {
       const field = f.addElement(form, 'div', {tid:'ShareForm;txt'+label+'Url'});
       if (hidden) field.style.display = 'none';
-      Object.assign(f.addElement(field, 'input'), {value:url, readOnly:true});
+      Object.assign(f.addElement(field, 'input'), {value:empty?'':url, readOnly:true});
       const button = f.addElement(form, 'button', {tid:'ShareForm;btnCopy'+label+'Url'});
       button.rect.x = label==='Absolute' ? 200 : 400;
       if (hidden) button.style.display = 'none';
@@ -148,7 +157,7 @@ function shareFixture({path='/analyst/demo.lgp', readOnly=false, denied=false, l
     return runtime.runStudioOp(findStudioOp('dock_collaboration_share'),workflow_id?{...input,workflow_id}:input);
   };
   return {...f,runtime,run,share,absoluteUrl,shown,workspace,opened:()=>opened,clicked:()=>clicked,
-    openAttempts:()=>openAttempts,saves:()=>saves,
+    openAttempts:()=>openAttempts,emptyCloses:()=>emptyCloses,saves:()=>saves,
     clean:()=>!menu?.isConnected&&!toast?.isConnected};
 }
 
@@ -226,7 +235,7 @@ test('Share refuses to open behind a global ExtJS backdrop',async () => {
 
 for (const draftFormRemains of [false,true]) test(
   'draft Share handles the numbered error toast '+(draftFormRemains?'alongside the form':'after the form closes'),async () => {
-  const f=shareFixture({path:null,draftFormRemains,bufferedMenu:true});
+  const f=shareFixture({path:null,draftFormRemains,menuReopenDelay:250});
   const read=await f.run();
   assert.equal(read.status,'SUCCEEDED',JSON.stringify(read));
   const {package_ref, ...notice}=read.output;
@@ -259,7 +268,7 @@ test('a shared read-only package exposes only the absolute link and restores the
 });
 
 test('Share reopens a buffered menu for consecutive absolute and relative copies',async () => {
-  const f=shareFixture({bufferedMenu:true});
+  const f=shareFixture({menuReopenDelay:250});
   const first=await f.run({command:'copy',link_kind:'absolute'});
   assert.equal(first.status,'SUCCEEDED',JSON.stringify(first));
   assert.equal(first.output.copied_url,absolute);
@@ -273,7 +282,7 @@ test('Share reopens a buffered menu for consecutive absolute and relative copies
 });
 
 test('Share reopens a buffered menu after reading a shared workflow and still refuses relative copy',async () => {
-  const f=shareFixture({path:'/temp/demo.lgp',readOnly:true,bufferedMenu:true});
+  const f=shareFixture({path:'/temp/demo.lgp',readOnly:true,menuReopenDelay:250});
   const read=await f.run();
   assert.equal(read.status,'SUCCEEDED',JSON.stringify(read));
   assert.equal(read.output.absolute_url,f.absoluteUrl);
@@ -313,6 +322,33 @@ test('Share stops after five retries when the new workflow tab never responds',a
   assert.equal(f.clicked(),0);
   assert.equal(f.saves(),0);
   assert.equal(f.workspace.getActiveTab(),f.card);
+  assert.equal(f.clean(),true);
+});
+
+test('Share closes a stuck empty form once and copies from the reopened form',async () => {
+  const f=shareFixture({emptyOpens:1,hideDelay:90,escapeOnly:true,menuReopenDelay:300});
+  f.controller.Node=f.main.FMapStore.GetNodeByRef(f.pkg);
+  const result=await f.run({command:'copy',link_kind:'relative',target:'workflow',module_id:'Unit2'});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.copied_url,relative);
+  assert.equal(f.openAttempts(),2);
+  assert.equal(f.emptyCloses(),1);
+  assert.equal(f.clicked(),1);
+  assert.equal(f.saves(),0);
+  assert.equal(f.clean(),true);
+});
+
+test('Share gives up and closes the menu when every form stays empty',async () => {
+  const f=shareFixture({emptyOpens:Infinity,menuReopenDelay:300});
+  f.controller.Node=f.main.FMapStore.GetNodeByRef(f.pkg);
+  const result=await f.run({command:'copy',link_kind:'absolute',target:'workflow',module_id:'Unit2'});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.error.code,'SHARE_FORM_UNAVAILABLE');
+  assert.equal(result.effect_possible,false);
+  assert.ok(f.openAttempts()>1 && f.openAttempts()<=6);
+  assert.equal(f.emptyCloses(),f.opened());
+  assert.equal(f.clicked(),0);
+  assert.equal(f.saves(),0);
   assert.equal(f.clean(),true);
 });
 
