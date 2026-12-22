@@ -2,16 +2,15 @@ import {
   ConversationSkillRpc,
   readSkillDraft,
   skillDraftMarker,
-  skillDraftPrompt,
   skillDraftTool,
   type ConversationSkillDraft,
 } from "@loginom-ai-agent/loginom-agent/conversation-skill"
-import { createKeyed, type MountedSession, type Plugin } from "@opencode/plugin/gui"
+import { type MountedSession, type Plugin } from "@opencode/plugin/gui"
 import { BuiltinSlot, ToolRenderer } from "@opencode/plugin/gui/builtin"
-import { SessionMessage } from "@opencode/schema/session-message"
-import { createResource, createSignal, onCleanup, Show } from "solid-js"
+import { createMemo, createResource, createSignal, onCleanup, Show } from "solid-js"
+import { OwnSkillsRpc } from "@loginom-ai-agent/loginom-agent/own-skills"
+import { enableRepeat, repeatDraft, repeatFacts, repeatID } from "./conversation-skill-repeat"
 import type definition from "./index"
-import { conversationSkillOutcome, transitionConversationSkill, type ConversationSkillRequest } from "./machine"
 
 type Context = Parameters<Plugin.Setup<typeof definition>>[0]
 
@@ -23,7 +22,7 @@ export function registerConversationSkill(ctx: Context, openDraft: OpenDraft) {
     render(input) {
       return (
         <Show when={input.active && input.session.visit} keyed>
-          {(_visit) => <FromConversation ctx={ctx} session={input.session} busy={input.busy} openDraft={openDraft} />}
+          {(_visit) => <RepeatAction ctx={ctx} session={input.session} busy={input.busy} />}
         </Show>
       )
     },
@@ -51,102 +50,96 @@ export function registerConversationSkill(ctx: Context, openDraft: OpenDraft) {
   })
 }
 
-function FromConversation(props: {
-  ctx: Context
-  session: MountedSession
-  busy: boolean
-  openDraft: OpenDraft
-}) {
+function RepeatAction(props: { ctx: Context; session: MountedSession; busy: boolean }) {
   const { ctx } = props
-  const [request, setRequest] = createSignal<ConversationSkillRequest>({ kind: "idle" })
+  const [request, setRequest] = createSignal<"idle" | "saving" | "failed">("idle")
   const lifetime = new AbortController()
 
   onCleanup(() => lifetime.abort())
 
-  const dispatch = (event: Parameters<typeof transitionConversationSkill>[1]) =>
-    setRequest((state) => transitionConversationSkill(state, event))
-
-  const messages = () => props.session.server.data.session.message.list(props.session.id)
-  const hasAnswer = () => messages().some((message) => message.type === "assistant" && !!message.time.completed)
   const isChild = () => !!props.session.server.data.session.get(props.session.id)?.parentID
 
-  const [available] = createResource(
-    () => hasAnswer() && !isChild() && props.session.server.connected && props.session,
-    ({ server, directory }) =>
-      server.client.rpc(ConversationSkillRpc).available({}, {
-        location: { directory },
-        signal: AbortSignal.any([lifetime.signal, ctx.signal, AbortSignal.timeout(15_000)]),
-      }).then((result) => result.available, () => false),
+  const facts = createMemo(() => {
+    if (props.busy || isChild() || !props.session.server.connected) return
+
+    return repeatFacts(props.session.server.data.session.message.list(props.session.id))
+  })
+
+  const options = () => ({
+    location: { directory: props.session.directory },
+    signal: AbortSignal.any([lifetime.signal, ctx.signal, AbortSignal.timeout(15_000)]),
+  })
+
+  const [stored, actions] = createResource(
+    () => {
+      const current = facts()
+
+      return current && repeatID(props.session.id, current)
+    },
+    async (id) => {
+      const client = props.session.server.client
+      // A dashboard chat has no skills of its own.
+      const [{ available }, list] = await Promise.all([
+        client.rpc(ConversationSkillRpc).available({}, options()),
+        client.rpc(OwnSkillsRpc).list({}, options()),
+      ])
+
+      if (!available || !list.scratchAvailable) return
+
+      return { card: list.skills.find((skill) => skill.id === `my.${id}`) }
+    },
   )
 
   // Loading this action must leave the session and its composer mounted.
-  const canDraft = () => available.state === "ready" && available.latest === true
-  const usable = () => canDraft() && !props.busy && props.session.server.connected && request().kind !== "waiting"
+  const record = () => (stored.state === "ready" ? stored.latest : undefined)
 
-  createKeyed(
-    () => {
-      const pending = request()
+  const enable = async () => {
+    const current = facts()
 
-      if (pending.kind !== "waiting") return
+    if (!current || request() === "saving") return
 
-      const result = conversationSkillOutcome(messages(), pending.id)
+    const id = repeatID(props.session.id, current)
+    const draft = repeatDraft(current, (name, file) => ctx.t("rerun.description", { name, file }))
+    setRequest("saving")
 
-      if (result.kind !== "waiting") return { id: pending.id, result }
-    },
-    ({ id, result }) => {
-      dispatch({ type: result.kind, id })
+    const card = await enableRepeat(
+      props.session.server.client.rpc(OwnSkillsRpc),
+      { id, draft, stored: record()?.card?.id },
+      options(),
+    ).catch(() => undefined)
 
-      if (result.kind === "ready") props.openDraft(result.draft)
-    },
-  )
-
-  const generate = async () => {
-    if (!usable()) return
-
-    const current = request()
-    const id = current.kind === "send-failed" ? current.id : SessionMessage.ID.create()
-    const { session } = props
-    const signal = AbortSignal.any([lifetime.signal, ctx.signal, AbortSignal.timeout(15_000)])
-
-    dispatch({ type: "sent", id })
-
-    await session.server.client.session.prompt(
-      {
-        id,
-        sessionID: session.id,
-        text: skillDraftPrompt,
-        metadata: {
-          [skillDraftMarker]: true,
-          displayText: ctx.t("conversationSkill.request"),
-          comments: [],
-          attachments: [],
-        },
-      },
-      { signal },
-    ).catch(() => {
-      if (lifetime.signal.aborted || ctx.signal.aborted) return
-
-      dispatch({ type: "send-failed", id })
-    })
+    if (lifetime.signal.aborted || ctx.signal.aborted) return
+    if (card) actions.mutate({ card })
+    setRequest(card ? "idle" : "failed")
   }
 
   return (
-    <Show when={hasAnswer() && !isChild() && canDraft()}>
-      <div class="my-2 flex flex-wrap items-center gap-2">
-        <ctx.ui.Button disabled={!usable()} onClick={() => void generate()}>
-          {ctx.t("conversationSkill.create")}
-        </ctx.ui.Button>
-        <Show when={request().kind === "waiting"}>
-          <span role="status" class="text-13-regular text-v2-text-text-muted">
-            {ctx.t("conversationSkill.waiting")}
-          </span>
-        </Show>
-        <Show when={request().kind === "send-failed" || request().kind === "no-draft"}>
-          <span role="alert" class="text-13-regular text-v2-state-fg-error">
-            {ctx.t("conversationSkill.failed")}
-          </span>
-        </Show>
-      </div>
+    <Show when={facts() && record()}>
+      {(found) => (
+        <div class="my-2 flex flex-wrap items-center gap-2">
+          <Show
+            when={found().card?.status !== "enabled"}
+            fallback={
+              <span role="status" class="text-13-regular text-v2-text-text-muted">
+                {ctx.t("rerun.on")}
+              </span>
+            }
+          >
+            <ctx.ui.Button
+              variant="neutral"
+              disabled={request() === "saving" || found().card?.blocked}
+              onClick={() => void enable()}
+            >
+              {ctx.t("rerun.create")}
+            </ctx.ui.Button>
+          </Show>
+          <Show when={request() === "failed"}>
+            <span role="alert" class="text-13-regular text-v2-state-fg-error">
+              {ctx.t("rerun.failed")}
+            </span>
+          </Show>
+        </div>
+      )}
     </Show>
   )
 }

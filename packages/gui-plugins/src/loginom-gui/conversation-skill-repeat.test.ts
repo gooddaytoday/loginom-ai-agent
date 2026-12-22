@@ -1,0 +1,112 @@
+import type { SessionMessageInfo } from "@opencode/client/promise"
+import { expect, test } from "bun:test"
+import { enableRepeat, isRepeat, repeatDraft, repeatFacts, repeatID, repeats } from "./conversation-skill-repeat"
+
+const done = (loginom: Record<string, unknown>) => ({
+  type: "tool",
+  id: "call",
+  name: "loginom_dock_node_apply",
+  state: { status: "completed", input: {}, metadata: { loginom: { state: "settled", status: "SUCCEEDED", ...loginom } } },
+})
+
+const attached = { type: "user", id: "msg_1", text: "", files: [{ name: "Продажи.csv" }] }
+const imported = done({
+  node: { guid: "g1", label: "Импорт", type: "imports.text" },
+  ports: [{ index: 0, preview: { schema: [{ name: "raw", label: "raw" }] } }],
+})
+const grouped = done({
+  node: { guid: "g2", label: "Итог по регионам", type: "transforms.group" },
+  ports: [{ index: 0, preview: { schema: [{ name: "REGION", label: "Регион" }, { name: "TOTAL", label: "Сумма" }] } }],
+})
+const saved = done({ evidence: [{ kind: "saved", path: "/user/Продажи по регионам.lgp" }] })
+
+const history = (...parts: unknown[]) =>
+  [attached, { type: "assistant", id: "msg_2", content: parts }] as unknown as SessionMessageInfo[]
+
+test("a saved package with a result made from a file can be repeated", () => {
+  expect(repeatFacts(history(imported, grouped, saved))).toEqual({
+    packagePath: "/user/Продажи по регионам.lgp",
+    sourceFile: "Продажи.csv",
+    result: { node: "Итог по регионам", columns: ["Регион", "Сумма"] },
+    exportName: undefined,
+  })
+})
+
+test("the file the agent uploaded and the exported file are remembered", () => {
+  const upload = done({ upload: { name: "sales-2.csv" } })
+  const exported = done({ export: { name: "Отчёт.xlsx" } })
+  expect(repeatFacts(history(upload, imported, grouped, exported, saved))).toMatchObject({
+    sourceFile: "sales-2.csv",
+    exportName: "Отчёт.xlsx",
+  })
+})
+
+test("nothing is offered without a saved package, a file or a result", () => {
+  expect(repeatFacts(history(imported, grouped))).toBeUndefined()
+  expect(repeatFacts([...history(imported, grouped, saved)].slice(1))).toBeUndefined()
+  expect(repeatFacts(history(saved))).toBeUndefined()
+  // A shortened path cannot be opened again, and a failed save saved nothing.
+  expect(repeatFacts(history(grouped, done({ evidence: [{ kind: "saved", path: "/user/…даж.lgp" }] })))).toBeUndefined()
+  expect(
+    repeatFacts(history(grouped, done({ status: "FAILED", evidence: [{ kind: "saved", path: "/user/a.lgp" }] }))),
+  ).toBeUndefined()
+})
+
+test("the record names the package, the file and the columns, and keeps the original package", () => {
+  const facts = repeatFacts(history(imported, grouped, saved))!
+  const draft = repeatDraft(facts, (name, file) => `Повторяет «${name}» вместо «${file}»`)
+
+  expect(draft.name).toBe("Продажи по регионам")
+  expect(draft.description).toBe("Повторяет «Продажи по регионам» вместо «Продажи.csv»")
+  expect(draft.files).toEqual([])
+  for (const part of [
+    "/user/Продажи по регионам.lgp",
+    "Продажи.csv",
+    "Итог по регионам",
+    "Регион | Сумма",
+    "copy_for_edit: true",
+    "Never save over",
+  ])
+    expect(draft.instructions).toContain(part)
+
+  const long = repeatDraft({ ...facts, packagePath: `/user/<${"я".repeat(300)}>.lgp` }, (name) => name.repeat(5))
+  expect(long.name.length).toBeLessThanOrEqual(80)
+  expect(long.description.length).toBeLessThanOrEqual(200)
+  expect(`${long.name}${long.description}`).not.toMatch(/[<>]/)
+})
+
+test("one record per conversation, package and file, told apart from other own skills", () => {
+  const facts = repeatFacts(history(imported, grouped, saved))!
+  const id = repeatID("ses_1", facts)
+
+  expect(id).toMatch(/^[a-f0-9]{32}$/)
+  expect(repeatID("ses_1", facts)).toBe(id)
+  expect(repeatID("ses_2", facts)).not.toBe(id)
+  expect(repeatID("ses_1", { ...facts, sourceFile: "other.csv" })).not.toBe(id)
+
+  const card = { name: "n", description: "d", origin: "conversation", status: "enabled", accepted: false, blocked: false }
+  const own = { ...card, id: `my.${"a".repeat(32)}` }
+  const repeat = { ...card, id: `my.${id}` }
+  expect(isRepeat(repeat as never)).toBe(true)
+  expect(isRepeat(own as never)).toBe(false)
+  expect(repeats([own, repeat, { ...repeat, status: "disabled" }] as never)).toEqual([repeat] as never)
+})
+
+test("one press creates the record switched on; a switched-off one is switched on again", async () => {
+  const calls: unknown[] = []
+  const rpc = {
+    create: async (input: unknown) => (calls.push(["create", input]), { status: "enabled" }),
+    use: async (input: unknown) => (calls.push(["use", input]), { status: "enabled" }),
+  }
+  const facts = repeatFacts(history(imported, grouped, saved))!
+  const draft = repeatDraft(facts, (name) => name)
+  const id = repeatID("ses_1", facts)
+
+  await enableRepeat(rpc as never, { id, draft }, { signal: new AbortController().signal } as never)
+  await enableRepeat(rpc as never, { id, draft, stored: `my.${id}` }, { signal: new AbortController().signal } as never)
+
+  expect(calls).toEqual([
+    ["create", { request: id, origin: "conversation", draft, use: { action: "enable", accept: false } }],
+    ["use", { id: `my.${id}`, action: "enable", accept: false }],
+  ])
+})

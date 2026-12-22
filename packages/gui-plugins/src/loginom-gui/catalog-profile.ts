@@ -5,6 +5,7 @@ import { retry } from "@opencode/util/retry"
 import { Schema } from "effect"
 import { createResource, onCleanup } from "solid-js"
 import type definition from "./index"
+import { isRepeat, repeats } from "./conversation-skill-repeat"
 import { profileDirectory, profileService } from "./profile-service"
 
 const isUnavailable = Schema.is(Schema.Struct({ type: Schema.Literal("rpc.unavailable") }))
@@ -63,7 +64,7 @@ export function useCatalogProfile() {
     if (!current || current !== server() || lifetime.signal.aborted) return
     builtinContext(ctx).layout.draft({
       server: current.id,
-      prompt: ctx.t("catalog.own.prompt", { name: skill.name }),
+      prompt: ctx.t(isRepeat(skill) ? "rerun.prompt" : "catalog.own.prompt", { name: skill.name }),
       skill: { id: skill.id, name: skill.name },
     })
   }
@@ -77,6 +78,18 @@ export function useCatalogProfile() {
     trySkill,
     signal: lifetime.signal,
   }
+}
+
+/** «Повторять с новым файлом» for the start screen: the switched-on calculations and how to start one. */
+export function useRepeats() {
+  const profile = useCatalogProfile()
+
+  return () =>
+    repeats(profile.inventory()?.skills ?? []).map((skill) => ({
+      id: skill.id,
+      name: skill.name,
+      start: () => profile.trySkill(profile.server(), skill),
+    }))
 }
 
 function ownSkillClient(server: NonNullable<ReturnType<typeof profileService>>) {

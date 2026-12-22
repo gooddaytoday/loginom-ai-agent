@@ -16,9 +16,6 @@ export const ConversationSkillRpc = Rpc.define({
   events: {},
 })
 
-export const skillDraftPrompt =
-  `Prepare a reusable Loginom skill from the work already discussed in this conversation. Write all fields in the user's language. Call ${skillDraftTool} to present it for review. Do not run any other tools or change files or packages.`
-
 export const skillDraftSchema = Schema.Struct({
   name: SkillDraft.fields.name.check(Schema.isPattern(/\S/)).annotate({
     description: "Short, human-readable skill title in the user's language.",

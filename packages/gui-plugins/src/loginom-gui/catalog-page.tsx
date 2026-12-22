@@ -18,6 +18,7 @@ import {
 } from "./catalog"
 import { catalogFilters, type CatalogOperation, type SkillAction } from "./catalog-machine"
 import { useCatalogProfile } from "./catalog-profile"
+import { isRepeat } from "./conversation-skill-repeat"
 
 const chip =
   "rounded-lg border border-transparent px-2.5 py-1.5 text-[13px] leading-[18px] font-medium text-v2-text-text-muted hover:text-v2-text-text-base aria-pressed:border-v2-state-border-danger aria-pressed:bg-v2-state-bg-danger aria-pressed:text-v2-text-text-accent"
@@ -419,7 +420,7 @@ export default function CatalogPage() {
                 <article class={`${card} break-words`}>
                   <div class="flex items-center gap-2">
                     <Mark icon="file-document" color="--v2-text-text-muted" />
-                    <span class={tag}>{t(skillOriginLabels[skill.origin])}</span>
+                    <span class={tag}>{t(isRepeat(skill) ? "rerun.source" : skillOriginLabels[skill.origin])}</span>
                   </div>
                   <h2 class="text-[16px] leading-6 font-[700] text-v2-text-text-base">{skill.name}</h2>
                   <p class="flex-1 text-sm leading-5 text-v2-text-text-muted">{skill.description}</p>
@@ -439,7 +440,7 @@ export default function CatalogPage() {
                       disabled={operation().type === "pending" || skill.blocked}
                       onClick={() => useSkill(skill, "try")}
                     >
-                      {t("catalog.own.try")}
+                      {t(isRepeat(skill) ? "rerun.use" : "catalog.own.try")}
                     </ui.Button>
                     <ui.Button
                       disabled={operation().type === "pending" || (skill.blocked && skill.status !== "enabled")}
