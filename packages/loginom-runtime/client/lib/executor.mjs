@@ -1,5 +1,5 @@
 import {browserFailureCategory,browserFailureDetails,operationFailureDiagnostic,downloadFailureDiagnostic} from './browser-failure.mjs';
-import {createRedactor} from './redact.mjs';
+import {createRedactor,technicalText} from './redact.mjs';
 import {browserDownloadsPath,checkDownloadStorage,downloadStorageFailure,DOWNLOAD_LOCAL_STORAGE_UNAVAILABLE} from './browser-downloads.mjs';
 import {journalCopy} from './execution-journal.mjs';
 import {findSaveOutcome,readSavedPackageState} from './package-persistence.mjs';
@@ -2758,7 +2758,7 @@ export function parseCapabilityResult(response,{redactor}={}) {
     const message=(response.content??[]).filter(block=>block.type==='text'&&typeof block.text==='string')
       .map(block=>block.text.replace(/(?:^|\n)### Ran Playwright code\n[\s\S]*?(?=\n### |$)/g,'')).join('\n');
     throw Object.assign(new Error('Pinned browser capability call failed ['+browserFailureCategory(response)+']'+(details?' ('+details+')':''),
-      {cause:new Error(Buffer.from((redactor??createRedactor()).text(message)).subarray(0,2048).toString().replace(/�$/, ''))}),{code:browserFailureCategory(response)});
+      {cause:new Error(Buffer.from(technicalText(redactor,message)).subarray(0,2048).toString().replace(/�$/, ''))}),{code:browserFailureCategory(response)});
   }
   for (const block of response?.content ?? []) {
     if (block.type !== 'text') continue;
@@ -2771,7 +2771,7 @@ export function parseCapabilityResult(response,{redactor}={}) {
     // allowance. Retain browser feedback, never the echoed capability code.
     .map(block=>block.text.replace(/(?:^|\n)### Ran Playwright code\n[\s\S]*?(?=\n### |$)/g,'')).join('\n');
   const error=new Error('Pinned browser capability returned no typed result',
-    {cause:new Error(Buffer.from((redactor??createRedactor()).text(message)).subarray(0,2048).toString().replace(/�$/, ''))});
+    {cause:new Error(Buffer.from(technicalText(redactor,message)).subarray(0,2048).toString().replace(/�$/, ''))});
   if(browserFailureCategory(response)==='UPLOAD_DEBUG_DIALOG')error.code='UPLOAD_DEBUG_DIALOG';
   throw error;
 }

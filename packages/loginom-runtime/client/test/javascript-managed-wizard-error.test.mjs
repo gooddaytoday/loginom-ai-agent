@@ -150,9 +150,9 @@ test('bounded native dialog preserves exact prefix and reports truncation',async
 });
 
 test('native diagnostic applies the existing redactor before the durable journal and returned result',async()=>{
-  const f=managedJavascriptErrorFixture();f.error.tip+=' password=super-private';f.dialog.innerText+='\nprivate-custom-value';
+  const f=managedJavascriptErrorFixture();f.error.tip+=' super-private';f.dialog.innerText+='\nprivate-custom-value';
   const after={...f.read(),owner:f.task.owner,wizard_error_refusal:true,pending_seen:false};
-  const result=await captureManagedJavascriptWizardError({...f.options,after,redactor:createRedactor(['private-custom-value'])});
+  const result=await captureManagedJavascriptWizardError({...f.options,after,redactor:createRedactor(['private-custom-value','super-private'])});
   const text=JSON.stringify([result,f.events]);assert.ok(!text.includes('super-private'));assert.ok(!text.includes('private-custom-value'));
   assert.ok(text.includes('[redacted]'));
 });

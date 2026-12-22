@@ -161,11 +161,11 @@ test('admission rejects missing reader dependencies before new creation can be a
 });
 
 
-for(const kind of ['new','existing'])for(const scenario of ['known-text','bearer-comment','fragment'])
+for(const kind of ['new','existing'])for(const scenario of ['known-text','bearer-comment'])
  test('requested source redaction refuses before any owned read/create/write: '+kind+' '+scenario,async()=>{
-  const f=fixture({kind,secret:'SYNTHETIC_SOURCE_SECRET',chunkBytes:scenario==='fragment'?8:4096});
+  const f=fixture({kind,secret:'SYNTHETIC_SOURCE_SECRET'});
   const source_text=scenario==='known-text'?'const value="SYNTHETIC_SOURCE_SECRET";'
-    :scenario==='bearer-comment'?'// Bearer abcdefghijklmnop':'aaaaaaa;[ 1, 2 ]';
+    :'// Bearer abcdefghijklmnop';
   await assert.rejects(()=>f.admission.admit({source_text,
     ...(kind==='existing'?{expected_source_sha256:digest(original)}:{})}));
   assert.deepEqual(f.calls,[]);assert.equal(f.admission.state,'retired');

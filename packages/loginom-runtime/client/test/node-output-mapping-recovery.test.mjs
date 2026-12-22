@@ -54,15 +54,15 @@ test('prepared recovery proof survives the real redacted durable journal without
  const {createExecutionJournal}=await import('../lib/execution-journal.mjs');
  const directory=await mkdtemp(join(tmpdir(),'output-recovery-'));
  try{
-  const record=createExecutionJournal({directory,metadata:{sessionId:'session',clientRevision:'revision'}});
+  const record=createExecutionJournal({directory,metadata:{sessionId:'session',clientRevision:'revision'},knownSecrets:['known-value']});
   const event={phase:'node_output_mapping_commit_prepared',checkpoint:checkpoint()};
   const ack=await record(event);assert.ok(sameOutputRecovery(event,{phase:ack.phase,checkpoint:ack.checkpoint}));
   const persisted=JSON.parse((await readFile(join(directory,'execution-events.jsonl'),'utf8')).trim());
   assert.equal(verifyOutputMappingFinish(persisted.checkpoint,finish()).operation_id,'op:n7');
   const op=operation();op.nodeApplyDrivers={recoverOutputMapping:async()=>({verified:true,cleanup_complete:true,finish:{settings_applied:true,execution_started:false},recovery:{verified:true}})};
   await reconcileOutputMappingPhase({operation:op,now:()=>1,record});assert.equal(op.nodeApply.pending,null);
-  // D67: the journal masks a formula that compares a …Key field; the live phase keeps the original text.
-  const masked=operation(),formula='IF(MonthKey = 202612, DayNet, 0)';
+  // D67: the journal masks a known secret inside a formula; the live phase keeps the original text.
+  const masked=operation(),formula='IF(Code = "known-value", DayNet, 0)';
   masked.nodeApplyDrivers={recoverOutputMapping:async()=>({verified:true,cleanup_complete:true,finish:{settings_applied:true,execution_started:false},recovery:{verified:true},expressions:[{name:'B',formula}]})};
   await reconcileOutputMappingPhase({operation:masked,now:()=>1,record});assert.equal(masked.nodeApply.pending,null);
   assert.equal(masked.nodeApply.phases.at(-1).value.expressions[0].formula,formula);

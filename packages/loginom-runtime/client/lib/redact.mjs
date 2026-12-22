@@ -674,8 +674,10 @@ function* urlNormalizationEdits(raw, normalized, offset) {
   }
 }
 
-function* textFieldEdits(raw, logQueries, preserveUnredacted, normalizedURLs) {
-  for (const match of raw.matchAll(logQueries ? logFieldPattern : fieldPattern)) {
+// Only technical text and exported logs guess credentials by name. In formulas, source code and data cells a name such
+// as `monthKey`, `token` or `password` is ordinary, and masking its value broke scenario building (owner, 22.12.2026).
+function* textFieldEdits(raw, {logQueries, credentialNames}, preserveUnredacted, normalizedURLs) {
+  for (const match of raw.matchAll(logQueries ? logFieldPattern : credentialNames ? fieldPattern : httpUrlPattern)) {
     const part = match[0], offset = match.index;
     if (part[0] === '?' || part[0] === '&') {
       yield* queryEdits(part, offset);
@@ -959,6 +961,12 @@ function* encodedCaseVariantEdits(raw, values, includeExact = false) {
 
 const knownSpellings = value => [value, JSON.stringify(value).slice(1, -1)];
 
+// Browser and driver errors can quote a connection string, so credentials named in them stay masked.
+export const technicalText = (redactor, value) => {
+  const owner = redactor ?? createRedactor();
+  return (owner.technicalText ?? owner.text)(value);
+};
+
 export function createRedactor(knownValues = [], {
   logQueries = false, sanitizeNativeErrors = false, includeShortKnownValues = false, maskKnownNumbers = false, extraMask,
 } = {}) {
@@ -1001,10 +1009,11 @@ export function createRedactor(knownValues = [], {
       if (pattern) text.replace(pattern, replace);
     }
   }
-  function text(raw, preserveUnredacted = false, insideJSON = false) {
+  function text(raw, preserveUnredacted = false, insideJSON = false, credentialNames = logQueries) {
+    const mode = {logQueries, credentialNames};
     const cleaned = trackedRedaction(raw, addedEdits(raw));
     replaceKnown(cleaned);
-    cleaned.apply(driverPasswordEdits(cleaned.value, logQueries));
+    if (credentialNames) cleaned.apply(driverPasswordEdits(cleaned.value, logQueries));
     cleaned.apply(privateKeySpans(cleaned.value));
     cleaned.replace(providerToken, () => marker);
     cleaned.replace(authToken, () => marker);
@@ -1013,7 +1022,7 @@ export function createRedactor(knownValues = [], {
     // A case variant can itself contain a password label or URL delimiter.
     // Finish the existing scans before masking that text.
     const normalizedURLs = known.size ? new Set() : undefined;
-    cleaned.apply(textFieldEdits(cleaned.value, logQueries, preserveUnredacted, normalizedURLs));
+    cleaned.apply(textFieldEdits(cleaned.value, mode, preserveUnredacted, normalizedURLs));
     // Disjoint URL rewrites can discard the source positions of text that
     // survived. Match again on the canonical URL, alongside projected masks.
     if (normalizedURLs?.size) {
@@ -1030,7 +1039,7 @@ export function createRedactor(knownValues = [], {
     // Apply the usual invalid-URL fallback if a new mask lands in an authority.
     // Results and their journal acknowledgements then use the same representation.
     return masked !== cleaned.value && /https?:\/\/[^\s/?#]*\[redacted\]/i.test(masked)
-      ? renderEdits(masked, textFieldEdits(masked, logQueries, preserveUnredacted)) : masked;
+      ? renderEdits(masked, textFieldEdits(masked, mode, preserveUnredacted)) : masked;
   }
   function nativeIntervals(raw, {secrets = known} = {}) {
     if(hasShortKnown(raw))
@@ -1182,6 +1191,6 @@ export function createRedactor(knownValues = [], {
     // A copy that redacts with the values learned so far, unaffected by later writes.
     return createRedactor([...knownValues, ...known],
       { logQueries, sanitizeNativeErrors, includeShortKnownValues, maskKnownNumbers, extraMask });
-  }, text, nativeText, nativeIntervals,
+  }, text, technicalText: raw => text(raw, false, false, true), nativeText, nativeIntervals,
   maskKnownCases(raw, extra) { return renderEdits(raw, unionNativeIntervals(knownCaseEdits(raw, extra))); } };
 }

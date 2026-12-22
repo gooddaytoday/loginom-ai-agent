@@ -31,7 +31,7 @@ import { editedDraftAdvice, makeWorkspacePrepareCode, makeWorkspaceStepCode, par
 import { makeBrowserGeometryCode, parseBrowserGeometry } from './browser-geometry.mjs';
 import { createExecutionJournal } from './execution-journal.mjs';
 import { discardAuditFiles, writeAuditFile } from './audit-file-writer.mjs';
-import {createRedactor, maskKnownValues} from './redact.mjs';
+import {createRedactor, maskKnownValues, technicalText} from './redact.mjs';
 import {javascriptSourceReceiptSchema} from './javascript-source-read-schema.mjs';
 import {javascriptContextReceiptSchema} from './javascript-context-read.mjs';
 import { createRecoveryContext } from './recovery-context.mjs';
@@ -331,7 +331,7 @@ export async function createBridge(config, session, { browserTransport: managedB
         try{return parseCapabilityResult(response,{redactor});}
         catch(error){
           if(error.message==='Pinned browser capability returned no typed result'){
-            const cause=redactor.text(error.cause?.message??'');
+            const cause=technicalText(redactor,error.cause?.message??'');
             await recordExecution({phase:'browser_capability_untyped',
               cause:Buffer.from(cause).subarray(0,2048).toString().replace(/�$/, '')});
           }

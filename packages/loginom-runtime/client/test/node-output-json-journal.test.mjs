@@ -44,7 +44,8 @@ test('known secret case variants are masked in returned cells and on disk',async
   const cases=[
    ['qz7.known+VALUE ExistingValue qz7.known qz7Xknown+value','[redacted] [redacted] qz7.known qz7Xknown+value'],
    ['ABcdeFG ordinary','[redacted][redacted] ordinary'],
-   ['PASSWORD=unrelated-driver-value;UID=reader','[redacted]= [redacted];UID=reader'],
+   // Only the known value is masked in a data cell; a name in a cell is not a credential.
+   ['PASSWORD=unrelated-driver-value;UID=reader','[redacted]=unrelated-driver-value;UID=reader'],
    ['https://example.test/?key=old-key&view=qz7.known+VALUE&token=old-token',
     'https://example.test/?key=%5Bredacted%5D&view=[redacted]&token=%5Bredacted%5D'],
    ['https://Mixed.test/Uppercase?token=old-token','[URL omitted: invalid]'],

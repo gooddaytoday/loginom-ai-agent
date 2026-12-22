@@ -75,12 +75,12 @@ function fixture({ journal, recordFailure, onRecord, executeFailure, changedDocu
   return { channel, operation, events, records, state };
 }
 // D67: the journal masks `MonthKey = 202612` as a key assignment, so the prepared step matches its masked copy.
-for(const changed of [false,true])test('a formula that compares a …Key field '+(changed?'still requires its own journal record':'reaches the browser unmasked'),async t=>{
+for(const changed of [false,true])test('a formula that contains a masked known secret '+(changed?'still requires its own journal record':'reaches the browser unmasked'),async t=>{
   const directory=await mkdtemp(join(tmpdir(),'node-procedure-key-'));t.after(()=>rm(directory,{recursive:true,force:true}));
-  const text='IF(MonthKey = 202612 and SaleDate < Expr.Cutoff, DayNet, 0)',record=createExecutionJournal({directory,metadata:{}});
+  const text='IF(Code = "known-value" and SaleDate < Expr.Cutoff, DayNet, 0)',record=createExecutionJournal({directory,metadata:{},knownSecrets:['known-value']});
   const f=fixture({journal:async entry=>{
     const saved=await record(entry);
-    if(changed&&entry.phase==='node_step_prepared')saved.action.text='IF(MonthKey = [redacted], 0, 0)';
+    if(changed&&entry.phase==='node_step_prepared')saved.action.text='IF(Code = "[redacted]", 0, 0)';
     return saved;
   }});
   f.state.ui.elements[0].allowed_actions=['replace_expression'];
@@ -90,7 +90,7 @@ for(const changed of [false,true])test('a formula that compares a …Key field '
   await step;
   assert.ok(f.events.includes('mutated'));
   assert.equal(f.records.find(r=>r.phase==='node_step_prepared').action.text,text);
-  assert.match(await readFile(join(directory,'execution-events.jsonl'),'utf8'),/MonthKey = \[redacted\]/);
+  assert.match(await readFile(join(directory,'execution-events.jsonl'),'utf8'),/Code = \\"\[redacted\]/);
 });
 test('a disappearing read root permits at most two rediscoveries without gestures',async()=>{
   for(const staleReads of [1,2,3]) {

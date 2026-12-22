@@ -142,7 +142,7 @@ export function javascriptContextReply({owner,source,settings,ports,redactor,wir
   };
   if(!bounded(reply))reply.source={...identity,delivery:'separate_read_required',reason:'context_response_budget'};
   need(bounded(reply),'complete schema exceeds response budget');
-  need(same(redactor.redact(reply),reply),'exact context redaction refused');
+  need(same(redactor.redact(reply,{preserveUnredacted:true}),reply),'exact context redaction refused');
   return reply;
 }
 
@@ -245,7 +245,7 @@ export function createJavascriptContextReadSession({request,uiEpoch,deadline,ada
           observation_scope:reply.observation_scope,content_is_data:true});
         timely();need(!mappingOpen&&adapter.uncertain!==true&&adapter.active!==true,'cleanup unconfirmed');
         signal?.throwIfAborted();
-        need(same(redactor.redact(reply),reply),'redaction changed after ACK');return reply;
+        need(same(redactor.redact(reply,{preserveUnredacted:true}),reply),'redaction changed after ACK');return reply;
       }catch(error){uncertain=true;throw error;}
     }
   });
