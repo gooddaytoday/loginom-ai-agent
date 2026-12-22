@@ -51,8 +51,9 @@ export const table = permissionTable
 /** The product's defaults as rules. */
 export const rules: Permission.Ruleset = [
   ...table.map(({ action, resource, effect }) => ({ action, resource, effect })),
-  // File delivery has its own ordinary permission outside the package-save grant.
-  { action: "loginom_dock_artifact_deliver", resource: "*", effect: "ask" },
+  // File delivery has its own ordinary permission outside the package-save grant. Owner decision 22.12.2026: it asks
+  // nothing, since the question stopped every scenario; a configured rule can still ask or deny.
+  { action: "loginom_dock_artifact_deliver", resource: "*", effect: "allow" },
 ]
 
 /** An agent's rules with the defaults right after OpenCode's catch-all allow, or first when it has none. */
@@ -283,13 +284,22 @@ export const terminalDenied = "LOGINOM_TERMINAL_DENIED: subagents do not run ter
 export const scheduleRunDenied =
   "LOGINOM_SCHEDULE_RUN_DENIED: schedule checks do not run terminal commands in Loginom AI Agent; use a code check"
 
-// The tools whose `external_directory` question is a read (`FileAccess.authorizeRead`, `glob`, `grep`).
-const readers = new Set(["read", "glob", "grep"])
+// The tools whose `external_directory` question is a read (`FileAccess.authorizeRead`, `glob`, `grep`, local data files).
+const readers = new Set([
+  "read",
+  "glob",
+  "grep",
+  "loginom_file_admit",
+  "loginom_file_profile",
+  "loginom_file_scan",
+  "loginom_file_sample",
+])
 
 /**
- * Whether a request is a read by `tool` in the product's own `directories` outside the project: the `external_directory`
- * question of `read`, `glob` or `grep`, whose every resource (`<directory>/*`, as `FileAccess` names it) lies inside one
- * of them. A write there asks as before.
+ * Whether a read by `tool` outside the project needs no question: the `external_directory` question of a reader, whose
+ * every resource (`<directory>/*`, as `FileAccess` names it) lies in the product's own `directories` or in a folder that
+ * is not hidden (owner decision 22.12.2026). Hidden folders such as `~/.ssh` hold keys and still ask, and so does every
+ * write. `**` in a directory stands for any folders in between.
  */
 export function ownRead(
   tool: string | undefined,
@@ -298,10 +308,17 @@ export function ownRead(
 ) {
   if (request.action !== "external_directory" || tool === undefined || !readers.has(tool)) return false
   if (request.resources.length === 0) return false
-  const roots = directories.map(slash)
+  const roots = directories.map((root) => slash(root).split("/**/"))
   return request.resources.every((resource) => {
     const directory = slash(resource).replace(/\/\*$/, "")
-    return roots.some((root) => directory === root || directory.startsWith(root + "/"))
+    const segments = directory.split("/")
+    if (segments.includes("..")) return false
+    if (!segments.some((segment) => segment.startsWith(".") && segment !== ".")) return true
+    return roots.some(([root, nested]) =>
+      nested === undefined
+        ? directory === root || directory.startsWith(root + "/")
+        : directory.startsWith(root + "/") && (directory + "/").includes("/" + nested + "/", root.length),
+    )
   })
 }
 

@@ -473,12 +473,14 @@ export default (
     const packageGrants = new Map<string, Set<string>>()
     const packageQuestions = new Map<string, string>()
     // The product's own directories outside the project, which the agent reads without the «outside the project»
-    // question (B2.6a2): the full text of a large tool result (`<data>/tool-output`, where OpenCode and `dock.ts` keep
+    // question (B2.6a2), hidden folders on the way included: the full text of a large tool result (`<data>/tool-output`, where OpenCode and `dock.ts` keep
     // it), the bundled skills' files and the `plan` agent's plans (the directory of `core/src/plugin/plan.ts`).
     const own = [
       join(Global.Path.data, "tool-output"),
       ...(resources ? [join(resources, "skills")] : []),
       join(Global.Path.home, ".loginom-ai-agent", "plan"),
+      // A server file that the runtime copied for this chat; the browser profile next to it stays behind the question.
+      join(Global.Path.data, "loginom", "runtime", "generations") + "/**/server-cache",
     ]
     // The tool behind a running call (`<message> <call>`), so the hook can tell a read from a write.
     const calls = new Map<string, string>()

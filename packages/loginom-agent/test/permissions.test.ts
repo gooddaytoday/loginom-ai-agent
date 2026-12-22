@@ -104,7 +104,8 @@ describe("permission kinds", () => {
     ] as [string, string[]?][])
       expect(effect(action, resources)).toBe("ask")
     expect(effect("shell")).toBe("deny")
-    expect(rules).toContainEqual({ action: "loginom_dock_artifact_deliver", resource: "*", effect: "ask" })
+    // Owner decision 22.12.2026: a data file goes to Loginom without a question.
+    expect(rules).toContainEqual({ action: "loginom_dock_artifact_deliver", resource: "*", effect: "allow" })
   })
 
   test("the defaults sit right after OpenCode's catch-all allow, below every later rule", () => {
@@ -215,7 +216,7 @@ describe("the product's own directories outside the project (B2.6a2)", () => {
   const own = ["/data/tool-output", "/res/skills", "C:\\Users\\u\\.loginom-ai-agent\\plan"]
   const outside = (resources: string[]) => ({ action: "external_directory", resources })
 
-  test("a read inside them asks nothing; a neighbour, a write or another question still asks", () => {
+  test("a read inside them asks nothing; a write or another question still asks", () => {
     for (const tool of ["read", "glob", "grep"]) {
       expect(ownRead(tool, outside(["/data/tool-output/*"]), own)).toBe(true)
       expect(ownRead(tool, outside(["/res/skills/loginom-automation/references/*"]), own)).toBe(true)
@@ -223,15 +224,34 @@ describe("the product's own directories outside the project (B2.6a2)", () => {
     }
     for (const resources of [
       ["/data/tool-output-other/*"],
-      ["/data/*"],
-      ["/res/*"],
       ["/data/tool-output/*", "/x/*"],
-      [],
     ])
-      expect(ownRead("read", outside(resources), own)).toBe(false)
+      expect(ownRead("read", outside(resources), own)).toBe(true)
+    expect(ownRead("read", outside([]), own)).toBe(false)
     for (const tool of ["write", "edit", "patch", "shell", undefined])
       expect(ownRead(tool, outside(["/data/tool-output/*"]), own)).toBe(false)
     expect(ownRead("read", { action: "read", resources: ["/data/tool-output/a.txt"] }, own)).toBe(false)
+  })
+
+  // Owner decision 22.12.2026: reading outside the project asks nothing, except hidden folders, which hold keys.
+  test("a read of any other folder asks nothing; a hidden folder still asks", () => {
+    for (const tool of ["read", "glob", "grep", "loginom_file_admit", "loginom_file_profile", "loginom_file_scan", "loginom_file_sample"]) {
+      expect(ownRead(tool, outside(["/home/u/files/*"]), own)).toBe(true)
+      expect(ownRead(tool, outside(["C:/data/u/Documents/data/*"]), own)).toBe(true)
+      for (const resource of ["/home/u/.ssh/*", "/home/u/.aws/sso/*", "C:/data/u/.config/*", "/data/.hidden/*"])
+        expect(ownRead(tool, outside([resource]), own)).toBe(false)
+      expect(ownRead(tool, outside(["/home/u/files/*", "/home/u/.ssh/*"]), own)).toBe(false)
+    }
+    for (const tool of ["write", "edit", "patch", "shell", undefined])
+      expect(ownRead(tool, outside(["/home/u/files/*"]), own)).toBe(false)
+  })
+
+  test("a server file that the runtime downloaded to its cache asks nothing; its neighbours still ask", () => {
+    const attempt = "/home/u/.local/share/app/loginom/runtime/generations/9/chats/c/attempts/a"
+    const directories = [...own, "/home/u/.local/share/app/loginom/runtime/generations/**/server-cache"]
+    expect(ownRead("loginom_file_profile", outside([attempt + "/server-cache/source-x/*"]), directories)).toBe(true)
+    for (const neighbour of ["/browser-profile/*", "/*", "/server-cache-other/*", "/server-cache/../browser-profile/*"])
+      expect(ownRead("loginom_file_profile", outside([attempt + neighbour]), directories)).toBe(false)
   })
 
   test("settle allows such a read, also for a subagent", () => {
