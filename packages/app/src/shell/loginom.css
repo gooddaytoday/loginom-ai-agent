@@ -224,6 +224,11 @@
   }
 
   /* The conversation: a paper header with a hairline, and the user's words on a quiet tint. */
+  /* A finished answer lands just below the headers that stick above it. */
+  & [data-component="text-part"] {
+    scroll-margin-top: calc(var(--sticky-accordion-top, 0px) + 16px);
+  }
+
   & [data-session-title] {
     padding-bottom: 0;
 

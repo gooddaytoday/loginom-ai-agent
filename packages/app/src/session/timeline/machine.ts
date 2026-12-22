@@ -10,7 +10,7 @@ export const ZOOM_SLACK = 4
 export const MIN_OVERFLOW = 1
 
 /** A revealed tool call, whose top edge stays put until the reader scrolls. */
-export type FollowAnchor = { readonly key: string; readonly partID: string }
+export type FollowAnchor = { readonly key: string; readonly partID: string; readonly answer?: true }
 
 /**
  * The reader's contact with the timeline. A held pointer or touch is what separates the reader's own upward scroll
@@ -39,6 +39,8 @@ export type FollowEvent =
   /** Navigation or selection that must keep the view where it is, whether or not the content overflows yet. */
   | { readonly type: "detach" }
   | { readonly type: "anchor"; readonly anchor: FollowAnchor }
+  /** A finished answer is put at the top, only for a reader who was following the end. */
+  | { readonly type: "answer"; readonly anchor: FollowAnchor }
   /** A programmatic scroll takes over: the anchor and any touch momentum go. */
   | { readonly type: "release" }
   /** Wheel, scroll key or page. Only an upward one over overflowing content stops following. */
@@ -80,6 +82,9 @@ export function createFollowState(): FollowState {
 // Returns the same state when nothing changes, so a steady scroll writes no signal.
 export function transitionFollow(state: FollowState, event: FollowEvent): FollowState {
   if (event.type === "anchor") return { type: "anchored", anchor: event.anchor }
+
+  if (event.type === "answer")
+    return isFollowing(state) ? { type: "anchored", anchor: { ...event.anchor, answer: true } } : state
 
   if (event.type === "return.start")
     return {
@@ -195,9 +200,11 @@ export function needsEndProbe(state: FollowState) {
   return state.type === "detached" && state.endPending && !touchHeld(state.gesture)
 }
 
-// Only the reader's own input lets an anchored tool go.
-function releaseAnchor(state: FollowState, event: FollowEvent): FollowState {
+// Only the reader's own input lets an anchored tool go. An anchored answer also goes to navigation and selection.
+function releaseAnchor(state: Extract<FollowState, { type: "anchored" }>, event: FollowEvent): FollowState {
   if (event.type === "release" || event.type === "scroll.intent") return DETACHED
+
+  if (event.type === "detach" && state.anchor.answer) return DETACHED
 
   if (event.type === "pointer.down") return detached("pointer", false)
 

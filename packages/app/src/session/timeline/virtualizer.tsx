@@ -30,6 +30,7 @@ import { createResizeObserver } from "@solid-primitives/resize-observer"
 import type { createTimelineProjection } from "./projection"
 import { observeElementOffsetReconnectAware } from "./observe-element-offset"
 import { filterVirtualIndexes } from "./virtual-items"
+import { createAnswerLanding } from "./answer-landing"
 import { groupWorkedSteps } from "./worked-steps"
 import {
   ACTIVATED,
@@ -134,6 +135,8 @@ type Input = {
   /** Pages the timeline for keys pressed outside it, such as PageUp in the composer. */
   setPage?: (fn: (direction: 1 | -1) => void) => void
   reveal?: TimelineRouteReveal
+  /** A finished turn shows the start of its answer instead of the end. */
+  landsOnAnswer?: Accessor<boolean>
 }
 
 /** A tool call the route asks this timeline to open on; `consume` marks its history entry attempted. */
@@ -671,6 +674,18 @@ export function createTimelineVirtualizer(input: Input) {
     const anchor = input.follow.anchor()
 
     if (anchor && active() && !rowByKey().has(anchor.key)) input.follow.dispatch({ type: "release" })
+  })
+
+  createAnswerLanding({
+    sessionKey: input.sessionKey,
+    enabled: () => active() && !!input.landsOnAnswer?.(),
+    working: input.working,
+    ready: createMemo(() => !coldHidden() && rows().length > 0),
+    rows: input.projection.rows,
+    messages: input.projection.messageByID,
+    follow: input.follow,
+    pin: pinAnchor,
+    toEnd: () => virtualizer.scrollToEnd(),
   })
 
   function prepareNavigation() {

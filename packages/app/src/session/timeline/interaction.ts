@@ -393,10 +393,12 @@ export function createSessionTimelineInteraction(session: SessionModel, visible:
       const delta = next - state.inset
 
       // Measured before the new inset applies: a shrinking region also keeps a reader whose end it uncovers.
-      const stick = scroller
-        ? follow.following() ||
-          scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop < 10 + Math.max(0, -delta)
-        : false
+      // A short answer held at its start also sits at the end; a dock must not hand it back to following.
+      const stick =
+        scroller && !follow.anchor()?.answer
+          ? follow.following() ||
+            scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop < 10 + Math.max(0, -delta)
+          : false
 
       setState("inset", next)
 

@@ -27,6 +27,7 @@ import { useSettings } from "@/settings/model"
 import { useServer } from "@/runtime/server/current"
 import { Persist, persisted } from "@/runtime/persistence/storage"
 import { Persistence } from "@/runtime/persistence/schema"
+import { useLocation } from "@solidjs/router"
 import { useWorkspaceLocation } from "@/workspaces/location"
 import { Timeline, type TimelineRow } from "@opencode/session-ui/timeline/projection"
 import { createSessionTimelineRowRenderer } from "@opencode/session-ui/timeline/row"
@@ -43,6 +44,7 @@ import { parseCommentNote, readPromptPresentation } from "@/composer/comment-not
 import { parseVoiceDelegation } from "./voice-delegation"
 import { useCommand } from "@/shell/commands/command"
 import { usePluginScoped } from "@/runtime/plugin/commands"
+import { useManagedNavigationConnection } from "@/runtime/plugin/navigation"
 import {
   SessionAncestorTrail,
   SessionHeaderLayout,
@@ -237,7 +239,11 @@ function MessageTimelineView(
   const messageByID = projection.messageByID
   const [extraHeaderHeight, setExtraHeaderHeight] = createSignal(0)
 
+  const managedConnection = useManagedNavigationConnection()
+  const location = useLocation()
   const virtualized = createTimelineVirtualizer({
+    // A linked message opens where its link points.
+    landsOnAnswer: () => !!managedConnection() && !location.hash,
     active: () => props.active !== false,
     sessionKey: () => `${server.key}/${sessionID()}`,
     // Each timeline measures and opens its own rows, so they keep separate caches.

@@ -4,6 +4,7 @@ import {
   createFollowState,
   createRouteRevealState,
   defersAdjustments,
+  followAnchor,
   isFollowing,
   isTouchHeld,
   needsEndProbe,
@@ -292,4 +293,20 @@ test("a route reveal remembers only the latest entries it attempted", () => {
 
   expect(routeRevealTarget(transitionRouteReveal(state, synced("k0", "sh")))).toBeDefined()
   expect(routeRevealTarget(transitionRouteReveal(state, synced("k1", "sh")))).toBeUndefined()
+})
+
+test("only a reader at the end is moved to an answer, and navigation releases it unlike a revealed tool", () => {
+  const answered = transitionFollow(createFollowState(), { type: "answer", anchor })
+
+  expect(followAnchor(answered)).toEqual({ ...anchor, answer: true })
+  expect(transitionFollow(answered, { type: "detach" }).type).toBe("detached")
+
+  const scrolledAway = transitionFollow(createFollowState(), { type: "detach" })
+
+  expect(transitionFollow(scrolledAway, { type: "answer", anchor })).toBe(scrolledAway)
+
+  const revealed = replay([{ type: "anchor", anchor }])
+
+  expect(transitionFollow(revealed, { type: "detach" })).toBe(revealed)
+  expect(transitionFollow(revealed, { type: "answer", anchor })).toBe(revealed)
 })
