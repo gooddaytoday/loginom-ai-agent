@@ -70,6 +70,31 @@ for(const kept of [true,false])test('D74 a named place holds the draft layout on
  assert.ok(saves.every(code=>code.includes('"arrangement_positioned":'+kept)));
 });
 
+// D76: only a link that this step drew backward asks the next Save to order the nodes.
+for(const {name,x,replace=true,backward} of [{name:'backward',x:240,backward:true},{name:'forward',x:504,backward:false},{name:'kept',x:240,replace:false,backward:false}])
+test('D76 a replaced link that runs backward is noted for the next Save: '+name,async()=>{
+ const codes=[],f=fixture({pinnedActions:actions,execute:async code=>{codes.push(code);throw Error('captured');}});
+ const node=(id,at,type='transform.calculator')=>({ref:{document_id:'doc',workflow_id:'wf',node_id:id},type,label:id,position:at,inputs:[0],outputs:[0],locked:false});
+ f.handlers.set('transform.calculator',{...f.handler,modes:['expression']});
+ f.graph.nodes.push(node('old',{x:64,y:120}),node('inserted',{x:240,y:248}),node('next',{x,y:120}));
+ f.graph.links.push(replace?{source:'old',output:0,target:'next',input:0}:{source:'inserted',output:0,target:'next',input:0});
+ const mutate=f.adapter.mutate;
+ f.adapter.mutate=async effect=>{
+  const edge=effect.parameters.edge;
+  if(effect.kind==='remove_link')f.graph.links.splice(f.graph.links.findIndex(e=>e.source===edge.source&&e.target===edge.target),1);
+  else if(effect.kind==='connect')f.graph.links.push(edge);
+  else return mutate(effect);
+  return {status:'SUCCEEDED',cleanup_complete:true,effect_possible:true};
+ };
+ await f.runtime.runNodeApply({...request(),target:{kind:'existing',type:'transform.calculator',ref:node('next').ref},mode:'expression',
+  inputs:[{source:node('inserted').ref,output:0,input:0,...(replace?{replace_existing:true}:{})}]});
+ const noted=async id=>{codes.length=0;await f.runtime.run('package.save_checkpoint',{path:'/user/data/packages/'+id+'.lgp',conflict_policy:'fail'},{operationId:id}).catch(()=>{});
+  const saves=codes.filter(code=>code.includes('"arrangement_backward":'));assert.ok(saves.length>0);return saves.every(code=>code.includes('"arrangement_backward":true'));};
+ assert.equal(await noted('save'),backward);
+ f.runtime.notePackageChange();
+ assert.equal(await noted('other-package'),false,'another package starts clean');
+});
+
 for(const variant of ['neighbour','new','during_gesture','changed_again'])test('step check after confirmed creation and manual caption change: '+variant,async()=>{
  const edited=variant==='new'?'new':'neighbour';
  let editedOnce=false;

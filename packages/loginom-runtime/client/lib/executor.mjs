@@ -1,3 +1,4 @@
+import {runsBackward} from './node-layout.mjs';
 import {browserFailureCategory,browserFailureDetails,operationFailureDiagnostic,downloadFailureDiagnostic} from './browser-failure.mjs';
 import {createRedactor,technicalText} from './redact.mjs';
 import {browserDownloadsPath,checkDownloadStorage,downloadStorageFailure,DOWNLOAD_LOCAL_STORAGE_UNAVAILABLE} from './browser-downloads.mjs';
@@ -2181,6 +2182,63 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     return result('SUCCEEDED', { package_ref: { kind: 'package', path: actualPath, active_identity: actualPath },
       reopened: false, workflow_preserved: true, save_completed: true, persisted_content_verified: false, workflow_continuations: continuations });
   };
+  // Loginom's own ordering of the nodes, by its toolbar button. Optional: a Save never fails because of it.
+  const arrangeOwned = async (before, { first }) => {
+    saveStage = 'arrange_package';
+    let arrangement = { status: 'skipped', reason: 'ownership_unconfirmed' };
+    try {
+      const admission = await page.evaluate(binding => {
+        const prep = globalThis.__loginomDockPreparationV1, app = globalThis.bg?.app;
+        if (!binding.session_id || !binding.document_id || prep?.document !== document || prep.id !== binding.document_id)
+          return { reason: 'ownership_unconfirmed' };
+        const card = app?.Application?.FInstance?.FMainForm?.Items?.Workspace?.getActiveTab();
+        let node = card?.Controller?.Node?.data?.node;
+        const seen = new Set();
+        while (node && seen.size < 32 && !seen.has(node) && !(node instanceof app.PackageTreeNode)) {
+          seen.add(node); node = node.ParentNode;
+        }
+        const tabs = document.querySelectorAll('[data-tid='+JSON.stringify(binding.tab_tid)+']');
+        const creation = node instanceof app.PackageTreeNode && tabs.length === 1 && tabs[0].classList.contains('x-tab-active')
+          && [...prep.receipts.values()].some(receipt => {
+            if (receipt.phase !== 'verified' || receipt.packageNode !== node || receipt.tab !== tabs[0]) return false;
+            try {
+              const request = JSON.parse(receipt.request);
+              return (request.intent === 'new_draft' || binding.agent_copy === true && request.intent === 'open_package')
+                && request.session === binding.session_id;
+            } catch { return false; }
+          });
+        if (!creation) return { reason: 'ownership_unconfirmed' };
+        if (node.HasRunningNodes() !== false) return { reason: 'package_running' };
+        const visible = element => !!element.getBoundingClientRect().width && !!element.getBoundingClientRect().height
+          && getComputedStyle(element).visibility !== 'hidden';
+        if ([...document.querySelectorAll('[role="dialog"],.x-message-box,.bg-mask-message,.x-mask-msg,[data-tid$=";WizrdMCF"]')].some(visible))
+          return { reason: 'dialog_or_wizard_open' };
+        return null;
+      }, { ...before.workflow_ref, session_id: task.storage_binding?.session_id, document_id: task.storage_binding?.document_id,
+        agent_copy: task.arrangement_copy === true });
+      if (admission?.reason) arrangement.reason = admission.reason;
+      // 6б: a draft's first Save, and only without explicit node positions. A later Save, also of an agent copy, only
+      // after the agent inserted a node and left a link running backward (owner decision 22.12, D76).
+      else if (!first && task.arrangement_backward !== true) arrangement.reason = 'saved_before';
+      else if (task.arrangement_positioned === true) arrangement.reason = 'explicit_positions';
+      else if (remaining() < 3000) arrangement.reason = 'save_deadline_near';
+      else {
+        // This optional native step uses the bundled, resource-pinned selector;
+        // an older remote Save catalog need not expose a new public action.
+        const definition = task.arrangement_selector;
+        if (!definition || definition.strategy !== 'data_tid' || definition.scope !== 'activeWorkflow')
+          throw Error('Bundled layout selector unavailable');
+        const buttons = await visible(tid('', before.workflow_ref.prefix+';'+definition.value));
+        const button = buttons.length === 1 && await buttons[0].isEnabled() ? buttons[0] : null;
+        if (!button) arrangement.reason = 'button_unavailable';
+        else {
+          arrangement = { status: 'attempted', reason: 'result_unconfirmed' };
+          await interact(timeout => button.click({ timeout: Math.min(timeout, 1000) }), true);
+        }
+      }
+    } catch { arrangement.reason = 'arrangement_unconfirmed'; }
+    record('package_arrangement', { ...arrangement, warning: true });
+  };
   const saveCurrentCheckpoint = async (before, workflowIds) => {
     const binding = task.storage_binding;
     const read = async (cleanDeadline, confirmationDeadline) => (await page.evaluate(readSavedState, {
@@ -2189,6 +2247,10 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       checkpointOwner:{tabTid:before.workflow_ref.tab_tid, workflowIds},
     })).modified;
     await read();
+    if (task.arrangement_backward === true) {
+      await arrangeOwned(before, { first: false });
+      ensureDeadline();
+    }
     saveStage = 'open_save_menu';
     const button = nativeSaveButton();
     transientDialog = true;
@@ -2250,57 +2312,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       ||before.package_identity.native_nodes.some(n=>typeof n[0]!=='string'||!n[0])
       ||new Set(before.package_identity.native_nodes.map(n=>n[0])).size!==before.package_identity.native_nodes.length))
       throw Error('Saved workflow native identities unavailable before Save');
-    saveStage = 'arrange_package';
-    let arrangement = { status: 'skipped', reason: 'ownership_unconfirmed' };
-    try {
-      const admission = await page.evaluate(binding => {
-        const prep = globalThis.__loginomDockPreparationV1, app = globalThis.bg?.app;
-        if (!binding.session_id || !binding.document_id || prep?.document !== document || prep.id !== binding.document_id)
-          return { reason: 'ownership_unconfirmed' };
-        const card = app?.Application?.FInstance?.FMainForm?.Items?.Workspace?.getActiveTab();
-        let node = card?.Controller?.Node?.data?.node;
-        const seen = new Set();
-        while (node && seen.size < 32 && !seen.has(node) && !(node instanceof app.PackageTreeNode)) {
-          seen.add(node); node = node.ParentNode;
-        }
-        const tabs = document.querySelectorAll('[data-tid='+JSON.stringify(binding.tab_tid)+']');
-        const creation = node instanceof app.PackageTreeNode && tabs.length === 1 && tabs[0].classList.contains('x-tab-active')
-          && [...prep.receipts.values()].some(receipt => {
-            if (receipt.phase !== 'verified' || receipt.packageNode !== node || receipt.tab !== tabs[0]) return false;
-            try {
-              const request = JSON.parse(receipt.request);
-              return request.intent === 'new_draft' && request.session === binding.session_id;
-            } catch { return false; }
-          });
-        if (!creation) return { reason: 'ownership_unconfirmed' };
-        if (node.HasRunningNodes() !== false) return { reason: 'package_running' };
-        const visible = element => !!element.getBoundingClientRect().width && !!element.getBoundingClientRect().height
-          && getComputedStyle(element).visibility !== 'hidden';
-        if ([...document.querySelectorAll('[role="dialog"],.x-message-box,.bg-mask-message,.x-mask-msg,[data-tid$=";WizrdMCF"]')].some(visible))
-          return { reason: 'dialog_or_wizard_open' };
-        return null;
-      }, { ...before.workflow_ref, session_id: task.storage_binding?.session_id, document_id: task.storage_binding?.document_id });
-      if (admission?.reason) arrangement.reason = admission.reason;
-      // 6б: only the draft's first Save, and only without explicit node positions.
-      else if (normalizeStoredPath(before.package_identity.path) !== null) arrangement.reason = 'saved_before';
-      else if (task.arrangement_positioned === true) arrangement.reason = 'explicit_positions';
-      else if (remaining() < 3000) arrangement.reason = 'save_deadline_near';
-      else {
-        // This optional native step uses the bundled, resource-pinned selector;
-        // an older remote Save catalog need not expose a new public action.
-        const definition = task.arrangement_selector;
-        if (!definition || definition.strategy !== 'data_tid' || definition.scope !== 'activeWorkflow')
-          throw Error('Bundled layout selector unavailable');
-        const buttons = await visible(tid('', before.workflow_ref.prefix+';'+definition.value));
-        const button = buttons.length === 1 && await buttons[0].isEnabled() ? buttons[0] : null;
-        if (!button) arrangement.reason = 'button_unavailable';
-        else {
-          arrangement = { status: 'attempted', reason: 'result_unconfirmed' };
-          await interact(timeout => button.click({ timeout: Math.min(timeout, 1000) }), true);
-        }
-      }
-    } catch { arrangement.reason = 'arrangement_unconfirmed'; }
-    record('package_arrangement', { ...arrangement, warning: true });
+    await arrangeOwned(before, { first: normalizeStoredPath(before.package_identity.path) === null });
     ensureDeadline();
     const click = async (symbol, effect = false) => interact(timeout => resolve(symbol).then(item => item.click({ timeout })), effect);
     const submit = async symbol => {
@@ -2827,6 +2839,9 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
   // node apply of the current package asked for an explicit target.position. The bridge clears
   // this when it creates a draft or opens a package (notePackageChange).
   let explicitPositions = false;
+  // The agent inserted a node into a chain and the new link runs backward (D76): the next Save lets Loginom order the
+  // nodes again, in the agent's own draft or in the agent copy of a package.
+  let backwardLinks = false, agentCopyOpen = false;
   const auxiliary = new Map();
   const observations = createObservationPages();
   const serverSources=createServerSourceRegistry({getBinding:getStorageBinding});
@@ -3055,7 +3070,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       ...(operation.action.effect?.destination_policy==='session_storage'||['package.save_as','package.save_checkpoint'].includes(operation.action.action_key)
         ?{storage_binding:getStorageBinding()}:{}),
       ...(isSaveAction(operation.action.action_key)
-        ?{arrangement_positioned:explicitPositions}:{}),
+        ?{arrangement_positioned:explicitPositions,arrangement_backward:backwardLinks,arrangement_copy:agentCopyOpen}:{}),
       ...(operation.sharedPackageDestination && {sharedPackageDestination:operation.sharedPackageDestination}),
       ...receipt, ...(mutation ? { deadline_at: mode === 'apply' ? operation.deadline : now() + operation.action.timeout_ms }
         : unappliedSaveRead ? { deadline_at: cleanupReadDeadline }
@@ -3080,6 +3095,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     delete outcome.private_save_graph;
     delete outcome.private_save_version;
     if (!isSaveAction(outcome.action_key)) return;
+    if (outcome.trace?.some(event => event.event === 'package_arrangement' && event.status === 'attempted')) backwardLinks = false;
     if (graph !== undefined) operation.saveGraph = graph;
     const captions = outcome.trace?.findLast(event => event.event === 'reopened_node_captions_changed')?.captions;
     if (operation.saveGraph && captions?.length) operation.saveGraph = acceptReopenedCaptions(operation.saveGraph, captions);
@@ -4746,7 +4762,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       throw Error('Unknown server download tool');
     },
     cleanupServerCache:()=>serverDownloads?.cleanup(),
-    notePackageChange:()=>{explicitPositions=false;},
+    notePackageChange:()=>{explicitPositions=false;backwardLinks=false;agentCopyOpen=false;},
+    noteAgentCopy:open=>{agentCopyOpen=open===true;},
     startNodeApply:(request,options)=>{
       if(sourceReads.busy||sourceReads.unsettled)throw Error('JavaScript source read retains the Dock browser');
       if(sourceReads.has(request.operation_id))throw Error('Operation ID belongs to a JavaScript read');
@@ -5891,6 +5908,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
               // The layout did not keep the place named for this new node (D74), so it does not hold the draft's layout either.
               const named=targetRequest.target.kind==='new'&&targetRequest.target.position,placed=operation.targetPhase?.newPosition;
               if(named&&placed&&(placed.x!==named.x||placed.y!==named.y))explicitPositions=positionsBefore;
+              const drawn=operation.targetPhase;
+              if(drawn?.final_graph&&drawn.receipts.some(e=>e.kind==='connect'&&runsBackward(drawn.final_graph,e.parameters.edge)))backwardLinks=true;
               const checkpoint=operation.targetPhase?.final_graph,nodeId=result.node?.ref?.node_id;
               if(result.status==='SUCCEEDED'&&!result.replayed&&request.finish==='execute'&&operation.nodeOutputWitnesses
                 &&checkpoint?.links.filter(link=>link.target===nodeId).length===1&&ctx.deadline-now()>2000){

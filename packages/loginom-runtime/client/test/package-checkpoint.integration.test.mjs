@@ -38,6 +38,9 @@ async function fixture(t) {
     tab.className = 'x-tab-active';
     const graph = child('div',prefix+';ModelForm;cmpDiagram');
     graph.style.minHeight = '100px';
+    const layout = child('button',prefix+';ModelForm;btnLayout','Автоматическое упорядочивание узлов');
+    let arrangements = 0;
+    layout.onclick = () => { arrangements++; modified = true; };
     const menuButton = child('button','MF;cntMain;tlbMainToolbar;btnPackagesMenu','Пакеты');
     const menu = child('section');
     menu.hidden = true;
@@ -111,12 +114,14 @@ async function fixture(t) {
         modified = true;
       },
       seedForeign(destination) { files.set(destination,['Foreign']); },
+      openedByIntent(intent) { __loginomDockPreparationV1.receipts.get('prepare').request = JSON.stringify({session:storageBinding.session_id,intent}); },
+      arrangements:() => arrangements,
       changeNativeSession() { connection.Session = {...session}; },
       persisted:(destination = path) => ({nodes:files.get(destination), replacementDialogs}),
     };
   }, {path, account, build, storageBinding, prefix, tabTid});
-  const save = (id, destination = path) => runInNewContext(makeCapabilityCode(actions.get('package.save_checkpoint'), selectors,
-    {path:destination, conflict_policy:'fail'}, {operation_id:id, expected_build:build, storage_binding:storageBinding}))(page);
+  const save = (id, destination = path, extra = {}) => runInNewContext(makeCapabilityCode(actions.get('package.save_checkpoint'), selectors,
+    {path:destination, conflict_policy:'fail'}, {operation_id:id, expected_build:build, storage_binding:storageBinding, ...extra}))(page);
   const readState = () => runInNewContext(makeSavedPackageStateCode({sessionId:storageBinding.session_id,
     documentId:storageBinding.document_id, account, packagePath:path, loginomUrl:origin, loginomBuild:build}))(page);
   await page.evaluate(() => checkpointFixture.addNode('Orders'));
@@ -136,6 +141,24 @@ test('a second checkpoint of the same prepared package saves the added node with
   assert.equal((await readState()).modified,false);
   assert.deepEqual(await page.evaluate(() => checkpointFixture.persisted()),
     {nodes:['Orders','Customers'],replacementDialogs:0});
+});
+
+// D76 (owner decision 22.12): the agent inserted a node and its new link runs backward. The next Save of the agent's own
+// draft or agent copy lets Loginom order the nodes; any other later Save keeps the layout, as before (6б).
+for(const {name,intent='new_draft',extra,arranged} of [
+  {name:'the draft after a backward insertion',extra:{arrangement_backward:true},arranged:1},
+  {name:'the draft without one',extra:{arrangement_backward:false},arranged:0},
+  {name:'a draft with a place the user named',extra:{arrangement_backward:true,arrangement_positioned:true},arranged:0},
+  {name:'the agent copy after a backward insertion',intent:'open_package',extra:{arrangement_backward:true,arrangement_copy:true},arranged:1},
+  {name:'a package that is not an agent copy',intent:'open_package',extra:{arrangement_backward:true,arrangement_copy:false},arranged:0},
+]) test('D76 a second checkpoint orders '+name+': '+arranged, options, async t => {
+  const {page, save, readState} = await fixture(t);
+  const before = await page.evaluate(intent => { checkpointFixture.openedByIntent(intent); return checkpointFixture.arrangements(); },intent);
+  const second = await save('turn-2',path,extra);
+  assert.equal(second.status,'SUCCEEDED',JSON.stringify(second));
+  assert.equal(await page.evaluate(() => checkpointFixture.arrangements())-before,arranged);
+  assert.equal((await readState()).modified,false,'the ordered layout is saved');
+  assert.deepEqual((await page.evaluate(() => checkpointFixture.persisted())).nodes,['Orders','Customers']);
 });
 
 test('a checkpoint to a foreign existing path still rejects replacement', options, async t => {

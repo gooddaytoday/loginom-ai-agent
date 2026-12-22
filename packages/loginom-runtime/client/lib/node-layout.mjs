@@ -29,12 +29,19 @@ const crossesBody=(from,to,node)=>{
 const side=(a,b,c)=>Math.sign((b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x));
 const linesCross=(a,b,c,d)=>side(a,b,c)*side(a,b,d)<0&&side(c,d,a)*side(c,d,b)<0;
 
+// A target whose input port lies right of the output port of its source.
+const forward=(source,target)=>target.x>=source.x+WIDTH+2*PORT+GAP;
+export function runsBackward(graph,edge){
+ const at=id=>graph.nodes.find(node=>node.ref.node_id===id)?.position,source=at(edge.source),target=at(edge.target);
+ return !!source&&!!target&&!forward(source,target);
+}
+
 // nodes: [{id,x,y,height,scenario?}], links: [[source id,target id]], sources: ids in input order, footprint of the
 // new node, obstacles: drawn boxes {left,right,top,bottom}. `requested` is kept when it is free and right of every source.
 export function layoutPosition({nodes,links,sources=[],footprint,obstacles=[],requested,min,max=10000}){
  const at=new Map(nodes.map(node=>[node.id,node])),from=[...new Set(sources)].map(id=>at.get(id)).filter(node=>node&&!node.scenario);
  const free=position=>obstacles.every(box=>apart(boxOf(position,footprint),box));
- if(requested&&free(requested)&&from.every(node=>requested.x>=node.x+WIDTH+2*PORT+GAP))return {...requested};
+ if(requested&&free(requested)&&from.every(node=>forward(node,requested)))return {...requested};
  const placed=nodes.filter(node=>!node.scenario),fed=new Set(links.map(([,target])=>target));
  const drawn=links.map(([source,target])=>[at.get(source),at.get(target)]).filter(([source,target])=>source&&target);
  let start;

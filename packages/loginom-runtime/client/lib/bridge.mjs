@@ -1019,6 +1019,7 @@ export async function createBridge(config, session, { browserTransport: managedB
               described.node_types.push(...actionRuntime.describe({node_types:types.slice(offset,offset+32)}).node_types);
             const bundle = first ? compactKnowledgeBundle(described) : null;
             const agentCopy = ready && await copies?.draftFor(workspace.package_ref?.path);
+            actionRuntime.noteAgentCopy?.(!!agentCopy);
             const result = { prepared: ready, sessionId: session.metadata.sessionId, skillRevision: prepared.detail.revision,
               source: prepared.detail.source,
               loginomUrl: config.loginomUrl, workspace, result_version: 'user-v1', input_artifacts: session.artifactStore.list(),
