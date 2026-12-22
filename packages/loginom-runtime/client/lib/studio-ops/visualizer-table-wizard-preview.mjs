@@ -46,7 +46,7 @@ export const visualizerTableWizardPreviewOp = {
     output_schema: shape({
       ...identity, wizard_opened_by_tool: bool, wizard_open: bool, preview_open: bool,
       returned_to_scenario: bool, package_saved: {const: false},
-      row_cap: {const: 100}, row_count: {...count, maximum: 100}, rows_truncated: bool,
+      row_cap: {const: 100}, row_count: {...count, maximum: 100}, row_cap_reached: bool, rows_truncated: bool,
       columns_total: count, columns_truncated: bool, columns: {type: 'array', items: column},
       rows: {type: 'array', items: {type: 'array', items: {oneOf: [str, {const: null}]}}},
       capabilities: shape(Object.fromEntries(Object.entries(capabilities).map(([name, value]) => [name, {const: value}]))),
@@ -84,7 +84,9 @@ export const visualizerTableWizardPreviewOp = {
       || r.returned_to_scenario !== returns || r.wizard_open === returns
       || r.preview_open !== (!returns && !q.close_preview)
       || r.columns.length > Math.min(r.columns_total, q.max_columns) || r.rows.length > Math.min(r.row_count, q.max_rows)
-      || r.columns_truncated !== (r.columns.length < r.columns_total) || r.rows_truncated !== (r.rows.length < r.row_count)
+      || r.columns_truncated !== (r.columns.length < r.columns_total)
+      || r.row_cap_reached !== (r.row_count >= r.row_cap)
+      || r.rows_truncated !== (r.rows.length < r.row_count || r.row_cap_reached)
       || r.rows.some(row => row.length !== width)
       || previewWireSize(receipt) + Buffer.byteLength(JSON.stringify(receipt)) > budget) throw Error(uncertain);
   },

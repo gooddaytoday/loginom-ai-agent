@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {runInNewContext} from 'node:vm';
 import {validateActionParameters} from '../lib/action-catalog.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
 import {previewWireSize, USER_PREVIEW_WIRE_BUDGET} from '../lib/user-preview-budget.mjs';
@@ -21,7 +22,8 @@ test('registers wizard preview with the guarded Studio action runtime', () => {
 
 function makePreview({
   startInWizard = false, active = false, noPreview = false, disabledPreview = false,
-  scriptError = false, closeConfirm = false, lotsOfText = false, labels = ['ID', 'Precise amount', 'Event date', 'Category', 'Spare'],
+  scriptError = false, closeConfirm = false, lotsOfText = false, sourceRows = 120,
+  labels = ['ID', 'Precise amount', 'Event date', 'Category', 'Spare'],
 } = {}) {
   const fixture = createStudioFixture();
   const {document, addElement, controller, components, workflow, globals} = fixture;
@@ -42,7 +44,7 @@ function makePreview({
     element.click = handler;
     return element;
   };
-  const records = Array.from({length: 120}, (_, i) => ({
+  const records = Array.from({length: sourceRows}, (_, i) => ({
     data: [i + 1, 123.456789, '2025-01-02T09:15:37', i ? '' : null, lotsOfText ? 'я"'.repeat(3700) : ''],
   })).slice(0, 100);
   let columns;
@@ -135,11 +137,19 @@ function makePreview({
     button(wizard, base + ';btnClose', () => {
       if (!closeConfirm) return closeWizard();
       const confirmation = fixture.showCloseConfirm(wizard);
-      confirmation.yesButton.click = () => {
+      const dismiss = () => {
         confirmation.mask.remove();
         confirmation.dialog.remove();
         fixture.WindowManager.front = null;
         fixture.WindowManager.mask = null;
+        wizard.className = wizard.className.replace('bg-mask-message', '').trim();
+      };
+      button(confirmation.dialog, 'msgbox;tlb;cancel', () => {
+        events.push('keep-draft');
+        dismiss();
+      }, 'Нет');
+      confirmation.yesButton.click = () => {
+        dismiss();
         closeWizard();
       };
     });
@@ -171,7 +181,12 @@ function makePreview({
     const operation = findStudioOp(toolName);
     const input = {...request, ...args};
     const prepared = operation.prepare(input, fixture.workspaceContext);
-    const page = fixture.page;
+    const page = {
+      ...fixture.page,
+      async evaluate(code) {
+        return structuredClone(await runInNewContext(code, globals));
+      },
+    };
     const task = {...prepared.browserTask, operationId: input.operation_id, deadline: Date.now() + 10_000};
     const result = await eval(operation.browserCode(task));
     if (result.status === 'SUCCEEDED') validateActionParameters(operation.action.output_schema, result.output);
@@ -189,7 +204,8 @@ test('reads displayed cells across the entire capped preview and returns to the 
   assert.equal(output.row_cap, 100);
   assert.equal(output.row_count, 100);
   assert.equal(output.rows.length, 100);
-  assert.equal(output.rows_truncated, false);
+  assert.equal(output.row_cap_reached, true);
+  assert.equal(output.rows_truncated, true);
   assert.deepEqual(output.rows[0], ['1', '123,46', '02.01.2025, 09:15', null, '']);
   assert.deepEqual(output.rows[99], ['100', '123,46', '02.01.2025, 09:15', '', '']);
   assert.deepEqual(output.capabilities, {
@@ -201,6 +217,17 @@ test('reads displayed cells across the entire capped preview and returns to the 
   assert.deepEqual(studio.events, ['select', 'setup', 'open-wizard', 'next', 'open-preview', 'close-preview', 'close-wizard']);
   assert.equal(studio.preview().isConnected, true);
   assert.equal(studio.preview().style.display, 'none');
+});
+
+test('reports complete rows only when the preview store is below its cap', async () => {
+  for (const sourceRows of [99, 100]) {
+    const result = await makePreview({sourceRows}).run({max_rows: 100});
+    assert.equal(result.status, 'SUCCEEDED');
+    assert.equal(result.output.row_count, sourceRows);
+    assert.equal(result.output.rows.length, sourceRows);
+    assert.equal(result.output.row_cap_reached, sourceRows === 100);
+    assert.equal(result.output.rows_truncated, sourceRows === 100);
+  }
 });
 
 test('uses the header menu to hide, show, pin and unpin by exact label or index', async () => {
@@ -242,8 +269,8 @@ test('reopens the preview with reset columns and keeps the original wizard open'
   assert.equal(studio.events.filter(e => e === 'close-preview').length, 2);
 });
 
-test('returns from a pre-existing wizard only on explicit request', async () => {
-  const studio = makePreview({startInWizard: true, closeConfirm: true});
+test('returns from a clean pre-existing wizard on explicit request', async () => {
+  const studio = makePreview({startInWizard: true});
   const result = await studio.run({return_to_scenario: true, close_preview: false, max_rows: 0});
   assert.equal(result.status, 'SUCCEEDED');
   assert.equal(result.output.wizard_opened_by_tool, false);
@@ -253,6 +280,36 @@ test('returns from a pre-existing wizard only on explicit request', async () => 
   assert.equal(result.output.rows.length, 0);
   assert.equal(result.output.rows_truncated, true);
   assert.ok(studio.events.includes('close-wizard'));
+});
+
+test('keeps unsaved changes in a pre-existing wizard when asked to return to the graph', async () => {
+  const studio = makePreview({startInWizard: true, closeConfirm: true});
+  const result = await studio.run({return_to_scenario: true, max_rows: 0});
+  assert.equal(result.status, 'NOT_APPLIED');
+  assert.equal(result.error.code, 'WIZARD_PREVIEW_UNSAVED_CHANGES');
+  assert.equal(result.cleanup_complete, false);
+  assert.equal(result.effect_possible, false);
+  assert.equal(result.output.wizard_open, true);
+  assert.equal(result.output.preview_open, false);
+  assert.equal(result.output.returned_to_scenario, false);
+  assert.equal(studio.document.querySelectorAll('[data-tid="MF;TF-1;WizrdMCF"]').length, 1);
+  assert.equal(studio.document.querySelectorAll('.x-message-box').length, 0);
+  assert.deepEqual(studio.events.slice(-2), ['close-preview', 'keep-draft']);
+  assert.ok(!studio.events.includes('close-wizard'));
+});
+
+test('reports the column effect if a draft prevents the return to the graph', async () => {
+  const studio = makePreview({startInWizard: true, closeConfirm: true});
+  const result = await studio.run({
+    action: 'columns', columns: {hide: ['Spare']}, return_to_scenario: true, max_rows: 0,
+  });
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.error.code, 'WIZARD_PREVIEW_UNSAVED_CHANGES');
+  assert.equal(result.effect_possible, true);
+  assert.equal(result.cleanup_complete, false);
+  assert.equal(result.output.wizard_open, true);
+  assert.ok(studio.events.includes('hide'));
+  assert.equal(studio.events.at(-1), 'keep-draft');
 });
 
 test('refuses an active graph node before selection and deactivates only with opt-in', async () => {
@@ -270,6 +327,17 @@ test('refuses an active graph node before selection and deactivates only with op
   assert.equal(studio.events.filter(e => e === 'deactivate').length, 1);
 });
 
+test('awaits an active node status before clicking Setup', async () => {
+  const studio = makePreview({active: true});
+  studio.node.data.Status = Promise.resolve(4);
+  const result = await studio.run({max_rows: 0});
+  assert.deepEqual(studio.events, []);
+  assert.equal(result.status, 'NOT_APPLIED');
+  assert.equal(result.error.code, 'WIZARD_DEACTIVATION_REQUIRED');
+  assert.equal(result.effect_possible, false);
+  assert.equal(await studio.node.data.Status, 4);
+});
+
 test('script failure closes the error toast and preview, then cancels the tool-owned wizard', async () => {
   const studio = makePreview({scriptError: true});
   const result = await studio.run();
@@ -278,6 +346,40 @@ test('script failure closes the error toast and preview, then cancels the tool-o
   assert.match(result.error.message, /Script preview failed/);
   assert.equal(result.cleanup_complete, true);
   assert.deepEqual(studio.events.slice(-4), ['error', 'close-toast', 'close-preview', 'close-wizard']);
+});
+
+test('script failure reports the effect of an opted-in deactivation', async () => {
+  const studio = makePreview({active: true, scriptError: true});
+  const result = await studio.run({allow_deactivate: true});
+  assert.equal(studio.node.data.Status, 0);
+  assert.equal(result.status, 'FAILED');
+  assert.equal(result.error.code, 'WIZARD_PREVIEW_ERROR');
+  assert.equal(result.effect_possible, true);
+  assert.equal(result.cleanup_complete, true);
+});
+
+test('script failure returns from a clean pre-existing wizard when requested', async () => {
+  const studio = makePreview({startInWizard: true, scriptError: true});
+  const result = await studio.run({return_to_scenario: true});
+  assert.equal(result.status, 'NOT_APPLIED');
+  assert.equal(result.error.code, 'WIZARD_PREVIEW_ERROR');
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(result.output.wizard_open, false);
+  assert.equal(result.output.preview_open, false);
+  assert.equal(result.output.returned_to_scenario, true);
+  assert.deepEqual(studio.events.slice(-4), ['error', 'close-toast', 'close-preview', 'close-wizard']);
+});
+
+test('script failure preserves the draft when the requested return is refused', async () => {
+  const studio = makePreview({startInWizard: true, scriptError: true, closeConfirm: true});
+  const result = await studio.run({return_to_scenario: true});
+  assert.equal(result.status, 'NOT_APPLIED');
+  assert.equal(result.error.code, 'WIZARD_PREVIEW_UNSAVED_CHANGES');
+  assert.equal(result.cleanup_complete, false);
+  assert.equal(result.output.wizard_open, true);
+  assert.equal(result.output.preview_open, false);
+  assert.equal(result.output.returned_to_scenario, false);
+  assert.deepEqual(studio.events.slice(-4), ['error', 'close-toast', 'close-preview', 'keep-draft']);
 });
 
 test('refuses missing and disabled Preview buttons and closes the tool-owned wizard', async () => {

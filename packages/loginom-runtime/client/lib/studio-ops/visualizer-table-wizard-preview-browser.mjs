@@ -1,4 +1,4 @@
-export function previewSurface(rt, {task, step, arg, nodeId}) {
+export async function previewSurface(rt, {task, step, arg, nodeId}) {
   const refuse = suffix => ({refusal: 'WIZARD_PREVIEW_' + suffix});
   let session;
   try { session = rt.requireSession({allowNested: true}); }
@@ -60,7 +60,7 @@ export function previewSurface(rt, {task, step, arg, nodeId}) {
     const diagram = onGraph && model.FDiagram;
     const node = rt.one(diagram?.FNodes?.FCollection?.filter(n => n.FGuid === targetId) ?? []);
     if (!node) return refuse('SCENARIO_REQUIRED');
-    if (node.data.Status === 4 && !q.allow_deactivate) return {refusal: 'WIZARD_DEACTIVATION_REQUIRED'};
+    if (!q.allow_deactivate && Number(await node.data?.Status) === 4) return {refusal: 'WIZARD_DEACTIVATION_REQUIRED'};
     if (step === 'entry') return {node_id: node.FGuid, wizard: false};
     if (diagram.GetSelectedNodes()[0] !== node || diagram.GetSelectedNodes().length !== 1
       || diagram.GetSelectedAnnotations().length) diagram.SelectItems([node], []);
@@ -68,7 +68,7 @@ export function previewSurface(rt, {task, step, arg, nodeId}) {
     if (selected.length !== 1 || selected[0] !== node || diagram.GetSelectedAnnotations().length) return null;
     const setup = button(model.FView.el.dom, prefix + ';ModelForm;btnSetup');
     if (!enabled(setup)) return null;
-    if (node.data.Status === 4 && !q.allow_deactivate) return {refusal: 'WIZARD_DEACTIVATION_REQUIRED'};
+    if (!q.allow_deactivate && Number(await node.data?.Status) === 4) return {refusal: 'WIZARD_DEACTIVATION_REQUIRED'};
     return click(setup);
   }
   if (step === 'opened' || step === 'deactivation') {
@@ -88,12 +88,17 @@ export function previewSurface(rt, {task, step, arg, nodeId}) {
     return rt.text(answer) === (q.allow_deactivate ? 'Да' : 'Нет') && click(answer);
   }
   if (step === 'close-wizard' || step === 'wizard-closed') {
-    if (onGraph && ready) return true;
+    if (onGraph && ready) return step === 'close-wizard' ? true : state;
     if (!wizard || preview) return null;
     if (step === 'close-wizard') return ready && click(button(wizard, wizardTid + ';btnClose'));
+    if (arg.answer === 'no' && ready) return state;
+    if (arg.answer) return null;
     const confirm = rt.findCloseConfirmDialog({prep, ownedWizard: wizard});
-    if (!arg.confirmed && confirm && click(confirm.yesButton)) return {confirmed: true};
-    return null;
+    if (!confirm) return null;
+    if (arg.allow_discard) return click(confirm.yesButton) ? {answer: 'yes'} : null;
+    const decline = ['msgbox;tlb;no', 'msgbox;tlb;cancel']
+      .map(tid => button(confirm.dialog, tid)).find(el => rt.text(el) === 'Нет' && enabled(el));
+    return click(decline) ? {answer: 'no'} : null;
   }
   if (!wizard) return null;
   const toast = rt.one(rt.all('.x-window.bg-notify-msg-color-error')
@@ -198,6 +203,7 @@ export async function runWizardPreview(page, task, runtime, poll, evaluate, surf
   const q = task.parameters;
   let nodeId, initial, opened = false, deactivated = false, edited = false, previewRequested = false;
   let toast = false, message;
+  const shouldReturn = () => q.return_to_scenario ?? opened;
   const step = (step, arg) => evaluate(page, task, runtime, surface, {task, step, arg, nodeId});
   const checked = result => {
     if (!result?.refusal) return result;
@@ -221,13 +227,16 @@ export async function runWizardPreview(page, task, runtime, poll, evaluate, surf
   };
   const closeWizard = async () => {
     await get('close-wizard', null, true);
-    let confirmed = false;
-    await wait(async () => {
-      const state = checked(await step('wizard-closed', {confirmed}));
-      confirmed ||= state?.confirmed === true;
-      return state === true;
+    let answer;
+    return wait(async () => {
+      const state = checked(await step('wizard-closed', {answer, allow_discard: opened}));
+      if (!state?.answer) return state;
+      answer = state.answer;
+      return null;
     }, true);
   };
+  const unsavedChanges = state => outcome(deactivated || edited ? 'AMBIGUOUS' : 'NOT_APPLIED',
+    state, 'WIZARD_PREVIEW_UNSAVED_CHANGES', false);
   const openPreview = async () => {
     let current = await get('wizard');
     const visited = new Set();
@@ -279,11 +288,12 @@ export async function runWizardPreview(page, task, runtime, poll, evaluate, surf
       await get('wizard');
       table = await openPreview();
     }
-    const returns = q.return_to_scenario ?? opened;
+    const returns = shouldReturn();
     const data = {
       document_id: q.document_id, workflow_id: q.workflow_id, node_id: nodeId,
       wizard_opened_by_tool: opened, wizard_open: !returns, preview_open: !returns && !q.close_preview,
-      returned_to_scenario: returns, row_cap: 100, row_count: table.row_count, rows_truncated: true,
+      returned_to_scenario: returns, row_cap: 100, row_count: table.row_count,
+      row_cap_reached: table.row_count >= 100, rows_truncated: true,
       columns_total: table.columns.length, columns_truncated: true,
       columns: [...table.columns.filter(c => c.visible), ...table.columns.filter(c => !c.visible)].slice(0, q.max_columns),
       rows: [], capabilities: task.capabilities,
@@ -300,26 +310,31 @@ export async function runWizardPreview(page, task, runtime, poll, evaluate, surf
         break;
       }
     }
-    data.rows_truncated = data.rows.length < data.row_count;
+    data.rows_truncated = data.rows.length < data.row_count || data.row_cap_reached;
     if (!data.preview_open) await closePreview();
-    if (returns) await closeWizard();
+    if (returns) {
+      const state = await closeWizard();
+      if (state.wizard_open) return unsavedChanges(state);
+    }
     Object.assign(data, await get('finish', {wizard: data.wizard_open, preview: data.preview_open}, true));
     const result = outcome('SUCCEEDED', data);
     checked(await step('record', result));
     return result;
   } catch (error) {
     const code = /^WIZARD_(?:PREVIEW_[A-Z_]+|DEACTIVATION_REQUIRED)$/.test(error.message) ? error.message : task.uncertain;
+    let state = {};
     try {
       if (toast) await get('error-toast', null, true);
       if (previewRequested) await closePreview();
-      if (opened) await closeWizard();
+      if ((initial?.wizard || opened) && shouldReturn()) {
+        state = await closeWizard();
+        if (state.wizard_open) return unsavedChanges(state);
+      }
     } catch {
       return outcome('AMBIGUOUS', {}, task.uncertain, false);
     }
-    const status = code === task.uncertain ? 'AMBIGUOUS'
-      : (deactivated || edited) && code !== 'WIZARD_PREVIEW_ERROR' ? 'FAILED' : 'NOT_APPLIED';
-    if (status === 'NOT_APPLIED') deactivated = edited = false;
-    return outcome(status, {}, code, status !== 'AMBIGUOUS');
+    const status = code === task.uncertain ? 'AMBIGUOUS' : deactivated || edited ? 'FAILED' : 'NOT_APPLIED';
+    return outcome(status, state, code, state.returned_to_scenario || status !== 'AMBIGUOUS');
   }
   function planColumns(columns, changes, commands) {
     const plan = [];
