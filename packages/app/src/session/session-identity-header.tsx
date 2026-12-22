@@ -712,7 +712,10 @@ export function SessionIdentityHeader(props: { sessionID: string; session?: Sess
     return (
       projects.find(
         (item) => pathKey(item.worktree) === key || item.sandboxes?.some((sandbox) => pathKey(sandbox) === key),
-      ) ?? server.ctx.sync.data.project.find((item) => isProjectDirectory(item, value))
+      ) ??
+      server.ctx.sync.data.project.find(
+        (item) => !server.ctx.projects.homeFolder(item.worktree) && isProjectDirectory(item, value),
+      )
     )
   })
 

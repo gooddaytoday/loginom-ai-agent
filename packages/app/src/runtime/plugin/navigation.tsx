@@ -21,6 +21,7 @@ import { notifySessionTabsRemoved } from "@/shell/titlebar/session-events"
 import { mergeSidebarSessions } from "@/shell/titlebar/sidebar-sessions"
 import { useSettingsSurface } from "@/settings/surface"
 import { projectSettingsKey, useSettings } from "@/settings/model"
+import { isHomeFolder } from "@/workspaces/home-folder"
 import { pathKey } from "@/workspaces/path-key"
 import { forgetWorkspace } from "./forget-workspace"
 import { usePluginHost } from "./host"
@@ -62,6 +63,7 @@ export function useManagedNavigationConnection() {
 
 export function hiddenWorkspace(ctx: ServerCtx | undefined, directory: string | undefined, projectID?: string) {
   if (!ctx || !directory) return
+  if (isHomeFolder(directory, ctx.sync.data.path.home)) return true
 
   const id = projectID ?? ctx.data.location.info({ directory })?.project.id
   const key = pathKey(directory)
@@ -71,6 +73,16 @@ export function hiddenWorkspace(ctx: ServerCtx | undefined, directory: string | 
     ctx.data.project.list({ includeHidden: true }).find((item) => pathKey(item.canonical) === key)
 
   return project ? project.experimental?.hidden === true : undefined
+}
+
+/** A conversation listed by itself: its folder is the app's own, or it is the home folder. */
+export function hiddenConversation(ctx: ServerCtx, session: Pick<SessionInfo, "projectID" | "location">) {
+  const project = ctx.data.project.get(session.projectID)
+
+  return (
+    !!project?.experimental?.hidden ||
+    isHomeFolder(project?.canonical ?? session.location.directory, ctx.sync.data.path.home)
+  )
 }
 
 export async function forgetNavigationWorkspace(ctx: ServerCtx, directory: string, hiddenOnly = true) {
@@ -361,7 +373,7 @@ export function PluginNavigation(props: {
                   created: session.time.created,
                   updated: session.time.updated ?? session.time.created,
                   get hiddenProject() {
-                    return !!current.data.project.get(session.projectID)?.experimental?.hidden
+                    return hiddenConversation(current, session)
                   },
                   get active() {
                     return (

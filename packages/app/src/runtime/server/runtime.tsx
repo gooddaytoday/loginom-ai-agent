@@ -24,6 +24,7 @@ import {
   transitionServerControllers,
   type ServerControllersEvent,
 } from "./machine"
+import { isHomeFolder } from "@/workspaces/home-folder"
 import { pathKey } from "@/workspaces/path-key"
 import { useServerHealth } from "@/runtime/server/health"
 import { selectServerHostname } from "@/runtime/server/health-machine"
@@ -358,7 +359,12 @@ function createServerController(
     return { ...project, ...sync.child(project.worktree)[0].projectMeta }
   }
 
-  const list = createMemo(() => sync.data.project.map(withLocalMeta))
+  // The home folder of the app's own server is not a project: it is left out of every list; see `isHomeFolder`.
+  const homeFolder = (directory: string) => conn.type === "sidecar" && isHomeFolder(directory, sync.data.path.home)
+
+  const list = createMemo(() =>
+    sync.data.project.filter((project) => !homeFolder(project.worktree)).map(withLocalMeta),
+  )
 
   // One directory can belong to several project IDs, for example a folder resolved before `.git` existed and again
   // after a remote was added. The list is most recent first, so the first project per path is the current one.
@@ -576,6 +582,7 @@ function createServerController(
       unique,
       used,
       add,
+      homeFolder,
       forDirectory,
       forSession: (session: SessionInfo): Project | undefined => projectForSession(session, list()),
       last: () => list().find((project) => project.id === projects.last()),

@@ -181,6 +181,7 @@ export function TabNavItem(
     const session = props.session
 
     if (!session || serverCtx()?.data.project.get(session.projectID)?.experimental?.hidden) return
+    if (serverCtx()?.projects.homeFolder(session.location.directory)) return
 
     return displayName(project() ?? { worktree: session.location.directory })
   })
