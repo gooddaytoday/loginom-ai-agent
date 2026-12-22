@@ -240,7 +240,9 @@ export async function readNativeExportFile(options,ctx,configuration,execution){
  const act=async(s,e,verb='click',extra={})=>{
   const original={workflow:s.workflow_ref,directory:s.file_storage?.directory,package:s.package_identity,tid:e.tid,label:e.label,root:s.observation_root?.ref,tab:s.active_tab_ref};
   const refresh=verb==='click'&&e.tid===s.workflow_ref.prefix+';FileStorageForm;btnRefresh';
-  for(let attempt=0;attempt<3;attempt++){
+  // D64: a virtual list can keep loading rows, so a scroll refused before its gesture is awaited and repeated up to 8 times.
+  const scrollRow=verb==='scroll'&&e.tid?.startsWith(s.workflow_ref.prefix+';FileStorageForm;colName_');
+  for(let attempt=0;attempt<(scrollRow?8:3);attempt++){
   guard();need(quiet(s)&&e.allowed_actions.includes(verb),'Export storage gesture unavailable');
   const fileRow=e.tid?.startsWith(s.workflow_ref.prefix+';FileStorageForm;colName_');
   const allowed=verb==='scroll'&&fileRow&&e.scroll
@@ -256,12 +258,25 @@ export async function readNativeExportFile(options,ctx,configuration,execution){
   const r=await execute(withBrowserReceipt('('+makeWorkspaceUiCode({mode:'act',operation_id:id,snapshot:s,action,...base})+')(page)',{...receiptOptions(id,'ui.act',signature),operation_id:id}));
   if(r.action_key&&r.action_key!=='ui.act'||r.operation_id&&r.operation_id!==id)navigationOnly=false;
   await record('export_file_step_completed',{id,outcome:r});need(navigationOnly,'Export gesture receipt identity differs');uncertain=r.cleanup_complete!==true;
-  if(r.status==='NOT_APPLIED'&&r.effect_possible===false&&r.cleanup_complete===true&&r.error?.code==='UI_EPOCH_CHANGED'&&attempt<2){
+  if(r.status==='NOT_APPLIED'&&r.effect_possible===false&&r.cleanup_complete===true&&r.error?.code==='UI_EPOCH_CHANGED'&&attempt<(scrollRow?7:2)
+   &&!(scrollRow&&r.trace?.some(t=>t.event==='ui_gesture_applied'))){
    // Keep the stable table root during scroll retries: virtual rows can
    // detach after the gesture, so they cannot own its post-observation.
-   const fresh=await read({root_ref:verb==='scroll'?original.root:e.ref}),matches=fresh.ui.elements.filter(x=>x.ref===e.ref&&x.tid===original.tid&&x.label===original.label);
+   const readFresh=()=>read({root_ref:verb==='scroll'?original.root:e.ref});
+   let fresh=await readFresh();
+   if(scrollRow){
+    // Wait for the list to go quiet: two consecutive observations with one dom_epoch.
+    let settled=false;
+    for(let i=0;i<20&&!settled;i++){
+     await new Promise(r=>setTimeout(r,100));guard();
+     const next=await readFresh();settled=JSON.stringify(next.dom_epoch)===JSON.stringify(fresh.dom_epoch);fresh=next;
+    }
+    await record('export_file_step_epoch_refreshed',{id,attempt:attempt+1,verb,reason:'export_storage_epoch_changed',settled});
+   }
+   const matches=fresh.ui.elements.filter(x=>x.ref===e.ref&&x.tid===original.tid&&x.label===original.label);
    need(quiet(fresh)&&JSON.stringify(fresh.workflow_ref)===JSON.stringify(original.workflow)&&fresh.file_storage?.directory===original.directory
     &&JSON.stringify(fresh.package_identity)===JSON.stringify(original.package)&&matches.length===1
+    &&(!scrollRow||fresh.active_tab_ref===original.tab)
     &&(!refresh||fresh.active_tab_ref===original.tab&&fresh.file_storage?.status==='observed'&&matches[0].interaction?.state==='point_observed'),
     'Export control changed during pre-gesture refresh');
    s=fresh;e=matches[0];continue;
