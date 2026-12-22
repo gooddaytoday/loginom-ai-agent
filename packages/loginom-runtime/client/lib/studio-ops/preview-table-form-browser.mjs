@@ -27,10 +27,6 @@ export function tableFormSurface(rt, ui, context, {step, arg, task}) {
     formInputs.delete(rowInput);
     return hit;
   }
-  if (step === 'keep_input') {
-    formInputs.set(rowInput, {text: rowInput.value, committedRow: arg});
-    return true;
-  }
   const spinner = name => search && rt.one(rt.all('.x-form-spinner-' + name, search), 'search spinner');
   const spinnerDisabled = name => {
     const el = spinner(name);
@@ -66,8 +62,15 @@ export function tableFormSurface(rt, ui, context, {step, arg, task}) {
   const fieldComponent = rt.native(rowField);
   const applied = fieldComponent?.lastValue ?? fieldComponent?.getValue?.() ?? rowInputText;
   const actual = Number.isSafeInteger(rowNumber) ? rowNumber + 1 : Math.round(Number(applied));
+  if (step === 'keep_input') {
+    formInputs.set(rowInput, {text: rowInputText, committedRow: arg, nativeRow: actual});
+    return true;
+  }
   const pending = rowInput && formInputs.get(rowInput);
-  const row_number = pending && pending.text === rowInputText
+  const pendingActive = pending && document.activeElement === rowInput
+    && pending.text === rowInputText && Object.is(pending.nativeRow, actual);
+  if (pending && !pendingActive) formInputs.delete(rowInput);
+  const row_number = pendingActive
     ? pending.committedRow
     : actual >= 1 && actual <= base.total_rows && Number.isInteger(actual) ? actual : null;
   const isMatch = row => row?.elements.some(el => rt.all('span.bg-gridmenu-searched', el).length > 0) ?? false;

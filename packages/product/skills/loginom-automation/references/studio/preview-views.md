@@ -17,6 +17,7 @@ Use `dock_preview_table` with one action per call.
 ## Variables and tree
 
 Use `dock_preview_structured`. `read` detects the active `kind: "variables" | "tree"`, or checks the supplied kind. The tree listing follows visible branches. Use `path_id` for repeated labels and after sorting.
+Each variable row and visible tree node reports `value_truncated` and `contains_replacement` for its displayed value.
 
 - `sort` takes `kind`, an optional technical `column` (defaults to `Name` for variables, `DisplayName` for tree), and `direction: "asc" | "desc" | "clear"`.
 - `configure_columns` takes `show_columns` or `hide_columns` with technical column names such as `Description` or `Value`.

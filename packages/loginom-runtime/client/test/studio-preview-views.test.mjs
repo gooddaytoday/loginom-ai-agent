@@ -184,12 +184,13 @@ test('reads localized grid cells from each half without duplicating row counts',
   assert.equal(cell.value_truncated, true);
 });
 
-test('reads all record keys for the count and refuses disabled navigation', async () => {
+function formFixture(fieldCount, totalRows) {
   const ui = tableFixture();
   ui.grid.remove();
   const dataset = ui.components.get(ui.dataset.id);
-  dataset.Controller = {FDataTable: {FTotalRowCount: 1}};
-  const records = Array.from({length: 55}, (_, i) => ({data: {
+  const dataTable = {FTotalRowCount: totalRows};
+  dataset.Controller = {FDataTable: dataTable};
+  const records = Array.from({length: fieldCount}, (_, i) => ({data: {
     Name: 'Column' + i, DisplayName: 'Метка', DataType: 5, Value: 'Value' + i,
   }}));
   const form = ui.addElement(ui.dataset, 'div', {tid: 'DataSetForm;grdDataForm', ext: {
@@ -209,6 +210,12 @@ test('reads all record keys for the count and refuses disabled navigation', asyn
     return cell;
   });
   ui.addElement(ui.dataset, 'button', {tid: 'DataSetForm;btnForm', className: 'x-btn-pressed'});
+  return {...ui, form, dataTable, cells};
+}
+
+test('reads all record keys for the count and refuses disabled navigation', async () => {
+  const ui = formFixture(55, 1);
+  const {cells} = ui;
   ui.addElement(ui.dataset, 'button', {tid: 'DataSetForm;tlbDataPreview;btnSelectLast', ext: {disabled: true}});
   const receipt = await invoke(ui, 'dock_preview_table');
   assert.equal(receipt.status, 'SUCCEEDED', JSON.stringify(receipt));
@@ -250,7 +257,61 @@ test('reads all record keys for the count and refuses disabled navigation', asyn
   }, longText, readClipboard);
 });
 
-test('autodetects VariablesForm and enforces headless clipboard access', async () => {
+test('reports the committed form row after search blurs a pending row input', async () => {
+  const ui = formFixture(1, 10);
+  const [valueCell] = ui.cells;
+  const tool = 'dock_preview_table';
+  let committedRow = 2;
+  ui.dataTable.getSelectionModel = () => ({getCurrentPosition: () => ({row: committedRow - 1})});
+  const addInput = (tid, x) => {
+    const field = ui.addElement(ui.dataset, 'div', {tid: 'DataSetForm;' + tid});
+    const input = ui.addElement(field, 'input');
+    input.rect.x = x;
+    input.value = '';
+    return input;
+  };
+  const rowInput = addInput('fldRowNumber', 250);
+  rowInput.value = '2';
+  const searchInput = addInput('fldDisplayNameSearch', 400);
+  const searchHeader = ui.addElement(ui.form, 'div', {tid: 'grdDataForm;colFormDisplayName', ext: {}});
+  const form = ui.components.get(ui.form.id);
+  const [valueHeader] = form.getColumnManager().getColumns();
+  form.getColumnManager = () => ({getColumns: () => [valueHeader, ui.components.get(searchHeader.id)]});
+  ui.page.mouse = {async click(x, y) {
+    const target = ui.document.elementFromPoint(x, y);
+    if (ui.document.activeElement === rowInput && target !== rowInput) {
+      committedRow = Number(rowInput.value);
+      valueCell.textContent = 'Value from row ' + committedRow;
+    }
+    ui.document.activeElement = target;
+    if (target === valueCell) valueCell.classList.add('x-grid-cell-selected');
+  }};
+  ui.page.keyboard = {
+    async press(key) { assert.equal(key, 'ControlOrMeta+a'); },
+    async type(text) { rowInput.value = text; },
+    async insertText(text) { searchInput.value = text; },
+  };
+
+  const kept = await invoke(ui, tool, {action: 'form_navigate', row_input: '5', commit: 'keep'});
+  assert.equal(kept.status, 'SUCCEEDED', JSON.stringify(kept));
+  assert.equal(kept.output.row_number, 2);
+  assert.equal(kept.output.row_input_text, '5');
+
+  const searched = await invoke(ui, tool, {action: 'form_search', query: 'Метка'});
+  assert.equal(searched.status, 'SUCCEEDED', JSON.stringify(searched));
+  const read = await invoke(ui, tool, {action: 'read'});
+  assert.equal(read.status, 'SUCCEEDED', JSON.stringify(read));
+  assert.equal(read.output.row_number, 5);
+  assert.equal(read.output.selected_row, 5);
+
+  const copy = await invoke(ui, tool, {action: 'select_and_copy', surface: 'form', row: 5});
+  assert.equal(copy.status, 'SUCCEEDED', JSON.stringify(copy));
+  assert.equal(copy.output.row_number, 5);
+  assert.equal(copy.output.selected_row, 5);
+  assert.equal(copy.output.display_text, 'Value from row 5');
+});
+
+test('reads truncation flags in VariablesForm and enforces headless clipboard access', async () => {
   const ui = previewFixture();
   const record = {data: {Name: 'Expr1', DisplayName: 'Результат', DataType: 3, ValueVariant: 1234.5, Description: ''}};
   const store = ui.makeStore([record]);
@@ -259,11 +320,28 @@ test('autodetects VariablesForm and enforces headless clipboard access', async (
   ui.components.get(grid.id).getColumnManager = () => ({getColumns: () => [ui.components.get(header.id)]});
   const view = ui.addElement(grid, 'div', {tid: 'VariablesForm;grdValuePreview;tbl', ext: {getRecord: () => record}});
   const line = ui.addElement(view, 'div', {className: 'x-grid-row'});
-  ui.addElement(line, 'div', {tid: 'VariablesForm;colValue_Expr1', className: 'x-grid-cell', text: '1\u00a0234,50'});
+  const cell = ui.addElement(line, 'div', {
+    tid: 'VariablesForm;colValue_Expr1', className: 'x-grid-cell', text: '1\u00a0234,50',
+  });
   const receipt = await invoke(ui, 'dock_preview_structured');
   assert.equal(receipt.status, 'SUCCEEDED', JSON.stringify(receipt));
   assert.equal(receipt.output.kind, 'variables');
   assert.equal(receipt.output.rows[0].display_value, '1\u00a0234,50');
+  assert.equal(receipt.output.rows[0].value_truncated, false);
+  assert.equal(receipt.output.rows[0].contains_replacement, false);
+  const e8012 = 'a'.repeat(4997) + '\ufffd…';
+  for (const [text, expected, replacement] of [
+    ['a'.repeat(6000), 'a'.repeat(4999) + '…', false],
+    [e8012, e8012, true],
+  ]) {
+    cell.textContent = text;
+    const result = await invoke(ui, 'dock_preview_structured', {action: 'read', kind: 'variables'});
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(result.output.rows[0].display_value, expected);
+    assert.equal(result.output.rows[0].value_truncated, true);
+    assert.equal(result.output.rows[0].contains_replacement, replacement);
+    assert.equal(result.output.response_truncated, undefined);
+  }
   ui.workspaceContext.studioWorkspace.metadata.browserWindowMode = 'headed';
   await assert.rejects(invoke(ui, 'dock_preview_structured', {action: 'copy_cell', row: 1}),
     /requires an isolated headless CLI browser/);
@@ -432,6 +510,20 @@ function treeFixture() {
   });
   return {...ui, lines, records, headers, view};
 }
+
+test('reports truncation and replacement on visible tree values', async () => {
+  const ui = treeFixture();
+  const e8012 = 'a'.repeat(4997) + '\ufffd…';
+  ui.lines[1].children[2].textContent = 'a'.repeat(6000);
+  ui.lines[2].children[2].textContent = e8012;
+  const result = await invoke(ui, 'dock_preview_structured', {action: 'read', kind: 'tree'});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(result.output.visible_nodes.map(node => [node.value, node.value_truncated, node.contains_replacement]), [
+    ['', false, false],
+    ['a'.repeat(4999) + '…', true, false],
+    [e8012, true, true],
+  ]);
+});
 
 test('reacquires a tree path and copies rendered text without altering its characters', async () => {
   const ui = treeFixture();

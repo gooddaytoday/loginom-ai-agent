@@ -23,7 +23,7 @@ export function structuredSurface(rt, ui, root, {step, arg, task}) {
     const expander = rt.all('.x-tree-expander', cell)[0];
     const expanded = row.elements.some(e => e.classList.contains('x-grid-tree-node-expanded'));
     return [{row, expander, path_id: id, index_label: display(withColumn(row, 'Index')) || String(row.record.data.Index ?? ''),
-      label: display(cell), value: display(withColumn(row, 'Value')), expanded,
+      label: display(cell), expanded,
       expandable: Boolean(expander), depth: id.split('>').length - 1}];
   }) : [];
   const nodeAt = address => rt.one(nodes.filter(n => address.path_id
@@ -59,15 +59,18 @@ export function structuredSurface(rt, ui, root, {step, arg, task}) {
   const base = {kind, columns: columns.map(({name, label, visible, el}) => ({name, label, visible,
     sort: ['ASC','DESC'].find(dir => el?.classList.contains('x-column-header-sort-' + dir)) ?? null}))};
   if (tree) {
-    const visible_nodes = ui.limited(nodes.slice(0, 200), ({row, expander, ...node}) => node);
+    const visible_nodes = ui.limited(nodes.slice(0, 200), ({row, expander, ...node}) => {
+      const {display_text, value_truncated, contains_replacement} = value(withColumn(row, 'Value'));
+      return {...node, value: display_text, value_truncated, contains_replacement};
+    });
     return {...base, visible_nodes_count: nodes.length, visible_nodes,
       ...(visible_nodes.length < nodes.length ? {response_truncated: true} : {})};
   }
   const visibleRows = ui.limited(rows.slice(0, 100), row => {
-      const d = row.record.data;
-      const rendered = value(withColumn(row, 'Value'), d.ValueVariant);
-      return {index: row.index, name: d.Name, label: d.DisplayName, data_type: dtype(d.DataType),
-        display_value: rendered.display_text, description: d.Description ?? '', is_null: rendered.is_null};
+    const d = row.record.data;
+    const {display_text, ...flags} = value(withColumn(row, 'Value'), d.ValueVariant);
+    return {index: row.index, name: d.Name, label: d.DisplayName, data_type: dtype(d.DataType),
+      display_value: display_text, description: d.Description ?? '', ...flags};
   });
   return {...base, row_count: store.getCount(), total_count: store.getTotalCount?.() ?? store.getCount(),
     rows: visibleRows, ...(visibleRows.length < rows.length ? {response_truncated: true} : {})};
