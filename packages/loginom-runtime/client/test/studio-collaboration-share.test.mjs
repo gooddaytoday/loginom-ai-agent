@@ -169,6 +169,12 @@ function coverShareButton(f, isCovered, button=f.share) {
   };
 }
 
+test('Open URL describes how to prepare a fresh session for a Share URL', () => {
+  const {description} = findStudioOp('dock_package_open_url').tool;
+  assert.match(description, /dock_prepare[^.]*new_draft/);
+  assert.match(description, /Do not[^.]*URL[^.]*open_package/);
+});
+
 test('reads the actual Share fields from a prepared read-only package and closes the menu',async () => {
   const f=shareFixture({readOnly:true,escapeOnly:true});
   const result=await f.run();

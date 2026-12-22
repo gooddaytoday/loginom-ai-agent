@@ -18,7 +18,7 @@ const workflow = {type:'object',additionalProperties:false,required:['workflow_i
 export const packageOpenUrlOp = {
   tool:{
     name:'dock_package_open_url',
-    description:'Open an absolute or personal Studio Share URL in the prepared Loginom session. Returns the verified target, package read-only status, and a workflow reference when a scenario opens.',
+    description:'Open an absolute or personal Studio Share URL in the prepared Loginom session. If the session is not prepared, first call dock_prepare with intent="new_draft" (the empty draft closes automatically). Do not extract a path from the URL for open_package. Returns the verified target, package read-only status, and a workflow reference when a scenario opens.',
     inputSchema:{type:'object',additionalProperties:false,required:['operation_id','url'],
       properties:{operation_id:{type:'string',pattern:'^[A-Za-z0-9_.:-]{1,128}$'},url:{...string,maxLength:8192}}},
     annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false},
