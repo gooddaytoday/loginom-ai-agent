@@ -2,7 +2,10 @@ export function previewSurface(rt, payload, tableForm, structured) {
   const {task, step, arg} = payload;
   const {parameters: q} = task;
   const session = rt.requireSession({writable: false, allowNested: true});
-  const form = session.model?.FPreviewManager?.FPreviewForm;
+  const manager = session.model?.FPreviewManager;
+  const form = manager?.FPreviewForm;
+  const winCmp = manager?.FPreviewWindow?.FView;
+  const winEl = winCmp?.el?.dom;
   const root = form?.FView?.el?.dom;
   const tid = el => el?.getAttribute('data-tid')?.split(';').at(-1);
   const local = (parent, name) => rt.one(rt.all('[data-tid]', parent).filter(el => tid(el) === name), name);
@@ -16,20 +19,38 @@ export function previewSurface(rt, payload, tableForm, structured) {
     return rect.width > 0 && rect.height > 0 && rect.x + rect.width > 0 && rect.y + rect.height > 0
       && rect.x < (globalThis.innerWidth ?? Infinity) && rect.y < (globalThis.innerHeight ?? Infinity);
   };
+  const deleteCode = 'PREVIEW_DELETE_REQUIRES_MODAL';
+  const deletePreflight = step === 'read' && arg?.deletePreflight === true;
+  const deleteProof = q.probe_readonly_edit === 'delete'
+    && (step === 'edit_focus' || step === 'edit_proof' && !arg.verify);
+  const isolatedModal = () => {
+    for (let parent = root?.parentElement; parent; parent = parent.parentElement) {
+      if (tid(parent) === 'pnlDown') return false;
+    }
+    const zIndex = winCmp?.zIndexManager;
+    return onScreen(root) && onScreen(winEl) && winEl.contains(root) && root.closest('.x-window') === winEl
+      && winCmp.modal === true && winCmp.hidden === false && zIndex?.getActive?.() === winCmp
+      && onScreen(zIndex.mask?.dom);
+  };
+  if (deletePreflight || deleteProof) rt.need(isolatedModal(), deleteCode);
   rt.need(onScreen(root), 'PREVIEW_NOT_OPEN');
   const anchors = session.prepare.previewViews ??= new Map();
   const formInputs = session.prepare.previewRowInputs ??= new WeakMap();
   const anchor = anchors.get(task.actionKey);
   const tab = form.FView.getActiveTab?.();
+  if (deletePreflight || deleteProof) rt.need(tab && form.FCurrentPreviewNode && form.FCurrentPreviewPort, deleteCode);
   const bound = anchor?.id === task.operationId;
   if (bound) rt.need(anchor.root === root && anchor.tab === tab && anchor.node === form.FCurrentPreviewNode
-    && anchor.port === form.FCurrentPreviewPort, 'PREVIEW_TARGET_CHANGED');
+    && anchor.port === form.FCurrentPreviewPort, deleteProof ? deleteCode : 'PREVIEW_TARGET_CHANGED');
   else {
     rt.need(step === 'read' && !task.verifyOnly, 'PREVIEW_UNCONFIRMED');
     anchors.set(task.actionKey, {id: task.operationId, root, tab, node: form.FCurrentPreviewNode,
       port: form.FCurrentPreviewPort});
   }
   const overlays = rt.classifyOverlays({prep: session.prep, expectedModal: root.closest('.x-window')});
+  overlays.foreignDialogs = overlays.foreignDialogs.filter(el =>
+    !(el === winEl && winCmp?.hidden === true && !onScreen(el)));
+  overlays.menus = overlays.menus.filter(onScreen);
   if (step === 'clipboard_status') {
     const dialog = rt.one(overlays.foreignDialogs, 'clipboard dialog');
     const message = dialog && rt.inside(dialog, 'msgbox;cnt;cnt;MessagesView');
@@ -38,8 +59,17 @@ export function previewSurface(rt, payload, tableForm, structured) {
       return {denied: true, point: rt.hitPoint(ok)};
     }
   }
-  rt.need(!overlays.foreignDialogs.length && !overlays.blockingMasks.length, 'PREVIEW_BLOCKED');
-  rt.need(!overlays.menus.length || ['menu', 'check_item', 'move_item'].includes(step), 'PREVIEW_MENU_OPEN');
+  rt.need(!overlays.foreignDialogs.length && !overlays.blockingMasks.length, deleteProof ? deleteCode : 'PREVIEW_BLOCKED');
+  const menuStep = ['menu', 'check_item', 'move_item'].includes(step);
+  if (menuStep && overlays.menus.length) {
+    const menuTid = el => el.getAttribute('data-tid');
+    anchor.menuRoot ??= rt.one(overlays.menus.filter(el => (anchor.menuOwners ?? []).some(owner =>
+      menuTid(el) === owner + ';mn')), 'preview menu');
+    const owned = anchor.menuRoot;
+    rt.need(owned && overlays.menus.every(el => el === owned || owned.contains(el)
+      || menuTid(el) === menuTid(owned) + ';columnItem;mn'), 'PREVIEW_MENU_OPEN');
+  }
+  rt.need(!overlays.menus.length || menuStep, deleteProof ? deleteCode : 'PREVIEW_MENU_OPEN');
   if (step === 'clipboard_status') return {denied: false};
   if (step === 'menu' && arg.open) return overlays.menus.length > 0;
   if (step === 'save') {
@@ -47,8 +77,12 @@ export function previewSurface(rt, payload, tableForm, structured) {
     return true;
   }
 
-  const menuItem = (name, menus = overlays.menus) => rt.one(menus.flatMap(menu =>
-    rt.all('[data-tid]', menu).filter(el => tid(el) === name)), name);
+  const menuItem = name => rt.one([...new Set(overlays.menus.flatMap(menu =>
+    rt.all('[data-tid]', menu).filter(el => tid(el) === name && onScreen(el))))], name);
+  const ownMenuFrom = elements => {
+    anchor.menuOwners = elements.map(el => el?.getAttribute('data-tid')).filter(Boolean);
+    anchor.menuRoot = null;
+  };
   const point = (el, code = 'PREVIEW_CONTROL_UNAVAILABLE') => {
     const hit = el && rt.hitPoint(el);
     rt.need(hit, code);
@@ -68,6 +102,27 @@ export function previewSurface(rt, payload, tableForm, structured) {
   const selectionValue = (cell, raw) => {
     const {display_text: text, value_truncated: truncated} = value(cell, raw);
     return {text, truncated};
+  };
+  const selectionValues = (anchor, {phase, cells}, resolve, selected, rowNumber) => {
+    const targets = cells.map(resolve);
+    const valid = targets.every(target => target?.record && onScreen(target.el));
+    rt.need(valid, 'PREVIEW_CELL_UNAVAILABLE');
+    if (phase === 'pin') {
+      anchor.selectionTargets = targets;
+      return true;
+    }
+    const original = anchor.selectionTargets;
+    const sameTargets = !original || original.length === targets.length && targets.every((target, i) =>
+      target.el === original[i].el && target.record === original[i].record);
+    rt.need(sameTargets && selected, 'PREVIEW_CELL_UNAVAILABLE');
+    const values = targets.map(({el, raw}) => selectionValue(el, raw));
+    if (phase === 'capture') {
+      anchor.selectionTargets = targets;
+      anchor.selectionText = JSON.stringify([rowNumber, values]);
+    } else {
+      rt.need(anchor.selectionText === JSON.stringify([rowNumber, values]), 'PREVIEW_CELL_UNAVAILABLE');
+    }
+    return values;
   };
   const dtype = code => ({1: 'boolean', 2: 'datetime', 3: 'real', 4: 'integer', 5: 'string', 6: 'variant'})[code] ?? null;
   const disabled = el => !el || rt.native(el)?.disabled === true || el.disabled
@@ -92,8 +147,9 @@ export function previewSurface(rt, payload, tableForm, structured) {
       ? headers.flatMap(h => h.getGridColumns()) : grid.getColumnManager?.().getColumns?.()) ?? [];
     return cmps.flatMap(cmp => {
       const el = cmp.el?.dom;
-      const name = names ? names[tid(el)] : cmp.dataIndex;
-      if (!name && tid(el) !== 'colRowNo') return [];
+      const id = tid(el) ?? cmp.itemId ?? cmp.getItemId?.();
+      const name = names ? names[id] : cmp.dataIndex;
+      if (!name && id !== 'colRowNo') return [];
       const owner = cmp.ownerCt;
       const ownerType = tid(owner?.el?.dom);
       const locked = Boolean(owner && (owner === grid.lockedGrid?.headerCt || ownerType === 'lockedHeaderCt')
@@ -102,15 +158,21 @@ export function previewSurface(rt, payload, tableForm, structured) {
         visible: cmp.hidden !== true && rt.visible(el), locked}];
     });
   };
-  const rowsFrom = (grid, el) => {
+  const rowsFrom = (grid, el, explicitView) => {
     const rows = new Map();
-    for (const viewEl of rt.all('[data-tid]', el).filter(node => tid(node) === 'tbl')) {
-      const view = rt.native(viewEl);
+    const viewElements = explicitView
+      ? [explicitView.el?.dom].filter(node => node && el.contains(node) && onScreen(node))
+      : rt.all('[data-tid]', el).filter(node => tid(node) === 'tbl');
+    for (const viewEl of viewElements) {
+      const view = explicitView ?? rt.native(viewEl);
       const store = view?.getStore?.() ?? grid.getStore?.();
       for (const row of rt.all('.x-grid-row', viewEl).filter(onScreen)) {
-        const record = view?.getRecord?.(row);
+        const item = explicitView && row.closest('.x-grid-item');
+        const record = view?.getRecord?.(row) ?? (item ? view.getRecord?.(item) : null);
         if (!record) continue;
-        const index = view.indexOf?.(row) ?? store?.indexOf?.(record) ?? store?.getData?.().items?.indexOf(record);
+        const index = explicitView
+          ? store?.indexOf?.(record) ?? store?.getData?.().items?.indexOf(record)
+          : view.indexOf?.(row) ?? store?.indexOf?.(record) ?? store?.getData?.().items?.indexOf(record);
         if (!Number.isInteger(index) || index < 0) continue;
         if (!rows.has(index)) rows.set(index, {index: index + 1, record, elements: []});
         rows.get(index).elements.push(row);
@@ -161,16 +223,27 @@ export function previewSurface(rt, payload, tableForm, structured) {
       rt.need(area.contains(document.elementFromPoint(p.x, p.y)), unavailable);
       return p;
     }
-    return point(local(col.el, 'HeaderTrg') ?? rt.all('.x-column-header-trigger', col.el)[0], unavailable);
+    const hit = point(local(col.el, 'HeaderTrg') ?? rt.all('.x-column-header-trigger', col.el)[0], unavailable);
+    ownMenuFrom(columns.map(c => c.el));
+    return hit;
   };
   const ui = {local, tid, onScreen, point, value, selectionValue, display, dtype, disabled, resolveColumns, rowsFrom, cellFor,
-    columnAction, overlays, limited};
+    columnAction, overlays, limited, ownMenuFrom, selectionValues, anchor};
   const dataset = local(root, 'DataSetForm');
   const gridEl = dataset && local(dataset, 'grdDataTable');
   const formEl = dataset && local(dataset, 'grdDataForm');
   let result;
   if (task.actionKey === 'preview.structured') result = structured(rt, ui, root, payload);
   else {
+    if (deletePreflight) {
+      rt.need(gridEl && !formEl, deleteCode);
+      anchors.get(task.actionKey).deleteTarget = {gridEl, winCmp, modalMask: winCmp.zIndexManager.mask.dom};
+    }
+    if (deleteProof) {
+      const expected = anchor.deleteTarget;
+      rt.need(gridEl && !formEl && expected?.gridEl === gridEl && expected.winCmp === winCmp
+        && expected.modalMask === winCmp.zIndexManager.mask.dom, deleteCode);
+    }
     rt.need(dataset && Boolean(gridEl) !== Boolean(formEl), 'PREVIEW_TABLE_REQUIRED');
     const view_mode = gridEl ? 'grid' : 'form';
     const modeButton = mode => local(dataset, mode === 'grid' ? 'btnTable' : 'btnForm');
@@ -191,7 +264,7 @@ export function previewSurface(rt, payload, tableForm, structured) {
       rt.need(el.contains(document.activeElement), 'PREVIEW_CONTROL_UNAVAILABLE');
       return true;
     }
-    if (formEl) result = tableForm(rt, ui, {dataset, formEl, grid, store, base, formInputs}, payload);
+    if (formEl) result = tableForm(rt, ui, {dataset, formEl, grid, store, base, formInputs, anchor: anchors.get(task.actionKey)}, payload);
     else {
       const columns = resolveColumns(grid);
       if (['header_hover','header_trigger','menu','check_item'].includes(step)) return columnAction(columns);
@@ -213,24 +286,51 @@ export function previewSurface(rt, payload, tableForm, structured) {
       const selected = rows.flatMap(row => visible.filter(c =>
         cellFor(row, c)?.classList.contains('x-grid-cell-selected')).map(c => ({row: row.index, column: c.name})));
       const selectionType = nav?.getSelected?.()?.type ?? (selected.length ? 'cells' : null);
-      const cell = ({row, column}) => cellFor(rows.find(r => r.index === row), visible.find(c => c.name === column));
-      const rawValue = target => rows.find(r => r.index === target.row)?.record.data?.[target.column];
-      if (step === 'cell_point') return point(cell(arg), 'PREVIEW_CELL_UNAVAILABLE');
-      if (step === 'selection_values') return arg.map(target => selectionValue(cell(target), rawValue(target)));
-      if (step === 'edit_proof') {
-        if (!arg.verify && !gridEl.contains(document.activeElement)) {
-          cell(arg.cells[0])?.focus?.();
+      const resolve = ({row, column}) => {
+        const rendered = rows.find(r => r.index === row);
+        return {el: cellFor(rendered, visible.find(c => c.name === column)), record: rendered?.record,
+          raw: rendered?.record.data?.[column]};
+      };
+      const matchesSelection = cells => {
+        const actual = cells.every(c => c.column === '__row_number__') && rowSelection.length
+          ? rowSelection.map(row => ({row: row.index, column: '__row_number__'})) : selected;
+        return JSON.stringify(actual) === JSON.stringify(cells);
+      };
+      const view = grid.getView?.();
+      const position = view?.getNavigationModel?.()?.getPosition?.();
+      const editFocused = cells => {
+        const focus = document.activeElement;
+        if (!gridEl.contains(focus)) return false;
+        if (!deleteProof) return true;
+        return cells.some(target => {
+          const {el, record} = resolve(target);
+          return el && (el.contains(focus) || focus === view?.el?.dom
+            && position?.record === record && visible.some(c => c.name === target.column && c.cmp === position.column));
+        });
+      };
+      if (step === 'cell_point') return point(resolve(arg).el, 'PREVIEW_CELL_UNAVAILABLE');
+      if (step === 'selection_values') return selectionValues(anchor, arg, resolve, matchesSelection(arg.cells));
+      if (step === 'edit_focus') {
+        if (!editFocused(arg.cells)) {
+          resolve(arg.cells[0]).el?.focus?.();
           if (!gridEl.contains(document.activeElement)) (grid.getFocusEl?.()?.dom ?? gridEl).focus?.();
-          rt.need(gridEl.contains(document.activeElement), 'PREVIEW_FOCUS_UNAVAILABLE');
         }
-        const captured = JSON.stringify(arg.cells.map(target => [rawValue(target), display(cell(target))]),
+        rt.need(gridEl.contains(document.activeElement), deleteProof ? deleteCode : 'PREVIEW_FOCUS_UNAVAILABLE');
+        return true;
+      }
+      if (step === 'edit_proof') {
+        const targets = arg.cells.map(resolve);
+        const sameTargets = anchor.selectionTargets?.length === targets.length && targets.every(({el, record}, i) =>
+          onScreen(el) && el === anchor.selectionTargets[i].el && record === anchor.selectionTargets[i].record);
+        const matches = sameTargets && matchesSelection(arg.cells);
+        if (!arg.verify) rt.need(matches && editFocused(arg.cells),
+          deleteProof ? deleteCode : 'PREVIEW_FOCUS_UNAVAILABLE');
+        const captured = JSON.stringify(targets.map(({el, raw}) => [raw, display(el)]),
           (_key, v) => typeof v === 'bigint' ? String(v) : v);
-        if (arg.verify) return captured === anchor.editProof;
+        if (arg.verify) return matches && captured === anchor.editProof;
         anchor.editProof = captured;
         return true;
       }
-      const view = grid.getView?.();
-      const position = view?.getNavigationModel?.()?.getPosition?.();
       const sampleRows = rows.slice(0, q.sample_rows ?? 10);
       const sample = limited(sampleRows, row => ({row: row.index,
         cells: visible.filter(c => cellFor(row, c)).map(c => {
@@ -292,7 +392,7 @@ export async function changePreviewColumns(driver, changes, readColumns) {
       const columns = readColumns(await driver.read());
       if (columns.find(c => c.name === name).visible === value) continue;
       await driver.header();
-      await driver.hover(await driver.get('menu', {item: 'columnItem'}));
+      await driver.hover(await driver.wait('menu', {item: 'columnItem'}));
       await driver.click(await driver.wait('check_item', {name}));
       await driver.dismiss();
       await driver.confirm(async () => readColumns(await driver.read()).find(c => c.name === name)?.visible === value);
@@ -311,7 +411,8 @@ export async function changePreviewColumns(driver, changes, readColumns) {
 }
 
 export async function runPreviewTable(driver, q, runForm, configureColumns, copySelection) {
-  const initial = await driver.read();
+  const initial = q.probe_readonly_edit === 'delete'
+    ? await driver.get('read', {deletePreflight: true}) : await driver.read();
   if (q.action === 'read') return {};
   if (q.action === 'set_mode') {
     if (initial.view_mode !== q.view_mode) {

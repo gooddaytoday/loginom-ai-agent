@@ -1,5 +1,5 @@
 export function structuredSurface(rt, ui, root, {step, arg, task}) {
-  const {local, tid, point, value, selectionValue, display, dtype, resolveColumns, rowsFrom, cellFor, columnAction} = ui;
+  const {local, tid, onScreen, point, value, display, dtype, resolveColumns, rowsFrom, cellFor, columnAction} = ui;
   const variables = local(root, 'grdValuePreview');
   const tree = local(root, 'trpTreePreview');
   rt.need(Boolean(variables) !== Boolean(tree), 'PREVIEW_STRUCTURED_REQUIRED');
@@ -10,22 +10,37 @@ export function structuredSurface(rt, ui, root, {step, arg, task}) {
   const store = grid?.getStore?.();
   rt.need(grid && store && store.isLoading?.() !== true, 'PREVIEW_STRUCTURED_NOT_READY');
 
-  const treeNames = {colTreeNumber: 'Index', colTreeNode: 'DisplayName', colTreeValue: 'Value'};
+  const treeNames = {colTreeNumber: 'Index', colTreeNode: 'DisplayName', colTreeNodeName: 'Name', colTreeValue: 'Value'};
   const columns = resolveColumns(grid, tree ? treeNames : null).filter(c => c.name !== '__row_number__');
+  if (variables) {
+    const valueColumn = columns.find(c => tid(c.el) === 'colValue'
+      || (c.cmp.itemId ?? c.cmp.getItemId?.()) === 'colValue' || c.name === 'ValueVariant');
+    if (valueColumn) valueColumn.name = 'Value';
+  }
   if (['header_hover','header_trigger','menu','check_item'].includes(step)) return columnAction(columns);
 
   const withColumn = (row, name) => cellFor(row, columns.find(c => c.name === name));
-  const rows = rowsFrom(grid, el);
+  const rows = rowsFrom(grid, el, tree ? grid.getView?.() : null);
   const nodes = tree ? rows.flatMap(row => {
     const cell = withColumn(row, 'DisplayName');
-    const id = tid(cell)?.match(/^colTreeNode_(.+)$/)?.[1];
+    const number = withColumn(row, 'Index');
+    const path = columns.find(c => c.name === 'DisplayName')?.visible
+      ? tid(cell) : [cell, number, withColumn(row, 'Value'), withColumn(row, 'Name')].map(tid).find(Boolean);
+    const id = path?.match(/^colTree(?:NodeName|Node|Number|Value)_(.+)$/)?.[1];
     if (!id) return [];
-    const expander = rt.all('.x-tree-expander', cell)[0];
+    const expander = cell && rt.all('.x-tree-expander', cell).find(onScreen);
     const expanded = row.elements.some(e => e.classList.contains('x-grid-tree-node-expanded'));
-    return [{row, expander, path_id: id, index_label: display(withColumn(row, 'Index')) || String(row.record.data.Index ?? ''),
-      label: display(cell), expanded,
+    const label = cell && local(cell, 'TreeText') || cell;
+    return [{row, expander, path_id: id, index_label: display(number) || String(row.record.data.Index ?? ''),
+      label: label ? display(label) : String(row.record.data.DisplayName ?? ''), expanded,
       expandable: Boolean(expander), depth: id.split('>').length - 1}];
   }) : [];
+  if (tree) {
+    const visibleCells = rt.all('.x-grid-cell', el).filter(cell =>
+      onScreen(cell) && tid(cell)?.startsWith('colTreeNode_'));
+    rt.need(nodes.length === rows.length && new Set(nodes.map(n => n.path_id)).size === nodes.length
+      && (nodes.length > 0 || store.getCount?.() === 0 && !visibleCells.length), 'PREVIEW_STRUCTURED_NOT_READY');
+  }
   const nodeAt = address => rt.one(nodes.filter(n => address.path_id
     ? n.path_id === address.path_id : n.index_label === address.index_label), 'tree path');
   if (step === 'tree_point') return point(nodeAt(arg)?.expander, 'PREVIEW_TREE_NODE_UNAVAILABLE');
@@ -33,9 +48,21 @@ export function structuredSurface(rt, ui, root, {step, arg, task}) {
     const node = nodeAt(arg);
     return node && {path_id: node.path_id, expanded: node.expanded, expandable: node.expandable};
   }
-  const cell = target => withColumn(tree ? nodeAt(target)?.row : rows.find(r => r.index === target.row), target.column);
-  if (step === 'cell_point') return point(cell(arg), 'PREVIEW_CELL_UNAVAILABLE');
-  if (step === 'selection_values') return arg.map(target => selectionValue(cell(target)));
+  const resolve = target => {
+    const row = tree ? nodeAt(target)?.row : rows.find(r => r.index === target.row);
+    return {el: withColumn(row, target.column), record: row?.record,
+      raw: variables && target.column === 'Value' ? row?.record.data.ValueVariant : undefined};
+  };
+  if (step === 'cell_point') return point(resolve(arg).el, 'PREVIEW_CELL_UNAVAILABLE');
+  if (step === 'selection_values') {
+    const target = arg.cells[0];
+    const {el: cell, record} = resolve(target);
+    const position = grid.getView?.()?.getNavigationModel?.()?.getPosition?.();
+    const column = columns.find(c => c.name === target.column);
+    const selected = cell && (cell.classList.contains('x-grid-cell-selected') || cell.contains(document.activeElement)
+      || position?.record === record && position?.column === column?.cmp);
+    return ui.selectionValues(ui.anchor, arg, resolve, selected);
+  }
   if (step === 'sort_order') {
     // The DOM must follow the store after a redraw, including within expanded branches.
     const view = grid.getView?.();
@@ -79,12 +106,15 @@ export function structuredSurface(rt, ui, root, {step, arg, task}) {
 export async function runPreviewStructured(driver, q, _form, configureColumns, copySelection) {
   const initial = await driver.read();
   const kind = initial.kind;
+  const canonicalColumn = column => kind === 'variables' && column === 'ValueVariant' ? 'Value' : column;
   if (q.action === 'configure_columns') {
-    driver.need(!q.show_columns?.some(c => q.hide_columns?.includes(c)), 'PREVIEW_COLUMN_UNAVAILABLE');
-    await configureColumns(driver, q, s => s.columns);
+    const show_columns = [...new Set(q.show_columns?.map(canonicalColumn))];
+    const hide_columns = [...new Set(q.hide_columns?.map(canonicalColumn))];
+    driver.need(!show_columns.some(c => hide_columns.includes(c)), 'PREVIEW_COLUMN_UNAVAILABLE');
+    await configureColumns(driver, {show_columns, hide_columns}, s => s.columns);
   }
   if (q.action === 'sort') {
-    const column = q.column ?? (kind === 'tree' ? 'DisplayName' : 'Name');
+    const column = canonicalColumn(q.column) ?? (kind === 'tree' ? 'DisplayName' : 'Name');
     const expected = q.direction === 'clear' ? null : q.direction.toUpperCase();
     const original = initial.columns.find(c => c.name === column);
     driver.need(original?.visible, 'PREVIEW_COLUMN_UNAVAILABLE');
@@ -108,7 +138,7 @@ export async function runPreviewStructured(driver, q, _form, configureColumns, c
   }
   if (q.action === 'copy_cell') {
     driver.need(kind === 'tree' ? q.row === undefined : q.row !== undefined, 'PREVIEW_VIEW_MISMATCH');
-    return copySelection(driver, q, initial, {column: q.column ?? 'Value', row: q.row,
+    return copySelection(driver, q, initial, {column: canonicalColumn(q.column) ?? 'Value', row: q.row,
       path_id: q.path_id, index_label: q.index_label});
   }
   return {};

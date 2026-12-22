@@ -6,7 +6,7 @@ import {findStudioOp} from '../lib/studio-ops/registry.mjs';
 import {previewWireSize} from '../lib/user-preview-budget.mjs';
 import {createStudioFixture} from './support/studio-fixture.mjs';
 
-const request = {operation_id: 'preview', document_id: 'doc-1', workflow_id: 'wf-1', action: 'read'};
+const request = {document_id: 'doc-1', workflow_id: 'wf-1', action: 'read'};
 
 function previewFixture({window = false} = {}) {
   const ui = createStudioFixture({readOnly: true});
@@ -16,23 +16,38 @@ function previewFixture({window = false} = {}) {
   });
   const root = ui.addElement(parent, 'div', {tid: 'ModelForm;PreviewWindow;PreviewForm', ext: {}});
   const model = ui.controller.FController;
-  model.FPreviewManager = {FPreviewForm: {FView: ui.components.get(root.id)}};
-  return {...ui, root, parent};
+  const activeTab = {};
+  const view = ui.components.get(root.id);
+  view.getActiveTab = () => activeTab;
+  const manager = model.FPreviewManager = {FPreviewForm: {FView: view,
+    FCurrentPreviewNode: {}, FCurrentPreviewPort: {}}};
+  if (window) {
+    const mask = ui.addElement(ui.document.body, 'div', {className: 'x-mask x-border-box'});
+    mask.rect.x = 800;
+    const cmp = ui.components.get(parent.id);
+    Object.assign(cmp, {hidden: false, modal: true, zIndexManager: {getActive: () => cmp, mask: {dom: mask}}});
+    manager.FPreviewWindow = {FView: cmp};
+  }
+  return {...ui, root, parent, manager};
 }
 
+let operationNumber = 0;
+const lastOperation = new WeakMap();
 async function invoke(ui, name, args = {}, verify = false) {
   const op = findStudioOp(name);
   assert.ok(op, name);
   assert.equal(op.mutates_package, false);
-  const parameters = {...request, ...args};
+  const operation_id = verify ? lastOperation.get(ui) : 'preview-' + ++operationNumber;
+  lastOperation.set(ui, operation_id);
+  const parameters = {operation_id, ...request, ...args};
   validateActionParameters(op.tool.inputSchema, parameters);
   const draft = op.prepare(parameters, ui.workspaceContext);
-  const task = {...draft.browserTask, operationId: request.operation_id, deadline: Date.now() + 2000};
+  const task = {...draft.browserTask, operationId: operation_id, deadline: Date.now() + (name === 'dock_preview_panel' ? 5000 : 2000)};
   const code = verify ? op.verifyCode(task) : `async page => ${op.browserCode(task)}`;
   const receipt = await runInNewContext(code, {})(ui.page);
   if (receipt.status === 'SUCCEEDED') {
     validateActionParameters(op.action.output_schema, receipt.output, 'output');
-    assert.ok(previewWireSize(receipt) + Buffer.byteLength(JSON.stringify(receipt)) <= task.budget);
+    if (task.budget) assert.ok(previewWireSize(receipt) + Buffer.byteLength(JSON.stringify(receipt)) <= task.budget);
   }
   op.validateReceipt({parameters: draft.parameters}, receipt);
   return JSON.parse(JSON.stringify(receipt));
@@ -114,47 +129,109 @@ test('reads an empty dataIndex row numberer with a schema-valid column name', as
   assert.equal(receipt.output.columns[0].name, '__row_number__');
 });
 
-test('probes grid edits only while focus is inside the grid', async t => {
-  for (const [probe, canFocus] of [['delete', true], ['delete', false], ['paste', false]]) {
-    await t.test(`${probe}, focus ${canFocus ? 'available' : 'unavailable'}`, async () => {
-      const ui = tableFixture();
-      const record = {data: {Probe: 'unchanged'}};
-      const store = ui.makeStore([record]);
-      ui.components.get(ui.grid.id).getStore = () => store;
-      const view = ui.addElement(ui.grid, 'div', {tid: 'grdDataTable;tbl', ext: {getRecord: () => record}});
-      const line = ui.addElement(view, 'div', {className: 'x-grid-row'});
-      const cell = ui.addElement(line, 'div', {tid: 'lockedHeaderCt;Probe_0',
-        className: 'x-grid-cell', text: record.data.Probe});
-      cell.rect.x = 400;
-      ui.document.activeElement = ui.document.body;
-      cell.focus = () => { if (canFocus) ui.document.activeElement = cell; };
-      ui.page.mouse = {async click(x, y) {
-        assert.equal(ui.document.elementFromPoint(x, y), cell);
-        cell.classList.add('x-grid-cell-selected');
-      }};
-      const presses = [];
-      let clipboard = 'fixture baseline';
-      ui.page.context = () => ({async grantPermissions() {}});
+function probeFixture(options) {
+  const ui = tableFixture(options);
+  const record = {data: {Probe: 'unchanged'}};
+  const store = ui.makeStore([record]);
+  ui.components.get(ui.grid.id).getStore = () => store;
+  const view = ui.addElement(ui.grid, 'div', {tid: 'grdDataTable;tbl', ext: {getRecord: () => record}});
+  const line = ui.addElement(view, 'div', {className: 'x-grid-row'});
+  const cell = ui.addElement(line, 'div', {tid: 'lockedHeaderCt;Probe_0',
+    className: 'x-grid-cell', text: record.data.Probe});
+  cell.rect.x = 400;
+  ui.document.activeElement = ui.document.body;
+  cell.focus = () => { ui.document.activeElement = cell; };
+  const gestures = [];
+  ui.page.mouse = {async click(x, y) {
+    gestures.push('click');
+    assert.equal(ui.document.elementFromPoint(x, y), cell);
+    cell.classList.add('x-grid-cell-selected');
+  }};
+  let clipboard = 'fixture baseline';
+  ui.page.context = () => ({async grantPermissions() {}});
+  const evaluate = ui.page.evaluate;
+  ui.page.evaluate = async (code, arg) => {
+    if (code === 'navigator.clipboard.readText()') return clipboard;
+    if (typeof code === 'function') { clipboard = arg; return; }
+    return evaluate(code, arg);
+  };
+  ui.page.keyboard = {async press(key) { gestures.push(key); }};
+  return {...ui, cell, record, gestures, clipboard: () => clipboard};
+}
+
+const probe = (ui, kind) => invoke(ui, 'dock_preview_table', {action: 'select_and_copy', surface: 'grid',
+  columns: ['Probe'], probe_readonly_edit: kind});
+
+test('rejects Delete before the click in pnlDown, even with a stale PreviewWindow prefix', async () => {
+  for (const window of [false, true]) {
+    const ui = probeFixture({window});
+    if (window) {
+      const pnlDown = ui.addElement(ui.document.body, 'div', {tid: 'ModelForm;pnlDown'});
+      pnlDown.appendChild(ui.root);
+      ui.manager.FPreviewWindow.FView.hidden = true;
+      ui.manager.FPreviewWindow.FView.zIndexManager.mask.dom.style.display = 'none';
+      ui.parent.rect.y = -10000;
+      ui.parent.classList.add('x-hidden-offsets');
+    }
+    const result = await probe(ui, 'delete');
+    assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+    assert.equal(result.error?.code, 'PREVIEW_DELETE_REQUIRES_MODAL');
+    assert.equal(result.effect_possible, false);
+    assert.deepEqual(ui.gestures, []);
+  }
+});
+
+test('rejects Delete when the modal grid loses focus or switches to the form after selection', async () => {
+  for (const fault of ['body_focus', 'mode_change', 'nonboolean']) {
+    const ui = probeFixture({window: true});
+    if (fault !== 'nonboolean') ui.cell.focus = () => {};
+    if (fault === 'nonboolean') {
       const evaluate = ui.page.evaluate;
-      ui.page.evaluate = async (code, arg) => {
-        if (code === 'navigator.clipboard.readText()') return clipboard;
-        if (typeof code === 'function') { clipboard = arg; return; }
-        return evaluate(code, arg);
-      };
-      ui.page.keyboard = {async press(key) { presses.push(key); }};
-      const receipt = await invoke(ui, 'dock_preview_table', {action: 'select_and_copy', surface: 'grid',
-        columns: ['Probe'], probe_readonly_edit: probe});
-      assert.equal(clipboard, 'fixture baseline');
-      if (canFocus) {
-        assert.equal(receipt.status, 'SUCCEEDED', JSON.stringify(receipt));
-        assert.equal(receipt.output.readonly_edit_unchanged, true);
-        assert.ok(ui.document.activeElement === cell);
-        assert.deepEqual(presses, ['Delete']);
-      } else {
-        assert.deepEqual(presses, []);
-        assert.equal(receipt.error?.code, 'PREVIEW_FOCUS_UNAVAILABLE');
-      }
-    });
+      ui.page.evaluate = async (...args) => typeof args[0] === 'string'
+        && args[0].includes('"step":"edit_proof"') ? {view_mode: 'form'} : evaluate(...args);
+    }
+    const click = ui.page.mouse.click;
+    ui.page.mouse.click = async (x, y) => {
+      await click(x, y);
+      if (fault !== 'mode_change') return;
+      ui.grid.remove();
+      ui.components.get(ui.dataset.id).Controller = {FDataTable: {FTotalRowCount: 1}};
+      ui.addElement(ui.dataset, 'div', {tid: 'DataSetForm;grdDataForm', ext: {
+        getStore: () => ui.makeStore([]),
+      }});
+    };
+    const result = await probe(ui, 'delete');
+    assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+    assert.equal(result.error?.code, 'PREVIEW_DELETE_REQUIRES_MODAL');
+    assert.equal(result.effect_possible, false);
+    assert.deepEqual(ui.gestures, ['click']);
+    if (fault !== 'nonboolean') assert.equal(ui.document.activeElement, ui.document.body);
+  }
+});
+
+test('probes Delete in the isolated modal and restores the clipboard after Paste', async () => {
+  const ui = probeFixture({window: true});
+  const {FCurrentPreviewNode: node, FCurrentPreviewPort: port} = ui.manager.FPreviewForm;
+  const graphNodes = [node];
+  ui.controller.FController.FDiagram = {FNodes: {FCollection: graphNodes}};
+  const press = ui.page.keyboard.press;
+  ui.page.keyboard.press = async key => {
+    if (key === 'ControlOrMeta+v') assert.equal(ui.clipboard(), 'preview-readonly-probe');
+    await press(key);
+  };
+  for (const [kind, key] of [['delete', 'Delete'], ['paste', 'ControlOrMeta+v']]) {
+    const result = await probe(ui, kind);
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(result.output.readonly_edit_unchanged, true);
+    assert.equal(result.output.package_saved, false);
+    assert.deepEqual(ui.gestures.splice(0), ['click', key]);
+    assert.equal(ui.document.activeElement, ui.cell);
+    assert.equal(ui.clipboard(), 'fixture baseline');
+    assert.equal(ui.record.data.Probe, 'unchanged');
+    assert.equal(ui.manager.FPreviewForm.FCurrentPreviewNode, node);
+    assert.equal(ui.manager.FPreviewForm.FCurrentPreviewPort, port);
+    assert.deepEqual(graphNodes, [node]);
+    assert.deepEqual(ui.document.querySelectorAll('.x-message-box'), []);
   }
 });
 
@@ -472,35 +549,62 @@ test('refuses to copy a different form row committed by the selection click', as
 
 test('reads truncation flags in VariablesForm and enforces headless clipboard access', async () => {
   const ui = previewFixture();
-  const record = {data: {Name: 'Expr1', DisplayName: 'Результат', DataType: 3, ValueVariant: 1234.5, Description: ''}};
-  const store = ui.makeStore([record]);
+  const example = [
+    ['simple', 'simple'], [1, '1'], ['Alpha', 'Alpha'], ['', '\u00a0'], [null, '<null>'],
+    ['a'.repeat(6000), 'a'.repeat(6000)], [1234.5, '1\u00a0234,50'],
+  ];
+  const records = example.map(([ValueVariant], i) => ({data: {Name: 'Expr_' + i, DisplayName: 'Результат',
+    DataType: 3, ValueVariant, Value: {}, Description: ''}}));
+  const store = ui.makeStore(records);
   const grid = ui.addElement(ui.root, 'div', {tid: 'VariablesForm;grdValuePreview', ext: {getStore: () => store}});
-  const header = ui.addElement(grid, 'div', {tid: 'VariablesForm;colValue', ext: {dataIndex: 'Value', text: 'Значение'}});
+  const header = ui.addElement(grid, 'div', {tid: 'VariablesForm;colValue',
+    ext: {itemId: 'colValue', dataIndex: 'ValueVariant', text: 'Значение'}});
   ui.components.get(grid.id).getColumnManager = () => ({getColumns: () => [ui.components.get(header.id)]});
-  const view = ui.addElement(grid, 'div', {tid: 'VariablesForm;grdValuePreview;tbl', ext: {getRecord: () => record}});
-  const line = ui.addElement(view, 'div', {className: 'x-grid-row'});
-  const cell = ui.addElement(line, 'div', {
-    tid: 'VariablesForm;colValue_Expr1', className: 'x-grid-cell', text: '1\u00a0234,50',
+  const view = ui.addElement(grid, 'div', {tid: 'VariablesForm;grdValuePreview;tbl', ext: {
+    getRecord: line => records[view.children.indexOf(line)],
+  }});
+  const cells = example.map(([, text], i) => {
+    const line = ui.addElement(view, 'tr', {className: 'x-grid-row'});
+    const cell = ui.addElement(line, 'td', {tid: 'VariablesForm;colValue_' + records[i].data.Name,
+      className: 'x-grid-cell x-grid-cell-colValue', text});
+    cell.rect.y = 70 + i * 40;
+    return cell;
   });
   const receipt = await invoke(ui, 'dock_preview_structured');
   assert.equal(receipt.status, 'SUCCEEDED', JSON.stringify(receipt));
   assert.equal(receipt.output.kind, 'variables');
-  assert.equal(receipt.output.rows[0].display_value, '1\u00a0234,50');
-  assert.equal(receipt.output.rows[0].value_truncated, false);
-  assert.equal(receipt.output.rows[0].contains_replacement, false);
+  assert.deepEqual(receipt.output.columns.map(c => c.name), ['Value']);
+  assert.deepEqual(receipt.output.rows.map(row => [row.display_value, row.is_null, row.value_truncated]), [
+    ['simple', false, false], ['1', false, false], ['Alpha', false, false], ['', false, false],
+    ['<null>', true, false], ['a'.repeat(4999) + '…', false, true], ['1\u00a0234,50', false, false],
+  ]);
   const e8012 = 'a'.repeat(4997) + '\ufffd…';
-  for (const [text, expected, replacement] of [
-    ['a'.repeat(6000), 'a'.repeat(4999) + '…', false],
-    [e8012, e8012, true],
-  ]) {
-    cell.textContent = text;
-    const result = await invoke(ui, 'dock_preview_structured', {action: 'read', kind: 'variables'});
-    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
-    assert.equal(result.output.rows[0].display_value, expected);
-    assert.equal(result.output.rows[0].value_truncated, true);
-    assert.equal(result.output.rows[0].contains_replacement, replacement);
-    assert.equal(result.output.response_truncated, undefined);
+  cells[5].textContent = e8012;
+  const marked = await invoke(ui, 'dock_preview_structured', {kind: 'variables'});
+  assert.equal(marked.output.rows[5].display_value, e8012);
+  assert.equal(marked.output.rows[5].contains_replacement, true);
+
+  let selected;
+  ui.page.mouse = {async click(x, y) {
+    selected?.classList.remove('x-grid-cell-selected');
+    selected = ui.document.elementFromPoint(x, y);
+    selected.classList.add('x-grid-cell-selected');
+  }};
+  mockClipboard(ui, () => selected.textContent);
+  for (const [i, column] of ['Value', 'ValueVariant'].entries()) {
+    const copy = await invoke(ui, 'dock_preview_structured', {action: 'copy_cell', column, row: i + 1});
+    assert.equal(copy.status, 'SUCCEEDED', JSON.stringify(copy));
+    assert.equal(copy.output.copied_text, example[i][1]);
+    const sort = await invoke(ui, 'dock_preview_structured', {action: 'sort', kind: 'variables', direction: 'clear', column});
+    assert.equal(sort.status, 'SUCCEEDED', JSON.stringify(sort));
+    const show = await invoke(ui, 'dock_preview_structured', {action: 'configure_columns', show_columns: [column]});
+    assert.equal(show.status, 'SUCCEEDED', JSON.stringify(show));
   }
+  const conflict = await invoke(ui, 'dock_preview_structured', {
+    action: 'configure_columns', show_columns: ['Value'], hide_columns: ['ValueVariant'],
+  });
+  assert.equal(conflict.error?.code, 'PREVIEW_COLUMN_UNAVAILABLE');
+  assert.equal(conflict.effect_possible, false);
   ui.workspaceContext.studioWorkspace.metadata.browserWindowMode = 'headed';
   await assert.rejects(invoke(ui, 'dock_preview_structured', {action: 'copy_cell', row: 1}),
     /requires an isolated headless CLI browser/);
@@ -508,7 +612,7 @@ test('reads truncation flags in VariablesForm and enforces headless clipboard ac
 
 test('uses the visible shared columns menu and targets duplicate labels by technical name', async () => {
   const ui = tableFixture();
-  const menu = ui.addElement(ui.document.body, 'div', {tid: 'normalHeaderCt;Probe;mn', className: 'x-menu'});
+  const menu = ui.addElement(ui.document.body, 'div', {tid: 'DataSetForm;normalHeaderCt;Probe;mn', className: 'x-menu'});
   const item = ui.addElement(menu, 'div', {tid: 'Probe;mn;columnItem'});
   const submenu = ui.addElement(menu, 'div', {tid: 'Probe;mn;columnItem;mn', className: 'x-menu'});
   const headers = ui.headers.map(c => c.el.dom);
@@ -654,23 +758,25 @@ function treeFixture() {
     return ui.components.get(header.id);
   });
   gridCmp.getColumnManager = () => ({getColumns: () => headers});
-  const view = ui.addElement(grid, 'div', {tid: 'DataTreeForm;trpTreePreview;tbl', ext: {}});
+  const view = ui.addElement(grid, 'div', {ext: {}});
   const byLine = new Map();
   const viewCmp = ui.components.get(view.id);
-  viewCmp.getNodes = () => view.children;
+  viewCmp.getNodes = () => view.children.map(table => table.children[0]);
   viewCmp.indexOf = line => records.indexOf(byLine.get(line));
   viewCmp.getRecord = line => byLine.get(line);
   gridCmp.getView = () => viewCmp;
   gridCmp.getStore = () => ({...ui.makeStore(records), indexOf: record => records.indexOf(record)});
   const lines = records.map((record, i) => {
     const path = i ? 'Root>' + (i - 1) : 'Root';
-    const line = ui.addElement(view, 'div', {className: 'x-grid-row'});
+    const table = ui.addElement(view, 'table', {className: 'x-grid-item'});
+    const line = ui.addElement(table, 'tr', {className: 'x-grid-row'});
     byLine.set(line, record);
     line.rect.y += (i + 1) * 80;
     headers.forEach((h, j) => {
       const header = h.text;
-      const text = [record.data.Index, ['Root', 'Итог', 'Элемент'][i], i === 0 ? '' : 'a\u00a0&lt;\u00adb'][j];
-      const cell = ui.addElement(line, 'div', {tid: 'DataTreeForm;' + header + '_' + path, className: 'x-grid-cell', text});
+      const text = [record.data.Index, i === 0 ? 'Root' : 'Итог', i === 0 ? '' : i === 1 ? 'a\u00a0&lt;\u00adb' : 'Sibling'][j];
+      const cell = ui.addElement(line, 'td', {tid: 'DataTreeForm;' + header + '_' + path, className: 'x-grid-cell', text});
+      if (j === 1) ui.addElement(cell, 'span', {tid: 'TreeText', text});
       cell.rect = {...h.el.dom.rect, y: line.rect.y};
     });
     return line;
@@ -700,6 +806,7 @@ test('reacquires a tree path and copies rendered text without altering its chara
   ui.page.mouse = {async click(x, y) {
     clicked = ui.document.elementFromPoint(x, y);
     if (clicked === expander) ui.lines[0].classList.add('x-grid-tree-node-expanded');
+    else clicked.classList.add('x-grid-cell-selected');
   }};
   const readClipboard = mockClipboard(ui, () => clicked.textContent);
   const expanded = await invoke(ui, 'dock_preview_structured', {action: 'toggle_tree_node', path_id: 'Root', expanded: true});
@@ -729,7 +836,7 @@ test('sorts a tree from a shared menu carrying the first header prefix', async (
   const header = ui.headers[1].el.dom;
   const trigger = ui.addElement(header, 'div', {className: 'x-column-header-trigger'});
   trigger.rect = {x: 273, y: 20, width: 15, height: 28};
-  const menu = ui.addElement(ui.document.body, 'div', {tid: 'colTreeNumber;mn', className: 'x-menu'});
+  const menu = ui.addElement(ui.document.body, 'div', {tid: 'DataTreeForm;colTreeNumber;mn', className: 'x-menu'});
   const desc = ui.addElement(menu, 'div', {tid: 'colTreeNumber;mn;descItem'});
   menu.rect.x = desc.rect.x = 475;
   const menuVisible = visible => {
@@ -742,7 +849,7 @@ test('sorts a tree from a shared menu carrying the first header prefix', async (
     else {
       assert.equal(hit, desc);
       [ui.records[1], ui.records[2]] = [ui.records[2], ui.records[1]];
-      ui.view.appendChild(ui.lines[1]);
+      ui.view.appendChild(ui.lines[1].parentElement);
       header.classList.add('x-column-header-sort-DESC');
       menuVisible(false);
     }
@@ -751,5 +858,258 @@ test('sorts a tree from a shared menu carrying the first header prefix', async (
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
   assert.equal(result.effect_possible, false);
   assert.equal(result.output.columns[1].sort, 'DESC');
-  assert.deepEqual(result.output.visible_nodes.map(node => node.path_id), ['Root','Root>1','Root>0']);
+  assert.deepEqual(result.output.visible_nodes.map(node => [node.path_id, node.index_label, node.label]), [
+    ['Root', '1', 'Root'], ['Root>1', '1.2', 'Итог'], ['Root>0', '1.1', 'Итог'],
+  ]);
+  let selected;
+  ui.page.mouse.click = async (x, y) => {
+    selected = ui.document.elementFromPoint(x, y);
+    selected.classList.add('x-grid-cell-selected');
+  };
+  mockClipboard(ui, () => selected.textContent);
+  const copy = await invoke(ui, 'dock_preview_structured', {action: 'copy_cell', index_label: '1.2'});
+  assert.equal(copy.output.copied_text, 'Sibling');
+});
+
+test('refuses a nonempty tree when rendered rows cannot be associated with native records', async () => {
+  const ui = treeFixture();
+  ui.components.get(ui.view.id).getRecord = () => null;
+  const result = await invoke(ui, 'dock_preview_structured', {kind: 'tree'});
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.error?.code, 'PREVIEW_STRUCTURED_NOT_READY');
+  assert.equal(result.effect_possible, false);
+});
+
+test('navigates real form search highlights with Ext spinner-disabled classes', async () => {
+  const ui = formFixture(2, 1);
+  const title = ui.addElement(ui.form, 'div', {tid: 'grdDataForm;colFormDisplayName', ext: {}});
+  const form = ui.components.get(ui.form.id);
+  const [value] = form.getColumnManager().getColumns();
+  form.getColumnManager = () => ({getColumns: () => [value, ui.components.get(title.id)]});
+  const field = ui.addElement(ui.dataset, 'div', {tid: 'DataSetForm;fldDisplayNameSearch'});
+  const input = ui.addElement(field, 'input');
+  input.value = 'Метка';
+  const lines = ui.cells.map(cell => cell.parentElement);
+  const arrows = ['up', 'down'].map((dir, i) => {
+    const arrow = ui.addElement(field, 'div', {className: 'x-form-spinner-' + dir + ' x-form-spinner-' + dir + '-disabled'});
+    arrow.rect.x = 630 + 130 * i;
+    return arrow;
+  });
+  let active = -1, matches = 0, clicks = 0;
+  ui.page.mouse = {async click(x, y) {
+    ++clicks;
+    const next = active + (ui.document.elementFromPoint(x, y) === arrows[0] ? -1 : 1);
+    if (next < 0 || next >= matches) return;
+    lines[active]?.classList.remove('bg-gridmenu-curmatch');
+    active = next;
+    lines[active].classList.add('bg-gridmenu-curmatch');
+  }};
+  const navigate = direction => invoke(ui, 'dock_preview_table', {action: 'form_search', navigate: direction});
+  const empty = await navigate('next');
+  assert.equal(empty.error?.code, 'PREVIEW_SEARCH_UNAVAILABLE');
+  assert.equal(clicks, 0);
+  for (const [i, line] of lines.entries()) {
+    matches = i + 1;
+    ui.addElement(line, 'span', {className: 'bg-gridmenu-searched'});
+    const result = await navigate('next');
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(active, i);
+    const edge = await navigate('next');
+    assert.equal(edge.error?.code, 'PREVIEW_SEARCH_UNAVAILABLE');
+    assert.equal(active, i);
+  }
+  assert.equal((await navigate('prev')).status, 'SUCCEEDED');
+  assert.equal(active, 0);
+});
+
+test('shows a form Name column without an element and waits for the column submenu trigger', async () => {
+  const ui = formFixture(1, 1);
+  const header = ui.addElement(ui.form, 'div', {tid: 'grdDataForm;colFormDisplayName', ext: {}});
+  const displayName = ui.components.get(header.id);
+  const name = {id: 'form-name', itemId: 'colFormName', dataIndex: 'Name', hidden: true};
+  const form = ui.components.get(ui.form.id);
+  const [value] = form.getColumnManager().getColumns();
+  form.getColumnManager = () => ({getColumns: () => [displayName, name, value]});
+  const text = ui.addElement(header, 'span', {className: 'x-column-header-text'});
+  const trigger = ui.addElement(header, 'div', {tid: 'colFormDisplayName;HeaderTrg'});
+  text.rect.x = 180;
+  trigger.rect.x = 320;
+  const menu = ui.addElement(ui.document.body, 'div', {tid: 'grdDataForm;colFormDisplayName;mn', className: 'x-menu'});
+  const item = ui.addElement(menu, 'div', {tid: 'colFormDisplayName;mn;columnItem'});
+  const submenu = ui.addElement(menu, 'div', {tid: 'grdDataForm;colFormDisplayName;mn;columnItem;mn', className: 'x-menu'});
+  const check = ui.addElement(submenu, 'div', {tid: 'colFormDisplayName;mn;columnItem;mn;mn.ch-1',
+    ext: {checked: false, headerId: name.id}});
+  const offscreen = ui.addElement(ui.document.body, 'div', {tid: 'another;mn', className: 'x-menu'});
+  offscreen.rect.y = -10000;
+  ui.addElement(offscreen, 'div', {tid: 'another;mn;columnItem'});
+  const menus = [menu, item, submenu, check];
+  menus.forEach((el, i) => { el.rect.x = 500 + i * 130; el.style.display = 'none'; });
+  ui.page.waitForTimeout = async () => { if (menu.style.display === '') item.style.display = ''; };
+  ui.page.mouse = {async move(x, y) {
+    const hit = ui.document.elementFromPoint(x, y);
+    if (hit === item) submenu.style.display = check.style.display = '';
+    else assert.equal(hit, text);
+  }, async click(x, y) {
+    const hit = ui.document.elementFromPoint(x, y);
+    if (hit === trigger) { menu.style.display = ''; return; }
+    assert.equal(hit, check);
+    const nameEl = ui.addElement(ui.form, 'div', {tid: 'grdDataForm;colFormName'});
+    Object.assign(name, {hidden: false, el: {dom: nameEl}});
+    menus.forEach(el => { el.style.display = 'none'; });
+  }};
+  const result = await invoke(ui, 'dock_preview_table', {action: 'form_configure', show_name: true});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.show_name, true);
+});
+
+test('does not send form input keystrokes to a substituted focus target', async () => {
+  for (const stage of ['click', 'select', 'type']) {
+    const ui = formFixture(1, 10);
+    const field = ui.addElement(ui.dataset, 'div', {tid: 'DataSetForm;fldRowNumber'});
+    const input = ui.addElement(field, 'input');
+    input.value = '2';
+    input.rect.x = 250;
+    const presses = [];
+    ui.page.mouse = {async click() { ui.document.activeElement = stage === 'click' ? ui.document.body : input; }};
+    ui.page.keyboard = {
+      async press(key) {
+        presses.push(key);
+        if (stage === 'select') ui.document.activeElement = ui.document.body;
+      },
+      async type() {
+        presses.push('type');
+        if (stage === 'type') ui.document.activeElement = ui.document.body;
+      },
+    };
+    const result = await invoke(ui, 'dock_preview_table', {action: 'form_navigate', row_input: '3'});
+    assert.equal(result.error?.code, 'PREVIEW_FOCUS_UNAVAILABLE');
+    assert.deepEqual(presses, {click: [], select: ['ControlOrMeta+a'], type: ['ControlOrMeta+a', 'type']}[stage]);
+  }
+});
+
+test('refuses disappeared copy targets and unrelated clipboard text', async () => {
+  for (const fault of ['disappear', 'deselect', 'clipboard']) {
+    const ui = probeFixture();
+    let copied = false;
+    const clipboard = mockClipboard(ui, () => { copied = true; return 'unrelated clipboard'; });
+    const grant = ui.page.context;
+    ui.page.context = () => ({async grantPermissions(...args) {
+      await grant().grantPermissions(...args);
+      if (fault === 'disappear') ui.cell.remove();
+      if (fault === 'deselect') ui.cell.classList.remove('x-grid-cell-selected');
+    }});
+    const result = await invoke(ui, 'dock_preview_table', {
+      action: 'select_and_copy', surface: 'grid', columns: ['Probe'], copy: true,
+    });
+    assert.equal(result.error?.code, fault === 'clipboard' ? 'PREVIEW_CLIPBOARD_UNEXPECTED' : 'PREVIEW_CELL_UNAVAILABLE');
+    assert.equal(copied, fault === 'clipboard');
+    assert.equal(clipboard(), fault === 'clipboard' ? 'unrelated clipboard' : 'fixture baseline');
+  }
+});
+
+test('does not dismiss a foreign menu that replaces the preview context menu', async () => {
+  const ui = formFixture(2, 1);
+  const title = ui.addElement(ui.form, 'div', {tid: 'grdDataForm;colFormDisplayName', ext: {}});
+  const form = ui.components.get(ui.form.id);
+  const [value] = form.getColumnManager().getColumns();
+  form.getColumnManager = () => ({getColumns: () => [value, ui.components.get(title.id)]});
+  const menu = ui.addElement(ui.document.body, 'div', {tid: 'DataSetForm;grdDataForm;mn', className: 'x-menu'});
+  const item = ui.addElement(menu, 'div', {tid: 'grdDataForm;mn;mniMoveDown'});
+  item.rect.x = 640;
+  menu.style.display = item.style.display = 'none';
+  const foreign = ui.addElement(ui.document.body, 'div', {tid: 'Graph;mn', className: 'x-menu'});
+  foreign.style.display = 'none';
+  ui.page.mouse = {async click(_x, _y, options) {
+    if (options?.button === 'right') { menu.style.display = item.style.display = ''; return; }
+    menu.style.display = item.style.display = 'none';
+    foreign.style.display = '';
+  }};
+  const keys = [];
+  ui.page.keyboard = {async press(key) {
+    keys.push(key);
+    foreign.style.display = 'none';
+  }};
+  const result = await invoke(ui, 'dock_preview_table', {
+    action: 'form_configure', move_field: {name: 'Column0', direction: 'down'},
+  });
+  assert.equal(result.error?.code, 'PREVIEW_MENU_OPEN');
+  assert.deepEqual(keys, []);
+  assert.equal(foreign.style.display, '');
+});
+
+test('reads the table across the panel tool window, docking, close and splitter reopen', async () => {
+  const ui = tableFixture({window: true});
+  const {document, manager, parent: window, root, components} = ui;
+  const prefix = ui.workspaceContext.studioWorkspace.metadata.workflowRef.prefix + ';ModelForm;';
+  const add = (parent, tid, options) => ui.addElement(parent, 'div', {tid: prefix + tid, ...options});
+  window.setAttribute('data-tid', prefix + 'PreviewWindow');
+  root.setAttribute('data-tid', prefix + 'PreviewWindow;PreviewForm');
+  const panel = add(document.body, 'pnlDown', {ext: {collapsed: 'bottom'}});
+  const canvas = add(document.body, 'cmpDiagram');
+  canvas.rect.x = 1000;
+  const shape = add(canvas, 'Graph;node;Output_Data-0');
+  const node = {FGuid: 'node', data: {}, FCell: {}};
+  const port = {FGuid: 'port', FSubType: 1, FType: 1, parent: node, FCell: {parent: node.FCell}};
+  node.FPorts = [{FCollection: [port]}];
+  ui.controller.FController.FDiagram = {
+    FmxGraph: {container: canvas, getSelectionCells: () => [node.FCell],
+      view: {getState: () => ({shape: {node: shape}})}},
+    FNodes: {FCollection: [node]},
+  };
+  Object.assign(manager.FPreviewForm, {FCurrentPreviewNode: node, FCurrentPreviewPort: port});
+  components.get(ui.dataset.id).Controller = {FModelNode: node.data,
+    FDataTable: {FTotalRowCount: 0}, FColumnInfosStore: ui.makeStore(ui.headers.map(c => ({data: {Name: c.dataIndex}})))};
+  add(root, 'PreviewWindow;PreviewForm;p.h;t.br;tb', {className: 'x-tab-active', text: 'Port'});
+  const down = add(window, 'PreviewWindow;p.h;btnDown');
+  down.rect.x = 600;
+  const splitter = add(document.body, 'pnlWorkarea;bordersplitter-1');
+  splitter.rect.x = 800;
+  const button = ui.addElement(splitter, 'div', {className: 'x-collapse-el'});
+  button.rect.x = 800;
+  const mask = manager.FPreviewWindow.FView.zIndexManager.mask.dom;
+  const mount = placement => {
+    const floating = placement === 'window';
+    const docked = placement === 'docked_bottom';
+    manager.FPreviewVisible = floating || docked;
+    manager.FPreviewPosition = floating ? 0 : 2;
+    (floating ? window : panel).appendChild(root);
+    components.get(panel.id).collapsed = docked ? false : 'bottom';
+    components.get(window.id).hidden = !floating;
+    window.rect.y = floating ? 20 : -10000;
+    if (floating) window.classList.remove('x-hidden-offsets');
+    else window.classList.add('x-hidden-offsets');
+    mask.style.display = floating ? '' : 'none';
+  };
+  Object.assign(ui.globals, {innerWidth: 1280, innerHeight: 800});
+  ui.page.evaluate = async expression => {
+    try { return structuredClone(await runInNewContext(expression, ui.globals)); }
+    catch (error) { throw Error('page.evaluate: Error: ' + error.message); }
+  };
+  mount('window');
+  ui.page.mouse = {async click(x, y) {
+    const hit = document.elementFromPoint(x, y);
+    if (hit === down) mount('docked_bottom');
+    else {
+      assert.equal(hit, button);
+      mount(components.get(panel.id).collapsed ? 'docked_bottom' : 'closed');
+    }
+  }};
+  const panelAction = async (args, placement) => {
+    const result = await invoke(ui, 'dock_preview_panel', args);
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(result.output.placement, placement);
+  };
+  const table = () => invoke(ui, 'dock_preview_table');
+  await panelAction({action: 'inspect'}, 'window');
+  assert.equal((await table()).status, 'SUCCEEDED');
+  await panelAction({action: 'set_placement', placement: 'dock_bottom'}, 'docked_bottom');
+  const docked = await table();
+  assert.equal(docked.status, 'SUCCEEDED', JSON.stringify(docked));
+  const other = add(document.body, 'OtherWindow', {className: 'x-window', ext: {hidden: false}});
+  assert.equal((await table()).error?.code, 'PREVIEW_BLOCKED');
+  other.remove();
+  await panelAction({action: 'set_placement', placement: 'collapse_splitter'}, 'closed');
+  assert.equal((await table()).error?.code, 'PREVIEW_NOT_OPEN');
+  await panelAction({action: 'open', trigger: 'splitter'}, 'docked_bottom');
+  assert.deepEqual((await table()).output, docked.output);
 });

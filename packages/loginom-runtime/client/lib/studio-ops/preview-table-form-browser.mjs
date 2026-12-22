@@ -1,6 +1,6 @@
 export function tableFormSurface(rt, ui, context, {step, arg, task}) {
-  const {dataset, formEl, grid, store, base, formInputs} = context;
-  const {local, tid, point, value, selectionValue, dtype, disabled, resolveColumns, rowsFrom, cellFor, columnAction} = ui;
+  const {dataset, formEl, grid, store, base, formInputs, anchor} = context;
+  const {local, onScreen, point, value, dtype, disabled, resolveColumns, rowsFrom, cellFor, columnAction} = ui;
   const names = {colFormDisplayName: 'display_name', colFormName: 'name', colFormValue: 'value', Col0: 'position'};
   const columns = resolveColumns(grid, names);
   const fields = columns.filter(c => ['display_name','name'].includes(c.name));
@@ -16,6 +16,17 @@ export function tableFormSurface(rt, ui, context, {step, arg, task}) {
   const rowCountLabel = rt.text(local(dataset, 'lblRowCount'));
   const button = name => local(dataset, 'btnSelect' + name[0].toUpperCase() + name.slice(1));
   const steps = ['first','prev','next','last'];
+  const focusInput = (el, code) => {
+    const hit = point(el, code);
+    anchor.inputTarget = el;
+    return hit;
+  };
+  if (step === 'input_focus') {
+    const target = arg === 'row_input' ? rowInput : input(search);
+    rt.need(target && target === anchor.inputTarget && document.activeElement === target,
+      'PREVIEW_FOCUS_UNAVAILABLE');
+    return true;
+  }
   if (step === 'form_button') {
     rt.need(!disabled(button(arg)), 'PREVIEW_NAVIGATION_DISABLED');
     const hit = point(button(arg), 'PREVIEW_NAVIGATION_DISABLED');
@@ -23,22 +34,20 @@ export function tableFormSurface(rt, ui, context, {step, arg, task}) {
     return hit;
   }
   if (step === 'row_input') {
-    const hit = point(rowInput);
+    const hit = focusInput(rowInput);
     formInputs.delete(rowInput);
     return hit;
   }
-  const spinner = name => search && rt.one(rt.all('.x-form-spinner-' + name, search), 'search spinner');
-  const spinnerDisabled = name => {
-    const el = spinner(name);
-    return disabled(el) || el.classList.contains('x-form-spinner-' + name + '-disabled');
-  };
-  if (step.startsWith('search_')) {
-    rt.need(search && show(chosenSearch), 'PREVIEW_SEARCH_UNAVAILABLE');
-    if (step === 'search_input') return point(input(search), 'PREVIEW_SEARCH_UNAVAILABLE');
-    if (step === 'search_clear') return point(local(search, 'trg_ClearFilterTrigger'), 'PREVIEW_SEARCH_UNAVAILABLE');
-    const direction = arg === 'next' ? 'down' : 'up';
-    rt.need(!spinnerDisabled(direction), 'PREVIEW_SEARCH_UNAVAILABLE');
-    return point(spinner(direction), 'PREVIEW_SEARCH_UNAVAILABLE');
+  const searchInput = input(search);
+  const spinner = name => search && rt.one(rt.all('.x-form-spinner-' + name, search).filter(onScreen), 'search spinner');
+  const searchAvailable = () => show(chosenSearch) && onScreen(search) && Boolean(searchInput?.value.trim());
+  if (step === 'search_input') {
+    rt.need(show(chosenSearch), 'PREVIEW_SEARCH_UNAVAILABLE');
+    return focusInput(searchInput, 'PREVIEW_SEARCH_UNAVAILABLE');
+  }
+  if (step === 'search_clear') {
+    rt.need(show(chosenSearch), 'PREVIEW_SEARCH_UNAVAILABLE');
+    return point(local(search, 'trg_ClearFilterTrigger'), 'PREVIEW_SEARCH_UNAVAILABLE');
   }
 
   const records = store?.getData?.().items;
@@ -49,9 +58,15 @@ export function tableFormSurface(rt, ui, context, {step, arg, task}) {
   const rows = rowsFrom(grid, formEl);
   const valueColumn = columns.find(c => c.name === 'value');
   const rendered = new Map(rows.map(row => [row.record, row]));
-  const positionCell = name => cellFor(rows.find(r => r.record.data.Name === name), valueColumn);
-  if (step === 'cell_point') return point(positionCell(arg.column), 'PREVIEW_CELL_UNAVAILABLE');
-  if (step === 'selection_values') return arg.map(target => selectionValue(positionCell(target.column)));
+  const resolve = ({column}) => {
+    const row = rows.find(r => r.record.data.Name === column);
+    return {el: cellFor(row, valueColumn), record: row?.record, raw: row?.record.data.Value};
+  };
+  if (step === 'cell_point' || step === 'field_menu_point') {
+    const hit = point(resolve(arg).el, 'PREVIEW_CELL_UNAVAILABLE');
+    if (step === 'field_menu_point') ui.ownMenuFrom([formEl]);
+    return hit;
+  }
   if (step === 'move_item') {
     const {menus} = ui.overlays;
     const menu = rt.one(menus.filter(el => el.getAttribute('data-tid')?.endsWith(';grdDataForm;mn')));
@@ -77,7 +92,22 @@ export function tableFormSurface(rt, ui, context, {step, arg, task}) {
   const row_number = pendingActive
     ? pending.committedRow
     : actual >= 1 && actual <= base.total_rows && Number.isInteger(actual) ? actual : null;
-  const isMatch = row => row?.elements.some(el => rt.all('span.bg-gridmenu-searched', el).length > 0) ?? false;
+  const currentMatch = row => row.elements.some(el => el.classList.contains('bg-gridmenu-curmatch')
+    || rt.all('.bg-gridmenu-curmatch', el).length > 0);
+  const active = rows.find(currentMatch)?.record.data.Name ?? null;
+  const isMatch = row => row?.elements.some(el => rt.all('span.bg-gridmenu-searched', el).length > 0)
+    || Boolean(row && currentMatch(row));
+  const matches = rows.filter(isMatch);
+  const spinnerDisabled = dir => !searchAvailable() || !matches.length || disabled(spinner(dir));
+  if (step === 'search_navigate') {
+    const direction = arg === 'next' ? 'down' : 'up';
+    rt.need(!spinnerDisabled(direction), 'PREVIEW_SEARCH_UNAVAILABLE');
+    return {active, hit: point(spinner(direction), 'PREVIEW_SEARCH_UNAVAILABLE')};
+  }
+  if (step === 'search_transition') {
+    rt.need(searchAvailable() && active !== null && active !== arg, 'PREVIEW_SEARCH_UNAVAILABLE');
+    return true;
+  }
   const fieldData = ui.limited(records.slice(0, 50).map((record, index) => ({record,index})), ({record,index}) => {
     const d = record.data;
     const r = rendered.get(record);
@@ -87,25 +117,33 @@ export function tableFormSurface(rt, ui, context, {step, arg, task}) {
       display_value: cell ? display_text : null, highlighted: isMatch(r), ...flags};
   });
   const selected = rows.filter(r => cellFor(r, valueColumn)?.classList.contains('x-grid-cell-selected'));
+  const selection = {type: grid.getSelectionModel?.()?.getSelected?.()?.type ?? (selected.length ? 'cells' : null),
+    cells: selected.map(r => ({row: r.index, column: r.record.data.Name}))};
+  if (step === 'selection_values') {
+    rt.need(task.parameters.row === undefined || task.parameters.row === row_number, 'PREVIEW_CELL_UNAVAILABLE');
+    return ui.selectionValues(anchor, arg, resolve, JSON.stringify(selection.cells) === JSON.stringify(arg.cells), row_number);
+  }
   return {...base, selected_row: row_number, visible_rows_count: rows.length, row_number,
     total_label: rt.all('.bg-total-label-grid', dataset)[0]?.textContent ?? null,
     show_display_name: show('display_name'), show_name: show('name'),
     row_input_text: rowInputText, row_count_label: rowCountLabel,
     nav_buttons: Object.fromEntries(steps.map(name => [name + '_disabled', disabled(button(name))])),
     search: {display_name_query: input(getField('display_name'))?.value ?? '',
-      name_query: input(getField('name'))?.value ?? '', matches_count: rows.filter(isMatch).length,
+      name_query: input(getField('name'))?.value ?? '', matches_count: matches.length,
       up_disabled: spinnerDisabled('up'), down_disabled: spinnerDisabled('down')},
     fields: fieldData, fields_total: records.length, fields_truncated: records.length > fieldData.length,
     ...(fieldData.length < Math.min(50, records.length) ? {response_truncated: true} : {}),
-    selection: {type: grid.getSelectionModel?.()?.getSelected?.()?.type ?? (selected.length ? 'cells' : null),
-      cells: selected.map(r => ({row: r.index, column: r.record.data.Name}))}};
+    selection};
 }
 
 export async function runPreviewForm(driver, q, initial, configureColumns) {
   const {page, get, read, click, need, confirm} = driver;
+  const requireFocus = async target => need(await get('input_focus', target) === true, 'PREVIEW_FOCUS_UNAVAILABLE');
   const enterText = async (target, text, paste) => {
-    await click(target);
+    await click(await get(target));
+    await requireFocus(target);
     await page.keyboard.press('ControlOrMeta+a');
+    await requireFocus(target);
     if (!text) await page.keyboard.press('Backspace');
     else if (paste) await page.keyboard.insertText(text);
     else await page.keyboard.type(text);
@@ -117,8 +155,9 @@ export async function runPreviewForm(driver, q, initial, configureColumns) {
       await click(await get('form_button', q.step));
       await confirm(async () => (await read()).row_number === expected);
     } else {
-      await enterText(await get('row_input'), q.row_input, false);
+      await enterText('row_input', q.row_input, false);
       const commit = q.commit ?? 'enter';
+      await requireFocus('row_input');
       if (commit !== 'keep') await page.keyboard.press(commit === 'blur' ? 'Tab' : 'Enter');
       if (commit === 'keep') {
         await get('keep_input', initial.row_number);
@@ -134,9 +173,8 @@ export async function runPreviewForm(driver, q, initial, configureColumns) {
   }
   if (q.action === 'form_search') {
     const key = (q.field ?? 'display_name') + '_query';
-    const input = await get('search_input');
     if (q.query !== undefined && q.query !== initial.search[key]) {
-      await enterText(input, q.query, true);
+      await enterText('search_input', q.query, true);
       await confirm(async () => (await read()).search[key] === q.query);
       await page.waitForTimeout(300);
     }
@@ -144,7 +182,11 @@ export async function runPreviewForm(driver, q, initial, configureColumns) {
       await click(await get('search_clear'));
       await confirm(async () => (await read()).search[key] === '');
     }
-    if (q.navigate) await click(await get('search_navigate', q.navigate));
+    if (q.navigate) {
+      const {active, hit} = await get('search_navigate', q.navigate);
+      await click(hit);
+      await driver.wait('search_transition', active);
+    }
     return {};
   }
   const properties = ['display_name','name'];
@@ -161,7 +203,7 @@ export async function runPreviewForm(driver, q, initial, configureColumns) {
   need(start >= 0 && end >= 0 && end < (await read()).fields_total, 'PREVIEW_FIELD_UNAVAILABLE');
   for (let i = 0; i < steps; i++) {
     const pos = start + i * offset;
-    await driver.openMenu(await get('cell_point', {column: name}), {button: 'right'});
+    await driver.openMenu(await get('field_menu_point', {column: name}), {button: 'right'});
     await click(await get('move_item', direction));
     await driver.dismiss();
     await confirm(async () => await get('field_position', name) === pos + offset);
@@ -197,6 +239,7 @@ export async function copyPreviewSelection(driver, q, state, target = null) {
       cells = positions.map(i => ({row: i + 1, column: available[i]}));
     }
   }
+  if (target || q.surface === 'grid') await get('selection_values', {cells, phase: 'pin'});
   const from = await get('cell_point', cells[0]);
   if (cells.length > 1) await driver.drag({from, to: await get('cell_point', cells.at(-1))});
   else await click(from);
@@ -204,12 +247,14 @@ export async function copyPreviewSelection(driver, q, state, target = null) {
   const rowNumbers = cells.every(c => c.column === '__row_number__');
   const selection = () => read().then(s => rowNumbers && s.selected_row_numbers?.length
     ? s.selected_row_numbers.map(row => ({row, column: '__row_number__'})) : s.selection?.cells);
-  if (!target) await confirm(async () => exact(await selection()));
-  if (!target && q.surface === 'form' && q.row !== undefined) {
-    const current = await read();
-    need(current.row_number === q.row, 'PREVIEW_CELL_UNAVAILABLE');
+  if (q.probe_readonly_edit === 'delete') {
+    need(await get('edit_focus', {cells}) === true, 'PREVIEW_DELETE_REQUIRES_MODAL');
+    need(await get('edit_proof', {cells}) === true, 'PREVIEW_DELETE_REQUIRES_MODAL');
+    await page.keyboard.press('Delete');
   }
-  const values = await get('selection_values', cells);
+  if (!target && q.probe_readonly_edit !== 'delete') await confirm(async () => exact(await selection()));
+  const values = await get('selection_values', {cells, phase: 'capture'});
+  const verifySelection = () => get('selection_values', {cells, phase: 'verify'});
   const display_text = values.reduce((text, entry, i) => text + (i === 0 ? ''
     : cells[i].row === cells[i - 1].row ? '\t' : '\n') + entry.text, '');
   const extra = {display_text, copied_text: null, clipboard_changed: false};
@@ -224,25 +269,27 @@ export async function copyPreviewSelection(driver, q, state, target = null) {
     catch { throw Error('PREVIEW_CLIPBOARD_DENIED'); }
   };
   if (q.probe_readonly_edit) {
-    if (q.probe_readonly_edit === 'delete') {
-      await get('edit_proof', {cells});
-      await page.keyboard.press('Delete');
-    } else {
+    if (q.probe_readonly_edit === 'paste') {
       const previous = await readClipboard();
       const write = text => page.evaluate(s => navigator.clipboard.writeText(s), text);
       try {
         await write('preview-readonly-probe');
-        await get('edit_proof', {cells});
+        need(await get('edit_focus', {cells}) === true, 'PREVIEW_FOCUS_UNAVAILABLE');
+        need(await get('edit_proof', {cells}) === true, 'PREVIEW_FOCUS_UNAVAILABLE');
         await page.keyboard.press('ControlOrMeta+v');
-      } finally { await write(previous); }
+      } finally {
+        await write(previous);
+        need(await readClipboard() === previous, 'PREVIEW_CLIPBOARD_UNEXPECTED');
+      }
     }
     await page.waitForTimeout(150);
-    need(exact(await selection()) && await get('edit_proof', {cells, verify: true}), 'PREVIEW_READONLY_EDIT_CHANGED');
+    need(exact(await selection()) && await get('edit_proof', {cells, verify: true}) === true, 'PREVIEW_READONLY_EDIT_CHANGED');
     extra.readonly_edit_unchanged = true;
   }
   if (!q.copy && !target) return extra;
   const before = await readClipboard();
   if (q.focus_toolbar) await get('toolbar_focus');
+  await verifySelection();
   await page.keyboard.press('ControlOrMeta+c');
   await page.waitForTimeout(250);
   const status = await get('clipboard_status');
@@ -254,7 +301,8 @@ export async function copyPreviewSelection(driver, q, state, target = null) {
   }
   const after = await readClipboard();
   extra.clipboard_changed = after !== before;
-  need(!q.focus_toolbar || !extra.clipboard_changed, 'PREVIEW_CLIPBOARD_UNEXPECTED');
+  await verifySelection();
+  need(!extra.clipboard_changed || !q.focus_toolbar && after === display_text, 'PREVIEW_CLIPBOARD_UNEXPECTED');
   if (extra.clipboard_changed) extra.copied_text = after;
   return extra;
 }

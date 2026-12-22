@@ -89,7 +89,7 @@ async function runPreview(page, task, runtime, poll, evaluate, surface, run, for
       return await poll(page, Math.min(task.deadline, Date.now() + 1800), async () => {
         try { return await get(step, arg); }
         catch (error) {
-          if (!String(error.message).includes('PREVIEW_COLUMN_UNAVAILABLE')) throw error;
+          if (!/PREVIEW_(COLUMN|SEARCH)_UNAVAILABLE/.test(error.message)) throw error;
           last = error;
           return null;
         }
@@ -194,7 +194,8 @@ async function runPreview(page, task, runtime, poll, evaluate, surface, run, for
     let cleanupComplete = true;
     try { await dismiss(); } catch { cleanupComplete = false; }
     const code = String(error.message).match(/\bPREVIEW_[A-Z_]+\b/)?.[0] ?? 'PREVIEW_UNCONFIRMED';
-    const status = code === 'PREVIEW_CLIPBOARD_DENIED' && cleanupComplete && changed ? 'FAILED'
+    const status = code === 'PREVIEW_DELETE_REQUIRES_MODAL' ? 'NOT_APPLIED'
+      : code === 'PREVIEW_CLIPBOARD_DENIED' && cleanupComplete && changed ? 'FAILED'
       : changed || !cleanupComplete ? 'AMBIGUOUS' : 'NOT_APPLIED';
     const ambiguous = status === 'AMBIGUOUS';
     return result({status, effectPossible: ambiguous, cleanupComplete: !ambiguous, code});
