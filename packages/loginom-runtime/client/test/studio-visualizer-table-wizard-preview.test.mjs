@@ -23,7 +23,9 @@ test('registers wizard preview with the guarded Studio action runtime', () => {
 function makePreview({
   startInWizard = false, active = false, noPreview = false, disabledPreview = false,
   scriptError = false, closeConfirm = false, lotsOfText = false, sourceRows = 120,
-  wizardMasks = false, loadingMask,
+  wizardMasks = false, loadingMask, closeLoadingMask, deactivationMask,
+  physicalOnly = false, missNext = false, coverNext = false, modalRace = false, strictMenu = false,
+  buffered = false, missingRow, storeCounts = {}, wrappedCell = false, unknownHeaders = false,
   labels = ['ID', 'Precise amount', 'Event date', 'Category', 'Spare'],
 } = {}) {
   const fixture = createStudioFixture();
@@ -32,19 +34,26 @@ function makePreview({
   const base = prefix + ';WizrdMCF';
   const formTid = base + ';JavaScriptOutputPreviewForm';
   const graph = controller.FController;
+  const tab = addElement(document.body, 'div', {tid: prefix});
+  graph.FView.el.dom = addElement(tab, 'div', {tid: prefix + ';ModelForm'});
   const node = {FGuid: request.node_id, data: {Status: active ? 4 : 0}};
   const events = [];
   let selection = [];
+  let statusAfterSetup = active ? 4 : 0;
   graph.FDiagram = {
     FNodes: {FCollection: [node]},
     GetSelectedNodes: () => selection, GetSelectedAnnotations: () => [],
     SelectItems: nodes => { events.push('select'); selection = nodes; },
   };
-  const button = (parent, tid, handler, text) => {
-    const element = addElement(parent, 'button', {tid, text, ext: {}});
-    element.click = handler;
+  const handlers = new Map();
+  const wireButton = (element, handler, mouseOnly = physicalOnly) => {
+    element.rect = {x: 400, y: 30 + handlers.size * 25, width: 100, height: 20};
+    element.click = mouseOnly ? () => {} : handler;
+    handlers.set(element, handler);
     return element;
   };
+  const button = (parent, tid, handler, text) =>
+    wireButton(addElement(parent, 'button', {tid, text, ext: {}}), handler);
   const records = Array.from({length: sourceRows}, (_, i) => ({
     data: [i + 1, 123.456789, '2025-01-02T09:15:37', i ? '' : null, lotsOfText ? 'я"'.repeat(3700) : ''],
   })).slice(0, 100);
@@ -86,14 +95,17 @@ function makePreview({
       const el = addElement(grid, 'div', {ext: {}});
       const cell = addElement(grid, 'td');
       const inner = addElement(cell, 'div', {className: 'x-grid-cell-inner'});
-      return {id: el.id, text, dataIndex: String(index), el: {dom: el}, hidden: false, locked: false, cell, inner};
+      return {id: el.id, text, dataIndex: unknownHeaders ? text : String(index), el: {dom: el}, hidden: false, locked: false, cell, inner};
     });
     let row = records[0];
     const part = locked => {
       const getGridColumns = () => columns.filter(col => col.locked === locked);
-      let anchor;
+      let anchor, menuEl;
       const menu = {
-        hide() { anchor = undefined; },
+        hide() {
+          menuEl.remove();
+          anchor = undefined;
+        },
         getComponent(id) {
           assert.ok(anchor);
           if (id === 'columnItem') return {
@@ -102,15 +114,24 @@ function makePreview({
               setChecked(value) { events.push(value ? 'show' : 'hide'); col.hidden = !value; },
             })).find(predicate)}}),
           };
-          const el = addElement(grid, 'button');
-          el.click = () => { events.push(id); anchor.locked = id === 'lockItem'; el.remove(); };
+          const el = addElement(menuEl, 'button');
+          wireButton(el, () => {
+            assert.equal(menuEl.isConnected, true);
+            events.push(id);
+            anchor.locked = id === 'lockItem';
+            menu.hide();
+          }, physicalOnly || strictMenu);
           return {el: {dom: el}};
         },
       };
       return {
         headerCt: {
           getGridColumns, getVisibleGridColumns: () => getGridColumns().filter(col => !col.hidden),
-          showMenuBy(_event, el, column) { assert.equal(el, column.el.dom); anchor = column; },
+          showMenuBy(_event, el, column) {
+            assert.equal(el, column.el.dom);
+            anchor = column;
+            menuEl = addElement(document.body, 'div', {className: 'x-menu'});
+          },
           getMenu: () => menu,
         },
         getView: () => ({
@@ -119,14 +140,20 @@ function makePreview({
             const display = [String(record.data[0]), '123,46', '02.01.2025, 09:15', '\u00a0',
               lotsOfText ? record.data[4] : '\u00a0'];
             column.inner.textContent = display[Number(column.dataIndex)];
-            return column.cell;
+            return wrappedCell ? {dom: column.cell} : column.cell;
           },
         }),
         ensureVisible(record) { row = record; },
       };
     };
     Object.assign(cmp(grid), {lockedGrid: part(true), normalGrid: part(false), getStore: () => store});
-    const store = fixture.makeStore(records);
+    const store = buffered ? {
+      isBufferedStore: true, remoteFilter: true,
+      isLoaded: () => false, isLoading: () => Boolean(storeCounts.loading),
+      getCount: () => 'count' in storeCounts ? storeCounts.count : records.length,
+      getTotalCount: () => 'total' in storeCounts ? storeCounts.total : records.length,
+      getAt: i => i === missingRow ? undefined : records[i],
+    } : fixture.makeStore(records);
   }
 
   function showWizard() {
@@ -138,6 +165,7 @@ function makePreview({
     button(wizard, base + ';btnClose', () => {
       if (!closeConfirm) return closeWizard();
       const confirmation = fixture.showCloseConfirm(wizard);
+      if (closeLoadingMask) addElement(wizard, 'div', {className: closeLoadingMask});
       const dismiss = () => {
         confirmation.mask.remove();
         confirmation.dialog.remove();
@@ -149,10 +177,10 @@ function makePreview({
         events.push('keep-draft');
         dismiss();
       }, 'Нет');
-      confirmation.yesButton.click = () => {
+      wireButton(confirmation.yesButton, () => {
         dismiss();
         closeWizard();
-      };
+      });
     });
     const first = addElement(wizard, 'div', {tid: base + ';JavaScriptColumnsWizard'});
     if (wizardMasks) {
@@ -163,31 +191,58 @@ function makePreview({
     if (loadingMask) addElement(first, 'div', {className: loadingMask});
     if (noPreview) return;
     const next = button(wizard, base + ';btnNext', () => {
+      if (missNext) return;
       events.push('next');
-      first.remove();
+      if (!wizardMasks) first.remove();
+      else first.attrs['data-tid'] = '';
       next.remove();
       const code = addElement(wizard, 'div', {tid: base + ';JavaScriptCodeWizard'});
       button(code, base + ';JavaScriptCodeWizard;btnPreview', showPreview).disabled = disabledPreview;
     });
+    if (coverNext) {
+      const cover = addElement(wizard, 'div');
+      cover.rect = next.rect;
+    }
   }
 
-  button(document.body, prefix + ';ModelForm;btnSetup', () => {
+  button(graph.FView.el.dom, prefix + ';ModelForm;btnSetup', () => {
     events.push('setup');
-    if (node.data.Status !== 4) return showWizard();
+    if (modalRace) statusAfterSetup = 4;
+    if (statusAfterSetup !== 4) return showWizard();
     const dialog = addElement(document.body, 'div', {className: 'x-window x-message-box', ext: {}});
     addElement(dialog, 'div', {tid: 'msgbox;cnt;cnt', text: 'Настройка узла приведет к его деактивации.'});
-    button(dialog, 'msgbox;tlb;yes', () => {
+    if (deactivationMask) tab.className = deactivationMask;
+    const dismiss = () => {
+      tab.className = '';
+      dialog.remove();
+    };
+    const activate = () => {
       events.push('deactivate');
       node.data.Status = 0;
-      dialog.remove();
+      statusAfterSetup = 0;
+      dismiss();
       showWizard();
-    }, 'Да');
+    };
+    button(dialog, 'msgbox;tlb;yes', activate, 'Да');
+    button(dialog, 'msgbox;tlb;no', activate, 'Да, больше не спрашивать');
+    button(dialog, 'msgbox;tlb;cancel', () => {
+      events.push('decline-deactivation');
+      dismiss();
+    }, 'Нет');
   });
   if (startInWizard) showWizard();
   let elapsed = 0;
   const clock = {now: () => Date.now() + elapsed};
   const page = {
     ...fixture.page,
+    mouse: {
+      async click(x, y) {
+        const element = document.elementFromPoint(x, y);
+        const handler = handlers.get(element);
+        assert.ok(handler, 'physical pointer must hit the intended button');
+        handler();
+      },
+    },
     async waitForTimeout(ms) { elapsed += ms; },
     async evaluate(code) {
       return structuredClone(await runInNewContext(code, globals));
@@ -267,8 +322,8 @@ test('reports complete rows only when the preview store is below its cap', async
   }
 });
 
-test('uses the header menu to hide, show, pin and unpin by exact label or index', async () => {
-  const studio = makePreview({startInWizard: true});
+test('uses the open header menu to hide, show, pin and unpin by exact label or index', async () => {
+  const studio = makePreview({startInWizard: true, strictMenu: true});
   const first = await studio.run({
     action: 'columns', columns: {hide: ['Spare'], pin: ['1']}, close_preview: false,
   });
@@ -414,16 +469,26 @@ test('script failure returns from a clean pre-existing wizard when requested', a
   assert.deepEqual(studio.events.slice(-4), ['error', 'close-toast', 'close-preview', 'close-wizard']);
 });
 
-test('script failure preserves the draft when the requested return is refused', async () => {
+test('script failure preserves the original error and the user draft', async () => {
   const studio = makePreview({startInWizard: true, scriptError: true, closeConfirm: true});
   const result = await studio.run({return_to_scenario: true});
   assert.equal(result.status, 'NOT_APPLIED');
-  assert.equal(result.error.code, 'WIZARD_PREVIEW_UNSAVED_CHANGES');
+  assert.equal(result.error.code, 'WIZARD_PREVIEW_ERROR');
   assert.equal(result.cleanup_complete, true);
   assert.equal(result.output.wizard_open, true);
   assert.equal(result.output.preview_open, false);
   assert.equal(result.output.returned_to_scenario, false);
   assert.deepEqual(studio.events.slice(-4), ['error', 'close-toast', 'close-preview', 'keep-draft']);
+
+  const blocked = makePreview({
+    startInWizard: true, scriptError: true, closeConfirm: true, closeLoadingMask: 'x-mask',
+  });
+  const uncertain = await blocked.run({return_to_scenario: true});
+  assert.equal(uncertain.status, 'AMBIGUOUS');
+  assert.equal(uncertain.error.code, 'WIZARD_PREVIEW_ERROR');
+  assert.match(uncertain.error.message, /Script preview failed/);
+  assert.equal(uncertain.cleanup_complete, false);
+  assert.ok(!blocked.events.includes('close-wizard'));
 });
 
 test('refuses missing and disabled Preview buttons and closes the tool-owned wizard', async () => {
@@ -548,4 +613,130 @@ test('truncates the UTF-8 wire receipt with whole rows and consistent column lim
   assert.equal(limited.output.columns_truncated, true);
   assert.equal(limited.output.columns.length, 2);
   assert.deepEqual(limited.output.rows, [['1', '123,46']]);
+});
+
+
+test('uses physical mouse clicks from Setup through deactivation to closing both windows', async () => {
+  const studio = makePreview({active: true, physicalOnly: true, closeConfirm: true});
+  const result = await studio.run({allow_deactivate: true, max_rows: 1});
+  assert.equal(result.status, 'SUCCEEDED');
+  assert.equal(result.output.returned_to_scenario, true);
+  assert.equal(result.output.package_saved, false);
+  assert.deepEqual(studio.events, [
+    'select', 'setup', 'deactivate', 'open-wizard', 'next', 'open-preview', 'close-preview', 'close-wizard',
+  ]);
+});
+
+test('accepts disabled page masks during close confirmation and blocks real loading masks', async () => {
+  for (const startInWizard of [false, true]) {
+    const studio = makePreview({startInWizard, wizardMasks: true, closeConfirm: true});
+    const result = await studio.run({return_to_scenario: true, max_rows: 0});
+    assert.equal(result.error?.code, startInWizard ? 'WIZARD_PREVIEW_UNSAVED_CHANGES' : undefined);
+    assert.equal(result.output.wizard_open, startInWizard);
+    assert.equal(studio.events.at(-1), startInWizard ? 'keep-draft' : 'close-wizard');
+    assert.equal(studio.document.querySelectorAll('.x-message-box').length, 0);
+  }
+  for (const closeLoadingMask of ['x-mask-msg', 'x-mask']) {
+    const studio = makePreview({wizardMasks: true, closeConfirm: true, closeLoadingMask});
+    const result = await studio.run({max_rows: 0});
+    assert.equal(result.status, 'AMBIGUOUS');
+    assert.equal(result.cleanup_complete, false);
+    assert.equal(studio.events.at(-1), 'close-preview');
+    assert.equal(studio.document.querySelectorAll('.x-message-box').length, 1);
+  }
+});
+
+test('keeps failure ambiguous when a Next gesture has no effect or is intercepted', async () => {
+  for (const options of [{missNext: true}, {coverNext: true}]) {
+    const studio = makePreview({startInWizard: true, closeConfirm: true, ...options});
+    const result = await studio.run({return_to_scenario: true});
+    assert.equal(result.status, 'AMBIGUOUS');
+    assert.equal(result.error.code, 'WIZARD_PREVIEW_UNCONFIRMED');
+    assert.equal(result.effect_possible, true);
+    assert.deepEqual(studio.events, ['open-wizard', 'keep-draft']);
+  }
+});
+
+test('rejects a nonempty preview with no recognized data headers', async () => {
+  const studio = makePreview({unknownHeaders: true});
+  const result = await studio.run({max_rows: 0});
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.error.code, 'WIZARD_PREVIEW_UNCONFIRMED');
+  assert.equal(result.output.returned_to_scenario, true);
+});
+
+test('reopens a capped preview with reset columns and the original displayed values', async () => {
+  for (const sourceRows of [0, 1, 99, 100, 105]) {
+    const studio = makePreview({sourceRows, strictMenu: true});
+    const result = await studio.run({
+      action: 'columns', columns: {hide: ['Spare'], pin: ['ID']}, reopen_preview: true, max_rows: 100,
+    });
+    const count = Math.min(sourceRows, 100);
+    assert.equal(result.status, 'SUCCEEDED', 'source row count ' + sourceRows);
+    assert.equal(result.output.row_count, count);
+    assert.equal(result.output.rows.length, count);
+    assert.equal(result.output.row_cap_reached, count === 100);
+    assert.equal(result.output.rows_truncated, count === 100);
+    assert.ok(result.output.columns.every(col => col.visible && !col.pinned));
+    assert.deepEqual(result.output.rows.slice(0, 2), [
+      ['1', '123,46', '02.01.2025, 09:15', null, ''],
+      ['2', '123,46', '02.01.2025, 09:15', '', ''],
+    ].slice(0, count));
+    assert.ok(studio.events.includes('hide'));
+    assert.ok(studio.events.includes('lockItem'));
+    assert.equal(studio.events.filter(e => e === 'open-preview').length, 2);
+  }
+});
+
+test('reads fully cached BufferedStores and refuses gaps, incomplete counts and loading', async () => {
+  for (const sourceRows of [0, 1, 99, 100]) {
+    const studio = makePreview({buffered: true, sourceRows});
+    const result = await studio.run({max_rows: 100});
+    assert.equal(result.status, 'SUCCEEDED', 'buffered row count ' + sourceRows);
+    assert.equal(result.output.row_count, sourceRows);
+    assert.equal(result.output.rows.length, sourceRows);
+  }
+  for (const options of [
+    {missingRow: 98}, {storeCounts: {total: 101}}, {storeCounts: {count: 101}},
+    {storeCounts: {count: -1}}, {storeCounts: {count: 1.5}}, {storeCounts: {loading: true}},
+  ]) {
+    const studio = makePreview({buffered: true, ...options});
+    const result = await studio.run({max_rows: 1});
+    assert.equal(result.status, 'AMBIGUOUS');
+    assert.equal(result.error.code, 'WIZARD_PREVIEW_UNCONFIRMED');
+    assert.equal(result.output.returned_to_scenario, true);
+  }
+  const unknownTotal = await makePreview({buffered: true, sourceRows: 1, storeCounts: {total: undefined}}).run();
+  assert.equal(unknownTotal.status, 'SUCCEEDED');
+});
+
+test('reads formatted cell text when Ext returns an element wrapper', async () => {
+  const result = await makePreview({wrappedCell: true}).run({max_rows: 2});
+  assert.equal(result.status, 'SUCCEEDED');
+  assert.deepEqual(result.output.rows, [
+    ['1', '123,46', '02.01.2025, 09:15', null, ''],
+    ['2', '123,46', '02.01.2025, 09:15', '', ''],
+  ]);
+});
+
+test('handles the tab deactivation mask and declines with the actual Нет button', async () => {
+  const allowed = makePreview({active: true, deactivationMask: 'bg-mask-message'});
+  assert.equal((await allowed.run({allow_deactivate: true, max_rows: 0})).status, 'SUCCEEDED');
+  assert.equal(allowed.events.includes('deactivate'), true);
+
+  const raced = makePreview({modalRace: true, deactivationMask: 'bg-mask-message'});
+  const refused = await raced.run();
+  assert.equal(refused.status, 'NOT_APPLIED');
+  assert.equal(refused.error.code, 'WIZARD_DEACTIVATION_REQUIRED');
+  assert.equal(refused.effect_possible, false);
+  assert.deepEqual(raced.events, ['select', 'setup', 'decline-deactivation']);
+  assert.equal(raced.document.querySelectorAll('.x-message-box').length, 0);
+
+  for (const deactivationMask of ['bg-mask-message x-mask', 'bg-mask-message x-mask-msg']) {
+    const studio = makePreview({active: true, deactivationMask});
+    const result = await studio.run({allow_deactivate: true});
+    assert.equal(result.status, 'AMBIGUOUS');
+    assert.equal(studio.node.data.Status, 4);
+    assert.deepEqual(studio.events, ['select', 'setup']);
+  }
 });
