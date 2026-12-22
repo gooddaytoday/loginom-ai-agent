@@ -37,7 +37,7 @@ export function triggersSchedule(stage, ctx) {
     }
     const date = timeOnly ? new Date(1899, 11, 30, ...desired.split(':').map(Number)) : new Date(desired);
     ui.need(Number.isFinite(date.getTime()), 'Invalid schedule date');
-    return set(cmp, date);
+    return set(cmp, date, {focus: true});
   };
 
   if (stage === 'read') {
@@ -69,12 +69,12 @@ export function triggersSchedule(stage, ctx) {
   }
   if (stage === 'confirm') {
     const {name, desired} = input;
+    const expected = desired === null ? null : new Date(desired).toISOString();
+    if (value(ids[name]) !== expected) return null;
     if (name === 'start_time') {
-      const expected = desired === null ? null : new Date(desired).toISOString();
-      const usable = [ids.repeat, ids.start_if_missed].every(id => enabled(field(id)) === (expected !== null));
-      return value(ids.start_time) === expected && usable ? true : null;
+      return [ids.repeat, ids.start_if_missed].every(id => enabled(field(id)) === (expected !== null)) || null;
     }
-    return value(ids[name]) === (desired === null ? null : new Date(desired).toISOString()) ? true : null;
+    return true;
   }
   if (stage === 'period_open') return click(element(ids.period_type + ';trg_picker'));
   if (stage === 'period_pick') {

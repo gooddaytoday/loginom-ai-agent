@@ -10,7 +10,7 @@ export async function runSchedulerTriggers(page, task, runtime, poll, evaluate, 
   const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
   const normalizeGuid = value => String(value ?? '').replace(/[{}]/g, '').toLowerCase();
   const refuse = (code, message) => { throw Object.assign(Error(message), {code}); };
-  const helper = {step, refuse, same, page, normalizeGuid};
+  const helper = {step, refuse, same, page, normalizeGuid, addedDependency, openDependencyCell};
   let opened = false;
   let applying = false;
   let returning = false;
@@ -34,7 +34,7 @@ export async function runSchedulerTriggers(page, task, runtime, poll, evaluate, 
       const row = await open(address);
       const current = await snapshot(row);
       await close();
-      if (!same(persistence(current), persistence(proof.observed)))
+      if (!sameAfterReopen(proof.observed, current))
         refuse('SCHEDULER_TRIGGERS_UNCONFIRMED', 'The recorded scheduler result no longer matches.');
       return result({status: 'SUCCEEDED', output: proof.output, effectPossible: proof.effectPossible});
     }
@@ -65,11 +65,9 @@ export async function runSchedulerTriggers(page, task, runtime, poll, evaluate, 
       await tab('pnlTriggers;t.br;tb');
       await step('grid:add', {grid: 'dependencies'});
       const {entries} = await step('grid:read', {grid: 'dependencies'});
-      const added = entries.find(item => !original.dependencies.some(old => old.Index === item.Index));
+      const added = addedDependency(original.dependencies, entries);
       if (!added) refuse('SCHEDULER_STATE_UNVERIFIED', 'The temporary dependency row is unverified.');
-      const {point} = await step('grid:cell_edit', {grid: 'dependencies', kind: 'predecessor', target: added.Index});
-      if (!point) refuse('SCHEDULER_STATE_UNVERIFIED', 'The temporary row is obstructed.');
-      await page.mouse.click(point.x, point.y, {clickCount: 2});
+      await openDependencyCell(added.Index, 'predecessor', 'The temporary row is obstructed.');
       await step('grid:combo_open', {grid: 'dependencies', kind: 'predecessor'});
       const predecessors = await step('grid:predecessors', {grid: 'dependencies'});
       const header = await step('grid:cell_finish', {grid: 'dependencies', kind: 'predecessor'});
@@ -98,7 +96,7 @@ export async function runSchedulerTriggers(page, task, runtime, poll, evaluate, 
     if (commit && original.main.enabled && (original.dependencies.length || dependencies?.length)) {
       await close();
       graph = await readGraph(original.dependencies);
-      if (!same(persistence(original), persistence(await snapshot(await open(address)))))
+      if (!sameAfterReopen(original, await snapshot(await open(address))))
         refuse('SCHEDULER_STATE_UNVERIFIED', 'The target changed while checking predecessor definitions.');
     }
     if (schedule || dependencies || startup !== undefined) await tab('tabTriggers');
@@ -150,7 +148,7 @@ export async function runSchedulerTriggers(page, task, runtime, poll, evaluate, 
     }
     const persisted = await snapshot(await open(address));
     await close();
-    if (!same(persistence(commit ? draft : original), persistence(persisted)))
+    if (!sameAfterReopen(commit ? draft : original, persisted))
       throw Error(commit ? 'The persisted trigger definition differs from the draft.' : 'The task changed despite Cancel.');
     if (!persisted.main.enabled && persisted.schedule.next_start_time !== null)
       throw Error('A disabled task unexpectedly has a next start time.');
@@ -184,6 +182,22 @@ export async function runSchedulerTriggers(page, task, runtime, poll, evaluate, 
   function checkBudget(outcome) {
     if (oversized(outcome))
       refuse('SCHEDULER_STATE_UNVERIFIED', 'The complete scheduler result exceeds the reply limit.');
+  }
+
+  function addedDependency(before, after) {
+    if (after.length !== before.length + 1) return null;
+    const newIds = after.filter(row => row.$id != null && !before.some(old => old.$id === row.$id));
+    if (newIds.length === 1 && before.every(old => old.$id == null || after.some(row => row.$id === old.$id)))
+      return newIds[0];
+    const newIndexes = after.filter(row => !before.some(old => old.Index === row.Index));
+    return newIndexes.length === 1 ? newIndexes[0] : null;
+  }
+
+  async function openDependencyCell(target, kind, obstructed = 'The addressed scheduler cell is obstructed.') {
+    const {point, alreadyOpen} = await step('grid:cell_edit', {grid: 'dependencies', target, kind});
+    if (alreadyOpen) return;
+    if (!point) refuse('SCHEDULER_STATE_UNVERIFIED', obstructed);
+    await page.mouse.click(point.x, point.y, {clickCount: 2});
   }
 
   async function observed(outcome, snapshot) {
@@ -294,6 +308,15 @@ export async function runSchedulerTriggers(page, task, runtime, poll, evaluate, 
         (!same(persistence(draft).schedule, persistence(original).schedule) ||
           !same(persistence(draft).dependencies, persistence(original).dependencies) || draft.startup !== original.startup))
       refuse('SCHEDULER_SAVE_PACKAGE_REFUSED', 'The enabled task could save its package when triggered.');
+  }
+
+  function sameAfterReopen(expected, observed) {
+    const before = persistence(expected);
+    const after = persistence(observed);
+    // Studio can renumber dependency rows by store position when reopening the editor.
+    if (after.dependencies.every((row, index) => row.Index === index))
+      before.dependencies = before.dependencies.map((row, index) => ({...row, Index: index}));
+    return same(before, after);
   }
 
   function persistence(snapshot) {

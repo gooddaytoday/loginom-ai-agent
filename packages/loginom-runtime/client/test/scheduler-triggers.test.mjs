@@ -91,7 +91,9 @@ const scheduledStart = '2030-01-03T08:00:00Z';
 
 function schedulerFixture({enabled = false, savable = false, packagePath = '/analyst/demo.lgp',
   dependencies = [], variables = [], predecessorLinks = [], onApply, onCancel, injectScheduleMask = false,
-  reloadRowIds = false, delayedMainTab = false, disableFiltersWithoutStart = false} = {}) {
+  reloadRowIds = false, delayedMainTab = false, disableFiltersWithoutStart = false,
+  schedulerMask, dateBlur = false, nullDependencyIndex = false, autoEditDependency = false, renumberDependencies = false,
+  ajaxStores = false, incompleteStore, localRefresh} = {}) {
   const fixture = createStudioFixture({packagePath});
   const {addElement, document, components, makeStore, main, tab} = fixture;
   let number = 0;
@@ -102,6 +104,9 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
   let editorLoads = 0;
   let pendingBlur;
   let delay;
+  let waited = 0;
+  const refreshListeners = new Map();
+  if (localRefresh) fixture.globals.Date = class extends Date { static now() { return Date.now() + waited; } };
   const cmp = el => components.get(el.id);
   const el = (parent, tid, ext = {}, {className = '', text = '', tag = 'div', attrs} = {}) => {
     const child = addElement(parent, tag, {tid, ext, text, className, attrs});
@@ -132,6 +137,7 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
     const visible = () => records.filter(record => !filter || record.data.Name.toLowerCase().includes(filter));
     const nativeStore = {
       getRange: visible, getCount: () => visible().length, getTotalCount: () => visible().length,
+      indexOf: record => visible().indexOf(record),
       getData: () => ({items: visible(), getSource: () => ({items: records})}),
       isLoading: () => false, isLoaded: () => true, complete: true, loadCount: 1,
     };
@@ -166,6 +172,12 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
   const other = row(otherGuid, 'Another task', false, 'analyst', []);
   const records = [primary, second, other];
   const panel = el(document.body, prefix, {$className: 'bg.app.scheduler.view.SchedulerForm'});
+  if (schedulerMask !== undefined) {
+    panel.classList.add('bg-mask-message');
+    el(panel, null, {}, {className: 'bg-mask-text', text: schedulerMask});
+    for (const suffix of ['pnlDetails', 'ActiveSessions', 'LogEntries'])
+      el(panel, prefix + ';' + suffix, {}, {className: 'bg-mask-message'});
+  }
   const schedulerTab = el(document.body, 'MF;Workspace;t.br;tb-2', {}, {className: 'x-tab x-tab-active'});
   schedulerTab.rect = {x: 1230, y: 10, width: 30, height: 20};
   tab.classList.remove('x-tab-active');
@@ -181,10 +193,20 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
     getView: () => tree.view, getSelectionModel: () => tree.selection});
   button(panel, prefix + ';btnEdit', () => open(tree.selection.getSelection()[0]));
 
+  function localAjax(store) {
+    const count = store.getTotalCount;
+    return {...store, loadCount: 0, isLoaded: () => false,
+      getProxy: () => ({type: 'ajax', enablePaging: true}),
+      getTotalCount: () => count() + (incompleteStore === 'partial' ? 1 : 0),
+      isLoading: () => incompleteStore === 'loading'};
+  }
+
   function list(parent, tid, values, choose) {
     const data = values.map(value => ({data: value}));
     const nodes = new Map();
-    const picker = el(parent, tid, {getStore: () => makeStore(data), getNode: record => nodes.get(record)});
+    const store = makeStore(data);
+    const pickerStore = ajaxStores ? localAjax(store) : store;
+    const picker = el(parent, tid, {getStore: () => pickerStore, getNode: record => nodes.get(record)});
     for (const record of data) nodes.set(record, button(picker, null, () => choose(record.data)));
     return cmp(picker);
   }
@@ -192,6 +214,7 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
   function open(record) {
     editorLoads++;
     const draft = structuredClone(record.settings);
+    if (nullDependencyIndex) draft.dependencies.forEach((row, index) => { row.Index = index; });
     if (reloadRowIds) {
       for (const row of [...draft.dependencies, ...draft.variables]) row.$id += '-' + editorLoads;
     }
@@ -228,11 +251,27 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
       schedulePanel.style.display = value >= 6 ? 'none' : '';
       draft.cbbPeriodType = value;
     };
+    let startCommitted = draft.edtStartTime !== null;
     for (const key of Object.keys(initial)) {
       controls[key] = field(form, j + ';' + key, draft[key], {
         change: value => { draft[key] = value; },
-        disabled: () => ['chkRepeat', 'chkStartIfMissedSchedule'].includes(key) && draft.edtStartTime === null,
+        disabled: () => ['chkRepeat', 'chkStartIfMissedSchedule'].includes(key) &&
+          (dateBlur ? !startCommitted : draft.edtStartTime === null),
       });
+    }
+    if (dateBlur) {
+      const start = controls.edtStartTime;
+      const dom = start.el.dom;
+      let focused = false;
+      dom.focus = () => { focused = true; };
+      dom.blur = () => {
+        if (!focused) return;
+        focused = false;
+        if (start.value) start.value = new Date(start.value.toISOString().slice(0, 16) + ':00Z');
+        draft.edtStartTime = start.value;
+        startCommitted = start.value !== null;
+      };
+      start.inputEl = {dom};
     }
     changePeriod(draft.cbbPeriodType);
     const period = controls.cbbPeriodType;
@@ -275,7 +314,10 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
         for (const node of state.viewNodes.values()) node.remove();
         state.viewNodes.clear();
         state.records.forEach((record, index) => {
-          record.data.Index = index;
+          if (record.data.Index !== null) {
+            const offset = name === 'grdStartAfterJobs' && editorLoads === 1 && renumberDependencies ? 10 : 0;
+            record.data.Index = index + offset;
+          }
           const node = el(container, null);
           node.record = record;
           state.viewNodes.set(record, node);
@@ -307,6 +349,7 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
         const tid = j + (status ? ';grdStartAfterJobs;tbl;celleditor-1;tagfield' : ';grdStartAfterJobs;tbl;celleditor;cbx');
         const cmp = field(form, tid, status ? [...record.data.StatusesArray] : record.data.JobGuid,
           {valueField: status ? 'Value' : 'Guid'});
+        if (autoEditDependency) cmp.el.dom.rect = {...cell.rect};
         const options = status ? [3, 4, 5].map(Value => ({Value})) :
           records.map(entry => ({Guid: entry.data.Guid, DisplayText: entry === tree.selection.getSelection()[0] ?
             'Текущая задача' : entry.data.Caption}));
@@ -336,14 +379,18 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
         };
       };
     }
+    let lastCaption;
     const deps = grid('grdStartAfterJobs', draft.dependencies, [
-      ['colAfterJobCaption', (record, cell) => cellEditor(record, cell, false)],
+      ['colAfterJobCaption', (record, cell) => { cellEditor(record, cell, false); lastCaption = cell; }],
       ['colAfterJobStatuses', (record, cell) => cellEditor(record, cell, true)], ['colDeleteAfterJobTrigger', remove],
     ]);
     const variableGrid = grid('grdVariables', draft.variables, [['colDeleteVariable', remove]]);
     button(form, j + ';btnAddStartAfterJobTrigger', () => {
-      deps.records.push({data: {$id: 'dep-' + number, JobGuid: null, JobGuid2: record.data.Guid, Statuses: 8, StatusesArray: [3]}});
+      const data = {$id: 'dep-' + number, JobGuid: null, JobGuid2: record.data.Guid, Statuses: 8, StatusesArray: [3]};
+      if (nullDependencyIndex) data.Index = null;
+      deps.records.push({data});
       deps.draw();
+      if (autoEditDependency) lastCaption.click();
     });
     for (const [name, grid] of [['StartAfterJobItem', deps], ['Variable', variableGrid]]) {
       for (const [dir, delta] of [['Up', -1], ['Down', 1]]) button(form, j + ';btnMove' + name + dir, () => {
@@ -385,10 +432,18 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
         {Index: 0, Name: 'Target', DisplayName: 'Target label', DataType: 4, Value: 0, Selected: false},
         {Index: 1, Name: 'Flag', DisplayName: 'Flag label', DataType: 1, Value: false, Selected: false},
       ];
+      if (localRefresh === 'empty') candidates.length = 0;
       const records = candidates.map(data => ({data}));
       const dest = store(records);
+      const destStore = ajaxStores || localRefresh ? localAjax(dest.nativeStore) : dest.nativeStore;
+      if (localRefresh && localRefresh !== 'empty') {
+        destStore.on = (event, listener) => refreshListeners.set(event, listener);
+        destStore.un = (event, listener) => {
+          if (refreshListeners.get(event) === listener) refreshListeners.delete(event);
+        };
+      }
       const body = el(modal, tid + ';DestVariablesSelector', {$className: 'bg.app.scheduler.view.DestVariablesSelector',
-        getStore: () => dest.nativeStore, getView: () => dest.view});
+        getStore: () => destStore, getView: () => dest.view});
       for (const record of records) {
         const node = el(body, null);
         node.record = record;
@@ -399,7 +454,11 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
         button(body, tid + ';btn' + name, () => {
           for (const record of records) record.data.Selected = value ?? !record.data.Selected;
         });
-      button(body, tid + ';btnRefresh', () => { dest.nativeStore.loadCount++; refreshes++; });
+      button(body, tid + ';btnRefresh', () => {
+        if (localRefresh) refreshListeners.get(localRefresh)?.();
+        if (!localRefresh) destStore.loadCount++;
+        refreshes++;
+      });
       button(modal, tid + ';btnCancel', () => modal.remove());
       button(modal, tid + ';btnApply', () => {
         for (const {Name, Value, DataType, DisplayName, Selected} of candidates)
@@ -453,14 +512,16 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
     click: async (x, y) => document.elementFromPoint(x, y).click?.(),
     move: async (x, y) => document.elementFromPoint(x, y).hover?.(),
   };
-  fixture.page.waitForTimeout = async () => {
+  fixture.page.waitForTimeout = async ms => {
     const resume = delay;
     delay = null;
+    if (!resume && localRefresh && waited < 640) { waited += ms; return; }
     if (!resume) throw Error('Unexpected Studio wait');
     resume();
   };
   return {...fixture, primary, get applied() {return applied;}, get cancelled() {return cancelled;},
-    get acceptedMessages() {return acceptedMessages;}, get refreshes() {return refreshes;}};
+    get acceptedMessages() {return acceptedMessages;}, get refreshes() {return refreshes;},
+    get waited() {return waited;}, refreshListeners};
 }
 
 test('reads the addressed task and all editor tabs, including deleted predecessor and local OpenID visibility', async () => {
@@ -477,6 +538,100 @@ test('reads the addressed task and all editor tabs, including deleted predecesso
   assert.equal(fixture.cancelled, 1);
   assert.equal(fixture.applied, 0);
 });
+
+test('Studio 7.4.2 reads through passive scheduler mask markers', async () => {
+  const fixture = schedulerFixture({schedulerMask: ''});
+  const result = await run(fixture, 'inspect_triggers', {jobs: [address]});
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.equal(fixture.cancelled, 1);
+});
+
+test('Studio 7.4.2 still refuses an active scheduler mask', async () => {
+  const fixture = schedulerFixture({schedulerMask: 'Loading…'});
+  const result = await run(fixture, 'inspect_triggers', {jobs: [address]});
+  assert.equal(result.status, 'NOT_APPLIED', result.error?.message);
+  assert.match(result.error.message, /busy|overlay/);
+});
+
+test('Studio 7.4.2 commits the start date on blur before editing repetition', async () => {
+  const fixture = schedulerFixture({dateBlur: true});
+  const result = await run(fixture, 'edit_triggers', {
+    jobs: [address], schedule: {start_time: scheduledStart, repeat: false, start_if_missed: true},
+  });
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.equal(result.output.triggers.schedule.start_time, '2030-01-03T08:00:00.000Z');
+  assert.equal(result.output.triggers.schedule.repeat, false);
+  assert.equal(result.output.triggers.schedule.start_if_missed, true);
+});
+
+test('Studio 7.4.2 addresses a temporary dependency with a null Index by position', async () => {
+  const fixture = schedulerFixture({nullDependencyIndex: true});
+  const result = await run(fixture, 'list_predecessors', {jobs: [address]});
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.equal(result.output.predecessors.items.length, 3);
+  assert.deepEqual(fixture.primary.settings.dependencies, []);
+});
+
+test('Studio 7.4.2 uses the already-open predecessor cell when listing options', async () => {
+  const fixture = schedulerFixture({autoEditDependency: true});
+  const result = await run(fixture, 'list_predecessors', {jobs: [address]});
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.equal(result.output.predecessors.items[1].Guid, nextGuid);
+  assert.equal(fixture.applied, 0);
+});
+
+test('Studio 7.4.2 adds a dependency through its auto-open editor and verifies it after renumbering', async () => {
+  const fixture = schedulerFixture({nullDependencyIndex: true, autoEditDependency: true, renumberDependencies: true,
+    dependencies: [[nextGuid, [3]]]});
+  const result = await run(fixture, 'edit_triggers', {jobs: [address], dependencies: [
+    {op: 'add', predecessor_guid: otherGuid, statuses: [4, 5]},
+  ]});
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.deepEqual(result.output.triggers.dependencies.map(row => [row.Index, row.JobGuid, row.StatusesArray]),
+    [[0, nextGuid, [3]], [1, otherGuid, [4, 5]]]);
+  assert.equal(fixture.applied, 1);
+});
+
+test('Studio 7.4.2 reads locally populated destination candidates with an Ajax proxy', async () => {
+  const fixture = schedulerFixture({ajaxStores: true});
+  const result = await run(fixture, 'list_dest_variables', {jobs: [address]});
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.deepEqual(result.output.destination_variables.items.map(row => row.Name), ['Target', 'Flag']);
+});
+
+test('Studio 7.4.2 chooses a variable type from a locally populated Ajax store', async () => {
+  const fixture = schedulerFixture({ajaxStores: true});
+  const result = await run(fixture, 'edit_triggers', {jobs: [address], variables: [
+    {op: 'add', name: 'Number', data_type: 4, value: 12},
+  ]});
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.equal(result.output.triggers.variables[0].DataType, 4);
+});
+
+for (const incompleteStore of ['partial', 'loading']) {
+  test(`Studio 7.4.2 refuses a ${incompleteStore} Ajax list in the variable editor`, async () => {
+    const fixture = schedulerFixture({ajaxStores: true, incompleteStore});
+    const result = await run(fixture, 'edit_triggers', {jobs: [address], variables: [
+      {op: 'add', name: 'Number', data_type: 4, value: 12},
+    ]});
+    assert.equal(result.status, 'NOT_APPLIED', result.error?.message);
+    assert.match(result.error.message, /variable type list is incomplete/);
+    assert.equal(fixture.applied, 0);
+  });
+}
+
+for (const localRefresh of ['refresh', 'datachanged', 'empty']) {
+  test(`Studio 7.4.2 confirms destination refresh with unchanged loadCount (${localRefresh})`, async () => {
+    const fixture = schedulerFixture({localRefresh});
+    const result = await run(fixture, 'list_dest_variables', {jobs: [address], refresh: true});
+    assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+    assert.equal(result.output.destination_variables.items.length, localRefresh === 'empty' ? 0 : 2);
+    assert.equal(fixture.refreshes, 1);
+    assert.equal(fixture.refreshListeners.size, 0);
+    if (localRefresh === 'empty') assert.ok(fixture.waited >= 600);
+    else assert.equal(fixture.waited, 0);
+  });
+}
 
 test('lists predecessor GUIDs and closes the temporary row without writing it', async () => {
   const fixture = schedulerFixture();

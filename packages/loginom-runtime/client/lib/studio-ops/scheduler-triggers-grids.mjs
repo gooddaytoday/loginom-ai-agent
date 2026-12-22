@@ -17,8 +17,11 @@ export function triggersGrids(stage, ctx) {
   const cell = (record, name) => ui.one([...row(record).querySelectorAll('[data-tid]')].filter(el =>
     el.getAttribute('data-tid').split(';').some(part => part === name || part.startsWith(name + '_'))), name);
   const address = target => {
-    const matches = records().filter(record =>
-      typeof target === 'number' ? record.data.Index === target : variables && record.data.Name === target);
+    const matches = records().filter((record, position) => {
+      if (typeof target !== 'number') return variables && record.data.Name === target;
+      const {Index} = record.data;
+      return (variables || typeof Index === 'number' ? Index : (store.indexOf?.(record) ?? position)) === target;
+    });
     const record = ui.one(matches, 'scheduler row address');
     ui.need(record, 'Scheduler row address is missing or hidden');
     return record;
@@ -42,7 +45,7 @@ export function triggersGrids(stage, ctx) {
       const validation = errorTip?.map?.(el => el.getAttribute('data-errorqtip') ?? el.getAttribute('data-qtip') ??
         el.getAttribute('title') ?? ui.text(el)).find(Boolean);
       if (variables) return {...record, invalid, validation: validation || null};
-      return {...record, invalid, validation: !invalid ? null
+      return {...record, Index: typeof record.Index === 'number' ? record.Index : index, invalid, validation: !invalid ? null
         : /Задача (не выбрана|удалена)/.exec(validation ?? '')?.[0] ??
           (record.JobGuid ? 'Задача удалена' : 'Задача не выбрана'),
       self_reference: Boolean(record.JobGuid) && record.JobGuid === record.JobGuid2};
@@ -54,7 +57,19 @@ export function triggersGrids(stage, ctx) {
   if (stage === 'add') return click(element('btnAddStartAfterJobTrigger'));
   if (stage === 'cell_edit') {
     const record = address(input.target);
-    return {point: ui.hitPoint(cell(record, combos[input.kind][2]), {double: true})};
+    const [editorTid, , column] = combos[input.kind];
+    const target = cell(record, column);
+    ui.need(target, 'The scheduler cell is missing');
+    const editor = element(editorTid);
+    if (ui.visible(editor)) {
+      const editorRect = editor.getBoundingClientRect();
+      const cellRect = target.getBoundingClientRect();
+      const overlaps = editorRect.x < cellRect.x + cellRect.width && cellRect.x < editorRect.x + editorRect.width &&
+        editorRect.y < cellRect.y + cellRect.height && cellRect.y < editorRect.y + editorRect.height;
+      if (target.contains(editor) || overlaps) return {alreadyOpen: true};
+    }
+    target.scrollIntoView?.({block: 'nearest', inline: 'nearest'});
+    return {point: ui.hitPoint(target, {double: true})};
   }
   if (stage === 'combo_open') {
     const [tid, key] = combos[input.kind];

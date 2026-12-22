@@ -1,5 +1,5 @@
 export function triggersVariables(stage, ctx) {
-  const {ui, input, state, nested, element, field, enabled, click, rows, picker, bySuffix, windowButton} = ctx;
+  const {ui, input, state, nested, element, field, enabled, click, rows, readLocalStore, picker, bySuffix, windowButton} = ctx;
   const {need, native, one, all, hitPoint} = ui;
   const windows = {select_dest: 'DestVariablesSelector', add: 'JobNewVariableEditor',
     edit: 'JobVariableModifyEditor', edit_multi: 'JobMultiVariableEditor'};
@@ -20,6 +20,8 @@ export function triggersVariables(stage, ctx) {
   }
   if (stage === 'closed') {
     if (nested) return null;
+    state.destRefresh?.dispose();
+    state.destRefresh = null;
     state.nestedTid = null;
     state.nestedEditor = null;
     return true;
@@ -47,13 +49,33 @@ export function triggersVariables(stage, ctx) {
     if (stage === 'refresh') {
       const button = bySuffix(nested, 'btnRefresh');
       if (!hitPoint(button)) return null;
-      state.destRefresh = {store, loadCount: store.loadCount};
+      const events = ['datachanged', 'refresh', 'load'];
+      let subscribed = typeof store.on === 'function' && typeof store.un === 'function';
+      const dispose = () => {
+        if (!subscribed) return;
+        subscribed = false;
+        for (const event of events) store.un(event, complete);
+      };
+      const refresh = {store, loadCount: store.loadCount, startedAt: Date.now(), done: false, dispose};
+      const complete = () => {
+        refresh.done = true;
+        dispose();
+      };
+      state.destRefresh = refresh;
+      if (subscribed) for (const event of events) store.on(event, complete);
       button.click();
       return true;
     }
     if (stage === 'refreshed') {
       const before = state.destRefresh;
-      return store !== before.store || store.loadCount > before.loadCount ? true : null;
+      need(before, 'Destination refresh was not started');
+      if (all('.x-mask, .x-mask-msg', nested).some(mask => mask.matches('.x-mask-msg') || ui.text(mask))) return null;
+      // Warming an already empty selector may emit no store event.
+      if (!before.done && store === before.store && !(store.loadCount > before.loadCount) &&
+          Date.now() - before.startedAt < 600) return null;
+      before.dispose();
+      state.destRefresh = null;
+      return true;
     }
     const items = rows(store, ['Index', 'Name', 'DisplayName', 'DataType', 'Value', 'Selected']);
     if (!items) return null;
@@ -107,8 +129,9 @@ export function triggersVariables(stage, ctx) {
   if (stage === 'name_pick') {
     const list = name.getPicker?.();
     if (!ui.visible(list?.el?.dom)) return null;
-    const complete = ui.readCompleteStoreRows(list.getStore?.(), {maxItems: 200});
-    if (list.getStore?.().isLoading?.()) return null;
+    const store = list.getStore?.();
+    const complete = readLocalStore(store, {maxItems: 200});
+    if (store?.isLoading?.()) return null;
     need(complete.complete, 'The variable name list is incomplete');
     if (!complete.items.some(item => item.data.Value?.Name === input) && !state.requestedNames) {
       const fetch = one(complete.items.filter(item => item.data.Value === '\0'), 'load variable names item');
@@ -130,7 +153,7 @@ export function triggersVariables(stage, ctx) {
   if (stage === 'type_pick') {
     const list = native(bySuffix(document, 'pgcValue;txt;boundlist'));
     if (!list || !ui.visible(list.el.dom)) return null;
-    const complete = ui.readCompleteStoreRows(list.getStore?.(), {maxItems: 10});
+    const complete = readLocalStore(list.getStore?.(), {maxItems: 10});
     need(complete.complete, 'The variable type list is incomplete');
     const record = one(complete.items.filter(item => item.data.Value === input), 'variable type');
     need(record, 'Requested variable type is absent');

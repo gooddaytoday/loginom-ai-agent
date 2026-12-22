@@ -1,12 +1,33 @@
 export function triggersBrowser(ui, {stage, task, input}, scheduler, schedule, grids, variables, readEditor) {
   const {need, all, one, native, visible, hitPoint} = ui;
   const prep = globalThis.__loginomDockPreparationV1;
+  const app = globalThis.bg?.app;
+  const main = app?.Application?.FInstance?.FMainForm;
+  const card = main?.Items?.Workspace?.getActiveTab?.();
+  const onCard = panel => card?.el?.dom?.contains(panel) || card?.Controller?.FView?.el?.dom?.contains(panel);
+  const passiveSchedulerMask = (mask, panel) =>
+    mask.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)') &&
+    (mask === panel || panel?.contains(mask) &&
+      /;(?:pnlDetails|ActiveSessions|LogEntries)$/.test(mask.getAttribute('data-tid') ?? '')) &&
+    !all('.bg-mask-text', mask).some(el => ui.text(el));
+  const jobOverlays = options => {
+    const overlays = ui.classifyOverlays(options);
+    if (!overlays.blockingMasks.length) return overlays;
+    const panel = one(all('[data-tid]').filter(el => el.getAttribute('data-tid').endsWith(';SchedulerForm') && onCard(el) &&
+      [native(el), native(el)?.Controller].some(cmp => cmp?.$className === 'bg.app.scheduler.view.SchedulerForm')),
+    'SchedulerForm');
+    const masks = overlays.masks.filter(mask => !passiveSchedulerMask(mask, panel));
+    const blockingMasks = overlays.blockingMasks.filter(mask => masks.includes(mask));
+    return {...overlays, masks, blockingMasks,
+      hasBlockingOverlay: Boolean(blockingMasks.length || overlays.foreignDialogs.length || overlays.menus.length)};
+  };
+  const runJobs = jobStage => scheduler({...ui, classifyOverlays: jobOverlays}, {...task, stage: jobStage});
   if (stage.startsWith('jobs:')) {
-    return scheduler(ui, {...task, stage: stage.slice(5)});
+    return runJobs(stage.slice(5));
   }
 
   if (stage.startsWith('proof:')) {
-    const selection = scheduler(ui, {...task, stage: 'selection'});
+    const selection = runJobs('selection');
     const row = selection.items[0];
     const proof = prep.schedulerTriggersProof;
     if (stage === 'proof:read') return proof?.id === task.operationId ? proof : null;
@@ -19,10 +40,7 @@ export function triggersBrowser(ui, {stage, task, input}, scheduler, schedule, g
   }
   const prepared = prep?.receipts?.get(task.sourceOperation);
   const owner = prepared?.stepSession;
-  const app = globalThis.bg?.app;
-  const main = app?.Application?.FInstance?.FMainForm;
   const conn = main?.FMapTree?.FServerConnection;
-  const card = main?.Items?.Workspace?.getActiveTab?.();
   const state = prep?.schedulerJobs;
   const windowTid = 'MF;ModalWindow_JobEditor';
   const prefix = windowTid + ';JobEditor';
@@ -38,8 +56,7 @@ export function triggersBrowser(ui, {stage, task, input}, scheduler, schedule, g
     owner?.account === task.account && owner.connection === conn && conn?.UserName === task.account &&
     conn.Connected === true && !main.FReconnecting && conn.Session && owner.nativeSession === conn.Session &&
     owner.remote === conn.FRemoteSession && owner.local === conn.FSession &&
-    state?.operationId === task.operationId && visible(card?.tab?.el?.dom) &&
-    (card.el?.dom?.contains(state.panel) || card.Controller?.FView?.el?.dom?.contains(state.panel)),
+    state?.operationId === task.operationId && visible(card?.tab?.el?.dom) && onCard(state.panel),
   'The addressed scheduler session changed');
 
   const exact = (tid, root = document) => one([...root.querySelectorAll('[data-tid=' + JSON.stringify(tid) + ']')], tid);
@@ -49,8 +66,10 @@ export function triggersBrowser(ui, {stage, task, input}, scheduler, schedule, g
   }), suffix);
   const modal = one(ui.exact(windowTid), 'task editor');
   const nested = state.nestedTid && one(ui.exact(state.nestedTid), 'variable editor');
+  if (stage === 'editor:cancel') state.destRefresh?.dispose();
   const overlays = ui.classifyOverlays({expectedModal: nested || modal, ownedWizard: modal});
   const busy = overlays.blockingMasks.filter(mask => {
+    if (passiveSchedulerMask(mask, state.panel)) return false;
     const parent = mask.parentElement;
     const cmp = native(parent);
     return !(modal?.contains(mask) && mask.matches('.x-mask:not(.x-mask-msg)') && !ui.text(mask) &&
@@ -121,16 +140,41 @@ export function triggersBrowser(ui, {stage, task, input}, scheduler, schedule, g
     el.click();
     return true;
   };
-  const set = (cmp, desired) => {
+  const set = (cmp, desired, {focus = false} = {}) => {
     need(enabled(cmp) && cmp.readOnly !== true && typeof cmp.setValue === 'function', 'Scheduler field is disabled');
+    const input = cmp.inputEl?.dom;
+    if (focus) {
+      cmp.focus?.();
+      input?.focus?.();
+    }
     cmp.setValue(desired);
-    cmp.inputEl?.dom?.blur();
+    input?.blur?.();
     need(cmp.isValid?.() !== false && !cmp.getErrors?.().length &&
       JSON.stringify(stamp(cmp.getValue())) === JSON.stringify(stamp(desired)), 'Scheduler field rejected its value');
     return true;
   };
+  const readLocalStore = (store, {maxItems}) => {
+    const result = ui.readCompleteStoreRows(store, {maxItems});
+    if (result.complete || !store || store.isLoading?.() === true || store.isBufferedStore === true ||
+        store.getRemoteFilter?.() === true) return result;
+    const proxy = store.getProxy?.();
+    if (result.reason !== 'store_not_loaded' &&
+        !(result.reason === 'store_loading_or_remote' && proxy?.type === 'ajax')) return result;
+    const collection = store.getData?.();
+    const items = collection?.items ?? store.getRange?.();
+    const count = store.getCount?.();
+    if (!Array.isArray(items) || items.length !== count || !Number.isInteger(count) || count < 0 ||
+        count > maxItems || (typeof store.getTotalCount === 'function' && store.getTotalCount() !== count)) return result;
+    // Keep the shared source-collection checks for lists populated locally by Studio.
+    return ui.readCompleteStoreRows({
+      getData: () => ({items, getSource: () => collection?.getSource?.()}),
+      getCount: () => count,
+      isLoaded: () => true,
+      isFiltered: () => store.isFiltered?.(),
+    }, {maxItems});
+  };
   const rows = (store, keys) => {
-    const {complete, items} = ui.readCompleteStoreRows(store, {maxItems: 100});
+    const {complete, items} = readLocalStore(store, {maxItems: 100});
     if (store?.isLoading?.()) return null;
     need(complete, 'The scheduler store cannot be read in full');
     return items.map(({data}) => Object.fromEntries(keys.map(key => [key, stamp(data[key])])));
@@ -141,8 +185,9 @@ export function triggersBrowser(ui, {stage, task, input}, scheduler, schedule, g
     const el = list?.el?.dom;
     if (!visible(el)) return null;
     need(el.getAttribute('data-tid')?.endsWith(listSuffix), 'Unexpected scheduler list');
-    const items = ui.readCompleteStoreRows(list.getStore?.(), {maxItems: 200});
-    if (!items.complete && list.getStore?.().isLoading?.()) return null;
+    const store = list.getStore?.();
+    const items = readLocalStore(store, {maxItems: 200});
+    if (!items.complete && store?.isLoading?.()) return null;
     need(items.complete, 'The picker list is incomplete');
     const matches = data => key === 'Guid' ? String(data[key]).replace(/[{}]/g, '').toLowerCase() === wanted
       : key === 'Name' ? data.Value?.Name === wanted : data[key] === wanted;
@@ -177,7 +222,7 @@ export function triggersBrowser(ui, {stage, task, input}, scheduler, schedule, g
   if (stage === 'editor:cancel') return click(cancel);
 
   const ctx = {ui, task, state, input, modal, nested, body, prefix, exact, bySuffix, element, field, enabled, value,
-    stamp, point, click, set, rows, picker, tab, windowButton};
+    stamp, point, click, set, rows, readLocalStore, picker, tab, windowButton};
   if (stage === 'editor:tab') return tab(input);
   if (stage === 'editor:main' || stage === 'editor:execution')
     return readEditor(ui, {stage: 'read:' + stage.slice(7), modal, task}).value;
@@ -201,7 +246,8 @@ export function triggersBrowser(ui, {stage, task, input}, scheduler, schedule, g
     const exactFields = (fields, expected) => Object.entries(fields).every(([key, val]) =>
       JSON.stringify(val) === JSON.stringify(expected[key]));
     const retainedDependencies = rows(field('grdStartAfterJobs').getStore(),
-      ['$id', 'Index', 'JobGuid', 'JobGuid2', 'Statuses', 'StatusesArray']);
+      ['$id', 'Index', 'JobGuid', 'JobGuid2', 'Statuses', 'StatusesArray'])
+      ?.map((row, index) => ({...row, Index: typeof row.Index === 'number' ? row.Index : index}));
     const retainedVariables = rows(field('grdVariables').getStore(),
       ['Name', '$id', 'Index', 'DestDisplayName', 'Value', 'DestDataType', 'DataType']);
     const sameRows = (actual, expected) => actual?.length === expected.length &&

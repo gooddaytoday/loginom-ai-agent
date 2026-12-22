@@ -62,7 +62,7 @@ export async function editTriggerSchedule(steps, patch, original) {
 }
 
 export async function editTriggerGrid(steps, grid, operations) {
-  const {step, page, refuse, same, normalizeGuid} = steps;
+  const {step, page, refuse, same, normalizeGuid, addedDependency, openDependencyCell} = steps;
   const dependencies = grid === 'dependencies';
   const read = async () => (await step('grid:read', {grid})).entries;
   const select = targets => step('grid:select', {grid, targets});
@@ -70,11 +70,6 @@ export async function editTriggerGrid(steps, grid, operations) {
     const point = await step('grid:remove_hover', {grid, target});
     await page.mouse.move(point.x, point.y);
     await step('grid:remove_click', {grid, target});
-  };
-  const cell = async (target, kind) => {
-    const {point} = await step('grid:cell_edit', {grid, target, kind});
-    if (!point) refuse('SCHEDULER_STATE_UNVERIFIED', 'The addressed scheduler cell is obstructed.');
-    await page.mouse.click(point.x, point.y, {clickCount: 2});
   };
   const entries = current => current.map(item => dependencies
     ? [item.JobGuid, item.JobGuid2, item.Statuses, item.StatusesArray] :
@@ -91,18 +86,18 @@ export async function editTriggerGrid(steps, grid, operations) {
       await step('grid:add', {grid});
       const after = await read();
       check(after.length, before.length + 1);
-      const added = after.find(item => !before.some(other => other.Index === item.Index));
+      const added = addedDependency(before, after);
       if (!added) refuse('SCHEDULER_APPLY_REFUSED', 'The new dependency row could not be identified.');
       index = added.Index;
     }
     if (predecessor_guid !== undefined) {
-      await cell(index, 'predecessor');
+      await openDependencyCell(index, 'predecessor');
       await step('grid:combo_open', {grid, kind: 'predecessor'});
       await step('grid:combo_pick', {grid, kind: 'predecessor', value: normalizeGuid(predecessor_guid)});
       await finishCell('predecessor');
     }
     if (statuses !== undefined) {
-      await cell(index, 'statuses');
+      await openDependencyCell(index, 'statuses');
       await step('grid:combo_open', {grid, kind: 'statuses', desired: statuses});
       for (const value of statuses) await step('grid:combo_pick', {grid, kind: 'statuses', value});
       await finishCell('statuses');
