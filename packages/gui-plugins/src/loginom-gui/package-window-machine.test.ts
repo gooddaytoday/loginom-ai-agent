@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { copyAttempt, initial, initialCopy, lastSave, savedState, transitionCopy, updatePackage } from "./package-window-machine"
+import { copyAttempt, initial, initialCopy, lastSave, savedState, transitionCopy, updatePackage, windowInSight } from "./package-window-machine"
 import type { PackageSnapshot } from "@loginom-ai-agent/loginom-agent/package-state-contract"
 
 const dirty: typeof PackageSnapshot.Type = {
@@ -52,4 +52,14 @@ test("leaving the conversation disposes its pending copy attempt", () => {
   expect(copyAttempt(disposed)).toBeUndefined()
   expect(transitionCopy(disposed, { type: "settled", attempt })).toBe(disposed)
   expect(transitionCopy(disposed, { type: "start", attempt: {} })).toBe(disposed)
+})
+
+test.each([
+  { windows: undefined, shown: true },
+  { windows: [{ sessionID: "own", state: "open" as const }], shown: true },
+  { windows: [{ sessionID: "own", state: "busy" as const }], shown: true },
+  { windows: [{ sessionID: "own", state: "minimized" as const }], shown: false },
+  { windows: [{ sessionID: "other", state: "open" as const }], shown: false },
+])("the person can touch the scenario only with their window in sight: $windows", ({ windows, shown }) => {
+  expect(windowInSight(windows, "own")).toBe(shown)
 })

@@ -20,8 +20,8 @@ import { PackageSchema } from "./package-schema/contract"
 import { locateSavedNode } from "./package-schema/machine"
 import type setupPackageSchema from "./package-schema/renderer"
 import { watchVariables } from "./package-selection"
-import { PackageVariables, PackageVariablesUnread } from "./package-variables"
-import { copyAttempt, initial, initialCopy, lastSave, savedState, transitionCopy, updatePackage } from "./package-window-machine"
+import { PackageVariables } from "./package-variables"
+import { copyAttempt, initial, initialCopy, lastSave, savedState, transitionCopy, updatePackage, windowInSight } from "./package-window-machine"
 import { WindowList, Windows, type ListedWindow } from "./package-window-rpc"
 import { showWindowFeedback } from "./window-renderer"
 import { windowTarget } from "./window-request"
@@ -422,12 +422,6 @@ export function registerPackageWindows(
         if (value) return lastSave(value)
       }
 
-      const stale = () => {
-        const value = status()
-
-        if (value?.type === "stale") return value
-      }
-
       const confirmedCopy = () => {
         const value = status()
 
@@ -473,105 +467,101 @@ export function registerPackageWindows(
       }
 
       return (
-        <Show when={status() && (snapshot()?.open !== false || window() || saved() || confirmedCopy() || current()?.busy())}>
-          <div
-            role="status"
-            aria-label={ctx.t("package.working")}
-            class="mx-3 flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 border-b border-v2-border-border-base px-2 py-1.5 text-xs text-v2-text-text-base md:mx-6"
-          >
-            <Show when={name()}>{(label) => <strong class="min-w-0 break-words">{label()}</strong>}</Show>
+        <Show
+          when={
+            status() &&
+            (name() || (snapshot()?.open === false && (window() || saved() || confirmedCopy() || current()?.busy())))
+          }
+        >
+          {/* One quiet line: the package and what matters about it. Everything else opens from it. */}
+          <div class="mx-3 flex min-w-0 items-start gap-2 border-b border-v2-border-border-base text-xs text-v2-text-text-base md:mx-6">
+          <details class="min-w-0 flex-1">
+            <summary class="cursor-pointer px-2 py-1.5">
+              <span role="status" aria-label={ctx.t("package.working")}>
+                <strong class="break-words">{name() ?? ctx.t("package.none")}</strong>
+                <Show when={snapshot()?.open && savedState(snapshot()!) === "package.unsaved"}>
+                  <span class="ms-2 text-v2-text-text-muted">{ctx.t("package.unsaved")}</span>
+                </Show>
+                <Show when={current()?.readOnly()}>
+                  <span class="ms-2 text-v2-text-text-muted">{ctx.t("package.readOnly")}</span>
+                </Show>
+              </span>
+            </summary>
+            <div class="flex max-h-[50dvh] min-w-0 flex-col items-start gap-1 overflow-y-auto px-2 pb-2">
+              <Show when={path()}>
+                {(value) => <span class="max-w-full break-all text-v2-text-text-muted">{value()}</span>}
+              </Show>
+              <Show when={confirmedCopy()}>
+                {(value) => (
+                  <div class="flex flex-wrap items-baseline gap-2">
+                    <Show when={value().lastSave}>
+                      <span>{ctx.t("copy.lastSave")}</span>
+                    </Show>
+                    <Button
+                      type="button"
+                      size="small"
+                      variant="ghost"
+                      disabled={!!current()?.copyAttempt()}
+                      onClick={() => void copyPath()}
+                    >
+                      {ctx.t("copy.path")}
+                    </Button>
+                  </div>
+                )}
+              </Show>
+              <Show when={saved()}>
+                {(save) => <span>{ctx.t("package.savedAt", { time: time(save().confirmedAt) })}</span>}
+              </Show>
+              <Show when={snapshot()?.open === true && variableTarget()} keyed>
+                {(target) => (
+                  <div class="w-full min-w-0">
+                    <PackageVariables
+                      state={variables.state(target)}
+                      toggle={(open) => variables.toggle(target, open)}
+                      retry={() => variables.retry(target)}
+                      nodeAction={(usage) => {
+                        const diagram = schema.latest
+                        const snapshot = diagram?.snapshot
+
+                        if (schema.loading || schema.error || diagram?.target() !== target || snapshot?.source !== "saved") return
+                        const match = locateSavedNode(snapshot, usage.nodeId)
+                        const workflow = match?.path.at(-1)
+                        const nodeID = match && workflow?.nodes[match.selected]?.guid
+
+                        if (!nodeID || !workflow) return
+
+                        const owner = {
+                          document_id: JSON.stringify(["saved", target.input.generation, target.input.path]),
+                          workflow_id: JSON.stringify(workflow.key),
+                        }
+
+                        return () => {
+                          if (variableTarget() === target)
+                            pane.openNode(input.session, { ...owner, node_id: nodeID }, {
+                              client: target.client,
+                              snapshot: { ...snapshot, target: owner },
+                            })
+                        }
+                      }}
+                    />
+                  </div>
+                )}
+              </Show>
+            </div>
+          </details>
             <Show when={name()}>
               <Button
                 type="button"
                 size="small"
                 variant={pane.besideOpen(input.session) ? "neutral" : "ghost"}
+                class="my-0.5 shrink-0"
                 aria-pressed={pane.besideOpen(input.session)}
                 onClick={() => pane.toggleBeside(input.session)}
               >
                 {ctx.t("schema.short")}
               </Button>
             </Show>
-            <Show when={path()}>
-              {(value) => <span class="min-w-0 max-w-full break-all text-v2-text-text-muted">{value()}</span>}
-            </Show>
-            <Show when={confirmedCopy()}>
-              {(value) => (
-                <>
-                  <Show when={value().lastSave}><span>{ctx.t("copy.lastSave")}</span></Show>
-                  <Button type="button" size="small" variant="ghost" disabled={!!current()?.copyAttempt()} onClick={() => void copyPath()}>
-                    {ctx.t("copy.path")}
-                  </Button>
-                </>
-              )}
-            </Show>
-            <Show when={window()}>{(item) => <span>{ctx.t(`windows.${item().state}`)}</span>}</Show>
-            <Show when={snapshot()?.open === false || (window()?.package === null && !snapshot()?.open)}>
-              <span>{ctx.t("package.none")}</span>
-            </Show>
-            <Show when={snapshot()?.open && snapshot()}>{(value) => <span>{ctx.t(savedState(value()))}</span>}</Show>
-            <Show when={current()?.readOnly()}>
-              <span>{ctx.t("package.readOnly")}</span>
-            </Show>
-            <Show when={snapshot()?.modifiedDetectedAt ?? undefined}>
-              {(at) => <span>{ctx.t("package.modifiedAt", { time: time(at()) })}</span>}
-            </Show>
-            <Show when={saved()}>
-              {(save) => <span>{ctx.t("package.savedAt", { time: time(save().confirmedAt) })}</span>}
-            </Show>
-            <Show when={status()?.type === "loading"}>
-              <span>{ctx.t("package.loading")}</span>
-            </Show>
-            <Show when={status()?.type === "unavailable"}>
-              <span>{ctx.t("package.unavailable")}</span>
-            </Show>
-            <Show when={stale()}>
-              {(value) => (
-                <span>
-                  {ctx.t("package.stale")} · {time(value().observedAt)}
-                </span>
-              )}
-            </Show>
-            <Show when={current()?.busy()}>
-              <strong>{ctx.t("package.busy")}</strong>
-            </Show>
           </div>
-          <Show when={snapshot()?.open === true}>
-            <div class="mx-3 max-h-[50dvh] min-w-0 overflow-y-auto px-2 pb-2 md:mx-6">
-              <Show when={variableTarget()} fallback={<PackageVariablesUnread />} keyed>
-                {(target) => (
-                  <PackageVariables
-                    state={variables.state(target)}
-                    toggle={(open) => variables.toggle(target, open)}
-                    retry={() => variables.retry(target)}
-                    nodeAction={(usage) => {
-                      const diagram = schema.latest
-                      const snapshot = diagram?.snapshot
-
-                      if (schema.loading || schema.error || diagram?.target() !== target || snapshot?.source !== "saved") return
-                      const match = locateSavedNode(snapshot, usage.nodeId)
-                      const workflow = match?.path.at(-1)
-                      const nodeID = match && workflow?.nodes[match.selected]?.guid
-
-                      if (!nodeID || !workflow) return
-
-                      const owner = {
-                        document_id: JSON.stringify(["saved", target.input.generation, target.input.path]),
-                        workflow_id: JSON.stringify(workflow.key),
-                      }
-
-                      return () => {
-                        if (variableTarget() === target)
-                          pane.openNode(input.session, { ...owner, node_id: nodeID }, {
-                            client: target.client,
-                            snapshot: { ...snapshot, target: owner },
-                          })
-                      }
-                    }}
-                  />
-                )}
-              </Show>
-            </div>
-          </Show>
         </Show>
       )
     },
@@ -691,7 +681,7 @@ export function registerPackageWindows(
                         if (!window.package) return
                         const own = ownSnapshot()
 
-                        if (own) return own.type === "stale" ? "package.stale" : savedState(own.snapshot)
+                        if (own) return savedState(own.snapshot)
 
                         return peerStatus() ?? "package.unknown"
                       }
@@ -708,8 +698,10 @@ export function registerPackageWindows(
                                   ? window.package.name ||
                                     (window.package.path ? getFilename(window.package.path) : ctx.t("package.untitled"))
                                   : ctx.t("package.none")}
-                                {" · "}
-                                {ctx.t(`windows.${window.state}`)}
+                                <Show when={window.state !== "busy"}>
+                                  {" · "}
+                                  {ctx.t(`windows.${window.state}`)}
+                                </Show>
                                 <Show when={status()}>
                                   {(value) => (
                                     <>
@@ -761,9 +753,14 @@ export function registerPackageWindows(
   ctx.add(Slot, { at: "session.header", render: renderWindows })
   ctx.add(BuiltinSlot, { at: "session.header.mobile", render: renderWindows })
 
-  return () => {
-    const state = observation()?.state()
+  return {
+    open() {
+      const state = observation()?.state()
 
-    return !!state && "snapshot" in state && state.snapshot.open === true
+      return !!state && "snapshot" in state && state.snapshot.open === true
+    },
+    inSight(sessionID: string) {
+      return windowInSight(observation()?.windows(), sessionID)
+    },
   }
 }

@@ -34,6 +34,17 @@ export function savedState(snapshot: Snapshot) {
   return "package.unknown"
 }
 
+/**
+ * Whether the person could be editing the conversation's scenario by hand. An unread window list counts as yes, so a
+ * warning stays when nothing is known.
+ */
+export function windowInSight(
+  windows: readonly { sessionID: string; state: "open" | "minimized" | "busy" }[] | undefined,
+  sessionID: string,
+) {
+  return !windows || windows.some((window) => window.sessionID === sessionID && window.state !== "minimized")
+}
+
 export function lastSave(snapshot: Snapshot) {
   if (snapshot.lastSave && (!snapshot.open || snapshot.lastSave.path === snapshot.path)) return snapshot.lastSave
 }

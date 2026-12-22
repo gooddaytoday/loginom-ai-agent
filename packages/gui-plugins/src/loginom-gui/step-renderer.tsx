@@ -57,6 +57,7 @@ export function registerSteps(
   protection: ReturnType<typeof createStepProtection>,
   confirmed: StepConfirmation,
   packageSchema: ReturnType<typeof setupPackageSchema>,
+  windowInSight: (sessionID: string) => boolean,
 ) {
   const timeline = builtinContext(ctx).timeline
   const isProtectedMetadata = (metadata: ToolRendererProps["metadata"]) => protection.row()?.metadata === metadata
@@ -127,7 +128,8 @@ export function registerSteps(
         confirmed={confirmed}
         packageSchema={packageSchema}
         selection={selection}
-        showProtection={isProtected(props.call)}
+        // A warning not to touch the scenario means something only while the person can see it.
+        showProtection={isProtected(props.call) && windowInSight(ctx.sessions.current()?.id ?? "")}
       />
     ),
   })

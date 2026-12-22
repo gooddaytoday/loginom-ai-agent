@@ -139,10 +139,10 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const operationActive = () => protection.active() !== undefined
   // The package schema needs the connection, and the package windows need the schema. Connection
   // polling reads the windows through this holder, so a refresh during setup cannot hit a TDZ binding.
-  const packageWindows = { open: () => false }
+  const packageWindows = { open: () => false, inSight: (_sessionID: string) => true }
   const connection = createConnection(ctx, () => packageWindows.open() || operationActive())
   const packageSchema = setupPackageSchema(ctx, replacements, connection.packageViewConnection, connection.watchDiagramConnection)
-  registerSteps(ctx, protection, failure.confirmed, packageSchema)
+  registerSteps(ctx, protection, failure.confirmed, packageSchema, (sessionID) => packageWindows.inSight(sessionID))
   registerFilesAndSteps(ctx)
   setupPackageChanges(ctx, packageSchema, replacements, connection.packageViewConnection, connection.packageViewConnectionPending)
   setupPackageReview(ctx, packageSchema, connection.packageViewConnection)
@@ -150,7 +150,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   registerNodeContext(ctx)
   setupTurnPresentation(ctx, failure.confirmed)
   windowSetup(ctx)
-  packageWindows.open = registerPackageWindows(ctx, operationActive, packageSchema)
+  Object.assign(packageWindows, registerPackageWindows(ctx, operationActive, packageSchema))
 
   const [draftPrompt, setDraftPrompt] = createSignal<{
     server: string
