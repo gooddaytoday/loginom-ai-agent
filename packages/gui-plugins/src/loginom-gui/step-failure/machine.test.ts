@@ -362,3 +362,27 @@ test("D41 a node write blocked by another conversation keeps its card past a ref
   expect(currentRecovery(history, () => ({ kind: "idle", check: blocked }))).toMatchObject({ failure: { id: "blocked-apply" } })
   expect(clearable(failure, { kind: "idle", check: blocked })).toEqual({ ...blocker, foreign: true })
 })
+
+const idle = (outcome: "succeeded" | "interrupted" | "failed"): SessionMessageInfo => ({
+  id: "idle-" + outcome,
+  type: "idle",
+  time: { created: 9 },
+  outcome,
+})
+
+// The agent went another way and finished: its answer says what was left undone.
+test("a turn that succeeded closes a step that changed nothing", () => {
+  expect(recovery([apply("failed", 1, unapplied), idle("succeeded")])).toBeUndefined()
+  expect(recovery([apply("failed", 1, unapplied), idle("interrupted")])).toMatchObject({
+    failure: { operationId: "failed" },
+  })
+  expect(recovery([apply("failed", 1, unapplied), idle("failed")])).toMatchObject({ failure: { operationId: "failed" } })
+})
+
+test("a turn that succeeded keeps the card of a step with an unknown effect", () => {
+  const unknown = { status: "FAILED", step: { outcome: "check_required", retryAvailable: false, persistence: "unknown", save: null } }
+
+  expect(recovery([apply("unknown", 1, unknown), idle("succeeded")])).toMatchObject({
+    failure: { operationId: "unknown" },
+  })
+})

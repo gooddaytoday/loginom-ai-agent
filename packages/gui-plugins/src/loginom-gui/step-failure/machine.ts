@@ -46,7 +46,7 @@ type RecoveryUser = Pick<Extract<SessionMessageInfo, { type: "user" }>, "type" |
 export type RecoveryMessage =
   | RecoveryUser
   | Pick<Extract<SessionMessageInfo, { type: "assistant" }>, "type" | "id" | "content" | "time" | "finish">
-  | Pick<Extract<SessionMessageInfo, { type: "idle" }>, "type" | "id" | "interruption">
+  | Pick<Extract<SessionMessageInfo, { type: "idle" }>, "type" | "id" | "interruption" | "outcome">
 
 export type RetryOrigin = { callID: string; messageID?: string; before: number }
 
@@ -170,6 +170,13 @@ function recoverTurn(
       for (const [key, failure] of writes) if (failure.step?.outcome === "not_applied" && !failure.contents) writes.delete(key)
   }
 
+  // A run that ended well got past what changed nothing and past what it could not read: its answer says what was
+  // left undone. A write with an unknown effect stays until it is checked.
+  const passed = turn.some((message) => message.type === "idle" && message.outcome === "succeeded")
+
+  if (passed)
+    for (const [key, failure] of writes) if (failure.step?.outcome === "not_applied" && !failure.contents) writes.delete(key)
+
   const readFailure: Failure | undefined = read && {
     id: read.call.id,
     messageID: read.messageID,
@@ -180,7 +187,8 @@ function recoverTurn(
   if (read && readFailure) sources.set(readFailure.id, { ...read, failure: readFailure })
 
   const failure = write ?? readFailure
-  const current = failure ? { failure } : undefined
+  const behind = passed && (!write || (write.step?.outcome === "not_applied" && !write.contents))
+  const current = failure && !behind ? { failure } : undefined
 
   if (!user || !source) return { current }
 
@@ -203,7 +211,7 @@ function recoverTurn(
     return { confirmed: result.id, current }
   }
 
-  if (failure?.kind === "write" || (read && !sameStep(origin, read))) return { current }
+  if (passed || failure?.kind === "write" || (read && !sameStep(origin, read))) return { current }
 
   const restored = matched && failedRead(matched) && isRead(origin.call) && !isPoll(origin.call.name)
 
