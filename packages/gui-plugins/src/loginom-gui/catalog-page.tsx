@@ -170,7 +170,9 @@ export default function CatalogPage() {
 
   const stageD = stageDEntriesEnabled()
 
-  const entries = stageD ? catalogItems : catalogItems.filter((item) => item.installed || item.kind === "connection")
+  // Upcoming entries are not listed: a card appears when it can be started.
+  const entries = catalogItems.filter(isReady).filter((item) => stageD || item.installed)
+  const listedKinds = kinds.filter((kind) => entries.some((item) => item.kind === kind))
 
   const source = createMemo(() => {
     if (tab() === "mine") return []
@@ -266,8 +268,6 @@ export default function CatalogPage() {
   }
 
   const open = (item: (typeof entries)[number]) => {
-    if (!isReady(item)) return
-
     ctx.dialogs.open((dialog) => (
       <CatalogDetail
         tier={item.tier}
@@ -354,7 +354,7 @@ export default function CatalogPage() {
             <button type="button" class={chip} aria-pressed={!kind()} onClick={() => setKind(undefined)}>
               {t("catalog.all")}
             </button>
-            <For each={kinds}>
+            <For each={listedKinds}>
               {(value) => (
                 <button type="button" class={chip} aria-pressed={kind() === value} onClick={() => setKind(value)}>
                   {t(`catalog.types.${value}`)}
@@ -406,12 +406,10 @@ export default function CatalogPage() {
                   <TierBadge value={item.tier} label={t(`catalog.tier.${item.tier}`)} />
                   <p class="text-xs leading-4 text-v2-text-text-muted">{t("catalog.noEvidence")}</p>
                   <div class="flex flex-wrap items-center justify-between gap-2">
-                    <ui.Button disabled={!isReady(item)} onClick={() => open(item)}>
+                    <ui.Button onClick={() => open(item)}>
                       {t(`catalog.use.${item.kind}`)}
                     </ui.Button>
-                    <Show when={isReady(item)} fallback={<span class="text-sm font-medium">{t("catalog.soon")}</span>}>
-                      <span class="text-xs text-v2-text-text-muted">{t("catalog.available")}</span>
-                    </Show>
+                    <span class="text-xs text-v2-text-text-muted">{t("catalog.available")}</span>
                   </div>
                 </article>
               )}

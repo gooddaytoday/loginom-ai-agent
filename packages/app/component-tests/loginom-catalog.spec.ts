@@ -37,7 +37,7 @@ story("a community skill requires fresh consent each time its dialog opens", asy
   await expect(page.getByText("Conversation started")).toBeVisible()
 })
 
-story("the catalog presents unavailable actions without opening their details", async ({ mount, page }) => {
+story("the catalog lists only what can be started", async ({ mount, page }) => {
   await mount("ui-line-comment--editor")
   await page.evaluate(async (fixtures) => {
     const { mountPlugins } = await import(fixtures.host)
@@ -49,17 +49,16 @@ story("the catalog presents unavailable actions without opening their details", 
     await page.setViewportSize({ width, height: 900 })
     const cards = page.getByRole("article")
 
-    for (const name of ["Regression Studio", "Scenario Tournament", "Migration Bridge"]) {
-      const card = cards.filter({ has: page.getByRole("heading", { name, exact: true }) })
-      await expect(card.getByText("Coming soon", { exact: true })).toBeVisible()
-      const start = card.getByRole("button", { name: "Run", exact: true })
-      await expect(start).toBeDisabled()
-      await start.evaluate((button: HTMLButtonElement) => button.click())
-    }
+    // Only what can be started is listed: no upcoming cards, no "Coming soon", no type chip with nothing behind it.
+    await expect(cards).toHaveCount(5)
+    await expect(page.getByText("Coming soon")).toHaveCount(0)
+    for (const name of ["Regression Studio", "Scenario Tournament", "Migration Bridge"])
+      await expect(page.getByRole("heading", { name, exact: true })).toHaveCount(0)
+    const types = page.getByRole("group", { name: "Type" })
+    await expect(types.getByRole("button", { name: "Connection" })).toHaveCount(0)
+    await expect(types.getByRole("button", { name: "Scenario" })).toHaveCount(0)
 
-    await expect(page.getByRole("dialog")).toHaveCount(0)
     const improve = cards.filter({ has: page.getByRole("heading", { name: "Improve", exact: true }) })
-    await expect(improve.getByText("Coming soon")).toHaveCount(0)
     await improve.getByRole("button", { name: "Run", exact: true }).click()
     const improveDetail = page.getByRole("dialog", { name: "Improve", exact: true })
     await expect(improveDetail).toContainText("Create a working copy")
