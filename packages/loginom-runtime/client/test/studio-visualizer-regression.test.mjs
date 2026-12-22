@@ -214,6 +214,30 @@ if (import.meta.main) {
     assert.deepEqual(ui.clicks, clicks);
   });
 
+  test('inspects live settings after losing a configuration reply on an open report', async () => {
+    const ui = modelFixture({loseReply: true});
+    const options = {action: 'configure', return_to_scenario: false, show_zero_values: true};
+    assert.equal((await ui.run(options)).status, 'AMBIGUOUS');
+    assert.equal(ui.controller.FController, ui.views);
+    const {btnShowZeroValues} = ui.desc.BaseView.Items;
+    const {x, y} = btnShowZeroValues.el.dom.rect;
+    assert.equal(btnShowZeroValues.pressed, true);
+
+    await ui.page.mouse.click(x, y);
+    assert.equal(btnShowZeroValues.pressed, false);
+    const changedClicks = [...ui.clicks];
+    const pending = await ui.runtime.inspect({operationId: 'model-1'});
+    assert.deepEqual(ui.clicks, changedClicks);
+    assert.equal(pending.output.state, 'pending');
+
+    await ui.page.mouse.click(x, y);
+    const restoredClicks = [...ui.clicks];
+    const resolved = await ui.runtime.inspect({operationId: 'model-1'});
+    assert.equal(resolved.output.state, 'resolved');
+    assert.equal(succeeded(resolved.output.outcome).report.show_zero_values, true);
+    assert.deepEqual(ui.clicks, restoredClicks);
+  });
+
   test('verifies an open report after a snapshot timeout without reapplying settings', async () => {
     const ui = modelFixture({blockReturn: true});
     const options = {action: 'configure', return_to_scenario: false, show_zero_values: true};

@@ -367,7 +367,7 @@ async function modelSurface(rt, args, details) {
       binding, receipt: args.receipt};
     return true;
   }
-  if (step === 'recover') return proof ? {receipt: proof.receipt} : {port, view, trained, created: !!binding.created};
+  if (step === 'recover') return {port, view, trained, created: !!(proof?.binding?.created ?? binding.created)};
   const item = id => base.Items?.[id];
   const val = cmp => cmp?.getValue?.() ?? null;
   const data = (record, key) => record?.get?.(key) ?? record?.data?.[key];
