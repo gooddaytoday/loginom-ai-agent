@@ -49,6 +49,11 @@ export function clusterProfilesSurface(rt,state,controls,window) {
   const detailRows = grid=>ui.store(grid)?.getRange?.() ?? ui.store(grid)?.getData?.()?.items;
   const detailFields = grid=>ui.columns(grid).map(col=>col.dataIndex).filter(Boolean).slice(0,12);
   const fingerprint = (grid,rows)=>JSON.stringify(rows.map(row=>ui.data(row,detailFields(grid))));
+  const pendingDetail = ()=>binding.clusterDetail?.base === base ? binding.clusterDetail : null;
+  const captureDetail = grid=>{
+    const rows = detailRows(grid);
+    return rows?.length ? {rows:[...rows],values:fingerprint(grid,rows)} : null;
+  };
   const snapshotGrid = (grid,options)=>{
     if (!rt.visible(ui.dom(grid))) return null;
     const fields = detailFields(grid);
@@ -68,11 +73,12 @@ export function clusterProfilesSurface(rt,state,controls,window) {
       || detailMode !== 'dtBrowse' && (store.getTotalCount?.() ?? rows.length) !== rows.length) return null;
     const data = snapshotGrid(grid,{allowUnloaded:true});
     if (!data || !detailFields(grid).length) return null;
-    const pending = binding.clusterDetail;
-    const old = pending?.base === base ? pending.grids.get(el) : null;
+    const pending = pendingDetail();
     const values = fingerprint(grid,rows);
-    if (old && old.values === values && old.rows.length === rows.length
-      && rows.every((row,index)=>row === old.rows[index])) return null;
+    const unchanged = old=>old && old.values === values && old.rows.length === rows.length
+      && rows.every((row,index)=>row === old.rows[index]);
+    if (unchanged(pending?.grids.get(el))
+      || pending?.modeGrid?.el === el && unchanged(pending.modeGrid)) return null;
     const selected = controllers.find(c=>c.FBrowseViewDataGrid?.FCurrentSelectedCell)
       ?.FBrowseViewDataGrid.FCurrentSelectedCell[0];
     return {data, values, ownerTid, index:selected ?? proxy?.FPageIndex ?? null};
@@ -81,16 +87,15 @@ export function clusterProfilesSurface(rt,state,controls,window) {
     const el = cell(address);
     return classes(el).length || Boolean(el && rt.all('[class]',el).some(node=>classes(node).length));
   });
-  const rememberDetail = addresses=>{
-    const previous = binding.clusterDetail?.base === base ? binding.clusterDetail : null;
-    const grids = new Map(previous?.grids);
+  const rememberSelection = addresses=>{
+    const pending = pendingDetail() ?? {base,grids:new Map()};
     for (const el of detailElements()) {
-      if (grids.has(el)) continue;
-      const grid = rt.native(el), rows = detailRows(grid);
-      if (rows?.length) grids.set(el,{rows:[...rows],values:fingerprint(grid,rows)});
+      if (pending.grids.has(el)) continue;
+      const snapshot = captureDetail(rt.native(el));
+      if (snapshot) pending.grids.set(el,snapshot);
     }
-    binding.clusterDetail = {base,grids};
-    if (addresses) binding.clusterSelection = {base,addresses};
+    binding.clusterDetail = pending;
+    binding.clusterSelection = {base,addresses};
   };
 
   if (step === 'ml_cancel_dialog') {
@@ -152,11 +157,17 @@ export function clusterProfilesSurface(rt,state,controls,window) {
   if (step === 'detail_track_selection') {
     const previous = binding.clusterSelection;
     if (previous?.base !== base || JSON.stringify(previous.addresses) !== JSON.stringify(arg)
-      || !selectionVisible(arg)) rememberDetail(arg);
+      || !selectionVisible(arg)) rememberSelection(arg);
     return true;
   }
   if (step === 'detail_track_mode') {
-    if (arg && detailMode !== arg) rememberDetail();
+    if (arg && detailMode !== arg) {
+      const pending = pendingDetail() ?? {base,grids:new Map()};
+      const grid = detailGrid();
+      const snapshot = captureDetail(grid);
+      pending.modeGrid = snapshot ? {el:ui.dom(grid),...snapshot} : null;
+      binding.clusterDetail = pending;
+    }
     return true;
   }
   if (step === 'detail_record_target' || step === 'detail_record_changed') {
@@ -202,9 +213,15 @@ export function clusterProfilesSurface(rt,state,controls,window) {
   }));
   const selection = binding.clusterSelection;
   const selected = selection?.base !== base || selectionVisible(selection.addresses);
-  const detailing = selected ? detailState(detailGrid())?.data ?? null : null;
+  const grid = selected ? detailGrid() : null;
+  const detailing = detailState(grid)?.data ?? null;
   if (q.action === 'detail' && !detailing) return null;
-  if (detailing) delete binding.clusterDetail;
+  const pending = pendingDetail();
+  if (detailing && pending) {
+    delete pending.modeGrid;
+    pending.grids.delete(ui.dom(grid));
+    if (!pending.grids.size) delete binding.clusterDetail;
+  }
   const ranges = Object.fromEntries(Object.keys(index).map(target=>[target,{
     enabled:!pressed('btnFilter'+index[target]),
     limits:bounds(target).map(editor=>({value:ui.cell(editor?.getValue?.()),

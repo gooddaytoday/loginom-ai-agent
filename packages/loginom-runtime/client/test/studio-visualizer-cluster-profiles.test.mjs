@@ -134,6 +134,88 @@ for (const [mode,gridId] of [
   assert.deepEqual(repeated.output.data.detailing,receipt.output.data.detailing);
 });
 
+async function clusterDetailModesFixture() {
+  const {f,base,control,run} = await clusterFixture();
+  const panel = base.Items.pnlDetailing = control('pnlDetailing');
+  base.Items.btnDetailing = {pressed:true};
+  base.Items.btnComparison = {pressed:true};
+  const button = base.Items.btnDetailingType = control('btnDetailingType',{activeItem:{itemId:'dtBrowse'}});
+  const menu = f.addElement(f.document.body,'div',{className:'x-menu'});
+  menu.style.display = 'none';
+  button.menu = {el:{dom:menu},items:{items:[]}};
+  button.showMenu = ()=>{menu.style.display = '';};
+  const grids = new Map([
+    ['dtBrowse','EmbeddedBrowseView-1;grdData'],
+    ['dtForm','EmbeddedBrowseForm-2;grdDataDetail'],
+  ].map(([mode,id])=>{
+    const grid = control('pnlDetailing;'+id,{getColumns:()=>[{dataIndex:'Value'}]});
+    grid.store = f.makeStore([{data:{Value:'C1'}}]);
+    panel.el.dom.appendChild(grid.el.dom);
+    grid.el.dom.style.display = mode === 'dtBrowse' ? '' : 'none';
+    const item = f.addElement(menu,'div',{tid:'MF;mn;'+mode,ext:{itemId:mode}});
+    item.rect = {x:38,y:mode === 'dtBrowse' ? 150 : 180,width:100,height:25};
+    button.menu.items.items.push(f.components.get(item.id));
+    item.click = ()=>{
+      for (const [gridMode,cmp] of grids) cmp.el.dom.style.display = gridMode === mode ? '' : 'none';
+      button.activeItem.itemId = mode;
+      menu.style.display = 'none';
+    };
+    return [mode,grid];
+  }));
+  const detail = async (mode,value,options)=>{
+    const receipt = await run({action:'detail',mode},options);
+    assert.equal(receipt.status,'SUCCEEDED',JSON.stringify(receipt));
+    assert.equal(receipt.output.data.detail_mode,mode ?? button.activeItem.itemId);
+    assert.deepEqual(receipt.output.data.detailing.rows,[{Value:value}]);
+  };
+  return {f,base,control,run,grids,detail};
+}
+
+test('Cluster Profiles switches between loaded detail modes for the same cluster', async ()=>{
+  const {f,detail} = await clusterDetailModesFixture();
+  let now = Date.now(), waits = 0;
+  const clock = class extends Date { static now() { return now; } };
+  f.page.waitForTimeout = async ()=>{waits++; now += 101;};
+  for (const mode of ['dtBrowse','dtForm','dtBrowse',undefined,'dtBrowse']) {
+    await detail(mode,'C1',{Date:clock,timeout:5100});
+  }
+  assert.equal(waits,0);
+});
+
+test('Cluster Profiles waits for a stale hidden form after changing the selected cluster', async ()=>{
+  const {f,base,control,run,grids,detail} = await clusterDetailModesFixture();
+  const matrix = base.Items.grdInRows;
+  const first = {data:{Index:1,DisplayName:'One'}};
+  const second = {data:{Index:2,DisplayName:'Two'}};
+  matrix.getStore = ()=>f.makeStore([first,second]);
+  const c1 = control('matrix-cell-1').el.dom;
+  const c2 = control('matrix-cell-2').el.dom;
+  const selected = 'bg-clusterprofiles-selection-1';
+  c1.classList.add(selected);
+  matrix.getView = ()=>({getCell:row=>row === first ? c1 : c2});
+  c2.click = ()=>{
+    c1.classList.remove(selected);
+    c2.classList.add(selected);
+    grids.get('dtBrowse').store = f.makeStore([{data:{Value:'C2'}}]);
+  };
+
+  await detail('dtBrowse','C1');
+  const compare = await run({action:'compare',cells:[{row:2,column:'DisplayName'}]});
+  assert.equal(compare.status,'SUCCEEDED',JSON.stringify(compare));
+  assert.deepEqual(compare.output.data.detailing.rows,[{Value:'C2'}]);
+  await detail('dtBrowse','C2');
+
+  let waits = 0;
+  f.page.waitForTimeout = async ()=>{
+    assert.equal(++waits,1);
+    grids.get('dtForm').store = f.makeStore([{data:{Value:'C2'}}]);
+  };
+  await detail('dtForm','C2');
+  assert.equal(waits,1);
+  await detail('dtBrowse','C2');
+  assert.equal(waits,1);
+});
+
 test('Cluster Profiles confirms navigation in a suffixed record form', async ()=>{
   const {f,base,control,run} = await clusterFixture();
   const panel = base.Items.pnlDetailing = control('pnlDetailing');
