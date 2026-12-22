@@ -162,10 +162,31 @@
       }
     }
 
+    /* A narrow field wraps the delivery buttons onto another line instead of cutting them off. */
+    & [data-slot="composer-toolbar"] {
+      height: auto;
+      min-height: 52px;
+    }
+
+    & [data-slot="composer-actions"] {
+      flex: 0 1 auto;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      min-width: 0;
+      margin-inline-start: auto;
+      row-gap: 4px;
+      padding-block: 4px;
+    }
+
     & [data-action="composer-submit"] {
-      width: 34px;
+      min-width: 34px;
       height: 34px;
       border-radius: 8px;
+
+      /* Square with an icon; a labelled button such as «Поправка сейчас» keeps the width of its words. */
+      &:has(svg) {
+        width: 34px;
+      }
     }
 
     /* A narrow field names the model without its provider, then leaves the model to the settings. */

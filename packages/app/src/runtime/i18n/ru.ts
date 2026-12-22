@@ -16,6 +16,7 @@ export const dict = {
   "session.modelStop.limitLabel": "Лимит на сегодня исчерпан — обновится в {{time}}",
   "session.modelStop.limitUnknown": "Дневной лимит исчерпан",
   "session.modelStop.limitUnresolved": "Дневной лимит исчерпан. Модель не определена, проверяем подключение…",
+  "composer.loginom.working": "Можно поправить меня по ходу",
   "prompt.skillTrial": "Проба навыка «{{name}}»",
   "session.modelStop.retryLimit": "Попробовать снова",
   "session.modelStop.modelLimitUntil": "лимит до {{time}}",

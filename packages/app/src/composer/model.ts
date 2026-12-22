@@ -131,6 +131,8 @@ export function createComposerModel(
   const placeholder = () => {
     if (mode() === "shell") return language.t("prompt.placeholder.shell", { example: "git status" })
 
+    if (product() && adapter.working()) return language.t("composer.loginom.working")
+
     if (adapter.working() || (options?.queue?.count() ?? 0) > 0)
       return language.t("ui.promptInput.placeholder.followUp", { slash: "/", at: "@" })
 

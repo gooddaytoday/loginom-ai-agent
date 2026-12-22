@@ -104,6 +104,8 @@ export type ComposerEditorProps = {
   placeholder?: { render: () => JSX.Element }
   toolbar?: JSX.Element
   modelControlsVisible?: boolean
+  /** The Loginom product's field: Stop stays on screen while the agent works, also over a typed message. */
+  product?: boolean
   attachKeybind?: string[]
   attachShortcut?: string
   alternateKeybind?: string[]
@@ -606,6 +608,23 @@ export function ComposerEditor(props: ComposerEditorProps) {
                         <Keybind keys={props.exitShellKeybind ?? ["ESC"]} variant="neutral" />
                       </span>
                     </Button>
+                  </Show>
+                  <Show
+                    when={
+                      props.product && mode() === "normal" && view.submit.working?.() && !view.submit.stopping()
+                    }
+                  >
+                    <Tooltip placement="top" value={i18n.t("ui.promptInput.stop")}>
+                      <IconButton
+                        data-action="composer-stop"
+                        type="button"
+                        variant="neutral"
+                        class="me-1 h-7 w-7 shrink-0 rounded-md p-[6px]"
+                        icon={<Icon name="stop" />}
+                        aria-label={i18n.t("ui.promptInput.stop")}
+                        onClick={props.controller.stop}
+                      />
+                    </Tooltip>
                   </Show>
                   <ComposerEditorSubmitButton
                     mode={mode()}
