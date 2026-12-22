@@ -275,10 +275,14 @@ function changedSettings(before: HistoryNode | undefined, after: HistoryNode | u
   const file = after?.text_import?.hidden_source_changed ||
     before?.text_import?.file_or_url !== after?.text_import?.file_or_url
   const separator = before?.text_import?.column_separator !== after?.text_import?.column_separator
-  if (!filter && !grouping && !file && !separator) return
+  const formulas = JSON.stringify(before?.expressions) !== JSON.stringify(after?.expressions)
+  const keys = JSON.stringify(before?.join_keys) !== JSON.stringify(after?.join_keys)
+  const sorting = JSON.stringify(before?.sort_fields) !== JSON.stringify(after?.sort_fields)
+  if (!filter && !grouping && !file && !separator && !formulas && !keys && !sorting) return
 
   const pick = (node: HistoryNode): HistoryNode => {
     const { guid, label, component, filter_conditions, hidden_filter_changed, grouping_fields } = node
+    const { expressions, join_keys, sort_fields } = node
     const { file_or_url, hidden_source_changed, column_separator } = node.text_import ?? {}
     return {
       guid,
@@ -288,6 +292,9 @@ function changedSettings(before: HistoryNode | undefined, after: HistoryNode | u
       ...(filter && filter_conditions && { filter_conditions }),
       ...(hidden_filter_changed && { hidden_filter_changed }),
       ...(grouping && grouping_fields && { grouping_fields }),
+      ...(formulas && expressions && { expressions }),
+      ...(keys && join_keys && { join_keys }),
+      ...(sorting && sort_fields && { sort_fields }),
       ...((file || separator) && {
         text_import: {
           ...(file && file_or_url !== undefined && { file_or_url }),

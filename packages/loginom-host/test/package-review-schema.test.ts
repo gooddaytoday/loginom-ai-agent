@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { projectPackageReview } from "../src/package-review-project"
 import { projectVerifiedSavePair } from "../src/package-review-schema"
 import { savedPackageWithNodes } from "./fixture/text-import-package"
 
@@ -60,4 +61,41 @@ test("a Save pair carries both paths and revision, with only the cleaned review 
   expect(
     await projectVerifiedSavePair({ revision, original, copy: { ...copy, bytes: new Uint8Array() } }),
   ).toBeUndefined()
+})
+
+test("the change history keeps formulas and join keys of the changed nodes", async () => {
+  const lgp = (expression: string, key: string) =>
+    savedPackageWithNodes(`
+      <Item Guid="${filterGuid}" DisplayName="Calc">
+        <Component><Engine xsi:type="TBGCalcData"><Expressions>
+          <Item Name="share" DisplayName="Share" Expression="${expression}"/>
+        </Expressions></Engine></Component>
+      </Item>
+      <Item Guid="${importGuid}" DisplayName="Join">
+        <Component><Engine xsi:type="TBGJoinDataEngine"><Links>
+          <Item><Left Name="store"/><Right Name="${key}"/></Item>
+        </Links></Engine></Component>
+      </Item>
+    `)
+
+  const [original, copy] = await Promise.all([lgp("amount / total", "id"), lgp("amount / 100", "code")])
+  const history = await projectPackageReview({
+    originalPath: "/analyst/Sales.lgp",
+    copyPath: "/analyst/copies/Sales.lgp",
+    revision,
+    original: Buffer.from(original).toString("base64"),
+    copy: Buffer.from(copy).toString("base64"),
+  })
+
+  expect(history?.schemas?.before.nodes).toMatchObject([
+    { expressions: [{ name: "Share", expression: "amount / total" }] },
+    { join_keys: [{ left: "store", right: "id" }] },
+  ])
+  expect(history?.schemas?.after.nodes).toMatchObject([
+    { expressions: [{ name: "Share", expression: "amount / 100" }] },
+    { join_keys: [{ left: "store", right: "code" }] },
+  ])
+  expect(history?.schemaPair?.after).toMatchObject({
+    workflows: [{ nodes: [{ expressions: [{ expression: "amount / 100" }] }, { join_keys: [{ right: "code" }] }] }],
+  })
 })

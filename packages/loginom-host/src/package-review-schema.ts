@@ -11,6 +11,9 @@ type HistorySettings = {
   grouping_fields?: readonly NonNullable<Node["grouping_fields"]>[number][]
   hidden_filter_changed?: boolean
   text_import?: Node["text_import"] & { hidden_source_changed?: boolean }
+  expressions?: readonly NonNullable<Node["expressions"]>[number][]
+  join_keys?: readonly NonNullable<Node["join_keys"]>[number][]
+  sort_fields?: readonly NonNullable<Node["sort_fields"]>[number][]
 }
 
 type HistoryWorkflow = Omit<Workflow, "nodes" | "submodels"> & {
@@ -24,7 +27,7 @@ type Source = {
   settings: (guid: string) => HistorySettings | undefined
 }
 
-async function historySchema(source: Source) {
+async function historySchema(source: Source, rowSettings: boolean) {
   const snapshot = await savedPackageSchema(posix.basename(source.path), source.bytes)
 
   const workflow = (entry: Workflow): HistoryWorkflow => ({
@@ -43,6 +46,9 @@ async function historySchema(source: Source) {
         ...(settings?.hidden_filter_changed && { hidden_filter_changed: true }),
         ...(settings?.grouping_fields && { grouping_fields: settings.grouping_fields }),
         ...(settings?.text_import && { text_import: settings.text_import }),
+        ...(rowSettings && settings?.expressions && { expressions: settings.expressions }),
+        ...(rowSettings && settings?.join_keys && { join_keys: settings.join_keys }),
+        ...(rowSettings && settings?.sort_fields && { sort_fields: settings.sort_fields }),
       }
     }),
     submodels: entry.submodels.map(workflow),
@@ -58,11 +64,17 @@ export async function projectVerifiedSavePair(input: { revision: string; origina
   if (!/^[a-f0-9]{64}$/.test(revision) || original.path === copy.path) return
   if (!Schema.is(PackagePath)(original.path) || !Schema.is(PackagePath)(copy.path)) return
 
-  const comparison = await Promise.all([historySchema(original), historySchema(copy)]).catch(() => undefined)
+  // Formulas and keys are dropped before the diagram pair itself would not fit.
+  for (const rowSettings of [true, false]) {
+    const comparison = await Promise.all([
+      historySchema(original, rowSettings),
+      historySchema(copy, rowSettings),
+    ]).catch(() => undefined)
 
-  if (!comparison) return
-  const [before, after] = comparison
-  const pair = { revision, before, after }
+    if (!comparison) return
+    const [before, after] = comparison
+    const pair = { revision, before, after }
 
-  if (Buffer.byteLength(JSON.stringify(pair), "utf8") <= 1024 * 1024) return pair
+    if (Buffer.byteLength(JSON.stringify(pair), "utf8") <= 1024 * 1024) return pair
+  }
 }

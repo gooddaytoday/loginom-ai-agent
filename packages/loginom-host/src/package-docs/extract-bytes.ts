@@ -139,6 +139,9 @@ function reviewNodeFacts(
   const text_import: { file_or_url?: string; column_separator?: string } = {}
   if (file != null) text_import.file_or_url = reviewImportSource(file)
   if (separator != null) text_import.column_separator = separator
+  const rows = readRowSettings(engine, type)
+  const expressions = rows.expressions?.map(({ name, expression }) =>
+    ({ name, expression: redactFilterValue(name, expression) ?? expression }))
   const ports = (section: string, direction: "input" | "output") =>
     nodePorts(node, section).map(({ guid, display_name }) => ({ guid, name: display_name, direction }))
   return {
@@ -148,6 +151,8 @@ function reviewNodeFacts(
     ...(filter_conditions && { filter_conditions }),
     ...(grouping_fields && { grouping_fields }),
     ...(Object.keys(text_import).length && { text_import }),
+    ...rows,
+    ...(expressions && { expressions }),
   }
 }
 

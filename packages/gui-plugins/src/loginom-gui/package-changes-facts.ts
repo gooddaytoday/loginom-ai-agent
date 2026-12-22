@@ -107,6 +107,18 @@ function settings(entry: SnapshotEntry, t: TranslateFacts): Facts {
   const separator = entry.text_import?.column_separator
   add("facts.separator", separator === undefined ? undefined : settingValue(separator, t))
 
+  for (const { name, expression } of entry.expressions ?? []) {
+    result.set(`formula ${name}`, { label: t("facts.formula", { name }), value: expression })
+  }
+
+  add("facts.joinKeys", entry.join_keys?.map((key) => `${key.left} = ${key.right}`).join("; "))
+  add(
+    "facts.sort",
+    entry.sort_fields
+      ?.map((item) => (item.descending ? `${item.field} ${t("facts.descending")}` : item.field))
+      .join(", "),
+  )
+
   return result
 }
 
