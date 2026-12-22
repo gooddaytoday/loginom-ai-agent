@@ -7,6 +7,7 @@ import { createComponent, createEffect, createMemo, on, onCleanup } from "solid-
 import { Predicate } from "effect"
 import type { ComposerSuggestion } from "./types"
 import { createComposerEditor, type ComposerEditorModel } from "./editor/interaction"
+import { developerCommands, developerSkill, listsTerminalItems } from "@/runtime/product/terminal-items"
 import { selectionFromLines, type SelectedLineRange, useFile } from "@/workspaces/files/model"
 import { useComments } from "@/composer/comments"
 import { useCommand } from "@/shell/commands/command"
@@ -247,9 +248,13 @@ export function createComposerModel(
     recentLimit: Number.POSITIVE_INFINITY,
   })
 
+  const terminal = createMemo(() =>
+    listsTerminalItems(server.conn.type, data.location.config.list({ directory: sdk().directory })),
+  )
+
   const context = createMemo<ComposerSuggestion[]>(() => [
     ...references(),
-    ...skills().map((skill) => ({
+    ...skills().filter((skill) => terminal() || skill.id !== developerSkill).map((skill) => ({
       id: `skill:${skill.id}`,
       kind: "skill" as const,
       label: `@${skill.id}`,
@@ -314,7 +319,7 @@ export function createComposerModel(
   })
 
   const commands = createMemo<ComposerSuggestion[]>(() => [
-    ...slashCommands().map((item) => ({
+    ...slashCommands().filter((item) => terminal() || !developerCommands.has(item.trigger)).map((item) => ({
       id: item.id,
       kind: "command" as const,
       label: `/${item.trigger}`,
@@ -418,6 +423,7 @@ export function createComposerModel(
     },
     commands,
     context,
+    shell: terminal,
     // The server narrows by the first word; the title match then needs the whole query.
     requestSessionSearch: (word, signal) => sessions.search(word, signal).then(() => undefined),
     searchSessions: (query) => {

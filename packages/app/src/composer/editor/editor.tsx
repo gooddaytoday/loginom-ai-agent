@@ -551,7 +551,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
                     onAttach={props.controller.attach}
                     onCommands={props.controller.openCommands}
                     onContext={props.controller.openContext}
-                    onShell={props.controller.openShell}
+                    onShell={props.controller.shellListed() ? props.controller.openShell : undefined}
                     addItems={props.addItems}
                     model={props.product?.model}
                     efforts={view.variant}
@@ -1178,7 +1178,7 @@ function ComposerEditorAddMenu(props: {
   onAttach: () => void
   onCommands: () => void
   onContext: () => void
-  onShell: () => void
+  onShell?: () => void
   addItems?: ComposerAddItems
   model?: ComposerModelItem
   efforts?: ComposerSelectControl
@@ -1228,9 +1228,13 @@ function ComposerEditorAddMenu(props: {
             <Menu.Item onSelect={props.onContext} shortcut="@">
               {props.contextLabel}
             </Menu.Item>
-            <Menu.Item onSelect={props.onShell} shortcut="!">
-              {props.shellLabel}
-            </Menu.Item>
+            <Show when={props.onShell}>
+              {(onShell) => (
+                <Menu.Item onSelect={onShell()} shortcut="!">
+                  {props.shellLabel}
+                </Menu.Item>
+              )}
+            </Show>
             <Show when={props.model}>
               {(model) => (
                 <>

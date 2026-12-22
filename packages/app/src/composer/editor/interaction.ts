@@ -97,6 +97,8 @@ export function createComposerEditor(input: {
   history?: ComposerHistory
   commands: Accessor<ComposerSuggestion[]>
   context: Accessor<ComposerSuggestion[]>
+  /** Whether the add menu offers the shell command; it does unless the host says no. */
+  shell?: Accessor<boolean>
   searchContextFiles: (query: string, signal?: AbortSignal) => ComposerSuggestion[] | Promise<ComposerSuggestion[]>
   /** Reads reactively, so newly found sessions refresh the list without waiting on file search. */
   searchSessions?: (query: string) => ComposerSuggestion[]
@@ -752,6 +754,7 @@ export function createComposerEditor(input: {
     openContext() {
       dispatch({ type: "context.open" })
     },
+    shellListed: () => input.shell?.() ?? true,
     openShell() {
       dispatch({ type: "mode.shell" })
     },
