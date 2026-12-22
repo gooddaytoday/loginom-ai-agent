@@ -110,7 +110,14 @@ export function ToolDisplay(props: ToolProps & { id: string }) {
                   <ErrorCard
                     tool={props.tool}
                     error={error()}
-                    title={renderer.title()}
+                    title={
+                      data.toolRenderers?.activity?.({
+                        tool: props.tool,
+                        input: toolInput(props.input),
+                        metadata: toolMetadata(props.metadata),
+                        running: true,
+                      })?.text ?? renderer.title()
+                    }
                     defaultOpen={props.defaultOpen}
                     open={props.open}
                     onOpenChange={props.onOpenChange}

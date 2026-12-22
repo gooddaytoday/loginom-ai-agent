@@ -64,6 +64,7 @@ import { sendPackageReview } from "./package-review-start"
 import { registerStepFailure } from "./step-failure/register"
 import { createStepProtection } from "./step-busy"
 import { registerSteps } from "./step-renderer"
+import { registerWorkLine } from "./work-line"
 import { registerTurnInterruption } from "./turn-interruption"
 import { registerSystemProxy } from "./system-proxy"
 import setupTurnPresentation from "./turn-presentation"
@@ -150,6 +151,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   closeConversation(ctx)
   registerNodeContext(ctx)
   setupTurnPresentation(ctx, failure.confirmed)
+  registerWorkLine(ctx)
   windowSetup(ctx)
   Object.assign(packageWindows, registerPackageWindows(ctx, operationActive, packageSchema))
 

@@ -56,7 +56,7 @@ function showsResult(call: SessionMessageAssistantTool) {
 type Context = Parameters<Plugin.Setup<typeof definition>>[0]
 
 function setup(
-  ctx: Pick<Context, "servers" | "locale" | "t"> & {
+  ctx: Pick<Context, "servers" | "locale" | "t" | "plural"> & {
     add(registry: typeof TurnPresentation, value: TurnPresentation): void
   },
   confirmed: StepConfirmation,
@@ -243,14 +243,17 @@ function setup(
         }
       }
 
-      const actions = new Set<string>()
+      let worked = false
       const visibleToolIDs: string[] = []
       const summarizedParts: { messageID: string; partID: string }[] = []
 
       for (const message of input.messages) {
         for (const part of message.content) {
-          if (part.type !== "tool" || !part.name.startsWith("loginom_") || part.state.status !== "completed")
-            continue
+          if (part.type !== "tool" || !part.name.startsWith("loginom_")) continue
+
+          worked = true
+
+          if (part.state.status !== "completed") continue
 
           const metadata = part.state.metadata
 
@@ -262,34 +265,23 @@ function setup(
 
           if (staysVisible) visibleToolIDs.push(part.id)
 
-          const phrase = loginomSummaryPhrase(ctx, receipt)
-          if (!phrase) continue
+          if (!loginomSummaryPhrase(ctx, receipt)) continue
 
-          actions.add(phrase)
           if (!staysVisible) summarizedParts.push({ messageID: message.id, partID: part.id })
         }
       }
 
-      if (!actions.size) return { kind: "summary", summarizedParts, footer: ExportFooter, visibleToolIDs }
+      if (!worked) return { kind: "summary", summarizedParts, footer: ExportFooter, visibleToolIDs }
 
       const seconds = Math.round(input.durationMs / 1000)
-      const number = new Intl.NumberFormat(ctx.locale.locale())
-
-      const duration =
-        seconds < 60
-          ? ctx.t("turn.duration.seconds", { seconds: number.format(seconds) })
-          : ctx.t("turn.duration.minutesSeconds", {
-              minutes: number.format(Math.floor(seconds / 60)),
-              seconds: number.format(seconds % 60),
-            })
-
-      const phrases = [...actions].slice(0, 4)
-
-      if (actions.size > phrases.length) phrases.push("…")
 
       return {
         kind: "summary",
-        label: ctx.t("turn.worked", { duration, actions: phrases.join(", ") }),
+        // Only a turn that ended well keeps this line; the host drops it for a stopped or failed one.
+        label:
+          seconds < 60
+            ? ctx.plural("turn.done.seconds", seconds)
+            : ctx.plural("turn.done.minutes", Math.round(seconds / 60)),
         summarizedParts,
         footer: ExportFooter,
         visibleToolIDs,

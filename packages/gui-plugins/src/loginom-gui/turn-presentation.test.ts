@@ -62,6 +62,7 @@ test("reads a turn summary once for equivalent rows and again when the turn or p
         servers: { get: () => server, list: () => [server.id] },
         locale: { locale: () => "en", direction: () => "ltr" },
         t: (key, params) => `${key} ${params?.names ?? ""}`,
+        plural: (key) => key,
       },
       () => false,
     )
@@ -110,4 +111,47 @@ test("reads a turn summary once for equivalent rows and again when the turn or p
   } finally {
     dispose()
   }
+})
+
+test.each([
+  { durationMs: 40_400, label: "turn.done.seconds:40" },
+  { durationMs: 290_000, label: "turn.done.minutes:5" },
+])("folds a finished turn into how long it took: $label", ({ durationMs, label }) => {
+  let presentation: TurnPresentation | undefined
+  setup(
+    {
+      add: (_, value) => (presentation = value),
+      servers: { get: () => undefined, list: () => [] },
+      locale: { locale: () => "en", direction: () => "ltr" },
+      t: (key) => key,
+      plural: (key, count) => `${key}:${count}`,
+    },
+    () => false,
+  )
+
+  const value = presentation?.describe({
+    sessionKey: "server\nsession",
+    phase: "completed",
+    durationMs,
+    messages: [
+      {
+        id: "work",
+        type: "assistant",
+        agent: "build",
+        model: { id: "fixture", providerID: "test" },
+        time: { created: 1, completed: 2 },
+        content: [
+          {
+            type: "tool",
+            id: "call",
+            name: "loginom_dock_node_apply",
+            time: { created: 1 },
+            state: { status: "completed", input: {}, content: [{ type: "text", text: "" }] },
+          },
+        ],
+      },
+    ],
+  })
+
+  expect(value?.kind === "summary" && value.label).toBe(label)
 })

@@ -17,13 +17,21 @@ export const dict = {
   "export.partialTurnFiles": "Подтверждённые файлы этого хода: {{names}}. Список неполный.",
   "export.incompleteTurnFiles": "Список файлов этого хода неполный",
   "export.noFiles": "Файлы не создавались",
+  "turn.done.seconds.one": "Готово за {{count}} секунду",
+  "turn.done.seconds.few": "Готово за {{count}} секунды",
+  "turn.done.seconds.many": "Готово за {{count}} секунд",
+  "turn.done.seconds.other": "Готово за {{count}} секунды",
+  "turn.done.minutes.one": "Готово за {{count}} минуту",
+  "turn.done.minutes.few": "Готово за {{count}} минуты",
+  "turn.done.minutes.many": "Готово за {{count}} минут",
+  "turn.done.minutes.other": "Готово за {{count}} минуты",
+  "work.step": "Шаг {{step}} из {{total}}",
+  "work.minutes": "идёт {{minutes}} мин",
+  "work.underMinute": "идёт меньше минуты",
   "turn.plan": "План",
   "turn.plan.completed": "Сделано",
   "turn.plan.in_progress": "Сейчас",
   "turn.plan.pending": "Впереди",
-  "turn.duration.seconds": "{{seconds}} с",
-  "turn.duration.minutesSeconds": "{{minutes}} мин {{seconds}} с",
-  "turn.worked": "Работал {{duration}} · {{actions}}",
   "interruption.title": "Ход прерван",
   "interruption.restart": "Причина — перезапуск. Несохранённые изменения могли пропасть.",
   "interruption.lastActivity": "Последняя активность — {{time}}",
@@ -276,7 +284,7 @@ export const dict = {
   "output.copy": "Копировать таблицу",
   "output.copied": "Таблица скопирована",
   "output.copyFailed": "Не удалось скопировать таблицу",
-} satisfies Record<keyof typeof en | `${"output.rows" | "output.columns"}.${"few" | "many"}`, string>
+} satisfies Record<keyof typeof en | `${"output.rows" | "output.columns" | "turn.done.seconds" | "turn.done.minutes"}.${"few" | "many"}`, string>
 
 export default {
   actions: "Действия",
