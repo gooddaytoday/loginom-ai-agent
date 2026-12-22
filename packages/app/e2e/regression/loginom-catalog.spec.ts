@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test"
 import { SERVER, project } from "../utils/app"
 import { isNarrow, openTabsDrawer } from "../utils/narrow-layout"
 import { mockWorkspace, newSessionLocation } from "../utils/workspace"
+import { idleLoginomHeaderRpc } from "../utils/loginom-windows"
 
 const mockModel = {
   all: [{ id: "test", name: "Test", models: { catalog: { id: "catalog", name: "Catalog test" } } }],
@@ -109,6 +110,33 @@ test("a fresh profile can choose a folder and gets the catalog draft prompt", as
   await expect(picker).toBeVisible()
   await picker.getByRole("button", { name: "Выбрать папку", exact: true }).click()
   await expect(picker).toBeHidden()
+  await expect(page.locator('[data-component="composer-editor"]')).toHaveText("Помоги создать дашборд Loginom.")
+})
+
+test("the product starts a catalog conversation without asking for a folder", async ({ page }) => {
+  await mockWorkspace(page, {
+    name: "FirstProject",
+    projects: [],
+    sessions: [],
+    seed: {
+      locale: "ru",
+      usedProjects: { sidecar: [] },
+      storage: { "opencode.e2e.loginom-navigation": "1" },
+    },
+    provider: mockModel,
+    onRpc: idleLoginomHeaderRpc,
+  })
+  const desktop = new URLSearchParams({
+    server: SERVER,
+    mode: "stopped",
+    path: "/page/loginom-gui/catalog",
+    loginomWindow: "taskbar",
+  })
+  await page.goto(`/e2e/utils/settings-wsl.html?${desktop}`)
+  const card = page.getByRole("article").filter({ has: page.getByRole("heading", { name: "Создать дашборд" }) })
+  await card.getByRole("button", { name: "Начать разговор" }).click()
+  await page.getByRole("dialog", { name: "Создать дашборд" }).getByRole("button", { name: "Начать разговор" }).click()
+
   await expect(page.locator('[data-component="composer-editor"]')).toHaveText("Помоги создать дашборд Loginom.")
 })
 

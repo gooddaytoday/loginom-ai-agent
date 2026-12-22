@@ -1218,7 +1218,7 @@ export interface BuiltinDesktop extends Desktop {
 }
 
 /** Minimum viewport width in CSS pixels for the desktop session layout. */
-export const SESSION_DESKTOP_MIN_WIDTH = 768
+export const SESSION_DESKTOP_MIN_WIDTH = 640
 
 /** `Layout` with the abilities only built-ins use. */
 export interface BuiltinLayout extends Layout {

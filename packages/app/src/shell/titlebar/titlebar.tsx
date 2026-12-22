@@ -14,15 +14,12 @@ import { usePlatform } from "@/runtime/platform/platform"
 import { useCommand } from "@/shell/commands/command"
 import { useLanguage } from "@/runtime/i18n/language"
 import {
-  forgetNavigationWorkspace,
-  hiddenWorkspace,
   PluginNavigation,
-  registerNavigationWorkspace,
+  useOpenNavigationDraft,
   useDiscardNavigationDraft,
   useManagedNavigationConnection,
   useShellNavigation,
 } from "@/runtime/plugin/navigation"
-import { showToast } from "@/shell/notifications/toast"
 import { useSettings } from "@/settings/model"
 import { WindowsAppMenu } from "./windows-menu"
 import { createTitlebarHistory } from "./history"
@@ -257,71 +254,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement; width: n
             const currentTab = routeSync.currentTab
             const pluginPage = useActivePluginPage()
 
-            const openNavigationDraft = (
-              server: ServerConnection.Key,
-              draftID: string,
-              directory?: string,
-              model?: ReturnType<ComposerState["model"]["current"]>,
-              projectID?: string,
-            ) => {
-              const policy = navigation()?.value
-              const ctx = global.serverCtx(server)
-
-              if (!policy || !ctx || server !== ServerConnection.Key.make("sidecar")) return false
-
-              const signal = AbortSignal.timeout(15_000)
-
-              const timedOut = () =>
-                showToast({
-                  variant: "error",
-                  title: language.t("common.requestFailed"),
-                  description: language.t("session.new.workspaceTimedOut"),
-                })
-
-              signal.addEventListener("abort", timedOut, { once: true })
-              const forget = (directory: string) => forgetNavigationWorkspace(ctx, directory)
-
-              const open = async () => {
-                let hidden = hiddenWorkspace(ctx, directory, projectID)
-
-                if (directory && hidden === undefined) {
-                  await ctx.data.project.sync({ includeHidden: true }).catch(() => undefined)
-                  hidden = hiddenWorkspace(ctx, directory, projectID)
-                }
-
-                signal.throwIfAborted()
-
-                const chosen = await policy.draft({
-                  directory,
-                  draftID,
-                  signal,
-                  hidden: hidden !== false,
-                  register: (input) => registerNavigationWorkspace(ctx, input),
-                  forget,
-                })
-
-                try {
-                  signal.throwIfAborted()
-                  signal.removeEventListener("abort", timedOut)
-
-                  await tabs.newDraft({ server, directory: chosen, draftID }, "", model)
-                } catch (error) {
-                  if (hidden !== false)
-                    await policy
-                      .discardDraft({ directory: chosen, forget: () => forget(chosen) })
-                      .catch(() => undefined)
-                  throw error
-                }
-              }
-
-              void open()
-                .catch(() => {
-                  if (!signal.aborted) showToast({ variant: "error", title: language.t("common.requestFailed") })
-                })
-                .finally(() => signal.removeEventListener("abort", timedOut))
-
-              return true
-            }
+            const openNavigationDraft = useOpenNavigationDraft()
 
             makeEventListener(window, SESSION_TABS_REMOVED_EVENT, (event) => {
               const detail = readSessionTabsRemovedDetail(event)

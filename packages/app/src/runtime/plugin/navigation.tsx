@@ -4,6 +4,8 @@ import { useQuery } from "@tanstack/solid-query"
 import { displayName } from "@opencode/ui/project-avatar"
 import { ShellNavigation, type NavigationSession } from "@opencode/plugin/gui/builtin"
 import { homeSessionsQuery } from "../../home/sessions/queries"
+import type { ComposerState } from "@/composer/persistence"
+import type { Prompt } from "@/composer/state"
 import { useLanguage } from "@/runtime/i18n/language"
 import { ServerConnection } from "@/runtime/server/registry"
 import { useGlobal, type ServerCtx } from "@/runtime/server/runtime"
@@ -14,6 +16,7 @@ import { setSidebarConversationActivity } from "@/shell/sidebar-peek"
 import { useLayout } from "@/shell/state/layout"
 import { createProjectSessionActions } from "@/shell/tabs/project-sessions"
 import { useTabs, type DraftTab, type Tab } from "@/shell/tabs/tabs"
+import { showToast } from "@/shell/notifications/toast"
 import { notifySessionTabsRemoved } from "@/shell/titlebar/session-events"
 import { mergeSidebarSessions } from "@/shell/titlebar/sidebar-sessions"
 import { useSettingsSurface } from "@/settings/surface"
@@ -106,6 +109,84 @@ export function useDiscardNavigationDraft() {
         forget: () => forgetNavigationWorkspace(ctx, tab.directory),
       })
       .catch(() => undefined)
+  }
+}
+
+/**
+ * Opens a draft where the built-in navigation keeps its conversations: in `directory`, else in a folder of the draft's
+ * own. False when that navigation does not serve this server, so the caller opens the draft its own way.
+ */
+export function useOpenNavigationDraft() {
+  const navigation = useShellNavigation()
+  const global = useGlobal()
+  const tabs = useTabs()
+  const language = useLanguage()
+
+  return (
+    server: ServerConnection.Key,
+    draftID: string,
+    directory?: string,
+    model?: ReturnType<ComposerState["model"]["current"]>,
+    projectID?: string,
+    prompt: string | Prompt = "",
+  ) => {
+    const policy = navigation()?.value
+    const ctx = global.serverCtx(server)
+
+    if (!policy || !ctx || server !== ServerConnection.Key.make("sidecar")) return false
+
+    const signal = AbortSignal.timeout(15_000)
+
+    const timedOut = () =>
+      showToast({
+        variant: "error",
+        title: language.t("common.requestFailed"),
+        description: language.t("session.new.workspaceTimedOut"),
+      })
+
+    signal.addEventListener("abort", timedOut, { once: true })
+    const forget = (directory: string) => forgetNavigationWorkspace(ctx, directory)
+
+    const open = async () => {
+      let hidden = hiddenWorkspace(ctx, directory, projectID)
+
+      if (directory && hidden === undefined) {
+        await ctx.data.project.sync({ includeHidden: true }).catch(() => undefined)
+        hidden = hiddenWorkspace(ctx, directory, projectID)
+      }
+
+      signal.throwIfAborted()
+
+      const chosen = await policy.draft({
+        directory,
+        draftID,
+        signal,
+        hidden: hidden !== false,
+        register: (input) => registerNavigationWorkspace(ctx, input),
+        forget,
+      })
+
+      try {
+        signal.throwIfAborted()
+        signal.removeEventListener("abort", timedOut)
+
+        await tabs.newDraft({ server, directory: chosen, draftID }, prompt, model)
+      } catch (error) {
+        if (hidden !== false)
+          await policy
+            .discardDraft({ directory: chosen, forget: () => forget(chosen) })
+            .catch(() => undefined)
+        throw error
+      }
+    }
+
+    void open()
+      .catch(() => {
+        if (!signal.aborted) showToast({ variant: "error", title: language.t("common.requestFailed") })
+      })
+      .finally(() => signal.removeEventListener("abort", timedOut))
+
+    return true
   }
 }
 

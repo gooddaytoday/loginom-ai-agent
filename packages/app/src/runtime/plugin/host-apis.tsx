@@ -61,6 +61,7 @@ import { openNotificationSession } from "@/shell/notifications/notification"
 import { SESSION_RESOLUTION_TIMEOUT_MS } from "@/session/resolution-machine"
 import { playSoundById } from "@/shell/notifications/sound"
 import { showToast } from "@/shell/notifications/toast"
+import { useOpenNavigationDraft } from "./navigation"
 import { useCurrentRoute, useLayout } from "@/shell/state/layout"
 import { sessionPaneTab, sessionTabPane, type SessionPane } from "@/shell/state/session-tabs"
 import { terminalFontFamily, useSettings } from "@/settings/model"
@@ -555,6 +556,7 @@ export function createPluginAttachment(apis: HostApis) {
   const command = useCommand()
   const location = useLocation()
   const pages = usePluginPageNavigation()
+  const openNavigationDraft = useOpenNavigationDraft()
   const platform = usePlatform()
   const theme = useTheme()
   const menu = createSessionPanelMenu()
@@ -1265,6 +1267,8 @@ export function createPluginAttachment(apis: HostApis) {
       const prompt = input.skill ? skillDraft(input.skill, input.prompt) : input.prompt
 
       if (directory) return void tabs.newDraft({ server: key, directory }, prompt)
+
+      if (openNavigationDraft(key, uuid(), undefined, undefined, undefined, prompt)) return
       pickProjectDraft(server, undefined, prompt)
     },
     command: (id) => void run(id),
