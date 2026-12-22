@@ -72,7 +72,7 @@ Suggest the next step in the reply. Simple delivery requires no profile, scan, o
 | Packages and modules | [Open a module's scenario](references/studio/modules.md) |
 | Scheduler | [Browse and manage scheduled task definitions](references/studio/scheduler-jobs.md) |
 | Scheduler execution | [Manage execution, sessions and history](references/studio/scheduler-sessions.md) |
-| Collaboration | [Open a Studio Share link](references/studio/collaboration.md) |
+| Collaboration | [Read, copy, inspect or open Studio Share links](references/studio/collaboration.md) |
 | Submodels | [Navigate, collapse, expand, and configure ports](references/studio/submodels.md) |
 | Submodels | [Local node access and Execute/Reference Node configuration](references/studio/submodel-access.md) |
 | Scenario canvas | [Connect, unlink, clone, copy/paste, or rename existing nodes](references/studio/scenario-canvas.md) |

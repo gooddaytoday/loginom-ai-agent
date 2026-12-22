@@ -1,0 +1,247 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {runInNewContext} from 'node:vm';
+import {createActionRuntime} from '../lib/executor.mjs';
+import {findStudioOp} from '../lib/studio-ops/registry.mjs';
+import {createStudioFixture} from './support/studio-fixture.mjs';
+
+const absolute = 'https://studio.example.invalid/app/#packages/analyst/demo.lgp/Unit2/workflow';
+const relative = 'https://studio.example.invalid/app/#packages/./demo.lgp/Unit2/workflow';
+const command = {operation_id:'share-1', document_id:'doc-1', workflow_id:'wf-1', command:'read'};
+
+function shareFixture({path='/analyst/demo.lgp', readOnly=false, denied=false, loseReply=false, escapeOnly=false} = {}) {
+  const f = createStudioFixture({packagePath:path, readOnly});
+  const body = f.document.body;
+  let clipboard = null;
+  let clicked = 0;
+  let opened = 0;
+  const shown = [];
+  let menu;
+  let toast;
+  const absoluteUrl = path?.startsWith('/temp/') ? absolute.replace('/analyst/', '/temp/') : absolute;
+  const unit={ParentNode:f.pkg,GetNodeName:()=>['Unit2']};
+  f.workflow.ParentNode=unit;
+  f.workflow.GetNodeName=()=>'workflow';
+  const record=(node,childNodes=[])=>({data:{node},childNodes,isExpanded:()=>true});
+  const branch=(name,parent)=>record({ParentNode:parent,GetNodeName:()=>name});
+  const variables=branch('variables',f.pkg), vendors=branch('vendors',unit), connections=branch('connections',unit);
+  const pkgRecord=record(f.pkg,[variables,branch('references',f.pkg),branch('reports',f.pkg),
+    record(unit,[record(f.workflow),vendors,connections])]);
+  const workspace=f.main.Items.Workspace;
+  const otherTab=f.addElement(body,'div',{tid:'MF;Workspace;t.br;tb-2'});
+  const otherCard={Controller:{},tab:{el:{dom:otherTab}}};
+  let active=f.card;
+  workspace.getActiveTab=()=>active;
+  workspace.items={contains:card=>card===f.card||card===otherCard};
+  workspace.setActiveTab=card=>{
+    active.tab.el.dom.classList.remove('x-tab-active');
+    active=card;
+    active.tab.el.dom.classList.add('x-tab-active');
+  };
+  f.main.FMapStore={GetNodeByRef:pkg=>pkg===f.pkg?pkgRecord:null};
+  f.main.ShowNode=async target=>{
+    shown.push(target.data.node);
+    otherCard.Controller.Node=target;
+    workspace.setActiveTab(otherCard);
+  };
+  const share = f.addElement(body, 'button', {tid:'MF;TF-1;share', ext:{disabled:false}});
+  const otherShare=f.addElement(body,'button',{tid:'MF;TF-2;share',ext:{disabled:false}});
+  otherShare.rect.y=90;
+  share.click=otherShare.click=()=>{
+    const tab=active===f.card?'MF;TF-1':'MF;TF-2';
+    const node=active.Controller.Node.data.node;
+    const tail=node===f.pkg?'':node===unit?'/Unit2':node.ParentNode===unit && node!==f.workflow?
+      '/Unit2/'+node.GetNodeName() : node===f.workflow?'/Unit2/workflow':'/'+node.GetNodeName();
+    const local=absoluteUrl.replace('/Unit2/workflow',tail);
+    const personal=relative.replace('/Unit2/workflow',tail);
+    if (menu?.isConnected) { if (!escapeOnly) menu.remove(); return; }
+    opened++;
+    if (!path) {
+      toast = f.addElement(body, 'div', {tid:'toast-2',className:'x-window bg-notify-msg-color-error',
+        ext:{$className:'Ext.window.Toast'}});
+      f.addElement(toast, 'div', {tid:'toast-2;p.h;p.t',text:'Ошибка'});
+      f.addElement(toast, 'div', {tid:'toast-2;cnt;cnt;cmp'});
+      f.addElement(toast, 'div', {tid:'toast-2;cnt;cnt;MessagesView',text:'Текущий пакет не сохранён'});
+      f.addElement(toast, 'button', {tid:'toast-2;p.h;close'}).click = () => toast.remove();
+      return;
+    }
+    menu = f.addElement(body, 'div', {tid:'share;mn',className:'x-menu'});
+    const form = f.addElement(menu, 'div', {tid:tab+';ShareForm'});
+    for (const [label,url,hidden] of [['Absolute',local,false],['Relative',personal,path.startsWith('/temp/')]]) {
+      const field = f.addElement(form, 'div', {tid:'ShareForm;txt'+label});
+      if (hidden) field.style.display = 'none';
+      Object.assign(f.addElement(field, 'input'), {value:url, readOnly:true});
+      const button = f.addElement(form, 'button', {tid:'ShareForm;btnCopy'+label+'Url'});
+      button.rect.x = label==='Absolute' ? 200 : 400;
+      if (hidden) button.style.display = 'none';
+      button.click = () => { clicked++; clipboard=url; };
+    }
+  };
+  Object.assign(f.globals, {URL,setTimeout,clearTimeout,navigator:{clipboard:{async readText() {
+    if (denied) throw Error('Clipboard permission denied');
+    return clipboard;
+  }}}});
+  const page = {
+    ...f.page,
+    evaluate:async (fn,arg) => structuredClone(await runInNewContext(
+      typeof fn==='string' ? fn : `(${fn})(${JSON.stringify(arg)})`,f.globals)),
+    mouse:{click:async (x,y)=>f.document.elementFromPoint(x,y).click()},
+    keyboard:{press:async key=>{ assert.equal(key,'Escape'); menu.remove(); }},
+  };
+  const runtime = createActionRuntime({
+    pinned:{actions:new Map(),selectors:new Map()},
+    studioWorkspace:f.workspaceContext.studioWorkspace,
+    execute:async code=>{
+      const result = await Function('return ('+code+')')()(page);
+      if (loseReply && opened && result?.status==='SUCCEEDED') {
+        loseReply=false;
+        throw Error('Lost browser reply');
+      }
+      return result;
+    },
+  });
+  const run = request => {
+    const {workflow_id,...input}={...command,...request};
+    return runtime.runStudioOp(findStudioOp('dock_collaboration_share'),workflow_id?{...input,workflow_id}:input);
+  };
+  return {...f,runtime,run,share,absoluteUrl,shown,workspace,opened:()=>opened,clicked:()=>clicked,
+    clean:()=>!menu?.isConnected&&!toast?.isConnected};
+}
+
+test('reads the actual Share fields from a prepared read-only package and closes the menu',async () => {
+  const f=shareFixture({readOnly:true,escapeOnly:true});
+  const result=await f.run();
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.absolute_url,absolute);
+  assert.equal(result.output.relative_url,relative);
+  assert.equal(result.output.has_relative_url,true);
+  assert.equal(result.output.inputs_readonly,true);
+  assert.deepEqual(result.output.package_ref,{path:'/analyst/demo.lgp',persisted:true,read_only:true});
+  assert.equal(result.output.target_kind,'workflow');
+  assert.equal(result.output.target_path,'Unit2/workflow');
+  assert.equal(result.output.package_saved,false);
+  assert.equal(f.clean(),true);
+});
+
+test('draft read observes and closes the numbered error toast while draft copy skips the clipboard',async () => {
+  const f=shareFixture({path:null});
+  const read=await f.run();
+  assert.equal(read.status,'SUCCEEDED',JSON.stringify(read));
+  const {package_ref, ...notice}=read.output;
+  assert.deepEqual(package_ref,{path:null,persisted:false,read_only:false});
+  assert.deepEqual(notice,{share_available:false,saved:false,notice_heading:'Ошибка',
+    notice_text:'Текущий пакет не сохранён',absolute_url:null,relative_url:null,has_relative_url:false,package_saved:false});
+  const copy=await f.run({operation_id:'copy-draft',command:'copy',link_kind:'absolute'});
+  assert.equal(copy.status,'NOT_APPLIED',JSON.stringify(copy));
+  assert.equal(copy.error.code,'SHARE_DRAFT_UNSAVED');
+  assert.equal(f.clicked(),0);
+  assert.equal(f.clean(),true);
+});
+
+test('a shared read-only package exposes only the absolute link',async () => {
+  const f=shareFixture({path:'/temp/demo.lgp',readOnly:true});
+  const read=await f.run();
+  assert.equal(read.status,'SUCCEEDED',JSON.stringify(read));
+  assert.equal(read.output.absolute_url,f.absoluteUrl);
+  assert.equal(read.output.relative_url,null);
+  assert.equal(read.output.has_relative_url,false);
+  const copy=await f.run({operation_id:'copy-shared',command:'copy',link_kind:'relative'});
+  assert.equal(copy.status,'NOT_APPLIED',JSON.stringify(copy));
+  assert.equal(copy.error.code,'SHARE_RELATIVE_URL_UNAVAILABLE');
+  assert.equal(f.clicked(),0);
+  assert.equal(f.clean(),true);
+});
+
+for (const [link_kind,denied,url] of [['relative',false,relative],['absolute',true,absolute]]) {
+  test('copies the '+link_kind+' field and reports clipboard verification accurately',async () => {
+    const f=shareFixture({denied});
+    const result=await f.run({command:'copy',link_kind});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.equal(result.output.panel_remained_open,true);
+    assert.equal(result.output.clipboard_verified,!denied);
+    assert.equal(result.output.copied_url,url);
+    assert.equal(f.clicked(),1);
+    assert.equal(f.clean(),true);
+  });
+}
+
+test('copy is limited to a headless CLI and requires a link kind',async () => {
+  const f=shareFixture();
+  await assert.rejects(f.run({command:'copy'}),/link_kind/);
+  f.workspaceContext.studioWorkspace.metadata.browserWindowMode='visible';
+  await assert.rejects(f.run({command:'copy',link_kind:'absolute'}),/isolated headless CLI/);
+  assert.equal(f.opened(),0);
+});
+
+test('reads tree targets and returns to the original scenario by default',async () => {
+  const f=shareFixture({readOnly:true});
+  const cases=[
+    ['package_root','package',''],['variables','variables','variables'],['references','references','references'],
+    ['reports','reports','reports'],['module','module','Unit2'],
+    ['connections','connections','Unit2/connections'],['vendors','vendors','Unit2/vendors'],
+    ['workflow','workflow','Unit2/workflow'],
+  ];
+  for (const [target,kind,path] of cases) {
+    const result=await f.run({operation_id:target,target,...(target==='vendors'?{module_id:'Unit2'}:{})});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.equal(result.output.target_kind,kind);
+    assert.equal(result.output.target_path,path);
+    assert.equal(result.output.returned_to_scenario,true);
+    assert.equal(f.workspace.getActiveTab(),f.card);
+    assert.equal(f.clean(),true);
+  }
+  assert.equal(f.shown.length,cases.length-1);
+});
+
+test('keeps the selected package tab when requested and inspects its Share button without opening it',async () => {
+  const f=shareFixture();
+  const read=await f.run({target:'variables',return_to_scenario:false});
+  assert.equal(read.status,'SUCCEEDED',JSON.stringify(read));
+  assert.equal(read.output.returned_to_scenario,false);
+  const inspect=await f.run({operation_id:'inspect-share',command:'inspect_context'});
+  assert.equal(inspect.status,'SUCCEEDED',JSON.stringify(inspect));
+  assert.equal(inspect.output.active_tab_tid,'MF;Workspace;t.br;tb-2');
+  assert.equal(inspect.output.share_button_visible,true);
+  assert.equal(inspect.output.share_button_disabled,false);
+  assert.equal(f.opened(),1);
+  assert.equal(f.clean(),true);
+});
+
+test('inspect_context also reports a disabled or absent Share button',async () => {
+  const f=shareFixture();
+  f.share.disabled=true;
+  const disabled=await f.run({command:'inspect_context'});
+  assert.equal(disabled.output.share_button_visible,true);
+  assert.equal(disabled.output.share_button_disabled,true);
+  f.share.remove();
+  f.controller.Node={data:{node:{}}};
+  const absent=await f.run({operation_id:'inspect-outside',command:'inspect_context'});
+  assert.equal(absent.output.share_button_visible,false);
+  assert.equal(absent.output.share_button_disabled,null);
+  assert.equal(absent.output.package_ref,null);
+  assert.equal(f.opened(),0);
+});
+
+test('operation inspection verifies a lost copy reply without touching the clipboard twice',async () => {
+  const f=shareFixture({loseReply:true});
+  const original=await f.run({command:'copy',link_kind:'absolute',target:'variables',return_to_scenario:false});
+  assert.equal(original.status,'AMBIGUOUS',JSON.stringify(original));
+  const inspected=await f.runtime.inspect({operationId:command.operation_id});
+  assert.equal(inspected.output.state,'resolved',JSON.stringify(inspected));
+  assert.equal(inspected.output.outcome.output.clipboard_verified,true);
+  assert.equal(f.clicked(),1);
+  assert.equal(f.clean(),true);
+});
+
+test('a package prepared by opening a root link can read Share without a workflow ID',async () => {
+  const f=shareFixture();
+  const state=f.workspaceContext.studioWorkspace.metadata.workspacePreparation.state;
+  state.workflow_ref=null;
+  f.workspaceContext.studioWorkspace.metadata.workflowRef=null;
+  delete f.prepReceipt.workflowId;
+  await f.main.ShowNode(f.main.FMapStore.GetNodeByRef(f.pkg));
+  const result=await f.run({workflow_id:undefined});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.target_kind,'package');
+  assert.equal(result.output.target_path,'');
+});

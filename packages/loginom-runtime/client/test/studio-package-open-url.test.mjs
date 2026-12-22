@@ -23,6 +23,7 @@ test('foreign origins, unsupported schemes and malformed share paths receive no-
   const links=[
     'https://other.studio.example.test/app/'+hash,origin+':8443/app/'+hash,'blob:'+loginomUrl+hash,
     hash,loginomUrl+'#packages/%2e%2e/sales.lgp/Unit2',loginomUrl+'#packages/./a%2fb.lgp/Unit2',
+    loginomUrl+'#packages/./sales.lgp/Unit1/workflow/'+Array(9).fill(submodelGuid).join('/unit/workflow/'),
     loginomUrl+'#packages/./sales%zz.lgp/Unit2',loginomUrl+'#packages/./sales.lgp/Unit2/workflow/extra',
     ...[
       'shared/%2e%2e/folder/sales.lgp/Unit2', './folder/./sales.lgp/Unit2',
@@ -52,7 +53,7 @@ async function browserFixture(t,{loseReply=false,nativeBackslashes=false,dirty=f
   await page.evaluate(({submodelGuid,reportGuid,nativeBackslashes,dirty,retainOnClose,loseFocusOnClose,transientMask,
     initialPath,draftDirty,draftNotEmpty,draftRunning,draftEditedDuringOpen,draftHasLinks,openMessage,openToast,rejectTargetLookup})=>{
     const calls=globalThis.studioCalls={opened:[],shown:[],saves:0,closeRequests:[]};
-    const showMessage=({text,buttons=['ok'],hideDelay=0})=>new Promise(resolve=>{
+    const showMessage=({text,heading,buttons=['ok'],hideDelay=0})=>new Promise(resolve=>{
       const box=document.createElement('div'), message=document.createElement('div');
       box.id='native-msgbox';
       box.dataset.tid='msgbox';
@@ -60,6 +61,12 @@ async function browserFixture(t,{loseReply=false,nativeBackslashes=false,dirty=f
       box.setAttribute('role','dialog');
       message.className='x-window-text';
       message.textContent=text;
+      if(heading){
+        const title=document.createElement('div');
+        title.dataset.tid='msgbox;p.h;p.t';
+        title.textContent=heading;
+        box.append(title);
+      }
       box.append(message);
       const component={$className:'Ext.window.MessageBox',el:{dom:box}};
       globalThis.Ext={getCmp:id=>id===box.id?component:null};
@@ -77,17 +84,17 @@ async function browserFixture(t,{loseReply=false,nativeBackslashes=false,dirty=f
       }
       document.body.append(box);
     });
-    const showToast=({text,title='Предупреждение',hideDelay=0,className='x-window x-toast',extraControl})=>{
+    const showToast=({text,title='Предупреждение',hideDelay=0,className='x-window x-toast',extraControl,tid='toast',bodyTid='cmp'})=>{
       const box=document.createElement('div'), message=document.createElement('div'), close=document.createElement('button');
       const heading=document.createElement('div');
       box.id='native-toast';
-      box.dataset.tid='toast';
+      box.dataset.tid=tid;
       box.className=className;
-      heading.dataset.tid='toast;p.h;p.t';
+      heading.dataset.tid=tid+';p.h;p.t';
       heading.textContent=title;
-      message.dataset.tid='toast;cnt;cnt;cmp';
+      message.dataset.tid=tid+';cnt;cnt;'+bodyTid;
       message.textContent=text;
-      close.dataset.tid='toast;p.h;close';
+      close.dataset.tid=tid+';p.h;close';
       close.className='x-tool';
       close.setAttribute('aria-label','Close');
       close.addEventListener('click',()=>{
@@ -96,6 +103,11 @@ async function browserFixture(t,{loseReply=false,nativeBackslashes=false,dirty=f
         else box.remove();
       });
       box.append(heading,message,close);
+      if(bodyTid==='MessagesView'){
+        const empty=document.createElement('div');
+        empty.dataset.tid=tid+';cnt;cnt;cmp';
+        box.append(empty);
+      }
       if(extraControl)box.append(document.createElement(extraControl));
       const component={$className:'Ext.window.Toast',el:{dom:box}};
       globalThis.Ext={getCmp:id=>id===box.id?component:null};
@@ -124,9 +136,10 @@ async function browserFixture(t,{loseReply=false,nativeBackslashes=false,dirty=f
     const node=(name,parent,Class=Object)=>Object.assign(new Class(),{name,ParentNode:parent,GetNodeName:()=>name});
     const record=(native,children=[],expanded=true)=>({data:{node:native},childNodes:expanded?children:[],
       isExpanded:()=>expanded,async expandAsync(){this.childNodes=children;expanded=true;}});
+    const leaf=(name,parent)=>record(node(name,parent));
     const buildPackage=path=>{
       const pkg=Object.assign(new PackageTreeNode(),{PackageFileName:path,PackageName:'Sales',ReadOnly:path?.startsWith('/worker/')===true,
-        Package:{},HasRunningNodes:()=>false});
+        name:'package',Package:{},HasRunningNodes:()=>false});
       const unit1=node('Unit1',pkg),unit2=node('Unit2',pkg);
       unit2.GetNodeName=()=>({then(resolve){
         if(transientMask && calls.shown.length===1){
@@ -143,11 +156,18 @@ async function browserFixture(t,{loseReply=false,nativeBackslashes=false,dirty=f
         return ['Unit1'];
       };
       const workflow1=node('workflow',unit1,WorkFlowTreeNode),workflow2=node('workflow',unit2,WorkFlowTreeNode);
-      const submodel=node(submodelGuid,workflow1),innerUnit=node('unit',submodel),innerWorkflow=node('workflow',innerUnit,WorkFlowTreeNode);
+      const nested=(parent,depth)=>{
+        const submodel=node(submodelGuid,parent), innerUnit=node('unit',submodel);
+        const innerWorkflow=node('workflow',innerUnit,WorkFlowTreeNode);
+        return record(submodel,[record(innerUnit,[record(innerWorkflow,depth<8?[nested(innerWorkflow,depth+1)]:[])])]);
+      };
       const reports=node('reports',pkg),report=node(reportGuid,reports);
       report.GetNodeName=async()=>[reportGuid];
-      packageRecords.set(pkg,record(pkg,[record(unit1,[record(workflow1,[record(submodel,[record(innerUnit,[record(innerWorkflow)])])])]),
-        record(unit2,[record(workflow2)],false),record(reports,[record(report)])]));
+      packageRecords.set(pkg,record(pkg,[
+        record(unit1,[record(workflow1,[nested(workflow1,1)])]),
+        record(unit2,[record(workflow2,[leaf('VariablesNode',workflow2)]),leaf('connections',unit2),leaf('vendors',unit2)],false),
+        record(reports,[record(report)]),leaf('variables',pkg),leaf('references',pkg),
+      ]));
       packages.push(pkg);
       return pkg;
     };
@@ -344,7 +364,7 @@ test('a stale nested Share URL closes its new package, restores focus and leaves
   assert.equal(f.documentNavigations(),0);
 });
 
-const readOnlyWarning={text:'Пакет открыт только для чтения, так как он заблокирован другим пользователем.',hideDelay:50};
+const readOnlyWarning={heading:'Предупреждение',text:'Пакет открыт только для чтения, так как он заблокирован другим пользователем.',hideDelay:50};
 const readOnlyToast={
   text:'Пакет "/worker/sales.lgp" открыт только на чтение, потому что он уже открыт другим пользователем, либо к файлу есть доступ только на чтение. Сохранение возможно только под другим именем.',
   hideDelay:50,
@@ -368,12 +388,21 @@ test(`a Studio 7.4.2 read-only toast in ${language} is closed and the Share targ
   });
 });
 
+test('a numbered read-only toast returns its full MessagesView warning',async t=>{
+  const f=await browserFixture(t,{openToast:{...readOnlyToast,tid:'toast-2',bodyTid:'MessagesView'}});
+  const result=await f.runtime.runStudioOp(op,{operation_id:'numbered-warning',url:loginomUrl+'#packages/./sales.lgp'});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.read_only_warning,{heading:'Предупреждение',text:readOnlyToast.text,source:'toast'});
+  assert.deepEqual(await f.page.evaluate(()=>studioCalls.messageClicks),['toast-2;p.h;close']);
+});
+
 test('a read-only warning during Open is dismissed and the Share target opens',async t=>{
   const f=await browserFixture(t,{openMessage:readOnlyWarning});
   const result=await f.runtime.runStudioOp(op,{operation_id:'open-read-only',url:loginomUrl+'#packages/./sales.lgp/Unit2/workflow'});
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
   assert.equal(result.output.package_ref.read_only,true);
   assert.equal(result.output.target_path,'Unit2/workflow');
+  assert.deepEqual(result.output.read_only_warning,{heading:readOnlyWarning.heading,text:readOnlyWarning.text,source:'msgbox'});
   assert.equal(await f.page.locator('.x-message-box').count(),0);
   assert.equal(f.runtime.hasUnsettledWork(),false);
   assert.deepEqual(await f.page.evaluate(()=>studioCalls),{
@@ -494,17 +523,22 @@ test('nested Share URLs resolve the full native package path',async t=>{
   }
 });
 
-test('both share formats open the six exact target kinds and reuse each open package',async t=>{
+test('both share formats open exact target kinds and reuse each open package',async t=>{
   const targets=[
+    ['','package'],['variables','variables'],['references','references'],
+    ['Unit2/connections','connections'],['Unit2/vendors','vendors'],['Unit2/workflow/VariablesNode','service_node'],
     ['Unit2','module'],['Unit2/workflow','workflow'],['Unit1/workflow/'+submodelGuid,'submodel'],
     ['Unit1/workflow/'+submodelGuid+'/unit/workflow','submodel_workflow'],['reports','reports'],['reports/'+reportGuid,'report'],
+    ['Unit1/workflow/'+Array(8).fill(submodelGuid).join('/unit/workflow/'),'submodel'],
+    ['Unit1/workflow/'+Array(8).fill(submodelGuid).join('/unit/workflow/')+'/unit/workflow','submodel_workflow'],
   ];
   for(const folder of ['shared','.']){
     const f=await browserFixture(t);
     const path=(folder==='.'?'/worker':'/shared')+'/Sales Demo.lgp';
-    for(const [tail,kind] of targets){
-      const url=loginomUrl+'#packages/'+folder+'/Sales%20Demo.lgp/'+tail;
-      const result=await f.runtime.runStudioOp(op,{operation_id:'open-'+folder+'-'+kind,url});
+    for(const [index,target] of targets.entries()){
+      const [tail,kind]=target;
+      const url=loginomUrl+'#packages/'+folder+'/Sales%20Demo.lgp'+(tail?'/'+tail:'');
+      const result=await f.runtime.runStudioOp(op,{operation_id:'open-'+folder+'-'+index,url});
       assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
       assert.equal(result.output.target_kind,kind);
       assert.equal(result.output.target_path,tail);
@@ -525,7 +559,7 @@ test('both share formats open the six exact target kinds and reuse each open pac
         assert.equal(state.package_ref.path,receipt.path);
       }
     }
-    assert.deepEqual(await f.page.evaluate(()=>studioCalls),{opened:[path],shown:['Unit2','workflow',submodelGuid,'workflow','reports',reportGuid],
+    assert.deepEqual(await f.page.evaluate(()=>studioCalls),{opened:[path],shown:targets.map(([tail])=>tail.split('/').at(-1)||'package'),
       saves:0,closeRequests:[null]});
     assert.deepEqual(await f.page.evaluate(()=>{
       const nodes=bg.app.Application.FInstance.FMainForm.FMapTree.PackageNodes;
