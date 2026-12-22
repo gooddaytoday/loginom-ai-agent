@@ -1,4 +1,7 @@
 import test from 'node:test';
+import {readSwitchMapping,requireOtherExecution} from '../lib/imports-excel-node.mjs';
+import {verifyFullImportCount} from '../lib/text-import-node.mjs';
+import {NodeReadinessTimeout} from '../lib/node-procedure.mjs';
 import assert from 'node:assert/strict';
 import {runInNewContext} from 'node:vm';
 import {validateExcelParameters,excelColumns,excelParametersSchema} from '../lib/imports-excel-parameters.mjs';
@@ -255,4 +258,50 @@ test('Excel full N uses exact scan and completed port metadata with matching wor
  assert.equal(verifyExcelFullCount('p',null,source,c,output,execution).status,'not_verified');
  assert.equal(verify({...receipt,sha256:'b'.repeat(64)}).status,'not_verified');
  c.source.sheet_method='По номеру';c.source.sheet='2';assert.equal(verify().status,'verified');
+});
+
+// D72: a package opened again shows an unexecuted Import without source fields, and waiting never adds them.
+const pendingMapping={verified:false,source_identity_verified:false,inventory_complete:true,reason:'mapping_source_pending',configured_inventory_verified:true,
+ mapping_wizard:'DataSetOutputSocketWizard',source_pending:{kind:'hidden_source_column'},source_fields:[],target_fields:[{name:'A'}]};
+const readyMapping={...pendingMapping,verified:true,source_identity_verified:true,source_fields:[{name:'A'}]};
+function switchFixture({executed=false,status='completed',other}={}){
+ const calls=[],node={document_id:'d',workflow_id:'w',node_id:'n'};let ran=executed;
+ const channel={openOutputPort:async port=>{calls.push('open:'+port);},
+  observe:async({condition,ready,timeoutMs})=>{const state={wizard:{stage:'output_mapping'},node_mapping:other??(ran?readyMapping:pendingMapping)};
+   if(ready(state))return state;calls.push('timeout:'+timeoutMs);throw new NodeReadinessTimeout(condition);}};
+ return {calls,node,run:()=>readSwitchMapping(channel,node,{record:async e=>{calls.push(e.phase);return e;},close:async()=>{calls.push('close');return {verified:true,settings_applied:false,draft_discarded:true};},
+  createDriver:()=>({prepare:async()=>{calls.push('prepare');},waitCompleted:async()=>{calls.push('wait');ran=status==='completed';
+   return {verified:true,owner_verified:true,status,execution_id:'run-1',error:status==='failed'?{message:'File not found'}:undefined};}}),
+  finishGraph:async(c,driver,mode)=>{calls.push('run:'+mode);return {execution_id:'run-1'};}})};
+}
+test('D72 a source switch runs an unexecuted saved Import once and reads its complete mapping',async()=>{
+ const f=switchFixture();
+ assert.equal(await f.run(),readyMapping);
+ assert.deepEqual(f.calls,['open:0','timeout:3000','close','prepare','run:execute','wait','excel_import_materialized','open:0','close']);
+});
+test('D72 the run of the saved sample is never accepted as the run of the full file',()=>{
+ assert.throws(()=>requireOtherExecution('doc:493:1',{execution_id:'doc:493:1'}),/belongs to the saved sample/);
+ requireOtherExecution('doc:493:1',{execution_id:'doc:493:2'});requireOtherExecution(undefined,{execution_id:'doc:493:1'});
+});
+test('D72 an executed Import is read without a run',async()=>{
+ const f=switchFixture({executed:true});
+ assert.equal(await f.run(),readyMapping);assert.deepEqual(f.calls,['open:0','close']);
+});
+test('D72 a failed saved run or another unverified mapping is refused without a second run',async()=>{
+ const failed=switchFixture({status:'failed'});
+ await assert.rejects(failed.run(),/saved sample Import did not run.*File not found/);
+ assert.equal(failed.calls.filter(c=>c==='run:execute').length,1);
+ const other=switchFixture({other:{...pendingMapping,reason:'mapping_conflict'}});
+ await assert.rejects(other.run(),NodeReadinessTimeout);assert.ok(!other.calls.includes('run:execute'));
+});
+
+test('a server file without a byte binding still reports an equal row count and size as matched',()=>{
+ const identity={canonical_path:'/book.xlsx',size:100,mtime:1,ctime:1,file_id:'1:2'},execution={execution_id:'e',status:'completed'};
+ const receipt={basis:'backend_exact_scan',profile_id:'p',records:7,sha256:'a'.repeat(64),bytes:100,identity};
+ const check=(source,rows,r=receipt)=>verifyFullImportCount('p',r,{kind:'storage',server_source_ref:'s',bytes:100,mtime:'m',...source},{port:0,row_count:rows,execution_id:'e'},execution);
+ const matched=check({},7);
+ assert.deepEqual([matched.status,matched.expected_records,matched.actual_records],['count_matched',7,7]);assert.match(matched.message,/совпало/);
+ assert.equal(check({cache_binding:{server_source_ref:'s',native_size:100,native_mtime:'other',copy_bytes:100,identity}},7).status,'not_verified');
+ assert.equal(check({},8).status,'not_verified');assert.equal(check({bytes:101},7).status,'not_verified');
+ const absent=check({},7,null);assert.equal(absent.status,'not_verified');assert.match(absent.reason,/scan.*again/i);
 });

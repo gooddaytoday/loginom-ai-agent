@@ -253,7 +253,7 @@ export async function preflightGroupingSource(options,ctx,config){
 // schema in the owned output editor, then cancel without executing upstream.
 // Until a reopened package's Import executes, its editor holds only the configured columns: the native mapping reports
 // them complete with a hidden source column as witness, and no source fields.
-const configuredPending=m=>m?.verified===false&&m.source_identity_verified===false&&m.reason==='mapping_source_pending'
+export const configuredPending=m=>m?.verified===false&&m.source_identity_verified===false&&m.reason==='mapping_source_pending'
  &&m.configured_inventory_verified===true&&m.mapping_wizard==='DataSetOutputSocketWizard'&&m.source_pending?.kind==='hidden_source_column'
  &&Array.isArray(m.source_fields)&&m.source_fields.length===0;
 // A reopened package's unexecuted Calculator fetches no source for its unused inputs: their excluded

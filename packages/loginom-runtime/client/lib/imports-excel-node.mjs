@@ -8,6 +8,10 @@ import {withBrowserReceipt} from './executor.mjs';
 import {resolveConfiguredOutputMapping} from './port-mapping-procedure.mjs';
 import {openPreparedWizard} from './node-wizard-open.mjs';
 import {closePreparedWizard} from './node-wizard-close.mjs';
+import {createNodeExecutionProcedure,finishConfiguredGraph} from './node-execution-procedure.mjs';
+import {configuredPending} from './grouping-preflight.mjs';
+import {selectPreparedGraphNode} from './node-graph-selection.mjs';
+import {NodeReadinessTimeout} from './node-procedure.mjs';
 const need=(v,m)=>{if(!v)throw Error(m.startsWith('LOGINOM_')?m:'Excel import: '+m);};
 const verified=v=>({verified:true,cleanup_complete:true,effect_possible:false,...v});
 export function excelReadback({node,phases,operation_id}){
@@ -78,7 +82,9 @@ export function verifyExcelDetectedSchema(configuration,schema){
 
 // The selected worksheet and its row policies are backend scan facts.
 export function verifyExcelFullCount(profileId,receipt,source,configuration,output,execution){
- const policy=receipt?.xlsx;
+ // Without a receipt the common check names the reason; there is no sheet policy to compare.
+ if(!receipt)return verifyFullImportCount(profileId,receipt,source,output,execution);
+ const policy=receipt.xlsx;
  const c=configuration.source;
  const selected=policy&&(c.sheet_method==='По имени'?c.sheet===policy.sheet_name:c.sheet_method==='По номеру'&&Number(c.sheet)===policy.sheet_index);
  if(!selected||policy.header_rows!==c.header_rows||policy.blank_rows!=='import'||c.blank_rows!=='Импортировать'||!c.whole_sheet)
@@ -104,6 +110,34 @@ export async function readExcelBindingField(channel){
  return {wizard:{import_source:{fields:{source_path:r.configuration?.source?.binding_field??{status:'observed',variable_mode:false}}}},prepared_node_context:r.node_context};
 }
 export const excelBindingHooks={readField:readExcelBindingField,parameter:'/excel/source_path',validate:path=>{if(!validExcelPath(path))throw Error('BINDING_VALUE_INVALID');}};
+// D72: a package opened again shows an unexecuted Import without its source fields, and waiting never adds them. Run the
+// saved configuration once, as the tabular input materialization does, then read the same mapping again.
+export async function readSwitchMapping(channel,node,{record,close=closePreparedWizard,createDriver=createNodeExecutionProcedure,finishGraph=finishConfiguredGraph}){
+ const observe=(ready,options={})=>channel.observe({condition:'owned Excel output mapping',readMappings:true,ready,...options}).then(s=>s.node_mapping);
+ const complete=s=>s.wizard?.stage==='output_mapping'&&s.node_mapping?.verified===true;
+ await channel.openOutputPort(0);
+ let mapping;
+ try{mapping=await observe(complete,{timeoutMs:3000});}
+ catch(error){
+  if(!(error instanceof NodeReadinessTimeout))throw error;
+  mapping=await observe(s=>complete(s)||s.wizard?.stage==='output_mapping'&&configuredPending(s.node_mapping));
+ }
+ if(mapping.verified!==true){
+  const closed=await close(channel);
+  need(closed?.verified===true&&closed.settings_applied===false&&closed.draft_discarded===true,'the untouched output draft was not discarded');
+  const driver=createDriver(channel,node);await driver.prepare();
+  const launched=await finishGraph(channel,driver,'execute',node),execution=await driver.waitCompleted();
+  need(execution?.verified===true&&execution.owner_verified===true&&execution.status==='completed',
+   'the saved sample Import did not run before the switch ('+(execution?.error?.message??execution?.status??'unknown')+'); its settings are unchanged. Make its current file available, or set the full file with explicit columns instead of source_switch');
+  await record({phase:'excel_import_materialized',node,reason:'mapping_source_pending',execution_id:launched.execution_id});
+  await channel.openOutputPort(0);mapping=await observe(complete);
+ }
+ await close(channel);
+ return mapping;
+}
+// The run of the saved sample can never stand for the run of the full file.
+export const requireOtherExecution=(savedRun,execution)=>need(savedRun===undefined||execution?.execution_id!==savedRun,
+ 'the full file did not start its own execution; the last one belongs to the saved sample');
 export function createExcelImportNodeSupport(config){
  const implementation={type:'imports.excel',mode:'xlsx',revision:'excel-import-v1',parameterSchema:excelParametersSchema,bindingSchema:excelBindingSchema,validate:validateExcelParameters,readback:excelReadback,
   configurationObservation:{condition:'owned Excel source wizard',ready:s=>s.wizard?.status==='observed'&&s.prepared_node_context?.surface==='wizard'},
@@ -115,7 +149,7 @@ export function createExcelImportNodeSupport(config){
  return {nodeApplyHandlers,nodeApplyDriverFactory:options=>{
   const {operation,execute,onRecord,receiptOptions}=options;
   const request=operation.nodeApply?.request??operation.parameters,switching=request?.parameters?.source_switch,bound=!!operation.parameters?.bindings?.length;
-  let channel,sourceReceipt,saveReceipt,beforeConfiguration,beforeMapping,schemaBefore,schemaAfter,committedConfiguration,detectedConfiguration,executionProof;
+  let channel,sourceReceipt,saveReceipt,beforeConfiguration,beforeMapping,schemaBefore,schemaAfter,committedConfiguration,detectedConfiguration,executionProof,savedRun;
   const policyPatch=request?.target?.kind==='existing'&&request.parameters.excel?.auto_detect!==undefined
    &&request.parameters.excel.columns===undefined&&request.parameters.excel.header_rows===undefined;
   const mapping=async()=> (await channel.observe({condition:'owned Excel output mapping',readMappings:true,
@@ -172,7 +206,14 @@ export function createExcelImportNodeSupport(config){
     },
    }:{}),
    ...(switching?{
-    async beforeOpen(c){channel=c;await channel.openOutputPort(0);beforeMapping=await mapping();await closePreparedWizard(channel);},
+    // Before the open phase, which takes the baseline of earlier executions: otherwise the run of the saved sample could
+    // pass for the full run.
+    async configureInputs(c,mappings,ctx){channel=c;
+     const graph=await channel.observe({condition:'select owned Import before reading its output mapping',ready:s=>s.prepared_node_context?.surface==='graph'&&s.wizard?.status==='absent'});
+     await selectPreparedGraphNode(channel,graph,'select owned Import before its output mapping',{refreshReplacedBody:true});
+     beforeMapping=await readSwitchMapping(channel,ctx.node,{record:async e=>{savedRun=e.execution_id;return onRecord({operation_id:operation.id,action_key:'node.apply',...e});}});
+     return verified({not_applicable:true,effect_possible:savedRun!==undefined,...(savedRun!==undefined?{import_materialized:true}:{})});
+    },
     async afterOpen(c){channel=c;beforeConfiguration=(await configure({}, {inspect:true})).configuration;
      schemaBefore=excelSchemaSnapshot(beforeConfiguration,beforeMapping);await closePreparedWizard(channel);await openPreparedWizard(channel);},
    }:{}),
@@ -205,7 +246,7 @@ export function createExcelImportNodeSupport(config){
     }
     return drivers.mapPorts(mappings,ctx);
    },
-   async waitExecution(ctx){executionProof=await drivers.waitExecution(ctx);return executionProof;},
+   async waitExecution(ctx){executionProof=await drivers.waitExecution(ctx);requireOtherExecution(savedRun,executionProof);return executionProof;},
    ...(bound?{async beforeTarget(ctx){
     operation.importBinding=await prepareImportBinding(options,ctx,config,{expectedPath:sourceReceipt.source.destination,...excelBindingHooks});
     return verified();

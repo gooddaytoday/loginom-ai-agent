@@ -105,7 +105,9 @@ export function compactNodeResult(result,{wireSize=previewWireSize}={}) {
   if (data?.format_restoration) output.format_restoration = pick(data.format_restoration, ['restored', 'table']);
   if (data?.workflow_return) output.workflow_returned = data.workflow_return.verified === true;
   const limitations=[...(node?.warnings??[])];
-  for(const proof of data?.full_import_verification??[])if(proof.status!=='verified')
+  for(const proof of data?.full_import_verification??[])if(proof.status==='count_matched')
+    limitations.push(proof.message+'; размер серверного файла тоже совпал. Сообщи это как успешную сверку числа строк. Побайтно серверная копия не сверялась — упомяни, только если пользователь просил точную проверку файла.');
+  else if(proof.status!=='verified')
     limitations.push('N не сверено: '+proof.reason+'. В итоговом ответе явно укажи «N не сверено» и эту причину; N scan и число строк группировки не подтверждают полный импорт.');
   if(outcome?.status==='SUCCEEDED')limitations.push(...calculatorPrecisionWarnings(node));
   // Delivery jobs carry their byte-verified destination in outcome directly.

@@ -185,7 +185,10 @@ test('full N uses only a private exact scan bound to verified source bytes and d
    assert.equal(result.status,'not_verified');assert.equal(result.message,'N не сверено');assert.ok(result.reason);
    assert.equal(result.expected_records,undefined);
  }
- assert.equal(verifyFullImportCount('p',receipt,{kind:'storage',bytes:100},output,execution).status,'not_verified');
+ // Without any byte binding an equal size and row count is reported as such, never as verified.
+ assert.equal(verifyFullImportCount('p',receipt,{kind:'storage',bytes:100},output,execution).status,'count_matched');
+ assert.equal(verifyFullImportCount('p',receipt,{kind:'storage',bytes:101},output,execution).status,'not_verified');
+ assert.equal(verifyFullImportCount('p',receipt,{kind:'storage',bytes:100},{...output,row_count:18},execution).status,'not_verified');
  assert.throws(()=>verifyFullImportCount('p',receipt,source,{...output,row_count:18},execution),/ROW_COUNT_MISMATCH/);
 });
 

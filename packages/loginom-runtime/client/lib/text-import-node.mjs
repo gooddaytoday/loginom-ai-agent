@@ -196,19 +196,26 @@ export function verifyImportRowCount(expected,output,execution) {
 
 export function verifyFullImportCount(profileId,receipt,source,output,execution) {
   const reason=fullImportSourceReason(profileId,receipt,source);
+  // The server copy has no byte proof at all (for example after an application restart), but its size and the imported row
+  // count equal those of the exactly scanned original: say so instead of calling the import unchecked. A binding that
+  // exists and differs is evidence of a changed file and stays unverified.
+  if(reason===storageUnbound&&!source.cache_binding&&receipt.bytes===source.bytes&&Number.isSafeInteger(receipt.records)&&receipt.records===output.row_count)
+    return {status:'count_matched',message:'Число строк совпало с точным подсчётом исходника: '+receipt.records,reason,
+      expected_records:receipt.records,actual_records:output.row_count,profile_id:profileId};
   if(reason)return {status:'not_verified',message:'N не сверено',reason,profile_id:profileId,actual_records:output.row_count};
   return {status:'verified',...verifyImportRowCount(receipt.records,output,execution),profile_id:profileId,
     profile_identity_basis:'backend_exact_scan_sha256',source_identity:receipt.identity};
 }
 
+const storageUnbound='Storage preview has no trusted digest binding to the local exact scan';
 function fullImportSourceReason(profileId,receipt,source) {
-  return !receipt ? 'Trusted exact scan receipt is absent'
+  return !receipt ? 'Trusted exact scan receipt is absent: the scanned file changed or is gone, for example a server copy dropped by a restart. Scan the current file again and pass its new profile_id'
     : receipt.basis!=='backend_exact_scan'||receipt.profile_id!==profileId ? 'Exact scan profile identity does not match'
     : source.kind==='storage'&&(!source.cache_binding||source.cache_binding.server_source_ref!==source.server_source_ref
       ||source.cache_binding.native_size!==source.bytes||source.cache_binding.copy_bytes!==receipt.bytes
       ||source.cache_binding.native_mtime!==source.mtime
       ||JSON.stringify(source.cache_binding.identity)!==JSON.stringify(receipt.identity))
-      ? 'Storage preview has no trusted digest binding to the local exact scan'
+      ? storageUnbound
     : !/^[a-f0-9]{64}$/.test(receipt.sha256??'')||source.sha256!==receipt.sha256||source.bytes!==receipt.bytes
       ? 'Exact scan source digest or byte identity does not match verified delivery'
     : !receipt.identity?.canonical_path||receipt.identity.size!==receipt.bytes||!receipt.identity.file_id
