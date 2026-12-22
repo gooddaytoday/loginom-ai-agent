@@ -1025,6 +1025,45 @@ test('persists an end before, equal to, and after the start or clears it', async
   }
 });
 
+for (const date of [
+  '2030-02-30T08:00:00Z', '2026-02-29T08:00:00Z', '2030-04-31T08:00:00Z',
+  '2030-01-01T25:00:00Z', '2030-01-01T08:00:00+24:00', '2030-01-01T08:00:00.1234Z',
+  '2030-01-01T08:00:00.0001Z',
+]) {
+  for (const boundary of ['start_time', 'end_time']) {
+    test(`rejects invalid scheduler ${boundary} ${date} before browser work`, async () => {
+      const fixture = schedulerFixture();
+      const execute = test.mock.fn();
+      const runtime = schedulerRuntime(fixture, execute);
+      await assert.rejects(runtime.runStudioOp(findStudioOp(tool), {...ids, command: 'edit_triggers',
+        jobs: [address], schedule: {[boundary]: date},
+      }), {code: 'REQUEST_REJECTED', message: 'Invalid scheduler date.'});
+      assert.equal(execute.mock.callCount(), 0);
+      assert.equal(fixture.applied, 0);
+    });
+  }
+}
+
+for (const [start_time, end_time, expectedStart, expectedEnd] of [
+  ['2030-01-03T08:00:00.000000Z', '2030-01-03T08:30:00Z',
+    '2030-01-03T08:00:00.000Z', '2030-01-03T08:30:00.000Z'],
+  ['2030-01-15T09:00:00+03:00', '2030-01-15T09:00:00.123000Z',
+    '2030-01-15T06:00:00.000Z', '2030-01-15T09:00:00.123Z'],
+  ['2030-01-15T09:00:00', '2030-01-15T10:00:00',
+    new Date(2030, 0, 15, 9).toISOString(), new Date(2030, 0, 15, 10).toISOString()],
+]) {
+  test(`persists valid scheduler bounds ${start_time} and ${end_time}`, async () => {
+    const fixture = schedulerFixture();
+    const result = await run(fixture, 'edit_triggers', {
+      jobs: [address], schedule: {start_time, end_time, repeat: false},
+    });
+    assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+    assert.equal(result.output.triggers.schedule.start_time, expectedStart);
+    assert.equal(result.output.triggers.schedule.end_time, expectedEnd);
+    assert.equal(fixture.applied, 1);
+  });
+}
+
 test('sets and reorders completion dependencies, commits by blur, and deletes the addressed row', async () => {
   const fixture = schedulerFixture({dependencies: [[nextGuid, [3]], ['deleted', [5]]]});
   const result = await run(fixture, 'edit_triggers', {jobs: [address], dependencies: [
@@ -1174,6 +1213,16 @@ test('refuses a DateTime draft value that rolls over to the requested date', asy
   assert.equal(fixture.applied, 0);
 });
 
+test('preserves the exact DateTime value when fractional seconds have trailing zeros', async () => {
+  const fixture = schedulerFixture();
+  const result = await run(fixture, 'edit_triggers', {jobs: [address], variables: [
+    {op: 'add', name: 'Date', data_type: 2, value: '2028-02-29T10:00:00.123000Z'},
+  ]});
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.deepEqual(result.output.triggers.variables.map(row => [row.DataType, row.Value]),
+    [[2, '2028-02-29T10:00:00.123Z']]);
+});
+
 const switchedDate = '2030-01-03T08:00:00.000Z';
 for (const [from, initial, to, value, expected] of [
   [3, 3.5, 5, 'text', 'text'],
@@ -1196,6 +1245,7 @@ for (const [data_type, value, message] of [
   [1, 'maybe', /Invalid boolean variable value/],
   ...[false, true, 0, '', ' ', 'tomorrow', '2026-02-30T12:00:00.000Z', '2026-02-29T10:00:00.000Z',
     '2026-04-31T12:00+02:30', '2028-02-29T24:00Z', '2028-02-29T10:00+24:00',
+    '2028-02-29T10:00:00.1234Z', '2028-02-29T10:00:00.0001Z',
   ].map(value => [2, value, /Invalid datetime variable value/]),
   ...['', ' ', false, true, '0x10', '12abc', '1e999'].map(value => [3, value, /Invalid numeric variable value/]),
   ...[false, true, '', ' ', 1.5, '1.5'].map(value => [4, value, /Invalid integer variable value/]),

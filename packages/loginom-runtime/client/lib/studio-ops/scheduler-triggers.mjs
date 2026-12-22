@@ -20,8 +20,9 @@ const index = integer(0, 100000);
 const string = {type: 'string', maxLength: 2048};
 const guid = {type: 'string', pattern: '^(?:\\{[0-9a-fA-F-]{36}\\}|[0-9a-fA-F-]{36})$'};
 const address = studioObjectSchema({user_name: {type: 'string', minLength: 1, maxLength: 256}, guid});
+// Enforce exact millisecond precision in prepare() alongside calendar validity.
 const date = {oneOf: [{type: 'string',
-  pattern: '^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(?::\\d{2}(?:\\.\\d{1,3})?)?(?:Z|[+-]\\d{2}:\\d{2})?$'}, {const: null}]};
+  pattern: '^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(?::\\d{2}(?:\\.\\d+)?)?(?:Z|[+-]\\d{2}:\\d{2})?$'}, {const: null}]};
 const time = {oneOf: [{type: 'string', pattern: '^(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d)?$'}, {const: null}]};
 const array = (items, maxItems, minItems = 0) => ({type: 'array', items, minItems, maxItems});
 const unique = (items, maxItems, minItems = 0) => ({...array(items, maxItems, minItems), uniqueItems: true});
@@ -67,6 +68,21 @@ const browser = `(ui,args) => (${triggersBrowser})(ui,args,${schedulerSurface},$
 const browserArgs = [browser, makeStudioReceipt, editTriggerSchedule, editTriggerGrid];
 const normalizeGuid = value => String(value ?? '').replace(/[{}]/g, '').toLowerCase();
 const validGuid = value => /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(normalizeGuid(value));
+
+function validIsoDate(value) {
+  const iso = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,3}0*)?)?(?:Z|[+-](\d{2}):(\d{2}))?$/;
+  const match = iso.exec(value);
+  if (!match) return false;
+  const [, y, m, d, h, min, s = '0', offsetHours = '0', offsetMinutes = '0'] = match;
+  const [year, month, day, hour, minute, second] = [y, m, d, h, min, s].map(Number);
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59 ||
+      Number(offsetHours) > 23 || Number(offsetMinutes) > 59) return false;
+
+  // Date.UTC treats years 0–99 as 1900–1999. Shift by a Gregorian cycle for the calendar check.
+  const calendarYear = year < 100 ? year + 400 : year;
+  const check = new Date(Date.UTC(calendarYear, month - 1, day));
+  return check.getUTCMonth() === month - 1 && check.getUTCDate() === day;
+}
 
 export const schedulerTriggersOp = {
   mutates_package: false,
@@ -116,7 +132,8 @@ export const schedulerTriggersOp = {
     if (allow_save_package !== undefined && command !== 'edit_triggers')
       throw Error(`Parameter "allow_save_package" is only valid for command="edit_triggers", not "${command}".`);
     for (const date of [schedule?.start_time, schedule?.end_time])
-      if (date != null && !Number.isFinite(Date.parse(date))) throw Error('Invalid scheduler date.');
+      if (date != null && !validIsoDate(date))
+        throw Object.assign(Error('Invalid scheduler date.'), {code: 'REQUEST_REJECTED'});
     if (schedule?.filters?.days_of_week && Array.isArray(schedule.filters.days_of_week)) {
       const normalized = schedule.filters.days_of_week.map(day => day.startsWith('btn') ? day.slice(3, 6).toLowerCase() : day);
       if (new Set(normalized).size !== normalized.length) throw Error('A weekday filter contains duplicate days.');

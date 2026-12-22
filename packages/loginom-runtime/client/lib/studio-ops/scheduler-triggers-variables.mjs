@@ -272,7 +272,7 @@ export function triggersVariables(stage, ctx) {
     if (input instanceof Date) return Number.isNaN(input.getTime()) ? undefined : input;
     if (typeof input !== 'string') return undefined;
     const text = input.trim();
-    const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?(Z|[+-](\d{2}):(\d{2}))?$/.exec(text);
+    const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3})0*)?)?(Z|[+-](\d{2}):(\d{2}))?$/.exec(text);
     if (!match) return undefined;
     const [, y, m, d, h, min, s = '0', fraction = '', zone, offsetHours = '0', offsetMinutes = '0'] = match;
     const [year, month, day, hour, minute, second] = [y, m, d, h, min, s].map(Number);
@@ -285,7 +285,10 @@ export function triggersVariables(stage, ctx) {
     if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day ||
         check.getUTCHours() !== hour || check.getUTCMinutes() !== minute || check.getUTCSeconds() !== second)
       return undefined;
-    return zone ? new Date(text) : new Date(year, month - 1, day, hour, minute, second, ms);
+    if (!zone) return new Date(year, month - 1, day, hour, minute, second, ms);
+    const seconds = s.padStart(2, '0');
+    const millis = String(ms).padStart(3, '0');
+    return new Date(y + '-' + m + '-' + d + 'T' + h + ':' + min + ':' + seconds + '.' + millis + zone);
   }
 
   function matchesVariableValue({DataType, Value}, requested) {
