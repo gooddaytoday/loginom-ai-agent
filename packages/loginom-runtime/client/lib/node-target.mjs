@@ -221,9 +221,16 @@ function verifyPreparedTargetEffect(effect, after, positionMatches, request, sta
   if(incoming.length!==1||incoming[0].input!==0)return null;
   const prior=state.receipts.find(r=>r.verified&&r.kind==='connect'&&same(r.parameters.edge,incoming[0]));
   const priorReceipt=prior?.receipt?.receipt??prior?.receipt;
-  const firstTid=priorReceipt?.output?.link_ref?.tid;
   const oldSuffix=`|${joinDesignTitle}|Input_Data-0`;
-  if(priorReceipt?.status!=='SUCCEEDED'||priorReceipt.operation_id!==prior.id||typeof firstTid!=='string'
+  let firstTid=priorReceipt?.output?.link_ref?.tid;
+  // Loginom draws the first link itself when the node lands beside its source (D74 layout): the create receipt proves it.
+  if(!prior&&state.auto_created_links?.some(link=>edgeKey(link)===edgeKey(incoming[0]))
+    &&state.receipts.some(r=>r.verified&&r.kind==='create')){
+    const source=before.nodes.find(n=>n.ref.node_id===incoming[0].source);
+    // The same caption encoding as in the executor's link TIDs.
+    if(source)firstTid=`${before.workflow_ref.prefix};Graph;${source.label.replace(/\s/g,'_').replace(/,/g,'')}|Output_Data-${incoming[0].output}${oldSuffix}`;
+  }else if(priorReceipt?.status!=='SUCCEEDED'||priorReceipt.operation_id!==prior.id)return null;
+  if(typeof firstTid!=='string'
     ||!firstTid.startsWith(before.workflow_ref.prefix+';Graph;')||!firstTid.endsWith(oldSuffix))return null;
   const added=receipt.output.added_links;
   if(!Array.isArray(added)||added.length!==2

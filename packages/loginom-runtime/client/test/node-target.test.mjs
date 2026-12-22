@@ -746,7 +746,9 @@ test('add_only link ownership is the native GUID recorded at drop',()=>{
 
 for(const fault of ['none','inspect','inspect foreign edit','release','foreign edit','first link changed','explicit label',
  'resume explicit label','other explicit label','other caption','other receipt','incomplete cleanup','missing rewritten link',
- 'late caption','late caption foreign edit']){
+ 'late caption','late caption foreign edit',
+ // D74 puts the new node beside its source, so Loginom draws the first link itself and no link.create receipt exists.
+ 'auto first link','auto first link foreign edit','auto first link other source']){
  test('LAB-2082 second Join input with native caption change: '+fault,async()=>{
   const ref=node_id=>({document_id:'doc',workflow_id:'wf',node_id});
   const workflow={workflow_id:'wf',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',prefix:'MF;TF-1',
@@ -778,6 +780,7 @@ for(const fault of ['none','inspect','inspect foreign edit','release','foreign e
    if(effect.kind==='create'){
     graph.nodes.push({ref:ref('target'),type:effect.parameters.type,label:'Слияние',position:effect.parameters.position,
       inputs:[0,1],outputs:[0],locked:false});
+    if(fault.startsWith('auto first link'))graph.links.push({source:'source',output:0,target:'target',input:0});
     return {status:'SUCCEEDED',cleanup_complete:true,effect_possible:true};
    }
    const target=graph.nodes[2];
@@ -799,13 +802,14 @@ for(const fault of ['none','inspect','inspect foreign edit','release','foreign e
    // alongside the second edge. The independent graph keeps the first GUID pair.
    target.label=fault==='other caption'?'Правое':'Левое';
    target.dom_epoch=4;
-   if(fault==='foreign edit'||fault==='inspect foreign edit')graph.nodes[0].label='Ручная правка';
+   if(['foreign edit','inspect foreign edit','auto first link foreign edit'].includes(fault))graph.nodes[0].label='Ручная правка';
    if(fault==='first link changed')graph.links[0]={...graph.links[0],source:'customers'};
    secondReceipt={...receipt,status:'AMBIGUOUS',phase:'applying',output:{reason:'unrelated graph changed',
     added_links:[tid('Заказы','Левое',0),tid('Клиенты','Левое',1)],added_ports:[]}};
    if(fault==='other receipt')secondReceipt.operation_id='other';
    if(fault==='incomplete cleanup')secondReceipt.cleanup_complete=false;
    if(fault==='missing rewritten link')secondReceipt.output.added_links.shift();
+   if(fault==='auto first link other source')secondReceipt.output.added_links[0]=tid('Клиенты','Левое',0);
    if(['inspect','inspect foreign edit','release','resume explicit label'].includes(fault))beforeSecond=structuredClone(effect.before);
    return secondReceipt;
   };
@@ -824,6 +828,18 @@ for(const fault of ['none','inspect','inspect foreign edit','release','foreign e
    assert.equal(operation.targetPhase.final_graph.nodes[2].label,explicitLabel?'Слияние':'Левое');
    assert.deepEqual(calls,explicitLabel?['create','connect','connect','rename']:['create','connect','connect']);
    assert.deepEqual(result.links.map(edge=>[edge.source,edge.input]),[['source',0],['customers',1]]);
+   return;
+  }
+  if(fault==='auto first link'){
+   assert.equal(result.status,'SUCCEEDED',result.error);
+   assert.equal(operation.targetPhase.final_graph.nodes[2].label,'Левое');
+   assert.deepEqual(calls,['create','connect']);
+   assert.deepEqual(result.links.map(edge=>[edge.source,edge.input]),[['source',0],['customers',1]]);
+   return;
+  }
+  if(fault.startsWith('auto first link')){
+   assert.deepEqual(calls,['create','connect']);
+   assert.equal(result.status,'AMBIGUOUS');
    return;
   }
   assert.deepEqual(calls,fault==='other explicit label'?['create','rename','connect','connect']:['create','connect','connect']);
