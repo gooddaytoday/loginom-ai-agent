@@ -91,7 +91,7 @@ export async function shareSurface(rt,{task,stage,clickFailed},parse,patterns) {
   const disabled=element=>Boolean(element.disabled || native(element)?.disabled
     || element.closest('.x-btn-disabled,.x-item-disabled,[aria-disabled="true"]'));
   const field=(panel,name)=>{
-    const wrapper=part(panel,'txt'+name);
+    const wrapper=part(panel,'txt'+name+'Url');
     return wrapper?.matches('input')?wrapper:wrapper && one(rt.all('input',wrapper));
   };
   const select=async original=>{
@@ -142,7 +142,7 @@ export async function shareSurface(rt,{task,stage,clickFailed},parse,patterns) {
     }
     await wait(()=>!form(prefix) && clear(),'SHARE_UI_BLOCKED');
     if (state.original && !same(active(),state.original)
-      && (q.return_to_scenario || (result.status!=='SUCCEEDED' && result.code!=='SHARE_RELATIVE_URL_UNAVAILABLE'))) {
+      && (q.return_to_scenario || result.status!=='SUCCEEDED')) {
       const {card,record,node}=state.original;
       if (card.Controller?.Node?.data?.node===node && workspace.items?.contains?.(card))
         await call(()=>workspace.setActiveTab(card));
@@ -152,7 +152,6 @@ export async function shareSurface(rt,{task,stage,clickFailed},parse,patterns) {
     state.final=active();
     if (result.status==='SUCCEEDED' && result.output.share_available) {
       result.output.returned_to_scenario=same(state.final,state.original);
-      if (!result.output.returned_to_scenario) result.effectPossible=true;
     }
     state.pendingResult=null;
     state.result=result;
@@ -188,10 +187,8 @@ export async function shareSurface(rt,{task,stage,clickFailed},parse,patterns) {
       if (typeof observed==='string' && observed!==state.copiedUrl) {
         return await finish({status:'FAILED',code:'SHARE_CLIPBOARD_MISMATCH',effectPossible:true});
       }
-      return await finish({
-        ...success({...state.output,copied_url:state.copiedUrl,panel_remained_open:true,
-          clipboard_verified:observed===state.copiedUrl}),effectPossible:true,
-      });
+      return await finish(success({...state.output,copied_url:state.copiedUrl,panel_remained_open:true,
+        clipboard_verified:observed===state.copiedUrl}));
     }
 
     const original=active();
@@ -291,8 +288,7 @@ export async function shareSurface(rt,{task,stage,clickFailed},parse,patterns) {
     if (state?.id===task.operationId && (state.clicked || state.navigated)) {
       try {
         if (stage==='afterEscape') return refusal(code,false);
-        if (state.copyArmed) return await finish({status:'AMBIGUOUS',code,effectPossible:true});
-        return await finish(refusal(code));
+        return await finish(refusal(code,!state.copyArmed));
       } catch { return refusal(code,false); }
     }
     return refusal(code);

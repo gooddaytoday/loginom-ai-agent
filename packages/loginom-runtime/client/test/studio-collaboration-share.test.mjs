@@ -68,7 +68,7 @@ function shareFixture({path='/analyst/demo.lgp', readOnly=false, denied=false, l
     menu = f.addElement(body, 'div', {tid:'share;mn',className:'x-menu'});
     const form = f.addElement(menu, 'div', {tid:tab+';ShareForm'});
     for (const [label,url,hidden] of [['Absolute',local,false],['Relative',personal,path.startsWith('/temp/')]]) {
-      const field = f.addElement(form, 'div', {tid:'ShareForm;txt'+label});
+      const field = f.addElement(form, 'div', {tid:'ShareForm;txt'+label+'Url'});
       if (hidden) field.style.display = 'none';
       Object.assign(f.addElement(field, 'input'), {value:url, readOnly:true});
       const button = f.addElement(form, 'button', {tid:'ShareForm;btnCopy'+label+'Url'});
@@ -138,18 +138,21 @@ test('draft read observes and closes the numbered error toast while draft copy s
   assert.equal(f.clean(),true);
 });
 
-test('a shared read-only package exposes only the absolute link',async () => {
+test('a shared read-only package exposes only the absolute link and restores the tab after refused relative copy',async () => {
   const f=shareFixture({path:'/temp/demo.lgp',readOnly:true});
   const read=await f.run();
   assert.equal(read.status,'SUCCEEDED',JSON.stringify(read));
   assert.equal(read.output.absolute_url,f.absoluteUrl);
   assert.equal(read.output.relative_url,null);
   assert.equal(read.output.has_relative_url,false);
-  const copy=await f.run({operation_id:'copy-shared',command:'copy',link_kind:'relative'});
+  const copy=await f.run({operation_id:'copy-shared',command:'copy',link_kind:'relative',
+    target:'variables',return_to_scenario:false});
   assert.equal(copy.status,'NOT_APPLIED',JSON.stringify(copy));
   assert.equal(copy.error.code,'SHARE_RELATIVE_URL_UNAVAILABLE');
+  assert.equal(copy.effect_possible,false);
   assert.equal(f.clicked(),0);
   assert.equal(f.clean(),true);
+  assert.equal(f.workspace.getActiveTab(),f.card);
 });
 
 for (const [link_kind,denied,url] of [['relative',false,relative],['absolute',true,absolute]]) {
@@ -157,6 +160,7 @@ for (const [link_kind,denied,url] of [['relative',false,relative],['absolute',tr
     const f=shareFixture({denied});
     const result=await f.run({command:'copy',link_kind});
     assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.equal(result.effect_possible,false);
     assert.equal(result.output.panel_remained_open,true);
     assert.equal(result.output.clipboard_verified,!denied);
     assert.equal(result.output.copied_url,url);
@@ -197,6 +201,7 @@ test('keeps the selected package tab when requested and inspects its Share butto
   const f=shareFixture();
   const read=await f.run({target:'variables',return_to_scenario:false});
   assert.equal(read.status,'SUCCEEDED',JSON.stringify(read));
+  assert.equal(read.effect_possible,false);
   assert.equal(read.output.returned_to_scenario,false);
   const inspect=await f.run({operation_id:'inspect-share',command:'inspect_context'});
   assert.equal(inspect.status,'SUCCEEDED',JSON.stringify(inspect));
