@@ -45,24 +45,38 @@ export function triggersVariables(stage, ctx) {
     const destGrid = selector?.getView && selector?.getStore ? selector : one(
       [...nested.querySelectorAll('[data-tid]')].map(native).filter(cmp => cmp?.getView && cmp?.getStore), 'destination grid');
     const store = destGrid?.getStore();
+    if (stage === 'refreshed' && state.destRefresh?.failed) {
+      state.destRefresh.dispose();
+      state.destRefresh = null;
+      throw Error('Destination variables refresh failed');
+    }
     if (!store || store.isLoading?.()) return null;
     if (stage === 'refresh') {
       const button = bySuffix(nested, 'btnRefresh');
       if (!hitPoint(button)) return null;
-      const events = ['datachanged', 'refresh', 'load'];
       let subscribed = typeof store.on === 'function' && typeof store.un === 'function';
       const dispose = () => {
         if (!subscribed) return;
         subscribed = false;
-        for (const event of events) store.un(event, complete);
+        for (const [event, listener] of Object.entries(listeners)) store.un(event, listener);
       };
-      const refresh = {store, loadCount: store.loadCount, startedAt: Date.now(), done: false, dispose};
-      const complete = () => {
-        refresh.done = true;
-        dispose();
+      const refresh = {loadCount: store.loadCount, beforeCount: store.getCount?.(), startedAt: Date.now(),
+        done: false, failed: false, dispose};
+      const complete = () => { refresh.done = true; };
+      const listeners = {
+        datachanged: complete,
+        refresh: complete,
+        load: (_store, _records, successful) => {
+          if (successful === false) {
+            refresh.failed = true;
+            dispose();
+            return;
+          }
+          complete();
+        },
       };
       state.destRefresh = refresh;
-      if (subscribed) for (const event of events) store.on(event, complete);
+      if (subscribed) for (const [event, listener] of Object.entries(listeners)) store.on(event, listener);
       button.click();
       return true;
     }
@@ -71,8 +85,9 @@ export function triggersVariables(stage, ctx) {
       need(before, 'Destination refresh was not started');
       if (all('.x-mask, .x-mask-msg', nested).some(mask => mask.matches('.x-mask-msg') || ui.text(mask))) return null;
       // Warming an already empty selector may emit no store event.
-      if (!before.done && store === before.store && !(store.loadCount > before.loadCount) &&
-          Date.now() - before.startedAt < 600) return null;
+      const stayedEmpty = before.beforeCount === 0 && store.getCount?.() === 0;
+      if (!before.done && !(store.loadCount > before.loadCount) &&
+          (!stayedEmpty || Date.now() - before.startedAt < 600)) return null;
       before.dispose();
       state.destRefresh = null;
       return true;
@@ -153,7 +168,7 @@ export function triggersVariables(stage, ctx) {
   if (stage === 'type_pick') {
     const list = native(bySuffix(document, 'pgcValue;txt;boundlist'));
     if (!list || !ui.visible(list.el.dom)) return null;
-    const complete = readLocalStore(list.getStore?.(), {maxItems: 10});
+    const complete = readLocalStore(list.getStore?.(), {maxItems: 10, allowLocalFilter: true});
     need(complete.complete, 'The variable type list is incomplete');
     const record = one(complete.items.filter(item => item.data.Value === input), 'variable type');
     need(record, 'Requested variable type is absent');

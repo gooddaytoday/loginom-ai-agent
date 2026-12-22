@@ -62,7 +62,7 @@ export async function editTriggerSchedule(steps, patch, original) {
 }
 
 export async function editTriggerGrid(steps, grid, operations) {
-  const {step, page, refuse, same, normalizeGuid, addedDependency, openDependencyCell} = steps;
+  const {step, page, refuse, same, normalizeGuid, addedDependency, openDependencyCell, finishDependencyCell} = steps;
   const dependencies = grid === 'dependencies';
   const read = async () => (await step('grid:read', {grid})).entries;
   const select = targets => step('grid:select', {grid, targets});
@@ -77,10 +77,6 @@ export async function editTriggerGrid(steps, grid, operations) {
   const check = (actual, expected) => {
     if (!same(actual, expected)) refuse('SCHEDULER_APPLY_REFUSED', 'Studio changed other scheduler grid rows.');
   };
-  const finishCell = async kind => {
-    const point = await step('grid:cell_finish', {grid, kind});
-    await page.mouse.click(point.x, point.y);
-  };
   const dependency = async ({op, index, predecessor_guid, statuses}, before) => {
     if (op === 'add') {
       await step('grid:add', {grid});
@@ -94,13 +90,13 @@ export async function editTriggerGrid(steps, grid, operations) {
       await openDependencyCell(index, 'predecessor');
       await step('grid:combo_open', {grid, kind: 'predecessor'});
       await step('grid:combo_pick', {grid, kind: 'predecessor', value: normalizeGuid(predecessor_guid)});
-      await finishCell('predecessor');
+      await finishDependencyCell('predecessor');
     }
     if (statuses !== undefined) {
       await openDependencyCell(index, 'statuses');
       await step('grid:combo_open', {grid, kind: 'statuses', desired: statuses});
       for (const value of statuses) await step('grid:combo_pick', {grid, kind: 'statuses', value});
-      await finishCell('statuses');
+      await finishDependencyCell('statuses');
     }
     const after = await read();
     const row = after.find(item => item.Index === index);

@@ -153,24 +153,42 @@ export function triggersBrowser(ui, {stage, task, input}, scheduler, schedule, g
       JSON.stringify(stamp(cmp.getValue())) === JSON.stringify(stamp(desired)), 'Scheduler field rejected its value');
     return true;
   };
-  const readLocalStore = (store, {maxItems}) => {
-    const result = ui.readCompleteStoreRows(store, {maxItems});
-    if (result.complete || !store || store.isLoading?.() === true || store.isBufferedStore === true ||
-        store.getRemoteFilter?.() === true) return result;
+  const readLocalStore = (store, {maxItems, allowLocalFilter = false}) => {
+    if (!store || store.isLoading?.() === true || store.isBufferedStore === true || store.getRemoteFilter?.() === true)
+      return {complete: false, items: [], reason: 'store_loading_or_remote'};
+    const filtered = store.isFiltered?.() === true;
+    if (filtered && !allowLocalFilter) return {complete: false, items: [], reason: 'store_filtered'};
+    const collection = store.getData?.();
+    const source = collection?.getSource?.();
+    const count = store.getCount?.();
+    const expectedCount = filtered ? source?.items?.length : count;
+    const total = typeof store.getTotalCount === 'function' ? store.getTotalCount() : undefined;
+    if (total != null && total !== 0 && total !== expectedCount)
+      return {complete: false, items: [], reason: 'store_total_mismatch'};
+
     const proxy = store.getProxy?.();
+    if (filtered) {
+      const items = collection?.items;
+      if ((!proxy?.enablePaging || proxy.type === 'ajax') && Array.isArray(source?.items) &&
+          source.items.length >= count && source.items.length <= maxItems && Array.isArray(items) &&
+          items.length === count && Number.isInteger(count) && count >= 0 && count <= maxItems)
+        return {complete: true, items};
+      return {complete: false, items: [], reason: 'store_filtered'};
+    }
+
+    if (source && source.items?.length !== count) return {complete: false, items: [], reason: 'store_filtered'};
+    const result = ui.readCompleteStoreRows(store, {maxItems});
+    if (result.complete) return result;
     if (result.reason !== 'store_not_loaded' &&
         !(result.reason === 'store_loading_or_remote' && proxy?.type === 'ajax')) return result;
-    const collection = store.getData?.();
     const items = collection?.items ?? store.getRange?.();
-    const count = store.getCount?.();
-    if (!Array.isArray(items) || items.length !== count || !Number.isInteger(count) || count < 0 ||
-        count > maxItems || (typeof store.getTotalCount === 'function' && store.getTotalCount() !== count)) return result;
+    if (!Array.isArray(items) || items.length !== count || !Number.isInteger(count) || count < 0 || count > maxItems)
+      return result;
     // Keep the shared source-collection checks for lists populated locally by Studio.
     return ui.readCompleteStoreRows({
-      getData: () => ({items, getSource: () => collection?.getSource?.()}),
+      getData: () => ({items, getSource: () => source}),
       getCount: () => count,
       isLoaded: () => true,
-      isFiltered: () => store.isFiltered?.(),
     }, {maxItems});
   };
   const rows = (store, keys) => {
@@ -228,7 +246,7 @@ export function triggersBrowser(ui, {stage, task, input}, scheduler, schedule, g
     return readEditor(ui, {stage: 'read:' + stage.slice(7), modal, task}).value;
   if (stage === 'editor:startup') return {value: value('chkStartOnServerStartup')};
   if (stage === 'editor:set_startup') return set(field('chkStartOnServerStartup'), input);
-  if (stage === 'apply:start') {
+  if (stage === 'apply:ready' || stage === 'apply:start') {
     need(prepared.packageNode?.ReadOnly === false && !nested, 'Apply requires a writable prepared package');
     const addr = task.parameters.jobs[0];
     need(addr?.user_name === task.account, 'Task does not belong to the authenticated owner');
@@ -238,7 +256,9 @@ export function triggersBrowser(ui, {stage, task, input}, scheduler, schedule, g
       String(selected[0].data.Guid).replace(/[{}]/g, '').toLowerCase() === addr.guid.replace(/[{}]/g, '').toLowerCase() &&
       selected[0].data.Enabled === input.main.enabled, 'The scheduler task selection changed before Apply');
     const button = windowButton(modal, windowTid, 'Apply');
+    if (button && !enabled(native(button) ?? button)) return {disabled: true};
     if (!hitPoint(button)) return null;
+    if (stage === 'apply:ready') return true;
     const currentSchedule = schedule('read', ctx);
     currentSchedule.next_start_time = input.schedule.next_start_time;
     const main = {package_path: value('cbxPackageFileName') ?? '', node_key: value('edtNodeKey') ?? '',
@@ -249,7 +269,8 @@ export function triggersBrowser(ui, {stage, task, input}, scheduler, schedule, g
       ['$id', 'Index', 'JobGuid', 'JobGuid2', 'Statuses', 'StatusesArray'])
       ?.map((row, index) => ({...row, Index: typeof row.Index === 'number' ? row.Index : index}));
     const retainedVariables = rows(field('grdVariables').getStore(),
-      ['Name', '$id', 'Index', 'DestDisplayName', 'Value', 'DestDataType', 'DataType']);
+      ['Name', '$id', 'Index', 'DestDisplayName', 'Value', 'DestDataType', 'DataType'])
+      ?.map((row, index) => ({...row, Index: typeof row.Index === 'number' ? row.Index : index}));
     const sameRows = (actual, expected) => actual?.length === expected.length &&
       actual.every((item, index) => exactFields(item, expected[index]));
     need(exactFields(currentSchedule, input.schedule) && value('chkStartOnServerStartup') === input.startup &&

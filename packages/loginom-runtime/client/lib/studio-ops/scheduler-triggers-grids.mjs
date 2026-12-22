@@ -1,5 +1,5 @@
 export function triggersGrids(stage, ctx) {
-  const {ui, input, modal, element, field, click, point, rows, picker, set, bySuffix, enabled} = ctx;
+  const {ui, input, task, modal, element, field, click, point, rows, picker, set, bySuffix, enabled} = ctx;
   const variables = input?.grid === 'variables';
   const id = variables ? 'grdVariables' : 'grdStartAfterJobs';
   const grid = field(id);
@@ -20,7 +20,7 @@ export function triggersGrids(stage, ctx) {
     const matches = records().filter((record, position) => {
       if (typeof target !== 'number') return variables && record.data.Name === target;
       const {Index} = record.data;
-      return (variables || typeof Index === 'number' ? Index : (store.indexOf?.(record) ?? position)) === target;
+      return (typeof Index === 'number' ? Index : (store.indexOf?.(record) ?? position)) === target;
     });
     const record = ui.one(matches, 'scheduler row address');
     ui.need(record, 'Scheduler row address is missing or hidden');
@@ -33,6 +33,8 @@ export function triggersGrids(stage, ctx) {
   if (stage === 'read') {
     const data = rows(store, keys);
     if (!data) return null;
+    const normalizeGuid = value => String(value ?? '').replace(/[{}]/g, '').toLowerCase();
+    const currentGuid = normalizeGuid(task.parameters.jobs[0]?.guid);
     const entries = data.map((record, index) => {
       const current = records()[index];
       const node = view.getNode(current);
@@ -40,15 +42,19 @@ export function triggersGrids(stage, ctx) {
       ui.need(node && view.getRecord(node) === current, 'Scheduler validation cell is not rendered');
       const marker = [...node.querySelectorAll('[id],[class],[data-errorqtip],[data-qtip]')].find(el =>
         new RegExp('bg-cell-err-tool-tip-\\d+-' + errorKey).test(el.id + ' ' + el.className));
-      const invalid = Boolean(marker || (variables && node.querySelector('.bg-grid-cell-invalid')));
       const errorTip = marker && [marker, ...marker.querySelectorAll('[data-errorqtip],[data-qtip],[title]')];
       const validation = errorTip?.map?.(el => el.getAttribute('data-errorqtip') ?? el.getAttribute('data-qtip') ??
         el.getAttribute('title') ?? ui.text(el)).find(Boolean);
-      if (variables) return {...record, invalid, validation: validation || null};
-      return {...record, Index: typeof record.Index === 'number' ? record.Index : index, invalid, validation: !invalid ? null
+      const indexed = {...record, Index: typeof record.Index === 'number' ? record.Index : index};
+      if (variables) return {...indexed, invalid: Boolean(marker || node.querySelector('.bg-grid-cell-invalid')),
+        validation: validation || null};
+      const predecessor = normalizeGuid(record.JobGuid);
+      const missing = !predecessor || predecessor === '00000000-0000-0000-0000-000000000000';
+      const invalid = Boolean(marker) || missing;
+      return {...indexed, invalid, validation: !invalid ? null
         : /Задача (не выбрана|удалена)/.exec(validation ?? '')?.[0] ??
-          (record.JobGuid ? 'Задача удалена' : 'Задача не выбрана'),
-      self_reference: Boolean(record.JobGuid) && record.JobGuid === record.JobGuid2};
+          (missing ? 'Задача не выбрана' : 'Задача удалена'),
+      self_reference: !missing && predecessor === currentGuid};
     });
     if (!variables) return {entries};
     return {entries, dest_variables_available: enabled(field('btnSelectDestVariables')),
@@ -96,10 +102,15 @@ export function triggersGrids(stage, ctx) {
   }
   if (stage === 'cell_finish') {
     const [tid] = combos[input.kind];
-    field(tid).collapse?.();
+    if (ui.visible(element(tid))) field(tid).collapse?.();
+    const editing = grid.findPlugin?.('cellediting') ?? grid.editingPlugin;
+    if (editing?.editing) editing.completeEdit?.();
+    if (!ui.visible(element(tid))) return {done: true};
     const header = bySuffix(modal, 'ModalWindow_JobEditor;p.h;p.t');
-    return point(header);
+    const hit = point(header);
+    return hit && {point: hit};
   }
+  if (stage === 'cell_closed') return !ui.visible(element(combos[input.kind][0]));
   if (stage === 'select') {
     const targets = input.targets.map(address);
     ui.need(new Set(targets).size === targets.length, 'Duplicate scheduler selection');

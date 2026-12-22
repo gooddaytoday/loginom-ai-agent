@@ -10,7 +10,7 @@ export async function runSchedulerTriggers(page, task, runtime, poll, evaluate, 
   const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
   const normalizeGuid = value => String(value ?? '').replace(/[{}]/g, '').toLowerCase();
   const refuse = (code, message) => { throw Object.assign(Error(message), {code}); };
-  const helper = {step, refuse, same, page, normalizeGuid, addedDependency, openDependencyCell};
+  const helper = {step, refuse, same, page, normalizeGuid, addedDependency, openDependencyCell, finishDependencyCell};
   let opened = false;
   let applying = false;
   let returning = false;
@@ -70,8 +70,7 @@ export async function runSchedulerTriggers(page, task, runtime, poll, evaluate, 
       await openDependencyCell(added.Index, 'predecessor', 'The temporary row is obstructed.');
       await step('grid:combo_open', {grid: 'dependencies', kind: 'predecessor'});
       const predecessors = await step('grid:predecessors', {grid: 'dependencies'});
-      const header = await step('grid:cell_finish', {grid: 'dependencies', kind: 'predecessor'});
-      await page.mouse.click(header.x, header.y);
+      await finishDependencyCell('predecessor');
       await close();
       return await observed(succeed({predecessors}), original);
     }
@@ -127,15 +126,23 @@ export async function runSchedulerTriggers(page, task, runtime, poll, evaluate, 
       refuse('SCHEDULER_APPLY_REFUSED', 'Millisecond intervals require a period count of at least 10.');
     const editReceipt = triggers => succeed({triggers, ...(commit ? {} : {cancelled: true}),
       ...(filters?.length ? {filters} : {})}, commit);
+    const changed = commit && !sameAfterReopen(draft, original);
     if (commit) {
       checkSafety(draft, original, graph);
       // Reserve room for the longest ISO timestamp that the scheduler tree can return after Apply.
       const next_start_time = draft.main.enabled ? '+275760-09-13T00:00:00.000Z' : null;
       checkBudget(editReceipt({...draft, schedule: {...draft.schedule, next_start_time}}));
+    }
+    if (changed) {
       await tab('tabTriggers');
       await tab('tabSchedule');
+      if ((await step('apply:ready', draft)).disabled)
+        refuse('SCHEDULER_APPLY_REFUSED', 'Apply is disabled for the changed scheduler draft.');
       applying = true;
-      await step('apply:start', draft);
+      if ((await step('apply:start', draft)).disabled) {
+        applying = false;
+        refuse('SCHEDULER_APPLY_REFUSED', 'Apply is disabled for the changed scheduler draft.');
+      }
       const applied = await step('apply:result');
       if (applied.refused) {
         applying = false;
@@ -148,8 +155,8 @@ export async function runSchedulerTriggers(page, task, runtime, poll, evaluate, 
     }
     const persisted = await snapshot(await open(address));
     await close();
-    if (!sameAfterReopen(commit ? draft : original, persisted))
-      throw Error(commit ? 'The persisted trigger definition differs from the draft.' : 'The task changed despite Cancel.');
+    if (!sameAfterReopen(changed ? draft : original, persisted))
+      throw Error(changed ? 'The persisted trigger definition differs from the draft.' : 'The task changed despite Cancel.');
     if (!persisted.main.enabled && persisted.schedule.next_start_time !== null)
       throw Error('A disabled task unexpectedly has a next start time.');
     const outcome = editReceipt(persisted);
@@ -198,6 +205,14 @@ export async function runSchedulerTriggers(page, task, runtime, poll, evaluate, 
     if (alreadyOpen) return;
     if (!point) refuse('SCHEDULER_STATE_UNVERIFIED', obstructed);
     await page.mouse.click(point.x, point.y, {clickCount: 2});
+  }
+
+  async function finishDependencyCell(kind) {
+    const input = {grid: 'dependencies', kind};
+    const {done, point} = await step('grid:cell_finish', input);
+    if (done) return;
+    await page.mouse.click(point.x, point.y);
+    await step('grid:cell_closed', input);
   }
 
   async function observed(outcome, snapshot) {
@@ -273,7 +288,7 @@ export async function runSchedulerTriggers(page, task, runtime, poll, evaluate, 
       await open(job);
       await tab('tabTriggers');
       await tab('pnlTriggers;t.br;tb');
-      const {entries} = await step('grid:read', {grid: 'dependencies'});
+      const {entries} = await step('grid:read', {grid: 'dependencies'}, job);
       await close();
       const links = entries.map(row => normalizeGuid(row.JobGuid));
       graph.set(id, links);
@@ -304,19 +319,25 @@ export async function runSchedulerTriggers(page, task, runtime, poll, evaluate, 
       if (row.self_reference || row.invalid) refuse('SCHEDULER_TRIGGER_UNSAFE', 'The enabled task has an invalid predecessor.');
       visit(normalizeGuid(row.JobGuid));
     }
-    if (draft.execution.chkSavePackage !== false && request.allow_save_package !== true &&
-        (!same(persistence(draft).schedule, persistence(original).schedule) ||
-          !same(persistence(draft).dependencies, persistence(original).dependencies) || draft.startup !== original.startup))
-      refuse('SCHEDULER_SAVE_PACKAGE_REFUSED', 'The enabled task could save its package when triggered.');
+    if (draft.execution.chkSavePackage !== false && request.allow_save_package !== true) {
+      const before = persistence(original);
+      const after = persistence(draft);
+      if (!same(before.schedule, after.schedule) ||
+          !same(indexByPosition(before.dependencies), indexByPosition(after.dependencies)) || before.startup !== after.startup)
+        refuse('SCHEDULER_SAVE_PACKAGE_REFUSED', 'The enabled task could save its package when triggered.');
+    }
+  }
+
+  function indexByPosition(rows) {
+    return rows.map((row, index) => ({...row, Index: index}));
   }
 
   function sameAfterReopen(expected, observed) {
     const before = persistence(expected);
     const after = persistence(observed);
-    // Studio can renumber dependency rows by store position when reopening the editor.
-    if (after.dependencies.every((row, index) => row.Index === index))
-      before.dependencies = before.dependencies.map((row, index) => ({...row, Index: index}));
-    return same(before, after);
+    // Studio can renumber both grids by store position when reopening the editor.
+    return same({...before, dependencies: indexByPosition(before.dependencies), variables: indexByPosition(before.variables)},
+      {...after, dependencies: indexByPosition(after.dependencies), variables: indexByPosition(after.variables)});
   }
 
   function persistence(snapshot) {

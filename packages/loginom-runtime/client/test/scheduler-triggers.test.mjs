@@ -93,7 +93,9 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
   dependencies = [], variables = [], predecessorLinks = [], onApply, onCancel, injectScheduleMask = false,
   reloadRowIds = false, delayedMainTab = false, disableFiltersWithoutStart = false,
   schedulerMask, dateBlur = false, nullDependencyIndex = false, autoEditDependency = false, renumberDependencies = false,
-  ajaxStores = false, incompleteStore, localRefresh} = {}) {
+  ajaxStores = false, incompleteStore, localRefresh, filteredTypes = false, filteredVariables = false,
+  lowDestTotal = false, disabledApply = false, nullVariableIndex = false, pluginCommit = false,
+  mirrorJobGuid = false} = {}) {
   const fixture = createStudioFixture({packagePath});
   const {addElement, document, components, makeStore, main, tab} = fixture;
   let number = 0;
@@ -105,8 +107,12 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
   let pendingBlur;
   let delay;
   let waited = 0;
+  const completedCells = [];
   const refreshListeners = new Map();
-  if (localRefresh) fixture.globals.Date = class extends Date { static now() { return Date.now() + waited; } };
+  if (localRefresh) {
+    const now = Date.now();
+    fixture.globals.Date = class extends Date { static now() { return now + waited; } };
+  }
   const cmp = el => components.get(el.id);
   const el = (parent, tid, ext = {}, {className = '', text = '', tag = 'div', attrs} = {}) => {
     const child = addElement(parent, tag, {tid, ext, text, className, attrs});
@@ -157,7 +163,7 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
     edtTimeFilterStart: null, edtTimeFilterEnd: null,
   };
   const links = entries => entries.map(([JobGuid, StatusesArray], Index) => ({
-    $id: 'dep-' + Index, Index, JobGuid, JobGuid2: guid,
+    $id: 'dep-' + Index, Index, JobGuid, JobGuid2: mirrorJobGuid ? JobGuid : guid,
     Statuses: StatusesArray.reduce((mask, code) => mask | 1 << code, 0), StatusesArray,
   }));
   const initialVars = variables.map(([Name, DataType, Value], Index) =>
@@ -203,9 +209,12 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
 
   function list(parent, tid, values, choose) {
     const data = values.map(value => ({data: value}));
+    const localFilter = filteredTypes && tid.endsWith(';pgcValue;txt;boundlist');
     const nodes = new Map();
-    const store = makeStore(data);
-    const pickerStore = ajaxStores ? localAjax(store) : store;
+    const store = localFilter ? makeStore([...data, {data: {Value: 6}}, {data: {Value: 7}}],
+      {visibleRows: data, filtered: true, totalCount: 0}) : makeStore(data);
+    const pickerStore = localFilter ? {...store, getProxy: () => ({type: 'ajax'})} :
+      ajaxStores ? localAjax(store) : store;
     const picker = el(parent, tid, {getStore: () => pickerStore, getNode: record => nodes.get(record)});
     for (const record of data) nodes.set(record, button(picker, null, () => choose(record.data)));
     return cmp(picker);
@@ -220,7 +229,7 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
     }
     const outer = el(document.body, windowTid, {$className: 'bg.ext.view.ModalWindow', modal: true}, {className: 'x-window'});
     const form = el(outer, j, {$className: 'bg.app.scheduler.view.JobEditor'});
-    button(outer, windowTid + ';p.h;p.t', () => { pendingBlur?.(); pendingBlur = null; });
+    button(outer, windowTid + ';p.h;p.t', () => { if (!pluginCommit) pendingBlur?.(); });
     const close = () => outer.remove();
     const controls = {};
     let collapsed = false;
@@ -308,8 +317,9 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
 
     const grid = (name, data, columns) => {
       const state = store(data.map(data => ({data})));
+      const editing = {get editing() { return Boolean(pendingBlur); }, completeEdit() { pendingBlur?.(); }};
       const container = el(form, j + ';' + name, {getView: () => state.view, getStore: () => state.nativeStore,
-        getSelectionModel: () => state.selection});
+        getSelectionModel: () => state.selection, findPlugin: pluginCommit ? () => editing : undefined});
       const draw = () => {
         for (const node of state.viewNodes.values()) node.remove();
         state.viewNodes.clear();
@@ -366,12 +376,15 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
           cmp.collapse = () => popup.el.dom.style.display = 'none';
         });
         pendingBlur = () => {
+          pendingBlur = null;
           if (status) {
             record.data.StatusesArray = cmp.getValue();
             record.data.Statuses = cmp.getValue().reduce((mask, code) => mask | 1 << code, 0);
           } else {
             record.data.JobGuid = cmp.getValue();
+            if (mirrorJobGuid) record.data.JobGuid2 = record.data.JobGuid;
           }
+          completedCells.push(status ? 'statuses' : 'predecessor');
           cmp.el.dom.remove();
           trigger.remove();
           popup?.el.dom.remove();
@@ -385,8 +398,10 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
       ['colAfterJobStatuses', (record, cell) => cellEditor(record, cell, true)], ['colDeleteAfterJobTrigger', remove],
     ]);
     const variableGrid = grid('grdVariables', draft.variables, [['colDeleteVariable', remove]]);
+    if (filteredVariables) variableGrid.nativeStore.isFiltered = () => true;
     button(form, j + ';btnAddStartAfterJobTrigger', () => {
-      const data = {$id: 'dep-' + number, JobGuid: null, JobGuid2: record.data.Guid, Statuses: 8, StatusesArray: [3]};
+      const data = {$id: 'dep-' + number, JobGuid: pluginCommit ? '00000000-0000-0000-0000-000000000000' : null,
+        JobGuid2: record.data.Guid, Statuses: 8, StatusesArray: [3]};
       if (nullDependencyIndex) data.Index = null;
       deps.records.push({data});
       deps.draw();
@@ -408,6 +423,7 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
       'JobVariableModifyEditor' : 'JobMultiVariableEditor'));
     button(outer, windowTid + ';btnCancel', () => {
       cancelled++;
+      pendingBlur = null;
       close();
       onCancel?.(record.data);
     });
@@ -418,12 +434,12 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
         return;
       }
       record.settings = {...draft, dependencies: deps.records.map(row => row.data),
-        variables: variableGrid.records.map(row => ({...row.data, DestDataType: null}))};
+        variables: variableGrid.records.map((row, index) => ({...row.data, Index: index, DestDataType: null}))};
       if (typeof onApply === 'function') onApply(record.settings);
       const validWindow = !draft.edtEndTime || draft.edtEndTime >= draft.edtStartTime;
       record.data.NextStartTime = draft.chkEnabled && draft.edtStartTime && validWindow ? draft.edtStartTime : new Date(NaN);
       close();
-    });
+    }, {isDisabled: () => disabledApply});
 
     function selector() {
       const tid = 'MF;ModalWindow_DestVariablesSelector';
@@ -436,6 +452,7 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
       const records = candidates.map(data => ({data}));
       const dest = store(records);
       const destStore = ajaxStores || localRefresh ? localAjax(dest.nativeStore) : dest.nativeStore;
+      if (lowDestTotal) destStore.getTotalCount = () => 1;
       if (localRefresh && localRefresh !== 'empty') {
         destStore.on = (event, listener) => refreshListeners.set(event, listener);
         destStore.un = (event, listener) => {
@@ -455,6 +472,10 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
           for (const record of records) record.data.Selected = value ?? !record.data.Selected;
         });
       button(body, tid + ';btnRefresh', () => {
+        if (localRefresh === 'failed') {
+          refreshListeners.get('datachanged')?.();
+          refreshListeners.get('load')?.(destStore, [], false);
+        }
         if (localRefresh) refreshListeners.get(localRefresh)?.();
         if (!localRefresh) destStore.loadCount++;
         refreshes++;
@@ -492,7 +513,7 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
         const value = [null, raw === 'true', raw, Number(raw), Number(raw), raw][nextType];
         if (adding) {
           variableGrid.records.push({data: {$id: 'var-' + number, Name: name.getValue(), Value: value,
-            DestDisplayName: '', DestDataType: null, DataType: nextType}});
+            Index: nullVariableIndex ? null : undefined, DestDisplayName: '', DestDataType: null, DataType: nextType}});
         } else {
           for (const {data} of selected) Object.assign(data, {Name: multi ? data.Name : name.getValue(), Value: value, DataType: nextType});
         }
@@ -521,7 +542,7 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
   };
   return {...fixture, primary, get applied() {return applied;}, get cancelled() {return cancelled;},
     get acceptedMessages() {return acceptedMessages;}, get refreshes() {return refreshes;},
-    get waited() {return waited;}, refreshListeners};
+    get waited() {return waited;}, refreshListeners, completedCells};
 }
 
 test('reads the addressed task and all editor tabs, including deleted predecessor and local OpenID visibility', async () => {
@@ -599,6 +620,21 @@ test('Studio 7.4.2 reads locally populated destination candidates with an Ajax p
   assert.deepEqual(result.output.destination_variables.items.map(row => row.Name), ['Target', 'Flag']);
 });
 
+test('refuses a loaded store whose positive total is smaller than its row count', async () => {
+  const fixture = schedulerFixture({lowDestTotal: true});
+  const result = await run(fixture, 'list_dest_variables', {jobs: [address]});
+  assert.equal(result.status, 'NOT_APPLIED', result.error?.message);
+  assert.match(result.error.message, /scheduler store cannot be read in full/);
+  assert.equal(result.cleanup_complete, true);
+});
+
+test('refuses a filtered variable grid', async () => {
+  const fixture = schedulerFixture({filteredVariables: true, variables: [['Keep', 5, 'value']]});
+  const result = await run(fixture, 'inspect_triggers', {jobs: [address]});
+  assert.equal(result.status, 'NOT_APPLIED', result.error?.message);
+  assert.match(result.error.message, /scheduler store cannot be read in full/);
+});
+
 test('Studio 7.4.2 chooses a variable type from a locally populated Ajax store', async () => {
   const fixture = schedulerFixture({ajaxStores: true});
   const result = await run(fixture, 'edit_triggers', {jobs: [address], variables: [
@@ -606,6 +642,25 @@ test('Studio 7.4.2 chooses a variable type from a locally populated Ajax store',
   ]});
   assert.equal(result.status, 'SUCCEEDED', result.error?.message);
   assert.equal(result.output.triggers.variables[0].DataType, 4);
+});
+
+test('Studio 7.4.2 chooses a scalar type from a locally filtered Ajax list with totalCount zero', async () => {
+  const fixture = schedulerFixture({filteredTypes: true});
+  const result = await run(fixture, 'edit_triggers', {jobs: [address], variables: [
+    {op: 'add', name: 'Number', data_type: 4, value: 12},
+  ]});
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.equal(result.output.triggers.variables[0].DataType, 4);
+});
+
+test('Studio 7.4.2 persists a new variable whose draft Index is null', async () => {
+  const fixture = schedulerFixture({nullVariableIndex: true});
+  const result = await run(fixture, 'edit_triggers', {jobs: [address], variables: [
+    {op: 'add', name: 'NewValue', data_type: 5, value: 'value'},
+  ]});
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.equal(result.output.triggers.variables[0].Index, 0);
+  assert.equal(fixture.applied, 1);
 });
 
 for (const incompleteStore of ['partial', 'loading']) {
@@ -632,6 +687,24 @@ for (const localRefresh of ['refresh', 'datachanged', 'empty']) {
     else assert.equal(fixture.waited, 0);
   });
 }
+
+test('rejects a failed destination load even if datachanged fired first', async () => {
+  const fixture = schedulerFixture({localRefresh: 'failed'});
+  const result = await run(fixture, 'list_dest_variables', {jobs: [address], refresh: true});
+  assert.equal(result.status, 'NOT_APPLIED', result.error?.message);
+  assert.match(result.error.message, /Destination variables refresh failed/);
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(fixture.refreshListeners.size, 0);
+});
+
+test('keeps waiting for refresh evidence when a nonempty destination store is silent', async () => {
+  const fixture = schedulerFixture({localRefresh: 'silent'});
+  const result = await run(fixture, 'list_dest_variables', {jobs: [address], refresh: true});
+  assert.equal(result.status, 'NOT_APPLIED', result.error?.message);
+  assert.ok(fixture.waited > 600);
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(fixture.refreshListeners.size, 0);
+});
 
 test('lists predecessor GUIDs and closes the temporary row without writing it', async () => {
   const fixture = schedulerFixture();
@@ -827,6 +900,29 @@ test('requires explicit permission for a trigger that can save the package', asy
   }
 });
 
+test('allows an unrelated edit on a savable task when Studio only renumbers dependency indexes', async () => {
+  const fixture = schedulerFixture({enabled: true, savable: true, renumberDependencies: true,
+    dependencies: [[nextGuid, [3]]], variables: [['Keep', 5, 'before']]});
+  const result = await run(fixture, 'edit_triggers', {jobs: [address], variables: [
+    {op: 'edit', target: 'Keep', value: 'after'},
+  ]});
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.equal(result.output.triggers.variables[0].Value, 'after');
+  assert.equal(fixture.applied, 1);
+});
+
+for (const startup of [false, true]) {
+  test(`cancels the editor when Apply is disabled (startup: ${startup})`, async () => {
+    const fixture = schedulerFixture({disabledApply: true});
+    const result = await run(fixture, 'edit_triggers', {jobs: [address], startup});
+    assert.equal(result.status, startup ? 'NOT_APPLIED' : 'SUCCEEDED', result.error?.message);
+    if (startup) assert.equal(result.cleanup_complete, true);
+    else assert.equal(result.output.triggers.startup, false);
+    assert.equal(fixture.applied, 0);
+    assert.equal(fixture.cancelled, startup ? 1 : 2);
+  });
+}
+
 test('acknowledges one numbered Apply refusal and cancels the draft', async () => {
   const fixture = schedulerFixture({onApply: 'refuse'});
   const result = await run(fixture, 'edit_triggers', {jobs: [address], startup: true});
@@ -899,6 +995,29 @@ test('accepts a verified acyclic enabled dependency', async () => {
   assert.equal(result.output.triggers.dependencies[0].JobGuid, nextGuid);
   assert.deepEqual(result.output.triggers.dependencies[0].StatusesArray, [4]);
   assert.equal(fixture.applied, 1);
+});
+
+test('Studio 7.4.2 completes predecessor and status edits through the cell editing plugin', async () => {
+  const fixture = schedulerFixture({enabled: true, pluginCommit: true, mirrorJobGuid: true, nullDependencyIndex: true});
+  const result = await run(fixture, 'edit_triggers', {jobs: [address], dependencies: [
+    {op: 'add', predecessor_guid: nextGuid, statuses: [4, 5]},
+  ]});
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.deepEqual(fixture.completedCells, ['predecessor', 'statuses']);
+  const [row] = result.output.triggers.dependencies;
+  assert.equal(row.JobGuid, nextGuid);
+  assert.equal(row.JobGuid2, nextGuid);
+  assert.equal(row.self_reference, false);
+  assert.deepEqual(row.StatusesArray, [4, 5]);
+});
+
+test('distinguishes a mirrored predecessor GUID from a real self reference and an unset GUID', async () => {
+  const zeroGuid = '00000000-0000-0000-0000-000000000000';
+  const fixture = schedulerFixture({mirrorJobGuid: true, dependencies: [[nextGuid, [3]], [guid, [3]], [zeroGuid, [3]]]});
+  const result = await run(fixture, 'inspect_triggers', {jobs: [address]});
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.deepEqual(result.output.triggers.dependencies.map(row => [row.self_reference, row.invalid]),
+    [[false, false], [true, false], [false, true]]);
 });
 
 test('selects destination variables via bulk, inverse, refresh and exact names', async () => {
