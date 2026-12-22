@@ -403,6 +403,38 @@ function nodeIdentity(identity: SavedNode, engine?: XmlElement) {
   return { guid, name, display_name, label: identity.label || engine_type || guid.slice(0, 8), engine_type }
 }
 
+const maxFormula = 1000
+const maxRows = 50
+
+/** The settings a person reads in words: calculator formulas, join keys and sorting. */
+function readRowSettings(engine: XmlElement | undefined, type: string) {
+  if (type === "TBGCalcData") {
+    const expressions = items(child(engine, "Expressions")).slice(0, maxRows).flatMap((entry) => {
+      const name = entry.getAttribute("DisplayName") || entry.getAttribute("Name")
+      const text = entry.getAttribute("Expression")
+      if (!name || !text) return []
+      return [{ name, expression: text.length > maxFormula ? text.slice(0, maxFormula) + "…" : text }]
+    })
+    return expressions.length ? { expressions } : {}
+  }
+  if (type === "TBGJoinDataEngine") {
+    const join_keys = items(child(engine, "Links")).slice(0, maxRows).flatMap((entry) => {
+      const left = child(entry, "Left")?.getAttribute("Name")
+      const right = child(entry, "Right")?.getAttribute("Name")
+      return left && right ? [{ left, right }] : []
+    })
+    return join_keys.length ? { join_keys } : {}
+  }
+  if (type === "TBGSortingEngine") {
+    const sort_fields = items(child(engine, "SortingColumns")).slice(0, maxRows).flatMap((entry) => {
+      const field = entry.getAttribute("Name")
+      return field ? [{ field, descending: entry.getAttribute("SortDirection") === "sdDesc" }] : []
+    })
+    return sort_fields.length ? { sort_fields } : {}
+  }
+  return {}
+}
+
 function nodeEntry(identity: SavedNode, path: string, depth: number, includeTextImport = false) {
   const node = identity.element
   const component = child(node, "Component")
@@ -451,6 +483,7 @@ function nodeEntry(identity: SavedNode, path: string, depth: number, includeText
   const text_import = includeTextImport && engine_type === "TBGImportTextFile" ? readTextImport(engine) : undefined
   return { guid, name, display_name, label, service_name, engine_type,
     ...(text_import ? { text_import } : {}),
+    ...(includeTextImport ? readRowSettings(engine, engine_type) : {}),
     ...(position ? { position } : {}),
     ...(filter_conditions ? { filter_conditions } : {}),
     ...(grouping ? { grouping_fields: grouping } : {}),

@@ -44,6 +44,9 @@ const node = Schema.Struct({
       hidden_source_changed: Schema.optionalKey(Schema.Boolean),
     }),
   ),
+  expressions: Schema.optionalKey(Schema.Array(Schema.Struct({ name: Schema.String, expression: Schema.String }))),
+  join_keys: Schema.optionalKey(Schema.Array(Schema.Struct({ left: Schema.String, right: Schema.String }))),
+  sort_fields: Schema.optionalKey(Schema.Array(Schema.Struct({ field: Schema.String, descending: Schema.Boolean }))),
 })
 
 const endpoint = Schema.Struct({

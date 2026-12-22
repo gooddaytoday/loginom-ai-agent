@@ -46,7 +46,8 @@ export function createSchemaModel(read: (request: Request, signal: AbortSignal) 
   const refresh = () => {
     const current = untrack(state)
 
-    if (current.status === "closed") return
+    // A read already under way answers for itself.
+    if (current.status === "closed" || current.status === "loading") return
 
     if (current.status !== "ready") return load({ ...current.request })
     controller?.abort()

@@ -331,3 +331,12 @@
 .loginom-schema-card.is-error {
   border-width: max(2px, calc(2px / var(--loginom-schema-scale, 1)));
 }
+
+.loginom-schema-card small.loginom-schema-card-rows {
+  -webkit-line-clamp: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.loginom-schema-facts dd {
+  overflow-wrap: anywhere;
+}

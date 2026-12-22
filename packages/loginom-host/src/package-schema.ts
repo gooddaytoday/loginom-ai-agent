@@ -70,7 +70,13 @@ function normalizedLink(value: typeof link.Type) {
 
 type Workflow = Pick<PackageStructure["modules"][number], "workflow_nodes" | "links" | "submodels" | "notes">
 type SavedNode = typeof node.Type &
-  Pick<Workflow["workflow_nodes"][number], "filter_conditions" | "grouping_fields" | "text_import">
+  Pick<Workflow["workflow_nodes"][number], "filter_conditions" | "grouping_fields" | "text_import"> &
+  RowSettings
+type RowSettings = {
+  expressions?: { name: string; expression: string }[]
+  join_keys?: { left: string; right: string }[]
+  sort_fields?: { field: string; descending: boolean }[]
+}
 type SavedWorkflow = {
   key: string[]
   label: string
@@ -136,6 +142,9 @@ function savedWorkflow(workflow: Workflow, key: string[], label: string): SavedW
         ...(entry.filter_conditions ? { filter_conditions: entry.filter_conditions } : {}),
         ...(entry.grouping_fields ? { grouping_fields: entry.grouping_fields } : {}),
         ...(textImport ? { text_import: textImport } : {}),
+        ...("expressions" in entry && entry.expressions ? { expressions: entry.expressions } : {}),
+        ...("join_keys" in entry && entry.join_keys ? { join_keys: entry.join_keys } : {}),
+        ...("sort_fields" in entry && entry.sort_fields ? { sort_fields: entry.sort_fields } : {}),
       }
     }),
     links: workflow.links.map((link) =>
@@ -147,6 +156,18 @@ function savedWorkflow(workflow: Workflow, key: string[], label: string): SavedW
     submodels: workflow.submodels.map((model, index) =>
       savedWorkflow(model, [...key, guid(model.guid) ?? String(index)], model.label),
     ),
+  }
+}
+
+function schemaBytes(value: SavedPackageSnapshot) {
+  return new TextEncoder().encode(JSON.stringify(value)).byteLength
+}
+
+function withoutRowSettings(workflow: SavedWorkflow): SavedWorkflow {
+  return {
+    ...workflow,
+    nodes: workflow.nodes.map(({ expressions: _expressions, join_keys: _keys, sort_fields: _sort, ...node }) => node),
+    submodels: workflow.submodels.map(withoutRowSettings),
   }
 }
 
@@ -164,8 +185,11 @@ export async function savedPackageSchema(name: string, bytes: Uint8Array, signal
       savedWorkflow(module, [guid(module.guid) ?? module.id], module.display_name || module.name),
     ),
   } satisfies SavedPackageSnapshot
-  if (new TextEncoder().encode(JSON.stringify(snapshot)).byteLength > maxSchemaBytes) throw Error("PACKAGE_SCHEMA_TOO_LARGE")
-  return snapshot
+  if (schemaBytes(snapshot) <= maxSchemaBytes) return snapshot
+  // Formulas and keys are the extra detail: the diagram itself must not be lost to them.
+  const slim = { ...snapshot, workflows: snapshot.workflows.map(withoutRowSettings) }
+  if (schemaBytes(slim) > maxSchemaBytes) throw Error("PACKAGE_SCHEMA_TOO_LARGE")
+  return slim
 }
 
 export function windowPackageSchema(value: unknown) {

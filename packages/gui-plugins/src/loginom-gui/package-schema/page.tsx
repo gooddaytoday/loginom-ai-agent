@@ -12,7 +12,7 @@ import type { PackageChangeActions } from "../package-changes-model"
 import type { PackageViewConnection } from "../package-view"
 import type { PackageSelection } from "../contract"
 import { copyText, type PackageCopy } from "../copy"
-import { guid, type Node, type Port } from "./contract"
+import { guid, type Graph, type Node, type Port } from "./contract"
 import {
   buildDiagram,
   cardHeight,
@@ -26,7 +26,7 @@ import {
   type LinkLabelAnchor,
 } from "./graph"
 import { markOf, nodeMarks, type NodeMarks } from "./marks"
-import { settings } from "./settings"
+import { rowFlow, settings, withSavedSettings } from "./settings"
 import type definition from "../index"
 import { locateSavedNode, type Event, type LoadResult, type SessionRequest, type SessionTarget, type State } from "./machine"
 import { createSchemaModel, readStoredSchema } from "./model"
@@ -55,7 +55,34 @@ function portLabel(node: Node, port: Port, translate: Translate) {
   return key ? translate(key) : translate("port", { number: port.index + 1 })
 }
 
-function NodeDetails(props: { diagram: Diagram; index: number; t: Translate }) {
+// Components whose purpose one short sentence says for everyone; the rest are named by Loginom's own title.
+const purposes = [
+  "importtextfile",
+  "importexcelfile",
+  "dbimport",
+  "exporttextfile",
+  "exportexcelfile",
+  "calcdata",
+  "joindata",
+  "uniondata",
+  "groupdata",
+  "filterdata",
+  "sorting",
+  "reformcolumns",
+] as const
+
+function rowText(graph: Pick<Graph, "links">, node: Node, translate: Translate, format: Intl.NumberFormat) {
+  const flow = rowFlow(graph, node)
+  const list = (counts: readonly number[]) => counts.map((count) => format.format(count)).join(" + ")
+
+  if (flow.input && flow.output) return translate("rows.flow", { input: list(flow.input), output: list(flow.output) })
+
+  if (flow.output) return translate("rows.output", { output: list(flow.output) })
+
+  if (flow.input) return translate("rows.input", { input: list(flow.input) })
+}
+
+function NodeDetails(props: { diagram: Diagram; index: number; t: Translate; rows?: string; saved?: boolean }) {
   const entry = () => props.diagram.nodes.find((item) => "index" in item && item.index === props.index)
 
   return (
@@ -65,6 +92,13 @@ function NodeDetails(props: { diagram: Diagram; index: number; t: Translate }) {
           <p class="loginom-schema-muted">{props.t("node")}</p>
           <h3>{nodeLabel(current.node, props.t)}</h3>
           <p class="loginom-schema-muted">{componentLabel(current.node, props.t)}</p>
+          <Show when={purposes.find((key) => key === componentKey(current.node))}>
+            {(key) => <p>{props.t(`does.${key()}`)}</p>}
+          </Show>
+          <Show when={props.rows}>{(rows) => <p>{rows()}</p>}</Show>
+          <Show when={props.saved && settings(current.node, props.t).length}>
+            <p class="loginom-schema-muted">{props.t("settingsFromSaved")}</p>
+          </Show>
           <dl class="loginom-schema-facts">
             <For each={settings(current.node, props.t)}>
               {(setting) => (
@@ -315,6 +349,12 @@ function WorkflowView(props: {
     const mark = stepMark(node)
 
     if (mark) return props.t(`schema.mark.${mark}`)
+  }
+
+  const rowsOf = (node: Node) => {
+    const current = graph()
+
+    return current && !node.boundary_role ? rowText(current, node, props.t, numberFormat()) : undefined
   }
 
   const originalEdges = createMemo(
@@ -580,7 +620,9 @@ function WorkflowView(props: {
                             <span class={`loginom-schema-mark is-${mark()}`}>{props.t(`schema.${mark()}`)}</span>
                           )}
                         </Show>
-                        <Icon name="branch" />
+                        <Show when={!rowsOf(item.node)}>
+                          <Icon name="branch" />
+                        </Show>
                         <strong>{title}</strong>
                         <Show when={!item.node.boundary_role}>
                           <small>
@@ -588,6 +630,9 @@ function WorkflowView(props: {
                               ? props.t("submodelCount", { number: model.nodes.length })
                               : componentLabel(item.node, props.t)}
                           </small>
+                        </Show>
+                        <Show when={rowsOf(item.node)}>
+                          {(rows) => <small class="loginom-schema-card-rows">{rows()}</small>}
                         </Show>
                         <For each={[...item.inputs, ...item.outputs]}>
                           {(port) => {
@@ -685,7 +730,19 @@ function WorkflowView(props: {
       <div class="loginom-schema-section" ref={details}>
         <Show when={selectedChange()} fallback={
           <Show when={selection() && diagram()} fallback={props.t("select")}>
-            {(current) => <NodeDetails diagram={current()} index={props.state.selected ?? -1} t={props.t} />}
+            {(current) => (
+              <NodeDetails
+                diagram={current()}
+                index={props.state.selected ?? -1}
+                t={props.t}
+                rows={(() => {
+                  const node = selection()
+
+                  return node && rowsOf(node)
+                })()}
+                saved={snapshot().source === "window"}
+              />
+            )}
           </Show>
         }>
           {(change) => (
@@ -909,6 +966,7 @@ export function BesideSchema(props: {
   session: MountedSession
   target: Accessor<BesideTarget>
   read: (request: SessionRequest, signal: AbortSignal) => Promise<LoadResult>
+  readSaved: (request: SessionRequest, signal: AbortSignal) => Promise<LoadResult["snapshot"]>
 }) {
   const ctx = usePlugin<typeof definition>()
   const drawer = useDrawer()
@@ -919,7 +977,12 @@ export function BesideSchema(props: {
 
     if (preview && preview.client === props.session.server.client) return { snapshot: preview.snapshot }
 
-    return props.read(request, signal)
+    const result = await props.read(request, signal)
+
+    if (result.snapshot?.source !== "window") return result
+    const saved = await props.readSaved(request, signal).catch(() => null)
+
+    return { ...result, snapshot: withSavedSettings(result.snapshot, saved) }
   })
 
   const marks = createMemo(() => {
@@ -957,7 +1020,7 @@ export function BesideSchema(props: {
   )
 
   return (
-    <section class="loginom-schema-beside" aria-label={ctx.t("schema")} data-scrollable={drawer ? "" : undefined}>
+    <div class="loginom-schema-beside" data-scrollable={drawer ? "" : undefined}>
       <Show when={drawer}>
         {(mobile) => (
           <div class="loginom-schema-beside-back">
@@ -969,6 +1032,6 @@ export function BesideSchema(props: {
         )}
       </Show>
       <SchemaDiagram {...model} t={ctx.t} copyText={(text) => void copyText(ctx, text)} fit marks={marks()} />
-    </section>
+    </div>
   )
 }

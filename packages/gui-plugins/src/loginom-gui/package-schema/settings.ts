@@ -1,7 +1,8 @@
 import type { Plugin } from "@opencode/plugin/gui"
 import type definition from "../index"
 import { importSourceLabel } from "../import-source-label"
-import type { Node } from "./contract"
+import type { Graph, Node, Snapshot, Workflow } from "./contract"
+import { componentKey } from "./graph"
 
 type Translate = Parameters<Plugin.Setup<typeof definition>>[0]["t"]
 
@@ -105,11 +106,70 @@ export function settings(node: Node, translate: Translate) {
   if (separator === "\t") separator = translate("tab")
   else if (separator === " ") separator = translate("space")
 
+  const formulas = (node.expressions ?? []).map((entry) => ({
+    label: translate("formula", { name: entry.name }),
+    value: entry.expression,
+  }))
+
+  const joinKeys = node.join_keys?.map((key) => `${key.left} = ${key.right}`).join("; ")
+
+  const sortedBy = node.sort_fields
+    ?.map((entry) => (entry.descending ? `${entry.field} ${translate("sort.descending")}` : entry.field))
+    .join(", ")
+
   return [
+    ...formulas,
+    { label: translate("joinKeys"), value: joinKeys || undefined },
+    { label: translate("sortedBy"), value: sortedBy || undefined },
     { label: translate("condition"), value: conditions || undefined },
     { label: translate("keys"), value: groups || undefined },
     { label: translate("measures"), value: measures || undefined },
     { label: translate("file"), value: importSourceLabel(node.text_import?.file_or_url) },
     { label: translate("separator"), value: separator },
   ].filter((setting) => setting.value !== undefined)
+}
+
+/** Rows the last run passed into and out of a node. A side with any unknown count is left unsaid. */
+export function rowFlow(graph: Pick<Graph, "links">, node: Node) {
+  const side = (end: "source" | "target") => {
+    const ports = new Map<string, number | undefined>()
+
+    for (const link of graph.links) {
+      const own = link[end]
+
+      if (!node.guid || own.node_guid !== node.guid || own.kind !== "data") continue
+      ports.set(own.port_guid ?? String(own.index), link.last_execution_row_count)
+    }
+
+    const counts = [...ports.values()]
+    const known = counts.filter((count) => count !== undefined)
+
+    return counts.length && known.length === counts.length ? known : undefined
+  }
+
+  return { input: side("target"), output: side("source") }
+}
+
+function allNodes(workflows: readonly Workflow[]): Node[] {
+  return workflows.flatMap((workflow) => [...workflow.nodes, ...allNodes(workflow.submodels)])
+}
+
+/** The live window diagram carries no node settings; the last saved package does. */
+export function withSavedSettings(snapshot: Snapshot, saved: Snapshot | null): Snapshot {
+  if (snapshot.source !== "window" || saved?.source !== "saved") return snapshot
+  const stored = new Map(allNodes(saved.workflows).map((node) => [node.guid, node]))
+
+  const nodes = snapshot.workflow.nodes.map((node) => {
+    const match = node.guid ? stored.get(node.guid) : undefined
+
+    if (!match || componentKey(match) !== componentKey(node)) return node
+    const { filter_conditions, grouping_fields, text_import, expressions, join_keys, sort_fields } = match
+
+    return {
+      ...node,
+      ...{ filter_conditions, grouping_fields, text_import, expressions, join_keys, sort_fields },
+    }
+  })
+
+  return { ...snapshot, workflow: { ...snapshot.workflow, nodes } }
 }

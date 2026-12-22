@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises"
 import { join } from "node:path"
 import { extractPackage } from "../src/package-docs/extract"
 import { savedPackageSchema, windowPackageSchema } from "../src/package-schema"
+import { savedPackageWithNodes } from "./fixture/text-import-package"
 
 const evals = join(import.meta.dir, "../../../evals")
 async function saved(path: string) {
@@ -237,4 +238,41 @@ test("window and saved links share endpoint GUIDs and only a matching table rece
     source: { ...windowLink.source, kind: "variables" },
     target: { ...windowLink.target, kind: "variables" },
   })
+})
+
+const calculator = (guid: string, expressions: string) => `
+  <Item Guid="${guid}" DisplayName="Calc">
+    <Component><Engine xsi:type="TBGCalcData"><Expressions>${expressions}</Expressions></Engine></Component>
+  </Item>`
+
+test("saved schema carries calculator formulas, join keys and sorting", async () => {
+  const bytes = await savedPackageWithNodes(`
+    ${calculator("fc23ee66-98eb-4909-97f6-ec3cf3ccb07d", '<Item Name="share" DisplayName="Share" Expression="amount / total"/>')}
+    <Item Guid="fd01fb77-1e3c-4826-8ffa-59fcb8e3097c" DisplayName="Join">
+      <Component><Engine xsi:type="TBGJoinDataEngine"><Links>
+        <Item><Left Name="store_id"/><Right Name="id"/></Item>
+      </Links></Engine></Component>
+    </Item>
+    <Item Guid="0d01fb77-1e3c-4826-8ffa-59fcb8e3097c" DisplayName="Sort">
+      <Component><Engine xsi:type="TBGSortingEngine"><SortingColumns>
+        <Item Name="amount" SortDirection="sdDesc"/><Item Name="id"/>
+      </SortingColumns></Engine></Component>
+    </Item>`)
+  const nodes = (await savedPackageSchema("sample.lgp", bytes)).workflows[0].nodes
+
+  expect(nodes[0].expressions).toEqual([{ name: "Share", expression: "amount / total" }])
+  expect(nodes[1].join_keys).toEqual([{ left: "store_id", right: "id" }])
+  expect(nodes[2].sort_fields).toEqual([{ field: "amount", descending: true }, { field: "id", descending: false }])
+})
+
+test("formulas that would not fit the diagram are left out instead of losing the diagram", async () => {
+  const formula = "x".repeat(900)
+  const items = Array.from({ length: 40 }, (_, index) => `<Item Name="f${index}" Expression="${formula}"/>`).join("")
+  const nodes = Array.from({ length: 20 }, (_, index) =>
+    calculator(`fc23ee66-98eb-4909-97f6-ec3cf3ccb${String(index).padStart(3, "0")}`, items),
+  ).join("")
+  const schema = await savedPackageSchema("sample.lgp", await savedPackageWithNodes(nodes))
+
+  expect(schema.workflows[0].nodes).toHaveLength(20)
+  expect(schema.workflows[0].nodes[0].expressions).toBeUndefined()
 })

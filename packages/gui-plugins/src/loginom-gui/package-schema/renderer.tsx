@@ -214,6 +214,19 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
     }
   }
 
+  async function readSavedSnapshot(request: SessionRequest, signal: AbortSignal) {
+    const server = ctx.servers.get(request.serverID)
+
+    if (!server) return null
+
+    const result = await server.client.rpc(PackageSchema).schema(
+      { sessionID: request.sessionID, source: "saved" },
+      { location: { directory: request.directory }, signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) },
+    )
+
+    return result.snapshot
+  }
+
   const previewScope = createMemo(
     () => {
       const session = ctx.sessions.current()
@@ -543,6 +556,7 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
           session={props.session}
           target={() => targets().get(props.session.key) ?? wholePackage}
           read={readSchema}
+          readSaved={readSavedSnapshot}
         />
       </Suspense>
     ),
