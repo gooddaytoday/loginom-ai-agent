@@ -86,11 +86,12 @@ export function PackageReviewCard(props: {
   const question = createMemo(() => reviewQuestion(props.report, state()))
   const count = () => selectedCount(state())
   let asked: HTMLDivElement | undefined
+  let actions: HTMLDivElement | undefined
 
   // The answered buttons leave the page; the keyboard stays at the next question.
   const answer = (transition: (state: ReviewSelectionState) => ReviewSelectionState) => {
     editor.update(transition)
-    queueMicrotask(() => asked?.focus())
+    queueMicrotask(() => (asked?.isConnected ? asked : actions?.querySelector("button"))?.focus())
   }
 
   const openSchema = () => props.openStoredSchema?.(props.session, props.report.packagePath)
@@ -181,7 +182,7 @@ export function PackageReviewCard(props: {
           </Show>
 
           <Show when={props.report.findings.length}>
-            <div class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+            <div ref={actions} class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
               <Show when={count()} fallback={<p class="text-v2-text-text-muted">{ctx.t("packageReview.nothing")}</p>}>
                 {/* The screen's one red action; the light theme's own submit button is graphite. */}
                 <Button variant="submit" size="normal" disabled={busy() || editor.locked} onClick={() => void submit()}
@@ -190,7 +191,7 @@ export function PackageReviewCard(props: {
                 </Button>
                 <span class="min-w-0 text-12-regular text-v2-text-text-muted wrap-anywhere">{ctx.t("packageReview.inCopy")}</span>
               </Show>
-              <Show when={!question() && Object.keys(state().answered).length}>
+              <Show when={!question() && reviewQuestion(props.report, askAgain(state()))}>
                 <Button size="small" variant="ghost" class={chipClass} disabled={editor.locked}
                   onClick={() => editor.update(askAgain)}>
                   {ctx.t("packageReview.again")}

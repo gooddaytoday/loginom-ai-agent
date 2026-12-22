@@ -101,15 +101,16 @@ const keep = { id: "keep", label: "Оставить как есть", descriptio
 const question = (id: string, title: string) =>
   ({ ...decision, id, title, approaches: [decision.approaches[0]!, keep] }) satisfies PackageReviewReport["findings"][number]
 
-// «12 ошибок, 5 вопросов»: four questions change numbers, the fifth only names a node.
+// «12 замечаний, 5 вопросов»: four of the questions change numbers, the fifth only names a node.
 const large = {
   ...report,
   findings: [
-    ...many(8, error),
+    ...many(7, error),
     question("q1", "Считать 31 октября целиком?"),
     question("q2", "Вычитать возвраты?"),
     question("q3", "Что делать с заказами без филиала?"),
-    { ...question("q4", "Как назвать итог?"), category: "readability" as const },
+    question("q4", "Считать отменённые заказы?"),
+    { ...question("q5", "Как назвать итог?"), category: "readability" as const },
   ],
 } satisfies PackageReviewReport
 
@@ -126,15 +127,17 @@ test("a new report takes every fix and recommended answer, never notes and never
 
 test("questions come one at a time, only those that change numbers, and never block the fix", () => {
   let state = initialReviewSelectionState(large)
+  expect(large.findings).toHaveLength(12)
   expect(selectedCount(state)).toBe(12)
-  expect(reviewQuestion(large, state)).toMatchObject({ finding: { id: "q1" }, index: 1, total: 3 })
+  expect(reviewQuestion(large, state)).toMatchObject({ finding: { id: "q1" }, index: 1, total: 4 })
 
-  state = chooseApproach(state, large.findings[8]!, "keep")
+  state = chooseApproach(state, large.findings[7]!, "keep")
   expect(selectedCount(state)).toBe(11)
-  expect(reviewQuestion(large, state)).toMatchObject({ finding: { id: "q2" }, index: 2, total: 3 })
+  expect(reviewQuestion(large, state)).toMatchObject({ finding: { id: "q2" }, index: 2, total: 4 })
 
-  state = decideForMe(state, large.findings[9]!)
-  state = chooseApproach(state, large.findings[10]!, "days")
+  state = decideForMe(state, large.findings[8]!)
+  state = chooseApproach(state, large.findings[9]!, "days")
+  state = decideForMe(state, large.findings[10]!)
   expect(reviewQuestion(large, state)).toBeUndefined()
   expect(selectedCount(state)).toBe(11)
   expect(reviewQuestion(large, askAgain(state))).toMatchObject({ index: 1 })
@@ -142,9 +145,9 @@ test("questions come one at a time, only those that change numbers, and never bl
   expect(selectedCount(askAgain(state))).toBe(11)
 })
 
-test("the three groups hold every finding once and nothing unconfirmed is said to distort by old fields", () => {
+test("the three groups hold every finding once; in an older report only a fix goes under the total", () => {
   const groups = reviewGroups(large)
-  expect(groups.map((group) => [group.id, group.findings.length])).toEqual([["total", 8], ["future", 3], ["reading", 1]])
+  expect(groups.map((group) => [group.id, group.findings.length])).toEqual([["total", 7], ["future", 4], ["reading", 1]])
   expect(reviewGroups({ ...report, findings: [] })).toEqual([])
   expect(findingGroup({ ...structure, group: "total" })).toBe("total")
   expect(findingGroup(note)).toBe("future")
