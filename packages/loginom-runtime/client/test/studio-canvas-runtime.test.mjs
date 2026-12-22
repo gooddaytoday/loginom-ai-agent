@@ -146,6 +146,10 @@ test('SCNC-146 waits for the compose mask before reporting retained boundary pat
     direction: 'input', outside: {node: 'upstream', port: 'data-source', kind: 1}, kind: 1,
   }]);
   assert.equal(result.output.package_saved, false);
+  const verify = () => invoke(fixture, 'safe_collapse', ['outside', 'downstream'], {verifyOnly: true});
+  assert.deepEqual(await verify(), result);
+  diagram.FLinks.FCollection = [];
+  assert.equal((await verify()).status, 'AMBIGUOUS');
   assert.equal(state.clicks, 1);
 });
 

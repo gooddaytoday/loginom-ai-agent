@@ -192,22 +192,23 @@ async function runPorts(ui, p, api) {
   const options = {wizard};
   const state = await ui.poll(() => ui.idle(options) && read(opened));
   const before = values(state);
-  const refuse = async reason => {
-    await ui.closeWizard(wizard);
+  const restoreChecked = async () => {
     await restore();
-    // Keep the possible effect until the status comparison succeeds.
+    // Selection restoration cannot undo a node deactivation.
     ui.mutate(() => {});
     const afterStatus = await readStatus();
-    if (!beforeStatus || !afterStatus || afterStatus.status !== beforeStatus.status
-      || afterStatus.uiStatus !== beforeStatus.uiStatus) {
-      throw Error('Opening Setup changed the submodel status before refusing');
-    }
-    ui.restored();
+    if (beforeStatus && afterStatus && afterStatus.status === beforeStatus.status
+      && afterStatus.uiStatus === beforeStatus.uiStatus) ui.restored();
+  };
+  const refuse = async reason => {
+    await ui.closeWizard(wizard);
+    await restoreChecked();
+    ui.need(!ui.effect(), 'Opening Setup changed the node status before refusing');
     return api.refuse(reason);
   };
   if (p.mode === 'inspect_ports') {
     await ui.closeWizard(wizard);
-    await restore();
+    await restoreChecked();
     return {...scope, ...before, boundary_paths: beforeLinks};
   }
 
@@ -317,7 +318,15 @@ async function runPorts(ui, p, api) {
       ui.need(row && view.getRecord(row) === inserted.record, 'Inserted port row unavailable');
       const cell = ui.one(ui.all('[data-tid]', row).filter(el => el.getAttribute('data-tid').includes('colOptional')),
         'optional checkbox');
-      ui.click(cell?.querySelector('.x-grid-checkcolumn') ?? cell, options);
+      const target = cell?.querySelector('.x-grid-checkcolumn') ?? cell;
+      ui.need(ui.idle(options) && ui.usable(target), 'Optional checkbox unavailable');
+      const point = ui.hitPoint(target);
+      const event = {button: 0, bubbles: true, cancelable: true, ...(point && {clientX: point.x, clientY: point.y})};
+      ui.mutate(() => {
+        target.dispatchEvent(new MouseEvent('mousedown', {...event, buttons: 1}));
+        target.dispatchEvent(new MouseEvent('mouseup', {...event, buttons: 0}));
+      });
+      if (readInserted()?.value.optional !== p.optional) ui.click(target, options);
       edited = await ui.poll(() => {
         const current = ui.idle(options) && readInserted();
         return current?.value.optional === p.optional ? current : null;
@@ -361,6 +370,6 @@ async function runPorts(ui, p, api) {
   const intended = apply ? beforeLinks.filter(edge => !removed.includes(edge)) : beforeLinks;
   const edgeStamp = list => list.map(edge => JSON.stringify(edge)).sort().join('\n');
   ui.need(edgeStamp(afterLinks) === edgeStamp(intended), 'External port links differ');
-  if (!apply) await restore();
+  if (!apply) await restoreChecked();
   return {...scope, ...result, boundary_paths: afterLinks, applied: apply};
 }

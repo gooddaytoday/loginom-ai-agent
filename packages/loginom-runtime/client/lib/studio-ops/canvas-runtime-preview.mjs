@@ -97,7 +97,7 @@ async function preview(ui, p, api, readStorage) {
     const columns = data?.FColumnInfosStore?.getCount?.()
       ?? grid?.getColumns?.().filter(column => !column.isXType?.('rownumberer')).length;
     const message = visible && ui.all('.x-component,.x-form-display-field,.bg-preview-message', scope)
-      .map(ui.text).filter(value => /^(?:Узел не активирован|Выберите активный узел)(?:\b|[.! ]|$)/iu.test(value) && value.length < 300)[0];
+      .map(ui.text).filter(value => /^(?:Узел не активирован|Порт не активирован|Выберите активный узел|У этого узла нет выходных портов|Для порта не существует Быстрого просмотра)(?:\b|[.! ]|$)/iu.test(value) && value.length < 300)[0];
     return {
       visible, position: labels[pos], position_code: pos, ...persisted,
       window_controls: {

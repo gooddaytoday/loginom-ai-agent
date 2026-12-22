@@ -86,13 +86,14 @@ function fixture(readOnly = false, {requireRightPress = false} = {}) {
     })),
   };
   let operation = 0;
-  async function call(area, mode, props = {}, budget = 650) {
+  async function call(area, mode, props = {}, budget = 650, verifyOnly = false) {
     const op = findStudioOp('dock_canvas_runtime_' + area);
     const request = {operation_id: 'test-' + ++operation, document_id: 'doc-1', workflow_id: 'wf-1', mode, ...props};
     validateActionParameters(op.tool.inputSchema, request);
     const {browserTask} = op.prepare(request, f.workspaceContext);
-    const code = op.browserCode({...browserTask, deadline: Date.now() + budget, operationId: request.operation_id});
-    const result = await new Function('page', 'return ' + code)(page);
+    const task = {...browserTask, deadline: Date.now() + budget, operationId: request.operation_id};
+    const result = verifyOnly ? await new Function('return ' + op.verifyCode(task))()(page)
+      : await new Function('page', 'return ' + op.browserCode(task))(page);
     if (result.status === 'SUCCEEDED') validateActionParameters(op.action.output_schema, result.output, 'output');
     op.validateReceipt({parameters: request}, result);
     assert.equal(result.output.package_saved, false);
@@ -113,7 +114,8 @@ function fixture(readOnly = false, {requireRightPress = false} = {}) {
     cmp.setValue = next => { value = next; options.change?.(next); };
     return cmp;
   }
-  return {...f, screen, mainRoot, rightPress, model, canvas, node, diagram, graph, dom, native, hide, show, page, call, dialog, field};
+  return {...f, screen, mainRoot, rightPress, model, canvas, node, diagram, graph, dom, native, hide, show, page, call, dialog, field,
+    verify: (area, mode, props) => call(area, mode, props, 650, true)};
 }
 
 function processFixture({showCompleted = true, removeHiddenHistory = false, onCancel, closeOnUnpin = false} = {}) {
@@ -238,7 +240,7 @@ function processFixture({showCompleted = true, removeHiddenHistory = false, onCa
     f.node.FRunning = true;
     return parent;
   }
-  return {...f, actions, process, group, menu, cancel, btnUnpin, panelMenuEvents, pinGestures: () => pinGestures};
+  return {...f, actions, process, group, menu, cancel, btnPin, btnUnpin, panelMenuEvents, pinGestures: () => pinGestures};
 }
 
 test('SCNC-222 refuses foreign, unloaded and unexpected root/child IDs before opening a menu', async () => {
@@ -591,7 +593,7 @@ function loopPages(f, root, controller, validateTarget, showParams = () => {}) {
   }});
 }
 
-function targetsFixture(reference = false, lazy = false, {loop = false, empty = false, forceWarning = false} = {}) {
+function targetsFixture(reference = false, lazy = false, {loop = false, empty = false, forceWarning = false, warningInDom = false} = {}) {
   const f = fixture();
   const first = {}, second = {};
   f.node.FLabel.FRawValue = empty ? 'No target' : 'A';
@@ -649,7 +651,9 @@ function targetsFixture(reference = false, lazy = false, {loop = false, empty = 
       }
       controller.IgnoreAbortExceptions = true;
       const error = f.dom(root, 'btnError');
-      f.native(error).tooltip = reference ? 'Не выбран целевой узел.' : 'Не выбран целевой компонент.';
+      const warning = reference ? 'Не выбран целевой узел.' : 'Не выбран целевой компонент.';
+      if (warningInDom) error.setAttribute('data-qtip', warning);
+      else f.native(error).tooltip = warning;
       button.textContent = loop ? 'Всё равно далее' : 'Всё равно продолжить';
       return false;
     };
@@ -987,11 +991,15 @@ test('SCNC-164 confirms a base on another workflow and rejects the wrong destina
       });
       setTimeout(() => { model.FSynchronizeCount = 0; }, 25);
     });
-    const result = await f.call('targets', 'palette_navigate', {action: 'go_to_base', vendor_id: 'vendor-1'}, 270);
+    const props = {operation_id: 'palette', action: 'go_to_base', vendor_id: 'vendor-1'};
+    const result = await f.call('targets', 'palette_navigate', props, 270);
     assert.equal(result.status, hasBase ? 'SUCCEEDED' : 'AMBIGUOUS');
     if (hasBase) {
       assert.equal(result.output.node_id, f.node.FGuid);
       assert.equal(result.output.target_tab_tid, 'MF;TF-2;Tab');
+      assert.deepEqual(await f.verify('targets', 'palette_navigate', props), result);
+      f.dialog('Unrelated');
+      assert.equal((await f.verify('targets', 'palette_navigate', props)).status, 'AMBIGUOUS');
     } else assert.equal(result.cleanup_complete, false);
   }
 });
@@ -1508,7 +1516,7 @@ test('teach_node verification waits for an active group without a baseline', asy
   assert.equal((await verify()).status, 'SUCCEEDED');
 });
 
-function portsFixture(readOnly = false, {editOutcome = 'commit', misleadingDeleteTid = false} = {}) {
+function portsFixture(readOnly = false, {editOutcome = 'commit', misleadingDeleteTid = false, checkOnMouseDown = false} = {}) {
   const f = fixture(readOnly);
   f.node.data.Status = 1;
   f.globals.bg.ext = {fakegrouping: {IsFakeRecord: record => record.fake === true}};
@@ -1549,10 +1557,16 @@ function portsFixture(readOnly = false, {editOutcome = 'commit', misleadingDelet
       const element = f.dom(gridHost, 'port-row', {event(e) { if (e.type === 'contextmenu') f.show(menu); },
         click: () => { selected = record; }});
       const cell = f.dom(element, 'colOptional');
-      f.dom(cell, 'check', {className: 'x-grid-checkcolumn', click: () => {
+      const toggle = () => {
         record.data.Optional = !record.data.Optional;
         gestures.push('checkbox');
-      }});
+      };
+      f.dom(cell, 'check', {className: 'x-grid-checkcolumn',
+        click: checkOnMouseDown ? () => gestures.push('unexpected checkbox click') : toggle,
+        event(e) {
+          if (checkOnMouseDown && e.type === 'mousedown' && e.button === 0 && e.buttons === 1) toggle();
+        },
+      });
       elements.set(record, element);
     }
     active.forEach(render);
@@ -1745,7 +1759,7 @@ test('L2 reorders with Studio button TIDs and deletes only the exact single-port
   assert.deepEqual(f.gestures, ['btnMoveDown', 'mn.i']);
 });
 
-function previewFixture(useStorageFacade, {delayedTab = null, totalRows = 999999, selectedRowIndex = 6} = {}) {
+function previewFixture(useStorageFacade, {delayedTab = null, totalRows = 999999, selectedRowIndex = 6, inactiveMessage = 'Узел не активирован'} = {}) {
   const f = fixture(true);
   let storedEnabled = false, storedPosition = 0, selectedTab = 0;
   let facadeReads = 0, activeTab = 0, loading = false;
@@ -1818,7 +1832,7 @@ function previewFixture(useStorageFacade, {delayedTab = null, totalRows = 999999
   f.dom(dataset, 'DataSetForm;btnForm', {click() { f.hide(grid); f.show(form); }});
   const refresh = entry => {
     manager.FPreviewForm.FCurrentPreviewNode = entry?.FStatus === 4 ? entry : null;
-    message.textContent = !entry ? 'Выберите активный узел' : entry.FStatus === 4 ? '' : 'Узел не активирован';
+    message.textContent = !entry ? 'Выберите активный узел' : entry.FStatus === 4 ? '' : inactiveMessage;
     if (message.textContent) f.hide(dataset);
     else f.show(dataset);
   };
@@ -1976,3 +1990,147 @@ test('SCNC-222 rechecks process ownership immediately before confirming the shar
   assert.equal(result.cleanup_complete, false);
   assert.equal(parent.data.Status, 1);
 });
+
+
+for (const [area, mode, create, options] of [
+  ['targets', 'configure_target', targetsFixture, {target_path: ['B']}],
+  ['targets', 'loop_threads', loopFixture, {parallel_processing: true, max_threads: 4}],
+  ['submodel', 'reorder_port', portsFixture, {port_direction: 'input', port_name: 'b', direction: 'up'}],
+]) {
+  for (const deactivated of [false, true]) {
+    test(`C11 P2: ${mode} cancel reports the effect of Setup (deactivated: ${deactivated})`, async () => {
+      const f = create();
+      f.node.data.Status = 4;
+      const open = f.setup.click;
+      f.setup.click = () => {
+        open();
+        if (deactivated) f.node.FStatus = f.node.data.Status = 1;
+      };
+      const result = await f.call(area, mode, {node_id: 'own', action: 'cancel', ...options});
+      assert.equal(result.status, 'SUCCEEDED');
+      assert.equal(result.output.applied, false);
+      assert.equal(result.cleanup_complete, true);
+      assert.equal(result.effect_possible, deactivated);
+    });
+  }
+}
+
+for (const change of ['unchanged', 'unpin', 'foreign dialog']) {
+  test(`C11 P2: verify process pin with ${change}`, async () => {
+    const f = processFixture();
+    const props = {operation_id: 'pin', action: 'pin'};
+    const receipt = await f.call('processes', 'panel', props);
+    assert.equal(receipt.status, 'SUCCEEDED');
+    assert.equal(receipt.output.pinned, true);
+    if (change === 'unpin') f.btnPin.click();
+    if (change === 'foreign dialog') f.dialog('Unrelated');
+    const before = f.pinGestures();
+    const verified = await f.verify('processes', 'panel', props);
+    assert.equal(verified.status, change === 'unchanged' ? 'SUCCEEDED' : 'AMBIGUOUS');
+    if (change === 'unchanged') assert.deepEqual(verified, receipt);
+    assert.equal(f.pinGestures(), before);
+  });
+}
+
+test('C11 P2: verify rechecks preview position', async () => {
+  const preview = previewFixture(false);
+  const target = {operation_id: 'preview', node_id: 'own'};
+  const opened = await preview.call('preview', 'open', target);
+  assert.equal(opened.status, 'SUCCEEDED');
+  assert.deepEqual(await preview.verify('preview', 'open', target), opened);
+  preview.model.FPreviewManager.FPreviewPosition = 1;
+  assert.equal((await preview.verify('preview', 'open', target)).status, 'AMBIGUOUS');
+});
+
+test('C11 P2: verify rechecks native batch bits', async () => {
+  const activation = batchFixture(false);
+  const batch = {operation_id: 'batch', node_id: 'own', action: 'apply', run_batch_mode: false};
+  const applied = await activation.call('activation', 'configure_batch_mode', batch);
+  assert.equal(applied.status, 'SUCCEEDED');
+  assert.deepEqual(await activation.verify('activation', 'configure_batch_mode', batch), applied);
+  activation.node.data.BatchProcModes = 3;
+  assert.equal((await activation.verify('activation', 'configure_batch_mode', batch)).status, 'AMBIGUOUS');
+});
+
+test('C11 P2: verify rechecks the submodel graph', async () => {
+  const submodel = portsFixture();
+  const ports = {operation_id: 'ports', node_id: 'own'};
+  const inspected = await submodel.call('submodel', 'inspect_ports', ports);
+  assert.equal(inspected.status, 'SUCCEEDED');
+  assert.deepEqual(await submodel.verify('submodel', 'inspect_ports', ports), inspected);
+  submodel.diagram.FLinks.FCollection.pop();
+  assert.equal((await submodel.verify('submodel', 'inspect_ports', ports)).status, 'AMBIGUOUS');
+});
+
+test('C11 P2: verify rechecks configured target label', async () => {
+  const targets = targetsFixture();
+  const target = {operation_id: 'target', node_id: 'own', action: 'apply', target_path: ['B']};
+  const configured = await targets.call('targets', 'configure_target', target);
+  assert.equal(configured.status, 'SUCCEEDED');
+  assert.deepEqual(await targets.verify('targets', 'configure_target', target), configured);
+  targets.node.FLabel.FRawValue = 'A';
+  assert.equal((await targets.verify('targets', 'configure_target', target)).status, 'AMBIGUOUS');
+});
+
+test('C11 P2: verify refuses to reuse NOT_APPLIED with a foreign dialog', async () => {
+  const f = targetsFixture();
+  const props = {operation_id: 'refusal', action: 'apply', node_id: 'own', max_threads: 0};
+  const result = await f.call('targets', 'loop_threads', props);
+  assert.equal(result.status, 'NOT_APPLIED');
+  assert.deepEqual(await f.verify('targets', 'loop_threads', props), result);
+  f.dialog('Unrelated');
+  assert.equal((await f.verify('targets', 'loop_threads', props)).status, 'AMBIGUOUS');
+});
+
+test('C11 L7: optional CheckColumn handles mousedown with no follow-up click', async () => {
+  const f = portsFixture(false, {checkOnMouseDown: true});
+  const result = await f.call('submodel', 'insert_port', {
+    node_id: 'own', action: 'apply', port_direction: 'input', port_kind: 'table', optional: true,
+  }, 250);
+  assert.equal(result.status, 'SUCCEEDED');
+  assert.equal(result.output.input.at(-1).optional, true);
+  assert.deepEqual(f.gestures.filter(gesture => gesture.includes('checkbox')), ['checkbox']);
+});
+
+for (const inactiveMessage of ['У этого узла нет выходных портов', 'Порт не активирован',
+  'Для порта не существует Быстрого просмотра']) {
+  test(`C11 L8: preview confirms «${inactiveMessage}»`, async () => {
+    const f = previewFixture(false, {inactiveMessage});
+    assert.equal((await f.call('preview', 'open', {node_id: 'own'})).status, 'SUCCEEDED');
+    f.node.FStatus = f.node.data.Status = 1;
+    f.diagram.SelectItems([]);
+    const result = await f.call('preview', 'select_canvas_target', {node_id: 'own'}, 250);
+    assert.equal(result.status, 'SUCCEEDED');
+    assert.equal(result.output.status_message, inactiveMessage);
+  });
+}
+
+test('C11 L9: finishWizard acknowledges an allowed warning in data-qtip', async () => {
+  const f = targetsFixture(false, false, {warningInDom: true});
+  const result = await f.call('targets', 'configure_target', {
+    node_id: 'own', action: 'apply', allow_empty: true,
+  });
+  assert.equal(result.status, 'SUCCEEDED');
+  assert.equal(result.output.warning, 'Не выбран целевой компонент.');
+  assert.equal(f.warningAcknowledgments(), 1);
+});
+
+for (const [kind, className, body] of [
+  ['disabled header', 'x-mask x-border-box', ''],
+  ['wizard root', 'x-mask', ''],
+  ['mask message', 'x-mask-msg', ''],
+  ['mask with text', 'x-mask', 'Loading'],
+]) {
+  test(`C11 L10: wizard classifies ${kind} mask`, async () => {
+    const f = targetsFixture();
+    const open = f.setup.click;
+    f.setup.click = () => {
+      open();
+      const wizard = f.controller.FController.FView.el.dom;
+      const header = f.dom(wizard, 'colTargetDelete', {className: 'x-column-header'});
+      f.dom(kind === 'wizard root' ? wizard : header, 'mask', {className, text: body});
+    };
+    const result = await f.call('targets', 'read_target_config', {node_id: 'own'}, 200);
+    assert.equal(result.status, kind === 'disabled header' ? 'SUCCEEDED' : 'AMBIGUOUS');
+  });
+}

@@ -16,7 +16,7 @@ export function canvasRuntimeOp(area, modes, fields, driver, {
   const uncertain = 'CANVAS_RUNTIME_' + area.toUpperCase() + '_UNCONFIRMED';
   const scope = {document_id: STUDIO_ID_SCHEMA, workflow_id: STUDIO_ID_SCHEMA, mode: canvasEnum(...modes)};
   const args = [
-    dispatchCanvas, requireCanvas, canvasContext, readCanvasGraph, readProgressTree,
+    dispatchCanvas, requireCanvas, canvasContext, readCanvasGraph, readProgressTree, revalidateCached, readPaletteDestination,
     makeStudioReceipt, createTextRedactor, redactCanvasDiagnostic, driver, key, uncertain, ...helpers,
   ];
   return {
@@ -60,7 +60,7 @@ async function runCanvas(page, task, runtime, _poll, _evaluate, dispatch, ...arg
   return page.evaluate(`(${dispatch})((${runtime})(${JSON.stringify(task)}),${JSON.stringify(task)},${constants.join(',')})`);
 }
 
-async function dispatchCanvas(rt, task, requireCanvas, context, readGraph, readProgress,
+async function dispatchCanvas(rt, task, requireCanvas, context, readGraph, readProgress, revalidate, readDestination,
   receipt, redactor, redactDiagnostic, driver, key, uncertain, ...helpers) {
   const {document_id, workflow_id, mode} = task.parameters;
   let ui;
@@ -73,19 +73,38 @@ async function dispatchCanvas(rt, task, requireCanvas, context, readGraph, readP
     return reply('NOT_APPLIED', {...data, reason}, reason);
   };
   try {
+    const signature = JSON.stringify(task.parameters);
+    const matches = entry => entry?.id === task.operationId && entry.signature === signature;
+    const prep = globalThis.__loginomDockPreparationV1;
+    const cached = prep?.canvasRuntimeReceipts ?? new Map();
+    const previous = cached.get(key);
+    if (task.verifyOnly && matches(previous) && previous.navigation) {
+      // Navigation can leave the prepared tab while keeping the same Studio session.
+      const {initial, sourceOperation, sessionId} = previous.navigation;
+      rt.need(Date.now() < task.deadline && location.origin === task.origin && location.pathname === task.pathname
+        && (!task.build || initial.app.Version === task.build) && prep.id === task.documentId
+        && sourceOperation === task.sourceOperation && sessionId === task.sessionId
+        && prep.receipts.get(sourceOperation) === initial.prepare && initial.prepare.phase === 'verified'
+        && !prep.stepActivation && !prep.connectionGuard?.get(sessionId)?.pending
+        && ![...prep.receipts.values()].some(entry => entry.restore?.pending || entry.restore?.replaced),
+      'The original Studio session is unavailable');
+      const out = previous.result.output;
+      const current = readDestination(rt, initial, out.base_node_id);
+      return current?.target_tab_tid === out.target_tab_tid ? previous.result : reply('AMBIGUOUS', {}, uncertain);
+    }
     const initial = requireCanvas(rt, task.writable);
     ui = context(rt, task, initial, task.writable);
-    const cached = initial.prep.canvasRuntimeReceipts ??= new Map();
-    const previous = cached.get(key);
-    const signature = JSON.stringify(task.parameters);
     const redact = redactor().text;
     const observation = {
       deadline: task.deadline, readProgress: () => readProgress(initial.main),
       diagnostic: text => redactDiagnostic(text, redact).slice(0, 3000),
     };
     if (task.verifyOnly) {
-      if (previous?.id === task.operationId && previous.signature === signature && previous.diagram === initial.diagram) {
-        if (previous.result) return previous.result;
+      if (matches(previous) && previous.diagram === initial.diagram) {
+        if (previous.result) {
+          return await revalidate(ui, initial, key, task.parameters, previous, observation, readGraph)
+            ? previous.result : reply('AMBIGUOUS', {}, uncertain);
+        }
         if (typeof previous.verify === 'function') {
           const verified = await previous.verify(ui, observation);
           if (verified !== null) {
@@ -101,17 +120,156 @@ async function dispatchCanvas(rt, task, requireCanvas, context, readGraph, readP
     }
     rt.need(previous?.id !== task.operationId, 'Operation was already dispatched');
     const entry = {id: task.operationId, signature, diagram: initial.diagram};
-    cached.set(key, entry);
+    (initial.prep.canvasRuntimeReceipts ??= cached).set(key, entry);
     const value = await driver(ui, task.parameters, {
       ...observation, refuse, readGraph: () => readGraph(rt, initial.diagram),
+      readDestination: baseId => readDestination(rt, initial, baseId),
       setVerifier: verify => { entry.verify = verify; },
     }, ...helpers);
     entry.result = value.status === 'NOT_APPLIED' ? value : reply('SUCCEEDED', value);
+    if (mode === 'palette_navigate' && value.base_node_id) {
+      entry.navigation = {initial, sourceOperation: task.sourceOperation, sessionId: task.sessionId};
+    }
+    if (initial.main.Items.Workspace.getActiveTab() === initial.card && entry.result.status === 'SUCCEEDED') {
+      try {
+        entry.graphStamp = readGraph(rt, initial.diagram).stamp;
+      } catch {
+        // Preserve the driver's receipt when this mode did not require a complete graph.
+      }
+    }
     return entry.result;
   } catch {
     return ui?.effect() || task.verifyOnly
       ? reply('AMBIGUOUS', {}, uncertain) : reply('NOT_APPLIED', {reason: 'CANVAS_RUNTIME_REFUSED'}, 'CANVAS_RUNTIME_REFUSED');
   }
+}
+
+async function revalidateCached(ui, initial, key, p, previous, observation, readGraph) {
+  const {status, output: out} = previous.result;
+  const preview = key === 'canvas_runtime.preview';
+  const pm = preview ? initial.model.FPreviewManager : null;
+  const previewWindow = pm?.FPreviewWindow?.FView?.el?.dom;
+  const visible = ui.visible(pm?.FPreviewForm?.FView?.el?.dom) && pm?.FPreviewVisible === true;
+  const windowVisible = ui.visible(previewWindow);
+  const idleOptions = visible && windowVisible ? {modal: previewWindow} : undefined;
+  if (!ui.idle(idleOptions)) return false;
+  if (status === 'NOT_APPLIED') return true;
+  if (status !== 'SUCCEEDED') return false;
+
+  if (preview) {
+    return visible === out.visible && (visible
+      ? pm.FPreviewPosition === out.position_code
+        && (out.active_node_id === null || pm.FPreviewForm?.FCurrentPreviewNode?.FGuid === out.active_node_id)
+      : !windowVisible);
+  }
+
+  if (key === 'canvas_runtime.processes') {
+    const {mode} = p;
+    if (mode === 'show_node') return initial.diagram.GetSelectedNodes().some(node => node.FGuid === out.node_id);
+    if (['panel', 'list', 'set_show_completed'].includes(mode)) {
+      const panel = initial.main.FConsolePanel;
+      const panelDom = panel?.el?.dom;
+      const open = ui.visible(panelDom) && !panel.collapsed;
+      const pinned = Boolean(ui.tid('ConsoleForm;btnPin', panelDom)) && !ui.tid('ConsoleForm;btnUnpin', panelDom);
+      if (open !== out.open || pinned !== out.pinned) return false;
+      const pin = panel?.Controller?.Items?.btnPin;
+      if (mode === 'panel') return p.action !== 'unpin' || open || !pin
+        || pin.hidden === true || pin.isVisible?.() === false;
+    }
+
+    const tree = observation.readProgress();
+    if (!tree) return false;
+    const {progress, groups, rows} = tree;
+    const menu = progress.Items?.mnContextMenu ?? progress.FContextMenu;
+    const showCompleted = menu?.getComponent?.('mniShowCompletedProcesses')?.checked ?? progress.FShowCompletedProcesses;
+    const find = (list, id) => list.find(row => String(row.data.id) === id);
+    switch (mode) {
+      case 'list':
+      case 'set_show_completed':
+        return showCompleted === out.show_completed;
+      case 'toggle_group':
+        return find(rows, out.process_id)?.isExpanded?.() === out.process.expanded;
+      case 'delete_process':
+      case 'clear_terminated':
+        return out.affected_process_ids.every(id => Boolean(find(groups, id)) === (out.confirmed === false));
+      case 'cancel_all': {
+        const hidden = showCompleted === false && rows.every(row => [3, 4, 5, 6, 7].includes(row.data.Status));
+        return out.affected_process_ids.every(id => {
+          const row = find(rows, id);
+          if (!out.confirmed) return row?.data.CanCancelProcess === true;
+          return row ? [4, 6].includes(row.data.Status) : hidden;
+        });
+      }
+      case 'read_error_details':
+        return Boolean(find(rows, out.process_id));
+    }
+    return false;
+  }
+
+  const graphMatches = () => readGraph(ui, initial.diagram).stamp === previous.graphStamp;
+  if (key === 'canvas_runtime.activation') {
+    if (p.mode === 'inspect_nodes_state') {
+      const current = await Promise.all(out.nodes.map(async node => await ui.node(node.node_id).data.Status === node.status));
+      return current.every(Boolean) && ui.idle() && graphMatches();
+    }
+    const node = ui.node(out.node_id);
+    if (p.mode === 'teach_node') {
+      const status = await node.data.Status;
+      return node.FRunning === false && status === out.node.status && ui.idle();
+    }
+    const override = await node.data.BatchProcOverrideMode;
+    const batchModes = await node.data.BatchProcModes;
+    const modes = batchModes === false ? 0 : batchModes;
+    const overrides = bg.TBGProcessingOverrideMode;
+    const values = bg.TBGProcessingModes;
+    const expectedOverride = overrides?.[{default: 'omDefault', always_execute: 'omAlwaysExecute', always_teach: 'omAlwaysTeach'}[out.override_mode]];
+    return expectedOverride !== undefined && override === expectedOverride && values?.pmAll !== undefined
+      && [values.pmExecute, values.pmTeach, values.pmAll, 0].includes(modes)
+      && (modes === values.pmExecute || modes === values.pmAll) === out.run_batch_mode
+      && (modes === values.pmTeach || modes === values.pmAll) === out.teach_batch_mode && ui.idle();
+  }
+  if (key === 'canvas_runtime.submodel') {
+    return graphMatches() && (p.mode !== 'safe_collapse'
+      || initial.diagram.FNodes.FCollection.some(node => node.FGuid === out.submodel_id));
+  }
+  if (key === 'canvas_runtime.targets') {
+    if (p.mode === 'palette_navigate') return p.action === 'inspect';
+    const node = ui.node(out.node_id);
+    if (['configure_target', 'set_save_own_configuration'].includes(p.mode)) {
+      const own = await node.data.SaveOwnConfiguration;
+      if ((own !== undefined && own !== out.save_own_configuration)
+        || observation.diagnostic(node.FLabel?.FRawValue).slice(0, 400) !== out.label || !ui.idle()) return false;
+    }
+    return graphMatches();
+  }
+  return false;
+}
+
+function readPaletteDestination(rt, initial, baseId) {
+  const {app, prep, main, conn, owner} = initial;
+  rt.need(globalThis.__loginomDockPreparationV1 === prep && prep.document === document
+    && bg.app === app && app.Application?.FInstance?.FMainForm === main
+    && main.FMapTree?.FServerConnection === conn && conn.Connected === true
+    && main.FReconnecting !== true && conn.UserName === owner.account
+    && conn.Session === owner.nativeSession && conn.FRemoteSession === owner.remote && conn.FSession === owner.local,
+  'The Studio session changed during navigation');
+  const overlays = rt.classifyOverlays({prep});
+  rt.need(!overlays.errorDialogs.length, 'Studio reported an error during navigation');
+  if (overlays.hasBlockingOverlay) return null;
+
+  const card = main.Items.Workspace.getActiveTab();
+  const canvas = card?.Controller?.FController;
+  const diagram = canvas?.FDiagram;
+  if (!(canvas instanceof app.ModelForm) || canvas.FSynchronizeCount || diagram?.FmxGraph?.model?.updateLevel
+    || !rt.visible(diagram?.FmxGraph?.container)) return null;
+
+  const selected = diagram.GetSelectedNodes?.();
+  const base = selected?.length === 1 ? selected[0] : null;
+  const tab = card.tab?.el?.dom;
+  const tabTid = tab?.getAttribute('data-tid') ?? card.tab?.getId?.();
+  return base && diagram.FNodes?.FCollection?.includes(base) && rt.visible(tab) && tabTid
+    && String(base.FGuid).toLowerCase() === String(baseId).toLowerCase()
+    ? {node_id: base.FGuid, base_node_id: base.FGuid, target_tab_tid: tabTid} : null;
 }
 
 export function requireCanvas(rt, writable) {
@@ -211,8 +369,12 @@ export function canvasContext(rt, task, initial, writable) {
     const overlay = rt.classifyOverlays({prep, expectedModal: modal, ownedWizard: wizard});
     rt.need(overlay.foreignDialogs.every(el => el === wizard || allowedWindows.has(el)) && overlay.menus.every(el => Array.isArray(menu) ? menu.includes(el) : el === menu),
       'An unrelated Studio surface blocks the gesture');
-    return overlay.blockingMasks.every(mask => allowFormLockMask && modal && mask === form
-      && mask.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)'));
+    return overlay.blockingMasks.every(mask =>
+      (allowFormLockMask && modal && mask === form
+        && mask.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)'))
+      || (wizard && wizard.contains(mask) && mask.parentElement !== wizard
+        && mask.matches('.x-mask:not(.x-mask-msg)') && !rt.text(mask)
+        && mask.parentElement?.matches('.x-column-header,.x-item-disabled,[aria-disabled="true"]')));
   };
   const poll = async (read, deadline = task.deadline) => {
     while (Date.now() < Math.min(deadline, task.deadline)) {

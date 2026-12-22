@@ -93,21 +93,22 @@ async function targets(ui, p, api, walk, loop, palette, finish, loadLimit, comma
       : null;
   };
   const beforeStatus = await readStatus();
-  const refuseAfterWizard = async (wizard, reason) => {
-    await ui.closeWizard(wizard);
+  const restoreChecked = async () => {
     await restore();
-    // Restoring selection clears the effect flag, but cannot undo a node deactivation.
+    // Selection restoration cannot undo a node deactivation.
     ui.mutate(() => {});
     const afterStatus = await readStatus();
-    if (!beforeStatus || !afterStatus || afterStatus.status !== beforeStatus.status
-      || afterStatus.uiStatus !== beforeStatus.uiStatus) {
-      throw Error('Opening Setup changed the node status before refusing');
-    }
-    ui.restored();
+    if (beforeStatus && afterStatus && afterStatus.status === beforeStatus.status
+      && afterStatus.uiStatus === beforeStatus.uiStatus) ui.restored();
+  };
+  const refuseAfterWizard = async (wizard, reason) => {
+    await ui.closeWizard(wizard);
+    await restoreChecked();
+    ui.need(!ui.effect(), 'Opening Setup changed the node status before refusing');
     return api.refuse(reason);
   };
   const setup = await open();
-  if (p.mode === 'loop_threads') return loop(ui, p, refuseAfterWizard, setup, restore, open, finish);
+  if (p.mode === 'loop_threads') return loop(ui, p, refuseAfterWizard, setup, restoreChecked, open, finish);
   const {wizard, page, controller} = setup;
   const options = {wizard};
   const reference = page.constructor.name === 'ReferenceNodeComponentWizard';
@@ -181,7 +182,7 @@ async function targets(ui, p, api, walk, loop, palette, finish, loadLimit, comma
       return !filters.length || Date.now() - stable.since >= 300 ? rows : null;
     });
     await ui.closeWizard(wizard);
-    await restore();
+    await restoreChecked();
     return {...scope, target_path, label: originalLabel, save_own_configuration_visible,
       save_own_configuration, targets: reported, load_limit: loadLimit};
   }
@@ -242,7 +243,7 @@ async function targets(ui, p, api, walk, loop, palette, finish, loadLimit, comma
   const label = graphLabel();
   ui.need(apply && p.mode === 'configure_target' || label === originalLabel, 'Node label changed unexpectedly');
   await ui.closeWizard(after.wizard);
-  if (!apply) await restore();
+  if (!apply) await restoreChecked();
   return {...scope, target_path: apply && p.mode === 'configure_target' ? expected?.path ?? null : target_path,
     label, save_own_configuration_visible, save_own_configuration: expectedFlag, applied: apply, ...(warning && {warning})};
 }
@@ -274,8 +275,12 @@ async function finishWizard(ui, wizard, controller, {allowEmptyWarning}) {
     if (outcome === 'closed') return warning;
     if (outcome === 'warning') {
       ui.need(allowEmptyWarning, 'Unexpected wizard warning');
-      const error = ui.cmp('btnError', wizard);
-      const reason = error?.getTooltip?.() ?? error?.tooltip;
+      const errorEl = ui.tid('btnError', wizard);
+      const error = ui.native(errorEl);
+      const tip = error?.getTooltip?.() ?? error?.tooltip;
+      const reason = (typeof tip === 'string' ? tip : tip?.text)
+        ?? errorEl?.getAttribute('data-qtip') ?? errorEl?.getAttribute('title')
+        ?? controller.FException?.Message ?? globalThis.bg?.GetExceptionMsg?.(controller.FException);
       const confirmation = beforeDone ? done() : next();
       ui.need(/Не выбран целевой (?:компонент|узел)/iu.test(reason)
         && continueAnyway(confirmation), 'Unexpected wizard warning');
@@ -288,7 +293,7 @@ async function finishWizard(ui, wizard, controller, {allowEmptyWarning}) {
   return warning;
 }
 
-async function configureLoopThreads(ui, p, refuseAfterWizard, setup, restore, open, finish) {
+async function configureLoopThreads(ui, p, refuseAfterWizard, setup, restoreChecked, open, finish) {
   const {wizard, page, controller} = setup;
   ui.need(page.constructor.name === 'LoopNodeWizard', 'Loop wizard required');
   const options = {wizard};
@@ -353,7 +358,7 @@ async function configureLoopThreads(ui, p, refuseAfterWizard, setup, restore, op
     ui.need(JSON.stringify(after) === JSON.stringify(apply ? draft : before), 'Reopened Loop thread settings differ');
     await ui.closeWizard(reopened.wizard);
   }
-  if (!apply) await restore();
+  if (!apply) await restoreChecked();
   return {node_id: p.node_id, ...(apply ? draft : before), applied: apply};
 }
 
@@ -389,31 +394,6 @@ async function paletteNavigate(ui, p, api, names) {
   const base_id = await (await (await vendor?.BaseComponent)?.ParentNode)?.Guid;
   ui.need(base_id, 'Native base identity is unavailable');
   ui.click(go, {menu});
-  const destination = await ui.poll(() => {
-    const {app, prep, main, conn, owner} = ui;
-    ui.need(globalThis.__loginomDockPreparationV1 === prep && prep.document === document
-      && bg.app === app && app.Application?.FInstance?.FMainForm === main
-      && main.FMapTree?.FServerConnection === conn && conn.Connected === true
-      && main.FReconnecting !== true && conn.UserName === owner.account
-      && conn.Session === owner.nativeSession && conn.FRemoteSession === owner.remote && conn.FSession === owner.local,
-    'The Studio session changed during navigation');
-    const overlays = ui.classifyOverlays({prep});
-    ui.need(!overlays.errorDialogs.length, 'Studio reported an error during navigation');
-    if (overlays.hasBlockingOverlay) return null;
-
-    const card = main.Items.Workspace.getActiveTab();
-    const canvas = card?.Controller?.FController;
-    const diagram = canvas?.FDiagram;
-    if (!(canvas instanceof app.ModelForm) || canvas.FSynchronizeCount || diagram?.FmxGraph?.model?.updateLevel
-      || !ui.visible(diagram?.FmxGraph?.container)) return null;
-
-    const selected = diagram.GetSelectedNodes?.();
-    const base = selected?.length === 1 ? selected[0] : null;
-    const tab = card.tab?.el?.dom;
-    const tabTid = tab?.getAttribute('data-tid') ?? card.tab?.getId?.();
-    return base && diagram.FNodes?.FCollection?.includes(base) && ui.visible(tab) && tabTid
-      && String(base.FGuid).toLowerCase() === String(base_id).toLowerCase()
-      ? {node_id: base.FGuid, base_node_id: base.FGuid, target_tab_tid: tabTid} : null;
-  });
+  const destination = await ui.poll(() => api.readDestination(base_id));
   return {...result, ...destination};
 }
