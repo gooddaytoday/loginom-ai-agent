@@ -279,6 +279,8 @@ export function mount(input: {
 
           if (request.method === "projectMovePending") return null
 
+          if (request.method === "draftDirectory") return `C:/Loginom/drafts/${request.input}`
+
           if (request.method === "claimSidebarChange") {
             if (sidebarChange) return null
 

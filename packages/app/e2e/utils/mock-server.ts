@@ -1274,6 +1274,13 @@ function mockHandlers(
           ),
         projectList: () => Effect.sync(listedProjects),
         experimentalProjectList: () => Effect.sync(listedProjects),
+        experimentalProjectRegister: ({ payload }) =>
+          Effect.succeed({
+            ...currentProject(config.project, payload.directory),
+            id: `registered:${payload.directory}`,
+            canonical: payload.directory,
+            experimental: payload.experimental,
+          }),
         experimentalProjectForget: ({ params }) => {
           if (!config.forgetProjects) return unsupported("forget projects", "forgetProjects")
 

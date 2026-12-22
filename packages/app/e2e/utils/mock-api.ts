@@ -259,6 +259,12 @@ const Group = HttpApiGroup.make("mock")
   .add(HttpApiEndpoint.get("projectList", "/api/project", { success: Json }))
   .add(HttpApiEndpoint.get("experimentalProjectList", "/api/experimental/project", { success: Json }))
   .add(
+    HttpApiEndpoint.post("experimentalProjectRegister", "/api/experimental/project", {
+      payload: Schema.Struct({ directory: Schema.String, experimental: Schema.Struct({ hidden: Schema.Boolean }) }),
+      success: Json,
+    }),
+  )
+  .add(
     HttpApiEndpoint.delete("experimentalProjectForget", "/api/experimental/project/:projectID", {
       params: { projectID: Schema.String },
       success: NoContent,
