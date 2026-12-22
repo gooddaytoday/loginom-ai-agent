@@ -99,7 +99,19 @@ export async function runManagedJavascriptSelectionBody(page,task,inspect) {
     operation_id:task.gesture_id,output,error,trace:[]});
   if(!lease||lease.identity!==identity||lease.bodyAttempted===true)
     return outcome('NOT_APPLIED','preflight',false,{}, {code:'SELECTION_LEASE_UNAVAILABLE',message:'Selection lease unavailable'});
-  const current=await page.evaluate(inspect,{held:lease.handle,task:{...task,inspectPhase:'managed_pre_select_click',afterGesture:false}});
+  let current;
+  try{current=await page.evaluate(inspect,{held:lease.handle,task:{...task,inspectPhase:'managed_pre_select_click',afterGesture:false}});}
+  catch(error){
+    // Loginom redrew the node shape after the capture and before this click: the
+    // refusal came before any gesture, so settle it with no effect. The caller
+    // takes a fresh capture. Every other refusal still propagates as uncertain.
+    let detail;
+    try{detail=JSON.parse(String(error?.message).match(/Private selection DOM changed: (\{[^{}]*\})/)?.[1]);}catch{}
+    if(detail?.kind==='replacement'&&detail.phase==='managed_pre_select_click'&&detail.after_gesture===false
+      &&detail.replacements===0&&detail.previous_connected===false&&detail.node_selected===false&&lease.bodyAttempted!==true)
+      return outcome('NOT_APPLIED','preflight',false,{}, {code:'SELECTION_DOM_REPLACED',message:'Selection shape redrawn before the click'});
+    throw error;
+  }
   const sameRedraw=current.dom_replacements===task.expected.dom_replacements
     ||task.expected.dom_replacements===0&&current.dom_replacements===1
       &&current.node_selected===task.expected.node_selected;
