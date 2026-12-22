@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { recentRows, startCase } from "./start-model"
+import { fileActions, recentRows, startCase, tableFile } from "./start-model"
 
 const now = new Date(2026, 10, 12, 15, 0).getTime()
 
@@ -40,4 +40,20 @@ test("yesterday is the previous calendar day, not the previous 24 hours", () => 
   expect(recentRows([conversation("late", at(11, 0, 5))], now)[0]?.when).toBe("yesterday")
   expect(recentRows([conversation("two days", at(10, 23, 59))], now)[0]?.when).toBe("earlier")
   expect(recentRows([conversation("early", at(12, 0, 5))], now)[0]?.when).toBe("today")
+})
+
+const column = (name: string, kind: "date" | "number" | "text") => ({ name, kind })
+
+test("the card is for a table file, the first one attached", () => {
+  expect(tableFile([{ filename: "photo.png" }, { filename: "Продажи.XLSX" }, { filename: "b.csv" }])?.filename).toBe(
+    "Продажи.XLSX",
+  )
+  expect(tableFile([{ filename: "report.pdf" }, { filename: "package.lgp" }])).toBeUndefined()
+})
+
+test("the actions fit the columns", () => {
+  expect(fileActions([column("date", "date"), column("amount", "number")])).toEqual(["revenue", "forecast", "errors"])
+  expect(fileActions([column("Дата", "date"), column("Остаток", "number")])).toEqual(["months", "forecast", "errors"])
+  expect(fileActions([column("shop", "text"), column("Сумма", "number")])).toEqual(["totals", "errors"])
+  expect(fileActions([column("date", "date"), column("shop", "text")])).toEqual(["errors"])
 })

@@ -1031,6 +1031,17 @@ export interface NewSessionSlotInput {
    * @param file - A file to attach before sending.
    */
   start(text: string, origin: string, file?: File): void
+  /** The server the draft talks to, as `ctx.servers` names it. */
+  readonly server: string
+  /** The directory the draft opens in, the location for server calls about it. */
+  readonly directory: string
+  /** The draft's attachments that are files on the server, in the order they were added. */
+  files(): readonly {
+    /** The name the user attached. */
+    readonly filename: string
+    /** The absolute path on the server. */
+    readonly path: string
+  }[]
 }
 
 /** The slots of `SlotMap`, and those only built-ins fill. */

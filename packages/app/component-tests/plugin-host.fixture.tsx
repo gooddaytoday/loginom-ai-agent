@@ -369,6 +369,9 @@ export function mountPlugins(input: {
               conversations: () => [],
               openSession: () => undefined,
               start: () => undefined,
+              server: "",
+              directory: "",
+              files: () => [],
             }}
           />
         </div>

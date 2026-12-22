@@ -7,6 +7,7 @@ import { posix, join, resolve } from "node:path"
 import { Parser } from "htmlparser2"
 import { ZipReader, ZipWriter, TextReader, type Entry } from "@zip.js/zip.js"
 import { readProfileFileIdentity, verifyProfileFileIdentity, type ProfileSource } from "./file-profile-core"
+import { addDay, serialDay, textDay, type Days } from "./file-days"
 
 const MiB = 1024 * 1024
 const CELL = MiB
@@ -29,6 +30,7 @@ type Column = {
   nulls: number
   null_fraction: number
   examples: string[]
+  days?: Days
 }
 type Violation = {
   sheet: string
@@ -705,6 +707,10 @@ export async function profileXlsx(path: string, dir: string, options: XlsxOption
             col.observations += blanks + count
             col.nulls += blanks + (v ? 0 : count)
             if (!v) continue
+            col.days = addDay(
+              col.days,
+              v.kind === "datetime" ? serialDay(v.value, book.dateSystem) : textDay(v.value),
+            )
             if (col.observations - col.nulls === 1) col.type = v.kind
             if (col.type === "integer" && v.kind === "real") col.type = "real"
             col.data_kind = ["integer", "real", "datetime"].includes(col.type) ? "Непрерывный" : "Дискретный"
@@ -807,7 +813,7 @@ function xlsxReply(p: Stored, cursor = 0) {
     result.anomalies.push("Sheet inventory truncated; select sheet_name explicitly")
   }
   for (let i = cursor; i < p.columns.length; i++) {
-    const { nulls, ...c } = p.columns[i]
+    const { nulls, days, ...c } = p.columns[i]
     result.columns.push({ ...c, name: c.name.slice(0, 120), label: c.label.slice(0, 120) })
     result.settings.excel.columns.push({
       name: c.technical_name,

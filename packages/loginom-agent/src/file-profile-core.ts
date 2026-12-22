@@ -13,6 +13,7 @@ import {
 } from "../../loginom-runtime/client/lib/file-reference.mjs"
 import { resolveTextImportEncoding } from "../../loginom-runtime/client/lib/text-import-encoding.mjs"
 import type { XlsxOptions } from "./file-xlsx"
+import { addDay, textDay, type Days } from "./file-days"
 
 const MiB = 1024 * 1024
 const MAX_BYTES = 8 * MiB
@@ -55,6 +56,7 @@ type Column = {
   observations: number
   first_mismatch?: Violation
   nulls: number
+  days?: Days
 }
 export type ProfileOptions = XlsxOptions & {
   encoding?: string
@@ -769,6 +771,7 @@ export async function profileFile(path: string, dir: string, options: ProfileOpt
             continue
           }
           const type = kind(v, p.dialect.decimal_separator)
+          c.days = addDay(c.days, textDay(v))
           if (c.observations - c.nulls === 1) c.type = type
           if (c.type === "integer" && type === "real") c.type = "real"
           if (c.examples.length < 3 && !c.examples.includes(v.slice(0, 60))) c.examples.push(v.slice(0, 60))
@@ -902,7 +905,7 @@ function reply(p: Stored, cursor = 0) {
       : {}),
   }
   for (let i = cursor; i < p.columns.length; i++) {
-    const { nulls, ...c } = p.columns[i]
+    const { nulls, days, ...c } = p.columns[i]
     result.columns.push(c)
     result.settings.columns.push({
       name: c.technical_name,

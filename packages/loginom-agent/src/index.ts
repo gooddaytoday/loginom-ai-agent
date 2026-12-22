@@ -45,6 +45,8 @@ import { diagnostics } from "./diagnostics"
 import { dockHostFailure, dockTools } from "./dock"
 import { copiedExports, copiedExportTurn, exportReceiptsRpc, exportSummary, profileExportReceipts, userDownloadsFolder } from "./export-receipts"
 import { fileTools } from "./file-profile"
+import { summarizeFile } from "./file-summary"
+import { fileSummaryRpc } from "./file-summary-contract"
 import { ServiceHost } from "./host"
 import { windowsRpc } from "./windows-rpc"
 import { localFiles } from "./local-file"
@@ -1423,6 +1425,9 @@ export default (
       },
     })
 
+    await ctx.rpc.register(fileSummaryRpc, {
+      read: (input, call) => summarizeFile(input.path, profiles, call.signal),
+    })
     const windows = await ctx.rpc.register(windowsRpc, {
       async list() {
         const rows = await ServiceHost.windows.list()

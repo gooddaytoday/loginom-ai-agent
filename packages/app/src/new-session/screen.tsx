@@ -12,6 +12,8 @@ import { createNewSessionWorkspaceController } from "./workspace/controller"
 import { useNewSessionCommands } from "./commands"
 import { createDraftMcpControls } from "./mcp"
 import { createNewSessionConversations } from "./conversations"
+import { useServer } from "@/runtime/server/current"
+import { useWorkspaceLocation } from "@/workspaces/location"
 import { createDraftStart } from "./draft-start"
 
 /** The draft-only Session page. Submitting promotes the draft into a real Session. */
@@ -112,6 +114,8 @@ export default function NewSessionPage(props: { draftId: string }) {
     })
   })
   const recent = createNewSessionConversations()
+  const server = useServer()
+  const workspaceLocation = useWorkspaceLocation()
 
   const insertPrompt = (text: string, origin: string) => {
     tabs.updateDraft(props.draftId, { promptOrigin: origin })
@@ -147,6 +151,13 @@ export default function NewSessionPage(props: { draftId: string }) {
 
               return () => started.delete(listener)
             },
+            get server() {
+              return server.key
+            },
+            get directory() {
+              return workspaceLocation().directory
+            },
+            files: () => model.attachments().flatMap((item) => (item.type === "path" ? [item] : [])),
             conversations: recent.conversations,
             openSession: recent.openSession,
           }}

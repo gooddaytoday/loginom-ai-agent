@@ -1,3 +1,4 @@
+import type { FileSummary } from "@loginom-ai-agent/loginom-agent/file-summary"
 import type { NavigationSession } from "@opencode/plugin/gui/builtin"
 
 type Conversation = Pick<NavigationSession, "id" | "title" | "updated" | "activity">
@@ -33,4 +34,22 @@ export function recentRows(conversations: readonly Conversation[], now: number) 
         waits: conversation.activity === "input",
       }
     })
+}
+
+/** The attached file the card describes. */
+export function tableFile<File extends { filename: string }>(files: readonly File[]) {
+  return files.find((file) => /\.(csv|tsv|txt|xlsx)$/i.test(file.filename))
+}
+
+/** What the card offers, the main action first: only what these columns allow. */
+export function fileActions(columns: Extract<FileSummary, { status: "table" }>["columns"]) {
+  const numbers = columns.filter((column) => column.kind === "number")
+
+  if (!numbers.length) return ["errors" as const]
+
+  if (!columns.some((column) => column.kind === "date")) return ["totals" as const, "errors" as const]
+
+  const money = numbers.some((column) => /amount|revenue|sales|sum|выручк|сумм|продаж/i.test(column.name))
+
+  return [money ? ("revenue" as const) : ("months" as const), "forecast" as const, "errors" as const]
 }
