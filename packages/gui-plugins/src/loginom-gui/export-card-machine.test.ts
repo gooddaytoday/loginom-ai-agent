@@ -45,4 +45,8 @@ test("claims one download, keeps where it landed, and offers a retry after a fai
   const saved = download(retried, { type: "saved", request: retry, path: "/downloads/report (2).csv" })
   expect(saved).toEqual({ type: "saved", path: "/downloads/report (2).csv" })
   expect(canDownload(saved)).toBe(false)
+
+  // The person moved or removed the downloaded file: the card offers the download again.
+  expect(download(saved, { type: "missing" })).toEqual({ type: "idle" })
+  expect(download(downloading, { type: "missing" })).toBe(downloading)
 })

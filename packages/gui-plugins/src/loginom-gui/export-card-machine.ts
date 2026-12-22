@@ -36,9 +36,12 @@ export type DownloadEvent =
   | { readonly type: "start"; readonly request: object }
   | { readonly type: "saved"; readonly request: object; readonly path: string }
   | { readonly type: "failed"; readonly request: object }
+  | { readonly type: "missing" }
 
 export function download(state: DownloadState, event: DownloadEvent): DownloadState {
   if (event.type === "start") return canDownload(state) ? { type: "downloading", request: event.request } : state
+
+  if (event.type === "missing") return state.type === "saved" ? { type: "idle" } : state
 
   if (state.type !== "downloading" || state.request !== event.request) return state
 

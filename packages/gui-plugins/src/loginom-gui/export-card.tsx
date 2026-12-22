@@ -184,6 +184,7 @@ export function ExportCard(props: { receipt: ExportReceipt; nodeLabel?: string; 
     finishFocus()
     if (opened || signal.aborted || saved() !== request.path) return
 
+    downloadEvent({ type: "missing" })
     ctx.toast.show({ title: ctx.t("export.moved"), variant: "error" })
   }
 
