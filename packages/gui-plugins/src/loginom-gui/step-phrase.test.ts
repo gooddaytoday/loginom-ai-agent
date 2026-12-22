@@ -105,7 +105,7 @@ test.each([
   },
   {
     message: "The node timed out",
-    title: "Не удалось выполнить узел в Loginom · The node timed out · попытка 1",
+    title: "Не удалось выполнить узел в Loginom · попытка 1",
     copied: "Не удалось выполнить узел в Loginom · The node timed out",
   },
 ])("shows the step explanation and copies a localized error followed by the code", ({ message, title, copied }) => {
@@ -181,4 +181,16 @@ test("native failures keep the explanation without its code and link only a veri
     message: "Ошибка чтения\nСтолбец «FACT_NODE_EXECUTION_FAILED» отсутствует",
   })
   expect(failure({ attribution: "after_launch", node })).toBeUndefined()
+})
+
+test.each([
+  "No Execute was sent. Ask whether to execute the node",
+  "Storage source exact destination differs for «Продажи»",
+])("keeps an instruction to the model out of the line and in the details: %s", (message) => {
+  const facts = Option.getOrUndefined(
+    decodeFacts({ ...settled, kind: "execute", status: "FAILED", error: { code: "REFUSED", message, source: "runtime" } }),
+  )
+
+  expect(failureTitle(russianCopy(), facts)).toBe("Не удалось выполнить узел в Loginom")
+  expect(stepDetails(russianCopy(), facts)).toContain(message)
 })

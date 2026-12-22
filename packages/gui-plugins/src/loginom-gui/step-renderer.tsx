@@ -28,6 +28,7 @@ import {
   hostFailureTitle,
   loginomStepPhrase,
   nativeFailure,
+  readableMessage,
   verifiedFailureNode,
   stepDetails,
   stepErrorCopy,
@@ -324,7 +325,8 @@ function Step(
 
       const failure = native()
 
-      if (failure?.message) return ctx.t(`failure.${failure.kind}`, { message: failure.message })
+      if (failure && readableMessage(failure.message))
+        return ctx.t(`failure.${failure.kind}`, { message: failure.message })
 
       return hostFailureTitle(ctx, hostErrorCode(props.metadata)) ?? failureTitle(ctx, facts())
     }

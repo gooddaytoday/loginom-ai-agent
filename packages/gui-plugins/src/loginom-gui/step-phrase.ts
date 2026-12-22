@@ -292,8 +292,15 @@ function localizedFailureReason(copy: Copy, facts?: Facts) {
     return hostFailureTitle(copy, error.code)
 }
 
+// Loginom's own messages are in the person's language; a tool's English text is an instruction to the model. Quoted
+// names do not count: an English sentence may name a Russian node.
+export function readableMessage(message?: string) {
+  if (message && /\p{Script=Cyrillic}{2}/u.test(message.replace(/«[^»]*»|"[^"]*"|'[^']*'|“[^”]*”/g, "")))
+    return message
+}
+
 export function failureReason(copy: Copy, facts?: Facts) {
-  return localizedFailureReason(copy, facts) ?? errorSummary(facts?.error)
+  return localizedFailureReason(copy, facts) ?? readableMessage(errorSummary(facts?.error))
 }
 
 function failureAction(copy: Copy, facts?: Facts) {
@@ -352,6 +359,8 @@ export function stepDetails(copy: Copy, facts?: Facts, shownPorts?: ReadonlySet<
 
   const path = savedPackagePath(facts)
   const omittedEdits = graphEditsShown ? undefined : facts.manualEdits?.omitted
+  // The text the step's line leaves out stays one click away.
+  const raw = errorSummary(facts.error)
 
   const evidence = (facts.evidence ?? []).flatMap((item) => {
     const fact = Option.getOrUndefined(decodeEvidence(item))
@@ -383,5 +392,6 @@ export function stepDetails(copy: Copy, facts?: Facts, shownPorts?: ReadonlySet<
     ...evidence,
     ...(omittedEdits ? [copy.t("field.manualEdits.omitted", { count: omittedEdits })] : []),
     ...(facts.files ?? []).map((file) => copy.t("field.file", file)),
+    ...(raw && !readableMessage(raw) ? [raw] : []),
   ]
 }
