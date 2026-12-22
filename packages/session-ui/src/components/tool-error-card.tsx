@@ -13,6 +13,8 @@ export interface ToolErrorCardProps extends Omit<ComponentProps<typeof Card>, "c
   tool: string
   error: string
   title?: string
+  /** The collapsed line's words instead of the error's first clause. */
+  summary?: string
   defaultOpen?: boolean
   open?: boolean
   onOpenChange?: (open: boolean) => void
@@ -51,6 +53,7 @@ export function ToolErrorCard(props: ToolErrorCardProps) {
     "tool",
     "error",
     "title",
+    "summary",
     "defaultOpen",
     "open",
     "onOpenChange",
@@ -105,6 +108,8 @@ export function ToolErrorCard(props: ToolErrorCardProps) {
   })
 
   const summary = createMemo(() => {
+    if (split.summary) return split.summary
+
     const head = (tail().split(": ")[0] ?? "").trim()
 
     if (!head) return i18n.t("ui.toolErrorCard.failed")

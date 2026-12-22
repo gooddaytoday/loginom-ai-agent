@@ -8,6 +8,7 @@ import { Option, Schema } from "effect"
 import { createMemo, For, Index, Match, Show, Switch } from "solid-js"
 import { BasicTool } from "../../components/basic-tool"
 import { useData, type ToolRenderers } from "../../context"
+import { PlainWorkGroup } from "../../tools/plain-work-group"
 import {
   currentToolError,
   currentToolGroupedRead,
@@ -36,7 +37,17 @@ import { ToolDisplay } from "./tool-display"
  * records what happened; the status line below the turn says what is live. A stretch of thoughts alone is those
  * thoughts, without a group around them.
  */
-export function ContextGroup(props: {
+export function ContextGroup(props: Parameters<typeof ContextGroupByTool>[0]) {
+  const toolRenderers = useData().toolRenderers
+
+  return (
+    <Show when={toolRenderers?.activity} fallback={<ContextGroupByTool {...props} />}>
+      <PlainWorkGroup parts={props.parts} busy={false} open={props.open} onOpenChange={props.onOpenChange} />
+    </Show>
+  )
+}
+
+function ContextGroupByTool(props: {
   parts: ContextGroupPart[]
   open: boolean
   onOpenChange: (open: boolean) => void

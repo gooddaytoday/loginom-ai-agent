@@ -296,3 +296,8 @@
     font-weight: 600;
   }
 }
+
+/* The context ring shows only when the conversation is running out of room. */
+[data-product="loginom"] [data-context-usage="low"] {
+  display: none;
+}

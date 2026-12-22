@@ -248,6 +248,16 @@ export interface ToolRenderer {
    */
   handlesFailure?(metadata: ToolRendererProps["metadata"]): boolean
   /**
+   * Says in plain words what a call does. A host with a renderer that has this names no tool, thought or token.
+   * `minor` marks a call that names a stretch of work only when nothing else does.
+   */
+  activity?(call: {
+    tool: string
+    input: Readonly<Record<string, unknown>>
+    metadata: Readonly<Record<string, unknown>>
+    running: boolean
+  }): { text: string; minor?: true } | undefined
+  /**
    * Draws call notices above the timeline's standard error card while leaving its reason and controls intact.
    * If omitted or if rendering throws, the card appears on its own.
    * @param props - Live failed call data and the timeline's display options.

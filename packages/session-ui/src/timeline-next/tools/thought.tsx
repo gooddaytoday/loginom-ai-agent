@@ -3,6 +3,7 @@ import { useI18n } from "@opencode/ui/context/i18n"
 import { TextShimmer } from "@opencode/ui/text-shimmer"
 import { createMemo, Show } from "solid-js"
 import { BasicTool } from "../../components/basic-tool"
+import { useData } from "../../context"
 import { PacedMarkdown } from "../../message/message-content"
 
 /** A thought on its own row reads like a row of activity: Thought, then how long it took. Opening it shows the thought. */
@@ -16,6 +17,7 @@ export function ThoughtRow(props: {
   onContentRendered?: () => void
 }) {
   const i18n = useI18n()
+  const plain = !!useData().toolRenderers?.activity
 
   const duration = createMemo(() => {
     const time = props.content.time
@@ -31,6 +33,15 @@ export function ThoughtRow(props: {
       seconds: numfmt.format(total % 60),
     })
   })
+
+  if (plain)
+    return (
+      <Show when={props.streaming}>
+        <div data-component="reasoning-part" data-timeline-part-id={props.id}>
+          <TextShimmer text={i18n.t("ui.timeline.plain.thinking")} active />
+        </div>
+      </Show>
+    )
 
   return (
     <div data-component="reasoning-part" data-timeline-part-id={props.id}>

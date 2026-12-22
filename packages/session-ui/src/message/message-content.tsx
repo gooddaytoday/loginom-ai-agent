@@ -976,7 +976,7 @@ export function SessionCompactionMessage(props: { message: SessionMessageCompact
 
   // Usage of the compaction request itself; the resulting context size only shows on the next assistant step.
   const usage = () => {
-    if (props.message.status === "running" || !props.message.tokens) return ""
+    if (props.message.status === "running" || !props.message.tokens || data.toolRenderers?.activity) return ""
     const tokens = props.message.tokens
     const input = tokens.input + tokens.cache.read + tokens.cache.write
     const output = tokens.output + tokens.reasoning
@@ -1221,7 +1221,8 @@ export function AssistantTextContent(props: {
   ])
 
   const speed = createMemo(() => {
-    if (props.turnTokensPerSecond === undefined) return undefined
+    // A host that speaks in plain words shows no tokens.
+    if (props.turnTokensPerSecond === undefined || data.toolRenderers?.activity) return undefined
 
     return i18n.t("ui.message.tokensPerSecond", {
       value: new Intl.NumberFormat(i18n.locale(), {
@@ -1299,6 +1300,7 @@ export function AssistantReasoningContent(props: {
   onContentRendered?: () => void
 }) {
   const i18n = useI18n()
+  const plain = !!useData().toolRenderers?.activity
   const heading = createMemo(() => (props.streaming ? reasoningHeading(props.content.text) : ""))
 
   const duration = createMemo(() => {
@@ -1315,6 +1317,16 @@ export function AssistantReasoningContent(props: {
       seconds: numfmt.format(total % 60),
     })
   })
+
+  // A host that speaks in plain words says only that the agent is thinking, while it does.
+  if (plain)
+    return (
+      <Show when={props.streaming}>
+        <div data-component="reasoning-part" data-timeline-part-id={props.id}>
+          <TextShimmer text={i18n.t("ui.timeline.plain.thinking")} active />
+        </div>
+      </Show>
+    )
 
   return (
     <div data-component="reasoning-part" data-timeline-part-id={props.id}>

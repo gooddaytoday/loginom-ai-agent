@@ -160,39 +160,42 @@ export function SessionContextUsage(props: {
     </Menu>
   )
 
+  // The product hides the ring until the conversation's room runs out (app/src/shell/loginom.css).
   return (
-    <Show when={props.session.id}>
-      <Show when={!props.compact} fallback={usageMenu()}>
-        <Show
-          when={variant() === "indicator"}
-          fallback={
-            <Tooltip value={ctx.t("usage.toggle")} placement={props.placement ?? "top"}>
-              <Button
-                type="button"
-                variant="ghost-muted"
-                class="group shrink-0"
-                style={{ padding: "0 6px", color: "var(--v2-text-text-faint)" }}
-                onClick={openContext}
-                aria-expanded={layout.state(`${ctx.id}:main`, props.session) === "visible"}
-                aria-label={ctx.t("usage.toggle")}
-              >
-                <span class="flex items-center gap-2 whitespace-nowrap group-active:text-v2-text-text-muted">
-                  {compactCircle()}
-                  <span>{tokens()}</span>
-                  <Show when={showCost()}>
-                    <span aria-hidden="true" class="flex w-1.5 shrink-0 items-center justify-center">
-                      ·
-                    </span>
-                    <span>{cost()}</span>
-                  </Show>
-                </span>
-              </Button>
-            </Tooltip>
-          }
-        >
-          {circle()}
+    <span class="contents" data-context-usage={(context()?.usage ?? 0) < 75 ? "low" : "high"}>
+      <Show when={props.session.id}>
+        <Show when={!props.compact} fallback={usageMenu()}>
+          <Show
+            when={variant() === "indicator"}
+            fallback={
+              <Tooltip value={ctx.t("usage.toggle")} placement={props.placement ?? "top"}>
+                <Button
+                  type="button"
+                  variant="ghost-muted"
+                  class="group shrink-0"
+                  style={{ padding: "0 6px", color: "var(--v2-text-text-faint)" }}
+                  onClick={openContext}
+                  aria-expanded={layout.state(`${ctx.id}:main`, props.session) === "visible"}
+                  aria-label={ctx.t("usage.toggle")}
+                >
+                  <span class="flex items-center gap-2 whitespace-nowrap group-active:text-v2-text-text-muted">
+                    {compactCircle()}
+                    <span>{tokens()}</span>
+                    <Show when={showCost()}>
+                      <span aria-hidden="true" class="flex w-1.5 shrink-0 items-center justify-center">
+                        ·
+                      </span>
+                      <span>{cost()}</span>
+                    </Show>
+                  </span>
+                </Button>
+              </Tooltip>
+            }
+          >
+            {circle()}
+          </Show>
         </Show>
       </Show>
-    </Show>
+    </span>
   )
 }

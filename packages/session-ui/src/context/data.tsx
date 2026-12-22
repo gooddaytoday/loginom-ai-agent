@@ -84,6 +84,16 @@ export type ToolRenderers = {
     stopped?: boolean,
   ): ToolRenderContribution | undefined
   separate(): ToolSeparation | undefined
+  /**
+   * Says in plain words what a call does. A host that has this names no tool, thought or token in the timeline.
+   * `minor` marks a call that names a stretch of work only when nothing else does.
+   */
+  activity?(call: {
+    tool: string
+    input: Readonly<Record<string, unknown>>
+    metadata: Readonly<Record<string, unknown>>
+    running: boolean
+  }): { text: string; minor?: true } | undefined
   project?(messages: SessionMessageInfo[]): SessionMessageInfo[]
 }
 

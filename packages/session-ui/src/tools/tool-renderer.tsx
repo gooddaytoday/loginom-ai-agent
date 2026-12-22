@@ -33,6 +33,7 @@ import { createDisclosure } from "../components/disclosure"
 import { FileIcon } from "@opencode/ui/file-icon"
 import { Icon } from "@opencode/ui/icon"
 import { ToolErrorCard } from "../components/tool-error-card"
+import { PlainWorkGroup } from "./plain-work-group"
 import { DiffChanges } from "@opencode/ui/diff-changes"
 import { Markdown } from "../components/markdown"
 import { createMarkdownImages } from "../components/markdown-image"
@@ -437,6 +438,16 @@ export function CurrentContextToolGroup(props: {
   onFileOpenChange?: (path: string, open: boolean) => void
   patchGroupKey?: (tools: SessionMessageAssistantTool[]) => string
 }) {
+  const toolRenderers = useData().toolRenderers
+
+  return (
+    <Show when={toolRenderers?.activity} fallback={<ContextToolGroupByTool {...props} />}>
+      <PlainWorkGroup parts={props.parts} busy={props.busy} open={props.open} onOpenChange={props.onOpenChange} />
+    </Show>
+  )
+}
+
+function ContextToolGroupByTool(props: Parameters<typeof CurrentContextToolGroup>[0]) {
   const i18n = useI18n()
   const toolRenderers = useData().toolRenderers
   const tools = createMemo(() => props.parts.filter((part) => part.type === "tool"))
@@ -1459,10 +1470,17 @@ export function ToolDisplay(
                   <ToolErrorCard
                     tool={props.tool}
                     error={error()}
+                    summary={data.toolRenderers?.activity && i18n.t("ui.timeline.plain.failed")}
                     title={
-                      props.tool === "websearch"
+                      data.toolRenderers?.activity?.({
+                        tool: props.tool,
+                        input: toolInput(props.input),
+                        metadata: toolMetadata(props.metadata),
+                        running: true,
+                      })?.text ??
+                      (props.tool === "websearch"
                         ? webSearchProviderLabel(toolMetadata(props.metadata).provider, i18n)
-                        : renderer.title()
+                        : renderer.title())
                     }
                     defaultOpen={props.defaultOpen}
                     open={props.open}

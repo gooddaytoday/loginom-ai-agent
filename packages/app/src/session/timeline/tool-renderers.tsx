@@ -12,6 +12,7 @@ type RendererEntry = {
   separate: boolean
   matches?: ToolRenderer["matches"]
   project?: ToolRenderer["project"]
+  activity?: ToolRenderer["activity"]
 }
 
 function localizedGroup(group: JsonValue | undefined, locale: string, legacySummary?: string) {
@@ -98,6 +99,7 @@ export function createToolRenderers(
         separate: item.value.separate === true,
         matches: item.value.matches,
         project: item.value.project,
+        activity: item.value.activity,
       }
 
       if (name.endsWith("*")) prefixes.push({ prefix: name.slice(0, -1), entry })
@@ -203,7 +205,13 @@ export function createToolRenderers(
       })
     }
 
-    return { find, separate, project, hasRenderers: byTool.size > 0 || prefixes.length > 0 }
+    // A plain-words namer speaks for a call whether or not its renderer draws it.
+    const activity = entries.some((entry) => entry.activity)
+      ? (call: Parameters<NonNullable<ToolRenderers["activity"]>>[0]) =>
+          findEntry(call.tool, (entry) => entry.activity !== undefined)?.activity?.(call)
+      : undefined
+
+    return { find, separate, project, activity, hasRenderers: byTool.size > 0 || prefixes.length > 0 }
   })
 
   const latest = createMemo(() => {
@@ -232,6 +240,9 @@ export function createToolRenderers(
   return {
     find: (name, status, metadata, stopped) => items().find(name, status, metadata, stopped)?.renderer,
     separate: () => items().separate,
+    get activity() {
+      return items().activity
+    },
     project: (messages) => items().project(messages),
   }
 }

@@ -12,6 +12,7 @@ import { ExportCard } from "./export-card"
 import { confirmedExport } from "./export-receipt"
 import { readStepNode, type StepNode } from "./package-schema/contract"
 import type definition from "./index"
+import { stepActivity } from "./step-activity"
 import { decodeNodeOutput } from "./node-output"
 import type setupPackageSchema from "./package-schema/renderer"
 import { NodeOutputPort } from "./node-output-view"
@@ -92,6 +93,7 @@ export function registerSteps(
     },
     separate: true,
     project: projectSteps,
+    activity: (call) => stepActivity(ctx, call),
     matches: (status, metadata, stopped) =>
       (status === "completed" && metadata.loginomWindowRestarted === true) ||
       isProtectedMetadata(metadata) ||

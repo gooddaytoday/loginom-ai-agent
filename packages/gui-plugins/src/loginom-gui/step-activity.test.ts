@@ -1,0 +1,65 @@
+import { expect, test } from "bun:test"
+import { dict } from "./i18n/ru"
+import { stepActivity } from "./step-activity"
+
+function russianCopy() {
+  const messages = new Map(Object.entries(dict))
+
+  const t = (key: string, params?: Record<string, string | number | boolean>) =>
+    (messages.get(key) ?? key).replace(/{{(\w+)}}/g, (_, name: string) => String(params?.[name] ?? ""))
+
+  return { t }
+}
+
+const say = (tool: string, input: Record<string, unknown> = {}, running = true, metadata: Record<string, unknown> = {}) =>
+  stepActivity(russianCopy(), { tool, input, metadata, running })
+
+test.each([
+  ["loginom_dock_node_apply", { target: { type: "transform.join_data" } }, "Соединяю таблицы"],
+  [
+    "loginom_dock_node_apply",
+    { target: { type: "transform.join_data", label: "Продажи с клиентами" } },
+    "Соединяю таблицы: «Продажи с клиентами»",
+  ],
+  [
+    "loginom_dock_node_apply",
+    { target: { type: "imports.text" }, parameters: { settings: { source: { source_path: "/user/sales.csv" } } } },
+    "Загружаю данные из «sales.csv»",
+  ],
+  ["loginom_dock_node_apply", { target: { type: "unknown.kind" } }, "Настраиваю шаг сценария"],
+  ["loginom_file_profile", { path: "C:\\data\\sales.xlsx" }, "Смотрю данные файла «sales.xlsx»"],
+  ["loginom_dock_action_run", { action_key: "link.create" }, "Соединяю шаги сценария"],
+  ["loginom_dock_action_run", { action_key: "package.save_as" }, "Сохраняю пакет"],
+  ["loginom_dock_workspace_observe", {}, "Осматриваю сценарий"],
+  ["loginom_something_new", {}, "Работаю со сценарием"],
+])("says what %s is doing in plain words", (tool, input, phrase) => {
+  expect(say(tool, input)?.text).toBe(phrase)
+})
+
+test("a finished call is told in the past", () => {
+  expect(say("loginom_dock_node_apply", { target: { type: "transform.join_data" } }, false)?.text).toBe(
+    "Соединил таблицы",
+  )
+})
+
+test("a finished call with a confirmed receipt uses the receipt's words", () => {
+  const loginom = {
+    v: 1,
+    operationId: "operation",
+    state: "settled",
+    status: "SUCCEEDED",
+    kind: "configure",
+    node: { guid: "node", label: "Соединение", type: "transform.join_data" },
+  }
+
+  expect(say("loginom_dock_node_apply", {}, false, { loginom })?.text).toBe("Настроил узел «Соединение»")
+})
+
+test("looking around is minor, so it never names a stretch of real work", () => {
+  expect(say("loginom_dock_workspace_observe")?.minor).toBe(true)
+  expect(say("loginom_dock_node_apply", { target: { type: "transform.join_data" } })?.minor).toBeUndefined()
+})
+
+test("tools outside Loginom are left to the timeline", () => {
+  expect(say("shell")).toBeUndefined()
+})
