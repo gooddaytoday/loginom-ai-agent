@@ -23,6 +23,7 @@ test('registers wizard preview with the guarded Studio action runtime', () => {
 function makePreview({
   startInWizard = false, active = false, noPreview = false, disabledPreview = false,
   scriptError = false, closeConfirm = false, lotsOfText = false, sourceRows = 120,
+  wizardMasks = false, loadingMask,
   labels = ['ID', 'Precise amount', 'Event date', 'Category', 'Spare'],
 } = {}) {
   const fixture = createStudioFixture();
@@ -154,6 +155,12 @@ function makePreview({
       };
     });
     const first = addElement(wizard, 'div', {tid: base + ';JavaScriptColumnsWizard'});
+    if (wizardMasks) {
+      wizard.className = 'bg-mask-message';
+      const disabledColumns = addElement(first, 'div', {className: 'x-item-disabled'});
+      addElement(disabledColumns, 'div', {className: 'x-mask'});
+    }
+    if (loadingMask) addElement(first, 'div', {className: loadingMask});
     if (noPreview) return;
     const next = button(wizard, base + ';btnNext', () => {
       events.push('next');
@@ -177,8 +184,11 @@ function makePreview({
     }, 'Да');
   });
   if (startInWizard) showWizard();
+  let elapsed = 0;
+  const clock = {now: () => Date.now() + elapsed};
   const page = {
     ...fixture.page,
+    async waitForTimeout(ms) { elapsed += ms; },
     async evaluate(code) {
       return structuredClone(await runInNewContext(code, globals));
     },
@@ -186,7 +196,10 @@ function makePreview({
   const runtime = createActionRuntime({
     studioWorkspace: fixture.workspaceContext.studioWorkspace,
     pinned: {actions: new Map(), selectors: new Map()},
-    execute: async code => structuredClone(await runInNewContext(code, {Buffer})(page)),
+    execute: async code => {
+      elapsed = 0;
+      return structuredClone(await runInNewContext(code, {Buffer, Date: clock})(page));
+    },
   });
   let operation = 0;
   const run = (args = {}) => {
@@ -218,6 +231,29 @@ test('reads displayed cells across the entire capped preview and returns to the 
   assert.deepEqual(studio.events, ['select', 'setup', 'open-wizard', 'next', 'open-preview', 'close-preview', 'close-wizard']);
   assert.equal(studio.preview().isConnected, true);
   assert.equal(studio.preview().style.display, 'none');
+});
+
+test('reads from the graph with the wizard root mask and disabled columns mask', async () => {
+  const studio = makePreview({wizardMasks: true});
+  const result = await studio.run({max_rows: 1});
+  assert.equal(result.status, 'SUCCEEDED');
+  assert.deepEqual(result.output.rows, [['1', '123,46', '02.01.2025, 09:15', null, '']]);
+  assert.equal(result.output.wizard_open, false);
+  assert.equal(result.output.returned_to_scenario, true);
+  assert.equal(result.output.package_saved, false);
+  assert.equal(studio.document.querySelectorAll('[data-tid="MF;TF-1;WizrdMCF"]').length, 0);
+});
+
+test('blocks wizard navigation while a loading mask is visible', async t => {
+  for (const loadingMask of ['x-mask-msg', 'x-mask']) {
+    await t.test(loadingMask, async () => {
+      const studio = makePreview({wizardMasks: true, loadingMask});
+      const result = await studio.run();
+      assert.equal(result.status, 'AMBIGUOUS');
+      assert.equal(result.error.code, 'WIZARD_PREVIEW_UNCONFIRMED');
+      assert.deepEqual(studio.events, ['select', 'setup', 'open-wizard']);
+    });
+  }
 });
 
 test('reports complete rows only when the preview store is below its cap', async () => {

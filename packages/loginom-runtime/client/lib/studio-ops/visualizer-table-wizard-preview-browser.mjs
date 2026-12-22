@@ -24,7 +24,12 @@ export async function previewSurface(rt, {task, step, arg, nodeId}) {
   if (dialog && (!wizard || !preview)) return refuse('UNCONFIRMED');
   const overlays = rt.classifyOverlays({prep, ownedWizard: wizard, expectedModal: dialog});
   const blocking = (o, allowed = []) => o.foreignDialogs.some(el => el !== wizard && !allowed.includes(el))
-    || o.menus.length > 0 || o.blockingMasks.length > 0;
+    || o.menus.length > 0
+    || o.blockingMasks.some(el => !wizard || !(
+      (el === wizard && el.matches?.('.bg-mask-message:not(.x-mask):not(.x-mask-msg)'))
+      || (wizard.contains(el) && el.matches?.('.x-mask:not(.x-mask-msg)')
+        && !rt.text(el) && Boolean(el.closest?.('.x-item-disabled')))
+    ));
   const ready = !blocking(overlays);
   const enabled = el => el && !rt.native(el)?.isDisabled?.()
     && !el.disabled && !rt.native(el)?.disabled
