@@ -138,9 +138,10 @@ class MergeGateTest(unittest.TestCase):
                 self.assertEqual(calls[-1][:3], ("gh", "pr", "checks"))
 
     def services(
-        self, *, pr_changes=None, checks=None, check_head=None, check_conclusions=None, paths=None, new_files=(),
+        self, *, pr_changes=None, checks=None, check_head=None, check_conclusions=None, paths=None,
+        new_files=("docs/studio-capabilities/map.md",),
         comment_author="owner", comment_type="member", content="Разрешаю изменение из карточки.",
-        merged=True, git=None, head=SHA, base=BASE_SHA, server_url="https://studio.example.invalid",
+        merged=True, git=None, head=SHA, base=BASE_SHA, merge_base=None, server_url="https://studio.example.invalid",
         review_threads=(), codex_state=DEFAULT_CODEX,
     ):
         calls = []
@@ -220,7 +221,9 @@ class MergeGateTest(unittest.TestCase):
                     return "".join(path + "\0" for path in new_files)
                 return "".join(f":000000 100644 0000000 1111111 A\0{path}\0" for path in new_files).encode()
             if args[0] == "python3":
-                return json.dumps({"head": head, "base": base, "merge_base": base, "paths": paths or {}})
+                return json.dumps({
+                    "head": head, "base": base, "merge_base": merge_base or base, "paths": paths or {},
+                })
             if args[:len(gate.MULTICA)] == gate.MULTICA:
                 args = args[len(gate.MULTICA):]
                 if args[:2] == ("config", "show"):
@@ -378,7 +381,8 @@ class MergeGateTest(unittest.TestCase):
             )
             evidence.write_text(passes, encoding="utf-8")
             review_args = ("--require-code-review", "--review-evidence-file", str(evidence))
-            rebase_args = (*review_args, "--allow-trivial-rebase-from", previous)
+            qa_file = self.write_qa_evidence(head)
+            rebase_args = (*review_args, "--allow-trivial-rebase-from", previous, "--qa-evidence-file", str(qa_file))
 
             with self.subTest(case="rebase happy path"):
                 command, calls = self.services(git=git, head=head, base=base)
@@ -403,12 +407,12 @@ class MergeGateTest(unittest.TestCase):
             with self.subTest(field=field):
                 command, calls = self.services()
 
-                def moved(*args):
+                def moved(*args, **kwargs):
                     if args[:3] == ("gh", "pr", "view") and any(
                         call[:3] == ("gh", "pr", "view") for call in calls
                     ):
                         return json.dumps(self.pr_status(**{field: "c" * 40}))
-                    return command(*args)
+                    return command(*args, **kwargs)
 
                 code, message = self.check_pr(moved, "--merge")
                 self.assertEqual(code, 1)
@@ -466,15 +470,17 @@ class MergeGateTest(unittest.TestCase):
         self.assertEqual(self.check_pr(command, "--approval-url", WAVE_APPROVAL, "--approval-issue", "LAB-3108")[0], 1)
 
     def test_owner_only_paths_require_an_explicit_pr_decision_even_for_additions(self):
+        qa_file = self.write_qa_evidence(SHA)
         for path in (STUDIO_OPS + "connection-card.mjs", "scripts/node-acceptance/required-checks.py",
                      "scripts/studio-capabilities/merge-gate.py"):
             with self.subTest(path=path):
                 obligation = {"main-chat-approval": [path], "owner-approval-always": [path]}
+                qa_args = () if path.startswith(gate.NON_PRODUCT_PREFIXES) else ("--qa-evidence-file", str(qa_file))
                 for content, expected in (("", 1), ("Одобряю пакет волны.", 1),
                                           ("APPROVED; решение PR #43", 1), ("APPROVED; решение PR #42", 0)):
                     command, _ = self.services(paths=obligation, new_files=[path], content=content)
                     args = ("--approval-url", WAVE_APPROVAL) if content else ()
-                    code, message = self.check_pr(command, *args)
+                    code, message = self.check_pr(command, *args, *qa_args)
                     self.assertEqual(code, expected, message)
                     if expected:
                         self.assertIn("APPROVAL_REQUIRED", message)
@@ -520,7 +526,8 @@ class MergeGateTest(unittest.TestCase):
         head = commit({REGISTRY: after, module: "export const fooOp = {};"})
         paths = {"main-chat-approval": [REGISTRY, module]}
         command, _ = self.services(paths=paths, git=git, head=head, base=base)
-        self.assertEqual(self.check_pr(command, head=head)[0], 0)
+        qa_file = self.write_qa_evidence(head)
+        self.assertEqual(self.check_pr(command, "--qa-evidence-file", str(qa_file), head=head)[0], 0)
 
         for registry in (after.replace("packageVariableOp,", ""), after.replace("return `async", "return `async /* changed */"),
                          after.replace("from './foo.mjs'", "from './scenario-link.mjs'")):
@@ -548,7 +555,8 @@ class MergeGateTest(unittest.TestCase):
         passes = f"CURSOR_REVIEW=PASS:{previous}\nCODEX_REVIEW=PASS:{previous}\n"
         evidence.write_text(passes, encoding="utf-8")
         review_args = ("--require-code-review", "--review-evidence-file", str(evidence))
-        rebase_args = (*review_args, "--allow-trivial-rebase-from", previous)
+        qa_file = self.write_qa_evidence(head)
+        rebase_args = (*review_args, "--allow-trivial-rebase-from", previous, "--qa-evidence-file", str(qa_file))
 
         command, _ = self.services(git=git, head=head, base=base)
         self.assertEqual(self.check_pr(command, *review_args, head=head)[0], 1)
@@ -620,7 +628,8 @@ class MergeGateTest(unittest.TestCase):
                     base = commit(upstream)
                     head = previous if changes is None else commit({"reviewed.txt": "reviewed", **changes})
                     command, _ = self.services(git=git, head=head, base=base)
-                    code, message = self.check_pr(command, *args, head=head)
+                    qa_args = ("--qa-evidence-file", str(self.write_qa_evidence(head))) if expected == 0 else ()
+                    code, message = self.check_pr(command, *args, *qa_args, head=head)
                     self.assertEqual(code, expected, message)
                     self.assertIn("REVIEW_REQUIRED" if expected else "CI_OK", message)
 
@@ -706,7 +715,7 @@ class MergeGateTest(unittest.TestCase):
     def test_accepts_unexpanded_skipped_matrices_for_studio_scoped_pr(self):
         command, _ = self.services(checks=self.unexpanded_matrix_checks(),
                                    new_files=[STUDIO_OPS + "shared-browser.mjs"])
-        code, message = self.check_pr(command)
+        code, message = self.check_pr(command, "--qa-evidence-file", str(self.write_qa_evidence(SHA)))
         self.assertEqual(code, 0, message)
         self.assertIn(f"CI_OK: PR #42 at {SHA}", message)
 
@@ -749,7 +758,7 @@ class MergeGateTest(unittest.TestCase):
             for (workflow, event), names in gate.PR_CHECKS.items() for name in names
         ]
         command, _ = self.services(checks=rows, new_files=[STUDIO_OPS + "shared-browser.mjs"])
-        code, message = self.check_pr(command)
+        code, message = self.check_pr(command, "--qa-evidence-file", str(self.write_qa_evidence(SHA)))
         self.assertEqual(code, 0, message)
         self.assertIn(f"CI_OK: PR #42 at {SHA}", message)
 
@@ -838,3 +847,243 @@ class MergeGateTest(unittest.TestCase):
                 self.assertEqual(code, 1, message)
                 self.assertIn("REVIEW_ACTION_REQUIRED", message)
                 self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
+
+    def write_qa_evidence(self, sha=SHA, lines=None):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = Path(directory.name) / "qa-evidence.txt"
+        content = lines if lines is not None else [
+            f"CLI_BUILD=PASS:{sha}",
+            f"QA_CONTOUR_A=PASS:{sha}",
+            f"QA_CONTOUR_B=PASS:{sha}",
+            f"LGP_UNCHANGED=PASS:{sha}",
+        ]
+        path.write_text("\n".join(content) + "\n", encoding="utf-8")
+        return path
+
+    def test_product_pr_requires_valid_qa_evidence_with_and_without_merge(self):
+        product_files = [STUDIO_OPS + "feature.mjs"]
+        for extra_args in ((), ("--merge",)):
+            with self.subTest(mode="missing_qa", extra_args=extra_args):
+                command, calls = self.services(new_files=product_files)
+                code, message = self.check_pr(command, *extra_args)
+                self.assertEqual(code, 1, message)
+                self.assertIn("QA_REQUIRED", message)
+                self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
+
+        with self.subTest(mode="empty_diff"):
+            command, calls = self.services(new_files=())
+            code, message = self.check_pr(command)
+            self.assertEqual(code, 1, message)
+            self.assertIn("QA_REQUIRED: empty PR diff", message)
+            self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
+
+        qa_file = self.write_qa_evidence(SHA)
+        for extra_args, expected in (((), f"CI_OK: PR #42 at {SHA}"), (("--merge",), "MERGE_SHA=" + MERGE_SHA)):
+            with self.subTest(mode="valid_qa", extra_args=extra_args):
+                command, calls = self.services(new_files=product_files)
+                code, message = self.check_pr(command, "--qa-evidence-file", str(qa_file), *extra_args)
+                self.assertEqual(code, 0, message)
+                self.assertIn(expected, message)
+                if "--merge" in extra_args:
+                    self.assertEqual(calls[-2], ("gh", "pr", "merge", "42", "--merge", "--match-head-commit", SHA))
+
+    def test_non_product_pr_with_advanced_base_passes_without_qa_and_validates_explicit_qa(self):
+        _, git, commit = self.git_fixture()
+        original_base = commit({"README.md": "init\n", "packages/app/index.ts": "export {};\n"})
+        head = commit({
+            "docs/intent/studio-orchestrator.md": "updated\n",
+            ".agents/skills/studio-orchestrator/SKILL.md": "updated\n",
+            "scripts/studio-capabilities/merge-gate.py": "# gate\n",
+            "AGENTS.md": "rules\n",
+            "README.md": "readme\n",
+        })
+        git("checkout", "-q", "--detach", original_base)
+        advanced_base = commit({STUDIO_OPS + "unrelated.mjs": "export const unrelatedOp = {};\n"})
+
+        with self.subTest(case="non_product_pr_2102_regression_with_advanced_base"):
+            command, calls = self.services(git=git, head=head, base=advanced_base, merge_base=original_base)
+            code, message = self.check_pr(command, "--merge", head=head)
+            self.assertEqual(code, 0, message)
+            self.assertIn("MERGE_SHA=" + MERGE_SHA, message)
+            self.assertEqual(calls[-2], ("gh", "pr", "merge", "42", "--merge", "--match-head-commit", head))
+
+        with self.subTest(case="explicit_qa_file_still_validated_on_non_product_pr"):
+            bad_qa = self.write_qa_evidence(head, lines=[f"CLI_BUILD=PASS:{head}"])
+            command, calls = self.services(git=git, head=head, base=advanced_base, merge_base=original_base)
+            code, message = self.check_pr(command, "--qa-evidence-file", str(bad_qa), "--merge", head=head)
+            self.assertEqual(code, 1, message)
+            self.assertIn("QA_REQUIRED", message)
+            self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
+
+        with self.subTest(case="mixed_pr_requires_qa"):
+            git("checkout", "-q", "--detach", head)
+            mixed_head = commit({"docs-extra/note.md": "not under docs/\n"})
+            command, calls = self.services(git=git, head=mixed_head, base=advanced_base, merge_base=original_base)
+            code, message = self.check_pr(command, "--merge", head=mixed_head)
+            self.assertEqual(code, 1, message)
+            self.assertIn("QA_REQUIRED", message)
+            self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
+
+    def test_qa_gate_rejects_rebase_carryover_na_and_fail_beats_pass(self):
+        _, git, commit = self.git_fixture()
+        before = SAMPLE_REGISTRY
+        after = self.append_studio_op(before)
+        original_base = commit({REGISTRY: before, STUDIO_OPS + "foo.mjs": "export const fooOp = {};"})
+        previous = commit({"reviewed.txt": "reviewed"})
+        git("checkout", "-q", "--detach", original_base)
+        base = commit({REGISTRY: after})
+        head = commit({"reviewed.txt": "reviewed", SKILL: "Updated index"})
+
+        with TemporaryDirectory() as directory:
+            review_file = Path(directory) / "reviews.txt"
+            review_file.write_text(
+                f"CURSOR_REVIEW=PASS:{previous}\nCODEX_REVIEW=PASS:{previous}\n", encoding="utf-8",
+            )
+            qa_old = self.write_qa_evidence(previous)
+            qa_head = self.write_qa_evidence(head)
+            rebase_args = (
+                "--require-code-review", "--review-evidence-file", str(review_file),
+                "--allow-trivial-rebase-from", previous,
+            )
+
+            with self.subTest(case="trivial_rebase_does_not_transfer_qa"):
+                command, calls = self.services(git=git, head=head, base=base)
+                code, message = self.check_pr(
+                    command, *rebase_args, "--qa-evidence-file", str(qa_old), "--merge", head=head,
+                )
+                self.assertEqual(code, 1, message)
+                self.assertIn("QA_REQUIRED", message)
+                self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
+
+            with self.subTest(case="trivial_rebase_passes_with_qa_on_new_head"):
+                command, calls = self.services(git=git, head=head, base=base)
+                code, message = self.check_pr(
+                    command, *rebase_args, "--qa-evidence-file", str(qa_head), "--merge", head=head,
+                )
+                self.assertEqual(code, 0, message)
+                self.assertIn("MERGE_SHA=" + MERGE_SHA, message)
+
+        product_files = [STUDIO_OPS + "feature.mjs"]
+        all_passes = [f"{key}=PASS:{SHA}" for key in gate.QA_KEYS]
+
+        for label, lines in (
+            ("na_instead_of_pass", [
+                f"CLI_BUILD=PASS:{SHA}",
+                f"QA_CONTOUR_A=NA:{SHA}",
+                f"QA_CONTOUR_B=PASS:{SHA}",
+                f"LGP_UNCHANGED=PASS:{SHA}",
+            ]),
+            ("na_alongside_pass", [*all_passes, f"QA_CONTOUR_A=NA:{SHA}:skipped"]),
+            ("embedded_pass_marker", [f"quoted {all_passes[0]}", *all_passes[1:]]),
+            ("pass_with_trailing_detail", [f"{all_passes[0]}:extra", *all_passes[1:]]),
+        ):
+            with self.subTest(case=label):
+                qa_file = self.write_qa_evidence(SHA, lines=lines)
+                command, calls = self.services(new_files=product_files)
+                code, message = self.check_pr(command, "--qa-evidence-file", str(qa_file), "--merge")
+                self.assertEqual(code, 1, message)
+                self.assertIn("QA_REQUIRED", message)
+                self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
+
+        for key in gate.QA_KEYS:
+            for suffix in ("", ":regression-details"):
+                with self.subTest(fail_beats_pass=key, suffix=suffix):
+                    qa_file = self.write_qa_evidence(SHA, lines=[*all_passes, f"{key}=FAIL:{SHA}{suffix}"])
+                    command, calls = self.services(new_files=product_files)
+                    code, message = self.check_pr(command, "--qa-evidence-file", str(qa_file), "--merge")
+                    self.assertEqual(code, 1, message)
+                    self.assertIn(f"QA_FAILED: {key}=FAIL:{SHA}{suffix}", message)
+                    self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
+
+        with TemporaryDirectory() as directory:
+            missing_file = Path(directory) / "missing.txt"
+            invalid_utf8 = Path(directory) / "bad-utf8.txt"
+            invalid_utf8.write_bytes(b"\xff")
+            for label, bad_path in (
+                ("missing_file", missing_file),
+                ("directory", Path(directory)),
+                ("invalid_utf8", invalid_utf8),
+            ):
+                with self.subTest(case=label):
+                    command, calls = self.services(new_files=product_files)
+                    code, message = self.check_pr(command, "--qa-evidence-file", str(bad_path), "--merge")
+                    self.assertEqual(code, 1, message)
+                    self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
+
+    def test_detached_worktree_fallback_push_against_bare_repo(self):
+        skill_text = (gate.ROOT / ".agents/skills/studio-orchestrator/SKILL.md").read_text(encoding="utf-8")
+        for required in (
+            "CLI_BUILD=PASS:",
+            "QA_CONTOUR_A=PASS:",
+            "QA_CONTOUR_B=PASS:",
+            "LGP_UNCHANGED=PASS:",
+            "--qa-evidence-file",
+            "git worktree add --detach",
+            "git hash-object scripts/studio-capabilities/merge-gate.py",
+            "origin/studio-capabilities:scripts/studio-capabilities/merge-gate.py",
+            "git push origin HEAD:refs/heads/studio-capabilities",
+        ):
+            self.assertIn(required, skill_text)
+        self.assertNotIn("git push origin studio-capabilities", skill_text)
+
+        def git_in(cwd, *args, check=True):
+            return subprocess.run(
+                ("git", *args), cwd=cwd, capture_output=True, text=True, check=check, timeout=30,
+            )
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            bare = root / "origin.git"
+            work = root / "work"
+            other = root / "other"
+            wt1 = root / "wt-merge-1"
+            wt2 = root / "wt-merge-2"
+
+            git_in(root, "init", "--bare", "-q", "-b", "studio-capabilities", str(bare))
+            git_in(root, "clone", "-q", str(bare), str(work))
+            git_in(work, "config", "user.name", "Test")
+            git_in(work, "config", "user.email", "test@example.invalid")
+            git_in(work, "checkout", "-q", "-b", "studio-capabilities")
+            (work / "README.md").write_text("base\n", encoding="utf-8")
+            git_in(work, "add", "README.md")
+            git_in(work, "commit", "-qm", "base")
+            git_in(work, "push", "-q", "-u", "origin", "studio-capabilities")
+
+            git_in(work, "checkout", "-q", "-b", "pr-1", "origin/studio-capabilities")
+            (work / "pr1.txt").write_text("pr1\n", encoding="utf-8")
+            git_in(work, "add", "pr1.txt")
+            git_in(work, "commit", "-qm", "pr1")
+            pr1_sha = git_in(work, "rev-parse", "HEAD").stdout.strip()
+
+            git_in(work, "checkout", "-q", "-b", "pr-2", "origin/studio-capabilities")
+            (work / "pr2.txt").write_text("pr2\n", encoding="utf-8")
+            git_in(work, "add", "pr2.txt")
+            git_in(work, "commit", "-qm", "pr2")
+            pr2_sha = git_in(work, "rev-parse", "HEAD").stdout.strip()
+
+            git_in(work, "worktree", "add", "--detach", "-q", str(wt1), "origin/studio-capabilities")
+            git_in(wt1, "merge", "--no-ff", "-qm", "Merge PR 1", pr1_sha)
+            merge1_sha = git_in(wt1, "rev-parse", "HEAD").stdout.strip()
+            push_ok = git_in(wt1, "push", "origin", "HEAD:refs/heads/studio-capabilities", check=False)
+            self.assertEqual(push_ok.returncode, 0, push_ok.stderr)
+            remote_after_ok = git_in(bare, "rev-parse", "refs/heads/studio-capabilities").stdout.strip()
+            self.assertEqual(remote_after_ok, merge1_sha)
+
+            git_in(work, "fetch", "-q", "origin", "studio-capabilities")
+            git_in(work, "worktree", "add", "--detach", "-q", str(wt2), "origin/studio-capabilities")
+
+            git_in(root, "clone", "-q", "-b", "studio-capabilities", str(bare), str(other))
+            git_in(other, "config", "user.name", "Other")
+            git_in(other, "config", "user.email", "other@example.invalid")
+            (other / "concurrent.txt").write_text("concurrent\n", encoding="utf-8")
+            git_in(other, "add", "concurrent.txt")
+            git_in(other, "commit", "-qm", "concurrent")
+            git_in(other, "push", "-q", "origin", "studio-capabilities")
+            concurrent_sha = git_in(other, "rev-parse", "HEAD").stdout.strip()
+
+            git_in(wt2, "merge", "--no-ff", "-qm", "Merge PR 2", pr2_sha)
+            push_rejected = git_in(wt2, "push", "origin", "HEAD:refs/heads/studio-capabilities", check=False)
+            self.assertNotEqual(push_rejected.returncode, 0, "diverged remote push must be rejected without --force")
+            remote_after_reject = git_in(bare, "rev-parse", "refs/heads/studio-capabilities").stdout.strip()
+            self.assertEqual(remote_after_reject, concurrent_sha)
