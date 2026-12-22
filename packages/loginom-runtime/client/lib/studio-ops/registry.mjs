@@ -26,6 +26,8 @@ import {visualizerChartOp} from './visualizer-chart.mjs';
 import {visualizerCardOp} from './visualizer-card.mjs';
 import {submodelStructureOp} from './submodel-structure.mjs';
 import {submodelAccessOp} from './submodel-access.mjs';
+import {collaborationAutosaveOp} from './collaboration-autosave.mjs';
+import {collaborationWorkspaceOp} from './collaboration-workspace.mjs';
 import {scenarioInsertAutolinkOp} from './scenario-insert-autolink.mjs';
 import {derivedComponentOp} from './derived-component.mjs';
 import {scenarioPreviewOp} from './scenario-preview.mjs';
@@ -66,6 +68,8 @@ export const STUDIO_OPS = Object.freeze([
   visualizerCardOp,
   submodelStructureOp,
   submodelAccessOp,
+  collaborationAutosaveOp,
+  collaborationWorkspaceOp,
   scenarioInsertAutolinkOp,
   derivedComponentOp,
   scenarioPreviewOp,
