@@ -156,7 +156,7 @@ export function clusterProfilesSurface(rt,state,controls,window) {
     return true;
   }
   if (step === 'detail_track_mode') {
-    if (detailMode !== arg) rememberDetail();
+    if (arg && detailMode !== arg) rememberDetail();
     return true;
   }
   if (step === 'detail_record_target' || step === 'detail_record_changed') {

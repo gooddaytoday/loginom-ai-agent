@@ -126,6 +126,12 @@ for (const [mode,gridId] of [
   assert.equal(receipt.status,'SUCCEEDED',JSON.stringify(receipt));
   assert.equal(receipt.output.data.detail_mode,mode);
   assert.deepEqual(receipt.output.data.detailing,{rows:[{Value:17}],row_count:1,row_offset:0,rows_truncated:false});
+
+  f.page.waitForTimeout = async ()=>assert.fail('Loaded detailing should be available without polling');
+  const repeated = await run({action:'detail'});
+  assert.equal(repeated.status,'SUCCEEDED',JSON.stringify(repeated));
+  assert.equal(repeated.output.data.detail_mode,mode);
+  assert.deepEqual(repeated.output.data.detailing,receipt.output.data.detailing);
 });
 
 test('Cluster Profiles confirms navigation in a suffixed record form', async ()=>{

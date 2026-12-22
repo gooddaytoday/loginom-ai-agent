@@ -191,9 +191,10 @@ test('Duplicates hides and shows the flag without changing the group column', as
   }
 });
 
-function filterFixture(ui,{interruptList=false,delayedRows=false}={}) {
+function filterFixture(ui,{interruptList=false,delayedRows=false,disableEmptyApply=false}={}) {
   const {f,button,dialog,control,scope} = ui;
   let saved = {enabled:false,rows:[]}, pressed = 0, pending, applied = 0;
+  const actions = {opened:0,deleted:0,cancelled:0};
   const record = data=>({data});
   const fields = ['Key','OtherField'].map(Value=>record({Value,DataType:5}));
   const proxy = ui.base.FBrowseViewDataProxyController = {FViewDataInvalid:false};
@@ -202,6 +203,7 @@ function filterFixture(ui,{interruptList=false,delayedRows=false}={}) {
   let dialogNumber = 0;
   const child = (root,key,fn,ext)=>control(root,root.getAttribute('data-tid')+';'+key,fn,ext);
   button('btnDataGridFilter',()=>{
+    actions.opened++;
     const draft = structuredClone(saved);
     const plugin = {
       startEdit(row,column) {
@@ -240,7 +242,10 @@ function filterFixture(ui,{interruptList=false,delayedRows=false}={}) {
       getView:()=>({getNode:row=>{ deleting = row; return grid.el.dom; }})});
     const cell = f.addElement(grid.el.dom,'td');
     cell.setAttribute('data-columnid','colDelete');
-    control(cell,'delete-condition',()=>draft.rows.splice(draft.rows.indexOf(deleting),1),{}, {className:'x-action-col-icon'});
+    control(cell,'delete-condition',()=>{
+      actions.deleted++;
+      draft.rows.splice(draft.rows.indexOf(deleting),1);
+    },{}, {className:'x-action-col-icon'});
     const append = data=>{
       assert.equal(pending,undefined,'Wait for the previous filter row before adding another');
       const add = ()=>draft.rows.push(record(data));
@@ -262,9 +267,12 @@ function filterFixture(ui,{interruptList=false,delayedRows=false}={}) {
         };
       }
     },{
-      isDisabled:()=>JSON.stringify(saved) === JSON.stringify(draft),
+      isDisabled:()=>disableEmptyApply && !draft.rows.length || JSON.stringify(saved) === JSON.stringify(draft),
     });
-    child(root,'btnCancel',()=>root.remove());
+    child(root,'btnCancel',()=>{
+      actions.cancelled++;
+      root.remove();
+    });
     child(root,'PropTriggerEditor;pickerfield;trg_picker',()=>{
       const values = [];
       const list = dialog('ValueListEditor-1');
@@ -305,7 +313,7 @@ function filterFixture(ui,{interruptList=false,delayedRows=false}={}) {
     pending();
     pending = undefined;
   };
-  return {pressed:()=>pressed,applied:()=>applied};
+  return {pressed:()=>pressed,applied:()=>applied,actions,readSaved:()=>structuredClone(saved)};
 }
 
 for (const [label,condition,cancel] of [
@@ -353,6 +361,30 @@ test('Duplicates applies AND/OR with a list, cancels a replacement, and resets t
   assert.equal(empty.effect_possible,false);
   assert.deepEqual(empty.output.data.filter,reset);
   assert.equal(filterUI.applied(),2);
+});
+
+for (const [enabled,code,deleted] of [
+  [true,'DUPLICATES_FILTER_INVALID',0],
+  [false,'DUPLICATES_FILTER_UNCONFIRMED',1],
+]) test('Duplicates refuses an empty filter with Apply disabled: '+code, async ()=>{
+  const ui = duplicatesFixture();
+  const {actions,applied,readSaved} = filterFixture(ui,{disableEmptyApply:true});
+  const filter = {enabled:true,groups:[[{field:'Key',operator:'=',value:'Other'}]]};
+  const initial = await ui.run({action:'filter',filter});
+  assert.equal(initial.status,'SUCCEEDED',JSON.stringify(initial));
+  const before = {...actions};
+  const saved = readSaved();
+
+  const refused = await ui.run({action:'filter',filter:{enabled,groups:[]}});
+  assert.equal(refused.status,'NOT_APPLIED',JSON.stringify(refused));
+  assert.equal(refused.error.code,code,JSON.stringify(refused));
+  assert.equal(refused.effect_possible,false);
+  assert.equal(refused.cleanup_complete,true);
+  assert.deepEqual(actions,{opened:before.opened+1,deleted:before.deleted+deleted,cancelled:before.cancelled+1});
+  assert.equal(ui.f.document.querySelectorAll('.x-window').length,0);
+
+  assert.deepEqual(readSaved(),saved);
+  assert.equal(applied(),1);
 });
 
 test('Duplicates closes the nested editor and its filter after an interrupted edit', async ()=>{

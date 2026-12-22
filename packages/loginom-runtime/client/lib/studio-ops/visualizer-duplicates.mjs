@@ -219,6 +219,10 @@ async function replaceFilter(page,ui,filter,cancel,groupsMatch) {
     await close();
     return valid;
   }
+  if (filter.enabled && !filter.groups.length) {
+    await close();
+    return {refusal:'DUPLICATES_FILTER_INVALID'};
+  }
   for (let i=before.rows-1;i>=0;i--) {
     await ui.click('detail_filter_delete',i);
     await ui.wait('detail_filter_rows',i);
@@ -259,9 +263,12 @@ async function replaceFilter(page,ui,filter,cancel,groupsMatch) {
   const edited = await ui.wait('detail_filter_state');
   if (edited.enabled !== filter.enabled) await ui.click('detail_filter_enable');
   await ui.wait('detail_filter_matches',filter);
-  const emptyDisabled = !filter.groups.length && (await ui.wait('detail_filter_apply_state')).disabled;
-  if (cancel || emptyDisabled) await close();
+  if (cancel) await close();
   else {
+    if (!filter.groups.length && (await ui.wait('detail_filter_apply_state')).disabled) {
+      await close();
+      return {refusal:'DUPLICATES_FILTER_UNCONFIRMED'};
+    }
     await ui.mutate('detail_apply_filter');
     await ui.wait('detail_dialog_closed');
     await ui.wait('detail_rows_ready');
