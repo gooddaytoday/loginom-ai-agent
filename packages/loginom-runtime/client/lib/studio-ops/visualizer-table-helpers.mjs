@@ -2,11 +2,15 @@ export function sameFilterGroups(observed,requested,fields=[],allowOmission=fals
   const dates=new Set(fields.filter(field=>field.data_type===2).map(field=>field.name));
   const same=(a,b)=>{
     const value=v=>dates.has(a.field) && typeof v==='string' && v.endsWith('.000')?v.slice(0,-4):v;
-    return a.field===b.field && a.operator===b.operator
-      && Boolean(a.case_sensitive)===Boolean(b.case_sensitive)
-      && ['value','lower','upper'].every(key=>value(a[key])===value(b[key]))
-      && JSON.stringify(a.values?.map(v=>JSON.stringify(value(v))).sort())
-        ===JSON.stringify(b.values?.map(v=>JSON.stringify(value(v))).sort());
+    if (a.field!==b.field || a.operator!==b.operator || Boolean(a.case_sensitive)!==Boolean(b.case_sensitive)
+      || !['value','lower','upper'].every(key=>value(a[key])===value(b[key]))) return false;
+    if (b.selection_mode==='all') return Boolean(a.values?.length);
+    if (b.selection_mode==='invert') {
+      const excluded=new Set(b.values?.map(value));
+      return Boolean(a.values?.length) && a.values.every(v=>!excluded.has(value(v)));
+    }
+    return JSON.stringify(a.values?.map(v=>JSON.stringify(value(v))).sort())
+      ===JSON.stringify(b.values?.map(v=>JSON.stringify(value(v))).sort());
   };
   return (allowOmission?observed.length<=requested.length:observed.length===requested.length)
     && observed.every((group,i)=>group.length===requested[i].length && group.every((row,j)=>same(row,requested[i][j])));
@@ -28,10 +32,14 @@ export function boundTableReceipt(receipt,budget) {
   };
   output.fields_total=output.fields.length;
   output.fields_truncated=false;
+  const unique=output.unique_values;
   while (size()>budget) {
     if (table.rows.length) {
       table.rows.pop();
       table.rows_truncated=true;
+    } else if (unique?.values.length) {
+      unique.values.pop();
+      unique.values_truncated=true;
     } else if (filter.groups.length) {
       filter.groups.pop();
     } else if (output.fields.length) {
@@ -88,7 +96,7 @@ export function tableFilter() {
       if (op.string && ![5,6].includes(type) || op.boolean && type!==1
         || type===1 && arity!==0 || row.case_sensitive && (![5,6].includes(type) || arity===0))
         return refusal('TABLE_FILTER_OPERATOR_UNSUPPORTED');
-      const values=arity===0?[]:arity===2?[row.lower,row.upper]:arity==='list'?row.values:[row.value];
+      const values=arity===0?[]:arity===2?[row.lower,row.upper]:arity==='list'?row.values??[]:[row.value];
       if (!values.every(value=>valid(value,type,arity==='list')) ||
         arity==='list' && new Set(values.map(value=>JSON.stringify(localValue(nativeValue(value,type))))).size!==values.length)
         return refusal('TABLE_FILTER_VALUE_INVALID');
@@ -103,8 +111,19 @@ export function tableFilter() {
     const list=dialog('ValueListEditor'), range=dialog('BetweenValuesEditor');
     const nested=list??range;
     const overlay=tableOverlays({ownedWizard:nested??filterDialog,expectedModal:nested??filterDialog});
-    if (overlay.foreignDialogs.some(el=>el!==filterDialog) || overlay.menus.length
-      || nested && overlay.masks.some(el=>nested.contains(el) && el.matches('.x-mask,.x-mask-msg'))
+    const capNotice=step==='list_loaded' && list
+      ?[...rt.all('[data-tid="toast"].bg-notify-msg-color-info'),...overlay.infoToasts,
+        ...overlay.foreignDialogs.filter(el=>el.getAttribute('data-tid')==='msgbox')]
+        .find(el=>/(?:перв|показ|огранич)\D{0,40}10[\s\u202f,.]*000\b/iu.test(rt.text(el)))
+      :null;
+    if (overlay.foreignDialogs.some(el=>el!==filterDialog && el!==capNotice) || overlay.menus.length) return null;
+    if (capNotice) {
+      if (arg.dismissed) return null;
+      const dismiss=hitPoint(rt.inside(capNotice,capNotice.getAttribute('data-tid')==='msgbox'
+        ?'msgbox;tlb;ok':'toast;p.h;close'));
+      return dismiss?{dismiss}:null;
+    }
+    if (nested && overlay.masks.some(el=>nested.contains(el) && el.matches('.x-mask,.x-mask-msg'))
       || overlay.blockingMasks.some(el=>!filterDialog.contains(el) || rt.text(el))) return null;
     if (step==='nested_closed') return !nested;
     const rows=dataRows(ctrl.FFilterItemsStore);
@@ -118,7 +137,8 @@ export function tableFilter() {
     const fields=fieldRows.filter(r=>r.data.RowNumberer!==1).map(({data:d})=>({
       name:d.Value,label:d.DisplayText??d.Value,data_type:d.DataType,
     }));
-    const values=slot=>dataRows(component(list,'grdCheckList')?.getStore?.())?.filter(row=>slot===undefined || row.data.Checked===slot);
+    const listStore=()=>component(list,'grdCheckList')?.getStore?.();
+    const values=slot=>dataRows(listStore())?.filter(row=>slot===undefined || row.data.Checked===slot);
     const toggle=record=>{
       const view=component(list,'grdCheckList')?.getView();
       const el=view?.getNode(record);
@@ -142,16 +162,43 @@ export function tableFilter() {
       if (step==='interval' && range) return setInput(range,arg.lower,type,'edtMinValue;ValueContainer')
         && setInput(range,arg.upper,type,'edtMaxValue;ValueContainer');
       if (!list) return null;
+      if (step==='cancel_list') return button(list,'btnCancel');
       if (step==='list_load') {
-        return component(list,'btnGetValueList')?{point:button(list,'btnGetValueList')}:null;
+        const load=component(list,'btnGetValueList');
+        if (!load) return null;
+        if (load.isDisabled?.() || load.disabled) return {available:false};
+        const p=button(list,'btnGetValueList');
+        return p?{available:true,point:p}:null;
+      }
+      if (step==='list_loaded') {
+        // The unique-values RPC fills this local store without calling store.load().
+        const records=dataRows(listStore());
+        return records && (records.length || !arg.requireValues)?{count:records.length}:null;
+      }
+      if (step==='list_search') {
+        const input=component(list,'txtFilterValue');
+        if (!input?.setValue) return null;
+        input.setValue(arg);
+        input.checkChange?.();
+        return input.getValue()===arg;
+      }
+      if (step==='list_sample') {
+        const store=listStore();
+        if (arg.search && !store?.isFiltered?.()) return null;
+        const records=dataRows(store,10000,{allowFiltered:true});
+        return records?{filtered_count:records.length,values:records.slice(0,arg.max_values).map(row=>localValue(row.data.Value))}:null;
       }
       if (step==='list_clear') {
         const records=values();
-        // The unique-values RPC fills this local store without calling store.load().
-        if (!records || arg.requireValues && !records.length) return null;
+        if (!records) return null;
         if (!records.some(row=>row.data.Checked===true)) return {};
         const p=button(list,'btnUncheckAll');
         return p?{point:p}:null;
+      }
+      if (step==='list_bulk') return button(list,arg==='all'?'btnCheckAll':'btnReverseCheck');
+      if (step==='list_checked') {
+        const checked=values(true);
+        return checked?.map(row=>localValue(row.data.Value));
       }
       if (step==='list_enter') return setInput(list,arg.value,type,'VariantFieldEditor;');
       if (step==='list_exact') {
@@ -170,6 +217,7 @@ export function tableFilter() {
           const p=toggle(row);
           return p?{point:p}:null;
         }
+        if (arg.onlyLoaded) return {missing:true};
         const add=button(list,'btnAdd');
         return add?{point:add,add:true}:null;
       }

@@ -2,7 +2,13 @@
 export async function tableSurface(rt,{task,step,arg,port,view},filterSurface,groupsMatch) {
   const {need,visible,all,exact,one,native,hitPoint,requireSession,classifyOverlays,readCompleteStoreRows}=rt;
   const q=task.parameters;
-  const {prepare,app,model,active,workflow,prefix}=requireSession({allowNested:true});
+  let session;
+  try { session=requireSession({allowNested:true}); }
+  catch (error) {
+    if (step!=='target') throw error;
+    return classifyOverlays().hasBlockingOverlay?null:{refusal:'VISUALIZER_SCENARIO_REQUIRED'};
+  }
+  const {prepare,app,model,active,workflow,prefix}=session;
   const tag=el=>el?.getAttribute('data-tid');
   const end=(root,suffix)=>root?one(all('[data-tid]',root).filter(el=>tag(el).endsWith(';'+suffix)),suffix):null;
   const dom=cmp=>cmp?.el?.dom;
@@ -28,38 +34,75 @@ export async function tableSurface(rt,{task,step,arg,port,view},filterSurface,gr
   const onGraph=visible(graphRoot) && tag(graphRoot)===prefix+';ModelForm;cmpDiagram';
   const viewsTid=prefix+';ViewsForm';
   const root=dom(model?.FView);
+  const isViews=model?.constructor?.name==='ViewsForm' && visible(root) && tag(root)===viewsTid;
   const target=prepare.tableTarget;
   let nodeContext=active;
   while (nodeContext && nodeContext!==workflow && nodeContext.ParentNode!==workflow) nodeContext=nodeContext.ParentNode;
-  const inViews=target && model?.constructor?.name==='ViewsForm' && visible(root) && tag(root)===viewsTid
+  const inViews=target && isViews
     && model.FModelNode===target.node.data && nodeContext?.FGuid===target.node.FGuid
     && nodeContext.FModelNode===target.node.data;
   const inventory=Object.entries(model?.FViewDescList??{});
-  const activeBase=inViews && model.FViewDescList?.[model.FActiveViewGuid]?.BaseView;
+  const activeBase=isViews && model.FViewDescList?.[model.FActiveViewGuid]?.BaseView;
   const tableRoot=activeBase?.constructor?.name==='BrowseView'?dom(activeBase.FView):null;
   const tableOverlays=options=>{
     const overlay=classifyOverlays(options);
     if (!overlay.blockingMasks.includes(tableRoot)
-      || !tableRoot.matches?.('.bg-mask-message:not(.x-mask):not(.x-mask-msg)')) return overlay;
+      || !root.contains(tableRoot) || !tableRoot.matches?.('.bg-mask-message:not(.x-mask):not(.x-mask-msg)')) return overlay;
     const blockingMasks=overlay.blockingMasks.filter(el=>el!==tableRoot);
     return {...overlay,blockingMasks,
       hasBlockingOverlay:Boolean(overlay.foreignDialogs.length || overlay.menus.length || blockingMasks.length)};
   };
   const clear=()=>!tableOverlays().hasBlockingOverlay;
+  const scenarioBreadcrumb=()=>{
+    if (!isViews || active===workflow || !clear()) return null;
+    const tid=task.workflowRef.navigation_path?.at(-1)?.tid;
+    const el=tid?one(exact(tid)):null;
+    return native(el)?._node?.data?.node===workflow?hitPoint(el):null;
+  };
   if (step==='stable_graph') return onGraph && clear();
   if (step==='target') {
     if (!clear()) return null;
     if (!onGraph) {
-      if (!inViews || target.node.FGuid!==q.node_id || target.outputTid.split(';').at(-1)!==q.output_port) return null;
-      const activeView=model.FActiveViewGuid;
-      const panel=model.FPortList?.[target.output.FGuid]?.Panel;
-      const activeCards=inventory.filter(([,card])=>card.Vendor?.constructor?.name==='BrowseViewVendor' && card.PortPanel===panel);
+      const backToGraph=()=>scenarioBreadcrumb()?{return_to_graph:true}:null;
+      if (!isViews || nodeContext?.FGuid!==q.node_id || nodeContext.FModelNode!==model.FModelNode)
+        return backToGraph();
+      let current=inViews && target.outputTid.split(';').at(-1)===q.output_port?target:null;
+      if (!current) {
+        const form=workflow.FCustomForm;
+        const wfDiag=form instanceof app.ModelForm?form.FDiagram:null;
+        const node=wfDiag?.FNodes?.FCollection?.find(node=>node.FGuid===q.node_id && node.data===model.FModelNode);
+        const tid=node && wfDiag.TestIdentifier?.GetId?.(node.FCell);
+        if (!tid?.startsWith(prefix+';Graph;')) return backToGraph();
+        const outputTid=tid+';'+q.output_port;
+        const outputs=node.FPorts.flatMap(list=>list.FCollection).filter(candidate=>
+          candidate.FType===1 && candidate.parent===node && candidate.FCell?.parent===node.FCell
+          && wfDiag.TestIdentifier?.GetId?.(candidate.FCell)===outputTid);
+        if (outputs.length!==1) return backToGraph();
+        const [output]=outputs;
+        if (q.output_port.startsWith('Output_Var-')) return {refusal:'VISUALIZER_VARIABLE_PORT'};
+        if (q.output_port.startsWith('Output_DataTree-')) return {refusal:'VISUALIZER_TREE_PORT'};
+        const socket=await output.data.Socket;
+        if (node.FRunning || await node.data.Status!==4 || await socket?.Status!==3)
+          return {refusal:'VISUALIZER_INACTIVE'};
+        current={node,output,outputTid,socket,tid};
+      }
+      const port=current.output.FGuid;
+      const panel=model.FPortList?.[port], portRoot=dom(panel?.Panel);
+      if (panel?.Type!==0 || !root.contains(portRoot) || tag(portRoot)!==viewsTid+';cntPorts;'+port)
+        return backToGraph();
+      const activeCards=inventory.filter(([,card])=>card.Vendor?.constructor?.name==='BrowseViewVendor'
+        && card.PortPanel===panel.Panel);
       if (!q.view_guid && activeCards.length>1) return {refusal:'VISUALIZER_CARD_REQUIRED'};
+      const activeView=model.FActiveViewGuid;
       const card=model.FViewDescList?.[activeView];
       if (!activeView || q.view_guid && q.view_guid!==activeView
-        || card?.Vendor?.constructor?.name!=='BrowseViewVendor'
-        || card.PortPanel!==panel) return null;
-      return {port:target.output.FGuid,view:activeView};
+        || card?.Vendor?.constructor?.name!=='BrowseViewVendor' || card.PortPanel!==panel.Panel)
+        return backToGraph();
+      if (current!==target) {
+        need(requireSession({allowNested:true}).model===model && clear(),'Table view changed');
+        prepare.tableTarget=current;
+      }
+      return {port,view:activeView};
     }
     const node=one(diagram.FNodes.FCollection.filter(node=>node.FGuid===q.node_id),'Table node');
     const drawing=node && graph.view.getState(node.FCell)?.shape?.node;
@@ -82,34 +125,44 @@ export async function tableSurface(rt,{task,step,arg,port,view},filterSurface,gr
     prepare.tableTarget={node,output,outputTid,socket,tid};
     return {port:output.FGuid};
   }
-  if (step==='remember') {
+  const proof=prepare.tableProof;
+  const entry=step==='remember'?arg:step==='recover' && task.verifyCleanupOnly?proof:null;
+  const openBoundary=q.return_to_scenario===false && entry?.state?.data_ready===true
+    && entry.result.status==='NOT_APPLIED' && entry.result.effect_possible===false
+    && entry.result.error?.code==='VISUALIZER_PAGE_OUT_OF_RANGE'?entry.state:null;
+  const remember=grid=>{
+    prepare.tableProof={operation:task.operationId,signature:JSON.stringify(q),...arg,grid};
+    return true;
+  };
+  if (step==='remember' && !openBoundary) {
     const {result}=arg;
     if (!clear() || (result.output.returned_to_scenario || result.status!=='SUCCEEDED') && !onGraph) return false;
-    prepare.tableProof={operation:task.operationId,signature:JSON.stringify(q),...arg};
-    return true;
+    return remember();
   }
-  const proof=prepare.tableProof;
   if (step==='recover') {
     need(proof?.operation===task.operationId && proof.signature===JSON.stringify(q) && clear(),'Table proof unavailable');
     const result=proof.result;
     if (task.verifyCleanupOnly) {
-      need(result.status==='NOT_APPLIED' && onGraph,'Table cleanup unconfirmed');
-      return result;
+      if (!openBoundary) {
+        need(result.status==='NOT_APPLIED' && onGraph,'Table cleanup unconfirmed');
+        return result;
+      }
+    } else {
+      need(result.status==='SUCCEEDED','Table result unconfirmed');
+      if (result.output.returned_to_scenario) {
+        need(onGraph && target?.node.FGuid===q.node_id && target.output.FGuid===result.output.port_guid,
+          'Table graph changed');
+        return result;
+      }
+      ({port_guid:port,view_guid:view}=result.output);
     }
-    need(result.status==='SUCCEEDED','Table result unconfirmed');
-    if (result.output.returned_to_scenario) {
-      need(onGraph && target?.node.FGuid===q.node_id && target.output.FGuid===result.output.port_guid,
-        'Table graph changed');
-      return result;
-    }
-    ({port_guid:port,view_guid:view}=result.output);
   }
-  if (step==='breadcrumb') {
-    if (!inViews || !clear()) return null;
-    const tid=task.workflowRef.navigation_path?.at(-1)?.tid;
-    const el=tid?one(exact(tid)):null;
-    return native(el)?._node?.data?.node===workflow?hitPoint(el):null;
-  }
+  if (openBoundary) ({port,view}=openBoundary);
+  const checkView=matches=>{
+    if (openBoundary && step==='recover') need(matches,'Table cleanup unconfirmed');
+    return matches;
+  };
+  if (step==='breadcrumb') return scenarioBreadcrumb();
   const {node,output,socket,tid}=target??{};
   need(port && output?.FGuid===port && output.parent===node && output.FCell?.parent===node.FCell
     && node.FPorts.some(list=>list.FCollection.includes(output))
@@ -138,9 +191,9 @@ export async function tableSurface(rt,{task,step,arg,port,view},filterSurface,gr
     return select?(isSelected?{hover:select,point:select}:{point:select}):null;
   }
 
-  if (!inViews) return null;
+  if (!checkView(inViews)) return null;
   const panel=model.FPortList?.[port], portRoot=dom(panel?.Panel);
-  if (panel?.Type!==0 || !root.contains(portRoot) || tag(portRoot)!==viewsTid+';cntPorts;'+port) return null;
+  if (!checkView(panel?.Type===0 && root.contains(portRoot) && tag(portRoot)===viewsTid+';cntPorts;'+port)) return null;
   const cards=inventory.filter(([,card])=>card.PortPanel===panel.Panel && card.Vendor?.constructor?.name==='BrowseViewVendor');
   const card=cards.find(([id])=>id===view)?.[1];
   if (['inventory','vendor','add_card','new_card','card','source'].includes(step)) {
@@ -187,8 +240,8 @@ export async function tableSurface(rt,{task,step,arg,port,view},filterSurface,gr
   }
 
   const base=card?.BaseView;
-  if (model.FActiveViewGuid!==view || base?.constructor?.name!=='BrowseView' || base.FStatus!==4
-    || !root.contains(tableRoot) || !visible(tableRoot) || !/;BrowseView(?:-\d+)?$/.test(tag(tableRoot))) return null;
+  if (!checkView(model.FActiveViewGuid===view && base?.constructor?.name==='BrowseView' && base.FStatus===4
+    && root.contains(tableRoot) && visible(tableRoot) && /;BrowseView(?:-\d+)?$/.test(tag(tableRoot)))) return null;
   const controller=base.FBrowseViewSortingController;
   const store=base.FBrowseViewDataSourceController?.FDataStore, proxy=base.FBrowseViewDataProxyController;
   const grid=base.Items?.grdData;
@@ -197,19 +250,30 @@ export async function tableSurface(rt,{task,step,arg,port,view},filterSurface,gr
       !['colRowNumberer','colRecNumber'].includes(col.itemId??col.getItemId?.()));
   const names=base.FBrowseViewColumnsController?.FColumnNames;
   const visibleColumns=columns.filter(col=>names?.includes(col.dataIndex));
+  const dataReady=proxy?.FViewDataInvalid===false && proxy.FRequiredPrepareViewData===false;
   const paging=()=>{
-    if (!clear() || !Array.isArray(names) || !store || store.isLoading?.()!==false
-      || proxy?.FRequiredPrepareViewData!==false || proxy.FViewDataInvalid!==false) return null;
-    const {FTotalRowCount:row_count,FPageSize:page_size,FPageIndex:index}=proxy;
-    if (![row_count,page_size,index].every(n=>Number.isSafeInteger(n)&&n>=0) || !page_size) return null;
+    if (!clear() || !Array.isArray(names) || store?.isLoading?.()!==false) return null;
+    const page_size=proxy?.FPageSize;
+    if (!Number.isSafeInteger(page_size) || page_size<1) return null;
+    const navigation=(page,pageCount)=>{
+      const navigator_visible=pageCount>1 && visible(end(tableRoot,'tbrPaging'));
+      const can_prev=navigator_visible && page>1, can_next=navigator_visible && page<pageCount;
+      return {navigator_visible,can_first:can_prev,can_prev,can_next,can_last:can_next};
+    };
+    if (proxy.FViewDataInvalid===true)
+      return {page:1,page_count:1,page_size,row_count:0,row_offset:0,...navigation(1,1)};
+    if (!dataReady) return null;
+    const {FTotalRowCount:row_count,FPageIndex:index}=proxy;
+    if (![row_count,index].every(n=>Number.isSafeInteger(n)&&n>=0)) return null;
     const row_offset=index*page_size, page_count=Math.max(1,Math.ceil(row_count/page_size));
     if (index>=page_count || store.totalCount!==Math.min(page_size,Math.max(0,row_count-row_offset))) return null;
-    return {page:index+1,page_count,page_size,row_count,row_offset};
+    return {page:index+1,page_count,page_size,row_count,row_offset,...navigation(index+1,page_count)};
   };
   const columnType=name=>base.ViewColumnsStore?.findRecord?.('Name',name,0,false,true,true)?.data?.DataType;
   const keys=(rows)=>rows?.map(({data:{Name,SortDirection,CaseSensitive,DataType}})=>({
     column:Name,direction:SortDirection===1?'desc':'asc',
-    case_sensitive:[5,6].includes(DataType || columnType(Name)) && Boolean(CaseSensitive),
+    case_sensitive:Boolean(CaseSensitive) &&
+      ([5,6].includes(DataType || columnType(Name)) || !DataType && !names?.includes(Name)),
   }));
   const sorting=()=>{
     const rows=dataRows(controller?.FSortingStore,9);
@@ -217,8 +281,14 @@ export async function tableSurface(rt,{task,step,arg,port,view},filterSurface,gr
     return {keys:keys(rows),locale_aware:controller.FLocaleAware,buffer_whole:controller.FBufferWhole};
   };
   const actualPage=paging();
+  if (openBoundary) {
+    const matches=grid && dataReady && actualPage?.page===openBoundary.page && actualPage.page_count===openBoundary.page_count;
+    if (step==='remember') return Boolean(matches && remember(grid));
+    need(matches && proof.grid===grid,'Table cleanup unconfirmed');
+    return proof.result;
+  }
   const actualSort=sorting();
-  if (step==='grid') return actualPage && actualSort?{...actualPage,sort:actualSort}:null;
+  if (step==='grid') return actualPage && actualSort?{...actualPage,data_ready:dataReady,sort:actualSort}:null;
   if (step==='sort_applied') return Boolean(actualPage && JSON.stringify(actualSort)===JSON.stringify(arg));
   if (step==='preflight') {
     if (q.search?.scope==='in_column' && !q.search.column) return {refusal:'TABLE_SEARCH_COLUMN_REQUIRED'};
@@ -265,7 +335,11 @@ export async function tableSurface(rt,{task,step,arg,port,view},filterSurface,gr
       if (!records) return null;
       const found=records.find(r=>r.data.Name===arg);
       if (step==='validate_sort') {
-        const fields=[...records,...rows].map(({data:d})=>({name:d.Name,data_type:d.DataType}));
+        const fields=rows.flatMap(({data:d})=>{
+          const type=columnType(d.Name) || (names.includes(d.Name)?d.DataType:0);
+          return type?[{name:d.Name,data_type:type}]:[];
+        });
+        fields.push(...records.map(({data:d})=>({name:d.Name,data_type:d.DataType})));
         return filterSurface.validate(task,fields,fields);
       }
       if (!found) return null;
@@ -286,8 +360,15 @@ export async function tableSurface(rt,{task,step,arg,port,view},filterSurface,gr
     const pager=base.FBrowseViewPagingPanel;
     need(arg<=actualPage.page_count && pager?.Owner===base && typeof pager.SetPageIndex==='function','Paging unavailable');
     target.pageLoad={store,count:store.loadCount,first:store.getAt(0)};
+    const action=q.page_action;
+    const relative={first:1,prev:actualPage.page-1,next:actualPage.page+1,last:actualPage.page_count}[action];
+    if (arg===relative) {
+      const id={first:'btnFirstPage',prev:'btnPrevPage',next:'btnNextPage',last:'btnLastPage'}[action];
+      const p=button(end(tableRoot,'tbrPaging'),id);
+      if (p) return {point:p};
+    }
     pager.SetPageIndex(arg-1);
-    return true;
+    return {};
   }
   if (step==='page_ready') {
     const before=target.pageLoad;
@@ -303,11 +384,12 @@ export async function tableSurface(rt,{task,step,arg,port,view},filterSurface,gr
   const state=step==='snapshot'?arg:proof.state;
   if (base.FBrowseViewFilterController?.GetEnable()!==state.filter.enabled) return null;
   const preview=visibleColumns.slice(0,q.max_columns);
-  const rowLength=Math.min(q.max_rows,store.totalCount);
+  const pageRows=dataReady?store.totalCount:0;
+  const rowLength=Math.min(q.max_rows,pageRows);
   const records=Array.from({length:rowLength},(_,i)=>store.getAt(i));
   if (records.some((row,i)=>!row?.data || row.data.$RowIndex!==i+(records[0]?.data?.$RowIndex===0?0:actualPage.row_offset))) return null;
   const [index,col]=base.FBrowseViewDataGrid?.FCurrentSelectedCell??[];
-  const row=index>=0 && index<store.totalCount?store.getAt(index):null;
+  const row=index>=0 && index<pageRows?store.getAt(index):null;
   const selected_cell=row?.data && names.includes(col)
     ?{row_index:index,column:col,value:value(row,col),value_truncated:false}:null;
   if (state.search?.matched && !selected_cell) return null;
@@ -315,15 +397,15 @@ export async function tableSurface(rt,{task,step,arg,port,view},filterSurface,gr
     columns:preview.map(c=>({name:c.dataIndex,label:c.text??c.dataIndex})),
     rows:records.map(row=>preview.map(c=>value(row,c.dataIndex))),
     column_count:visibleColumns.length,row_count:actualPage.row_count,
-    rows_truncated:rowLength<store.totalCount,columns_truncated:preview.length<visibleColumns.length,
+    rows_truncated:rowLength<pageRows,columns_truncated:preview.length<visibleColumns.length,
   };
   const selected=state.search && !state.search.matched?null:selected_cell;
-  const result={fields:state.filter.fields,paging:actualPage,sort:actualSort,table,selected_cell:selected,
+  const result={data_ready:dataReady,fields:state.filter.fields,paging:actualPage,sort:actualSort,table,selected_cell:selected,
     filter:{enabled:state.filter.enabled,condition_count:state.filter.groups.flat().length,groups:state.filter.groups},
     ...(state.search?{search:{...state.search,selected_cell:selected}}:{})};
   if (step==='recover') {
     const original=proof.result.output;
-    need(JSON.stringify(actualPage)===JSON.stringify(original.paging)
+    need(dataReady===original.data_ready && JSON.stringify(actualPage)===JSON.stringify(original.paging)
       && JSON.stringify(actualSort)===JSON.stringify(original.sort)
       && base.FBrowseViewFilterController.GetEnable()===original.filter.enabled
       && JSON.stringify(table.rows.slice(0,original.table.rows.length).map(row=>row.slice(0,original.table.columns.length)))
