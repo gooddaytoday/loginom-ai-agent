@@ -652,7 +652,8 @@ for(const [name,variant] of Object.entries({refused:{},disposeFails:{disposeFail
  leaseRefused:{bodyCode:'SELECTION_LEASE_UNAVAILABLE'}}))
 test('A1 body gesture refused before its click releases the lease: '+name,async()=>{
  const modes=[],events=[];
- await assert.rejects(openManagedJavascriptExistingWizard({prepared,node,deadline,targetOrigin:'http://test',
+ // A blocker that stays after a returned click is awaited, never clicked again, until the opening deadline.
+ await assert.rejects(openManagedJavascriptExistingWizard({prepared,node,deadline:name==='clicked'?Date.now()+300:deadline,targetOrigin:'http://test',
   channel:{observe:async()=>graphState},execute:bodyRefusalExecute({modes,...variant}),
   record:async e=>{events.push(e.phase);return e;},receiptOptions:()=>({})}),error=>{
    if(name==='refused'){assert.match(error.message,/body gesture refused before its click: SELECTION_SNAPSHOT_CHANGED/);
@@ -663,7 +664,7 @@ test('A1 body gesture refused before its click releases the lease: '+name,async(
    if(name==='leaseRefused')assert.match(error.message,/selection unconfirmed/);
    return true;
   });
- assert.deepEqual(modes,name==='clicked'?['capture','body','inspect']:name==='leaseRefused'?['capture','body']:['capture','body','dispose']);
+ assert.deepEqual(name==='clicked'?[...new Set(modes)]:modes,name==='clicked'?['capture','body','inspect']:name==='leaseRefused'?['capture','body']:['capture','body','dispose']);
  assert.deepEqual(events,['javascript_managed_body_prepared','javascript_managed_body_returned']);
 });
 

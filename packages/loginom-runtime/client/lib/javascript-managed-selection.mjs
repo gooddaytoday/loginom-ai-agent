@@ -222,13 +222,17 @@ export async function dispatchManagedJavascriptBody({task,before,execute,record,
   if(JSON.stringify(Object.fromEntries(Object.keys(returned).map(key=>[key,ack?.[key]])))!==JSON.stringify(returned))
     throw Error('Managed JavaScript body returned journal ACK differs');
   if(result.status!=='SUCCEEDED')return result;
+  // Loginom can mask the page briefly after the click. Only read again: the settled click is never repeated.
+  const blockedUntil=Math.min(task.deadline,Date.now()+15000);
+  let blocked=false;
   while(Date.now()<task.deadline){
     const after=await execute(makeJavascriptManagedSelectionReadCode({...task,mode:'inspect',inspectPhase:'post_body'}));
-    if(after.blocked===true)throw Error('Managed JavaScript body blocked after gesture');
-    if(after.ready===true)return {...result,output:{...result.output,ready:true,selection:after}};
+    blocked=after.blocked===true;
+    if(blocked&&Date.now()>=blockedUntil)break;
+    if(!blocked&&after.ready===true)return {...result,output:{...result.output,ready:true,selection:after}};
     await wait(Math.min(100,Math.max(1,task.deadline-Date.now())));
   }
-  throw Error('Managed JavaScript body selection unconfirmed before original deadline');
+  throw Error(blocked?'Managed JavaScript body blocked after gesture':'Managed JavaScript body selection unconfirmed before original deadline');
 }
 
 export async function dispatchManagedJavascriptSetting({task,before,confirmation,execute,record,receiptOptions,onPrepared=async()=>{}}) {

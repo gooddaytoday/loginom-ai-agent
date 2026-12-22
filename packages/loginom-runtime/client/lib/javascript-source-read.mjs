@@ -61,6 +61,21 @@ export function prepareJavascriptSourceDelivery({source,owner,redactor,chunkByte
   return {metadata,chunks};
 }
 
+// The redactor masks an assignment to a name that ends like a credential, so such a source cannot be read back
+// exactly. Name the lines to rename; the assigned value may be a real secret and is never repeated.
+export function javascriptSourceDeliveryRefusal(source,redactor) {
+  const masked=source.split('\n').flatMap((line,index)=>{
+    if(redactor.text(line)===line)return [];
+    const name=line.match(/([\w$]*(?:key|token|secret|password|passwd))["']?\s*[:=]/i)?.[1];
+    return ['line '+(index+1)+(name?' ('+name+')':'')];
+  });
+  return Object.assign(Error('JavaScript source delivery preflight refused'+(masked.length
+    ?': '+masked.slice(0,8).join(', ')+(masked.length>8?' and '+(masked.length-8)+' more':'')+' assign to a name that looks like a credential'
+      +' (it ends in Key, Token, Secret or Password), so the code cannot be read back exactly. Nothing was changed. Rename these'
+      +' variables, for example monthKey to monthNumber, and submit the node again with a new operation_id.':'')),
+    {nodePhaseRefusal:{phase:'source',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true}});
+}
+
 // Internal production boundary; intentionally not registered as a public tool.
 // The adapter must own the existing-node navigation, not accept caller scripts.
 export function createJavascriptSourceReader({owner, deadline, adapter, redactor, record, chunkBytes = 4096}) {

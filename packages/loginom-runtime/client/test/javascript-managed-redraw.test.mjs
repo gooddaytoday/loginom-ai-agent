@@ -113,3 +113,18 @@ test('D65 a click after the node was shown stays uncertain even with an unchange
     execute:exec({modes,ids,bodies:0,afterClick:true}),record:async e=>e,receiptOptions:()=>({})}),error=>{assert.equal(error.nodePhaseRefusal,undefined);return true;});
   assert.equal(modes.filter(m=>m==='body').length,1);
 });
+
+// D70: Loginom briefly masks the page right after the body click. The settled click is never repeated; the read-only
+// check waits for the mask to go away. A blocker that stays still refuses with the opening uncertain.
+for(const [name,blockedReads] of [['a brief mask',3],['a blocker that stays',Infinity]])test('D70 after the body click '+name,async()=>{
+  const modes=[],ids=[],run=exec({modes,ids,bodies:0,afterClick:true});let reads=0;
+  const execute=async code=>{
+    const reply=await run(code);
+    return code.includes('"mode":"inspect"')&&!code.includes('runManagedJavascriptSetting')&&++reads<=blockedReads?{ready:false,blocked:true,node_tid:tid,dom_replacements:0}:reply;
+  };
+  await assert.rejects(openManagedJavascriptExistingWizard({prepared,node,deadline:Date.now()+1500,targetOrigin:'http://test',
+    channel:{observe:async()=>graphState},execute,record:async e=>e,receiptOptions:()=>({})}),error=>{
+    assert.match(error.message,blockedReads===3?/Setting refused/:/blocked after gesture/);assert.equal(error.nodePhaseRefusal,undefined);return true;});
+  assert.equal(modes.filter(m=>m==='body').length,1);
+  assert.equal(modes.includes('setting'),blockedReads===3);
+});

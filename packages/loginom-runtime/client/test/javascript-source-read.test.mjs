@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
-import {createJavascriptSourceReader,javascriptSourceIdentity,prepareJavascriptSourceDelivery} from '../lib/javascript-source-read.mjs';
+import {createJavascriptSourceReader,javascriptSourceDeliveryRefusal,javascriptSourceIdentity,prepareJavascriptSourceDelivery} from '../lib/javascript-source-read.mjs';
 import {createRedactor} from '../lib/redact.mjs';
 import {javascriptSourceOwner,sourceFixture} from './support/javascript-source-fixture.mjs';
 const owner=javascriptSourceOwner;
@@ -199,4 +199,15 @@ test('Dock replies keep access and refresh fields; only service logs mask OAuth 
  assert.equal(JSON.stringify(createRedactor().redact(reply)),JSON.stringify(reply));
  const logs=createRedactor([],{logQueries:true});
  assert.equal(JSON.stringify(logs.redact({access:'fixture-access',refresh:'fixture-refresh'})),'{"access":"[redacted]","refresh":"[redacted]"}');
+});
+
+test('a source refused for key-like names tells which lines to rename and never repeats the value',()=>{
+ const redactor=createRedactor(),source='const total = 1;\nconst monthKey = row.a;\nlet sessionToken = "s3cr3t-value";\n';
+ assert.throws(()=>prepareJavascriptSourceDelivery({source,owner,redactor}),/redaction refused/);
+ const error=javascriptSourceDeliveryRefusal(source,redactor);
+ assert.match(error.message,/^JavaScript source delivery preflight refused/);
+ assert.match(error.message,/line 2 \(monthKey\), line 3 \(sessionToken\)/);assert.match(error.message,/[Rr]ename/);
+ assert.doesNotMatch(error.message,/s3cr3t|row\.a/);assert.equal(redactor.text(error.message),error.message);
+ assert.deepEqual(error.nodePhaseRefusal,{phase:'source',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true});
+ assert.equal(javascriptSourceDeliveryRefusal('const a = 1;',redactor).message,'JavaScript source delivery preflight refused');
 });
