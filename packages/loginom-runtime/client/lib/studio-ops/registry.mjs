@@ -55,6 +55,7 @@ import {visualizerDataQualityOp} from './visualizer-data-quality.mjs';
 import {visualizerDataQualityManageOp} from './visualizer-data-quality-manage.mjs';
 import {schedulerJobsOp} from './scheduler-jobs.mjs';
 import {schedulerSessionsOp, schedulerRunOp} from './scheduler-sessions.mjs';
+import {visualizerTableWizardPreviewOp} from './visualizer-table-wizard-preview.mjs';
 
 export const STUDIO_OPS = Object.freeze([
   schedulerJobsOp, schedulerSessionsOp, schedulerRunOp,
@@ -106,6 +107,7 @@ export const STUDIO_OPS = Object.freeze([
   accessManageOp,
   visualizerDataQualityOp,
   visualizerDataQualityManageOp,
+  visualizerTableWizardPreviewOp,
 ]);
 const byTool = new Map(STUDIO_OPS.map(op => [op.tool.name, op]));
 export const findStudioOp = name => byTool.get(name) ?? null;
