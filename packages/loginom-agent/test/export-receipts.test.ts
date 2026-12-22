@@ -5,7 +5,7 @@ import { join } from "node:path"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { Schema } from "effect"
-import { exportReceipts, exportSummary, profileExportReceipts, removeExportReceipts } from "../src/export-receipts"
+import { downloadsFolder, exportReceipts, exportSummary, profileExportReceipts, removeExportReceipts } from "../src/export-receipts"
 import { ServiceHost } from "../src/host"
 import { temporaryData } from "./fixture/temporary-data"
 
@@ -305,4 +305,38 @@ test("the shared journal preserves earlier Location receipts and removes only th
   expect(shared.turn({ sessionID, messageID })).toBeUndefined()
   expect(legacy.turn({ sessionID, messageID })).toBeUndefined()
   expect(shared.turn({ sessionID: unrelated, messageID })).toEqual({ files: [receipt] })
+})
+
+test("a download puts the exact bytes of this conversation's file beside existing names without overwriting", async () => {
+  await using temp = await temporaryData()
+  const sessionID = Session.ID.create()
+  const store = exportReceipts(temp.directory)
+  const bytes = new Uint8Array([0, 255, 13, 10, 208, 176])
+  const file = { ...receipt, name: "отчёт.xlsx", bytes: bytes.length }
+  const localPath = join(temp.directory, "artifact", file.name)
+  const downloads = join(temp.directory, "Downloads")
+  await mkdir(join(temp.directory, "artifact"))
+  await Bun.write(localPath, bytes)
+  expect(store.record(sessionID, SessionMessage.ID.make("msg_export"), file, localPath)).toBe("recorded")
+  const lookup = { sessionID, artifactId: file.artifact_id, name: file.name }
+
+  expect(await store.download(lookup, downloads)).toEqual({ path: join(downloads, "отчёт.xlsx") })
+  await Bun.write(join(downloads, "отчёт.xlsx"), "edited by the person")
+  expect(await store.download(lookup, downloads)).toEqual({ path: join(downloads, "отчёт (2).xlsx") })
+  expect(await store.download(lookup, downloads)).toEqual({ path: join(downloads, "отчёт (3).xlsx") })
+  expect(await Bun.file(join(downloads, "отчёт.xlsx")).text()).toBe("edited by the person")
+  expect(await Bun.file(join(downloads, "отчёт (2).xlsx")).bytes()).toEqual(bytes)
+
+  // Another conversation, an unknown artifact or another name gets nothing.
+  expect(await store.download({ ...lookup, sessionID: Session.ID.create() }, downloads)).toBeNull()
+  expect(await store.download({ ...lookup, artifactId: "unknown" }, downloads)).toBeNull()
+  expect(await store.download({ ...lookup, name: "other.xlsx" }, downloads)).toBeNull()
+})
+
+test("the downloads folder follows the Linux desktop's own setting", () => {
+  const home = "/data/person"
+  expect(downloadsFolder("linux", home, 'XDG_DOWNLOAD_DIR="$HOME/Загрузки"\n')).toBe("/data/person/Загрузки")
+  expect(downloadsFolder("linux", home, 'XDG_DOWNLOAD_DIR="/data/in"\n')).toBe("/data/in")
+  expect(downloadsFolder("linux", home, "")).toBe("/data/person/Downloads")
+  expect(downloadsFolder("darwin", home, 'XDG_DOWNLOAD_DIR="/data/in"\n')).toBe("/data/person/Downloads")
 })

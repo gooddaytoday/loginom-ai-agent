@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { canReveal, transition, type RevealState } from "./export-card-machine"
+import { canDownload, canReveal, download, transition, type RevealState } from "./export-card-machine"
 
 test("claims one folder opening and ignores an earlier attempt's result", () => {
   const first = { path: "/exports/report.csv" }
@@ -26,4 +26,23 @@ test("a disposed export card cannot open a folder or accept a result", () => {
   expect(canReveal(disposed)).toBe(false)
   expect(transition(disposed, { type: "settled", request })).toBe(disposed)
   expect(transition(disposed, { type: "open", request })).toBe(disposed)
+})
+
+test("claims one download, keeps where it landed, and offers a retry after a failure", () => {
+  const first = {}
+  const retry = {}
+  const downloading = download({ type: "idle" }, { type: "start", request: first })
+
+  expect(canDownload(downloading)).toBe(false)
+  expect(download(downloading, { type: "start", request: retry })).toBe(downloading)
+
+  const failed = download(downloading, { type: "failed", request: first })
+  expect(failed.type).toBe("failed")
+  expect(canDownload(failed)).toBe(true)
+
+  const retried = download(failed, { type: "start", request: retry })
+  expect(download(retried, { type: "saved", request: first, path: "/stale" })).toBe(retried)
+  const saved = download(retried, { type: "saved", request: retry, path: "/downloads/report (2).csv" })
+  expect(saved).toEqual({ type: "saved", path: "/downloads/report (2).csv" })
+  expect(canDownload(saved)).toBe(false)
 })

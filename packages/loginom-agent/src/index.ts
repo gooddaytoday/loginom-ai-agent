@@ -43,7 +43,7 @@ import { packageListHandlers } from "./package-list"
 import { dashboardTools } from "./dashboard-tools"
 import { diagnostics } from "./diagnostics"
 import { dockHostFailure, dockTools } from "./dock"
-import { copiedExports, copiedExportTurn, exportReceiptsRpc, exportSummary, profileExportReceipts } from "./export-receipts"
+import { copiedExports, copiedExportTurn, exportReceiptsRpc, exportSummary, profileExportReceipts, userDownloadsFolder } from "./export-receipts"
 import { fileTools } from "./file-profile"
 import { ServiceHost } from "./host"
 import { windowsRpc } from "./windows-rpc"
@@ -190,7 +190,7 @@ const permission = {
 export const pluginID = "loginom.product"
 
 export function requiresSessionRpcLocation(rpcID: string, method: string) {
-  return rpcID === exportReceiptsRpc.id && method === "localFile"
+  return rpcID === exportReceiptsRpc.id && (method === "localFile" || method === "download")
 }
 
 export function usesSessionRpcLocation(rpcID: string, method: string) {
@@ -971,6 +971,10 @@ export default (
     await ctx.rpc.register(exportReceiptsRpc, {
       localFile: async (input) =>
         (await ownsSession(input.sessionID).catch(() => false)) ? receipts.localFile(input) : null,
+      download: async (input) =>
+        (await ownsSession(input.sessionID).catch(() => false))
+          ? receipts.download(input, await userDownloadsFolder())
+          : null,
       turn: async (input, call) => {
         if (!(await ownsSession(input.sessionID).catch(() => false)))
           return call.error("not_found", "Turn not found")

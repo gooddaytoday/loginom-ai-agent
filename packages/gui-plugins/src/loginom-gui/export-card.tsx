@@ -5,7 +5,16 @@ import { Icon } from "@opencode/ui/icon"
 import { isRpcError } from "@opencode/client/promise"
 import { Effect, Option, Schedule, Schema } from "effect"
 import { createSignal, onCleanup, Show } from "solid-js"
-import { canReveal, transition, type RevealEvent, type RevealState } from "./export-card-machine"
+import {
+  canDownload,
+  canReveal,
+  download,
+  transition,
+  type DownloadEvent,
+  type DownloadState,
+  type RevealEvent,
+  type RevealState,
+} from "./export-card-machine"
 import type definition from "./index"
 import type { ExportReceipt } from "./export-receipt"
 
@@ -113,12 +122,52 @@ export function ExportCard(props: { receipt: ExportReceipt; nodeLabel?: string; 
 
   let card: HTMLDivElement | undefined
 
+  const [downloadState, setDownloadState] = createSignal<DownloadState>({ type: "idle" })
+  const downloadEvent = (event: DownloadEvent) => setDownloadState((state) => download(state, event))
+  const saved = () => {
+    const state = downloadState()
+    if (state.type === "saved") return state.path
+  }
+
+  const save = async () => {
+    const current = session()
+
+    if (!current || !localFile()?.exists || signal.aborted || !canDownload(downloadState())) return
+
+    const request = {}
+    const finishFocus = holdActionFocus(card)
+    downloadEvent({ type: "start", request })
+
+    const result = await Effect.runPromise(
+      Effect.tryPromise((signal) =>
+        current.server.client.experimental.rpc.session.call(
+          {
+            rpcID: "loginom.exports",
+            method: "download",
+            sessionID: current.id,
+            input: { sessionID: current.id, artifactId: props.receipt.artifactId, name: props.receipt.name },
+          },
+          { signal },
+        ),
+      ).pipe(
+        Effect.map((response) => Option.getOrUndefined(decodeLocalFile(response.output))),
+        Effect.timeout("60 seconds"),
+        Effect.orElseSucceed(() => undefined),
+      ),
+      { signal },
+    ).catch(() => undefined)
+
+    if (signal.aborted) return
+    downloadEvent(result ? { type: "saved", request, path: result.path } : { type: "failed", request })
+    finishFocus()
+  }
+
   const reveal = async () => {
-    const file = localFile()
+    const path = saved()
 
-    if (!desktop || !file?.exists || signal.aborted || !canReveal(revealState())) return
+    if (!desktop || !path || signal.aborted || !canReveal(revealState())) return
 
-    const request = { path: file.path }
+    const request = { path }
 
     const finishFocus = holdActionFocus(card)
     dispatch({ type: "open", request })
@@ -133,10 +182,9 @@ export function ExportCard(props: { receipt: ExportReceipt; nodeLabel?: string; 
 
     if (!dispatch({ type: "settled", request })) return
     finishFocus()
-    if (opened || signal.aborted || localFile()?.path !== request.path) return
+    if (opened || signal.aborted || saved() !== request.path) return
 
-    refresh()
-    ctx.toast.show({ title: ctx.t("export.unavailable"), variant: "error" })
+    ctx.toast.show({ title: ctx.t("export.moved"), variant: "error" })
   }
 
   return (
@@ -149,23 +197,52 @@ export function ExportCard(props: { receipt: ExportReceipt; nodeLabel?: string; 
     >
       <Icon name="file-document" class="shrink-0 text-v2-icon-icon-muted" />
       <div class="min-w-0 break-words">
-        <div class="font-medium text-v2-text-text-base">{props.receipt.name}</div>
+        <div class="font-medium text-v2-text-text-base" title={ctx.t("export.path", { path: props.receipt.destination })}>
+          {props.receipt.name}
+        </div>
         <Show when={props.nodeLabel}>{(name) => <div>{ctx.t("export.node", { name: name() })}</div>}</Show>
-        <div>{ctx.t("export.path", { path: props.receipt.destination })}</div>
         <div>{size()}</div>
         <Show when={localFile()}>
           {(file) => (
-            <Button
-              data-primary-action
-              variant="ghost"
-              size="small"
-              class="mt-1"
-              disabled={!file().exists || !canReveal(revealState())}
-              title={!file().exists && !availability.loading ? ctx.t("export.unavailable") : undefined}
-              onClick={() => void reveal()}
+            <Show
+              when={saved()}
+              fallback={
+                <>
+                  <Show when={downloadState().type === "failed"}>
+                    <div role="alert">{ctx.t("export.downloadFailed")}</div>
+                  </Show>
+                  <Button
+                    data-primary-action
+                    variant="neutral"
+                    size="small"
+                    class="mt-1"
+                    disabled={!file().exists || !canDownload(downloadState())}
+                    title={!file().exists && !availability.loading ? ctx.t("export.unavailable") : undefined}
+                    onClick={() => void save()}
+                  >
+                    {ctx.t(
+                      downloadState().type === "downloading"
+                        ? "export.downloading"
+                        : downloadState().type === "failed"
+                          ? "export.retry"
+                          : "export.download",
+                    )}
+                  </Button>
+                </>
+              }
             >
-              {ctx.t("export.reveal")}
-            </Button>
+              <div role="status">{ctx.t("export.downloaded", { name: saved()!.split(/[\\/]/).at(-1)! })}</div>
+              <Button
+                data-primary-action
+                variant="ghost"
+                size="small"
+                class="mt-1"
+                disabled={!canReveal(revealState())}
+                onClick={() => void reveal()}
+              >
+                {ctx.t("export.show")}
+              </Button>
+            </Show>
           )}
         </Show>
       </div>

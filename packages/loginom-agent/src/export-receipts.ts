@@ -1,6 +1,8 @@
 import { Database } from "bun:sqlite"
-import { existsSync, mkdirSync, readdirSync, statSync } from "node:fs"
-import { basename, dirname, isAbsolute, join } from "node:path"
+import { constants, existsSync, mkdirSync, readdirSync, statSync } from "node:fs"
+import { copyFile, mkdir, readFile } from "node:fs/promises"
+import { homedir } from "node:os"
+import { basename, dirname, extname, isAbsolute, join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { NonNegativeInt } from "@opencode/schema/schema"
 import { Session } from "@opencode/schema/session"
@@ -47,6 +49,33 @@ export function confirmedLocalExport(file: typeof ExportMetadata.Type, outputFil
     output.artifact_id === file.artifactId && output.name === file.name &&
     isAbsolute(output.path) && basename(output.path) === file.name,
   )?.path
+}
+
+export function downloadsFolder(platform: NodeJS.Platform, home: string, userDirs: string) {
+  const configured = platform === "linux" ? /^XDG_DOWNLOAD_DIR="(.+)"$/m.exec(userDirs)?.[1] : undefined
+  return configured ? configured.replace(/^\$HOME/, home) : join(home, "Downloads")
+}
+
+export async function userDownloadsFolder() {
+  const config = process.env.XDG_CONFIG_HOME || join(homedir(), ".config")
+  const userDirs = await readFile(join(config, "user-dirs.dirs"), "utf8").catch(() => "")
+  return downloadsFolder(process.platform, homedir(), userDirs)
+}
+
+/** Never overwrites: a taken name gets the next number. */
+async function copyBeside(source: string, directory: string, name: string) {
+  await mkdir(directory, { recursive: true })
+  const extension = extname(name)
+  const stem = name.slice(0, name.length - extension.length)
+  for (let number = 1; ; number++) {
+    const path = join(directory, number === 1 ? name : `${stem} (${number})${extension}`)
+    try {
+      await copyFile(source, path, constants.COPYFILE_EXCL)
+      return path
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error
+    }
+  }
 }
 
 export function exportSummary(
@@ -129,6 +158,11 @@ export const exportReceiptsRpc = {
   id: "loginom.exports",
   methods: {
     localFile: {
+      input: Schema.toStandardSchemaV1(localFileInput),
+      output: Schema.toStandardSchemaV1(Schema.NullOr(Schema.Struct({ path: Schema.NonEmptyString }))),
+      errors: {},
+    },
+    download: {
       input: Schema.toStandardSchemaV1(localFileInput),
       output: Schema.toStandardSchemaV1(Schema.NullOr(Schema.Struct({ path: Schema.NonEmptyString }))),
       errors: {},
@@ -282,6 +316,17 @@ export function exportReceipts(directory: string, confirmationsPath = join(direc
     }
   }
 
+  function localFile({ sessionID, artifactId, name }: typeof localFileInput.Type) {
+    // Only a live producer can write this field, and a fork or imported transcript cannot supply it.
+    reconcileUnchecked(sessionID)
+    const row = lookup(path, sessionID, artifactId)
+    if (!row || row.unchecked) return null
+    return bestEffort("localFile", () => {
+      const local = readLocalFile(row.receipt)
+      return local.name === name && local.localPath ? { path: local.localPath } : null
+    }) ?? null
+  }
+
   return {
     start(sessionID: string, messageID: string) {
       bestEffort("start", () => {
@@ -368,15 +413,11 @@ export function exportReceipts(directory: string, confirmationsPath = join(direc
       const row = lookup(path, sessionID, artifactID)
       return !row || (!row.unchecked && row.message === messageID)
     },
-    localFile({ sessionID, artifactId, name }: typeof localFileInput.Type) {
-      // Only a live producer can write this field, and a fork or imported transcript cannot supply it.
-      reconcileUnchecked(sessionID)
-      const row = lookup(path, sessionID, artifactId)
-      if (!row || row.unchecked) return null
-      return bestEffort("localFile", () => {
-        const local = readLocalFile(row.receipt)
-        return local.name === name && local.localPath ? { path: local.localPath } : null
-      }) ?? null
+    localFile,
+    /** Copies this conversation's own export into `directory`, under a free name. */
+    async download(input: typeof localFileInput.Type, directory: string) {
+      const file = localFile(input)
+      return file ? { path: await copyBeside(file.path, directory, input.name) } : null
     },
     original(sessionID: string, copied: typeof ExportRecord.Type) {
       reconcileUnchecked(sessionID)
