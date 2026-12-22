@@ -6,6 +6,7 @@ import { TimelineDetailControl } from "@/settings/timeline-detail"
 import { useLanguage } from "@/runtime/i18n/language"
 import { usePlatform } from "@/runtime/platform/platform"
 import { PluginSettingsSections } from "@/runtime/plugin/settings-page-view"
+import { useManagedNavigationConnection } from "@/runtime/plugin/navigation"
 import {
   type BackgroundActivity,
   type FollowUpBehavior,
@@ -229,6 +230,7 @@ export const SettingsGeneral: Component = () => {
   const language = useLanguage()
   const platform = usePlatform()
   const settings = useSettings()
+  const managedConnection = useManagedNavigationConnection()
   const mobile = createMediaQuery("(max-width: 767px)")
   const desktop = createMemo(() => platform.platform === "desktop")
 
@@ -364,12 +366,14 @@ export const SettingsGeneral: Component = () => {
         <section class="settings-section" aria-label={language.t("settings.timeline.title")}>
           <h3 class="settings-section-title">{language.t("settings.timeline.title")}</h3>
           <SettingsList>
-            <div class="border-b-[0.5px] border-v2-border-border-base py-5">
-              <TimelineDetailControl
-                value={settings.general.timelineDetail()}
-                onChange={settings.general.setTimelineDetail}
-              />
-            </div>
+            <Show when={!managedConnection()}>
+              <div class="border-b-[0.5px] border-v2-border-border-base py-5">
+                <TimelineDetailControl
+                  value={settings.general.timelineDetail()}
+                  onChange={settings.general.setTimelineDetail}
+                />
+              </div>
+            </Show>
             <TimelineWidthSetting />
             <BackgroundActivitySetting />
             <SettingsRow

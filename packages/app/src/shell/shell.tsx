@@ -1,4 +1,4 @@
-import { Show, startTransition, Suspense, type ParentProps } from "solid-js"
+import { createEffect, Show, startTransition, Suspense, type ParentProps } from "solid-js"
 import { createStore } from "solid-js/store"
 import { createMediaQuery } from "@solid-primitives/media"
 import { ResizeHandle } from "@opencode/ui/resize-handle"
@@ -11,6 +11,7 @@ import { createTipToasts } from "@/tips/model"
 import { UploadToastHost } from "@/composer/attachments/uploads"
 import { useSettingsSurface } from "@/settings/surface"
 import { useSettings } from "@/settings/model"
+import { timelinePreset, timelinePresets } from "@opencode/session-ui/timeline/detail"
 import { PluginServerCover } from "@/runtime/plugin/server-shell"
 import { useManagedNavigationConnection, useShellNavigation } from "@/runtime/plugin/navigation"
 import { PluginSlot } from "@/runtime/plugin/render"
@@ -58,7 +59,7 @@ export default function Layout(props: ParentProps) {
     tabsAside: HTMLElement | undefined
     tabsPanel: HTMLElement | undefined
   }>({
-    tabsWidth: 240,
+    tabsWidth: 272,
     tabsMount: undefined,
     tabsAside: undefined,
     tabsPanel: undefined,
@@ -216,6 +217,16 @@ export default function Layout(props: ParentProps) {
   const dragInset = () => windowDragEnabled(platform) && !mobile()
   // The product shell draws its pages edge to edge beside the sidebar; shell/loginom.css holds the rest of its look.
   const product = () => !!managedConnection() && !mobile()
+
+  // The product shows every conversation in the compact view; a view chosen before it lost its switch gives way.
+  createEffect(() => {
+    if (!managedConnection()) return
+    if (timelinePreset(preferences.general.timelineDetail())?.id === "compact") return
+    const compact = timelinePresets.find((preset) => preset.id === "compact")
+
+    if (compact) preferences.general.setTimelineDetail(compact.value)
+  })
+
   // A conversation names itself in its own header; every other page is named in the shell's.
   const title = () => {
     if (!product()) return

@@ -4,8 +4,8 @@ import { Icon } from "@opencode/ui/icon"
 import { Spinner } from "@opencode/ui/spinner"
 import { Option, Predicate } from "effect"
 import { createMemo, createResource, createSignal, createUniqueId, For, onCleanup, Show } from "solid-js"
-import { createKeyed, Slot, usePlugin, type Plugin } from "@opencode/plugin/gui"
-import { builtinContext, BuiltinSlot, ToolRenderer, type ToolRendererProps } from "@opencode/plugin/gui/builtin"
+import { createKeyed, usePlugin, type Plugin } from "@opencode/plugin/gui"
+import { builtinContext, ToolRenderer, type ToolRendererProps } from "@opencode/plugin/gui/builtin"
 import { GraphNotices, readManualEdits } from "./graph-notices"
 import { copyErrorText, copyText, readPackageCopy, reportUnavailableCopy, samePackage } from "./copy"
 import { ExportCard } from "./export-card"
@@ -34,7 +34,6 @@ import {
 } from "./step-phrase"
 import { projectSteps } from "./step-timeline"
 
-const modes = ["compact", "detailed"] as const
 
 type OpenNode = ReturnType<typeof setupPackageSchema>["openNode"]
 
@@ -85,31 +84,6 @@ export function registerSteps(
       setOpenPorts(next)
     },
   }
-
-  const renderDetail = () => (
-    <div
-      role="group"
-      aria-label={ctx.t("detail.label")}
-      class="inline-flex shrink-0 rounded-md bg-v2-overlay-simple-overlay-hover p-0.5"
-    >
-      <For each={modes}>
-        {(mode) => (
-          <Button
-            variant="ghost"
-            size="small"
-            class="whitespace-nowrap px-1.5 aria-pressed:bg-v2-overlay-simple-overlay-hover aria-pressed:text-v2-text-text-base max-[26rem]:group-has-[[data-slot=session-title-ancestors]]/session-location:px-1"
-            aria-pressed={timeline.detail() === mode}
-            onClick={() => timeline.setDetail(mode)}
-          >
-            {ctx.t(`detail.${mode}`)}
-          </Button>
-        )}
-      </For>
-    </div>
-  )
-
-  ctx.add(Slot, { at: "session.header", order: 5, render: renderDetail })
-  ctx.add(BuiltinSlot, { at: "session.header.mobile", render: renderDetail })
 
   ctx.add(ToolRenderer, {
     tool: "loginom_*",

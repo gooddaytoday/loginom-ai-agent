@@ -12,7 +12,8 @@ type Entry<Tab> = {
   description?: Label
   section?: Label
   subtab?: "mcps" | "plugins" | "skills" | "lsps"
-  available?: "desktop" | "browser" | "mobile"
+  /** `timelineDetail` is a window whose shell leaves the conversation view to the user. */
+  available?: "desktop" | "browser" | "mobile" | "timelineDetail"
 }
 
 export const clientSettings: Entry<SettingsRootTab>[] = [
@@ -72,6 +73,7 @@ export const clientSettings: Entry<SettingsRootTab>[] = [
     tab: "general",
     label: "settings.timeline.detail",
     target: "settings-timeline-detail",
+    available: "timelineDetail",
     section: "settings.timeline.title",
     keywords: "thinking reasoning tools timeline summary detailed",
   },

@@ -24,6 +24,8 @@ export function settingsSearchIndex(input: {
   selected?: string
   desktop: boolean
   browser: boolean
+  /** False where the shell fixes the conversation view and its setting is absent. */
+  timelineDetail?: boolean
   mobile: boolean
   translate: ReturnType<typeof useLanguage>["t"]
   plugins?: readonly SettingsSearchPlugin[]
@@ -105,6 +107,8 @@ export function settingsSearchIndex(input: {
     if (entry.available === "browser" && !input.browser) return
 
     if (entry.available === "mobile" && !input.mobile) return
+
+    if (entry.available === "timelineDetail" && input.timelineDetail === false) return
     add(entry, { type: "root", tab: entry.tab, target: entry.target }, "")
   })
   plugins.forEach((item) => {

@@ -8,6 +8,7 @@ import { Slash } from "@opencode/ui/slash"
 import { TextInput } from "@opencode/ui/text-input"
 import { useLanguage } from "@/runtime/i18n/language"
 import { usePlatform } from "@/runtime/platform/platform"
+import { useManagedNavigationConnection } from "@/runtime/plugin/navigation"
 import { useGlobal } from "@/runtime/server/runtime"
 import { ProjectIcon } from "@/shell/layout/project-icon"
 import { useCommand } from "@/shell/commands/command"
@@ -251,6 +252,7 @@ export function SettingsSearch() {
 export function createSettingsSearchCatalog() {
   const language = useLanguage()
   const platform = usePlatform()
+  const managedConnection = useManagedNavigationConnection()
   const global = useGlobal()
   const servers = useSettingsServers()
   const surface = useSettingsSurface()
@@ -275,6 +277,7 @@ export function createSettingsSearchCatalog() {
       selected: surface.server()?.key,
       desktop: platform.platform === "desktop",
       browser: platform.platform === "desktop",
+      timelineDetail: !managedConnection(),
       mobile: mobile(),
       translate: language.t,
       plugins: surface.plugins.items(),
