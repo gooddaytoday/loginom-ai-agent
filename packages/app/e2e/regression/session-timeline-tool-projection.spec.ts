@@ -1773,7 +1773,7 @@ for (const newTimeline of [false, true]) {
 
           if (firstTab === "reload before restore") {
             await page.reload()
-            await expect(first.card.getByRole("status")).toContainText(first.backup)
+            await expect(first.card.getByRole("status")).toContainText(copyName(first.backup))
           }
 
           const other = await context.newPage()
@@ -1958,7 +1958,7 @@ for (const newTimeline of [false, true]) {
       let replacementPending = false
 
       try {
-        await expect(status).toHaveText(copy)
+        await expect(status).toHaveText(copyName(copy))
         await replace.click()
         await page.getByRole("dialog", { name: "Заменить исходный пакет?" })
           .getByRole("button", { name: "Заменить", exact: true }).click()
@@ -2021,7 +2021,7 @@ for (const newTimeline of [false, true]) {
         await first.card.getByRole("button", { name: "Заменить исходный…" }).click()
         await page.getByRole("dialog", { name: "Заменить исходный пакет?" })
           .getByRole("button", { name: "Заменить", exact: true }).click()
-        await expect(first.card.getByRole("status")).toContainText(first.backup)
+        await expect(first.card.getByRole("status")).toContainText(copyName(first.backup))
         await open.click()
         await expect.poll(() => first.calls.map(({ method }) => method)).toEqual(["replace-original", "open"])
         await expect(first.card.getByRole("button", { name: restore })).toBeDisabled()
