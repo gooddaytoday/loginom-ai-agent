@@ -82,11 +82,12 @@ function AppVerified(input: TurnResultProps) {
                 </Button>
               </div>
             </Show>
+            {/* The new timeline hangs the answer's copy actions 28 px below it: the line starts under them. */}
             <Show when={verdict()} keyed>
               {(verdict) => (
                 <section
                   aria-label={ctx.t(hasFacts() ? "verified.title" : "verified.unchecked")}
-                  class="mt-3 mb-3 w-full min-w-0 text-13-regular text-v2-text-text-muted"
+                  class="mt-3 mb-3 w-full min-w-0 text-13-regular text-v2-text-text-muted [[data-timeline=next]_&]:mt-7"
                 >
                   <details class="group">
                     <summary class="flex w-fit max-w-full cursor-pointer list-none items-center gap-1 break-words [&::-webkit-details-marker]:hidden">
