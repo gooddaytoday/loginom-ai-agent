@@ -107,11 +107,13 @@ test('Report reload rejects a closed confirmation with no refresh of the ready r
 for (const [reload,failed] of [
   ['synchronous',false],['heartbeat',true],['resource',true],['foreign-card',true],
   ['native-sync',false],['native-async',false],['native-rejection',true],['native-other',true],
-  ['native-status',false],['ajax',false],['ajax-command',false],['exception',true],['notification',true],
+  ['native-status',false],['ajax',false],['ajax-command',true],['node-status',true],
+  ['other-group-card',true],['exception',true],['notification',true],
 ]) {
   test('Report reload settles and removes its observers after '+reload, async ()=>{
     const ui = managementFixture({withReport:true,reload,
-      skipReload:['heartbeat','resource','foreign-card','native-other'].includes(reload)});
+      skipReload:['heartbeat','resource','foreign-card','native-other','ajax-command',
+        'node-status','other-group-card'].includes(reload)});
     const descriptor = Object.getOwnPropertyDescriptor(ui.reportEntry(),'FStatus');
     const model = ui.reportModel();
     const methods = ['UpdateVisualizerAsync','DoReportStatusChanged'].map(key=>
@@ -335,15 +337,17 @@ function managementFixture({emptyComponent=false,withReport=false,withPaste=fals
           reloadConfirmed = true;
           if (['synchronous','exception','notification','native-rejection'].includes(reload)) entry.FStatus = 2;
           entry.FStatus = 4;
-          if (['ajax','ajax-command','exception','heartbeat','foreign-card'].includes(reload)) {
+          const options = {
+            ajax:{url:'/rpc',params:{id:entry.FId}},
+            'ajax-command':{url:'/rpc',jsonData:{command:'ReloadViewData'}},
+            'node-status':{url:'/rpc/NodeStatus',params:{node:node.FGuid}},
+            'other-group-card':{url:'/rpc/ReloadViewData',jsonData:{id:'report-other-group'}},
+            exception:{url:'/rpc',rawData:JSON.stringify({id:entry.FId})},
+            heartbeat:{url:'/heartbeat'},
+            'foreign-card':{url:'/rpc/ReloadViewData',params:{id:other.FId,node:node.FGuid}},
+          }[reload];
+          if (options) {
             const ajax = f.globals.Ext.Ajax;
-            const options = {
-              ajax:{url:'/rpc',params:{id:entry.FId}},
-              'ajax-command':{url:'/rpc',jsonData:{command:'ReloadViewData'}},
-              exception:{url:'/rpc',rawData:JSON.stringify({id:entry.FId})},
-              heartbeat:{url:'/heartbeat'},
-              'foreign-card':{url:'/rpc/ReloadViewData',params:{id:other.FId,node:node.FGuid}},
-            }[reload];
             listeners.get('beforerequest')?.(ajax,options);
             listeners.get(reload === 'exception' ? 'requestexception' : 'requestcomplete')
               ?.(ajax,{status:reload === 'exception' ? 500 : 200},options);

@@ -130,9 +130,6 @@ export async function mlViewsSurface(rt,state,chartSurface,reportSurface,vendors
       });
     const cardIds = card=>[card.FId,card.FData?.__ObjectId,card.view_guid];
     const targetIds = identifierPatterns([...cardIds(entry),view,q.view_guid]);
-    const otherIds = identifierPatterns(Object.values(model.FReportCards ?? {})
-      .filter(card=>card !== entry).flatMap(cardIds));
-    const nodeIds = identifierPatterns([q.node_id]);
     const matchesRequest = options=>{
       if (!options) return false;
       const payload = [options.url,options.params,options.jsonData,options.rawData].map(value=>{
@@ -141,9 +138,7 @@ export async function mlViewsSurface(rt,state,chartSurface,reportSurface,vendors
         }
         try { return decodeURIComponent(value); } catch { return value; }
       }).join(' ');
-      if (targetIds.some(pattern=>pattern.test(payload))) return true;
-      if (otherIds.some(pattern=>pattern.test(payload))) return false;
-      return nodeIds.some(pattern=>pattern.test(payload)) || /ReloadViewData|UpdateVisualizer/i.test(payload);
+      return targetIds.some(pattern=>pattern.test(payload));
     };
     const pending = proof.networkPending;
     const listeners = {
