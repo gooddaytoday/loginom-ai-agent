@@ -9,6 +9,7 @@ import { sessionTodos } from "@opencode/session-ui/todos"
 import { getFilename } from "@opencode/util/path"
 import { Option, Predicate, Schema } from "effect"
 import type definition from "./index"
+import { documentName } from "./step-activity"
 import { confirmedSavedPackagePath, decodeFacts, loginomStepPhrase } from "./step-phrase"
 
 type Copy = Pick<Parameters<Plugin.Setup<typeof definition>>[0], "t"> & {
@@ -40,8 +41,13 @@ function localWrite(state: SessionMessageToolStateCompleted) {
   }
 }
 
-export function turnReview(copy: Copy, messages: readonly SessionMessageInfo[], revert?: string) {
-  const boundary = revert ? messages.findIndex((message) => message.id === revert) : -1
+export function turnReview(
+  copy: Copy,
+  messages: readonly SessionMessageInfo[],
+  // `project`: the conversation belongs to a project, whose folder keeps its instructions.
+  options: { revert?: string; project?: boolean } = {},
+) {
+  const boundary = options.revert ? messages.findIndex((message) => message.id === options.revert) : -1
   const visible = boundary === -1 ? messages : messages.slice(0, boundary)
   const start = visible.findLastIndex((message) => message.type === "user" || message.type === "shell")
   const turn = visible.slice(Math.max(start, 0))
@@ -76,7 +82,7 @@ export function turnReview(copy: Copy, messages: readonly SessionMessageInfo[], 
             instructions.add(copy.t("turnReview.profileInstructions"))
             break
           case "core/instructions":
-            instructions.add(copy.t("turnReview.fileInstructions"))
+            instructions.add(copy.t(options.project ? "turnReview.projectInstructions" : "turnReview.fileInstructions"))
             break
           default:
             instructions.add(getFilename(source))
@@ -89,6 +95,15 @@ export function turnReview(copy: Copy, messages: readonly SessionMessageInfo[], 
       const state = tool.state
 
       if (state.status !== "completed") continue
+
+      const document = tool.name === "read" ? documentName(state.input.path) : undefined
+
+      if (document) {
+        instructions.add(copy.t("turnReview.document", { name: document }))
+        journal.push(copy.t("activity.done.document", { name: document }))
+
+        continue
+      }
 
       if (tool.name.startsWith("loginom_")) {
         const receipt = decodeFacts(state.metadata?.loginom)

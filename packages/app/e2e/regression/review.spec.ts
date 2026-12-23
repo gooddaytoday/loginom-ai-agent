@@ -206,7 +206,7 @@ for (const width of [1440, 900, 390]) {
       ])
       await expect(review.getByRole("heading", { name: "Агент учитывает" })).toBeVisible()
       await expect(review.getByText("Инструкции из настроек", { exact: true })).toBeVisible()
-      await expect(review.getByText("Инструкции из файлов", { exact: true })).toBeVisible()
+      await expect(review.getByText("Инструкции проекта", { exact: true })).toBeVisible()
       await review.getByRole("button", { name: "Файлы", exact: true }).click()
       await expect(review.getByRole("list", { name: "Приложено" }).getByRole("listitem")).toHaveText(["Продажи.csv"])
       await expect(review.getByRole("list", { name: "Создано" }).getByRole("listitem")).toHaveText([

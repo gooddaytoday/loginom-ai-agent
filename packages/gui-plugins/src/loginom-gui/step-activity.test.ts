@@ -123,3 +123,18 @@ test("the live line never prints an upload hash", () => {
     "Соединяю таблицы",
   )
 })
+
+test.each([
+  ["C:\\Проекты\\Продажи\\Документы\\Текст для агента\\API магазина.docx.md", "Читаю документ «API магазина.docx»", "Прочитал документ «API магазина.docx»"],
+  ["/data/Продажи/Документы/Правила.pdf", "Читаю документ «Правила.pdf»", "Прочитал документ «Правила.pdf»"],
+])("names the project's document the agent reads: %s", (path, now, done) => {
+  expect(say("read", { path })?.text).toBe(now)
+  expect(say("read", { path }, false)?.text).toBe(done)
+})
+
+test.each(["/data/Продажи/итоги.csv", "/data/Документы/архив/итоги.csv", "/data/Продажи/Документы", undefined])(
+  "leaves any other read to the usual words: %s",
+  (path) => {
+    expect(say("read", path ? { path } : {})).toBeUndefined()
+  },
+)

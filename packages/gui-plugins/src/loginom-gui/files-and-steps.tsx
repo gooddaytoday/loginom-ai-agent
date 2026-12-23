@@ -38,10 +38,16 @@ function FilesAndSteps(props: Pick<PanelProps, "session"> & { dialog?: true }) {
   const [section, setSection] = createSignal<(typeof sections)[number]>("plan")
 
   const review = createMemo(() => {
-    const data = props.session.server.data.session
+    const server = props.session.server.data
+    const data = server.session
     const id = props.session.id
+    const session = data.get(id)
+    const project = session && server.project.get(session.projectID)
 
-    return turnReview({ t: ctx.t, toolTitle: (tool) => toolTitle(tool, i18n) }, data.message.list(id), data.get(id)?.revert?.messageID)
+    return turnReview({ t: ctx.t, toolTitle: (tool) => toolTitle(tool, i18n) }, data.message.list(id), {
+      revert: session?.revert?.messageID,
+      project: !!project && !project.experimental?.hidden,
+    })
   })
 
   return (

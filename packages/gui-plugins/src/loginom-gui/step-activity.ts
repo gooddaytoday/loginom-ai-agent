@@ -1,3 +1,4 @@
+import { documentsFolder, documentTextFolder } from "@loginom-ai-agent/loginom-agent/project-documents"
 import { getFilename } from "@opencode/util/path"
 import { Option, Schema } from "effect"
 import type { dict } from "./i18n/en"
@@ -74,6 +75,17 @@ const tools: Readonly<Record<string, Kind>> = {
 
 const minor: readonly Kind[] = ["open", "look", "wait", "check", "result", "other"]
 
+const documentPath = new RegExp(
+  `[\\\\/]${documentsFolder}[\\\\/](?:${documentTextFolder}[\\\\/]([^\\\\/]+)\\.md|([^\\\\/]+\\.[^\\\\/]+))$`,
+)
+
+/** The name of the project's document at `path`: the document itself or the text the agent reads instead of it. */
+export function documentName(path: unknown) {
+  const match = typeof path === "string" ? documentPath.exec(path) : null
+
+  return match?.[1] ?? match?.[2]
+}
+
 // Whether a finished call's row would have nothing but "a step was done" on it.
 function nothingToShow(tool: string, metadata: Readonly<Record<string, unknown>>) {
   if (metadata.isError === true || metadata.loginomWindowRestarted === true || metadata.loginomHostError !== undefined)
@@ -105,6 +117,12 @@ export function stepActivity(
     running: boolean
   },
 ): { text: string; minor?: true; quiet?: true } | undefined {
+  if (call.tool === "read") {
+    const name = documentName(call.input.path)
+
+    return name ? { text: copy.t(`activity.${call.running ? "now" : "done"}.document`, { name }) } : undefined
+  }
+
   if (!call.tool.startsWith("loginom_")) return
 
   if (!call.running) {
