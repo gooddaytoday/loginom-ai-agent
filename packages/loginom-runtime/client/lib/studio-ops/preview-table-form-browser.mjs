@@ -237,14 +237,29 @@ export async function copyPreviewSelection(driver, q, state, target = null) {
       cells = positions.map(i => ({row: i + 1, column: available[i]}));
     }
   }
-  if (target || q.surface === 'grid') await get('selection_values', {cells, phase: 'pin'});
-  const from = await get('cell_point', cells[0]);
-  if (cells.length > 1) await driver.drag({from, to: await get('cell_point', cells.at(-1))});
-  else await click(from);
   const exact = candidate => JSON.stringify(candidate) === JSON.stringify(cells);
   const rowNumbers = cells.every(c => c.column === '__row_number__');
-  const selection = () => read().then(s => rowNumbers && s.selected_row_numbers?.length
-    ? s.selected_row_numbers.map(row => ({row, column: '__row_number__'})) : s.selection?.cells);
+  const selectedCells = s => rowNumbers && s.selected_row_numbers?.length
+    ? s.selected_row_numbers.map(row => ({row, column: '__row_number__'})) : s.selection?.cells;
+  const selection = () => read().then(selectedCells);
+  if (target || q.surface === 'grid') await get('selection_values', {cells, phase: 'pin'});
+  const from = await get('cell_point', cells[0]);
+  if (cells.length > 1) {
+    await driver.drag({from, to: await get('cell_point', cells.at(-1))});
+  } else if (!target && q.surface === 'grid') {
+    // Studio can clear the initial selection when the grid opens with focus on the row number.
+    await click(from, {delay: 80});
+    if (q.probe_readonly_edit !== 'delete') {
+      const after = await read();
+      if (after.view_mode === 'grid' && !selectedCells(after)?.length) {
+        await page.waitForTimeout(150);
+        const settled = await read();
+        if (settled.view_mode === 'grid' && !selectedCells(settled)?.length) {
+          await click(await get('cell_point', cells[0]), {delay: 80});
+        }
+      }
+    }
+  } else await click(from);
   if (q.probe_readonly_edit === 'delete') {
     need(await get('edit_focus', {cells}) === true, 'PREVIEW_DELETE_REQUIRES_MODAL');
     need(await get('edit_proof', {cells}) === true, 'PREVIEW_DELETE_REQUIRES_MODAL');

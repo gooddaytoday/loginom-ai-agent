@@ -162,6 +162,90 @@ function probeFixture(options) {
   return {...ui, cell, record, gestures, clipboard: () => clipboard};
 }
 
+test('copies a single grid cell with one sustained click when selection succeeds', async () => {
+  const ui = probeFixture({window: true});
+  const readClipboard = mockClipboard(ui, () => ui.cell.textContent);
+  const click = ui.page.mouse.click;
+  const clicks = [];
+  ui.page.mouse.click = async (x, y, options) => {
+    clicks.push(options?.delay);
+    await click(x, y);
+  };
+  const result = await invoke(ui, 'dock_preview_table', {
+    action: 'select_and_copy', surface: 'grid', row: 1, columns: ['Probe'], copy: true,
+  });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.copied_text, ui.cell.textContent);
+  assert.equal(readClipboard(), ui.cell.textContent);
+  assert.deepEqual(clicks, [80]);
+});
+
+test('copies after the first grid click clears the preselection', async () => {
+  const ui = probeFixture({window: true});
+  const readClipboard = mockClipboard(ui, () => ui.cell.textContent);
+  const click = ui.page.mouse.click;
+  const clicks = [];
+  ui.cell.classList.add('x-grid-cell-selected');
+  ui.page.mouse.click = async (x, y, options) => {
+    clicks.push({x, delay: options?.delay});
+    if (clicks.length === 1) ui.cell.classList.remove('x-grid-cell-selected');
+    else await click(x, y);
+  };
+  ui.page.waitForTimeout = async ms => {
+    if (ms === 150) ui.cell.rect.x = 550;
+  };
+  const result = await invoke(ui, 'dock_preview_table', {
+    action: 'select_and_copy', surface: 'grid', row: 1, columns: ['Probe'], copy: true,
+  });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.copied_text, ui.cell.textContent);
+  assert.equal(readClipboard(), ui.cell.textContent);
+  assert.deepEqual(clicks.map(({delay}) => delay), [80, 80]);
+  assert.equal(clicks[1].x - clicks[0].x, 150);
+});
+
+test('stops single-cell grid copy when selection cannot be confirmed', async t => {
+  for (const [fault, code] of [
+    ['wrong cell', 'PREVIEW_UNCONFIRMED'],
+    ['form mode', 'PREVIEW_UNCONFIRMED'],
+    ['cell disappears during the wait', 'PREVIEW_CELL_UNAVAILABLE'],
+  ]) {
+    await t.test(fault, async () => {
+      const ui = probeFixture({window: true});
+      const readClipboard = mockClipboard(ui, () => assert.fail('Copy ran without confirmed selection'));
+      const waits = [];
+      ui.cell.classList.add('x-grid-cell-selected');
+      ui.page.mouse.click = async () => {
+        ui.gestures.push('click');
+        ui.cell.classList.remove('x-grid-cell-selected');
+        if (fault === 'wrong cell') {
+          ui.addElement(ui.cell.parentElement, 'div', {tid: 'normalHeaderCt;other_key_0',
+            className: 'x-grid-cell x-grid-cell-selected', text: 'wrong'});
+        } else if (fault === 'form mode') {
+          ui.grid.remove();
+          ui.components.get(ui.dataset.id).Controller = {FDataTable: {FTotalRowCount: 1}};
+          ui.addElement(ui.dataset, 'div', {tid: 'DataSetForm;grdDataForm', ext: {
+            getStore: () => ui.makeStore([]),
+          }});
+        }
+      };
+      ui.page.waitForTimeout = async ms => {
+        if (ms !== 150) return;
+        waits.push(ms);
+        if (fault === 'cell disappears during the wait') ui.cell.remove();
+      };
+      const result = await invoke(ui, 'dock_preview_table', {
+        action: 'select_and_copy', surface: 'grid', row: 1, columns: ['Probe'], copy: true,
+      });
+      assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+      assert.equal(result.error?.code, code);
+      assert.deepEqual(ui.gestures, ['click']);
+      assert.deepEqual(waits, fault === 'cell disappears during the wait' ? [150] : []);
+      assert.equal(readClipboard(), 'fixture baseline');
+    });
+  }
+});
+
 test('copies a grid cell longer than 5000 characters', async () => {
   const ui = probeFixture();
   const text = 'a'.repeat(6000);
