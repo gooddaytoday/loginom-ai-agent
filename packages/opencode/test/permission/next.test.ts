@@ -1178,7 +1178,7 @@ it.instance(
   { git: true },
 )
 
-it.live("a skill write requires a fresh once reply despite a general allow", () =>
+it.live("a skill write requires an explicit confirmation for the current request", () =>
   Effect.gen(function* () {
     const directory = yield* tmpdirScoped()
     const store = yield* InstanceStore.Service
@@ -1202,7 +1202,17 @@ it.live("a skill write requires a fresh once reply despite a general allow", () 
       const fresh = (yield* waitForPending(1))[0]
       expect(fresh.id).not.toBe(initial.id)
       yield* reply({ requestID: fresh.id, reply: "once" })
-      yield* Fiber.join(second)
+      expect(yield* fail(Fiber.join(second))).toBeInstanceOf(PermissionV1.RejectedError)
+
+      const third = yield* Effect.forkChild(ask(input))
+      const current = (yield* waitForPending(1))[0]
+      yield* reply({ requestID: current.id, reply: "once", message: fresh.id })
+      expect(yield* fail(Fiber.join(third))).toBeInstanceOf(PermissionV1.RejectedError)
+
+      const fourth = yield* Effect.forkChild(ask(input))
+      const confirmed = (yield* waitForPending(1))[0]
+      yield* reply({ requestID: confirmed.id, reply: "once", message: confirmed.id })
+      yield* Fiber.join(fourth)
 
       const denied = yield* fail(ask({
         ...input,

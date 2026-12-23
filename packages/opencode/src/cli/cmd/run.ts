@@ -927,9 +927,11 @@ export const createRunCommand = (onSessionCreated?: (session: string) => Promise
                   choice,
                   replySignal,
                 )
+                const reply = once && !replySignal.aborted ? "once" : "reject"
                 await client.permission.reply({
                   requestID: permission.id,
-                  reply: once && !replySignal.aborted ? "once" : "reject",
+                  reply,
+                  message: installation && reply === "once" ? permission.id : undefined,
                 })
                 continue
               }

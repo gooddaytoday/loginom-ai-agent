@@ -121,7 +121,10 @@ const layer = Layer.effect(
       const existing = pending.get(input.requestID)
       if (!existing) return yield* new PermissionV1.NotFoundError({ requestID: input.requestID })
 
-      const reply = input.reply === "always" && onceRequired(existing.info) ? "reject" : input.reply
+      // Generic approval (including from older clients) does not confirm this installation request.
+      const invalidApproval = (input.reply === "always" && onceRequired(existing.info)) ||
+        (input.reply === "once" && skillInstallConfirmation(existing.info) !== undefined && input.message !== existing.info.id)
+      const reply = invalidApproval ? "reject" : input.reply
       pending.delete(input.requestID)
       yield* events.publish(Event.Replied, {
         sessionID: existing.info.sessionID,
@@ -132,12 +135,12 @@ const layer = Layer.effect(
       if (reply === "reject") {
         yield* Deferred.fail(
           existing.deferred,
-          input.message
+          !invalidApproval && input.message
             ? new PermissionV1.CorrectedError({ feedback: input.message })
             : new PermissionV1.RejectedError(),
         )
 
-        if (input.reply === "always") return
+        if (invalidApproval) return
         for (const [id, item] of pending.entries()) {
           if (item.info.sessionID !== existing.info.sessionID) continue
           pending.delete(id)

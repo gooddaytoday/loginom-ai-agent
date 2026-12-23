@@ -138,7 +138,7 @@ it.live("the chat validates with read permissions and only publishes after one-t
       const approved = yield* Effect.forkChild(tool.execute(installation, ctx))
       const fresh = yield* pending
       expect(fresh.id).not.toBe(request.id)
-      yield* permissions.reply({ requestID: fresh.id, reply: "once" })
+      yield* permissions.reply({ requestID: fresh.id, reply: "once", message: fresh.id })
       expect(JSON.parse((yield* Fiber.join(approved)).output)).toMatchObject({
         status: "installed",
         path: installed,
@@ -172,7 +172,7 @@ it.live("the chat validates with read permissions and only publishes after one-t
       const confirmUpdate = yield* Effect.forkChild(tool.execute(installation, ctx))
       const confirmed = yield* pending
       expect(confirmed.id).not.toBe(replacement.id)
-      yield* permissions.reply({ requestID: confirmed.id, reply: "once" })
+      yield* permissions.reply({ requestID: confirmed.id, reply: "once", message: confirmed.id })
       expect(JSON.parse((yield* Fiber.join(confirmUpdate)).output).status).toBe("installed")
       expect(yield* Effect.promise(() => Bun.file(installedResource).text())).toBe("id, amount, version-two")
 
@@ -194,10 +194,10 @@ it.live("the chat validates with read permissions and only publishes after one-t
       yield* Effect.promise(() => Bun.write(resource, "published in another request"))
       const competing = yield* Effect.forkChild(tool.execute(installation, ctx))
       const competingRequest = yield* pendingConsent(permissions, stale.id)
-      yield* permissions.reply({ requestID: competingRequest.id, reply: "once" })
+      yield* permissions.reply({ requestID: competingRequest.id, reply: "once", message: competingRequest.id })
       expect(JSON.parse((yield* Fiber.join(competing)).output).status).toBe("installed")
 
-      yield* permissions.reply({ requestID: stale.id, reply: "once" })
+      yield* permissions.reply({ requestID: stale.id, reply: "once", message: stale.id })
       const renewed = yield* pending
       expect(renewed.id).not.toBe(stale.id)
       expect(renewed.metadata.skillInstall).not.toEqual(stale.metadata.skillInstall)
@@ -293,7 +293,7 @@ it.instance("reports the active home copy after installation and on an identical
     const run = yield* Effect.forkChild(tool.execute(args, ctx))
     const consent = yield* pendingConsent(permissions)
     yield* Effect.promise(() => Bun.write(override, skillHeader("Other home copy.")))
-    yield* permissions.reply({ requestID: consent.id, reply: "once" })
+    yield* permissions.reply({ requestID: consent.id, reply: "once", message: consent.id })
 
     expect(JSON.parse((yield* Fiber.join(run)).output)).toMatchObject({ status: "installed", path: installed, override })
     expect((yield* skills.require(name)).location).toBe(override)
@@ -423,7 +423,7 @@ it.instance("the GitHub tool lists choices and requires consent for the selected
       'Каталог в репозитории: "github-columns"',
       'Описание автора: "Checks github-columns.\\nExample."',
     ]))
-    yield* permissions.reply({ requestID: request.id, reply: "once" })
+    yield* permissions.reply({ requestID: request.id, reply: "once", message: request.id })
     expect(JSON.parse((yield* Fiber.join(install)).output)).toMatchObject({ status: "installed", sha, path: folder })
     expect(yield* Effect.promise(() => Bun.file(join(folder, "SKILL.md")).exists())).toBe(true)
   }),

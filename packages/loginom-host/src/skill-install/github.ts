@@ -144,15 +144,16 @@ export async function prepareGitHubSkill(source: string, home: string, options: 
       )
       if (!skills.length) throw Error("No SKILL.md found in the selected GitHub directory.")
       if (skills.length > 1) {
-        const standalone = skills.filter(([path]) => {
-          const folder = posix.dirname(path)
-          return folder !== "." && !skills.some(([other]) => other !== path && other.startsWith(folder + "/"))
-        })
+        options.signal?.throwIfAborted()
+        const folders = skills.map(([path, entry]) => ({ directory: posix.dirname(path), entry }))
+        // Sorting with the trailing slash puts each parent immediately before its first descendant.
+        const prefixes = folders.map(({ directory }) => directory + "/").sort()
+        const parents = new Set(prefixes.filter((prefix, index) => prefixes[index + 1]?.startsWith(prefix)))
         const alternatives: { name: string; directory: string; source: string }[] = []
         let remaining = maxPreviewSize
-        for (const [path, entry] of standalone) {
+        for (const { directory, entry } of folders) {
           options.signal?.throwIfAborted()
-          const directory = posix.dirname(path)
+          if (directory === "." || parents.has(directory + "/")) continue
           const length = entry.uncompressedSize
           let name = directory
           if (length > 0 && length <= Math.min(maxPreviewFileSize, remaining) && (mode(entry) & 0o170000) !== 0o120000) {

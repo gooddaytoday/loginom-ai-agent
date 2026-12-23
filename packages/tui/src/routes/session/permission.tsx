@@ -484,6 +484,7 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
                 }
                 void sdk.client.permission.reply({
                   reply: "once",
+                  message: installation ? props.request.id : undefined,
                   requestID: props.request.id,
                   directory: props.directory,
                   workspace: project.workspace.current(),

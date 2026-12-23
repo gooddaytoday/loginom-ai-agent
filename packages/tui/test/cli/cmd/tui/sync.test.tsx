@@ -96,7 +96,7 @@ describe("tui sync", () => {
       expect(frame).not.toContain("Allow always")
       app.mockInput.pressEnter()
       await wait(() => replies.length === 2)
-      expect(replies[1]).toEqual({ path: "/permission/per_install/reply", body: { reply: "once" } })
+      expect(replies[1]).toEqual({ path: "/permission/per_install/reply", body: { reply: "once", message: request.id } })
     } finally {
       app.renderer.destroy()
     }

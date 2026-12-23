@@ -75,7 +75,9 @@ test("returns choices pinned to the default branch revision and refuses ambiguou
   const writer = new ZipWriter(new BlobWriter())
   await writer.add("owner-repo-a/skills/columns/SKILL.md", new TextReader(header("columns")))
   await writer.add("owner-repo-a/SKILL.md", new TextReader(header("all-skills")))
+  await writer.add("owner-repo-a/skills/columns-extra/SKILL.md", new TextReader(header("extra")))
   await writer.add("owner-repo-a/skills/rows/SKILL.md", new TextReader(header("rows")))
+  await writer.add("owner-repo-a/skills/columns/variants/custom/SKILL.md", new TextReader(header("custom")))
   const archive = await writer.close()
   const server = Bun.serve({
     port: 0, hostname: "127.0.0.1",
@@ -95,8 +97,9 @@ test("returns choices pinned to the default branch revision and refuses ambiguou
     }
     const result = await prepareGitHubSkill("https://github.com/owner/repo", home, options)
     expect(result.alternatives).toEqual([
-      { name: "columns", directory: "skills/columns", source: `https://github.com/owner/repo/tree/${sha}/skills/columns` },
+      { name: "extra", directory: "skills/columns-extra", source: `https://github.com/owner/repo/tree/${sha}/skills/columns-extra` },
       { name: "rows", directory: "skills/rows", source: `https://github.com/owner/repo/tree/${sha}/skills/rows` },
+      { name: "custom", directory: "skills/columns/variants/custom", source: `https://github.com/owner/repo/tree/${sha}/skills/columns/variants/custom` },
     ])
     await expect(prepareGitHubSkill("https://github.com/owner/repo/tree/main/skills", home, options))
       .rejects.toThrow("ambiguous")

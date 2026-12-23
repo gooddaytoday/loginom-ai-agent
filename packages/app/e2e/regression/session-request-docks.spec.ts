@@ -106,10 +106,12 @@ test("asks once to publish the named dashboard and package", async ({ page }) =>
 })
 
 test("asks once to install the prepared skill revision", async ({ page }) => {
+  const requestID = "per_skill_install"
   await mockServer(page, {
+    protocol: "v1",
     permissions: [
       {
-        id: "skill-install-request",
+        id: requestID,
         sessionID,
         permission: "skill_install",
         patterns: ["check-columns"],
@@ -133,10 +135,10 @@ test("asks once to install the prepared skill revision", async ({ page }) => {
 
   const reply = page.waitForRequest((request) =>
     request.method() === "POST" &&
-    new URL(request.url()).pathname === `/api/session/${sessionID}/permission/skill-install-request/reply`,
+    new URL(request.url()).pathname === `/permission/${requestID}/reply`,
   )
   await permission.getByRole("button", { name: "Allow once" }).click()
-  expect((await reply).postDataJSON()).toEqual({ reply: "once" })
+  expect((await reply).postDataJSON()).toEqual({ reply: "once", message: requestID })
 })
 
 test("restores the draft caret before typing after a request dock closes", async ({ page }) => {
@@ -203,12 +205,13 @@ test("restores the draft caret before typing after a request dock closes", async
 async function mockServer(
   page: Page,
   requests: {
+    protocol?: "v1" | "v2"
     permissions?: unknown[] | (() => unknown[])
     questions?: unknown[] | (() => unknown[])
   },
 ) {
   await mockOpenCodeServer(page, {
-    protocol: "v2",
+    protocol: requests.protocol ?? "v2",
     directory,
     project: {
       id: projectID,
