@@ -962,7 +962,8 @@ async function editedPromptInput(
     skills: skills.map((skill) => ({ id: skill.id, mention: mention(skill.mention) })),
     // Record exactly the comments that still contribute model-visible context.
     metadata: {
-      ...payload?.metadata,
+      // An edited prompt is no longer the prefilled request its short line names.
+      ...Object.fromEntries(Object.entries(payload?.metadata ?? {}).filter(([key]) => key !== "shownText")),
       comments: request.comments.length
         ? [...request.comments, ...otherComments, ...(Array.isArray(legacyComments) ? legacyComments : [])]
         : (legacyComments ?? otherComments),

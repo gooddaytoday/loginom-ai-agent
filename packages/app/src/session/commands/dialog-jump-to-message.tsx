@@ -1,7 +1,7 @@
 import type { SessionMessageUser } from "@opencode/client/promise"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { createEffect, createMemo, createSignal, onCleanup } from "solid-js"
-import { readPromptPresentation } from "@/composer/comment-note"
+import { readPromptPresentation, readShownText } from "@/composer/comment-note"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useServerSDK } from "@/runtime/server/client"
 import { useData } from "@/runtime/server/current"
@@ -21,7 +21,7 @@ import {
 function prompt(message: SessionMessageUser, attachment: string): JumpPrompt {
   const presentation = readPromptPresentation(message.metadata)
 
-  const text = presentation?.displayText ?? message.text
+  const text = readShownText(message.metadata) ?? presentation?.displayText ?? message.text
 
   const voice = parseVoiceDelegation(text)
 

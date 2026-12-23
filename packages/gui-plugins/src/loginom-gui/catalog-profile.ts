@@ -65,7 +65,11 @@ export function useCatalogProfile() {
     builtinContext(ctx).layout.draft({
       server: current.id,
       prompt: ctx.t(isRepeat(skill) ? "rerun.prompt" : "catalog.own.prompt", { name: skill.name }),
-      skill: { id: skill.id, name: skill.name },
+      skill: {
+        id: skill.id,
+        name: skill.name,
+        ...(isRepeat(skill) && { shown: ctx.t("rerun.shown", { name: skill.name }) }),
+      },
     })
   }
 

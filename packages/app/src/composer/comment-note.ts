@@ -37,6 +37,13 @@ const decodePromptPresentation = Schema.decodeUnknownOption(
   }),
 )
 
+const decodeShownText = Schema.decodeUnknownOption(Schema.Struct({ shownText: Schema.NonEmptyString }))
+
+/** The short line the chat shows for a prefilled request. Never the text an edit or the model reads. */
+export function readShownText(metadata: SessionMessageUser["metadata"]) {
+  return Option.getOrUndefined(decodeShownText(metadata))?.shownText
+}
+
 const decodePromptComment = Schema.decodeUnknownOption(
   Schema.Union([NoteComment, QuoteComment, LegacyBrowserNote, PromptFileComment]),
 )

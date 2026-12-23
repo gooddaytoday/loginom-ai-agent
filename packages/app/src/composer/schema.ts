@@ -57,6 +57,8 @@ export const SkillPart = Persistence.struct({
   id: Skill.ID,
   name: Skill.Name,
   trial: Persistence.optional(Schema.Literal(true)),
+  // The line the chat shows instead of `draft`, a prefilled request, while the person sends it unchanged.
+  shown: Persistence.optional(Schema.Struct({ text: Schema.String, draft: Schema.String })),
 })
 
 export type SkillPart = typeof SkillPart.Type

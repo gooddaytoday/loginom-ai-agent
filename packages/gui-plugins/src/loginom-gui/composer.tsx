@@ -93,7 +93,11 @@ export function registerComposer(
     entry: RemotePackageSelection,
   ) {
     setSelection(undefined)
-    input.sendSkillPrompt(reviewAction.id, ctx.t("composerReviewPrompt", { path: JSON.stringify(entry.package.path) }))
+    input.sendSkillPrompt(
+      reviewAction.id,
+      ctx.t("composerReviewPrompt", { path: JSON.stringify(entry.package.path) }),
+      ctx.t("packageReview.request", { name: entry.package.name }),
+    )
   }
 
   function PackageCard(props: {

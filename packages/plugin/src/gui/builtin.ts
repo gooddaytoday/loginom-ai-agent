@@ -851,15 +851,17 @@ export interface ComposerSlotInput {
    * Adds a request with a skill mention to the current draft without submitting it.
    * @param skill - The skill's stable id.
    * @param text - The request to add after the mention.
+   * @param shown - A short line the chat shows instead, while the request is sent unchanged.
    */
-  appendSkillPrompt(skill: string, text: string): void
+  appendSkillPrompt(skill: string, text: string, shown?: string): void
   /**
    * Adds the request as `appendSkillPrompt` does and sends the draft as the person's own message would go: with the
    * model, effort, folder and permissions chosen here. A running turn is not steered: the request waits for it.
    * @param skill - The skill's stable id.
    * @param text - The request to send after the mention.
+   * @param shown - A short line the chat shows instead, when the person added nothing of their own.
    */
-  sendSkillPrompt(skill: string, text: string): void
+  sendSkillPrompt(skill: string, text: string, shown?: string): void
   /**
    * Opens a built-in plugin page without submitting the draft.
    * @param plugin - The id of the built-in plugin that owns the page.
@@ -1293,6 +1295,8 @@ export interface BuiltinLayout extends Layout {
       readonly id: string
       /** Skill name shown in the composer. */
       readonly name: string
+      /** A short line the chat shows instead of the prefilled prompt, while it is sent unchanged. */
+      readonly shown?: string
     }
   }): void
   /**

@@ -695,21 +695,21 @@ export function createComposerModel(
       focusEditor: () => controller.restoreFocus(),
       hasSkill: (id) => skills().some((entry) => entry.id === id),
       ...pages,
-      appendSkillPrompt(skill, text) {
+      appendSkillPrompt(skill, text, shown) {
         const entry = skills().find((item) => item.id === skill)
 
         if (!entry) return
 
-        const next = withSkillPrompt(prompt.current(), entry, text)
+        const next = withSkillPrompt(prompt.current(), entry, text, shown)
         prompt.set(next, promptLength(next))
         controller.restoreFocus()
       },
-      sendSkillPrompt(skill, text) {
+      sendSkillPrompt(skill, text, shown) {
         // The same send as the person's own: its model, effort, folder, server and permissions.
         const send = () => {
           // Without the skill nothing is added, and the person's unfinished text is not sent alone.
           if (!skills().some((item) => item.id === skill)) return
-          extension.input.appendSkillPrompt(skill, text)
+          extension.input.appendSkillPrompt(skill, text, shown)
 
           if (!options?.queue?.editing())
             controller.submit(waitsItsTurn(adapter.working(), options?.queue?.delivery()))

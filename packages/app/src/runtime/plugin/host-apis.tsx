@@ -1418,7 +1418,8 @@ function skillDraft(skill: NonNullable<Parameters<BuiltinLayout["draft"]>[0]["sk
   const content = ` ${prompt}`
 
   return [
-    { type: "skill", id: Skill.ID.make(skill.id), name: Skill.Name.make(skill.name), trial: true, content: mention, start: 0, end: mention.length },
+    { type: "skill", id: Skill.ID.make(skill.id), name: Skill.Name.make(skill.name), trial: true, content: mention, start: 0, end: mention.length,
+      ...(skill.shown && { shown: { text: skill.shown, draft: `${mention}${content}` } }) },
     { type: "text", content, start: mention.length, end: mention.length + content.length },
   ]
 }

@@ -13,6 +13,7 @@ import { createMemoryComposerState, type Prompt } from "./state"
 import { composerSubmitView } from "./machine"
 import { createComposerSubmit } from "./submit"
 import { withSkillPrompt } from "./skill-prompt"
+import { extractPromptFromMessage } from "./prompt"
 import { createSteerBackground } from "@/session/requests/steer-background"
 import { setMediaBlobLoader } from "@/runtime/persistence/drafts"
 import type { ComposerStateTarget } from "./submission-state"
@@ -193,6 +194,41 @@ function text(state: ComposerStateTarget) {
 }
 
 describe("Composer submission", () => {
+  test("a prefilled request reads as its short line until the person changes it, and reaches the model unchanged", async () => {
+    const send = async (typed: string) => {
+      const sent = Promise.withResolvers<{ text: string; metadata?: Record<string, unknown> }>()
+      const state = createMemoryComposerState({ prompt: "" }).capture()
+      const skill = { id: "package-review", name: "package-review" }
+      const prompt = withSkillPrompt(state.current(), skill, "Check /user/a.lgp.", "Review package “a”")
+      const last = prompt.at(-1)!
+      state.set(
+        typed ? prompt.map((part) => (part === last && part.type === "text"
+          ? { ...part, content: part.content + typed, end: part.end + typed.length }
+          : part)) : prompt,
+        0,
+      )
+      const target = session({ calls: [], prompt: async (value) => sent.resolve(value) })
+      await submitInput(active(state, target)).submit(new Event("submit"))
+      return sent.promise
+    }
+
+    const untouched = await send("")
+    const changed = await send(" And the totals.")
+
+    expect(untouched.text).toBe("@package-review Check /user/a.lgp.")
+    expect(untouched.metadata?.displayText).toBe("@package-review Check /user/a.lgp.")
+    expect(untouched.metadata?.shownText).toBe("Review package “a”")
+    expect(changed.text).toBe("@package-review Check /user/a.lgp. And the totals.")
+    expect(changed.metadata).not.toHaveProperty("shownText")
+    // «Изменить вопрос» returns what was sent, not the short line.
+    const restored = extractPromptFromMessage({
+      id: "msg_1",
+      text: untouched.text,
+      metadata: { ...untouched.metadata, comments: [], attachments: [] },
+    } as Parameters<typeof extractPromptFromMessage>[0])
+    expect(restored.map((part) => ("content" in part ? part.content : "")).join("")).toContain("Check /user/a.lgp.")
+  })
+
   test("a plugin's one-click request goes out with the model chosen in the composer and its skill", async () => {
     const calls: string[] = []
     const models: unknown[] = []

@@ -1,3 +1,4 @@
+import { shownText } from "./skill-prompt"
 import { SessionMessage } from "@opencode/schema/session-message"
 import type { SessionMessageUser } from "@opencode/client/promise"
 import { createEffect, createSignal, onCleanup, untrack, type Accessor } from "solid-js"
@@ -597,6 +598,7 @@ function handoffMessage(
     })),
     metadata: {
       displayText: text,
+      shownText: shownText(value.prompt, text),
       attachments: value.prompt.flatMap((part) =>
         part.type === "path" ? [{ name: part.filename, mime: part.mime, path: part.path }] : [],
       ),
@@ -938,6 +940,7 @@ async function sendPrompt(
   if (staged) await commit()
   // A retried admission reuses the first commit rather than switching again.
   let committed: Promise<void> | undefined
+  const line = shownText(value.prompt, request.displayText)
   const turnScopedSkills = value.prompt.flatMap((part) => (part.type === "skill" && part.trial ? [part.id] : []))
 
   const admission = {
@@ -955,6 +958,8 @@ async function sendPrompt(
     skills: request.skills,
     metadata: {
       displayText: request.displayText,
+      // Only the chat reads it: the model, «Изменить вопрос» and the queue's editor keep the real text.
+      ...(line && { shownText: line }),
       comments: request.comments,
       attachments: request.attachments,
       ...(turnScopedSkills.length > 0 && { turnScopedSkills }),

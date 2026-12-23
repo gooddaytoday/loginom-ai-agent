@@ -4,7 +4,7 @@ import type { ComposerDelivery } from "@/composer/adapter"
 import type { ContextItem, ImageAttachmentPart, PathAttachmentPart, Prompt } from "@/composer/state"
 import { appendPrompt, clonePrompt, isAttachment, promptLength } from "@/composer/prompt-parts"
 import type { NoteComment, NoteContextItem, TimelineQuoteSource } from "@/composer/schema"
-import { formatNoteComment, readPromptPresentation, type PromptComment } from "@/composer/comment-note"
+import { formatNoteComment, readPromptPresentation, readShownText, type PromptComment } from "@/composer/comment-note"
 import { type BlobReference, createLegacyBlobReference } from "@/runtime/persistence/drafts"
 
 export type QueuedPrompt = Extract<SessionInboxInfo, { type: "user" }>
@@ -870,7 +870,7 @@ export function queuedPromptRows(
     return [
       {
         id: item.id,
-        text: edit ? edit.text : (presentation?.displayText.trim() ?? queuedPromptText(item)),
+        text: edit ? edit.text : (readShownText(item.payload.metadata) ?? presentation?.displayText.trim() ?? queuedPromptText(item)),
         attachments:
           (edit ? edit.attachments : (item.payload.files?.length ?? 0) + (presentation?.attachments.length ?? 0)) +
           // File comments already contribute their context file; quotes and plugin notes have no file.
