@@ -27,7 +27,9 @@ export const WindowPanel = Schema.Struct({
   time: Schema.optionalKey(Schema.String),
   now: Schema.optionalKey(Schema.String),
   done: Schema.Array(Schema.String).check(Schema.isMaxLength(3)),
+  note: Schema.optionalKey(Schema.String),
   button: Schema.optionalKey(Schema.String),
+  close: Schema.optionalKey(Schema.String),
 })
 export type WindowPanel = typeof WindowPanel.Type
 

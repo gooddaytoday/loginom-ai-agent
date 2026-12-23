@@ -502,7 +502,12 @@ describe("loginom.product Host lease (G3, spike S2)", () => {
           time: "идёт меньше минуты",
           button: "Остановить",
         })
-        expect(panels(sent, id).at(-1)).toEqual({ state: "done", title: "Готово. Ответ в чате", done: [], button: "Открыть чат" })
+        expect(panels(sent, id).at(-1)).toMatchObject({
+          state: "done",
+          title: expect.stringMatching(/^Готово в \d{1,2}:\d{2}$/),
+          time: "работал меньше минуты",
+          button: "Открыть чат",
+        })
       }).pipe(Effect.provideService(Flag.Overrides, undefined)),
     timeout,
   )

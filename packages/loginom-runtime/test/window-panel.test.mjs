@@ -15,7 +15,7 @@ const skip = !browserPath && "LOGINOM_DOCK_TEST_BROWSER is not set"
 const origin = "http://loginom-panel.invalid"
 const work = { state: "work", title: "Агент работает", time: "идёт 3 мин", now: "Соединяю таблицы…", done: ["Загрузил данные из «Продажи»"], button: "Остановить" }
 const ask = { state: "ask", title: "Агент спрашивает вас в чате", done: [], button: "Открыть чат" }
-const done = { state: "done", title: "Готово. Ответ в чате", done: [], button: "Открыть чат" }
+const done = { state: "done", title: "Готово в 14:05", time: "работал 6 мин", done: ["Посчитал итоги по группам", "Сохранил «Продажи.lgp»"], button: "Открыть чат", close: "Закрыть" }
 const corner = `position:fixed;right:0;bottom:0;width:400px;height:300px`
 const html = `<!doctype html><body style="margin:0"><button id="under" style="${corner}">Under</button><iframe src="/frame"></iframe>
   <script>clicks=0;under.onclick=()=>clicks++</script>`
@@ -110,16 +110,44 @@ test("the agent clicks through the panel while it works; a person clicks the but
 test("another frame cannot report a click", { skip }, async () => {
   const frame = shared.page.frames().find(item => item.url().endsWith("/frame"))
   await frame.evaluate(() => globalThis.__loginomAgentPanelAction("chat"))
-  await shared.page.evaluate(() => globalThis.__loginomAgentPanelAction("close"))
+  await shared.page.evaluate(() => globalThis.__loginomAgentPanelAction("other"))
   assert.deepEqual(shared.actions, [])
 })
 
-test("a finished turn leaves with the next click, a question does not", { skip }, async () => {
-  await shows(ask)
-  await shared.page.mouse.click(600, 300)
-  assert.equal((await card()).visible, true)
+const press = async selector => {
+  const { x, y } = await shared.page.evaluate(selector => {
+    const box = panelRoot.querySelector(selector).getBoundingClientRect()
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+  }, selector)
+  await shared.page.mouse.click(x, y)
+}
+
+test("what has ended stays for a person who was away, whatever they click in the window", { skip }, async () => {
+  for (const state of [done, { ...done, state: "stopped", title: "Остановлено в 14:05", note: "Сделанные шаги на месте" }, { ...done, state: "fail", title: "Агент остановился в 14:05", note: "Подробности в чате" }]) {
+    await shows(state)
+    await shared.page.mouse.click(600, 300)
+    await shared.page.keyboard.press("Escape")
+    const { visible, text } = await card()
+    assert.equal(visible, true, state.state)
+    assert.deepEqual(text, [state.title, "работал 6 мин", ...state.done, ...(state.note ? [state.note] : []), "Открыть чат", "×"])
+    await press(".close")
+    assert.equal((await card()).visible, false, state.state)
+  }
+  await shared.page.waitForTimeout(50)
+  assert.deepEqual(shared.actions, [], "closing the panel tells the application nothing")
+})
+
+test("a closed account does not come back with the page, an open one does", { skip }, async () => {
+  const { page } = shared
   await shows(done)
-  await shared.page.mouse.click(600, 300)
+  await page.reload()
+  await page.waitForFunction(() => globalThis.panelRoot?.querySelector(".title")?.textContent === "Готово в 14:05")
+  await press(".chat")
+  for (let index = 0; index < 50 && !shared.actions.length; index++) await page.waitForTimeout(10)
+  assert.deepEqual(shared.actions, ["chat"])
+  assert.equal((await card()).visible, false)
+  await page.reload()
+  await page.waitForTimeout(200)
   assert.equal((await card()).visible, false)
 })
 
@@ -130,21 +158,25 @@ test("the panel survives a reload of the page", { skip }, async () => {
   assert.equal((await card()).visible, true)
 })
 
-test("a finished turn leaves by itself, and a silent agent does not stay on the screen", { skip }, async () => {
+test("a finished turn waits for hours, and a silent agent does not stay on the screen", { skip }, async () => {
   const page = await shared.context.newPage()
   await page.clock.install()
   await page.goto(origin)
   await page.evaluate(() => { const attach = Element.prototype.attachShadow; Element.prototype.attachShadow = function (options) { return globalThis.panelRoot = attach.call(this, options) } })
   const panel = await createWindowPanel(page, { origin, onAction() {} })
   const visible = () => page.evaluate(() => !panelRoot.querySelector(".card").hidden)
-  for (const [state, stays, leaves] of [[done, 6_000, 4_000], [work, 18_000, 4_000]]) {
+  const show = async state => {
     panel.update(state)
     await page.waitForFunction(title => panelRoot.querySelector(".title").textContent === title, state.title)
-    await page.clock.runFor(stays)
-    assert.equal(await visible(), true, state.state)
-    await page.clock.runFor(leaves)
-    assert.equal(await visible(), false, state.state)
   }
+  await show(done)
+  await page.clock.fastForward("03:00:00")
+  assert.equal(await visible(), true)
+  await show(work)
+  await page.clock.runFor(18_000)
+  assert.equal(await visible(), true)
+  await page.clock.runFor(4_000)
+  assert.equal(await visible(), false)
   await page.close()
 })
 

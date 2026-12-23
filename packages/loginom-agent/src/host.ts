@@ -54,7 +54,8 @@ type Started = {
 
 const state: { current?: Started } = {}
 const windowsChanged = new Set<() => void>()
-const panelActions = new Set<(sessionID: string, action: WindowPanelAction) => void>()
+type PanelListener = (sessionID: string, action: WindowPanelAction, adopted: boolean) => Promise<boolean>
+const panelActions = new Set<PanelListener>()
 const decodePanelAction = Schema.decodeUnknownOption(
   Schema.Struct({ sessionID: Schema.NonEmptyString, action: WindowPanelAction }),
 )
@@ -134,7 +135,7 @@ export async function start(input: {
           if (data.event === "windows.changed") for (const listener of windowsChanged) listener()
           if (data.event !== "window.panel" || !("data" in data)) return
           const clicked = Option.getOrUndefined(decodePanelAction(data.data))
-          if (clicked) for (const listener of panelActions) listener(clicked.sessionID, clicked.action)
+          if (clicked) void panelClicked(clicked.sessionID, clicked.action)
         })
         connection.port.onClose?.(() => {
           if (state.current !== current) return
@@ -396,6 +397,14 @@ export async function windowRequest(method: "window.place" | "window.show", inpu
   return request(method, input).catch(() => undefined)
 }
 
+// The panel of a finished turn waits for the person for as long as it takes, while the conversation's folder may be
+// unloaded after an hour of rest. Any other loaded folder can then still show the conversation.
+async function panelClicked(sessionID: string, action: WindowPanelAction) {
+  const listeners = [...panelActions]
+  const own = await Promise.all(listeners.map((listener) => listener(sessionID, action, false).catch(() => false)))
+  if (action === "chat" && !own.includes(true)) await listeners[0]?.(sessionID, action, true).catch(() => false)
+}
+
 /** Shows the panel in the conversation's window and tells whether the window still carries out something. */
 export async function windowPanel(sessionID: string, panel: WindowPanel) {
   if (!connected()) return false
@@ -499,8 +508,11 @@ export const windows = {
       windowsChanged.delete(listener)
     }
   },
-  /** A person's click in the panel of a conversation's window. */
-  onPanelAction(listener: (sessionID: string, action: WindowPanelAction) => void) {
+  /**
+   * A person's click in the panel of a conversation's window. The listener answers whether the conversation is its own;
+   * `adopted` asks it to act for one that nobody owns.
+   */
+  onPanelAction(listener: PanelListener) {
     panelActions.add(listener)
     return () => {
       panelActions.delete(listener)

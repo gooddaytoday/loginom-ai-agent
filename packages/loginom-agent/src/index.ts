@@ -1521,12 +1521,11 @@ export default (
       panels.refresh()
       void windows.events.emit("changed", {}).catch(() => undefined)
     })
-    const unsubscribePanel = ServiceHost.windows.onPanelAction((sessionID, action) => {
-      void (async () => {
-        if (!(await ownsSession(sessionID))) return
-        if (action === "stop") return panels.stop(sessionID)
-        await windows.events.emit("openChat", { sessionID: await conversation(sessionID) })
-      })().catch(() => undefined)
+    const unsubscribePanel = ServiceHost.windows.onPanelAction(async (sessionID, action, adopted) => {
+      if (!adopted && !(await ownsSession(sessionID))) return false
+      if (action === "stop") await panels.stop(sessionID)
+      else await windows.events.emit("openChat", { sessionID: await conversation(sessionID) })
+      return true
     })
     const unsubscribeApplication = ServiceHost.connectionSettings.onApplication((outcome, event) => {
       void settingsRpc.events.emit(outcome, event).catch(() => undefined)

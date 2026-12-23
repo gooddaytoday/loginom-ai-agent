@@ -17,6 +17,7 @@ type Said = { text: string; minor?: true }
 type Turn = {
   /** When the person sent the message, as the chat counts. */
   startedAt: number
+  endedAt?: number
   /** The agent has used the Loginom window in this turn. */
   shown: boolean
   phase: Exclude<WindowPanel["state"], "none" | "ask">
@@ -37,7 +38,7 @@ export type TurnEvent =
   | { type: "thinking" | "writing" }
   | { type: "asked" | "answered"; id: string }
   | { type: "stop" }
-  | { type: "ended"; phase: "stopped" | "done" | "fail" }
+  | { type: "ended"; phase: "stopped" | "done" | "fail"; at: number }
 
 const running = (turn: Turn) => turn.phase === "work" || turn.phase === "stopping"
 
@@ -93,15 +94,16 @@ export function turnPanel(turn: Turn | undefined, event: TurnEvent): Turn | unde
     case "stop":
       return { ...turn, phase: "stopping" }
     case "ended":
-      return { ...turn, phase: event.phase, questions: new Set() }
+      return { ...turn, phase: event.phase, endedAt: event.at, questions: new Set() }
   }
 }
 
+const fill = (message: string, params?: Record<string, string | number>) =>
+  message.replace(/{{\s*(\w+)\s*}}/g, (_, name: string) => String(params?.[name] ?? ""))
+
 export function panelCopy(locale: PanelLocale): ActivityCopy {
   const words = texts[locale].activity
-  return {
-    t: (key, params) => words[key].replace(/{{\s*(\w+)\s*}}/g, (_, name: string) => String(params?.[name] ?? "")),
-  }
+  return { t: (key, params) => fill(words[key], params) }
 }
 
 /** The message for the window. `undefined` while the turn has not touched the window. */
@@ -109,8 +111,21 @@ export function windowPanel(turn: Turn | undefined, locale: PanelLocale, now: nu
   if (!turn?.shown) return
   const words = texts[locale].windowPanel
   const copy = panelCopy(locale)
-  if (turn.phase === "stopped" || turn.phase === "done" || turn.phase === "fail")
-    return { state: turn.phase, title: words[turn.phase], done: [], button: words.chat }
+  // The person may come back hours later: the window says when the work ended, how long it took and what was done.
+  if (turn.phase === "stopped" || turn.phase === "done" || turn.phase === "fail") {
+    const ended = turn.endedAt ?? now
+    const minutes = Math.floor((ended - turn.startedAt) / 60_000)
+    const note = turn.phase === "stopped" ? words.stoppedNote : turn.phase === "fail" ? words.failNote : undefined
+    return {
+      state: turn.phase,
+      title: fill(words[turn.phase], { time: new Intl.DateTimeFormat(locale, { timeStyle: "short" }).format(ended) }),
+      time: minutes > 0 ? fill(words.minutes, { minutes }) : words.underMinute,
+      done: [...turn.done],
+      ...(note && { note }),
+      button: words.chat,
+      close: words.close,
+    }
+  }
   if (turn.questions.size && turn.phase === "work")
     return { state: "ask", title: words.ask, done: [], button: words.chat }
 
@@ -317,7 +332,8 @@ export function windowPanels(options: {
       }
       const hidden = outcome === "succeeded" && entry.turn.shown && (await options.subagent(sessionID).catch(() => false))
       if (!alone()) return
-      apply(sessionID, { type: "ended", phase: outcome === "succeeded" ? "done" : outcome === "failed" ? "fail" : "stopped" })
+      const phase = outcome === "succeeded" ? "done" : outcome === "failed" ? "fail" : "stopped"
+      apply(sessionID, { type: "ended", phase, at: Date.now() })
       quiet(entry)
       if (hidden) void options.send(sessionID, none)
     },

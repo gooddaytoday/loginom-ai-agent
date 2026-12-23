@@ -4,7 +4,8 @@ import type { Tool } from "@opencode/schema/tool"
 import { setPanelLocale, usesWindow, windowPanels } from "../src/window-panel"
 
 const session = "ses_1"
-const start = Date.UTC(2026, 11, 23, 12)
+// Local time, as the person's clock shows it.
+const start = new Date(2026, 11, 23, 12).getTime()
 
 beforeEach(() => {
   jest.useFakeTimers({ now: start })
@@ -114,10 +115,30 @@ test("the panel is repeated while the turn runs and falls silent after it", asyn
   jest.advanceTimersByTime(15_000)
   expect(sent.length).toBe(before + 3)
   await panels.ended(session, "succeeded")
-  expect(last()).toEqual({ state: "done", title: "Готово. Ответ в чате", done: [], button: "Открыть чат" })
+  expect(last()?.state).toBe("done")
   const after = sent.length
   jest.advanceTimersByTime(60_000)
   expect(sent.length).toBe(after)
+})
+
+test("a finished turn tells a person who comes back when it ended, how long it took and what was done", async () => {
+  const { panels, call, done, last } = open({ sentAt: start })
+  panels.started(session)
+  await settle()
+  call("a", "dock_node_apply", node("transform.group_data"))
+  done("a")
+  call("b", "dock_action_run", { action_key: "package.save_checkpoint" })
+  done("b")
+  jest.advanceTimersByTime(6 * 60_000 + 20_000)
+  await panels.ended(session, "succeeded")
+  expect(last()).toEqual({
+    state: "done",
+    title: "Готово в 12:06",
+    time: "работал 6 мин",
+    done: ["Посчитал итоги по группам", "Сохранил пакет"],
+    button: "Открыть чат",
+    close: "Закрыть",
+  })
 })
 
 test("a question opens the window until the answer, and one that closes at once never shows", async () => {
@@ -161,7 +182,7 @@ test("«Остановить» stops once, and the window stays closed until the
   busy = false
   jest.advanceTimersByTime(500)
   await ended
-  expect(last()).toMatchObject({ state: "stopped", title: "Остановлено. Сделанные шаги на месте" })
+  expect(last()).toMatchObject({ state: "stopped", title: "Остановлено в 12:00", note: "Сделанные шаги на месте", close: "Закрыть" })
 })
 
 test("a stop whose action never completes still opens the window after a minute", async () => {
@@ -183,7 +204,7 @@ test("a model failure says that the agent stopped", async () => {
   panels.started(session)
   call("a", "dock_prepare")
   await panels.ended(session, "failed")
-  expect(last()).toMatchObject({ state: "fail", title: "Агент остановился. Подробности в чате", button: "Открыть чат" })
+  expect(last()).toMatchObject({ state: "fail", title: "Агент остановился в 12:00", note: "Подробности в чате", button: "Открыть чат" })
 })
 
 test("a new turn removes the old panel, and a turn without Loginom never shows one", async () => {
