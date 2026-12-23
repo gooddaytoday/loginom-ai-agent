@@ -1,7 +1,7 @@
-import { Panel, useDrawer, type MountedSession, type Plugin } from "@opencode/plugin/gui"
+import { createKeyed, Panel, useDrawer, type MountedSession, type Plugin } from "@opencode/plugin/gui"
 import { BuiltinSlot } from "@opencode/plugin/gui/builtin"
 import { Option } from "effect"
-import { createEffect, createMemo, createResource, createSignal, For, onCleanup, Show } from "solid-js"
+import { createMemo, createResource, createSignal, For, onCleanup, Show } from "solid-js"
 import en from "./i18n/en"
 import type definition from "./index"
 import { decodeOutputSample, type OutputRows } from "./node-output"
@@ -81,20 +81,26 @@ export function registerNumberTable(ctx: Context, schema: PackageSchemaNavigatio
 
       // The number lives in memory, and a new turn can change its node. A tab without one (also a stored one after a
       // restart) is closed, so the side panel shows another tab or closes.
-      createEffect(() => {
-        const session = input.session
-        const held = selections().has(session.key)
+      createKeyed(
+        () => {
+          const session = input.session
+          const held = selections().has(session.key)
 
-        if (held && !input.busy) return
+          if (held && !input.busy) return
+          const stored = ctx.layout.stored(session).includes(panelID)
 
-        if (held) {
-          const next = new Map(selections())
-          next.delete(session.key)
-          setSelections(next)
-        }
+          if (held || stored) return { session, held, stored }
+        },
+        ({ session, held, stored }) => {
+          if (held) {
+            const next = new Map(selections())
+            next.delete(session.key)
+            setSelections(next)
+          }
 
-        if (ctx.layout.stored(session).includes(panelID)) ctx.layout.close(panelKey, session)
-      })
+          if (stored) ctx.layout.close(panelKey, session)
+        },
+      )
 
       return (
         <Show when={input.active && input.session.visit} keyed>
