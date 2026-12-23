@@ -39,6 +39,17 @@ const MoveFilesResult = Schema.Union([
 ])
 export type MoveFilesResult = typeof MoveFilesResult.Type
 
+const ProjectDocumentRef = Schema.Struct({ directory: Schema.String, name: Schema.String })
+
+export const ProjectDocumentChange = Schema.Union([
+  Schema.Struct({ name: Schema.String, status: Schema.Literals(["added", "replaced"]) }),
+  Schema.Struct({
+    name: Schema.String,
+    status: Schema.Literal("failed"),
+    reason: Schema.Literals(["name", "notFile", "unavailable"]),
+  }),
+])
+
 export const PendingProjectMove = Schema.Struct({ sessionID: Schema.String, destination: Schema.String })
 export type PendingProjectMove = typeof PendingProjectMove.Type
 
@@ -51,6 +62,15 @@ export const ManagedFolders = Ipc.define({
     conversation: { input: Schema.String, output: Schema.String },
     projectSources: { input: Schema.String, output: Schema.Array(Schema.String) },
     addProjectSource: { input: Schema.String, output: Schema.Void },
+    // `files` are paths of dropped files; without them the system picker opens. A cancelled picker adds nothing.
+    addProjectDocuments: {
+      input: Schema.Struct({ directory: Schema.String, files: Schema.optional(Schema.Array(Schema.String)) }),
+      output: Schema.Array(ProjectDocumentChange),
+    },
+    // Picks one file to take the document's place. The new file keeps its own name. Null: nothing changed.
+    replaceProjectDocument: { input: ProjectDocumentRef, output: Schema.NullOr(ProjectDocumentChange) },
+    openProjectDocument: { input: ProjectDocumentRef, output: Schema.Void },
+    removeProjectDocument: { input: ProjectDocumentRef, output: Schema.Void },
     readProjectInstructions: { input: Schema.String, output: Schema.String },
     saveProjectInstructions: {
       input: Schema.Struct({ directory: Schema.String, text: Schema.String }),

@@ -3,6 +3,7 @@ import { lstat, mkdir, readdir, readFile, realpath, rename, rm, rmdir, unlink, w
 import path from "node:path"
 import { Schema } from "effect"
 import { sameDirectory } from "@opencode/util/path"
+import { documentsFolder } from "@loginom-ai-agent/loginom-agent/project-documents"
 import {
   conversationsFolder,
   isManagedConversation,
@@ -243,7 +244,10 @@ export function managedFolders(documents: string, profile: string, today = () =>
       const original = await conversationChild(source)
       const destination = await managedChild(project, projectsFolder)
       const count = await countFiles(original)
-      const directory = await createFolder(destination, folderName(title))
+      const name = folderName(title)
+      // A conversation's folder must not become the project's documents, whatever the case of its title.
+      const reserved = name.normalize().toLowerCase() === documentsFolder.toLowerCase()
+      const directory = await createFolder(destination, reserved ? `_${name}` : name)
 
       try {
         const type = await transfer(original, directory)

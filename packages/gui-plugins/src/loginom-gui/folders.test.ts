@@ -170,3 +170,25 @@ test("a second window can claim a sidebar change after the owner goes away", asy
   await folders.releaseSidebarChange(second)
   expect(await folders.claimSidebarChange()).toEqual(expect.any(String))
 })
+
+test("a moved conversation never lands among the project's documents", async () => {
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), "loginom-folders-")))
+  roots.push(root)
+  const api = managedFolders(root, path.join(root, "profile"))
+  const project = await api.project("Документы")
+  expect(path.basename(project)).toBe("Документы")
+
+  for (const [title, name] of [
+    ["Документы", "_Документы"],
+    ["  ДОКУМЕНТЫ. ", "_ДОКУМЕНТЫ"],
+    ["Документы за май", "Документы за май"],
+  ] as const) {
+    const source = await api.conversation(title)
+    await writeFile(path.join(source, "report.txt"), "report")
+    expect(await api.moveFiles({ source, project, title })).toEqual({
+      type: "moved",
+      directory: path.join(project, name),
+      count: 1,
+    })
+  }
+})
