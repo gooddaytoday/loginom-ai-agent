@@ -542,8 +542,8 @@ export type NavigationProject = {
   directory: string
   /** The project's display name. */
   title: string
-  /** Active unsent draft in this project, if any. */
-  activeDraftID?: string
+  /** The project's own page is what the window shows. */
+  pageOpen?: boolean
 }
 
 /** A conversation in the navigation, including those whose projects are hidden. */

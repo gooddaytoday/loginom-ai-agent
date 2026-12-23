@@ -563,7 +563,7 @@ export default {
   projectCreateFailed: "Couldn't create the project. Try again.",
   projectCreateTimedOut: "Creating the project took too long. Try again.",
   cancelProject: "Cancel",
-  openProject: "Open project page",
+  projectConversations: "Conversations of “{{name}}”",
   conversations: "Conversations",
   showMoreConversations: "Show more",
   projectPrompt: "New conversation in “{{name}}”",

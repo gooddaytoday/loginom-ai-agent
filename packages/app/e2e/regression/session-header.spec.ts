@@ -1637,7 +1637,7 @@ test("the saved project conversation survives five reloads at 390px", async ({ p
 })
 
 // Every way into a project opens the built-in navigation's project page, not Home filtered by the project.
-for (const entry of ["header", "sidebar pencil"] as const) {
+for (const entry of ["header", "sidebar name"] as const) {
   test(`the Loginom ${entry} opens the project page`, async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 })
     // The sidebar lists the projects this client has used; these scenarios opt into Loginom's navigation.
@@ -1655,8 +1655,7 @@ for (const entry of ["header", "sidebar pencil"] as const) {
       await page.getByRole("menu", { name, exact: true }).getByRole("menuitem", { name, exact: true }).click()
     } else {
       const projects = page.getByRole("region", { name: "Проекты", exact: true })
-      await projects.getByRole("button", { name, exact: true }).hover()
-      await projects.getByRole("button", { name: "Открыть страницу проекта", exact: true }).click()
+      await projects.getByRole("button", { name, exact: true }).click()
     }
 
     await expect(page.getByRole("heading", { level: 1, name, exact: true })).toBeVisible()
@@ -1681,7 +1680,7 @@ async function openLoginomNavigation(page: Page, viewport: { width: number; heig
   if (viewport.width === 390) await tabsButton.click()
 
   const sidebar = page.getByRole("navigation", { name: "Навигация по разговорам" })
-  const reports = sidebar.getByRole("button", { name: fixture.project.name, exact: true })
+  const reports = sidebar.getByRole("button", { name: `Разговоры проекта «${fixture.project.name}»`, exact: true })
   await expect(reports).toBeVisible()
 
   if ((await reports.getAttribute("aria-expanded")) !== "true") await reports.click()

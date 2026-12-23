@@ -124,6 +124,7 @@ function Navigation(props: {
       onCreate={props.create}
       onLoadProjectSessions={props.input.loadProjectSessions}
       onOpenProject={props.input.openProject}
+      onNewConversation={props.input.openDraft}
       onOpenConversation={props.input.openSession}
       renderAttention={props.renderAttention}
     />
@@ -676,7 +677,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
         return (
           <Navigation
             input={input}
-            text={(key) => ctx.t(key)}
+            text={(key, params) => ctx.t(key, params)}
             actions={actions}
             renderAttention={(session) => (
               <failure.Attention server={server()?.id} sessionID={session().id} busy={session().activity !== "idle"} />

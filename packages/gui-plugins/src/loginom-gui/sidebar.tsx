@@ -34,19 +34,19 @@ export type SidebarProject = {
   id: string
   directory: string
   title: string
-  activeDraftID?: string
+  pageOpen?: boolean
   conversations: readonly SidebarConversation[]
 }
 
-export type SidebarText = (key: keyof typeof en) => string
+export type SidebarText = (key: keyof typeof en, params?: Record<string, string>) => string
 
 const row =
   "flex min-w-0 min-h-8 w-full items-center gap-2.5 rounded-lg px-2.5 py-1 text-start text-[14px] leading-5 hover:bg-v2-overlay-simple-overlay-hover focus-visible:bg-v2-overlay-simple-overlay-hover"
 
 const heading = "px-2.5 pb-1 text-[13px] leading-5 font-normal text-v2-text-text-muted"
 
-const projectActions =
-  "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100 max-sm:size-6 max-sm:shrink-0"
+const newInProject =
+  "size-7 shrink-0 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100"
 
 function newest(items: readonly SidebarConversation[]) {
   return items.toSorted((left, right) => right.created - left.created || right.id.localeCompare(left.id))
@@ -180,6 +180,7 @@ export function ConversationSidebar(props: {
   onCreate(name: string, signal: AbortSignal): Promise<void>
   onLoadProjectSessions(id: string, limit: number, signal: AbortSignal): Promise<boolean>
   onOpenProject(directory: string): void
+  onNewConversation(directory: string): void
   onOpenConversation(id: string): void
   renderAttention?(item: Accessor<SidebarConversation>): JSX.Element
 }) {
@@ -298,10 +299,6 @@ export function ConversationSidebar(props: {
               () => project().conversations.find((item) => item.active)?.id,
               () => open(id),
             )
-            createKeyed(
-              () => project().activeDraftID,
-              () => open(id),
-            )
             const unpinned = createMemo(() => project().conversations.filter((item) => !pinned(sessionPin(item.id))))
             const page = createMemo(() => projectHistoryView(expanded().get(id), unpinned().length))
             const limit = () => page().limit
@@ -330,12 +327,25 @@ export function ConversationSidebar(props: {
                 <div class="group flex items-center">
                   <button
                     type="button"
-                    class={row}
+                    class="grid size-8 shrink-0 place-items-center rounded-lg hover:bg-v2-overlay-simple-overlay-hover focus-visible:bg-v2-overlay-simple-overlay-hover"
                     aria-expanded={limit() > 0}
+                    aria-label={props.text("projectConversations", { name: project().title })}
                     onClick={() => expand({ type: "toggle", id })}
                   >
-                    <Icon name="folder" class="shrink-0" />
-                    <span class="min-w-0 flex-1 truncate" dir="auto">
+                    <Icon
+                      name="chevron-down"
+                      size="small"
+                      classList={{ "-rotate-90 rtl:rotate-90": !limit() }}
+                    />
+                  </button>
+                  <button
+                    type="button"
+                    class={`${row} !ps-1`}
+                    classList={{ "bg-v2-background-bg-layer-02": project().pageOpen }}
+                    aria-current={project().pageOpen ? "page" : undefined}
+                    onClick={() => props.onOpenProject(project().directory)}
+                  >
+                    <span class="min-w-0 flex-1 truncate" dir="auto" title={project().title}>
                       {project().title}
                     </span>
                     <Show when={!limit()}>
@@ -343,16 +353,13 @@ export function ConversationSidebar(props: {
                     </Show>
                   </button>
                   <IconButton
-                    icon={<Icon name="edit" size="small" />}
+                    icon={<Icon name="plus" size="small" />}
                     size="small"
                     variant="ghost"
-                    class={projectActions}
-                    aria-label={props.text("openProject")}
-                    title={props.text("openProject")}
-                    onClick={() => {
-                      open(id)
-                      props.onOpenProject(project().directory)
-                    }}
+                    class={newInProject}
+                    aria-label={props.text("projectPrompt", { name: project().title })}
+                    title={props.text("projectPrompt", { name: project().title })}
+                    onClick={() => props.onNewConversation(project().directory)}
                   />
                   <Show when={props.actions}>
                     {(actions) => <ProjectMenu project={project()} actions={actions()} text={props.text} />}

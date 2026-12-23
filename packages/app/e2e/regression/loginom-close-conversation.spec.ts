@@ -348,6 +348,7 @@ async function reopenConversation(page: Page) {
 function projectSidebar(page: Page, narrow: boolean) {
   const sidebar = page.getByRole("navigation", { name: "Навигация по разговорам" })
   const project = sidebar.getByRole("button", { name: "Loginom", exact: true })
+  const arrow = sidebar.getByRole("button", { name: "Разговоры проекта «Loginom»", exact: true })
   const confirmation = page.getByRole("dialog", { name: "Удалить проект", exact: true })
   const cancel = confirmation.getByRole("button", { name: "Отмена", exact: true })
   const row = (title: string) => sidebar.getByTitle(title, { exact: true })
@@ -359,9 +360,9 @@ function projectSidebar(page: Page, narrow: boolean) {
   const expand = async () => {
     if (!(await sidebar.isVisible())) await open()
 
-    await expect(project).toBeVisible()
+    await expect(arrow).toBeVisible()
 
-    if ((await project.getAttribute("aria-expanded")) !== "true") await project.click()
+    if ((await arrow.getAttribute("aria-expanded")) !== "true") await arrow.click()
   }
 
   const remove = async () => {

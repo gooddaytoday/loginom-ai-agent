@@ -573,7 +573,7 @@ export default {
   projectCreateFailed: "Не удалось создать проект. Попробуйте ещё раз.",
   projectCreateTimedOut: "Сервер слишком долго создаёт проект. Попробуйте ещё раз.",
   cancelProject: "Отмена",
-  openProject: "Открыть страницу проекта",
+  projectConversations: "Разговоры проекта «{{name}}»",
   conversations: "Разговоры",
   showMoreConversations: "Показать ещё",
   projectPrompt: "Новый разговор в проекте «{{name}}»",

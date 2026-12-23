@@ -4059,14 +4059,16 @@ async function mockGaveUpPermission(page: Page, tabLayout: "horizontal" | "inbox
 }
 
 for (const viewport of narrowViewports) {
-  test(`narrow layout: the sidebar project link has a full-size target at ${viewport.width}px`, async ({ page }) => {
+  test(`narrow layout: the sidebar project row has full-size targets at ${viewport.width}px`, async ({ page }) => {
     await page.setViewportSize(viewport)
     await seed(page, { usedProjects: { local: [fixture.project.id] }, storage: { "opencode.e2e.loginom-navigation": "1" } })
     await openLoginomWindowFixture(page)
     await page.getByRole("button", { name: "Вкладки", exact: true }).click()
     const sidebar = page.getByRole("navigation", { name: "Навигация по разговорам" })
-    const project = sidebar.getByRole("button", { name: fixture.project.name, exact: true })
-    await project.hover()
-    await expectTargetSize(sidebar.getByRole("button", { name: "Открыть страницу проекта", exact: true }))
+    const name = fixture.project.name
+    await sidebar.getByRole("button", { name, exact: true }).hover()
+
+    for (const label of [name, `Разговоры проекта «${name}»`, `Новый разговор в проекте «${name}»`])
+      await expectTargetSize(sidebar.getByRole("button", { name: label, exact: true }))
   })
 }

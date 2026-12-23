@@ -9,9 +9,9 @@ story(
     await page.evaluate(async (url) => (await import(url)).mountSidebar(), fixture)
     const projects = page.getByRole("region", { name: "projects" })
     const conversations = page.getByRole("region", { name: "conversations" })
-    const reports = projects.getByRole("button", { name: /^Отчёты/ })
-    const other = projects.getByRole("button", { name: "Другой проект" })
-    const waiting = reports.getByRole("img", { name: "conversationWaiting" })
+    const reports = projects.getByRole("button", { name: "projectConversations Отчёты", exact: true })
+    const other = projects.getByRole("button", { name: "projectConversations Другой проект", exact: true })
+    const waiting = projects.getByRole("button", { name: /^Отчёты/ }).getByRole("img", { name: "conversationWaiting" })
     const running = conversations.getByRole("img", { name: "conversationRunning" })
     await expect(waiting).toBeVisible()
     await expect(running).toBeVisible()
@@ -48,7 +48,7 @@ story(
 story("an external selection reveals its closed project without overriding a manual collapse", async ({ mount, page }) => {
   await mount("ui-line-comment--editor")
   await page.evaluate(async (url) => (await import(url)).mountSidebar(), fixture)
-  const reports = page.getByRole("button", { name: /^Отчёты/ })
+  const reports = page.getByRole("button", { name: "projectConversations Отчёты", exact: true })
 
   const select = (id: string) =>
     page.evaluate((detail) => document.dispatchEvent(new CustomEvent("sidebar-select", { detail })), id)
@@ -71,7 +71,7 @@ story("a failed history request retries the same page", async ({ mount, page }) 
   const projects = page.getByRole("region", { name: "projects" })
   const rows = projects.getByRole("button", { name: /^Отчёт \d+$/ })
   const more = projects.getByRole("button", { name: "showMoreConversations" })
-  await projects.getByRole("button", { name: /^Отчёты/ }).click()
+  await projects.getByRole("button", { name: "projectConversations Отчёты", exact: true }).click()
   await expect(rows).toHaveCount(6)
   await more.click()
   await expect(page.locator("[data-history-failed]")).toHaveCount(1)
@@ -103,32 +103,20 @@ story("project creation preserves the entered name when retrying an error", asyn
   await expect(page.locator("[data-created]")).toHaveAttribute("data-created", "Отчёт: Q1/Q2")
 })
 
-story("the project pencil selects its folder without a separate draft action", async ({ mount, page }) => {
+story("the name and «+» of a project act on its folder without unfolding it", async ({ mount, page }) => {
   await mount("ui-line-comment--editor")
   await page.evaluate(async (url) => (await import(url)).mountSidebar(), fixture)
   const projects = page.getByRole("region", { name: "projects" })
-  const reports = projects.getByRole("button", { name: /^Отчёты/ })
-  await reports.hover()
-  await expect(projects.getByRole("button", { name: "newInProject" })).toHaveCount(0)
-  await projects.getByRole("button", { name: "openProject" }).first().click()
+  const arrow = projects.getByRole("button", { name: "projectConversations Отчёты", exact: true })
+  const name = projects.getByRole("button", { name: /^Отчёты/ })
+  await name.click()
   await expect(page.locator("[data-opened-project]")).toHaveAttribute("data-opened-project", "/reports")
-})
-
-story("opening an unsent draft reveals its project without overriding manual collapse", async ({ mount, page }) => {
-  await mount("ui-line-comment--editor")
-  await page.evaluate(async (url) => (await import(url)).mountSidebar(), fixture)
-  const project = page.getByRole("button", { name: /^Отчёты/ })
-
-  const openDraft = (id: string) =>
-    page.evaluate((detail) => document.dispatchEvent(new CustomEvent("sidebar-draft", { detail })), id)
-
-  await expect(project).toHaveAttribute("aria-expanded", "false")
-  await openDraft("first")
-  await expect(project).toHaveAttribute("aria-expanded", "true")
-  await project.click()
-  await expect(project).toHaveAttribute("aria-expanded", "false")
-  await openDraft("second")
-  await expect(project).toHaveAttribute("aria-expanded", "true")
+  await name.hover()
+  await projects.getByRole("button", { name: "projectPrompt Отчёты", exact: true }).click()
+  await expect(page.locator("[data-new-conversation]")).toHaveAttribute("data-new-conversation", "/reports")
+  await page.evaluate(() => document.dispatchEvent(new Event("sidebar-page")))
+  await expect(name).toHaveAttribute("aria-current", "page")
+  await expect(arrow).toHaveAttribute("aria-expanded", "false")
 })
 
 story("a hung project save times out and lets the user retry or cancel", async ({ mount, page }) => {
@@ -184,7 +172,7 @@ story("sidebar actions work with project pages, pins and confirmations", async (
   await item(project).click()
   await expect(page.locator("[data-moved]")).toHaveAttribute("data-moved", "project")
 
-  await page.getByRole("button", { name: new RegExp(`^${project}`) }).click()
+  await page.getByRole("button", { name: `projectConversations ${project}`, exact: true }).click()
   await menu("Отчёт 7").click()
   await item("detach").click()
   await expect(page.locator("[data-moved]")).toHaveAttribute("data-moved", "loose")
@@ -197,7 +185,7 @@ story("sidebar actions work with project pages, pins and confirmations", async (
 
   await menu(project).click()
   await item("pin").click()
-  await pinned.getByRole("button", { name: "openProject" }).click()
+  await pinned.getByRole("button", { name: /^Отчёты/ }).click()
   await expect(page.locator("[data-opened-project]")).toHaveAttribute("data-opened-project", "/reports")
   await menu(project).click()
   await item("projectSettings").click()

@@ -377,7 +377,7 @@ export function PluginNavigation(props: {
                   id: project.id,
                   directory: project.worktree,
                   title: displayName(project),
-                  activeDraftID: hasDraft(project) ? draft?.draftID : undefined,
+                  pageOpen: !!draft?.projectPage && hasDraft(project),
                 }))
               },
               get sessions(): NavigationSession[] {

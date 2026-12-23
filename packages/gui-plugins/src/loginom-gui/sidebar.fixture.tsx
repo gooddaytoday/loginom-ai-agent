@@ -73,7 +73,7 @@ export function mountSidebar(mode: "retry" | "timeout" | "history-error" | "acti
       filesLabel: (key, count) => `${key} ${count}`,
     }
     const [active, setActive] = createSignal<string>()
-    const [draftID, setDraftID] = createSignal<string>()
+    const [pageOpen, setPageOpen] = createSignal(false)
     const refreshRows = () => setRefresh(true)
     document.addEventListener("sidebar-refresh", refreshRows)
     onCleanup(() => document.removeEventListener("sidebar-refresh", refreshRows))
@@ -85,23 +85,20 @@ export function mountSidebar(mode: "retry" | "timeout" | "history-error" | "acti
     document.addEventListener("sidebar-select", select)
     onCleanup(() => document.removeEventListener("sidebar-select", select))
 
-    const draft = (event: Event) => {
-      if (event instanceof CustomEvent && Predicate.isString(event.detail)) setDraftID(event.detail)
-    }
-
-    document.addEventListener("sidebar-draft", draft)
-    onCleanup(() => document.removeEventListener("sidebar-draft", draft))
+    const openPage = () => setPageOpen(true)
+    document.addEventListener("sidebar-page", openPage)
+    onCleanup(() => document.removeEventListener("sidebar-page", openPage))
 
     return (
       <ConversationSidebar
-        text={(key) => key}
+        text={(key, params) => (params?.name ? `${key} ${params.name}` : key)}
         actions={mode === "actions" ? actions : undefined}
         projects={[
           {
             id: "reports",
             directory: "/reports",
             title: "Отчёты",
-            activeDraftID: draftID(),
+            pageOpen: pageOpen(),
             conversations:
               refresh() || active() ? loaded().map((item) => ({ ...item, active: active() === item.id })) : loaded(),
           },
@@ -151,6 +148,9 @@ export function mountSidebar(mode: "retry" | "timeout" | "history-error" | "acti
         }}
         onOpenProject={(directory) => {
           host.dataset.openedProject = directory
+        }}
+        onNewConversation={(directory) => {
+          host.dataset.newConversation = directory
         }}
         onOpenConversation={(id) => {
           host.dataset.opened = id
