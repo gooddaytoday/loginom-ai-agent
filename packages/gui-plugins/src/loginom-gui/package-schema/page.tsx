@@ -29,7 +29,7 @@ import {
   type Diagram,
   type LinkLabelAnchor,
 } from "./graph"
-import { markOf, nodeMarks, type NodeMarks } from "./marks"
+import { emptyDiagramText, markOf, nodeMarks, savedPackage, type NodeMarks } from "./marks"
 import { rowFlow, settings, storedNode } from "./settings"
 import type definition from "../index"
 import { locateSavedNode, type Event, type LoadResult, type SessionRequest, type SessionTarget, type State } from "./machine"
@@ -499,6 +499,9 @@ function WorkflowView(props: {
         </Show>
       </header>
       </Show>
+      <Show when={props.fit && snapshot().source === "saved"}>
+        <p class="loginom-schema-section loginom-schema-muted">{props.t("saved")}</p>
+      </Show>
       <Show when={comparison()}>
         {(change) => (
           <div class="loginom-schema-toggle" role="group" aria-label={props.t("schema.mode")}>
@@ -897,7 +900,9 @@ function SchemaDiagram(props: DiagramProps) {
           <Show when={props.state().status === "empty" || props.state().status === "closed"}>
             {props.emptyText ?? props.t(props.embedded ? "storedSchemaEmpty" : "empty")}
           </Show>
-          <Show when={missing()}>{(reason) => props.t(`target.${reason()}`)}</Show>
+          <Show when={missing()}>
+            {(reason) => (props.fit && reason() === "unavailable" ? props.emptyText : props.t(`target.${reason()}`))}
+          </Show>
           <Show when={props.state().status === "failed"}>
             <p>{props.t("failed")}</p>
             <Button type="button" variant="neutral" onClick={props.retry}>
@@ -1021,7 +1026,12 @@ export function BesideSchema(props: {
   target: Accessor<BesideTarget>
   read: (request: SessionRequest, signal: AbortSignal) => Promise<LoadResult>
   readStored: (request: SessionRequest, target: StoredTarget, steps: number) => Promise<StoredSettings>
+  readSavedPackage: (request: SessionRequest, path: string, steps: number) => Promise<LoadResult["snapshot"]>
+  generation: () => number | undefined
+  watchConnection: () => void
 }) {
+  // The saved package is read over the connection, which is watched while the panel shows.
+  props.watchConnection()
   const ctx = usePlugin<typeof definition>()
   const drawer = useDrawer()
   const idle = () => props.session.server.data.session.status(props.session.id) === "idle"
@@ -1032,8 +1042,28 @@ export function BesideSchema(props: {
 
     if (preview && preview.client === props.session.server.client) return { snapshot: preview.snapshot }
 
-    return props.read(request, signal)
+    const result = await props.read(request, signal).catch((): LoadResult => ({ snapshot: null }))
+
+    if (result.snapshot?.source === "window" || !idle()) return result
+    // Without a live window the package this conversation saved stands in, read only between turns.
+    const path = savedPackage(messages(), revert())
+
+    if (!path) return result
+    const snapshot = await props.readSavedPackage(request, path, finishedSteps())
+
+    if (snapshot?.source !== "saved") return result
+    const node = request.node
+
+    // A step's node is looked up by its GUID, so the stored file stands for the workflow the step named.
+    return {
+      snapshot: node
+        ? { ...snapshot, target: { document_id: node.document_id, workflow_id: node.workflow_id } }
+        : snapshot,
+    }
   })
+
+  const messages = () => props.session.server.data.session.message.list(props.session.id)
+  const revert = () => props.session.server.data.session.get(props.session.id)?.revert?.messageID
 
   const finishedSteps = createMemo(
     () =>
@@ -1085,7 +1115,13 @@ export function BesideSchema(props: {
   })
 
   createKeyed(
-    () => ({ id: props.session.id, client: props.session.server.client, target: props.target() }),
+    () => ({
+      id: props.session.id,
+      client: props.session.server.client,
+      target: props.target(),
+      // The connection can appear after the panel, as when the app has just started.
+      generation: props.generation(),
+    }),
     ({ target }) => {
       const { preview: _preview, ...focus } = target
 
@@ -1096,7 +1132,10 @@ export function BesideSchema(props: {
         ...focus,
       })
     },
-    { equals: (a, b) => a.id === b.id && a.client === b.client && a.target === b.target },
+    {
+      equals: (a, b) =>
+        a.id === b.id && a.client === b.client && a.target === b.target && a.generation === b.generation,
+    },
   )
 
   // Changes when a step finishes or a turn ends, which is when the package may have changed.
@@ -1123,7 +1162,7 @@ export function BesideSchema(props: {
         fit
         marks={marks()}
         stored={stored()}
-        emptyText={ctx.t("schema.afterFirstStep")}
+        emptyText={ctx.t(emptyDiagramText(messages(), !idle(), revert()))}
       />
     </div>
   )

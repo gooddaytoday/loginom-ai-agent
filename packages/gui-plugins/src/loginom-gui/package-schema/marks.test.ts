@@ -1,6 +1,6 @@
 import type { SessionMessageAssistantTool, SessionMessageInfo } from "@opencode/client/promise"
 import { expect, test } from "bun:test"
-import { nodeMarks, stepTargets } from "./marks"
+import { emptyDiagramText, nodeMarks, savedPackage, stepTargets } from "./marks"
 
 const first = "11111111-1111-4111-8111-111111111111"
 
@@ -73,4 +73,31 @@ test("a diagram is looked up for every workflow a step names, not only for faile
   const targets = stepTargets([step("msg_1", done("configure", first)), step("msg_2", done("read", second))])
 
   expect([...targets.values()]).toEqual([{ node: { ...owner, node_id: second }, failed: false }])
+})
+
+const saved = (path: string) => ({
+  v: 1,
+  operationId: "operation",
+  state: "settled",
+  status: "SUCCEEDED",
+  kind: "save",
+  evidence: [{ kind: "saved", path }],
+})
+
+test("a finished conversation names the package it saved last, and an undone save names none", () => {
+  const messages = [
+    step("msg_1", saved("/analyst/Sales.lgp")),
+    step("msg_2", { ...done("configure", first), agentCopy: { originalPath: "/analyst/Sales.lgp", path: "/analyst/Copy.lgp" } }),
+  ]
+
+  expect(savedPackage(messages)).toBe("/analyst/Copy.lgp")
+  expect(savedPackage(messages, "msg_2")).toBe("/analyst/Sales.lgp")
+  expect(savedPackage([step("msg_1", done("configure", first))])).toBeUndefined()
+})
+
+test("a diagram that cannot be shown never claims the first step is still ahead once steps are done", () => {
+  expect(emptyDiagramText([], false)).toBe("schema.afterFirstStep")
+  expect(emptyDiagramText([step("msg_1", done("configure", first))], false)).toBe("schema.whileOpen")
+  expect(emptyDiagramText([step("msg_1", saved("/analyst/Sales.lgp"))], false)).toBe("schema.whileOpen")
+  expect(emptyDiagramText([step("msg_1", done("configure", first))], true)).toBe("schemaLoading")
 })

@@ -398,6 +398,7 @@ export default {
   "does.filterdata": "Отбирает строки по условию.",
   "does.sorting": "Упорядочивает строки.",
   "does.reformcolumns": "Меняет названия, типы и набор столбцов.",
+  "schema.whileOpen": "Схема видна, пока открыт сценарий в Loginom.",
   "schema.toChat": "К чату",
   "schema.changesTitle": "Изменения в «{{name}}»",
   "schema.mode": "Что показать",

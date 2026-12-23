@@ -388,6 +388,7 @@ export default {
   "does.filterdata": "Keeps rows that match a condition.",
   "does.sorting": "Orders the rows.",
   "does.reformcolumns": "Changes column names, types and set.",
+  "schema.whileOpen": "The diagram shows while the scenario is open in Loginom.",
   "schema.toChat": "Back to chat",
   "schema.changesTitle": "Changes in “{{name}}”",
   "schema.mode": "Diagram view",

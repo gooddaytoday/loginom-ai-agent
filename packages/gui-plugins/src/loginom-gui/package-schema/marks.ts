@@ -1,6 +1,7 @@
 import type { SessionMessageInfo } from "@opencode/client/promise"
-import { Option } from "effect"
-import { decodeFacts, nativeFailure, verifiedFailureNode } from "../step-phrase"
+import { LoginomMetadata } from "@loginom-ai-agent/loginom-agent/loginom-metadata"
+import { Option, Schema } from "effect"
+import { decodeFacts, nativeFailure, savedPackagePath, verifiedFailureNode } from "../step-phrase"
 import { guid, readStepNode, type Node, type StepNode, type Workflow } from "./contract"
 
 export type NodeMarks = ReadonlyMap<string, "error" | "changed">
@@ -67,6 +68,36 @@ export function stepTargets(messages: readonly SessionMessageInfo[]) {
   }
 
   return targets
+}
+
+const readCopy = Schema.decodeUnknownOption(Schema.Struct({ agentCopy: LoginomMetadata.fields.agentCopy }))
+
+/** The package on the server that this conversation's receipts last saved, or made as the agent's copy. */
+export function savedPackage(messages: readonly SessionMessageInfo[], revert?: string) {
+  const boundary = revert ? messages.findIndex((message) => message.id === revert) : -1
+  let path: string | undefined
+
+  for (const message of boundary === -1 ? messages : messages.slice(0, boundary)) {
+    if (message.type !== "assistant") continue
+
+    for (const part of message.content) {
+      if (part.type !== "tool" || !part.name.startsWith("loginom_") || part.state.status !== "completed") continue
+      const metadata = part.state.metadata ?? {}
+      const facts = Option.getOrUndefined(decodeFacts(metadata.loginom))
+      const copy = Option.getOrUndefined(readCopy(metadata.loginom))?.agentCopy?.path
+      const written = facts?.kind === "save" && facts.status === "SUCCEEDED" ? savedPackagePath(facts) : undefined
+      path = written ?? copy ?? path
+    }
+  }
+
+  return path
+}
+
+/** What the panel says while it has no diagram: the first step is only ahead while there really is none. */
+export function emptyDiagramText(messages: readonly SessionMessageInfo[], running: boolean, revert?: string) {
+  if (!stepTargets(messages).size && !savedPackage(messages, revert)) return "schema.afterFirstStep" as const
+
+  return running ? ("schemaLoading" as const) : ("schema.whileOpen" as const)
 }
 
 /** A node's own mark; a submodel also carries an error from inside it. */

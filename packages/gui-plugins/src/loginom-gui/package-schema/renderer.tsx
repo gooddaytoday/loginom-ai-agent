@@ -262,6 +262,32 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
     return { unsaved: result?.reason === "saveRequired" }
   }
 
+  async function readSavedPackage(request: SessionRequest, path: string, steps: number) {
+    const connection = connected(request.serverID)
+
+    if (!connection) return null
+    const key = JSON.stringify([request.serverID, path, connection.generation, steps])
+    const home = `/${connection.username}/`
+    const stored = path.startsWith(home) ? "/user/" + path.slice(home.length) : path
+
+    const read =
+      savedDiagrams.get(key) ??
+      readStoredSchema(
+        () => ctx.servers.get(request.serverID),
+        { serverID: request.serverID, path: stored, generation: connection.generation },
+        ctx.signal,
+      )
+
+    savedDiagrams.set(key, read)
+    const result = await read.catch(() => undefined)
+
+    if (!result?.snapshot) savedDiagrams.delete(key)
+
+    return result?.snapshot ?? null
+  }
+
+  const savedDiagrams = new Map<string, ReturnType<typeof readStoredSchema>>()
+
   // The diagram beside a conversation survives a window that is busy with the agent's own work.
   const lastRead = new Map<string, LoadResult>()
 
@@ -612,6 +638,9 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
           target={() => targets().get(props.session.key) ?? wholePackage}
           read={readBeside}
           readStored={readStoredSettings}
+          readSavedPackage={readSavedPackage}
+          watchConnection={watchConnection}
+          generation={() => connected(props.session.server.id)?.generation}
         />
       </Suspense>
     ),
