@@ -65,11 +65,24 @@ export function triggersSchedule(stage, ctx) {
   }
   if (stage === 'set') {
     const {name, desired} = input;
+    if (name === 'repeat') {
+      const cmp = field(ids.repeat);
+      if (cmp.getValue() === desired) return true;
+      ui.need(enabled(cmp) && cmp.readOnly !== true, 'Scheduler field is disabled');
+      const display = element(ids.repeat + ';DisplayEl');
+      ui.need(ui.visible(display), 'Scheduler Repeat control is unavailable');
+      return click(display);
+    }
     return ['start_time', 'end_time'].includes(name) ? setDate(ids[name], desired, false)
       : set(field(ids[name]), desired);
   }
   if (stage === 'confirm') {
     const {name, desired} = input;
+    if (name === 'repeat') {
+      if (value(ids.repeat) !== desired) return null;
+      if (value(ids.start_time) !== null && ui.visible(element(ids.end_time)) !== desired) return null;
+      return true;
+    }
     const expected = desired === null ? null : new Date(desired).toISOString();
     if (value(ids[name]) !== expected) return null;
     if (name === 'start_time') {

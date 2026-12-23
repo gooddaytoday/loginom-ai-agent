@@ -7,14 +7,15 @@ export async function runSchedulerTriggers(page, task, runtime, poll, evaluate, 
   const read = (stage, input, job = address) => evaluate(page, task, runtime, surface,
     {stage, input, task: {...task, parameters: {...request, jobs: job ? [job] : undefined}}});
   const step = (stage, input, job) => {
-    if (stage !== 'variable:refreshed')
+    const refresh = stage === 'variable:refreshed';
+    if (!refresh && stage !== 'schedule:confirm')
       return poll(page, task.deadline, () => read(stage, input, job), {label: stage});
-    // Both listing and editing need time to cancel the selector and the task editor.
+    // Leave time to cancel the task editor and any open selector.
     const now = Date.now();
     const remaining = Math.max(0, task.deadline - now);
     const reserve = Math.max(1, Math.min(5_000, Math.floor(remaining / 2)));
-    const refreshDeadline = Math.min(task.deadline - reserve, now + 10_000);
-    return poll(page, refreshDeadline, () => read(stage, {deadline: refreshDeadline}, job), {label: stage});
+    const deadline = Math.min(task.deadline - reserve, now + (refresh ? 10_000 : 8_000));
+    return poll(page, deadline, () => read(stage, refresh ? {deadline} : input, job), {label: stage});
   };
   const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
   const normalizeGuid = value => String(value ?? '').replace(/[{}]/g, '').toLowerCase();
@@ -164,8 +165,13 @@ export async function runSchedulerTriggers(page, task, runtime, poll, evaluate, 
     }
     const persisted = await snapshot(await open(address));
     await close();
-    if (!sameAfterReopen(changed ? draft : original, persisted))
-      throw Error(changed ? 'The persisted trigger definition differs from the draft.' : 'The task changed despite Cancel.');
+    const expected = changed ? draft : original;
+    if (!sameAfterReopen(expected, persisted)) {
+      const diffKeys = differentFields(reopenedDefinition(expected, true), reopenedDefinition(persisted))
+        .slice(0, 6).join(', ') || 'definition';
+      const message = changed ? 'The persisted trigger definition differs from the draft' : 'The task changed despite Cancel';
+      throw Error(`${message} (${diffKeys}).`);
+    }
     if (!persisted.main.enabled && persisted.schedule.next_start_time !== null)
       throw Error('A disabled task unexpectedly has a next start time.');
     const outcome = editReceipt(persisted);
@@ -342,13 +348,25 @@ export async function runSchedulerTriggers(page, task, runtime, poll, evaluate, 
   }
 
   function sameAfterReopen(expected, observed) {
-    const before = persistence(expected);
-    const after = persistence(observed);
+    return same(reopenedDefinition(expected, true), reopenedDefinition(observed));
+  }
+
+  function reopenedDefinition(snapshot, expected = false) {
+    const definition = persistence(snapshot);
     // Studio can renumber both grids by store position when reopening the editor.
-    const expectedVariables = indexByPosition(before.variables)
-      .map(item => item.Value === null ? {...item, DataType: 0} : item);
-    return same({...before, dependencies: indexByPosition(before.dependencies), variables: expectedVariables},
-      {...after, dependencies: indexByPosition(after.dependencies), variables: indexByPosition(after.variables)});
+    const variables = indexByPosition(definition.variables)
+      .map(item => expected && item.Value === null ? {...item, DataType: 0} : item);
+    return {...definition, dependencies: indexByPosition(definition.dependencies), variables};
+  }
+
+  function differentFields(before, after, path = '') {
+    if (same(before, after)) return [];
+    if (!before || !after || typeof before !== 'object' || typeof after !== 'object' ||
+        Array.isArray(before) || Array.isArray(after)) return [path];
+
+    const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
+    const fields = [...keys].flatMap(key => differentFields(before[key], after[key], path ? path + '.' + key : key));
+    return fields.length || !path ? fields : [path];
   }
 
   function persistence(snapshot) {

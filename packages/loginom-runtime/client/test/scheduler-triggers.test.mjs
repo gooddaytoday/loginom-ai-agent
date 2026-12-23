@@ -98,7 +98,7 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
   mirrorJobGuid = false, ambiguousTypeList = false, variableDraftValue,
   destMouseOnly = false, destInitiallySelected = false, includeNullDestination = false, coldNamePicker = false,
   cellSelection = false, delayedTimeClear = false, canonicalizeFloat = false, deletedCellOnly = false,
-  disableVariableTypeTrigger = false} = {}) {
+  disableVariableTypeTrigger = false, delayedEndVisibility = false, ignoreEndClear = false} = {}) {
   const fixture = createStudioFixture({packagePath});
   const {addElement, document, components, makeStore, main, tab} = fixture;
   let number = 0;
@@ -278,7 +278,6 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
       controls[key] = field(form, j + ';' + key, draft[key], {
         change: value => {
           draft[key] = value;
-          if (key === 'chkRepeat') showEndTime();
           if (['edtStartTime', 'edtEndTime', 'chkRepeat'].includes(key))
             scheduleEdits.push([key, value?.toISOString?.() ?? value]);
         },
@@ -286,6 +285,14 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
           (dateBlur ? !startCommitted : draft.edtStartTime === null),
       });
     }
+    button(form, j + ';chkRepeat;DisplayEl', () => {
+      const repeat = controls.chkRepeat;
+      assert.equal(repeat.isDisabled(), false, 'Clicked a disabled Repeat checkbox');
+      const desired = !repeat.getValue();
+      repeat.setValue(desired);
+      if (desired && delayedEndVisibility) delay = showEndTime;
+      else showEndTime();
+    });
     showEndTime();
     if (dateBlur) {
       const start = controls.edtStartTime;
@@ -319,6 +326,7 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
     for (const name of ['edtStartTime', 'edtEndTime', 'edtTimeFilterStart', 'edtTimeFilterEnd'])
       button(form, j + ';' + name + ';trg_clear', () => {
         assert.ok(controls[name].el.dom.checkVisibility(), 'Cleared a hidden schedule field');
+        if (ignoreEndClear && name === 'edtEndTime') return;
         if (delayedTimeClear && name === 'edtTimeFilterEnd') {
           delay = () => controls[name].setValue(null);
         } else {
@@ -1009,6 +1017,25 @@ test('changes repeat and clears both time filters before clearing the start date
 
 const scheduleEnd = '2030-01-03T08:30:00Z';
 const laterStart = '2030-01-04T08:00:00Z';
+
+test('A2 cancels the editor when an end date clear cannot be confirmed', async () => {
+  const fixture = schedulerFixture({ignoreEndClear: true});
+  Object.assign(fixture.primary.settings, {edtStartTime: new Date(scheduledStart), edtEndTime: new Date(scheduleEnd)});
+  const now = Date.now();
+  let elapsed = 0;
+  fixture.globals.Date = class extends Date { static now() { return now + elapsed; } };
+  fixture.page.waitForTimeout = async ms => { elapsed += ms; };
+
+  const result = await run(fixture, 'edit_triggers', {jobs: [address], schedule: {end_time: null}});
+
+  assert.equal(result.status, 'NOT_APPLIED', result.error?.message);
+  assert.match(result.error.message, /Timed out waiting for schedule:confirm/);
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(fixture.applied, 0);
+  assert.equal(fixture.cancelled, 1);
+  assert.equal(fixture.primary.settings.edtEndTime.toISOString(), new Date(scheduleEnd).toISOString());
+  assert.equal(elapsed, 8_000);
+});
 for (const [label, start, end, schedule, expectedStart, expectedRepeat, edits] of [
   ['skips clearing a hidden empty end date', scheduledStart, null,
     {start_time: null, end_time: null, filters: {time: {start: null, end: null}}}, null, false,
@@ -1023,7 +1050,7 @@ for (const [label, start, end, schedule, expectedStart, expectedRepeat, edits] o
     [['edtStartTime', new Date(laterStart).toISOString()], ['chkRepeat', true], ['edtEndTime', null], ['chkRepeat', false]]],
 ]) {
   test('A2 ' + label, async () => {
-    const fixture = schedulerFixture({disableFiltersWithoutStart: true});
+    const fixture = schedulerFixture({disableFiltersWithoutStart: true, delayedEndVisibility: true});
     Object.assign(fixture.primary.settings, {chkRepeat: false,
       edtStartTime: start && new Date(start), edtEndTime: end && new Date(end)});
     const result = await run(fixture, 'edit_triggers', {jobs: [address], schedule});
@@ -1038,6 +1065,24 @@ for (const [label, start, end, schedule, expectedStart, expectedRepeat, edits] o
     assert.equal(fixture.cancelled, 1);
   });
 }
+
+test('A9 reports the exact schedule fields changed after reopening', async () => {
+  const fixture = schedulerFixture({onApply: settings => {
+    settings.chkRepeat = true;
+    settings.edtEndTime = new Date(scheduleEnd);
+  }});
+  Object.assign(fixture.primary.settings, {edtStartTime: new Date(scheduledStart), edtEndTime: new Date(scheduleEnd)});
+
+  const result = await run(fixture, 'edit_triggers', {jobs: [address], schedule: {
+    start_time: null, end_time: null, repeat: false,
+  }});
+
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.error.message,
+    'The persisted trigger definition differs from the draft (schedule.end_time, schedule.repeat).');
+  assert.equal(fixture.applied, 1);
+  assert.equal(fixture.cancelled, 1);
+});
 
 for (const [label, start, repeat, code, message] of [
   ['refuses to reveal a hidden end date without a start', null, false,

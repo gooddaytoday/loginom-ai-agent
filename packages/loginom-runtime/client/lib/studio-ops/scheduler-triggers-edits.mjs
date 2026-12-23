@@ -13,6 +13,11 @@ export async function editTriggerSchedule(steps, patch, original) {
     }
     await step('schedule:confirm', {name, desired});
   };
+  const setRepeat = async desired => {
+    const input = {name: 'repeat', desired};
+    await step('schedule:set', input);
+    await step('schedule:confirm', input);
+  };
   const revealEnd = fields.end_time === null && original.end_time !== null && original.repeat === false;
   const needsStart = revealEnd && original.start_time === null;
   if (needsStart && !fields.start_time)
@@ -24,12 +29,12 @@ export async function editTriggerSchedule(steps, patch, original) {
   const names = backwards ? ['end_time', 'start_time'] : ['start_time', 'end_time'];
   for (const name of names) {
     if (!Object.hasOwn(fields, name) || name === 'start_time' && fields.start_time === null) continue;
-    if (name === 'end_time' && revealEnd) await step('schedule:set', {name: 'repeat', desired: true});
+    if (name === 'end_time' && revealEnd) await setRepeat(true);
     await setDate(name);
   }
   const repeat = fields.repeat ?? (revealEnd ? false : undefined);
   if (repeat !== undefined && !(revealEnd && repeat))
-    await step('schedule:set', {name: 'repeat', desired: repeat});
+    await setRepeat(repeat);
   if (fields.start_if_missed !== undefined)
     await step('schedule:set', {name: 'start_if_missed', desired: fields.start_if_missed});
   if (fields.period_type !== undefined) {
