@@ -43,7 +43,8 @@ description: Orchestrates parallel top-level Multica capability cards (1 deliver
   2. Не запускать одновременно две карточки, изменяющие один и тот же справочник навыка `packages/product/skills/loginom-automation/references/studio/<area>.md` (конфликт 6 000-байтного бюджета `skill-budget.test.ts`).
   3. Каталог блокировок `run-cli-attempt.sh` (`slot-1`/`slot-2`) локален для каждого QA-раннера; при параллельной работе нескольких QA-раннеров проверяй общую нагрузку на стенд Studio 7.4.2 по живым запускам Multica.
   4. Слияния в `studio-capabilities` и коммиты карты `docs/studio-capabilities/` выполняются строго **последовательно**.
-- **Опрос и стиль работы:** на активных шагах держи короткий опрос через `schedule` с базовым интервалом **`*/10`** (`*/5` — только на коротких внешних ожиданиях CI/QA; никогда не используй `sleep` в shell). Коммуникацию и правки веди в духе `/clear-communication` и `/ponytail`.
+- **Опрос при внешнем ожидании.** В Antigravity используй внешний heartbeat Paseo (`create_heartbeat`) с `timezone: "Europe/Moscow"` и `expiresIn: "24h"`. Для задач Multica, длительных сборок и живой QA ставь `cron: "*/15 * * * *"`. Для CI и ревью ставь `cron: "*/10 * * * *"`. После настройки сразу освобождай ход (`idle`). При завершении работы, паузе или передаче удаляй heartbeat через `delete_heartbeat(id)`. Встроенный `schedule` Antigravity и `sleep` в shell для ожидания запрещены.
+- Коммуникацию и правки веди в духе `/clear-communication` и `/ponytail`.
 
 ### Выдача задач и загрузка раннеров
 
@@ -56,7 +57,7 @@ description: Orchestrates parallel top-level Multica capability cards (1 deliver
 - Создай атомарную верхнеуровневую карточку-контейнер в Multica (без `assignee`, `--pr-auto-complete off`, без `@`-упоминаний агентов в описании и комментариях!).
 - Поставь под ней отдельную `sub-issue` на разработку свободному разработчику сквада «Функции Loginom Studio». Передай: актуальный базовый SHA `studio-capabilities`, целевую ветку PR `studio-capabilities`, ссылку на раздел карты (`plan.md` или карту компонента в `docs/studio-capabilities/components/`), проверенные факты DOM (или результат 10-минутной разведки), список разрешённых файлов и ссылку на допуск владельца.
 - Фиксы по замечаниям ревью и живой QA также ставь отдельной `sub-issue` под главной карточкой разработчику сквада (ветка, текущий SHA головы PR и список замечаний); исключение для точечных мелочей до ~10 строк в 1 файле описано в [цикле PR-дискуссий](#цикл-обработки-github-pr-дискуссий).
-- Для команд Multica в среде с перехватом TLS выставляй `GODEBUG=tlsmlkem=0`. Ожидай завершения через таймеры (`schedule`), никогда через `sleep` в shell.
+- Для команд Multica в среде с перехватом TLS выставляй `GODEBUG=tlsmlkem=0`. Пока выполняется задача, следуй правилу опроса при внешнем ожидании из раздела 2.
 
 ### Шаг 3.2. Прагматичное ревью кода + GitHub CI
 - **До старта Codex-ревью** сначала забери голову PR локально (`git fetch origin pull/<N>/head:refs/remotes/origin/pr-<N> --force`), затем синхронизируй read-only git-зеркало на ревью-раннерах (`$HOME/.local/share/studio-review/loginom-ai-agent.git`) **инкрементальным** `git bundle create <file> <base-sha>..refs/remotes/origin/pr-<N>` (обычно <100 КБ вместо полного бандла) и проверь `git cat-file -e` для базы и головы PR.
@@ -74,7 +75,7 @@ description: Orchestrates parallel top-level Multica capability cards (1 deliver
 
 1. **Наблюдение без ручных пинков:** после открытия PR и каждого пуша:
    - если доступен MCP `paseo` — подпишись через `subscribe_change_request(url)`;
-   - как универсальная страховка — ставь таймер `schedule` на проверку `python3 scripts/studio-capabilities/pr-reviews.py inspect --pr <N>` вместе с проверкой CI (никогда не используй `sleep` в shell).
+   - на каждом опросе CI и ревью также запускай `python3 scripts/studio-capabilities/pr-reviews.py inspect --pr <N>`.
 2. **Единый триаж (GitHub-боты + локальные ревьюеры Multica на одном SHA):**
    - `FIX` (реальный баг/риск в рамках PR) → исправлять с регрессионным тестом `RED → GREEN`;
    - `DISMISS` (ложное срабатывание, шум или вне рамок PR) → код не трогать, дать аргументированный ответ в треде;
