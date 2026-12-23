@@ -1555,7 +1555,7 @@ for (const { width, focused } of [
     await expect(projectItem).toBeFocused()
     await projectItem.press("Enter")
     await page.getByRole("heading", { name, exact: true, level: 1 }).waitFor()
-    await expect(page.getByRole("tab", { name: "Разговоры", exact: true })).toBeVisible()
+    await expect(page.getByRole("region", { name: `Новый разговор в проекте «${name}»`, exact: true })).toBeVisible()
   })
 }
 
