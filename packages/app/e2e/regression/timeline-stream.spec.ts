@@ -68,8 +68,8 @@ const completed = {
 test.describe("application verification", () => {
   const path = "/user/Продажи и прибыль.lgp"
   const readTitle = "Прочитаны строки таблицы · 12 из 80"
-  const resultTitle = "Прочитаны строки результата · 80 из 80"
-  const runTitle = "Запуск в рабочем пакете завершён"
+  const resultTitle = "Результат прочитан полностью: 80 строк"
+  const runTitle = "Расчёт выполнен, шагов: 1"
   const completedSave = "Сохранение пакета завершено"
   const saveTitle = `Пакет сохранён по пути ${path}`
   const missingFile = "Файл сохранённого пакета отсутствует по пути сохранения"
@@ -227,12 +227,12 @@ test.describe("application verification", () => {
 
   const allPhrases = [
     `${runTitle} · до сохранения`,
+    `${runTitle} · после сохранения`,
     resultTitle,
     saveTitle,
     graphTitle,
     foundFile,
     readFileTitle,
-    `${runTitle} · после сохранения`,
   ]
 
   const scenarios: Scenario[] = [

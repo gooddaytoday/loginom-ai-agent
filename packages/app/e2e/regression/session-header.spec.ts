@@ -1467,8 +1467,7 @@ test("Loginom package state reads the other window's save status only from its f
   await trigger.click()
   const menu = page.getByRole("menu", { name: "Loginom", exact: true })
   const other = menu.getByRole("menuitem", { name: /Проверка импорта.*Показать окно/ })
-  await expect(other).toContainText("Импорт")
-  await expect(other).not.toContainText(".lgp")
+  await expect(other).toContainText("Импорт.lgp")
   await expect(other).toContainText(" · сохранено")
   expect(loginom.peerSnapshotRequests[0]).toEqual({
     directory: fixture.directory,

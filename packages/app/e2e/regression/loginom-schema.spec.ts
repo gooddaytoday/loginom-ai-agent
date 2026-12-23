@@ -5,7 +5,8 @@ import { packageChangesState, setupPackageChanges } from "../utils/loginom-packa
 
 /** In a narrow window the diagram covers the chat; in a wide one it stands beside it and closes with its button. */
 async function closeDiagram(page: Page, width: number) {
-  if (width < 640) await page.getByRole("tab", { name: "Разговор", exact: true }).click()
+  // Below 768 px the diagram is a dialog over the chat, closed by Escape.
+  if (width < 768) await page.keyboard.press("Escape")
   else await page.getByRole("complementary").getByRole("button", { name: "Закрыть вкладку" }).click()
   await expect(page.getByRole("region", { name: "Схема пакета", exact: true })).toBeHidden()
 }
@@ -261,25 +262,31 @@ test("closing the diagram keeps the finding's action, which reopens on the same 
 })
 
 test("keyboard selection keeps the Loginom diagram scroll position and focus", async ({ page }, testInfo) => {
-  await page.setViewportSize({ width: 390, height: 844 })
+  await page.setViewportSize({ width: 390, height: 500 })
   await openLoginomSchemaConversation(page, "saved")
   await openConversationDiagram(page)
-  // The whole diagram fits the panel; at reading size it scrolls sideways.
   await enlargeDiagram(page)
-  const graph = page.getByRole("region", { name: "Схема пакета" })
-  const node = graph.getByRole("button", { name: "Без координат" })
+  const node = page.getByRole("region", { name: "Схема пакета" }).getByRole("button", { name: "Без координат" })
 
+  // The dialog scrolls up and down, whichever element inside it does the scrolling.
   const viewport = () =>
-    graph.evaluate((element) => ({
-      scrollLeft: element.scrollLeft,
-      focus: document.activeElement?.getAttribute("aria-label") ?? document.activeElement?.tagName,
-    }))
+    node.evaluate((element) => {
+      const tops: number[] = []
 
+      for (let parent = element.parentElement; parent; parent = parent.parentElement) tops.push(parent.scrollTop)
+
+      return { tops, focus: document.activeElement?.getAttribute("aria-label") ?? document.activeElement?.tagName }
+    })
+
+  // The first choice may scroll its details into view; with them on screen, choosing again must not move anything.
+  const first = page.getByRole("region", { name: "Схема пакета" }).getByRole("button", { name: "CSV продаж" })
+  await first.press("Enter")
+  await expect(page.getByRole("heading", { name: "CSV продаж" })).toBeInViewport()
   await node.focus()
   await expect(node).toBeFocused()
   const before = await viewport()
 
-  expect(before.scrollLeft).toBeGreaterThan(0)
+  expect(Math.max(...before.tops)).toBeGreaterThan(0)
   await node.press("Enter")
   await expect(node).toHaveAttribute("aria-pressed", "true")
   await expect(page.getByRole("heading", { name: "Без координат" })).toBeVisible()
@@ -561,7 +568,7 @@ for (const width of [1440, 390]) {
     await schema.getByRole("button", { name: "Вернуться к разговору" }).click()
     await expect(page).toHaveURL(sessionHref(sessionID))
     await expect(card).toBeVisible()
-    await expect(card.getByRole("status")).toHaveText(`Сохранено новой версией: Продажи — v2.lgp`)
+    await expect(card.getByRole("status")).toHaveText(`Сохранено новой версией: Продажи — v2`)
     await card.scrollIntoViewIfNeeded()
     await page.screenshot({ path: testInfo.outputPath(`d4a-version-${width}.png`), animations: "disabled" })
     await card.getByRole("button", { name: "Отменить сохранение" }).click()
@@ -686,19 +693,19 @@ test("returning from the diagram reads a version undone in another tab", async (
   const state = packageChangesState()
   const first = await setupPackageChanges(page, { review: "changes", state })
   await first.card.getByRole("button", { name: "Сохранить новой версией" }).click()
-  await expect(first.card.getByRole("status")).toContainText(first.version)
+  await expect(first.card.getByRole("status")).toHaveAttribute("title", first.version)
   await first.card.getByRole("button", { name: "Посмотреть на схеме" }).click()
   await expect(page.getByRole("heading", { name: "Изменения в «Продажи.lgp»" })).toBeVisible()
 
   const otherTab = await context.newPage()
   const second = await setupPackageChanges(otherTab, { review: "changes", state })
-  await expect(second.card.getByRole("status")).toContainText(first.version)
+  await expect(second.card.getByRole("status")).toHaveAttribute("title", first.version)
   await second.card.getByRole("button", { name: "Отменить сохранение" }).click()
-  await expect(second.card.getByRole("status")).toHaveText(first.copy)
+  await expect(second.card.getByRole("status")).toHaveAttribute("title", first.copy)
   await page.bringToFront()
 
   await page.getByRole("button", { name: "Вернуться к разговору" }).click()
-  await expect(first.card.getByRole("status")).toHaveText(first.copy)
+  await expect(first.card.getByRole("status")).toHaveAttribute("title", first.copy)
   await expect(first.card.getByRole("button", { name: "Сохранить новой версией" })).toBeEnabled()
   await expect(first.card.getByRole("button", { name: "Открыть", exact: true })).toHaveCount(0)
   expect(first.calls).toEqual([{ method: "save-version", input: { sessionID: first.sessionID, revision: first.revision } }])
@@ -717,9 +724,9 @@ test("returning before the save reply checks for an undo in another tab once the
     await expect(page.getByRole("heading", { name: "Изменения в «Продажи.lgp»" })).toBeVisible()
 
     const second = await setupPackageChanges(await context.newPage(), { review: "changes", state })
-    await expect(second.card.getByRole("status")).toContainText(first.version)
+    await expect(second.card.getByRole("status")).toHaveAttribute("title", first.version)
     await second.card.getByRole("button", { name: "Отменить сохранение" }).click()
-    await expect(second.card.getByRole("status")).toHaveText(first.copy)
+    await expect(second.card.getByRole("status")).toHaveAttribute("title", first.copy)
     await page.bringToFront()
 
     await page.getByRole("button", { name: "Вернуться к разговору" }).click()
@@ -729,7 +736,7 @@ test("returning before the save reply checks for an undo in another tab once the
     saveReply.resolve()
   }
 
-  await expect(first.card.getByRole("status")).toHaveText(first.copy)
+  await expect(first.card.getByRole("status")).toHaveAttribute("title", first.copy)
   await expect(save).toBeEnabled()
   await expect(first.card.getByRole("button", { name: "Открыть", exact: true })).toHaveCount(0)
   expect(state.publications).toBe(1)
@@ -746,7 +753,7 @@ for (const width of [1440, 390]) {
 
     try {
       await save.click()
-      await expect(first.card.getByRole("status")).toContainText(first.version)
+      await expect(first.card.getByRole("status")).toHaveAttribute("title", first.version)
       await open.click()
       await expect.poll(() => first.calls.at(-1)).toEqual({
         method: "open", input: { sessionID: first.sessionID, path: first.version },
@@ -755,20 +762,20 @@ for (const width of [1440, 390]) {
       await expect(page.getByRole("heading", { name: "Изменения в «Продажи.lgp»" })).toBeVisible()
 
       const second = await setupPackageChanges(await context.newPage(), { review: "changes", width, state })
-      await expect(second.card.getByRole("status")).toContainText(first.version)
+      await expect(second.card.getByRole("status")).toHaveAttribute("title", first.version)
       await second.card.getByRole("button", { name: "Отменить сохранение" }).click()
-      await expect(second.card.getByRole("status")).toHaveText(first.copy)
+      await expect(second.card.getByRole("status")).toHaveAttribute("title", first.copy)
       await page.bringToFront()
 
       await page.getByRole("button", { name: "Вернуться к разговору" }).click()
-      await expect(first.card.getByRole("status")).toHaveText(first.copy)
+      await expect(first.card.getByRole("status")).toHaveAttribute("title", first.copy)
       await expect(open).toHaveCount(0)
       await expect(save).toBeDisabled()
     } finally {
       openReply.resolve()
     }
 
-    await expect(first.card.getByRole("status")).toHaveText(first.copy)
+    await expect(first.card.getByRole("status")).toHaveAttribute("title", first.copy)
     await expect(save).toBeEnabled()
     await expect(open).toHaveCount(0)
     await expect(first.card.getByText("Не удалось открыть пакет в Loginom.", { exact: true })).toHaveCount(0)

@@ -516,7 +516,7 @@ for (const newTimeline of [false, true]) {
         await expect(save).toBeEnabled()
         await expect(card.getByRole("alert")).toHaveCount(0)
         await save.click()
-        await expect(card.getByRole("status")).toHaveText(`Сохранено новой версией: Продажи — v2.lgp`)
+        await expect(card.getByRole("status")).toHaveText(`Сохранено новой версией: Продажи — v2`)
         expect(calls).toEqual([{ method: "save-version", input: { sessionID, revision } }])
         await card.scrollIntoViewIfNeeded()
         await page.screenshot({ path: testInfo.outputPath("saved-after-reconnect.png"), animations: "disabled" })
@@ -747,9 +747,9 @@ test("shows a package changes result and saves and undoes a version", async ({ p
 
   const save = card.getByRole("button", { name: "Сохранить новой версией" })
   await save.click()
-  await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2.lgp")
+  await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2")
   await page.reload()
-  await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2.lgp")
+  await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2")
   await expect(card.getByRole("button", { name: "Открыть", exact: true })).toBeEnabled()
   await expect(card.getByRole("button", { name: "Посмотреть в Loginom" })).toHaveCount(0)
   await card.getByRole("button", { name: "Отменить сохранение" }).click()
@@ -786,7 +786,7 @@ test("keeps a confirmed save when a journal read predates the write", async ({ p
   })
 
   const status = card.getByRole("status")
-  const receipt = "Сохранено новой версией: Продажи — v2.lgp"
+  const receipt = "Сохранено новой версией: Продажи — v2"
   const focus = () => page.evaluate(() => window.dispatchEvent(new FocusEvent("focus")))
 
   try {
@@ -815,7 +815,7 @@ test("keeps a confirmed save when a journal read predates the write", async ({ p
 test("an older tab cannot undo a publication saved again at the same path", async ({ page, context }) => {
   const state = packageChangesState()
   const first = await setupPackageChanges(page, { state })
-  const saved = `Сохранено новой версией: Продажи — v2.lgp`
+  const saved = `Сохранено новой версией: Продажи — v2`
   const save = "Сохранить новой версией"
   const undo = "Отменить сохранение"
   await first.card.getByRole("button", { name: save }).click()
@@ -1362,7 +1362,7 @@ test("keeps the only changed setting in a large package and replaces from the ve
     { useInnerText: true },
   )
   await card.getByRole("button", { name: "Сохранить новой версией" }).click()
-  await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2.lgp")
+  await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2")
   await card.getByRole("button", { name: "Открыть", exact: true }).click()
   await card.getByRole("button", { name: "Посмотреть в Loginom" }).click()
   await expect.poll(() => viewerCalls).toEqual([{ input: { path: version, generation: 4 } }])
@@ -1542,7 +1542,7 @@ for (const reload of [false, true]) {
     if (reload) await page.reload()
     await expect(card.getByRole("status")).toHaveText("Сохранение не подтверждено.")
     await card.getByRole("button", { name: "Проверить сохранение" }).click()
-    await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2.lgp")
+    await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2")
     await expect(card.getByRole("button", { name: "Отменить сохранение" })).toBeEnabled()
     expect(calls).toEqual([
       { method: "save-version", input: { sessionID, revision } },
@@ -2500,7 +2500,7 @@ test("keeps the full counters and actions when the diff has partial details", as
   await expect(card.getByText("В списке только часть изменений. Итоги учитывают все.")).toBeVisible()
   await expect(card.getByRole("button", { name: "Отменить изменения" })).toBeEnabled()
   await card.getByRole("button", { name: "Сохранить новой версией" }).click()
-  await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2.lgp")
+  await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2")
   expect(calls).toEqual([{ method: "save-version", input: { sessionID, revision } }])
 })
 
@@ -2558,7 +2558,7 @@ for (const newTimeline of [false, true]) {
     await page.screenshot({ path: info.outputPath(`package-changes-after-stop-${width}.png`), animations: "disabled" })
 
     await save.click()
-    await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2.lgp")
+    await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2")
     expect(calls).toEqual([{ method: "save-version", input: { sessionID, revision } }])
   })
 
@@ -2598,7 +2598,7 @@ for (const newTimeline of [false, true]) {
     await card.scrollIntoViewIfNeeded()
     await page.screenshot({ path: info.outputPath(`package-changes-unlocked-after-stop-${width}.png`), animations: "disabled" })
     await save.click()
-    await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2.lgp")
+    await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2")
     expect(calls).toEqual([{ method: "save-version", input: { sessionID, revision } }])
   })
 }

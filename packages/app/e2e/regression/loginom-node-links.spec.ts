@@ -177,7 +177,16 @@ for (const packageState of ["dirty", "resaved"] as const) {
   })
 }
 
-for (const graph of ["removed", "savedRemoved", "other"] as const) {
+test("says the saved diagram no longer has the node, without selecting a namesake", async ({ page }) => {
+  await openLoginomNodeConversation(page, { packageState: "saved", graph: "savedRemoved" })
+  await page.getByRole("button", { name: "Показать на схеме" }).click()
+  const graph = page.getByRole("region", { name: "Схема пакета", exact: true })
+  await expect(graph).toBeVisible()
+  await expect(page.getByText("Этого узла на сохранённой схеме нет.", { exact: true })).toBeVisible()
+  await expect(graph.locator('[aria-pressed="true"]')).toHaveCount(0)
+})
+
+for (const graph of ["removed", "other"] as const) {
   test(`offers no diagram for a node reference with graph state ${graph}, so no namesake is selected`, async ({
     page,
   }) => {

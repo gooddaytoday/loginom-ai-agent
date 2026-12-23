@@ -962,6 +962,8 @@ for (const [file, serverName, action] of [
       await page.reload()
       await expect(receipt).toBeVisible()
       await expect(receipt).toHaveCount(1)
+      // The finished turn folds the upload with its other steps.
+      await page.getByRole("button", { name: /^(Done in|Готово за) / }).click()
       await expect(delivered).toBeVisible()
       await expect(delivered).toHaveCount(1)
       await page.screenshot({ path: info.outputPath(`product-upload-verified-${file.split(".").at(-1)}-${width}.png`) })
