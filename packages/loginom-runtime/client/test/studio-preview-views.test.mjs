@@ -1223,6 +1223,119 @@ test('navigates form search matches without clicking past either boundary', asyn
   }
 });
 
+test('uses the active form query to decide whether search can move beyond the viewport', async t => {
+  for (const field of ['display_name', 'name']) {
+    await t.test(field, async () => {
+      const ui = formFixture(64, 1);
+      const viewport = ui.globals;
+      const height = Object.getOwnPropertyDescriptor(viewport, 'innerHeight');
+      viewport.innerHeight = 800;
+      try {
+        const byName = field === 'name';
+        const header = byName ? 'colFormName' : 'colFormDisplayName';
+        const title = ui.addElement(ui.form, 'div', {tid: 'grdDataForm;' + header, ext: {}});
+        const form = ui.components.get(ui.form.id);
+        const [value] = form.getColumnManager().getColumns();
+        form.getColumnManager = () => ({getColumns: () => [value, ui.components.get(title.id)]});
+        const searchField = ui.addElement(ui.dataset, 'div', {
+          tid: byName ? 'DataSetForm;fldNameSearch' : 'DataSetForm;fldDisplayNameSearch',
+        });
+        const input = ui.addElement(searchField, 'input');
+        input.value = '';
+        input.rect.x = 480;
+        const [up, down] = ['up', 'down'].map((direction, i) => {
+          const arrow = ui.addElement(searchField, 'div', {className: 'x-form-spinner-' + direction});
+          arrow.rect.x = 630 + 130 * i;
+          return arrow;
+        });
+        const lines = ui.cells.map(cell => cell.parentElement);
+        lines[0].rect.y = -20;
+        const originalY = lines.map(line => line.rect.y);
+        for (const index of [0, 1, 2, 63]) {
+          const data = ui.records[index].data;
+          const middle = index === 1 || index === 2;
+          data.Name = (byName && !middle ? 'tArGeT.' : 'CenterTarget.') + index;
+          data.DisplayName = !byName && !middle ? 'tArGeT.' : 'CenterTarget.';
+        }
+
+        let matches = [], highlights = [], active = -1, clicks = 0;
+        const markActive = index => {
+          if (active >= 0) {
+            lines[active].classList.remove('bg-gridmenu-curmatch');
+            lines[active].rect.y = originalY[active];
+          }
+          active = index;
+          if (active < 0) return;
+          const line = lines[active];
+          if (line.rect.y < 0 || line.rect.y >= viewport.innerHeight) line.rect.y = 120;
+          line.classList.add('bg-gridmenu-curmatch');
+        };
+        ui.page.mouse = {async click(x, y) {
+          const target = ui.document.elementFromPoint(x, y);
+          if (target === input) {
+            ui.document.activeElement = input;
+            return;
+          }
+          assert.ok(target === up || target === down);
+          clicks++;
+          const next = matches[matches.indexOf(active) + (target === down ? 1 : -1)];
+          if (next !== undefined) markActive(next);
+        }};
+        ui.page.keyboard = {
+          async press(key) { assert.equal(key, 'ControlOrMeta+a'); },
+          async insertText(text) {
+            input.value = text;
+            markActive(-1);
+            for (const highlight of highlights) highlight.remove();
+            matches = text === 'Center' ? [1, 2] : [0, 1, 2, 63];
+            highlights = matches.map(index => ui.addElement(lines[index], 'span',
+              {className: 'bg-gridmenu-searched'}));
+          },
+        };
+        const search = args => invoke(ui, 'dock_preview_table', {action: 'form_search', field, ...args});
+        const navigate = direction => search({navigate: direction});
+        const moved = async (direction, expected) => {
+          const receipt = await navigate(direction);
+          assert.equal(receipt.status, 'SUCCEEDED', JSON.stringify(receipt));
+          assert.equal(active, expected);
+          return receipt.output;
+        };
+        const boundary = async (direction, disabled) => {
+          const before = clicks;
+          const receipt = await navigate(direction);
+          return {
+            disabled, status: receipt.status, code: receipt.error?.code,
+            effect: receipt.effect_possible, cleanup: receipt.cleanup_complete, clicks: clicks - before,
+          };
+        };
+
+        assert.equal((await search({query: 'Center'})).status, 'SUCCEEDED');
+        const first = await moved('next', 1);
+        assert.ok(first.visible_rows_count < ui.records.length);
+        const beforeFirst = await boundary('prev', first.search.up_disabled);
+        const last = await moved('next', 2);
+        const afterLast = await boundary('next', last.search.down_disabled);
+        const blocked = {
+          disabled: true, status: 'NOT_APPLIED', code: 'PREVIEW_SEARCH_UNAVAILABLE',
+          effect: false, cleanup: true, clicks: 0,
+        };
+        assert.deepEqual({beforeFirst, afterLast}, {beforeFirst: blocked, afterLast: blocked});
+
+        assert.equal((await search({query: 'target.'})).status, 'SUCCEEDED');
+        await moved('next', 0);
+        assert.equal((await moved('next', 1)).search.up_disabled, false);
+        await moved('prev', 0);
+        await moved('next', 1);
+        assert.equal((await moved('next', 2)).search.down_disabled, false);
+        await moved('next', 63);
+      } finally {
+        if (height) Object.defineProperty(viewport, 'innerHeight', height);
+        else delete viewport.innerHeight;
+      }
+    });
+  }
+});
+
 test('omits arbitrary browser details from a preview search error', async () => {
   const ui = formFixture(1, 1);
   ui.page.evaluate = async () => { throw Error('page.evaluate: PREVIEW_SEARCH_UNAVAILABLE: raw browser detail'); };

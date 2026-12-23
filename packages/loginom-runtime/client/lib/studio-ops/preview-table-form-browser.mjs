@@ -100,10 +100,14 @@ export function tableFormSurface(rt, ui, context, {step, arg, task}) {
   const matchPosition = activeRow ? matches.indexOf(activeRow) : -1;
   const currentMatchIndex = matchPosition >= 0 ? matchPosition + 1 : null;
   const activeRecordIndex = activeRow ? records.indexOf(activeRow.record) : -1;
+  const needle = (searchInput?.value ?? '').toLowerCase();
+  const matchKey = chosenSearch === 'name' ? 'Name' : 'DisplayName';
+  const unrenderedMatch = record => !rendered.has(record) && Boolean(needle)
+    && String(record?.data?.[matchKey] ?? '').toLowerCase().includes(needle);
   const hasUnrenderedBefore = activeRecordIndex > 0
-    && records.slice(0, activeRecordIndex).some(record => !rendered.has(record));
+    && records.slice(0, activeRecordIndex).some(unrenderedMatch);
   const hasUnrenderedAfter = activeRecordIndex >= 0
-    && records.slice(activeRecordIndex + 1).some(record => !rendered.has(record));
+    && records.slice(activeRecordIndex + 1).some(unrenderedMatch);
   const atStart = currentMatchIndex === null || (currentMatchIndex === 1 && !hasUnrenderedBefore);
   const atEnd = currentMatchIndex !== null && currentMatchIndex === matches.length && !hasUnrenderedAfter;
   const spinnerUnavailable = dir => !searchAvailable() || !matches.length || disabled(spinner(dir));
