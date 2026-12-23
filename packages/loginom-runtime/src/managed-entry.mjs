@@ -24,6 +24,7 @@ import { browserDownloadsPath } from "../client/lib/browser-downloads.mjs"
 import { placeBrowserWindow, prepareBrowserWindow, showBrowserWindow } from "./browser-window.mjs"
 import { observeLoginomReplies, withStepProgress } from "../client/lib/step-progress.mjs"
 import { createProtectedOperation } from "./protected-operation.mjs"
+import { createWindowGuard } from "./window-guard.mjs"
 import { createWindowPanel } from "./window-panel.mjs"
 import { withLoginomMetadata, withUploadFeedFields } from "../client/lib/loginom-feed-metadata.mjs"
 
@@ -488,10 +489,15 @@ async function handle(message) {
       state.protectedOperation = createProtectedOperation()
       // Only the conversation's window on the person's own computer has a panel. The agent works the same without it.
       if (state.windowControl)
-        state.panel = await createWindowPanel(state.windowPage, {
-          origin: state.owner.origin,
-          onAction: panelAction => send({ panelAction }),
-        }).catch(() => undefined)
+        state.panel = await createWindowGuard(state.windowPage).then(async guard => {
+          const panel = await createWindowPanel(state.windowPage, {
+            origin: state.owner.origin, onAction: panelAction => send({ panelAction }), guard,
+          })
+          await startupPhase({ phase: "window.panel", status: "ready", guard: guard !== undefined })
+          return panel
+        }).catch(
+          error => startupPhase({ phase: "window.panel", status: "failed", error: startupDiagnostic(error, knownSecrets) }),
+        )
       state.bridge = await createBridge(config, session, { browserTransport: browserClientTransport,
         packageCopy: {
           file: packageCopyJournal(input.stateDir, input.connection, input.chat),

@@ -164,12 +164,13 @@ test("«Остановить» stops once, and the window stays closed until the
   expect(last()).toMatchObject({ state: "stopped", title: "Остановлено. Сделанные шаги на месте" })
 })
 
-test("a stop whose action never completes still opens the window after thirty seconds", async () => {
+test("a stop whose action never completes still opens the window after a minute", async () => {
   const { panels, call, last } = open({ busy: () => true })
   panels.started(session)
   call("a", "dock_prepare")
   const ended = panels.ended(session, "interrupted")
-  for (let second = 0; second < 31; second++) {
+  for (let second = 0; second < 61; second++) {
+    if (second === 55) expect(last()?.state).toBe("stopping")
     await settle()
     jest.advanceTimersByTime(1_000)
   }

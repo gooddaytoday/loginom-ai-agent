@@ -64,7 +64,7 @@ test("the panel tells the current step, the finished ones and the time in the lo
   await shows(work)
   const { visible, text, right, bottom } = await card()
   assert.equal(visible, true)
-  assert.deepEqual(text, ["Агент работает", "идёт 3 мин", "✓", "Загрузил данные из «Продажи»", "Соединяю таблицы…"])
+  assert.deepEqual(text, ["Агент работает", "идёт 3 мин", "Загрузил данные из «Продажи»", "Соединяю таблицы…"])
   assert.deepEqual([right, bottom], [12, 12])
 })
 
@@ -110,7 +110,7 @@ test("the agent clicks through the panel while it works; a person clicks the but
 test("another frame cannot report a click", { skip }, async () => {
   const frame = shared.page.frames().find(item => item.url().endsWith("/frame"))
   await frame.evaluate(() => globalThis.__loginomAgentPanelAction("chat"))
-  await shared.page.evaluate(() => globalThis.__loginomAgentPanelAction("stop"))
+  await shared.page.evaluate(() => globalThis.__loginomAgentPanelAction("close"))
   assert.deepEqual(shared.actions, [])
 })
 

@@ -99,6 +99,9 @@ async function managedFixture() {
     "runtime/src/protected-operation.mjs": await readFile(
       new URL("../../loginom-runtime/src/protected-operation.mjs", import.meta.url), "utf8",
     ),
+    "runtime/src/window-guard.mjs": await readFile(
+      new URL("../../loginom-runtime/src/window-guard.mjs", import.meta.url), "utf8",
+    ),
     "runtime/src/window-panel.mjs": await readFile(
       new URL("../../loginom-runtime/src/window-panel.mjs", import.meta.url), "utf8",
     ),

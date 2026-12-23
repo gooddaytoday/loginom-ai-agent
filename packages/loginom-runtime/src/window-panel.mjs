@@ -6,13 +6,14 @@
 // shadow tree, which that counter does not see. While the agent works nothing in it takes part in hit testing.
 
 const name = '__loginomAgentPanel'
+const guardName = '__loginomAgentInput'
 // The server repeats the message every five seconds while the turn runs. Silence means that the agent is gone.
 const silence = 20_000
 const farewell = 8_000
 
-function mount({ origin, name, silence, farewell }) {
+function mount({ origin, name, guardName, silence, farewell }) {
   if (globalThis !== top || location.origin !== origin || globalThis[name]) return
-  const state = { panel: undefined, until: 0, hidden: false }
+  const state = { panel: undefined, until: 0, hidden: false, asked: false }
   const host = document.createElement('div')
   host.style.cssText = 'all:initial;position:fixed;inset:0;z-index:2147483647;pointer-events:none'
   const root = host.attachShadow({ mode: 'closed' })
@@ -25,7 +26,7 @@ function mount({ origin, name, silence, farewell }) {
   const style = document.createElement('style')
   style.textContent = `
     .card{position:fixed;right:12px;bottom:12px;box-sizing:border-box;width:min(340px,calc(100vw - 24px));padding:12px 14px;border:1px solid #434957;border-radius:10px;background:#262a34;color:#f1f3f7;box-shadow:0 8px 28px #0006;font:14px/1.4 system-ui,"Segoe UI",sans-serif;pointer-events:none}
-    .card[hidden],.card [hidden]{display:none}
+    [hidden]{display:none!important}
     .head{display:flex;gap:12px;align-items:center;justify-content:space-between}
     .title{font-weight:600;overflow-wrap:anywhere}
     .calm .title{font-weight:400}
@@ -33,13 +34,15 @@ function mount({ origin, name, silence, farewell }) {
     .list{margin:8px 0 0;padding:0;list-style:none}
     .row{display:grid;grid-template-columns:18px minmax(0,1fr);gap:6px;padding:2px 0;color:#a7aebc}
     .row span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-    .row i{font-style:normal;text-align:center}
+    .row i{width:5px;height:9px;margin:3px 0 0 6px;border:solid #a7aebc;border-width:0 2px 2px 0;transform:rotate(42deg)}
     .now{color:#f1f3f7;font-weight:600}
-    .now i{width:8px;height:8px;margin:6px 5px;border-radius:50%;background:#6fb1f2;animation:pulse 1.4s infinite}
+    .now i{width:8px;height:8px;margin:6px 5px;border:0;border-radius:50%;background:#6fb1f2;transform:none;animation:pulse 1.4s infinite}
     @keyframes pulse{50%{opacity:.3}}
     @media (prefers-reduced-motion:reduce){.now i{animation:none}}
     .foot{display:flex;justify-content:flex-end;margin-top:10px}
     button{flex:none;min-height:32px;padding:4px 14px;border:1px solid #6fb1f2;border-radius:7px;background:#6fb1f2;color:#14181f;font:600 14px system-ui,"Segoe UI",sans-serif;cursor:pointer}
+    .stop{border-color:#434957;background:none;color:#f1f3f7}
+    .stop:disabled{opacity:.5}
     button:focus-visible{outline:2px solid #f1f3f7;outline-offset:2px}
   `
   root.append(style)
@@ -52,19 +55,23 @@ function mount({ origin, name, silence, farewell }) {
   const chat = make('button', 'chat', head)
   chat.type = 'button'
   const list = make('ul', 'list', card)
+  const foot = make('div', 'foot', card)
+  const stop = make('button', 'stop', foot)
+  stop.type = 'button'
+  stop.tabIndex = -1
 
   const working = () => state.panel?.state === 'work' || state.panel?.state === 'stopping'
-  const row = (mark, text, now) => {
+  const row = (text, now) => {
     const item = make('li', now ? 'row now' : 'row', list)
-    make('i', '', item).textContent = mark
+    make('i', '', item)
     // Names of files and nodes are the person's text, never markup.
     make('span', '', item).textContent = text
   }
   const draw = () => {
     const panel = state.panel
     card.hidden = !panel || state.hidden
-    if (!panel) return
     const busy = working()
+    if (!panel) return
     card.classList.toggle('calm', !busy)
     card.style.pointerEvents = busy ? 'none' : 'auto'
     title.textContent = panel.title
@@ -72,11 +79,14 @@ function mount({ origin, name, silence, farewell }) {
     time.hidden = !busy
     chat.textContent = panel.button ?? ''
     chat.hidden = busy || !panel.button
+    foot.hidden = !busy || !panel.stoppable
+    stop.textContent = panel.button ?? ''
+    stop.disabled = panel.state === 'stopping' || state.asked
     list.replaceChildren()
     list.hidden = !busy
     if (!busy) return
-    for (const text of panel.done) row('✓', text)
-    if (panel.now) row('', panel.now, true)
+    for (const text of panel.done) row(text)
+    if (panel.now) row(panel.now, true)
   }
   const clear = () => {
     state.panel = undefined
@@ -91,6 +101,20 @@ function mount({ origin, name, silence, farewell }) {
   addEventListener('pointerdown', event => {
     if (event.isTrusted && state.panel && !working() && state.panel.state !== 'ask' && event.target !== host) clear()
   }, true)
+  // The agent clicks through this button as through the rest of the panel, so the button itself hears nobody. The guard
+  // knows a person's click from the agent's and asks whether it fell here.
+  const guard = globalThis[guardName]
+  if (guard) guard.stop = event => {
+    const box = stop.getBoundingClientRect()
+    if (card.hidden || foot.hidden || event.clientX < box.left || event.clientX > box.right
+      || event.clientY < box.top || event.clientY > box.bottom) return
+    return () => {
+      if (stop.disabled) return
+      state.asked = true
+      draw()
+      void globalThis[name + 'Action']?.('stop')
+    }
+  }
   // Timers of a covered window run late, so each check compares the clock.
   setInterval(() => {
     if (state.panel && state.until && Date.now() > state.until) clear()
@@ -104,6 +128,7 @@ function mount({ origin, name, silence, farewell }) {
     value: Object.freeze({
       show(panel) {
         state.panel = panel.state === 'none' ? undefined : panel
+        if (panel.state !== 'work') state.asked = false
         state.until = working() ? Date.now() + silence
           : ['done', 'stopped'].includes(panel.state) ? Date.now() + farewell : 0
         draw()
@@ -116,19 +141,23 @@ function mount({ origin, name, silence, farewell }) {
   })
 }
 
-export async function createWindowPanel(page, { origin, onAction }) {
+/** `guard` tells a person's input from the agent's; without it the panel only shows what happens. */
+export async function createWindowPanel(page, { origin, onAction, guard }) {
   const state = { panel: undefined, at: 0 }
   const show = () => {
     const panel = state.panel
     if (!panel) return
     // A page that loaded again shows what still holds.
     if (['done', 'stopped', 'fail'].includes(panel.state) && Date.now() - state.at > farewell) return
-    void page.evaluate(({ name, panel }) => globalThis[name]?.show(panel), { name, panel }).catch(() => undefined)
+    const guarded = guard !== undefined
+    void page.evaluate(({ name, panel }) => globalThis[name]?.show(panel), {
+      name, panel: { ...panel, stoppable: guarded },
+    }).catch(() => undefined)
   }
   await page.exposeBinding(name + 'Action', ({ frame }, action) => {
-    if (action === 'chat' && frame === page.mainFrame() && new URL(frame.url()).origin === origin) onAction(action)
+    if ((action === 'chat' || action === 'stop') && frame === page.mainFrame() && new URL(frame.url()).origin === origin) onAction(action)
   })
-  const input = { origin, name, silence, farewell }
+  const input = { origin, name, guardName, silence, farewell }
   await page.addInitScript(mount, input)
   await page.evaluate(mount, input)
   page.on('domcontentloaded', show)
@@ -151,6 +180,8 @@ export async function createWindowPanel(page, { origin, onAction }) {
     update(panel) {
       state.panel = panel
       state.at = Date.now()
+      const active = panel.state === 'work' || panel.state === 'stopping'
+      guard?.update({ active })
       show()
     },
   }

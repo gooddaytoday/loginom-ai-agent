@@ -141,8 +141,9 @@ export function usesWindow(tool: string) {
 const beat = 5_000
 // A question that closes at once, as an allowed request does, never blinks.
 const questionDelay = 300
-// How long the window stays closed for the action that was under way when the person stopped the agent.
-const stopLimit = 30_000
+// How long the window stays closed for the action that was under way when the person stopped the agent. Setting up a node
+// takes about half a minute; one that hangs does not keep the person out for longer than this.
+const stopLimit = 60_000
 
 const shared: { locale: PanelLocale } = { locale: "ru" }
 
