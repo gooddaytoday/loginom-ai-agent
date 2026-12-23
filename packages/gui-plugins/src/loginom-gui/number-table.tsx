@@ -47,7 +47,6 @@ export function registerNumberTable(ctx: Context, schema: PackageSchemaNavigatio
     id: panelID,
     region: "side",
     width: 440,
-    transient: true,
     list: (input) => (input.open.includes(panelID) && selections().has(input.session.key) ? [tab] : []),
     render(props) {
       const drawer = useDrawer()
@@ -80,12 +79,21 @@ export function registerNumberTable(ctx: Context, schema: PackageSchemaNavigatio
         return turnTable(data.message.list(session.id), data.get(session.id)?.revert?.messageID)
       })
 
-      // A new turn can change the node, so what was said about it goes with the table.
+      // The number lives in memory, and a new turn can change its node. A tab without one (also a stored one after a
+      // restart) is closed, so the side panel shows another tab or closes.
       createEffect(() => {
-        if (!input.busy || !selections().has(input.session.key)) return
-        const next = new Map(selections())
-        next.delete(input.session.key)
-        setSelections(next)
+        const session = input.session
+        const held = selections().has(session.key)
+
+        if (held && !input.busy) return
+
+        if (held) {
+          const next = new Map(selections())
+          next.delete(session.key)
+          setSelections(next)
+        }
+
+        if (ctx.layout.stored(session).includes(panelID)) ctx.layout.close(panelKey, session)
       })
 
       return (
