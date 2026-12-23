@@ -115,7 +115,7 @@ function timeline(page: Page) {
   return page.locator(".scroll-view__viewport", { has: page.locator("[data-timeline-row]") })
 }
 
-test("shows the renamed node on the export card and names the file after the answer", async ({ page }, testInfo) => {
+test("shows one quiet export card and downloads the file after the answer", async ({ page }, testInfo) => {
   const revealed: string[] = []
   const downloads: string[] = []
   const saving = Promise.withResolvers<void>()
@@ -151,16 +151,14 @@ test("shows the renamed node on the export card and names the file after the ans
     ],
   })
 
-  const footer = page.getByText(`Файлы этого хода: ${report.name}`, { exact: true })
-  await expect(footer).toBeVisible()
-  await expect(timeline(page)).toHaveText(
-    new RegExp(`Готово\\. Отчёт по продажам в папке «Продажи»\\.[\\s\\S]*Файлы этого хода:`),
-  )
+  await expect(page.getByText("Готово. Отчёт по продажам в папке «Продажи».", { exact: true })).toBeVisible()
+  // The card names the file, so no line under the answer repeats it.
+  await expect(page.getByText(/Файлы этого хода/)).toHaveCount(0)
   await expect(page.getByRole("button", { name: /^Готово за / })).toHaveAttribute("aria-expanded", "false")
   await expect(page.getByText("Сначала проверю исходную таблицу.")).toHaveCount(0)
 
   const card = page.getByRole("group", { name: report.name })
-  await expect(card.getByText("Узел «Выгрузка продаж»", { exact: true })).toBeVisible()
+  await expect(card.getByText(/Узел/)).toHaveCount(0)
   await expect(card.getByText(report.node.nodeId, { exact: false })).toHaveCount(0)
   await expect(card.getByText(report.destination, { exact: false })).toHaveCount(0)
   await expect(card.getByText(report.name, { exact: true })).toHaveAttribute(
@@ -207,7 +205,7 @@ test("keeps the export card visible under a collapsed profile-instructions summa
   await expect(summary).toHaveAttribute("aria-expanded", "false")
   await expect(page.getByText("Учёл ваши инструкции", { exact: true })).toBeVisible()
   await expect(card).toBeVisible()
-  await expect(page.getByText(`Файлы этого хода: ${report.name}`, { exact: true })).toBeVisible()
+  await expect(page.getByText(/Файлы этого хода/)).toHaveCount(0)
 
   await summary.click()
   await expect(summary).toHaveAttribute("aria-expanded", "true")
@@ -291,8 +289,9 @@ test("allows another folder opening after the Desktop timeout", async ({ page })
 
     await page.clock.fastForward(8001)
     await expect(page.getByText("Файл в «Загрузках» не найден", { exact: true })).toBeVisible()
-    await expect(open).toBeEnabled()
+    await expect(open).toHaveCount(0)
 
+    await page.getByRole("button", { name: "Скачать", exact: true }).click()
     await open.click()
     await expect.poll(() => openings).toBe(2)
     await expect(open).toBeEnabled()
@@ -323,7 +322,7 @@ test("shows two confirmed export cards at 390 px", async ({ page }, testInfo) =>
   await expect(page.getByText("Готово. Отчёт по продажам в папке «Продажи».", { exact: true })).toBeVisible({
     timeout: 30_000,
   })
-  await expect(page.getByText(`Файлы этого хода: ${report.name} и ${detailReport.name}`, { exact: true })).toBeVisible()
+  await expect(page.getByText(/Файлы этого хода/)).toHaveCount(0)
   await expect(page.getByRole("group", { name: report.name })).toBeInViewport()
   const card = page.getByRole("group", { name: detailReport.name })
   await expect(card).toBeInViewport()
@@ -399,7 +398,7 @@ test("shows a verified resume card and opens its UNC download", async ({ page })
   })
 
   const card = page.getByRole("group", { name: report.name })
-  await expect(card.getByText("Узел «Выгрузка продаж»")).toBeVisible()
+  await expect(card.getByText(/Узел/)).toHaveCount(0)
   await card.getByRole("button", { name: "Скачать", exact: true }).click()
   await card.getByRole("button", { name: "Показать в папке", exact: true }).click()
   await expect.poll(() => revealed).toEqual([saved])
@@ -473,9 +472,10 @@ for (const newTimeline of [false, true]) {
 
     await timeline.send(status("idle"))
     await expect(summary).toHaveCount(1)
-    await expect(files).toHaveText(`Файлы этого хода: ${report.name} и ${detailReport.name}`)
-    expect(journalReads).toContain(userID)
-    expect(journalReads).toContain(correctionID)
+    await expect.poll(() => journalReads).toContain(userID)
+    await expect.poll(() => journalReads).toContain(correctionID)
+    await expect(page.getByRole("group", { name: detailReport.name })).toBeVisible()
+    await expect(files).toHaveCount(0)
   })
 
   test(`keeps the confirmed files after a model failure in the ${mode}`, async ({ page }) => {
@@ -492,7 +492,7 @@ for (const newTimeline of [false, true]) {
 
     await expect(page.getByText(error, { exact: false })).toBeVisible()
     await expect(page.getByRole("group", { name: report.name })).toBeVisible()
-    await expect(page.getByText(`Файлы этого хода: ${report.name}`, { exact: true })).toBeVisible()
+    await expect(page.getByText(/Файлы этого хода/)).toHaveCount(0)
   })
 }
 
@@ -515,10 +515,10 @@ test("shows both export cards when stop and cancel return completed work", async
     receipts.double,
   )
 
-  await expect(page.getByText(`Файлы этого хода: ${report.name} и ${detailReport.name}`, { exact: true })).toBeVisible()
   await expect(page.getByRole("button", { name: /^Готово за / })).toHaveAttribute("aria-expanded", "false")
   await expect(page.getByRole("group", { name: report.name })).toBeVisible()
   await expect(page.getByRole("group", { name: detailReport.name })).toBeVisible()
+  await expect(page.getByText(/Файлы этого хода/)).toHaveCount(0)
 })
 
 test("reports a failed resume of a known export using only its operation ID", async ({ page }) => {
@@ -571,10 +571,10 @@ test("a later apply does not identify an earlier failed resume as an export", as
       userMessage(),
       assistantMessage([confirmed("prt_later_export"), answer()]),
     ],
-  })
+  }, receipts.double)
 
   expect((await priorRead).ok()).toBe(true)
-  await expect(page.getByText(`Файлы этого хода: ${report.name}`, { exact: true })).toBeVisible()
+  await expect(page.getByText(`Файлы этого хода: ${detailReport.name}`, { exact: true })).toBeVisible()
   const prior = page.locator(`[data-message-id="${priorID}"][data-timeline-row="TurnPresentation"]`)
   await expect(prior.getByText("Файлы не создавались", { exact: true })).toHaveCount(0)
 })
@@ -594,7 +594,7 @@ test("retries a timed-out export read while the footer stays mounted", async ({ 
         locale: "ru",
         messages: [userMessage(), assistantMessage([confirmed("prt_export"), answer()])],
       },
-      receipts.single,
+      receipts.double,
       async () => {
         reads += 1
 
@@ -603,7 +603,7 @@ test("retries a timed-out export read while the footer stays mounted", async ({ 
     )
 
     await aborted
-    await expect(page.getByText(`Файлы этого хода: ${report.name}`, { exact: true })).toBeVisible()
+    await expect(page.getByText(`Файлы этого хода: ${detailReport.name}`, { exact: true })).toBeVisible()
     expect(reads).toBe(2)
   } finally {
     release.resolve()
@@ -619,7 +619,7 @@ test("shows the export summary when the cold location registers its RPC", async 
       locale: "ru",
       messages: [userMessage(), assistantMessage([confirmed("prt_export"), answer()])],
     },
-    receipts.single,
+    receipts.double,
     async (turn) => {
       if (turn !== userID) return
 
@@ -630,7 +630,7 @@ test("shows the export summary when the cold location registers its RPC", async 
     },
   )
 
-  await expect(page.getByText(`Файлы этого хода: ${report.name}`, { exact: true })).toBeVisible({ timeout: 10_000 })
+  await expect(page.getByText(`Файлы этого хода: ${detailReport.name}`, { exact: true })).toBeVisible({ timeout: 10_000 })
   expect(attempts).toBe(4)
 })
 
@@ -672,7 +672,7 @@ test("two stalled ordinary turns do not delay a confirmed export", async ({ page
           assistantMessage([confirmed("prt_export"), answer()]),
         ],
       },
-      receipts.single,
+      receipts.double,
       async (turn) => {
         if (turn === userID) {
           await started.promise
@@ -688,7 +688,7 @@ test("two stalled ordinary turns do not delay a confirmed export", async ({ page
       },
     )
 
-    await expect(page.getByText(`Файлы этого хода: ${report.name}`, { exact: true })).toBeVisible()
+    await expect(page.getByText(`Файлы этого хода: ${detailReport.name}`, { exact: true })).toBeVisible()
     await deadline
     await expect(page.getByText("Файлы не создавались", { exact: true })).toHaveCount(0)
   } finally {
@@ -724,7 +724,7 @@ for (const { output, label, scenario } of [
   },
   {
     output: receipts.singleIncomplete,
-    label: `Подтверждённые файлы этого хода: ${report.name}. Список неполный.`,
+    label: "Список файлов этого хода неполный",
     scenario: "with a recorded file",
   },
 ]) {
@@ -823,7 +823,7 @@ test("focus rechecks a local file without detaching the timeline or resetting sc
 
   await expect(button).toBeDisabled()
   await expect(card.getByText(report.name, { exact: true })).toBeVisible()
-  await expect(page.getByText(`Файлы этого хода: ${report.name}`, { exact: true })).toHaveCount(1)
+  await expect(card).toHaveCount(1)
   await expect(scroller).toHaveAttribute("data-detached", "false")
   expect(await scroller.evaluate((element) => element.scrollTop)).toBe(position)
 })
