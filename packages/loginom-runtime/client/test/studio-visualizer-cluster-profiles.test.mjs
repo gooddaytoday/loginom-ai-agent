@@ -627,10 +627,10 @@ test('Cluster Profiles waits for a buffered browse window and reads the unloaded
   assert.deepEqual(tail.output.data.detailing,{rows:[],row_offset:13,row_count:16,rows_truncated:true});
 });
 
-test('Cluster Profiles rejects a stale hidden buffered window after a cluster change in form mode', async ()=>{
+async function bufferedClusterChange(compareWindow, nextCount = 12) {
   const {f,base,control,run,grids,detail} = await clusterDetailModesFixture();
   const browse = grids.get('dtBrowse');
-  const buffered = cluster=>Array.from({length:12},(_,i)=>({data:{Value:cluster+'-'+i}}));
+  const buffered = (cluster,count = 12)=>Array.from({length:count},(_,i)=>({data:{Value:cluster+'-'+i}}));
   browse.store = bufferedDetailStore(buffered('C1'));
   const matrix = base.Items.grdInRows;
   const records = [{data:{Index:1}},{data:{Index:2}}];
@@ -643,16 +643,54 @@ test('Cluster Profiles rejects a stale hidden buffered window after a cluster ch
   };
 
   await detail('dtForm','C1');
-  const window = {row_offset:3,max_rows:2};
-  const compare = await run({action:'compare',cells:[{row:2,column:'DisplayName'}],...window});
+  const compare = await run({action:'compare',cells:[{row:2,column:'DisplayName'}],...compareWindow});
   assert.equal(compare.status,'SUCCEEDED',JSON.stringify(compare));
   let waits = 0;
   f.page.waitForTimeout = async ()=>{
     assert.equal(++waits,1);
-    browse.store = bufferedDetailStore(buffered('C2'));
+    browse.store = bufferedDetailStore(buffered('C2',nextCount),nextCount);
   };
-  const receipt = await run({action:'detail',mode:'dtBrowse',...window});
-  assert.equal(receipt.status,'SUCCEEDED',JSON.stringify(receipt));
-  assert.equal(waits,1);
-  assert.deepEqual(receipt.output.data.detailing.rows,[{Value:'C2-3'},{Value:'C2-4'}]);
+  return async (detailWindow,expected)=>{
+    const receipt = await run({action:'detail',mode:'dtBrowse',...detailWindow});
+    assert.equal(receipt.status,'SUCCEEDED',JSON.stringify(receipt));
+    assert.deepEqual(receipt.output.data.detailing,expected);
+    assert.equal(waits,1);
+  };
+}
+
+const shortBrowseWindow = {row_offset:3,max_rows:2};
+const shortBrowseResult = {
+  rows:[{Value:'C2-3'},{Value:'C2-4'}],row_offset:3,row_count:12,rows_truncated:true,
+};
+
+test('Cluster Profiles rejects a stale hidden buffered window after a cluster change in form mode', async ()=>{
+  const browse = await bufferedClusterChange(shortBrowseWindow);
+  await browse(shortBrowseWindow,shortBrowseResult);
+});
+
+test('Cluster Profiles waits for the new buffered cluster when the browse window changes', async t=>{
+  await t.test('default window to offset 3 and limit 2', async ()=>{
+    const browse = await bufferedClusterChange({});
+    await browse(shortBrowseWindow,shortBrowseResult);
+  });
+  await t.test('offset 3 and limit 2 to the default window', async ()=>{
+    const browse = await bufferedClusterChange(shortBrowseWindow);
+    await browse({},{
+      rows:Array.from({length:10},(_,i)=>({Value:'C2-'+i})),
+      row_offset:0,row_count:12,rows_truncated:true,
+    });
+  });
+});
+
+test('Cluster Profiles waits for the new buffered cluster when the old tail page is empty', async t=>{
+  const tail = {row_offset:13,max_rows:2};
+  const expected = {rows:[{Value:'C2-13'}],row_offset:13,row_count:14,rows_truncated:true};
+  await t.test('compare with the tail offset', async ()=>{
+    const browse = await bufferedClusterChange(tail,14);
+    await browse(tail,expected);
+  });
+  await t.test('compare with the default window', async ()=>{
+    const browse = await bufferedClusterChange({},14);
+    await browse(tail,expected);
+  });
 });

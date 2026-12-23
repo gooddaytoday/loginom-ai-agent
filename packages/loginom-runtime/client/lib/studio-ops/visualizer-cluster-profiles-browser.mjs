@@ -78,7 +78,7 @@ export function clusterProfilesSurface(rt,state,controls,window) {
     return rt.native(rt.one(grids,'cluster detail grid'));
   };
   const isBrowseGrid = grid=>detailGridTids.dtBrowse.test(ui.tag(ui.dom(grid)));
-  const detailRows = grid=>{
+  const detailRows = (grid,query)=>{
     const store = ui.store(grid);
     const range = store?.getRange?.();
     if (range?.length) return range;
@@ -87,8 +87,8 @@ export function clusterProfilesSurface(rt,state,controls,window) {
     const count = store?.getCount?.();
     if (!(count > 0) || typeof store?.getAt !== 'function') return range ?? items;
     const browse = isBrowseGrid(grid);
-    const offset = browse ? q.row_offset ?? 0 : 0;
-    const limit = browse ? q.max_rows ?? 10 : count;
+    const offset = browse ? query.row_offset ?? 0 : 0;
+    const limit = browse ? query.max_rows ?? 10 : count;
     if (browse && offset >= count) return store.getAt(0) ? [] : null;
     const rows = [];
     for (let i = offset; i < Math.min(count,offset+limit); i++) {
@@ -98,6 +98,7 @@ export function clusterProfilesSurface(rt,state,controls,window) {
     }
     return rows;
   };
+  const fixedDetailRows = grid=>detailRows(grid,{row_offset:0,max_rows:10});
   const detailFields = grid=>ui.columns(grid).map(col=>col.dataIndex).filter(Boolean).slice(0,12);
   const detailContext = grid=>{
     const tid = ui.tag(ui.dom(grid));
@@ -138,11 +139,13 @@ export function clusterProfilesSurface(rt,state,controls,window) {
     };
   };
   const pendingDetail = ()=>binding.clusterDetail?.base === base ? binding.clusterDetail : null;
-  const captureDetail = grid=>{
-    const rows = detailRows(grid);
+  const captureDetail = (grid,context = detailContext(grid))=>{
+    const rows = fixedDetailRows(grid);
     if (!rows?.length) return null;
-    const project = detailProjection(grid,rows,detailContext(grid));
-    return {rows:[...rows],values:JSON.stringify(rows.map(project))};
+    const store = ui.store(grid);
+    const project = detailProjection(grid,rows,context);
+    return {count:store?.getCount?.() ?? null,total:store?.getTotalCount?.() ?? null,
+      rows:[...rows],values:JSON.stringify(rows.map(project))};
   };
   const snapshotGrid = grid=>{
     if (!rt.visible(ui.dom(grid))) return null;
@@ -159,7 +162,7 @@ export function clusterProfilesSurface(rt,state,controls,window) {
     const {controllers} = context;
     const proxy = controllers.find(c=>c.FBrowseViewDataProxyController)?.FBrowseViewDataProxyController;
     if ([...controllers,proxy].some(c=>c?.FRequiredPrepareViewData || c?.FViewDataInvalid)) return null;
-    const rows = detailRows(grid), store = ui.store(grid);
+    const rows = detailRows(grid,q), store = ui.store(grid);
     const count = store?.getCount?.();
     const total = store?.getTotalCount?.();
     if (!rows || !(count > 0)) return null;
@@ -173,12 +176,18 @@ export function clusterProfilesSurface(rt,state,controls,window) {
       || context.form && projected.some(row=>!Object.hasOwn(row,'Value') && Object.hasOwn(row,'Name'))) return null;
     const data = window(rt,store,q,project,{allowUnloaded:true});
     if (!data) return null;
-    const pending = pendingDetail();
     const values = JSON.stringify(projected);
-    const unchanged = old=>old && old.values === values && old.rows.length === rows.length
-      && rows.every((row,index)=>row === old.rows[index]);
-    if (unchanged(pending?.grids.get(el))
-      || pending?.modeGrid?.el === el && unchanged(pending.modeGrid)) return null;
+    const pending = pendingDetail();
+    const staleTarget = pending?.grids.get(el) || pending?.modeGrid?.el === el;
+    if (staleTarget) {
+      const current = captureDetail(grid,context);
+      if (!current) return null;
+      const unchanged = old=>old && old.count === current.count && old.total === current.total
+        && old.values === current.values && old.rows.length === current.rows.length
+        && current.rows.every((row,index)=>row === old.rows[index]);
+      if (unchanged(pending?.grids.get(el))
+        || pending?.modeGrid?.el === el && unchanged(pending.modeGrid)) return null;
+    }
     return {data,values,ownerEl:context.ownerEl,index:context.index ?? proxy?.FPageIndex ?? null};
   };
   const selectionVisible = addresses=>addresses.every(address=>{
