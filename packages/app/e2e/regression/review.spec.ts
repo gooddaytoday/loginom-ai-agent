@@ -222,7 +222,7 @@ for (const width of [1440, 900, 390]) {
         "Создал файл «Отчёт.csv»",
         "Выгрузил «Выгрузка.csv»",
         "Выгрузил «Заменён.csv»",
-        "Сохранил «ABC-анализ.lgp» в /user",
+        "Сохранил «ABC-анализ.lgp»",
         "Сохранение пакета завершено",
         "Сохранение пакета завершено",
         "Выполнил инструмент «Патч»",
@@ -281,7 +281,7 @@ for (const width of [1440, 900, 390]) {
       const review = page.getByRole("region", { name: panel, exact: true })
       await review.getByRole("button", { name: "Журнал", exact: true }).click()
       await expect(review.getByRole("list", { name: "Журнал" }).getByRole("listitem")).toHaveText([
-        "Сохранил «continued.lgp» в /user/data/packages",
+        "Сохранил «continued.lgp»",
       ])
       await review.getByRole("button", { name: "Файлы", exact: true }).click()
       const created = review.getByRole("list", { name: "Создано" }).getByRole("listitem")
@@ -341,7 +341,7 @@ for (const width of [1440, 900, 390]) {
       const ready = await connection
       expect(await ready.json()).toMatchObject({ output: { ok: true, value: stand } })
 
-      const uploadTitle = "Загрузил «sales.csv» в /user"
+      const uploadTitle = "Загрузил «sales.csv»"
       await expect(page.getByText(uploadTitle, { exact: true })).toBeVisible()
 
       const panel = "Файлы и шаги"
