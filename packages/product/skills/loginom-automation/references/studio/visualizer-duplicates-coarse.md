@@ -18,7 +18,7 @@ Results are in `output.data`. Use `max_rows` up to 20 and an optional zero-based
 ## Coarse Classes
 
 - `read` returns the selected field, fields with IV and lock state, bin boundaries and statistics, summary bar, and visible chart labels. `Index: -1` identifies the missing-value class. A lock is read-only in this view.
-- `field` takes the exact `field` name or label. Use `field_source: "fine_chart"` for the picker in the expanded fine classes chart. The default `sidebar` uses the visible field list.
+- `field` takes the exact `field` name or label. Use `field_source: "fine_chart"` for the picker in the expanded fine classes chart. First expand the `fine` chart with `return_to_scenario: false`. The default `sidebar` uses the visible field list.
 - `layout` accepts `sidebar`, `counts`, `presentation: "grid" | "charts"`, and `chart: {kind, expanded}` for `fine`, `woe` or `iv`. `counts: false` shows shares.
 - `statistics` takes `sample: "trained" | "actual" | "trained_actual"`. Actual statistics require a ready actual dataset. Check `actual_stat_loaded: true` before using its values.
 

@@ -133,12 +133,13 @@ test('Coarse Classes refuses a collapsed fine picker before recording any effect
   assert.equal(result.error.code,'COARSE_FIELD_PICKER_UNAVAILABLE');
 });
 
-test('Coarse Classes verifies the fine chart, intervals and sidebar after selecting W', async ()=>{
+for (const valueField of ['DisplayName','text']) test('Coarse Classes verifies the fine chart, intervals and sidebar after selecting W via '+valueField, async ()=>{
   const {f,viewer,nested,run} = await coarseFixture();
   const [z,w] = ['Z','W'].map(DisplayName=>({data:{DisplayName}}));
   const {grdUsedColumns,grdBinning} = viewer.Items;
   viewer.Items.btnClassParamsViewMode.activeItem.itemId = 'mniTrained';
-  let selected = z, option = z, rows = [{data:{Index:0,Mark:'Z range'}}], dispatched = 0, waits = 0;
+  const options = valueField === 'text' ? ['Z','W'].map(text=>({data:{text}})) : [z,w];
+  let selected = z, option = options[0], rows = [{data:{Index:0,Mark:'Z range'}}], dispatched = 0, waits = 0;
   let collapsing = false;
   grdUsedColumns.getStore = ()=>f.makeStore([z,w]);
   grdUsedColumns.getSelectionModel = ()=>({getSelection:()=>[selected]});
@@ -155,11 +156,11 @@ test('Coarse Classes verifies the fine chart, intervals and sidebar after select
   const status = control(nested,'lblStatus');
   status.style.display = 'none';
   const combo = control(nested,'cbbUsedColumns',{
-    valueField:'DisplayName',getValue:()=>option.data.DisplayName,getSelection:()=>option,
-    getStore:()=>f.makeStore([z,w]),select:value=>{option = value;},
+    valueField,displayField:valueField,getValue:()=>option.data[valueField],getSelection:()=>option,
+    getStore:()=>f.makeStore(options),select:value=>{option = value;},
     fireEvent:(event,cmp,value)=>{
       assert.equal(event,'select');
-      assert.equal(value,w);
+      assert.equal(value,options[1]);
       dispatched++;
       status.style.display = '';
     },

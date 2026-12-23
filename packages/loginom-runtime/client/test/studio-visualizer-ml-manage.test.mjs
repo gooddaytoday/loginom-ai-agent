@@ -104,6 +104,22 @@ test('Report reload rejects a closed confirmation with no refresh of the ready r
   assert.equal(ui.reloadConfirmed(),true);
 });
 
+for (const reload of ['synchronous','ajax','resource','exception','notification']) {
+  test('Report reload settles and removes its observers after '+reload, async ()=>{
+    const ui = managementFixture({withReport:true,reload});
+    const descriptor = Object.getOwnPropertyDescriptor(ui.reportEntry(),'FStatus');
+    const result = await ui.run('report_reload',{view_guid:ui.cardId,return_to_scenario:false});
+    const failed = ['exception','notification'].includes(reload);
+    assert.equal(result.status,failed ? 'AMBIGUOUS' : 'SUCCEEDED',JSON.stringify(result));
+    assert.equal(result.cleanup_complete,true);
+    if (failed) assert.match(result.error.message,/stage=report_reloaded/);
+    else assert.equal(result.output.data.reloaded,true);
+    assert.deepEqual(Object.getOwnPropertyDescriptor(ui.reportEntry(),'FStatus'),descriptor);
+    assert.deepEqual(Object.getOwnPropertyDescriptor(ui.reportEntry(),'FView'),ui.viewDescriptor());
+    assert.equal(ui.ajaxListeners(),0);
+  });
+}
+
 test('Card open waits for an executed node’s visualizer to become ready', async () => {
   const ui = managementFixture({transientReady:true,nodeStatus:4});
   const result = await ui.run('card_open_check',{view_guid:ui.cardId,return_to_scenario:false});
@@ -131,7 +147,7 @@ test('Duplicates create_if_missing opens a card from the collapsed Common catalo
 });
 
 function managementFixture({emptyComponent=false,withReport=false,withPaste=false,partialPaste=false,
-  transientReady=false,nodeStatus=4,reloadMenu='enabled',deactivateOnConfirm=false,skipReload=false}={}) {
+  transientReady=false,nodeStatus=4,reloadMenu='enabled',deactivateOnConfirm=false,skipReload=false,reload}={}) {
   const f = createStudioFixture();
   const prefix = 'MF;TF-1';
   const base = prefix+';ViewsForm';
@@ -147,6 +163,15 @@ function managementFixture({emptyComponent=false,withReport=false,withPaste=fals
   const warmed = [];
   const pasted = ['55555555-5555-4555-8555-555555555555','66666666-6666-4666-8666-666666666666'];
   let pendingPaste = [], pendingReady, reloadConfirmed = false, reportsOpened = 0;
+  let reportEntry, viewDescriptor;
+  const listeners = new Map(), resources = [];
+  if (reload) {
+    f.globals.Ext.Ajax = {
+      on:(event,listener)=>listeners.set(event,listener),
+      un:(event,listener)=>{if (listeners.get(event) === listener) listeners.delete(event);},
+    };
+    f.globals.performance = {now:()=>100,getEntriesByType:()=>resources};
+  }
   const dom = el=>({el:{dom:el}});
   const element = (parent,tid,click,text='',ext={})=>{
     const el = f.addElement(parent,'div',{tid,ext,text});
@@ -252,6 +277,8 @@ function managementFixture({emptyComponent=false,withReport=false,withPaste=fals
     const root = element(body,reportTid);
     const card = element(root,reportTid+';ReportAnalyticCard');
     const entry = {FId:'report-1',FStatus:4,FDisplayName:'Дубликаты',FView:dom(card),view_guid:cardId};
+    reportEntry = entry;
+    viewDescriptor = Object.getOwnPropertyDescriptor(entry,'FView');
     const report = Object.assign(new ReportsForm(),{FView:dom(root),FReportCards:{'report-1':entry}});
     const showMenu = (id,action,visibility='enabled')=>{
       const menu = element(body,prefix+';mn');
@@ -268,11 +295,22 @@ function managementFixture({emptyComponent=false,withReport=false,withPaste=fals
     });
     element(card,reportTid+';ReportAnalyticCard;dspViewerDisplayName',()=>{
       showMenu('btnReloadViewData',()=>{
-        if (!skipReload) entry.FStatus = 3;
+        if (!skipReload && (!reload || ['exception','notification'].includes(reload))) entry.FStatus = 3;
         if (deactivateOnConfirm) node.data.Status = 2;
         confirm('yes',nodeStatus === 4 ? 'Для обновления отчёта перевыполнить узел?' : 'Обновить отчёт?',()=>{
           reloadConfirmed = true;
+          if (['synchronous','exception','notification'].includes(reload)) entry.FStatus = 2;
           entry.FStatus = 4;
+          if (reload === 'ajax' || reload === 'exception') {
+            const ajax = f.globals.Ext.Ajax;
+            const options = {url:'/rpc'};
+            listeners.get('beforerequest')?.(ajax,options);
+            listeners.get(reload === 'ajax' ? 'requestcomplete' : 'requestexception')
+              ?.(ajax,{status:reload === 'ajax' ? 200 : 500},options);
+          }
+          if (reload === 'resource')
+            resources.push({name:f.globals.location.origin+'/rpc',startTime:101,initiatorType:'xmlhttprequest',responseStatus:200});
+          if (reload === 'notification') f.addElement(body,'div',{className:'bg-notify-msg-color-error'});
         });
       },reloadMenu);
     },'Дубликаты');
@@ -320,6 +358,7 @@ function managementFixture({emptyComponent=false,withReport=false,withPaste=fals
   };
   return {
     component,table,cardId,views,f,pasted,waits:()=>waits,warmed:()=>warmed,buffer:()=>buffer,reloadConfirmed:()=>reloadConfirmed,reportsOpened:()=>reportsOpened,
+    reportEntry:()=>reportEntry,viewDescriptor:()=>viewDescriptor,ajaxListeners:()=>listeners.size,
     async run(action,patch,tool='dock_visualizer_ml_manage') {
       const op = findStudioOp(tool);
       const prepared = op.prepare({operation_id:'op-1',document_id:'doc-1',workflow_id:'wf-1',node_id:'node-1',

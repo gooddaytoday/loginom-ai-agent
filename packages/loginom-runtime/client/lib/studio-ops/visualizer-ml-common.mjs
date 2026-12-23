@@ -231,6 +231,8 @@ async function runMl(page, task, runtime, poll, evaluate, browserSurface, driver
     stage = failed;
     return settle(changed || !clean ? 'AMBIGUOUS' : 'NOT_APPLIED',
       changed || !clean ? task.uncertain : 'VISUALIZER_PREFLIGHT',{},clean);
+  } finally {
+    if (q.action === 'report_reload') await observe('ml_cancel_dialog').catch(()=>{});
   }
 }
 
@@ -282,7 +284,12 @@ function mlControls(rt, root, owner) {
   };
   const grid = id=>cmp(id);
   const store = component=>component?.getStore?.() ?? component?.store;
-  const columns = component=>component?.getColumnManager?.()?.getColumns?.() ?? component?.getColumns?.() ?? [];
+  const partColumns = part=>part?.headerCt?.getGridColumns?.()
+    ?? part?.getColumnManager?.()?.getColumns?.() ?? part?.getColumns?.() ?? [];
+  const columns = component=>{
+    const locking = [...partColumns(component?.lockedGrid),...partColumns(component?.normalGrid)];
+    return locking.length ? [...new Set(locking)] : partColumns(component);
+  };
   const mode = button=>button?.getActiveItem?.()?.itemId ?? button?.activeItem?.itemId
     ?? (button?.menu?.items?.items ?? []).find(item=>item.checked)?.itemId ?? null;
   const menuPoint = (button,id,itemTid) => {
@@ -360,8 +367,9 @@ function mlWindow(rt,store,q,project,{allowUnloaded=false}={}) {
     return null;
   const items = store.getRange?.() ?? store.getData?.()?.items;
   const loaded = store.getCount?.();
-  const total = store.getTotalCount?.() ?? loaded;
-  if (!Array.isArray(items) || items.length !== loaded || !Number.isSafeInteger(total) || total < 0) return null;
+  const rawTotal = store.getTotalCount?.();
+  const total = Number.isSafeInteger(rawTotal) && rawTotal >= loaded ? rawTotal : loaded;
+  if (!Array.isArray(items) || items.length !== loaded) return null;
   const offset = q.row_offset ?? 0;
   if (offset >= loaded && offset < total) return {rows:[],row_offset:offset,row_count:total,rows_truncated:true};
   const rows = items.slice(offset,offset+(q.max_rows ?? 10)).map(project);

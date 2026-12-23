@@ -91,12 +91,13 @@ test('Cluster Profiles enables the range editor by releasing the pressed filter 
   assert.deepEqual(receipt.output.data.ranges.cell.limits.map(l=>[l.value,l.disabled]),[[2,false],[30,false]]);
 });
 
-for (const [mode,gridId] of [
+for (const [mode,gridId,offscreen] of [
   ['dtBrowse','EmbeddedBrowseView-1;grdData'],
   ['dtForm','EmbeddedBrowseForm-2;grdDataDetail'],
   ['dtStatistics','EmbeddedStatView-3;grdStatisticsInColumns'],
   ['dtStatistics','EmbeddedStatView-3;grdStatisticsInRows'],
-]) test('Cluster Profiles compares then reads fresh '+gridId+' data', async ()=>{
+  ['dtStatistics','EmbeddedStatView-3;grdStatisticsInColumns',true],
+]) test('Cluster Profiles compares then reads fresh '+gridId+' data'+(offscreen ? ' with an offscreen grid' : ''), async ()=>{
   const {f,base,control,run} = await clusterFixture();
   const panel = base.Items.pnlDetailing = control('pnlDetailing');
   base.Items.btnDetailing = {pressed:true};
@@ -113,6 +114,11 @@ for (const [mode,gridId] of [
   });
   panel.el.dom.appendChild(grid.el.dom);
   panel.el.dom.classList.add('bg-mask-message');
+  if (offscreen) {
+    const hidden = control('pnlDetailing;EmbeddedStatView-4;grdStatisticsInColumns').el.dom;
+    hidden.classList.add('x-hidden-offsets');
+    panel.el.dom.appendChild(hidden);
+  }
   const compare = await run({action:'compare',cells:[{row:1,column:'DisplayName'}]});
   assert.equal(compare.status,'SUCCEEDED',JSON.stringify(compare));
   proxy.FViewDataInvalid = true;
@@ -279,6 +285,43 @@ test('Cluster Profiles confirms navigation in a suffixed record form', async ()=
   assert.deepEqual(last.output.data.detailing.rows,[{Value:2}]);
 });
 
+test('Cluster Profiles navigates a local detail form through its nested toolbar', async ()=>{
+  const {f,base,control,run} = await clusterFixture();
+  const panel = base.Items.pnlDetailing = control('pnlDetailing');
+  base.Items.btnDetailing = {pressed:true};
+  base.Items.btnDetailingType = {activeItem:{itemId:'dtForm'}};
+  const formId = 'pnlDetailing;EmbeddedBrowseForm-2';
+  const form = control(formId).el.dom;
+  panel.el.dom.appendChild(form);
+  const rows = [{data:{Name:'revenue',DisplayName:'Revenue'}}];
+  const store = {...f.makeStore(rows),getTotalCount:()=>0};
+  const grid = control(formId+';grdDataDetail',{
+    getStore:()=>store,getColumns:()=>[{itemId:'colDetailName'},{itemId:'colDetailValue'}],
+  });
+  form.appendChild(grid.el.dom);
+  const browse = {
+    FBrowseViewDataGrid:{FCurrentSelectedCell:[0,0]},
+    FBrowseViewDataSourceController:{FDataStore:{getAt:index=>({data:{revenue:{Value:index+10}}})}},
+  };
+  base.FDetailingController = {FViewManagers:[{}, {FBrowseManager:{FController:browse}}]};
+  const toolbar = control(formId+';tlbTop').el.dom;
+  const next = control(formId+';tlbTop;btnSelectNext').el.dom;
+  form.appendChild(toolbar);
+  toolbar.appendChild(next);
+  let clicks = 0;
+  next.click = ()=>{clicks++; browse.FBrowseViewDataGrid.FCurrentSelectedCell = [1,0];};
+
+  const initial = await run({action:'detail',mode:'dtForm'});
+  assert.equal(initial.status,'SUCCEEDED',JSON.stringify(initial));
+  const detailing = Value=>({rows:[{Name:'revenue',DisplayName:'Revenue',Value}],
+    row_count:1,row_offset:0,rows_truncated:false});
+  assert.deepEqual(initial.output.data.detailing,detailing(10));
+  const moved = await run({action:'detail',mode:'dtForm',record:'next'});
+  assert.equal(moved.status,'SUCCEEDED',JSON.stringify(moved));
+  assert.deepEqual(moved.output.data.detailing,detailing(11));
+  assert.equal(clicks,1);
+});
+
 test('Cluster Profiles waits for its own panel and scenario crumb after the operation times out', async ()=>{
   const {f,base,control,run,root,scope,scenario} = await clusterFixture();
   const panel = base.Items.pnlDetailing = control('pnlDetailing');
@@ -339,3 +382,53 @@ for (const command of ['ascItem','lockItem']) {
     else assert.equal(receipt.output.data.columns[0].locked,true);
   });
 }
+
+test('Cluster Profiles addresses visible columns in both halves of a locking grid', async ()=>{
+  const {f,base,column,sorters,control,run} = await clusterFixture();
+  const x = control('column-x',{dataIndex:'Col2',text:'X',locked:false});
+  const y = control('column-y',{dataIndex:'Col3',text:'Y'});
+  const header = x.el.dom;
+  header.querySelector = query=>header.querySelectorAll(query)[0] ?? null;
+  const trigger = f.addElement(header,'div',{className:'x-column-header-trigger'});
+  trigger.rect = {...header.rect,x:header.rect.x+15,width:10};
+  trigger.style.display = 'none';
+  const matrix = base.Items.grdInRows;
+  const store = matrix.getStore();
+  Object.assign(store.getData().items[0].data,{Col2:25,Col3:36});
+  store.indexOf = row=>store.getData().items.indexOf(row);
+  const cell = control('normal-cell').el.dom;
+  cell.click = ()=>cell.classList.add('bg-clusterprofiles-selection-1');
+  const locked = [column], normal = [x,y];
+  matrix.getColumnManager = ()=>({getColumns:()=>locked});
+  matrix.lockedGrid = {headerCt:{getGridColumns:()=>locked}};
+  matrix.normalGrid = {headerCt:{getGridColumns:()=>normal},getView:()=>({
+    getCellByPosition:({row,column})=>row === 0 && column === 0 ? cell : null,
+  })};
+  base.Items.btnComparison = {pressed:true};
+
+  const read = await run({action:'read'});
+  assert.equal(read.status,'SUCCEEDED',JSON.stringify(read));
+  assert.deepEqual(read.output.data.columns.map(col=>col.id),['DisplayName','Col2','Col3']);
+  assert.deepEqual(read.output.data.matrix.rows,[{Index:1,DisplayName:'One',Col2:25,Col3:36}]);
+  const compare = await run({action:'compare',cells:[{row:1,column:'Col2'}]});
+  assert.equal(compare.status,'SUCCEEDED',JSON.stringify(compare));
+  f.page.mouse.move = async (x,y)=>{
+    assert.equal(f.document.elementFromPoint(x,y),header);
+    trigger.style.display = '';
+  };
+  for (const command of ['ascItem','lockItem']) {
+    trigger.click = ()=>{
+      const menu = f.addElement(f.document.body,'div',{className:'x-menu'});
+      const item = f.addElement(menu,'div',{tid:'MF;mn;'+command});
+      item.click = ()=>{
+        if (command === 'ascItem') sorters.push({property:'Col2',direction:'ASC'});
+        else locked.push(normal.shift());
+        menu.remove();
+        trigger.style.display = 'none';
+      };
+    };
+    const result = await run({action:'layout',column_menu:{column:'Col2',command}});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.equal(result.output.data.columns.find(col=>col.id === 'Col2').locked,command === 'lockItem');
+  }
+});

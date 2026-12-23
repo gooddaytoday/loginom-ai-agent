@@ -1,34 +1,104 @@
 export async function mlViewsSurface(rt,state,chartSurface,reportSurface,vendors,detail,controls,window) {
   const {step,arg,task,view} = state;
   const q = task.parameters;
-  if (q.action === 'report_reload' && ['report_command','reload_yes','report_reloaded'].includes(step)) {
+  if (q.action === 'report_reload') {
     const b = globalThis.__loginomDockPreparationV1?.receipts?.get(task.sourceOperation)?.chartManageBinding;
-    if (b?.id !== task.operationId || b.node.FGuid !== q.node_id) return null;
-    const model = b.session.controller.FController;
-    const entry = Object.values(model?.FReportCards ?? {}).find(card=>card.FId === b.reportTarget?.id);
-    const result = await chartSurface(rt,state,reportSurface);
-    if (step === 'report_command') {
-      if (result && !result.disabled && entry)
-        b.mlReload = {entry,view:entry.FView,wasReady:entry.FStatus === 4};
-      return result;
-    }
-    const proof = b.mlReload;
-    if (step === 'reload_yes') {
-      const overlay = rt.classifyOverlays();
-      if (!result || overlay.dialogs.length !== 1) return null;
-      const [dialog] = overlay.dialogs;
-      if ((await b.node.data.Status) !== 4) {
-        const cancel = rt.hitPoint(rt.inside(dialog,'msgbox;tlb;no'));
-        return cancel ? {refusal:'ML_REPORT_RELOAD_REQUIRES_EXECUTION',cancel} : null;
+    const owned = b?.id === task.operationId && b.node.FGuid === q.node_id;
+    if (owned && ['ml_cancel_dialog','report_hide_menus','scenario_crumb'].includes(step))
+      b.mlReload?.cleanup?.();
+    if (['report_command','reload_yes','report_reloaded'].includes(step)) {
+      if (!owned) return null;
+      const readEntry = ()=>Object.values(b.session.controller.FController?.FReportCards ?? {})
+        .find(card=>card.FId === b.reportTarget?.id);
+      const entry = readEntry();
+      const result = await chartSurface(rt,state,reportSurface);
+      if (step === 'report_command') {
+        if (result && !result.disabled && entry)
+          b.mlReload = {entry,view:entry.FView,wasReady:entry.FStatus === 4};
+        return result;
       }
-      if (!proof || !entry) return null;
-      proof.dialog = dialog;
-      proof.refreshing = proof.wasReady && entry.FStatus !== 4;
-      return result;
+      const proof = b.mlReload;
+      if (step === 'reload_yes') {
+        const overlay = rt.classifyOverlays();
+        if (!result || overlay.dialogs.length !== 1) return null;
+        const [dialog] = overlay.dialogs;
+        if ((await b.node.data.Status) !== 4) {
+          const cancel = rt.hitPoint(rt.inside(dialog,'msgbox;tlb;no'));
+          return cancel ? {refusal:'ML_REPORT_RELOAD_REQUIRES_EXECUTION',cancel} : null;
+        }
+        if (!proof || !entry) return null;
+        proof.dialog = dialog;
+        proof.refreshing = proof.wasReady && entry.FStatus !== 4;
+        watchReload(proof,entry);
+        return result;
+      }
+      if (!proof?.dialog || rt.visible(proof.dialog) || !entry) return null;
+      if (entry.FStatus !== 4) proof.refreshing = true;
+      if (entry.FStatus !== 4 || proof.networkPending.size || result !== true) return false;
+      const resources = globalThis.performance?.getEntriesByType?.('resource') ?? [];
+      const recentRpc = resources.length > proof.resourceCount ? resources.filter(item=>
+        item.startTime >= proof.startedAt && ['xmlhttprequest','fetch'].includes(item.initiatorType)
+        && (!globalThis.location?.origin || item.name?.startsWith(globalThis.location.origin+'/'))) : [];
+      const hasErrors = ()=>proof.networkFailed || rt.all('.bg-notify-msg-color-error')
+        .some(el=>!proof.seenErrors.has(el));
+      if (hasErrors() || recentRpc.some(item=>item.responseStatus >= 400)) return false;
+      const completedRpc = recentRpc.some(item=>item.responseStatus == null || item.responseStatus >= 200);
+      if (!(proof.refreshing || entry !== proof.entry || entry.FView !== proof.view
+        || proof.networkDone || completedRpc)) return false;
+      // The node-state read can itself use RPC, so only check it after observing refresh evidence.
+      if ((await b.node.data.Status) !== 4 || readEntry() !== entry || entry.FStatus !== 4
+        || proof.networkPending.size || hasErrors()) return false;
+      proof.cleanup();
+      return true;
     }
-    if (!proof?.dialog || rt.visible(proof.dialog) || !entry) return null;
-    if (entry.FStatus !== 4) proof.refreshing = true;
-    return result && (proof.refreshing || entry !== proof.entry || entry.FView !== proof.view);
+  }
+
+  function watchReload(proof,entry) {
+    const undo = [];
+    proof.cleanup = ()=>{
+      for (const restore of undo.splice(0).reverse()) restore();
+    };
+    proof.seenErrors = new Set(rt.all('.bg-notify-msg-color-error'));
+    proof.startedAt = globalThis.performance?.now?.() ?? Infinity;
+    proof.resourceCount = globalThis.performance?.getEntriesByType?.('resource')?.length ?? 0;
+    proof.networkPending = new Set();
+    for (const key of ['FStatus','FView']) {
+      const original = Object.getOwnPropertyDescriptor(entry,key);
+      if (!original?.configurable || !original.writable && !original.set) continue;
+      const data = Object.hasOwn(original,'value');
+      let value = original.value;
+      const read = ()=>data ? value : original.get?.call(entry);
+      const set = next=>{
+        const before = read();
+        if (data) value = next;
+        else original.set.call(entry,next);
+        const after = read();
+        if (key === 'FStatus' ? after !== 4 : after !== before) proof.refreshing = true;
+      };
+      Object.defineProperty(entry,key,{configurable:true,enumerable:original.enumerable,get:read,set});
+      undo.push(()=>{
+        if (Object.getOwnPropertyDescriptor(entry,key)?.set === set)
+          Object.defineProperty(entry,key,data ? {...original,value} : original);
+      });
+    }
+    const ajax = globalThis.Ext?.Ajax;
+    if (!ajax?.on || !ajax?.un) return;
+    const pending = proof.networkPending;
+    const listeners = {
+      beforerequest:(_connection,options)=>{if (options) pending.add(options);},
+      requestcomplete:(_connection,response,options)=>{
+        if (!pending.delete(options)) return;
+        if (response?.status >= 400) proof.networkFailed = true;
+        else proof.networkDone = true;
+      },
+      requestexception:(_connection,_response,options)=>{
+        if (pending.delete(options)) proof.networkFailed = true;
+      },
+    };
+    for (const [event,listener] of Object.entries(listeners)) {
+      ajax.on(event,listener);
+      undo.push(()=>ajax.un(event,listener));
+    }
   }
   if (['reports_navigation','scenario_tree_return','report_hide_menus','report_has_card','graph',
     'owned_surface','source','reload_yes'].includes(step) || step.startsWith('report_'))

@@ -11,6 +11,15 @@ export async function coarseClassesSurface(rt,state,controls,window) {
   const records = ui.store(fields);
   const selected = ()=>fields?.getSelectionModel?.().getSelection()?.[0];
   const combo = ui.cmp('cbbUsedColumns');
+  const optionText = item=>item?.get?.(combo?.displayField) ?? item?.data?.[combo?.displayField]
+    ?? item?.data?.DisplayName ?? item?.data?.text
+    ?? item?.get?.(combo?.valueField) ?? item?.data?.[combo?.valueField] ?? null;
+  const fineSelected = ()=>{
+    const value = optionText(combo?.getSelection?.()) ?? combo?.getRawValue?.() ?? combo?.getValue?.() ?? null;
+    const matches = value == null ? [] : (records?.getRange?.() ?? records?.getData?.()?.items ?? [])
+      .filter(row=>row.data.Name === value || row.data.DisplayName === value);
+    return matches.length === 1 ? matches[0].data.DisplayName ?? value : value;
+  };
   const sampleIds = {mniTrained:'trained',mniActual:'actual',mniTrainedActual:'trained_actual'};
   const sample = ()=>sampleIds[ui.mode(ui.cmp('btnClassParamsViewMode'))] ?? null;
   const chart = (kind)=>ui.el({fine:'cntFineClassesChart',woe:'cntClassWoeChart',iv:'cntClassIvChart'}[kind]);
@@ -63,12 +72,16 @@ export async function coarseClassesSurface(rt,state,controls,window) {
       if (ui.disabled(combo) || !rt.visible(ui.dom(combo))) return {refusal:'COARSE_FIELD_PICKER_UNAVAILABLE'};
       const values = ui.store(combo);
       const options = values?.getRange?.() ?? values?.getData?.()?.items ?? [];
-      const byName = row.data.Name == null ? [] : options.filter(item=>item.data.Name === row.data.Name);
-      const candidates = byName.length ? byName : options.filter(item=>item.data.DisplayName === expected);
+      const byName = row.data.Name == null ? [] : options.filter(item=>item.data?.Name === row.data.Name);
+      const byDisplay = byName.length ? byName : options.filter(item=>item.data?.DisplayName === expected);
+      const candidates = byDisplay.length ? byDisplay : options.filter(item=>{
+        const text = optionText(item);
+        return text === expected || row.data.Name != null && text === row.data.Name;
+      });
       const option = candidates.length === 1 ? candidates[0] : null;
       if (!option || !combo.valueField || !combo.select || !combo.fireEvent)
         return {refusal:'COARSE_FIELD_UNAVAILABLE'};
-      const value = option.get?.(combo.valueField) ?? option.data[combo.valueField];
+      const value = option.get?.(combo.valueField) ?? option.data?.[combo.valueField];
       if (value === undefined) return {refusal:'COARSE_FIELD_UNAVAILABLE'};
       const needsChange = combo.getValue?.() !== value || combo.getSelection?.() !== option;
       if (step === 'detail_select_check') return !needsChange || binning() ? {field:expected,needsChange} : null;
@@ -94,7 +107,7 @@ export async function coarseClassesSurface(rt,state,controls,window) {
       && rt.visible(ui.dom(ui.cmp('btn'+(arg.expanded ? 'Collapse' : 'Expand')+name+'Chart')));
   }
   if (step === 'detail_fine_selection') {
-    const field = rt.visible(ui.dom(combo)) ? combo.getSelection?.()?.data?.DisplayName : null;
+    const field = rt.visible(ui.dom(combo)) ? fineSelected() : null;
     return {field:field ?? (binding.coarseFine?.viewer === viewer ? binding.coarseFine.field : null)};
   }
   if (step !== 'detail_snapshot') return null;
@@ -105,7 +118,7 @@ export async function coarseClassesSurface(rt,state,controls,window) {
   const actual = await (viewer.ActualStatLoaded ?? base.ActualStatLoaded ?? selected()?.data?.ActualStatLoaded);
   if (source && source !== 'trained' && actual !== true || arg?.sample && source !== arg.sample) return null;
   const sidebarField = selected()?.data?.DisplayName;
-  const fineField = combo?.getSelection?.()?.data?.DisplayName;
+  const fineField = fineSelected();
   if (arg?.sidebarField && sidebarField !== arg.sidebarField
     || arg?.field && (arg.fieldSource === 'fine_chart' ? fineField : sidebarField) !== arg.field) return null;
   const transition = binding.coarseField;
