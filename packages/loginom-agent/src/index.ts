@@ -47,6 +47,8 @@ import { copiedExports, copiedExportTurn, exportReceiptsRpc, exportSummary, prof
 import { fileTools } from "./file-profile"
 import { summarizeFile } from "./file-summary"
 import { fileSummaryRpc } from "./file-summary-contract"
+import { projectDocuments } from "./project-documents"
+import { projectDocumentsRpc } from "./project-documents-contract"
 import { ServiceHost } from "./host"
 import { windowsRpc } from "./windows-rpc"
 import { localFiles } from "./local-file"
@@ -601,6 +603,7 @@ export default (
     // LOGINOM_HOST_NOT_READY only without one. The file profile tools (B2.5b1) need no Host. Like every `loginom_*` tool,
     // they need the `loginom-automation` grant.
     const profiles = join(Global.Path.data, "file-profiles")
+    const documents = projectDocuments(profiles)
     const files = await localFiles(ctx, profiles)
     const connection = connectionSettings(undefined, { publicStandDisabled: options.terminalDisabled })
     const { settledStatus, ...loginomSettings } = connection
@@ -1428,6 +1431,10 @@ export default (
     await ctx.rpc.register(fileSummaryRpc, {
       read: (input, call) => summarizeFile(input.path, profiles, call.signal),
     })
+    await ctx.rpc.register(projectDocumentsRpc, {
+      list: async () =>
+        (await documents.list(ctx.location.directory)).map(({ name, size, text }) => ({ name, size, text })),
+    })
     const windows = await ctx.rpc.register(windowsRpc, {
       async list() {
         const rows = await ServiceHost.windows.list()
@@ -1453,6 +1460,7 @@ export default (
       unsubscribeApplication()
       unsubscribeWindows()
       unsubscribeSkills()
+      documents.close()
       stop.abort()
       await Promise.all([...runs.keys()].map(drop))
       await drafts.close()

@@ -328,6 +328,20 @@ function detectEncoding(bytes: Buffer, explicit?: string): Stored["encoding"] {
   }
 }
 
+/** The text of a whole file, in the encoding the file analyser detects in its beginning. */
+export function decodeText(bytes: Buffer) {
+  const found = detectEncoding(bytes.subarray(0, 65536))
+
+  try {
+    return decode(bytes.subarray(found.bom_bytes), found.name)
+  } catch (error) {
+    // An ASCII beginning does not tell UTF-8 from windows-1251.
+    if (found.name !== "utf-8" || found.bom_bytes) throw error
+
+    return decode(bytes, "windows-1251")
+  }
+}
+
 // A stateful byte parser: only an offset reached from the beginning is trusted.
 // It never initializes quote state from the first LF of an arbitrary seek window.
 class Records {

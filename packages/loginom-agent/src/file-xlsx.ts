@@ -149,7 +149,7 @@ class FileReader {
 
 // htmlparser2 runs in XML mode, with explicit bounds even for unfinished text,
 // attributes, nesting and DTDs. Only one decompressed ZIP chunk is queued.
-async function xml(
+export async function xml(
   entry: Entry | undefined,
   callbacks: {
     open?: (tag: string, attrs: Record<string, string>) => void
@@ -485,7 +485,8 @@ class Workbook {
     )
     this.budget.bytes = stringsBudget.bytes
   }
-  async rows(sheet: Sheet, visit: (row: Row) => Promise<void>, dimension: (ref: string) => void) {
+  // `merged`: an exact import refuses merged cells, the text of a document keeps the value of the first one.
+  async rows(sheet: Sheet, visit: (row: Row) => Promise<void>, dimension: (ref: string) => void, merged = false) {
     let row: Row | undefined,
       cell: Cell | undefined,
       field = "",
@@ -497,7 +498,7 @@ class Workbook {
       {
         open(tag, a) {
           if (tag === "dimension") dimension(a.ref)
-          if (tag === "mergeCell") invalid("merged cells are unsupported for exact tabular import")
+          if (tag === "mergeCell" && !merged) invalid("merged cells are unsupported for exact tabular import")
           if (tag === "row") {
             const number = a.r ? Number(a.r) : previous + 1
             if (!Number.isInteger(number) || number <= previous || number > 1048576)
@@ -584,6 +585,48 @@ class Workbook {
   }
   async check() {
     await verifyProfileFileIdentity(this.p, this.handle)
+  }
+}
+
+/** Every sheet as rows of shown values, for the text copy of a project's document: the first `limit` rows of each. */
+export async function readXlsxTables(path: string, dir: string, limit: number, signal: AbortSignal) {
+  const book = new Workbook(
+    { source: path, identity: await readProfileFileIdentity(path), file_id_exact: true },
+    dir,
+    { bytes: 0 },
+    signal,
+  )
+  try {
+    await book.init()
+    const sheets: { name: string; rows: string[][]; left: number }[] = []
+    for (const sheet of book.sheets) {
+      const result = { name: sheet.name, rows: [] as string[][], left: 0 }
+      await book.rows(
+        sheet,
+        async (row) => {
+          if (!row.cells.length) return
+          if (result.rows.length > limit) {
+            result.left++
+            return
+          }
+          const values: string[] = []
+          for (const cell of row.cells) {
+            if (cell.col > 100) break
+            const value = (await book.value(cell)) ?? ""
+            const date = cell.type === "n" && value !== "" && book.kind(cell, value) === "datetime"
+            values[cell.col - 1] = ((date ? serialDay(value, book.dateSystem) : undefined) ?? value).slice(0, 500)
+          }
+          result.rows.push(Array.from(values, (value) => value ?? ""))
+        },
+        () => {},
+        true,
+      )
+      sheets.push(result)
+    }
+    await book.check()
+    return sheets
+  } finally {
+    await book.close()
   }
 }
 
