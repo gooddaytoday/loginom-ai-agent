@@ -71,7 +71,9 @@ export const PackageSchema = Rpc.define({
       input: Schema.toStandardSchemaV1(
         Schema.Struct({
           sessionID: Schema.NonEmptyString,
-          target: Schema.optionalKey(WorkflowTarget),
+          target: Schema.optionalKey(
+            Schema.Struct({ ...WorkflowTarget.fields, stored: Schema.optionalKey(Schema.Boolean) }),
+          ),
           source: Schema.optionalKey(Schema.Literals(["saved", "window"])),
         }),
       ),

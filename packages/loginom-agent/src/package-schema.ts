@@ -28,7 +28,11 @@ const rpc = {
           source: { type: "string", enum: ["window", "saved"] },
           target: {
             type: "object",
-            properties: { document_id: { type: "string", minLength: 1 }, workflow_id: { type: "string", minLength: 1 } },
+            properties: {
+              document_id: { type: "string", minLength: 1 },
+              workflow_id: { type: "string", minLength: 1 },
+              stored: { type: "boolean" },
+            },
             required: ["document_id", "workflow_id"],
             additionalProperties: false,
           },
@@ -128,7 +132,8 @@ export async function registerPackageSchema(
         input.source === "saved" ? null : await ServiceHost.packageSchema(input.sessionID, input.target, signal).catch(() => null)
       const snapshot =
         window ??
-        (input.source === "window" || (input.source === "saved" && input.target)
+        // A stored read answers only with the package on the server, never with an earlier local file.
+        (input.source === "window" || input.target?.stored || (input.source === "saved" && input.target)
           ? null
           : await (async () => {
               const stored = await ctx.storage.get(storageKey(input.sessionID))

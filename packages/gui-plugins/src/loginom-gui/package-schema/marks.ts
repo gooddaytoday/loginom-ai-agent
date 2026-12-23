@@ -47,7 +47,7 @@ export function workflowKey(node: StepNode) {
 
 /** One node per workflow that a step of this conversation names, so its diagram can be checked before offering it. */
 export function stepTargets(messages: readonly SessionMessageInfo[]) {
-  const targets = new Map<string, StepNode>()
+  const targets = new Map<string, { node: StepNode; failed: boolean }>()
 
   for (const message of messages) {
     if (message.type !== "assistant") continue
@@ -60,7 +60,9 @@ export function stepTargets(messages: readonly SessionMessageInfo[]) {
       const failed = verifiedFailureNode(nativeFailure(Option.getOrUndefined(decodeFacts(metadata.loginom))))
       const node = failed ?? Option.getOrUndefined(readStepNode(metadata))
 
-      if (node) targets.set(workflowKey(node), node)
+      // A failed node is the one worth reading the saved package for; a later success does not take that away.
+      if (node && (failed || !targets.get(workflowKey(node))?.failed))
+        targets.set(workflowKey(node), { node, failed: !!failed })
     }
   }
 

@@ -340,3 +340,26 @@
 .loginom-schema-facts dd {
   overflow-wrap: anywhere;
 }
+
+.loginom-schema-beside .loginom-schema-section.is-empty {
+  display: none;
+}
+
+/* A shrunk card keeps its name at reading size and leaves the rest to the details below. */
+.loginom-schema-canvas.is-brief .loginom-schema-card {
+  padding: 4px;
+}
+
+.loginom-schema-canvas.is-brief .loginom-schema-card :is(small, [data-component="icon"]) {
+  display: none;
+}
+
+.loginom-schema-canvas.is-brief .loginom-schema-card strong {
+  -webkit-line-clamp: 4;
+  font-size: calc(11px / var(--loginom-schema-scale, 1));
+  line-height: 1.15;
+}
+
+.loginom-schema-canvas.is-brief .loginom-schema-mark {
+  font-size: calc(10px / var(--loginom-schema-scale, 1));
+}

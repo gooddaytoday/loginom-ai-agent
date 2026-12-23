@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import type { Node, Snapshot } from "./contract"
-import { rowFlow, settings, withSavedSettings } from "./settings"
+import { arrange } from "./graph"
+import { rowFlow, settings, storedNode } from "./settings"
 
 const t = (key: string, values?: Record<string, string | number | boolean>) =>
   values ? `${key} ${Object.values(values).join("/")}` : key
@@ -53,25 +54,9 @@ test("rows in and out come only from counts that are known", () => {
   })
 })
 
-test("a window diagram takes node settings from the saved package only for the same component", () => {
+test("a window node takes its settings from the saved package only for the same component", () => {
   const expressions = [{ name: "Share", expression: "1" }]
-
   const observed = "2026-11-27T00:00:00.000Z"
-
-  const window: Snapshot = {
-    source: "window",
-    scope: "active_workflow",
-    complete: false,
-    observed_at: observed,
-    package: { name: "Sales" },
-    workflow: {
-      document_id: "document",
-      workflow_id: "workflow",
-      navigation_path: [],
-      nodes: [node("a", "bg-vendor-icon-calcdata"), node("b", "bg-vendor-icon-sorting")],
-      links: [],
-    },
-  }
 
   const saved: Snapshot = {
     source: "saved",
@@ -90,10 +75,24 @@ test("a window diagram takes node settings from the saved package only for the s
     ],
   }
 
-  const merged = withSavedSettings(window, saved)
 
-  expect(merged.source === "window" && merged.workflow.nodes.map((item) => item.expressions)).toEqual([
-    expressions,
-    undefined,
-  ])
+  expect(storedNode(node("a", "bg-vendor-icon-calcdata"), saved).expressions).toEqual(expressions)
+  expect(storedNode(node("b", "bg-vendor-icon-sorting"), saved).expressions).toBeUndefined()
+})
+
+test("a wrapped long chain keeps its order and branches in a few columns", () => {
+  const item = (guid: string, x: number, y: number) => node(guid, "", { position: { x, y } })
+  const chain = Array.from({ length: 11 }, (_, index) => `n${index}`)
+
+  const graph = {
+    nodes: [...chain.map((guid, index) => item(guid, index * 100, 0)), item("side", 0, 200)],
+    links: [...chain.slice(1).map((guid, index) => link(chain[index]!, guid, "1")), link("side", "n1", "2")],
+  }
+
+  const placed = arrange(graph, 3).nodes.map((entry) => entry.position!)
+
+  expect(new Set(placed.map((point) => point.x)).size).toBe(3)
+  expect(placed[0]!.y).toBeLessThan(placed[11]!.y)
+  expect(placed[3]!.y).toBeGreaterThan(placed[2]!.y)
+  expect(placed[3]!.x).toBe(placed[0]!.x)
 })

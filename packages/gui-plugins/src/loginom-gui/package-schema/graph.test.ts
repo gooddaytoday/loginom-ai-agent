@@ -14,9 +14,9 @@ test("the country diversity package's close summary and CSV positions keep a gap
   expect(summary.y - csv.y).toBe(16)
 })
 
-test("a large diagram shrinks to be whole and a small one keeps its size", () => {
-  expect(fitScale({ width: 2000, height: 400 }, { width: 400, height: 500 })).toBe(0.2)
-  expect(fitScale({ width: 300, height: 1000 }, { width: 400, height: 500 })).toBe(0.5)
-  expect(fitScale({ width: 300, height: 200 }, { width: 400, height: 500 })).toBe(1)
-  expect(fitScale({ width: 300, height: 200 }, { width: 0, height: 0 })).toBe(1)
+test("a diagram shrinks to the panel's width, but never below a readable size", () => {
+  expect(fitScale({ width: 500 }, 400)).toBe(0.8)
+  expect(fitScale({ width: 3000 }, 400)).toBe(0.6)
+  expect(fitScale({ width: 300 }, 400)).toBe(1)
+  expect(fitScale({ width: 300 }, 0)).toBe(1)
 })

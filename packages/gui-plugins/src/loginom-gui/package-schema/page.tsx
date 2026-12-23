@@ -11,23 +11,26 @@ import { nodeRows } from "../package-changes-data"
 import type { PackageChangeActions } from "../package-changes-model"
 import type { PackageViewConnection } from "../package-view"
 import type { PackageSelection } from "../contract"
-import { copyText, type PackageCopy } from "../copy"
+import type { PackageCopy } from "../copy"
 import { importSourceLabel, uploadName } from "../import-source-label"
-import { guid, type Graph, type Node, type Port } from "./contract"
+import { guid, type Graph, type Node, type Port, type Snapshot } from "./contract"
 import {
   buildDiagram,
   cardHeight,
   cardWidth,
   componentKey,
+  arrange,
   componentName,
+  fitColumns,
   fitScale,
   linkLabelAnchor,
   nativePortKey,
+  smallestScale,
   type Diagram,
   type LinkLabelAnchor,
 } from "./graph"
 import { markOf, nodeMarks, type NodeMarks } from "./marks"
-import { rowFlow, settings, withSavedSettings } from "./settings"
+import { rowFlow, settings, storedNode } from "./settings"
 import type definition from "../index"
 import { locateSavedNode, type Event, type LoadResult, type SessionRequest, type SessionTarget, type State } from "./machine"
 import { createSchemaModel, readStoredSchema } from "./model"
@@ -87,25 +90,41 @@ function rowText(graph: Pick<Graph, "links">, node: Node, translate: Translate, 
   if (flow.input) return translate("rows.input", { input: list(flow.input) })
 }
 
-function NodeDetails(props: { diagram: Diagram; index: number; t: Translate; rows?: string; saved?: boolean }) {
+function NodeDetails(props: {
+  diagram: Diagram
+  index: number
+  t: Translate
+  rows?: string
+  compact?: boolean
+  stored?: StoredSettings
+}) {
   const entry = () => props.diagram.nodes.find((item) => "index" in item && item.index === props.index)
+
+  const shown = (node: Node) => storedNode(node, props.stored?.snapshot)
 
   return (
     <Show when={entry()} keyed>
       {(current) => (
         <>
-          <p class="loginom-schema-muted">{props.t("node")}</p>
+          <Show when={!props.compact}>
+            <p class="loginom-schema-muted">{props.t("node")}</p>
+          </Show>
           <h3>{nodeLabel(current.node, props.t)}</h3>
           <p class="loginom-schema-muted">{componentLabel(current.node, props.t)}</p>
           <Show when={purposes.find((key) => key === componentKey(current.node))}>
             {(key) => <p>{props.t(`does.${key()}`)}</p>}
           </Show>
           <Show when={props.rows}>{(rows) => <p>{rows()}</p>}</Show>
-          <Show when={props.saved && settings(current.node, props.t).length}>
-            <p class="loginom-schema-muted">{props.t("settingsFromSaved")}</p>
+          <Show when={props.stored?.reading}>
+            <p class="loginom-schema-muted" role="status">
+              {props.t("settingsReading")}
+            </p>
+          </Show>
+          <Show when={props.stored?.unsaved && !current.node.boundary_role && !settings(current.node, props.t).length}>
+            <p class="loginom-schema-muted">{props.t("settingsAfterSave")}</p>
           </Show>
           <dl class="loginom-schema-facts">
-            <For each={settings(current.node, props.t)}>
+            <For each={settings(shown(current.node), props.t)}>
               {(setting) => (
                 <div>
                   <dt>{setting.label}</dt>
@@ -237,6 +256,7 @@ function WorkflowView(props: {
   copyText?: (text: string) => void
   fit?: boolean
   marks?: NodeMarks
+  stored?: StoredSettings
 }) {
   const i18n = useI18n()
   const numberFormat = createMemo(() => new Intl.NumberFormat(i18n.locale()))
@@ -270,12 +290,6 @@ function WorkflowView(props: {
       .at(-2)
       ?.nodes.find((node) => node.guid === workflow()?.key.at(-1)),
   )
-
-  const diagram = createMemo(() => {
-    const current = graph()
-
-    if (current?.nodes.length) return buildDiagram(current, parent())
-  })
 
   const finding = () => {
     const request = props.state.request
@@ -372,12 +386,31 @@ function WorkflowView(props: {
   const [narrow, setNarrow] = createSignal(false)
   const [width, setWidth] = createSignal(0)
   const [enlarged, setEnlarged] = createSignal(false)
+
+  // The panel wraps a diagram that would otherwise shrink past reading; a number keeps resizes from rebuilding it.
+  const columns = createMemo(() => {
+    const current = graph()
+
+    if (!props.fit || !width() || !current?.nodes.length) return
+
+    if (buildDiagram(current, parent()).width * smallestScale <= width()) return
+
+    return fitColumns(width())
+  })
+
+  const diagram = createMemo(() => {
+    const current = graph()
+    const count = columns()
+
+    if (current?.nodes.length) return buildDiagram(count ? arrange(current, count) : current, parent())
+  })
+
   const fitHeight = () => Math.round(window.innerHeight * 0.6)
 
   const wholeScale = () => {
     const current = diagram()
 
-    return props.fit && current ? fitScale(current, { width: width(), height: fitHeight() }) : 1
+    return props.fit && current ? fitScale(current, width()) : 1
   }
 
   const scale = () => (enlarged() ? 1 : wholeScale())
@@ -390,8 +423,8 @@ function WorkflowView(props: {
   const counts = createMemo(() => {
     const current = diagram()
 
-    // Numbers shrunk below reading size only clutter the whole view.
-    if (!current || comparison()?.mode === "before" || scale() < 0.7) return []
+    // In the shrunk panel the numbers only clutter; the node's details say them.
+    if (!current || comparison()?.mode === "before" || (props.fit && scale() < 1)) return []
 
     const occupied: LinkLabelAnchor[] = []
 
@@ -429,17 +462,20 @@ function WorkflowView(props: {
 
   return (
     <>
+      <Show when={!props.fit || (savedSnapshot()?.workflows.length ?? 0) > 1}>
       <header class="loginom-schema-section loginom-schema-title">
-        <Icon name="branch" size="large" />
-        <div>
-          <Show when={!props.embedded}>
-            <h2>{packageName()}</h2>
-          </Show>
-          <p class="loginom-schema-muted">{comparison() ? props.t("changes.copy") : props.t(snapshot().source)}</p>
-          <Show when={snapshot().source === "window"}>
-            <p class="loginom-schema-muted">{props.t("windowScope")}</p>
-          </Show>
-        </div>
+        <Show when={!props.fit}>
+          <Icon name="branch" size="large" />
+          <div>
+            <Show when={!props.embedded}>
+              <h2>{packageName()}</h2>
+            </Show>
+            <p class="loginom-schema-muted">{comparison() ? props.t("changes.copy") : props.t(snapshot().source)}</p>
+            <Show when={snapshot().source === "window"}>
+              <p class="loginom-schema-muted">{props.t("windowScope")}</p>
+            </Show>
+          </div>
+        </Show>
         <Show when={savedSnapshot()}>
           {(saved) => (
             <Show when={saved().workflows.length > 1}>
@@ -462,6 +498,7 @@ function WorkflowView(props: {
           )}
         </Show>
       </header>
+      </Show>
       <Show when={comparison()}>
         {(change) => (
           <div class="loginom-schema-toggle" role="group" aria-label={props.t("schema.mode")}>
@@ -498,7 +535,8 @@ function WorkflowView(props: {
       <Show when={props.packageCopy !== undefined}>
         <PackagePath value={props.packageCopy} t={props.t} copy={props.copyPackage} />
       </Show>
-      <Show when={crumbs().length > 0}>
+      {/* A window names its module and scenario even at the top, which says nothing in the panel. */}
+      <Show when={crumbs().length > (props.fit && snapshot().source === "window" ? 2 : 0)}>
         <div class="loginom-schema-section loginom-schema-crumbs">
           <span>{[packageName(), ...crumbs()].join(" › ")}</span>
           <Show when={path().length > 1}>
@@ -572,6 +610,7 @@ function WorkflowView(props: {
               >
               <div
                 class="loginom-schema-canvas"
+                classList={{ "is-brief": scale() < 1 }}
                 style={{
                   width: `${current.width}px`,
                   height: `${current.height}px`,
@@ -719,9 +758,11 @@ function WorkflowView(props: {
                 </div>
               </Show>
             </div>
-            <p class="loginom-schema-section loginom-schema-muted">
-              {props.t("legend")} {overflow() && scale() === 1 && props.t("scroll")}
-            </p>
+            <Show when={!props.fit}>
+              <p class="loginom-schema-section loginom-schema-muted">
+                {props.t("legend")} {overflow() && props.t("scroll")}
+              </p>
+            </Show>
           </>
         )}
       </Show>
@@ -732,9 +773,9 @@ function WorkflowView(props: {
           </p>
         )}
       </Show>
-      <div class="loginom-schema-section" ref={details}>
+      <div class="loginom-schema-section" classList={{ "is-empty": !!props.fit && !selection() }} ref={details}>
         <Show when={selectedChange()} fallback={
-          <Show when={selection() && diagram()} fallback={props.t("select")}>
+          <Show when={selection() && diagram()} fallback={props.fit ? undefined : props.t("select")}>
             {(current) => (
               <NodeDetails
                 diagram={current()}
@@ -745,7 +786,8 @@ function WorkflowView(props: {
 
                   return node && rowsOf(node)
                 })()}
-                saved={snapshot().source === "window"}
+                compact={props.fit}
+                stored={props.stored}
               />
             )}
           </Show>
@@ -810,6 +852,8 @@ type DiagramProps = {
   comparison?: { session: MountedSession; actions: PackageChangeActions; replacements: ReplacementRequests }
   fit?: boolean
   marks?: NodeMarks
+  stored?: StoredSettings
+  emptyText?: string
   viewConnection?: PackageViewConnection
 }
 
@@ -840,6 +884,7 @@ function SchemaDiagram(props: DiagramProps) {
             copyText={props.copyText}
             fit={props.fit}
             marks={props.marks}
+            stored={props.stored}
           />
         )}
       </Show>
@@ -850,7 +895,7 @@ function SchemaDiagram(props: DiagramProps) {
         <div class="loginom-schema-section" role="status">
           <Show when={props.state().status === "loading"}>{props.t("schemaLoading")}</Show>
           <Show when={props.state().status === "empty" || props.state().status === "closed"}>
-            {props.t(props.embedded ? "storedSchemaEmpty" : "empty")}
+            {props.emptyText ?? props.t(props.embedded ? "storedSchemaEmpty" : "empty")}
           </Show>
           <Show when={missing()}>{(reason) => props.t(`target.${reason()}`)}</Show>
           <Show when={props.state().status === "failed"}>
@@ -964,6 +1009,10 @@ export function SelectedPackageDiagram(props: {
   )
 }
 
+type StoredTarget = { document_id: string; workflow_id: string }
+
+export type StoredSettings = { snapshot?: Snapshot; unsaved?: boolean; reading?: boolean }
+
 export type BesideTarget = SessionTarget & { preview?: { client: unknown; snapshot: LoadResult["snapshot"] } }
 
 /** The diagram next to the conversation. It reads again when a turn settles and never blanks what is on screen. */
@@ -971,10 +1020,11 @@ export function BesideSchema(props: {
   session: MountedSession
   target: Accessor<BesideTarget>
   read: (request: SessionRequest, signal: AbortSignal) => Promise<LoadResult>
-  readSaved: (request: SessionRequest, signal: AbortSignal) => Promise<LoadResult["snapshot"]>
+  readStored: (request: SessionRequest, target: StoredTarget, steps: number) => Promise<StoredSettings>
 }) {
   const ctx = usePlugin<typeof definition>()
   const drawer = useDrawer()
+  const idle = () => props.session.server.data.session.status(props.session.id) === "idle"
 
   const model = createSchemaModel(async (request, signal) => {
     if (!("sessionID" in request)) return { snapshot: null }
@@ -982,13 +1032,50 @@ export function BesideSchema(props: {
 
     if (preview && preview.client === props.session.server.client) return { snapshot: preview.snapshot }
 
-    const result = await props.read(request, signal)
-
-    if (result.snapshot?.source !== "window") return result
-    const saved = await props.readSaved(request, signal).catch(() => null)
-
-    return { ...result, snapshot: withSavedSettings(result.snapshot, saved) }
+    return props.read(request, signal)
   })
+
+  const finishedSteps = createMemo(
+    () =>
+      props.session.server.data.session.message
+        .list(props.session.id)
+        .flatMap((message) => (message.type === "assistant" ? message.content : []))
+        .filter(
+          (part) =>
+            part.type === "tool" &&
+            part.name.startsWith("loginom_") &&
+            (part.state.status === "completed" || part.state.status === "error"),
+        ).length,
+  )
+
+  const [stored, setStored] = createSignal<StoredSettings & { key: string }>()
+
+  // The saved package is read only when the person picks a node, and only between turns.
+  const picked = () => {
+    const state = model.state()
+
+    if (!idle() || state.status !== "ready" || state.snapshot.source !== "window" || state.selected === undefined) return
+    const { document_id, workflow_id, nodes } = state.snapshot.workflow
+    const guid = nodes[state.selected]?.guid
+
+    if (!guid || !("sessionID" in state.request)) return
+    const target = { document_id, workflow_id }
+    const steps = finishedSteps()
+
+    return { request: state.request, target, steps, key: JSON.stringify([props.session.id, target, guid, steps]) }
+  }
+
+  createKeyed(
+    picked,
+    ({ request, target, steps, key }) => {
+      setStored({ key, reading: true })
+      void props.readStored(request, target, steps).then(
+        (result) => setStored((current) => (current?.key === key ? { key, ...result } : current)),
+        () => setStored((current) => (current?.key === key ? { key } : current)),
+      )
+    },
+    { equals: (a, b) => a?.key === b?.key, otherwise: () => setStored(undefined) },
+  )
 
   const marks = createMemo(() => {
     const data = props.session.server.data.session
@@ -1012,15 +1099,9 @@ export function BesideSchema(props: {
     { equals: (a, b) => a.id === b.id && a.client === b.client && a.target === b.target },
   )
 
-  // The key changes when a turn ends, which is when the package may have changed.
+  // Changes when a step finishes or a turn ends, which is when the package may have changed.
   createKeyed(
-    () => {
-      const data = props.session.server.data.session
-
-      if (data.status(props.session.id) !== "idle") return
-
-      return data.message.list(props.session.id).findLast((message) => message.type === "assistant")?.id
-    },
+    () => `${props.session.server.data.session.status(props.session.id)}:${finishedSteps()}`,
     () => model.refresh(),
   )
 
@@ -1036,7 +1117,14 @@ export function BesideSchema(props: {
           </div>
         )}
       </Show>
-      <SchemaDiagram {...model} t={ctx.t} copyText={(text) => void copyText(ctx, text)} fit marks={marks()} />
+      <SchemaDiagram
+        {...model}
+        t={ctx.t}
+        fit
+        marks={marks()}
+        stored={stored()}
+        emptyText={ctx.t("schema.afterFirstStep")}
+      />
     </div>
   )
 }

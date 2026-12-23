@@ -72,5 +72,5 @@ test("a later successful run answers the failure and reading or undone steps mar
 test("a diagram is looked up for every workflow a step names, not only for failed ones", () => {
   const targets = stepTargets([step("msg_1", done("configure", first)), step("msg_2", done("read", second))])
 
-  expect([...targets.values()]).toEqual([{ ...owner, node_id: second }])
+  expect([...targets.values()]).toEqual([{ node: { ...owner, node_id: second }, failed: false }])
 })

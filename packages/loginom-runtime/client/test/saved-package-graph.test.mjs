@@ -473,6 +473,8 @@ for (const [title, scenarios] of [
     ['manual tab','dirty before read','dirty during read','different package','different session']],
   ['confirmed Save verifies a native package through session storage',
     ['files toolbar unavailable','open refused','version changed','size changed','attributes changed','stream size mismatch','dirty check stalled']],
+  ['a quiet diagram read leaves the window alone and lets go of the file when it fails',
+    ['quiet success','read stalled','open refused','version changed','dirty during read','release stalled','open stalled']],
 ]) test(title, async () => {
   const origin='https://loginom.invalid', path='/account/saved.lgp', tabTid='fixture-workflow';
   const browser=await chromium.launch({chromiumSandbox, executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER, args:['--no-proxy-server']});
@@ -583,6 +585,25 @@ for (const [title, scenarios] of [
         globalThis.dirtyCheckPending=()=>!!finishDirtyCheck;
         globalThis.finishDirtyCheck=()=>finishDirtyCheck?.();
       },{scenario,path,tabTid,bytes:[...bytes]});
+      if (scenarios.includes('quiet success')) {
+        const executeQuiet = Function('return '+makeSavedPackageGraphCode({...options,tabTid:undefined,
+          target:{preparationId:'current',workflowId:'historical'},quiet:true,budgetMs:500}))();
+        const started = Date.now();
+        if (scenario==='quiet success') assert.deepEqual(await executeQuiet(page),saved);
+        else if (scenario==='dirty during read') assert.deepEqual(await executeQuiet(page),{saveRequired:true});
+        else await assert.rejects(executeQuiet(page), /timed out|refused|version changed/);
+        assert.ok(Date.now()-started < 5000, scenario+' must stay within the bound');
+        assert.equal((await page.evaluate(()=>globalThis.observedTabs())).files,false,scenario);
+        // Only a native open or release that has not answered keeps the lock, and only until it does.
+        if (scenario==='release stalled' || scenario==='open stalled') {
+          assert.deepEqual(await releaseStatus(page),{state:'pending'},scenario);
+          await page.evaluate(scenario=>scenario==='open stalled'?globalThis.finishOpening():globalThis.finishRelease(),scenario);
+          await page.waitForFunction(()=>globalThis.__loginomDockSavedFileReadV1.released===true,null,{timeout:2000});
+        }
+        assert.deepEqual(await releaseStatus(page),{state:'released'},scenario);
+        assert.equal(await page.evaluate(()=>globalThis.trySave()),'saved',scenario);
+        continue;
+      }
       if (confirmedSave) {
         if (scenario==='files toolbar unavailable') {
           const result = await executeAfterSave(page);

@@ -313,7 +313,7 @@ async function readNativeSavedFile({path, limit, getStorage, verify, releaseStat
   }
 }
 
-async function readSavedFileInTab({owner, files, requireClean}, readFile) {
+async function readSavedFileInTab({owner, files, requireClean, budgetMs}, readFile) {
   const verify = () => {
     owner.verify();
     if (owner.workspace.getActiveTab() !== (files ?? owner.card)) throw Error('Saved package read tab changed');
@@ -321,7 +321,7 @@ async function readSavedFileInTab({owner, files, requireClean}, readFile) {
   const {bytes, ...result} = await readFile({
     path:owner.path, limit:owner.limit, verify, releaseState:owner.release,
     getStorage:() => files ? files.Controller.FController.FFileStorage : owner.getStorage(),
-    readModified:requireClean ? owner.readModified : undefined,
+    readModified:requireClean ? owner.readModified : undefined, budgetMs,
   });
   return bytes ? {...result,base64:bytes.toBase64()} : result;
 }
@@ -510,7 +510,8 @@ async function inSavedFileTab(page, options, readFile) {
     const tabTid = options.target ? await owner.evaluate(owner => owner.card.tab?.el?.dom?.getAttribute('data-tid')) : options.tabTid;
     if (!tabTid) throw Error('Save workflow tab is unavailable');
     const tab = page.locator('[data-tid='+JSON.stringify(tabTid)+']');
-    if (options.target) {
+    // A quiet read checks the modified state once, after the bytes, and stays within its own budget.
+    if (options.target && !options.quiet) {
       const modified = await owner.evaluate(owner => owner.readModified());
       if (modified === true) return {saveRequired:true};
       if (modified !== false) throw Error('Saved package modified state unavailable');
@@ -522,7 +523,8 @@ async function inSavedFileTab(page, options, readFile) {
       && element.classList.contains('x-tab-active'), owner))
       throw Error('Save workflow tab is not active');
     // The completed Save already owns this workspace and its native session.
-    if (!options.afterSave) {
+    // Quiet reads use the session's own storage, as the read after Save does: the person's window stays as it is.
+    if (!options.afterSave && !options.quiet) {
       attempted = true;
       await page.locator('[data-tid="MF;cntMain;tlbMainToolbar;btnFilestorage"]').click({timeout: 1500});
       files = await page.waitForFunction(owner => {
@@ -532,7 +534,8 @@ async function inSavedFileTab(page, options, readFile) {
       }, owner, {timeout: 2500});
     }
     readerStarted = true;
-    return await page.evaluate(readFile, {owner, files, requireClean: !!options.target || options.afterSave === true});
+    return await page.evaluate(readFile, {owner, files, requireClean: !!options.target || options.afterSave === true,
+      budgetMs: options.budgetMs});
   } finally {
     try {
       if (!readerStarted) await owner.evaluate(owner => { owner.release.released = true; });

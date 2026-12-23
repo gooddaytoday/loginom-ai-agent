@@ -49,7 +49,12 @@ const WindowGraph = Schema.Struct({
   links: Schema.Array(WindowLink),
 })
 
-export const PackageWorkflow = Schema.Struct({ document_id: Schema.NonEmptyString, workflow_id: Schema.NonEmptyString })
+export const PackageWorkflow = Schema.Struct({
+  document_id: Schema.NonEmptyString,
+  workflow_id: Schema.NonEmptyString,
+  // Asks for the saved file of an unchanged package instead of the window's graph.
+  stored: Schema.optionalKey(Schema.Boolean),
+})
 export const PackageSchemaSession = Schema.Struct({
   sessionID: Schema.NonEmptyString,
   target: Schema.optionalKey(PackageWorkflow),

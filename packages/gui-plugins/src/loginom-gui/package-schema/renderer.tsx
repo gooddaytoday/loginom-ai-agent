@@ -10,12 +10,13 @@ import type { ChangesWithSchema } from "../package-changes-data"
 import type { PackageChangeActions } from "../package-changes-model"
 import type { ReplacementRequests } from "../package-changes-replacements"
 import { PackageViewButton, type PackageViewConnection } from "../package-view"
+import { packageStateRpc } from "@loginom-ai-agent/loginom-agent/package-state-contract"
 import { PackageSchema, readFinding, type Snapshot, type StepNode } from "./contract"
 import { transition, type LoadResult, type SessionRequest, type SessionTarget, type State, type StoredRequest } from "./machine"
 import { stepTargets, workflowKey } from "./marks"
 import { createSchemaModel, readStoredSchema } from "./model"
 import type definition from "../index"
-import type { BesideTarget } from "./page"
+import type { BesideTarget, StoredSettings } from "./page"
 import styles from "./schema.css?inline"
 
 const pageID = "package-schema"
@@ -214,17 +215,70 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
     }
   }
 
-  async function readSavedSnapshot(request: SessionRequest, signal: AbortSignal) {
+  // One read of the saved package per saved version, shared by every node the person picks.
+  const storedPackages = new Map<string, Promise<LoadResult>>()
+
+  async function readStoredSettings(
+    request: SessionRequest,
+    target: { document_id: string; workflow_id: string },
+    steps: number,
+  ): Promise<StoredSettings> {
     const server = ctx.servers.get(request.serverID)
 
-    if (!server) return null
+    if (!server) return {}
+    const location = { directory: request.directory }
 
-    const result = await server.client.rpc(PackageSchema).schema(
-      { sessionID: request.sessionID, source: "saved" },
-      { location: { directory: request.directory }, signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) },
-    )
+    const state = await server.client
+      .rpc(packageStateRpc)
+      .snapshot({ sessionID: request.sessionID }, { location, signal: AbortSignal.timeout(6000) })
 
-    return result.snapshot
+    if (state.staleForSeconds != null || state.open !== true) return {}
+    const owner = JSON.stringify([request.serverID, request.sessionID])
+
+    if (state.modified !== false) {
+      for (const key of storedPackages.keys()) if (key.startsWith(owner)) storedPackages.delete(key)
+
+      return { unsaved: state.modified === true }
+    }
+
+    const key = owner + JSON.stringify([target, state.path, state.lastSave?.confirmedAt, steps])
+
+    const read =
+      storedPackages.get(key) ??
+      server.client
+        .rpc(PackageSchema)
+        .schema(
+          { sessionID: request.sessionID, target: { ...target, stored: true } },
+          { location, signal: AbortSignal.timeout(20_000) },
+        )
+
+    storedPackages.set(key, read)
+    const result = await read.catch(() => undefined)
+
+    if (result?.snapshot?.source === "saved") return { snapshot: result.snapshot }
+    // Nothing was read, so a later pick may try again.
+    storedPackages.delete(key)
+
+    return { unsaved: result?.reason === "saveRequired" }
+  }
+
+  // The diagram beside a conversation survives a window that is busy with the agent's own work.
+  const lastRead = new Map<string, LoadResult>()
+
+  async function readBeside(request: SessionRequest, signal: AbortSignal) {
+    const key = JSON.stringify([request.serverID, request.sessionID])
+    const result = await readSchema(request, signal)
+
+    if (result.snapshot) {
+      lastRead.set(key, result)
+
+      return result
+    }
+
+    // A request for one node keeps its own answer: an older diagram may not hold it.
+    if (request.node || request.finding) return result
+
+    return lastRead.get(key) ?? result
   }
 
   const previewScope = createMemo(
@@ -321,9 +375,10 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
     const snapshots = new Map<string, LoadResult>()
 
     // Runtime has one read at a time. Errors in the same workflow share a snapshot.
-    for (const [key, node] of target.targets) {
+    for (const [key, { node, failed }] of target.targets) {
       signal.throwIfAborted()
-      const request = nodeRequest(target.session, node)
+      // Only a failed step may read the saved package; a successful one is looked up in the window alone.
+      const request = failed ? nodeRequest(target.session, node) : sessionRequest(target.session)
       const result = await readSchema(request, signal).catch(() => undefined)
 
       if (result) snapshots.set(key, result)
@@ -555,8 +610,8 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
         <BesideSchema
           session={props.session}
           target={() => targets().get(props.session.key) ?? wholePackage}
-          read={readSchema}
-          readSaved={readSavedSnapshot}
+          read={readBeside}
+          readStored={readStoredSettings}
         />
       </Suspense>
     ),

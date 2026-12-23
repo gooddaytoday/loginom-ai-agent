@@ -154,22 +154,13 @@ function allNodes(workflows: readonly Workflow[]): Node[] {
   return workflows.flatMap((workflow) => [...workflow.nodes, ...allNodes(workflow.submodels)])
 }
 
-/** The live window diagram carries no node settings; the last saved package does. */
-export function withSavedSettings(snapshot: Snapshot, saved: Snapshot | null): Snapshot {
-  if (snapshot.source !== "window" || saved?.source !== "saved") return snapshot
-  const stored = new Map(allNodes(saved.workflows).map((node) => [node.guid, node]))
+/** The live window diagram carries no node settings; this takes a node's own from the last saved package. */
+export function storedNode(node: Node, saved: Snapshot | undefined): Node {
+  if (saved?.source !== "saved" || !node.guid) return node
+  const match = allNodes(saved.workflows).find((entry) => entry.guid === node.guid)
 
-  const nodes = snapshot.workflow.nodes.map((node) => {
-    const match = node.guid ? stored.get(node.guid) : undefined
+  if (!match || componentKey(match) !== componentKey(node)) return node
+  const { filter_conditions, grouping_fields, text_import, expressions, join_keys, sort_fields } = match
 
-    if (!match || componentKey(match) !== componentKey(node)) return node
-    const { filter_conditions, grouping_fields, text_import, expressions, join_keys, sort_fields } = match
-
-    return {
-      ...node,
-      ...{ filter_conditions, grouping_fields, text_import, expressions, join_keys, sort_fields },
-    }
-  })
-
-  return { ...snapshot, workflow: { ...snapshot.workflow, nodes } }
+  return { ...node, ...{ filter_conditions, grouping_fields, text_import, expressions, join_keys, sort_fields } }
 }

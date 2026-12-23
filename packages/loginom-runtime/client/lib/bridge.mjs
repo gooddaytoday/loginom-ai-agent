@@ -1918,7 +1918,8 @@ export async function createBridge(config, session, { browserTransport: managedB
         const snapshot = await this.schemaSnapshot(signal).catch(() => null);
         // The product already displays the package name ahead of branch breadcrumbs.
         const window = snapshot ? {...snapshot, navigation_path:snapshot.navigation_path.slice(3)} : null;
-        if (!target || window?.document === target.document_id && window.workflow === target.workflow_id) return window;
+        // `stored` asks for the saved file even for the workflow on screen: only the file holds node settings.
+        if (!target || !target.stored && window?.document === target.document_id && window.workflow === target.workflow_id) return window;
         const preparation = session.metadata.workspacePreparation;
         const prepared = preparation?.state;
         if (!userProfile || !config.storageDirectories || !session.metadata.workspaceReady || prepared?.status !== 'READY'
@@ -1928,6 +1929,7 @@ export async function createBridge(config, session, { browserTransport: managedB
         try {
           const current = await this.packageState(page, false);
           const path = current.copy?.path;
+          if (target.stored && current.open === true && current.modified === true) return { source: 'save_required' };
           if (!path || current.open !== true || current.path !== path || session.metadata.workspacePreparation !== preparation)
             return window;
           if (!current.copy.workflow_ids?.includes(target.workflow_id)) return window;
@@ -1940,6 +1942,9 @@ export async function createBridge(config, session, { browserTransport: managedB
             path, documentId: prepared.document_id,
             sessionId: session.metadata.sessionId, account: prepared.loginom_account,
             target: {preparationId: preparation.operation_id, workflowId: target.workflow_id},
+            // A diagram read never clicks in the window, and an agent call that arrives meanwhile waits for it briefly:
+            // at most this budget and the 2.5 s the native release is given.
+            quiet: true, budgetMs: 2500,
           }, preparation.operation_id);
           signal.throwIfAborted();
           if (!bytes) return window;

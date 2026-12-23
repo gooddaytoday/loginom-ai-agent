@@ -71,6 +71,56 @@ function boundary(parent: Node, role: "input" | "output"): Node {
   }
 }
 
+/** The same graph in at most `columns` columns: a long chain continues on the next row, parallel branches stack. */
+export function arrange(graph: Graph, columns: number): Graph {
+  const depth = new Map(graph.nodes.map((node) => [node.guid, 0]))
+
+  // Longest path from a source; the pass limit keeps a malformed cycle finite.
+  for (let pass = 0, moved = true; moved && pass < graph.nodes.length; pass++) {
+    moved = false
+
+    for (const link of graph.links) {
+      const from = depth.get(link.source.node_guid)
+      const to = depth.get(link.target.node_guid)
+
+      if (from === undefined || to === undefined || to > from) continue
+      depth.set(link.target.node_guid, from + 1)
+      moved = true
+    }
+  }
+
+  const layers = new Map<number, number[]>()
+
+  const ordered = graph.nodes
+    .map((node, index) => ({ node, index }))
+    .toSorted((a, b) => (a.node.position?.y ?? 0) - (b.node.position?.y ?? 0))
+
+  for (const { node, index } of ordered) {
+    const layer = depth.get(node.guid) ?? 0
+    layers.set(layer, [...(layers.get(layer) ?? []), index])
+  }
+
+  const positions = new Map<number, { x: number; y: number }>()
+  const row = cardHeight + cardGap
+  let top = 0
+  let tallest = 0
+
+  for (const [order, [, members]] of [...layers].toSorted((a, b) => a[0] - b[0]).entries()) {
+    if (order && order % columns === 0) {
+      top += tallest * row + cardGap * 2
+      tallest = 0
+    }
+
+    tallest = Math.max(tallest, members.length)
+
+    for (const [place, index] of members.entries()) {
+      positions.set(index, { x: (order % columns) * pitch, y: top + place * row })
+    }
+  }
+
+  return { ...graph, nodes: graph.nodes.map((node, index) => ({ ...node, position: positions.get(index) ?? null })) }
+}
+
 export function buildDiagram(graph: Graph, parent?: Node) {
   const positions = layout(graph.nodes)
   const right = Math.max(padding, ...positions.map((point) => point.x))
@@ -165,11 +215,19 @@ export function buildDiagram(graph: Graph, parent?: Node) {
 
 export type Diagram = ReturnType<typeof buildDiagram>
 
-/** How far the whole diagram must shrink to be seen at once; it is never enlarged. */
-export function fitScale(diagram: { width: number; height: number }, box: { width: number; height: number }) {
-  if (box.width <= 0 || box.height <= 0) return 1
+/** Below this a card cannot hold a readable name. */
+export const smallestScale = 0.6
 
-  return Math.min(1, box.width / diagram.width, box.height / diagram.height)
+/** How far a diagram shrinks to fit the panel's width; the rest scrolls down. It is never enlarged. */
+export function fitScale(diagram: { width: number }, width: number) {
+  if (width <= 0) return 1
+
+  return Math.max(smallestScale, Math.min(1, width / diagram.width))
+}
+
+/** Columns that still fit a panel of this width at the smallest readable size. */
+export function fitColumns(width: number) {
+  return Math.max(1, Math.floor((width / smallestScale - padding * 2 + pitch - cardWidth) / pitch))
 }
 
 export type LinkLabelAnchor = { x: number; y: number; width: number; compact: boolean }
