@@ -14,6 +14,7 @@ import { packageStateRpc } from "@loginom-ai-agent/loginom-agent/package-state-c
 import { PackageSchema, readFinding, type Snapshot, type StepNode } from "./contract"
 import { transition, type LoadResult, type SessionRequest, type SessionTarget, type State, type StoredRequest } from "./machine"
 import { stepTargets, workflowKey } from "./marks"
+import { askAgain, createReadQueue } from "./reads"
 import { createSchemaModel, readStoredSchema } from "./model"
 import type definition from "../index"
 import type { BesideTarget, StoredSettings } from "./page"
@@ -166,28 +167,14 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
     options?: VisitOptions,
   ) => openVisit({ ...sessionRequest(session), ...target, generation: connected(session.server.id)?.generation }, options)
 
-  const pending = new Map<string, Promise<LoadResult>>()
+  const queued = createReadQueue()
 
   function readSchema(request: SessionRequest, signal: AbortSignal) {
-    const key = JSON.stringify([request.serverID, request.sessionID])
-
-    const start = () => {
+    return queued(JSON.stringify([request.serverID, request.sessionID]), () => {
       signal.throwIfAborted()
 
       return fetchSchema(request, signal)
-    }
-
-    // The managed window accepts one schema read at a time, including reads from a previous revision.
-    const result = Promise.resolve(pending.get(key)).then(start, start)
-
-    const done = () => {
-      if (pending.get(key) === result) pending.delete(key)
-    }
-
-    pending.set(key, result)
-    void result.then(done, done)
-
-    return result
+    })
   }
 
   async function fetchSchema(request: SessionRequest, signal: AbortSignal): Promise<LoadResult> {
@@ -218,7 +205,24 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
   // One read of the saved package per saved version, shared by every node the person picks.
   const storedPackages = new Map<string, Promise<LoadResult>>()
 
-  async function readStoredSettings(
+  // Asked at the end of a turn, when the window may still be busy: one more try, only while the turn stays over.
+  function readStoredSettings(
+    request: SessionRequest,
+    target: { document_id: string; workflow_id: string },
+    steps: number,
+  ) {
+    return askAgain(
+      () => readStoredOnce(request, target, steps),
+      (result) => !!result.snapshot || !!result.unsaved,
+      async () => {
+        await new Promise((resolve) => setTimeout(resolve, 2000))
+
+        return !ctx.signal.aborted && ctx.servers.get(request.serverID)?.data.session.status(request.sessionID) === "idle"
+      },
+    )
+  }
+
+  async function readStoredOnce(
     request: SessionRequest,
     target: { document_id: string; workflow_id: string },
     steps: number,
@@ -245,12 +249,15 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
 
     const read =
       storedPackages.get(key) ??
-      server.client
-        .rpc(PackageSchema)
-        .schema(
-          { sessionID: request.sessionID, target: { ...target, stored: true } },
-          { location, signal: AbortSignal.timeout(20_000) },
-        )
+      // In the same line as the diagram's own reads: two at once and the window answers only one.
+      queued(owner, () =>
+        server.client
+          .rpc(PackageSchema)
+          .schema(
+            { sessionID: request.sessionID, target: { ...target, stored: true } },
+            { location, signal: AbortSignal.timeout(20_000) },
+          ),
+      )
 
     storedPackages.set(key, read)
     const result = await read.catch(() => undefined)

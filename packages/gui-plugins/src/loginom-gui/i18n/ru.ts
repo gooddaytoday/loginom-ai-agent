@@ -379,6 +379,7 @@ export default {
   "schema.whole": "Целиком",
   "schema.enlarge": "Крупнее",
   "schema.mark.error": "Ошибка",
+  "schema.mark.added": "Добавлен",
   "schema.mark.changed": "Изменён",
   "formula": "Формула «{{name}}»",
   "joinKeys": "Соединяет по",

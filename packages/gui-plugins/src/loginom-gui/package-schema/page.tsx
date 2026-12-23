@@ -736,7 +736,7 @@ function WorkflowView(props: {
                         classList={{
                           "is-marked": marked(item.node),
                           "is-submodel": componentKey(item.node) === "modelgeneric",
-                          "is-added": changeMark(item.node) === "added",
+                          "is-added": changeMark(item.node) === "added" || stepMark(item.node) === "added",
                           "is-changed": changeMark(item.node) === "changed" || stepMark(item.node) === "changed",
                           "is-error": stepMark(item.node) === "error",
                           "is-removed": changeMark(item.node) === "removed",

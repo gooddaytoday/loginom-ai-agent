@@ -10,7 +10,11 @@ const owner = { document_id: "document", workflow_id: "workflow" }
 
 type ToolMetadata = Extract<SessionMessageAssistantTool["state"], { status: "completed" }>["metadata"]
 
-function step(id: string, loginom: NonNullable<ToolMetadata>[string]): SessionMessageInfo {
+function step(id: string, loginom: NonNullable<ToolMetadata>[string]) {
+  return call(id, { loginom })
+}
+
+function call(id: string, metadata: NonNullable<ToolMetadata>): SessionMessageInfo {
   return {
     id,
     type: "assistant",
@@ -23,7 +27,7 @@ function step(id: string, loginom: NonNullable<ToolMetadata>[string]): SessionMe
         id: id + "-call",
         name: "loginom_node",
         time: { created: 1, ran: 1, completed: 2 },
-        state: { status: "completed", input: {}, content: [{ type: "text", text: "Done" }], metadata: { loginom } },
+        state: { status: "completed", input: {}, content: [{ type: "text", text: "Done" }], metadata },
       },
     ],
   }
@@ -100,4 +104,35 @@ test("a diagram that cannot be shown never claims the first step is still ahead 
   expect(emptyDiagramText([step("msg_1", done("configure", first))], false)).toBe("schema.whileOpen")
   expect(emptyDiagramText([step("msg_1", saved("/analyst/Sales.lgp"))], false)).toBe("schema.whileOpen")
   expect(emptyDiagramText([step("msg_1", done("configure", first))], true)).toBe("schemaLoading")
+})
+
+function review(changed: string, added: string): NonNullable<ToolMetadata>[string] {
+  return {
+    v: 1,
+    sessionID: "session",
+    turnID: "msg_2",
+    packageName: "Sales.lgp",
+    copyPath: "/analyst/Copy.lgp",
+    originalPath: "/analyst/Sales.lgp",
+    revision: "ab".repeat(32),
+    edits: [
+      { kind: "node_configured", guid: changed, label: "Join" },
+      { kind: "node_added", node: { guid: added, label: "No city" } },
+    ],
+  }
+}
+
+test("once the copy is compared, the marks are the card's changes and not the turn's receipts", () => {
+  const third = "33333333-3333-4333-8333-333333333333"
+  const compared = call("msg_2", { loginomPackageChanges: review(first, second) })
+  const before = [step("msg_1", done("configure", third))]
+
+  expect([...nodeMarks([...before, compared])]).toEqual([
+    [first, "changed"],
+    [second, "added"],
+  ])
+  // A failure is still a failure, and a change made after the comparison is still a change.
+  const later = nodeMarks([compared, step("msg_3", failed(first)), step("msg_4", done("configure", third))])
+  expect(later.get(first)).toBe("error")
+  expect(later.get(third)).toBe("changed")
 })

@@ -78,7 +78,7 @@ export function nodeRows(changes: PackageChanges, t: TranslateFacts) {
       const renamed = row(entry.guid, entry.to)
       renamed.label = entry.to
       renamed.rename = entry
-      renamed.reasons.push({ kind: "renamed", from: entry.from })
+      renamed.reasons.push({ kind: "renamed", from: uploadName(entry.from) })
     }
 
     if (entry.kind === "node_configured") row(entry.guid, entry.label).reasons.push({ kind: "configured" })

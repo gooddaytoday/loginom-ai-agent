@@ -1018,7 +1018,7 @@ export function PackageChangesCard(props: {
                         </Show>
                       </span>
                       <details class="mt-1">
-                        <summary class="w-fit cursor-pointer text-text-interactive-base">{ctx.t("facts.title")}</summary>
+                        <summary class="w-fit cursor-pointer text-text-weak">{ctx.t("facts.title")}</summary>
                         <Show when={row.facts.length}>
                           <FactsTable facts={row.facts} component={row.component} />
                         </Show>

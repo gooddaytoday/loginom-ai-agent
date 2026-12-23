@@ -369,6 +369,7 @@ export default {
   "schema.whole": "Whole diagram",
   "schema.enlarge": "Larger",
   "schema.mark.error": "Error",
+  "schema.mark.added": "Added",
   "schema.mark.changed": "Changed",
   "formula": "Formula “{{name}}”",
   "joinKeys": "Joins on",

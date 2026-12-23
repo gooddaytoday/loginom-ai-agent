@@ -1,14 +1,17 @@
 import type { SessionMessageInfo } from "@opencode/client/promise"
 import { LoginomMetadata } from "@loginom-ai-agent/loginom-agent/loginom-metadata"
 import { Option, Schema } from "effect"
+import { decodePackageChanges, nodeRows, type PackageChanges } from "../package-changes-data"
 import { decodeFacts, nativeFailure, savedPackagePath, verifiedFailureNode } from "../step-phrase"
 import { guid, readStepNode, type Node, type StepNode, type Workflow } from "./contract"
 
-export type NodeMarks = ReadonlyMap<string, "error" | "changed">
+type Mark = "error" | "changed" | "added"
+
+export type NodeMarks = ReadonlyMap<string, Mark>
 
 /** What this conversation's steps did to each node: a confirmed failure, or else a change. */
 export function nodeMarks(messages: readonly SessionMessageInfo[], revert?: string): NodeMarks {
-  const marks = new Map<string, "error" | "changed">()
+  const marks = new Map<string, Mark>()
   const boundary = revert ? messages.findIndex((message) => message.id === revert) : -1
 
   for (const message of boundary === -1 ? messages : messages.slice(0, boundary)) {
@@ -19,6 +22,10 @@ export function nodeMarks(messages: readonly SessionMessageInfo[], revert?: stri
 
       if (part.state.status !== "completed" && part.state.status !== "error") continue
       const metadata = part.state.metadata ?? {}
+      const compared = Option.getOrUndefined(decodePackageChanges(metadata))?.loginomPackageChanges
+
+      // The comparison knows every change, links and added nodes too: it replaces what the receipts had marked.
+      if (compared) markCompared(marks, compared)
       const facts = Option.getOrUndefined(decodeFacts(metadata.loginom))
       const failed = verifiedFailureNode(nativeFailure(facts))
 
@@ -100,8 +107,19 @@ export function emptyDiagramText(messages: readonly SessionMessageInfo[], runnin
   return running ? ("schemaLoading" as const) : ("schema.whileOpen" as const)
 }
 
+function markCompared(marks: Map<string, Mark>, compared: PackageChanges) {
+  for (const [key, mark] of marks) if (mark !== "error") marks.delete(key)
+
+  // Only the kinds are read here, so the wording of the facts does not matter.
+  for (const row of nodeRows(compared, (key) => key)) {
+    const id = guid(row.guid)
+
+    if (id && row.kind !== "removed" && marks.get(id) !== "error") marks.set(id, row.kind)
+  }
+}
+
 /** A node's own mark; a submodel also carries an error from inside it. */
-export function markOf(node: Node, marks: NodeMarks, submodel?: Workflow): "error" | "changed" | undefined {
+export function markOf(node: Node, marks: NodeMarks, submodel?: Workflow): Mark | undefined {
   if (submodel && hasError(submodel, marks)) return "error"
 
   if (node.guid && !node.boundary_role) return marks.get(node.guid)
