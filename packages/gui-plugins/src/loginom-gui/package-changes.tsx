@@ -720,7 +720,7 @@ export function PackageChangesCard(props: {
       case "draft":
         return copyLabel(card().copyPath)
       case "saved":
-        return ctx.t("changes.saved", { name: value.name })
+        return ctx.t("changes.saved", { name: copyLabel(value.name) })
       case "replaced":
         return ctx.t("changes.replaced", { path: copyLabel(value.backupPath) })
       case "restored":

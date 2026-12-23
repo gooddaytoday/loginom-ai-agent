@@ -788,6 +788,7 @@ export default {
   "package.none": "No package open",
   "package.unsaved": "unsaved",
   "package.saved": "saved",
+  "package.closed": "closed",
   "package.readOnly": "read only",
   "package.unknown": "save status unknown",
   "package.busy": "The agent is working in the window",

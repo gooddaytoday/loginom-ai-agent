@@ -1043,6 +1043,7 @@ export function BesideSchema(props: {
   readSavedPackage: (request: SessionRequest, path: string, steps: number) => Promise<LoadResult["snapshot"]>
   generation: () => number | undefined
   watchConnection: () => void
+  leave: (drawer: ReturnType<typeof useDrawer>) => void
 }) {
   // The saved package is read over the connection, which is watched while the panel shows.
   props.watchConnection()
@@ -1159,7 +1160,21 @@ export function BesideSchema(props: {
   )
 
   return (
-    <div class="loginom-schema-beside" data-scrollable={drawer ? "" : undefined}>
+    <div
+      class="loginom-schema-beside"
+      data-scrollable={drawer ? "" : undefined}
+      ref={(element) => {
+        // A listener on the panel itself runs before the document's; a tooltip inside has already taken its Escape.
+        const escape = (event: KeyboardEvent) => {
+          if (event.key !== "Escape" || event.defaultPrevented) return
+          event.preventDefault()
+          props.leave(drawer)
+        }
+
+        element.addEventListener("keydown", escape)
+        onCleanup(() => element.removeEventListener("keydown", escape))
+      }}
+    >
       <Show when={drawer}>
         {(mobile) => (
           <div class="loginom-schema-beside-back">

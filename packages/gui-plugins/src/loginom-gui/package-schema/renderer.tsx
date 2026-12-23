@@ -406,6 +406,8 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
 
   const availability = createLatest(availabilityTarget, async (target, signal) => {
     const snapshots = new Map<string, LoadResult>()
+    const inSaved = new Set<string>()
+    let copy: ReturnType<typeof readPackageCopy> | undefined
 
     // Runtime has one read at a time. Errors in the same workflow share a snapshot.
     for (const [key, { node, failed }] of target.targets) {
@@ -415,10 +417,24 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
       const result = await readSchema(request, signal).catch(() => undefined)
 
       if (result) snapshots.set(key, result)
+
+      if (failed || (result && opens(target.session, node, result))) continue
+
+      // The agent left this workflow: the saved copy names what it holds, and the file is read only on a click.
+      copy ??= readPackageCopy(ctx, sessionRequest(target.session))
+      const saved = await copy
+
+      if (saved && saved !== "workspaceUnavailable" && samePackage(saved, node)) inSaved.add(key)
     }
 
-    return { current: () => availabilityTarget() === target, snapshots }
+    return { current: () => availabilityTarget() === target, snapshots, inSaved }
   })
+
+  function opens(session: MountedSession, node: StepNode, result: LoadResult) {
+    const request = nodeRequest(session, node)
+
+    return transition({ status: "loading", request }, { type: "loaded", request, ...result }).status === "ready"
+  }
 
   ctx.add(Page, {
     id: pageID,
@@ -612,9 +628,73 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
     },
   }
 
+  function diagramBeside(session: () => MountedSession, close?: () => void) {
+    return (
+      <Suspense fallback={<p class="p-3" role="status">{ctx.t("schemaLoading")}</p>}>
+        <BesideSchema
+          session={session()}
+          target={() => targets().get(session().key) ?? wholePackage}
+          read={readBeside}
+          readStored={readStoredSettings}
+          readSavedPackage={readSavedPackage}
+          watchConnection={watchConnection}
+          generation={() => connected(session().server.id)?.generation}
+          leave={(drawer) => {
+            // Where the diagram covers the chat it closes; beside the chat it stays.
+            if (close) close()
+            else drawer?.close()
+
+            returnFocus(session())
+          }}
+        />
+      </Suspense>
+    )
+  }
+
+  // A window too narrow to hold both has the diagram over the chat, which stays where it was.
+  const overChat = () => window.matchMedia("(max-width: 767px)").matches
+
+  const show = (session: MountedSession) => {
+    if (!overChat()) return ctx.layout.open(panelKey, session)
+
+    const dialog = ctx.dialogs.open(() => (
+      <ctx.ui.Dialog title={ctx.t("schema.short")}>
+        <div class="max-h-[75dvh] overflow-auto">{diagramBeside(() => session, () => dialog.close())}</div>
+      </ctx.ui.Dialog>
+    ))
+  }
+
+  // The button that brought the diagram up in each conversation, to give the focus back to on Escape.
+  const openers = new Map<string, () => HTMLElement | null | undefined>()
+
+  const rememberOpener = (session: MountedSession) => {
+    const button = document.activeElement
+
+    if (button instanceof HTMLButtonElement) openers.set(session.key, schemaOpener(button))
+  }
+
+  // The chat may still be behind the panel, or its row still coming back, for a few frames.
+  const returnFocus = (session: MountedSession) => {
+    const find = openers.get(session.key)
+
+    if (!find) return
+    let tries = 0
+
+    const attempt = () => {
+      const button = find()
+
+      if (button && focusElement(button)) return
+
+      if (++tries < 30) requestAnimationFrame(attempt)
+    }
+
+    requestAnimationFrame(attempt)
+  }
+
   const beside = (session: MountedSession, target: BesideTarget = {}) => {
+    rememberOpener(session)
     setTargets(new Map(targets()).set(session.key, target))
-    ctx.layout.open(panelKey, session)
+    show(session)
   }
 
   const besideOpen = (session: MountedSession) => ctx.layout.state(panelKey, session) === "visible"
@@ -622,7 +702,8 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
   const toggleBeside = (session: MountedSession) => {
     if (besideOpen(session)) return ctx.layout.toggle(panelKey, session)
 
-    ctx.layout.open(panelKey, session)
+    rememberOpener(session)
+    show(session)
   }
 
   ctx.add(Panel, {
@@ -638,19 +719,7 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
       icon: "branch",
     },
     list: (input) => (input.open.includes(panelID) ? [panelTab] : []),
-    render: (props) => (
-      <Suspense fallback={<p class="p-3" role="status">{ctx.t("schemaLoading")}</p>}>
-        <BesideSchema
-          session={props.session}
-          target={() => targets().get(props.session.key) ?? wholePackage}
-          read={readBeside}
-          readStored={readStoredSettings}
-          readSavedPackage={readSavedPackage}
-          watchConnection={watchConnection}
-          generation={() => connected(props.session.server.id)?.generation}
-        />
-      </Suspense>
-    ),
+    render: (props) => diagramBeside(() => props.session),
   })
 
   ctx.add(Slot, {
@@ -712,12 +781,11 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
       const value = availability.latest
 
       if (!target || target.session.key !== sessionKey || !value?.current()) return false
+
+      if (value.inSaved.has(workflowKey(node))) return true
       const result = value.snapshots.get(workflowKey(node))
 
-      if (!result) return false
-      const request = nodeRequest(target.session, node)
-
-      return transition({ status: "loading", request }, { type: "loaded", request, ...result }).status === "ready"
+      return !!result && opens(target.session, node, result)
     },
   }
 }

@@ -486,6 +486,9 @@ export function registerPackageWindows(
                 <Show when={snapshot()?.open && savedState(snapshot()!) === "package.unsaved"}>
                   <span class="ms-2 text-v2-text-text-muted">{ctx.t("package.unsaved")}</span>
                 </Show>
+                <Show when={snapshot()?.open === false}>
+                  <span class="ms-2 text-v2-text-text-muted">{ctx.t("package.closed")}</span>
+                </Show>
                 <Show when={current()?.readOnly()}>
                   <span class="ms-2 text-v2-text-text-muted">{ctx.t("package.readOnly")}</span>
                 </Show>
