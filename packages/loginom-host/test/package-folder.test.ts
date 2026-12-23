@@ -9,9 +9,11 @@ import { connectionStore } from "../src/connection/connection-store"
 import { credentials } from "../src/connection/credentials"
 import { stageKnowledgeFixture, waitForKnowledge } from "./fixtures/knowledge"
 
-for (const failure of ["browse", "unsized", "none", "starting", "ready", "logout", "scan", "scan-logout"]) test(
+for (const failure of ["browse", "retire", "unsized", "none", "starting", "ready", "logout", "scan", "scan-logout"]) test(
   failure === "browse"
     ? "folders opened one after another share one sign-in, which gives way to other work"
+    : failure === "retire"
+    ? "a sign-in that has served folders for long enough is replaced between two of them"
     : failure === "unsized"
     ? "opens the stored package diagram and downloads the bytes from a stream without Size"
     : failure === "none"
@@ -146,7 +148,7 @@ for (const failure of ["browse", "unsized", "none", "starting", "ready", "logout
       password: "",
     })
     await store.activate(1)
-    const host = await createLoginomHost({ root, resources, codec, environment: {}, preflightHeadless: false, folderReaderRest: 400 })
+    const host = await createLoginomHost({ root, resources, codec, environment: {}, preflightHeadless: false, folderReader: { rest: 400, life: failure === "retire" ? 700 : 5000 } })
     try {
       await waitForKnowledge(host)
       if (failure === "unsized") {
@@ -156,6 +158,20 @@ for (const failure of ["browse", "unsized", "none", "starting", "ready", "logout
           workflows: [{ nodes: expect.arrayContaining([expect.objectContaining({ label: "Filter" })]) }],
         })
         expect(await host.storedPackageVariables(unsized)).toBeNull()
+        return
+      }
+      if (failure === "retire") {
+        const until = Date.now() + 1800
+        // Never idle, so only its age ends a sign-in. No read fails on the way.
+        while (Date.now() < until) {
+          expect((await host.readPackageFolders({ folder: "/user", generation: 1 })).listings).toHaveLength(1)
+          await Bun.sleep(30)
+        }
+        const events = (await readFile(trace, "utf8")).trimEnd().split("\n")
+        expect(events.filter((line) => line === "start scan").length).toBeGreaterThanOrEqual(2)
+        // The next sign-in waits until the previous one has signed out.
+        const sessions = events.filter((line) => !line.startsWith("list "))
+        expect(sessions).toEqual(sessions.map((_, index) => index % 2 ? "close scan" : "start scan"))
         return
       }
       if (failure === "browse") {
@@ -189,10 +205,19 @@ for (const failure of ["browse", "unsized", "none", "starting", "ready", "logout
         const conversation = [...closing, "start scan", "list /fixture", "close scan"]
         expect(await events()).toEqual(conversation)
 
+        // Settings saved while a folder list is open do not wait for it to rest.
+        await open("/user")
+        const saving = Date.now()
+        await host.api.save({ revision: 1, validationId: "missing" }).catch(() => undefined)
+        const saved = [...conversation, "start scan", "list /fixture", "close scan"]
+        for (let attempt = 0; attempt < 15 && (await events()).length < saved.length; attempt++) await Bun.sleep(20)
+        expect(await events()).toEqual(saved)
+        expect(Date.now() - saving).toBeLessThan(400)
+
         // Left alone, it signs out by itself.
         await open("/user")
         for (let attempt = 0; attempt < 100 && (await events()).at(-1) !== "close scan"; attempt++) await Bun.sleep(20)
-        expect(await events()).toEqual([...conversation, "start scan", "list /fixture", "close scan"])
+        expect(await events()).toEqual([...saved, "start scan", "list /fixture", "close scan"])
         for (let attempt = 0; attempt < 100 && (await readdir(join(state, "generations", "1", "chats"))).length; attempt++) await Bun.sleep(20)
         expect(await readdir(join(state, "generations", "1", "chats"))).toEqual([])
         return

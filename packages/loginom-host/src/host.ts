@@ -40,7 +40,7 @@ import { chatId } from "./host-port"
 import type { WindowIdentity } from "./window-identity"
 
 // The Runtime cannot confirm its log out later than 120 s after its start, and an open session holds a Loginom seat.
-const folderReaderLife = 90_000
+const folderReaderTimes = { rest: 20_000, life: 90_000 }
 
 const PreparedCopy = Schema.Struct({
   original: PackagePath,
@@ -277,8 +277,8 @@ export async function createLoginomHost(options: {
   // The Node entry may wrap replacement preparation in a CON-08 fixture build.
   prepareConnectionSwitch?: (prepare: () => Promise<RuntimeHandle>, signal: AbortSignal) => Promise<RuntimeHandle>
   onConnectionApplication?: Loginom.ConnectionApplicationListener
-  // How long the package list keeps its signed-in browser after the last folder.
-  folderReaderRest?: number
+  // How long the package list keeps its signed-in browser after the last folder, and at most.
+  folderReader?: { rest: number; life: number }
 }) {
   if (![options.root, options.resources].every(isAbsolute)) throw new Error("LOGINOM_ABSOLUTE_PATH_REQUIRED")
   const root = options.root
@@ -942,6 +942,7 @@ export async function createLoginomHost(options: {
     active: number
     rest?: ReturnType<typeof globalThis.setTimeout>
     retired?: true
+    stopped?: true
     stop(): void
   }
   let folderReader: FolderReader | undefined
@@ -962,7 +963,7 @@ export async function createLoginomHost(options: {
         if (folderReader === reader) folderReader = undefined
         reader.retired = true
         if (!reader.active) reader.stop()
-      }, folderReaderLife)
+      }, (options.folderReader ?? folderReaderTimes).life)
       life.unref()
       return withPackageRuntime(generation, "packageBrowse", signal, async (opened) => {
         const stopped = Promise.withResolvers<void>()
@@ -975,7 +976,10 @@ export async function createLoginomHost(options: {
       if (folderReader === reader) folderReader = undefined
     })
     const reader: FolderReader = { generation, runtime: runtime.promise, closed, active: 0,
-      stop: () => controller.abort(Error("LOGINOM_PACKAGE_FOLDER_CANCELLED")) }
+      stop: () => {
+        reader.stopped = true
+        controller.abort(Error("LOGINOM_PACKAGE_FOLDER_CANCELLED"))
+      } }
     folderReader = reader
     return reader
   }
@@ -993,6 +997,8 @@ export async function createLoginomHost(options: {
         reader.runtime.then((runtime) => runtime.request("packageList", native, 50_000))
           .then((value) => decodePackageStorageListing(value, native))
           .catch((error: unknown) => {
+            // Other work took the session: the folder itself is fine.
+            if (reader.stopped) throw Error("LOGINOM_PACKAGE_FOLDER_CANCELLED", { cause: error })
             // Only a refused folder leaves the session usable for the next one.
             if (!(error instanceof Error && error.message === "LOGINOM_PACKAGE_FOLDER_ACCESS_DENIED")) reader.stop()
             throw error
@@ -1005,7 +1011,7 @@ export async function createLoginomHost(options: {
       reader.active--
       if (!reader.active && reader.retired) reader.stop()
       if (!reader.active && folderReader === reader) {
-        reader.rest = globalThis.setTimeout(reader.stop, options.folderReaderRest ?? 20_000)
+        reader.rest = globalThis.setTimeout(reader.stop, (options.folderReader ?? folderReaderTimes).rest)
         reader.rest.unref()
       }
     }
