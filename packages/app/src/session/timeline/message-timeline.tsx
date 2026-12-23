@@ -915,20 +915,23 @@ function MessageTimelineView(
               title={title().editing ? title().draft : childTitle()}
               location={
                 <>
-                  <SessionLocation
-                    project={headerProject()}
-                    directory={sessionDirectory()}
-                    compact={!!parentID()}
-                    trailing={!!(parentID() || childTitle() || title().editing)}
-                    context={{
-                      get session() {
-                        return props.view
-                      },
-                      get screen() {
-                        return props.screen
-                      },
-                    }}
-                  />
+                  {/* The home folder is not a project of the person's, so a conversation kept there names none. */}
+                  <Show when={!server.ctx.projects.homeFolder(sessionDirectory() ?? "")}>
+                    <SessionLocation
+                      project={headerProject()}
+                      directory={sessionDirectory()}
+                      compact={!!parentID()}
+                      trailing={!!(parentID() || childTitle() || title().editing)}
+                      context={{
+                        get session() {
+                          return props.view
+                        },
+                        get screen() {
+                          return props.screen
+                        },
+                      }}
+                    />
+                  </Show>
                   <Show when={parentID()}>
                     {(id) => (
                       <SessionAncestorTrail

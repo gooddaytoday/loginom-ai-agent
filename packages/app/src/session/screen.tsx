@@ -392,18 +392,20 @@ function SessionScreenContent(props: {
               data-slot="session-location-bar"
               class="group/session-location flex h-9 shrink-0 items-center border-b border-v2-border-border-base px-2"
             >
-              <SessionLocation
-                project={location.project()}
-                directory={location.directory()}
-                compact={session.data.isChild()}
-                trailing={session.data.isChild()}
-                context={{
-                  get session() {
-                    return props.view()
-                  },
-                  screen: props.screen,
-                }}
-              />
+              <Show when={!server.ctx.projects.homeFolder(location.directory() ?? "")}>
+                <SessionLocation
+                  project={location.project()}
+                  directory={location.directory()}
+                  compact={session.data.isChild()}
+                  trailing={session.data.isChild()}
+                  context={{
+                    get session() {
+                      return props.view()
+                    },
+                    screen: props.screen,
+                  }}
+                />
+              </Show>
               <Show when={session.data.parentID()}>
                 {(id) => (
                   <SessionAncestorTrail
