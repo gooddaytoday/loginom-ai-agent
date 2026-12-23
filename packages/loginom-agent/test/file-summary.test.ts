@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises"
+import { mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { ZipWriter, Uint8ArrayWriter, TextReader } from "@zip.js/zip.js"
@@ -109,5 +109,15 @@ test("XLSX date cells give the period", async () => {
 test("the date range stays out of the reply the model reads", async () => {
   await fixture("sales.csv", "date,amount\n2026-06-01,1\n", async (path, dir) => {
     expect(JSON.stringify(await profileFile(path, dir))).not.toContain('"days"')
+  })
+})
+
+test("only table files are read, on both ends of a link", async () => {
+  await fixture("secrets.env", "name,value\ntoken,1\n", async (path, dir) => {
+    const link = join(dir, "..", "table.csv")
+    await symlink(path, link)
+
+    expect(await summarizeFile(path, dir)).toEqual({ status: "unreadable" })
+    expect(await summarizeFile(link, dir)).toEqual({ status: "unreadable" })
   })
 })

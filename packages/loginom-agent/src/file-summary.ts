@@ -1,18 +1,24 @@
-import { mkdir, mkdtemp, rm } from "node:fs/promises"
-import { isAbsolute, join } from "node:path"
+import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises"
+import { extname, isAbsolute, join } from "node:path"
 import { loadProfile, profileFile } from "./file-profile-core"
 import type { FileSummary } from "./file-summary-contract"
+
+// Keeps every other file, protected credential files included, unread.
+const table = (path: string) => [".csv", ".tsv", ".txt", ".xlsx"].includes(extname(path).toLowerCase())
 
 /**
  * The quick profile alone, within its own limits (8 MiB, about 5 seconds), and never the full scan. Its files go to a
  * scratch directory that is removed afterwards.
  */
 export async function summarizeFile(path: string, root: string, signal?: AbortSignal): Promise<FileSummary> {
-  if (!isAbsolute(path)) return { status: "unreadable" }
+  if (!isAbsolute(path) || !table(path)) return { status: "unreadable" }
+  // A link counts as what it points to.
+  const canonical = await realpath(path).catch(() => undefined)
+  if (!canonical || !table(canonical)) return { status: "unreadable" }
   await mkdir(root, { recursive: true, mode: 0o700 })
   const dir = await mkdtemp(join(root, "summary-"))
   try {
-    const profile = await profileFile(path, dir, { signal })
+    const profile = await profileFile(path, dir, { signal, authorized_path: canonical })
     if (profile.format !== "csv" && profile.format !== "xlsx") return { status: "unreadable" }
     const stored = await loadProfile(profile.profile_id, dir)
     // A single line without a header is prose with commas, not a table.
