@@ -26,6 +26,7 @@ function makePreview({
   wizardMasks = false, loadingMask, closeLoadingMask, deactivationMask,
   physicalOnly = false, missNext = false, coverNext = false, modalRace = false, strictMenu = false,
   buffered = false, missingRow, storeCounts = {}, wrappedCell = false, unknownHeaders = false, virtualRow,
+  declared = false, delayedRefresh = false,
   labels = ['ID', 'Precise amount', 'Event date', 'Category', 'Spare'],
 } = {}) {
   const fixture = createStudioFixture();
@@ -55,15 +56,18 @@ function makePreview({
   const button = (parent, tid, handler, text) =>
     wireButton(addElement(parent, 'button', {tid, text, ext: {}}), handler);
   const records = Array.from({length: sourceRows}, (_, i) => ({
-    data: [i + 1, 123.456789, '2025-01-02T09:15:37', i ? '' : null, rowText(i)],
+    data: declared ? [17.13, 'kept', 23] : [i + 1, 123.456789, '2025-01-02T09:15:37', i ? '' : null, rowText(i)],
   })).slice(0, 100);
   let columns;
   let wizard, preview;
   let fields;
+  let pendingRefresh, refreshStore;
+  const refreshSubscriptions = [];
   const cmp = el => components.get(el.id);
   const closeWizard = () => {
     events.push('close-wizard');
     wizard.remove();
+    if (declared) preview = null;
     controller.FController = graph;
     controller.Node.data.node = workflow;
   };
@@ -76,8 +80,10 @@ function makePreview({
 
   function showPreview() {
     events.push('open-preview');
+    const cached = Boolean(preview);
     if (!preview) {
-      preview = addElement(document.body, 'div', {tid: formTid, className: 'x-window', ext: {}});
+      preview = addElement(declared || delayedRefresh ? wizard : document.body, 'div',
+        {tid: formTid, className: 'x-window', ext: {}});
       const listeners = {hide: new Set(), destroy: new Set()};
       Object.assign(cmp(preview), {
         on: (event, listener) => listeners[event].add(listener),
@@ -91,6 +97,36 @@ function makePreview({
     }
     preview.style.display = 'block';
     Object.assign(cmp(preview), {hidden: false, Controller: {FLoaded: true}});
+    if (cached && delayedRefresh) {
+      pendingRefresh = () => {
+        cmp(preview).Controller.FLoaded = false;
+        refreshStore.emit('clear');
+        pendingRefresh = () => {
+          loadPreview();
+          cmp(preview).Controller.FLoaded = true;
+        };
+      };
+      return;
+    }
+    if (!cached || !declared) loadPreview();
+  }
+
+  function observeRefresh(target, names) {
+    const listeners = new Map(names.map(name => [name, new Set()]));
+    Object.assign(target, {
+      on(event, listener) {
+        refreshSubscriptions.push(['on', event]);
+        listeners.get(event).add(listener);
+      },
+      un(event, listener) {
+        assert.ok(listeners.get(event).delete(listener));
+        refreshSubscriptions.push(['un', event]);
+      },
+      emit(event) { for (const listener of listeners.get(event)) listener(); },
+    });
+  }
+
+  function loadPreview() {
     for (const panel of preview.querySelectorAll(`[data-tid="${formTid};PreviewPanel;cntErrorInfo"]`)) panel.remove();
     if (scriptError) {
       events.push('error');
@@ -155,7 +191,7 @@ function makePreview({
             }
             if (record !== row) return null;
             onReadCell?.(record);
-            const display = [String(record.data[0]), '123,46', '02.01.2025, 09:15', '\u00a0',
+            const display = declared ? record.data.map(String) : [String(record.data[0]), '123,46', '02.01.2025, 09:15', '\u00a0',
               record.data[4] || '\u00a0'];
             column.inner.textContent = display[Number(column.dataIndex)];
             return wrappedCell ? {dom: column.cell} : column.cell;
@@ -172,6 +208,11 @@ function makePreview({
       getTotalCount: () => 'total' in storeCounts ? storeCounts.total : records.length,
       getAt: i => i === missingRow ? undefined : records[i],
     } : fixture.makeStore(records);
+    if (delayedRefresh) {
+      refreshStore = store;
+      observeRefresh(cmp(grid), ['reconfigure']);
+      observeRefresh(refreshStore, ['clear', 'beforeload', 'load']);
+    }
   }
 
   function showWizard() {
@@ -275,7 +316,12 @@ function makePreview({
         handler();
       },
     },
-    async waitForTimeout(ms) { elapsed += ms; },
+    async waitForTimeout(ms) {
+      elapsed += ms;
+      const refresh = pendingRefresh;
+      pendingRefresh = undefined;
+      refresh?.();
+    },
     async evaluate(code) {
       return structuredClone(await runInNewContext(code, globals));
     },
@@ -295,7 +341,7 @@ function makePreview({
     return runtime.runStudioOp(findStudioOp(toolName), input);
   };
   return {run, events, document, prefix: formTid, preview: () => preview, columns: () => columns, node,
-    closeWizard, showWizard, fields: () => fields,
+    closeWizard, showWizard, fields: () => fields, refreshSubscriptions,
     reopenManually(replace) {
       if (replace) {
         cmp(preview).emit('destroy');
@@ -412,6 +458,123 @@ test('reopens the preview with reset columns and keeps the original wizard open'
   assert.ok(result.output.columns.every(col => col.visible && !col.pinned));
   assert.equal(studio.events.filter(e => e === 'open-preview').length, 2);
   assert.equal(studio.events.filter(e => e === 'close-preview').length, 2);
+});
+
+const declaredLabels = ['Amount', 'Note', 'Code'];
+const leavePreviewOpen = {return_to_scenario: false, close_preview: false};
+
+async function changeDeclaredLayout(studio) {
+  const changed = await studio.run({
+    ...leavePreviewOpen, action: 'columns', columns: {hide: ['Amount'], pin: ['Note']}, max_rows: 0,
+  });
+  assert.equal(changed.status, 'SUCCEEDED');
+  assert.deepEqual(changed.output.columns.map(({label, visible, pinned}) => [label, visible, pinned]),
+    [['Note', true, true], ['Code', true, false], ['Amount', false, false]]);
+}
+
+test('resets the cached declared layout in a later call and returns to the graph', async () => {
+  const studio = makePreview({declared: true, labels: declaredLabels, closeConfirm: true, sourceRows: 1});
+  await changeDeclaredLayout(studio);
+
+  const result = await studio.run({reopen_preview: true, return_to_scenario: true});
+  assert.equal(result.status, 'SUCCEEDED');
+  assert.equal(result.output.wizard_opened_by_tool, false);
+  assert.equal(result.output.wizard_open, false);
+  assert.equal(result.output.preview_open, false);
+  assert.equal(result.output.returned_to_scenario, true);
+  assert.deepEqual(result.output.columns, declaredLabels.map((label, index) =>
+    ({index: String(index), label, visible: true, pinned: false})));
+  assert.deepEqual(result.output.rows, [['17.13', 'kept', '23']]);
+  assert.equal(studio.events.filter(event => event === 'setup').length, 2);
+});
+
+test('keeps ownership of the replacement declared wizard for a later return', async () => {
+  const studio = makePreview({declared: true, labels: declaredLabels, closeConfirm: true, sourceRows: 1});
+  await changeDeclaredLayout(studio);
+  const wizard = studio.fields().editor;
+  const preview = studio.preview();
+
+  const reopened = await studio.run({...leavePreviewOpen, reopen_preview: true});
+  assert.equal(reopened.status, 'SUCCEEDED');
+  assert.equal(reopened.output.wizard_opened_by_tool, false);
+  assert.equal(reopened.output.wizard_open, true);
+  assert.equal(reopened.output.preview_open, true);
+  assert.equal(reopened.output.returned_to_scenario, false);
+  assert.equal(wizard.isConnected, false);
+  assert.notEqual(studio.preview(), preview);
+
+  const returned = await studio.run({return_to_scenario: true});
+  assert.equal(returned.status, 'SUCCEEDED');
+  assert.equal(returned.output.returned_to_scenario, true);
+  assert.equal(returned.output.wizard_opened_by_tool, false);
+  assert.equal(studio.events.filter(event => event === 'close-wizard').length, 2);
+});
+
+test('preserves manual drafts when reopening a declared preview', async t => {
+  await t.test('edit during reset confirmation', async () => {
+    const studio = makePreview({declared: true, labels: declaredLabels, closeConfirm: true,
+      beforeCloseConfirm: ({editor}) => { editor.value = 'edited script'; }});
+    await changeDeclaredLayout(studio);
+    const editor = studio.fields().editor;
+
+    const result = await studio.run({...leavePreviewOpen, reopen_preview: true});
+    assert.equal(result.error?.code, 'WIZARD_PREVIEW_UNSAVED_CHANGES');
+    assert.equal(result.output.wizard_open, true);
+    assert.equal(result.output.preview_open, false);
+    assert.equal(result.cleanup_complete, true);
+    assert.equal(studio.events.at(-1), 'keep-draft');
+    assert.equal(editor.isConnected, true);
+    assert.equal(editor.value, 'edited script');
+  });
+  await t.test('edit before reopening', async () => {
+    const studio = makePreview({declared: true, labels: declaredLabels, closeConfirm: true});
+    await changeDeclaredLayout(studio);
+    const editor = studio.fields().editor;
+    editor.value = 'edited script';
+
+    const result = await studio.run({reopen_preview: true, return_to_scenario: true});
+    assert.equal(result.error?.code, 'WIZARD_PREVIEW_UNSAVED_CHANGES');
+    assert.equal(result.output.wizard_open, true);
+    assert.equal(result.output.preview_open, false);
+    assert.equal(result.cleanup_complete, true);
+    assert.equal(studio.events.at(-1), 'keep-draft');
+    assert.equal(editor.isConnected, true);
+    assert.equal(editor.value, 'edited script');
+  });
+  await t.test('wizard opened by the user', async () => {
+    const studio = makePreview({declared: true, labels: declaredLabels, closeConfirm: true, startInWizard: true,
+      beforeCloseConfirm: () => assert.fail('preview reset must not request closing the user wizard')});
+    await changeDeclaredLayout(studio);
+    const editor = studio.fields().editor;
+    editor.value = 'edited script';
+
+    const result = await studio.run({reopen_preview: true, return_to_scenario: false});
+    assert.equal(result.status, 'SUCCEEDED');
+    assert.equal(result.output.wizard_open, true);
+    assert.equal(result.output.preview_open, false);
+    assert.equal(result.cleanup_complete, true);
+    assert.equal(editor.isConnected, true);
+    assert.equal(editor.value, 'edited script');
+  });
+});
+
+test('waits for the reopened preview to refresh before reading a cached loaded grid', async () => {
+  const studio = makePreview({delayedRefresh: true, closeConfirm: true, sourceRows: 1});
+  const changed = await studio.run({
+    ...leavePreviewOpen, action: 'columns', columns: {hide: ['Spare'], pin: ['ID']},
+  });
+  assert.equal(changed.status, 'SUCCEEDED');
+  assert.equal(changed.output.columns.find(col => col.label === 'Spare').visible, false);
+  assert.equal(changed.output.columns.find(col => col.label === 'ID').pinned, true);
+
+  const reopened = await studio.run({...leavePreviewOpen, reopen_preview: true});
+  assert.equal(reopened.status, 'SUCCEEDED');
+  assert.ok(reopened.output.columns.every(col => col.visible && !col.pinned));
+  assert.equal(studio.events.filter(event => event === 'setup').length, 1);
+  for (const event of ['clear', 'beforeload', 'load', 'reconfigure']) {
+    assert.deepEqual(studio.refreshSubscriptions.filter(([, name]) => name === event),
+      [['on', event], ['un', event]]);
+  }
 });
 
 test('returns from a clean pre-existing wizard on explicit request', async () => {
