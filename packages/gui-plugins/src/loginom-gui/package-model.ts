@@ -63,14 +63,21 @@ const MAX_FOLDERS = 200
 const FRESH_MS = 5 * 60_000
 
 /** Paths under both roots, nearest first. Folders that were not read yet end their branch. */
-export function reachable(folders: Folders) {
+function known(folders: Folders) {
   const paths = [...ROOTS]
 
   // The list grows while it is walked.
   for (const path of paths) folders[path]?.folders.forEach((folder) => paths.push(folder.path))
 
-  return paths.slice(0, MAX_FOLDERS)
+  return paths
 }
+
+/** The folders a search covers. */
+export const reachable = (folders: Folders) => known(folders).slice(0, MAX_FOLDERS)
+
+/** Folders whose packages a search cannot name: without access, or past the limit. */
+export const unreadFolders = (folders: Folders) =>
+  known(folders).filter((path, index) => index >= MAX_FOLDERS || !folders[path]).length
 
 /** The folder to read next: the open one once per visit, then the rest, so a search covers every folder. */
 export function nextFolder(folders: Folders, open: string, since: number, skipped: ReadonlySet<string>) {

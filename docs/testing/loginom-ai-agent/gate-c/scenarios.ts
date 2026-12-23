@@ -149,7 +149,7 @@ async function catalog(page: Page) {
 
 async function packagePicker(page: Page) {
   await page.locator('[data-action="composer-attach"], [data-action="composer-attach-file"]').filter({ visible: true }).click(timeout)
-  await page.getByRole("menuitem", { name: "Выбрать пакет из Loginom…", exact: true }).click(timeout)
+  await page.getByRole("menuitem", { name: "Пакет из Loginom", exact: true }).click(timeout)
 }
 
 async function scenario1(run: Run) {

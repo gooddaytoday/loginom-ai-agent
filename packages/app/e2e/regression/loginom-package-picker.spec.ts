@@ -98,8 +98,9 @@ test("one search finds packages in every folder and the keyboard picks one", asy
   await expect(search).toBeFocused()
   await page.keyboard.type("маржа")
   await expect(rows).toHaveText([/^Общая маржаОбщие папки/, /^МаржаМоя папка/, /^Маржа прошлого годаМоя папка \/ Архив/])
-  // A folder without access does not hide what the others gave.
+  // A folder without access does not hide what the others gave, and the search says it is not complete.
   await expect(picker.getByRole("alert")).toHaveCount(0)
+  await expect(picker.getByRole("status")).toHaveText("Найдено: 3 · не прочитано папок: 1")
   await page.keyboard.press("ArrowDown")
   await page.keyboard.press("ArrowDown")
   await page.keyboard.press("Enter")
@@ -134,4 +135,16 @@ test("the picker opens with the folders it saw last while Loginom signs in again
   await expect(picker.getByRole("status")).toContainText("обновляем…")
   signIn.resolve()
   await expect(picker.getByRole("status")).not.toContainText("обновляем…")
+})
+
+test("the product's «/» list names what each command does, and an empty «@» says what to type", async ({ page }) => {
+  await openProduct(page)
+  await plus(page).click()
+  await page.getByRole("menuitem", { name: "Быстрые команды", exact: true }).click()
+  const suggestions = page.locator('[data-component="composer-suggestions"]')
+  await expect(suggestions.getByRole("button", { name: "Новый разговор /new" })).toBeVisible()
+  await page.keyboard.press("Escape")
+  await plus(page).click()
+  await page.getByRole("menuitem", { name: "Упомянуть файл или разговор", exact: true }).click()
+  await expect(suggestions).toHaveText("Начните вводить имя файла или разговора")
 })

@@ -16,6 +16,7 @@ import {
   searchPackages,
   SHARED,
   sortPackages,
+  unreadFolders,
   withFolder,
   type Age,
   type Folder,
@@ -497,7 +498,14 @@ export default function Picker(props: {
         <span role="status" class="min-w-0 flex-1 truncate">
           <Show when={searching()} fallback={`${location(folder())}${listed() ? ` · ${found().length}` : ""}`}>
             {ctx.t("packages.found", { packages: found().length })}
-            <Show when={reading.loading}>
+            <Show
+              when={reading.loading}
+              fallback={
+                <Show when={unreadFolders(folders())}>
+                  {(count) => ` · ${ctx.t("packages.unread", { folders: count() })}`}
+                </Show>
+              }
+            >
               {" · "}
               {ctx.t("packages.searching", { read: read(), total: reachable(folders()).length })}
             </Show>

@@ -1022,7 +1022,7 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
         <Show when={usage(item())}>{(value) => <ModelUsageTag usage={value()} />}</Show>
         <Show when={active()}>
           <span data-slot="model-dialog-variant">
-            <span class="truncate capitalize">{variant(item()) ?? language.t("common.default")}</span>
+            <span class="truncate first-letter:uppercase">{variant(item()) ?? language.t("common.default")}</span>
             <Icon name="chevron-right" size="small" />
           </span>
         </Show>
@@ -1132,7 +1132,7 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
                     onMouseLeave={(event) => event.currentTarget.removeAttribute("data-highlighted")}
                     onClick={() => choose(item(), value ?? null)}
                   >
-                    <span data-slot="menu-v2-item-content" class="capitalize">
+                    <span data-slot="menu-v2-item-content" class="first-letter:uppercase">
                       {value ?? language.t("common.default")}
                     </span>
                     <span data-slot="menu-v2-item-indicator" data-checked={variant(item()) === value ? "" : undefined}>

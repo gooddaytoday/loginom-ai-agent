@@ -91,6 +91,8 @@ const COMPOSER_SUGGESTION_GAP = 8
 
 const COMPOSER_SUGGESTION_ROW_HEIGHT = 28
 
+const COMPOSER_SUGGESTION_PRODUCT_ROW_HEIGHT = 36
+
 const COMPOSER_SUGGESTION_ROW_PEEK = 18
 
 const COMPOSER_SUGGESTION_TOP_PADDING = 6
@@ -117,7 +119,7 @@ export type ComposerEditorProps = {
    * the model is in `trouble`, the agent switch is left to its shortcut and command, and Stop stays on screen while the
    * agent works, also over a typed message.
    */
-  product?: { trouble: boolean; model?: ComposerModelItem; commandsLabel?: string; contextLabel?: string }
+  product?: { trouble: boolean; model?: ComposerModelItem; commandsLabel?: string; contextLabel?: string; contextHint?: string }
   attachKeybind?: string[]
   attachShortcut?: string
   alternateKeybind?: string[]
@@ -267,7 +269,11 @@ export function ComposerEditor(props: ComposerEditorProps) {
       <Show when={!view.draftOnly && isComposerPopoverOpen(state)}>
         <ComposerEditorPopover
           id={suggestionsID}
-          emptyLabel={i18n.t("ui.promptInput.noMatchingItems")}
+          product={!!props.product}
+          emptyLabel={
+            (state.popover.type === "context" && !state.popover.query && props.product?.contextHint) ||
+            i18n.t("ui.promptInput.noMatchingItems")
+          }
           items={props.controller.suggestions()}
           boundary={props.suggestionBoundary}
           viewport={props.suggestionViewport}
@@ -1514,6 +1520,7 @@ function ComposerEditorSelect(props: {
 }
 
 function ComposerEditorPopover(props: {
+  product?: boolean
   id?: string
   emptyLabel: string
   items: ComposerSuggestion[]
@@ -1549,7 +1556,12 @@ function ComposerEditorPopover(props: {
   const resize = (height: number) =>
     setStore(
       "maxHeight",
-      composerSuggestionMaxHeight(height, props.search !== undefined || !!props.history, !!props.history),
+      composerSuggestionMaxHeight(
+        height,
+        props.search !== undefined || !!props.history,
+        !!props.history,
+        props.product && !props.history ? COMPOSER_SUGGESTION_PRODUCT_ROW_HEIGHT : COMPOSER_SUGGESTION_ROW_HEIGHT,
+      ),
     )
 
   createEffect(() => {
@@ -1723,24 +1735,41 @@ function ComposerEditorPopover(props: {
                 type="button"
                 data-suggestion-id={item().id}
                 data-active={active(item().id) ? "" : undefined}
-                class="flex h-7 w-full shrink-0 items-center gap-2 rounded-md px-2 py-1 text-start"
-                classList={{ "bg-v2-overlay-simple-overlay-hover": active(item().id) }}
+                class="flex w-full shrink-0 items-center gap-2 rounded-md px-2 py-1 text-start"
+                classList={{
+                  "bg-v2-overlay-simple-overlay-hover": active(item().id),
+                  "h-9": props.product,
+                  "h-7": !props.product,
+                }}
                 onPointerMove={(event) => {
                   if (event.movementX || event.movementY) props.onActiveChange(item())
                 }}
                 onClick={() => props.onSelect(item())}
               >
-                <div class="flex min-w-0 flex-1 items-center gap-2">
-                  <ComposerSuggestionIcon item={item()} />
-                  <bdi dir="auto" class="shrink-0 text-v2-text-text-base">
-                    {item().label}
+                <Show
+                  when={props.product && item().kind === "command"}
+                  fallback={
+                    <>
+                      <div class="flex min-w-0 flex-1 items-center gap-2">
+                        <ComposerSuggestionIcon item={item()} />
+                        <bdi dir="auto" class="shrink-0 text-v2-text-text-base">
+                          {item().label}
+                        </bdi>
+                        <Show when={item().description}>
+                          <span class="min-w-0 truncate text-v2-text-text-muted">{item().description}</span>
+                        </Show>
+                      </div>
+                      <Show when={item().keybind?.length}>
+                        <span class="shrink-0 text-v2-text-text-muted">{item().keybind?.join("+")}</span>
+                      </Show>
+                    </>
+                  }
+                >
+                  {/* What the command does comes first; its typed name is a reminder. */}
+                  <bdi dir="auto" class="min-w-0 flex-1 truncate text-v2-text-text-base">
+                    {item().title === item().trigger ? (item().description ?? item().label) : item().title}
                   </bdi>
-                  <Show when={item().description}>
-                    <span class="min-w-0 truncate text-v2-text-text-muted">{item().description}</span>
-                  </Show>
-                </div>
-                <Show when={item().keybind?.length}>
-                  <span class="shrink-0 text-v2-text-text-muted">{item().keybind?.join("+")}</span>
+                  <span class="shrink-0 text-v2-text-text-muted">{item().label}</span>
                 </Show>
               </button>
             )}
@@ -1751,12 +1780,11 @@ function ComposerEditorPopover(props: {
   )
 }
 
-function composerSuggestionMaxHeight(boundaryHeight: number, search: boolean, history = false) {
+function composerSuggestionMaxHeight(boundaryHeight: number, search: boolean, history: boolean, row: number) {
   const reserve = Math.min(COMPOSER_SUGGESTION_CONTEXT_RESERVE, boundaryHeight / 4)
   const limit = Math.min(COMPOSER_SUGGESTION_MAX_HEIGHT, boundaryHeight - reserve)
   // History has padding on both edges and shows whole rows below the pinned search control.
   const chrome = COMPOSER_SUGGESTION_TOP_PADDING * (history ? 2 : 1) + (search ? COMPOSER_SUGGESTION_SEARCH_HEIGHT : 0)
-  const row = COMPOSER_SUGGESTION_ROW_HEIGHT
   const peek = history ? 0 : COMPOSER_SUGGESTION_ROW_PEEK
 
   if (limit < chrome + row + peek) return limit

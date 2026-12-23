@@ -1040,6 +1040,7 @@ export default {
   "packages.notFound": "Нет пакетов с таким именем.",
   "packages.found": "Найдено: {{packages}}",
   "packages.searching": "просмотрено папок: {{read}} из {{total}}",
+  "packages.unread": "не прочитано папок: {{folders}}",
   "packages.truncated": "Показаны первые {{packages}}. Уточните поиск.",
   "packages.statusFailed": "Не удалось проверить подключение к Loginom.",
   "packages.invalidFile": "Выберите непустой файл .lgp.",

@@ -1051,6 +1051,7 @@ export default {
   "packages.notFound": "No packages match this name.",
   "packages.found": "Found: {{packages}}",
   "packages.searching": "folders searched: {{read}} of {{total}}",
+  "packages.unread": "folders not read: {{folders}}",
   "packages.truncated": "Showing the first {{packages}}. Narrow the search.",
   "packages.statusFailed": "Could not check the Loginom connection.",
   "packages.invalidFile": "Choose a non-empty .lgp file.",

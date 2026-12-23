@@ -194,6 +194,7 @@ export function Composer(props: {
                 model: menuModel(),
                 commandsLabel: language.t("composer.loginom.commands"),
                 contextLabel: language.t("composer.loginom.context"),
+                contextHint: language.t("composer.loginom.context.hint"),
               }
             : undefined
         }

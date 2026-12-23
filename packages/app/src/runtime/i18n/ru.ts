@@ -22,6 +22,7 @@ export const dict = {
   "composer.loginom.model": "Модель",
   "composer.loginom.commands": "Быстрые команды",
   "composer.loginom.context": "Упомянуть файл или разговор",
+  "composer.loginom.context.hint": "Начните вводить имя файла или разговора",
   "prompt.skillTrial": "Проба навыка «{{name}}»",
   "session.modelStop.retryLimit": "Попробовать снова",
   "session.modelStop.modelLimitUntil": "лимит до {{time}}",

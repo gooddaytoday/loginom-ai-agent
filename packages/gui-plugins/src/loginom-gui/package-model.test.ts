@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Schema } from "effect"
-import { History, nextFolder, packageAge, searchPackages, withFolder, type Age, type Folders } from "./package-model"
+import { History, nextFolder, packageAge, searchPackages, unreadFolders, withFolder, type Age, type Folders } from "./package-model"
 
 test("package history preserves the previous account's entries when upgrading the store", () => {
   const connection = JSON.stringify(["https://loginom.test/", "analyst"])
@@ -52,6 +52,9 @@ describe("folders the package picker reads", () => {
       "/user/Sales.lgp",
       "/user/Archive/Old sales.lgp",
     ])
+
+    // "Drafts" was never read, so the search says it is not complete.
+    expect(unreadFolders(folders)).toBe(1)
 
     const after = withFolder(folders, "/user", read("/user", ["Sales.lgp"], ["Drafts"], visit), visit)
 
