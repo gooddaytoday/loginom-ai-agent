@@ -1,7 +1,15 @@
 import {requireStorageDestination} from '../storage-policy.mjs';
 
 const string = {type:'string',minLength:1};
-const kinds = ['module','workflow','submodel','submodel_workflow','reports','report'];
+const guid = '[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}';
+const unit = 'Unit[0-9]+';
+const submodel = `${unit}/workflow/${guid}(?:/unit/workflow/${guid}){0,7}`;
+export const shareTargetPatterns = {
+  package:'', variables:'variables', references:'references', reports:'reports', report:`reports/${guid}`,
+  module:unit, workflow:`${unit}/workflow`, connections:`${unit}/connections`, vendors:`${unit}/vendors`,
+  service_node:`${unit}/workflow/VariablesNode`, submodel, submodel_workflow:`${submodel}/unit/workflow`,
+};
+export const shareTargetKinds = Object.keys(shareTargetPatterns);
 const actionKey = 'package.open_url';
 const crumb = {type:'object',additionalProperties:false,required:['tid','label'],properties:{tid:string,label:{type:'string'}}};
 const workflow = {type:'object',additionalProperties:false,required:['workflow_id','tab_tid','prefix','navigation_path'],
@@ -10,17 +18,19 @@ const workflow = {type:'object',additionalProperties:false,required:['workflow_i
 export const packageOpenUrlOp = {
   tool:{
     name:'dock_package_open_url',
-    description:'Open an absolute or personal Studio Share URL in the prepared Loginom session. Returns the verified target, package read-only status, and a workflow reference when a scenario opens.',
+    description:'Open an absolute or personal Studio Share URL in the prepared Loginom session. If the session is not prepared, first call dock_prepare with intent="new_draft" (the empty draft closes automatically). Do not extract a path from the URL for open_package. Returns the verified target, package read-only status, and a workflow reference when a scenario opens.',
     inputSchema:{type:'object',additionalProperties:false,required:['operation_id','url'],
       properties:{operation_id:{type:'string',pattern:'^[A-Za-z0-9_.:-]{1,128}$'},url:{...string,maxLength:8192}}},
     annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false},
   },
   action:{action_key:actionKey,revision:'1',capability:actionKey,timeout_ms:30_000,
     output_schema:{type:'object',additionalProperties:false,required:['document_id','target_kind','target_path','package_ref'],
-      properties:{document_id:string,target_kind:{enum:kinds},target_path:string,
+      properties:{document_id:string,target_kind:{enum:shareTargetKinds},target_path:{type:'string',minLength:0},
         package_ref:{type:'object',additionalProperties:false,required:['path','persisted','read_only'],
           properties:{path:string,persisted:{type:'boolean'},read_only:{type:'boolean'}}},
-        workflow_ref:workflow,tab_tid:string}}},
+        workflow_ref:workflow,tab_tid:string,
+        read_only_warning:{type:'object',additionalProperties:false,required:['heading','text','source'],
+          properties:{heading:{type:'string'},text:string,source:{enum:['toast','msgbox']}}}}}},
   enabled:({userProfile})=>userProfile,
   connectionGuard:'in-receipt',
   prepare(request,{studioWorkspace,getStorageBinding}) {
@@ -61,11 +71,11 @@ export const packageOpenUrlOp = {
   },
   validateReceipt(operation,outcome) {
     if(outcome.status!=='SUCCEEDED')return;
-    const {target_kind,target_path,package_ref,document_id,workflow_ref,tab_tid}=outcome.output;
+    const {target_kind,target_path,package_ref,document_id,workflow_ref,tab_tid,read_only_warning}=outcome.output;
     if(document_id!==operation.checkpoint.documentId || target_kind!==operation.parameters.target_kind
       || target_path!==operation.parameters.target_path || package_ref.path!==operation.parameters.package_path
       || package_ref.persisted!==true || (['workflow','submodel_workflow'].includes(target_kind)!==!!workflow_ref)
-      || (!workflow_ref && !tab_tid)
+      || (!workflow_ref && !tab_tid) || (read_only_warning && !package_ref.read_only)
       || (outcome.trace.some(step=>step.event==='draft_package_replaced') && !operation.checkpoint.draftTabTid))
       throw Error('Share URL receipt differs from the admitted target');
   },
@@ -91,9 +101,7 @@ export const packageOpenUrlOp = {
   inspectInstruction:'Inspect the original Share URL operation before further navigation.',
 };
 
-function parseShareUrl(value,origin,account) {
-  const guid='[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}';
-  const unit='Unit[0-9]+';
+export function parseShareUrl(value,origin,account,patterns=shareTargetPatterns) {
   const safeSegment=part=>!!part && part!=='.' && part!=='..' && !/[\\/:\x00-\x1f\x7f]/.test(part);
   try {
     const url=new URL(value);
@@ -105,12 +113,11 @@ function parseShareUrl(value,origin,account) {
     const fileIndex=segments.findIndex(isPackageFile);
     if(fileIndex<0 || fileIndex!==segments.findLastIndex(isPackageFile))return null;
     const target_path=segments.slice(fileIndex+1).join('/');
-    const paths=[unit,unit+'/workflow',unit+'/workflow/'+guid,unit+'/workflow/'+guid+'/unit/workflow','reports','reports/'+guid];
-    const index=paths.findIndex(path=>new RegExp('^'+path+'$','i').test(target_path));
-    if(index<0)return null;
+    const target_kind=Object.keys(patterns).find(kind=>new RegExp('^'+patterns[kind]+'$','i').test(target_path));
+    if(!target_kind)return null;
     const owner=folder==='.'?account:folder;
     const package_path=safeSegment(owner)?'/'+[owner,...segments.slice(0,fileIndex+1)].join('/'):null;
-    return {package_path,target_path,target_kind:kinds[index]};
+    return {package_path,target_path,target_kind};
   } catch { return null; }
 }
 
@@ -162,7 +169,18 @@ async function openShareTarget(page,task) {
       return !(component?.el?.dom===picker && component?.hidden===true
         && [...prep.receipts.values()].some(r=>r.openDialogElement===picker && r.openDialog===component));
     };
-    const blockingWindows=()=>[...document.querySelectorAll('[role="dialog"],.x-window,.bg-dialog,.x-message-box,.x-toast,[data-tid="toast"]')].filter(isBlocking);
+    const blockingMask=mask=>{
+      if(!isBlocking(mask))return false;
+      if(mask.matches('.x-mask-msg'))return true;
+      if(mask.matches('.x-mask'))
+        return !!mask.textContent?.trim() || mask.parentElement===document.body
+          || mask.parentElement?.getAttribute('data-tid')==='MF';
+      // The old tab can retain this class until its verified draft is closed.
+      return !/^MF;TF(?:-\d+)?(?:;[A-Za-z]+Form)?$/.test(mask.getAttribute('data-tid')??'');
+    };
+    const blockingWindows=()=>[...document.querySelectorAll('[role="dialog"],.x-window,.bg-dialog,.x-message-box,.x-toast,[data-tid="toast"],[data-tid^="toast-"]')]
+      .filter(e=>isBlocking(e) && (e.matches('[role="dialog"],.x-window,.bg-dialog,.x-message-box,.x-toast')
+        || /^toast(?:-\d+)?$/.test(e.getAttribute('data-tid')??'')));
     const uiBlocked=box=>{
       const className=['x-message-box','x-window','bg-dialog','x-toast'].find(name=>box.classList.contains(name));
       const tid=box.getAttribute('data-tid');
@@ -173,25 +191,28 @@ async function openShareTarget(page,task) {
     const dismissOpenWarning=box=>{
       const component=globalThis.Ext?.getCmp?.(box.id);
       if(component?.el?.dom!==box)return false;
-      const toast=box.matches('[data-tid="toast"]');
+      const toastTid=box.getAttribute('data-tid')??'';
+      const toast=/^toast(?:-\d+)?$/.test(toastTid);
       if(toast ? component.$className!=='Ext.window.Toast' || box.matches('.bg-notify-msg-color-error')
         : !box.matches('.x-message-box') || component.$className!=='Ext.window.MessageBox')return false;
       const fields=[...box.querySelectorAll('input,textarea,select')];
       if(toast){
         if(fields.length)return false;
-        const [title,...otherTitles]=box.querySelectorAll('[data-tid="toast;p.h;p.t"]');
-        const [body,...otherBodies]=box.querySelectorAll('[data-tid="toast;cnt;cnt;cmp"]');
-        if(!title || otherTitles.length || !visible(title) || !body || otherBodies.length || !visible(body))return false;
-        const heading=title.innerText.trim(), text=body.innerText.trim();
+        const parts=suffix=>box.querySelectorAll(`[data-tid="${toastTid};${suffix}"]`);
+        const [title,...otherTitles]=parts('p.h;p.t');
+        const bodies=[...parts('cnt;cnt;cmp'),...parts('cnt;cnt;MessagesView')].filter(visible);
+        const text=bodies.map(body=>body.innerText.trim()).find(Boolean);
+        if(!title || otherTitles.length || !visible(title) || !text) return false;
+        const heading=title.innerText.trim();
         const russian=`Пакет "${task.package_path}" открыт только на чтение, потому что он уже открыт другим пользователем, либо к файлу есть доступ только на чтение. Сохранение возможно только под другим именем.`;
         const english=`Package "${task.package_path}" was opened as read-only because it is already open by another user or the file is read-only. Saving is only possible under a different name.`;
         if(!(heading==='Предупреждение' && text===russian || heading==='Warning' && text===english))return false;
         if(box.innerText.replace(/\s+/g,' ').trim()!==`${heading} ${text}`.replace(/\s+/g,' '))return false;
-        const [close,...duplicates]=box.querySelectorAll('[data-tid="toast;p.h;close"]');
+        const [close,...duplicates]=parts('p.h;close');
         if(!close || duplicates.length || !visible(close)
           || close.closest(':disabled,[aria-disabled="true"],.x-item-disabled,.x-btn-disabled,.x-tool-disabled'))return false;
         if([...box.querySelectorAll('button,[role="button"],a[href],.x-btn,.x-tool')].some(control=>control!==close))return false;
-        const dismissal={box,component,config:component.cfg,cancelled:false};
+        const dismissal={box,component,config:component.cfg,cancelled:false,warning:{heading,text,source:'toast'}};
         close.click();
         return dismissal;
       }
@@ -213,11 +234,12 @@ async function openShareTarget(page,task) {
       const otherButtons=buttons.filter(other=>other!==button);
       if(question ? !readOnly || otherButtons.length>1 || otherButtons.some(other=>other.getAttribute('data-tid')!==ok)
         : otherButtons.length>0)return false;
-      const dismissal={box,component,config:component.cfg,cancelled:question};
+      const heading=box.querySelector('[data-tid="msgbox;p.h;p.t"],.x-title-text')?.innerText.trim()??'';
+      const dismissal={box,component,config:component.cfg,cancelled:question,warning:{heading,text,source:'msgbox'}};
       button.click();
       return dismissal;
     };
-    const waitUnblocked=async(opening)=>{
+    const waitUnblocked=async(opening,until=task.deadline)=>{
       while(true){
         guard();
         const windows=blockingWindows();
@@ -231,8 +253,10 @@ async function openShareTarget(page,task) {
             opening.dismissed=dismissOpenWarning(box);
             if(!opening.dismissed)throw uiBlocked(box);
           }
-        }else if(!opening?.pending && ![...document.querySelectorAll('.bg-mask-message,.x-mask-msg')].some(isBlocking))return;
-        await new Promise(resolve=>setTimeout(resolve,Math.min(25,timeLeft())));
+        }else if(!opening?.pending && ![...document.querySelectorAll('.bg-mask-message,.x-mask,.x-mask-msg')].some(blockingMask))return;
+        const remaining=until-Date.now();
+        if(remaining<=0)throw Error('SHARE_TIMEOUT');
+        await new Promise(resolve=>setTimeout(resolve,Math.min(25,remaining)));
       }
     };
     const bounded=async run=>{
@@ -274,6 +298,7 @@ async function openShareTarget(page,task) {
       const tab_tid=tab.getAttribute('data-tid');
       const output={document_id:prep.id,target_kind:task.target_kind,target_path:task.target_path,
         package_ref:{path:task.package_path,persisted:true,read_only:packageNode.ReadOnly}};
+      if(packageNode.ReadOnly && record.readOnlyWarning)output.read_only_warning=record.readOnlyWarning;
       if(task.target_kind==='workflow'||task.target_kind==='submodel_workflow'){
         const prefix='MF;TF'+(tab_tid.match(/;tb(-\d+)?$/)[1]??'');
         const canvas=[...document.querySelectorAll('[data-tid='+JSON.stringify(prefix+';ModelForm;cmpDiagram')+']')];
@@ -313,6 +338,7 @@ async function openShareTarget(page,task) {
       let pkg=inventory(packagesBefore);
       let nativePackage=pkg?.Package;
       const openedByUs=!pkg;
+      let readOnlyWarning;
       const draft=source.packageNode, nativeDraft=draft?.Package;
       const draftIsSafe=()=>{
         const model=current?.FController, diagram=model?.FDiagram;
@@ -390,12 +416,13 @@ async function openShareTarget(page,task) {
             return {effect:false,code:'SHARE_OPEN_CANCELLED'};
         }
         if(opening.error)throw opening.error;
+        readOnlyWarning=opening.dismissed?.warning;
         if(!rollback)throw Error('SHARE_PACKAGE_UNVERIFIED');
       }else if(pkg!==draft)throw Error('SHARE_PACKAGE_SWITCH_REFUSED');
       let target=store.GetNodeByRef(pkg);
       if(target?.data?.node!==pkg)throw Error('SHARE_PACKAGE_UNVERIFIED');
       let targetMissing=false;
-      for(const segment of task.target_path.split('/')){
+      for(const segment of task.target_path ? task.target_path.split('/') : []){
         if(!target.isExpanded()){
           effect=true;
           await bounded(()=>target.expandAsync());
@@ -423,13 +450,17 @@ async function openShareTarget(page,task) {
         if(openedByUs)await closeOpenedPackage();
         return {targetMissing};
       }
-      const record={source,path:task.target_path,phase:'effect_possible',targetNode:target.data.node,packageNode:pkg,
+      const record={source,path:task.target_path,phase:'effect_possible',targetNode:target.data.node,packageNode:pkg,readOnlyWarning,
         boundPackagePath:task.package_path,stepSession:owner,request:JSON.stringify({session:task.sessionId})};
       prep.receipts.set(task.operationId,record);
-      // Use the same native controller entry point as the navigator and the built-in share resolver.
-      effect=true;
-      await bounded(()=>main.ShowNode(target));
-      await waitUnblocked();
+      const showTarget=async()=>{
+        effect=true;
+        await bounded(()=>main.ShowNode(target));
+        await waitUnblocked();
+      };
+      // PackageListForm's tree listener can throw if the draft is closed after showing the root.
+      const closeDraftBeforeShow=openedByUs && !task.target_path;
+      if(!closeDraftBeforeShow)await showTarget();
       if(openedByUs){
         const clean=draftIsSafe() && await bounded(()=>conn.Session.IsPackageModified(nativeDraft))===false;
         await waitUnblocked();
@@ -439,14 +470,30 @@ async function openShareTarget(page,task) {
           return {effect:false,code:'SHARE_PACKAGE_SWITCH_REFUSED'};
         }
         if(!nativePackage || pkg.Package!==nativePackage || !openedInventoryMatches())throw Error('SHARE_CLOSE_UNCONFIRMED');
-        snapshot(record);
+        if(!closeDraftBeforeShow)snapshot(record);
         rollback=null;
         const closed=await bounded(()=>map.ClosePackage(draft,false,true));
         await waitUnblocked();
         if(closed!==true)throw Error('SHARE_CLOSE_UNCONFIRMED');
         record.draftReplaced=true;
       }
-      const output=snapshot(record);
+      if(closeDraftBeforeShow){
+        target=store.GetNodeByRef(pkg);
+        if(target?.data?.node!==pkg)throw Error('SHARE_TARGET_UNVERIFIED');
+        await showTarget();
+      }
+      const settleUntil=Math.min(task.deadline,Date.now()+(closeDraftBeforeShow?500:0));
+      let output;
+      while(!output){
+        try {
+          output=snapshot(record);
+        } catch(error) {
+          const remaining=settleUntil-Date.now();
+          if(remaining<=0 || error?.message!=='SHARE_TARGET_UNVERIFIED')throw error;
+          await new Promise(resolve=>setTimeout(resolve,Math.min(25,remaining)));
+          await waitUnblocked(undefined,settleUntil);
+        }
+      }
       if(source.workflowId)for(const r of prep.receipts.values())if(r!==record && r.workflowId===source.workflowId)r.phase='superseded';
       record.phase='verified';
       return {output,effect,draftReplaced:record.draftReplaced};
