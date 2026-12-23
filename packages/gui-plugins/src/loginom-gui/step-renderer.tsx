@@ -382,6 +382,11 @@ function Step(
     return [...ports(), ...counters()].map((table) => rowsPhrase(ctx, ctx.locale.locale(), table.rowCount))
   }
 
+  // Rows to look at, or the person's own edits to follow to their nodes.
+  const viewable = () => ports().length > 0 || (readManualEdits(props.metadata.loginom)?.edits.length ?? 0) > 0
+  const tablePrefix = () => JSON.stringify([props.call?.messageID, props.call?.toolCallID ?? rowID]).slice(0, -1)
+  const tableID = (port: string) => JSON.stringify([props.call?.messageID, props.call?.toolCallID ?? rowID, port])
+
   const id = createUniqueId()
   const [localOpen, setLocalOpen] = createSignal(false)
   const detailed = () => timeline.detail() === "detailed"
@@ -398,7 +403,7 @@ function Step(
       <GraphNotices
         ctx={ctx}
         metadata={props.metadata}
-        detailed={detailed()}
+        detailed={open()}
         canInspect={!running()}
         schema={props.packageSchema}
       />
@@ -438,23 +443,32 @@ function Step(
             <span class="shrink-0 leading-5">{ctx.t("phase.elapsed", { duration: duration(step().startedAt) })}</span>
           )}
         </Show>
-        <div class="flex shrink-0 items-center gap-1 opacity-0 group-hover/step:opacity-100 group-focus-within/step:opacity-100 has-[[aria-expanded=true]]:opacity-100 [@media(hover:none)]:opacity-100">
-        <Show when={!detailed() && details().length > 0}>
+        <Show when={!detailed() && (details().length > 0 || viewable())}>
           <button
             type="button"
             class="flex size-5 shrink-0 items-center justify-center rounded leading-5 hover:bg-v2-overlay-simple-overlay-hover max-sm:min-h-6 max-sm:min-w-6"
+            classList={{
+              "opacity-0 group-hover/step:opacity-100 group-focus-within/step:opacity-100 aria-expanded:opacity-100 [@media(hover:none)]:opacity-100":
+                !viewable(),
+            }}
             aria-label={ctx.t("detail.more")}
             aria-controls={id}
             aria-expanded={open()}
             onClick={() => {
               const next = !open()
               setLocalOpen(next)
+              const first = ports()[0]
+
+              // The rows are what a person opens the step for, so the first table comes opened.
+              if (next && first && !props.selection.current(turnID())?.startsWith(tablePrefix()))
+                props.selection.toggle(turnID(), tableID(first.guid))
               props.onOpenChange?.(next)
             }}
           >
             <Icon name="outline-chevron-right" size="small" classList={{ "rotate-90": open() }} aria-hidden="true" />
           </button>
         </Show>
+        <div class="flex shrink-0 items-center gap-1 opacity-0 group-hover/step:opacity-100 group-focus-within/step:opacity-100 has-[[aria-expanded=true]]:opacity-100 [@media(hover:none)]:opacity-100">
         <Show when={nodeOnSchema()}>
           {(current) => (
             <StepActions
@@ -513,18 +527,17 @@ function Step(
           />
         )}
       </Show>
-      <Show when={detailed() && output()}>
+      <Show when={open() && output()}>
         {(receipt) => (
           <For each={ports()}>
             {(port) => {
-              const id = () => JSON.stringify([props.call?.messageID, props.call?.toolCallID ?? rowID, port.guid])
+              const id = () => tableID(port.guid)
 
               return (
                 <NodeOutputPort
                   output={receipt()}
                   port={port}
                   call={props.call}
-                  detailed={detailed()}
                   open={props.selection.current(turnID()) === id()}
                   onToggle={() => props.selection.toggle(turnID(), id())}
                 />

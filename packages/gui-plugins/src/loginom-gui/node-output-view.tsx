@@ -19,7 +19,6 @@ export function NodeOutputPort(props: {
   output: NodeOutput
   port: OutputPort
   call: ToolRendererProps["call"]
-  detailed: boolean
   open: boolean
   onToggle: () => void
 }) {
@@ -47,76 +46,74 @@ export function NodeOutputPort(props: {
 
   return (
     <div class="min-w-0 ps-7 leading-5">
-      <Show when={props.detailed} fallback={<span>{ctx.plural("output.rows", rowCount())}</span>}>
-        <button
-          type="button"
-          class="rounded text-start text-v2-text-text-base underline underline-offset-2"
-          aria-expanded={props.open}
-          aria-controls={contentID}
-          onClick={props.onToggle}
-        >
-          {title()}
-        </button>
-        <Show when={props.open}>
-          <div id={contentID} class="mt-1 flex min-w-0 flex-col items-start gap-2">
-            <p class="text-v2-text-text-faint">
-              {ctx.t("output.receipt")}
-              <Show when={seen() !== undefined && (seen() ?? 0) < rowCount()}>
-                {" · "}
-                {ctx.t("output.agentSeen", { seen: seen() ?? 0, total: rowCount() })}
-              </Show>
-            </p>
-            <Show when={delivered()} fallback={<p>{ctx.t("output.noDelivery")}</p>}>
-              {(rows) => (
-                <OutputTable
-                  label={ctx.t("output.agentTable")}
-                  headers={columns()?.map((column) => column.label || column.name) ?? []}
-                  rows={displayRows(rows())}
-                />
-              )}
+      <button
+        type="button"
+        class="rounded text-start text-v2-text-text-base underline underline-offset-2"
+        aria-expanded={props.open}
+        aria-controls={contentID}
+        onClick={props.onToggle}
+      >
+        {title()}
+      </button>
+      <Show when={props.open}>
+        <div id={contentID} class="mt-1 flex min-w-0 flex-col items-start gap-2">
+          <p class="text-v2-text-text-faint">
+            {ctx.t("output.receipt")}
+            <Show when={seen() !== undefined && (seen() ?? 0) < rowCount()}>
+              {" · "}
+              {ctx.t("output.agentSeen", { seen: seen() ?? 0, total: rowCount() })}
             </Show>
-            <Button
-              size="small"
-              variant="ghost"
-              onClick={() => {
-                const session = ctx.sessions.current()
-                const call = props.call
-                const output = props.output
-                const port = props.port
-                dialog = ctx.dialogs.open(() => (
-                  <OutputDialog
-                    port={port}
-                    output={output}
-                    delivered={delivered()}
-                    seen={seen()}
-                    load={async (signal) => {
-                      if (!session || !call) return
+          </p>
+          <Show when={delivered()} fallback={<p>{ctx.t("output.noDelivery")}</p>}>
+            {(rows) => (
+              <OutputTable
+                label={ctx.t("output.agentTable")}
+                headers={columns()?.map((column) => column.label || column.name) ?? []}
+                rows={displayRows(rows())}
+              />
+            )}
+          </Show>
+          <Button
+            size="small"
+            variant="ghost"
+            onClick={() => {
+              const session = ctx.sessions.current()
+              const call = props.call
+              const output = props.output
+              const port = props.port
+              dialog = ctx.dialogs.open(() => (
+                <OutputDialog
+                  port={port}
+                  output={output}
+                  delivered={delivered()}
+                  seen={seen()}
+                  load={async (signal) => {
+                    if (!session || !call) return
 
-                      const reply = await session.server.client.rpc.call(
-                        {
-                          rpcID: "loginom.node-output",
-                          method: "sample",
-                          location: session.location,
-                          input: {
-                            sessionID: session.id,
-                            messageID: call.messageID,
-                            toolCallID: call.toolCallID,
-                            port: port.index,
-                          },
+                    const reply = await session.server.client.rpc.call(
+                      {
+                        rpcID: "loginom.node-output",
+                        method: "sample",
+                        location: session.location,
+                        input: {
+                          sessionID: session.id,
+                          messageID: call.messageID,
+                          toolCallID: call.toolCallID,
+                          port: port.index,
                         },
-                        { signal },
-                      )
+                      },
+                      { signal },
+                    )
 
-                      return Option.getOrUndefined(decodeOutputSample(reply.output))
-                    }}
-                  />
-                ))
-              }}
-            >
-              {ctx.t("output.expand")}
-            </Button>
-          </div>
-        </Show>
+                    return Option.getOrUndefined(decodeOutputSample(reply.output))
+                  }}
+                />
+              ))
+            }}
+          >
+            {ctx.t("output.expand")}
+          </Button>
+        </div>
       </Show>
     </div>
   )

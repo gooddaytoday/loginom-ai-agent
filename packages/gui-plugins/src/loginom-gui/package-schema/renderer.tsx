@@ -77,7 +77,7 @@ function schemaOpener(button: HTMLButtonElement) {
 
 function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements: ReplacementRequests, connected: PackageViewConnection, watchConnection: () => void) {
   ctx.add(Style, styles)
-  const { router, timeline } = builtinContext(ctx)
+  const { router } = builtinContext(ctx)
 
   const visits = new Map<string, {
     request: SessionRequest | StoredRequest
@@ -318,7 +318,7 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
     () => {
       const session = ctx.sessions.current()
 
-      if (!session || timeline.detail() !== "detailed") return
+      if (!session) return
 
       return {
         sessionID: session.id,
