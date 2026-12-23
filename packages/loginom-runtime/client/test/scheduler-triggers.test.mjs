@@ -480,6 +480,8 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
       }
       record.settings = {...draft, dependencies: deps.records.map(row => row.data),
         variables: variableGrid.records.map((row, index) => ({...row.data, Index: index, DestDataType: null}))};
+      if (draft.chkRepeat === false)
+        Object.assign(record.settings, {edtPeriodCount: 1, cbbPeriodType: 5});
       if (typeof onApply === 'function') onApply(record.settings);
       const validWindow = !draft.edtEndTime || draft.edtEndTime >= draft.edtStartTime;
       record.data.NextStartTime = draft.chkEnabled && draft.edtStartTime && validWindow ? draft.edtStartTime : new Date(NaN);
@@ -1017,6 +1019,55 @@ test('changes repeat and clears both time filters before clearing the start date
 
 const scheduleEnd = '2030-01-03T08:30:00Z';
 const laterStart = '2030-01-04T08:00:00Z';
+
+test('accepts the default period after turning off a two-hour repeat', async () => {
+  const fixture = schedulerFixture();
+  Object.assign(fixture.primary.settings, {edtStartTime: new Date(scheduledStart), edtPeriodCount: 2, cbbPeriodType: 4});
+
+  const result = await run(fixture, 'edit_triggers', {jobs: [address], schedule: {repeat: false}});
+
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  const {repeat, period_count, period_type} = result.output.triggers.schedule;
+  assert.deepEqual({repeat, period_count, period_type}, {repeat: false, period_count: 1, period_type: 5});
+  assert.equal(fixture.applied, 1);
+});
+
+test('accepts the default period after clearing both dates and turning off repeat', async () => {
+  const fixture = schedulerFixture();
+  Object.assign(fixture.primary.settings, {edtStartTime: new Date(scheduledStart), edtEndTime: new Date(scheduleEnd),
+    edtPeriodCount: 2, cbbPeriodType: 4});
+
+  const result = await run(fixture, 'edit_triggers', {jobs: [address], schedule: {
+    start_time: null, end_time: null, repeat: false,
+  }});
+
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  const {start_time, end_time, repeat, period_count, period_type} = result.output.triggers.schedule;
+  assert.deepEqual({start_time, end_time, repeat, period_count, period_type},
+    {start_time: null, end_time: null, repeat: false, period_count: 1, period_type: 5});
+  assert.equal(fixture.applied, 1);
+});
+
+for (const [label, schedule, count, type] of [
+  ['when repeat is on', {repeat: true, period_count: 2, period_type: 4}, 1, 5],
+  ['when repeat is off and the explicit period reopens instead of the default',
+    {repeat: false, period_count: 9, period_type: 2}, 9, 2],
+]) {
+  test('rejects a period mismatch on reopen ' + label, async () => {
+    const fixture = schedulerFixture({onApply: settings => {
+      Object.assign(settings, {edtPeriodCount: count, cbbPeriodType: type});
+    }});
+    fixture.primary.settings.edtStartTime = new Date(scheduledStart);
+
+    const result = await run(fixture, 'edit_triggers', {jobs: [address], schedule});
+
+    assert.equal(result.status, 'AMBIGUOUS');
+    assert.equal(result.error.code, 'SCHEDULER_STATE_UNVERIFIED');
+    assert.equal(result.error.message,
+      'The persisted trigger definition differs from the draft (schedule.period_count, schedule.period_type).');
+    assert.equal(fixture.applied, 1);
+  });
+}
 
 test('A2 cancels the editor when an end date clear cannot be confirmed', async () => {
   const fixture = schedulerFixture({ignoreEndClear: true});

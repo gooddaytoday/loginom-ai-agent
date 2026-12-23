@@ -353,10 +353,13 @@ export async function runSchedulerTriggers(page, task, runtime, poll, evaluate, 
 
   function reopenedDefinition(snapshot, expected = false) {
     const definition = persistence(snapshot);
+    const schedule = expected && definition.schedule.repeat === false
+      ? {...definition.schedule, period_count: 1, period_type: 5}
+      : definition.schedule;
     // Studio can renumber both grids by store position when reopening the editor.
     const variables = indexByPosition(definition.variables)
       .map(item => expected && item.Value === null ? {...item, DataType: 0} : item);
-    return {...definition, dependencies: indexByPosition(definition.dependencies), variables};
+    return {...definition, schedule, dependencies: indexByPosition(definition.dependencies), variables};
   }
 
   function differentFields(before, after, path = '') {
