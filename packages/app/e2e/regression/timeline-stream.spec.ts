@@ -74,7 +74,8 @@ test.describe("application verification", () => {
   const saveTitle = `Пакет сохранён по пути ${path}`
   const missingFile = "Файл сохранённого пакета отсутствует по пути сохранения"
   const foundFile = "Файл сохранённого пакета найден"
-  const readFileTitle = "Сохранённый файл пакета прочитан · узлов 4"
+  // The file counts every workflow and the reopened screen only one, so this line carries no second node count.
+  const readFileTitle = "Сохранённый файл пакета прочитан"
   const unreadFile = "чтение файла сохранённого пакета (нет подтверждения)"
   const graphTitle = "После повторного открытия прочитана схема активного сценария · узлов: 4"
   const failedRun = "запуск в рабочем пакете (нет подтверждения)"
