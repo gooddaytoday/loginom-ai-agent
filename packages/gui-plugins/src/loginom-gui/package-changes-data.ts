@@ -215,3 +215,15 @@ export function comparisonRows(comparison: PackageChanges["comparison"]) {
 
   return { original: original.table.rowCount, copy: copy.table.rowCount, outputName: comparison.outputName }
 }
+
+/** A card counts only what happened: a zero says nothing. */
+export function shownCounts(counts: { added: number; changed: number; removed: number }) {
+  return (["added", "changed", "removed"] as const).flatMap((kind) =>
+    counts[kind] ? [{ kind, number: counts[kind] }] : [],
+  )
+}
+
+/** A copy is named by its file; the full place on the server stays in the tooltip. */
+export function copyLabel(path: string) {
+  return path.slice(path.lastIndexOf("/") + 1).replace(/\.lgp$/i, "")
+}

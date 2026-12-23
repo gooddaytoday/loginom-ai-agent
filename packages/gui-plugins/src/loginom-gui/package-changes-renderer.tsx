@@ -1,9 +1,11 @@
 import { TurnResultRenderer } from "@opencode/plugin/gui/builtin"
 import type { Plugin } from "@opencode/plugin/gui"
+import { Collapsible } from "@opencode/ui/collapsible"
 import { Option } from "effect"
-import { createMemo, lazy, Show, Suspense } from "solid-js"
+import { createMemo, createSignal, lazy, Show, Suspense } from "solid-js"
 import type definition from "./index"
-import { decodePackageChanges } from "./package-changes-data"
+import { ranRepeatTurn } from "./conversation-skill-repeat"
+import { decodePackageChanges, type PackageChanges } from "./package-changes-data"
 import type { ReplacementRequests } from "./package-changes-replacements"
 import type { PackageViewConnection } from "./package-view"
 import type { PackageSchemaNavigation } from "./package-schema/renderer"
@@ -47,6 +49,28 @@ function setup(
         return { deferred }
       })
 
+      // A repeat saved its own copy and asks nothing: one line, the whole card a press away.
+      const repeat = createMemo(() =>
+        ranRepeatTurn(props.promptID, props.session.server.data.session.message.list(props.session.id), props.messages),
+      )
+
+      const [opened, setOpened] = createSignal(false)
+
+      const card = (review: () => PackageChanges, key: string) => (
+        <Suspense>
+          <Card
+            changes={review()}
+            session={props.session}
+            replacements={replacements}
+            connection={connection}
+            connectionPending={connectionPending}
+            openStoredSchema={schema.openPackage}
+            actions={schema.changeActions(props.session, key)}
+            openSchema={(session, changes, actions, button) => schema.openChanges(session, { key, changes, actions }, button)}
+          />
+        </Suspense>
+      )
+
       return (
         <>
           <Show when={changes().deferred}>
@@ -56,18 +80,15 @@ function setup(
             {(key) => (
               <Show when={changes().key === key && changes().review}>
                 {(review) => (
-                  <Suspense>
-                    <Card
-                      changes={review()}
-                      session={props.session}
-                      replacements={replacements}
-                      connection={connection}
-                      connectionPending={connectionPending}
-                      openStoredSchema={schema.openPackage}
-                      actions={schema.changeActions(props.session, key)}
-                      openSchema={(session, changes, actions, button) => schema.openChanges(session, { key, changes, actions }, button)}
-                    />
-                  </Suspense>
+                  <Show when={repeat()} fallback={card(review, key)}>
+                    <Collapsible variant="ghost" open={opened()} onOpenChange={setOpened}>
+                      <Collapsible.Trigger class="gap-1 text-13-regular text-text-weak">
+                        <Collapsible.Arrow class="!opacity-100" />
+                        {ctx.t("changes.repeatSaved")}
+                      </Collapsible.Trigger>
+                      <Collapsible.Content>{card(review, key)}</Collapsible.Content>
+                    </Collapsible>
+                  </Show>
                 )}
               </Show>
             )}

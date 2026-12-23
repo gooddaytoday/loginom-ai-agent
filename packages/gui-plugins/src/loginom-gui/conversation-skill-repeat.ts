@@ -44,6 +44,15 @@ function ranRepeat(message: SessionMessageInfo) {
   )
 }
 
+/** Whether the turn a prompt started ran a repeat record. */
+export function ranRepeatTurn(
+  promptID: string,
+  conversation: readonly SessionMessageInfo[],
+  turn: readonly SessionMessageInfo[],
+) {
+  return conversation.some((message) => message.id === promptID && ranRepeat(message)) || turn.some(ranRepeat)
+}
+
 /** Undefined unless the conversation has a saved package and a result made from a file. */
 export function repeatFacts(messages: readonly SessionMessageInfo[]): RepeatFacts | undefined {
   // A repeat saves its own copy; recording that copy would only make a twin of the record that ran it.

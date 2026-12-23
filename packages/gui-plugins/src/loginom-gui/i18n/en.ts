@@ -1251,6 +1251,7 @@ export default {
   "packageReview.unpriced": "No figures on how much this changes the result: nothing was calculated on a copy",
   "changes.reviewDeferred": "The comparison ran out of time. Ask the agent to compare the saved copy again.",
   "changes.stale": "This card shows an earlier version of the package. Use an up-to-date comparison to take action.",
+  "changes.repeatSaved": "A copy of the package with the new file is saved",
   "changes.copy": "Agent copy",
   "changes.counts": "Change counts",
   "changes.nodes": "Changed nodes",

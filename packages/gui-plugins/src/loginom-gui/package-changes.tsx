@@ -13,7 +13,7 @@ import {
   canRecover, loadedOutcome, transition, verifyViewer, type Action, type Outcome, type Replacement, type ViewerVerification,
 } from "./package-changes-machine"
 import { createPackageChangeActions, type PackageChangeActions, watchDraftReview } from "./package-changes-model"
-import { comparisonRows, nodeRows, packageChangeDiagram, type ChangesWithSchema, type PackageChanges } from "./package-changes-data"
+import { comparisonRows, copyLabel, nodeRows, packageChangeDiagram, shownCounts, type ChangesWithSchema, type PackageChanges } from "./package-changes-data"
 import type { FactRow } from "./package-changes-facts"
 import type { JournalCheck, ReplacementRequests } from "./package-changes-replacements"
 import {
@@ -78,6 +78,12 @@ async function readCopyOutcome(
   })
 
   return loadedOutcome(decodeStatus(reply))
+}
+
+const countStyles = {
+  added: { sign: "+", color: "text-text-diff-add-base" },
+  changed: { sign: "~", color: "text-text-strong" },
+  removed: { sign: "−", color: "text-text-diff-delete-base" },
 }
 
 export function PackageChangesCard(props: {
@@ -712,11 +718,11 @@ export function PackageChangesCard(props: {
 
     switch (value.kind) {
       case "draft":
-        return card().copyPath
+        return copyLabel(card().copyPath)
       case "saved":
         return ctx.t("changes.saved", { name: value.name })
       case "replaced":
-        return ctx.t("changes.replaced", { path: value.backupPath })
+        return ctx.t("changes.replaced", { path: copyLabel(value.backupPath) })
       case "restored":
         return ctx.t("changes.restored")
       case "recovered":
@@ -738,6 +744,17 @@ export function PackageChangesCard(props: {
       case "pendingRestore":
         return ctx.t("changes.pendingRestore")
     }
+  }
+
+  // The full place on the server, for whoever needs it.
+  const statusPath = () => {
+    const value = outcome()
+
+    if (value.kind === "draft") return card().copyPath
+
+    if (value.kind === "saved") return value.path
+
+    if (value.kind === "replaced") return value.backupPath
   }
 
   return (
@@ -764,17 +781,11 @@ export function PackageChangesCard(props: {
           </Show>
           <Show when={outcome().kind !== "discarded"}>
             <ul aria-label={ctx.t("changes.counts")} class="flex flex-wrap gap-x-2 sm:ms-auto">
-              <For
-                each={[
-                  { kind: "added", sign: "+", color: "text-text-diff-add-base" },
-                  { kind: "changed", sign: "~", color: "text-text-strong" },
-                  { kind: "removed", sign: "−", color: "text-text-diff-delete-base" },
-                ] satisfies readonly { kind: keyof ReturnType<typeof nodeCounts>; sign: string; color: string }[]}
-              >
+              <For each={shownCounts(counts())}>
                 {(counter) => (
-                  <li class={counter.color}>
-                    {counter.sign}
-                    {counts()[counter.kind]} {ctx.t(`changes.${counter.kind}`)}
+                  <li class={countStyles[counter.kind].color}>
+                    {countStyles[counter.kind].sign}
+                    {counter.number} {ctx.t(`changes.${counter.kind}`)}
                   </li>
                 )}
               </For>
@@ -782,11 +793,8 @@ export function PackageChangesCard(props: {
           </Show>
         </header>
       </Show>
-      <p role={recoveryWarning() ? "alert" : "status"} class="break-words text-text-weak">
+      <p role={recoveryWarning() ? "alert" : "status"} title={statusPath()} class="break-words text-text-weak">
         {status()}
-        <Show when={saved()}>
-          {(version) => <>{" "}<span class="block [overflow-wrap:anywhere]">{version().path}</span></>}
-        </Show>
       </p>
       <Show when={journal() === "failed" || (journal() === "fresh" && savedReview()?.kind === "unavailable")}>
         <Button
