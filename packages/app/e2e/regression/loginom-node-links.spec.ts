@@ -25,7 +25,6 @@ for (const width of [1280, 390]) {
     await expect.poll(readClipboard).toBe("/analyst/Пакеты/Продажи.lgp")
 
     await page.getByRole("button", { name: "Показать на схеме" }).click()
-    await expect(page.getByText("Продажи.lgp › Сценарий продаж › Контроль качества", { exact: true })).toBeVisible()
     const graph = page.getByRole("region", { name: "Схема пакета", exact: true })
     const nodes = graph.getByRole("button", { name: "Внутренняя проверка", exact: true })
     await expect(nodes).toHaveCount(2)

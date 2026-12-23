@@ -1,7 +1,19 @@
-import { expect, test } from "@playwright/test"
+import { expect, test, type Page } from "@playwright/test"
 import { openConversationDiagram, openLoginomSchemaConversation, packageFinding } from "../utils/loginom-schema"
 import { holdRoute, sessionHref } from "../utils/app"
 import { packageChangesState, setupPackageChanges } from "../utils/loginom-package-changes"
+
+/** In a narrow window the diagram covers the chat; in a wide one it stands beside it and closes with its button. */
+async function closeDiagram(page: Page, width: number) {
+  if (width < 640) await page.getByRole("tab", { name: "Разговор", exact: true }).click()
+  else await page.getByRole("button", { name: "Схема", exact: true }).click()
+  await expect(page.getByRole("region", { name: "Схема пакета", exact: true })).toBeHidden()
+}
+
+/** The whole diagram is shrunk to the panel; its row counts show at reading size. */
+async function enlargeDiagram(page: Page) {
+  await page.getByRole("button", { name: "Крупнее", exact: true }).click()
+}
 
 for (const width of [1280, 390]) {
   test(`a finding opens the saved Loginom diagram and returns to the conversation at ${width}px`, async ({
@@ -22,7 +34,7 @@ for (const width of [1280, 390]) {
     await expect(status).toBeVisible()
     expect(await status.evaluate((element) => parseFloat(getComputedStyle(element).fontSize))).toBeGreaterThanOrEqual(12)
     await expect(group.getByText("Замечание", { exact: true })).toBeVisible()
-    await expect(page.getByText(packageFinding, { exact: false })).toBeVisible()
+    await expect(page.locator(".loginom-schema-beside").getByText(packageFinding, { exact: false })).toBeVisible()
     await expect(page.getByText("Узел Loginom", { exact: true })).toBeVisible()
     await expect(page.getByText("Выручка > 0", { exact: true })).toBeVisible()
     await expect(page.getByText("← «CSV продаж»", { exact: true })).toBeVisible()
@@ -65,7 +77,7 @@ for (const width of [1280, 390]) {
     await page.getByRole("button", { name: "Выйти из подмодели" }).click()
     await expect(graph.getByRole("button", { name: "Контроль качества" })).toHaveAttribute("aria-pressed", "true")
 
-    await page.getByRole("button", { name: "Вернуться к разговору" }).click()
+    await closeDiagram(page, width)
     await expect(page).toHaveURL(sessionHref(conversation.session.id))
     await expect(page.getByRole("button", { name: "Показать на схеме" })).toBeVisible()
 
@@ -87,6 +99,7 @@ test.describe("dense Loginom links", () => {
     await page.setViewportSize({ width: 390, height: 844 })
     await openLoginomSchemaConversation(page, "tight")
     await openConversationDiagram(page)
+    await enlargeDiagram(page)
     const diagram = page.getByRole("region", { name: "Схема пакета", exact: true })
     const count = diagram.getByRole("button", { name: "Число строк на связи Источник А → Приёмник А: 12 345" })
     await expect(count).toHaveText("Источник А → Приёмник А · …")
@@ -110,6 +123,7 @@ test.describe("dense Loginom links", () => {
       await page.setViewportSize({ width, height: 900 })
       await openLoginomSchemaConversation(page, "crossing")
       await openConversationDiagram(page)
+      await enlargeDiagram(page)
       const diagram = page.getByRole("region", { name: "Схема пакета", exact: true })
       const firstLabel = "Число строк на связи Источник А → Приёмник А: 12 345"
       const secondLabel = "Число строк на связи Источник Б → Приёмник Б: 98 765"
@@ -167,6 +181,7 @@ for (const width of [1280, 390]) {
     test("shows confirmed single digits on spacious links", async ({ page }, testInfo) => {
       await openLoginomSchemaConversation(page, "single-digits")
       await openConversationDiagram(page)
+      await enlargeDiagram(page)
       const diagram = page.getByRole("region", { name: "Схема пакета", exact: true })
       const zero = diagram.getByRole("button", { name: "Число строк на связи Источник А → Приёмник А: 0" })
       const nine = diagram.getByRole("button", { name: "Число строк на связи Источник Б → Приёмник Б: 9" })
@@ -181,6 +196,7 @@ for (const width of [1280, 390]) {
       await openLoginomSchemaConversation(page, "row-counts")
 
       await openConversationDiagram(page)
+      await enlargeDiagram(page)
 
       const diagram = page.getByRole("region", { name: "Схема пакета", exact: true })
       const count = diagram.getByRole("button", { name: "Число строк на связи CSV продаж → Фильтр продаж: 12 345" })
@@ -215,8 +231,9 @@ for (const width of [1280, 390]) {
 test("the Loginom window snapshot shows only the active workflow", async ({ page }) => {
   await openLoginomSchemaConversation(page, "window")
   await openConversationDiagram(page)
-  await expect(page.getByText("Из окна Loginom", { exact: true })).toBeVisible()
-  await expect(page.getByText("Пакет из окна Loginom › Модуль › Сценарий", { exact: true })).toBeVisible()
+  // The panel names the package and leaves out the source and the path that say nothing there.
+  await expect(page.getByRole("heading", { name: "Пакет из окна Loginom", exact: true })).toBeVisible()
+  await expect(page.getByText("Из окна Loginom", { exact: true })).toHaveCount(0)
   await page.getByRole("button", { name: "Контроль качества" }).click()
   await expect(page.getByText("Содержимое видно после сохранения пакета", { exact: true })).toBeVisible()
   await expect(page.getByRole("button", { name: "Войти в подмодель" })).toHaveCount(0)
