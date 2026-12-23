@@ -1,5 +1,6 @@
 import type { OwnSkillsRpc, SkillCard, SkillDraft } from "@loginom-ai-agent/loginom-agent/own-skills"
 import { isRepeatSkill, repeatSkillPrefix } from "@loginom-ai-agent/product"
+import { decodePackageChanges } from "./package-changes-data"
 import type { RpcClient, SessionMessageInfo } from "@opencode/client/promise"
 import { Option, Schema } from "effect"
 import { mainResult } from "./number-facts"
@@ -30,7 +31,14 @@ const loadedSkill = Schema.Struct({ id: Schema.String })
 
 /** The person attached a repeat record, or the agent loaded one by itself. */
 function ranRepeat(message: SessionMessageInfo) {
-  if (message.type === "user") return !!message.skills?.some((skill) => isRepeatSkill(skill.id))
+  return loads(message, isRepeatSkill)
+}
+
+// A check or an improvement of the scenario asks for a decision again.
+const asksDecision = (id: string) => id === "package-review" || id === "workflow-refactor"
+
+function loads(message: SessionMessageInfo, wanted: (id: string) => boolean) {
+  if (message.type === "user") return !!message.skills?.some((skill) => wanted(skill.id))
 
   return (
     message.type === "assistant" &&
@@ -39,18 +47,50 @@ function ranRepeat(message: SessionMessageInfo) {
         part.type === "tool" &&
         part.name === "skill" &&
         Schema.is(loadedSkill)(part.state.input) &&
-        isRepeatSkill(part.state.input.id),
+        wanted(part.state.input.id),
     )
   )
 }
 
-/** Whether the turn a prompt started ran a repeat record. */
-export function ranRepeatTurn(
+function comparedPaths(message: SessionMessageInfo) {
+  if (message.type !== "assistant") return []
+
+  return message.content.flatMap((part) => {
+    if (part.type !== "tool" || part.state.status !== "completed") return []
+    const review = Option.getOrUndefined(decodePackageChanges(part.state.metadata))?.loginomPackageChanges
+
+    return review ? [review.originalPath, review.copyPath] : []
+  })
+}
+
+/**
+ * Whether a turn's package copy is a repeat's: the turn ran a repeat record, or it goes on with the package an earlier
+ * repeat of this conversation saved and nobody has asked to check or improve it since.
+ */
+export function repeatsCopy(
   promptID: string,
   conversation: readonly SessionMessageInfo[],
   turn: readonly SessionMessageInfo[],
+  review: { originalPath: string; copyPath: string },
 ) {
-  return conversation.some((message) => message.id === promptID && ranRepeat(message)) || turn.some(ranRepeat)
+  const prompt = conversation.findIndex((message) => message.id === promptID)
+  const paths = new Set<string>()
+  let repeating = false
+
+  for (const message of [...conversation.slice(0, prompt + 1), ...turn]) {
+    if (loads(message, isRepeatSkill)) repeating = true
+    else if (loads(message, asksDecision)) {
+      repeating = false
+      paths.clear()
+    } else if (message.type === "user") repeating = false
+
+    if (repeating) for (const path of comparedPaths(message)) paths.add(path)
+  }
+
+  const inTurn = conversation.some((message) => message.id === promptID && loads(message, isRepeatSkill)) ||
+    turn.some((message) => loads(message, isRepeatSkill))
+
+  return inTurn || paths.has(review.originalPath) || paths.has(review.copyPath)
 }
 
 /** Undefined unless the conversation has a saved package and a result made from a file. */

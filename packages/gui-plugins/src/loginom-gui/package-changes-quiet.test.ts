@@ -2,7 +2,7 @@ import type { SessionMessageInfo } from "@opencode/client/promise"
 import { repeatSkillPrefix } from "@loginom-ai-agent/product"
 import { expect, test } from "bun:test"
 import { copyLabel, nodeRows, shownCounts } from "./package-changes-data"
-import { ranRepeatTurn } from "./conversation-skill-repeat"
+import { repeatsCopy } from "./conversation-skill-repeat"
 
 const prompt = (skills: string[]): SessionMessageInfo => ({
   id: "msg_prompt",
@@ -13,9 +13,11 @@ const prompt = (skills: string[]): SessionMessageInfo => ({
 })
 
 test("only a turn that ran a repeat record counts as a repeat", () => {
-  expect(ranRepeatTurn("msg_prompt", [prompt([repeatSkillPrefix + "sales"])], [])).toBe(true)
-  expect(ranRepeatTurn("msg_prompt", [prompt(["package-review"])], [])).toBe(false)
-  expect(ranRepeatTurn("msg_other", [prompt([repeatSkillPrefix + "sales"])], [])).toBe(false)
+  const review = { originalPath: "/analyst/Sales.lgp", copyPath: "/analyst/Copy.lgp" }
+
+  expect(repeatsCopy("msg_prompt", [prompt([repeatSkillPrefix + "sales"])], [], review)).toBe(true)
+  expect(repeatsCopy("msg_prompt", [prompt(["package-review"])], [], review)).toBe(false)
+  expect(repeatsCopy("msg_other", [prompt([repeatSkillPrefix + "sales"])], [], review)).toBe(false)
 })
 
 test("a card counts only what happened", () => {
@@ -49,4 +51,60 @@ test("a renamed import is remembered by its file name, not by the upload hash", 
   )
 
   expect(rows[0]?.reasons).toEqual([{ kind: "renamed", from: "Sales.csv" }])
+})
+
+const user = (id: string, skills: string[] = []): SessionMessageInfo => ({
+  id,
+  type: "user",
+  time: { created: 1 },
+  text: "Дальше",
+  skills: skills.map((skill) => ({ id: skill, name: skill })),
+})
+
+const compared = (id: string, originalPath: string, copyPath: string) =>
+  ({
+    id,
+    type: "assistant",
+    agent: "build",
+    model: { id: "fixture", providerID: "test" },
+    time: { created: 1, completed: 2 },
+    content: [
+      {
+        type: "tool",
+        id: id + "-save",
+        name: "loginom_dock_action_run",
+        time: { created: 1, ran: 1, completed: 2 },
+        state: {
+          status: "completed",
+          input: {},
+          content: [{ type: "text", text: "Done" }],
+          metadata: {
+            loginomPackageChanges: {
+              v: 1,
+              sessionID: "session",
+              turnID: id,
+              packageName: "Sales.lgp",
+              originalPath,
+              copyPath,
+              revision: "ab".repeat(32),
+              edits: [],
+            },
+          },
+        },
+      },
+    ],
+  }) satisfies SessionMessageInfo
+
+test("a repeat's copy stays one quiet line in later turns, until a check or an improvement", () => {
+  const repeat = [user("u1", [repeatSkillPrefix + "sales"]), compared("a1", "/analyst/Sales.lgp", "/analyst/Sales 2.lgp")]
+  const followUp = compared("a2", "/analyst/Sales 2.lgp", "/analyst/Sales 3.lgp")
+  const conversation = [...repeat, user("u2"), followUp]
+
+  expect(repeatsCopy("u2", conversation, [followUp], followUp.content[0]!.state.metadata.loginomPackageChanges)).toBe(true)
+
+  const other = compared("a2", "/analyst/Stock.lgp", "/analyst/Stock 2.lgp")
+  expect(repeatsCopy("u2", [...repeat, user("u2"), other], [other], other.content[0]!.state.metadata.loginomPackageChanges)).toBe(false)
+
+  const fixed = [...repeat, user("u2", ["package-review"]), user("u3", ["workflow-refactor"]), followUp]
+  expect(repeatsCopy("u3", fixed, [followUp], followUp.content[0]!.state.metadata.loginomPackageChanges)).toBe(false)
 })

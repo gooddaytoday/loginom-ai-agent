@@ -4,7 +4,7 @@ import { Collapsible } from "@opencode/ui/collapsible"
 import { Option } from "effect"
 import { createMemo, createSignal, lazy, Show, Suspense } from "solid-js"
 import type definition from "./index"
-import { ranRepeatTurn } from "./conversation-skill-repeat"
+import { repeatsCopy } from "./conversation-skill-repeat"
 import { decodePackageChanges, type PackageChanges } from "./package-changes-data"
 import type { ReplacementRequests } from "./package-changes-replacements"
 import type { PackageViewConnection } from "./package-view"
@@ -50,9 +50,14 @@ function setup(
       })
 
       // A repeat saved its own copy and asks nothing: one line, the whole card a press away.
-      const repeat = createMemo(() =>
-        ranRepeatTurn(props.promptID, props.session.server.data.session.message.list(props.session.id), props.messages),
-      )
+      const repeat = createMemo(() => {
+        const review = changes().review
+
+        return (
+          !!review &&
+          repeatsCopy(props.promptID, props.session.server.data.session.message.list(props.session.id), props.messages, review)
+        )
+      })
 
       const [opened, setOpened] = createSignal(false)
 
