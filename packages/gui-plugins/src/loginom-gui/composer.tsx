@@ -10,8 +10,7 @@ import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
 import { createMemo, createSignal, For, onCleanup, Show, type Accessor, type Signal } from "solid-js"
-import { improveAction, reviewAction, stageDEntriesEnabled, upcomingPackageActions } from "./catalog"
-import { sendPackageReview } from "./package-review-start"
+import { improveAction, reviewAction, stageDEntriesEnabled } from "./catalog"
 import type { PackageAction, PackageSelection, RemotePackageSelection } from "./contract"
 import type definition from "./index"
 import { readPackageFile } from "./local-package"
@@ -22,7 +21,7 @@ const packageFile = {
   matches: (filename: string) => filename.toLowerCase().endsWith(".lgp"),
 } satisfies ComposerFileType
 
-const legacyCatalogActions = ["composerImprove", "composerCompare"] as const
+const legacyCatalogActions = ["composerImprove"] as const
 
 export function registerComposer(
   ctx: Parameters<Plugin.Setup<typeof definition>>[0],
@@ -35,6 +34,8 @@ export function registerComposer(
     clearOpened(): void
     showDiagram(selection: PackageSelection, localPath?: string): void
     run(action: PackageAction, selection: RemotePackageSelection): void
+    pendingReview: Accessor<RemotePackageSelection | undefined>
+    clearPendingReview(): void
   },
 ) {
   // A package from Loginom stays with its draft only while this window runs, like the draft's other unsent state.
@@ -83,6 +84,16 @@ export function registerComposer(
 
     packages.showDiagram({ kind: "file", file: localFile }, server?.local ? file.path : undefined)
     openPackages(ownerPath)
+  }
+
+  // The card goes with the send: what was asked is in the conversation now.
+  function startReview(
+    input: ComposerSlotInput,
+    setSelection: (selection: undefined) => void,
+    entry: RemotePackageSelection,
+  ) {
+    setSelection(undefined)
+    input.sendSkillPrompt(reviewAction.id, ctx.t("composerReviewPrompt", { path: JSON.stringify(entry.package.path) }))
   }
 
   function PackageCard(props: {
@@ -139,29 +150,18 @@ export function registerComposer(
               </Button>
             )}
           </For>
-          <Show
-            when={stageD}
-            fallback={
-              <For each={legacyCatalogActions}>
-                {(action) => (
-                  <Button
-                    type="button"
-                    variant="ghost-muted"
-                    size="small"
-                    title={ctx.t("composerAddAction")}
-                    onClick={() => catalog(props.input)}
-                  >
-                    <Icon name="plus" size="small" />
-                    {ctx.t(action)}
-                  </Button>
-                )}
-              </For>
-            }
-          >
-            <For each={upcomingPackageActions}>
+          <Show when={!stageD}>
+            <For each={legacyCatalogActions}>
               {(action) => (
-                <Button type="button" variant="ghost-muted" size="small" disabled>
-                  {ctx.t(action.packageLabel)} · {ctx.t("catalog.soon")}
+                <Button
+                  type="button"
+                  variant="ghost-muted"
+                  size="small"
+                  title={ctx.t("composerAddAction")}
+                  onClick={() => catalog(props.input)}
+                >
+                  <Icon name="plus" size="small" />
+                  {ctx.t(action)}
                 </Button>
               )}
             </For>
@@ -175,13 +175,6 @@ export function registerComposer(
           >
             {ctx.t("composerMore")}
           </Button>
-          <Show when={props.source === "loginom"}>
-            <div class="flex w-full flex-wrap items-center gap-1">
-              <Button type="button" variant="ghost-muted" size="small" onClick={() => props.input.attach()}>
-                {ctx.t("composerChooseLocalPackage")}
-              </Button>
-            </div>
-          </Show>
         </div>
       </div>
     )
@@ -240,6 +233,18 @@ export function registerComposer(
           packages.clearOpened()
         },
       )
+      // The check asked on the packages page is sent by the field the person returns to.
+      createKeyed(
+        () => {
+          const review = packages.pendingReview()
+
+          if (review && input.server === review.connection.server && input.hasSkill(reviewAction.id)) return review
+        },
+        (review) => {
+          packages.clearPendingReview()
+          startReview(input, setSelection, review)
+        },
+      )
       // The guard shows a Loginom package only after the current connection confirms it and drops it on another one.
       const guard = watchPackageSelection(ctx, selection, () => setSelection(undefined), packages.refresh)
 
@@ -266,20 +271,15 @@ export function registerComposer(
 
                   if (current && ctx.sessions.current()?.visit !== current.visit) return
 
-                  // The check starts at once: in this conversation when it is free, else `run` opens a new one.
-                  if (
-                    action.id === reviewAction.id && current && !current.pending &&
-                    current.server.data.session.status(current.id) !== "running"
-                  ) {
-                    setSelection(undefined)
-                    await sendPackageReview(current.server.client, current.id, {
-                      prompt: ctx.t("composerReviewPrompt", { path: JSON.stringify(entry.package.path) }),
-                      display: ctx.t("packageReview.request", { name: entry.package.name }),
-                    }, AbortSignal.any([ctx.signal, AbortSignal.timeout(15_000)])).catch(() => {
-                      if (ctx.signal.aborted) return
-                      setSelection(entry)
+                  // The check starts at once, sent by this field like the person's own message.
+                  if (action.id === reviewAction.id) {
+                    if (!input.hasSkill(reviewAction.id)) {
                       ctx.toast.show({ variant: "error", title: ctx.t("failed") })
-                    })
+
+                      return
+                    }
+
+                    startReview(input, setSelection, entry)
 
                     return
                   }

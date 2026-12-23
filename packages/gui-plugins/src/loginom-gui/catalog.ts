@@ -43,7 +43,3 @@ export function stageDEntriesEnabled() {
 export function isReady<T extends Item>(item: T): item is T & { readiness: "ready" } {
   return item.readiness === "ready"
 }
-
-export const upcomingPackageActions = catalogItems
-  .filter((item) => "packageLabel" in item)
-  .filter((item) => !isReady(item))

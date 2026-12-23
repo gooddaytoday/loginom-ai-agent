@@ -1,6 +1,6 @@
 import { usePlugin } from "@opencode/plugin/gui"
 import { For, Match, Show, Switch } from "solid-js"
-import { stageDEntriesEnabled, upcomingPackageActions } from "./catalog"
+import { stageDEntriesEnabled } from "./catalog"
 import type { PackageAction, PackageSelection } from "./contract"
 import type definition from "./index"
 import type { watchPackageVariables } from "./package-selection"
@@ -122,18 +122,6 @@ export default function Packages(props: {
                     <Show when={action.description}>
                       <span class="text-12-regular text-text-weak">{action.description}</span>
                     </Show>
-                  </button>
-                )}
-              </For>
-              <For each={stageD ? upcomingPackageActions : []}>
-                {(action) => (
-                  <button
-                    type="button"
-                    class="rounded-lg border border-border-weak-base p-3 text-start disabled:opacity-70"
-                    disabled
-                  >
-                    <span class="block text-13-medium">{ctx.t(action.packageLabel)}</span>
-                    <span class="text-12-regular text-text-weak">{ctx.t("catalog.soon")}</span>
                   </button>
                 )}
               </For>

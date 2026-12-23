@@ -12,6 +12,7 @@ import type {
 import { createMemoryComposerState, type Prompt } from "./state"
 import { composerSubmitView } from "./machine"
 import { createComposerSubmit } from "./submit"
+import { withSkillPrompt } from "./skill-prompt"
 import { createSteerBackground } from "@/session/requests/steer-background"
 import { setMediaBlobLoader } from "@/runtime/persistence/drafts"
 import type { ComposerStateTarget } from "./submission-state"
@@ -192,6 +193,26 @@ function text(state: ComposerStateTarget) {
 }
 
 describe("Composer submission", () => {
+  test("a plugin's one-click request goes out with the model chosen in the composer and its skill", async () => {
+    const calls: string[] = []
+    const models: unknown[] = []
+    const sent = Promise.withResolvers<{ text: string; skills?: readonly { id: string }[] }>()
+    const state = createMemoryComposerState({ prompt: "" }).capture()
+    state.set(withSkillPrompt(state.current(), { id: "package-review", name: "package-review" }, "Check."), 0)
+
+    const target = session({
+      calls,
+      switchModel: async (request) => void models.push(request.model),
+      prompt: async (value) => sent.resolve(value),
+    })
+
+    await submitInput(active(state, target)).submit(new Event("submit"))
+    const value = await sent.promise
+
+    expect(models).toEqual([{ id: "model-1", providerID: "provider-1", variant: "balanced" }])
+    expect(value.skills?.map((skill) => skill.id)).toEqual(["package-review"])
+  })
+
   test("retains the submitting session before waiting for server admission", async () => {
     const calls: string[] = []
 

@@ -60,7 +60,6 @@ import { registerStartScreen } from "./start-screen"
 import setupPackageChanges from "./package-changes-renderer"
 import { createReplacementRequests } from "./package-changes-replacements"
 import { setupPackageReview } from "./package-review-renderer"
-import { sendPackageReview } from "./package-review-start"
 import { registerStepFailure } from "./step-failure/register"
 import { createStepProtection } from "./step-busy"
 import { registerSteps } from "./step-renderer"
@@ -165,8 +164,23 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const [opened, setOpened] = createSignal<{ server: string; sessionID: string; selection: RemotePackageSelection }>()
   const router = builtinContext(ctx).router
   let openingPackageAction = false
+  // A check asked where no message field is: the next field on that server sends it.
+  const [pendingReview, setPendingReview] = createSignal<RemotePackageSelection>()
 
-  const openPackageAction = async (action: typeof reviewAction | typeof improveAction, selection: RemotePackageSelection) => {
+  const startReview = (selection: RemotePackageSelection) => {
+    setPendingReview(selection)
+    setTimeout(() => {
+      if (pendingReview() !== selection) return
+      setPendingReview(undefined)
+      ctx.toast.show({ variant: "error", title: ctx.t("failed") })
+    }, 15_000)
+
+    // The packages page knows the field it was opened from; opened from the sidebar it has none.
+    if (activePackages()?.ownerPath) return ctx.commands.run("common.goBack")
+    builtinContext(ctx).layout.draft({ server: selection.connection.server, prompt: "" })
+  }
+
+  const openPackageAction = async (action: typeof improveAction, selection: RemotePackageSelection) => {
     const server = ctx.servers.get(selection.connection.server)
 
     if (!server || openingPackageAction) return
@@ -190,8 +204,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       if (ctx.signal.aborted || router.path() !== path) return
       setOpened({ server: server.id, sessionID: session.id, selection })
       const prompt = ctx.t(`${action.packageLabel}Prompt`, { path: JSON.stringify(selection.package.path) })
-      const review = action.id === reviewAction.id
-      if (!review) setDraftPrompt({ server: server.id, sessionID: session.id, prompt })
+      setDraftPrompt({ server: server.id, sessionID: session.id, prompt })
       builtinContext(ctx).tabs.open({ server: server.id, id: session.id }, {
         focus: true,
         onUnavailable: () => {
@@ -200,12 +213,6 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
           if (draftPrompt()?.sessionID === session.id) setDraftPrompt(undefined)
         },
       })
-
-      if (review)
-        await sendPackageReview(server.client, session.id, {
-          prompt,
-          display: ctx.t("packageReview.request", { name: selection.package.name }),
-        }, signal)
     } catch {
       if (!ctx.signal.aborted) ctx.toast.show({ variant: "error", title: ctx.t("failed") })
     } finally {
@@ -226,7 +233,10 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
           return ctx.t(`catalog.item.${action.id}.description`)
         },
         run(input) {
-          if (input.kind === "loginom") void openPackageAction(action, input)
+          if (input.kind !== "loginom") return
+
+          if (action.id === reviewAction.id) return startReview(input)
+          void openPackageAction(action, input)
         },
       }))
     }
@@ -481,6 +491,8 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     opened,
     clearOpened: () => setOpened(undefined),
     run,
+    pendingReview,
+    clearPendingReview: () => setPendingReview(undefined),
   })
   registerStartScreen(ctx)
 

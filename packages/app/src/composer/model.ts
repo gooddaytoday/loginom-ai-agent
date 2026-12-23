@@ -3,7 +3,7 @@ import { useDialog } from "@opencode/ui/context/dialog"
 import type { ReferenceInfo } from "@opencode/client/promise"
 import type { Links, MountedSession } from "@opencode/plugin/gui"
 import { ComposerFileType, ComposerNoteHandler, type ComposerSlotInput } from "@opencode/plugin/gui/builtin"
-import { createComponent, createEffect, createMemo, on, onCleanup } from "solid-js"
+import { createComponent, createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js"
 import { Predicate } from "effect"
 import type { ComposerSuggestion } from "./types"
 import { createComposerEditor, type ComposerEditorModel } from "./editor/interaction"
@@ -30,8 +30,9 @@ import { createKnownServerSessions, createServerSessionEntries } from "@/shell/c
 import { rankSessionTitle } from "./session-match"
 import { useTabs } from "@/shell/tabs/tabs"
 import type { ComposerAdapter, ComposerControls, ComposerQueue } from "./adapter"
-import { appendPrompt, isAttachment, promptLength } from "./prompt-parts"
-import { isCommentItem, type Prompt } from "./state"
+import { isAttachment, promptLength } from "./prompt-parts"
+import { waitsItsTurn, withSkillPrompt } from "./skill-prompt"
+import { isCommentItem } from "./state"
 import type { PromptHistoryComment } from "./history/entry"
 import { createComposerHistory } from "./history/store"
 import { createComposerSubmit, submissionText } from "./submit"
@@ -654,6 +655,15 @@ export function createComposerModel(
     return part?.type === "skill" ? part.name : undefined
   }
 
+  const [oneClick, setOneClick] = createSignal<() => void>()
+  createEffect(() => {
+    const send = oneClick()
+
+    if (!send || !adapter.ready()) return
+    setOneClick(undefined)
+    untrack(send)
+  })
+
   const model = Object.assign(controller, {
     draft: prompt.identity,
     trialSkill,
@@ -680,24 +690,21 @@ export function createComposerModel(
 
         if (!entry) return
 
-        const current = prompt.current()
-        const content = `@${skill}`
-
-        const request: Prompt = [
-          {
-            type: "skill",
-            id: Skill.ID.make(entry.id),
-            name: Skill.Name.make(entry.name),
-            content,
-            start: 0,
-            end: content.length,
-          },
-          { type: "text", content: ` ${text}`, start: content.length, end: content.length + 1 + text.length },
-        ]
-
-        const next = promptLength(current) ? appendPrompt(current, request) : [...request, ...current.filter(isAttachment)]
+        const next = withSkillPrompt(prompt.current(), entry, text)
         prompt.set(next, promptLength(next))
         controller.restoreFocus()
+      },
+      sendSkillPrompt(skill, text) {
+        // The same send as the person's own: its model, effort, folder, server and permissions.
+        const send = () => {
+          extension.input.appendSkillPrompt(skill, text)
+
+          if (!options?.queue?.editing())
+            controller.submit(waitsItsTurn(adapter.working(), options?.queue?.delivery()))
+        }
+
+        // A field just opened still loads its stored draft, which would replace what is written before.
+        setOneClick(() => send)
       },
     },
   }
