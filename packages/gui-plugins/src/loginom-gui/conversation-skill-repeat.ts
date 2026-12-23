@@ -144,6 +144,7 @@ export function repeatDraft(facts: RepeatFacts, describe: (name: string, files: 
         several
           ? "Match each new file to one of the old files by its columns, deliver it and replace only that import; keep the other imports as they are. If a new file fits none of them or several, ask one short question. Do not rebuild the scenario."
           : "Deliver the new file and point the existing import of the old file at it. Do not rebuild the scenario; keep every other node and setting. If the new file lacks a column the package needs, name it.",
+        "Loginom reads the columns of a new file anew, so the first import request already carries the whole `settings`: source, format and every column (source_name, name, label, type, data_kind, used) as `loginom_package_inspect` shows them. The new path alone is refused.",
         ...(extension ? [`Before running, give every export node a new file name, keeping .${extension}, so earlier files stay.`] : []),
         "Run the package and read the result node.",
         'Then save your copy once, so nothing is left unsaved: `package.save_checkpoint` with the path `agent_copy.path` and `conflict_policy: "replace"`.',

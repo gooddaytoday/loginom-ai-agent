@@ -117,6 +117,7 @@ test("the record names the package, the file and the columns, and keeps the orig
     "`loginom-automation`",
     "loginom_dock_prepare",
     "copy_for_edit: true",
+    "already carries the whole `settings`",
     "Never save over",
   ])
     expect(draft.instructions).toContain(part)
