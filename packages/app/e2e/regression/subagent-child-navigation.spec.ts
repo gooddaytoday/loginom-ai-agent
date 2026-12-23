@@ -237,7 +237,7 @@ for (const sidebarOpen of [false, true]) {
     const row = header.locator(".session-header-layout")
     const project = row.locator('[data-slot="session-location-project"]')
     const review = page.getByRole("button", { name: "Показать или скрыть изменения", exact: true })
-    const projectPage = page.getByRole("tab", { name: "Разговоры", exact: true })
+    const projectPage = page.getByRole("region", { name: /^Новый разговор в проекте «/ })
 
     await expect(header.getByRole("heading", { name: grandchildTitle, exact: true })).toBeVisible()
     const panel = page.locator('[data-slot="vertical-tabs-sidebar"]')
