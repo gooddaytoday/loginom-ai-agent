@@ -23,13 +23,21 @@ export async function coarseClassesSurface(rt,state,controls,window) {
   const sampleIds = {mniTrained:'trained',mniActual:'actual',mniTrainedActual:'trained_actual'};
   const sample = ()=>sampleIds[ui.mode(ui.cmp('btnClassParamsViewMode'))] ?? null;
   const chart = (kind)=>ui.el({fine:'cntFineClassesChart',woe:'cntClassWoeChart',iv:'cntClassIvChart'}[kind]);
-  const svg = kind=>{
+  const svgs = kind=>{
     const node = chart(kind);
-    return rt.visible(node) ? node.querySelector('svg.main-svg') : null;
+    return rt.visible(node) ? rt.all('svg.main-svg',node) : [];
   };
-  const labels = kind=>{
-    const element = svg(kind);
-    return element ? rt.all('text',element).slice(0,16).map(el=>rt.text(el).slice(0,80)) : [];
+  const svg = kind=>svgs(kind)[0] ?? null;
+  const labels = kind=>svgs(kind).flatMap(el=>rt.all('text',el).map(node=>rt.text(node).slice(0,80)))
+    .filter(Boolean).slice(0,16);
+  const finePlot = ()=>{
+    const list = svgs('fine');
+    const ticks = list.flatMap(el=>rt.all('.xtick text',el).map(node=>rt.text(node).slice(0,80))).filter(Boolean);
+    const paths = list.flatMap(el=>[...el.querySelectorAll('g.trace path,g.bars path,g.points path,g.lines path')]
+      .slice(0,16).map(path=>(path.getAttribute('d') ?? '').slice(0,60))).filter(Boolean);
+    const primaryTexts = list[0] ? rt.all('text',list[0]).map(node=>rt.text(node).slice(0,80)).filter(Boolean) : [];
+    return {hasPlot:Boolean(ticks.length || paths.length || primaryTexts.length),
+      sig:JSON.stringify({ticks:ticks.slice(0,24),paths:paths.slice(0,16),text:labels('fine')})};
   };
   const binColumns = ()=>ui.columns(bins).filter(col=>!col.hidden).map(col=>col.dataIndex).filter(Boolean);
   const binFields = columns=>[...new Set(['Index','Mark','LowBorder','HighBorder','Total','Rate','WoE','IV',...columns])];
@@ -39,16 +47,18 @@ export async function coarseClassesSurface(rt,state,controls,window) {
     if (!store || store.isLoading?.() || store.isLoaded?.() === false) return null;
     const rows = store.getRange?.() ?? store.getData?.()?.items;
     if (!rows || rows.length !== store.getCount?.()) return null;
-    const nodes = bins.getView?.()?.getNodes?.() ?? [];
+    const visible = rt.visible(ui.dom(bins));
+    const nodes = visible ? bins.getView?.()?.getNodes?.() ?? [] : [];
     const keys = binFields(binColumns());
-    return {rows:[...rows], nodes:[...nodes], data:JSON.stringify(rows.map(row=>ui.data(row,keys))),
-      display:JSON.stringify([nodes.map(node=>rt.text(node)),summary()])};
+    return {rows:[...rows],visible,nodes:[...nodes],data:JSON.stringify(rows.map(row=>ui.data(row,keys))),
+      display:visible ? JSON.stringify([nodes.map(node=>rt.text(node)),summary()]) : null};
   };
   const selectField = (field,source,select)=>{
     if (binding.coarseField?.operationId === task.operationId) return true;
     const before = binning();
     if (!before) return false;
-    binding.coarseField = {operationId:task.operationId,viewer,field,before,source,fine:labels('fine')};
+    binding.coarseField = {operationId:task.operationId,viewer,field,before,source,
+      fine:source === 'fine_chart' ? finePlot() : null};
     select();
     return true;
   };
@@ -126,12 +136,13 @@ export async function coarseClassesSurface(rt,state,controls,window) {
     if (transition.viewer !== viewer || transition.field !== arg.field) return null;
     const current = binning();
     const before = transition.before;
-    const fine = transition.source === 'fine_chart' ? labels('fine') : null;
-    if (fine && (!fine.length || JSON.stringify(fine) === JSON.stringify(transition.fine))) return null;
+    const binsVisible = Boolean(before.visible && current?.visible && before.nodes.length);
+    const fine = transition.source === 'fine_chart' ? finePlot() : null;
     const differs = (a,b)=>a.length !== b.length || a.some((item,index)=>item !== b[index]);
     if (!current || (before.rows.length && !current.rows.length)
+      || (fine && (sidebarField !== arg.field || transition.fine.hasPlot && fine.sig === transition.fine.sig))
       || (current.data === before.data && !differs(current.rows,before.rows))
-      || (before.nodes.length && (!current.nodes.length
+      || (binsVisible && (!current.nodes.length
         || current.display === before.display && !differs(current.nodes,before.nodes)))) {
       transition.last = null;
       return null;
@@ -139,8 +150,8 @@ export async function coarseClassesSurface(rt,state,controls,window) {
     const last = transition.last;
     transition.last = {...current,fine};
     // The store can change before Ext paints the interval rows and summary.
-    if (!last || current.data !== last.data || current.display !== last.display
-      || JSON.stringify(fine) !== JSON.stringify(last.fine) || differs(current.nodes,last.nodes)) return null;
+    if (!last || current.data !== last.data || fine?.sig !== last.fine?.sig
+      || binsVisible && (current.display !== last.display || differs(current.nodes,last.nodes))) return null;
   }
   const columns = binColumns();
   if (source && source !== 'trained' && !columns.some(id=>id.startsWith('Actual'))) return null;

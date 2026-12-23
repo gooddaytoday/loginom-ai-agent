@@ -369,9 +369,22 @@ function mlWindow(rt,store,q,project,{allowUnloaded=false}={}) {
   const loaded = store.getCount?.();
   const rawTotal = store.getTotalCount?.();
   const total = Number.isSafeInteger(rawTotal) && rawTotal >= loaded ? rawTotal : loaded;
-  if (!Array.isArray(items) || items.length !== loaded) return null;
   const offset = q.row_offset ?? 0;
+  const limit = q.max_rows ?? 10;
+  if (Array.isArray(items) && items.length === loaded) {
+    if (offset >= loaded && offset < total) return {rows:[],row_offset:offset,row_count:total,rows_truncated:true};
+    const rows = items.slice(offset,offset+limit).map(project);
+    return {rows,row_offset:offset,row_count:total,rows_truncated:rows.length < total};
+  }
+  if ((Array.isArray(items) && items.length !== 0)
+    || !Number.isSafeInteger(loaded) || loaded <= 0 || typeof store.getAt !== 'function') return null;
   if (offset >= loaded && offset < total) return {rows:[],row_offset:offset,row_count:total,rows_truncated:true};
-  const rows = items.slice(offset,offset+(q.max_rows ?? 10)).map(project);
+  const slice = [];
+  for (let i = offset; i < Math.min(loaded,offset+limit); i++) {
+    const row = store.getAt(i);
+    if (!row) return null;
+    slice.push(row);
+  }
+  const rows = slice.map(project);
   return {rows,row_offset:offset,row_count:total,rows_truncated:rows.length < total};
 }

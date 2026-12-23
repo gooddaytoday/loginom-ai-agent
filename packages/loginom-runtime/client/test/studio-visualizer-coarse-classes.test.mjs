@@ -32,10 +32,11 @@ async function coarseFixture() {
   class CoarseClassesViewVendor {}
   class CoarseClassesView {}
   const sidebar = f.addElement(nested,'div');
+  const intervals = f.addElement(nested,'div');
   const viewer = {FView:dom(nested),ActualStatLoaded:false,Items:{
     grdUsedColumns:{el:dom(sidebar).el,getStore:()=>f.makeStore([field]),
       getSelectionModel:()=>({getSelection:()=>[field]})},
-    grdBinning:{getStore:()=>f.makeStore([bin]),getColumns:()=>[{dataIndex:'ActualTotal'}]},
+    grdBinning:{el:dom(intervals).el,getStore:()=>f.makeStore([bin]),getColumns:()=>[{dataIndex:'ActualTotal'}]},
     btnClassParamsViewMode:{activeItem:{itemId:'mniActual'}},
   }};
   const base = Object.assign(new CoarseClassesView(),{FView:dom(scope),FStatus:4,Items:{cntView:{}},
@@ -118,6 +119,7 @@ for (const local of [false,true]) test('Coarse Classes waits for new intervals a
   assert.deepEqual(receipt.output.data.fields.rows,[disc.data,continuous.data]);
   assert.deepEqual(receipt.output.data.intervals.rows,[newBin.data]);
   assert.equal(receipt.output.data.summary,'11');
+  assert.equal(waits,3);
 });
 
 test('Coarse Classes refuses a collapsed fine picker before recording any effect', async ()=>{
@@ -133,7 +135,8 @@ test('Coarse Classes refuses a collapsed fine picker before recording any effect
   assert.equal(result.error.code,'COARSE_FIELD_PICKER_UNAVAILABLE');
 });
 
-for (const valueField of ['DisplayName','text']) test('Coarse Classes verifies the fine chart, intervals and sidebar after selecting W via '+valueField, async ()=>{
+for (const [valueField,plot] of [['DisplayName','layers'],['text','text'],['DisplayName','empty']]) test(
+  'Coarse Classes verifies the fine chart, intervals and sidebar after selecting W with '+plot, async ()=>{
   const {f,viewer,nested,run} = await coarseFixture();
   const [z,w] = ['Z','W'].map(DisplayName=>({data:{DisplayName}}));
   const {grdUsedColumns,grdBinning} = viewer.Items;
@@ -151,7 +154,27 @@ for (const valueField of ['DisplayName','text']) test('Coarse Classes verifies t
   };
   const chart = control(nested,'cntFineClassesChart');
   const svg = f.addElement(chart,'svg',{className:'main-svg'});
-  const label = f.addElement(svg,'text',{text:'Z'});
+  const tick = plot === 'layers' && f.addElement(svg,'g',{className:'xtick'});
+  const label = plot === 'empty' ? null : f.addElement(tick || svg,'text',{text:'Z'});
+  if (plot !== 'text') {
+    const axes = f.addElement(chart,'svg',{className:'main-svg'});
+    f.addElement(axes,'text',{text:'Начальный класс'});
+    f.addElement(chart,'svg',{className:'main-svg'});
+    grdBinning.el.dom.style.display = 'none';
+    const stale = f.addElement(grdBinning.el.dom,'div',{text:'Z range'});
+    grdBinning.getView = ()=>({getNodes:()=>[stale]});
+  }
+  const trace = plot === 'layers' && f.addElement(svg,'g',{className:'trace'});
+  const bar = trace && f.addElement(trace,'path');
+  if (bar) {
+    bar.setAttribute('d','M0,1');
+    const queryAll = svg.querySelectorAll.bind(svg);
+    svg.querySelectorAll = query=>{
+      if (query === '.xtick text') return [label];
+      if (query.startsWith('g.trace path')) return [bar];
+      return queryAll(query);
+    };
+  }
   chart.querySelector = query=>chart.querySelectorAll(query)[0];
   const status = control(nested,'lblStatus');
   status.style.display = 'none';
@@ -180,10 +203,14 @@ for (const valueField of ['DisplayName','text']) test('Coarse Classes verifies t
   f.page.waitForTimeout = async ()=>{
     assert.equal(dispatched,1);
     if (collapsing) { selected = w; return; }
-    assert.ok(++waits <= 5);
+    assert.ok(++waits <= 5,'Expected field, store and plot to settle');
     if (waits === 1) status.style.display = 'none';
     if (waits === 2) rows = [{data:{Index:1,Mark:'W range'}}];
-    if (waits === 3) label.textContent = 'W';
+    if (waits === (plot === 'text' ? 4 : 3)) selected = w;
+    if (waits === (plot === 'text' ? 2 : 4) && label) {
+      label.textContent = 'W';
+      if (bar) bar.setAttribute('d','M0,2');
+    }
   };
   const layout = expanded=>run({action:'layout',chart:{kind:'fine',expanded}});
   assert.equal((await layout(true)).status,'SUCCEEDED');
@@ -191,8 +218,10 @@ for (const valueField of ['DisplayName','text']) test('Coarse Classes verifies t
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
   assert.equal(result.output.data.viewer_ready,true);
   assert.deepEqual(result.output.data.intervals.rows,rows.map(row=>row.data));
-  assert.deepEqual(result.output.data.charts.fine.labels,['W']);
-  assert.ok(waits >= 3);
+  assert.deepEqual(result.output.data.charts.fine.labels,[
+    ...(label ? ['W'] : []),...(plot === 'text' ? [] : ['Начальный класс']),
+  ]);
+  assert.equal(waits,label ? 5 : 4);
   const collapsed = await layout(false);
   assert.equal(collapsed.status,'SUCCEEDED',JSON.stringify(collapsed));
   assert.equal(collapsed.output.data.selected_field,'W');

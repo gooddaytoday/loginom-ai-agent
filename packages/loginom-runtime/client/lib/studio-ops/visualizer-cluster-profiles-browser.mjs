@@ -10,8 +10,19 @@ export function clusterProfilesSurface(rt,state,controls,window) {
   const pressed = id=>Boolean(ui.cmp(id)?.pressed);
   const bounds = target=>['Min','Max'].map(end=>ui.cmp('edtFilter'+index[target]+end));
   const activeCellClasses = Array.from({length:7},(_,i)=>'bg-clusterprofiles-selection-'+(i+1));
-  const classes = el=>activeCellClasses.filter(name=>el?.classList.contains(name));
+  const classes = el=>activeCellClasses.filter(name=>el?.classList?.contains(name));
   const isShown = col=>Boolean(col && !col.hidden && !col.isHidden?.());
+  const colTid = col=>{
+    const tail = ui.tag(ui.dom(col)).split(';').at(-1);
+    return /^Col\d+$/.test(tail) ? tail : '';
+  };
+  const colId = col=>col.xtype === 'rownumberer' ? '' : col.dataIndex || colTid(col) || col.itemId || '';
+  const findColumn = (grid,target)=>{
+    const shown = ui.columns(grid).filter(col=>isShown(col) && colId(col));
+    const exact = shown.filter(col=>colId(col) === target || col.dataIndex === target
+      || col.itemId === target || colTid(col) === target);
+    return rt.one(exact.length ? exact : shown.filter(col=>String(col.text ?? '').trim() === target),'matrix column');
+  };
   const isLocked = (grid,col)=>Boolean(col.locked
     || grid?.lockedGrid?.headerCt?.getGridColumns?.()?.includes(col)
     || grid?.lockedGrid?.getColumns?.()?.includes(col));
@@ -26,7 +37,7 @@ export function clusterProfilesSurface(rt,state,controls,window) {
     const rows = ui.store(grid)?.getRange?.() ?? ui.store(grid)?.getData?.()?.items ?? [];
     const matches = rows.filter(row=>String(row.data.Index) === String(address.row)
       || row.data.DisplayName === address.row);
-    const col = rt.one(ui.columns(grid).filter(c=>c.dataIndex === address.column && isShown(c)),'matrix column');
+    const col = findColumn(grid,address.column);
     if (matches.length !== 1 || !col) return null;
     const record = matches[0];
     const owner = (isLocked(grid,col) ? grid.lockedGrid : grid.normalGrid) ?? grid;
@@ -66,7 +77,27 @@ export function clusterProfilesSurface(rt,state,controls,window) {
     }
     return rt.native(rt.one(grids,'cluster detail grid'));
   };
-  const detailRows = grid=>ui.store(grid)?.getRange?.() ?? ui.store(grid)?.getData?.()?.items;
+  const isBrowseGrid = grid=>detailGridTids.dtBrowse.test(ui.tag(ui.dom(grid)));
+  const detailRows = grid=>{
+    const store = ui.store(grid);
+    const range = store?.getRange?.();
+    if (range?.length) return range;
+    const items = store?.getData?.()?.items;
+    if (items?.length) return items;
+    const count = store?.getCount?.();
+    if (!(count > 0) || typeof store?.getAt !== 'function') return range ?? items;
+    const browse = isBrowseGrid(grid);
+    const offset = browse ? q.row_offset ?? 0 : 0;
+    const limit = browse ? q.max_rows ?? 10 : count;
+    if (browse && offset >= count) return store.getAt(0) ? [] : null;
+    const rows = [];
+    for (let i = offset; i < Math.min(count,offset+limit); i++) {
+      const row = store.getAt(i);
+      if (!row) return null;
+      rows.push(row);
+    }
+    return rows;
+  };
   const detailFields = grid=>ui.columns(grid).map(col=>col.dataIndex).filter(Boolean).slice(0,12);
   const detailContext = grid=>{
     const tid = ui.tag(ui.dom(grid));
@@ -129,12 +160,16 @@ export function clusterProfilesSurface(rt,state,controls,window) {
     const proxy = controllers.find(c=>c.FBrowseViewDataProxyController)?.FBrowseViewDataProxyController;
     if ([...controllers,proxy].some(c=>c?.FRequiredPrepareViewData || c?.FViewDataInvalid)) return null;
     const rows = detailRows(grid), store = ui.store(grid);
+    const count = store?.getCount?.();
     const total = store?.getTotalCount?.();
-    if (!rows?.length || rows.length !== store?.getCount?.()
-      || detailMode !== 'dtBrowse' && Number.isSafeInteger(total) && total > rows.length) return null;
+    if (!rows || !(count > 0)) return null;
+    if (detailMode === 'dtBrowse') {
+      const expected = Math.max(0,Math.min(count-(q.row_offset ?? 0),q.max_rows ?? 10));
+      if (rows.length !== expected && rows.length !== count) return null;
+    } else if (rows.length !== count || Number.isSafeInteger(total) && total > rows.length) return null;
     const project = detailProjection(grid,rows,context);
     const projected = rows.map(project);
-    if (!projected.some(row=>Object.keys(row).length)
+    if (rows.length && !projected.some(row=>Object.keys(row).length)
       || context.form && projected.some(row=>!Object.hasOwn(row,'Value') && Object.hasOwn(row,'Name'))) return null;
     const data = window(rt,store,q,project,{allowUnloaded:true});
     if (!data) return null;
@@ -148,7 +183,8 @@ export function clusterProfilesSurface(rt,state,controls,window) {
   };
   const selectionVisible = addresses=>addresses.every(address=>{
     const el = cell(address);
-    return classes(el).length || Boolean(el && rt.all('[class]',el).some(node=>classes(node).length));
+    return Boolean(el && (classes(el).length || rt.all('[class]',el).some(node=>classes(node).length)
+      || el.classList?.contains('bg-clusterprofiles-selection-minor') && classes(el.closest?.('tr')).length));
   });
   const rememberSelection = (addresses,refresh)=>{
     const pending = pendingDetail() ?? {base,grids:new Map()};
@@ -249,8 +285,8 @@ export function clusterProfilesSurface(rt,state,controls,window) {
   }
   if (['detail_column_header','detail_column_menu','detail_column_verified'].includes(step)) {
     const grid = matrix();
-    const column = rt.one(ui.columns(grid).filter(col=>col.dataIndex === arg.column || col.itemId === arg.column),arg.column);
-    if (!isShown(column)) return {refusal:'CLUSTER_COLUMN_UNAVAILABLE'};
+    const column = findColumn(grid,arg.column);
+    if (!column) return {refusal:'CLUSTER_COLUMN_UNAVAILABLE'};
     if (step === 'detail_column_header') return scrollPoint(ui.dom(column));
     if (step === 'detail_column_menu') {
       const header = column.ownerCt ?? grid.headerCt;
@@ -260,16 +296,20 @@ export function clusterProfilesSurface(rt,state,controls,window) {
     }
     if (arg.command === 'lockItem' || arg.command === 'unlockItem')
       return isLocked(grid,column) === (arg.command === 'lockItem');
-    const sorters = ui.store(grid)?.getSorters?.()?.items ?? [];
+    const colEl = ui.dom(column);
+    const colSort = column.sortState ?? (colEl?.classList?.contains('x-column-header-sort-ASC') ? 'ASC'
+      : colEl?.classList?.contains('x-column-header-sort-DESC') ? 'DESC' : null);
+    const sorters = column.dataIndex ? ui.store(grid)?.getSorters?.()?.items ?? [] : [];
     const sorter = sorters.find(item=>(item.getProperty?.() ?? item.property) === column.dataIndex);
-    return arg.command === 'clearItem' ? !sorter
-      : (sorter?.getDirection?.() ?? sorter?.direction) === (arg.command === 'ascItem' ? 'ASC' : 'DESC');
+    const activeSort = colSort ?? sorter?.getDirection?.() ?? sorter?.direction ?? null;
+    return arg.command === 'clearItem' ? !activeSort : activeSort === (arg.command === 'ascItem' ? 'ASC' : 'DESC');
   }
   if (step !== 'detail_snapshot' || !matrix()) return null;
 
   const matrixGrid = matrix();
-  const cols = ui.columns(matrixGrid).filter(col=>isShown(col) && col.dataIndex);
-  const selectedFields = [...new Set(['Index','DisplayName','RowShare','DataKind',...cols.slice(0,12).map(col=>col.dataIndex)])];
+  const cols = ui.columns(matrixGrid).filter(col=>isShown(col) && colId(col));
+  const selectedFields = [...new Set(['Index','DisplayName','RowShare','DataKind',
+    ...cols.slice(0,12).map(col=>col.dataIndex).filter(Boolean)])];
   const rows = window(rt,ui.store(matrix()),q,row=>ui.data(row,selectedFields));
   if (!rows) return null;
   const panels = Object.fromEntries(['Filter','Comparison','Detailing'].map(name=>{
@@ -303,7 +343,7 @@ export function clusterProfilesSurface(rt,state,controls,window) {
       rt.all('svg.bg-histogram .'+cls,scope).filter(rt.visible).length])),
   } : null;
   return {axis:axis(), indicator:ui.mode(ui.cmp('btnIndicator')), matrix:rows,
-    columns:cols.slice(0,12).map(col=>({id:col.dataIndex,label:String(col.text ?? '').slice(0,120),locked:isLocked(matrixGrid,col)})),
+    columns:cols.slice(0,12).map(col=>({id:colId(col),label:String(col.text ?? '').slice(0,120),locked:isLocked(matrixGrid,col)})),
     column_count:cols.length, panels, ranges, flags:Object.fromEntries(Object.entries(flags).map(([k,id])=>[k,pressed(id)])),
     comparison,detail_mode:detailMode,detailing};
 }

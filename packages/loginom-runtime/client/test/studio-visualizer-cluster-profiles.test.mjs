@@ -491,3 +491,168 @@ test('Cluster Profiles addresses visible columns in both halves of a locking gri
     assert.equal(result.output.data.columns.find(col=>col.id === 'Col2').locked,command === 'lockItem');
   }
 });
+
+test('Cluster Profiles resolves normal headers by ID or unique label on either axis', async ()=>{
+  const {base,column,control,run} = await clusterFixture();
+  const rows = base.Items.grdInRows;
+  base.Items.grdInColumns = control('grdInColumns',{getStore:rows.getStore,getColumns:()=>[column]});
+  base.Items.btnComparison = {pressed:true};
+  const cell = control('normal-cell').el.dom;
+  cell.click = ()=>cell.classList.add('bg-clusterprofiles-selection-1');
+  for (const [gridId,axis] of [['grdInRows','cgpRows'],['grdInColumns','cgpColumns']]) {
+    const matrix = base.Items[gridId];
+    base.Items.btnClusterGridPosition.activeItem.itemId = axis;
+    const prefix = gridId+';grd-1;normalHeaderCt;';
+    const x = control(prefix+'Col1',{dataIndex:null,text:'X'});
+    const y = control(prefix+'Col2',{dataIndex:null,text:'Y'});
+    const number = control(prefix+'Col0',{xtype:'rownumberer',text:'#'});
+    matrix.lockedGrid = {headerCt:{getGridColumns:()=>[column]}};
+    matrix.normalGrid = {headerCt:{getGridColumns:()=>[number,x,y]},getView:()=>({
+      getCell:(row,col)=>col === x ? cell : null,
+    })};
+    const read = await run({action:'read'});
+    assert.equal(read.status,'SUCCEEDED',JSON.stringify(read));
+    assert.deepEqual(read.output.data.columns.slice(1),[
+      {id:'Col1',label:'X',locked:false},{id:'Col2',label:'Y',locked:false},
+    ]);
+    for (const id of ['Col1','X']) {
+      const result = await run({action:'compare',cells:[{row:1,column:id}]});
+      assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    }
+  }
+});
+
+for (const [row,column] of [[1,'Col1'],[1,'Col2'],[2,'Col1']]) test(
+  'Cluster Profiles verifies row and minor selection for '+row+'/'+column, async ()=>{
+    const {f,base,control,run} = await clusterFixture();
+    base.Items.btnComparison = {pressed:true};
+    const records = [1,2].map(Index=>({data:{Index}}));
+    const grid = base.Items.grdInRows;
+    const columns = ['Col1','Col2'].map(dataIndex=>control(dataIndex,{dataIndex}));
+    grid.getStore = ()=>f.makeStore(records);
+    grid.getColumns = ()=>columns;
+    const cells = records.map((record,i)=>{
+      const tr = f.addElement(f.document.body,'tr',{className:i ? '' : 'bg-clusterprofiles-selection-1'});
+      return columns.map((col,j)=>{
+        const td = f.addElement(tr,'td',{className:j ? '' : 'bg-clusterprofiles-selection-minor'});
+        td.rect = {x:400+30*j,y:70+25*i,width:25,height:20};
+        td.click = ()=>{};
+        return td;
+      });
+    });
+    grid.getView = ()=>({getCell:(record,col)=>cells[records.indexOf(record)][columns.indexOf(col)]});
+    let waits = 0;
+    f.page.waitForTimeout = async ()=>{
+      assert.equal(++waits,1);
+      const target = cells[row-1][column === 'Col1' ? 0 : 1];
+      target.classList.add('bg-clusterprofiles-selection-minor');
+      target.closest('tr').classList.add('bg-clusterprofiles-selection-1');
+    };
+    const result = await run({action:'compare',cells:[{row,column}]});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.equal(waits,row === 1 && column === 'Col1' ? 0 : 1);
+  });
+
+test('Cluster Profiles verifies sorting and locking on a header without a data index', async ()=>{
+  const {f,base,column,sorters,control,run} = await clusterFixture();
+  const x = control('grdInRows;grd-1;normalHeaderCt;Col1',{dataIndex:null,text:'X'});
+  const header = x.el.dom;
+  header.querySelector = selector=>header.querySelectorAll(selector)[0] ?? null;
+  const trigger = f.addElement(header,'div',{className:'x-column-header-trigger'});
+  trigger.rect = {...header.rect,x:header.rect.x+15,width:10};
+  const grid = base.Items.grdInRows;
+  const locked = [column], normal = [x];
+  grid.lockedGrid = {headerCt:{getGridColumns:()=>locked}};
+  grid.normalGrid = {headerCt:{getGridColumns:()=>normal}};
+  sorters.push({direction:'ASC'});
+  for (const command of ['ascItem','descItem','clearItem','lockItem','unlockItem']) {
+    trigger.style.display = 'none';
+    f.page.mouse.move = async (x,y)=>{
+      assert.equal(f.document.elementFromPoint(x,y),header);
+      trigger.style.display = '';
+    };
+    trigger.click = ()=>{
+      const menu = f.addElement(f.document.body,'div',{className:'x-menu'});
+      const item = f.addElement(menu,'div',{tid:'MF;mn;'+command});
+      item.click = ()=>{
+        if (command === 'ascItem') {
+          x.sortState = 'ASC';
+          header.classList.add('x-column-header-sort-ASC');
+        }
+        if (command === 'descItem') {
+          x.sortState = null;
+          header.classList.remove('x-column-header-sort-ASC');
+          header.classList.add('x-column-header-sort-DESC');
+        }
+        if (command === 'clearItem') header.classList.remove('x-column-header-sort-DESC');
+        if (command === 'lockItem') locked.push(normal.pop());
+        if (command === 'unlockItem') normal.push(locked.pop());
+        menu.remove();
+        trigger.style.display = 'none';
+      };
+    };
+    const result = await run({action:'layout',column_menu:{column:'Col1',command}});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.equal(result.output.data.columns.find(col=>col.id === 'Col1').locked,command === 'lockItem');
+  }
+});
+
+function bufferedDetailStore(rows,count = 12,total = count) {
+  return {
+    isLoading:()=>false,isLoaded:()=>false,getRange:()=>[],getCount:()=>count,
+    getTotalCount:()=>total,getAt:index=>rows[index],
+  };
+}
+
+test('Cluster Profiles waits for a buffered browse window and reads the unloaded tail', async ()=>{
+  const {f,grids,run} = await clusterDetailModesFixture();
+  const rows = Array.from({length:12},(_,Value)=>({data:{Value}}));
+  const pending = rows[4];
+  rows[4] = undefined;
+  grids.get('dtBrowse').store = bufferedDetailStore(rows,12,16);
+  let waits = 0;
+  f.page.waitForTimeout = async ()=>{
+    assert.equal(++waits,1);
+    rows[4] = pending;
+  };
+  const read = (offset,limit)=>run({action:'detail',mode:'dtBrowse',row_offset:offset,max_rows:limit});
+  const result = await read(3,2);
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(waits,1);
+  assert.deepEqual(result.output.data.detailing,{
+    rows:[{Value:3},{Value:4}],row_offset:3,row_count:16,rows_truncated:true,
+  });
+  const tail = await read(13,2);
+  assert.equal(tail.status,'SUCCEEDED',JSON.stringify(tail));
+  assert.deepEqual(tail.output.data.detailing,{rows:[],row_offset:13,row_count:16,rows_truncated:true});
+});
+
+test('Cluster Profiles rejects a stale hidden buffered window after a cluster change in form mode', async ()=>{
+  const {f,base,control,run,grids,detail} = await clusterDetailModesFixture();
+  const browse = grids.get('dtBrowse');
+  const buffered = cluster=>Array.from({length:12},(_,i)=>({data:{Value:cluster+'-'+i}}));
+  browse.store = bufferedDetailStore(buffered('C1'));
+  const matrix = base.Items.grdInRows;
+  const records = [{data:{Index:1}},{data:{Index:2}}];
+  matrix.getStore = ()=>f.makeStore(records);
+  const cell = control('matrix-cell').el.dom;
+  matrix.getView = ()=>({getCell:row=>row === records[1] ? cell : null});
+  cell.click = ()=>{
+    cell.classList.add('bg-clusterprofiles-selection-1');
+    grids.get('dtForm').store = f.makeStore([{data:{Value:'C2'}}]);
+  };
+
+  await detail('dtForm','C1');
+  const window = {row_offset:3,max_rows:2};
+  const compare = await run({action:'compare',cells:[{row:2,column:'DisplayName'}],...window});
+  assert.equal(compare.status,'SUCCEEDED',JSON.stringify(compare));
+  let waits = 0;
+  f.page.waitForTimeout = async ()=>{
+    assert.equal(++waits,1);
+    browse.store = bufferedDetailStore(buffered('C2'));
+  };
+  const receipt = await run({action:'detail',mode:'dtBrowse',...window});
+  assert.equal(receipt.status,'SUCCEEDED',JSON.stringify(receipt));
+  assert.equal(waits,1);
+  assert.deepEqual(receipt.output.data.detailing.rows,[{Value:'C2-3'},{Value:'C2-4'}]);
+});
