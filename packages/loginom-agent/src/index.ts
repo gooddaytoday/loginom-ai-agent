@@ -860,6 +860,9 @@ export default (
       const session = await ctx.session.get({ sessionID: event.sessionID })
       const denied = deniedKinds([...settings, ...(session.permissions ?? [])])
       if (denied.length > 0) event.system.push({ type: "text", text: deniedKindsText(denied) })
+      // The project of the chat's folder as it is now: a chat can be moved. A dashboard's work folder is not one.
+      if (!dashboard())
+        (await documents.prompt(session.location.directory)).forEach((text) => event.system.push({ type: "text", text }))
     })
     await ctx.session.hook("compaction", async (event) => {
       await bound(event.sessionID)
