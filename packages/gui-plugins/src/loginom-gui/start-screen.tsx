@@ -4,12 +4,20 @@ import { BuiltinSlot, type NewSessionSlotInput } from "@opencode/plugin/gui/buil
 import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
 import { For, Match, Show, Switch, createResource, onCleanup } from "solid-js"
+import { useRepeats } from "./catalog-profile"
 import type definition from "./index"
 import { fileActions, recentRows, startCase, tableFile } from "./start-model"
 
 const exampleOrigin = "loginom-gui.example"
 
 const sampleName = "sales-demo.csv"
+
+const rowClass =
+  "grid w-full min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 rounded-sm py-2 text-start hover:bg-v2-overlay-simple-overlay-hover"
+
+const rowTitle = "truncate text-[16px] leading-6 font-semibold text-v2-text-text-base"
+
+const rowLine = "col-start-1 truncate text-[14px] leading-5 text-v2-text-text-muted"
 
 export const registerStartScreen: Plugin.Setup<typeof definition> = (ctx) => {
   const startExample = async (input: NewSessionSlotInput) => {
@@ -204,67 +212,79 @@ export const registerStartScreen: Plugin.Setup<typeof definition> = (ctx) => {
     ),
   })
 
+  const Continue = (props: { input: NewSessionSlotInput }) => {
+    const repeats = useRepeats()
+    const rows = () => recentRows(props.input.conversations() ?? [], Date.now())
+
+    const line = (row: ReturnType<typeof rows>[number]) => {
+      if (row.waits) return ctx.t("startWaiting")
+
+      if (row.when === "yesterday") return ctx.t("startYesterday")
+
+      if (row.when === "today")
+        return ctx.t("startToday", {
+          time: new Intl.DateTimeFormat(ctx.locale.locale(), { hour: "numeric", minute: "2-digit" }).format(
+            row.updated,
+          ),
+        })
+
+      return new Intl.DateTimeFormat(ctx.locale.locale(), { day: "numeric", month: "long" }).format(row.updated)
+    }
+
+    return (
+      <Show when={startCase(props.input.conversations()) === "day" && !tableFile(props.input.files())}>
+        <section aria-label={ctx.t("startContinue")} class="mt-3">
+          <h2 class="text-[15px]! font-normal! text-v2-text-text-muted!">{ctx.t("startContinue")}</h2>
+          <ul class="mt-1">
+            <For each={rows().map((row) => row.id)}>
+              {(id) => {
+                const row = () => rows().find((item) => item.id === id)
+
+                return (
+                  <Show when={row()}>
+                    {(row) => (
+                      <li class="border-t border-v2-border-border-base">
+                        <button
+                          type="button"
+                          data-slot="start-conversation"
+                          class={rowClass}
+                          onClick={() => props.input.openSession(id)}
+                        >
+                          <strong class={rowTitle}>{row().title}</strong>
+                          <Show when={row().waits}>
+                            <span class="col-start-2 row-span-2 row-start-1 font-semibold text-v2-text-text-accent">
+                              {ctx.t("startAnswer")}
+                            </span>
+                          </Show>
+                          <span class={rowLine}>{line(row())}</span>
+                        </button>
+                      </li>
+                    )}
+                  </Show>
+                )
+              }}
+            </For>
+            <For each={repeats().slice(0, 2)}>
+              {(repeat) => (
+                <li class="border-t border-v2-border-border-base">
+                  <button type="button" data-slot="start-repeat" class={rowClass} onClick={repeat.start}>
+                    <strong class={rowTitle}>{repeat.name}</strong>
+                    <span class="col-start-2 row-span-2 row-start-1 font-semibold text-v2-text-text-base">
+                      {ctx.t("rerun.use")}
+                    </span>
+                    <span class={rowLine}>{ctx.t("rerun.row")}</span>
+                  </button>
+                </li>
+              )}
+            </For>
+          </ul>
+        </section>
+      </Show>
+    )
+  }
+
   ctx.add(BuiltinSlot, {
     at: "session.new.below",
-    render(input) {
-      const rows = () => recentRows(input.conversations() ?? [], Date.now())
-
-      const line = (row: ReturnType<typeof rows>[number]) => {
-        if (row.waits) return ctx.t("startWaiting")
-
-        if (row.when === "yesterday") return ctx.t("startYesterday")
-
-        if (row.when === "today")
-          return ctx.t("startToday", {
-            time: new Intl.DateTimeFormat(ctx.locale.locale(), { hour: "numeric", minute: "2-digit" }).format(
-              row.updated,
-            ),
-          })
-
-        return new Intl.DateTimeFormat(ctx.locale.locale(), { day: "numeric", month: "long" }).format(row.updated)
-      }
-
-      return (
-        <Show when={startCase(input.conversations()) === "day" && !tableFile(input.files())}>
-          <section aria-label={ctx.t("startContinue")} class="mt-3">
-            <h2 class="text-[15px]! font-normal! text-v2-text-text-muted!">{ctx.t("startContinue")}</h2>
-            <ul class="mt-1">
-              <For each={rows().map((row) => row.id)}>
-                {(id) => {
-                  const row = () => rows().find((item) => item.id === id)
-
-                  return (
-                    <Show when={row()}>
-                      {(row) => (
-                        <li class="border-t border-v2-border-border-base">
-                          <button
-                            type="button"
-                            data-slot="start-conversation"
-                            class="grid w-full min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 rounded-sm py-2 text-start hover:bg-v2-overlay-simple-overlay-hover"
-                            onClick={() => input.openSession(id)}
-                          >
-                            <strong class="truncate text-[16px] leading-6 font-semibold text-v2-text-text-base">
-                              {row().title}
-                            </strong>
-                            <Show when={row().waits}>
-                              <span class="col-start-2 row-span-2 row-start-1 font-semibold text-v2-text-text-accent">
-                                {ctx.t("startAnswer")}
-                              </span>
-                            </Show>
-                            <span class="col-start-1 truncate text-[14px] leading-5 text-v2-text-text-muted">
-                              {line(row())}
-                            </span>
-                          </button>
-                        </li>
-                      )}
-                    </Show>
-                  )
-                }}
-              </For>
-            </ul>
-          </section>
-        </Show>
-      )
-    },
+    render: (input) => <Continue input={input} />,
   })
 }

@@ -5,7 +5,7 @@ import type {
   SessionMessageToolStateError,
 } from "@opencode/client/promise"
 import { decodeLoginomMetadata } from "../../../loginom-agent/src/loginom-metadata"
-import { confirmedExport, isExportRequest } from "./export-receipt"
+import { confirmedExport, isExportRequest, fileSize, turnFilesLine } from "./export-receipt"
 
 function tool(name: string, input: SessionMessageToolStateError["input"]): SessionMessageAssistantTool {
   return {
@@ -65,4 +65,30 @@ test("recovers a long destination omitted from the producer's v1 export metadata
 
   expect(confirmedExport("loginom_dock_node_cancel", "completed", metadata)?.destination).toBe(destination)
   expect(loginom?.export?.destination).toContain("…")
+})
+
+test("the line under an answer names only the files that have no card", () => {
+  const files = [
+    { artifact_id: "a", name: "ux.xlsx" },
+    { artifact_id: "b", name: "other.csv" },
+  ]
+
+  expect(turnFilesLine({ files: [files[0]!], incomplete: false }, new Set(["a"]), true)).toBeUndefined()
+  expect(turnFilesLine({ files, incomplete: false }, new Set(["a"]), true)).toEqual({
+    key: "export.turnFiles",
+    names: ["other.csv"],
+  })
+  expect(turnFilesLine({ files, incomplete: true }, new Set(), true)?.key).toBe("export.partialTurnFiles")
+  expect(turnFilesLine({ files: [files[0]!], incomplete: true }, new Set(["a"]), true)?.key).toBe(
+    "export.incompleteTurnFiles",
+  )
+  expect(turnFilesLine({ files: [], incomplete: false }, new Set(), true)?.key).toBe("export.noFiles")
+  expect(turnFilesLine({ files: [], incomplete: false }, new Set(), false)).toBeUndefined()
+  expect(turnFilesLine({ files: [], incomplete: true }, new Set(), false)).toBeUndefined()
+})
+
+test("a file size reads in the unit a person expects", () => {
+  expect(fileSize(512)).toEqual({ unit: "byte", value: 512 })
+  expect(fileSize(4096)).toEqual({ unit: "kilobyte", value: 4 })
+  expect(fileSize(1_572_864)).toEqual({ unit: "megabyte", value: 1.5 })
 })

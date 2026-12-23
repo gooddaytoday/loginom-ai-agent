@@ -109,3 +109,30 @@ export function isExportRequest(
     transcript.slice(0, messageIndex).some((item) => item.type === "assistant" && item.content.some(applied))
   )
 }
+
+/** The line under an answer: the turn's files that no export card shows, or that the list is not whole. */
+export function turnFilesLine(
+  summary: { files: readonly { artifact_id: string; name: string }[]; incomplete?: boolean },
+  carded: ReadonlySet<string>,
+  requested: boolean,
+) {
+  const names = summary.files.filter((file) => !carded.has(file.artifact_id)).map((file) => file.name)
+
+  if (names.length)
+    return { key: summary.incomplete ? ("export.partialTurnFiles" as const) : ("export.turnFiles" as const), names }
+
+  if (summary.incomplete)
+    return requested || carded.size || summary.files.length
+      ? { key: "export.incompleteTurnFiles" as const, names }
+      : undefined
+
+  if (requested && !summary.files.length) return { key: "export.noFiles" as const, names }
+}
+
+export function fileSize(bytes: number) {
+  if (bytes < 1024) return { unit: "byte" as const, value: bytes }
+
+  if (bytes < 1024 * 1024) return { unit: "kilobyte" as const, value: Math.round(bytes / 1024) }
+
+  return { unit: "megabyte" as const, value: Math.round((bytes / 1024 / 1024) * 10) / 10 }
+}

@@ -99,7 +99,14 @@ function RepeatAction(props: { ctx: Context; session: MountedSession; busy: bool
     if (!current || request() === "saving") return
 
     const id = repeatID(props.session.id, current)
-    const draft = repeatDraft(current, (name, file) => ctx.t("rerun.description", { name, file }))
+    const draft = repeatDraft(current, (name, files) =>
+      files.length === 1
+        ? ctx.t("rerun.description", { name, file: files[0]! })
+        : ctx.t("rerun.descriptionMany", {
+            name,
+            files: files.map((file) => ctx.t("rerun.fileName", { file })).join(", "),
+          }),
+    )
     setRequest("saving")
 
     const card = await enableRepeat(

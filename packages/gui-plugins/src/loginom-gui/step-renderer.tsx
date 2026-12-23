@@ -502,7 +502,6 @@ function Step(
         {(file) => (
           <ExportCard
             receipt={file()}
-            nodeLabel={facts()?.node?.guid === file().node.nodeId ? facts()?.node?.label : undefined}
             sessionKey={props.sessionKey}
           />
         )}

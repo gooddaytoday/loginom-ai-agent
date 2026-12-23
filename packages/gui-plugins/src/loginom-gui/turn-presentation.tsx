@@ -10,7 +10,7 @@ import { Cause, Effect, Option, Schedule, Schema, Semaphore } from "effect"
 import { createLatest, type Plugin } from "@opencode/plugin/gui"
 import { TurnPresentation, type TurnPresentationFooterProps } from "@opencode/plugin/gui/builtin"
 import { createMemo, Show } from "solid-js"
-import { confirmedExport, isExportRequest } from "./export-receipt"
+import { confirmedExport, isExportRequest, turnFilesLine } from "./export-receipt"
 import { hasGraphNotices } from "./graph-notices"
 import type definition from "./index"
 import { decodeNodeOutput } from "./node-output"
@@ -132,7 +132,7 @@ function setup(
       ({ client, serverID, sessionID, messageID, promptIDs, promptsKey, reads }, signal) => {
         const read = Effect.tryPromise({
           try: async (requestSignal) => {
-            const files = new Map<string, { name: string }>()
+            const files = new Map<string, { artifact_id: string; name: string }>()
             let found = false
             let incomplete = false
 
@@ -203,17 +203,12 @@ function setup(
       )
         return
 
-      const { files, incomplete } = result.summary
+      // A file with its own card above is not named again.
+      const line = turnFilesLine(result.summary, new Set<string>(JSON.parse(receiptsKey() ?? "[]")), requested())
 
-      if (files.length) {
-        const names = new Intl.ListFormat(ctx.locale.locale()).format(files.map((file) => file.name))
+      if (!line || (line.key === "export.incompleteTurnFiles" && !useExportLane())) return
 
-        return ctx.t(incomplete ? "export.partialTurnFiles" : "export.turnFiles", { names })
-      }
-
-      if (incomplete) return useExportLane() ? ctx.t("export.incompleteTurnFiles") : undefined
-
-      if (requested()) return ctx.t("export.noFiles")
+      return ctx.t(line.key, { names: new Intl.ListFormat(ctx.locale.locale()).format(line.names) })
     }
 
     return <Show when={text()}>{(label) => <p class="wrap-break-word">{label()}</p>}</Show>

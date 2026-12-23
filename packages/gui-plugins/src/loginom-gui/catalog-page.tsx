@@ -76,12 +76,6 @@ function TierBadge(props: { value: (typeof tiers)[number]; label: string }) {
   )
 }
 
-const skillOriginLabels = {
-  scratch: "catalog.kind.skill",
-  file: "catalog.own.file",
-  conversation: "conversationSkill.source",
-} as const
-
 type Copy = {
   title: string
   description: string
@@ -209,6 +203,8 @@ export default function CatalogPage() {
     )
   })
 
+  // Search and filters help only in a long list, counted before any of them narrows it.
+  const long = () => source().length + (profile.inventory()?.skills.length ?? 0) >= 8
   const reset = () => setFilters(catalogFilters(tab()))
 
   const selectTab = (next: Tab) => {
@@ -329,14 +325,17 @@ export default function CatalogPage() {
         </div>
 
         <div class="flex flex-col gap-3">
-          <input
-            type="search"
+          <Show when={long()}>
+            <input
+              type="search"
             class="w-full max-w-[380px] rounded-lg border border-v2-border-border-base bg-v2-background-bg-button-neutral px-3 py-2 text-sm"
             aria-label={t("catalog.search")}
             placeholder={t("catalog.searchPlaceholder")}
             value={query()}
             onInput={(event) => setQuery(event.currentTarget.value)}
-          />
+            />
+          </Show>
+          <Show when={long() && tab() !== "mine"}>
           <div role="group" aria-label={t("catalog.who")} class="flex flex-wrap items-center gap-2">
             <span class="w-28 text-[13px] font-medium">{t("catalog.who")}</span>
             <button type="button" class={chip} aria-pressed={!tier()} onClick={() => setTier(undefined)}>
@@ -364,6 +363,7 @@ export default function CatalogPage() {
             </For>
           </div>
           <p class="text-xs leading-5 text-v2-text-text-muted">{t("catalog.legend")}</p>
+          </Show>
           <Show when={kind()}>
             {(value) => <p class="text-sm text-v2-text-text-muted">{t(`catalog.explain.${value()}`)}</p>}
           </Show>
@@ -418,23 +418,23 @@ export default function CatalogPage() {
             <For each={own()}>
               {(skill) => (
                 <article class={`${card} break-words`}>
-                  <div class="flex items-center gap-2">
-                    <Mark icon="file-document" color="--v2-text-text-muted" />
-                    <span class={tag}>{t(isRepeat(skill) ? "rerun.source" : skillOriginLabels[skill.origin])}</span>
-                  </div>
                   <h2 class="text-[16px] leading-6 font-[700] text-v2-text-text-base">{skill.name}</h2>
                   <p class="flex-1 text-sm leading-5 text-v2-text-text-muted">{skill.description}</p>
-                  <div class="flex flex-wrap gap-2 text-xs">
-                    <span class="rounded-md bg-v2-background-bg-layer-02 px-2 py-1">{t("catalog.tier.own")}</span>
-                    <span class="rounded-md bg-v2-background-bg-layer-02 px-2 py-1">
-                      {t(skill.blocked ? "catalog.own.status.blocked" : `catalog.own.status.${skill.status}`)}
-                    </span>
-                    <Show when={skill.origin === "file"}>
-                      <span class="rounded-md bg-v2-background-bg-layer-02 px-2 py-1">
-                        {t("catalog.own.unverified")}
-                      </span>
-                    </Show>
-                  </div>
+                  {/* Only what the buttons do not already say. */}
+                  <Show when={skill.blocked || skill.origin === "file"}>
+                    <div class="flex flex-wrap gap-2 text-xs">
+                      <Show when={skill.blocked}>
+                        <span class="rounded-md bg-v2-background-bg-layer-02 px-2 py-1">
+                          {t("catalog.own.status.blocked")}
+                        </span>
+                      </Show>
+                      <Show when={skill.origin === "file"}>
+                        <span class="rounded-md bg-v2-background-bg-layer-02 px-2 py-1">
+                          {t("catalog.own.unverified")}
+                        </span>
+                      </Show>
+                    </div>
+                  </Show>
                   <div class="flex flex-wrap items-center gap-2">
                     <ui.Button
                       disabled={operation().type === "pending" || skill.blocked}
@@ -448,10 +448,6 @@ export default function CatalogPage() {
                     >
                       {t(skill.status === "enabled" ? "catalog.own.disable" : "catalog.own.enable")}
                     </ui.Button>
-                  </div>
-                  <div class="flex flex-wrap items-center gap-2">
-                    <ui.Button disabled>{t("catalog.own.publish")}</ui.Button>
-                    <span class="text-xs text-v2-text-text-muted">{t("catalog.own.soon")}</span>
                   </div>
                   <Show
                     when={(() => {

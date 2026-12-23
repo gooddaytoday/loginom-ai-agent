@@ -54,9 +54,9 @@ story("the catalog lists only what can be started", async ({ mount, page }) => {
     await expect(page.getByText("Coming soon")).toHaveCount(0)
     for (const name of ["Regression Studio", "Scenario Tournament", "Migration Bridge"])
       await expect(page.getByRole("heading", { name, exact: true })).toHaveCount(0)
-    const types = page.getByRole("group", { name: "Type" })
-    await expect(types.getByRole("button", { name: "Connection" })).toHaveCount(0)
-    await expect(types.getByRole("button", { name: "Scenario" })).toHaveCount(0)
+    // A handful of cards needs no search and no filters.
+    await expect(page.getByRole("group", { name: "Type" })).toHaveCount(0)
+    await expect(page.getByRole("searchbox")).toHaveCount(0)
 
     const improve = cards.filter({ has: page.getByRole("heading", { name: "Improve", exact: true }) })
     await improve.getByRole("button", { name: "Run", exact: true }).click()

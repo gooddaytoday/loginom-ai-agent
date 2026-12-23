@@ -16,11 +16,11 @@ import {
   type RevealState,
 } from "./export-card-machine"
 import type definition from "./index"
-import type { ExportReceipt } from "./export-receipt"
+import { fileSize, type ExportReceipt } from "./export-receipt"
 
 const decodeLocalFile = Schema.decodeUnknownOption(Schema.Struct({ path: Schema.NonEmptyString }))
 
-export function ExportCard(props: { receipt: ExportReceipt; nodeLabel?: string; sessionKey?: string }) {
+export function ExportCard(props: { receipt: ExportReceipt; sessionKey?: string }) {
   const ctx = usePlugin<typeof definition>()
   const desktop = ctx.desktop
   const session = () => {
@@ -29,8 +29,15 @@ export function ExportCard(props: { receipt: ExportReceipt; nodeLabel?: string; 
     if (desktop && current?.server.local && current.key === props.sessionKey) return current
   }
 
-  const size = () =>
-    new Intl.NumberFormat(ctx.locale.locale(), { style: "unit", unit: "byte" }).format(props.receipt.bytes)
+  const size = () => {
+    const { unit, value } = fileSize(props.receipt.bytes)
+    const number = new Intl.NumberFormat(ctx.locale.locale())
+
+    if (unit === "byte")
+      return new Intl.NumberFormat(ctx.locale.locale(), { style: "unit", unit: "byte" }).format(value)
+
+    return ctx.t(unit === "kilobyte" ? "export.kilobytes" : "export.megabytes", { size: number.format(value) })
+  }
 
   const [focus, setFocus] = createSignal(0)
   const refresh = () => setFocus((count) => count + 1)
@@ -194,59 +201,63 @@ export function ExportCard(props: { receipt: ExportReceipt; nodeLabel?: string; 
       tabIndex={-1}
       role="group"
       aria-label={props.receipt.name}
-      class={`ms-7 mt-1 flex min-w-0 max-w-full items-start gap-2 rounded-md border border-v2-border-border-base p-2 ${actionCardFocusClass}`}
+      class={`ms-7 mt-1 flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-v2-border-border-base p-2 ${actionCardFocusClass}`}
     >
       <Icon name="file-document" class="shrink-0 text-v2-icon-icon-muted" />
-      <div class="min-w-0 break-words">
-        <div class="font-medium text-v2-text-text-base" title={ctx.t("export.path", { path: props.receipt.destination })}>
-          {props.receipt.name}
-        </div>
-        <Show when={props.nodeLabel}>{(name) => <div>{ctx.t("export.node", { name: name() })}</div>}</Show>
-        <div>{size()}</div>
-        <Show when={localFile()}>
-          {(file) => (
-            <Show
-              when={saved()}
-              fallback={
-                <>
-                  <Show when={downloadState().type === "failed"}>
-                    <div role="alert">{ctx.t("export.downloadFailed")}</div>
-                  </Show>
-                  <Button
-                    data-primary-action
-                    variant="neutral"
-                    size="small"
-                    class="mt-1"
-                    disabled={!file().exists || !canDownload(downloadState())}
-                    title={!file().exists && !availability.loading ? ctx.t("export.unavailable") : undefined}
-                    onClick={() => void save()}
-                  >
-                    {ctx.t(
-                      downloadState().type === "downloading"
-                        ? "export.downloading"
-                        : downloadState().type === "failed"
-                          ? "export.retry"
-                          : "export.download",
-                    )}
-                  </Button>
-                </>
-              }
-            >
-              <div role="status">{ctx.t("export.downloaded", { name: saved()!.split(/[\\/]/).at(-1)! })}</div>
-              <Button
-                data-primary-action
-                variant="ghost"
-                size="small"
-                class="mt-1"
-                disabled={!canReveal(revealState())}
-                onClick={() => void reveal()}
-              >
-                {ctx.t("export.show")}
-              </Button>
-            </Show>
-          )}
-        </Show>
+      <div
+        class="min-w-0 flex-1 break-words font-medium text-v2-text-text-base"
+        title={ctx.t("export.path", { path: props.receipt.destination })}
+      >
+        {props.receipt.name}
       </div>
+      <div class="shrink-0 text-v2-text-text-muted">{size()}</div>
+      <Show when={localFile()}>
+        {(file) => (
+          <Show
+            when={saved()}
+            fallback={
+              <>
+                <Button
+                  data-primary-action
+                  variant="neutral"
+                  size="small"
+                  class="shrink-0"
+                  disabled={!file().exists || !canDownload(downloadState())}
+                  title={!file().exists && !availability.loading ? ctx.t("export.unavailable") : undefined}
+                  onClick={() => void save()}
+                >
+                  {ctx.t(
+                    downloadState().type === "downloading"
+                      ? "export.downloading"
+                      : downloadState().type === "failed"
+                        ? "export.retry"
+                        : "export.download",
+                  )}
+                </Button>
+                <Show when={downloadState().type === "failed"}>
+                  <div role="alert" class="basis-full">
+                    {ctx.t("export.downloadFailed")}
+                  </div>
+                </Show>
+              </>
+            }
+          >
+            <Button
+              data-primary-action
+              variant="neutral"
+              size="small"
+              class="shrink-0"
+              disabled={!canReveal(revealState())}
+              onClick={() => void reveal()}
+            >
+              {ctx.t("export.show")}
+            </Button>
+            <div role="status" class="basis-full text-v2-text-text-muted">
+              {ctx.t("export.downloaded", { name: saved()!.split(/[\\/]/).at(-1)! })}
+            </div>
+          </Show>
+        )}
+      </Show>
     </div>
   )
 }
