@@ -318,3 +318,73 @@ test.describe("project page", () => {
     await expect(dialog).toBeHidden()
   })
 })
+
+test.describe("new project", () => {
+  const start = async (page: Page, desktop: Partial<LoginomFolders> = {}) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.addInitScript((value) => Object.assign(window, { loginomFolders: value }), desktop)
+    const workspace = await openLoginomProjects(page, {
+      onRpc: ({ rpcID }) => (rpcID === "loginom.project-documents" ? { output: [] } : undefined),
+    })
+    await expect(page.getByRole("textbox", { name: "Промпт", exact: true })).toBeVisible({ timeout: 30_000 })
+    await workspace.sidebar.getByRole("button", { name: "Новый проект", exact: true }).click()
+    const dialog = page.getByRole("dialog", { name: "Новый проект" })
+    await expect(dialog.getByRole("textbox", { name: "Название проекта" })).toBeFocused()
+
+    return { ...workspace, dialog }
+  }
+  const directory = "C:/Loginom/Loginom AI Agent/Проекты/Выручка"
+  const heading = (page: Page) => page.getByRole("heading", { level: 1, name: "Выручка", exact: true })
+
+  test("a name and Enter are enough, and the project's page opens", async ({ page }) => {
+    const { dialog } = await start(page)
+    await expect(dialog.getByRole("textbox", { name: "Инструкции" })).toBeHidden()
+    await dialog.getByRole("textbox", { name: "Название проекта" }).fill("Выручка")
+    await page.keyboard.press("Enter")
+    await expect(heading(page)).toBeVisible()
+    expect((await folders(page)).calls.filter((call) => /^(save|add)/.test(call))).toEqual([])
+  })
+
+  test("cancelling makes no folder", async ({ page }) => {
+    const { dialog } = await start(page)
+    await dialog.getByRole("textbox", { name: "Название проекта" }).fill("Выручка")
+    await page.keyboard.press("Escape")
+    await expect(dialog).toBeHidden()
+    expect((await folders(page)).calls.filter((call) => call.startsWith("project "))).toEqual([])
+  })
+
+  test("instructions and documents typed at once reach the project, and a failed one is told", async ({ page }) => {
+    const { dialog } = await start(page, {
+      added: [{ name: "api.json", status: "failed", reason: "unavailable" }],
+    })
+    await dialog.getByRole("textbox", { name: "Название проекта" }).fill("Выручка")
+    await dialog.getByText("Добавить инструкции и документы (можно позже)").click()
+    await dialog.getByRole("textbox", { name: "Инструкции" }).fill("Считай в рублях")
+    const chooser = page.waitForEvent("filechooser")
+    await dialog.getByRole("button", { name: "Добавить документы" }).click()
+    await (await chooser).setFiles([
+      { name: "api.json", mimeType: "application/json", buffer: Buffer.from("{}") },
+      { name: "лишний.txt", mimeType: "text/plain", buffer: Buffer.from("x") },
+    ])
+    await dialog.getByRole("button", { name: "Убрать — лишний.txt" }).click()
+    await dialog.getByRole("button", { name: "Создать", exact: true }).click()
+
+    await expect(heading(page)).toBeVisible()
+    await expect(page.getByRole("region", { name: "Инструкции", exact: true }).getByText("Считай в рублях")).toBeVisible()
+    await expect(page.getByRole("region", { name: "Документы", exact: true }).getByRole("alert")).toContainText("api.json")
+    expect((await folders(page)).calls).toContain(
+      `addProjectDocuments ${JSON.stringify({ directory, files: ["/data/api.json"] })}`,
+    )
+  })
+
+  test("moving a conversation into a new project asks with the same window", async ({ page }) => {
+    const { dialog, sidebar } = await start(page)
+    await page.keyboard.press("Escape")
+    await expect(dialog).toBeHidden()
+    await sidebar.getByRole("button", { name: `Действия — ${conversations.loose.title}`, exact: true }).click()
+    await page.getByRole("menuitem", { name: "Перенести в проект" }).click()
+    await page.getByRole("menuitem", { name: "Новый проект…" }).click()
+    await expect(dialog.getByRole("textbox", { name: "Название проекта" })).toBeFocused()
+    await expect(dialog.getByText("Добавить инструкции и документы (можно позже)")).toBeVisible()
+  })
+})

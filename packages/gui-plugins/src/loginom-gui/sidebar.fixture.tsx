@@ -1,4 +1,4 @@
-import { DialogProvider } from "@opencode/ui/context/dialog"
+import { DialogProvider, useDialog } from "@opencode/ui/context/dialog"
 import { Predicate } from "effect"
 import { render } from "solid-js/web"
 import { createSignal, onCleanup } from "solid-js"
@@ -6,6 +6,7 @@ import { createSidebarActionController } from "./sidebar-action-controller"
 import type { SidebarActions } from "./sidebar-actions"
 import { SidebarActionError } from "./sidebar-operations"
 import { ConversationSidebar, type SidebarConversation } from "./sidebar"
+import { askNewProject } from "./new-project"
 
 export function mountSidebar(mode: "retry" | "timeout" | "history-error" | "actions" = "retry") {
   const host = document.createElement("div")
@@ -126,7 +127,7 @@ export function mountSidebar(mode: "retry" | "timeout" | "history-error" | "acti
 
           return page.length < items.length
         }}
-        onCreate={async (name, signal) => {
+        onCreate={async ({ name }, signal) => {
           if (mode === "timeout")
             return new Promise<void>((_, reject) => {
               signal.addEventListener(
@@ -163,6 +164,47 @@ export function mountSidebar(mode: "retry" | "timeout" | "history-error" | "acti
     () => (
       <DialogProvider>
         <SidebarFixture />
+      </DialogProvider>
+    ),
+    host,
+  )
+}
+
+export function mountNewProject() {
+  const host = document.createElement("div")
+  document.body.replaceChildren(host)
+
+  function Ask() {
+    const dialog = useDialog()
+    const [answer, setAnswer] = createSignal<string>()
+
+    return (
+      <>
+        <button
+          type="button"
+          onClick={() =>
+            void askNewProject({
+              open: (render) => void dialog.show(() => render()),
+              text: (key) => key,
+              async create({ name }) {
+                host.dataset.created = name
+
+                return `/projects/${name}`
+              },
+            }).then((directory) => setAnswer(directory ?? "nothing"))
+          }
+        >
+          ask
+        </button>
+        <output data-answer={answer()}>{answer()}</output>
+      </>
+    )
+  }
+
+  render(
+    () => (
+      <DialogProvider>
+        <Ask />
       </DialogProvider>
     ),
     host,

@@ -1,21 +1,17 @@
 import { Button } from "@opencode/ui/button"
 import { createKeyed } from "@opencode/plugin/gui"
 import { useDialog } from "@opencode/ui/context/dialog"
-import { Dialog, DialogBody, DialogFooter, DialogHeader, DialogTitleGroup } from "@opencode/ui/dialog"
-import { TextInput } from "@opencode/ui/text-input"
 import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
-import { Predicate } from "effect"
 import { For, Show, createMemo, createSignal, onCleanup, type Accessor, type JSX } from "solid-js"
 import en from "./i18n/en"
 import { ConversationMenu, ProjectMenu, SidebarActionDialog, type SidebarActions } from "./sidebar-actions"
 import { projectPin, sessionPin } from "./sidebar-pins"
+import { NewProjectDialog, type NewProject } from "./new-project"
 import { sameDirectory } from "@opencode/util/path"
 import {
   projectHistoryView,
   transitionProjectConversations,
-  transitionProjectForm,
-  type ProjectForm,
   type ProjectHistory,
 } from "./machine"
 
@@ -75,109 +71,12 @@ function Activity(props: { value: SidebarActivity; text: SidebarText }) {
   )
 }
 
-function NewProjectDialog(props: { text: SidebarText; onCreate(name: string, signal: AbortSignal): Promise<void> }) {
-  const dialog = useDialog()
-  const [form, setForm] = createSignal<ProjectForm>({ type: "editing" })
-  let attempt: AbortController | undefined
-
-  const send = (event: Parameters<typeof transitionProjectForm>[1]) =>
-    setForm((state) => transitionProjectForm(state, event))
-
-  const issue = () => {
-    const state = form()
-
-    return state.type === "editing" ? state.issue : undefined
-  }
-
-  const cancel = () => {
-    const current = attempt
-    attempt = undefined
-    current?.abort()
-  }
-
-  onCleanup(cancel)
-  createKeyed(() => (dialog.closing ? true : undefined), cancel)
-
-  const submit: JSX.EventHandler<HTMLFormElement, SubmitEvent> = async (event) => {
-    event.preventDefault()
-
-    const name = new FormData(event.currentTarget).get("name")
-
-    if (form().type !== "editing" || !Predicate.isString(name)) return
-
-    const next = send({ type: "submit", name })
-
-    if (next.type !== "saving") return
-
-    const controller = new AbortController()
-    attempt = controller
-
-    const timer = setTimeout(() => {
-      cancel()
-      send({ type: "timedOut" })
-    }, 15_000)
-
-    controller.signal.addEventListener("abort", () => clearTimeout(timer), { once: true })
-
-    try {
-      await props.onCreate(next.name, controller.signal)
-
-      if (!controller.signal.aborted) dialog.close()
-    } catch {
-      if (!controller.signal.aborted) send({ type: "failed" })
-    } finally {
-      clearTimeout(timer)
-
-      if (attempt === controller) attempt = undefined
-    }
-  }
-
-  return (
-    <Dialog fit containerClass="!max-w-[calc(100vw-32px)]">
-      <DialogHeader hideClose>
-        <DialogTitleGroup title={props.text("newProject")} />
-      </DialogHeader>
-      <form class="contents" onSubmit={submit}>
-        <DialogBody class="gap-2 px-4">
-          <TextInput
-            appearance="large"
-            class="!w-full self-stretch"
-            name="name"
-            autofocus
-            required
-            maxLength={120}
-            disabled={form().type === "saving"}
-            aria-label={props.text("projectName")}
-            placeholder={props.text("projectName")}
-            autocomplete="off"
-          />
-          <Show when={issue()}>
-            {(reason) => (
-              <p role="alert" class="text-v2-state-fg-danger">
-                {props.text(reason() === "timedOut" ? "projectCreateTimedOut" : "projectCreateFailed")}
-              </p>
-            )}
-          </Show>
-        </DialogBody>
-        <DialogFooter>
-          <Button type="button" variant="ghost" onClick={() => dialog.close()}>
-            {props.text("cancelProject")}
-          </Button>
-          <Button type="submit" variant="contrast" disabled={form().type === "saving"}>
-            {props.text("createProject")}
-          </Button>
-        </DialogFooter>
-      </form>
-    </Dialog>
-  )
-}
-
 export function ConversationSidebar(props: {
   projects: readonly SidebarProject[]
   conversations: readonly SidebarConversation[]
   text: SidebarText
   actions?: SidebarActions
-  onCreate(name: string, signal: AbortSignal): Promise<void>
+  onCreate(project: NewProject, signal: AbortSignal): Promise<void>
   onLoadProjectSessions(id: string, limit: number, signal: AbortSignal): Promise<boolean>
   onOpenProject(directory: string): void
   onNewConversation(directory: string): void
@@ -405,7 +304,11 @@ export function ConversationSidebar(props: {
           type="button"
           class={row}
           aria-haspopup="dialog"
-          onClick={() => dialog.show(() => <NewProjectDialog text={props.text} onCreate={props.onCreate} />)}
+          onClick={() =>
+            dialog.show(() => (
+              <NewProjectDialog text={props.text} pathForFile={props.actions?.pathForFile} onCreate={props.onCreate} />
+            ))
+          }
         >
           <Icon name="folder-add-left" class="shrink-0" />
           {props.text("newProject")}

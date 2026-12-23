@@ -8,10 +8,12 @@ import type { SidebarActionEvent, SidebarActionIssue, SidebarActionPrompt, Sideb
 import type { SidebarConversation, SidebarProject, SidebarText } from "./sidebar"
 import { projectPin, sessionPin } from "./sidebar-pins"
 import { fileCountKey } from "./sidebar-text"
+import { ProjectFields, readNewProject } from "./new-project"
 
 export type SidebarActions = {
   state(): SidebarActionState
   movedProject(): { directory: string } | undefined
+  pathForFile?(file: File): string | undefined
   dispatch(event: SidebarActionEvent): void
   pinned(id: string): boolean
   togglePin(id: string): void
@@ -253,7 +255,6 @@ export function SidebarActionDialog(props: { actions: SidebarActions; text: Side
       <Show when={view()?.prompt} keyed>
         {(prompt) => {
           const deleting = isDeletePrompt(prompt)
-          const renaming = prompt.type === "rename" || prompt.type === "renameProject"
           const title = props.text(dialogName(prompt.type))
           const count = () => view()?.count
           const issue = () => view()?.issue
@@ -263,6 +264,12 @@ export function SidebarActionDialog(props: { actions: SidebarActions; text: Side
               class="flex flex-col gap-3"
               onSubmit={(event) => {
                 event.preventDefault()
+                if (prompt.type === "moveNew") {
+                  const { name, ...content } = readNewProject(event.currentTarget)
+
+                  return props.actions.dispatch({ type: "submit", value: name, files: false, content })
+                }
+
                 const data = new FormData(event.currentTarget)
                 props.actions.dispatch({
                   type: "submit",
@@ -275,18 +282,27 @@ export function SidebarActionDialog(props: { actions: SidebarActions; text: Side
               <Show
                 when={deleting}
                 fallback={
-                  <TextInput
-                    appearance="large"
-                    class="!w-full self-stretch"
-                    name="title"
-                    required
-                    autofocus
-                    maxLength={120}
-                    disabled={blocked()}
-                    value={renaming ? prompt.title : ""}
-                    aria-label={renaming ? title : props.text("projectName")}
-                    autocomplete="off"
-                  />
+                  <Show
+                    when={prompt.type === "rename" || prompt.type === "renameProject" ? prompt : undefined}
+                    fallback={
+                      <ProjectFields text={props.text} disabled={blocked()} pathForFile={props.actions.pathForFile} />
+                    }
+                  >
+                    {(renamed) => (
+                      <TextInput
+                        appearance="large"
+                        class="!w-full self-stretch"
+                        name="title"
+                        required
+                        autofocus
+                        maxLength={120}
+                        disabled={blocked()}
+                        value={renamed().title}
+                        aria-label={title}
+                        autocomplete="off"
+                      />
+                    )}
+                  </Show>
                 }
               >
                 <p>
@@ -331,6 +347,8 @@ export function SidebarActionDialog(props: { actions: SidebarActions; text: Side
 }
 
 function dialogName(type: SidebarActionPrompt["type"] | undefined) {
+  if (type === "moveNew") return "newProject"
+
   return type === "renameProject" ? "rename" : (type ?? "actions")
 }
 

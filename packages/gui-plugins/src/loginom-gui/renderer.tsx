@@ -10,6 +10,7 @@ import {
   PermissionDock,
   QuestionRenderer,
   ShellNavigation,
+  type NavigationProjectActions,
   TimelineInstructionSource,
   ToolRenderer,
   subscribeBuiltinDeepLinks,
@@ -45,6 +46,8 @@ import { restoreLocalPackage, savedLocalPackagePath, saveLocalPackagePath } from
 import { transitionUploadWarning, type UploadWarningEvent, type UploadWarnings } from "./machine"
 import { modelServerSetupID } from "./model-server-setup"
 import { createNavigationActions } from "./navigation-actions"
+import { askNewProject, type NewProject } from "./new-project"
+import { fillProject } from "./project-memory"
 import setupPackageSchema from "./package-schema/renderer"
 import type { SidebarActions } from "./sidebar-actions"
 import { registerNodeContext } from "./node-context-renderer"
@@ -83,7 +86,7 @@ function Navigation(props: {
   input: ShellNavigationInput
   text: SidebarText
   actions: SidebarActions
-  create(name: string, signal: AbortSignal): Promise<void>
+  create(project: NewProject, signal: AbortSignal): Promise<void>
   renderAttention: ComponentProps<typeof ConversationSidebar>["renderAttention"]
 }) {
   const loose = createMemo(() => props.input.sessions.filter((session) => session.hiddenProject))
@@ -641,7 +644,55 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     const ProjectPage = lazy(() => import("./project-page"))
     const server = createMemo(() => profileService(ctx))
 
+    const createProject = async (
+      actions: NavigationProjectActions,
+      requested: string,
+      attempt: AbortSignal,
+      open: boolean,
+    ) => {
+      const signal = AbortSignal.any([attempt, ctx.signal])
+      const names = await actions.projectNames(signal)
+      signal.throwIfAborted()
+
+      const name = availableProjectName(requested, names)
+
+      const project = await allocateManagedFolder(
+        folders.project(name),
+        (directory) => {
+          signal.throwIfAborted()
+
+          return actions.createProject({ directory, name, signal, open })
+        },
+        actions.forgetProject,
+      )
+
+      return { directory: project.directory, title: name }
+    }
+
+    const toastError = (title: string) => ctx.toast.show({ variant: "error", title })
+
+    // For the ways of creating a project that do not land on its page.
+    const tellUnfilled = (filled: Awaited<ReturnType<typeof fillProject>>) => {
+      if (filled.instructionsFailed) toastError(ctx.t("instructionsSaveFailed"))
+
+      void filled.documents.then((names) => {
+        if (names.length) toastError(ctx.t("newProjectDocumentsFailed", { names: names.join(", ") }))
+      })
+    }
+
     ctx.add(ShellNavigation, {
+      newProject: (actions) =>
+        askNewProject({
+          open: (render) => ctx.dialogs.open(render),
+          text: (key, params) => ctx.t(key, params),
+          pathForFile: builtinContext(ctx).desktop?.pathForFile,
+          async create(project, signal) {
+            const created = await createProject(actions, project.name, signal, false)
+            tellUnfilled(await fillProject(folders, created.directory, project))
+
+            return created.directory
+          },
+        }),
       get newSessionTitle() {
         return ctx.t("newConversation")
       },
@@ -652,27 +703,13 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
         </Suspense>
       ),
       render: (input) => {
-        const create = async (requested: string, attempt: AbortSignal, open: boolean) => {
-          const signal = AbortSignal.any([attempt, ctx.signal])
-          const names = await input.projectNames(signal)
-          signal.throwIfAborted()
-
-          const name = availableProjectName(requested, names)
-
-          const project = await allocateManagedFolder(
-            folders.project(name),
-            (directory) => {
-              signal.throwIfAborted()
-
-              return input.createProject({ directory, name, signal, open })
-            },
-            input.forgetProject,
-          )
-
-          return { directory: project.directory, title: name }
-        }
-
-        const actions = createNavigationActions(ctx, input, folders, create)
+        const actions = createNavigationActions(
+          ctx,
+          input,
+          folders,
+          (name, signal, open) => createProject(input, name, signal, open),
+          async (directory, content) => void tellUnfilled(await fillProject(folders, directory, content)),
+        )
 
         return (
           <Navigation
@@ -682,8 +719,14 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
             renderAttention={(session) => (
               <failure.Attention server={server()?.id} sessionID={session().id} busy={session().activity !== "idle"} />
             )}
-            create={async (name, signal) => {
-              await create(name, signal, true)
+            create={async (project, signal) => {
+              const created = await createProject(input, project.name, signal, false)
+              const filled = await fillProject(folders, created.directory, project)
+
+              // The page shows the documents that were not added.
+              if (filled.instructionsFailed) toastError(ctx.t("instructionsSaveFailed"))
+
+              if (!signal.aborted) input.openProject(created.directory)
             }}
           />
         )

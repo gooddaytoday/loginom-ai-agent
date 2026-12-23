@@ -801,6 +801,9 @@ export function permissionTransition(
   }
 }
 
+/** What may be given to a project together with its name. */
+export type ProjectContent = { instructions: string; files: string[] }
+
 type SidebarActionMessage =
   | "actionCrossProject"
   | "actionProjectMovePending"
@@ -824,7 +827,7 @@ export type SidebarAction =
   | {
       type: "move"
       id: string
-      target: { type: "project"; id: string } | { type: "new"; name: string } | { type: "loose" }
+      target: { type: "project"; id: string } | ({ type: "new"; name: string } & Partial<ProjectContent>) | { type: "loose" }
     }
   | { type: "deleteConversation"; id: string; files: boolean }
   | { type: "deleteProject"; id: string }
@@ -844,7 +847,7 @@ export type SidebarActionState =
 export type SidebarActionEvent =
   | { type: "ask"; prompt: SidebarActionPrompt }
   | { type: "cancel" }
-  | { type: "submit"; value: string; files: boolean }
+  | { type: "submit"; value: string; files: boolean; content?: ProjectContent }
   | { type: "run"; action: SidebarAction }
   | { type: "counted"; attempt: number; count?: number; issue?: SidebarActionIssue }
   | { type: "completed"; attempt: number; issue?: SidebarActionIssue }
@@ -858,13 +861,18 @@ type SidebarActionTransition = { state: SidebarActionState; effects: readonly Si
 
 export const initialSidebarAction: SidebarActionState = { type: "closed", attempt: 0 }
 
-function promptedAction(prompt: SidebarActionPrompt, value: string, files: boolean): SidebarAction | undefined {
+function promptedAction(
+  prompt: SidebarActionPrompt,
+  value: string,
+  files: boolean,
+  content: ProjectContent | undefined,
+): SidebarAction | undefined {
   switch (prompt.type) {
     case "rename":
     case "renameProject":
       return value ? { type: prompt.type, id: prompt.id, title: value } : undefined
     case "moveNew":
-      return value ? { type: "move", id: prompt.id, target: { type: "new", name: value } } : undefined
+      return value ? { type: "move", id: prompt.id, target: { type: "new", name: value, ...content } } : undefined
     case "deleteConversation":
       return { type: "deleteConversation", id: prompt.id, files }
     case "deleteProject":
@@ -902,6 +910,7 @@ export function transitionSidebarAction(state: SidebarActionState, event: Sideba
         state.dialog.prompt,
         event.value.trim(),
         event.files && state.dialog.count !== undefined,
+        event.content,
       )
 
       if (!action) return keep

@@ -1,10 +1,10 @@
 import { isSessionNotFoundError } from "@opencode/client/promise"
 import { createKeyed, type IpcClient, type Plugin } from "@opencode/plugin/gui"
-import type { ShellNavigationInput } from "@opencode/plugin/gui/builtin"
+import { builtinContext, type ShellNavigationInput } from "@opencode/plugin/gui/builtin"
 import { createSignal, onCleanup } from "solid-js"
 import { isManagedProject, type ManagedFolders } from "./folders"
 import type definition from "./index"
-import type { SidebarActionIssue } from "./machine"
+import type { ProjectContent, SidebarActionIssue } from "./machine"
 import { createSidebarActionController } from "./sidebar-action-controller"
 import type { SidebarActions } from "./sidebar-actions"
 import { createSidebarOperations, SidebarActionError } from "./sidebar-operations"
@@ -17,6 +17,7 @@ export function createNavigationActions(
   input: ShellNavigationInput,
   folders: IpcClient<typeof ManagedFolders.spec>,
   createProject: (name: string, signal: AbortSignal, open: boolean) => Promise<{ directory: string; title: string }>,
+  fillProject: (directory: string, content: Partial<ProjectContent>) => Promise<void>,
 ): SidebarActions {
   const store = ctx.stores["loginom.sidebar.pins"]
   const pins = createSidebarPins(store)
@@ -81,6 +82,7 @@ export function createNavigationActions(
         // The server announces the change, and the navigation follows it.
         await server.client.project.update({ projectID: id, name })
       },
+      fillProject,
       async registerLoose(directory) {
         const project = await server.client.experimental.project.register({ directory, experimental: { hidden: true } })
 
@@ -144,6 +146,7 @@ export function createNavigationActions(
   return {
     ...controller,
     movedProject,
+    pathForFile: builtinContext(ctx).desktop?.pathForFile,
     pinned: pins.has,
     togglePin: pins.toggle,
     canManage: isManagedProject,

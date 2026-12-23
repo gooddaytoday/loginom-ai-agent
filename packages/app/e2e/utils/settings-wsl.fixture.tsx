@@ -296,6 +296,7 @@ export function mount(input: {
       // SAFETY: the folders contract gives these methods a directory, alone or beside a text or a name.
       const target = value as { directory: string; text: string }
       const answers: Record<string, () => unknown> = {
+        project: () => `C:/Loginom/Loginom AI Agent/Проекты/${value}`,
         projectSources: () => folders.other,
         readProjectInstructions: () => folders.instructions[String(value)] ?? "",
         saveProjectInstructions: () => void (folders.instructions[target.directory] = target.text),
@@ -322,8 +323,6 @@ export function mount(input: {
           if (request.method === "draftDirectory") return `C:/Loginom/drafts/${request.input}`
 
           if (request.method === "isDraftDirectory") return String(request.input).startsWith("C:/Loginom/drafts/")
-
-          if (request.method === "project") return `C:/Loginom/Loginom AI Agent/Проекты/${request.input}`
 
           if (request.method === "conversation") return `C:/Loginom/Loginom AI Agent/Без проекта/${request.input}`
 

@@ -28,6 +28,7 @@ async function fixture(
 
   const newProjects: string[] = []
   const renamed: [string, string][] = []
+  const filled: unknown[] = []
   const makeOperations = (localFolders = folders) =>
     createSidebarOperations({
       session,
@@ -45,6 +46,7 @@ async function fixture(
         return true
       },
       renameProject: async (id, name) => void renamed.push([id, name]),
+      fillProject: async (directory, content) => void filled.push([directory, content]),
       registerLoose: async () => {},
       forgetLoose: async () => true,
       async removeSessions(ids, callbacks) {
@@ -64,7 +66,7 @@ async function fixture(
       },
     })
 
-  return { folders, project, source, deleted, renamed, newProjects, makeOperations, root, operations: makeOperations() }
+  return { folders, project, source, deleted, renamed, filled, newProjects, makeOperations, root, operations: makeOperations() }
 }
 
 const target = { type: "move", id: "chat", target: { type: "project", id: "reports" } } as const

@@ -209,3 +209,21 @@ story("sidebar actions work with project pages, pins and confirmations", async (
     await expect(page.locator("[data-remove-files]")).toHaveAttribute("data-remove-files", String(files))
   }
 })
+
+story("the window for a new project answers with its directory, or nothing when it is closed", async ({ mount, page }) => {
+  await mount("ui-line-comment--editor")
+  await page.evaluate(async (url) => (await import(url)).mountNewProject(), fixture)
+  const ask = page.getByRole("button", { name: "ask" })
+  const dialog = page.getByRole("dialog", { name: "newProject" })
+  const answer = page.locator("[data-answer]")
+  await ask.click()
+  await page.keyboard.press("Escape")
+  await expect(answer).toHaveAttribute("data-answer", "nothing")
+  await expect(page.locator("[data-created]")).toHaveCount(0)
+
+  await ask.click()
+  await dialog.getByRole("textbox", { name: "projectName" }).fill("Отчёты")
+  await page.keyboard.press("Enter")
+  await expect(dialog).toBeHidden()
+  await expect(answer).toHaveAttribute("data-answer", "/projects/Отчёты")
+})

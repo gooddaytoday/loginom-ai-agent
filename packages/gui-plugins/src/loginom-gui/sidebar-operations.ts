@@ -9,7 +9,7 @@ import { sameDirectory } from "@opencode/util/path"
 import type { ShellNavigationInput } from "@opencode/plugin/gui/builtin"
 import type { managedFolders } from "./folders-main"
 import { isManagedConversation, isManagedProject } from "./folders"
-import type { SidebarAction, SidebarActionIssue } from "./machine"
+import type { ProjectContent, SidebarAction, SidebarActionIssue } from "./machine"
 
 type TargetProject = { directory: string; title: string }
 
@@ -41,6 +41,8 @@ type SidebarOperationsInput = {
   sessionDeleted(id: string, directory: string): void
   projectDeleted(id: string, directory: string): Promise<void>
   renameProject(id: string, name: string): Promise<void>
+  /** Gives a new project what was typed with its name. Tells about failures itself. */
+  fillProject(directory: string, content: Partial<ProjectContent>): Promise<void>
 }
 
 export class SidebarActionError extends Error {
@@ -321,6 +323,8 @@ export function createSidebarOperations(input: SidebarOperationsInput) {
 
       completed = true
       await finish(true)
+      if (target.type === "new") await input.fillProject(selected.directory, target)
+
       return { type: "moved" as const, project: selected, count: staged?.type === "moved" ? staged.count : 0 }
     } finally {
       if (!keepMarkers) {
