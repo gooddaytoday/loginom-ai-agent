@@ -1424,7 +1424,7 @@ test("explains when a changed setting itself exceeds the snapshot budget", async
   const { card } = await setupPackageChanges(page, { review: "oversize-setting" })
   await card.getByRole("button", { name: "Изменённые узлы (1)", exact: true }).click()
   await card.getByText("Настройки и связи", { exact: true }).click()
-  await expect(card.getByText("Изменённые значения настроек недоступны.", { exact: true })).toBeVisible()
+  await expect(card.getByText("Настройки этого узла здесь не показаны.", { exact: true })).toBeVisible()
   await expect(card.getByRole("table", { name: "Настройки и связи" })).toHaveCount(0)
 })
 
@@ -1461,7 +1461,7 @@ test("explains when added and removed import settings exceed the snapshot budget
   await card.getByRole("button", { name: /^Изменённые узлы/ }).click()
   await card.getByText("Настройки и связи", { exact: true }).nth(0).click()
   await card.getByText("Настройки и связи", { exact: true }).nth(1).click()
-  const notes = card.getByText("Изменённые значения настроек недоступны.", { exact: true })
+  const notes = card.getByText("Настройки этого узла здесь не показаны.", { exact: true })
   await expect(notes).toHaveCount(2)
   await expect(notes.nth(0)).toBeVisible()
   await expect(notes.nth(1)).toBeVisible()
