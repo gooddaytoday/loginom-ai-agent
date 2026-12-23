@@ -604,3 +604,46 @@ test("a stopped step that was recovered or done again leaves no unconfirmed gap"
     unconfirmed("noTableReadReceipt", ref("apply", "apply-tool")),
   ])
 })
+
+test("an attempt that was refused before anything started leaves no gap; other failures keep theirs", () => {
+  const call = (id: string, name: string, status: string, operationId: string, loginom: object) => ({
+    type: "assistant",
+    id,
+    content: [
+      {
+        type: "tool" as const,
+        id: id + "-tool",
+        name,
+        state: {
+          status,
+          input: { operation_id: operationId, finish: "execute", target: { type: "transform.calculator" } },
+          metadata: { generation: 4, loginom: { v: 1, operationId, attempt: 1, ...loginom } },
+        },
+      },
+    ],
+  })
+  const step = (outcome: string) => ({ outcome, retryAvailable: true, persistence: "step_unsaved", save: null })
+  const read = { kind: "tableRead", port: 0, portGuid: "port", rowsRead: 2, rowCount: 2 } satisfies Evidence
+  const done = call("done", "loginom_dock_node_apply", "completed", "label-exact", {
+    state: "settled",
+    status: "SUCCEEDED",
+    evidence: [executed, read],
+  })
+  const gaps = (end: object) => {
+    const running = call("apply", "loginom_dock_node_apply", "completed", "label", { state: "running" })
+    const wait = call("wait", "loginom_dock_node_wait", "error", "label", { state: "settled", ...end })
+
+    return appVerifiedSummary([user("prompt"), running, wait, done], "prompt").notVerified.filter(
+      (gap) => gap.status === "unconfirmed",
+    )
+  }
+  const kept = [
+    unconfirmed("noExecutionReceipt", ref("apply", "apply-tool")),
+    unconfirmed("noTableReadReceipt", ref("apply", "apply-tool")),
+  ]
+
+  expect(gaps({ status: "NOT_APPLIED", node: null, execution: null, step: step("not_applied") })).toEqual([])
+  expect(gaps({ status: "AMBIGUOUS", step: step("check_required") })).toEqual(kept)
+  expect(gaps({ status: "FAILED", step: step("not_applied") })).toEqual(kept)
+  expect(gaps({ status: "NOT_APPLIED", step: step("check_required") })).toEqual(kept)
+})

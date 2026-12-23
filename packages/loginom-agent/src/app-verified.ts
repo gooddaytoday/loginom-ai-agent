@@ -182,8 +182,10 @@ function projectTurn(messages: readonly Message[], start: number) {
     call: typeof call.Type
     observed: Set<EvidenceKind>
     operationId?: string
+    operation?: string
     node?: string
   }[] = []
+  const refused = new Set<string>()
   const pending = new Map<string, (typeof attempts)[number]["observed"]>()
   const saveAttempts = new Map<string, (typeof attempts)[number]["observed"]>()
   const originalSaves = new Set<string>()
@@ -231,7 +233,7 @@ function projectTurn(messages: readonly Message[], start: number) {
           // Saves are settled by their own receipts; only a node step can be released or done again.
           ...(part.name === "loginom_dock_action_run"
             ? {}
-            : { operationId: loginom?.operationId ?? input?.operation_id, node: loginom?.node?.guid }),
+            : { operationId: loginom?.operationId ?? input?.operation_id, operation, node: loginom?.node?.guid }),
         })
         if (operation && loginom?.state === "running") pending.set(operation, observed)
       }
@@ -241,6 +243,9 @@ function projectTurn(messages: readonly Message[], start: number) {
         (part.state.status !== "completed" && part.state.status !== "error")
       )
         continue
+
+      if (operation && loginom.status === "NOT_APPLIED" && loginom.step?.outcome === "not_applied")
+        refused.add(operation)
       const { operationId, attempt, node, status, receiptWindow } = loginom
       for (const evidence of loginom.evidence ?? []) {
         if (evidence.kind !== "executed" && status !== "SUCCEEDED") continue
@@ -365,7 +370,8 @@ function projectTurn(messages: readonly Message[], start: number) {
     })
   }
   const notVerified: (typeof gap.Type)[] = []
-  for (const attempt of attempts.filter((attempt) => !behind(attempt)))
+  // Nothing was started and nothing changed by a refused attempt, so no check of it is missing.
+  for (const attempt of attempts.filter((item) => !(item.operation && refused.has(item.operation)) && !behind(item)))
     for (const check of attempt.checks)
       if (!attempt.observed.has(check))
         notVerified.push({ reason: checks[check], status: "unconfirmed", call: attempt.call })
