@@ -45,13 +45,6 @@ const marks: Record<(typeof catalogItems)[number]["id"], { icon: IconName; color
   "data-enrichment": { icon: "link", color: "--v2-text-text-accent" },
 }
 
-const tierColors: Record<(typeof tiers)[number], string> = {
-  loginom: "--v2-text-text-accent",
-  verified: "--v2-state-fg-info",
-  community: "--v2-state-fg-warning",
-  own: "--v2-text-text-muted",
-}
-
 function Mark(props: { icon: IconName; color: string; large?: boolean }) {
   return (
     <span
@@ -60,18 +53,6 @@ function Mark(props: { icon: IconName; color: string; large?: boolean }) {
       style={{ "--mark": `var(${props.color})` }}
     >
       <Icon name={props.icon} size={props.large ? "large" : "normal"} />
-    </span>
-  )
-}
-
-function TierBadge(props: { value: (typeof tiers)[number]; label: string }) {
-  return (
-    <span
-      class="flex w-fit items-center gap-1.5 rounded-md border border-[color-mix(in_srgb,var(--mark)_25%,transparent)] bg-[color-mix(in_srgb,var(--mark)_9%,transparent)] px-2 py-0.5 text-[13px] leading-[18px] font-medium text-[color:var(--mark)]"
-      style={{ "--mark": `var(${tierColors[props.value]})` }}
-    >
-      <span aria-hidden="true" class="size-1.5 rounded-full bg-current" />
-      {props.label}
     </span>
   )
 }
@@ -404,13 +385,10 @@ export default function CatalogPage() {
                   <p class="flex-1 text-sm leading-5 text-v2-text-text-muted">
                     {t(`catalog.item.${item.id}.description`)}
                   </p>
-                  <TierBadge value={item.tier} label={t(`catalog.tier.${item.tier}`)} />
-                  <p class="text-xs leading-4 text-v2-text-text-muted">{t("catalog.noEvidence")}</p>
-                  <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div class="flex flex-wrap items-center gap-2">
                     <ui.Button onClick={() => open(item)}>
                       {t(`catalog.use.${item.kind}`)}
                     </ui.Button>
-                    <span class="text-xs text-v2-text-text-muted">{t("catalog.available")}</span>
                   </div>
                 </article>
               )}
@@ -418,6 +396,10 @@ export default function CatalogPage() {
             <For each={own()}>
               {(skill) => (
                 <article class={`${card} break-words`}>
+                  <div class="flex items-center gap-2">
+                    <Mark icon={isRepeat(skill) ? "reset" : "file-document"} color="--v2-text-text-muted" />
+                    <span class={tag}>{t(isRepeat(skill) ? "rerun.kind" : "catalog.kind.skill")}</span>
+                  </div>
                   <h2 class="text-[16px] leading-6 font-[700] text-v2-text-text-base">{skill.name}</h2>
                   <p class="flex-1 text-sm leading-5 text-v2-text-text-muted">{skill.description}</p>
                   {/* Only what the buttons do not already say. */}
