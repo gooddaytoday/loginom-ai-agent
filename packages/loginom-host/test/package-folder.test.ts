@@ -9,11 +9,13 @@ import { connectionStore } from "../src/connection/connection-store"
 import { credentials } from "../src/connection/credentials"
 import { stageKnowledgeFixture, waitForKnowledge } from "./fixtures/knowledge"
 
-for (const failure of ["unsized", "none", "starting", "ready", "logout", "scan", "scan-logout"]) test(
-  failure === "unsized"
+for (const failure of ["browse", "unsized", "none", "starting", "ready", "logout", "scan", "scan-logout"]) test(
+  failure === "browse"
+    ? "folders opened one after another share one sign-in, which gives way to other work"
+    : failure === "unsized"
     ? "opens the stored package diagram and downloads the bytes from a stream without Size"
     : failure === "none"
-    ? "package listing, upload and schema share one worker slot, leaving the conversation running"
+    ? "package search, upload and schema share one worker slot, leaving the conversation running"
     : failure === "scan-logout"
       ? "unconfirmed logout after a cancelled scan blocks another login and fails Host shutdown"
       : failure === "scan"
@@ -104,6 +106,15 @@ for (const failure of ["unsized", "none", "starting", "ready", "logout", "scan",
           if (folder === "/user" && failure !== "ready") { startMessage = message; return }
           return reply({ ...started, listings: [{ folder, entries: [], slow: false }], skippedFolders: [], truncated: false });
         }
+        if (message.operation === "packageList") {
+          appendFileSync(join(process.cwd(), "reads"), "list " + message.input + "\\n");
+          if (message.input.endsWith("/denied"))
+            return process.send({ id: message.id, error: "LOGINOM_PACKAGE_FOLDER_ACCESS_DENIED" });
+          return reply({ folder: message.input, slow: false, entries: [
+            { kind: "folder", name: "Archive", path: message.input + "/Archive" },
+            { kind: "package", name: "Sales.lgp", path: message.input + "/Sales.lgp", sizeBytes: 4, modifiedAt: "2026-02-03T14:30:00.000Z" },
+          ] });
+        }
         if (message.operation === "packageRead") {
           appendFileSync(join(process.cwd(), "reads"), "read " + message.input + "\\n");
           return;
@@ -135,7 +146,7 @@ for (const failure of ["unsized", "none", "starting", "ready", "logout", "scan",
       password: "",
     })
     await store.activate(1)
-    const host = await createLoginomHost({ root, resources, codec, environment: {}, preflightHeadless: false })
+    const host = await createLoginomHost({ root, resources, codec, environment: {}, preflightHeadless: false, folderReaderRest: 400 })
     try {
       await waitForKnowledge(host)
       if (failure === "unsized") {
@@ -145,6 +156,45 @@ for (const failure of ["unsized", "none", "starting", "ready", "logout", "scan",
           workflows: [{ nodes: expect.arrayContaining([expect.objectContaining({ label: "Filter" })]) }],
         })
         expect(await host.storedPackageVariables(unsized)).toBeNull()
+        return
+      }
+      if (failure === "browse") {
+        const events = async () => (await readFile(trace, "utf8")).trimEnd().split("\n")
+        const open = (folder: string) => host.readPackageFolders({ folder, generation: 1 })
+        // Both wait for the same sign-in.
+        const [own, archive] = await Promise.all([open("/user"), open("/user/Archive")])
+        expect(own).toEqual({ listings: [{ folder: "/user", slow: false, entries: [
+          { kind: "folder", name: "Archive", path: "/user/Archive" },
+          { kind: "package", name: "Sales.lgp", path: "/user/Sales.lgp", sizeBytes: 4, modifiedAt: "2026-02-03T14:30:00.000Z" },
+        ] }], skippedFolders: [], truncated: false })
+        expect(archive.listings[0]?.entries[1]?.path).toBe("/user/Archive/Sales.lgp")
+        // A refused folder does not end the session.
+        await expect(open("/common/denied")).rejects.toThrow("LOGINOM_PACKAGE_FOLDER_ACCESS_DENIED")
+        await open("/common")
+        const session = ["start scan", "list /fixture", "list /fixture/Archive", "list /common/denied", "list /common"]
+        expect(await events()).toEqual(session)
+
+        await host.uploadPackage({ generation: 1, name: "Copy.lgp", content: "ZGVtbw==" })
+        const uploaded = [...session, "close scan", "start upload Copy.lgp", "close upload Copy.lgp"]
+        expect(await events()).toEqual(uploaded)
+
+        // Quitting is not held back, and a conversation gets the Loginom seat.
+        await open("/user")
+        const closing = [...uploaded, "start scan", "list /fixture", "close scan"]
+        expect(await host.preparePackageQuit("quit")).toBe(true)
+        expect(await events()).toEqual(closing)
+        expect(await host.releasePackageQuit("quit")).toBe(true)
+        await open("/user")
+        await host.runtime(1, "conversation")
+        const conversation = [...closing, "start scan", "list /fixture", "close scan"]
+        expect(await events()).toEqual(conversation)
+
+        // Left alone, it signs out by itself.
+        await open("/user")
+        for (let attempt = 0; attempt < 100 && (await events()).at(-1) !== "close scan"; attempt++) await Bun.sleep(20)
+        expect(await events()).toEqual([...conversation, "start scan", "list /fixture", "close scan"])
+        for (let attempt = 0; attempt < 100 && (await readdir(join(state, "generations", "1", "chats"))).length; attempt++) await Bun.sleep(20)
+        expect(await readdir(join(state, "generations", "1", "chats"))).toEqual([])
         return
       }
       const conversation = await host.runtime(1, "conversation")
@@ -157,7 +207,7 @@ for (const failure of ["unsized", "none", "starting", "ready", "logout", "scan",
           JSON.stringify({ copy: { original: "/fixture/original.lgp", path: "/fixture/copy.lgp" } }))
       }
       const first = scan ? host.readPackageReferences({ sessionID, generation: 1, sourcePath: "/fixture/copy.lgp" })
-        : host.readPackageFolders({ folder: "/user", generation: 1 })
+        : host.readPackageFolders({ folder: "/user", generation: 1, query: "" })
       const cancelled = first.catch((error: unknown) => error)
       const admitted = scan ? "start scan\nread /fixture/original.lgp\n" : "start /user\n"
       for (let attempt = 0; attempt < 100; attempt++) {
@@ -167,10 +217,10 @@ for (const failure of ["unsized", "none", "starting", "ready", "logout", "scan",
       expect(await readFile(trace, "utf8")).toBe(admitted)
       const chats = join(state, "generations", "1", "chats")
       if (failure === "scan-logout") {
-        await expect(host.readPackageFolders({ folder: "/common", generation: 1 }))
+        await expect(host.readPackageFolders({ folder: "/common", generation: 1, query: "" }))
           .rejects.toThrow("LOGINOM_RUNTIME_CLEANUP_FAILED")
         expect(await cancelled).toMatchObject({ message: "LOGINOM_PACKAGE_FOLDER_CANCELLED" })
-        await expect(host.readPackageFolders({ folder: "/common/later", generation: 1 }))
+        await expect(host.readPackageFolders({ folder: "/common/later", generation: 1, query: "" }))
           .rejects.toThrow("LOGINOM_RUNTIME_CLEANUP_FAILED")
         expect(await readFile(trace, "utf8")).toBe(admitted + "close scan\n")
         expect(await readdir(chats)).toEqual([])
@@ -180,9 +230,9 @@ for (const failure of ["unsized", "none", "starting", "ready", "logout", "scan",
         expect(await cancelled).toMatchObject({ message: "LOGINOM_RUNTIME_CLEANUP_FAILED" })
         expect(await readdir(chats)).toEqual([])
       }
-      const skipped = host.readPackageFolders({ folder: "/common/intermediate", generation: 1 })
+      const skipped = host.readPackageFolders({ folder: "/common/intermediate", generation: 1, query: "" })
       const skippedCancelled = skipped.catch((error: unknown) => error)
-      expect(await host.readPackageFolders({ folder: "/common", generation: 1 })).toEqual({
+      expect(await host.readPackageFolders({ folder: "/common", generation: 1, query: "" })).toEqual({
         listings: [{ folder: "/common", entries: [], slow: false }],
         skippedFolders: [],
         truncated: false,
@@ -219,7 +269,7 @@ for (const failure of ["unsized", "none", "starting", "ready", "logout", "scan",
       expect(await conversation.request("inspect")).toEqual({ protocol: 1, generation: 1 })
       if (failure === "none") {
         const input = { generation: 1, name: "Copy.lgp", content: "ZGVtbw==" }
-        const read = host.readPackageFolders({ folder: "/common/before", generation: 1 })
+        const read = host.readPackageFolders({ folder: "/common/before", generation: 1, query: "" })
         const saved = host.uploadPackage(input)
         const schema = host.storedPackageSchema({ path: "/fixture/Copy.lgp", generation: 1 })
         const variables = host.storedPackageVariables({ path: "/common/Archive.lgp", generation: 1 })
@@ -241,7 +291,7 @@ for (const failure of ["unsized", "none", "starting", "ready", "logout", "scan",
         for (let attempt = 0; attempt < 100 && !(await started()); attempt++) await Bun.sleep(20)
         expect(await started()).toBe(true)
         stop.abort(Error("picker closed"))
-        expect(await host.readPackageFolders({ folder: "/common/after", generation: 1 }))
+        expect(await host.readPackageFolders({ folder: "/common/after", generation: 1, query: "" }))
           .toMatchObject({ listings: [{ folder: "/common/after" }] })
         expect(await copying).toMatchObject({ message: "picker closed" })
         expect((await readFile(trace, "utf8")).trimEnd().split("\n").slice(-12)).toEqual([

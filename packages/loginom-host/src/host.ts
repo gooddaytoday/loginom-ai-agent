@@ -39,6 +39,9 @@ import { maxPackageBytes, type PackageWorkflow, savedPackageSchema, windowPackag
 import { chatId } from "./host-port"
 import type { WindowIdentity } from "./window-identity"
 
+// The Runtime cannot confirm its log out later than 120 s after its start, and an open session holds a Loginom seat.
+const folderReaderLife = 90_000
+
 const PreparedCopy = Schema.Struct({
   original: PackagePath,
   path: PackagePath,
@@ -274,6 +277,8 @@ export async function createLoginomHost(options: {
   // The Node entry may wrap replacement preparation in a CON-08 fixture build.
   prepareConnectionSwitch?: (prepare: () => Promise<RuntimeHandle>, signal: AbortSignal) => Promise<RuntimeHandle>
   onConnectionApplication?: Loginom.ConnectionApplicationListener
+  // How long the package list keeps its signed-in browser after the last folder.
+  folderReaderRest?: number
 }) {
   if (![options.root, options.resources].every(isAbsolute)) throw new Error("LOGINOM_ABSOLUTE_PATH_REQUIRED")
   const root = options.root
@@ -479,7 +484,7 @@ export async function createLoginomHost(options: {
       return false
     }
   }
-  type PackagePurpose = "packageScan" | {
+  type PackagePurpose = "packageScan" | "packageBrowse" | {
     packageFolder: string
     packageQuery?: string
     packageUpload?: UploadInput
@@ -501,7 +506,11 @@ export async function createLoginomHost(options: {
     const folder = typeof purpose === "object" && "packageFolder" in purpose ? purpose : undefined
     const packageView = typeof purpose === "object" && "packageView" in purpose ? purpose.packageView : undefined
     const packageFolder = folder?.packageFolder
-    const packageStorage = packageFolder !== undefined || purpose === "packageScan"
+    const packageServer = purpose === "packageScan" || purpose === "packageBrowse"
+    const packageStorage = packageFolder !== undefined || packageServer
+    // The package list is only a convenience: it gives its Loginom session back before anything else asks for one.
+    if (!packageStorage && folderReader)
+      await Promise.race([closeFolderReader(), setTimeout(3000, undefined, { ref: false })])
     const startupDeadline = deadline ?? Date.now() + (packageView ? packageViewStartupTimeout : validation ? 210_000 : 120_000)
     if (signal?.aborted) throw RuntimeStartupError.cancelledBeforeSpawn(signal)
     const timeout = AbortSignal.timeout(Math.max(1, startupDeadline - Date.now()))
@@ -620,7 +629,7 @@ export async function createLoginomHost(options: {
         connection,
         validation,
         packageFolder,
-        packageScan: purpose === "packageScan" || undefined,
+        packageScan: packageServer || undefined,
         packageQuery: folder?.packageQuery,
         packageUpload: folder?.packageUpload,
         packagePath: folder?.packagePath,
@@ -834,6 +843,7 @@ export async function createLoginomHost(options: {
     deadline?: number,
   ) {
     signal?.throwIfAborted()
+    void closeFolderReader()
     const controller = new AbortController()
     if (read) {
       packageRead?.abort(Error("LOGINOM_PACKAGE_FOLDER_CANCELLED"))
@@ -923,6 +933,81 @@ export async function createLoginomHost(options: {
     } finally {
       lease.release()
       await retainPackageDiagnostics().catch(() => undefined)
+    }
+  }
+  type FolderReader = {
+    generation: number
+    runtime: Promise<Runtime>
+    closed: Promise<void>
+    active: number
+    rest?: ReturnType<typeof globalThis.setTimeout>
+    retired?: true
+    stop(): void
+  }
+  let folderReader: FolderReader | undefined
+  function closeFolderReader() {
+    const reader = folderReader
+    folderReader = undefined
+    reader?.stop()
+    return reader?.closed ?? Promise.resolve()
+  }
+  // Signing in takes seconds and a folder a fraction of one, so one signed-in browser serves the folders a person opens
+  // one after another. It keeps the package worker slot, so every other package operation closes it and waits for it.
+  function openFolderReader(generation: number) {
+    const runtime = Promise.withResolvers<Runtime>()
+    void runtime.promise.catch(() => undefined)
+    const controller = new AbortController()
+    const closed = enqueuePackageStorage(true, (signal) => {
+      const life = globalThis.setTimeout(() => {
+        if (folderReader === reader) folderReader = undefined
+        reader.retired = true
+        if (!reader.active) reader.stop()
+      }, folderReaderLife)
+      life.unref()
+      return withPackageRuntime(generation, "packageBrowse", signal, async (opened) => {
+        const stopped = Promise.withResolvers<void>()
+        signal.addEventListener("abort", () => stopped.resolve(), { once: true })
+        runtime.resolve(opened)
+        await Promise.race([stopped.promise, opened.exited])
+      }).finally(() => globalThis.clearTimeout(life))
+    }, controller.signal).then(() => undefined, (error: unknown) => runtime.reject(error)).finally(() => {
+      globalThis.clearTimeout(reader.rest)
+      if (folderReader === reader) folderReader = undefined
+    })
+    const reader: FolderReader = { generation, runtime: runtime.promise, closed, active: 0,
+      stop: () => controller.abort(Error("LOGINOM_PACKAGE_FOLDER_CANCELLED")) }
+    folderReader = reader
+    return reader
+  }
+  async function browseFolder({ folder, generation }: ReadFolder, signal?: AbortSignal) {
+    const reader = folderReader?.generation === generation ? folderReader : openFolderReader(generation)
+    // The picker calls the account's own folder /user; the signed-in browser needs its real name.
+    const native = folder.replace(/^\/user(?=\/|$)/, () => `/${generations.get(generation)?.connection.username}`)
+    const cancelled = Promise.withResolvers<never>()
+    const cancel = () => cancelled.reject(signal?.reason)
+    signal?.addEventListener("abort", cancel, { once: true })
+    globalThis.clearTimeout(reader.rest)
+    reader.active++
+    try {
+      const listing = await Promise.race([
+        reader.runtime.then((runtime) => runtime.request("packageList", native, 50_000))
+          .then((value) => decodePackageStorageListing(value, native))
+          .catch((error: unknown) => {
+            // Only a refused folder leaves the session usable for the next one.
+            if (!(error instanceof Error && error.message === "LOGINOM_PACKAGE_FOLDER_ACCESS_DENIED")) reader.stop()
+            throw error
+          }),
+        cancelled.promise,
+      ])
+      return { ...listing, folder, entries: listing.entries.map((entry) => ({ ...entry, path: `${folder}/${entry.name}` })) }
+    } finally {
+      signal?.removeEventListener("abort", cancel)
+      reader.active--
+      if (!reader.active && reader.retired) reader.stop()
+      if (!reader.active && folderReader === reader) {
+        reader.rest = globalThis.setTimeout(reader.stop, options.folderReaderRest ?? 20_000)
+        reader.rest.unref()
+      }
     }
   }
   function packageStorage(
@@ -1241,6 +1326,7 @@ export async function createLoginomHost(options: {
       expiry.unref()
       const lock: PackageQuit = { attempt, children: new Set(), expiry, cancelled: false }
       packageQuit = lock
+      if (folderReader) await Promise.race([closeFolderReader(), setTimeout(6000, undefined, { ref: false })])
       const unchecked = new Set(uncheckedSessions.map(chatKey))
       // Service shutdown interrupts these approved turns and preserves their write outcomes.
       const leases = service.updateWorkState(unchecked)
@@ -1338,6 +1424,8 @@ export async function createLoginomHost(options: {
     async readPackageFolders(input: ReadFolder, signal?: AbortSignal) {
       signal?.throwIfAborted()
       if (!Schema.is(ReadFolder)(input)) throw Error("LOGINOM_PACKAGE_FOLDER_INVALID")
+      if (input.query === undefined)
+        return decodeFolderListings({ listings: [await browseFolder(input, signal)], skippedFolders: [], truncated: false }, input)
       const ready = await packageStorage(input, signal)
       return decodeFolderListings({
         listings: "listings" in ready ? ready.listings : undefined,
@@ -1413,7 +1501,13 @@ export async function createLoginomHost(options: {
     },
     api: {
       ...service.api,
+      // The new connection starts once nobody uses the current one.
+      save(...input: Parameters<typeof service.api.save>) {
+        void closeFolderReader()
+        return service.api.save(...input)
+      },
       async acknowledgeRecovery(input: Parameters<typeof service.api.acknowledgeRecovery>[0]) {
+        await closeFolderReader()
         const view = await service.api.acknowledgeRecovery(input)
         recoveries.clear()
         return view
