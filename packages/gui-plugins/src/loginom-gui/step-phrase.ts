@@ -190,18 +190,18 @@ function nodeKind(type: string) {
 
   if (type.startsWith("exports.")) return "export"
 
-  return nodeKinds.get(type) ?? "node"
+  return Object.hasOwn(nodeKinds, type) ? nodeKinds[type]! : "node"
 }
 
-const nodeKinds = new Map<string, "join" | "union" | "group" | "calculator" | "filter" | "sort">([
-  ["transform.join_data", "join"],
-  ["transform.union_data", "union"],
-  ["transform.col_union_data", "union"],
-  ["transform.group_data", "group"],
-  ["transform.calculator", "calculator"],
-  ["transform.filter_data", "filter"],
-  ["transform.sorting", "sort"],
-])
+const nodeKinds: Readonly<Record<string, "join" | "union" | "group" | "calculator" | "filter" | "sort">> = {
+  "transform.join_data": "join",
+  "transform.union_data": "union",
+  "transform.col_union_data": "union",
+  "transform.group_data": "group",
+  "transform.calculator": "calculator",
+  "transform.filter_data": "filter",
+  "transform.sorting": "sort",
+}
 
 function actionTitle(copy: Copy, facts: Facts) {
   const name = readableName(facts.node?.label)
