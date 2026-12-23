@@ -834,7 +834,7 @@ for (const device of ["Pixel 7", "iPhone 13"]) {
             ),
           ),
         ],
-        viewport: { width: 700, height: 844 },
+        viewport: { width: 600, height: 844 },
       })
       const timeline = page.locator('[data-slot="session-timeline-scroll"]')
       const scroller = timeline.locator(".scroll-view__viewport")
