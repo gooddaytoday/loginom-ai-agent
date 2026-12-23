@@ -259,9 +259,9 @@ export async function previewSurface(rt, {task, step, arg, nodeId}) {
       const hit = point(previewButton);
       if (!hit) return null;
       clearRefresh(prep);
-      const [hidden] = wizard.querySelectorAll(`[data-tid=${JSON.stringify(previewTid)}]`);
+      const hidden = rt.one([...document.querySelectorAll(`[data-tid=${JSON.stringify(previewTid)}]`)]);
       const cached = rt.native(hidden);
-      const [gridEl] = hidden?.querySelectorAll(`[data-tid=${JSON.stringify(previewTid + ';grdPreview')}]`) ?? [];
+      const gridEl = rt.one([...(hidden?.querySelectorAll(`[data-tid=${JSON.stringify(previewTid + ';grdPreview')}]`) ?? [])]);
       const cachedGrid = rt.native(gridEl);
       const cachedStore = cachedGrid?.getStore?.();
       if (cached?.Controller?.FLoaded !== true || typeof cachedStore?.on !== 'function') {
@@ -530,8 +530,12 @@ export async function runWizardPreview(page, task, runtime, poll, evaluate, surf
       table = await openPreview();
       const layoutDirty = table.columns.some(col => !col.visible || col.pinned)
         || table.columns.some((col, index) => index > 0 && Number(col.index) < Number(table.columns[index - 1].index));
-      if (layoutDirty && (wizardOwned || initial.tool_owned)) {
+      if (layoutDirty) {
         await closePreview();
+        if (!wizardOwned && !initial.tool_owned) {
+          const state = await get('finish', {wizard: true, preview: false}, true);
+          return unsavedChanges(state);
+        }
         const state = await closeWizard(true);
         if (state.wizard_open) return unsavedChanges(state);
         await step('disown');

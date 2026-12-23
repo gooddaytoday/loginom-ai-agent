@@ -67,7 +67,10 @@ function makePreview({
   const closeWizard = () => {
     events.push('close-wizard');
     wizard.remove();
-    if (declared) preview = null;
+    if (declared) {
+      preview?.remove();
+      preview = null;
+    }
     controller.FController = graph;
     controller.Node.data.node = workflow;
   };
@@ -82,8 +85,7 @@ function makePreview({
     events.push('open-preview');
     const cached = Boolean(preview);
     if (!preview) {
-      preview = addElement(declared || delayedRefresh ? wizard : document.body, 'div',
-        {tid: formTid, className: 'x-window', ext: {}});
+      preview = addElement(document.body, 'div', {tid: formTid, className: 'x-window', ext: {}});
       const listeners = {hide: new Set(), destroy: new Set()};
       Object.assign(cmp(preview), {
         on: (event, listener) => listeners[event].add(listener),
@@ -341,7 +343,7 @@ function makePreview({
     return runtime.runStudioOp(findStudioOp(toolName), input);
   };
   return {run, events, document, prefix: formTid, preview: () => preview, columns: () => columns, node,
-    closeWizard, showWizard, fields: () => fields, refreshSubscriptions,
+    closeWizard, showWizard, wizard: () => wizard, fields: () => fields, refreshSubscriptions,
     reopenManually(replace) {
       if (replace) {
         cmp(preview).emit('destroy');
@@ -537,25 +539,37 @@ test('preserves manual drafts when reopening a declared preview', async t => {
     assert.equal(result.output.wizard_open, true);
     assert.equal(result.output.preview_open, false);
     assert.equal(result.cleanup_complete, true);
-    assert.equal(studio.events.at(-1), 'keep-draft');
+    assert.equal(studio.events.at(-1), 'close-preview');
     assert.equal(editor.isConnected, true);
     assert.equal(editor.value, 'edited script');
   });
-  await t.test('wizard opened by the user', async () => {
-    const studio = makePreview({declared: true, labels: declaredLabels, closeConfirm: true, startInWizard: true,
-      beforeCloseConfirm: () => assert.fail('preview reset must not request closing the user wizard')});
-    await changeDeclaredLayout(studio);
-    const editor = studio.fields().editor;
-    editor.value = 'edited script';
+  for (const [options, status] of [
+    [{action: 'read'}, 'NOT_APPLIED'],
+    [{action: 'columns', columns: {show: ['Amount']}}, 'FAILED'],
+  ]) {
+    await t.test(`wizard opened by the user (${options.action})`, async () => {
+      let confirmations = 0;
+      const studio = makePreview({declared: true, labels: declaredLabels, closeConfirm: true, startInWizard: true,
+        beforeCloseConfirm: () => { confirmations++; }});
+      await changeDeclaredLayout(studio);
+      assert.equal(studio.wizard().contains(studio.preview()), false);
+      const editor = studio.fields().editor;
+      editor.value = 'edited script';
 
-    const result = await studio.run({reopen_preview: true, return_to_scenario: false});
-    assert.equal(result.status, 'SUCCEEDED');
-    assert.equal(result.output.wizard_open, true);
-    assert.equal(result.output.preview_open, false);
-    assert.equal(result.cleanup_complete, true);
-    assert.equal(editor.isConnected, true);
-    assert.equal(editor.value, 'edited script');
-  });
+      const result = await studio.run({...leavePreviewOpen, ...options, reopen_preview: true});
+      assert.equal(result.status, status);
+      assert.equal(result.effect_possible, options.action === 'columns');
+      assert.equal(result.error?.code, 'WIZARD_PREVIEW_UNSAVED_CHANGES');
+      assert.equal(result.output.package_saved, false);
+      assert.equal(result.output.wizard_open, true);
+      assert.equal(result.output.preview_open, false);
+      assert.equal(result.output.returned_to_scenario, false);
+      assert.equal(result.cleanup_complete, true);
+      assert.equal(editor.isConnected, true);
+      assert.equal(editor.value, 'edited script');
+      assert.equal(confirmations, 0);
+    });
+  }
 });
 
 test('waits for the reopened preview to refresh before reading a cached loaded grid', async () => {
@@ -566,6 +580,7 @@ test('waits for the reopened preview to refresh before reading a cached loaded g
   assert.equal(changed.status, 'SUCCEEDED');
   assert.equal(changed.output.columns.find(col => col.label === 'Spare').visible, false);
   assert.equal(changed.output.columns.find(col => col.label === 'ID').pinned, true);
+  assert.equal(studio.wizard().contains(studio.preview()), false);
 
   const reopened = await studio.run({...leavePreviewOpen, reopen_preview: true});
   assert.equal(reopened.status, 'SUCCEEDED');
