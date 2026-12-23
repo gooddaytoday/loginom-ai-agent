@@ -6,17 +6,35 @@ const done = (loginom: Record<string, unknown>) => ({
   type: "tool",
   id: "call",
   name: "loginom_dock_node_apply",
-  state: { status: "completed", input: {}, metadata: { loginom: { state: "settled", status: "SUCCEEDED", ...loginom } } },
+  state: {
+    status: "completed",
+    input: {},
+    metadata: { loginom: { v: 1, operationId: "op", state: "settled", status: "SUCCEEDED", ...loginom } },
+  },
 })
+
+function port(guid: string, rowCount: number, names: string[]) {
+  return {
+    index: 0,
+    guid,
+    rowCount,
+    columnCount: names.length,
+    preview: {
+      schema: names.map((name, index) => ({ index, name, label: name, type: "string" })),
+      sample: [],
+      sampleComplete: false,
+    },
+  }
+}
 
 const attached = { type: "user", id: "msg_1", text: "", files: [{ name: "Продажи.csv" }] }
 const imported = done({
   node: { guid: "g1", label: "Импорт", type: "imports.text" },
-  ports: [{ index: 0, preview: { schema: [{ name: "raw", label: "raw" }] } }],
+  ports: [port("g1-out", 90, ["raw"])],
 })
 const grouped = done({
   node: { guid: "g2", label: "Итог по регионам", type: "transforms.group" },
-  ports: [{ index: 0, preview: { schema: [{ name: "REGION", label: "Регион" }, { name: "TOTAL", label: "Сумма" }] } }],
+  ports: [port("g2-out", 4, ["Регион", "Сумма"])],
 })
 const saved = done({ evidence: [{ kind: "saved", path: "/user/Продажи по регионам.lgp" }] })
 
@@ -147,4 +165,35 @@ test("one press creates the record switched on; a switched-off one is switched o
     ["create", { request: id, origin: "conversation", draft, use: { action: "enable", accept: false } }],
     ["use", { id: `my.${id}`, action: "enable", accept: false }],
   ])
+})
+
+test("the record keeps the form of the answer: the columns the person saw, not their rows", () => {
+  const answer = [
+    "Итого: **2 967 400**",
+    "",
+    "| Город | **Июнь** | Июль |",
+    "|---|---:|---:|",
+    "| Тула | 5 220 | 6 100 |",
+  ].join("\n")
+  const said = [...history(imported, grouped, saved), { type: "assistant", id: "msg_3", content: [{ type: "text", text: answer }] }]
+  const facts = repeatFacts(said as never)!
+  expect(facts.form).toEqual({ bold: true, columns: ["Город", "Июнь", "Июль"] })
+
+  const { instructions } = repeatDraft(facts, (name) => name)
+  expect(instructions).toContain('first the main figure in bold, then a table with these columns: "Город", "Июнь", "Июль"')
+  expect(instructions).not.toContain("5 220")
+  // The copy is saved once, so nothing is left unsaved; the original is never written.
+  expect(instructions).toContain("`package.save_checkpoint` with the path `agent_copy.path`")
+  expect(instructions).toContain("Never save over the saved package")
+
+  const wide = { ...facts, form: { bold: false, columns: Array.from({ length: 40 }, () => "я".repeat(200)) } }
+  const long = repeatDraft(wide, (name) => name).instructions
+  expect(long.length).toBeLessThan(3000)
+  expect(long).not.toContain("main figure in bold")
+})
+
+test("a conversation that is itself a repeat offers no second record", () => {
+  const repeat = { ...attached, skills: [{ id: `my.0e9ea700${"a".repeat(24)}`, name: "Продажи" }] }
+  const messages = [repeat, { type: "assistant", id: "msg_2", content: [imported, grouped, saved] }]
+  expect(repeatFacts(messages as never)).toBeUndefined()
 })

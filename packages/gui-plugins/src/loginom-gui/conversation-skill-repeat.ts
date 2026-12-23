@@ -2,6 +2,7 @@ import type { OwnSkillsRpc, SkillCard, SkillDraft } from "@loginom-ai-agent/logi
 import { isRepeatSkill, repeatSkillPrefix } from "@loginom-ai-agent/product"
 import type { RpcClient, SessionMessageInfo } from "@opencode/client/promise"
 import { Option, Schema } from "effect"
+import { mainResult } from "./number-facts"
 
 // «Повторять с новым файлом»: the record of one saved calculation, built from the receipts of the conversation.
 
@@ -11,19 +12,7 @@ const step = Schema.Struct({
   status: Schema.Literal("SUCCEEDED"),
   upload: Schema.optional(named),
   export: Schema.optional(named),
-  node: Schema.optional(Schema.Struct({ label: Schema.String, type: Schema.String })),
   evidence: Schema.optional(Schema.Array(Schema.Struct({ kind: Schema.String, path: Schema.optional(Schema.String) }))),
-  ports: Schema.optional(
-    Schema.Array(
-      Schema.Struct({
-        preview: Schema.optional(
-          Schema.Struct({
-            schema: Schema.Array(Schema.Struct({ name: Schema.String, label: Schema.optional(Schema.String) })),
-          }),
-        ),
-      }),
-    ),
-  ),
 })
 const decodeStep = Schema.decodeUnknownOption(step)
 const dataFile = /\.(?:csv|tsv|txt|xlsx?|lgd)$/i
@@ -33,10 +22,16 @@ export type RepeatFacts = {
   sourceFiles: string[]
   result?: { node: string; columns: string[] }
   exportName?: string
+  /** How the answer read: the headers of its table, never its rows. */
+  form?: { bold: boolean; columns: string[] }
 }
 
 /** Undefined unless the conversation has a saved package and a result made from a file. */
 export function repeatFacts(messages: readonly SessionMessageInfo[]): RepeatFacts | undefined {
+  // A repeat saves its own copy; recording that copy would only make a twin of the record that ran it.
+  if (messages.some((message) => message.type === "user" && message.skills?.some((skill) => isRepeatSkill(skill.id))))
+    return
+
   const steps = messages.flatMap((message) =>
     message.type !== "assistant"
       ? []
@@ -60,19 +55,43 @@ export function repeatFacts(messages: readonly SessionMessageInfo[]): RepeatFact
       ].flatMap((file) => (file.name && dataFile.test(file.name) ? [file.name] : [])),
     ),
   ]
-  const result = steps
-    .flatMap((item) => {
-      const columns = item.ports?.[0]?.preview?.schema.map((column) => column.label || column.name)
-      return item.node && !item.node.type.startsWith("imports.") && columns?.length
-        ? [{ node: item.node.label, columns }]
-        : []
-    })
-    .at(-1)
+  const table = mainResult(messages)
+  const result = table && { node: table.node.label, columns: table.columns }
   const exportName = steps.findLast((item) => item.export)?.export?.name
 
   if (!packagePath || !sourceFiles.length || (!result && !exportName)) return
 
-  return { packagePath, sourceFiles, result, exportName }
+  return { packagePath, sourceFiles, result, exportName, form: answerForm(messages) }
+}
+
+const divider = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/
+
+/** The shape of the last answer: the headers of its last Markdown table, and whether a figure stood out in bold. */
+function answerForm(messages: readonly SessionMessageInfo[]) {
+  const lines =
+    messages
+      .flatMap((message) =>
+        message.type === "assistant"
+          ? [message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")]
+          : [],
+      )
+      .findLast((text) => text.trim())
+      ?.split("\n") ?? []
+  const at = lines.findLastIndex(
+    (line, index) => line.trim().startsWith("|") && divider.test(lines[index + 1] ?? ""),
+  )
+
+  if (at === -1) return
+
+  const columns = lines[at]!
+    .split(/(?<!\\)\|/)
+    .map((cell) => cell.replace(/[*_`]/g, "").trim().slice(0, 40))
+    .filter(Boolean)
+    .slice(0, 14)
+
+  if (!columns.length) return
+
+  return { bold: lines.some((line) => !line.trim().startsWith("|") && /\*\*[^*]+\*\*/.test(line)), columns }
 }
 
 const plain = (text: string, limit: number) => text.replace(/[\p{Cc}<>]/gu, " ").trim().slice(0, limit)
@@ -97,17 +116,24 @@ export function repeatDraft(facts: RepeatFacts, describe: (name: string, files: 
         ? [`Result node: ${quoted(facts.result.node)}. Columns, in this order: ${facts.result.columns.map(quoted).join(", ")}`]
         : []),
       "",
-      several
-        ? "1. If no new file is attached, ask for at least one and stop there. A file that got no new version stays as it was."
-        : "1. If no new file is attached, ask for it and stop there. Never reuse the old file.",
-      "2. Load the `loginom-automation` skill: its tools and rules do the steps below.",
-      '3. Open the saved package: `loginom_dock_prepare` with `intent: "open_package"`, that exact `package_path` and `copy_for_edit: true`. If the copy is refused, say why and leave the original unchanged.',
-      several
-        ? "4. Match each new file to one of the old files by its columns, deliver it and replace only that import; keep the other imports as they are. If a new file fits none of them or several, ask one short question. Do not rebuild the scenario."
-        : "4. Deliver the new file and point the existing import of the old file at it. Do not rebuild the scenario; keep every other node and setting. If the new file lacks a column the package needs, name it.",
-      ...(extension ? [`5. Before running, give every export node a new file name, keeping .${extension}, so earlier files stay.`] : []),
-      `${extension ? 6 : 5}. Run the package and read the result node.`,
-      `${extension ? 7 : 6}. Answer with a table with the same columns, in the same order and with the same meaning${extension ? ", and name the new file" : ""}.`,
+      ...[
+        several
+          ? "If no new file is attached, ask for at least one and stop there. A file that got no new version stays as it was."
+          : "If no new file is attached, ask for it and stop there. Never reuse the old file.",
+        "Load the `loginom-automation` skill: its tools and rules do the steps below.",
+        'Open the saved package: `loginom_dock_prepare` with `intent: "open_package"`, that exact `package_path` and `copy_for_edit: true`. If the copy is refused, say why and leave the original unchanged.',
+        several
+          ? "Match each new file to one of the old files by its columns, deliver it and replace only that import; keep the other imports as they are. If a new file fits none of them or several, ask one short question. Do not rebuild the scenario."
+          : "Deliver the new file and point the existing import of the old file at it. Do not rebuild the scenario; keep every other node and setting. If the new file lacks a column the package needs, name it.",
+        ...(extension ? [`Before running, give every export node a new file name, keeping .${extension}, so earlier files stay.`] : []),
+        "Run the package and read the result node.",
+        'Then save your copy once, so nothing is left unsaved: `package.save_checkpoint` with the path `agent_copy.path` and `conflict_policy: "replace"`.',
+        `${
+          facts.form
+            ? `Answer in the same form as before: ${facts.form.bold ? "first the main figure in bold, then " : ""}a table with these columns: ${facts.form.columns.slice(0, 14).map((column) => quoted(column.slice(0, 40))).join(", ")}. Columns that name periods or categories follow the new data.`
+            : "Answer with a table with the same columns, in the same order and with the same meaning."
+        }${extension ? " Name the new file." : ""}`,
+      ].map((text, index) => `${index + 1}. ${text}`),
       "Never save over the saved package.",
     ].join("\n"),
     files: [],

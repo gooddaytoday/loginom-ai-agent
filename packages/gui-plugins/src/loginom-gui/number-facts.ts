@@ -55,7 +55,57 @@ function visible(messages: readonly SessionMessageInfo[], revertID?: string) {
   return end === -1 ? messages : messages.slice(0, end)
 }
 
-/** The result of the finished last turn: its last table that is neither a source nor an export. */
+const wiring = Schema.Struct({ inputs: Schema.Array(Schema.Struct({ source: Schema.Struct({ node_id: Schema.String }) })) })
+const exportedNode = Schema.Struct({ export: Schema.Struct({ node: Schema.Struct({ nodeId: Schema.String }) }) })
+const producer = Schema.Struct({ node: Schema.Struct({ guid: Schema.String }) })
+
+/** The node feeding the latest file exported in `stretch`, when the call that wired the export names it. */
+function exportedFrom(history: readonly SessionMessageInfo[], stretch: readonly SessionMessageInfo[]) {
+  const calls = (messages: readonly SessionMessageInfo[]) =>
+    messages.flatMap((message) =>
+      message.type !== "assistant"
+        ? []
+        : message.content.flatMap((part) =>
+            part.type === "tool" && part.state.status === "completed" && part.name.startsWith("loginom_dock_")
+              ? [{ input: part.state.input, receipt: part.state.metadata?.loginom }]
+              : [],
+          ),
+    )
+  const exported = calls(stretch).findLast((call) => Schema.is(exportedNode)(call.receipt))?.receipt
+
+  if (!Schema.is(exportedNode)(exported)) return
+  const target = exported.export.node.nodeId
+
+  for (const call of calls(history).toReversed()) {
+    if (!Schema.is(wiring)(call.input) || !call.input.inputs.length) continue
+    const node = Schema.is(exportedNode)(call.receipt)
+      ? call.receipt.export.node.nodeId
+      : Schema.is(producer)(call.receipt)
+        ? call.receipt.node.guid
+        : undefined
+
+    if (node && sameGuid(node, target)) return call.input.inputs[0]!.source.node_id
+  }
+}
+
+/**
+ * The result the person saw, among those of `stretch`: what feeds the exported file, else the last one with more than
+ * one row (a total or a check is a single row), else the last one. Sources and exports are no results.
+ */
+export function mainResult(history: readonly SessionMessageInfo[], stretch = history) {
+  const results = tables(stretch).filter((table) => !/^(imports|exports)\./.test(table.node.type))
+  const fed = exportedFrom(history, stretch)
+
+  const picked =
+    results.findLast((table) => fed !== undefined && sameGuid(table.node.guid, fed)) ??
+    results.findLast((table) => table.rowCount > 1) ??
+    results.at(-1)
+
+  // The first output of the node is its main one.
+  return picked && results.find((table) => table.partID === picked.partID)
+}
+
+/** The result of the finished last turn. */
 export function turnTable(messages: readonly SessionMessageInfo[], revertID?: string) {
   const shown = visible(messages, revertID)
   const turn = shown.slice(shown.findLastIndex((message) => message.type === "user") + 1)
@@ -63,11 +113,7 @@ export function turnTable(messages: readonly SessionMessageInfo[], revertID?: st
 
   if (!answer || answer.error || !answer.content.some((part) => part.type === "text" && part.text.trim())) return
 
-  const results = tables(turn).filter((table) => !/^(imports|exports)\./.test(table.node.type))
-  const last = results.at(-1)
-
-  // The first output of the node is its main one.
-  return last && results.find((table) => table.partID === last.partID)
+  return mainResult(shown, turn)
 }
 
 export function cellText(cell: Cell, locale: string) {

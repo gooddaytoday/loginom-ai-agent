@@ -1,6 +1,6 @@
 import type { SessionMessageInfo } from "@opencode/client/promise"
 import { expect, test } from "bun:test"
-import { cellText, inputRows, nodeFacts, rowName, turnTable } from "./number-facts"
+import { cellText, inputRows, mainResult, nodeFacts, rowName, turnTable } from "./number-facts"
 import type { Snapshot } from "./package-schema/contract"
 
 const column = (name: string, type: string, index: number) => ({ index, name, label: name, type })
@@ -104,4 +104,35 @@ test("the rows entering a node come from the receipt of the node before it, and 
   expect(inputRows(messages, facts!.inputs[0]!)).toMatchObject({ rowCount: 1, columns: ["Город", "Сумма"] })
   expect(inputRows(messages, nodeFacts(snapshot(7), "g")!.inputs[0]!)).toBeUndefined()
   expect(nodeFacts(snapshot(), "нет")).toBeUndefined()
+})
+
+const rows = (guid: string, count: number) => table(`${guid}-out`, [[text("Тула"), integer(1)]], count)
+const applied = (id: string, type: string, count: number) => step(id, type, rows(id, count))
+/** An export node wired to `from` by the call that made it. */
+const written = () => step("x", "exports.excel", [], { export: { node: { nodeId: "x" } } })
+const wired = (from: string) => {
+  const part = written()
+  return {
+    ...part,
+    state: { ...part.state, input: { inputs: [{ source: { node_id: from }, output: 0, input: 0 }] } },
+  }
+}
+const scenario = [
+  applied("i", "imports.text", 90),
+  applied("g", "transform.group_data", 24),
+  applied("c", "transform.calc_data", 1),
+  applied("u", "transform.union_data", 25),
+  applied("check", "transform.calc_data", 1),
+]
+
+test("the result is the table the person saw, not the checking node read last", () => {
+  expect(turnTable(history(user("u1"), assistant("a1", scenario)))?.node.label).toBe("Узел u")
+  // What feeds the exported file wins over a later, longer table.
+  const later = [...scenario, applied("big", "transform.sort_data", 500), wired("g")]
+  expect(turnTable(history(user("u1"), assistant("a1", later)))?.node.label).toBe("Узел g")
+  // The link may have been made in an earlier turn than the last export.
+  const messages = history(user("u1"), assistant("a1", [wired("g")]), user("u2"), assistant("a2", [...scenario, written()]))
+  expect(turnTable(messages)?.node.label).toBe("Узел g")
+  // With only one-row results the last one is the answer.
+  expect(mainResult(history(assistant("a1", [applied("c", "transform.calc_data", 1), applied("check", "transform.calc_data", 1)])))?.node.label).toBe("Узел check")
 })
