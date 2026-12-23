@@ -707,6 +707,8 @@ export function createComposerModel(
       sendSkillPrompt(skill, text) {
         // The same send as the person's own: its model, effort, folder, server and permissions.
         const send = () => {
+          // Without the skill nothing is added, and the person's unfinished text is not sent alone.
+          if (!skills().some((item) => item.id === skill)) return
           extension.input.appendSkillPrompt(skill, text)
 
           if (!options?.queue?.editing())
