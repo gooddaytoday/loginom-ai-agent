@@ -186,6 +186,27 @@ for(const fault of ['none','nonempty','foreign-type','foreign-column'])test('emp
  const result=await f.run();assert.equal(result.status,fault==='none'?'SUCCEEDED':'AMBIGUOUS',JSON.stringify(result));
 });
 
+// A reopened package whose upstream has not run yet: Loginom shows any node an empty mapping with the same disabled header.
+for(const [name,fills] of [['stays empty',false],['fills in late',true]])test('input of an ordinary node is admitted once its loaded mapping '+name,async()=>{
+ const f=fixture('input'),base='MF;TF;WizrdMCF;TuneDataSourceMappingWizard;',opened=Date.now(),items=[];
+ f.node.FIconCls='bg-vendor-icon-calcdata';
+ const root=f.wizard.FView.el.dom,column=f.el(base+'colTargetDelete');column.parent=root;
+ f.nativeControls.set(column.id,{el:{dom:column},disabled:true});
+ for(const key of ['grdSourceColumns;tbl','grdTargetColumns;tbl']){
+  const el=f.el(base+key);el.parent=root;
+  f.nativeControls.set(el.id,{el:{dom:el},getStore:()=>({$className:'Ext.data.Store',
+   isLoading:()=>false,getCount:()=>items.length,getTotalCount:()=>items.length,getData:()=>({items})})});
+ }
+ const mask=f.el(null);mask.parentElement=column;mask.textContent='';mask.getAttribute=()=>null;
+ mask.classList={contains:name=>name==='x-mask'};
+ f.flags.finishMasks=[mask];f.task.deadline=Date.now()+8000;
+ f.page.waitForTimeout=ms=>new Promise(done=>setTimeout(done,ms));
+ if(fills)setTimeout(()=>{items.push({});f.flags.finishMasks=[];},400);
+ const result=await f.run(),spent=Date.now()-opened;
+ assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+ assert.ok(fills?spent<1500:spent>=1500&&spent<4000,String(spent));
+});
+
 function groupingBusy(f){
  const root=f.graph.FDiagram.FmxGraph.container,panel=f.el('MF;TF;ModelForm');
  panel.tagName='DIV';panel.getAttribute=key=>key==='data-tid'?panel.tid:key==='class'?'x-panel bg-mask-message':null;

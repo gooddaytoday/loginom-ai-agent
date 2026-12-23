@@ -161,7 +161,7 @@ export async function openPreparedOutputPort(page,task,readNode=readPreparedNode
     &&grid.length===1&&Ext.getCmp(grid[0].id).getStore().isLoading()===false;
    // Ext masks a disabled delete-all column even when the mapping wizard is ready.
    // This one native control mask is not a wizard loading overlay.
-   const emptyScriptInput=input&&task.port===0&&['bg-vendor-icon-javascript','bg-vendor-icon-python'].includes(r?.node?.FIconCls)
+   const emptyInput=input&&task.port===0
     &&['grdSourceColumns;tbl','grdTargetColumns;tbl'].every(key=>{
      const grids=exact(b.workflow_ref.prefix+';WizrdMCF;TuneDataSourceMappingWizard;'+key);
      const view=grids.length===1&&globalThis.Ext?.getCmp?.(grids[0].id),store=view?.getStore?.();
@@ -170,16 +170,22 @@ export async function openPreparedOutputPort(page,task,readNode=readPreparedNode
       &&store.getTotalCount?.()===0&&Array.isArray(store.getData?.()?.items)&&store.getData().items.length===0;
     });
    // D50: an empty derived output (Variables to Table) masks the same disabled header in its own wizard.
-   const columnTid=(emptyScriptInput?['TuneDataSourceMappingWizard']:variables?['VariablesEditValuesWizard']
+   const columnTid=(emptyInput?['TuneDataSourceMappingWizard']:variables?['VariablesEditValuesWizard']
     :['DataSetOutputSocketWizard','DerivedDataSourceOutputSocketWizard']).map(w=>b.workflow_ref.prefix+';WizrdMCF;'+w+';colTargetDelete')
     .find(tid=>tid===parent?.getAttribute('data-tid'));
-   const ownDisabledDataHeader=mode==='finish'&&(!input||emptyScriptInput)&&columnTid!==undefined&&e.classList?.contains('x-mask')
+   const ownDisabledDataHeader=mode==='finish'&&(!input||emptyInput)&&columnTid!==undefined&&e.classList?.contains('x-mask')
     &&!e.classList.contains('x-mask-msg')&&!e.classList.contains('bg-mask-message')
     &&e.getAttribute('role')!=='dialog'&&!e.textContent.trim()
     &&parent?.getAttribute('data-tid')===columnTid&&exact(columnTid).length===1
     &&roots.length===1&&model?.FView?.el?.dom===roots[0]&&roots[0].contains(parent)
     &&column?.el?.dom===parent&&column.disabled===true
     &&blockers.filter(mask=>mask.parentElement===parent).length===1;
+   // Only a script input is ordinarily empty. Other nodes show an empty mapping until their upstream has run (a reopened
+   // package): admit it once it has stayed loaded and empty, so that a mapping still being filled is not mistaken for it.
+   if(ownDisabledDataHeader&&emptyInput&&!['bg-vendor-icon-javascript','bg-vendor-icon-python'].includes(r?.node?.FIconCls)){
+    r.emptySince??=Date.now();
+    return Date.now()-r.emptySince<1500;
+   }
    return !ownDisabledHeader&&!ownDisabledDataHeader&&!ownGraphMask(e);
   });
   if(blocked){

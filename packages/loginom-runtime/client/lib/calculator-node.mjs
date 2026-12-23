@@ -278,10 +278,11 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
      // (Loginom executes the chain first) and read the input again.
      let materialization=null;
      const unconnected=s.node_mapping.target_fields.filter(f=>!f.source).length;
-     // A reopened, unexecuted package shows a linked Python input with no fields at all (D5b).
-     const empty=implementation?.type==='programming.python'&&request.target.kind==='existing'&&mappings.length===0&&!unconnected
+     // A reopened, unexecuted package shows a linked input with no fields at all (D5b). Only a Python node may
+     // have no link here; any other node without one is refused by its own failed run below.
+     const empty=request.target.kind==='existing'&&mappings.length===0&&!unconnected
       &&!s.node_mapping.source_fields.length&&!s.node_mapping.target_fields.length
-      &&inputGraph?.links?.filter(l=>l.target===ctx.node.node_id&&l.input===0).length===1;
+      &&(implementation?.type!=='programming.python'||inputGraph?.links?.filter(l=>l.target===ctx.node.node_id&&l.input===0).length===1);
      if(request.target.kind==='existing'&&mappings.length===0&&(unconnected>0||empty)){
       const closed=await closePreparedWizard(channel);
       requireValue(closed?.verified===true&&closed.settings_applied===false&&closed.draft_discarded===true,

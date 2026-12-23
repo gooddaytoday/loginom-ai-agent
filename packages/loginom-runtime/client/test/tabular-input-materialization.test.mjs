@@ -32,12 +32,12 @@ const retypedMapping={...partial,autosync:true,
   target_fields:[typed('margin','integer'),typed('region_code','string',null),typed('revenue','integer'),typed('cost','integer'),
     typed('store_id','string'),{...typed('COL10','integer','region_code')},typed('payroll','integer')]};
 
-function fixture({materialized=false,executionFails=false,mappings=[],finish='execute',python=false,linked=true,stays=false,initial,failure,timeoutCondition}={}){
+function fixture({materialized=false,executionFails=false,mappings=[],finish='execute',python=false,noFields=false,tabular,linked=true,stays=false,initial,failure,timeoutCondition}={}){
   const calls=[],records=[];
   let surface='graph',executed=materialized;
   const state=()=>({prepared_node_context:{...node,verified:true,surface,locked:false},
     wizard:surface==='graph'?{status:'absent'}:{status:'observed',stage:'input_mapping',root_tid:'W',root_ref:'w'},
-    node_mapping:structuredClone(initial??(executed?complete:python?empty:partial)),node_outputs:{verified:true},dom_epoch:{document:'d'},
+    node_mapping:structuredClone(initial??(executed?complete:python||noFields?empty:partial)),node_outputs:{verified:true},dom_epoch:{document:'d'},
     ui:{elements:surface==='graph'?[]:[{tid:'W;btnDone',ref:'done',allowed_actions:['finish_wizard']}],dialogs:[],masks:[]}});
   const channel={
     async observe({ready,condition}){const s=state();
@@ -66,7 +66,8 @@ function fixture({materialized=false,executionFails=false,mappings=[],finish='ex
     finishConfiguredGraph:async(c,driver,mode)=>{calls.push('execute:'+mode);if(!executionFails&&!stays)executed=true;return {execution_id:'pre',mode};},
   });
   const support=create({targetOrigin:'origin',targetBuild:'7.4.2'},python?{type:'programming.python',mode:'script',skipInputMapping:()=>false,
-    configurationObservation:{condition:'python wizard',ready:()=>true}}:undefined);
+    configurationObservation:{condition:'python wizard',ready:()=>true}}:tabular?{type:tabular,mode:'group',
+    configurationObservation:{condition:'node wizard',ready:()=>true}}:undefined);
   const request={operation_id:'calc-apply',contract_revision:'1.0.0',document_id:'doc',workflow_ref:{workflow_id:'flow'},
     target:{kind:'existing',type:'transform.calculator',ref:node},inputs:[],mappings,mode:'expression',parameters:{expressions:[]},finish};
   const operation={id:'calc-apply',deadline:Date.now()+60000,nodeApply:{request,node,phases:[]},
@@ -118,6 +119,21 @@ test('a reopened Python input without fields runs the saved configuration once b
   assert.deepEqual(f.calls,['openInputPort','close','prepare','execute:execute','wait','openInputPort','finish_wizard']);
   assert.equal(value.input_materialization.reason,'empty_input_fields');
   assert.ok(value.native_mapping.target_fields.length>0&&value.native_mapping.target_fields.every(t=>t.source));
+});
+
+for(const [name,options] of [['calculator',{noFields:true}],['group',{noFields:true,tabular:'transform.group_data'}]])
+test('a reopened '+name+' input without fields runs the saved configuration once before its input is read and committed',async()=>{
+  const f=fixture(options);
+  const value=await f.run();
+  assert.deepEqual(f.calls,['openInputPort','close','prepare','execute:execute','wait','openInputPort','finish_wizard']);
+  assert.equal(value.input_materialization.reason,'empty_input_fields');
+  assert.ok(value.native_mapping.target_fields.length>0&&value.native_mapping.target_fields.every(t=>t.source));
+});
+
+test('an empty calculator input that stays empty after the run is refused before any commit',async()=>{
+  const f=fixture({noFields:true,stays:true});
+  await assert.rejects(f.run(),/still has no fields/);
+  assert.ok(!f.calls.includes('finish_wizard'));
 });
 
 test('an empty Python input that stays empty after the run is refused before any commit',async()=>{

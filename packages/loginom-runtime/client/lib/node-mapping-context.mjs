@@ -62,8 +62,10 @@ export function readMappingBrowser(request) {
   // Output forms whose empty grid disables delete-all with a native mask: the data set socket and the
   // derived output of Variables to Table before «Get source columns» (B10 13/1, after D50).
   const emptyOutputForm=['DataSetOutputSocketWizard','DerivedDataSourceOutputSocketWizard'].includes(form);
-  // A reopened, unexecuted package shows a linked Python input the same way (D5b).
-  const emptyJavascriptInput=input&&['programming.javascript','programming.python'].includes(request?.node_type)
+  // A reopened, unexecuted package shows a linked input of any node the same way (D5b); outside a script
+  // input Loginom's own disabled delete-all column has to confirm that the mapping is really empty.
+  const emptyInput=input&&(['programming.javascript','programming.python'].includes(request?.node_type)
+      ||globalThis.Ext?.getCmp?.(exact(base+'colTargetDelete')[0]?.id)?.disabled===true)
     &&['grdSourceColumns;tbl','grdTargetColumns;tbl'].every(key=>{
       const grids=exact(base+key),view=grids.length===1&&globalThis.Ext?.getCmp?.(grids[0].id),store=view?.getStore?.();
       return grids.length===1&&root.contains(grids[0])&&view?.el?.dom===grids[0]
@@ -107,7 +109,7 @@ export function readMappingBrowser(request) {
     // «Автоопределение столбцов: Все» fixes the imported schema, so the same
     // native disabled delete-all column also appears in the text import's own
     // generic output mapping form. Other nodes keep the stricter admission.
-    return !((emptyOutputForm||importMapping||emptyJavascriptInput)&&e.classList?.contains('x-mask')
+    return !((emptyOutputForm||importMapping||emptyInput)&&e.classList?.contains('x-mask')
       &&!e.classList.contains('x-mask-msg')&&!e.classList.contains('bg-mask-message')
       &&e.getAttribute('role')!=='dialog'&&!e.textContent.trim()
       &&parent?.getAttribute('data-tid')===columnTid&&exact(columnTid).length===1&&root.contains(parent)
@@ -242,7 +244,7 @@ export function readMappingBrowser(request) {
   // A cold code-generated output can have two fully empty cached stores.
   // Nonempty inventories still require rendered rows as an independent witness.
   // «Все» defines the imported schema only when the node executes: the text import's cached mapping is empty until then.
-  if(!rows.length&&!((emptyOutputForm||importMapping||emptyJavascriptInput)&&sources.length===0&&targets.length===0)||rows.length>200)return {...fail('mapping_render_bound'),form,counts:{sources:sources.length,targets:targets.length,rows:rows.length}};
+  if(!rows.length&&!((emptyOutputForm||importMapping||emptyInput)&&sources.length===0&&targets.length===0)||rows.length>200)return {...fail('mapping_render_bound'),form,counts:{sources:sources.length,targets:targets.length,rows:rows.length}};
   for(const row of rows) {
     const index=Number(row.getAttribute('data-recordindex')),target=targets[index];
     if(!Number.isSafeInteger(index)||index<0||!target||rendered.has(index)

@@ -412,15 +412,15 @@ test('an empty derived output (Variables to Table) admits its native disabled de
  }
 });
 
-test('only an empty JS input admits the native disabled delete header',()=>{
- for(const fault of ['none','nonempty','unbound-type','foreign-column']){
+test('only an empty input admits its own native disabled delete header',()=>{
+ for(const fault of ['none','nonempty','foreign-column']){
   const f=fixture({input:true,names:fault==='nonempty'?['A']:[]}),wizard=f.el('MF;TF;WizrdMCF');f.root.parent=wizard;
   const model={FView:{el:{dom:wizard}}};
   f.context.bg={app:{Application:{FInstance:{FMainForm:{Items:{Workspace:{getActiveTab:()=>({Controller:{FController:model}})}}}}}}};
   const column=f.el(f.base+'colTargetDelete','',f.root);f.views[column.id]={el:{dom:fault==='foreign-column'?{}:column},disabled:true};
   const mask=f.el(null,'',column);mask.parentElement=column;mask.mask=true;
   mask.classList.contains=name=>name==='x-mask';
-  const request={prefix:'MF;TF',...(fault==='unbound-type'?{}:{node_type:'programming.javascript'})};
+  const request={prefix:'MF;TF',node_type:'programming.javascript'};
   const result=vm.runInNewContext('('+readMappingBrowser.toString()+')('+JSON.stringify(request)+')',f.context);
   assert.equal(result.verified,fault==='none',fault+': '+result.reason);
  }
@@ -601,7 +601,9 @@ test('saved seasonal ungroup order role is admitted on both native inputs only',
 
 // D5b: a reopened, unexecuted package shows the linked Python input with empty stores and the
 // native disabled delete header (journal: 150 reads mapping_mask, both stores count 0, not loading).
-test('an empty Python input admits the native disabled delete header like JavaScript',()=>{
+// A calculator or a group behind an upstream that has not run yet shows the same empty mapping.
+for(const type of ['programming.python',undefined])
+test('an empty '+(type??'ordinary node')+' input admits the native disabled delete header like JavaScript',()=>{
  for(const fault of ['none','nonempty']){
   const f=fixture({input:true,names:fault==='nonempty'?['A']:[]}),wizard=f.el('MF;TF;WizrdMCF');f.root.parent=wizard;
   const model={FView:{el:{dom:wizard}}};
@@ -609,7 +611,7 @@ test('an empty Python input admits the native disabled delete header like JavaSc
   const column=f.el(f.base+'colTargetDelete','',f.root);f.views[column.id]={el:{dom:column},disabled:true};
   const mask=f.el(null,'',column);mask.parentElement=column;mask.mask=true;
   mask.classList.contains=name=>name==='x-mask';
-  const result=vm.runInNewContext('('+readMappingBrowser.toString()+')('+JSON.stringify({prefix:'MF;TF',node_type:'programming.python'})+')',f.context);
+  const result=vm.runInNewContext('('+readMappingBrowser.toString()+')('+JSON.stringify(type?{prefix:'MF;TF',node_type:type}:'MF;TF')+')',f.context);
   assert.equal(result.verified,fault==='none',fault+': '+result.reason);
   if(fault==='none'){assert.equal(result.source_fields.length,0);assert.equal(result.target_fields.length,0);}
  }
