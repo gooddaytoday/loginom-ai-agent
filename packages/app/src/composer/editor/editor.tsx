@@ -1256,6 +1256,7 @@ function ComposerEditorAddMenu(props: {
               each={[
                 { key: "/", label: props.commandsLabel, run: props.onCommands },
                 { key: "@", label: props.contextLabel, run: props.onContext },
+                ...(props.onShell ? [{ key: "!", label: props.shellLabel, run: props.onShell }] : []),
               ]}
             >
               {(row) => (
@@ -1266,13 +1267,6 @@ function ComposerEditorAddMenu(props: {
                 </Menu.Item>
               )}
             </For>
-            <Show when={props.onShell}>
-              {(onShell) => (
-                <Menu.Item onSelect={onShell()} shortcut="!">
-                  {props.shellLabel}
-                </Menu.Item>
-              )}
-            </Show>
             <Show when={props.model}>
               {(model) => (
                 <>

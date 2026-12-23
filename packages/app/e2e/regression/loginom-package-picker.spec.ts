@@ -28,7 +28,11 @@ const stored = {
 
 const plus = (page: Page) => page.locator('[data-action="composer-attach"]').filter({ visible: true })
 
-async function openProduct(page: Page, list: (folder: string) => Promise<void> | void = () => {}) {
+async function openProduct(
+  page: Page,
+  list: (folder: string) => Promise<void> | void = () => {},
+  configEntries: WorkspaceInput["configEntries"] = [],
+) {
   const onRpc: WorkspaceInput["onRpc"] = async ({ rpcID, method, body }) => {
     if (rpcID === "loginom.connection" && method === "probe") return { output: { reachable: true } }
 
@@ -55,6 +59,7 @@ async function openProduct(page: Page, list: (folder: string) => Promise<void> |
     plugins: [loginomProductPlugin],
     provider: provider({ id: "sol", name: "Sol", variants: { high: {} } }),
     onFileWrite: () => {},
+    configEntries,
     onRpc,
   })
 
@@ -87,6 +92,19 @@ test("the product's «+» menu says what each entry is for and shows the model",
   await page.getByRole("menuitemradio", { name: /high/i }).click()
   await plus(page).click()
   await expect(effort).toContainText(/high/i)
+})
+
+test("with the terminal on, the shell row lines up with the rows above it", async ({ page }) => {
+  await openProduct(page, undefined, [
+    { type: "document", info: { permissions: [{ action: "shell", resource: "*", effect: "ask" }] } },
+  ])
+  await plus(page).click()
+  const rows = page.getByRole("menu").getByRole("menuitem")
+  const left = async (name: string) => (await rows.getByText(name, { exact: true }).boundingBox())?.x
+  await expect(rows.filter({ hasText: "Команда оболочки" })).toContainText("!")
+  expect(await left("Команда оболочки")).toBe(await left("Быстрые команды"))
+  await rows.getByText("Команда оболочки", { exact: true }).click()
+  await expect(page.locator('[data-action="composer-exit-shell"]')).toBeVisible()
 })
 
 test("one search finds packages in every folder and the keyboard picks one", async ({ page }) => {
