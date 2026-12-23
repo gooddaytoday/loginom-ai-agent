@@ -153,13 +153,14 @@ async function clusterDetailModesFixture() {
   const grids = new Map([
     ['dtBrowse','EmbeddedBrowseView-1;grdData'],
     ['dtForm','EmbeddedBrowseForm-2;grdDataDetail'],
-  ].map(([mode,id])=>{
+    ['dtStatistics','EmbeddedStatView-3;grdStatisticsInColumns'],
+  ].map(([mode,id],index)=>{
     const grid = control('pnlDetailing;'+id,{getColumns:()=>[{dataIndex:'Value'}]});
     grid.store = f.makeStore([{data:{Value:'C1'}}]);
     panel.el.dom.appendChild(grid.el.dom);
     grid.el.dom.style.display = mode === 'dtBrowse' ? '' : 'none';
     const item = f.addElement(menu,'div',{tid:'MF;mn;'+mode,ext:{itemId:mode}});
-    item.rect = {x:38,y:mode === 'dtBrowse' ? 150 : 180,width:100,height:25};
+    item.rect = {x:38,y:150+30*index,width:100,height:25};
     button.menu.items.items.push(f.components.get(item.id));
     item.click = ()=>{
       for (const [gridMode,cmp] of grids) cmp.el.dom.style.display = gridMode === mode ? '' : 'none';
@@ -186,6 +187,83 @@ test('Cluster Profiles switches between loaded detail modes for the same cluster
     await detail(mode,'C1',{Date:clock,timeout:5100});
   }
   assert.equal(waits,0);
+});
+
+test('Cluster Profiles reopens an owned cycle menu that stays hidden on the third switch', async ()=>{
+  const {f,base,detail} = await clusterDetailModesFixture();
+  const button = base.Items.btnDetailingType;
+  const showMenu = button.showMenu;
+  let openings = 0, now = Date.now();
+  button.showMenu = ()=>{
+    if (++openings !== 3) showMenu();
+  };
+  const clock = class extends Date { static now() { return now; } };
+  f.page.waitForTimeout = async ()=>{now += 80;};
+  for (const mode of ['dtBrowse','dtForm','dtStatistics','dtBrowse','dtForm']) {
+    await detail(mode,'C1',{Date:clock,timeout:5320});
+  }
+  assert.equal(openings,5);
+  assert.equal(button.menu.el.dom.style.display,'none');
+});
+
+test('Cluster Profiles closes its cycle menu after preflight times out so inventory can reopen', async ()=>{
+  const {f,base,control,run,root,scenario} = await clusterFixture();
+  const views = f.controller.FController;
+  views.FCardsContextMenu = {};
+  const {node} = f.prepReceipt.chartManageBinding;
+  node.FCell = {};
+  const body = f.document.body;
+  const graph = f.addElement(body,'div',{tid:'MF;TF-1;ModelForm;cmpDiagram'});
+  const drawing = f.addElement(graph,'div',{tid:'MF;TF-1;Graph;node-1'});
+  const launch = f.addElement(graph,'div',{tid:'MF;TF-1;Graph;node-1;Visualizers'});
+  drawing.rect = {x:38,y:150,width:25,height:25};
+  launch.rect = {x:68,y:150,width:25,height:25};
+  graph.style.display = 'none';
+  launch.click = ()=>{
+    graph.style.display = 'none';
+    body.appendChild(root);
+    views.FActiveViewGuid = undefined;
+    f.controller.FController = views;
+  };
+  scenario.FDiagram = {FNodes:{FCollection:[node]},FmxGraph:{
+    container:graph,getSelectionCells:()=>[node.FCell],
+    view:{getState:()=>({shape:{node:drawing}})},
+  }};
+  const crumb = f.addElement(root,'div',{tid:'MF;TF-1;Navigation>Сценарий',ext:{_node:{data:{node:f.workflow}}}});
+  crumb.rect = {x:38,y:185,width:25,height:25};
+  crumb.click = ()=>{
+    root.remove();
+    graph.style.display = '';
+    f.controller.FController = scenario;
+  };
+  const menu = f.addElement(body,'div',{className:'x-menu x-cycle-menu'});
+  menu.style.display = 'none';
+  const item = f.addElement(menu,'div',{ext:{itemId:'cgpColumns',disabled:true}});
+  let openings = 0, now = Date.now();
+  base.Items.btnClusterGridPosition = control('btnClusterGridPosition',{
+    activeItem:{itemId:'cgpRows'},
+    showMenu:()=>{openings++; menu.style.display = '';},
+    menu:{el:{dom:menu},items:{items:[f.components.get(item.id)]},hide:()=>{menu.style.display = 'none';}},
+  });
+  const clock = class extends Date { static now() { return now; } };
+  f.page.waitForTimeout = async ()=>{now += 80;};
+  const refusal = await run({action:'layout',axis:'cgpColumns'},{Date:clock,timeout:5320});
+  assert.equal(refusal.status,'NOT_APPLIED',JSON.stringify(refusal));
+  assert.equal(refusal.error.message,'VISUALIZER_PREFLIGHT (stage=detail_menu_point)');
+  assert.equal(refusal.cleanup_complete,true);
+  assert.equal(openings,1);
+  assert.equal(menu.style.display,'none');
+  assert.equal(f.controller.FController,scenario);
+
+  const op = findStudioOp('dock_visualizer_ml_manage');
+  const admitted = op.prepare({operation_id:'op-2',document_id:'doc-1',workflow_id:'wf-1',node_id:'node-1',
+    action:'cards_list'},f.workspaceContext);
+  const task = {...admitted.browserTask,operationId:'op-2',deadline:now+5320};
+  const {runInNewContext} = await import('node:vm');
+  const inventory = await runInNewContext(op.browserCode(task),{page:f.page,Date:clock});
+  assert.equal(inventory.status,'SUCCEEDED',JSON.stringify(inventory));
+  assert.equal(inventory.output.data.cards[0].kind,'cluster_profiles');
+  assert.equal(inventory.output.returned_to_scenario,true);
 });
 
 test('Cluster Profiles waits for a stale hidden form after changing the selected cluster', async ()=>{

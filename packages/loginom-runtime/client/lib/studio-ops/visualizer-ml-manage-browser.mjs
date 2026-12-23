@@ -14,6 +14,8 @@ export async function mlViewsSurface(rt,state,chartSurface,reportSurface,vendors
       const entry = readEntry();
       const result = await chartSurface(rt,state,reportSurface);
       if (step === 'report_command') {
+        // The freshly opened report can enable Reload after its card reaches FStatus 4.
+        if (result?.disabled && entry && (await b.node.data.Status) === 4) return null;
         if (result && !result.disabled && entry)
           b.mlReload = {entry,view:entry.FView,wasReady:entry.FStatus === 4};
         return result;
@@ -161,8 +163,15 @@ export async function mlViewsSurface(rt,state,chartSurface,reportSurface,vendors
     'owned_surface','source','reload_yes'].includes(step) || step.startsWith('report_'))
     return chartSurface(rt,state,reportSurface);
 
+  const scrollPoint = (el,options)=>{
+    const point = rt.hitPoint(el,options);
+    if (point || !rt.visible(el)) return point;
+    el.scrollIntoView?.({block:'nearest',inline:'nearest'});
+    return rt.hitPoint(el,options);
+  };
+  if (step === 'enter_chart') return chartSurface({...rt,hitPoint:scrollPoint},state,reportSurface);
   if (['button_state','button_point','rename_field','delete_yes','message_ok','clean_views','card_name',
-    'card_renamed','enter_chart','cloned','paste_menu','paste_port','deleted'].includes(step))
+    'card_renamed','cloned','paste_menu','paste_port','deleted'].includes(step))
     return chartSurface(rt,state,reportSurface);
   let overlay = rt.classifyOverlays();
   let clear = !overlay.hasBlockingOverlay;
@@ -309,10 +318,10 @@ export async function mlViewsSurface(rt,state,chartSurface,reportSurface,vendors
   };
   if (step === 'ml_catalog' || step === 'ml_vendor') {
     if (!clear || model.FActiveViewGuid || !treeRoot || !rt.visible(treeRoot)) return null;
-    const available = Object.entries(vendors).map(([id,value])=>({kind:id, name:value[2], available:Boolean(findVendor(id))}));
-    if (step === 'ml_catalog') return available;
-    const point = rt.hitPoint(findVendor(arg));
-    return point ?? {refusal:'VISUALIZER_VENDOR_UNAVAILABLE'};
+    if (step === 'ml_catalog') return Object.entries(vendors).map(([id,value])=>
+      ({kind:id,name:value[2],available:Boolean(findVendor(id))}));
+    const vendor = findVendor(arg);
+    return vendor ? scrollPoint(vendor) : {refusal:'VISUALIZER_VENDOR_UNAVAILABLE'};
   }
   if (step === 'ml_expand_catalog') {
     if (!clear || !treeRoot || !rt.visible(treeRoot)) return null;
@@ -334,10 +343,10 @@ export async function mlViewsSurface(rt,state,chartSurface,reportSurface,vendors
   }
   if (step === 'ml_add') {
     if (!clear || model.FActiveViewGuid || !portRoot) return null;
-    const selection = tree?.getSelectionModel?.().getSelection();
+    const selection = tree?.getSelectionModel?.()?.getSelection?.();
     if (selection?.length !== 1 || !selection[0].data.vendor
       || selection[0].data.iconCls !== vendorIcon(arg)) return null;
-    return rt.hitPoint(rt.one(rt.all('[data-tid]',portRoot)
+    return scrollPoint(rt.one(rt.all('[data-tid]',portRoot)
       .filter(el=>/;ViewerAddCard(?:-\d+)?$/.test(tag(el))),'component add tile'));
   }
   if (step === 'ml_added') {

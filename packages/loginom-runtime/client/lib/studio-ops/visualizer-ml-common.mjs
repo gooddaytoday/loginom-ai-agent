@@ -151,14 +151,23 @@ async function runMl(page, task, runtime, poll, evaluate, browserSurface, driver
       }
     },
     async toggle(button,value) {
-      if (value === undefined || await read('detail_pressed',[button,value])) return;
-      await mutate('detail_button',button);
+      if (value === undefined) return;
+      const target = await wait('detail_button',[button,value]);
+      if (target.matched) return;
+      await mouse(target).finally(markEffect);
       await wait('detail_pressed',[button,value]);
     },
     async menu(button,item) {
       if (await read('detail_mode',[button,item])) return;
-      await wait('detail_menu',button);
-      await mutate('detail_menu_point',[button,item]);
+      const point = await waitFor('detail_menu_point',async probe=>{
+        const current = await probe('detail_menu_point',[button,item]);
+        if (current) return current;
+        // Opening is safe only while the overlay is clear. Recheck ownership after showMenu.
+        if (await probe('detail_menu',button)) return probe('detail_menu_point',[button,item]);
+        return null;
+      });
+      markEffect();
+      await mouse(point);
       await wait('detail_mode',[button,item]);
     },
     async rename(cancel = false) {
@@ -196,7 +205,9 @@ async function runMl(page, task, runtime, poll, evaluate, browserSurface, driver
     inventory ??= await openViews();
     const data = inventory.refusal ? inventory : await driver(page,task,ui,inventory,...helpers);
     if (data.refusal) {
+      const refusedStage = stage;
       if (launched && !returned) await graph();
+      stage = refusedStage;
       return settle(changed ? 'AMBIGUOUS' : 'NOT_APPLIED',data.refusal);
     }
     if (q.return_to_scenario && !returned) await graph();
@@ -316,7 +327,12 @@ function mlControls(rt, root, owner) {
       return menuPoint(button,arg[1],arg[2]);
     }
     if (overlay.hasBlockingOverlay) return null;
-    if (step === 'detail_button') return point(arg);
+    if (step === 'detail_button') {
+      const [id,value] = Array.isArray(arg) ? arg : [arg];
+      const button = cmp(id);
+      if (button && value !== undefined && Boolean(button.pressed) === value) return {matched:true};
+      return disabled(button) ? null : point(id);
+    }
     if (step === 'detail_mode') return mode(cmp(arg[0])) === arg[1];
     if (step === 'detail_pressed') {
       const button = cmp(arg[0]);
@@ -325,6 +341,7 @@ function mlControls(rt, root, owner) {
     if (step === 'detail_menu') {
       const button = cmp(arg);
       if (disabled(button) || !point(arg) || !button.showMenu) return null;
+      if (rt.visible(dom(button.getMenu?.() ?? button.menu))) return null;
       button.showMenu();
       return true;
     }

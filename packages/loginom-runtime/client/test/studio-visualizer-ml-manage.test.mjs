@@ -83,13 +83,33 @@ for (const reloadMenu of ['enabled','disabled','hidden']) {
     assert.equal(result.status,'NOT_APPLIED');
     assert.equal(result.effect_possible,false);
     assert.equal(ui.reportsOpened(),0);
+    assert.equal(ui.waits(),0);
   });
 }
+
+test('Report reload waits for a temporarily disabled command on an executed node', async ()=>{
+  const ui = managementFixture({withReport:true,reloadMenu:'loading'});
+  const result = await ui.run('report_reload',{view_guid:ui.cardId});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.data.reloaded,true);
+  assert.equal(ui.reloadConfirmed(),true);
+});
+
+test('Report reload times out at the command if it stays disabled on an executed node', async ()=>{
+  const ui = managementFixture({withReport:true,reloadMenu:'disabled'});
+  const result = await ui.run('report_reload',{view_guid:ui.cardId});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.error.message,'VISUALIZER_PREFLIGHT (stage=report_command)');
+  assert.equal(result.cleanup_complete,true);
+  assert.equal(ui.reloadConfirmed(),false);
+  assert.ok(ui.waits() > 0);
+});
 
 test('Report reload cancels the confirmation after the node becomes inactive', async () => {
   const ui = managementFixture({withReport:true,deactivateOnConfirm:true});
   const result = await ui.run('report_reload',{view_guid:ui.cardId});
   assert.equal(result.error.code,'ML_REPORT_RELOAD_REQUIRES_EXECUTION');
+  assert.match(result.error.message,/stage=reload_yes/);
   assert.equal(ui.reloadConfirmed(),false);
   assert.equal(ui.reportsOpened(),1);
   assert.equal(ui.f.controller.Node.data.node,ui.f.workflow);
@@ -163,8 +183,20 @@ test('Duplicates create_if_missing opens a card from the collapsed Common catalo
   assert.equal(ui.views.FActiveViewGuid,ui.cardId);
 });
 
+test('Duplicates adds and opens a card in a 1280 × 800 viewport after vendor selection settles', async ()=>{
+  const ui = managementFixture({emptyComponent:true,compactViewport:true});
+  const result = await ui.run('read',{create_if_missing:true,allow_untrained:true,return_to_scenario:false},
+    'dock_visualizer_duplicates');
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.data.created,true);
+  assert.equal(result.output.data.view_guid,ui.cardId);
+  assert.equal(ui.views.FActiveViewGuid,ui.cardId);
+  assert.equal(ui.waits(),1);
+});
+
 function managementFixture({emptyComponent=false,withReport=false,withPaste=false,partialPaste=false,
-  transientReady=false,nodeStatus=4,reloadMenu='enabled',deactivateOnConfirm=false,skipReload=false,reload}={}) {
+  transientReady=false,nodeStatus=4,reloadMenu='enabled',deactivateOnConfirm=false,skipReload=false,reload,
+  compactViewport=false}={}) {
   const f = createStudioFixture();
   const prefix = 'MF;TF-1';
   const base = prefix+';ViewsForm';
@@ -179,7 +211,7 @@ function managementFixture({emptyComponent=false,withReport=false,withPaste=fals
   let index = 0, selected = null, vendorSelected = [], buffer, waits = 0;
   const warmed = [];
   const pasted = ['55555555-5555-4555-8555-555555555555','66666666-6666-4666-8666-666666666666'];
-  let pendingPaste = [], pendingReady, reloadConfirmed = false, reportsOpened = 0;
+  let pendingPaste = [], pendingReady, pendingReload, pendingVendor, reloadConfirmed = false, reportsOpened = 0;
   let reportEntry, reportModel, viewDescriptor, nativePromise, nativeResult, settleNative;
   const listeners = new Map(), resources = [];
   if (reload) {
@@ -197,6 +229,15 @@ function managementFixture({emptyComponent=false,withReport=false,withPaste=fals
     el.querySelector = query=>el.querySelectorAll(query)[0] ?? null;
     return el;
   };
+  const offscreen = el=>{
+    const position = {...el.rect};
+    el.rect.y = 810;
+    el.scrollIntoView = ()=>{el.rect = position;};
+  };
+  if (compactViewport) {
+    const hit = f.document.elementFromPoint.bind(f.document);
+    f.document.elementFromPoint = (x,y)=>x < 1280 && y < 800 ? hit(x,y) : null;
+  }
   const graph = element(body,graphTid);
   const viewsRoot = element(body,base);
   const viewsCrumb = prefix+';Navigation>Сценарий';
@@ -223,7 +264,10 @@ function managementFixture({emptyComponent=false,withReport=false,withPaste=fals
   const row = element(tree,base+';vendor-row');
   row.className = 'x-grid-item';
   const record = {data:{iconCls:'bg-vendor-icon-duplicatesview',vendor:{}}};
-  element(row,base+';vendor;TreeText',()=>{vendorSelected = [record];},'Дубликаты и противоречия');
+  const vendor = element(row,base+';vendor;TreeText',()=>{
+    if (compactViewport) pendingVendor = [record];
+    else vendorSelected = [record];
+  },'Дубликаты и противоречия');
   const button = (tid,fn)=>f.components.get(element(viewsRoot,base+';'+tid,fn).id);
   const views = Object.assign(new ViewsForm(),{
     FModelNode:node.data,FView:dom(viewsRoot),FCardsContextMenu:{},
@@ -249,6 +293,7 @@ function managementFixture({emptyComponent=false,withReport=false,withPaste=fals
     const common = {isExpanded:()=>row.parentElement === tree,expand:()=>tree.appendChild(row)};
     views.Items.pnlVendors.getRootNode = ()=>({findChild:()=>({findChild:()=>common})});
     const add = element(port,base+';ViewerAddCard-1',()=>{
+      assert.deepEqual(vendorSelected,[record]);
       port.appendChild(sourceCard);
       add.remove();
       views.FViewDescList[cardId] = {PortPanel:componentPanel,Vendor:new DuplicatesViewVendor(),
@@ -260,6 +305,7 @@ function managementFixture({emptyComponent=false,withReport=false,withPaste=fals
         FView:dom(element(viewsRoot,base+';DuplicatesView')),FStatus:2,
       });
     };
+    if (compactViewport) [vendor,add,sourceCard].forEach(offscreen);
   }
   if (transientReady) {
     class DuplicatesView {}
@@ -319,8 +365,16 @@ function managementFixture({emptyComponent=false,withReport=false,withPaste=fals
     const showMenu = (id,action,visibility='enabled')=>{
       const menu = element(body,prefix+';mn');
       menu.className = 'x-menu';
-      if (visibility !== 'hidden')
-        element(menu,prefix+';mn;'+id,()=>{menu.remove(); action();},'',{disabled:visibility === 'disabled'});
+      f.globals.Ext.menu = {Manager:{hideAll:()=>menu.remove()}};
+      if (visibility === 'hidden') return;
+      const item = element(menu,prefix+';mn;'+id,()=>{menu.remove(); action();},'',{disabled:visibility !== 'enabled'});
+      if (visibility === 'loading') {
+        entry.FStatus = 3;
+        pendingReload = ()=>{
+          entry.FStatus = 4;
+          f.components.get(item.id).disabled = false;
+        };
+      }
     };
     sourceName.click = ()=>showMenu('ShowInReportsItemId',()=>{
       reportsOpened++;
@@ -403,6 +457,9 @@ function managementFixture({emptyComponent=false,withReport=false,withPaste=fals
     const next = pendingPaste.shift();
     if (next) views.FViewDescList[next] = {...views.FViewDescList[cardId]};
     if (pendingReady) pendingReady.FStatus = 4;
+    if (pendingVendor) vendorSelected = pendingVendor;
+    pendingReload?.();
+    pendingReload = undefined;
   };
   return {
     component,table,cardId,views,f,pasted,waits:()=>waits,warmed:()=>warmed,buffer:()=>buffer,reloadConfirmed:()=>reloadConfirmed,reportsOpened:()=>reportsOpened,
@@ -412,8 +469,12 @@ function managementFixture({emptyComponent=false,withReport=false,withPaste=fals
       const op = findStudioOp(tool);
       const prepared = op.prepare({operation_id:'op-1',document_id:'doc-1',workflow_id:'wf-1',node_id:'node-1',
         action,...patch},f.workspaceContext);
-      const task = {...prepared.browserTask,operationId:'op-1',deadline:Date.now()+15000};
-      const result = structuredClone(await runInNewContext(op.browserCode(task),{page:f.page}));
+      const start = Date.now();
+      const clock = reloadMenu === 'disabled' ? class extends Date {
+        static now() { return start + 80*waits; }
+      } : Date;
+      const task = {...prepared.browserTask,operationId:'op-1',deadline:start+(reloadMenu === 'disabled' ? 5400 : 15000)};
+      const result = structuredClone(await runInNewContext(op.browserCode(task),{page:f.page,Date:clock}));
       op.validateReceipt(prepared,result);
       return result;
     },

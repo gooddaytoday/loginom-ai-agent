@@ -179,6 +179,28 @@ test('Duplicates reads wrapped values and class-based roles across a locking gri
   ]);
 });
 
+test('Duplicates waits for the row-number button to be enabled before toggling it', async ()=>{
+  const {f,button,run} = duplicatesFixture();
+  let disabled = true, attempts = 0, waits = 0;
+  const row = button('btnShowRowNo',()=>{
+    attempts++;
+    if (!disabled) row.pressed = !row.pressed;
+  },{pressed:true,isDisabled:()=>disabled});
+  const record = button('btnShowRecNo',()=>{record.pressed = !record.pressed;},{pressed:true});
+  f.page.waitForTimeout = async ()=>{
+    assert.equal(++waits,1);
+    disabled = false;
+  };
+  for (const visible of [false,true]) {
+    const receipt = await run({action:'layout',show_row_number:visible,show_record_number:visible});
+    assert.equal(receipt.status,'SUCCEEDED',JSON.stringify(receipt));
+    assert.equal(row.pressed,visible);
+    assert.equal(record.pressed,visible);
+  }
+  assert.equal(attempts,2);
+  assert.equal(waits,1);
+});
+
 test('Duplicates hides and shows the flag without changing the group column', async ()=>{
   const {ui,dup,badge,group} = lockingDuplicatesFixture();
   for (const [kind,column] of [['duplicate',dup],['contradiction',badge]]) {
