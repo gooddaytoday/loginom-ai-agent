@@ -80,8 +80,8 @@ type ComposerMode = "normal" | "shell"
 type ComposerModelItem = {
   title: string
   value: string
-  /** Titles a submenu of efforts, where the model picker offers none. */
-  effort?: string
+  /** Names a submenu of efforts and its default one, where the model picker offers none. */
+  effort?: { title: string; default: string }
   onSelect: () => void
 }
 
@@ -1215,6 +1215,8 @@ function ComposerEditorAddMenu(props: {
 }) {
   const focus = pointerFocusReturn()
   let trigger: HTMLElement | undefined
+  const effortLabel = (option?: { id: string; label: string }) =>
+    option?.id === "default" ? props.model?.effort?.default : option?.label
 
   return (
     <Tooltip
@@ -1277,8 +1279,8 @@ function ComposerEditorAddMenu(props: {
                         <Menu.SubTrigger>
                           <ComposerMenuEntry
                             icon={<Icon name="sliders" />}
-                            label={model().effort!}
-                            value={efforts().options().find((option) => option.id === efforts().current())?.label}
+                            label={model().effort!.title}
+                            value={effortLabel(efforts().options().find((option) => option.id === efforts().current()))}
                           />
                         </Menu.SubTrigger>
                         <Menu.Portal>
@@ -1286,8 +1288,8 @@ function ComposerEditorAddMenu(props: {
                             <Menu.RadioGroup value={efforts().current()} onChange={efforts().onSelect}>
                               <For each={efforts().options()}>
                                 {(option) => (
-                                  <Menu.RadioItem value={option.id} class="capitalize" closeOnSelect>
-                                    {option.label}
+                                  <Menu.RadioItem value={option.id} closeOnSelect>
+                                    <span class="block first-letter:uppercase">{effortLabel(option)}</span>
                                   </Menu.RadioItem>
                                 )}
                               </For>

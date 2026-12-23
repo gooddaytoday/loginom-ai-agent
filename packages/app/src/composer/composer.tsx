@@ -139,7 +139,9 @@ export function Composer(props: {
       title: language.t("composer.loginom.model"),
       value: effort && effort !== "default" ? `${model} · ${effort}` : model,
       // The free models' dialog has no effort picker, so the menu carries one.
-      effort: props.model.model.paid ? undefined : language.t("composer.loginom.effort"),
+      effort: props.model.model.paid
+        ? undefined
+        : { title: language.t("composer.loginom.effort"), default: language.t("common.default") },
       onSelect: () => {
         if (!props.model.model.paid) return void openUnpaid()
         void dialog.show(() => <DialogSelectModel model={props.model.model.selection} />, props.model.restoreFocus)
