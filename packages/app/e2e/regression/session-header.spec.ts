@@ -1431,7 +1431,7 @@ for (const width of [1280, 390]) {
         await page.screenshot({ path: testInfo.outputPath(`conversation-schema-node-${width}.png`) })
 
       // In a narrow window the diagram covers the chat; in a wide one it closes with its own button.
-      if (width === 390) await page.getByRole("tab", { name: "Разговор", exact: true }).click()
+      if (width === 390) await page.keyboard.press("Escape")
       else await page.getByRole("button", { name: "Схема", exact: true }).click()
       await expect(row).toBeVisible()
       await expect(graph).toBeHidden()
