@@ -21,6 +21,8 @@ import {variablesCopyOp} from './variables-copy.mjs';
 import {packageOpenUrlOp} from './package-open-url.mjs';
 import {collaborationShareOp} from './collaboration-share.mjs';
 import {visualizerRegressionReportOp} from './visualizer-regression-report.mjs';
+import {visualizerRegressionOp} from './visualizer-regression.mjs';
+import {visualizerRocOp} from './visualizer-roc.mjs';
 import {visualizerChartCubeOp} from './visualizer-chart-cube.mjs';
 import {visualizerChartManageOp} from './visualizer-chart-manage.mjs';
 import {visualizerChartOp} from './visualizer-chart.mjs';
@@ -65,6 +67,8 @@ export const STUDIO_OPS = Object.freeze([
   packageOpenUrlOp,
   collaborationShareOp,
   visualizerRegressionReportOp,
+  visualizerRegressionOp,
+  visualizerRocOp,
   visualizerChartCubeOp,
   visualizerChartOp,
   visualizerChartManageOp,

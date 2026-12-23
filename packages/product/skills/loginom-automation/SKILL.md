@@ -85,6 +85,8 @@ Suggest the next step in the reply. Simple delivery requires no profile, scan, o
 | Access modifiers | [Modules, derived definitions, package links, search and properties](references/studio/access-modifiers.md) |
 | Collaboration session | [Autosave, workspace and role inspection, shared libraries and Save All](references/studio/collaboration-session.md) |
 | Visualizers | [Open or configure a Table, Statistics, Data Quality, Chart or Cube](references/studio/visualizers.md) |
+| Regression Report | [Read or configure linear and logistic regression reports](references/studio/visualizer-regression.md) |
+| Binary Classification | [Read or configure ROC and binary classification quality](references/studio/visualizer-binary-classification.md) |
 | Chart | [Configure chart data, X, orientation and series](references/studio/visualizer-chart.md) |
 | Chart files, cards and reports | [Export charts and manage cards and reports](references/studio/visualizer-chart-manage.md) |
 | Cube cards, reports and exports | [Manage Cubes and export summaries](references/studio/visualizer-cube-manage.md) |
