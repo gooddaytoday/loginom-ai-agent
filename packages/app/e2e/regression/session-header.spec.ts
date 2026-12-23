@@ -1215,7 +1215,7 @@ for (const width of [360, 390, 1440]) {
     const clipboard = () => page.evaluate(() => navigator.clipboard.readText())
     const newPath = "/demo/Продажи — версия 2.lgp"
 
-    await expect(row.getByText("Продажи.lgp", { exact: true })).toBeVisible()
+    await expect(row.getByText("Продажи", { exact: true })).toBeVisible()
     await expect(copy).toBeHidden()
     await row.click()
     await expect(strip.getByText("/demo/Продажи.lgp", { exact: true })).toBeVisible()
@@ -1267,7 +1267,7 @@ for (const width of [1280, 390]) {
     const loginom = await openLoginomWindowFixture(page, 1, { accessFailures: 1, storedPath: true })
     const row = page.getByRole("status", { name: "Рабочий пакет", exact: true })
     await expect(row).toBeInViewport({ timeout: 30_000 })
-    await expect(row.getByText("Продажи.lgp", { exact: true })).toBeVisible()
+    await expect(row.getByText("Продажи", { exact: true })).toBeVisible()
     await expect(row.getByText("не сохранено", { exact: true })).toBeVisible()
     const strip = row.locator("xpath=ancestor::details")
     await expect(strip.getByText("/common/demo/Продажи.lgp", { exact: true })).toBeHidden()
@@ -1322,7 +1322,8 @@ for (const width of [1280, 390]) {
     const own = menu.getByRole("menuitem", { name: /Продажи по регионам.*Показать окно/ })
     const other = menu.getByRole("menuitem", { name: /Проверка импорта.*Показать окно/ })
     await expect(showWindows).toHaveCount(2)
-    await expect(own).toContainText("Продажи.lgp")
+    // The name goes without the extension; the path under it stays the file's.
+    await expect(own).toContainText("Продажи · ")
     await expect(own).toContainText("только чтение")
     await expect(other).toContainText("Нет открытого пакета")
     await expect(other).not.toContainText("не сохранено")
@@ -1355,8 +1356,9 @@ for (const width of [1280, 390]) {
     await expect(own).toBeVisible()
     await page.keyboard.press("Escape")
     await expect(menu).toBeHidden()
-    // Without an open package the line is not there at all.
-    await expect(row).toHaveCount(0)
+    // A closed package is no longer marked as unsaved.
+    await expect(row.getByText("не сохранено", { exact: true })).toHaveCount(0)
+    await expect(row.getByText("Пакет без имени", { exact: true })).toHaveCount(0)
     await expect(variables).toHaveCount(0)
     await expect(table).toHaveCount(0)
 
@@ -1389,7 +1391,7 @@ for (const width of [1280, 390]) {
     await page.screenshot({ path: testInfo.outputPath(`untitled-variables-${width}.png`) })
 
     await loginom.save()
-    await expect(row.getByText("Продажи.lgp", { exact: true })).toBeVisible()
+    await expect(row.getByText("Продажи", { exact: true })).toBeVisible()
     await expect(unread).toHaveCount(0)
     expect(loginom.variableRequests).toHaveLength(0)
     await page.getByText("Переменные", { exact: true }).click()
@@ -1397,7 +1399,8 @@ for (const width of [1280, 390]) {
     expect(loginom.variableRequests).toHaveLength(1)
 
     await loginom.closePackage()
-    await expect(row).toHaveCount(0)
+    // The line keeps the last saved name; a closed package offers no variables.
+    await expect(row.getByText("Продажи", { exact: true })).toBeVisible()
     await expect(page.getByText("Переменные", { exact: true })).toHaveCount(0)
   })
 
@@ -1424,7 +1427,8 @@ for (const width of [1280, 390]) {
       await usage.click()
       await expect(graph.getByRole("button", { name: label, exact: true })).toHaveAttribute("aria-pressed", "true")
       await expect(page.getByRole("heading", { name: label, exact: true })).toBeVisible()
-      expect(loginom.schemaRequests).toHaveLength(before + 1)
+      // The saved diagram is read once and reused for the next node of the same version.
+      expect(loginom.schemaRequests).toHaveLength(label === "Фильтр продаж" ? before + 1 : before)
 
       if (label === "Внутренняя проверка")
         await page.screenshot({ path: testInfo.outputPath(`conversation-schema-node-${width}.png`) })
@@ -1447,7 +1451,7 @@ test("Loginom package state leaves the menu hidden without the windows RPC", asy
 
   const loginom = await openLoginomWindowFixture(page, 1, { noWindowList: true, accessFailures: 10 })
   expect((await reply).ok()).toBe(false)
-  await expect(page.getByRole("status", { name: "Рабочий пакет" }).getByText("Продажи.lgp", { exact: true })).toBeVisible()
+  await expect(page.getByRole("status", { name: "Рабочий пакет" }).getByText("Продажи", { exact: true })).toBeVisible()
   await expect(page.getByRole("button", { name: "Loginom", exact: true })).toHaveCount(0)
   await expect.poll(() => loginom.accessRequests.length).toBe(3)
   await page.clock.fastForward(10_000)
@@ -1463,7 +1467,8 @@ test("Loginom package state reads the other window's save status only from its f
   await trigger.click()
   const menu = page.getByRole("menu", { name: "Loginom", exact: true })
   const other = menu.getByRole("menuitem", { name: /Проверка импорта.*Показать окно/ })
-  await expect(other).toContainText("Импорт.lgp")
+  await expect(other).toContainText("Импорт")
+  await expect(other).not.toContainText(".lgp")
   await expect(other).toContainText(" · сохранено")
   expect(loginom.peerSnapshotRequests[0]).toEqual({
     directory: fixture.directory,

@@ -553,13 +553,13 @@ for (const width of [1440, 390]) {
     await expect(page.getByText(secrets)).toHaveCount(0)
 
     await schema.getByRole("button", { name: "Сохранить новой версией" }).click()
-    await expect(schema.getByRole("region", { name: "Изменения пакета" }).getByRole("status")).toContainText(version)
+    await expect(schema.getByRole("region", { name: "Изменения пакета" }).getByRole("status")).toHaveAttribute("title", version)
     await expect(withChanges).toHaveAttribute("aria-pressed", "true")
     await expect(changed.getByRole("button", { name: "Импорт продаж", exact: true })).toHaveAttribute("aria-pressed", "true")
     await schema.getByRole("button", { name: "Вернуться к разговору" }).click()
     await expect(page).toHaveURL(sessionHref(sessionID))
     await expect(card).toBeVisible()
-    await expect(card.getByRole("status")).toHaveText(`Сохранено новой версией: Продажи — v2.lgp ${version}`)
+    await expect(card.getByRole("status")).toHaveText(`Сохранено новой версией: Продажи — v2.lgp`)
     await card.scrollIntoViewIfNeeded()
     await page.screenshot({ path: testInfo.outputPath(`d4a-version-${width}.png`), animations: "disabled" })
     await card.getByRole("button", { name: "Отменить сохранение" }).click()
@@ -588,9 +588,9 @@ for (const width of [1440, 390]) {
     await expect(page.getByRole("alert")).toContainText("Не удалось подтвердить результат")
     await expect(page.getByRole("button", { name: "Сохранить новой версией" })).toHaveCount(0)
     await check().click()
-    await expect(page.getByRole("region", { name: "Изменения пакета" }).getByRole("status")).toContainText(version)
+    await expect(page.getByRole("region", { name: "Изменения пакета" }).getByRole("status")).toHaveAttribute("title", version)
     await page.getByRole("button", { name: "Вернуться к разговору" }).click()
-    await expect(card.getByRole("status")).toContainText(version)
+    await expect(card.getByRole("status")).toHaveAttribute("title", version)
     await expect(card.getByRole("button", { name: "Отменить сохранение", exact: true })).toBeEnabled()
     expect(calls).toEqual([
       { method: "save-version", input: { sessionID, revision } },

@@ -15,9 +15,9 @@ story("undo addresses the exact publication displayed in the package card", asyn
   }, fixtures)
 
   const card = page.getByRole("region", { name: "Изменения пакета" })
-  await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2.lgp /user/Продажи — v2.lgp")
+  await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2.lgp")
   await expect(card.getByRole("region", { name: "Проверено приложением" })).toHaveCount(0)
   await card.getByRole("button", { name: "Отменить сохранение" }).click()
-  await expect(card.getByRole("status")).toHaveText("/user/Копии агента/Продажи — правка агента.lgp")
+  await expect(card.getByRole("status")).toHaveText("Продажи — правка агента")
   await expect(card.getByRole("button", { name: "Сохранить новой версией" })).toBeEnabled()
 })

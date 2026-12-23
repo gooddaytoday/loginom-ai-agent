@@ -15,6 +15,26 @@ test("the catalog filters bundled actions and skills and resets filters when swi
     name: "Catalog",
     seed: { locale: "ru" },
     provider: mockModel,
+    // Search and filters appear only in a long list, so the person has skills of their own.
+    onRpc: ({ rpcID, method }) => {
+      if (rpcID !== "loginom.own-skills" || method !== "list") return
+
+      return {
+        output: {
+          skills: ["a", "b", "c", "d"].map((letter) => ({
+            id: `my.${letter.repeat(32)}`,
+            name: `Свой ${letter}`,
+            description: "Проверяет пропуски",
+            origin: "scratch",
+            status: "draft",
+            accepted: false,
+            blocked: false,
+          })),
+          importAvailable: true,
+          scratchAvailable: true,
+        },
+      }
+    },
   })
   await page.goto("/")
   const navigation = isNarrow(page) ? await openTabsDrawer(page) : page.getByRole("navigation")
@@ -27,8 +47,9 @@ test("the catalog filters bundled actions and skills and resets filters when swi
   const types = page.getByRole("group", { name: "Тип", exact: true })
 
   await expect(page.getByRole("heading", { name: "Каталог", exact: true })).toBeVisible()
-  await expect(cards).toHaveCount(5)
-  await expect(cards.getByText("Доступно", { exact: true })).toHaveCount(5)
+  await expect(cards).toHaveCount(9)
+  await expect(cards.getByText("Доступно", { exact: true })).toHaveCount(0)
+  await expect(cards.getByText(/В поставке нет результатов проверки/)).toHaveCount(0)
   await expect(page.getByText("Скоро", { exact: true })).toHaveCount(0)
   await expect(types.getByRole("button", { name: "Подключения", exact: true })).toHaveCount(0)
   await expect(types.getByRole("button", { name: "Готовые сценарии", exact: true })).toHaveCount(0)
@@ -177,11 +198,9 @@ for (const viewport of [
       await expect(page.getByRole("heading", { name, exact: true })).toHaveCount(0)
     await expect(page.getByText("Скоро", { exact: true })).toHaveCount(0)
 
-    // Browsing and filtering start nothing: no dialog, no request to the server, no prompt.
-    const types = page.getByRole("group", { name: "Тип", exact: true })
-    const actions = types.getByRole("button", { name: "Действия" })
-    await actions.click()
-    await expect(cards).toHaveCount(1)
+    // A handful of cards needs no filters, and browsing starts nothing: no dialog, no request, no prompt.
+    await expect(page.getByRole("group", { name: "Тип", exact: true })).toHaveCount(0)
+    await expect(page.getByRole("searchbox")).toHaveCount(0)
     await expect(page.getByRole("dialog")).toHaveCount(0)
     await expect(page).toHaveURL(/\/page\/loginom-gui\/catalog$/)
     expect(rpc).toEqual([])
@@ -204,7 +223,7 @@ for (const viewport of [
   })
 }
 
-test("the catalog names the review submission for an own skill", async ({ page }) => {
+test("the catalog offers an own skill only what can be done with it", async ({ page }) => {
   await mockWorkspace(page, {
     name: "Catalog",
     seed: { locale: "ru" },
@@ -233,5 +252,7 @@ test("the catalog names the review submission for an own skill", async ({ page }
   })
   await page.goto("/page/loginom-gui/catalog?tab=mine")
   const card = page.getByRole("article").filter({ has: page.getByRole("heading", { name: "Проверка таблицы" }) })
-  await expect(card.getByRole("button", { name: "Отправить на проверку", exact: true })).toBeVisible()
+  await expect(card.getByRole("button", { name: "Попробовать", exact: true })).toBeEnabled()
+  await expect(card.getByRole("button", { name: "Включить", exact: true })).toBeEnabled()
+  await expect(card.getByRole("button", { name: "Отправить на проверку", exact: true })).toHaveCount(0)
 })

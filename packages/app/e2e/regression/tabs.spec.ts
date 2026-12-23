@@ -833,14 +833,16 @@ for (const viewport of [
     await expect(page.getByText("Архив.lgp", { exact: true })).toBeVisible()
     const actions = page.getByRole("group", { name: "Что сделать с пакетом" })
     const cardAction = actions.getByRole("button", { name: "Example package action" })
-    await expect(actions.getByRole("button", { name: "Выбрать файл с компьютера" })).toBeEnabled()
+    // Another file comes from the «+» menu, not from a button under the card.
+    await expect(actions.getByRole("button", { name: "Выбрать файл с компьютера" })).toHaveCount(0)
     await expect(workspace.editor).toHaveText("")
     await page.screenshot({ path: testInfo.outputPath("composer-card.png") })
     await cardAction.click()
     await expect(page.getByText("Package action 1: /user/Архив/Архив.lgp")).toBeVisible()
     await expect(workspace.editor).toHaveText("")
     const chooser = page.waitForEvent("filechooser")
-    await actions.getByRole("button", { name: "Выбрать файл с компьютера" }).click()
+    await page.locator(':is([data-action="composer-attach"], [data-action="composer-attach-file"]):visible').click()
+    await page.getByRole("menuitem", { name: /Файл с компьютера/ }).click()
     const localName = "Архив с компьютера.lgp"
     await (await chooser).setFiles({ name: localName, mimeType: "application/octet-stream", buffer: Buffer.from("demo") })
     const removeLocal = page.getByRole("button", { name: `Убрать пакет ${localName}`, exact: true })

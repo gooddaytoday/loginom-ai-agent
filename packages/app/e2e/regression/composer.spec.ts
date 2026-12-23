@@ -349,7 +349,6 @@ test("Loginom composer offers the package menu and shows an .lgp above the edito
   await expect(page.getByRole("button", { name: "Схема пакета", exact: true })).toBeVisible()
   await expect(actions.getByRole("button")).toContainText([
     "Example package action",
-    "Сравнить · Скоро",
     "Ещё",
   ])
   await expect(actions.getByRole("button").last()).toHaveText("Ещё")
@@ -382,7 +381,7 @@ for (const viewport of [
   { width: 1440, height: 900 },
   { width: 390, height: 844 },
 ]) {
-  test(`Loginom composer keeps planned actions idle at ${viewport.width}px`, async ({ page }, info) => {
+  test(`Loginom composer offers no planned actions at ${viewport.width}px`, async ({ page }, info) => {
     await page.setViewportSize(viewport)
     const rpc: string[] = []
     const prompts: string[] = []
@@ -406,9 +405,9 @@ for (const viewport of [
     const draftURL = page.url()
     rpc.length = 0
 
-    const compare = actions.getByRole("button", { name: "Сравнить · Скоро", exact: true })
-    await expect(compare).toBeDisabled()
-    await compare.evaluate((element: HTMLButtonElement) => element.click())
+    // Only what can be started is offered, and attaching a package starts nothing by itself.
+    await expect(actions.getByRole("button", { name: "Ещё", exact: true })).toBeVisible()
+    await expect(actions.getByRole("button", { name: /Сравнить|Скоро/ })).toHaveCount(0)
 
     await expect(view.editor).toHaveText("Мои заметки")
     await expect(page).toHaveURL(draftURL)

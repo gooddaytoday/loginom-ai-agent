@@ -4375,8 +4375,6 @@ for (const width of [1280, 390]) {
       ],
     })
 
-    const brief = page.getByRole("button", { name: "Кратко", exact: true })
-    const full = page.getByRole("button", { name: "Подробно", exact: true })
     const imported = page.locator(`[data-timeline-part-id="${renderedPartID("prt_loginom_import")}"]`)
     const running = page.locator(`[data-timeline-part-id="${renderedPartID("prt_loginom_live")}"]`)
     const failure = page.locator(`[data-timeline-part-id="${renderedPartID("prt_loginom_failure")}"]`)
@@ -4396,7 +4394,8 @@ for (const width of [1280, 390]) {
 
     const legacyReason = legacyFailure.getByText("Loginom connection closed")
 
-    await expect(brief).toHaveAttribute("aria-pressed", "true")
+    // The conversation is always brief: no switch, the depth of a step opens from its own line.
+    await expect(page.getByRole("button", { name: /^(Кратко|Подробно)$/ })).toHaveCount(0)
     await expect(imported.getByText("Прочитал таблицу", { exact: true })).toBeVisible()
     await expect(saved.getByText("Сохранил «ABC-анализ.lgp»", { exact: true })).toBeVisible()
     await expect(activity).toBeVisible()
@@ -4439,18 +4438,13 @@ for (const width of [1280, 390]) {
     await more.click()
     await expect(details).toBeHidden()
 
-    await full.click()
-    await expect(full).toHaveAttribute("aria-pressed", "true")
+    await more.click()
     await expect(details).toBeVisible()
+    await saved.getByLabel("Показать подробности шага", { exact: true }).click()
     await expect(saved.getByText("Узлов в схеме открытого сценария — 2", { exact: true })).toBeVisible()
 
-    await expect(tableRead).toBeVisible()
-    await expect(more).toHaveCount(0)
     await expect(failure.getByText("Поле 7 из 8")).toHaveCount(0)
     await expect(page.getByText(/MODEL_GENERATED|RAW_TOOL_FAILURE/)).toHaveCount(0)
-    await expect
-      .poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("settings.v3") ?? "{}").general?.timelineDetail))
-      .toEqual(timelinePresets[1].value)
     await page.screenshot({
       path: testInfo.outputPath(`loginom-${width}-detailed.png`),
       animations: "disabled",
@@ -4766,10 +4760,9 @@ test.describe("Loginom node output review", () => {
         ],
       })
 
-      await expect(page.getByRole("button", { name: "Кратко", exact: true })).toHaveAttribute("aria-pressed", "true")
-      await expect(page.getByText(count, { exact: true })).toBeVisible()
+      await expect(page.getByText(count)).toBeVisible()
       await expect(page.getByText(details, { exact: true })).toBeHidden()
-      await page.getByRole("button", { name: "Подробно", exact: true }).click()
+      await page.getByRole("button", { name: "Показать подробности шага", exact: true }).click()
       await expect(page.getByText(details, { exact: true })).toBeVisible()
     })
   }

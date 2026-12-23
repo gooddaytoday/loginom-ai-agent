@@ -259,6 +259,8 @@ for (const locale of ["ru", "en"]) {
         ],
       })
 
+      // The finished turn folds its steps into the closing line.
+      await page.getByRole("button", { name: locale === "en" ? /^Done in / : /^Готово за / }).click()
       const row = page.locator('[data-component="tool-group-row"]')
       const expected = locale === "en" ? "The agent ran an action twice with the same settings" : summary
       await expectTextToFit(row.getByText(expected, { exact: true }))
