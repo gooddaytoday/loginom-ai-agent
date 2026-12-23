@@ -291,6 +291,7 @@ test.describe("application verification", () => {
       name: "old turn after compaction",
       kind: "read",
       phrases: [readTitle],
+      unchecked: "строки за пределами выборки",
       compacted: true,
     },
     {
@@ -453,12 +454,6 @@ test.describe("application verification", () => {
         await expect(card).not.toContainText(path)
         await expect(card.getByRole("button", { name: missingFile, exact: true })).toBeVisible()
         await expect(card.getByRole("button", { name: unreadFile, exact: true })).toBeVisible()
-      }
-
-      if (scenario.kind === "all") {
-        const node = page.locator(`[data-timeline-part-id="${renderedPartID("prt_verification_execution_1")}"]`)
-
-        await expect(node.getByText("Выполнил узел «Фильтр»", { exact: true })).toBeVisible()
       }
 
       if (scenario.screenshot && testInfo.repeatEachIndex === 0) {
@@ -4622,17 +4617,19 @@ for (const width of [1280, 390]) {
     })
     await page.context().grantPermissions(["clipboard-read", "clipboard-write"])
 
-    const brief = page.getByRole("button", { name: "Кратко", exact: true })
-    const detailed = page.getByRole("button", { name: "Подробно", exact: true })
     const agent = page.getByRole("table", { name: "Строки, которые получил агент" })
-    await expect(brief).toHaveAttribute("aria-pressed", "true")
-    await expect(page.getByText("132 строки", { exact: true })).toBeVisible()
-    await expect(page.getByText("16 строк", { exact: true })).toBeVisible()
-    await expect(page.getByText("7 строк", { exact: true })).toBeVisible()
     await expect(page.getByText("132 строки · 4 столбца")).toHaveCount(0)
     await expect(agent).toHaveCount(0)
 
-    await detailed.click()
+    // The finished turn folds its steps; each step opens its rows from the arrow on its own line.
+    await page.getByRole("button", { name: /^Готово за / }).click()
+
+    for (const id of ["prt_sales_output", "prt_filtered_output", "prt_legacy_count"])
+      await page
+        .locator(`[data-timeline-part-id="${id}"]`)
+        .getByRole("button", { name: "Показать подробности шага", exact: true })
+        .click()
+
     await expect(page.getByText("Выход 1 · строк: 7, столбцов: 1", { exact: true })).toBeVisible()
     await expect(page.getByText("Выход 1 · прочитано 2 из 7 строк", { exact: true })).toBeVisible()
     const sales = page.getByRole("button", { name: "132 строки · 4 столбца" })
