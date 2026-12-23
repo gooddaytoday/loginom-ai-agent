@@ -276,3 +276,24 @@ test("formulas that would not fit the diagram are left out instead of losing the
   expect(schema.workflows[0].nodes).toHaveLength(20)
   expect(schema.workflows[0].nodes[0].expressions).toBeUndefined()
 })
+
+test("saved schema keeps the column captions its settings name, and only those", async () => {
+  const bytes = await savedPackageWithNodes(`
+    <Item Guid="fc23ee66-98eb-4909-97f6-ec3cf3ccb07d" DisplayName="Import">
+      <Component><Engine xsi:type="TBGImportTextFile"><ColumnDefs>
+        <Item Name="Column1" DisplayName="Date"/><Item Name="Column2" DisplayName="Region"/><Item Name="Column9" DisplayName="Unused"/>
+      </ColumnDefs></Engine></Component>
+    </Item>
+    <Item Guid="fd01fb77-1e3c-4826-8ffa-59fcb8e3097c" DisplayName="Filter">
+      <Component><Engine xsi:type="TBGFilterDataEngine"><Filter>
+        <Item Name="Column6" DisplayName="Amount" RelationType="frtNotEqual" CompareValue="0"/>
+      </Filter></Engine></Component>
+    </Item>
+    <Item Guid="0d01fb77-1e3c-4826-8ffa-59fcb8e3097c" DisplayName="Sort">
+      <Component><Engine xsi:type="TBGSortingEngine"><SortingColumns><Item Name="Column1"/><Item Name="id"/></SortingColumns></Engine></Component>
+    </Item>`)
+  const nodes = (await savedPackageSchema("sample.lgp", bytes)).workflows[0].nodes
+
+  expect(nodes[1].field_labels).toEqual([{ name: "Column6", label: "Amount" }])
+  expect(nodes[2].field_labels).toEqual([{ name: "Column1", label: "Date" }])
+})

@@ -14,6 +14,7 @@ type HistorySettings = {
   expressions?: readonly NonNullable<Node["expressions"]>[number][]
   join_keys?: readonly NonNullable<Node["join_keys"]>[number][]
   sort_fields?: readonly NonNullable<Node["sort_fields"]>[number][]
+  field_labels?: readonly NonNullable<Node["field_labels"]>[number][]
 }
 
 type HistoryWorkflow = Omit<Workflow, "nodes" | "submodels"> & {
@@ -49,6 +50,7 @@ async function historySchema(source: Source, rowSettings: boolean) {
         ...(rowSettings && settings?.expressions && { expressions: settings.expressions }),
         ...(rowSettings && settings?.join_keys && { join_keys: settings.join_keys }),
         ...(rowSettings && settings?.sort_fields && { sort_fields: settings.sort_fields }),
+        ...(rowSettings && settings?.field_labels && { field_labels: settings.field_labels }),
       }
     }),
     submodels: entry.submodels.map(workflow),

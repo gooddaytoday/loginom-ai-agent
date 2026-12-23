@@ -81,6 +81,7 @@ type RowSettings = {
   expressions?: { name: string; expression: string }[]
   join_keys?: { left: string; right: string }[]
   sort_fields?: { field: string; descending: boolean }[]
+  field_labels?: { name: string; label: string }[]
 }
 type SavedWorkflow = {
   key: string[]
@@ -150,6 +151,7 @@ function savedWorkflow(workflow: Workflow, key: string[], label: string): SavedW
         ...("expressions" in entry && entry.expressions ? { expressions: entry.expressions } : {}),
         ...("join_keys" in entry && entry.join_keys ? { join_keys: entry.join_keys } : {}),
         ...("sort_fields" in entry && entry.sort_fields ? { sort_fields: entry.sort_fields } : {}),
+        ...("field_labels" in entry && entry.field_labels ? { field_labels: entry.field_labels } : {}),
       }
     }),
     links: workflow.links.map((link) =>
@@ -171,7 +173,7 @@ function schemaBytes(value: SavedPackageSnapshot) {
 function withoutRowSettings(workflow: SavedWorkflow): SavedWorkflow {
   return {
     ...workflow,
-    nodes: workflow.nodes.map(({ expressions: _expressions, join_keys: _keys, sort_fields: _sort, ...node }) => node),
+    nodes: workflow.nodes.map(({ expressions: _expressions, join_keys: _keys, sort_fields: _sort, field_labels: _labels, ...node }) => node),
     submodels: workflow.submodels.map(withoutRowSettings),
   }
 }

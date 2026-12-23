@@ -376,7 +376,7 @@ function Origin(props: {
   const configured = () => {
     const node = facts()?.node
 
-    return node ? settings(storedNode(node, saved()?.snapshot), ctx.t) : []
+    return node ? settings(storedNode(node, saved()?.snapshot), ctx.t, ctx.locale.locale()) : []
   }
 
   const inputs = () => {

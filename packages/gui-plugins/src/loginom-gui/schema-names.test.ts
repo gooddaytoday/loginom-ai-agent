@@ -111,7 +111,7 @@ test("a filter shows the cohort package's interval and prefix conditions in word
   const translate = (key: string, params?: Record<string, string | number | boolean>) =>
     (dictionary.get(key) ?? key).replace(/{{(\w+)}}/g, (_, name: string) => String(params?.[name]))
 
-  expect(settings(node, translate)).toEqual([
+  expect(settings(node, translate, "ru")).toEqual([
     {
       label: "Условие",
       value: "invoice_id не начинается с C И age_month в интервале от 0 до 2 И qty > 0 ИЛИ note условие Loginom x",

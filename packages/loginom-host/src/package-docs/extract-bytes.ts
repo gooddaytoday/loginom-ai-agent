@@ -43,6 +43,9 @@ export function reviewGraph(bytes: Uint8Array) {
     const links = new Map<string, SavedWorkflow["links"][number]>()
 
     // Nodes register one at a time: the duplicate GUID check runs before the digest is awaited.
+    const captions = columnCaptions(packageColumns(await Promise.all(
+      (await units()).map(async (path) => child(await xml(path + "/Unit.xml"), "WorkFlow")))))
+
     async function register(node: SavedNode) {
       const component = child(node.element, "Component")
       const engine = child(component, "Engine")
@@ -59,7 +62,7 @@ export function reviewGraph(bytes: Uint8Array) {
       const fileFingerprint = file == null ? undefined : await sha256Hex(file)
       const filter = engine_type === "TBGFilterDataEngine" ? child(engine, "Filter") : undefined
       const rawFilterConditions = filter && items(filter).map(readFilterCondition)
-      const facts = reviewNodeFacts(node.element, component, engine, engine_type, file, rawFilterConditions)
+      const facts = reviewNodeFacts(node.element, component, engine, engine_type, file, rawFilterConditions, captions)
       const settings = await sha256Hex(
         JSON.stringify(Array.from(engine?.attributes ?? [])
           .map(({ namespaceURI, localName, value }) => [namespaceURI, localName, value]).sort()) +
@@ -108,7 +111,9 @@ function reviewNodeFacts(
   type: string,
   file: string | null | undefined,
   rawFilterConditions: ReviewNode["rawFilterConditions"],
+  captions: ReadonlyMap<string, string | null>,
 ): ReviewNodeFacts {
+  const field_labels = fieldLabels(component, engine, type, captions)
   const filter_conditions = rawFilterConditions?.map((condition) => {
     const { field, relation, join } = condition
     const value = redactFilterValue(field, condition.value)
@@ -153,6 +158,7 @@ function reviewNodeFacts(
     ...(Object.keys(text_import).length && { text_import }),
     ...rows,
     ...(expressions && { expressions }),
+    ...(field_labels.length && { field_labels }),
   }
 }
 
@@ -411,6 +417,45 @@ function nodeIdentity(identity: SavedNode, engine?: XmlElement) {
 const maxFormula = 1000
 const maxRows = 50
 
+/** Column name to the one caption the package gives it; a name captioned two ways has none. */
+function columnCaptions(columns: Iterable<XmlElement>) {
+  const captions = new Map<string, string | null>()
+  for (const column of columns) {
+    const name = column.getAttribute("Name")
+    const label = column.getAttribute("DisplayName")?.slice(0, 160)
+    if (!name || !label || label === name) continue
+    captions.set(name, captions.has(name) && captions.get(name) !== label ? null : label)
+  }
+  return captions
+}
+
+function packageColumns(roots: readonly (XmlElement | undefined)[]) {
+  return roots.flatMap((root) => Array.from(root?.getElementsByTagName("*") ?? [])
+    .filter((element) => element.localName === "ColumnDefs")
+    .flatMap((element) => items(element)))
+}
+
+/** The captions of the columns a node's settings name; the node's own definitions come before the package's. */
+function fieldLabels(component: XmlElement | undefined, engine: XmlElement | undefined, type: string,
+  captions: ReadonlyMap<string, string | null>) {
+  const filter = type === "TBGFilterDataEngine" ? items(child(engine, "Filter")) : []
+  const inputs = items(child(component, "InputSockets")).flatMap((input) =>
+    items(child(child(child(input, "Socket"), "DataSource"), "ColumnDefs")))
+  const rows = readRowSettings(engine, type)
+  const names = new Set([
+    ...filter.map((entry) => entry.getAttribute("Name")),
+    ...(type === "TBGGroupDataEngine" ? inputs.filter((column) => ["utGroup", "utValue"].includes(column.getAttribute("UsageType") ?? ""))
+      .map((column) => column.getAttribute("InputColumnInfoName") || column.getAttribute("Name")) : []),
+    ...(rows.join_keys?.flatMap((key) => [key.left, key.right]) ?? []),
+    ...(rows.sort_fields?.map((entry) => entry.field) ?? []),
+  ])
+  const own = columnCaptions([...inputs, ...filter])
+  return [...names].flatMap((name) => {
+    const label = name ? own.get(name) ?? captions.get(name) : undefined
+    return name && label ? [{ name, label }] : []
+  })
+}
+
 /** The settings a person reads in words: calculator formulas, join keys and sorting. */
 function readRowSettings(engine: XmlElement | undefined, type: string) {
   if (type === "TBGCalcData") {
@@ -440,7 +485,8 @@ function readRowSettings(engine: XmlElement | undefined, type: string) {
   return {}
 }
 
-function nodeEntry(identity: SavedNode, path: string, depth: number, includeTextImport = false) {
+function nodeEntry(identity: SavedNode, path: string, depth: number, includeTextImport = false,
+  captions: ReadonlyMap<string, string | null> = new Map()) {
   const node = identity.element
   const component = child(node, "Component")
   const engine = child(component, "Engine") ?? component
@@ -486,9 +532,11 @@ function nodeEntry(identity: SavedNode, path: string, depth: number, includeText
     }),
   ) : undefined
   const text_import = includeTextImport && engine_type === "TBGImportTextFile" ? readTextImport(engine) : undefined
+  const field_labels = includeTextImport ? fieldLabels(component, engine, engine_type, captions) : []
   return { guid, name, display_name, label, service_name, engine_type,
     ...(text_import ? { text_import } : {}),
     ...(includeTextImport ? readRowSettings(engine, engine_type) : {}),
+    ...(includeTextImport && field_labels.length ? { field_labels } : {}),
     ...(position ? { position } : {}),
     ...(filter_conditions ? { filter_conditions } : {}),
     ...(grouping ? { grouping_fields: grouping } : {}),
@@ -512,8 +560,10 @@ type Workflow = {
   submodels: (Workflow & { label: string; guid: string; depth: number; path: string })[]
 }
 
-function workflow(graph: SavedWorkflow, path: string, includeTextImport: boolean, depth = 0): Workflow {
-  const workflow_nodes = graph.nodes.map((node) => nodeEntry(node, path, depth, includeTextImport))
+function workflow(graph: SavedWorkflow, path: string, includeTextImport: boolean, depth = 0,
+  inherited?: ReadonlyMap<string, string | null>): Workflow {
+  const captions = inherited ?? (includeTextImport ? columnCaptions(packageColumns([graph.root])) : new Map())
+  const workflow_nodes = graph.nodes.map((node) => nodeEntry(node, path, depth, includeTextImport, captions))
   const nodes = new Map(workflow_nodes.map((node) => [node.guid, node]))
   const portName = (node: ReturnType<typeof nodeEntry> | undefined, guid: string) =>
     node && [...node.input_ports, ...node.output_ports, ...node.service_input_ports, ...node.service_output_ports].find((port) => port.guid.toLowerCase() === guid.toLowerCase())?.display_name || portNames[guid.toLowerCase()] || ""
@@ -533,7 +583,7 @@ function workflow(graph: SavedWorkflow, path: string, includeTextImport: boolean
     const entry = workflow_nodes[index]
     if (entry.engine_type !== "TBGModelGenericComponentEngine") return []
     const nested = path + "/" + entry.label
-    return [{ label: entry.label, guid: entry.guid, depth: depth + 1, path: nested, ...workflow(node.submodel ?? readSavedWorkflow(), nested, includeTextImport, depth + 1) }]
+    return [{ label: entry.label, guid: entry.guid, depth: depth + 1, path: nested, ...workflow(node.submodel ?? readSavedWorkflow(), nested, includeTextImport, depth + 1, captions) }]
   })
   const noteFields = ["Text", "Caption", "Comment", "Description"]
   const notes = children(child(graph.root, "Annotations")).flatMap((item) => {

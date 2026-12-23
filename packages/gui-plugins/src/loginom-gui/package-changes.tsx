@@ -346,7 +346,7 @@ export function PackageChangesCard(props: {
     return review?.kind === "changed" ? { ...review.value, v, sessionID, turnID } : card()
   }
 
-  const rows = createMemo(() => nodeRows(display(), ctx.t))
+  const rows = createMemo(() => nodeRows(display(), ctx.t, ctx.locale.locale()))
   const counts = createMemo(() => display().summary ?? nodeCounts(rows()))
   const comparison = createMemo(() => savedReview() ? undefined : comparisonRows(card().comparison))
   const diagram = createMemo(() => props.openSchema && packageChangeDiagram(display()))

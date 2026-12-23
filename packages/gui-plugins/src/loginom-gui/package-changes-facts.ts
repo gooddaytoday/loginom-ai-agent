@@ -1,6 +1,7 @@
 import type { PackageReviewSchemas } from "@loginom-ai-agent/loginom-host/package-review"
 import type en from "./i18n/en"
 import { importSourceLabel, uploadName } from "./import-source-label"
+import { columnName, readableValue } from "./readable-value"
 
 type Snapshot = PackageReviewSchemas["before"]
 
@@ -50,7 +51,9 @@ function settingValue(value: string, t: TranslateFacts) {
   return key ? t(key) : value
 }
 
-function settings(entry: SnapshotEntry, t: TranslateFacts): Facts {
+function settings(entry: SnapshotEntry, t: TranslateFacts, locale: string): Facts {
+  const column = (name: string) => columnName(entry.field_labels, name)
+  const read = (stored: string) => readableValue(stored, locale)
   const result: Facts = new Map()
 
   const add = (key: keyof typeof en, value: string | undefined, identity?: string) => {
@@ -64,10 +67,10 @@ function settings(entry: SnapshotEntry, t: TranslateFacts): Facts {
 
         const operand =
           lower_bound !== undefined || upper_bound !== undefined
-            ? t("facts.bounds", { lower: lower_bound ?? "—", upper: upper_bound ?? "—" })
-            : value
+            ? t("facts.bounds", { lower: read(lower_bound ?? "—"), upper: read(upper_bound ?? "—") })
+            : value === null ? value : read(value)
 
-        return prefix + [field, settingValue(relation, t), operand].filter((part) => part != null).join(" ")
+        return prefix + [column(field), settingValue(relation, t), operand].filter((part) => part != null).join(" ")
       },
     )
 
@@ -82,16 +85,16 @@ function settings(entry: SnapshotEntry, t: TranslateFacts): Facts {
   if (entry.grouping_fields) {
     const group = entry.grouping_fields.filter((field) => field.role === "group")
     const measures = entry.grouping_fields.filter((field) => field.role === "measure")
-    add("facts.group", group.map(({ field }) => field).join(", "))
+    add("facts.group", group.map(({ field }) => column(field)).join(", "))
     add(
       "facts.measures",
       measures
         .map(({ field, functions }) => {
-          if (!functions) return field
+          if (!functions) return column(field)
 
           const labels = functions.split(/\s+/).map((name) => settingValue(name, t))
 
-          return `${field} — ${labels.join(", ")}`
+          return `${column(field)} — ${labels.join(", ")}`
         })
         .join(", "),
       JSON.stringify(measures),
@@ -112,11 +115,11 @@ function settings(entry: SnapshotEntry, t: TranslateFacts): Facts {
     result.set(`formula ${name}`, { label: t("facts.formula", { name }), value: expression })
   }
 
-  add("facts.joinKeys", entry.join_keys?.map((key) => `${key.left} = ${key.right}`).join("; "))
+  add("facts.joinKeys", entry.join_keys?.map((key) => `${column(key.left)} = ${column(key.right)}`).join("; "))
   add(
     "facts.sort",
     entry.sort_fields
-      ?.map((item) => (item.descending ? `${item.field} ${t("facts.descending")}` : item.field))
+      ?.map((item) => (item.descending ? `${column(item.field)} ${t("facts.descending")}` : column(item.field)))
       .join(", "),
   )
 
@@ -167,7 +170,7 @@ const components: Readonly<Partial<Record<string, keyof typeof en>>> = Object.fr
 
 type SnapshotNode = { label: string; component?: string; settings: Facts; ports: Facts }
 
-function snapshot(graph: Snapshot, t: TranslateFacts) {
+function snapshot(graph: Snapshot, t: TranslateFacts, locale: string) {
   const result = new Map<string, SnapshotNode>()
   const entries = new Map(graph.nodes.map((node) => [node.guid, node]))
   const connections = new Map<string, Peer[]>()
@@ -209,7 +212,7 @@ function snapshot(graph: Snapshot, t: TranslateFacts) {
     result.set(node.guid, {
       label: uploadName(node.label),
       component: componentKey ? t(componentKey) : node.component,
-      settings: settings(node, t),
+      settings: settings(node, t, locale),
       ports,
     })
   }
@@ -217,8 +220,8 @@ function snapshot(graph: Snapshot, t: TranslateFacts) {
   return result
 }
 
-export function snapshotFacts(pair: PackageReviewSchemas | undefined, t: TranslateFacts) {
-  if (pair) return { before: snapshot(pair.before, t), after: snapshot(pair.after, t) }
+export function snapshotFacts(pair: PackageReviewSchemas | undefined, t: TranslateFacts, locale: string) {
+  if (pair) return { before: snapshot(pair.before, t, locale), after: snapshot(pair.after, t, locale) }
 }
 
 export function compareFacts(before?: Facts, after?: Facts): FactRow[] {

@@ -55,7 +55,7 @@ type NodeRow = {
   links: LinkChange[]
 }
 
-export function nodeRows(changes: PackageChanges, t: TranslateFacts) {
+export function nodeRows(changes: PackageChanges, t: TranslateFacts, locale = "ru") {
   const rows = new Map<string, NodeRow>()
 
   const row = (guid: string, label: string) => {
@@ -110,7 +110,7 @@ export function nodeRows(changes: PackageChanges, t: TranslateFacts) {
     }
   }
 
-  const snapshots = snapshotFacts(changes.schemas, t)
+  const snapshots = snapshotFacts(changes.schemas, t, locale)
 
   const coords = ({ x, y }: Position) => `${x}, ${y}`
 

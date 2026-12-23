@@ -1,6 +1,7 @@
 import type { Plugin } from "@opencode/plugin/gui"
 import type definition from "../index"
 import { importSourceLabel } from "../import-source-label"
+import { columnName, readableValue } from "../readable-value"
 import type { Graph, Node, Snapshot, Workflow } from "./contract"
 import { componentKey } from "./graph"
 
@@ -54,7 +55,10 @@ const aggregates = [
   ["gdConcat", "valueList"],
 ] as const
 
-export function settings(node: Node, translate: Translate) {
+export function settings(node: Node, translate: Translate, locale: string) {
+  const column = (name: string) => columnName(node.field_labels, name)
+  const value = (stored: string | null | undefined) => (stored == null ? stored : readableValue(stored, locale))
+
   const conditions = node.filter_conditions
     ?.map((condition, index) => {
       const operation =
@@ -66,12 +70,15 @@ export function settings(node: Node, translate: Translate) {
       // An interval condition has two bounds and no single value.
       const operand =
         condition.lower_bound !== undefined || condition.upper_bound !== undefined
-          ? translate("relation.range", { lower: condition.lower_bound ?? "…", upper: condition.upper_bound ?? "…" })
-          : condition.value
+          ? translate("relation.range", {
+              lower: value(condition.lower_bound) ?? "…",
+              upper: value(condition.upper_bound) ?? "…",
+            })
+          : value(condition.value)
 
       return [
         index ? translate(condition.join === "ctOr" ? "or" : "and") : undefined,
-        condition.field,
+        column(condition.field),
         operation ? translate(operation) : (symbol ?? translate("relation.unknown")),
         operand,
       ]
@@ -82,7 +89,7 @@ export function settings(node: Node, translate: Translate) {
 
   const groups = node.grouping_fields
     ?.filter((field) => field.role === "group")
-    .map((field) => field.field)
+    .map((field) => column(field.field))
     .join(", ")
 
   const measures = node.grouping_fields
@@ -97,7 +104,7 @@ export function settings(node: Node, translate: Translate) {
         })
         .join(", ")
 
-      return functions ? `${field.field} · ${functions}` : field.field
+      return functions ? `${column(field.field)} · ${functions}` : column(field.field)
     })
     .join("; ")
 
@@ -111,10 +118,12 @@ export function settings(node: Node, translate: Translate) {
     value: entry.expression,
   }))
 
-  const joinKeys = node.join_keys?.map((key) => `${key.left} = ${key.right}`).join("; ")
+  const joinKeys = node.join_keys?.map((key) => `${column(key.left)} = ${column(key.right)}`).join("; ")
 
   const sortedBy = node.sort_fields
-    ?.map((entry) => (entry.descending ? `${entry.field} ${translate("sort.descending")}` : entry.field))
+    ?.map((entry) =>
+      entry.descending ? `${column(entry.field)} ${translate("sort.descending")}` : column(entry.field),
+    )
     .join(", ")
 
   return [
@@ -160,7 +169,8 @@ export function storedNode(node: Node, saved: Snapshot | undefined): Node {
   const match = allNodes(saved.workflows).find((entry) => entry.guid === node.guid)
 
   if (!match || componentKey(match) !== componentKey(node)) return node
-  const { filter_conditions, grouping_fields, text_import, expressions, join_keys, sort_fields } = match
+  const { filter_conditions, grouping_fields, text_import, expressions, join_keys, sort_fields, field_labels } = match
+  const own = { filter_conditions, grouping_fields, text_import, expressions, join_keys, sort_fields, field_labels }
 
-  return { ...node, ...{ filter_conditions, grouping_fields, text_import, expressions, join_keys, sort_fields } }
+  return { ...node, ...own }
 }

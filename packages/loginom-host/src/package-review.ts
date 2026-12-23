@@ -92,6 +92,7 @@ const reviewNode = Schema.Struct({
   expressions: Schema.optionalKey(Schema.Array(Schema.Struct({ name: Schema.String, expression: Schema.String }))),
   join_keys: Schema.optionalKey(Schema.Array(Schema.Struct({ left: Schema.String, right: Schema.String }))),
   sort_fields: Schema.optionalKey(Schema.Array(Schema.Struct({ field: Schema.String, descending: Schema.Boolean }))),
+  field_labels: Schema.optionalKey(Schema.Array(Schema.Struct({ name: Schema.String, label: Schema.String }))),
 })
 const endpoint = Schema.Struct({ node_guid: Schema.String, port_guid: Schema.String })
 const snapshot = Schema.Struct({

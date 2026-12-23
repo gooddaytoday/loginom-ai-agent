@@ -32,9 +32,9 @@ test("a calculator, a join and a sorting are told in words", () => {
     ],
   })
 
-  expect(settings(calc, t)).toEqual([{ label: "formula Share", value: "amount / total" }])
-  expect(settings(join, t)).toEqual([{ label: "joinKeys", value: "store_id = id; date = date" }])
-  expect(settings(sort, t)).toEqual([{ label: "sortedBy", value: "amount sort.descending, id" }])
+  expect(settings(calc, t, "ru")).toEqual([{ label: "formula Share", value: "amount / total" }])
+  expect(settings(join, t, "ru")).toEqual([{ label: "joinKeys", value: "store_id = id; date = date" }])
+  expect(settings(sort, t, "ru")).toEqual([{ label: "sortedBy", value: "amount sort.descending, id" }])
 })
 
 const link = (source: string, target: string, port: string, rows?: number) => ({
@@ -95,4 +95,19 @@ test("a wrapped long chain keeps its order and branches in a few columns", () =>
   expect(placed[0]!.y).toBeLessThan(placed[11]!.y)
   expect(placed[3]!.y).toBeGreaterThan(placed[2]!.y)
   expect(placed[3]!.x).toBe(placed[0]!.x)
+})
+
+test("a condition reads with the column's caption and a plain date", () => {
+  const filter = node("a", "TBGFilterDataEngine", {
+    field_labels: [{ name: "Column6", label: "Amount" }],
+    filter_conditions: [
+      { field: "Column6", relation: "frtNotEqual", join: "ctAnd", value: "0" },
+      { field: "Column1", relation: "frtLess", join: "ctAnd", value: "2026-12-21T00:00:00" },
+      { field: "Column1", relation: "frtGreater", join: "ctAnd", value: "2026-12-01T08:30:00" },
+    ],
+  })
+
+  expect(settings(filter, t, "ru")).toEqual([
+    { label: "condition", value: "«Amount» ≠ 0 and Column1 < 21.12.2026 and Column1 > 01.12.2026, 08:30" },
+  ])
 })

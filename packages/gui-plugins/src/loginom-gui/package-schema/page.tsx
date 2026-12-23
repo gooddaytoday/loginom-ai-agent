@@ -97,6 +97,7 @@ function NodeDetails(props: {
   rows?: string
   compact?: boolean
   stored?: StoredSettings
+  locale: string
 }) {
   const entry = () => props.diagram.nodes.find((item) => "index" in item && item.index === props.index)
 
@@ -120,11 +121,11 @@ function NodeDetails(props: {
               {props.t("settingsReading")}
             </p>
           </Show>
-          <Show when={props.stored?.unsaved && !current.node.boundary_role && !settings(current.node, props.t).length}>
+          <Show when={props.stored?.unsaved && !current.node.boundary_role && !settings(current.node, props.t, props.locale).length}>
             <p class="loginom-schema-muted">{props.t("settingsAfterSave")}</p>
           </Show>
           <dl class="loginom-schema-facts">
-            <For each={settings(shown(current.node), props.t)}>
+            <For each={settings(shown(current.node), props.t, props.locale)}>
               {(setting) => (
                 <div>
                   <dt>{setting.label}</dt>
@@ -337,7 +338,7 @@ function WorkflowView(props: {
   const rows = createMemo(() => {
     const current = changes()
 
-    return new Map(current ? nodeRows(current, props.t).map((row) => [guid(row.guid) ?? row.guid, row]) : [])
+    return new Map(current ? nodeRows(current, props.t, i18n.locale()).map((row) => [guid(row.guid) ?? row.guid, row]) : [])
   })
 
   const marks = createMemo(() => {
@@ -810,6 +811,7 @@ function WorkflowView(props: {
                 })()}
                 compact={props.fit}
                 stored={props.stored}
+                locale={i18n.locale()}
               />
             )}
           </Show>
