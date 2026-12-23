@@ -3218,7 +3218,7 @@ for (const [width, newTimeline] of [
   })
 }
 
-test("a shell notice locates its call without expanding the Loginom summary", async ({ page }) => {
+test("a shell notice opens the Loginom summary only to show its call", async ({ page }) => {
   await setupTimeline(page, {
     sessionMessages: [
       userMessage(),
@@ -3254,7 +3254,8 @@ test("a shell notice locates its call without expanding the Loginom summary", as
   await expect(call).toHaveCount(0)
   await notice.click()
   await expect(call).toBeInViewport()
-  await expect(summary).toHaveAttribute("aria-expanded", "false")
+  // The shell call folds under the closing line with the other steps, so showing it opens the line.
+  await expect(summary).toHaveAttribute("aria-expanded", "true")
 })
 
 test("a Loginom help call without a receipt stays reachable under the closing line", async ({ page }) => {
@@ -3998,7 +3999,12 @@ test("Loginom: parallel read confirmation keeps timeouts of distinct reads separ
 
   await expect(page.getByText("Чтение завершилось, ход продолжился.", { exact: true })).toBeVisible()
   await page.getByRole("button", { name: /^Готово за / }).click()
-  await page.getByRole("button", { name: "Использовано 2 loginom_dock_node_read", exact: true }).click()
+  // The opened closing line shows its groups already expanded; the person can still close and reopen one.
+  const reads = page.getByRole("button", { name: "Использовано 2 loginom_dock_node_read", exact: true })
+  await expect(reads).toHaveAttribute("aria-expanded", "true")
+  await reads.click()
+  await expect(reads).toHaveAttribute("aria-expanded", "false")
+  await reads.click()
   await expect(page.locator('[data-timeline-part-id="prt_read_all"]')).toBeVisible()
   await expect(page.locator('[data-timeline-part-id="prt_read_subset"]')).toBeVisible()
   await expect(page.getByRole("heading", { name: "Шаг не выполнен", exact: true })).toHaveCount(0)
