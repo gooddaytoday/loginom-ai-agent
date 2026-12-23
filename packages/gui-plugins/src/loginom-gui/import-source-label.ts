@@ -5,6 +5,18 @@ export function uploadName(text: string) {
   return text.replace(uploadPrefix, "")
 }
 
+// A receipt shortens a long caption, which can leave nothing of the name but a piece of the hash.
+const brokenHash = /(?<![0-9a-f])(?:[0-9a-f]{8,}(?:-\d*)?-?(?:…|\.{3})|[0-9a-f]{32,})/i
+
+/** A node caption or file name as a person knows it, or nothing when only an upload hash is left of it. */
+export function readableName(text: string | undefined) {
+  if (!text) return
+
+  const name = uploadName(text).trim()
+
+  if (name && !brokenHash.test(name)) return name
+}
+
 export function importSourceLabel(value: string | undefined): string | undefined {
   return value
     ?.split("|")

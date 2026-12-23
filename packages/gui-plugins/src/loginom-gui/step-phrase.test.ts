@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { Option } from "effect"
 import { decodeLoginomMetadata } from "../../../loginom-agent/src/loginom-metadata"
 import { dict } from "./i18n/ru"
-import { decodeFacts, failureReason, failureTitle, loginomStepPhrase, nativeFailure, rowsPhrase, stepDetails, stepErrorCopy } from "./step-phrase"
+import { decodeFacts, failureReason, failureTitle, loginomStepPhrase, nativeFailure, rowsPhrase, tableRows, stepDetails, stepErrorCopy } from "./step-phrase"
 
 function russianCopy() {
   const messages = new Map(Object.entries(dict))
@@ -199,4 +199,23 @@ test("writes a row count with the locale's digit groups", () => {
   const copy = { plural: (_: "output.rows", count: number) => `${count} строк` }
 
   expect(rowsPhrase(copy, "ru", 36690)).toBe(`36\u00a0690 строк`)
+})
+
+const hash = "c8de641f015f6a5449fb9e706ac62d8ad242a69731493e4880a1b2c3d4e5f607"
+const configured = (label: string) =>
+  decodeFacts({ ...settled, kind: "configure", node: { guid: "node", label, type: "imports.text" } })
+
+test.each([
+  { label: `${hash}-0-Продажи.csv`, title: "Настроил узел «Продажи.csv»" },
+  { label: `${hash.slice(0, 56)}…`, title: "Настроил импорт" },
+  { label: "c8de641f…", title: "Настроил импорт" },
+])("never names a node by an upload hash: $title", ({ label, title }) => {
+  expect(loginomStepPhrase(russianCopy(), configured(label))).toBe(title)
+  expect(stepDetails(russianCopy(), Option.getOrUndefined(configured(label))).join()).not.toContain("c8de641f")
+})
+
+test("a step line counts the rows of its first output only", () => {
+  expect(tableRows([{ index: 1, rowCount: 90 }, { index: 0, rowCount: 3579 }])).toBe(3579)
+  expect(tableRows([{ port: 1, rowCount: 90 }, { port: 0, rowCount: 5 }])).toBe(5)
+  expect(tableRows([])).toBeUndefined()
 })

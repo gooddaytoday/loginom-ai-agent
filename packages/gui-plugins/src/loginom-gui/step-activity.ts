@@ -3,6 +3,7 @@ import { Option, Schema } from "effect"
 import type { dict } from "./i18n/en"
 import { confirmedExport } from "./export-receipt"
 import { hasGraphNotices } from "./graph-notices"
+import { readableName } from "./import-source-label"
 import { decodeNodeOutput } from "./node-output"
 import { completedUpload, decodeFacts, loginomSummaryPhrase } from "./step-phrase"
 
@@ -115,8 +116,10 @@ export function stepActivity(
   const input = Option.getOrUndefined(decodeInput(call.input))
   const name = call.tool.slice("loginom_".length)
   const type = input?.target?.type
-  const file = getFilename(
-    input?.parameters?.settings?.source?.source_path ?? input?.source_path ?? input?.file_name ?? input?.path,
+  const file = readableName(
+    getFilename(
+      input?.parameters?.settings?.source?.source_path ?? input?.source_path ?? input?.file_name ?? input?.path,
+    ),
   )
 
   const kind = ((): Kind => {
@@ -151,7 +154,7 @@ export function stepActivity(
       ? copy.t(`activity.${tense}.${kind}.named`, { name: file })
       : copy.t(`activity.${tense}.${kind}`)
 
-  const label = input?.target?.label
+  const label = readableName(input?.target?.label)
   // Without a name these say only that work went on.
   const vague = minor.includes(kind) || (!label && (kind === "configure" || kind === "add")) || (!file && kind === "file")
   // An answer that is only interim tells nothing whatever it was for.

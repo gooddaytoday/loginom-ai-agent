@@ -4,6 +4,7 @@ import { usePlugin } from "@opencode/plugin/gui"
 import type { ToolRendererProps } from "@opencode/plugin/gui/builtin"
 import { Option } from "effect"
 import { createMemo, createSignal, createUniqueId, For, onCleanup, Show } from "solid-js"
+import { readableName } from "./import-source-label"
 import type definition from "./index"
 import { requestSample, type SampleState } from "./node-output/machine"
 import {
@@ -35,11 +36,17 @@ export function NodeOutputPort(props: {
   const delivered = () => deliveredRows(props.port)
   const seen = () => delivered()?.length ?? rowsRead()
 
-  const title = () =>
-    ctx.t("output.count", {
+  const title = () => {
+    const size = ctx.t("output.count", {
       rows: ctx.plural("output.rows", rowCount()),
       columns: ctx.plural("output.columns", props.port.columnCount),
     })
+
+    // With several outputs a bare count does not say which table it is.
+    if (props.output.ports.length < 2) return size
+
+    return ctx.t("output.numbered", { port: props.port.index + 1, size })
+  }
 
   let dialog: ReturnType<typeof ctx.dialogs.open> | undefined
   onCleanup(() => dialog?.close())
@@ -145,7 +152,7 @@ function OutputDialog(props: {
   const rows = () => fresh() ?? historical
 
   return (
-    <ctx.ui.Dialog title={props.output.node?.label || ctx.t("output.title")} size="large">
+    <ctx.ui.Dialog title={readableName(props.output.node?.label) ?? ctx.t("output.title")} size="large">
       <Tabs variant="pill" defaultValue="sample" class="min-w-0 max-w-full">
         <Tabs.List aria-label={ctx.t("output.title")}>
           <Tabs.Trigger value="sample">{ctx.t("output.sample")}</Tabs.Trigger>
@@ -199,7 +206,7 @@ function OutputDialog(props: {
         <Tabs.Content value="source" class="min-w-0 pt-3">
           <dl class="grid gap-1 break-words">
             <dt class="font-semibold">{ctx.t("output.node")}</dt>
-            <dd class="mb-2">{props.output.node?.label || props.output.node?.guid || "—"}</dd>
+            <dd class="mb-2">{readableName(props.output.node?.label) ?? props.output.node?.guid ?? "—"}</dd>
             <dt class="font-semibold">{ctx.t("output.configuration")}</dt>
             <dd class="mb-2">
               <Show when={props.output.configuration !== undefined} fallback={ctx.t("output.noConfiguration")}>

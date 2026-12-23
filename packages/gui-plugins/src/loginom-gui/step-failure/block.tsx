@@ -6,6 +6,7 @@ import { actionCardFocusClass, holdActionFocus } from "@opencode/ui/focus"
 import { Icon } from "@opencode/ui/icon"
 import { createSignal, createUniqueId, onCleanup, Show } from "solid-js"
 import { copyErrorText } from "../copy"
+import { readableName } from "../import-source-label"
 import type definition from "../index"
 import { WriteOutcomeRpc } from "./contracts"
 import {
@@ -146,7 +147,7 @@ export default function Block(props: {
     !!operation()
 
   const historyStep = () => (props.failure.kind === "write" ? props.failure.step : undefined)
-  const saved = () => (historyStep()?.save ?? checked()?.step?.save)?.throughStep.label
+  const saved = () => readableName((historyStep()?.save ?? checked()?.step?.save)?.throughStep.label)
   const unsaved = () => historyStep()?.persistence === "step_unsaved" || checked()?.step?.persistence === "step_unsaved"
 
   const canAccept = () =>

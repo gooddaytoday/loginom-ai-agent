@@ -30,6 +30,7 @@ import {
   nativeFailure,
   readableMessage,
   rowsPhrase,
+  tableRows,
   verifiedFailureNode,
   stepDetails,
   stepErrorCopy,
@@ -330,8 +331,9 @@ function Step(
 
       const failure = native()
 
-      if (failure && readableMessage(failure.message))
-        return ctx.t(`failure.${failure.kind}`, { message: failure.message })
+      const message = failure && readableMessage(failure.message)
+
+      if (failure && message) return ctx.t(`failure.${failure.kind}`, { message })
 
       return hostFailureTitle(ctx, hostErrorCode(props.metadata)) ?? failureTitle(ctx, facts())
     }
@@ -379,7 +381,9 @@ function Step(
   const size = () => {
     if (detailed()) return []
 
-    return [...ports(), ...counters()].map((table) => rowsPhrase(ctx, ctx.locale.locale(), table.rowCount))
+    const rows = tableRows([...ports(), ...counters()])
+
+    return rows === undefined ? [] : [rowsPhrase(ctx, ctx.locale.locale(), rows)]
   }
 
   // Rows to look at, or the person's own edits to follow to their nodes.

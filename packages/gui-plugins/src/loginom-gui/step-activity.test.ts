@@ -114,3 +114,12 @@ test("a name from the object prototype is an unknown call like any other", () =>
 
   expect(configured("constructor")).toEqual(configured("unknown.type")!)
 })
+
+test("the live line never prints an upload hash", () => {
+  const name = `${"ab12".repeat(16)}-0-sales.csv`
+
+  expect(say("loginom_file_profile", { path: "/user/" + name })?.text).toBe("Смотрю данные файла «sales.csv»")
+  expect(say("loginom_dock_node_apply", { target: { type: "transform.join_data", label: "ab12ab12…" } })?.text).toBe(
+    "Соединяю таблицы",
+  )
+})

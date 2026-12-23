@@ -2,6 +2,7 @@ import { LoginomEvidence, LoginomMetadata } from "@loginom-ai-agent/loginom-agen
 import { Effect, Function, Option, Schema } from "effect"
 import type { Plugin } from "@opencode/plugin/gui"
 import type definition from "./index"
+import { readableName, uploadName } from "./import-source-label"
 import { guid, type StepNode } from "./package-schema/contract"
 
 type Copy = Pick<Parameters<Plugin.Setup<typeof definition>>[0], "t">
@@ -116,7 +117,7 @@ export function completedUpload(facts?: Facts) {
 }
 
 export function uploadPhrase(copy: Copy, upload: NonNullable<Facts["upload"]>) {
-  return copy.t("step.upload", { name: upload.name, directory: upload.folder })
+  return copy.t("step.upload", { name: uploadName(upload.name), directory: upload.folder })
 }
 
 function operation(facts?: Facts) {
@@ -184,8 +185,26 @@ function completedTitle(copy: Copy, input: ReturnType<typeof decodeFacts>, pendi
   return actionTitle(copy, facts) ?? copy.t(facts.kind === "save" ? "step.save.unnamed" : "step.done")
 }
 
+function nodeKind(type: string) {
+  if (type.startsWith("imports.")) return "import"
+
+  if (type.startsWith("exports.")) return "export"
+
+  return nodeKinds.get(type) ?? "node"
+}
+
+const nodeKinds = new Map<string, "join" | "union" | "group" | "calculator" | "filter" | "sort">([
+  ["transform.join_data", "join"],
+  ["transform.union_data", "union"],
+  ["transform.col_union_data", "union"],
+  ["transform.group_data", "group"],
+  ["transform.calculator", "calculator"],
+  ["transform.filter_data", "filter"],
+  ["transform.sorting", "sort"],
+])
+
 function actionTitle(copy: Copy, facts: Facts) {
-  const name = facts.node?.label
+  const name = readableName(facts.node?.label)
   const kind = operation(facts)
 
   switch (kind) {
@@ -220,9 +239,12 @@ function actionTitle(copy: Copy, facts: Facts) {
     case "execute":
     case "read":
       if (name) return copy.t(`step.${kind}`, { name })
+
+      // A caption that is only a hash says less than the kind of node it names.
+      if (facts.node?.label) return copy.t(`step.${kind}.kind`, { kind: copy.t(`kind.${nodeKind(facts.node.type)}`) })
       break
     case "export": {
-      const name = facts.files?.[0]?.name
+      const name = readableName(facts.files?.[0]?.name)
 
       if (name) return copy.t("step.export", { name })
       break
@@ -296,7 +318,7 @@ function localizedFailureReason(copy: Copy, facts?: Facts) {
 // names do not count: an English sentence may name a Russian node.
 export function readableMessage(message?: string) {
   if (message && /\p{Script=Cyrillic}{2}/u.test(message.replace(/«[^»]*»|"[^"]*"|'[^']*'|“[^”]*”/g, "")))
-    return message
+    return uploadName(message)
 }
 
 export function failureReason(copy: Copy, facts?: Facts) {
@@ -378,7 +400,7 @@ export function stepDetails(copy: Copy, facts?: Facts, shownPorts?: ReadonlySet<
   })
 
   return [
-    ...(facts.node?.label ? [copy.t("field.node", { name: facts.node.label })] : []),
+    ...(readableName(facts.node?.label) ? [copy.t("field.node", { name: readableName(facts.node?.label)! })] : []),
     ...(path ? [copy.t("field.package", { path })] : []),
     ...(facts.ports ?? [])
       .filter((port) => !shownPorts?.has(port.guid))
@@ -391,7 +413,7 @@ export function stepDetails(copy: Copy, facts?: Facts, shownPorts?: ReadonlySet<
       ),
     ...evidence,
     ...(omittedEdits ? [copy.t("field.manualEdits.omitted", { count: omittedEdits })] : []),
-    ...(facts.files ?? []).map((file) => copy.t("field.file", file)),
+    ...(facts.files ?? []).map((file) => copy.t("field.file", { ...file, name: uploadName(file.name) })),
     ...(raw && !readableMessage(raw) ? [raw] : []),
   ]
 }
@@ -399,4 +421,9 @@ export function stepDetails(copy: Copy, facts?: Facts, shownPorts?: ReadonlySet<
 /** A table's size as a person writes it: "3 669 строк". */
 export function rowsPhrase(copy: { plural: (key: "output.rows", count: number) => string }, locale: string, count: number) {
   return copy.plural("output.rows", count).replace(String(count), new Intl.NumberFormat(locale).format(count))
+}
+
+/** The rows of a step's first output: the number its line shows. The other outputs stay inside the opened step. */
+export function tableRows(tables: readonly { index?: number; port?: number; rowCount: number }[]) {
+  return tables.toSorted((a, b) => (a.index ?? a.port ?? 0) - (b.index ?? b.port ?? 0))[0]?.rowCount
 }
