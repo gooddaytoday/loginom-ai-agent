@@ -197,6 +197,10 @@ export async function writeOutcomes(
       active.has(entry.id) && entry.checkedTargets?.some(({path}) => targets.includes(pathKey(path))) ||
       (!entry.paths.length && !entry.baseline.draft)
   }
+  // An upload puts a file into the server storage. It names a package only because that package was open, so its lost
+  // outcome holds the conversation that could send the file again and nobody else.
+  const foreignUpload = (entry: WriteRecord, chat: string) =>
+    entry.chat !== chat && entry.operation === "dock_artifact_deliver" && !active.has(entry.id)
   await prune(Date.now())
   return {
     async begin(input: Omit<WriteRecord, "id" | "status" | "step" | "createdAt" | "settledAt" | "acceptedFile" | "priorAcceptance" | "acceptedTargets" | "clearedByUser" | "acceptedPublication" | "reacceptedCalls" | "checkedTargets" | "dispatchedAt" | "changedPath">) {
@@ -227,7 +231,7 @@ export async function writeOutcomes(
       const checkedTargets = [...checks.values()]
       const paths = [...targets, ...checkedTargets.map(({path}) => path)].map(pathKey)
       const conflict = [...entries.values()].find((entry) => entry !== resumable && entry.server === input.server &&
-        (active.has(entry.id) || entry.status === "unknown") &&
+        !foreignUpload(entry, input.chat) && (active.has(entry.id) || entry.status === "unknown") &&
         (overlaps(entry, paths) || (!paths.length && !input.baseline.draft) ||
           (entry.chat === input.chat && (entry.baseline.draft || input.baseline.draft))))
       if (conflict?.chat === input.chat) throw uncertainCall(conflict.receipt.operationID ?? undefined)
@@ -235,8 +239,10 @@ export async function writeOutcomes(
       // asks by call and offers to clear that write first. A copy keeps its copy operation reference; a running write
       // of another conversation is no record to clear.
       if (conflict) {
-        const blocked = !input.copyRetryKey && conflict.status === "unknown" && !active.has(conflict.id)
-        if (blocked) refusedBy.set(input.chat + "\0" + input.call, conflict.id)
+        const clearable = conflict.status === "unknown" && !active.has(conflict.id)
+        const blocked = clearable && !input.copyRetryKey
+        // The card of a refused copy asks by call too: without this it offered an unrelated write of the server.
+        if (clearable) refusedBy.set(input.chat + "\0" + input.call, conflict.id)
         throw uncertainCall(blocked ? input.receipt.operationID ?? undefined : undefined, undefined, blocked)
       }
       if (resumable) {
@@ -266,7 +272,8 @@ export async function writeOutcomes(
     blockers: (chat: string, server: string, call?: string) => {
       const refused = call === undefined ? undefined : refusedBy.get(chat + "\0" + call)
       return [...entries.values()].filter((entry) =>
-        entry.chat !== chat && entry.server === server && entry.status === "unknown" && !active.has(entry.id))
+        entry.chat !== chat && entry.server === server && entry.status === "unknown" && !active.has(entry.id) &&
+        !foreignUpload(entry, chat))
         .sort((a, b) => Number(b.id === refused) - Number(a.id === refused))
     },
     find(chat: string, writeID?: string, operationId?: string, callID?: string) {
@@ -337,7 +344,7 @@ export async function writeOutcomes(
       const paths = targets.map((target) => pathKey(target.path))
       return targets.some(({path}) => acceptanceFor(entry.server, path)?.acceptance === entry.id) &&
         ![...entries.values()].some((other) => other.id !== entry.id && other.server === entry.server &&
-          (active.has(other.id) || other.status === "unknown") && overlaps(other, paths))
+          !foreignUpload(other, entry.chat) && (active.has(other.id) || other.status === "unknown") && overlaps(other, paths))
     },
     accept(
       entry: WriteRecord,

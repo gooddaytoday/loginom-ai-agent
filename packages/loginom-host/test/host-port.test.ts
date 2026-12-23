@@ -905,10 +905,11 @@ test.each(["ready", "failed", "cancelled", "uncertain", "other-operation", "othe
         if (operation === 'close') return process.send({id,result:{closed:true}}, () => process.disconnect());
         if (operation === 'list') return send({prepared:true,tools:['dock_artifact_deliver','dock_artifact_delivery_status',
           'dock_artifact_delivery_cancel','dock_node_apply'].map(name=>({name,inputSchema:{type:'object'}}))});
-        if (operation === 'write-outcome.prepare') return send(input.name === 'dock_prepare' ? {effect:'read'} :
+        if (operation === 'write-outcome.prepare') return send(input.name === 'dock_prepare' && !input.arguments.copy_for_edit ? {effect:'read'} :
           writeIntent(input, workspace, {owner,knownOperation:()=>false}));
         if (operation !== 'call') return;
-        if (input.name === 'dock_prepare') return send({result:{},recoveryPending:false,activeWork:false});
+        if (input.name === 'dock_prepare') return send({result:{},recoveryPending:false,activeWork:false,
+          ...(input.writeReceipt ? {writeVerdict:'applied'} : {})});
         const {operation_id} = input.arguments;
         appendFileSync(${JSON.stringify(calls)}, input.name + ' ' + operation_id + '\\n');
         const settled = input.name === 'dock_artifact_delivery_status' && ++polls > 1;
@@ -967,6 +968,16 @@ test.each(["ready", "failed", "cancelled", "uncertain", "other-operation", "othe
       if (!verdict) await expect(deliver("next")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
       else await expect(deliver("next")).resolves.not.toHaveProperty("isError")
       expect((await readFile(calls, "utf8")).trim().split("\n").includes("dock_artifact_deliver next")).toBe(!!verdict)
+      // The lost upload changed no package, so another conversation copies and edits the one that was open.
+      if (verdict) return
+      await client.request("acquire", { run: "two", session: "another-chat" })
+      await prepareRun(client, "two")
+      const another = (name: string, args: object) =>
+        client.request("call", { run: "two", name, args, userMessage: "msg_original" })
+      await expect(another("dock_prepare", { intent: "open_package", package_path: "/user/report.lgp", copy_for_edit: true,
+        operation_id: "copy" })).resolves.toEqual({})
+      await expect(another("dock_node_apply", { operation_id: "edit" })).resolves.not.toHaveProperty("isError")
+      expect(host.writes!.find(chat, original.id)?.status).toBe("unknown")
     } finally {
       client.close()
       await port.close()

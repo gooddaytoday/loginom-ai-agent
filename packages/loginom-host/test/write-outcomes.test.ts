@@ -154,6 +154,49 @@ test("D41 the write that refused a call is its first blocker; a running write of
   writes.release(running)
 })
 
+// A copy that another conversation's unknown write refused did not remember which one, so its card offered to clear the
+// oldest unknown write of the whole server. The user cleared unrelated writes and the package stayed blocked.
+test("a refused copy offers first the write that refused it", async () => {
+  const { writes } = await journal()
+  const node = (call: string, path: string) => ({ ...copy(owner, call), effect: "node" as const,
+    operation: "dock_node_apply", paths: [path], copyRetryKey: undefined, copyScope: undefined,
+    baseline: { document: null, workflow: null, packagePath: path, savedDigest: null, draft: false } })
+  for (const [call, path] of [["unrelated", "/user/A.lgp"], ["holder", "/user/P2a.lgp"]] as const) {
+    const lost = await writes.begin(node(call, path))
+    await writes.dispatch(lost)
+    writes.release(lost)
+  }
+  const again = { ...copy(other, "copy"), paths: ["/user/P2a.lgp"] }
+  await expect(writes.begin(again)).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
+  const [offered] = writes.blockers(other, server, "copy")
+  expect(offered.receipt.operationID).toBe("holder")
+  expect(await writes.clear(offered)).toBe(true)
+  await expect(writes.begin(again)).resolves.toMatchObject({ chat: other, status: "not_applied" })
+})
+
+// An upload puts a file into the server storage and names the package only because it was open. Its lost outcome matters
+// to the conversation that would send the file again, never to another conversation that works with the package.
+test("an unknown upload holds its own conversation, not the package for the others", async () => {
+  const { directory, writes } = await journal()
+  const step = (chat: string, call: string, operation: string) => ({ ...copy(chat, call), effect: "other" as const, operation,
+    paths: ["/user/P2a.lgp"], copyRetryKey: undefined, copyScope: undefined })
+  const upload = await writes.begin(step(owner, "upload", "dock_artifact_deliver"))
+  // A running call still keeps the others out.
+  await expect(writes.begin({ ...copy(other, "early"), paths: ["/user/P2a.lgp"] })).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
+  await writes.dispatch(upload)
+  writes.release(upload)
+
+  const reopened = await writeOutcomes(join(directory, "write-outcomes"))
+  expect(reopened.blockers(other, server)).toEqual([])
+  for (const next of [{ ...copy(other, "copy"), paths: ["/user/P2a.lgp"] }, step(other, "node", "dock_node_apply"), copy(other, "fresh")]) {
+    const admitted = await reopened.begin(next)
+    await reopened.finish(admitted, "applied")
+    reopened.release(admitted)
+  }
+  await expect(reopened.begin(step(owner, "again", "dock_artifact_deliver"))).rejects.toMatchObject({ details: { operationId: "upload" } })
+  expect(reopened.pending(owner)).toHaveLength(1)
+})
+
 test("an old unknown record of a server file download no longer holds the chat or its package", async () => {
   const { directory, writes } = await journal()
   const step = (operation: string, operationID: string) => ({
