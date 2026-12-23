@@ -111,6 +111,7 @@ export function regressionSurface(ui) {
   const records = coefficients.slice(offset, offset + (q.max_rows ?? 32));
   const selectFields = (row, keys) => Object.fromEntries(keys.map(key => [key, safe(data(row, key))]));
   const pressed = id => item(id)?.pressed ?? null;
+  const hasFinalClass = value => typeof value === 'string' && value.split(/\s+/).includes('bg-regress-final');
   return {
     kind: provider.kind,
     layout: pressed('btnTreeView') ? 'tree' : pressed('btnTableView') ? 'table' : null,
@@ -127,9 +128,14 @@ export function regressionSurface(ui) {
       const domRow = el?.dom ?? el;
       const progress = domRow ? rt.one(rt.all('.x-progress-text-back', domRow), 'step progress') : null;
       const rowClass = domRow?.className ?? rowView?.getRowClass?.(row);
+      const iconCls = data(row, 'iconCls');
+      const factors = data(row, 'Factors');
+      const final = hasFinalClass(rowClass) || Boolean(domRow?.querySelector?.('.bg-regress-final'))
+        || hasFinalClass(iconCls);
       return {
-        ...selectFields(row, ['Index', 'text', 'DisplayName', 'Percent', 'FactorChanged', 'Factors']),
-        final: typeof rowClass === 'string' ? rowClass.split(/\s+/).includes('bg-regress-final') : null,
+        ...selectFields(row, ['Index', 'text', 'DisplayName', 'Percent', 'FactorChanged']),
+        Factors: Array.isArray(factors) ? factors.slice(0, 32).map(safe) : safe(factors),
+        final: domRow || typeof rowClass === 'string' || typeof iconCls === 'string' ? final : null,
         selected: stepIndex(row) === selected,
         progress_text: progress ? rt.text(progress) : null,
       };

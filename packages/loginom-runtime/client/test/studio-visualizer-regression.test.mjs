@@ -17,6 +17,7 @@ const request = {document_id: 'doc-1', workflow_id: 'wf-1', node_id: 'node-1', a
 export function modelFixture({
   kind = 'linear', trained = true, existing = true, readOnly = false, attribute = 'X'.repeat(12), setup,
   loseReply = false, blockReturn = false, smallTree = false, refreshDelay = 0, sameMetrics = false,
+  nestedFinalIcon = false, regressionSteps,
 } = {}) {
   const ui = createStudioFixture({readOnly});
   const tool = kind === 'roc' ? 'dock_visualizer_binary_classification' : 'dock_visualizer_regression';
@@ -178,7 +179,7 @@ export function modelFixture({
   else {
     let modelIndex = 0, selectedIndex = 0, dataIndex = 0, order, updateAt = 0;
     const finalIndex = kind === 'logistic' ? 6 : 1;
-    const steps = [{Index: 0, text: 'Start', Percent: 30, FactorChanged: 1, Factors: 1},
+    const steps = regressionSteps ?? [{Index: 0, text: 'Start', Percent: 30, FactorChanged: 1, Factors: 1},
       {Index: finalIndex, text: 'Final', Percent: 90, FactorChanged: -1, Factors: 2}];
     const records = trained ? steps.map(data => ({data})) : [];
     const modelSteps = control('trpSteps', {getStore: () => makeStore(records)});
@@ -209,7 +210,13 @@ export function modelFixture({
     const criterionColumn = control('colStatParam', {}, modelSteps.el.dom);
     criterionColumn.el.dom.appendChild(criterion.el.dom);
     const stepRows = records.map((record, index) => {
-      const el = addElement(modelSteps.el.dom, 'div', {className: index ? 'bg-regress-final' : ''});
+      const el = addElement(modelSteps.el.dom, 'div', {
+        className: index === records.length - 1 && !nestedFinalIcon ? 'bg-regress-final' : 'x-grid-item',
+      });
+      if (nestedFinalIcon && index === records.length - 1) {
+        addElement(el, 'span', {className: 'bg-regress-final'});
+      }
+      el.querySelector = selector => el.querySelectorAll(selector)[0] ?? null;
       if (index) {
         addElement(el, 'span', {className: 'x-progress-text-back', text: '90%'});
         addElement(el, 'span', {className: 'x-progress-text-front', text: '90%'});
@@ -351,28 +358,74 @@ if (import.meta.main) {
     assert.ok(Buffer.byteLength(op.tool.description) <= 1024);
   });
 
-  test('fits both MCP copies of a coefficient page and resumes at the first unread row', async () => {
-    const fixture = modelFixture({kind: 'logistic', attribute: 'Признак "X" '.repeat(17)});
-    const readPage = async row_offset => {
-      const outcome = await fixture.run({max_rows: 56, row_offset});
-      succeeded(outcome);
-      const result = compactActionResult(outcome);
-      const reply = {...actionReply(result, {userProfile: true}), structuredContent: result};
-      const delivered = boundedUserToolReply(reply, {tool: 'dock_visualizer_regression'});
-      assert.notEqual(delivered.isError, true, delivered.isError ? delivered.content[0].text : undefined);
-      assert.ok(Buffer.byteLength(JSON.stringify(delivered)) <= USER_PREVIEW_WIRE_BUDGET);
-      return delivered.structuredContent.output.report.coefficients;
-    };
-
-    const first = await readPage(0);
-    assert.equal(first.total_rows, 56);
-    assert.equal(first.truncated, true);
-    assert.ok(first.rows.length > 0 && first.rows.length < first.total_rows);
-    const second = await readPage(first.rows.length);
-    assert.equal(second.truncated, false);
-    assert.deepEqual([...first.rows, ...second.rows].map(row => row.FeatureIndex),
-      Array.from({length: 56}, (_, index) => index));
+  test('reads the final marker from a nested step icon', async () => {
+    const fixture = modelFixture({nestedFinalIcon: true});
+    const {report} = succeeded(await fixture.run({action: 'configure', show_model_steps: true}));
+    assert.deepEqual(report.steps.map(step => step.final), [false, true]);
   });
+
+  test('reads the final marker from the step record or row class when steps are hidden', async () => {
+    const fixture = modelFixture();
+    const steps = fixture.desc.BaseView.Items.trpSteps;
+    const [, final] = steps.getStore().getData().items;
+    final.data.iconCls = 'x-tree-icon bg-regress-final';
+    steps.getView = () => ({getNode: () => null});
+    const readMarkers = async () => succeeded(await fixture.run()).report.steps.map(step => step.final);
+    assert.deepEqual(await readMarkers(), [null, true]);
+
+    delete final.data.iconCls;
+    steps.getView = () => ({getNode: () => null, getRowClass: row => row === final ? 'bg-regress-final' : ''});
+    assert.deepEqual(await readMarkers(), [false, true]);
+  });
+
+  for (const stepCount of [2, 100]) {
+    test(`MLV-169 coefficient pages and ${stepCount} steps with Factors fit the MCP budget`, async t => {
+      const longFactors = Array.from({length: 40}, (_, index) => index - 3);
+      const regressionSteps = Array.from({length: stepCount}, (_, Index) => ({
+        Index, text: 'Step ' + Index, Percent: 90, FactorChanged: -1,
+        Factors: Index === 0 ? [-1, 3] : Index === 1 ? 2 : longFactors.slice(0, Index % 41),
+      }));
+      const fixture = modelFixture({kind: 'logistic', attribute: 'Признак "X" '.repeat(17), regressionSteps});
+      const featureIndices = [];
+      let pages = 0;
+      let maxReceiptBytes = 0;
+      let maxWireBytes = 0;
+      let truncated;
+      do {
+        pages++;
+        const outcome = await fixture.run({max_rows: 56, row_offset: featureIndices.length});
+        const {report} = succeeded(outcome);
+        assert.equal(report.steps_total, stepCount);
+        assert.equal(report.steps.length, stepCount);
+        for (const [index, {Factors}] of report.steps.entries()) {
+          const expected = regressionSteps[index].Factors;
+          assert.deepEqual(Factors, Array.isArray(expected) ? expected.slice(0, 32) : expected);
+        }
+
+        const receiptBytes = previewWireSize(outcome) + Buffer.byteLength(JSON.stringify(outcome));
+        assert.ok(receiptBytes <= USER_PREVIEW_WIRE_BUDGET - 1000, `Receipt: ${receiptBytes} bytes`);
+        maxReceiptBytes = Math.max(maxReceiptBytes, receiptBytes);
+        const result = compactActionResult(outcome);
+        const reply = {...actionReply(result, {userProfile: true}), structuredContent: result};
+        const delivered = boundedUserToolReply(reply, {tool: 'dock_visualizer_regression'});
+        assert.notEqual(delivered.isError, true, delivered.isError ? delivered.content[0].text : undefined);
+        const wireBytes = Buffer.byteLength(JSON.stringify(delivered));
+        assert.ok(wireBytes <= USER_PREVIEW_WIRE_BUDGET, `MCP reply: ${wireBytes} bytes`);
+        maxWireBytes = Math.max(maxWireBytes, wireBytes);
+
+        const page = delivered.structuredContent.output.report.coefficients;
+        assert.equal(page.row_offset, featureIndices.length);
+        assert.equal(page.total_rows, 56);
+        assert.ok(page.rows.length > 0);
+        featureIndices.push(...page.rows.map(row => row.FeatureIndex));
+        truncated = page.truncated;
+        assert.equal(truncated, featureIndices.length < page.total_rows);
+      } while (truncated);
+      assert.ok(pages > 1);
+      assert.deepEqual(featureIndices, Array.from({length: 56}, (_, index) => index));
+      t.diagnostic(`Largest receipt: ${maxReceiptBytes} bytes. Largest MCP reply: ${maxWireBytes} bytes.`);
+    });
+  }
 
   test('keeps empty coefficient statistics null with and without rendered cells', async () => {
     const zero = {Coefficient: 0, StdErr: 0, TStat: 0, PValue: 0, OddsRatio: 0, OddsLowerBound: 0, OddsUpperBound: 0};
