@@ -200,7 +200,7 @@ test("the fix works on a copy, keeps the original to the analyst and states how 
   expect(result.prompt).toContain("Узлы: Импорт → Продажи.")
   expect(result.prompt).toContain("Уточнение пользователя (имеет приоритет над выбранным подходом): В журнал")
   expect(result.prompt).toContain("«Исправил N из 2, ваш пакет не тронут»")
-  expect(result.prompt).toContain("«Итог: было … → стало …»")
+  expect(result.prompt).toContain("таблицу «Было» и «Стало» по строкам отчёта")
   expect(result.prompt).not.toContain(readability.title)
   expect(formatReviewSubmission(report, result.plan)).toEqual(result)
 })
