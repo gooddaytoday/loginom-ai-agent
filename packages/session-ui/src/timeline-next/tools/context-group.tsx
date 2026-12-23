@@ -42,7 +42,7 @@ export function ContextGroup(props: Parameters<typeof ContextGroupByTool>[0]) {
 
   return (
     <Show when={toolRenderers?.activity} fallback={<ContextGroupByTool {...props} />}>
-      <PlainWorkGroup parts={props.parts} busy={false} open={props.open} onOpenChange={props.onOpenChange} />
+      <PlainWorkGroup parts={props.parts} open={props.open} onOpenChange={props.onOpenChange} />
     </Show>
   )
 }

@@ -256,7 +256,7 @@ export interface ToolRenderer {
     input: Readonly<Record<string, unknown>>
     metadata: Readonly<Record<string, unknown>>
     running: boolean
-  }): { text: string; minor?: true } | undefined
+  }): { text: string; minor?: true; quiet?: true } | undefined
   /**
    * Draws call notices above the timeline's standard error card while leaving its reason and controls intact.
    * If omitted or if rendering throws, the card appears on its own.

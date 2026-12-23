@@ -63,3 +63,27 @@ test("looking around is minor, so it never names a stretch of real work", () => 
 test("tools outside Loginom are left to the timeline", () => {
   expect(say("shell")).toBeUndefined()
 })
+
+const quiet = (tool: string, metadata: Record<string, unknown> = {}, input: Record<string, unknown> = {}) =>
+  say(tool, input, false, metadata)?.quiet === true
+
+const receipt = (extra: Record<string, unknown>) => ({
+  loginom: { v: 1, operationId: "operation", state: "settled", status: "SUCCEEDED", ...extra },
+})
+
+test("a finished call that says nothing is quiet", () => {
+  expect(quiet("loginom_dock_workspace_observe")).toBe(true)
+  expect(quiet("loginom_dock_node_apply", receipt({}))).toBe(true)
+  expect(quiet("loginom_dock_node_wait", { loginomPending: true })).toBe(true)
+  expect(quiet("loginom_dock_node_apply", { loginomPending: true }, { target: { type: "transform.join_data" } })).toBe(
+    true,
+  )
+})
+
+test("a finished call with something to tell or to show keeps its row", () => {
+  expect(quiet("loginom_dock_node_apply", receipt({ kind: "configure", node: { guid: "n", label: "Итог", type: "transform.filter_data" } }))).toBe(false)
+  expect(quiet("loginom_dock_node_apply", {}, { target: { type: "transform.join_data" } })).toBe(false)
+  expect(quiet("loginom_dock_node_apply", { isError: true })).toBe(false)
+  expect(quiet("loginom_dock_node_apply", receipt({ status: "FAILED" }))).toBe(false)
+  expect(quiet("loginom_dock_workspace_observe", { loginomWindowRestarted: true })).toBe(false)
+})

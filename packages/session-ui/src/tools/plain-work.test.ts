@@ -25,12 +25,11 @@ const activity: NonNullable<ToolRenderers["activity"]> = (call) => {
 
 const t = (key: string) => key
 
-const work = (parts: Parameters<typeof plainWork>[0], busy = false) => plainWork(parts, busy, activity, t)
+const work = (parts: Parameters<typeof plainWork>[0]) => plainWork(parts, activity, t)
 
-test("names the step under way, whatever it is", () => {
-  expect(work([tool("1", "loginom_join"), tool("2", "loginom_look", "running")], true).title).toBe(
-    "Осматриваю сценарий",
-  )
+test("leaves the call under way to the live line", () => {
+  expect(work([tool("1", "loginom_join"), tool("2", "loginom_look", "running")]).title).toBe("Соединил таблицы")
+  expect(work([tool("1", "loginom_join", "running")]).title).toBeUndefined()
 })
 
 test("names a finished stretch by its last real work, not by the looking around", () => {
@@ -39,11 +38,10 @@ test("names a finished stretch by its last real work, not by the looking around"
 
 test("never names a tool the host does not know", () => {
   expect(work([tool("1", "shell")]).title).toBe("ui.timeline.plain.worked")
-  expect(work([tool("1", "read")], true).title).toBe("ui.timeline.plain.reading")
+  expect(work([tool("1", "read")]).title).toBe("ui.timeline.plain.read")
 })
 
-test("thoughts alone read as thinking while live and as nothing afterwards", () => {
-  expect(work([thought], true).title).toBe("ui.timeline.plain.thinking")
+test("thoughts alone say nothing", () => {
   expect(work([thought]).title).toBeUndefined()
 })
 

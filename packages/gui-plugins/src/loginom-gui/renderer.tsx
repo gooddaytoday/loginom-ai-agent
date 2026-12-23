@@ -151,7 +151,8 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   closeConversation(ctx)
   registerNodeContext(ctx)
   setupTurnPresentation(ctx, failure.confirmed)
-  registerWorkLine(ctx)
+  // The product runs on Desktop; a browser keeps the timeline's own live rows.
+  if (ctx.desktop) registerWorkLine(ctx, protection, (sessionID) => packageWindows.inSight(sessionID))
   windowSetup(ctx)
   Object.assign(packageWindows, registerPackageWindows(ctx, operationActive, packageSchema))
 

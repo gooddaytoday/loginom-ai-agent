@@ -1,8 +1,7 @@
 import type { SessionMessageAssistantTool } from "@opencode/client/promise"
 import { useI18n } from "@opencode/ui/context/i18n"
-import { TextShimmer } from "@opencode/ui/text-shimmer"
+import { Icon } from "@opencode/ui/icon"
 import { createMemo, For, Show, type JSX } from "solid-js"
-import { BasicTool } from "../components/basic-tool"
 import { ToolErrorCard } from "../components/tool-error-card"
 import { useData } from "../context/data"
 import { plainWork } from "./plain-work"
@@ -14,18 +13,12 @@ export function PlainWorkGroup(props: {
     | { type: "reasoning"; id: string }
     | { type: "notice" | "shell" | "text"; id: string; render: () => JSX.Element }
   )[]
-  busy: boolean
   open: boolean
   onOpenChange: (open: boolean) => void
 }) {
   const i18n = useI18n()
   const data = useData()
-  const running = () =>
-    props.busy ||
-    props.parts.some(
-      (part) => part.type === "tool" && (part.state.status === "running" || part.state.status === "streaming"),
-    )
-  const work = createMemo(() => plainWork(props.parts, running(), data.toolRenderers?.activity, (key) => i18n.t(key)))
+  const work = createMemo(() => plainWork(props.parts, data.toolRenderers?.activity, (key) => i18n.t(key)))
   const extras = createMemo(() => props.parts.flatMap((part) => ("render" in part ? [part] : [])))
   // One step that went well is all said by the title.
   const expandable = () =>
@@ -38,28 +31,29 @@ export function PlainWorkGroup(props: {
           data-component="collapsed-tool-group"
           data-timeline-part-ids={props.parts.map((part) => part.id).join(",")}
         >
-          <BasicTool
-            icon="glasses"
-            status={running() ? "running" : "completed"}
-            compact
-            hasContent
-            hideDetails={!expandable()}
-            allowOpenWhilePending
-            open={props.open && expandable()}
-            onOpenChange={props.onOpenChange}
-            trigger={
-              <div data-component="context-tool-group-trigger" aria-label={title()}>
-                <span data-slot="context-tool-group-title">
-                  <span data-slot="basic-tool-tool-title">
-                    <Show when={running()} fallback={title()}>
-                      <TextShimmer text={title()} active />
-                    </Show>
-                  </span>
-                </span>
-              </div>
-            }
+          <button
+            type="button"
+            class="flex w-full min-w-0 items-start gap-2 text-start text-13-regular leading-5 text-v2-text-text-muted"
+            aria-expanded={expandable() ? props.open : undefined}
+            disabled={!expandable()}
+            onClick={() => props.onOpenChange(!props.open)}
           >
-            <div data-component="context-tool-group-list">
+            <span class="flex size-5 shrink-0 items-center justify-center" aria-hidden="true">
+              <Icon name={work().lines.every((line) => line.error !== undefined) && work().lines.length ? "outline-hexagonal-warning" : "check"} size="small" />
+            </span>
+            <span class="min-w-0 break-words">{title()}</span>
+            <Show when={expandable()}>
+              <Icon
+                name="outline-chevron-right"
+                size="small"
+                class="mt-0.5 shrink-0"
+                classList={{ "rotate-90": props.open }}
+                aria-hidden="true"
+              />
+            </Show>
+          </button>
+          <Show when={props.open && expandable()}>
+            <div data-component="context-tool-group-list" class="ps-7 text-13-regular text-v2-text-text-muted">
               <For each={work().lines}>
                 {(line) => (
                   <div data-slot="context-tool-group-item">
@@ -78,7 +72,7 @@ export function PlainWorkGroup(props: {
               </For>
               <For each={extras()}>{(part) => <div data-slot="context-tool-group-item">{part.render()}</div>}</For>
             </div>
-          </BasicTool>
+          </Show>
         </div>
       )}
     </Show>

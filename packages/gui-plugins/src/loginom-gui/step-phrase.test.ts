@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { Option } from "effect"
 import { decodeLoginomMetadata } from "../../../loginom-agent/src/loginom-metadata"
 import { dict } from "./i18n/ru"
-import { decodeFacts, failureReason, failureTitle, loginomStepPhrase, nativeFailure, stepDetails, stepErrorCopy } from "./step-phrase"
+import { decodeFacts, failureReason, failureTitle, loginomStepPhrase, nativeFailure, rowsPhrase, stepDetails, stepErrorCopy } from "./step-phrase"
 
 function russianCopy() {
   const messages = new Map(Object.entries(dict))
@@ -45,7 +45,7 @@ test.each([
     },
     title: "Добавил узел «Фильтр»",
   },
-  { facts: saved, title: "Сохранил «ABC-анализ.lgp» в /user" },
+  { facts: saved, title: "Сохранил «ABC-анализ.lgp»" },
   { facts: { kind: "build", nodeCount: 4 }, title: "Выполнил шаг в Loginom" },
 ])("formats $title from confirmed receipt fields", ({ facts, title }) => {
   expect(loginomStepPhrase(russianCopy(), decodeFacts({ ...settled, ...facts }))).toBe(title)
@@ -53,14 +53,14 @@ test.each([
 
 test("uses the same phrase inline and preserves the filename's case", () => {
   expect(loginomStepPhrase(russianCopy(), decodeFacts(saved), { lowercase: true })).toBe(
-    "сохранил «ABC-анализ.lgp» в /user",
+    "сохранил «ABC-анализ.lgp»",
   )
 })
 
 test("Save receipts use Save-specific titles for confirmed and ambiguous outcomes", () => {
   const confirmed = decodeFacts(decodeLoginomMetadata(saved))
   const ambiguous = decodeFacts(decodeLoginomMetadata({ ...settled, kind: "save", status: "AMBIGUOUS" }))
-  expect(loginomStepPhrase(russianCopy(), confirmed)).toBe("Сохранил «ABC-анализ.lgp» в /user")
+  expect(loginomStepPhrase(russianCopy(), confirmed)).toBe("Сохранил «ABC-анализ.lgp»")
   expect(failureTitle(russianCopy(), Option.getOrUndefined(ambiguous))).toBe(
     "Не удалось сохранить пакет в Loginom",
   )
@@ -193,4 +193,10 @@ test.each([
 
   expect(failureTitle(russianCopy(), facts)).toBe("Не удалось выполнить узел в Loginom")
   expect(stepDetails(russianCopy(), facts)).toContain(message)
+})
+
+test("writes a row count with the locale's digit groups", () => {
+  const copy = { plural: (_: "output.rows", count: number) => `${count} строк` }
+
+  expect(rowsPhrase(copy, "ru", 36690)).toBe(`36\u00a0690 строк`)
 })

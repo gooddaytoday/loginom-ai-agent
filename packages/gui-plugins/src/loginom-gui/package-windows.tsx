@@ -466,19 +466,25 @@ export function registerPackageWindows(
           )
       }
 
+      // A closed package keeps its line only while its copy or last save can still be reached from it.
+      const title = () => {
+        const current = name()
+
+        if (current) return current
+        const path = snapshot()?.open === false ? (confirmedCopy()?.path ?? saved()?.path) : undefined
+
+        return path ? getFilename(path) : undefined
+      }
+
       return (
-        <Show
-          when={
-            status() &&
-            (name() || (snapshot()?.open === false && (window() || saved() || confirmedCopy() || current()?.busy())))
-          }
-        >
+        <Show when={status() && title()}>
           {/* One quiet line: the package and what matters about it. Everything else opens from it. */}
           <div class="mx-3 flex min-w-0 items-start gap-2 border-b border-v2-border-border-base text-xs text-v2-text-text-base md:mx-6">
-          <details class="min-w-0 flex-1">
-            <summary class="cursor-pointer px-2 py-1.5">
-              <span role="status" aria-label={ctx.t("package.working")}>
-                <strong class="break-words">{name() ?? ctx.t("package.none")}</strong>
+          <details class="group min-w-0 flex-1">
+            <summary class="flex h-9 cursor-pointer list-none items-center gap-1 px-2 [&::-webkit-details-marker]:hidden">
+              <Icon name="outline-chevron-right" size="small" class="shrink-0 group-open:rotate-90" aria-hidden="true" />
+              <span role="status" aria-label={ctx.t("package.working")} class="min-w-0 truncate">
+                <strong>{title()}</strong>
                 <Show when={snapshot()?.open && savedState(snapshot()!) === "package.unsaved"}>
                   <span class="ms-2 text-v2-text-text-muted">{ctx.t("package.unsaved")}</span>
                 </Show>
@@ -549,18 +555,20 @@ export function registerPackageWindows(
               </Show>
             </div>
           </details>
-            <Show when={name()}>
-              <Button
-                type="button"
-                size="small"
-                variant={pane.besideOpen(input.session) ? "neutral" : "ghost"}
-                class="my-0.5 shrink-0"
-                aria-pressed={pane.besideOpen(input.session)}
-                onClick={() => pane.toggleBeside(input.session)}
-              >
-                {ctx.t("schema.short")}
-              </Button>
-            </Show>
+            <div class="flex h-9 shrink-0 items-center">
+              <Show when={name()}>
+                <Button
+                  type="button"
+                  size="small"
+                  variant={pane.besideOpen(input.session) ? "neutral" : "ghost"}
+                  class="shrink-0"
+                  aria-pressed={pane.besideOpen(input.session)}
+                  onClick={() => pane.toggleBeside(input.session)}
+                >
+                  {ctx.t("schema.short")}
+                </Button>
+              </Show>
+            </div>
           </div>
         </Show>
       )

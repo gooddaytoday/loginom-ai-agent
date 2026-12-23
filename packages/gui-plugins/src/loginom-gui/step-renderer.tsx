@@ -29,6 +29,7 @@ import {
   loginomStepPhrase,
   nativeFailure,
   readableMessage,
+  rowsPhrase,
   verifiedFailureNode,
   stepDetails,
   stepErrorCopy,
@@ -367,6 +368,13 @@ function Step(
     return substep ? [...values, ctx.t("phase.fields", substep)] : values
   })
 
+  // Outside the detailed view a table's size is the end of the step's own line.
+  const size = () => {
+    if (detailed()) return []
+
+    return [...ports(), ...counters()].map((table) => rowsPhrase(ctx, ctx.locale.locale(), table.rowCount))
+  }
+
   const id = createUniqueId()
   const [localOpen, setLocalOpen] = createSignal(false)
   const detailed = () => timeline.detail() === "detailed"
@@ -401,7 +409,7 @@ function Step(
           </div>
         )}
       </Show>
-      <div class="flex min-w-0 items-start gap-2">
+      <div class="group/step flex min-w-0 items-start gap-2">
         <span class="flex size-5 shrink-0 items-center justify-center" aria-hidden="true">
           <Show when={running()} fallback={<Icon name={icon()} size="small" />}>
             <Show when={showSpinner() || progress()}>
@@ -416,17 +424,18 @@ function Step(
           role={running() ? "status" : undefined}
           aria-live={running() ? "off" : undefined}
         >
-          {title()}
+          {[title(), ...size()].join(" · ")}
         </span>
         <Show when={progress()}>
           {(step) => (
             <span class="shrink-0 leading-5">{ctx.t("phase.elapsed", { duration: duration(step().startedAt) })}</span>
           )}
         </Show>
+        <div class="flex shrink-0 items-center gap-1 opacity-0 group-hover/step:opacity-100 group-focus-within/step:opacity-100 has-[[aria-expanded=true]]:opacity-100 [@media(hover:none)]:opacity-100">
         <Show when={!detailed() && details().length > 0}>
           <button
             type="button"
-            class="shrink-0 rounded px-1 leading-5 hover:bg-v2-overlay-simple-overlay-hover max-sm:min-h-6 max-sm:min-w-6"
+            class="flex size-5 shrink-0 items-center justify-center rounded leading-5 hover:bg-v2-overlay-simple-overlay-hover max-sm:min-h-6 max-sm:min-w-6"
             aria-label={ctx.t("detail.more")}
             aria-controls={id}
             aria-expanded={open()}
@@ -436,13 +445,11 @@ function Step(
               props.onOpenChange?.(next)
             }}
           >
-            …
+            <Icon name="outline-chevron-right" size="small" classList={{ "rotate-90": open() }} aria-hidden="true" />
           </button>
         </Show>
-      </div>
-      <Show when={nodeOnSchema()}>
-        {(current) => (
-          <div class="flex flex-wrap items-center gap-1 ps-7">
+        <Show when={nodeOnSchema()}>
+          {(current) => (
             <StepActions
               node={current()}
               openNode={props.packageSchema.openNode}
@@ -450,9 +457,10 @@ function Step(
               showMenu={!failed()}
               onSchema={props.packageSchema.canOpen(props.sessionKey, current())}
             />
-          </div>
-        )}
-      </Show>
+          )}
+        </Show>
+        </div>
+      </div>
       <Show when={errorCopy()}>
         {(text) => (
           <Button type="button" size="small" variant="ghost" class="ms-7" onClick={() => void copyErrorText(ctx, text())}>
@@ -462,7 +470,7 @@ function Step(
       </Show>
       <Show when={props.showProtection}>
         <p
-          class="mt-1 flex items-start gap-2 rounded-md bg-v2-state-bg-warning px-2 py-1 font-medium text-v2-text-text-base"
+          class="flex items-start gap-2 ps-7 pt-1"
           role="status"
         >
           <Icon
@@ -499,7 +507,7 @@ function Step(
           />
         )}
       </Show>
-      <Show when={output()}>
+      <Show when={detailed() && output()}>
         {(receipt) => (
           <For each={ports()}>
             {(port) => {
@@ -519,7 +527,7 @@ function Step(
           </For>
         )}
       </Show>
-      <Show when={!open()}>
+      <Show when={detailed() && !open()}>
         <For each={counters()}>
           {(counter) => <div class="min-w-0 ps-7 leading-5">{ctx.plural("output.rows", counter.rowCount)}</div>}
         </For>

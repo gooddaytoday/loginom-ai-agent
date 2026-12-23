@@ -34,6 +34,9 @@ function localizedGroup(group: JsonValue | undefined, locale: string, legacySumm
   return { ...group, summary: legacySummary }
 }
 
+// OpenCode's own calls whose row would only say that work went on.
+const silent = new Set(["todowrite", "read", "list", "glob", "grep", "skill", "shell", "execute"])
+
 const projectionKey = (messageID: string, callID: string) => JSON.stringify([messageID, callID])
 
 export function createToolRenderers(
@@ -242,7 +245,46 @@ export function createToolRenderers(
 
   return {
     find: (name, status, metadata, stopped) => items().find(name, status, metadata, stopped)?.renderer,
-    separate: () => items().separate,
+    separate: () => {
+      const separate = items().separate
+      const activity = items().activity
+
+      if (!separate || !activity || !managed()) return separate
+
+      // A card drawn by a renderer of its own, such as a connection or a skill, may wait for the person.
+      const card = (tool: string, status: ToolRendererProps["status"], metadata: ToolRendererProps["metadata"]) => {
+        const chosen = items().find(tool, status, metadata)
+
+        return chosen !== undefined && !chosen.activity
+      }
+
+      // The product's live line says what is under way, so a call gets a row only once it has something to tell.
+      const quiet: NonNullable<ToolSeparation["quiet"]> = (call) => {
+        if (card(call.name, call.state.status, call.state.status === "streaming" ? {} : (call.state.metadata ?? {})))
+          return false
+
+        if (call.state.status === "streaming" || call.state.status === "running") return call.name !== "question"
+
+        if (call.state.status !== "completed") return false
+
+        if (silent.has(call.name)) return true
+
+        return activity({ tool: call.name, input: call.state.input, metadata: call.state.metadata ?? {}, running: false })
+          ?.quiet === true
+      }
+
+      return {
+        has: (tool, status, metadata, stopped) =>
+          separate.has(tool, status, metadata, stopped) &&
+          (card(tool, status, metadata) ||
+            (status !== "running" &&
+              status !== "streaming" &&
+              // A finished call that says nothing joins its neighbours instead of standing on a row of its own.
+              !(status === "completed" &&
+                activity({ tool, input: {}, metadata: metadata ?? {}, running: false })?.quiet === true))),
+        quiet,
+      }
+    },
     get activity() {
       return managed() ? items().activity : undefined
     },

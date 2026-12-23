@@ -395,3 +395,8 @@ export function stepDetails(copy: Copy, facts?: Facts, shownPorts?: ReadonlySet<
     ...(raw && !readableMessage(raw) ? [raw] : []),
   ]
 }
+
+/** A table's size as a person writes it: "3 669 строк". */
+export function rowsPhrase(copy: { plural: (key: "output.rows", count: number) => string }, locale: string, count: number) {
+  return copy.plural("output.rows", count).replace(String(count), new Intl.NumberFormat(locale).format(count))
+}

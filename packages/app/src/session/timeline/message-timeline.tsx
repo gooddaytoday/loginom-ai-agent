@@ -766,7 +766,8 @@ function MessageTimelineView(
         when={props.next}
         fallback={
           <div class={`flex h-9 items-center gap-2 pt-3 text-[13px] font-[530] leading-text-compact ${turnPadding()}`}>
-            <Show when={live() && showWorking()}>
+            {/* The product says what is under way in one line of its own, above. */}
+            <Show when={live() && showWorking() && !managedConnection()}>
               <div data-component="session-working" role="status">
                 <TextShimmer text={language.t("session.timeline.working")} active />
               </div>
@@ -780,7 +781,7 @@ function MessageTimelineView(
         <StatusLane
           class={turnPadding()}
           spacing={laneSpacing()}
-          label={live() && working() ? language.t(`session.timeline.status.${nextStatus() ?? "working"}`) : undefined}
+          label={live() && working() && !managedConnection() ? language.t(`session.timeline.status.${nextStatus() ?? "working"}`) : undefined}
           collapsed={live() && liveThought() && !working() && !backgroundHintPresence.present()}
         >
           {hint(live)}

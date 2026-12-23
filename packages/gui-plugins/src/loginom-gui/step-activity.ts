@@ -1,7 +1,10 @@
 import { getFilename } from "@opencode/util/path"
 import { Option, Schema } from "effect"
 import type { dict } from "./i18n/en"
-import { decodeFacts, loginomSummaryPhrase } from "./step-phrase"
+import { confirmedExport } from "./export-receipt"
+import { hasGraphNotices } from "./graph-notices"
+import { decodeNodeOutput } from "./node-output"
+import { completedUpload, decodeFacts, loginomSummaryPhrase } from "./step-phrase"
 
 type Copy = { t: (key: keyof typeof dict, params?: Record<string, string | number>) => string }
 
@@ -64,7 +67,25 @@ const tools = new Map<string, Kind>([
   ["file_sample", "file"],
 ])
 
-const minor = new Set<Kind>(["look", "wait", "check", "other"])
+const minor = new Set<Kind>(["look", "wait", "check", "result", "other"])
+
+// Whether a finished call's row would have nothing but "a step was done" on it.
+function nothingToShow(tool: string, metadata: Readonly<Record<string, unknown>>) {
+  if (metadata.isError === true || metadata.loginomWindowRestarted === true || metadata.loginomHostError !== undefined)
+    return false
+
+  const facts = Option.getOrUndefined(decodeFacts(metadata.loginom))
+  const output = decodeNodeOutput(metadata.loginom)
+
+  return (
+    (facts?.status === undefined || facts.status === "SUCCEEDED") &&
+    !completedUpload(facts) &&
+    !output?.ports.length &&
+    !output?.reads.length &&
+    !confirmedExport(tool, "completed", metadata) &&
+    !hasGraphNotices(metadata.loginom)
+  )
+}
 
 /**
  * What a Loginom call does, in the words of a person who uses Loginom: "Соединяю таблицы". `minor` marks looking
@@ -78,7 +99,7 @@ export function stepActivity(
     metadata: Readonly<Record<string, unknown>>
     running: boolean
   },
-): { text: string; minor?: true } | undefined {
+): { text: string; minor?: true; quiet?: true } | undefined {
   if (!call.tool.startsWith("loginom_")) return
 
   if (!call.running) {
@@ -127,9 +148,17 @@ export function stepActivity(
       : copy.t(`activity.${tense}.${kind}`)
 
   const label = input?.target?.label
+  // Without a name these say only that work went on.
+  const vague = minor.has(kind) || (!label && (kind === "configure" || kind === "add")) || (!file && kind === "file")
+  // An answer that is only interim tells nothing whatever it was for.
+  const silent =
+    !call.running &&
+    (vague || call.metadata.loginomPending === true) &&
+    nothingToShow(call.tool, call.metadata)
 
   return {
     text: label && !named && name === "dock_node_apply" ? copy.t("activity.named", { phrase, name: label }) : phrase,
-    ...(minor.has(kind) ? { minor: true as const } : {}),
+    ...(vague ? { minor: true as const } : {}),
+    ...(silent ? { quiet: true as const } : {}),
   }
 }

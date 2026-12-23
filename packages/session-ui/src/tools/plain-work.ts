@@ -8,7 +8,6 @@ export type PlainKey =
   | "ui.timeline.plain.read"
   | "ui.timeline.plain.working"
   | "ui.timeline.plain.worked"
-  | "ui.timeline.plain.thinking"
   | "ui.timeline.plain.failed"
 
 const reading = new Set(["read", "list", "glob", "grep"])
@@ -34,16 +33,22 @@ export function plainStep(
 }
 
 /**
- * A stretch of work in a person's words: one line that names it, and the steps behind it. No tool, thought count or
- * input of a call shows; a failed call keeps its text for whoever opens it.
+ * A finished stretch of work in a person's words: one line that names it, and the steps behind it. No tool, thought
+ * count or input of a call shows; a call still under way is the live line's to say, and a failed one keeps its text for
+ * whoever opens it.
  */
 export function plainWork(
   parts: readonly ({ type: string } | SessionMessageAssistantTool)[],
-  busy: boolean,
   activity: ToolRenderers["activity"],
   t: (key: PlainKey) => string,
 ) {
-  const tools = parts.filter((part): part is SessionMessageAssistantTool => part.type === "tool")
+  const tools = parts.filter(
+    (part): part is SessionMessageAssistantTool =>
+      part.type === "tool" &&
+      "state" in part &&
+      part.state.status !== "running" &&
+      part.state.status !== "streaming",
+  )
   const steps = tools.map((tool) => {
     const error = currentToolError(tool)
 
@@ -54,26 +59,12 @@ export function plainWork(
     (step, index) =>
       step.error !== undefined || steps[index - 1]?.error !== undefined || step.text !== steps[index - 1]?.text,
   )
-  const last = tools.at(-1)
-
-  const title = (() => {
-    if (busy && last) return plainStep(last, true, activity, t).text
-
-    const named =
-      steps.findLast((step) => !step.minor && step.error === undefined) ??
-      steps.findLast((step) => step.error === undefined) ??
-      steps.at(-1)
-
-    if (named) return named.text
-
-    if (parts.some((part) => part.type === "reasoning")) {
-      if (busy) return t("ui.timeline.plain.thinking")
-
-      if (parts.every((part) => part.type === "reasoning")) return
-    }
-
-    return t(busy ? "ui.timeline.plain.working" : "ui.timeline.plain.worked")
-  })()
+  const named =
+    steps.findLast((step) => !step.minor && step.error === undefined) ??
+    steps.findLast((step) => step.error === undefined) ??
+    steps.at(-1)
+  // Notices need a heading of their own; thoughts and calls under way do not.
+  const title = named?.text ?? (parts.some((part) => "render" in part) ? t("ui.timeline.plain.worked") : undefined)
 
   return { title, lines }
 }

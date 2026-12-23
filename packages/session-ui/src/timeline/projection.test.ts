@@ -399,3 +399,54 @@ describe("reasoningHeading", () => {
     ).toBe("Designing Interactive Experience")
   })
 })
+
+describe("a host that names work in plain words", () => {
+  const call = (id: string, name: string) =>
+    ({
+      id,
+      type: "tool",
+      name,
+      time: { created: 1 },
+      state: { status: "completed", input: {}, content: [{ type: "text", text: "" }] },
+    }) satisfies SessionMessageAssistantTool
+
+  const drawn = (content: SessionMessageAssistant["content"], quiet?: (tool: SessionMessageAssistantTool) => boolean) =>
+    Timeline.constructSessionMessageRows(
+      [
+        { id: "user", type: "user", time: { created: 0 }, text: "go" },
+        {
+          id: "assistant",
+          type: "assistant",
+          agent: "build",
+          model: { id: "model", providerID: "provider" },
+          time: { created: 1, completed: 2 },
+          content,
+        },
+      ],
+      true,
+      { type: "busy" },
+      undefined,
+      false,
+      false,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      { has: () => false, quiet },
+    ).rows.flatMap((row) => (row._tag === "AssistantPart" && row.group.type !== "part" ? [row.group.refs.length] : []))
+
+  const thought = { type: "reasoning" as const, id: "thought", text: "hm", time: { created: 1, completed: 2 } }
+  const quiet = (tool: SessionMessageAssistantTool) => tool.name === "loginom_dock_workspace_observe"
+
+  test("draws no row for a stretch that says nothing", () => {
+    expect(drawn([thought, call("plan", "loginom_dock_workspace_observe")], quiet)).toEqual([])
+  })
+
+  test("keeps a quiet call inside a stretch that says something", () => {
+    expect(drawn([call("plan", "loginom_dock_workspace_observe"), call("load", "loginom_file_profile")], quiet)).toEqual([2])
+  })
+
+  test("leaves the rows of a host without it", () => {
+    expect(drawn([thought, call("plan", "loginom_dock_workspace_observe")])).toEqual([2])
+  })
+})

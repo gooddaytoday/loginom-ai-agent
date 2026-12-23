@@ -1,6 +1,7 @@
 import type {
   FileDiffInfo,
   SessionInfo,
+  SessionMessageAssistantTool,
   SessionMessageInfo,
   SessionStatus,
   ShellOutputInput,
@@ -73,6 +74,11 @@ export type ToolRenderContribution = {
 
 export type ToolSeparation = {
   has(tool: string, status: ToolProps["status"], metadata: ToolProps["metadata"], stopped?: boolean): boolean
+  /**
+   * A call that says nothing to a person reading the timeline. A stretch of only such calls and thoughts takes no row;
+   * one that says something keeps them inside. A host that has this shows no thoughts.
+   */
+  quiet?(call: SessionMessageAssistantTool): boolean
 }
 
 /** Lookups scoped to the host that owns the session's contributed tools. */
@@ -93,7 +99,7 @@ export type ToolRenderers = {
     input: Readonly<Record<string, unknown>>
     metadata: Readonly<Record<string, unknown>>
     running: boolean
-  }): { text: string; minor?: true } | undefined
+  }): { text: string; minor?: true; quiet?: true } | undefined
   project?(messages: SessionMessageInfo[]): SessionMessageInfo[]
 }
 

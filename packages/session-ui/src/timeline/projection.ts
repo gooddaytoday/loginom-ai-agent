@@ -583,7 +583,21 @@ export namespace Timeline {
         groupContent(items, shellToolDefaultOpen, editToolDefaultOpen, commentary, detail, toolSeparate).forEach(
           (group) => {
             const tool = group.type !== "part" || items[offset]?.content.type !== "text"
+            const first = offset
             offset += group.type === "part" ? 1 : group.refs.length
+
+            // Nothing in it would tell the person anything, so it takes no row and leaves no gap.
+            if (
+              toolSeparate?.quiet &&
+              items
+                .slice(first, offset)
+                .every(
+                  ({ content }) =>
+                    content.type === "reasoning" || (content.type === "tool" && toolSeparate.quiet?.(content)),
+                )
+            )
+              return
+
             rows.push(
               new TimelineRow.AssistantPart({
                 userMessageID: turnID,
@@ -609,7 +623,7 @@ export namespace Timeline {
       if (messages.at(-1) !== lastAssistant) return
 
       // The live reasoning row closes its own step, so notices that arrive meanwhile follow it.
-      if (thinking) rows.push(new TimelineRow.Thinking({ userMessageID: turnID, ref: thinking }))
+      if (thinking && !toolSeparate?.quiet) rows.push(new TimelineRow.Thinking({ userMessageID: turnID, ref: thinking }))
 
       if (lastStep?.type !== "assistant") return
 

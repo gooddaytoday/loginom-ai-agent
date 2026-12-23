@@ -442,7 +442,7 @@ export function CurrentContextToolGroup(props: {
 
   return (
     <Show when={toolRenderers?.activity} fallback={<ContextToolGroupByTool {...props} />}>
-      <PlainWorkGroup parts={props.parts} busy={props.busy} open={props.open} onOpenChange={props.onOpenChange} />
+      <PlainWorkGroup parts={props.parts} open={props.open} onOpenChange={props.onOpenChange} />
     </Show>
   )
 }

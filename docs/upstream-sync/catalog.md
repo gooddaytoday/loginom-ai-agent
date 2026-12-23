@@ -205,6 +205,8 @@ C5.4: отдельная сессия в `packages/gui-plugins/src/updater/platf
 
 - **Простые слова вместо протокола.** Отрисовщик встроенного плагина может называть вызовы словами (`ToolRenderer.activity` в `plugin/src/gui/builtin.ts`, `ToolRenderers.activity` в `session-ui/src/context/data.tsx`). Пока такой называтель есть (плагин Loginom) и разговор идёт по управляемому подключению (`managedConnection()`), ленты обоих режимов (`tools/tool-renderer.tsx`, `timeline-next/tools/context-group.tsx`, `thought.tsx`, `message/message-content.tsx`) не показывают имена инструментов, счётчики мыслей и токены, а карточка ошибки (`components/tool-error-card.tsx`) свёрнута в «Не получилось». Счётчик контекста (`gui-plugins/src/context/indicator.tsx`) продукт показывает только при занятости от 75 % (`app/src/shell/loginom.css`).
 
+- **Одна живая строка.** `ToolSeparation.quiet` (`session-ui/src/context/data.tsx`, `timeline/projection.ts`): лента продукта не рисует ряд из одних вызовов, которые ничего не сообщают, мыслей и идущих вызовов; в `app` правку задают `session/timeline/tool-renderers.tsx` (только `managedConnection()`) и `message-timeline.tsx` (без строки «Работает»). Что идёт сейчас, шаг плана и время показывает плагин Loginom одной строкой.
+
 - **Формы подключения провайдеров (C2.6, В-90).** `plugin/src/gui/builtin.ts` объявляет реестр `BuiltinProviderSetup`; `app/src/runtime/plugin/host.tsx` разрешает его только встроенным плагинам. `app/component-tests/plugin-host.spec.ts` (CAT-21) проверяет попытку зарегистрировать тот же ID из стороннего плагина.
 
 C3.20 использует общий шов `TurnResultRenderer` из #1516: хост разрешает реестр только встроенным плагинам,
