@@ -314,3 +314,7 @@ test("the agent copy section offers a named save without overwriting", async () 
   expect(copy).toContain("Занятое имя не перезаписывается; назови пользователю путь")
   expect(copy).toContain("Новую версию или замену исходного пользователь выбирает в карточке изменений")
 })
+
+test("a question about the data does not add a node to the package", () => {
+  expect(skill).toContain("Ответ уже есть в готовом результате — прочитай его: ради вопроса или сверки узел не добавляй.")
+})
