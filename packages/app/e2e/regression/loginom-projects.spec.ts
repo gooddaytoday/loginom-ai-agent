@@ -115,6 +115,14 @@ test.describe("project row", () => {
     await expect(sidebar.getByRole("button", { name: conversations.stock.title, exact: true })).toBeVisible()
   })
 
+  test("an open project without conversations says so", async ({ page }) => {
+    const { sidebar } = await open(page, 1440, { sessions: [conversations.sales, conversations.loose] })
+    await row(page, stock.name).arrow.click()
+    await expect(sidebar.getByText("Разговоров пока нет", { exact: true })).toBeVisible()
+    await row(page, stock.name).arrow.click()
+    await expect(sidebar.getByText("Разговоров пока нет", { exact: true })).toHaveCount(0)
+  })
+
   test("a pinned project has the same row", async ({ page }) => {
     const { sidebar } = await open(page, 1440)
     const project = row(page, stock.name)

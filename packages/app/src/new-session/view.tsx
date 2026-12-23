@@ -414,7 +414,7 @@ function NewSessionProjectPicker(props: {
         aria-haspopup="dialog"
         aria-description={language.t("session.new.project.trigger.tooltip")}
         class={`${TRIGGER} min-w-0`}
-        classList={{ "max-w-40 text-xs text-v2-text-text-base": props.toolbar }}
+        classList={{ "max-w-40 @min-[560px]:max-w-72 text-xs text-v2-text-text-base": props.toolbar }}
         onClick={props.onClick}
       >
         <Show when={props.toolbar} fallback={label()}>

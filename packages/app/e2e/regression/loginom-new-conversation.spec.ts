@@ -298,6 +298,20 @@ test.describe("new conversation", () => {
     await expect.poll(() => view.folders).toEqual([expect.stringMatching(/\/Проекты\/Закупки$/)])
   })
 
+  test("shows an ordinary project name whole in a wide window", async ({ page }) => {
+    const name = "Интернет-магазин и склад"
+    await open(page, {
+      ...projectDraft,
+      projects: [{ ...sales, name }, stock].map((item) => project({ ...item, vcs: undefined })),
+    })
+    await expect(label(page)).toHaveAccessibleName(`Проект: ${name}`)
+    expect(
+      await label(page)
+        .getByText(name, { exact: true })
+        .evaluate((element) => element.scrollWidth <= element.clientWidth),
+    ).toBe(true)
+  })
+
   test("a project page has no label", async ({ page }) => {
     const view = await open(page, { used: [sales.id] })
     await view.sidebar.getByRole("button", { name: "Продажи", exact: true }).click()
