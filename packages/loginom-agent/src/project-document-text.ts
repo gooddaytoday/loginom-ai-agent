@@ -16,6 +16,13 @@ const plainLimit = 2 * textLimit
 const lineLimit = 1500
 const sheetRows = 200
 
+// Numbers stay as written: a long order number does not fit a JavaScript number.
+// SAFETY: Bun implements source text access of `JSON.parse`; TypeScript's library does not describe it yet.
+const exact = JSON as unknown as {
+  parse(text: string, reviver: (key: string, value: unknown, context: { source: string }) => unknown): unknown
+  rawJSON(source: string): unknown
+}
+
 export type Reason = "scan" | "unsupported" | "damaged" | "encrypted" | "tooLarge"
 
 /** The document has no text, for a reason that lasts until the file changes. */
@@ -136,6 +143,7 @@ async function html(source: string, signal: AbortSignal) {
   let skipped = 0
   let preformatted = 0
   let prefix = ""
+  let link: { address: string; text: string } | undefined
 
   const flush = () => {
     const text = preformatted ? current : current.replace(/\s+/g, " ").trim()
@@ -148,9 +156,16 @@ async function html(source: string, signal: AbortSignal) {
   const blocks = /^(p|div|section|article|header|footer|main|nav|aside|ul|ol|dl|dt|dd|blockquote|h[1-6]|li|br|hr|pre)$/
   const hidden = /^(script|style|template|noscript|title)$/
 
+  const add = (text: string) => {
+    if (table.inside()) table.add(text)
+    else current += text
+    if (current.length > textLimit) throw new NoText("tooLarge")
+  }
+
   const parser = new Parser({
-    onopentag(name) {
+    onopentag(name, attrs) {
       if (hidden.test(name)) skipped++
+      if (name === "a") link = /^https?:/i.test(attrs.href ?? "") ? { address: attrs.href, text: "" } : undefined
       if (name === "table") {
         if (!table.inside()) flush()
         table.start()
@@ -167,11 +182,15 @@ async function html(source: string, signal: AbortSignal) {
     },
     ontext(text) {
       if (skipped) return
-      if (table.inside()) return table.add(text)
-      current += text
-      if (current.length > textLimit) throw new NoText("tooLarge")
+      if (link) link.text += text
+      add(text)
     },
     onclosetag(name) {
+      // The address of a link is part of the documentation, unless its text says it already.
+      if (name === "a" && link) {
+        if (!link.text.includes(link.address)) add(` (${link.address})`)
+        link = undefined
+      }
       if (hidden.test(name)) skipped--
       if (name === "td" || name === "th") table.cell()
       if (name === "table") table.end()
@@ -383,7 +402,11 @@ async function convert(file: string, size: number, scratch: string, signal: Abor
   if (extension !== ".json") return text
 
   try {
-    return JSON.stringify(JSON.parse(text), null, 2)
+    return JSON.stringify(
+      exact.parse(text, (_, value, context) => (typeof value === "number" ? exact.rawJSON(context.source) : value)),
+      null,
+      2,
+    )
   } catch {
     return text
   }

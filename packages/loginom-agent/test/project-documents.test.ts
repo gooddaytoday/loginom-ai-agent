@@ -106,9 +106,9 @@ test("the text of each kind of document keeps its names, addresses and Cyrillic"
   await add("api.pdf", await fixture("table.pdf"))
   await add(
     "api.html",
-    '<html><head><title>x</title><style>p{}</style></head><body><h1>Магазин</h1><p>Адрес <b>https://shop.internal/api</b></p><ul><li>метод GET</li></ul><script>var no = 1</script><table><tr><th>Поле</th></tr><tr><td>sku_code</td></tr></table></body></html>',
+    '<html><head><title>x</title><style>p{}</style></head><body><h1>Магазин</h1><p>Адрес <b>https://shop.internal/api</b></p><ul><li>метод GET</li></ul><p>Описание: <a href="https://shop.internal/swagger">открыть</a>, <a href="#top">вверх</a>, <a href="https://shop.internal/">https://shop.internal/</a></p><script>var no = 1</script><table><tr><th>Поле</th></tr><tr><td>sku_code</td></tr></table></body></html>',
   )
-  await add("api.json", '{"url":"https://json.internal","поле":"client_id"}')
+  await add("api.json", '{"url":"https://json.internal","поле":"client_id","номер":12345678901234567890,"цена":1.10}')
   await add("broken.json", '{"url": ')
   // windows-1251: "Поле;client_name" and a Russian sentence.
   await add(
@@ -139,10 +139,11 @@ test("the text of each kind of document keeps its names, addresses and Cyrillic"
   expect(html).toContain("# Магазин")
   expect(html).toContain("Адрес https://shop.internal/api")
   expect(html).toContain("- метод GET")
+  expect(html).toContain("Описание: открыть (https://shop.internal/swagger), вверх, https://shop.internal/")
   expect(html).toContain("| Поле |\n| --- |\n| sku_code |")
   expect(html).not.toContain("var no")
 
-  expect(await text("api.json")).toContain('{\n  "url": "https://json.internal",\n  "поле": "client_id"\n}')
+  expect(await text("api.json")).toContain('{\n  "url": "https://json.internal",\n  "поле": "client_id",\n  "номер": 12345678901234567890,\n  "цена": 1.10\n}')
   expect(await text("broken.json")).toContain('{"url": ')
   expect(await text("old.csv")).toContain("Поле;c\nНазвание")
   expect(await text("notes.yaml")).toContain("адрес: https://yaml.internal")
