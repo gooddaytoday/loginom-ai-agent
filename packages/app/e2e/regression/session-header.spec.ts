@@ -483,7 +483,7 @@ test.describe("location", () => {
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(worktree)
   })
 
-  test("Loginom shows the worktree in the wide conversation header", async ({ page }) => {
+  test("Loginom names no worktree in the wide conversation header", async ({ page }) => {
     await page.emulateMedia({ reducedMotion: "reduce" })
     await page.setViewportSize({ width: 1920, height: 900 })
     await mockWorkspace(page, {
@@ -512,10 +512,7 @@ test.describe("location", () => {
     )
     await expect(row.getByRole("heading", { name: "Location session", exact: true })).toBeVisible()
     await expect(row.locator('[data-slot="session-location-project"]')).toBeVisible()
-    const worktreeName = row.locator('[data-slot="session-location-worktree"]')
-    await expect(worktreeName).toHaveText("quiet-falcon")
-    await expect(worktreeName).toBeVisible()
-    await expect(worktreeName).toBeInViewport({ ratio: 1 })
+    await expect(row.locator('[data-slot="session-location-worktree"]')).toHaveCount(0)
     await page.screenshot({ path: test.info().outputPath("worktree-desktop-1920.png") })
   })
 
@@ -1563,7 +1560,7 @@ for (const { width, focused } of [
 }
 
 for (const width of [1440, 390]) {
-  test(`project archival restores focus from the workspace submenu at ${width}px`, async ({ page }) => {
+  test(`project archival restores focus from the folder submenu at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
     const checkout = "reports-checkout"
     const directory = `C:/OpenCode/${checkout}`
@@ -1586,19 +1583,20 @@ for (const width of [1440, 390]) {
     })
     await page.goto(`/e2e/utils/settings-wsl.html?${desktop}`)
 
-    // The desktop loading header has no workspace submenu.
+    // The product names no worktree or branch; its menu keeps the folder's submenu.
     const location = page.locator(
       width === 390 ? '[data-slot="session-location-bar"]' : '[data-slot="session-timeline-scroll"] [data-session-title]',
     )
     const projectButton = location.locator('button[data-slot="session-location-project"]')
     const menuButton = location.locator('[data-slot="session-location-trigger"]')
     const menu = page.getByRole("menu", { name, exact: true })
-    const workspace = menu.getByRole("menuitem", { name: "Локальный репозиторий", exact: true })
-    const newWorkspace = page.getByRole("menuitem", { name: "Новое рабочее пространство", exact: true })
+    const folder = menu.getByRole("menuitem", { name: directory, exact: true })
+    const copyPath = page.getByRole("menuitem", { name: "Скопировать путь", exact: true })
     await expect(projectButton).toHaveAccessibleName(name)
     await menuButton.press("ArrowDown")
-    await workspace.press("ArrowRight")
-    await expect(newWorkspace).toBeFocused()
+    await expect(menu.getByRole("menuitem", { name: "Локальный репозиторий", exact: true })).toHaveCount(0)
+    await folder.press("ArrowRight")
+    await expect(copyPath).toBeFocused()
 
     await push([
       {
@@ -1610,7 +1608,7 @@ for (const width of [1440, 390]) {
     ])
 
     await expect(menu).toBeHidden()
-    await expect(newWorkspace).toBeHidden()
+    await expect(copyPath).toBeHidden()
     await expect(location.getByRole("button", { name: checkout, exact: true })).toBeFocused()
   })
 }
