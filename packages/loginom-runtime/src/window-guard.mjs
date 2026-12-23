@@ -11,7 +11,7 @@ const patience = 1_000
 
 function install({ name }) {
   if (globalThis[name]) return
-  const guard = { passes: new Map(), stop: undefined, target: undefined, pressed: '', foreign: false, clicked: true, lost: false }
+  const guard = { passes: new Map(), until: 0, stop: undefined, target: undefined, pressed: '', foreign: false, clicked: true, lost: false }
   Object.defineProperty(globalThis, name, { value: guard })
   const offset = side => {
     let value = 0
@@ -55,7 +55,8 @@ function install({ name }) {
     if (mine) return
     if (!pass && /^(?:pointer|mouse)(?:down|up)$/.test(type)) guard.foreign = true
     const stop = !pass && globalThis === top && event instanceof MouseEvent && guard.stop?.(event)
-    if (!pass && !stop) return
+    // The clock decides here, not a timer: a covered window runs its timers late.
+    if (!pass && !stop && Date.now() >= guard.until) return
     // A cancelled pointer event would take the agent's next mouse events away with it: it is only hidden.
     if (!type.startsWith('pointer')) event.preventDefault()
     event.stopImmediatePropagation()
@@ -70,7 +71,7 @@ export async function createWindowGuard(page) {
   const gestures = [[mouse, ['move', 'down', 'up', 'wheel']], [keyboard, ['keydown', 'keyup', 'sendText']]]
   if (gestures.some(([raw, methods]) => methods.some(method => typeof raw?.[method] !== 'function'))) return
 
-  const state = { active: false, sequence: 0, pressed: undefined }
+  const state = { active: false, until: 0, sequence: 0, pressed: undefined }
   // A native dialog holds the page: the agent's gesture then goes on without its pass.
   const everyFrame = async (action, input) => {
     let timer
@@ -110,10 +111,19 @@ export async function createWindowGuard(page) {
     }
   }
 
+  const apply = frame => frame.evaluate(({ name, until }) => {
+    const guard = globalThis[name]
+    if (guard) guard.until = until
+  }, { name, until: state.until }).catch(() => undefined)
   await page.addInitScript(install, { name })
   for (const frame of page.frames()) await frame.evaluate(install, { name }).catch(() => undefined)
+  page.on('framenavigated', frame => { if (state.until > Date.now()) void apply(frame) })
   return {
-    /** `active`: the agent works in the window, so its input is told apart. */
-    update({ active }) { state.active = active },
+    /** `active`: the agent works in the window, so its input is told apart. `until`: the person's input is stopped until then. */
+    update({ active, until = 0 }) {
+      state.active = active
+      state.until = until
+      for (const frame of page.frames()) void apply(frame)
+    },
   }
 }

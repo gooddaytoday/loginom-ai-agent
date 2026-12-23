@@ -25,6 +25,7 @@ function mount({ origin, name, guardName, silence, farewell }) {
   }
   const style = document.createElement('style')
   style.textContent = `
+    .dim{position:fixed;inset:0;background:#141a26;opacity:.25;pointer-events:none}
     .card{position:fixed;right:12px;bottom:12px;box-sizing:border-box;width:min(340px,calc(100vw - 24px));padding:12px 14px;border:1px solid #434957;border-radius:10px;background:#262a34;color:#f1f3f7;box-shadow:0 8px 28px #0006;font:14px/1.4 system-ui,"Segoe UI",sans-serif;pointer-events:none}
     [hidden]{display:none!important}
     .head{display:flex;gap:12px;align-items:center;justify-content:space-between}
@@ -46,6 +47,8 @@ function mount({ origin, name, guardName, silence, farewell }) {
     button:focus-visible{outline:2px solid #f1f3f7;outline-offset:2px}
   `
   root.append(style)
+  const dim = make('div', 'dim', root)
+  dim.hidden = true
   const card = make('section', 'card', root)
   card.setAttribute('role', 'status')
   card.hidden = true
@@ -71,6 +74,8 @@ function mount({ origin, name, guardName, silence, farewell }) {
     const panel = state.panel
     card.hidden = !panel || state.hidden
     const busy = working()
+    // Dark: the agent works. Light: the person's turn.
+    dim.hidden = card.hidden || !busy || !panel.locked
     if (!panel) return
     card.classList.toggle('calm', !busy)
     card.style.pointerEvents = busy ? 'none' : 'auto'
@@ -151,7 +156,7 @@ export async function createWindowPanel(page, { origin, onAction, guard }) {
     if (['done', 'stopped', 'fail'].includes(panel.state) && Date.now() - state.at > farewell) return
     const guarded = guard !== undefined
     void page.evaluate(({ name, panel }) => globalThis[name]?.show(panel), {
-      name, panel: { ...panel, stoppable: guarded },
+      name, panel: { ...panel, stoppable: guarded, locked: guarded },
     }).catch(() => undefined)
   }
   await page.exposeBinding(name + 'Action', ({ frame }, action) => {
@@ -181,7 +186,7 @@ export async function createWindowPanel(page, { origin, onAction, guard }) {
       state.panel = panel
       state.at = Date.now()
       const active = panel.state === 'work' || panel.state === 'stopping'
-      guard?.update({ active })
+      guard?.update({ active, until: active ? state.at + silence : 0 })
       show()
     },
   }

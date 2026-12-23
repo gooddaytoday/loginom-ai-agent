@@ -80,6 +80,18 @@ const start = async (panel = work) => {
   shared.panel.update(panel)
   await shared.page.waitForFunction(title => panelRoot.querySelector(".title").textContent === title, panel.title)
 }
+const everythingAPersonDoes = async () => {
+  await person.click(260, 230)
+  await person.click(460, 230)
+  await person.click(460, 350)
+  await person.click(260, 350)
+  await person.type("q")
+  await mouse("mouseWheel", 600, 500, { button: "none", buttons: 0, deltaX: 0, deltaY: 200 })
+  await mouse("mousePressed", 260, 230, { button: "right", buttons: 2 })
+  await mouse("mouseReleased", 260, 230, { button: "right", buttons: 0 })
+  await person.press(60, 40); await person.move(90, 60); await person.release(90, 60)
+}
+const nothing = { a: 0, b: 0, double: 0, under: 0, drag: 0, wheel: 0, over: 0, paste: 0, context: 0, text: "" }
 
 test("the browser library keeps the raw input this guard marks", { skip }, () => {
   // A new version of the library that renames these or reorders their arguments must fail here, not in a person's window.
@@ -94,6 +106,80 @@ test("the browser library keeps the raw input this guard marks", { skip }, () =>
 test("without the raw input there is no guard and nothing is closed", { skip }, async () => {
   assert.equal(await createWindowGuard({ _connection: { toImpl: () => ({ mouse: {}, keyboard: {} }) } }), undefined)
   assert.equal(await createWindowGuard({}), undefined)
+})
+
+test("while the agent works a person changes nothing and the agent does everything", { skip }, async () => {
+  const { page } = shared
+  await everythingAPersonDoes()
+  const free = await seen()
+  assert.ok(free.a > 0 && free.b > 0 && free.text === "q" && free.over > 0 && free.context > 0, JSON.stringify(free))
+
+  await page.reload()
+  await page.evaluate(() => scrollTo(0, 0))
+  await start()
+  await everythingAPersonDoes()
+  assert.deepEqual(await seen(), nothing)
+  assert.equal(await page.frames()[1].evaluate(() => clicks), 0)
+  assert.equal(await page.evaluate(() => scrollY), 0)
+
+  await page.mouse.click(260, 230)
+  await page.locator("#a").dblclick()
+  await page.locator("#b").click()
+  await page.frameLocator("#frame").locator("#f").click()
+  await page.locator("#text").click()
+  await page.keyboard.type("агент")
+  await page.keyboard.press("Z")
+  await page.mouse.move(50, 50); await page.mouse.down(); await page.mouse.move(90, 90, { steps: 5 }); await page.mouse.up()
+  await page.mouse.move(600, 500)
+  await page.mouse.wheel(0, 30)
+  await page.waitForFunction(() => seen.wheel === 1)
+  const { a, b, double, text, drag } = await seen()
+  assert.deepEqual({ a, b, double, text, drag }, { a: 3, b: 1, double: 1, text: "агентZ", drag: 5 })
+  assert.equal(await page.frames()[1].evaluate(() => clicks), 1)
+})
+
+test("the clipboard works for the agent and not for a person", { skip }, async () => {
+  const { page } = shared
+  await start()
+  await page.locator("#text").click()
+  await page.keyboard.type("copy")
+  for (const key of ["ControlOrMeta+A", "ControlOrMeta+C", "Delete", "ControlOrMeta+V"]) await page.keyboard.press(key)
+  await page.waitForFunction(() => text.value === "copy")
+  await shared.person.send("Input.dispatchKeyEvent", { type: "keyDown", key: "v", code: "KeyV", modifiers: 2, commands: ["paste"], windowsVirtualKeyCode: 86 })
+  await page.waitForTimeout(50)
+  const { text, paste } = await seen()
+  assert.deepEqual({ text, paste }, { text: "copy", paste: 1 })
+})
+
+for (const { name, meddle } of [
+  { name: "a whole click", meddle: async () => { await person.press(460, 230); await person.release(460, 230) } },
+  { name: "only a press", meddle: () => person.press(460, 230) },
+  { name: "only a release", meddle: () => person.release(460, 230) },
+])
+  test(`a person's ${name} inside the agent's click does not take the click away`, { skip }, async () => {
+    const { page } = shared
+    await start()
+    await page.mouse.move(260, 230)
+    await page.mouse.down()
+    await meddle()
+    await page.mouse.up()
+    // The same inside a double click, whose second half opens what the first one selected.
+    await page.mouse.down({ clickCount: 1 }); await page.mouse.up({ clickCount: 1 })
+    await page.mouse.down({ clickCount: 2 }); await meddle(); await page.mouse.up({ clickCount: 2 })
+    const { a, b, double } = await seen()
+    assert.deepEqual({ a, b, double }, { a: 3, b: 0, double: 1 })
+  })
+
+test("a person's click elsewhere during the agent's gesture does not pass with it", { skip }, async () => {
+  const { page } = shared
+  // The page is busy with the agent's press, so its pass stays open for long.
+  await page.evaluate(() => a.addEventListener("mousedown", () => { const until = performance.now() + 150; while (performance.now() < until); }))
+  await start()
+  const gesture = page.mouse.click(260, 230)
+  await person.click(460, 230)
+  await gesture
+  const { a, b } = await seen()
+  assert.deepEqual({ a, b }, { a: 1, b: 0 })
 })
 
 test("«Остановить» hears a person once and never the agent", { skip }, async () => {
@@ -113,4 +199,55 @@ test("«Остановить» hears a person once and never the agent", { skip 
   await person.click(...at)
   await page.waitForTimeout(50)
   assert.deepEqual(shared.actions, ["stop"])
+})
+
+test("the window is dark and closed only while the agent works", { skip }, async () => {
+  const dark = () => shared.page.evaluate(() => !panelRoot.querySelector(".dim").hidden)
+  let clicks = 0
+  for (const [state, closed] of [["work", true], ["stopping", true], ["ask", false], ["work", true], ["stopped", false], ["work", true], ["done", false], ["work", true], ["fail", false], ["work", true], ["none", false]]) {
+    if (state === "none") {
+      shared.panel.update({ state, title: "", done: [] })
+      await shared.page.waitForFunction(() => panelRoot.querySelector(".card").hidden)
+    } else await start({ ...work, state, title: state })
+    assert.equal(await dark(), closed, state)
+    await person.click(260, 230)
+    if (!closed) clicks++
+    assert.equal((await seen()).a, clicks, state)
+  }
+})
+
+test("a reload keeps the window closed", { skip }, async () => {
+  await start()
+  await shared.page.reload()
+  await shared.page.waitForFunction(() => globalThis.panelRoot?.querySelector(".title")?.textContent === "Агент работает")
+  await person.click(260, 230)
+  assert.equal((await seen()).a, 0)
+})
+
+test("the window opens by itself when the agent falls silent, whatever its timers do", { skip }, async () => {
+  const { page } = shared
+  await start()
+  await page.evaluate(() => { const now = Date.now; Date.now = () => now() + 19_000 })
+  await person.click(260, 230)
+  assert.equal((await seen()).a, 0)
+  await page.evaluate(() => { const now = Date.now; Date.now = () => now() + 2_000 })
+  await person.click(260, 230)
+  assert.equal((await seen()).a, 1)
+  await page.waitForFunction(() => panelRoot.querySelector(".dim").hidden && panelRoot.querySelector(".card").hidden)
+})
+
+test("a page held by a native dialog does not hold the agent's gesture for more than a second", { skip }, async () => {
+  const { page } = shared
+  await start()
+  const opened = new Promise(resolve => page.once("dialog", resolve))
+  void page.evaluate(() => setTimeout(() => alert("held"), 0))
+  const dialog = await opened
+  const started = Date.now()
+  const move = page.mouse.move(300, 300).catch(() => undefined)
+  await new Promise(resolve => setTimeout(resolve, 1_200))
+  await dialog.accept()
+  await move
+  assert.ok(Date.now() - started < 3_500)
+  await page.locator("#a").click()
+  assert.equal((await seen()).a, 1)
 })
