@@ -91,7 +91,7 @@ const scheduledStart = '2030-01-03T08:00:00Z';
 
 function schedulerFixture({enabled = false, savable = false, packagePath = '/analyst/demo.lgp',
   dependencies = [], variables = [], predecessorLinks = [], onApply, onCancel, injectScheduleMask = false,
-  reloadRowIds = false, delayedMainTab = false, disableFiltersWithoutStart = false,
+  reloadRowIds = false, delayedMainTab = false, disableFiltersWithoutStart = false, hideEndTime = false,
   schedulerMask, dateBlur = false, nullDependencyIndex = false, autoEditDependency = false, renumberDependencies = false,
   ajaxStores = false, incompleteStore, localRefresh, filteredTypes = false, variableGridFilter,
   lowDestTotal = false, disabledApply = false, nullVariableIndex = false, pluginCommit = false,
@@ -114,6 +114,7 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
   let delay;
   let waited = 0;
   const completedCells = [];
+  const scheduleEdits = [];
   const refreshListeners = new Map();
   if (localRefresh) {
     const now = Date.now();
@@ -270,13 +271,22 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
       draft.cbbPeriodType = value;
     };
     let startCommitted = draft.edtStartTime !== null;
+    const showEndTime = () => {
+      controls.edtEndTime.el.dom.style.display = draft.chkRepeat && !hideEndTime ? '' : 'none';
+    };
     for (const key of Object.keys(initial)) {
       controls[key] = field(form, j + ';' + key, draft[key], {
-        change: value => { draft[key] = value; },
+        change: value => {
+          draft[key] = value;
+          if (key === 'chkRepeat') showEndTime();
+          if (['edtStartTime', 'edtEndTime', 'chkRepeat'].includes(key))
+            scheduleEdits.push([key, value?.toISOString?.() ?? value]);
+        },
         disabled: () => ['chkRepeat', 'chkStartIfMissedSchedule'].includes(key) &&
           (dateBlur ? !startCommitted : draft.edtStartTime === null),
       });
     }
+    showEndTime();
     if (dateBlur) {
       const start = controls.edtStartTime;
       const dom = start.el.dom;
@@ -308,6 +318,7 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
     });
     for (const name of ['edtStartTime', 'edtEndTime', 'edtTimeFilterStart', 'edtTimeFilterEnd'])
       button(form, j + ';' + name + ';trg_clear', () => {
+        assert.ok(controls[name].el.dom.checkVisibility(), 'Cleared a hidden schedule field');
         if (delayedTimeClear && name === 'edtTimeFilterEnd') {
           delay = () => controls[name].setValue(null);
         } else {
@@ -550,7 +561,8 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
           });
         });
       }
-      const nullValue = field(modal, tid + ';cbxNullValue', selected[0]?.data.DataType === 0);
+      const nullValue = field(modal, tid + ';cbxNullValue',
+        selected.length > 0 && selected.every(({data}) => data.DataType === 0));
       button(modal, tid + ';cbxNullValue;DisplayEl', () => nullValue.setValue(!nullValue.getValue()));
       const menus = [];
       const hideMenus = () => {
@@ -592,14 +604,17 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
         }
       }
       renderValue(selected[0]?.data.Value ?? '');
+      const draftValue = () => {
+        const raw = val.getValue();
+        const draftType = canonicalizeFloat && dataType === 3 && Number.isInteger(raw) ? 4 : dataType;
+        if (nullValue.getValue()) return {DataType: 0, Value: null};
+        return {DataType: draftType, Value: typeof raw?.toISOString === 'function' ? raw.toISOString() : raw};
+      };
       button(modal, tid + ';btnCancel', () => { variableCancelled++; hideMenus(); modal.remove(); });
       button(modal, tid + ';btnApply', () => {
         variableApplied++;
-        const raw = val.getValue();
-        const draftType = canonicalizeFloat && dataType === 3 && Number.isInteger(raw) ? 4 : dataType;
-        const nextType = nullValue.getValue() ? 0 : draftType;
-        const value = nextType === 0 ? null
-          : variableDraftValue ?? (typeof raw?.toISOString === 'function' ? raw.toISOString() : raw);
+        const {DataType: nextType, Value} = draftValue();
+        const value = nextType === 0 ? null : variableDraftValue ?? Value;
         if (adding) {
           variableGrid.records.push({data: {$id: 'var-' + number, Name: name.getValue(), Value: value,
             Index: nullVariableIndex ? null : undefined, DestDisplayName: '', DestDataType: null, DataType: nextType}});
@@ -608,7 +623,12 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
         }
         variableGrid.draw();
         modal.remove();
-      });
+      }, {isDisabled: () => {
+        if (adding) return false;
+        const {DataType, Value} = draftValue();
+        return selected.every(({data}) => (multi || name.getValue() === data.Name) &&
+          DataType === data.DataType && Value === data.Value);
+      }});
     }
   }
 
@@ -636,7 +656,7 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
     get destCancelled() {return destCancelled;},
     get variableCancelled() {return variableCancelled;}, get variableApplied() {return variableApplied;},
     get acceptedMessages() {return acceptedMessages;}, get refreshes() {return refreshes;},
-    get waited() {return waited;}, refreshListeners, completedCells};
+    get waited() {return waited;}, refreshListeners, completedCells, scheduleEdits};
 }
 
 test('reads the addressed task and all editor tabs, including deleted predecessor and local OpenID visibility', async () => {
@@ -986,6 +1006,61 @@ test('changes repeat and clears both time filters before clearing the start date
   assert.equal(schedule.repeat, false);
   assert.deepEqual(schedule.filters.time, {start: null, end: null});
 });
+
+const scheduleEnd = '2030-01-03T08:30:00Z';
+const laterStart = '2030-01-04T08:00:00Z';
+for (const [label, start, end, schedule, expectedStart, expectedRepeat, edits] of [
+  ['skips clearing a hidden empty end date', scheduledStart, null,
+    {start_time: null, end_time: null, filters: {time: {start: null, end: null}}}, null, false,
+    [['edtStartTime', null]]],
+  ['restores repeat before clearing the start date', scheduledStart, scheduleEnd,
+    {start_time: null, end_time: null, repeat: false}, null, false,
+    [['chkRepeat', true], ['edtEndTime', null], ['chkRepeat', false], ['edtStartTime', null]]],
+  ['enables requested repeat before clearing the end date', scheduledStart, scheduleEnd,
+    {end_time: null, repeat: true}, scheduledStart, true, [['chkRepeat', true], ['edtEndTime', null]]],
+  ['sets a missing start before temporarily enabling repeat', null, scheduleEnd,
+    {start_time: laterStart, end_time: null}, laterStart, false,
+    [['edtStartTime', new Date(laterStart).toISOString()], ['chkRepeat', true], ['edtEndTime', null], ['chkRepeat', false]]],
+]) {
+  test('A2 ' + label, async () => {
+    const fixture = schedulerFixture({disableFiltersWithoutStart: true});
+    Object.assign(fixture.primary.settings, {chkRepeat: false,
+      edtStartTime: start && new Date(start), edtEndTime: end && new Date(end)});
+    const result = await run(fixture, 'edit_triggers', {jobs: [address], schedule});
+    assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+    const persisted = result.output.triggers.schedule;
+    assert.equal(persisted.start_time, expectedStart && new Date(expectedStart).toISOString());
+    assert.equal(persisted.end_time, null);
+    assert.equal(persisted.repeat, expectedRepeat);
+    assert.deepEqual(persisted.filters.time, {start: null, end: null});
+    assert.deepEqual(fixture.scheduleEdits, edits);
+    assert.equal(result.cleanup_complete, true);
+    assert.equal(fixture.cancelled, 1);
+  });
+}
+
+for (const [label, start, repeat, code, message] of [
+  ['refuses to reveal a hidden end date without a start', null, false,
+    'SCHEDULER_APPLY_REFUSED', /start time/i],
+  ['fails fast on an unexpectedly hidden end date', scheduledStart, true,
+    'SCHEDULER_STATE_UNVERIFIED', /Schedule date field is hidden/],
+]) {
+  test('A2 ' + label, async () => {
+    const fixture = schedulerFixture({hideEndTime: repeat});
+    Object.assign(fixture.primary.settings, {chkRepeat: repeat,
+      edtStartTime: start && new Date(start), edtEndTime: new Date(scheduleEnd)});
+    let waits = 0;
+    fixture.page.waitForTimeout = () => { waits++; throw Error('Unexpected Studio wait'); };
+    const result = await run(fixture, 'edit_triggers', {jobs: [address], schedule: {end_time: null}});
+    assert.equal(result.status, 'NOT_APPLIED', result.error?.message);
+    assert.equal(result.error.code, code);
+    assert.match(result.error.message, message);
+    assert.equal(waits, 0);
+    assert.equal(result.cleanup_complete, true);
+    assert.equal(fixture.applied, 0);
+    assert.equal(fixture.cancelled, 1);
+  });
+}
 
 test('waits for both overnight time boundaries to clear before reading cross-field errors', async () => {
   const fixture = schedulerFixture({delayedTimeClear: true});
@@ -1494,6 +1569,43 @@ test('refuses blank, whitespace and duplicate names before applying', async () =
     assert.equal(fixture.applied, 0);
   }
 });
+
+test('B3 applies five changes in a six-variable batch with an already NULL pNull', async () => {
+  const variables = [
+    ['pBool', 1, false], ['pInt', 4, 1], ['pFloat', 3, 1.5],
+    ['pDate', 2, '2030-01-03T08:00:00.000Z'], ['pString', 5, 'before'], ['pNull', 0, null],
+  ];
+  const values = [true, 27, 3.5, '2030-01-15T10:00:00.000Z', 'B3', null];
+  const fixture = schedulerFixture({variables});
+  const result = await run(fixture, 'edit_triggers', {jobs: [address], variables: variables.map(([target], index) =>
+    values[index] === null ? {op: 'edit', target, is_null: true} : {op: 'edit', target, value: values[index]})});
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.deepEqual(result.output.triggers.variables.map(row => [row.Name, row.DataType, row.Value]),
+    variables.map(([name, type], index) => [name, type, values[index]]));
+  assert.equal(fixture.variableApplied, 5);
+  assert.equal(fixture.variableCancelled, 1);
+  assert.equal(fixture.applied, 1);
+});
+
+for (const [label, variables, edit, expected, applies] of [
+  ['leaves one NULL unchanged', [['pNull', 0, null]], {op: 'edit', target: 'pNull'}, [['pNull', 0, null]], 0],
+  ['leaves two NULLs unchanged', [['A', 0, null], ['B', 0, null]], {op: 'edit_multi', targets: ['A', 'B']},
+    [['A', 0, null], ['B', 0, null]], 0],
+  ['clears a mixed selection', [['A', 0, null], ['B', 5, 'before']], {op: 'edit_multi', targets: ['A', 'B']},
+    [['A', 0, null], ['B', 0, null]], 1],
+  ['renames an already NULL row', [['pNull', 0, null]], {op: 'edit', target: 'pNull', name: 'Renamed'},
+    [['Renamed', 0, null]], 1],
+]) {
+  test('B3 ' + label, async () => {
+    const fixture = schedulerFixture({variables});
+    const result = await run(fixture, 'edit_triggers', {jobs: [address], variables: [{...edit, is_null: true}]});
+    assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+    assert.deepEqual(result.output.triggers.variables.map(row => [row.Name, row.DataType, row.Value]), expected);
+    assert.equal(fixture.variableApplied, applies);
+    assert.equal(fixture.variableCancelled, 1 - applies);
+    assert.equal(fixture.applied, applies);
+  });
+}
 
 test('edits variables individually and in bulk, verifies hidden selection and deletes by row', async () => {
   const fixture = schedulerFixture({variables: [['A', 4, 0], ['BX', 5, 'x'], ['BY', 5, 'y']]});

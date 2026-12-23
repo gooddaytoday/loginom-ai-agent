@@ -7,18 +7,31 @@ export async function editTriggerSchedule(steps, patch, original) {
   const {filters = {}, ...fields} = patch;
   const setDate = async name => {
     const desired = fields[name];
-    if (desired === null) await hoverDate(name);
-    await step('schedule:set', {name, desired});
+    if (desired !== null || original[name] !== null) {
+      if (desired === null) await hoverDate(name);
+      await step('schedule:set', {name, desired});
+    }
     await step('schedule:confirm', {name, desired});
   };
+  const revealEnd = fields.end_time === null && original.end_time !== null && original.repeat === false;
+  const needsStart = revealEnd && original.start_time === null;
+  if (needsStart && !fields.start_time)
+    refuse('SCHEDULER_APPLY_REFUSED', 'Set a start time before clearing the hidden end time.');
+
   // Set cycle boundaries in an order that avoids rejecting a valid final pair.
-  const backwards = fields.start_time && original.end_time && Date.parse(fields.start_time) > Date.parse(original.end_time);
+  const backwards = !needsStart && fields.start_time && original.end_time &&
+    Date.parse(fields.start_time) > Date.parse(original.end_time);
   const names = backwards ? ['end_time', 'start_time'] : ['start_time', 'end_time'];
   for (const name of names) {
-    if (Object.hasOwn(fields, name) && !(name === 'start_time' && fields.start_time === null)) await setDate(name);
+    if (!Object.hasOwn(fields, name) || name === 'start_time' && fields.start_time === null) continue;
+    if (name === 'end_time' && revealEnd) await step('schedule:set', {name: 'repeat', desired: true});
+    await setDate(name);
   }
-  for (const name of ['repeat', 'start_if_missed'])
-    if (Object.hasOwn(fields, name)) await step('schedule:set', {name, desired: fields[name]});
+  const repeat = fields.repeat ?? (revealEnd ? false : undefined);
+  if (repeat !== undefined && !(revealEnd && repeat))
+    await step('schedule:set', {name: 'repeat', desired: repeat});
+  if (fields.start_if_missed !== undefined)
+    await step('schedule:set', {name: 'start_if_missed', desired: fields.start_if_missed});
   if (fields.period_type !== undefined) {
     await step('schedule:period_open');
     await step('schedule:period_pick', fields.period_type);
@@ -40,6 +53,7 @@ export async function editTriggerSchedule(steps, patch, original) {
     if (filters.time) {
       await tab('time');
       for (const [name, desired] of Object.entries(filters.time)) {
+        if (desired === null && original.filters.time?.[name] === null) continue;
         if (desired === null) await hoverDate(name);
         await step('schedule:time_set', {name, desired});
       }
@@ -219,6 +233,17 @@ export async function editTriggerGrid(steps, grid, operations) {
     }
     const selected = before.filter(item => targets.some(target =>
       typeof target === 'number' ? target === item.Index : target === item.Name));
+    const noopNull = (op === 'edit' || op === 'edit_multi') && selected.length > 0 &&
+      name_source === undefined && (name === undefined || op === 'edit' && name === selected[0].Name) &&
+      value === undefined && data_type === undefined && is_null === true &&
+      selected.every(item => item.Value === null && item.DataType === 0);
+    if (noopNull) {
+      await step('variable:null', true);
+      await step('variable:cancel');
+      await step('variable:closed');
+      check(await read(), before);
+      return;
+    }
     const inferredType = value !== undefined && selected.some(item => item.DataType === 0)
       ? selected.find(item => item.DataType !== 0)?.DataType ??
         (typeof value === 'boolean' ? 1 : typeof value === 'string' ? 5 : Number.isInteger(value) ? 4 : 3)

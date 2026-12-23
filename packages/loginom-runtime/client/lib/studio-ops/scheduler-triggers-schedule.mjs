@@ -59,8 +59,9 @@ export function triggersSchedule(stage, ctx) {
     return schedule;
   }
   if (stage === 'date_hover') {
-    const id = ids[input] ?? timeFields[input];
-    return ctx.point(element(id));
+    const el = element(ids[input] ?? timeFields[input]);
+    ui.need(ui.visible(el), 'Schedule date field is hidden');
+    return ctx.point(el);
   }
   if (stage === 'set') {
     const {name, desired} = input;
