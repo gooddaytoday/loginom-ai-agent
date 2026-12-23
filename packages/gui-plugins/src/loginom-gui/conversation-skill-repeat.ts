@@ -26,11 +26,28 @@ export type RepeatFacts = {
   form?: { bold: boolean; columns: string[] }
 }
 
+const loadedSkill = Schema.Struct({ id: Schema.String })
+
+/** The person attached a repeat record, or the agent loaded one by itself. */
+function ranRepeat(message: SessionMessageInfo) {
+  if (message.type === "user") return !!message.skills?.some((skill) => isRepeatSkill(skill.id))
+
+  return (
+    message.type === "assistant" &&
+    message.content.some(
+      (part) =>
+        part.type === "tool" &&
+        part.name === "skill" &&
+        Schema.is(loadedSkill)(part.state.input) &&
+        isRepeatSkill(part.state.input.id),
+    )
+  )
+}
+
 /** Undefined unless the conversation has a saved package and a result made from a file. */
 export function repeatFacts(messages: readonly SessionMessageInfo[]): RepeatFacts | undefined {
   // A repeat saves its own copy; recording that copy would only make a twin of the record that ran it.
-  if (messages.some((message) => message.type === "user" && message.skills?.some((skill) => isRepeatSkill(skill.id))))
-    return
+  if (messages.some(ranRepeat)) return
 
   const steps = messages.flatMap((message) =>
     message.type !== "assistant"
@@ -113,7 +130,9 @@ export function repeatDraft(facts: RepeatFacts, describe: (name: string, files: 
       `Saved package: ${quoted(facts.packagePath)}`,
       `It was built from the ${several ? "files" : "file"}: ${facts.sourceFiles.map(quoted).join(", ")}`,
       ...(facts.result
-        ? [`Result node: ${quoted(facts.result.node)}. Columns, in this order: ${facts.result.columns.map(quoted).join(", ")}`]
+        ? [
+            `Result node: ${quoted(facts.result.node)}. Columns${facts.form ? "" : ", in this order"}: ${facts.result.columns.map(quoted).join(", ")}`,
+          ]
         : []),
       "",
       ...[
@@ -165,16 +184,23 @@ export function repeats(skills: readonly SkillCard[]) {
 
 type OwnSkills = RpcClient<typeof OwnSkillsRpc>
 
-/** One press: the record is stored and switched on at once. `stored` names one that already exists. */
+/**
+ * One press: the record is stored and switched on at once. A record that exists is given a later `revision`, so it
+ * carries the current text rather than the one an older build wrote.
+ */
 export function enableRepeat(
-  rpc: Pick<OwnSkills, "create" | "use">,
-  input: { id: string; draft: SkillDraft; stored?: string },
-  options: Parameters<OwnSkills["use"]>[1],
+  rpc: Pick<OwnSkills, "create">,
+  input: { id: string; draft: SkillDraft; revision?: number },
+  options: Parameters<OwnSkills["create"]>[1],
 ) {
-  if (input.stored) return rpc.use({ id: input.stored, action: "enable", accept: false }, options)
-
   return rpc.create(
-    { request: input.id, origin: "conversation", draft: input.draft, use: { action: "enable", accept: false } },
+    {
+      request: input.id,
+      ...(input.revision === undefined ? {} : { revision: input.revision }),
+      origin: "conversation",
+      draft: input.draft,
+      use: { action: "enable", accept: false },
+    },
     options,
   )
 }

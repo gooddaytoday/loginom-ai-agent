@@ -148,23 +148,20 @@ test("one record per conversation, package and file, told apart from other own s
   expect(repeats([own, repeat, { ...repeat, status: "disabled" }] as never)).toEqual([repeat] as never)
 })
 
-test("one press creates the record switched on; a switched-off one is switched on again", async () => {
-  const calls: unknown[] = []
-  const rpc = {
-    create: async (input: unknown) => (calls.push(["create", input]), { status: "enabled" }),
-    use: async (input: unknown) => (calls.push(["use", input]), { status: "enabled" }),
-  }
+test("one press stores the record switched on; a switched-off one is rewritten with the current text", async () => {
+  const calls: Record<string, unknown>[] = []
+  const rpc = { create: async (input: Record<string, unknown>) => (calls.push(input), { status: "enabled" }) }
   const facts = repeatFacts(history(imported, grouped, saved))!
   const draft = repeatDraft(facts, (name) => name)
   const id = repeatID("ses_1", facts)
+  const options = { signal: new AbortController().signal }
 
-  await enableRepeat(rpc as never, { id, draft }, { signal: new AbortController().signal } as never)
-  await enableRepeat(rpc as never, { id, draft, stored: `my.${id}` }, { signal: new AbortController().signal } as never)
+  await enableRepeat(rpc as never, { id, draft }, options as never)
+  await enableRepeat(rpc as never, { id, draft, revision: 1000 }, options as never)
 
-  expect(calls).toEqual([
-    ["create", { request: id, origin: "conversation", draft, use: { action: "enable", accept: false } }],
-    ["use", { id: `my.${id}`, action: "enable", accept: false }],
-  ])
+  const request = { request: id, origin: "conversation", draft, use: { action: "enable", accept: false } }
+  // A later revision replaces the stored record; without one the same request is stored once.
+  expect(calls).toEqual([request, { ...request, revision: 1000 }])
 })
 
 test("the record keeps the form of the answer: the columns the person saw, not their rows", () => {
@@ -180,6 +177,8 @@ test("the record keeps the form of the answer: the columns the person saw, not t
   expect(facts.form).toEqual({ bold: true, columns: ["Город", "Июнь", "Июль"] })
 
   const { instructions } = repeatDraft(facts, (name) => name)
+  // One column list is the wanted layout; the other only names the node's columns.
+  expect(instructions).toContain('Result node: "Итог по регионам". Columns: "Регион", "Сумма"')
   expect(instructions).toContain('first the main figure in bold, then a table with these columns: "Город", "Июнь", "Июль"')
   expect(instructions).not.toContain("5 220")
   // The copy is saved once, so nothing is left unsaved; the original is never written.
@@ -196,4 +195,13 @@ test("a conversation that is itself a repeat offers no second record", () => {
   const repeat = { ...attached, skills: [{ id: `my.0e9ea700${"a".repeat(24)}`, name: "Продажи" }] }
   const messages = [repeat, { type: "assistant", id: "msg_2", content: [imported, grouped, saved] }]
   expect(repeatFacts(messages as never)).toBeUndefined()
+
+  // The agent can load an enabled record by itself.
+  const loaded = {
+    type: "tool",
+    id: "skill",
+    name: "skill",
+    state: { status: "completed", input: { id: `my.0e9ea700${"a".repeat(24)}` } },
+  }
+  expect(repeatFacts(history(loaded, imported, grouped, saved))).toBeUndefined()
 })

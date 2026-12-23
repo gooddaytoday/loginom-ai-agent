@@ -111,7 +111,8 @@ function RepeatAction(props: { ctx: Context; session: MountedSession; busy: bool
 
     const card = await enableRepeat(
       props.session.server.client.rpc(OwnSkillsRpc),
-      { id, draft, stored: record()?.card?.id },
+      // Seconds since 1970 is later than any revision already stored.
+      { id, draft, revision: record()?.card ? Math.floor(Date.now() / 1000) : undefined },
       options(),
     ).catch(() => undefined)
 
