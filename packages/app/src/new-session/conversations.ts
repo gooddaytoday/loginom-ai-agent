@@ -8,6 +8,7 @@ import { sessionLabel } from "@/session/title"
 import { projectSettingsKey, useSettings } from "@/settings/model"
 import { sessionStatus } from "@/shell/layout/project-avatar-state"
 import { createProjectSessionActions } from "@/shell/tabs/project-sessions"
+import { workedAt } from "./worked-at"
 import { mergeSidebarSessions } from "@/shell/titlebar/sidebar-sessions"
 
 // The sidebar's inventory for the draft screen, which must not depend on the sidebar being mounted.
@@ -45,7 +46,7 @@ export function createNewSessionConversations() {
         title: sessionLabel(session),
         directory: directory(session),
         created: session.time.created,
-        updated: session.time.updated ?? session.time.created,
+        updated: workedAt(session.time),
         hiddenProject: !!server.ctx.data.project.get(session.projectID)?.experimental?.hidden,
         active: false,
         get activity() {

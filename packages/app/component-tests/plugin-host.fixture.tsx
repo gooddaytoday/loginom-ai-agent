@@ -364,6 +364,8 @@ export function mountPlugins(input: {
             input={{
               draftState: (_key, init) => init(),
               hasPromptText: () => false,
+              skill: () => undefined,
+              send: () => undefined,
               insertPrompt: () => undefined,
               onStarted: () => () => undefined,
               conversations: () => [],

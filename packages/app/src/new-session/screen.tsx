@@ -146,6 +146,8 @@ export default function NewSessionPage(props: { draftId: string }) {
             hasPromptText,
             insertPrompt,
             start: startDraft,
+            skill: () => model.draftSkill?.(),
+            send: () => void model.submit(),
             onStarted: (listener) => {
               started.add(listener)
 

@@ -1268,7 +1268,17 @@ export function createPluginAttachment(apis: HostApis) {
 
       if (directory) return void tabs.newDraft({ server: key, directory }, prompt)
 
-      if (openNavigationDraft(key, uuid(), undefined, undefined, undefined, prompt)) return
+      // The product's navigation keeps the folder of the screen the person is on, as «Новый разговор» does.
+      const route = layout.route()
+
+      const current =
+        route.type === "draft"
+          ? tabs.store.find((tab) => tab.type === "draft" && tab.draftID === route.draftID)
+          : undefined
+
+      const open = current?.type === "draft" && current.server === key ? current.directory : undefined
+
+      if (openNavigationDraft(key, uuid(), open, undefined, undefined, prompt)) return
       pickProjectDraft(server, undefined, prompt)
     },
     command: (id) => void run(id),

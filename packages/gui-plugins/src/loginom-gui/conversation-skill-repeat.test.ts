@@ -67,6 +67,9 @@ test("a calculation made from two files remembers both and replaces only the mat
   expect(instructions).toContain("by its columns")
   expect(instructions).toContain("replace only that import")
   expect(instructions).toContain("ask one short question")
+  // The file that got no new version is kept, so the old files are not forbidden here.
+  expect(instructions).toContain("ask for at least one")
+  expect(instructions).not.toContain("Never reuse the old file")
 })
 
 test("nothing is offered without a saved package, a file or a result", () => {

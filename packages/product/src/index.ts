@@ -62,3 +62,10 @@ export function productName(channel: keyof typeof Product.channels) {
   if (channel === "prod") return Product.name
   return `${Product.name} ${channel === "beta" ? "Beta" : "Dev"}`
 }
+
+/** Marks the own skills made by «Повторять с новым файлом»: their drafts and cards read as a repeat, not a skill. */
+export const repeatSkillPrefix = "my.0e9ea700"
+
+export function isRepeatSkill(id: string) {
+  return id.startsWith(repeatSkillPrefix)
+}

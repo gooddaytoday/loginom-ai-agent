@@ -1,4 +1,5 @@
 import { fileSummaryRpc, type FileSummary } from "@loginom-ai-agent/loginom-agent/file-summary"
+import { isRepeatSkill } from "@loginom-ai-agent/product"
 import type { Plugin } from "@opencode/plugin/gui"
 import { BuiltinSlot, type NewSessionSlotInput } from "@opencode/plugin/gui/builtin"
 import { Button } from "@opencode/ui/button"
@@ -18,6 +19,13 @@ const rowClass =
 const rowTitle = "truncate text-[16px] leading-6 font-semibold text-v2-text-text-base"
 
 const rowLine = "col-start-1 truncate text-[14px] leading-5 text-v2-text-text-muted"
+
+/** The calculation this draft repeats, when it was opened by «Повторить». */
+function repeated(input: NewSessionSlotInput) {
+  const skill = input.skill()
+
+  return skill && isRepeatSkill(skill.id) ? skill : undefined
+}
 
 export const registerStartScreen: Plugin.Setup<typeof definition> = (ctx) => {
   const startExample = async (input: NewSessionSlotInput) => {
@@ -100,16 +108,27 @@ export const registerStartScreen: Plugin.Setup<typeof definition> = (ctx) => {
           </For>
         </dl>
         <div class="mt-3 flex flex-wrap gap-2">
-          <For each={fileActions(props.summary.columns)}>
-            {(action, index) => (
-              <Button
-                variant={index() === 0 ? "contrast" : "neutral"}
-                onClick={() => props.input.start(ctx.t(actions[action][1]), exampleOrigin)}
-              >
-                {ctx.t(actions[action][0])}
+          <Show
+            when={repeated(props.input)}
+            fallback={
+              <For each={fileActions(props.summary.columns)}>
+                {(action, index) => (
+                  <Button
+                    variant={index() === 0 ? "contrast" : "neutral"}
+                    onClick={() => props.input.start(ctx.t(actions[action][1]), exampleOrigin)}
+                  >
+                    {ctx.t(actions[action][0])}
+                  </Button>
+                )}
+              </For>
+            }
+          >
+            {(skill) => (
+              <Button variant="contrast" onClick={() => props.input.send()}>
+                {ctx.t("rerun.run", { name: skill().name })}
               </Button>
             )}
-          </For>
+          </Show>
         </div>
       </section>
     </>
@@ -158,6 +177,16 @@ export const registerStartScreen: Plugin.Setup<typeof definition> = (ctx) => {
         keyed
         fallback={
           <Switch>
+            <Match when={repeated(props.input)}>
+              {(skill) => (
+                <>
+                  <h1 class="text-center text-[28px] font-[600] leading-8 text-v2-text-text-base @max-xl:text-[22px]">
+                    {ctx.t("rerun.heading", { name: skill().name })}
+                  </h1>
+                  <p class="mt-2 text-center text-[15px] text-v2-text-text-muted">{ctx.t("rerun.drop")}</p>
+                </>
+              )}
+            </Match>
             <Match when={file() || startCase(props.input.conversations()) === "day"}>
               <Question />
               <Show when={summary.loading}>
@@ -234,7 +263,13 @@ export const registerStartScreen: Plugin.Setup<typeof definition> = (ctx) => {
     }
 
     return (
-      <Show when={startCase(props.input.conversations()) === "day" && !tableFile(props.input.files())}>
+      <Show
+        when={
+          startCase(props.input.conversations()) === "day" &&
+          !tableFile(props.input.files()) &&
+          !repeated(props.input)
+        }
+      >
         <section aria-label={ctx.t("startContinue")} class="mt-3">
           <h2 class="text-[15px]! font-normal! text-v2-text-text-muted!">{ctx.t("startContinue")}</h2>
           <ul class="mt-1">

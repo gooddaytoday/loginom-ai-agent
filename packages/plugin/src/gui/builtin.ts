@@ -1040,6 +1040,10 @@ export interface NewSessionSlotInput {
    * @param file - A file to attach before sending.
    */
   start(text: string, origin: string, file?: File): void
+  /** The skill this draft was opened to run; undefined for an ordinary draft. */
+  skill(): { readonly id: string; readonly name: string } | undefined
+  /** Sends the draft as it stands, its skill and attachments included. */
+  send(): void
   /** The server the draft talks to, as `ctx.servers` names it. */
   readonly server: string
   /** The directory the draft opens in, the location for server calls about it. */

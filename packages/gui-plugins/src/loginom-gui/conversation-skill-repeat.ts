@@ -1,4 +1,5 @@
 import type { OwnSkillsRpc, SkillCard, SkillDraft } from "@loginom-ai-agent/loginom-agent/own-skills"
+import { isRepeatSkill, repeatSkillPrefix } from "@loginom-ai-agent/product"
 import type { RpcClient, SessionMessageInfo } from "@opencode/client/promise"
 import { Option, Schema } from "effect"
 
@@ -96,7 +97,9 @@ export function repeatDraft(facts: RepeatFacts, describe: (name: string, files: 
         ? [`Result node: ${quoted(facts.result.node)}. Columns, in this order: ${facts.result.columns.map(quoted).join(", ")}`]
         : []),
       "",
-      "1. If no new file is attached, ask for it and stop there. Never reuse the old file.",
+      several
+        ? "1. If no new file is attached, ask for at least one and stop there. A file that got no new version stays as it was."
+        : "1. If no new file is attached, ask for it and stop there. Never reuse the old file.",
       "2. Load the `loginom-automation` skill: its tools and rules do the steps below.",
       '3. Open the saved package: `loginom_dock_prepare` with `intent: "open_package"`, that exact `package_path` and `copy_for_edit: true`. If the copy is refused, say why and leave the original unchanged.',
       several
@@ -111,9 +114,6 @@ export function repeatDraft(facts: RepeatFacts, describe: (name: string, files: 
   }
 }
 
-/** Marks the records made by this button among a person's own skills. */
-const prefix = "0e9ea700"
-
 /** The same conversation, package and file always give the same record. */
 export function repeatID(sessionID: string, facts: RepeatFacts) {
   const key = JSON.stringify([sessionID, facts.packagePath, ...facts.sourceFiles])
@@ -125,11 +125,11 @@ export function repeatID(sessionID: string, facts: RepeatFacts) {
       .padStart(8, "0")
       .slice(-8)
 
-  return prefix + hash(0x811c9dc5) + hash(0x01000193) + hash(0x5bd1e995)
+  return repeatSkillPrefix.slice("my.".length) + hash(0x811c9dc5) + hash(0x01000193) + hash(0x5bd1e995)
 }
 
 export function isRepeat(skill: Pick<SkillCard, "id" | "origin">) {
-  return skill.origin === "conversation" && skill.id.startsWith(`my.${prefix}`)
+  return skill.origin === "conversation" && isRepeatSkill(skill.id)
 }
 
 /** The records that are switched on, for the start screen. */

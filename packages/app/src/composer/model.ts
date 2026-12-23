@@ -1,3 +1,4 @@
+import { isRepeatSkill } from "@loginom-ai-agent/product"
 import { ImagePreview } from "@opencode/ui/image-preview"
 import { useDialog } from "@opencode/ui/context/dialog"
 import type { ReferenceInfo } from "@opencode/client/promise"
@@ -49,6 +50,7 @@ export type ComposerModel = ComposerEditorModel & {
   /** Whether the draft is in a project the person created; the product's field names no other. */
   readonly ownProject?: () => boolean
   readonly trialSkill?: () => string | undefined
+  readonly draftSkill?: () => { id: string; name: string } | undefined
   readonly model: ComposerControls["model"]
   readonly extension?: {
     readonly input: ComposerSlotInput
@@ -648,11 +650,18 @@ export function createComposerModel(
     },
   })
 
-  const trialSkill = () => {
+  const draftSkill = () => {
     if (adapter.kind !== "new-session") return
     const part = prompt.current().find((part) => part.type === "skill" && part.trial)
 
-    return part?.type === "skill" ? part.name : undefined
+    return part?.type === "skill" ? { id: part.id, name: part.name } : undefined
+  }
+
+  // A repeated calculation has its own heading on the draft screen, not the banner of a skill trial.
+  const trialSkill = () => {
+    const skill = draftSkill()
+
+    return skill && !isRepeatSkill(skill.id) ? skill.name : undefined
   }
 
   const [oneClick, setOneClick] = createSignal<() => void>()
@@ -667,6 +676,7 @@ export function createComposerModel(
   const model = Object.assign(controller, {
     draft: prompt.identity,
     trialSkill,
+    draftSkill,
     product,
     ownProject: () => inOwnProject(sdk().directory, server.ctx.projects.used(), server.ctx.sync.data.path.home),
   })
