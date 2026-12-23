@@ -116,7 +116,8 @@ export function turnTable(messages: readonly SessionMessageInfo[], revertID?: st
   return mainResult(shown, turn)
 }
 
-export function cellText(cell: Cell, locale: string) {
+/** `exact` keeps every digit: the table is for reading, the panel of one number shows it whole. */
+export function cellText(cell: Cell, locale: string, exact = false) {
   if (cell.is_null) return { text: "—", number: false }
   const type = cell.cell_type ?? cell.type
   const number = type === "integer" || type === "real"
@@ -126,7 +127,12 @@ export function cellText(cell: Cell, locale: string) {
   if (!number || !/^-?\d+(\.\d+)?$/.test(raw)) return { text: raw, number: number && raw !== "—" }
 
   // Years and codes stay whole; the string keeps every digit of a long value.
-  const format = new Intl.NumberFormat(locale, { useGrouping: "min2", maximumFractionDigits: 20 })
+  const digits = exact
+    ? { maximumFractionDigits: 20 }
+    : Math.abs(Number(raw)) < 1
+      ? { maximumSignificantDigits: 4 }
+      : { maximumFractionDigits: 2 }
+  const format = new Intl.NumberFormat(locale, { useGrouping: "min2", ...digits })
 
   return { text: format.format(raw as Intl.StringNumericLiteral), number }
 }

@@ -194,7 +194,7 @@ function ResultTable(props: {
     setHint(false)
     props.pick({
       found: props.found,
-      value: cellText(row[column]!, locale()).text,
+      value: cellText(row[column]!, locale(), true).text,
       column: props.found.columns[column] ?? "",
       row: rowName(row, locale()) ?? ctx.t("number.row", { number: index + 1 }),
     })

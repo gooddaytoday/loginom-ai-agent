@@ -76,6 +76,10 @@ test("numbers are told from text by the cell type and grouped only when long", (
   expect(cellText(integer(5220680), "ru")).toEqual({ text: "5\u00a0220\u00a0680", number: true })
   expect(cellText(integer(2026), "ru")).toEqual({ text: "2026", number: true })
   expect(cellText({ type: "real", decimal: "1234567.5", is_null: false }, "ru").text).toBe("1\u00a0234\u00a0567,5")
+  const share = { type: "real", decimal: "25.018005317314984", is_null: false }
+  expect(cellText(share, "ru").text).toBe("25,02")
+  expect(cellText(share, "ru", true).text).toBe("25,018005317314984")
+  expect(cellText({ type: "real", decimal: "0.00123456", is_null: false }, "ru").text).toBe("0,001235")
   expect(cellText({ type: "variant", cell_type: "integer", value: 7, is_null: false }, "ru").number).toBe(true)
   expect(cellText({ type: "real", display_text: "1 234,50", is_null: false }, "ru")).toEqual({ text: "1 234,50", number: true })
   expect(cellText(text("2026"), "ru")).toEqual({ text: "2026", number: false })
