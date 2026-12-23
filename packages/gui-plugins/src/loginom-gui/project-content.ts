@@ -8,6 +8,21 @@ import type { ProjectDocumentChange } from "./folders"
 
 const instructions = "AGENTS.md"
 
+// What the system opens in a viewer or an editor. Anything else may be a program.
+const openable = new Set(
+  [
+    ["pdf", "doc", "docx", "rtf", "odt", "xls", "xlsx", "ods", "ppt", "pptx"],
+    ["txt", "md", "csv", "tsv", "json", "yaml", "yml", "xml", "log", "html", "htm"],
+    ["png", "jpg", "jpeg", "gif", "bmp", "webp", "tif", "tiff"],
+  ]
+    .flat()
+    .map((extension) => `.${extension}`),
+)
+
+export function opensAsDocument(name: string) {
+  return openable.has(path.extname(name).toLowerCase())
+}
+
 async function projectDirectory(directory: string) {
   const canonical = await realpath(directory)
 

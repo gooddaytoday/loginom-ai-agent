@@ -6,6 +6,7 @@ import { managedFolders } from "./folders-main"
 import {
   addProjectDocuments,
   addProjectSource,
+  opensAsDocument,
   projectDocument,
   projectSources,
   readProjectInstructions,
@@ -365,4 +366,14 @@ test.skipIf(process.platform === "win32")("a document or its folder that is a li
   await expect(projectDocument(redirected)).rejects.toThrow()
   await expect(removeProjectDocument(redirected, other.bin)).rejects.toThrow()
   expect([...project.binned, ...other.binned]).toEqual([])
+})
+
+test("only usual documents are opened, anything that could start a program is not", () => {
+  const documents = ["a.docx", "ОТЧЁТ.PDF", "a.html", "a.json", "a.csv", "a.xlsx", "a.doc", "a.rtf", "a.ods", "a.JPG"]
+
+  for (const name of documents) expect(opensAsDocument(name)).toBe(true)
+
+  const others = ["a.exe", "a.bat", "a.cmd", "a.ps1", "a.js", "a.vbs", "a.lnk", "a.url", "a.sh", "a.desktop"]
+
+  for (const name of [...others, "a.docm", "a.svg", "a.pdf.exe", "a.txt.", "txt", "a"]) expect(opensAsDocument(name)).toBe(false)
 })

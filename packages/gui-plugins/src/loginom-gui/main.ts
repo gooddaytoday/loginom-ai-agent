@@ -14,6 +14,7 @@ import { managedFolders } from "./folders-main"
 import {
   addProjectDocuments,
   addProjectSource,
+  opensAsDocument,
   projectDocument,
   projectSources,
   readProjectInstructions,
@@ -294,8 +295,13 @@ const setup: Plugin.MainSetup = (ctx) => {
       return file ? replaceProjectDocument(ref, file, bin) : null
     },
     async openProjectDocument(ref) {
+      const file = await projectDocument(ref)
+
+      // The folder can hold any file: "open" must never start a program.
+      if (!opensAsDocument(file)) return shell.showItemInFolder(file)
+
       // Electron reports a failure to open as text, not as a rejection.
-      const error = await shell.openPath(await projectDocument(ref))
+      const error = await shell.openPath(file)
 
       if (error) throw new Error(error)
     },
