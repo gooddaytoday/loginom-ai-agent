@@ -102,6 +102,84 @@ describe("tui sync", () => {
     }
   })
 
+  test("scrolls long GitHub skill replacement details without overlapping on 80x24", async () => {
+    await using tmp = await tmpdir()
+    await Bun.write(`${tmp.path}/kv.json`, "{}")
+    const themeReady = Promise.withResolvers<void>()
+    const request = {
+      id: "per_install_long",
+      sessionID: "ses_skill_long",
+      permission: "skill_install",
+      patterns: ["columns"],
+      always: [],
+      metadata: {
+        operationId: "prepared-long",
+        skillInstall: [
+          'Замена скилла "columns"',
+          'Источник: "https://github.com/owner/example-skills-repository/tree/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/skills/columns"',
+          "GitHub SHA: " + "a".repeat(40),
+          'Каталог в репозитории: "skills/columns"',
+          "Текущая ревизия: " + "1".repeat(64),
+          "Ревизия копии: " + "2".repeat(64),
+          'Описание автора: "Checks required columns before importing data into Loginom."',
+          'Папка установки: "/home/user/.agents/skills/columns"',
+          "Скилл будет доступен другим агентам, которые используют ~/.agents/skills.",
+          'Замечание: "Declared environment requirements: Node 24"',
+        ],
+      },
+    }
+
+    function RenderLongPermission() {
+      const config = createTuiResolvedConfig()
+      const renderer = useRenderer()
+      const keymap = createDefaultOpenTuiKeymap(renderer)
+      onMount(themeReady.resolve)
+      onCleanup(registerOpencodeKeymap(keymap, renderer, config))
+      return (
+        <OpencodeKeymapProvider keymap={keymap}>
+          <TuiConfigProvider config={config}>
+            <ThemeProvider mode="dark">
+              <LocationProvider>
+                <box width="100%" height="100%" flexDirection="column" justifyContent="flex-end">
+                  <PermissionPrompt request={request} />
+                </box>
+              </LocationProvider>
+            </ThemeProvider>
+          </TuiConfigProvider>
+        </OpencodeKeymapProvider>
+      )
+    }
+
+    const { app } = await mount(undefined, tmp.path, {
+      width: 80,
+      height: 24,
+      render: RenderLongPermission,
+    })
+
+    try {
+      await themeReady.promise
+      const initial = await app.waitForFrame((frame) => frame.includes("Источник:") && frame.includes("Allow once"))
+      const initialLines = initial.split("\n")
+      expect(initial).toContain('Замена скилла "columns"')
+      expect(initial).toContain("Allow once")
+      expect(initial).toContain("Reject")
+      expect(initial).not.toContain("Allow always")
+      for (const line of initialLines) {
+        expect(!(line.includes("GitHub SHA:") && line.includes("Текущая ревизия:"))).toBe(true)
+        expect(!(line.includes("Описание автора:") && line.includes("Папка установки:"))).toBe(true)
+      }
+
+      for (let i = 0; i < 12; i++) app.mockInput.pressKey("j")
+      const scrolled = await app.waitForFrame((frame) => frame.includes('Замечание: "Declared environment requirements: Node 24"'))
+      expect(scrolled).toContain('Папка установки: "/home/user/.agents/skills/columns"')
+      expect(scrolled).toContain("Allow once")
+      expect(scrolled).toContain("Reject")
+      expect(scrolled).toContain('Замена скилла "columns"')
+    } finally {
+      app.renderer.destroy()
+    }
+  })
+
   test("keeps the newest command catalog when overlapping requests finish out of order", async () => {
     await using tmp = await tmpdir()
     await Bun.write(`${tmp.path}/kv.json`, "{}")

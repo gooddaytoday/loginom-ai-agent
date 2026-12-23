@@ -448,3 +448,90 @@ for (const failure of ["rename", "remove"] as const) test.skipIf(process.platfor
     }
   },
 )
+
+test("rechecks the moved predecessor before replacing it", async () => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), "loginom-install-predecessor-edit-"))
+  try {
+    const source = join(root, "columns")
+    const home = join(root, "home")
+    const local = join(source, "SKILL.md")
+    await mkdir(home)
+    await Bun.write(local, columns + "Original")
+    const first = await prepareLocalSkill(source, home, async () => {}, { lock })
+    expect(await first.publish(undefined)).toBe("installed")
+    await first.dispose()
+
+    const installed = join(first.path, "SKILL.md")
+    await Bun.write(local, columns + "Candidate")
+    let edited = false
+    const candidate = await prepareLocalSkill(source, home, async () => {}, {
+      lock,
+      async move(from, to) {
+        if (from === first.path && !edited) {
+          edited = true
+          await Bun.write(installed, columns + "User edit")
+        }
+        await rename(from, to)
+      },
+    })
+    try {
+      const retry = await candidate.publish(candidate.previous)
+      expect(typeof retry).toBe("object")
+      if (typeof retry === "string") throw Error("Expected replacement to request fresh consent")
+      expect(retry.previous?.digest).not.toBe(first.digest)
+      expect(retry.previous?.paths).toContain(installed)
+      expect(await Bun.file(installed).text()).toBe(columns + "User edit")
+      expect(await candidate.publish(retry.previous)).toBe("installed")
+      expect(await Bun.file(installed).text()).toBe(columns + "Candidate")
+    } finally {
+      await candidate.dispose()
+    }
+
+    await Bun.write(local, columns + "Candidate v2")
+    let matched = false
+    const same = await prepareLocalSkill(source, home, async () => {}, {
+      lock,
+      async move(from, to) {
+        if (from === first.path && !matched) {
+          matched = true
+          await Bun.write(installed, columns + "Candidate v2")
+        }
+        await rename(from, to)
+      },
+    })
+    try {
+      expect(await same.publish(same.previous)).toBe("already-installed")
+      expect(await Bun.file(installed).text()).toBe(columns + "Candidate v2")
+    } finally {
+      await same.dispose()
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("rejects reinstalling directly from the installed skill directory", async () => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), "loginom-install-self-"))
+  try {
+    const home = join(root, "home")
+    const installed = join(home, ".agents/skills/columns")
+    await Bun.write(join(installed, "SKILL.md"), columns + "In place")
+    await Bun.write(join(installed, ".git/HEAD"), "ref: refs/heads/main\n")
+    await Bun.write(join(installed, ".git/config"), "[core]\nrepositoryformatversion = 0\n")
+
+    await expect(prepareLocalSkill(installed, home, async () => {}, { lock }))
+      .rejects.toThrow("The source folder is already the skill installation directory")
+    expect(await Bun.file(join(installed, ".git/HEAD")).text()).toBe("ref: refs/heads/main\n")
+    expect(await Bun.file(join(installed, ".git/config")).text()).toBe("[core]\nrepositoryformatversion = 0\n")
+
+    if (process.platform !== "win32") {
+      const link = join(root, "columns-link")
+      await symlink(installed, link)
+      await expect(prepareLocalSkill(link, home, async () => {}, { lock }))
+        .rejects.toThrow("The source folder is already the skill installation directory")
+      expect(await Bun.file(join(installed, ".git/HEAD")).text()).toBe("ref: refs/heads/main\n")
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

@@ -5,6 +5,17 @@ import { basename, isAbsolute, join, relative, sep, win32 } from "node:path"
 import { isAdditionalSkillFile, readSkillHeader } from "../../../loginom-runtime/client/lib/bundled-skill-manifest.mjs"
 import { validateSkillFolder } from "../bundled-skills"
 
+const containsPath = (parent: string, child: string) => {
+  const rel = relative(parent, child)
+  return rel === "" || (!isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + sep))
+}
+
+const overlapsPath = (a: string, b: string) => {
+  const left = process.platform === "win32" ? a.toLowerCase() : a
+  const right = process.platform === "win32" ? b.toLowerCase() : b
+  return containsPath(left, right) || containsPath(right, left)
+}
+
 const lookup = (path: string) =>
   lstat(path).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== "ENOENT") throw error
@@ -120,6 +131,11 @@ export async function prepareLocalSkill(
     if (!validated.data || validated.errors.length) throw Error(validated.errors.map((item) => item.message).join("\n"))
     const name = validated.data.name
     const path = join(skills, name)
+    if ((await directory(skills)) && (await directory(path))) {
+      const destination = await realpath(path)
+      if (overlapsPath(root, destination))
+        throw Error("The source folder is already the skill installation directory: " + path)
+    }
     const prepared = await revision(draft, signal)
     const key = name.normalize().toLowerCase()
     const recovery = join(control, "previous-" + createHash("sha256").update(key).digest("hex"))
@@ -298,7 +314,19 @@ export async function prepareLocalSkill(
           await move(draft, next)
           await move(path, predecessor)
           try {
-            await readInstalled(predecessor)
+            const entries = await readInstalled(predecessor)
+            const saved = await revision(predecessor, signal, entries)
+            if (saved.digest !== approved?.digest) {
+              await move(predecessor, path)
+              await move(next, draft)
+              if (saved.digest === prepared.digest) return "already-installed" as const
+              return {
+                previous: {
+                  digest: saved.digest,
+                  paths: saved.paths.map((entry) => join(path, relative(predecessor, entry))),
+                },
+              }
+            }
             signal?.throwIfAborted()
             // Publishing consumes the pending tree in the same rename.
             await move(next, path)

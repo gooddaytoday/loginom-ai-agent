@@ -79,6 +79,54 @@ const toOptimisticPart = (part: PromptRequestPart, sessionID: string, messageID:
   }
 }
 
+export function buildFileMentionParts(
+  prompt: Prompt,
+  sessionDirectory: string,
+  options?: { includeSource?: boolean },
+) {
+  const includeSource = options?.includeSource !== false
+  return prompt.filter(isFileAttachment).map((attachment) => {
+    const path = absolute(sessionDirectory, attachment.path)
+    const source = includeSource
+      ? attachment.source
+        ? {
+            ...attachment.source,
+            text: {
+              value: attachment.content,
+              start: attachment.start,
+              end: attachment.end,
+            },
+          }
+        : {
+            type: "file" as const,
+            text: {
+              value: attachment.content,
+              start: attachment.start,
+              end: attachment.end,
+            },
+            path,
+          }
+      : attachment.source
+        ? {
+            ...attachment.source,
+            text: {
+              value: attachment.content,
+              start: 0,
+              end: 0,
+            },
+          }
+        : undefined
+    return {
+      id: Identifier.ascending("part"),
+      type: "file" as const,
+      mime: attachment.mime ?? "text/plain",
+      url: attachment.url ?? `file://${encodeFilePath(path)}${fileQuery(attachment.selection)}`,
+      filename: attachment.filename ?? getFilename(attachment.path),
+      ...(source ? { source } : {}),
+    }
+  })
+}
+
 export function buildRequestParts(input: BuildRequestPartsInput) {
   const requestParts: PromptRequestPart[] = input.text.trim()
     ? [
@@ -90,35 +138,7 @@ export function buildRequestParts(input: BuildRequestPartsInput) {
       ]
     : []
 
-  const files = input.prompt.filter(isFileAttachment).map((attachment) => {
-    const path = absolute(input.sessionDirectory, attachment.path)
-    const source = attachment.source
-      ? {
-          ...attachment.source,
-          text: {
-            value: attachment.content,
-            start: attachment.start,
-            end: attachment.end,
-          },
-        }
-      : {
-          type: "file" as const,
-          text: {
-            value: attachment.content,
-            start: attachment.start,
-            end: attachment.end,
-          },
-          path,
-        }
-    return {
-      id: Identifier.ascending("part"),
-      type: "file",
-      mime: attachment.mime ?? "text/plain",
-      url: attachment.url ?? `file://${encodeFilePath(path)}${fileQuery(attachment.selection)}`,
-      filename: attachment.filename ?? getFilename(attachment.path),
-      source,
-    } satisfies PromptRequestPart
-  })
+  const files = buildFileMentionParts(input.prompt, input.sessionDirectory)
 
   const agents = input.prompt.filter(isAgentAttachment).map((attachment) => {
     return {

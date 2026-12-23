@@ -428,3 +428,52 @@ it.instance("the GitHub tool lists choices and requires consent for the selected
     expect(yield* Effect.promise(() => Bun.file(join(folder, "SKILL.md")).exists())).toBe(true)
   }),
 )
+
+it.instance("formats large GitHub candidate lists one entry per line so truncation keeps candidates readable", () =>
+  Effect.gen(function* () {
+    const permissions = yield* Permission.Service
+    const tool = yield* installTool
+    const ctx = context(permissions)
+    const repo = "https://github.com/owner/many-skills"
+    const sha = "b".repeat(40)
+    const count = 350
+    const archive = yield* Effect.promise(async () => {
+      const writer = new ZipWriter(new BlobWriter())
+      for (let i = 0; i < count; i++) {
+        const name = `skill-${String(i).padStart(3, "0")}-with-descriptive-folder-name`
+        await writer.add(`owner-many-skills-main/skills/${name}/SKILL.md`, new TextReader(
+          `---\nname: ${name}\ndescription: Checks columns for dataset ${i}.\n---\n`,
+        ))
+      }
+      return writer.close()
+    })
+    const realFetch = globalThis.fetch
+    yield* Effect.acquireRelease(
+      Effect.sync(() => spyOn(globalThis, "fetch").mockImplementation(Object.assign(
+        async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+          const url = new URL(input instanceof Request ? input.url : input)
+          if (url.origin !== "https://api.github.com") return realFetch(input, init)
+          if (url.pathname === "/repos/owner/many-skills") return Response.json({ default_branch: "main" })
+          if (url.pathname.startsWith("/repos/owner/many-skills/commits/")) return Response.json({ sha })
+          return new Response(archive)
+        },
+        { preconnect: realFetch.preconnect },
+      ))),
+      (mock) => Effect.sync(() => mock.mockRestore()),
+    )
+
+    const result = yield* tool.execute({ action: "install", source: repo }, ctx)
+    expect(result.metadata.truncated).toBe(true)
+    expect(result.output).toContain('"status":"choose"')
+    expect(result.output).toContain(`"sha":"${sha}"`)
+    expect(result.output).toContain("skill-000-with-descriptive-folder-name")
+    const outputPath = result.metadata.outputPath
+    if (typeof outputPath !== "string") throw Error("Expected truncated output path")
+    const full = yield* Effect.promise(() => Bun.file(outputPath).text())
+    const parsed = JSON.parse(full) as { status: string; sha: string; candidates: { name: string; source: string }[] }
+    expect(parsed.status).toBe("choose")
+    expect(parsed.sha).toBe(sha)
+    expect(parsed.candidates).toHaveLength(count)
+    expect(full.split("\n").every((line) => line.length < 2000)).toBe(true)
+  }),
+)

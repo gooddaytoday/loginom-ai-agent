@@ -26,7 +26,7 @@ type Ctx = { kv: ReturnType<typeof useKV>; project: ReturnType<typeof useProject
 export async function mount(
   override?: FetchHandler,
   state?: string,
-  options?: { auto?: boolean; render?: () => JSX.Element },
+  options?: { auto?: boolean; render?: () => JSX.Element; width?: number; height?: number },
 ) {
   const calls = createFetch(override)
   const events = createEventSource()
@@ -69,7 +69,7 @@ export async function mount(
         </KVProvider>
       </ArgsProvider>
     </TestTuiContexts>
-  ))
+  ), options?.width || options?.height ? { width: options.width, height: options.height } : undefined)
 
   await ready
   await wait(() => sync.status === "complete")

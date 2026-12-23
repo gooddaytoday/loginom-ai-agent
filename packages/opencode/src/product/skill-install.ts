@@ -113,10 +113,18 @@ export const SkillInstallTool = Tool.define(
             }),
             (prepared) => Effect.gen(function* () {
               const candidate = prepared.candidate
-              if (!candidate) return {
-                title: "Choose a skill",
-                output: JSON.stringify({ status: "choose", sha: prepared.sha, candidates: prepared.alternatives, message: "Choose a self-contained folder. A parent with nested skills cannot be installed as one skill." }),
-                metadata: {},
+              if (!candidate) {
+                const choices = prepared.alternatives ?? []
+                const message = "Choose a self-contained folder. A parent with nested skills cannot be installed as one skill."
+                return {
+                  title: "Choose a skill",
+                  output: [
+                    `{"status":"choose","sha":${JSON.stringify(prepared.sha)},"message":${JSON.stringify(message)},"candidates":[`,
+                    ...choices.map((item, i) => JSON.stringify(item) + (i + 1 < choices.length ? "," : "")),
+                    "]}",
+                  ].join("\n"),
+                  metadata: {},
+                }
               }
               const command = yield* commands.get(candidate.name)
               const warnings = command && command.source !== "skill"

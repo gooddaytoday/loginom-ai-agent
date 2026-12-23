@@ -260,3 +260,65 @@ test.skipIf(process.platform === "win32")("rechecks a linked binary resource aft
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test("reports a missing linked data resource when it disappears during read approval", async () => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), "loginom-skill-data-gone-"))
+  try {
+    const folder = join(root, "columns")
+    const data = join(folder, "references/data.csv")
+    await Bun.write(join(folder, "SKILL.md"),
+      "---\nname: columns\ndescription: Checks columns.\n---\n[Data](references/data.csv)\n")
+    await Bun.write(data, "id,amount\n")
+    expect((await validateSkillFolder(folder, {
+      async authorizeRead() {
+        await rm(data)
+      },
+    })).errors).toMatchObject([
+      { code: "LOGINOM_SKILL_REQUIRED_RESOURCE_MISSING", path: "SKILL.md" },
+    ])
+
+    if (process.platform !== "win32") {
+      await Bun.write(data, "id,amount\n")
+      await Bun.write(join(root, "outside.csv"), "secret\n")
+      expect((await validateSkillFolder(folder, {
+        async authorizeRead() {
+          await rm(data)
+          await symlink("../../outside.csv", data)
+        },
+      })).errors).toMatchObject([
+        { code: "LOGINOM_SKILL_RESOURCE_ESCAPE", path: "SKILL.md" },
+      ])
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test.skipIf(process.platform === "win32")("rejects a symbolic link targeting .git inside the skill folder", async () => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), "loginom-skill-git-link-"))
+  try {
+    const folder = join(root, "columns")
+    const link = join(folder, "revision.txt")
+    await Bun.write(join(folder, "SKILL.md"),
+      "---\nname: columns\ndescription: Checks columns.\n---\n[Revision](revision.txt)\n")
+    await Bun.write(join(folder, ".git/HEAD"), "ref: refs/heads/main\n")
+    await symlink(".git/HEAD", link)
+    expect((await validateSkillFolder(folder)).errors).toMatchObject([
+      { code: "LOGINOM_SKILL_RESOURCE_ESCAPE", path: "revision.txt" },
+    ])
+
+    await rm(link)
+    await Bun.write(join(folder, "local.txt"), "rev1\n")
+    await symlink("local.txt", link)
+    expect((await validateSkillFolder(folder, {
+      async authorizeRead() {
+        await rm(link)
+        await symlink(".git/HEAD", link)
+      },
+    })).errors).toMatchObject([
+      { code: "LOGINOM_SKILL_RESOURCE_ESCAPE", path: "revision.txt" },
+    ])
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

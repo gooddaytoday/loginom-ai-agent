@@ -16,7 +16,7 @@ import { useSDK, type DirectorySDK } from "@/context/sdk"
 import { useSync, type DirectorySync } from "@/context/sync"
 import { Identifier } from "@/utils/id"
 import { Worktree as WorktreeState } from "@/utils/worktree"
-import { buildAttachmentParts, buildDashboardPart, buildRequestParts } from "./build-request-parts"
+import { buildAttachmentParts, buildDashboardPart, buildFileMentionParts, buildRequestParts } from "./build-request-parts"
 import { setCursorPosition } from "./editor-dom"
 import { formatServerError } from "@/utils/server-errors"
 import { ScopedKey } from "@/utils/server-scope"
@@ -58,18 +58,27 @@ const draftText = (prompt: Prompt) => prompt.map((part) => ("content" in part ? 
 
 const draftImages = (prompt: Prompt) => prompt.filter((part): part is ImageAttachmentPart => part.type === "image")
 
-async function buildCommandAttachments(text: string, images: ImageAttachmentPart[], context: FollowupDraft["context"]) {
-  const parts = buildAttachmentParts(
-    await Promise.all(
-      images.map(async (attachment) => ({
-        ...attachment,
-        dataUrl:
-          attachment.reference || attachment.mime === LOGINOM_PACKAGE_MIME
-            ? ""
-            : await blobDataUrl(attachment.blob, attachment.mime),
-      })),
+async function buildCommandAttachments(
+  text: string,
+  prompt: Prompt,
+  sessionDirectory: string,
+  images: ImageAttachmentPart[],
+  context: FollowupDraft["context"],
+) {
+  const parts = [
+    ...buildFileMentionParts(prompt, sessionDirectory, { includeSource: false }),
+    ...buildAttachmentParts(
+      await Promise.all(
+        images.map(async (attachment) => ({
+          ...attachment,
+          dataUrl:
+            attachment.reference || attachment.mime === LOGINOM_PACKAGE_MIME
+              ? ""
+              : await blobDataUrl(attachment.blob, attachment.mime),
+        })),
+      ),
     ),
-  )
+  ]
   const dashboard = context.find((item) => item.type === "dashboard")
   if (dashboard) parts.push(buildDashboardPart(dashboard))
   return {
@@ -105,7 +114,13 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
   if (cmd && input.sync.data.command.find((item) => item.name === cmd)) {
     setBusy()
     try {
-      const attachments = await buildCommandAttachments(tail.join(" "), images, input.draft.context)
+      const attachments = await buildCommandAttachments(
+        tail.join(" "),
+        input.draft.prompt,
+        input.draft.sessionDirectory,
+        images,
+        input.draft.context,
+      )
       if (!(await wait())) {
         setIdle()
         return false

@@ -89,6 +89,14 @@ function outside(path) {
   return isAbsolute(path) || path === '..' || path.startsWith('..' + sep);
 }
 
+function excludedGitPath(path) {
+  return path.split(sep).some(part => part.toLowerCase() === '.git');
+}
+
+function leavesPortableFolder(path) {
+  return outside(path) || excludedGitPath(path);
+}
+
 export function isAdditionalSkillFile(path) {
   return path !== 'SKILL.md' && posix.basename(path).toLowerCase() === 'skill.md';
 }
@@ -139,7 +147,7 @@ export async function inspectSkillFolder(directory, { external = false, authoriz
         }
         const symbolic = entry.isSymbolicLink();
         const absolute = symbolic ? await realpath(file) : file;
-        if (outside(relative(root, absolute)) || (symbolic && win32.isAbsolute(await readlink(file)))) {
+        if (leavesPortableFolder(relative(root, absolute)) || (symbolic && win32.isAbsolute(await readlink(file)))) {
           errors.push({ code: 'LOGINOM_SKILL_RESOURCE_ESCAPE', path, message: 'Link leaves the portable skill folder.' });
           continue;
         }
@@ -159,7 +167,7 @@ export async function inspectSkillFolder(directory, { external = false, authoriz
   for (const [path, [file, absolute]] of links) {
     const target = await realpath(file).catch(() => undefined);
     const link = await readlink(file).catch(() => undefined);
-    if ((target && outside(relative(root, target))) || (link && win32.isAbsolute(link))) {
+    if ((target && leavesPortableFolder(relative(root, target))) || (link && win32.isAbsolute(link))) {
       errors.push({ code: 'LOGINOM_SKILL_RESOURCE_ESCAPE', path, message: 'Link leaves the portable skill folder.' });
       continue;
     }
@@ -179,8 +187,16 @@ export async function inspectSkillFolder(directory, { external = false, authoriz
   return validateSkillFiles(basename(resolve(directory)), files, {
     external,
     resolveResource: async (key) => {
-      const target = await realpath(join(root, key)).catch(() => undefined);
-      return target && relative(root, target).split(sep).join('/');
+      const candidate = join(root, key);
+      const link = await readlink(candidate).catch(() => undefined);
+      if (link && win32.isAbsolute(link)) return '..';
+      const target = await realpath(candidate).catch(() => undefined);
+      if (!target) return;
+      const rel = relative(root, target);
+      if (leavesPortableFolder(rel)) return '..';
+      const info = await stat(target).catch(() => undefined);
+      if (!info?.isFile()) return;
+      return rel.split(sep).join('/');
     },
   });
 }
@@ -237,8 +253,15 @@ async function validateSkillFiles(directoryName, files, { external = false, sour
       errors.push({ code: 'LOGINOM_SKILL_RESOURCE_ESCAPE', path, message: 'Unsafe local resource path: ' + target });
       return;
     }
-    if (files.has(key) || key === deferred) return;
-    const resolved = await resolveResource?.(key);
+    if (key === deferred) return;
+    if (!resolveResource) {
+      if (files.has(key)) return;
+      (external ? warnings : errors).push({
+        code: 'LOGINOM_SKILL_REQUIRED_RESOURCE_MISSING', path, message: 'Missing local resource: ' + target,
+      });
+      return;
+    }
+    const resolved = await resolveResource(key);
     if (resolved === '..' || resolved?.startsWith('../') || (resolved && win32.isAbsolute(resolved))) {
       errors.push({ code: 'LOGINOM_SKILL_RESOURCE_ESCAPE', path, message: 'Unsafe local resource path: ' + target });
       return;
