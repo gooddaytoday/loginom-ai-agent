@@ -140,6 +140,8 @@ export function createComposerModel(
     if (adapter.working() || (options?.queue?.count() ?? 0) > 0)
       return language.t("ui.promptInput.placeholder.followUp", { slash: "/", at: "@" })
 
+    if (product() && adapter.kind === "active-session") return language.t("composer.loginom.followUp")
+
     return language.t("ui.promptInput.placeholder.normal", { slash: "/", at: "@" })
   }
 

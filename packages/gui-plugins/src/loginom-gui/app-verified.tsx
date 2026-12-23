@@ -2,6 +2,7 @@ import { usePlugin, type Plugin } from "@opencode/plugin/gui"
 import { TurnResultRenderer, type TurnResultProps } from "@opencode/plugin/gui/builtin"
 import { AppVerifiedRpc, Report } from "@loginom-ai-agent/loginom-agent/app-verified-contract"
 import { Button } from "@opencode/ui/button"
+import { Icon } from "@opencode/ui/icon"
 import { Schema } from "effect"
 import { createMemo, For, Show } from "solid-js"
 import { turnStopped, verificationVerdict } from "./app-verified-machine"
@@ -110,8 +111,9 @@ function AppVerified(input: TurnResultProps) {
                   aria-label={ctx.t(hasFacts() ? "verified.title" : "verified.unchecked")}
                   class="mt-3 mb-3 w-full min-w-0 text-13-regular text-v2-text-text-muted"
                 >
-                  <details>
-                    <summary class="w-fit max-w-full cursor-pointer break-words">
+                  <details class="group">
+                    <summary class="flex w-fit max-w-full cursor-pointer list-none items-center gap-1 break-words [&::-webkit-details-marker]:hidden">
+                      <Icon name="outline-chevron-right" size="small" class="shrink-0 group-open:rotate-90" />
                       {ctx.t(`verified.summary.${verdict}`)}
                     </summary>
                     <Show when={report()!.facts.length > 0}>
