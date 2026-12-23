@@ -183,31 +183,31 @@ patch по схеме его типа. Дождись подтверждённо
 
 | Просьба пользователя | Тип / режим | Файл узла |
 | --- | --- | --- |
-| Переменные в таблицу | `variables.to_table` / columns, rows | [читать](references/nodes/variables.to_table.md) |
-| User variables | `variables.user` / values | [reference](references/nodes/variables.user.md) |
-| Соединить переменные | `variables.column_union` / append_variables | [читать](references/nodes/variables.column_union.md) |
-| Переменные | `variables.calculator` / expression | [читать](references/nodes/variables.calculator.md) |
-| Замена переменных | `variables.replace` / exact | [читать](references/nodes/variables.replace.md) |
-| Качество таблицы | `research.quality` / `profile` | [Пять выходов](references/nodes/research.quality.md), `parameters:{}`. |
-| Тренд Ходрика–Прескотта | `preprocessing.smoothing` / hodrick_prescott | [читать](references/nodes/preprocessing.smoothing.md) |
-| Конечные классы | `preprocessing.coarse_classes` / internal, apply | [читать](references/nodes/preprocessing.coarse_classes.md) |
-| Интервалы числового поля | `preprocessing.binning` / internal, apply | [читать](references/nodes/preprocessing.binning.md) |
-| JSON в дерево | `trees.from_json` / auto_structure | [читать](references/nodes/trees.from_json.md) |
-| Дерево в таблицу | `trees.to_table` / selected_nodes | [читать](references/nodes/trees.to_table.md) |
-| Таблица в дерево | `trees.from_table` / manual_structure | [читать](references/nodes/trees.from_table.md) |
+|Переменные в таблицу|`variables.to_table` / columns, rows|[читать](references/nodes/variables.to_table.md)|
+|User variables|`variables.user` / values|[reference](references/nodes/variables.user.md)|
+|Соединить переменные|`variables.column_union` / append_variables|[читать](references/nodes/variables.column_union.md)|
+|Переменные|`variables.calculator` / expression|[читать](references/nodes/variables.calculator.md)|
+|Замена переменных|`variables.replace` / exact|[читать](references/nodes/variables.replace.md)|
+|Качество таблицы|`research.quality` / `profile`|[Пять выходов](references/nodes/research.quality.md), `parameters:{}`.|
+|Тренд Ходрика–Прескотта|`preprocessing.smoothing` / hodrick_prescott|[читать](references/nodes/preprocessing.smoothing.md)|
+|Конечные классы|`preprocessing.coarse_classes` / internal, apply|[читать](references/nodes/preprocessing.coarse_classes.md)|
+|Интервалы числового поля|`preprocessing.binning` / internal, apply|[читать](references/nodes/preprocessing.binning.md)|
+|JSON в дерево|`trees.from_json` / auto_structure|[читать](references/nodes/trees.from_json.md)|
+|Дерево в таблицу|`trees.to_table` / selected_nodes|[читать](references/nodes/trees.to_table.md)|
+|Таблица в дерево|`trees.from_table` / manual_structure|[читать](references/nodes/trees.from_table.md)|
 |id/parent_id|`programming.javascript`|[рецепт](references/nodes/parent-child-recipe.md)|
-| Дерево в JSON | `trees.to_json` / serialize | [читать](references/nodes/trees.to_json.md) |
+|Дерево в JSON|`trees.to_json` / serialize|[читать](references/nodes/trees.to_json.md)|
 |Выборка: порядок/случайно/страты/смещение|`preprocessing.sampling` / sequential, random, stratified, biased|[читать](references/nodes/preprocessing.sampling.md)|
 |Train/test: порядок/случайно/страты/смещение|`preprocessing.data_partition` / sequential, random, stratified, biased|[читать](references/nodes/preprocessing.data_partition.md)|
-| Выбросы SD/IQR | `preprocessing.elim_outlier` / detect, edit | [читать](references/nodes/preprocessing.elim_outlier.md) |
-| Бинарная цель/отбор факторов | `datamining.log_regression` / enter, forward, backward, stepwise, apply | [читать](references/nodes/datamining.log_regression.md) |
-| Зависимость ряда от лагов | `research.auto_correlation` / time_domain | [читать](references/nodes/research.auto_correlation.md) |
-| Пирсон числовых полей | `research.corr_analysis` / pearson | [читать](references/nodes/research.corr_analysis.md) |
-| Факторный анализ | `research.factor_analysis` / pca_fixed, apply | [читать](references/nodes/research.factor_analysis.md) |
-| SOAP/WSDL | `integration.soap_request` / operation | [читать](references/nodes/integration.soap_request.md); [XML в строке](references/workflow.md#ответ-сервиса-с-xml-в-строке) |
-| REST GET | `integration.rest_request` / request | [читать](references/nodes/integration.rest_request.md) |
-| Линейная регрессия/прогноз | `datamining.lin_regression` / enter, apply, forward | [читать](references/nodes/datamining.lin_regression.md) |
-| Кластеры/масштабирование | `datamining.clustering` / k_means | [читать](references/nodes/datamining.clustering.md) |
+|Выбросы SD/IQR|`preprocessing.elim_outlier` / detect, edit|[читать](references/nodes/preprocessing.elim_outlier.md)|
+|Бинарная цель/отбор факторов|`datamining.log_regression` / enter, forward, backward, stepwise, apply|[читать](references/nodes/datamining.log_regression.md)|
+|Зависимость ряда от лагов|`research.auto_correlation` / time_domain|[читать](references/nodes/research.auto_correlation.md)|
+|Пирсон числовых полей|`research.corr_analysis` / pearson|[читать](references/nodes/research.corr_analysis.md)|
+|Факторный анализ|`research.factor_analysis` / pca_fixed, apply|[читать](references/nodes/research.factor_analysis.md)|
+|SOAP/WSDL|`integration.soap_request` / operation|[читать](references/nodes/integration.soap_request.md); [XML в строке](references/workflow.md#ответ-сервиса-с-xml-в-строке)|
+|REST GET|`integration.rest_request` / request|[читать](references/nodes/integration.rest_request.md)|
+|Линейная регрессия/прогноз|`datamining.lin_regression` / enter, apply, forward|[читать](references/nodes/datamining.lin_regression.md)|
+|Кластеры/масштабирование|`datamining.clustering` / k_means|[читать](references/nodes/datamining.clustering.md)|
 | Ассоциативные правила | `datamining.assn_rules` / fp_growth | [читать](references/nodes/datamining.assn_rules.md) |
 | Кросс-таблица | `transform.cross_table` / pivot | [читать](references/nodes/transform.cross_table.md) |
 | Дубликаты и противоречия | `research.duplicates` / mark | [читать](references/nodes/research.duplicates.md) |
@@ -315,7 +315,7 @@ New REST, unique label; delete old REST, its URL encoder, unused connection ref 
 ## Завершение
 
 Сопоставь каждый требуемый результат с выполненным узлом и прочитанным выходом.
-Сообщи результаты и ограничения.
+Сообщи результаты и ограничения, итог таблицей; деньги — с единицей из данных.
 Итоговый пакет сохраняй только по явной просьбе пользователя; checkpoint выборки обнови. Собери значения для отчёта до Save:
 он может сбросить активные выходы. После Save используй проверенные квитанции и выгрузки.
 Для сохранения вызови `package.save_checkpoint` и дождись
@@ -325,12 +325,12 @@ New REST, unique label; delete old REST, its URL encoder, unused connection ref 
 Для замены именно этой копии разрешён `conflict_policy: replace`. Явно указанный
 путь используй по прежним правилам перезаписи; разрешение на собственную копию
 не распространяется на другие файлы. `package.save_as` с переоткрытием нужен при соответствующем запросе.
-После подтверждённого Save сообщи: «Пакет сохранён в `<полный серверный путь .lgp>`».
+После подтверждённого Save сообщи: «Пакет «<имя>» сохранён».
 В Desktop между сообщениями окно доступно для ручных правок.
 В Desktop пакет не закрывается и выход из Loginom не выполняется. CLI `run` со своим
 сервером пробует закрыть пакет и выйти при завершении. Инструментов закрытия и выхода нет:
 не утверждай, что пакет закрыт или сеанс завершён (`saved_package_closed` — переоткрытие);
 на такую просьбу ответь: в Desktop — вручную в окне Loginom, CLI попробует при завершении. В `file_artifacts` нет ссылки скачивания:
-серверный путь пиши в `коде`, не ссылкой «Скачать» и не Markdown-ссылкой; ссылку давай,
+файлы и пакеты называй по имени, без серверного пути и кода (путь — по просьбе); ссылку давай,
 только если её вернул инструмент.
 После работы с локальным пакетом прямо скажи: «Локальный файл не изменён».

@@ -67,12 +67,13 @@ test('node selection preserves the standard-node restriction', () => {
 test("final message reports the saved path and requires confirmation of cleanup", () => {
   const finish = skill.slice(skill.indexOf("## Завершение"))
   expect(finish).toContain("После подтверждённого Save сообщи")
-  expect(finish).toContain("Пакет сохранён в `<полный серверный путь .lgp>`")
+  expect(finish).toContain("Пакет «<имя>» сохранён")
+  expect(finish).toContain("деньги — с единицей из данных")
   expect(finish).toContain("В Desktop пакет не закрывается и выход из Loginom не выполняется")
   expect(finish).toContain("Инструментов закрытия и выхода нет")
   expect(finish).not.toContain("закрытие и выход выполнит приложение")
   // Export results carry artifact_id/destination, not a download URL.
-  expect(finish).toContain("серверный путь пиши в `коде`, не ссылкой")
+  expect(finish).toContain("называй по имени, без серверного пути и кода")
 })
 
 test("the final report uses results collected before saving", () => {
