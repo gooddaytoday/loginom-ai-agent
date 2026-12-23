@@ -1248,7 +1248,7 @@ function ComposerEditorAddMenu(props: {
                             <Menu.RadioGroup value={efforts().current()} onChange={efforts().onSelect}>
                               <For each={efforts().options()}>
                                 {(option) => (
-                                  <Menu.RadioItem value={option.id} class="capitalize">
+                                  <Menu.RadioItem value={option.id} class="capitalize" closeOnSelect>
                                     {option.label}
                                   </Menu.RadioItem>
                                 )}

@@ -34,16 +34,16 @@ describe("when the model comes back to the message field", () => {
 
 describe("the project in the message field", () => {
   const projects = [
-    { worktree: "/home/user" },
-    { worktree: "/" },
-    { worktree: "/work/Reports", sandboxes: ["/work/Reports-copy"] },
+    { id: "home", worktree: "/home/user" },
+    { id: "global", worktree: "/repo" },
+    { id: "reports", worktree: "/work/Reports", sandboxes: ["/work/Reports-copy"] },
   ]
 
   test.each([
     { name: "shows a project the person created", directory: "/work/Reports", shown: true },
     { name: "shows it from its working copy", directory: "/work/Reports-copy", shown: true },
     { name: "hides the home folder project", directory: "/home/user", shown: false },
-    { name: "hides the default project", directory: "/", shown: false },
+    { name: "hides the default project", directory: "/repo", shown: false },
     { name: "hides a conversation without a project", directory: "/app/drafts/abc", shown: false },
   ])("$name", (row) => {
     expect(inOwnProject(row.directory, projects, "/home/user")).toBe(row.shown)

@@ -29,14 +29,15 @@ export function modelTrouble(input: {
  */
 export function inOwnProject(
   directory: string,
-  projects: readonly { worktree: string; sandboxes?: readonly string[] }[],
+  projects: readonly { id: string; worktree: string; sandboxes?: readonly string[] }[],
   home: string,
 ) {
   const key = pathKey(directory)
 
   return projects.some(
     (project) =>
-      project.worktree !== "/" &&
+      // The shared `global` ID is the default project, as the workspace picker treats it.
+      project.id !== "global" &&
       pathKey(project.worktree) !== pathKey(home) &&
       [project.worktree, ...(project.sandboxes ?? [])].some((path) => pathKey(path) === key),
   )

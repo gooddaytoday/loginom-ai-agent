@@ -233,18 +233,21 @@
       }
     }
 
-    /* A narrow field names the model without its provider, then leaves the model to the settings. */
+    /* A narrow field names the model without its provider and drops the key hint of the second delivery. */
     @container composer (width < 30rem) {
+      & [data-action="composer-alternate-delivery"] {
+        margin-inline-end: 4px;
+
+        & > [aria-hidden="true"] {
+          display: none;
+        }
+      }
+
       & [data-action="composer-model"] > span:first-child > :not(:last-child) {
         display: none;
       }
     }
 
-    @container composer (width < 24rem) {
-      & :is([data-action="composer-model"], [data-action="composer-model-variant"]) {
-        display: none;
-      }
-    }
   }
 
   & [data-component="new-session"] {
