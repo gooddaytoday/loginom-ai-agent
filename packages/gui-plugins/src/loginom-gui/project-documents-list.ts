@@ -29,23 +29,33 @@ export function documentSize(bytes: number, locale: string) {
   return new Intl.NumberFormat(locale, { style: "unit", unit, maximumFractionDigits: digits }).format(size)
 }
 
-/** Publishes the list, and asks again while a document's text is being prepared, for two minutes at most. */
+/**
+ * Publishes the list, and asks again while a document's text is being prepared, for two minutes at most. A server that
+ * has not opened the folder yet refuses at once, so a failed call is asked again for `grace` before it is an error.
+ */
 export async function watchDocuments(input: {
   list(signal: AbortSignal): Promise<readonly ProjectDocument[]>
   publish(documents: readonly ProjectDocument[]): void
   signal: AbortSignal
   interval?: number
   limit?: number
+  grace?: number
 }) {
   const deadline = Date.now() + (input.limit ?? 120_000)
+  const ready = Date.now() + (input.grace ?? 15_000)
 
   while (!input.signal.aborted) {
-    const documents = await input.list(input.signal)
+    const documents = await input.list(input.signal).catch((error: unknown) => {
+      if (!input.signal.aborted && Date.now() >= ready) throw error
+    })
 
     if (input.signal.aborted) return
-    input.publish(documents)
 
-    if (!documents.some((document) => document.text.status === "preparing") || Date.now() >= deadline) return
+    if (documents) {
+      input.publish(documents)
+
+      if (!documents.some((document) => document.text.status === "preparing") || Date.now() >= deadline) return
+    }
 
     await new Promise<void>((resolve) => {
       const done = () => {

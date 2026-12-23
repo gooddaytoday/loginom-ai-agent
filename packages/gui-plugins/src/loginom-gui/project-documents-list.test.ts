@@ -51,3 +51,39 @@ test("asking stops at the limit and when the page closes", async () => {
   await watchDocuments({ list, publish: () => closed.abort(), signal: closed.signal, interval: 0 })
   expect(asked).toBe(1)
 })
+
+test("a server that is not ready for the folder yet is asked again", async () => {
+  let asked = 0
+  const published: unknown[] = []
+
+  await watchDocuments({
+    list: async () => {
+      if (++asked < 3) throw new Error("RPC is unavailable")
+
+      return [ready]
+    },
+    publish: (documents) => published.push(documents),
+    signal: new AbortController().signal,
+    interval: 0,
+  })
+
+  expect(published).toEqual([[ready]])
+})
+
+test("a list that still fails after the grace time is an error", async () => {
+  let asked = 0
+
+  await expect(
+    watchDocuments({
+      list: async () => {
+        asked++
+        throw new Error("RPC is unavailable")
+      },
+      publish: () => {},
+      signal: new AbortController().signal,
+      interval: 5,
+      grace: 20,
+    }),
+  ).rejects.toThrow("RPC is unavailable")
+  expect(asked).toBeGreaterThan(1)
+})
