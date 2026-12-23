@@ -1,4 +1,5 @@
 import type { PackageSnapshot } from "@loginom-ai-agent/loginom-agent/package-state-contract"
+import { getFilename } from "@opencode/util/path"
 
 type Snapshot = typeof PackageSnapshot.Type
 
@@ -43,6 +44,16 @@ export function windowInSight(
   sessionID: string,
 ) {
   return !windows || windows.some((window) => window.sessionID === sessionID && window.state !== "minimized")
+}
+
+/**
+ * What a person calls a package: its file without folder and extension. Loginom's own name for an open package is an
+ * identifier made from the file name, so it serves only until a path is known.
+ */
+export function packageTitle(path: string | null | undefined, name?: string | null) {
+  if (path) return getFilename(path).replace(/\.lgp$/i, "")
+
+  return name || undefined
 }
 
 export function lastSave(snapshot: Snapshot) {

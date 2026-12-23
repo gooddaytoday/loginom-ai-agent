@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { copyAttempt, initial, initialCopy, lastSave, savedState, transitionCopy, updatePackage, windowInSight } from "./package-window-machine"
+import { copyAttempt, initial, initialCopy, lastSave, savedState, transitionCopy, updatePackage, windowInSight, packageTitle } from "./package-window-machine"
 import type { PackageSnapshot } from "@loginom-ai-agent/loginom-agent/package-state-contract"
 
 const dirty: typeof PackageSnapshot.Type = {
@@ -62,4 +62,17 @@ test.each([
   { windows: [{ sessionID: "other", state: "open" as const }], shown: false },
 ])("the person can touch the scenario only with their window in sight: $windows", ({ windows, shown }) => {
   expect(windowInSight(windows, "own")).toBe(shown)
+})
+
+test.each([
+  {
+    path: "/demo/ux-proverka-1 — правка агента.lgp",
+    name: "ux_proverka_1___правка_агента",
+    title: "ux-proverka-1 — правка агента",
+  },
+  { path: "C:\\demo\\Продажи.LGP", name: null, title: "Продажи" },
+  { path: null, name: "Package1", title: "Package1" },
+  { path: null, name: null, title: undefined },
+])("names a package by its file, not by Loginom's identifier: $title", ({ path, name, title }) => {
+  expect(packageTitle(path, name)).toBe(title)
 })

@@ -8,7 +8,6 @@ import { BuiltinSlot } from "@opencode/plugin/gui/builtin"
 import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
 import { Menu } from "@opencode/ui/menu"
-import { getFilename } from "@opencode/util/path"
 import { Effect, Schema } from "effect"
 import { createMemo, createSignal, For, onCleanup, Show } from "solid-js"
 import { confirmWindowClose } from "./close-conversation"
@@ -21,7 +20,7 @@ import { locateSavedNode } from "./package-schema/machine"
 import type setupPackageSchema from "./package-schema/renderer"
 import { watchVariables } from "./package-selection"
 import { PackageVariables } from "./package-variables"
-import { copyAttempt, initial, initialCopy, lastSave, savedState, transitionCopy, updatePackage, windowInSight } from "./package-window-machine"
+import { copyAttempt, initial, initialCopy, lastSave, packageTitle, savedState, transitionCopy, updatePackage, windowInSight } from "./package-window-machine"
 import { WindowList, Windows, type ListedWindow } from "./package-window-rpc"
 import { showWindowFeedback } from "./window-renderer"
 import { windowTarget } from "./window-request"
@@ -457,12 +456,11 @@ export function registerPackageWindows(
         const value = snapshot()
         const entry = window()?.package
 
-        if (!value) return entry?.name || (entry?.path ? getFilename(entry.path) : undefined)
+        if (!value) return packageTitle(entry?.path, entry?.name)
 
         if (value.open)
           return (
-            (entry?.path === value.path && entry.name) ||
-            (value.path ? getFilename(value.path) : ctx.t("package.untitled"))
+            packageTitle(value.path, entry?.path === value.path ? entry.name : undefined) ?? ctx.t("package.untitled")
           )
       }
 
@@ -473,7 +471,7 @@ export function registerPackageWindows(
         if (current) return current
         const path = snapshot()?.open === false ? (confirmedCopy()?.path ?? saved()?.path) : undefined
 
-        return path ? getFilename(path) : undefined
+        return packageTitle(path)
       }
 
       return (
@@ -703,8 +701,7 @@ export function registerPackageWindows(
                               <strong class="max-w-full truncate">{title()}</strong>
                               <span class="max-w-full break-words text-v2-text-text-muted">
                                 {window.package
-                                  ? window.package.name ||
-                                    (window.package.path ? getFilename(window.package.path) : ctx.t("package.untitled"))
+                                  ? (packageTitle(window.package.path, window.package.name) ?? ctx.t("package.untitled"))
                                   : ctx.t("package.none")}
                                 <Show when={window.state !== "busy"}>
                                   {" · "}
