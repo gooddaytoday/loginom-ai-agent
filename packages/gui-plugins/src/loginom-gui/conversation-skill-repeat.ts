@@ -50,8 +50,9 @@ export function repeatFacts(messages: readonly SessionMessageInfo[]): RepeatFact
   const packagePath = steps
     .flatMap((item) => item.evidence ?? [])
     .findLast((evidence) => evidence.kind === "saved" && !evidence.path?.includes("…"))?.path
+  // A package is uploaded too, so only a data file's name counts.
   const sourceFile =
-    steps.findLast((item) => item.upload)?.upload?.name ??
+    steps.findLast((item) => item.upload && dataFile.test(item.upload.name))?.upload?.name ??
     messages
       .flatMap((message) => (message.type === "user" ? (message.files ?? []) : []))
       .findLast((file) => file.name && dataFile.test(file.name))?.name
@@ -72,6 +73,9 @@ export function repeatFacts(messages: readonly SessionMessageInfo[]): RepeatFact
 
 const plain = (text: string, limit: number) => text.replace(/[\p{Cc}<>]/gu, " ").trim().slice(0, limit)
 
+/** A name taken from the person's files and data, kept as one quoted value in the instructions. */
+const quoted = (text: string) => JSON.stringify(text.replace(/\p{Cc}+/gu, " "))
+
 export function repeatDraft(facts: RepeatFacts, describe: (name: string, file: string) => string): SkillDraft {
   const name = plain(facts.packagePath.split("/").at(-1)!.replace(/\.lgp$/i, ""), 80)
   const extension = facts.exportName?.split(".").at(-1)
@@ -82,10 +86,10 @@ export function repeatDraft(facts: RepeatFacts, describe: (name: string, file: s
     instructions: [
       "Repeat one saved calculation on a new data file. Apply when the user gives a new file for this calculation or asks to repeat it.",
       "",
-      `Saved package: ${facts.packagePath}`,
-      `It was built from the file: ${facts.sourceFile}`,
+      `Saved package: ${quoted(facts.packagePath)}`,
+      `It was built from the file: ${quoted(facts.sourceFile)}`,
       ...(facts.result
-        ? [`Result node: "${facts.result.node}". Columns, in this order: ${facts.result.columns.join(" | ")}`]
+        ? [`Result node: ${quoted(facts.result.node)}. Columns, in this order: ${facts.result.columns.map(quoted).join(", ")}`]
         : []),
       "",
       "1. If no new file is attached, ask for it and stop there. Never reuse the old file.",
