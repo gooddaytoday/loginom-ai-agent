@@ -613,6 +613,7 @@ export default {
   projectContentLoading: "Загрузка…",
   projectContentFailed: "Не удалось загрузить содержимое проекта.",
   projectNoConversations: "Разговоров пока нет. Напишите задачу в поле выше.",
+  projectEmpty: "Разговоров пока нет",
   conversationWaiting: "Ждёт ответа",
   conversationRunning: "Агент работает",
   conversationDone: "Готово",

@@ -266,6 +266,11 @@ export function ConversationSidebar(props: {
                 </div>
                 <Show when={limit() > 0}>
                   {conversations(ordered, id)}
+                  <Show when={!project().conversations.length && !page().request}>
+                    <p class="ps-9 pe-2.5 py-1 text-[14px] leading-5 text-v2-text-text-muted">
+                      {props.text("projectEmpty")}
+                    </p>
+                  </Show>
                   <Show when={page().more}>
                     <Button
                       variant="ghost-muted"

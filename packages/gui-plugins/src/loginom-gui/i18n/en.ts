@@ -603,6 +603,7 @@ export default {
   projectContentLoading: "Loading…",
   projectContentFailed: "Could not load the project contents.",
   projectNoConversations: "No conversations yet. Start one above.",
+  projectEmpty: "No conversations yet",
   conversationWaiting: "Waiting for a reply",
   conversationRunning: "Agent is working",
   conversationDone: "Done",
