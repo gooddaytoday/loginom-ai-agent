@@ -97,6 +97,7 @@ Suggest the next step in the reply. Simple delivery requires no profile, scan, o
 | Table cards and reports | [Manage Table cards and report placements](references/studio/visualizer-table-manage.md) |
 | Table details | [Details panel, row navigation and cell copy](references/studio/visualizer-table-detail.md) |
 | Quick Preview views | [Grid, record form, variables, tree and clipboard](references/studio/preview-views.md) |
+| Table wizard preview | [Read the node wizard preview and adjust temporary columns](references/studio/visualizer-table-wizard-preview.md) |
 | Cube layout | [Read the matrix and configure axes, hierarchy, sort and display](references/studio/visualizer-cube-layout.md) |
 | Cube detail statistics | [Read and configure embedded statistics and histograms](references/studio/visualizer-cube-detail-stats.md) |
 | Cube detail records | [Read, configure and export detail tables and forms](references/studio/visualizer-cube-detail-records.md) |
