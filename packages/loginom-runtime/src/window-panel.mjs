@@ -165,7 +165,7 @@ function mount({ origin, name, guardName, silence }) {
 
 /** `guard` tells a person's input from the agent's; without it the panel only shows what happens. */
 export async function createWindowPanel(page, { origin, onAction, guard }) {
-  const state = { panel: undefined }
+  const state = { panel: undefined, at: 0 }
   const show = () => {
     const panel = state.panel
     if (!panel) return
@@ -202,8 +202,9 @@ export async function createWindowPanel(page, { origin, onAction, guard }) {
   return {
     update(panel) {
       state.panel = panel
+      state.at = Date.now()
       const active = panel.state === 'work' || panel.state === 'stopping'
-      guard?.update({ active, until: active ? Date.now() + silence : 0 })
+      guard?.update({ active, until: active ? state.at + silence : 0 })
       show()
     },
   }
