@@ -9,6 +9,7 @@ import {
   type PackageReviewReport,
 } from "@loginom-ai-agent/loginom-agent/package-review"
 import type { SessionMessageInfo, SessionMessageUser } from "@opencode/client/promise"
+import { uploadName } from "./import-source-label"
 
 type Finding = typeof PackageReviewFinding.Type
 type Approach = Finding["approaches"][number]
@@ -105,6 +106,33 @@ export function reviewQuestion(report: PackageReviewReport, state: ReviewSelecti
   const index = questions.findIndex((finding) => !Object.hasOwn(state.answered, finding.id))
   const finding = questions[index]
   return finding && { finding, index: index + 1, total: questions.length }
+}
+
+/** How many findings the fix leaves as they are: notes, «leave as is» and what the person took out. */
+export function reviewLeft(report: PackageReviewReport, fixing: number) {
+  return Math.max(0, report.findings.length - fixing)
+}
+
+/** The report as the card prints it: uploaded files by their names. The request to the agent keeps the stored ones. */
+export function readableReport(report: PackageReviewReport): PackageReviewReport {
+  const node = (item: PackageReviewReport["findings"][number]["nodes"][number]) => ({ ...item, label: uploadName(item.label) })
+
+  return {
+    ...report,
+    summary: uploadName(report.summary),
+    exportsPresent: report.exportsPresent.map(node),
+    findings: report.findings.map((finding) => ({
+      ...finding,
+      title: uploadName(finding.title),
+      evidence: uploadName(finding.evidence),
+      nodes: finding.nodes.map(node),
+      approaches: finding.approaches.map((approach) => ({
+        ...approach,
+        label: uploadName(approach.label),
+        description: uploadName(approach.description),
+      })),
+    })),
+  }
 }
 
 export function reviewGroups(report: PackageReviewReport) {
@@ -214,7 +242,7 @@ export function formatReviewSubmission(report: PackageReviewReport, plan: Packag
   }
 
   prompt.push(
-    `Итог начни одной строкой: «Исправил N из ${plan.selected.length + plan.customItems.length}, ваш пакет не тронут», где N — только выполненные и проверенные пункты. Каждый остальной назови с причиной.`,
+    `До списка напиши одной строкой: «Исправил N из ${plan.selected.length + plan.customItems.length}, ваш пакет не тронут», где N — только выполненные и проверенные пункты. Каждый остальной назови с причиной.`,
   )
 
   return {

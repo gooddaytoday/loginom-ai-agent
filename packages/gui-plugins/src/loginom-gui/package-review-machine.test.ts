@@ -15,7 +15,9 @@ import {
   formatReviewSubmission,
   getFindingSelection,
   initialReviewSelectionState,
+  readableReport,
   reviewGroups,
+  reviewLeft,
   reviewHeadline,
   reviewQuestion,
   selectedCount,
@@ -274,4 +276,27 @@ test("the top line states a number only from a calculation, and says so when the
   expect(reviewHeadline({ ...report, findings: [confirmed, structure] })).toEqual({ kind: "errors", count: 1, priced: false })
   // Nothing that changes a number: no remark about numbers.
   expect(reviewHeadline({ ...report, findings: [readability] })).toEqual({ kind: "findings", count: 1, priced: true })
+})
+
+test("the card says how many findings stay as they are", () => {
+  const state = initialReviewSelectionState(kinds)
+  expect(reviewLeft(kinds, selectedCount(state))).toBe(1)
+  expect(reviewLeft(kinds, 0)).toBe(3)
+  expect(reviewLeft(report, 3)).toBe(0)
+})
+
+test("the card names an uploaded file without the server's upload prefix, and the request keeps the node's name", () => {
+  const stored = `${"af7924d8".repeat(8)}-0-Продажи.csv`
+  const uploaded = {
+    ...report,
+    summary: `Импорт ${stored}.`,
+    exportsPresent: [{ label: stored }],
+    findings: [{ ...error, title: `Файл ${stored}`, evidence: `Узел «${stored}».`, nodes: [{ label: stored }],
+      approaches: [{ id: "a", label: `Заменить ${stored}`, description: `Прочитать ${stored}.` }] }],
+  } satisfies PackageReviewReport
+  const shown = readableReport(uploaded)
+
+  expect(JSON.stringify(shown)).not.toContain("af7924d8")
+  expect(shown.findings[0]).toMatchObject({ id: error.id, title: "Файл Продажи.csv", nodes: [{ label: "Продажи.csv" }] })
+  expect(buildReviewSubmission(uploaded, "msg_review", initialReviewSelectionState(uploaded)).prompt).toContain(stored)
 })

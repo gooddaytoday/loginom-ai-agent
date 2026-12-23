@@ -124,7 +124,11 @@ async function readBrowserInspection(input, redact) {
   const scalar = (value) => {
     if (typeof value === "string") return text(value)
     if (value === null || typeof value === "boolean" || Number.isFinite(value)) return value
-    if (value instanceof Date && Number.isFinite(value.getTime())) return value.toISOString()
+    // The wall clock Loginom shows: a UTC instant would read as another hour or day. The value may come from another realm.
+    if (Object.prototype.toString.call(value) === "[object Date]" && Number.isFinite(value.getTime())) {
+      const local = new Date(value.getTime() - value.getTimezoneOffset() * 60_000).toISOString()
+      return local.slice(0, -1).replace("T", " ").replace(/\.000$/, "")
+    }
   }
   const metadata = (value) => typeof value === "string" ? text(value) : undefined
   const id = (value) => {

@@ -14,8 +14,10 @@ import {
   getFindingSelection,
   initialReviewSelectionState,
   keeps,
+  readableReport,
   reviewGroups,
   reviewHeadline,
+  reviewLeft,
   reviewQuestion,
   selectedCount,
   setFindingNote,
@@ -83,7 +85,9 @@ export function PackageReviewCard(props: {
     },
   }
 
-  const question = createMemo(() => reviewQuestion(props.report, state()))
+  // What is printed; selection and submission keep the report as published.
+  const shown = createMemo(() => readableReport(props.report))
+  const question = createMemo(() => reviewQuestion(shown(), state()))
   const count = () => selectedCount(state())
   let asked: HTMLDivElement | undefined
   let actions: HTMLDivElement | undefined
@@ -151,7 +155,7 @@ export function PackageReviewCard(props: {
         </Show>
       </header>
 
-      <ReviewHeadline report={props.report} />
+      <ReviewHeadline report={shown()} />
 
       <Show when={submitted()} fallback={
         <>
@@ -189,7 +193,11 @@ export function PackageReviewCard(props: {
                   style={{ "--v2-background-bg-icon-button-contrast": "var(--v2-background-bg-accent)" }}>
                   {ctx.t("packageReview.submit", { count: count() })}
                 </Button>
-                <span class="min-w-0 text-12-regular text-v2-text-text-muted wrap-anywhere">{ctx.t("packageReview.inCopy")}</span>
+                <span class="min-w-0 text-12-regular text-v2-text-text-muted wrap-anywhere">
+                  {reviewLeft(props.report, count())
+                    ? ctx.plural("packageReview.inCopyLeft", reviewLeft(props.report, count()), {})
+                    : ctx.t("packageReview.inCopy")}
+                </span>
               </Show>
               <Show when={!question() && reviewQuestion(props.report, askAgain(state()))}>
                 <Button size="small" variant="ghost" class={chipClass} disabled={editor.locked}
@@ -211,20 +219,22 @@ export function PackageReviewCard(props: {
             </div>
           </Show>
 
-          <ReviewGroups report={props.report} editor={editor} />
-          <ReviewChecked report={props.report} />
+          <ReviewGroups report={shown()} editor={editor} />
+          <ReviewChecked report={shown()} />
         </>
       }>
         {(plan) => (
           <>
             <p role="status" class="min-w-0 text-v2-text-text-muted wrap-anywhere">
-              {ctx.t("packageReview.submitted", { count: plan().selected.length + plan().customItems.length })}
+              {reviewLeft(props.report, plan().selected.length)
+                ? ctx.t("packageReview.submittedSome", { count: plan().selected.length, total: props.report.findings.length })
+                : ctx.t("packageReview.submitted", { count: plan().selected.length + plan().customItems.length })}
             </p>
             <Collapsible variant="ghost">
               <Disclosure label={ctx.t("packageReview.showReport")} />
               <Collapsible.Content class="flex min-w-0 flex-col gap-2 pt-2">
-                <ReviewGroups report={props.report} />
-                <ReviewChecked report={props.report} />
+                <ReviewGroups report={shown()} />
+                <ReviewChecked report={shown()} />
               </Collapsible.Content>
             </Collapsible>
           </>

@@ -358,6 +358,31 @@ test("reads bounded native setting records independently of missing optional pro
   ])
 })
 
+// Loginom shows a date as the wall clock of the browser; a UTC instant reads as another day to the model.
+test("gives a date as Loginom shows it, without a zone", async (t) => {
+  const zone = process.env.TZ
+  t.after(() => {
+    if (zone === undefined) delete process.env.TZ
+    else process.env.TZ = zone
+  })
+  process.env.TZ = "Europe/Moscow"
+  const fixture = nativeFixture({ scan: ({ component, flow, module, proxy }) => {
+    const filter = component(1, "FilterOrders", "Filter orders", {
+      IBGFilterDataEngine: { get_Filter: async () => proxy("filter", { get_Count: async () => 1, getItem: async () => proxy("filter row", {
+        get_Name: async () => "date", get_CompareValueLowerBound: async () => new Date(2026, 11, 20),
+        get_CompareValueUpperBound: async () => new Date(2026, 11, 31, 23, 59, 59, 500),
+      }) }) },
+    })
+    return [module(0, () => flow("main workflow", [filter]))]
+  } })
+
+  const result = await inspectStoredPackage(fixture.page, options())
+
+  const [condition] = result.modules[0].workflow.nodes[0].settings.conditions
+  assert.equal(condition.compareValueLowerBound, "2026-12-20 00:00:00")
+  assert.equal(condition.compareValueUpperBound, "2026-12-31 23:59:59.500")
+})
+
 test("returns a script whole up to its own limit and marks a longer one truncated", async () => {
   const long = "x".repeat(MAX_INSPECT_SCRIPT_CHARS + 1)
   const fixture = nativeFixture({ scan: ({ component, flow, module }) => {
