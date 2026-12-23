@@ -178,7 +178,12 @@ export function runtimeEnvironment(environment: NodeJS.ProcessEnv, platform = pr
 
 // One browser child per generation/chat; knowledge has one child per generation.
 // Both use the same private transport and acknowledged cleanup contract.
-export async function supervise(input: Launch, signal?: AbortSignal, onWindow?: (value: unknown) => void) {
+export async function supervise(
+  input: Launch,
+  signal?: AbortSignal,
+  onWindow?: (value: unknown) => void,
+  onPanel?: (value: unknown) => void,
+) {
   if (!isAbsolute(input.resources)) throw new Error("LOGINOM_ABSOLUTE_PATH_REQUIRED")
   const picker = input.packageFolder !== undefined || input.packageScan === true
   if ((picker || input.validation) && (!Number.isSafeInteger(input.generation) || input.generation < 1 || !/^[a-zA-Z0-9_-]{1,160}$/.test(input.chat)))
@@ -202,6 +207,7 @@ export async function supervise(input: Launch, signal?: AbortSignal, onWindow?: 
       : input.closeSavedPackageOnShutdown === true || input.acceptanceCleanupPackage || input.packageView ? guardedCloseTimeout : 15_000,
     pickerProfiles,
     onWindow,
+    onPanel,
   )
   const ready = runtime.ready
   const pickerResult = input.packageInspect ? "packageInspection" : input.packagePath ? "packageBytes"
@@ -255,6 +261,7 @@ async function superviseProcess(
   closeTimeout = 5000,
   pickerProfiles: readonly string[] = [],
   onWindow?: (value: unknown) => void,
+  onPanel?: (value: unknown) => void,
 ) {
   if (signal?.aborted) throw RuntimeStartupError.cancelledBeforeSpawn(signal)
   if (![input.node, input.entry, input.stateDir].every(isAbsolute)) throw new Error("LOGINOM_ABSOLUTE_PATH_REQUIRED")
@@ -310,6 +317,10 @@ async function superviseProcess(
     if (!message || typeof message !== "object") return
     if ("windowSnapshot" in message) {
       onWindow?.(message.windowSnapshot)
+      return
+    }
+    if ("panelAction" in message) {
+      onPanel?.(message.panelAction)
       return
     }
     if (!("id" in message) || typeof message.id !== "string") return

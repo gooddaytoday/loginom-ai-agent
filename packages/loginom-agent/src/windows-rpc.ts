@@ -9,10 +9,16 @@ const empty = { type: "object", additionalProperties: false } as const
 export const windowsRpc = Rpc.define({
   id: "loginom.windows",
   methods: {
-    list: { input: empty, output: Schema.toStandardSchemaV1(WindowList) },
+    list: {
+      // The language the person reads the chat in: the panel in the Loginom window speaks it too.
+      input: Schema.toStandardSchemaV1(Schema.Struct({ locale: Schema.optionalKey(Schema.Literals(["ru", "en"])) })),
+      output: Schema.toStandardSchemaV1(WindowList),
+    },
   },
   events: {
     // Invalidate the snapshot in every Location without broadcasting paths.
     changed: { schema: empty },
+    // «Открыть чат» in the panel of the Loginom window: one application window shows the conversation and comes forward.
+    openChat: { schema: Schema.toStandardSchemaV1(Schema.Struct({ sessionID: Schema.NonEmptyString })) },
   },
 })

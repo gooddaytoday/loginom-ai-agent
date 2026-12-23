@@ -10,7 +10,7 @@ import { CopyRollbackBlocked, CopyStatus, packageCopyReviewTimeout, type CopyReq
 import { decodePackageInspection, packageInspectTimeout } from "./package-inspect"
 import { Option, Schema } from "effect"
 import { Loginom } from "./loginom"
-import { WindowSnapshot } from "./windows"
+import { WindowPanelAction, WindowSnapshot, type WindowPanel } from "./windows"
 import { RuntimeStartupError, supervise, superviseKnowledge } from "./supervisor"
 import { connectionService, type RuntimeHandle } from "./connection/connection-service"
 import { connectionStore, type ActiveConnection } from "./connection/connection-store"
@@ -312,6 +312,7 @@ export async function createLoginomHost(options: {
   const sampleCleanupPending = new WeakSet<Promise<Runtime>>()
   const readCleanupRestarts = new Set<string>()
   const windowListeners = new Set<() => void>()
+  const panelListeners = new Set<(sessionID: SessionID, action: WindowPanelAction) => void>()
   const windows = { closing: false }
   function windowsChanged() {
     for (const listener of windowListeners) listener()
@@ -501,6 +502,7 @@ export async function createLoginomHost(options: {
     validationHttpCache = false,
     validationLogout = false,
     onWindow?: (value: unknown) => void,
+    onPanel?: (value: unknown) => void,
   ) {
     const validation = purpose === "validation"
     const folder = typeof purpose === "object" && "packageFolder" in purpose ? purpose : undefined
@@ -654,6 +656,7 @@ export async function createLoginomHost(options: {
       },
       signal,
       onWindow,
+      onPanel,
     ).catch((error: unknown) => startupFailure(error, packageStorage))
   }
   function startupFailure(error: unknown, picker = false): never {
@@ -1133,6 +1136,17 @@ export async function createLoginomHost(options: {
     return runtime.request(operation, bounds, 2700).catch(() => operation === "placeWindow" ? "layout-unavailable" : "manual")
   }
 
+  // The panel is only shown: a window that is absent, starting or closing refuses it in silence, the next beat tries
+  // again. The answer says whether the window still carries out something.
+  async function windowPanel(sessionID: string, panel: WindowPanel) {
+    if (options.headless || !options.desktopWindow || windows.closing) return false
+    const chat = chatKey(sessionID)
+    const { generation } = await service.api.status()
+    const child = generations.get(generation)?.children.get(chat)
+    if (!child || stale.has(chat) || lost.has(chat)) return false
+    return (await readyRuntimes.get(child)?.request("panel", panel, 2700).catch(() => undefined)) === true
+  }
+
   function hasWindowOpening(runtime: Runtime, openedAt: number) {
     return "windowOpenedAt" in runtime.ready && runtime.ready.windowOpenedAt === openedAt
   }
@@ -1518,6 +1532,13 @@ export async function createLoginomHost(options: {
         recoveries.clear()
         return view
       },
+    },
+    windowPanel,
+    onWindowPanel(listener: (sessionID: SessionID, action: WindowPanelAction) => void) {
+      panelListeners.add(listener)
+      return () => {
+        panelListeners.delete(listener)
+      }
     },
     onWindowsChanged(listener: () => void) {
       windowListeners.add(listener)
@@ -2157,10 +2178,15 @@ export async function createLoginomHost(options: {
         else if (!windowSnapshots.delete(child)) return
         if (readyRuntimes.has(child) && conversations.get(child)) void activeWindowsChanged(generation)
       }
+      const onPanel = (value: unknown) => {
+        const session = conversations.get(child)
+        if (current.children.get(chat) !== child || stale.has(chat) || !session || !Schema.is(WindowPanelAction)(value)) return
+        for (const listener of panelListeners) listener(session, value)
+      }
       const child = retain(
         current,
         chat,
-        launch(current.connection, chat, "chat", startup?.signal, startup?.deadline, false, false, onWindow).then(
+        launch(current.connection, chat, "chat", startup?.signal, startup?.deadline, false, false, onWindow, onPanel).then(
           (child) => {
             service.browserStatus(generation, { state: "verified" })
             return child

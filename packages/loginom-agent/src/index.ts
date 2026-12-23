@@ -29,6 +29,7 @@ import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { Tool } from "@opencode/schema/tool"
 import { Global } from "@opencode/util/global"
+import { isRecord } from "@opencode/util/record"
 import { Predicate, Schema } from "effect"
 import { activatedSkill, next, permits, type Profile } from "./access"
 import { appVerifiedHandler } from "./app-verified"
@@ -50,6 +51,7 @@ import { fileSummaryRpc } from "./file-summary-contract"
 import { projectDocuments } from "./project-documents"
 import { projectDocumentsRpc } from "./project-documents-contract"
 import { ServiceHost } from "./host"
+import { setPanelLocale, windowPanels } from "./window-panel"
 import { windowsRpc } from "./windows-rpc"
 import { localFiles } from "./local-file"
 import { nodeOutputRpc, readNodeOutput, type ReadNodeOutputMessage } from "./node-output"
@@ -770,6 +772,58 @@ export default (
       }
     })().catch(() => undefined)
 
+    // The panel in the Loginom window (`./window-panel`) follows each execution. A subagent has a window of its own, but
+    // the person stops and reads the conversation that started it.
+    const conversation = async (sessionID: string) => {
+      const seen = new Set<string>()
+      for (let id = sessionID; ; ) {
+        const parent = (await ctx.session.get({ sessionID: id }).catch(() => undefined))?.parentID
+        if (!parent || seen.has(parent)) return id
+        seen.add(id)
+        id = parent
+      }
+    }
+    const panels = windowPanels({
+      send: ServiceHost.windowPanel,
+      sentAt: async (sessionID) =>
+        (await ctx.session.context({ sessionID })).findLast((message) => message.type === "user")?.time.created,
+      // As the chat's «Стоп».
+      interrupt: async (sessionID) => ctx.session.interrupt({ sessionID: await conversation(sessionID), resume: true }),
+      subagent: async (sessionID) => (await conversation(sessionID)) !== sessionID,
+    })
+    void (async () => {
+      const types = [
+        "session.execution.started",
+        "session.execution.succeeded",
+        "session.execution.failed",
+        "session.execution.interrupted",
+        "session.deleted",
+        "session.inbox.delivered",
+        "session.step.started",
+        "session.text.started",
+        "session.tool.progress",
+        "permission.asked",
+        "permission.replied",
+        "form.created",
+        "form.replied",
+        "form.cancelled",
+      ] as const
+      for await (const event of ctx.event.subscribe({ types: [...types], signal: stop.signal })) {
+        if (event.type === "form.created") panels.asked(event.data.form.sessionID, event.data.form.id)
+        else if (event.type === "form.replied" || event.type === "form.cancelled") panels.answered(event.data.sessionID, event.data.id)
+        else if (event.type === "permission.asked") panels.asked(event.data.sessionID, event.data.id)
+        else if (event.type === "permission.replied") panels.answered(event.data.sessionID, event.data.requestID)
+        else if (event.type === "session.tool.progress") panels.progress(event.data.sessionID, event.data.id, event.data.metadata)
+        else if (event.type === "session.execution.started") panels.started(event.data.sessionID)
+        else if (event.type === "session.inbox.delivered") panels.delivered(event.data.sessionID)
+        else if (event.type === "session.step.started") panels.thinking(event.data.sessionID)
+        else if (event.type === "session.text.started") panels.writing(event.data.sessionID)
+        else if (event.type === "session.deleted") panels.deleted(event.data.sessionID)
+        else void panels.ended(event.data.sessionID, event.type === "session.execution.succeeded" ? "succeeded"
+          : event.type === "session.execution.failed" ? "failed" : "interrupted")
+      }
+    })().catch(() => undefined)
+
     await ctx.session.hook("experimental.tools.prepare", async (event) => {
       if (dashboard()) return
       const step = steps.get(event.sessionID)
@@ -900,10 +954,12 @@ export default (
       const text = error instanceof Tool.Error ? refusal(error.error) : undefined
       if (text) throw new Tool.Error({ message: text, metadata: refusalMetadata(text) })
       calls.set(`${event.messageID} ${event.id}`, event.tool)
+      panels.called(event.sessionID, { id: event.id, tool: event.tool, input: isRecord(event.input) ? event.input : {} })
     })
 
     await ctx.tool.hook("execute.after", async (event) => {
       calls.delete(`${event.messageID} ${event.id}`)
+      panels.settled(event.sessionID, event.id, event.status === "completed" ? event.result : undefined)
       if (
         event.tool.startsWith("loginom_") &&
         (event.status === "error" || stepFacts(event.result.metadata?.loginom)?.status === "FAILED")
@@ -1439,7 +1495,8 @@ export default (
         (await documents.list(ctx.location.directory)).map(({ name, size, text }) => ({ name, size, text })),
     })
     const windows = await ctx.rpc.register(windowsRpc, {
-      async list() {
+      async list({ locale }) {
+        if (locale) setPanelLocale(locale)
         const rows = await ServiceHost.windows.list()
         const visible = await Promise.all(rows.map(async (row) =>
           (await ownsSession(row.sessionID).catch(() => false)) ? row : undefined,
@@ -1454,7 +1511,15 @@ export default (
     const unsubscribeSkills = ownSkills.watch(() => ctx.skill.reload())
     await ctx.skill.reload()
     const unsubscribeWindows = ServiceHost.windows.onChanged(() => {
+      panels.refresh()
       void windows.events.emit("changed", {}).catch(() => undefined)
+    })
+    const unsubscribePanel = ServiceHost.windows.onPanelAction((sessionID, action) => {
+      void (async () => {
+        if (!(await ownsSession(sessionID))) return
+        if (action === "stop") return panels.stop(sessionID)
+        await windows.events.emit("openChat", { sessionID: await conversation(sessionID) })
+      })().catch(() => undefined)
     })
     const unsubscribeApplication = ServiceHost.connectionSettings.onApplication((outcome, event) => {
       void settingsRpc.events.emit(outcome, event).catch(() => undefined)
@@ -1462,6 +1527,8 @@ export default (
     return async () => {
       unsubscribeApplication()
       unsubscribeWindows()
+      unsubscribePanel()
+      panels.close()
       unsubscribeSkills()
       documents.close()
       stop.abort()

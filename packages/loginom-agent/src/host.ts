@@ -22,7 +22,7 @@ import { ReferenceResult, type ReadReferences } from "@loginom-ai-agent/loginom-
 import type { UploadInput } from "@loginom-ai-agent/loginom-host/package-upload"
 import { WriteAcceptances, ResumeWriteCheck, ResumeWriteResult, WriteOutcomeAccept, WriteOutcomeClear, WriteOutcomeInput, WriteOutcomeResult, StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
 import type { Port } from "@loginom-ai-agent/loginom-host/transport"
-import { WindowList } from "@loginom-ai-agent/loginom-host/windows"
+import { WindowList, WindowPanelAction, type WindowPanel } from "@loginom-ai-agent/loginom-host/windows"
 import type { WindowIdentity } from "@loginom-ai-agent/loginom-host/window-identity"
 import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
 import type { RpcHandlers } from "@opencode/plugin/promise/rpc"
@@ -54,6 +54,10 @@ type Started = {
 
 const state: { current?: Started } = {}
 const windowsChanged = new Set<() => void>()
+const panelActions = new Set<(sessionID: string, action: WindowPanelAction) => void>()
+const decodePanelAction = Schema.decodeUnknownOption(
+  Schema.Struct({ sessionID: Schema.NonEmptyString, action: WindowPanelAction }),
+)
 const decodeWindows = Schema.decodeUnknownOption(WindowList)
 const applicationListeners = new Set<Loginom.ConnectionApplicationListener>()
 const decodeRecord = Schema.decodeUnknownOption(
@@ -126,11 +130,11 @@ export async function start(input: {
       if (connection) {
         LoginomHost.connect(connection.port)
         connection.port.on("message", ({ data }) => {
-          if (
-            state.current === current && !current.closing && data && typeof data === "object" &&
-            "event" in data && data.event === "windows.changed"
-          )
-            for (const listener of windowsChanged) listener()
+          if (state.current !== current || current.closing || !data || typeof data !== "object" || !("event" in data)) return
+          if (data.event === "windows.changed") for (const listener of windowsChanged) listener()
+          if (data.event !== "window.panel" || !("data" in data)) return
+          const clicked = Option.getOrUndefined(decodePanelAction(data.data))
+          if (clicked) for (const listener of panelActions) listener(clicked.sessionID, clicked.action)
         })
         connection.port.onClose?.(() => {
           if (state.current !== current) return
@@ -392,6 +396,12 @@ export async function windowRequest(method: "window.place" | "window.show", inpu
   return request(method, input).catch(() => undefined)
 }
 
+/** Shows the panel in the conversation's window and tells whether the window still carries out something. */
+export async function windowPanel(sessionID: string, panel: WindowPanel) {
+  if (!connected()) return false
+  return (await request("window.panel", { sessionID, panel }, 4_000).catch(() => undefined)) === true
+}
+
 export async function openPackageView(input: typeof PackageViewRequest.Type): Promise<typeof PackageViewStatus.Type> {
   if (!connected()) return "unavailable"
   const result = await request("window.openPackage", input, packageViewStartupTimeout + shortLoginShutdownTimeout)
@@ -487,6 +497,13 @@ export const windows = {
     windowsChanged.add(listener)
     return () => {
       windowsChanged.delete(listener)
+    }
+  },
+  /** A person's click in the panel of a conversation's window. */
+  onPanelAction(listener: (sessionID: string, action: WindowPanelAction) => void) {
+    panelActions.add(listener)
+    return () => {
+      panelActions.delete(listener)
     }
   },
 }

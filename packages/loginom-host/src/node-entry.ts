@@ -15,6 +15,7 @@ import { ReadReferences } from "./package-references-contract"
 import { UploadInput } from "./package-upload"
 import { WindowChat, WindowPlacement } from "./browser-window"
 import { WindowIdentity } from "./window-identity"
+import { WindowPanel } from "./windows"
 import { writeStep, type WriteRecord } from "./connection/write-outcomes"
 import { type WriteCallRef, ResumeWriteCheck, StepOperationId, WriteOutcomeAccept, WriteOutcomeClear, WriteOutcomeInput, WriteOutcomeResult } from "./step-state"
 import { PackageRecheck, PackageViewRequest } from "./package-access"
@@ -51,6 +52,7 @@ const turn = Schema.decodeUnknownOption(
 )
 const cancel = Schema.decodeUnknownOption(Loginom.Cancel)
 const recover = Schema.decodeUnknownOption(Loginom.AcknowledgeRecovery)
+const PanelRequest = Schema.Struct({ sessionID: Schema.NonEmptyString, panel: WindowPanel })
 
 process.on("message", (message: unknown) => {
   if (message && typeof message === "object" && "cancel" in message && typeof message.cancel === "string") {
@@ -166,6 +168,7 @@ async function dispatch(message: unknown) {
         state.host = host
         state.port = loginomHostPort(port, host)
         events.once("close", host.onWindowsChanged(() => reply({ event: "windows.changed" })))
+        events.once("close", host.onWindowPanel((sessionID, action) => reply({ event: "window.panel", data: { sessionID, action } })))
         await host.settled()
       })
       await state.starting
@@ -196,6 +199,11 @@ async function dispatch(message: unknown) {
     if (message.method === "window.show") {
       const target = Schema.decodeUnknownSync(WindowChat)(input)
       reply({ id: message.id, result: await state.host.showWindow(target.sessionID, target.identity) })
+      return
+    }
+    if (message.method === "window.panel") {
+      const { sessionID, panel } = Schema.decodeUnknownSync(PanelRequest)(input)
+      reply({ id: message.id, result: await state.host.windowPanel(sessionID, panel) })
       return
     }
     if (message.method === "window.openPackage") {

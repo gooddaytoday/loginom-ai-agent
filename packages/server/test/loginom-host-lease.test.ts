@@ -82,8 +82,11 @@ const leased = (data: string) =>
 
 // `sent`, when given, collects what the plugin sends the Host: the same Node host, launched by the test. `handshake`,
 // when given, holds the Host in its handshake until it resolves; otherwise the case starts once the Host is connected,
-// so a prompt takes its lease when it is admitted (B2.5d), however long the Node host takes to start.
-const boot = (options: { sent?: unknown[]; handshake?: Promise<void> } = {}) =>
+// so a prompt takes its lease when it is admitted (B2.5d), however long the Node host takes to start. `clicks`, when
+// given, receives the way to report a click in the panel of a Loginom window, which these cases do not open.
+const boot = (
+  options: { sent?: unknown[]; handshake?: Promise<void>; clicks?: { report?: (data: unknown) => void } } = {},
+) =>
   Effect.gen(function* () {
     const sent = options.sent
     const dir = (yield* tmpdirScoped("loginom-host-lease-")).path
@@ -104,7 +107,20 @@ const boot = (options: { sent?: unknown[]; handshake?: Promise<void> } = {}) =>
           host.port.postMessage(value)
         },
       }
-      return { port, close: host.close }
+      if (options.clicks) {
+        const listeners: ((event: { data: unknown }) => void)[] = []
+        const on = host.port.on
+        port.on = (event, listener) => {
+          listeners.push(listener)
+          on(event, listener)
+        }
+        options.clicks.report = (data) => listeners.forEach((listener) => listener({ data: { event: "window.panel", data } }))
+      }
+      const request: typeof host.request = (method, input, ...rest) => {
+        if (method === "window.panel") sent?.push({ method, input })
+        return host.request(method, input, ...rest)
+      }
+      return { port, close: host.close, request }
     }
     // As the server process: the Host starts before the routes and closes after them.
     yield* Effect.acquireRelease(
@@ -455,6 +471,61 @@ describe("loginom.product Host lease (G3, spike S2)", () => {
         expect(result).toContain("LOGINOM_CONFIG_REQUIRED")
         expect(result).not.toContain("LOGINOM_SCOPE_DENIED")
         expect(result).not.toContain("LOGINOM_HOST_NOT_READY")
+      }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
+
+  const panels = (sent: readonly unknown[], sessionID: string) =>
+    sent.flatMap((message) => {
+      const { method, input } = message as { method?: string; input?: { sessionID: string; panel: Record<string, unknown> } }
+      return method === "window.panel" && input?.sessionID === sessionID ? [input.panel] : []
+    })
+  const recovery = { tool: "loginom_dock_browser_recovery", input: { action: "status", operation_id: "op-1" } }
+
+  it.live(
+    "the panel in the Loginom window follows the turn from its first action there to the answer",
+    () =>
+      Effect.gen(function* () {
+        const sent: unknown[] = []
+        const test = yield* boot({ sent })
+        const plain = yield* test.create("no window")
+        yield* Fiber.join(yield* test.prompt(plain, script({ text: "end" })))
+        expect(panels(sent, plain)).toEqual([])
+
+        const id = yield* test.create("panel")
+        yield* test.wizard(id, script(recovery, { text: "end" }))
+        yield* until(() => Effect.succeed(panels(sent, id).at(-1)?.state === "done" || undefined))
+        expect(panels(sent, id)[0]).toMatchObject({
+          state: "work",
+          title: "Агент работает",
+          now: "Проверяю, что получилось…",
+          time: "идёт меньше минуты",
+          button: "Остановить",
+        })
+        expect(panels(sent, id).at(-1)).toEqual({ state: "done", title: "Готово. Ответ в чате", done: [], button: "Открыть чат" })
+      }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
+
+  it.live(
+    "«Остановить» in the panel ends the turn once, as the chat's stop does",
+    () =>
+      Effect.gen(function* () {
+        const sent: unknown[] = []
+        const clicks: { report?: (data: unknown) => void } = {}
+        const test = yield* boot({ sent, clicks })
+        const id = yield* test.create("stop from the window")
+        const turn = yield* test.wizard(id, script(recovery, { tool: "hold" }, { text: "end" })).pipe(Effect.forkChild)
+        yield* until(() => Effect.succeed(test.holding.length === 1 || undefined))
+        clicks.report?.({ sessionID: "ses_other", action: "stop" })
+        clicks.report?.({ sessionID: id, action: "close" })
+        expect(test.ended(id)).toEqual([])
+        clicks.report?.({ sessionID: id, action: "stop" })
+        clicks.report?.({ sessionID: id, action: "stop" })
+        yield* Fiber.join(turn)
+        yield* until(() => Effect.succeed(panels(sent, id).at(-1)?.state === "stopped" || undefined))
+        expect(test.history(id)).toEqual(["started", "interrupted"])
+        expect(panels(sent, id).filter((panel) => panel.state === "stopping").length).toBeGreaterThan(0)
       }).pipe(Effect.provideService(Flag.Overrides, undefined)),
     timeout,
   )
