@@ -3,7 +3,7 @@ import { useNewSessionLocationDialog } from "@/new-session/location/dialog"
 import { useTabs, type DraftTab } from "@/shell/tabs/tabs"
 import { useLayout } from "@/shell/state/layout"
 import { useSearchParams } from "@solidjs/router"
-import { createEffect, createMemo, createResource, on, untrack } from "solid-js"
+import { createEffect, createMemo, createResource, on, onCleanup, onMount, untrack } from "solid-js"
 import { createComposerModel } from "@/composer/model"
 import { useComposerCommands } from "@/composer/commands"
 import { createNewSessionComposerAdapter, createNewSessionStartStore } from "./composer-adapter"
@@ -143,6 +143,22 @@ export default function NewSessionPage(props: { draftId: string }) {
       else model.restoreFocus()
     }),
   )
+  let root!: HTMLDivElement
+
+  // The shell takes the page out and puts it back once the data of a newly opened folder is in, and the browser drops
+  // the cursor on the way. Every conversation without a project, and every new project, starts in such a folder.
+  onMount(() => {
+    if (!product() || !root.parentElement) return
+
+    const observer = new MutationObserver((changes) => {
+      if (document.activeElement !== document.body) return
+
+      if (changes.some((change) => [...change.addedNodes].includes(root))) model.restoreFocus()
+    })
+
+    observer.observe(root.parentElement, { childList: true })
+    onCleanup(() => observer.disconnect())
+  })
   createEffect(() => {
     if (!composer.ready()) return
     untrack(() => {
@@ -172,7 +188,7 @@ export default function NewSessionPage(props: { draftId: string }) {
   )
 
   return (
-    <div class="relative size-full overflow-hidden flex flex-col">
+    <div ref={root} data-component="new-session-page" class="relative size-full overflow-hidden flex flex-col">
       {suspendUntilPromptReady()}
       <div class="flex-1 min-h-0 flex flex-col gap-2 px-[var(--shell-inline-inset,8px)] pb-[var(--shell-bottom-inset,8px)] pt-[var(--shell-top-inset,8px)]">
         <NewSessionView

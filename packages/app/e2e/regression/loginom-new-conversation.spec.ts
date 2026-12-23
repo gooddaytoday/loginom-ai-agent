@@ -245,6 +245,23 @@ test.describe("new conversation", () => {
     await expect.poll(() => prompts).toMatchObject([{ metadata: { attachments: [{ name: "sales.csv" }] } }])
   })
 
+  test("the cursor returns when the shell puts the page back in its place", async ({ page }) => {
+    const view = await open(page, projectDraft)
+    await expect(view.editor).toBeFocused()
+    // What the shell does once a folder opened for the first time has loaded.
+    const putBack = () =>
+      page.locator('[data-component="new-session-page"]').evaluate((element) => element.parentElement!.append(element))
+    await putBack()
+    await expect(view.editor).toBeFocused()
+
+    // A person who has moved on keeps their place.
+    await label(page).click()
+    await expect(page.getByRole("combobox", { name: "Поиск проектов" })).toBeFocused()
+    await putBack()
+    await page.waitForTimeout(200)
+    await expect(page.getByRole("combobox", { name: "Поиск проектов" })).toBeFocused()
+  })
+
   test("a project created from the label takes the same draft with its text", async ({ page }) => {
     const listed = [sales, stock].map((item) => project({ ...item, vcs: undefined }))
     // Like the server, lists a project from its registration on.
