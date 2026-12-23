@@ -57,3 +57,12 @@ test("the actions fit the columns", () => {
   expect(fileActions([column("shop", "text"), column("Сумма", "number")])).toEqual(["totals", "errors"])
   expect(fileActions([column("date", "date"), column("shop", "text")])).toEqual(["errors"])
 })
+
+test("a row tells a working agent from a waiting one", () => {
+  const rows = recentRows([conversation("busy", now, "running"), conversation("asks", now - 1, "input")], now)
+
+  expect(rows.map((row) => [row.id, row.works, row.waits])).toEqual([
+    ["busy", true, false],
+    ["asks", false, true],
+  ])
+})

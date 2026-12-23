@@ -788,6 +788,7 @@ export default {
   startToday: "today at {{time}}",
   startYesterday: "yesterday",
   startWaiting: "waiting for your answer",
+  startWorking: "the agent is working",
   startAnswer: "Answer",
   startPlaceholder: "Describe the task or add a file",
   startPlaceholderFirst: "Say what you need in plain words",

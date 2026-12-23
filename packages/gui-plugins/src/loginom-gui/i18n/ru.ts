@@ -799,6 +799,7 @@ export default {
   startToday: "сегодня в {{time}}",
   startYesterday: "вчера",
   startWaiting: "ждёт ответа",
+  startWorking: "агент работает",
   startAnswer: "Ответить",
   startPlaceholder: "Опишите задачу или добавьте файл",
   startPlaceholderFirst: "Напишите, что нужно, обычными словами",

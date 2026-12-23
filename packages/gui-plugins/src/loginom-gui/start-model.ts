@@ -32,6 +32,7 @@ export function recentRows(conversations: readonly Conversation[], now: number) 
               ? ("yesterday" as const)
               : ("earlier" as const),
         waits: conversation.activity === "input",
+        works: conversation.activity === "running",
       }
     })
 }

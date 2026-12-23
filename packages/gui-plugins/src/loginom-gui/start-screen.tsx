@@ -219,6 +219,8 @@ export const registerStartScreen: Plugin.Setup<typeof definition> = (ctx) => {
     const line = (row: ReturnType<typeof rows>[number]) => {
       if (row.waits) return ctx.t("startWaiting")
 
+      if (row.works) return ctx.t("startWorking")
+
       if (row.when === "yesterday") return ctx.t("startYesterday")
 
       if (row.when === "today")
