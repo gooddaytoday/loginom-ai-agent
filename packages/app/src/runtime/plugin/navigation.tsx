@@ -20,7 +20,6 @@ import { useTabs, type DraftTab, type Tab } from "@/shell/tabs/tabs"
 import { showToast } from "@/shell/notifications/toast"
 import { notifySessionTabsRemoved } from "@/shell/titlebar/session-events"
 import { mergeSidebarSessions } from "@/shell/titlebar/sidebar-sessions"
-import { useSettingsSurface } from "@/settings/surface"
 import { projectSettingsKey, useSettings } from "@/settings/model"
 import { isHomeFolder } from "@/workspaces/home-folder"
 import { pathKey } from "@/workspaces/path-key"
@@ -303,6 +302,8 @@ export function PluginNavigation(props: {
   tab?: Tab
   onNavigate?: () => void
   onOpenSession?: (id: string, open: () => void) => void
+  /** Opens a new draft once the surface holding the navigation is gone, so it cannot take the focus back. */
+  onOpenDraft?: (open: () => void) => void
 }) {
   const item = useShellNavigation()
   const global = useGlobal()
@@ -313,7 +314,6 @@ export function PluginNavigation(props: {
   const actions = createProjectSessionActions()
   const openProjectPage = useOpenNavigationProject()
   const openNavigationDraft = useOpenNavigationDraft()
-  const settingsSurface = useSettingsSurface()
   const key = () => ServerConnection.key(props.connection)
   const ctx = () => global.serverCtx(key())
   const [projectSessions, setProjectSessions] = createSignal(new Map<string, SessionInfo[]>())
@@ -456,12 +456,11 @@ export function PluginNavigation(props: {
               },
               openProject,
               openDraft(directory) {
-                openNavigationDraft(key(), uuid(), directory)
+                const open = () => openNavigationDraft(key(), uuid(), directory)
+
+                if (props.onOpenDraft) return props.onOpenDraft(open)
+                open()
                 props.onNavigate?.()
-              },
-              openProjectSettings(directory) {
-                props.onNavigate?.()
-                settingsSurface.openProject({ server: key(), project: directory })
               },
               async removeSessions(ids, callbacks) {
                 return (await ctx()?.removeSessions(ids, callbacks)) ?? false

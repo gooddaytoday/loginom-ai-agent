@@ -58,6 +58,8 @@ function Editor(props: { service: NonNullable<ReturnType<typeof profileService>>
 export function InstructionsEditor(props: {
   read(signal: AbortSignal): Promise<string | undefined>
   save(text: string, signal: AbortSignal): Promise<string | undefined>
+  /** Keeps unsaved text while the editor is closed. */
+  draft?: { read(): string | undefined; write(text: string | undefined): void }
 }) {
   const ctx = usePlugin<typeof definition>()
   const controller = new AbortController()
@@ -69,12 +71,16 @@ export function InstructionsEditor(props: {
     const result = operation.type === "load" ? props.read(signal) : props.save(operation.text, signal)
     const text = await result.catch(() => undefined)
 
-    dispatch({ type: operation.type === "load" ? "loaded" : "saved", attempt: operation.attempt, text })
+    if (operation.type === "save") return dispatch({ type: "saved", attempt: operation.attempt, text })
+    dispatch({ type: "loaded", attempt: operation.attempt, text, draft: props.draft?.read() })
   }
 
   function dispatch(event: Event) {
     const next = transitionInstructions(state(), event)
     setState(next.state)
+
+    if ("saved" in next.state)
+      props.draft?.write(next.state.text === next.state.saved ? undefined : next.state.text)
 
     if (next.request) void request(next.request)
   }

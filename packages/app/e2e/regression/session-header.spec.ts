@@ -1660,9 +1660,8 @@ for (const entry of ["header", "sidebar name"] as const) {
 
     await expect(page.getByRole("heading", { level: 1, name, exact: true })).toBeVisible()
     await expect(page.getByRole("region", { name: `Новый разговор в проекте «${name}»`, exact: true })).toBeVisible()
-    await expect(page.getByRole("button", { name: "Инструкции для агента", exact: true })).toBeVisible()
-    await expect(page.getByRole("tab", { name: "Разговоры", exact: true })).toBeVisible()
-    await expect(page.getByRole("tab", { name: "Источники", exact: true })).toBeVisible()
+    for (const section of ["Инструкции", "Документы", "Разговоры"])
+      await expect(page.getByRole("main").getByRole("region", { name: section, exact: true })).toBeVisible()
   })
 }
 

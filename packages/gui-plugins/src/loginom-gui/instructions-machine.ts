@@ -12,7 +12,9 @@ export type Request = { type: "load"; attempt: number } | { type: "save"; attemp
 export type Event =
   | { type: "retry" | "submit" | "disposed" }
   | { type: "edit"; text: string }
-  | { type: "loaded" | "saved"; attempt: number; text: string | undefined }
+  // `draft` is what an earlier opening of the window left unsaved.
+  | { type: "loaded"; attempt: number; text: string | undefined; draft?: string }
+  | { type: "saved"; attempt: number; text: string | undefined }
 
 type Transition = { state: State; request?: Request }
 
@@ -52,7 +54,7 @@ export function transitionInstructions(state: State, event: Event): Transition {
 
     if (text === undefined) return { state: { type: "load-failed", attempt } }
 
-    return { state: { type: "ready", attempt, saved: text, text } }
+    return { state: { type: "ready", attempt, saved: text, text: event.draft ?? text } }
   }
 
   if (event.type === "saved" && state.type === "saving" && state.attempt === event.attempt) {

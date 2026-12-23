@@ -27,6 +27,7 @@ async function fixture(
   const deleted: string[] = []
 
   const newProjects: string[] = []
+  const renamed: [string, string][] = []
   const makeOperations = (localFolders = folders) =>
     createSidebarOperations({
       session,
@@ -43,6 +44,7 @@ async function fixture(
         await rmdir(directory)
         return true
       },
+      renameProject: async (id, name) => void renamed.push([id, name]),
       registerLoose: async () => {},
       forgetLoose: async () => true,
       async removeSessions(ids, callbacks) {
@@ -62,7 +64,7 @@ async function fixture(
       },
     })
 
-  return { folders, project, source, deleted, newProjects, makeOperations, root, operations: makeOperations() }
+  return { folders, project, source, deleted, renamed, newProjects, makeOperations, root, operations: makeOperations() }
 }
 
 const target = { type: "move", id: "chat", target: { type: "project", id: "reports" } } as const
@@ -476,4 +478,11 @@ test("rechecks a persisted move marker against the confirmed server location", a
   await operations.execute({ type: "deleteProject", id: "reports" })
   expect(deleted).toBe(true)
   await expect(stat(directory)).rejects.toMatchObject({ code: "ENOENT" })
+})
+
+test("renames a project by its ID and leaves its folder alone", async () => {
+  const setup = await fixture(async () => new Response(null, { status: 500 }))
+  await setup.operations.execute({ type: "renameProject", id: "reports", title: "Выручка" })
+  expect(setup.renamed).toEqual([["reports", "Выручка"]])
+  await expect(stat(setup.project.directory)).resolves.toBeDefined()
 })

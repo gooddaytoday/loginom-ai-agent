@@ -5,7 +5,6 @@ import path from "node:path"
 import { managedFolders } from "./folders-main"
 import {
   addProjectDocuments,
-  addProjectSource,
   opensAsDocument,
   projectDocument,
   projectSources,
@@ -55,14 +54,12 @@ async function workspace() {
   }
 }
 
-test("instructions and sources are stored in the project's working folder", async () => {
+test("instructions and other files are stored in the project's working folder", async () => {
   const root = await realpath(await mkdtemp(path.join(tmpdir(), "loginom-project-content-")))
 
   try {
     const directory = path.join(root, "project")
-    const source = path.join(root, "sales.csv")
     await mkdir(directory)
-    await writeFile(source, "region;amount\nNorth;1")
     expect(await readProjectInstructions(directory)).toBe("")
     const text = "Сохраняй итоговые таблицы в папку results."
     await saveProjectInstructions({ directory, text })
@@ -71,11 +68,8 @@ test("instructions and sources are stored in the project's working folder", asyn
     await expect(saveProjectInstructions({ directory, text: "😀".repeat(4097) })).rejects.toThrow()
     expect(await readProjectInstructions(directory)).toBe(text)
 
-    await addProjectSource(directory, source)
+    await writeFile(path.join(directory, "sales.csv"), "region;amount\nNorth;1")
     expect(await projectSources(directory)).toEqual(["sales.csv"])
-    await writeFile(source, "replacement")
-    await expect(addProjectSource(directory, source)).rejects.toMatchObject({ code: "EEXIST" })
-    expect(await readFile(path.join(directory, "sales.csv"), "utf8")).toBe("region;amount\nNorth;1")
   } finally {
     await rm(root, { recursive: true, force: true })
   }

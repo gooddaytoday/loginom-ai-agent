@@ -61,7 +61,6 @@ export const ManagedFolders = Ipc.define({
     project: { input: Schema.String, output: Schema.String },
     conversation: { input: Schema.String, output: Schema.String },
     projectSources: { input: Schema.String, output: Schema.Array(Schema.String) },
-    addProjectSource: { input: Schema.String, output: Schema.Void },
     // `files` are paths of dropped files; without them the system picker opens. A cancelled picker adds nothing.
     addProjectDocuments: {
       input: Schema.Struct({ directory: Schema.String, files: Schema.optional(Schema.Array(Schema.String)) }),

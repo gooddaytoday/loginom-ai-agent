@@ -38,6 +38,9 @@ export function mountSidebar(mode: "retry" | "timeout" | "history-error" | "acti
             case "rename":
               host.dataset.renamed = action.title
               break
+            case "renameProject":
+              host.dataset.renamedProject = action.title
+              break
             case "move":
               if (action.target.type === "new") throw new SidebarActionError("actionUnavailable")
               host.dataset.moved = action.target.type
@@ -62,9 +65,6 @@ export function mountSidebar(mode: "retry" | "timeout" | "history-error" | "acti
       pinned: (id) => pins().includes(id),
       togglePin(id) {
         setPins((previous) => (previous.includes(id) ? previous.filter((item) => item !== id) : [...previous, id]))
-      },
-      openSettings(directory) {
-        host.dataset.settings = directory
       },
       canManage: () => true,
       confirmText: (key, name) => `${key} ${name}`,

@@ -40,6 +40,7 @@ type SidebarOperationsInput = {
   removeSessions: NonNullable<ShellNavigationInput["removeSessions"]>
   sessionDeleted(id: string, directory: string): void
   projectDeleted(id: string, directory: string): Promise<void>
+  renameProject(id: string, name: string): Promise<void>
 }
 
 export class SidebarActionError extends Error {
@@ -354,6 +355,9 @@ export function createSidebarOperations(input: SidebarOperationsInput) {
         await session.update({ sessionID: item.id, title: action.title })
         return
       }
+
+      // Only the name the app shows changes: the folder on the disk keeps its own.
+      if (action.type === "renameProject") return input.renameProject(action.id, action.title)
 
       return change(async () => {
         if (action.type === "deleteProject") return removeProject(action.id)

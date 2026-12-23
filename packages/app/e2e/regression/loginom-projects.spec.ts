@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test"
 import { conversations, openLoginomProjects, sales, stock } from "../utils/loginom-projects"
+import type { LoginomFolders } from "../utils/settings-wsl.fixture"
 import { project as listed } from "../utils/app"
 import { expectTargetSize } from "../utils/narrow-layout"
 
@@ -147,5 +148,173 @@ test.describe("project row", () => {
         await expectTargetSize(button)
       }
     })
+  })
+})
+
+type Document = {
+  name: string
+  size: number
+  text: { status: "ready" | "preparing" } | { status: "none"; reason: string }
+}
+
+const folders = (page: Page) =>
+  page.evaluate(() => (window as unknown as Window & { loginomFolders: LoginomFolders }).loginomFolders)
+
+/** The product on the page of the project «Склад», with the documents the server lists. */
+async function openProjectPage(
+  page: Page,
+  input: { documents?: Document[]; desktop?: Partial<LoginomFolders>; width?: number } = {},
+) {
+  const documents = input.documents ?? []
+  const asked = { count: 0 }
+  await page.setViewportSize({ width: input.width ?? 1440, height: 900 })
+  await page.addInitScript((value) => Object.assign(window, { loginomFolders: value }), input.desktop ?? {})
+  const workspace = await openLoginomProjects(page, {
+    onRpc: ({ rpcID, method }) => {
+      if (rpcID !== "loginom.project-documents" || method !== "list") return
+      asked.count++
+
+      return { output: documents }
+    },
+  })
+  await expect(page.getByRole("textbox", { name: "Промпт", exact: true })).toBeVisible({ timeout: 30_000 })
+  if (input.width === 390) await page.getByRole("button", { name: "Вкладки", exact: true }).click()
+  await workspace.sidebar.getByRole("button", { name: stock.name, exact: true }).click()
+  await expect(page.getByRole("heading", { level: 1, name: stock.name, exact: true })).toBeVisible()
+
+  return {
+    ...workspace,
+    documents,
+    asked,
+    instructions: page.getByRole("region", { name: "Инструкции", exact: true }),
+    list: page.getByRole("region", { name: "Документы", exact: true }),
+  }
+}
+
+test.describe("project page", () => {
+  test("instructions and documents are visible without a click", async ({ page }) => {
+    const view = await openProjectPage(page, {
+      documents: [
+        { name: "Описание API.docx", size: 20_480, text: { status: "ready" } },
+        { name: "Скан договора.pdf", size: 3_500_000, text: { status: "none", reason: "scan" } },
+      ],
+      desktop: { instructions: { [stock.directory]: "Суммы показывай в тысячах." }, other: ["выгрузка.csv"] },
+    })
+    await expect(view.instructions.getByText("Суммы показывай в тысячах.")).toBeVisible()
+    await expect(view.instructions.getByText("Действуют во всех разговорах этого проекта")).toBeVisible()
+    await expect(view.instructions.getByRole("button", { name: "Изменить", exact: true })).toBeVisible()
+    await expect(view.list.getByText("Word · 20 кБ")).toBeVisible()
+    await expect(view.list.getByText("PDF · 3,3 МБ")).toBeVisible()
+    await expect(view.list.getByText("В этом PDF нет текста, агент его не прочитает")).toBeVisible()
+    await expect(page.getByRole("main").getByRole("region", { name: "Разговоры", exact: true })).toBeVisible()
+    await expect(page.getByRole("tab")).toHaveCount(0)
+    await expect(page.getByText("выгрузка.csv")).toBeHidden()
+    await page.getByText("Другие файлы в папке").click()
+    await expect(page.getByText("выгрузка.csv")).toBeVisible()
+  })
+
+  test("an empty project says what documents and instructions are for", async ({ page }) => {
+    const view = await openProjectPage(page)
+    await expect(view.instructions.getByRole("button", { name: "Добавить", exact: true })).toBeVisible()
+    await expect(view.instructions.getByText(/^Например:/)).toBeVisible()
+    await expect(view.list.getByText("Описание API, справочники, правила. Агент сам откроет нужное.")).toBeVisible()
+    await expect(view.list.getByRole("button", { name: "Добавить документы" })).toBeVisible()
+    await expect(page.getByText("Другие файлы в папке")).toHaveCount(0)
+  })
+
+  for (const close of ["Escape", "outside", "cross"]) {
+    test(`unsaved instructions survive closing the window by ${close}`, async ({ page }) => {
+      const view = await openProjectPage(page)
+      await view.instructions.getByRole("button", { name: "Добавить", exact: true }).click()
+      const dialog = page.getByRole("dialog", { name: "Инструкции проекта" })
+      await expect(dialog.getByText(`Только для проекта «${stock.name}».`, { exact: false })).toBeVisible()
+      await dialog.getByRole("textbox").fill("Отвечай коротко")
+      if (close === "Escape") await page.keyboard.press("Escape")
+      if (close === "outside") await page.mouse.click(5, 450)
+      if (close === "cross") await dialog.getByRole("button", { name: /close|закрыть/i }).click()
+      await expect(dialog).toBeHidden()
+      await view.instructions.getByRole("button", { name: "Добавить", exact: true }).click()
+      await expect(dialog.getByRole("textbox")).toHaveValue("Отвечай коротко")
+      await expect(dialog.getByText("Не сохранено")).toBeVisible()
+      await dialog.getByRole("button", { name: "Сохранить", exact: true }).click()
+      await expect(dialog.getByText("Не сохранено")).toHaveCount(0)
+      await page.keyboard.press("Escape")
+      await expect(view.instructions.getByText("Отвечай коротко")).toBeVisible()
+    })
+  }
+
+  test("adding tells what was replaced and what failed, each by name", async ({ page }) => {
+    const view = await openProjectPage(page, {
+      desktop: {
+        added: [
+          { name: "a.txt", status: "replaced" },
+          { name: "b.txt", status: "failed", reason: "unavailable" },
+          { name: "папка", status: "failed", reason: "notFile" },
+        ],
+      },
+    })
+    await expect(view.list.getByText(/^Описание API/)).toBeVisible()
+    view.documents.push({ name: "a.txt", size: 10, text: { status: "preparing" } })
+    await view.list.getByRole("button", { name: "Добавить документы" }).click()
+    await expect(view.list.getByText("Готовим текст для агента…")).toBeVisible()
+    await expect(view.list.getByText("Заменён: a.txt")).toBeVisible()
+    await expect(view.list.getByRole("alert")).toHaveText([
+      "Не получилось с файлом «b.txt»: не удалось прочитать или записать его",
+      "Не добавлен «папка»: это не файл",
+    ])
+    view.documents[0] = { name: "a.txt", size: 10, text: { status: "ready" } }
+    await expect(view.list.getByText("Готовим текст для агента…")).toHaveCount(0)
+    const asked = view.asked.count
+    await page.waitForTimeout(1500)
+    expect(view.asked.count).toBe(asked)
+  })
+
+  test("dropped files are added by their paths and a failed replace still refreshes", async ({ page }) => {
+    const view = await openProjectPage(page, {
+      documents: [{ name: "old.pdf", size: 10, text: { status: "ready" } }],
+      desktop: { replaced: { name: "old.pdf", status: "failed", reason: "unavailable" } },
+    })
+    const data = await page.evaluateHandle(() => {
+      const transfer = new DataTransfer()
+      transfer.items.add(new File(["x"], "api.json"))
+
+      return transfer
+    })
+    await view.list.dispatchEvent("dragover", { dataTransfer: data })
+    await expect(view.list.getByText("Отпустите файлы, чтобы добавить")).toBeVisible()
+    await view.list.dispatchEvent("drop", { dataTransfer: data })
+    await expect.poll(async () => (await folders(page)).calls).toContain(
+      `addProjectDocuments ${JSON.stringify({ directory: stock.directory, files: ["/data/api.json"] })}`,
+    )
+    await expect(view.list.getByText("Отпустите файлы, чтобы добавить")).toHaveCount(0)
+
+    view.documents.push({ name: "new.pdf", size: 10, text: { status: "ready" } })
+    await view.list.getByRole("button", { name: "Заменить — old.pdf" }).click()
+    await expect(view.list.getByRole("alert")).toContainText("old.pdf")
+    await expect(view.list.getByText("new.pdf")).toBeVisible()
+
+    await view.list.getByRole("button", { name: "Открыть — old.pdf" }).press("Enter")
+    view.documents.splice(0, 1)
+    await view.list.getByRole("button", { name: "Удалить — old.pdf" }).click()
+    await expect(page.getByText("Файл «old.pdf» перемещён в корзину")).toBeVisible()
+    await expect(view.list.getByRole("button", { name: "Удалить — old.pdf" })).toHaveCount(0)
+  })
+
+  test("«⋯» renames a project and offers no settings", async ({ page }) => {
+    const view = await openProjectPage(page)
+    const updates: unknown[] = []
+    page.on("request", (request) => {
+      if (request.method() === "PATCH" && request.url().includes("/api/project/")) updates.push(request.postDataJSON())
+    })
+    await view.sidebar.getByRole("button", { name: stock.name, exact: true }).hover()
+    await view.sidebar.getByRole("button", { name: `Действия — ${stock.name}`, exact: true }).click()
+    await expect(page.getByRole("menuitem", { name: "Настройки проекта" })).toHaveCount(0)
+    await page.getByRole("menuitem", { name: "Переименовать", exact: true }).click()
+    const dialog = page.getByRole("dialog", { name: "Переименовать" })
+    await expect(dialog.getByRole("textbox")).toHaveValue(stock.name)
+    await dialog.getByRole("textbox").fill("Остатки")
+    await page.keyboard.press("Enter")
+    await expect.poll(() => updates).toEqual([{ name: "Остатки" }])
+    await expect(dialog).toBeHidden()
   })
 })

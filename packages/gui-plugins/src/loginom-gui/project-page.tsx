@@ -2,13 +2,14 @@ import { createLatest, usePlugin, type IpcClient } from "@opencode/plugin/gui"
 import type { NavigationProjectPageInput } from "@opencode/plugin/gui/builtin"
 import { Button } from "@opencode/ui/button"
 import { useDialog } from "@opencode/ui/context/dialog"
-import { Dialog, DialogBody, DialogHeader, DialogTitle } from "@opencode/ui/dialog"
+import { Dialog, DialogBody, DialogHeader, DialogTitleGroup } from "@opencode/ui/dialog"
 import { Icon } from "@opencode/ui/icon"
-import { Tabs } from "@opencode/ui/tabs"
-import { createSignal, For, onCleanup, Show } from "solid-js"
+import { createSignal, For, Show } from "solid-js"
 import type { ManagedFolders } from "./folders"
 import type definition from "./index"
 import { InstructionsEditor } from "./instructions"
+import { ProjectDocuments } from "./project-documents"
+import { instructionsDraft } from "./project-memory"
 
 type Folders = IpcClient<(typeof ManagedFolders)["spec"]>
 
@@ -16,35 +17,6 @@ const pageSize = 20
 
 export default function ProjectPage(props: { input: NavigationProjectPageInput; folders: Folders }) {
   const ctx = usePlugin<typeof definition>()
-  const dialog = useDialog()
-  const [request, setRequest] = createSignal({ limit: pageSize })
-
-  const history = createLatest(request, async ({ limit }, signal) => {
-    const rows = await props.input.sessions(limit + 1, signal)
-
-    return { rows: rows.slice(0, limit), more: rows.length > limit }
-  })
-
-  const instructions = () => {
-    const directory = props.input.project.directory
-    void dialog.show(() => (
-      <Dialog>
-        <DialogHeader>
-          <DialogTitle>{ctx.t("instructionsHeading")}</DialogTitle>
-        </DialogHeader>
-        <DialogBody>
-          <InstructionsEditor
-            read={(signal) => props.folders.readProjectInstructions(directory, { signal })}
-            save={async (text, signal) => {
-              await props.folders.saveProjectInstructions({ directory, text }, { signal })
-
-              return text
-            }}
-          />
-        </DialogBody>
-      </Dialog>
-    ))
-  }
 
   return (
     <main class="mx-auto flex w-full max-w-[920px] min-w-0 flex-col gap-5 px-4 py-6 md:px-8 md:py-12">
@@ -57,101 +29,158 @@ export default function ProjectPage(props: { input: NavigationProjectPageInput; 
       <section aria-label={ctx.t("projectPrompt", { name: props.input.project.title })}>
         {props.input.composer(ctx.t("projectPrompt", { name: props.input.project.title }))}
       </section>
-      <Button class="self-start" variant="ghost" onClick={instructions}>
-        {ctx.t("instructionsHeading")}
-      </Button>
-      <Tabs defaultValue="conversations" variant="line">
-        <Tabs.List aria-label={ctx.t("projectContent")}>
-          <Tabs.Trigger value="conversations">{ctx.t("conversations")}</Tabs.Trigger>
-          <Tabs.Trigger value="sources">{ctx.t("projectSources")}</Tabs.Trigger>
-        </Tabs.List>
-        <Tabs.Content value="conversations" class="flex min-w-0 flex-col gap-1 py-3">
-          <Show when={history.loading && !history.latest}>
-            <p role="status">{ctx.t("projectContentLoading")}</p>
-          </Show>
-          <Show when={history.error}>
-            <div class="flex flex-wrap items-center gap-2">
-              <p role="alert">{ctx.t("projectContentFailed")}</p>
-              <Button variant="ghost" onClick={() => setRequest({ limit: request().limit })}>
-                {ctx.t("instructionsRetry")}
-              </Button>
-            </div>
-          </Show>
-          <For each={history.latest?.rows}>
-            {(session) => (
-              <Button variant="ghost" class="w-full justify-start" onClick={() => props.input.openSession(session.id)}>
-                <span class="min-w-0 truncate" dir="auto">{session.title}</span>
-              </Button>
-            )}
-          </For>
-          <Show when={history.latest?.rows.length === 0}>
-            <p class="text-v2-text-text-muted">{ctx.t("projectNoConversations")}</p>
-          </Show>
-          <Show when={history.latest?.more && !history.error}>
-            <Button
-              variant="ghost"
-              class="self-start"
-              disabled={history.loading}
-              onClick={() => setRequest((current) => ({ limit: current.limit + pageSize }))}
-            >
-              {ctx.t("showMoreConversations")}
-            </Button>
-          </Show>
-        </Tabs.Content>
-        <Tabs.Content value="sources" class="py-3">
-          <Sources directory={props.input.project.directory} folders={props.folders} />
-        </Tabs.Content>
-      </Tabs>
+      {/* The page stays mounted when the window moves to another project. */}
+      <Show when={props.input.project.directory} keyed>
+        {(directory) => (
+          <>
+            <Instructions directory={directory} title={props.input.project.title} folders={props.folders} />
+            <ProjectDocuments directory={directory} folders={props.folders} />
+            <OtherFiles directory={directory} folders={props.folders} />
+            <Conversations input={props.input} />
+          </>
+        )}
+      </Show>
     </main>
   )
 }
 
-function Sources(props: { directory: string; folders: Folders }) {
+function Instructions(props: { directory: string; title: string; folders: Folders }) {
   const ctx = usePlugin<typeof definition>()
-  const controller = new AbortController()
-  onCleanup(() => controller.abort())
-  const [revision, refresh] = createSignal(0)
-  const [upload, setUpload] = createSignal<"idle" | "selecting" | "failed">("idle")
-  const files = createLatest(revision, (_, signal) => props.folders.projectSources(props.directory, { signal }))
+  const dialog = useDialog()
+  const [revision, setRevision] = createSignal(0)
+  const refresh = () => setRevision((current) => current + 1)
+  const text = createLatest(revision, (_, signal) =>
+    props.folders.readProjectInstructions(props.directory, { signal }),
+  )
+  const written = () => (text.error ? undefined : text.latest?.trim())
 
-  const add = async () => {
-    setUpload("selecting")
+  const edit = () => {
+    const directory = props.directory
+    const title = props.title
+    void dialog.show(
+      () => (
+        <Dialog>
+          <DialogHeader>
+            <DialogTitleGroup
+              title={ctx.t("instructionsProjectTitle")}
+              description={ctx.t("instructionsProjectDescription", { name: title })}
+            />
+          </DialogHeader>
+          <DialogBody>
+            <InstructionsEditor
+              draft={instructionsDraft(directory)}
+              read={(signal) => props.folders.readProjectInstructions(directory, { signal })}
+              save={async (value, signal) => {
+                await props.folders.saveProjectInstructions({ directory, text: value }, { signal })
+                refresh()
 
-    try {
-      await props.folders.addProjectSource(props.directory, { signal: controller.signal })
-
-      if (controller.signal.aborted) return
-
-      setUpload("idle")
-      refresh((current) => current + 1)
-    } catch {
-      if (!controller.signal.aborted) setUpload("failed")
-    }
+                return value
+              }}
+            />
+          </DialogBody>
+        </Dialog>
+      ),
+      refresh,
+    )
   }
 
   return (
-    <div class="flex flex-col gap-2">
-      <Show when={files.loading && !files.latest}>
-        <p role="status">{ctx.t("projectContentLoading")}</p>
-      </Show>
-      <Show when={files.error}>
+    <section aria-labelledby="project-instructions" class="flex min-w-0 flex-col items-start gap-1">
+      <h2 id="project-instructions" class="font-medium">
+        {ctx.t("projectInstructions")}
+      </h2>
+      <p class="text-xs text-v2-text-text-muted">{ctx.t("projectInstructionsCaption")}</p>
+      <Show when={text.error}>
         <div class="flex flex-wrap items-center gap-2">
-          <p role="alert">{ctx.t("projectContentFailed")}</p>
-          <Button variant="ghost" onClick={() => refresh((current) => current + 1)}>{ctx.t("instructionsRetry")}</Button>
+          <p role="alert">{ctx.t("instructionsLoadFailed")}</p>
+          <Button variant="ghost" onClick={refresh}>
+            {ctx.t("instructionsRetry")}
+          </Button>
         </div>
       </Show>
-      <Show when={files.latest?.length === 0}>
-        <p class="text-v2-text-text-muted">{ctx.t("projectNoSources")}</p>
+      <Show when={written()}>
+        {(value) => (
+          <p class="line-clamp-6 w-full whitespace-pre-wrap break-words" dir="auto">
+            {value()}
+          </p>
+        )}
       </Show>
-      <ul class="flex flex-col gap-1">
-        <For each={files.latest}>{(file) => <li class="break-words" dir="auto">{file}</li>}</For>
-      </ul>
-      <Button variant="ghost" class="self-start" disabled={upload() === "selecting"} onClick={add}>
-        {ctx.t("projectAddSource")}
+      <Show when={written() === ""}>
+        <p class="text-v2-text-text-muted">{ctx.t("projectInstructionsEmpty")}</p>
+      </Show>
+      <Button variant="outline" onClick={edit}>
+        {ctx.t(written() ? "projectInstructionsEdit" : "projectInstructionsAdd")}
       </Button>
-      <Show when={upload() === "failed"}>
-        <p role="alert">{ctx.t("projectAddSourceFailed")}</p>
+    </section>
+  )
+}
+
+/** Files lying in the project's folder beside its documents: the agent's results, or what was put there by hand. */
+function OtherFiles(props: { directory: string; folders: Folders }) {
+  const ctx = usePlugin<typeof definition>()
+  const files = createLatest(
+    () => props.directory,
+    (directory, signal) => props.folders.projectSources(directory, { signal }),
+  )
+
+  return (
+    <Show when={!files.error && files.latest?.length}>
+      <details>
+        <summary class="cursor-pointer">{ctx.t("projectOtherFiles")}</summary>
+        <ul class="flex flex-col gap-1 pt-2 text-v2-text-text-muted">
+          <For each={files.latest}>{(file) => <li class="break-words" dir="auto">{file}</li>}</For>
+        </ul>
+      </details>
+    </Show>
+  )
+}
+
+function Conversations(props: { input: NavigationProjectPageInput }) {
+  const ctx = usePlugin<typeof definition>()
+  const [request, setRequest] = createSignal({ limit: pageSize })
+
+  const history = createLatest(request, async ({ limit }, signal) => {
+    const rows = await props.input.sessions(limit + 1, signal)
+
+    return { rows: rows.slice(0, limit), more: rows.length > limit }
+  })
+
+  return (
+    <section aria-labelledby="project-conversations" class="flex min-w-0 flex-col gap-1">
+      <h2 id="project-conversations" class="font-medium">
+        {ctx.t("conversations")}
+      </h2>
+      <Show when={history.loading && !history.latest}>
+        <p role="status">{ctx.t("projectContentLoading")}</p>
       </Show>
-    </div>
+      <Show when={history.error}>
+        <div class="flex flex-wrap items-center gap-2">
+          <p role="alert">{ctx.t("projectContentFailed")}</p>
+          <Button variant="ghost" onClick={() => setRequest({ limit: request().limit })}>
+            {ctx.t("instructionsRetry")}
+          </Button>
+        </div>
+      </Show>
+      <For each={history.latest?.rows}>
+        {(session) => (
+          <Button variant="ghost" class="w-full justify-start" onClick={() => props.input.openSession(session.id)}>
+            <span class="min-w-0 truncate" dir="auto">{session.title}</span>
+          </Button>
+        )}
+      </For>
+      <Show when={history.latest?.rows.length === 0}>
+        <p class="text-v2-text-text-muted">{ctx.t("projectNoConversations")}</p>
+      </Show>
+      <Show when={history.latest?.more && !history.error}>
+        <Button
+          variant="ghost"
+          class="self-start"
+          disabled={history.loading}
+          onClick={() => setRequest((current) => ({ limit: current.limit + pageSize }))}
+        >
+          {ctx.t("showMoreConversations")}
+        </Button>
+      </Show>
+    </section>
   )
 }

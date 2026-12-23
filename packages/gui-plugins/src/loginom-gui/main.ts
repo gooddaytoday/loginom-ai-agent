@@ -13,7 +13,6 @@ import { ManagedFolders } from "./folders"
 import { managedFolders } from "./folders-main"
 import {
   addProjectDocuments,
-  addProjectSource,
   opensAsDocument,
   projectDocument,
   projectSources,
@@ -309,17 +308,6 @@ const setup: Plugin.MainSetup = (ctx) => {
     projectSources,
     readProjectInstructions,
     saveProjectInstructions,
-    async addProjectSource(directory, caller) {
-      const window = ctx.windows.get(caller.window)
-
-      if (!window) return
-
-      const result = await dialog.showOpenDialog(window, { properties: ["openFile"] })
-      caller.signal.throwIfAborted()
-      const file = result.filePaths[0]
-
-      if (file) await addProjectSource(directory, file)
-    },
   })
 
   const views = new Map<number, Embed>()

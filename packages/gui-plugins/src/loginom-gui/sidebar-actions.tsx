@@ -15,7 +15,6 @@ export type SidebarActions = {
   dispatch(event: SidebarActionEvent): void
   pinned(id: string): boolean
   togglePin(id: string): void
-  openSettings?(directory: string): void
   canManage(directory: string): boolean
   confirmText(key: "confirmProject" | "confirmConversation", name: string): string
   issueText(issue: SidebarActionIssue): string
@@ -181,14 +180,17 @@ export function ProjectMenu(props: { project: SidebarProject; actions: SidebarAc
   return (
     <ActionsMenu label={`${props.text("actions")} — ${props.project.title}`}>
       <PinItem id={projectPin(props.project.directory)} actions={props.actions} text={props.text} />
-      <Show when={props.actions.openSettings}>
-        {(openSettings) => (
-          <Menu.Item onSelect={() => openSettings()(props.project.directory)}>
-            <Icon name="settings-gear" size="small" />
-            {props.text("projectSettings")}
-          </Menu.Item>
-        )}
-      </Show>
+      <Menu.Item
+        onSelect={() =>
+          props.actions.dispatch({
+            type: "ask",
+            prompt: { type: "renameProject", id: props.project.id, title: props.project.title },
+          })
+        }
+      >
+        <Icon name="edit" size="small" />
+        {props.text("rename")}
+      </Menu.Item>
       <Show when={props.actions.canManage(props.project.directory)}>
         <Menu.Item
           class="!text-v2-state-fg-danger"
@@ -241,7 +243,7 @@ export function SidebarActionDialog(props: { actions: SidebarActions; text: Side
   return (
     <dialog
       ref={dialog}
-      aria-label={props.text(view()?.prompt.type ?? "actions")}
+      aria-label={props.text(dialogName(view()?.prompt.type))}
       class="pointer-events-auto m-auto w-[min(480px,calc(100%-2rem))] rounded-[6px] bg-v2-background-bg-layer-01 p-4 text-v2-text-text-base shadow-lg backdrop:bg-black/40"
       onCancel={(event) => {
         event.preventDefault()
@@ -251,7 +253,8 @@ export function SidebarActionDialog(props: { actions: SidebarActions; text: Side
       <Show when={view()?.prompt} keyed>
         {(prompt) => {
           const deleting = isDeletePrompt(prompt)
-          const title = props.text(prompt.type)
+          const renaming = prompt.type === "rename" || prompt.type === "renameProject"
+          const title = props.text(dialogName(prompt.type))
           const count = () => view()?.count
           const issue = () => view()?.issue
 
@@ -280,8 +283,8 @@ export function SidebarActionDialog(props: { actions: SidebarActions; text: Side
                     autofocus
                     maxLength={120}
                     disabled={blocked()}
-                    value={prompt.type === "rename" ? prompt.title : ""}
-                    aria-label={prompt.type === "rename" ? title : props.text("projectName")}
+                    value={renaming ? prompt.title : ""}
+                    aria-label={renaming ? title : props.text("projectName")}
                     autocomplete="off"
                   />
                 }
@@ -325,6 +328,10 @@ export function SidebarActionDialog(props: { actions: SidebarActions; text: Side
       </Show>
     </dialog>
   )
+}
+
+function dialogName(type: SidebarActionPrompt["type"] | undefined) {
+  return type === "renameProject" ? "rename" : (type ?? "actions")
 }
 
 function isDeletePrompt(prompt: SidebarActionPrompt) {

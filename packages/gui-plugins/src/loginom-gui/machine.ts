@@ -817,7 +817,7 @@ export type SidebarActionIssue =
 
 export type SidebarActionPrompt =
   | { type: "rename" | "moveNew" | "deleteConversation"; id: string; title: string }
-  | { type: "deleteProject"; id: string; title: string }
+  | { type: "deleteProject" | "renameProject"; id: string; title: string }
 
 export type SidebarAction =
   | { type: "rename"; id: string; title: string }
@@ -828,6 +828,7 @@ export type SidebarAction =
     }
   | { type: "deleteConversation"; id: string; files: boolean }
   | { type: "deleteProject"; id: string }
+  | { type: "renameProject"; id: string; title: string }
 
 type SidebarDialog = {
   readonly prompt: SidebarActionPrompt
@@ -860,7 +861,8 @@ export const initialSidebarAction: SidebarActionState = { type: "closed", attemp
 function promptedAction(prompt: SidebarActionPrompt, value: string, files: boolean): SidebarAction | undefined {
   switch (prompt.type) {
     case "rename":
-      return value ? { type: "rename", id: prompt.id, title: value } : undefined
+    case "renameProject":
+      return value ? { type: prompt.type, id: prompt.id, title: value } : undefined
     case "moveNew":
       return value ? { type: "move", id: prompt.id, target: { type: "new", name: value } } : undefined
     case "deleteConversation":

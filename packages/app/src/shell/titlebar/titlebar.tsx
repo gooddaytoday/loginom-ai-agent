@@ -777,6 +777,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement; width: n
                                   connection={conn()}
                                   tab={currentTab()}
                                   onNavigate={closeMobileTabs}
+                                  onOpenDraft={(open) => dispatchMobileTabs({ type: "tab.requested", open })}
                                   onOpenSession={(id, open) => {
                                     const active = currentTab()
                                     const sameConversation =

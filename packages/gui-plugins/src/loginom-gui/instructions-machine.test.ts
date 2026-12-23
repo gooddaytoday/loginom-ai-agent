@@ -26,3 +26,8 @@ test("a failed save keeps the draft, and a late result cannot complete a later s
   const saved = transitionInstructions(stale, { type: "saved", attempt: 3, text: "new" }).state
   expect(instructionsView(saved)).toMatchObject({ saving: false, dirty: false, canSave: false })
 })
+
+test("unsaved text from an earlier opening comes back marked unsaved", () => {
+  const loaded = transitionInstructions(initialInstructions, { type: "loaded", attempt: 1, text: "old", draft: "new" })
+  expect(instructionsView(loaded.state)).toMatchObject({ dirty: true, canSave: true, form: { text: "new", saved: "old" } })
+})

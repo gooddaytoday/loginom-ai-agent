@@ -22,6 +22,17 @@ type FixtureMethod = (input: FixtureInput) => number | void
 // (default `wsl`). `ssh` adds a saved SSH server `box`, ready on that endpoint with password `ssh-1`; each connect
 // brings up a new remote server with the next password (`ssh-2`, ...). `storage=async` stores in localStorage behind
 // asynchronous reads like the desktop app's; reads of keys matching the pattern `hold` wait for "Load held storage".
+/** What the desktop side answers about projects' folders. A test sets it before the window opens. */
+export type LoginomFolders = {
+  /** Every call about a project's content, as `method input`. */
+  calls: string[]
+  instructions: Record<string, string>
+  /** Files in a project's root. */
+  other: string[]
+  added: unknown[]
+  replaced: unknown
+}
+
 export function mount(input: {
   server: string
   mode: "failed" | "stopped" | "ready"
@@ -271,6 +282,35 @@ export function mount(input: {
     const loginomNavigation = !!localStorage.getItem("opencode.e2e.loginom-navigation")
     let sidebarChange: string | null = null
 
+    const folders: LoginomFolders = {
+      calls: [],
+      instructions: {},
+      other: [],
+      added: [],
+      replaced: null,
+      ...(window as Window & { loginomFolders?: Partial<LoginomFolders> }).loginomFolders,
+    }
+    Object.assign(window, { loginomFolders: folders })
+
+    const projectContent = (method: string, value: unknown) => {
+      // SAFETY: the folders contract gives these methods a directory, alone or beside a text or a name.
+      const target = value as { directory: string; text: string }
+      const answers: Record<string, () => unknown> = {
+        projectSources: () => folders.other,
+        readProjectInstructions: () => folders.instructions[String(value)] ?? "",
+        saveProjectInstructions: () => void (folders.instructions[target.directory] = target.text),
+        addProjectDocuments: () => folders.added,
+        replaceProjectDocument: () => folders.replaced,
+        openProjectDocument: () => undefined,
+        removeProjectDocument: () => undefined,
+      }
+
+      if (!answers[method]) return
+      folders.calls.push(`${method} ${JSON.stringify(value)}`)
+
+      return { output: answers[method]() }
+    }
+
     const bridge: Bridge = {
       packaged: false,
       async call(request) {
@@ -286,6 +326,10 @@ export function mount(input: {
           if (request.method === "project") return `C:/Loginom/Loginom AI Agent/Проекты/${request.input}`
 
           if (request.method === "conversation") return `C:/Loginom/Loginom AI Agent/Без проекта/${request.input}`
+
+          const content = projectContent(request.method, request.input)
+
+          if (content) return content.output
 
           if (request.method === "claimSidebarChange") {
             if (sidebarChange) return null
@@ -383,6 +427,7 @@ export function mount(input: {
         window.open(url, "_blank", "noopener,noreferrer")
       },
       openDirectoryPickerDialog: async () => null,
+      getPathForFile: (file) => `/data/${file.name}`,
       notify: async () => undefined,
       restart: unused,
       plugins: bridge,

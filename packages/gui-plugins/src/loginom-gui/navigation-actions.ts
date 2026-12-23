@@ -77,6 +77,10 @@ export function createNavigationActions(
         server.data.session.status(item.id) === "running" ||
         server.data.session.pending.list(item.id).some((entry) => entry.type !== "synthetic"),
       createProject: (name) => createProject(name, ctx.signal, false),
+      async renameProject(id, name) {
+        // The server announces the change, and the navigation follows it.
+        await server.client.project.update({ projectID: id, name })
+      },
       async registerLoose(directory) {
         const project = await server.client.experimental.project.register({ directory, experimental: { hidden: true } })
 
@@ -142,7 +146,6 @@ export function createNavigationActions(
     movedProject,
     pinned: pins.has,
     togglePin: pins.toggle,
-    openSettings: input.openProjectSettings,
     canManage: isManagedProject,
     confirmText: (key, name) => ctx.t(key, { name }),
     issueText,

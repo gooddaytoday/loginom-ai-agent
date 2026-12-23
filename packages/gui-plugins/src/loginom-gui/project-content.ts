@@ -41,14 +41,6 @@ export async function projectSources(directory: string) {
   return files.filter((entry) => entry.isFile() && isSource(entry.name)).map((entry) => entry.name).sort()
 }
 
-export async function addProjectSource(directory: string, file: string) {
-  const name = path.basename(file)
-
-  if (!isSource(name)) throw new Error("Invalid project source name")
-
-  await copyFile(file, path.join(await projectDirectory(directory), name), constants.COPYFILE_EXCL)
-}
-
 type Change = typeof ProjectDocumentChange.Type
 
 /** Moves a file to the system's bin. */

@@ -1278,6 +1278,7 @@ function mockHandlers(
           Effect.succeed({
             ...currentProject(config.project, payload.directory),
             id: `registered:${payload.directory}`,
+            ...(payload.name ? { name: payload.name } : {}),
             canonical: payload.directory,
             experimental: payload.experimental,
           }),

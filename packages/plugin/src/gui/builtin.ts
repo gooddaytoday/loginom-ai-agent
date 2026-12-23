@@ -621,12 +621,6 @@ export interface ShellNavigationInput {
     withdraw?: boolean
   }): Promise<boolean>
   /**
-   * Open the shell's settings for this project.
-   *
-   * @param directory - The project's canonical directory.
-   */
-  openProjectSettings?(directory: string): void
-  /**
    * Remove sessions after the shell's close checks for the entire list.
    *
    * @param ids - The root session IDs to remove.
