@@ -1,4 +1,4 @@
-export function clusterProfilesSurface(rt,state,controls,window) {
+export async function clusterProfilesSurface(rt,state,controls,window) {
   const {step,arg,base,scope,task,binding,overlay} = state;
   const q = task.parameters;
   const ui = controls(rt,scope,base);
@@ -252,7 +252,12 @@ export function clusterProfilesSurface(rt,state,controls,window) {
       controller.RemoveCellFromSelection(count - 1);
       if (controller.FSelectedCellData.length >= count) throw Error('Cluster selection did not shrink');
     }
-    controller.FireSelectionChangeEvent?.();
+    // Wait for Studio to synchronize the comparison stores before navigating away.
+    if (typeof base.UpdateComparisonSelection === 'function') {
+      await base.UpdateComparisonSelection([]);
+    } else {
+      controller.FireSelectionChangeEvent?.();
+    }
     if (controller.FSelectedCellData.length !== 0) throw Error('Cluster selection did not clear');
     if (binding.clusterSelection?.base === base) delete binding.clusterSelection;
     return true;

@@ -491,11 +491,11 @@ for (const command of ['ascItem','lockItem']) {
   });
 }
 
-for (const [missing,returnToScenario,useActiveController,name] of [
-  [true,false,true,'refuses a missing second cell before changing the comparison'],
-  [false,false,true,'clicks each cell at its current position and keeps the selection in the open card'],
-  [false,true,true,'captures the comparison before clearing selection on the active grid and returning'],
-  [false,true,false,'clears selection on the grid for the current axis before returning'],
+for (const [missing,returnToScenario,useActiveController,hasComparisonSync,name] of [
+  [true,false,true,true,'refuses a missing second cell before changing the comparison'],
+  [false,false,true,true,'clicks each cell at its current position and keeps the selection in the open card'],
+  [false,true,true,true,'awaits comparison synchronization after the snapshot and before returning'],
+  [false,true,false,false,'notifies the grid for the current axis when comparison synchronization is unavailable'],
 ]) test('Cluster Profiles '+name, async ()=>{
   const {f,base,control,run,root,scenario} = await clusterFixture();
   const matrix = base.Items.grdInRows;
@@ -556,6 +556,15 @@ for (const [missing,returnToScenario,useActiveController,name] of [
       events.push('notify');
     },
   };
+  if (hasComparisonSync) {
+    base.UpdateComparisonSelection = async cells=>{
+      events.push('sync started');
+      assert.deepEqual([...cells],[]);
+      assert.equal(selection.length,0);
+      await new Promise(resolve=>setImmediate(resolve));
+      events.push('synchronized');
+    };
+  }
   if (useActiveController) base.FActiveGridController = controller;
   else base.FClustersInRowsGridController = controller;
   for (const [i,cell] of cells.entries()) cell.click = ()=>{
@@ -577,7 +586,8 @@ for (const [missing,returnToScenario,useActiveController,name] of [
     assert.deepEqual(result.output.data.selected_cells,addresses);
     assert.deepEqual(result.output.data.comparison.indicators.rows,[{DisplayName:'One'},{DisplayName:'Two'}]);
     assert.equal(result.output.returned_to_scenario,returnToScenario);
-    assert.deepEqual(events,returnToScenario ? ['snapshot','remove 1','remove 0','notify','scenario'] : ['snapshot']);
+    const notification = hasComparisonSync ? ['sync started','synchronized'] : ['notify'];
+    assert.deepEqual(events,returnToScenario ? ['snapshot','remove 1','remove 0',...notification,'scenario'] : ['snapshot']);
     assert.equal(selection.length,returnToScenario ? 0 : cells.length);
   }
 });
