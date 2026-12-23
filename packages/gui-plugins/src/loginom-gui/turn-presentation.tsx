@@ -52,7 +52,8 @@ function staysOutside(call: SessionMessageAssistantTool, later: readonly { part:
 
   if (confirmedExport(call.name, call.state.status, metadata) || hasGraphNotices(metadata?.loginom)) return true
 
-  if (metadata?.loginomHostError !== undefined) return true
+  // The connection card holds the button the person needs next.
+  if (metadata?.loginomHostError !== undefined || metadata?.connectionRequired === true) return true
 
   const facts = Option.getOrUndefined(decodeFacts(metadata?.loginom))
   const failed =
@@ -269,7 +270,8 @@ function setup(
         else summarizedParts.push({ messageID, partID: part.id })
       }
 
-      if (!worked) return { kind: "summary", summarizedParts, footer: ExportFooter, visibleToolIDs }
+      // Without the finished line nothing could open the folded calls again.
+      if (!worked) return { kind: "summary", summarizedParts: [], footer: ExportFooter, visibleToolIDs }
 
       const seconds = Math.round(input.durationMs / 1000)
 

@@ -155,6 +155,67 @@ test.each([
   expect(value?.kind === "summary" && value.label).toBe(label)
 })
 
+function describeCompleted(content: { name: string; metadata?: Record<string, JsonValue> }[]) {
+  let presentation: TurnPresentation | undefined
+  setup(
+    {
+      add: (_, value) => (presentation = value),
+      servers: { get: () => undefined, list: () => [] },
+      locale: { locale: () => "en", direction: () => "ltr" },
+      t: (key) => key,
+      plural: (key, count) => `${key}:${count}`,
+    },
+  )
+
+  const value = presentation?.describe({
+    sessionKey: "server\nsession",
+    phase: "completed",
+    durationMs: 1_000,
+    messages: [
+      {
+        id: "work",
+        type: "assistant",
+        agent: "build",
+        model: { id: "fixture", providerID: "test" },
+        time: { created: 1, completed: 2 },
+        content: content.map(({ name, metadata }) => ({
+          type: "tool" as const,
+          id: name,
+          name,
+          time: { created: 1 },
+          state: {
+            status: "completed" as const,
+            input: {},
+            content: [{ type: "text" as const, text: "" }] as [{ type: "text"; text: string }],
+            metadata,
+          },
+        })),
+      },
+    ],
+  })
+
+  if (value?.kind !== "summary") throw new Error("a finished turn has a summary")
+
+  return value
+}
+
+test("a turn without Loginom has no finished line, so none of its calls is folded away", () => {
+  const value = describeCompleted([{ name: "shell" }, { name: "read" }])
+
+  expect(value.label).toBeUndefined()
+  expect(value.summarizedParts).toEqual([])
+})
+
+test("the card that asks to connect Loginom stays in sight after the turn", () => {
+  const value = describeCompleted([
+    { name: "loginom_find" },
+    { name: "loginom_connection_required", metadata: { connectionRequired: true } },
+  ])
+
+  expect(value.summarizedParts.map((part) => part.partID)).toEqual(["loginom_find"])
+  expect(value.visibleToolIDs).toContain("loginom_connection_required")
+})
+
 test("after the answer only open problems, exports and notices stay outside the finished line", () => {
   let presentation: TurnPresentation | undefined
   setup(
