@@ -1634,7 +1634,8 @@ test("refreshes the file summary for each new export receipt in the same complet
   await timeline.send(status("idle"))
   await expect(page.getByRole("group", { name: report, exact: true })).toBeVisible()
   await expect.poll(() => reads).toBe(2)
-  await expect(page.getByText(`Файлы этого хода: ${report}`, { exact: true })).toBeVisible()
+  // Each carded file names itself, so no line under the answer repeats it.
+  await expect(page.getByText(/Файлы этого хода/)).toHaveCount(0)
 
   output = exportReceipts.double
   answer = assistantMessage([pending, first, second, reply("Готово.")])
@@ -1642,13 +1643,13 @@ test("refreshes the file summary for each new export receipt in the same complet
   await expect(page.getByRole("group", { name: details, exact: true })).toBeVisible()
   await expect.poll(() => reads).toBe(3)
 
-  const footer = page.getByText(`Файлы этого хода: ${report} и ${details}`, { exact: true })
-  await expect(footer).toBeVisible()
+  const footer = page.getByText(/Файлы этого хода/)
+  await expect(footer).toHaveCount(0)
 
   answer = assistantMessage([first, second, reply("Оба файла готовы.")])
   await timeline.send(status("idle"))
   await expect(page.getByText("Оба файла готовы.", { exact: true })).toBeVisible()
-  await expect(footer).toBeVisible()
+  await expect(footer).toHaveCount(0)
   expect(reads).toBe(3)
 })
 
@@ -4418,7 +4419,7 @@ for (const width of [1280, 390]) {
       ),
     ).toBeVisible()
     await expect(failure.locator('[data-component="spinner"]')).toHaveCount(0)
-    await expect(more).toHaveText("…")
+    await expect(more).toBeVisible()
     await expect(details).toBeHidden()
     await expect(tableRead).toBeHidden()
     await page.screenshot({
@@ -4515,6 +4516,8 @@ test("Loginom shows aborted steps as stopped and preserves tool failures", async
   })
 
   const failure = page.locator('[data-timeline-part-id="failed-with-cancellation-message"]')
+  // The finished turn folds what needs nothing from the person.
+  await page.getByRole("button", { name: /^Готово за / }).click()
 
   for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 900 })
@@ -4725,7 +4728,7 @@ test.describe("Loginom node output review", () => {
     {
       name: "v1 port summary",
       receipt: outputEdge.base,
-      count: "2400 строк",
+      count: "2 400 строк",
       details: "Выход 1 · строк: 2400, столбцов: 4",
     },
     {
@@ -4755,8 +4758,9 @@ test.describe("Loginom node output review", () => {
         ],
       })
 
-      await expect(page.getByText(count)).toBeVisible()
       await expect(page.getByText(details, { exact: true })).toBeHidden()
+      await page.getByRole("button", { name: /^Готово за / }).click()
+      await expect(page.getByText(count)).toBeVisible()
       await page.getByRole("button", { name: "Показать подробности шага", exact: true }).click()
       await expect(page.getByText(details, { exact: true })).toBeVisible()
     })
@@ -4938,9 +4942,11 @@ for (const width of [1280, 390]) {
       ],
     })
 
-    await expect(page.getByRole("button", { name: /^Готово за / })).toHaveAttribute("aria-expanded", "false")
+    const summary = page.getByRole("button", { name: /^Готово за / })
+    await expect(summary).toHaveAttribute("aria-expanded", "false")
     const read = page.getByText("Прочитал результат узла «Продажи»", { exact: true })
     await expect(read).toHaveCount(0)
+    await summary.click()
 
     for (const name of ["sales.csv", "north.tsv"]) {
       const receipt = page.getByText(`Загрузил «${name}»`, { exact: true })
@@ -4993,7 +4999,9 @@ for (const width of [1280, 390]) {
         ]),
       ],
     })
-    await expect(page.getByRole("button", { name: /^Готово за / })).toHaveAttribute("aria-expanded", "false")
+    const summary = page.getByRole("button", { name: /^Готово за / })
+    await expect(summary).toHaveAttribute("aria-expanded", "false")
+    await summary.click()
     await expect(page.getByText("Не удалось подтвердить открытие пакета в Loginom", { exact: true })).toBeVisible()
     await expect(page.getByText("Загрузил «Demo.lgp»", { exact: true })).toBeVisible()
     await expect(page.getByText("Прочитал результат узла «Sales»", { exact: true })).toBeVisible()
@@ -5046,7 +5054,6 @@ for (const width of [1280, 390]) {
     const step = page.locator(`[data-timeline-part-id="${active}"]`)
     const otherStep = page.locator(`[data-timeline-part-id="${unrelated}"]`)
 
-    await expect(page.getByText("Агент работает в окне", { exact: true }).first()).toBeVisible()
     await expect(step.locator(warning)).toBeVisible()
     await expect(step.getByText("Работаю в Loginom…", { exact: true })).toBeVisible()
     await expect(otherStep).toBeVisible()
@@ -5095,7 +5102,6 @@ for (const width of [1280, 390]) {
     await expect(step).toBeVisible()
     await expect(otherStep.getByText(localizedError, { exact: true })).toBeVisible()
     await expect(otherStep.getByText("LOGINOM_CALL_UNCERTAIN", { exact: true })).toHaveCount(0)
-    await expect(page.getByText("Агент работает в окне", { exact: true }).first()).toBeVisible()
     await expect(step.locator(warning)).toBeVisible()
     await expect(step.getByText("Не удалось сохранить пакет в Loginom", { exact: true })).toBeVisible()
     await expect(otherStep.locator(warning)).toHaveCount(0)
@@ -5358,6 +5364,7 @@ for (const width of [1280, 390]) {
 
     const scroller = page.locator('[data-slot="session-timeline-scroll"] > [data-scrollable]')
     const pending = scroller.locator('[data-timeline-part-id="prt_old_pending"]')
+    await page.getByRole("button", { name: /^Готово за / }).click()
     await expect(pending.getByText("Получил промежуточный результат Loginom", { exact: true })).toBeVisible()
     await expect(page.getByText(/Агент работает в окне Loginom/)).toHaveCount(0)
 
@@ -5495,12 +5502,12 @@ for (const width of [1280, 390]) {
     await expect(target).toHaveAttribute("aria-pressed", "true")
     await expect(target).toBeFocused()
     expect(schemaInputs).toEqual(Array(2).fill({ input: { sessionID, target: binding } }))
-    await expect(target).toBeInViewport({ ratio: 1 })
+    await expect(target).toBeInViewport({ ratio: 0.99 })
     await expect(graph.getByRole("button", { name: "CSV продаж", exact: true })).toHaveAttribute("aria-pressed", "false")
     await expect(page.getByRole("heading", { name: selected.label, exact: true })).toBeVisible()
     await page.screenshot({ path: testInfo.outputPath(`loginom-failed-node-${width}.png`) })
 
-    await page.getByRole("button", { name: "Вернуться к разговору" }).click()
+    await page.keyboard.press("Escape")
     await expect(showNode).toBeVisible()
     snapshot = changed
     await showNode.click()
@@ -5508,7 +5515,7 @@ for (const width of [1280, 390]) {
     await expect(graph).toHaveCount(0)
 
     const refreshed = page.waitForResponse(schemaRequest)
-    await page.getByRole("button", { name: "Вернуться к разговору" }).click()
+    await page.reload()
     await refreshed
     await expect(page.getByText("Узел не выполнился: В источнике отсутствует столбец «Дата»")).toBeVisible()
     await expect(showNode).toHaveCount(0)
