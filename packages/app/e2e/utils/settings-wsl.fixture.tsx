@@ -281,6 +281,12 @@ export function mount(input: {
 
           if (request.method === "draftDirectory") return `C:/Loginom/drafts/${request.input}`
 
+          if (request.method === "isDraftDirectory") return String(request.input).startsWith("C:/Loginom/drafts/")
+
+          if (request.method === "project") return `C:/Loginom/Loginom AI Agent/Проекты/${request.input}`
+
+          if (request.method === "conversation") return `C:/Loginom/Loginom AI Agent/Без проекта/${request.input}`
+
           if (request.method === "claimSidebarChange") {
             if (sidebarChange) return null
 
