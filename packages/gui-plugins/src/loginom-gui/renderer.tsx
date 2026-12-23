@@ -48,6 +48,7 @@ import { createNavigationActions } from "./navigation-actions"
 import setupPackageSchema from "./package-schema/renderer"
 import type { SidebarActions } from "./sidebar-actions"
 import { registerNodeContext } from "./node-context-renderer"
+import { registerNumberTable } from "./number-table"
 import { remember } from "./package-model"
 import { watchPackageSelection, watchPackageVariables } from "./package-selection"
 import PermissionPrompt from "./permission-dock"
@@ -149,6 +150,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   setupPackageReview(ctx, packageSchema, connection.packageViewConnection)
   closeConversation(ctx)
   registerNodeContext(ctx)
+  registerNumberTable(ctx, packageSchema)
   setupTurnPresentation(ctx)
   // The product runs on Desktop; a browser keeps the timeline's own live rows.
   if (ctx.desktop) registerWorkLine(ctx, protection, (sessionID) => packageWindows.inSight(sessionID))

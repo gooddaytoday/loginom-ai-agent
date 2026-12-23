@@ -653,6 +653,7 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
   })
 
   return {
+    readSchema, readStoredSettings,
     preview,
     openChanges: (session: MountedSession, comparison: Comparison, button: HTMLButtonElement) =>
       open(session, {}, { comparison: { ...comparison, session, client: session.server.client }, button }),

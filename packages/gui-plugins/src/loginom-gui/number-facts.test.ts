@@ -1,0 +1,107 @@
+import type { SessionMessageInfo } from "@opencode/client/promise"
+import { expect, test } from "bun:test"
+import { cellText, inputRows, nodeFacts, rowName, turnTable } from "./number-facts"
+import type { Snapshot } from "./package-schema/contract"
+
+const column = (name: string, type: string, index: number) => ({ index, name, label: name, type })
+const text = (value: string) => ({ type: "string", value, is_null: false })
+const integer = (value: number) => ({ type: "integer", value, is_null: false })
+
+const table = (guid: string, rows: unknown[][], rowCount = rows.length) => [
+  {
+    index: 0,
+    guid,
+    rowCount,
+    columnCount: 2,
+    preview: { schema: [column("Город", "string", 0), column("Сумма", "integer", 1)], sample: rows, sampleComplete: true },
+  },
+]
+
+const step = (id: string, type: string, ports: unknown, extra: Record<string, unknown> = {}) => ({
+  type: "tool",
+  id: `call-${id}`,
+  name: "loginom_dock_node_apply",
+  state: {
+    status: "completed",
+    input: {},
+    metadata: {
+      loginom: {
+        v: 1,
+        operationId: id,
+        state: "settled",
+        status: "SUCCEEDED",
+        node: { guid: id, label: `Узел ${id}`, type },
+        ports,
+        ...extra,
+      },
+    },
+  },
+})
+
+const user = (id: string) => ({ type: "user", id, text: "" })
+const assistant = (id: string, content: unknown[], extra = {}) => ({
+  type: "assistant",
+  id,
+  content: [...content, { type: "text", id: `${id}-text`, text: "Готово" }],
+  ...extra,
+})
+const history = (...messages: unknown[]) => messages as SessionMessageInfo[]
+
+const grouped = step("g", "transform.group_data", table("g-out", [[text("Тула"), integer(5220680)]], 24))
+const source = step("i", "imports.text", table("i-out", [[text("Тула"), integer(10)]]))
+const exported = step("e", "exports.excel", table("e-out", [[text("Тула"), integer(10)]]))
+
+test("the table is the last result of the finished turn, never an import or an export", () => {
+  const found = turnTable(history(user("u1"), assistant("a1", [source, grouped, exported])))
+
+  expect(found).toMatchObject({
+    messageID: "a1",
+    partID: "call-g",
+    node: { label: "Узел g" },
+    port: 0,
+    columns: ["Город", "Сумма"],
+    rowCount: 24,
+  })
+  expect(found?.rows).toHaveLength(1)
+})
+
+test("a turn without a table of its own has no line", () => {
+  expect(turnTable(history(user("u1"), assistant("a1", [source, exported])))).toBeUndefined()
+  expect(turnTable(history(user("u1"), assistant("a1", [grouped]), user("u2"), assistant("a2", [])))).toBeUndefined()
+  expect(turnTable(history(user("u1"), assistant("a1", [grouped], { error: { type: "aborted" } })))).toBeUndefined()
+  expect(turnTable(history(user("u1"), assistant("a1", [grouped])), "u1")).toBeUndefined()
+})
+
+test("numbers are told from text by the cell type and grouped only when long", () => {
+  expect(cellText(integer(5220680), "ru")).toEqual({ text: "5\u00a0220\u00a0680", number: true })
+  expect(cellText(integer(2026), "ru")).toEqual({ text: "2026", number: true })
+  expect(cellText({ type: "real", decimal: "1234567.5", is_null: false }, "ru").text).toBe("1\u00a0234\u00a0567,5")
+  expect(cellText({ type: "variant", cell_type: "integer", value: 7, is_null: false }, "ru").number).toBe(true)
+  expect(cellText({ type: "real", display_text: "1 234,50", is_null: false }, "ru")).toEqual({ text: "1 234,50", number: true })
+  expect(cellText(text("2026"), "ru")).toEqual({ text: "2026", number: false })
+  expect(cellText({ type: "integer", is_null: true }, "ru")).toEqual({ text: "—", number: false })
+  expect(rowName([text("Тула"), integer(10)], "ru")).toBe("Тула")
+  expect(rowName([integer(10)], "ru")).toBeUndefined()
+})
+
+const node = (guid: string, type: string) => ({ guid, label: `Узел ${guid}`, type, position: null, ports: [] })
+const link = (from: string, to: string, rows?: number) => ({
+  source: { node_guid: from, port_guid: `${from}-out`, kind: "data", index: 0 },
+  target: { node_guid: to, port_guid: `${to}-in`, kind: "data", index: 0 },
+  ...(rows === undefined ? {} : { last_execution_row_count: rows }),
+})
+const snapshot = (rows?: number) =>
+  ({
+    source: "window",
+    workflow: { nodes: [node("i", "imports.text"), node("g", "transform.group_data")], links: [link("i", "g", rows)] },
+  }) as unknown as Snapshot
+
+test("the rows entering a node come from the receipt of the node before it, and only when they still agree", () => {
+  const messages = history(user("u1"), assistant("a1", [source, grouped]))
+  const facts = nodeFacts(snapshot(1), "g")
+
+  expect(facts?.node.label).toBe("Узел g")
+  expect(inputRows(messages, facts!.inputs[0]!)).toMatchObject({ rowCount: 1, columns: ["Город", "Сумма"] })
+  expect(inputRows(messages, nodeFacts(snapshot(7), "g")!.inputs[0]!)).toBeUndefined()
+  expect(nodeFacts(snapshot(), "нет")).toBeUndefined()
+})

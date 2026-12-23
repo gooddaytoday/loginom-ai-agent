@@ -287,6 +287,16 @@ export const dict = {
   "output.copy": "Копировать таблицу",
   "output.copied": "Таблица скопирована",
   "output.copyFailed": "Не удалось скопировать таблицу",
+  "number.line": "Таблица из расчёта: «{{node}}»",
+  "number.hint": "Нажмите на любое число",
+  "number.title": "Откуда это число",
+  "number.row": "Строка {{number}}",
+  "number.shown": "Показаны первые {{shown}} из {{total}}.",
+  "number.loading": "Загружаем строки…",
+  "number.unavailable": "Таблица сейчас недоступна.",
+  "number.restUnavailable": "Остальные строки сейчас недоступны.",
+  "number.input": "На входе узла",
+  "number.inputFrom": "На входе из «{{node}}»",
 } satisfies Record<keyof typeof en | `${"output.rows" | "output.columns" | "turn.done.seconds" | "turn.done.minutes"}.${"few" | "many"}`, string>
 
 export default {

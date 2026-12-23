@@ -278,6 +278,16 @@ export const dict = {
   "output.copy": "Copy table",
   "output.copied": "Table copied",
   "output.copyFailed": "Could not copy the table",
+  "number.line": "Table from the calculation: “{{node}}”",
+  "number.hint": "Press any number",
+  "number.title": "Where this number comes from",
+  "number.row": "Row {{number}}",
+  "number.shown": "Showing the first {{shown}} of {{total}}.",
+  "number.loading": "Loading rows…",
+  "number.unavailable": "The table is not available now.",
+  "number.restUnavailable": "The other rows are not available now.",
+  "number.input": "Entering the node",
+  "number.inputFrom": "Entering from “{{node}}”",
 }
 
 export default {
