@@ -33,7 +33,8 @@ import { Persistence } from "@/runtime/persistence/schema"
 import { useSettings } from "@/settings/model"
 import { PluginSlot } from "@/runtime/plugin/render"
 import { usePluginHost } from "@/runtime/plugin/host"
-import { useNavigationProjectPage } from "@/runtime/plugin/navigation"
+import { useNavigationProjectPage, useShellNavigation } from "@/runtime/plugin/navigation"
+import { useServer } from "@/runtime/server/current"
 import { BuiltinSlot, type BuiltinSlotMap } from "@opencode/plugin/gui/builtin"
 import type { NewSessionWorkspaceController } from "./workspace/controller"
 import {
@@ -85,6 +86,10 @@ export function NewSessionView(props: {
   const contributed = (at: BuiltinSlot["at"]) => host.items(BuiltinSlot).some((item) => item.value.at === at)
   const scrollable = () => !!props.projectPageDirectory || contributed("session.new.below")
   const projectInToolbar = () => contributed("session.new.composer.project")
+  const server = useServer()
+  const navigation = useShellNavigation()
+  // The product offers no git worktree or branch: a folder that happens to be a repository means nothing there.
+  const checkouts = () => !(server.conn.type === "sidecar" && !!navigation())
   const placeholder = { render: () => <PluginSlot at="session.new.composer.placeholder" input={props.below} /> }
 
   const [wordmark, setWordmark] = createSignal(createWordmarkState(false))
@@ -180,10 +185,14 @@ export function NewSessionView(props: {
                         onboarding={onboardingVisible()}
                         onProject={projectInToolbar() ? undefined : () => location()}
                         onOpen={
-                          project().id && project().vcs === "git" ? () => location(project(), "worktrees") : undefined
+                          checkouts() && project().id && project().vcs === "git"
+                            ? () => location(project(), "worktrees")
+                            : undefined
                         }
                         onBase={
-                          project().id && project().vcs === "git" ? () => location(project(), "branches") : undefined
+                          checkouts() && project().id && project().vcs === "git"
+                            ? () => location(project(), "branches")
+                            : undefined
                         }
                       />
                     )}

@@ -24,7 +24,7 @@ import {
   transitionServerControllers,
   type ServerControllersEvent,
 } from "./machine"
-import { isHomeFolder } from "@/workspaces/home-folder"
+import { isHomeFolder, withoutHomeFolder } from "@/workspaces/home-folder"
 import { pathKey } from "@/workspaces/path-key"
 import { useServerHealth } from "@/runtime/server/health"
 import { selectServerHostname } from "@/runtime/server/health-machine"
@@ -363,7 +363,9 @@ function createServerController(
   const homeFolder = (directory: string) => conn.type === "sidecar" && isHomeFolder(directory, sync.data.path.home)
 
   const list = createMemo(() =>
-    sync.data.project.filter((project) => !homeFolder(project.worktree)).map(withLocalMeta),
+    (conn.type === "sidecar" ? withoutHomeFolder(sync.data.project, sync.data.path.home) : sync.data.project).map(
+      withLocalMeta,
+    ),
   )
 
   // One directory can belong to several project IDs, for example a folder resolved before `.git` existed and again

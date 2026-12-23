@@ -25,7 +25,6 @@ import {
 import { createStore } from "solid-js/store"
 import { useOpenNavigationProject, useShellNavigation } from "@/runtime/plugin/navigation"
 import { PluginSlot } from "@/runtime/plugin/render"
-import { containsDirectory, getFilename } from "@opencode/util/path"
 import { useServer } from "@/runtime/server/current"
 import { ServerConnection, useServers } from "@/runtime/server/registry"
 import { ServerLabel } from "@/servers/registry/label"
@@ -37,7 +36,8 @@ import { useLayout, type LocalProject } from "@/shell/state/layout"
 import { tabKey, useTabs } from "@/shell/tabs/tabs"
 import { useSettingsSurface } from "@/settings/surface"
 import { pathKey } from "@/workspaces/path-key"
-import { isProjectDirectory, workspaceDirectories } from "@/workspaces/paths"
+import { headerCheckout } from "@/workspaces/home-folder"
+import { isProjectDirectory } from "@/workspaces/paths"
 import { sessionHref } from "@/shell/routes/session"
 import { showToast, ToastHeaderContext } from "@/shell/notifications/toast"
 import { sessionTitle } from "./title"
@@ -157,16 +157,12 @@ export function SessionLocation(props: {
 
   const inlineNestedProject = () => props.compact && !projectPage()
 
-  const worktree = createMemo(() => {
-    const directory = props.directory
+  const checkout = createMemo(() =>
+    headerCheckout(server.conn.type === "sidecar" && !!navigation(), props.project, props.directory),
+  )
 
-    if (!props.project || !directory) return
-    const root = workspaceDirectories(props.project).find((item) => containsDirectory(item, directory))
-
-    return root ? getFilename(root) : undefined
-  })
-
-  const git = () => !!props.project?.vcs
+  const worktree = () => checkout().worktree
+  const git = () => checkout().git
 
   const label = createMemo(() => [projectName(), worktree()].filter(Boolean).join(" / "))
 
@@ -712,10 +708,7 @@ export function SessionIdentityHeader(props: { sessionID: string; session?: Sess
     return (
       projects.find(
         (item) => pathKey(item.worktree) === key || item.sandboxes?.some((sandbox) => pathKey(sandbox) === key),
-      ) ??
-      server.ctx.sync.data.project.find(
-        (item) => !server.ctx.projects.homeFolder(item.worktree) && isProjectDirectory(item, value),
-      )
+      ) ?? projects.find((item) => isProjectDirectory(item, value))
     )
   })
 

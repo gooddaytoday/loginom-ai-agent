@@ -4,6 +4,7 @@ import { BuiltinSlot, type NavigationSession } from "@opencode/plugin/gui/builti
 import { homeSessionsQuery } from "../home/sessions/queries"
 import { usePluginHost } from "@/runtime/plugin/host"
 import { useServer } from "@/runtime/server/current"
+import { useLanguage } from "@/runtime/i18n/language"
 import { sessionLabel } from "@/session/title"
 import { projectSettingsKey, useSettings } from "@/settings/model"
 import { sessionStatus } from "@/shell/layout/project-avatar-state"
@@ -14,6 +15,7 @@ import { mergeSidebarSessions } from "@/shell/titlebar/sidebar-sessions"
 // The sidebar's inventory for the draft screen, which must not depend on the sidebar being mounted.
 export function createNewSessionConversations() {
   const server = useServer()
+  const language = useLanguage()
   const settings = useSettings()
   const actions = createProjectSessionActions()
   const host = usePluginHost()
@@ -43,7 +45,7 @@ export function createNewSessionConversations() {
     conversations: (): readonly NavigationSession[] | undefined =>
       sessions()?.map((session) => ({
         id: session.id,
-        title: sessionLabel(session),
+        title: sessionLabel(session, server.conn.type === "sidecar" ? language.t("command.session.new") : undefined),
         directory: directory(session),
         created: session.time.created,
         updated: workedAt(session.time),

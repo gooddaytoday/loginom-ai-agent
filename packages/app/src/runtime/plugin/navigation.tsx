@@ -247,6 +247,7 @@ function projectHistory(ctx: ServerCtx, project: string, limit: number, signal: 
 export function useNavigationProjectPage(directory: () => string | undefined) {
   const item = useShellNavigation()
   const server = useServer()
+  const language = useLanguage()
   const actions = createProjectSessionActions()
 
   const target = createMemo(() => {
@@ -280,7 +281,7 @@ export function useNavigationProjectPage(directory: () => string | undefined) {
                   signal.throwIfAborted()
                   history = page.data
 
-                  return history.map((session) => ({ id: session.id, title: sessionLabel(session) }))
+                  return history.map((session) => ({ id: session.id, title: sessionLabel(session, language.t("command.session.new")) }))
                 },
                 openSession(id) {
                   const session = history.find((session) => session.id === id)
@@ -384,7 +385,7 @@ export function PluginNavigation(props: {
 
                 return sessions().map((session) => ({
                   id: session.id,
-                  title: sessionLabel(session),
+                  title: sessionLabel(session, language.t("command.session.new")),
                   directory: current.projects.forSession(session)?.worktree ?? session.location.directory,
                   created: session.time.created,
                   updated: session.time.updated ?? session.time.created,
