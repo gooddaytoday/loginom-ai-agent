@@ -148,7 +148,7 @@ export default function NewSessionPage(props: { draftId: string }) {
   // The shell takes the page out and puts it back once the data of a newly opened folder is in, and the browser drops
   // the cursor on the way. Every conversation without a project, and every new project, starts in such a folder.
   onMount(() => {
-    if (!product() || !root.parentElement) return
+    if (!product()) return
 
     const observer = new MutationObserver((changes) => {
       if (document.activeElement !== document.body) return
@@ -156,8 +156,19 @@ export default function NewSessionPage(props: { draftId: string }) {
       if (changes.some((change) => [...change.addedNodes].includes(root))) model.restoreFocus()
     })
 
-    observer.observe(root.parentElement, { childList: true })
-    onCleanup(() => observer.disconnect())
+    let frame = 0
+
+    // The page can be ready before it is in the window.
+    const watch = () => {
+      if (root.parentElement) observer.observe(root.parentElement, { childList: true })
+      else frame = requestAnimationFrame(watch)
+    }
+
+    watch()
+    onCleanup(() => {
+      cancelAnimationFrame(frame)
+      observer.disconnect()
+    })
   })
   createEffect(() => {
     if (!composer.ready()) return
