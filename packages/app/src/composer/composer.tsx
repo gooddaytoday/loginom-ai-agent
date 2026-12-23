@@ -210,7 +210,7 @@ export function Composer(props: {
         suggestionBoundary={props.suggestionBoundary}
         suggestionViewport={props.suggestionViewport}
         placeholder={props.placeholder}
-        toolbar={product() && !props.model.ownProject?.() ? undefined : props.toolbar}
+        toolbar={props.toolbar}
         modelControl={
           <>
             <Show when={host}>

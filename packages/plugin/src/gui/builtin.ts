@@ -1142,8 +1142,8 @@ export interface BuiltinSlotMap extends SlotMap {
   readonly "session.new.composer.placeholder": NewSessionSlotInput
   /** Replaces the project picker's label and moves the picker into the composer toolbar. */
   readonly "session.new.composer.project": {
-    /** Display name of the selected project. */
-    readonly project: string
+    /** Display name of the selected project; omitted when the chat will start without a project. */
+    readonly project?: string
   }
   /** Content below the draft composer and its location controls. */
   readonly "session.new.below": NewSessionSlotInput

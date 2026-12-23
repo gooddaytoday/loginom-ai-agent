@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { inOwnProject, modelTrouble } from "./field"
+import { modelTrouble } from "./field"
 
 describe("when the model comes back to the message field", () => {
   const model = { id: "alpha", providerID: "opencode" }
@@ -29,23 +29,5 @@ describe("when the model comes back to the message field", () => {
     },
   ])("$name", (row) => {
     expect(modelTrouble({ loading: false, limited: false, current: undefined, ...row.input })).toBe(row.trouble)
-  })
-})
-
-describe("the project in the message field", () => {
-  const projects = [
-    { id: "home", worktree: "/home/user" },
-    { id: "global", worktree: "/repo" },
-    { id: "reports", worktree: "/work/Reports", sandboxes: ["/work/Reports-copy"] },
-  ]
-
-  test.each([
-    { name: "shows a project the person created", directory: "/work/Reports", shown: true },
-    { name: "shows it from its working copy", directory: "/work/Reports-copy", shown: true },
-    { name: "hides the home folder project", directory: "/home/user", shown: false },
-    { name: "hides the default project", directory: "/repo", shown: false },
-    { name: "hides a conversation without a project", directory: "/app/drafts/abc", shown: false },
-  ])("$name", (row) => {
-    expect(inOwnProject(row.directory, projects, "/home/user")).toBe(row.shown)
   })
 })

@@ -1272,7 +1272,8 @@ function mockHandlers(
                   data: { resources: [], templates: [] },
                 }),
           ),
-        projectList: () => Effect.sync(listedProjects),
+        // As the server does, the plain list leaves out hidden projects.
+        projectList: () => Effect.sync(() => listedProjects().filter((project) => !project.experimental?.hidden)),
         experimentalProjectList: () => Effect.sync(listedProjects),
         experimentalProjectRegister: ({ payload }) =>
           Effect.succeed({

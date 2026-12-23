@@ -1,5 +1,7 @@
 import { type Accessor, createMemo } from "solid-js"
 import { Icon } from "@opencode/ui/icon"
+import { displayName } from "@opencode/ui/project-avatar"
+import { getFilename } from "@opencode/util/path"
 import { useLanguage } from "@/runtime/i18n/language"
 import { pathKey } from "@/workspaces/path-key"
 
@@ -72,6 +74,18 @@ export function createPromptProjectController(input: { controls: Accessor<Prompt
 
   return {
     selected,
+    /** The draft's own project, never a stand-in. */
+    current,
+    /**
+     * The product's label of where the chat will start: none without a project (`hidden` folders are the app's own),
+     * and a folder not found among the projects keeps its own name.
+     */
+    label(hidden: boolean) {
+      if (hidden) return
+      const project = current()
+
+      return project ? displayName(project) : getFilename(input.controls().directory)
+    },
     isSelected: (project: PromptProject) => matches(project, selected()),
     empty: () => input.controls().available.length === 0,
     projects,

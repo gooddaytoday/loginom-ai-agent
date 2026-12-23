@@ -216,3 +216,21 @@ describe("location dialog steps", () => {
     expect(transitionLocationDialog(state, back).state).toBe(state)
   })
 })
+
+describe("location dialog: the product's rows", () => {
+  test("«Без проекта» and «Новый проект…» leave their work to the draft", () => {
+    for (const [type, effect] of [
+      ["none", "project.none"],
+      ["new", "project.new"],
+    ] as const) {
+      const next = transitionLocationDialog(createLocationDialogState(), {
+        type: "chosen",
+        entry: { id: type, type },
+        active: type,
+        choosesServer: false,
+      })
+
+      expect(next.effects).toEqual([{ type: effect }])
+    }
+  })
+})

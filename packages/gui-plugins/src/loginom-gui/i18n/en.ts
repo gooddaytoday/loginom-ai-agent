@@ -891,6 +891,7 @@ export default {
   startSamplePrompt:
     "In Loginom, use the attached file to calculate revenue by shop and by month net of returns, and show the results as tables.",
   startProject: "Project: {{name}}",
+  startNoProject: "No project",
   title: "Loginom",
   connectTitle: "Connect to Loginom",
   connectPublic: "Connect to the public demo server",

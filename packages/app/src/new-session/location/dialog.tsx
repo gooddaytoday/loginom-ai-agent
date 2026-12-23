@@ -2,6 +2,7 @@ import { Badge } from "@opencode/ui/badge"
 import { Dialog, DialogBody } from "@opencode/ui/dialog"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { Icon } from "@opencode/ui/icon"
+import type { IconName } from "@opencode/ui/icons/catalog"
 import { Keybind } from "@opencode/ui/keybind"
 import { MenuScroll } from "@opencode/ui/menu-scroll"
 import {
@@ -57,6 +58,12 @@ import {
   type LocationEntry,
 } from "./machine"
 
+type ProductRows = {
+  /** Moves the draft out of its project. */
+  leave: () => void
+  create?: () => void
+}
+
 /**
  * Opens the new-session location dialog: added projects across ready servers, a separate list of other server projects,
  * and the worktree destinations for each Git project. Adding a project picks the server when there are several.
@@ -64,6 +71,8 @@ import {
 export function useNewSessionLocationDialog(input: {
   project: PromptProjectController
   workspace: NewSessionWorkspaceController
+  /** The product's own rows; missing outside it. `create` is missing until a project can be created. */
+  product?: () => ProductRows | undefined
   onDone: () => void
 }) {
   const dialog = useDialog()
@@ -80,6 +89,7 @@ export function useNewSessionLocationDialog(input: {
         <NewSessionLocationDialog
           project={input.project}
           workspace={input.workspace}
+          product={input.product?.()}
           drilled={options?.project}
           step={options?.step}
           base={options?.base}
@@ -94,6 +104,7 @@ export function useNewSessionLocationDialog(input: {
 function NewSessionLocationDialog(props: {
   project: PromptProjectController
   workspace: NewSessionWorkspaceController
+  product?: ProductRows
   drilled?: PromptProject
   step?: "worktrees" | "branches"
   base?: string
@@ -275,6 +286,9 @@ function NewSessionLocationDialog(props: {
     const query = step().query.trim()
 
     return [
+      ...(!others && props.product && matches(language.t("session.new.project.none"))
+        ? [{ id: "none", type: "none" as const }]
+        : []),
       ...props.project
         .projects()
         .filter((project) => (others ? !project.used : project.used || !!query))
@@ -284,6 +298,7 @@ function NewSessionLocationDialog(props: {
       ...(!others
         ? [
             ...(!query && otherCount() ? [{ id: "other", type: "other" as const }] : []),
+            ...(props.product?.create ? [{ id: "new", type: "new" as const }] : []),
             { id: "add", type: "add" as const },
           ]
         : []),
@@ -428,6 +443,20 @@ function NewSessionLocationDialog(props: {
         return
       }
 
+      if (effect.type === "project.none") {
+        dialog.close()
+        props.product?.leave()
+
+        return
+      }
+
+      if (effect.type === "project.new") {
+        dialog.close()
+        props.product?.create?.()
+
+        return
+      }
+
       if (effect.type === "project.select") {
         props.project.select(effect.project)
         dialog.close()
@@ -551,7 +580,8 @@ function NewSessionLocationDialog(props: {
                       <Show
                         when={
                           index() > 0 &&
-                          (entry.type === "add" ||
+                          (entry.type === "new" ||
+                            (entry.type === "add" && entries()[index() - 1]!.type !== "new") ||
                             (entry.type === "workspace" &&
                               entry.value !== "main" &&
                               entry.value !== "create" &&
@@ -566,7 +596,7 @@ function NewSessionLocationDialog(props: {
                         class="command-palette-row palette-menu-row"
                         data-size="compact"
                         classList={{
-                          "new-session-location-option": entry.type === "other" || entry.type === "add",
+                          "new-session-location-option": ["other", "add", "none", "new"].includes(entry.type),
                           "new-session-location-workspace": entry.type === "workspace",
                         }}
                         role="option"
@@ -605,15 +635,19 @@ function NewSessionLocationDialog(props: {
                               onDrill={() => choose(entry)}
                             />
                           </Match>
+                          <Match when={entry.type === "none"}>
+                            <ActionRow icon="edit" title={language.t("session.new.project.none")} />
+                          </Match>
+                          <Match when={entry.type === "new"}>
+                            <ActionRow icon="folder-add-left" title={language.t("session.new.project.create")} />
+                          </Match>
                           <Match when={entry.type === "add"}>
-                            <div class="command-palette-row-main">
-                              <Icon name="plus" class="command-palette-row-icon" />
-                              <div class="command-palette-row-text">
-                                <span class="command-palette-title palette-menu-title">
-                                  {language.t("session.new.project.add")}
-                                </span>
-                              </div>
-                            </div>
+                            <ActionRow
+                              icon={props.product ? "folder" : "plus"}
+                              title={language.t(
+                                props.product ? "session.new.project.openFolder" : "session.new.project.add",
+                              )}
+                            />
                             <Show when={command.keybindParts("project.open").length}>
                               <Keybind keys={command.keybindParts("project.open")} variant="neutral" class="shrink-0" />
                             </Show>
@@ -709,6 +743,17 @@ function NewSessionLocationDialog(props: {
         </MenuScroll>
       </DialogBody>
     </Dialog>
+  )
+}
+
+function ActionRow(props: { icon: IconName; title: string }) {
+  return (
+    <div class="command-palette-row-main">
+      <Icon name={props.icon} class="command-palette-row-icon" />
+      <div class="command-palette-row-text">
+        <span class="command-palette-title palette-menu-title">{props.title}</span>
+      </div>
+    </div>
   )
 }
 

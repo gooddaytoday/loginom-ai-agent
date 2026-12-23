@@ -902,6 +902,7 @@ export default {
   startSamplePrompt:
     "Посчитай в Loginom по приложенному файлу выручку по магазинам и по месяцам за вычетом возвратов и покажи результат таблицами.",
   startProject: "Проект: {{name}}",
+  startNoProject: "Без проекта",
   title: "Loginom",
   connectTitle: "Подключиться к Loginom",
   connectPublic: "Подключить публичный стенд",

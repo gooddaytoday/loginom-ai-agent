@@ -3,7 +3,7 @@ import type { SessionInfo } from "@opencode/client/promise"
 import { useQuery } from "@tanstack/solid-query"
 import { displayName } from "@opencode/ui/project-avatar"
 import { uuid } from "@opencode/util/uuid"
-import { ShellNavigation, type NavigationSession } from "@opencode/plugin/gui/builtin"
+import { ShellNavigation, type NavigationProjectActions, type NavigationSession } from "@opencode/plugin/gui/builtin"
 import { homeSessionsQuery } from "../../home/sessions/queries"
 import type { ComposerState } from "@/composer/persistence"
 import type { Prompt } from "@/composer/state"
@@ -123,32 +123,30 @@ export function useDiscardNavigationDraft() {
     const ctx = global.serverCtx(tab.server)
 
     if (!policy || !ctx || tab.server !== ServerConnection.Key.make("sidecar")) return
+    // Read now: a draft moving to another folder is still the same store object when the cleanup runs.
+    const directory = tab.directory
 
     void policy
       .discardDraft({
-        directory: tab.directory,
-        forget: () => forgetNavigationWorkspace(ctx, tab.directory),
+        directory,
+        forget: () => forgetNavigationWorkspace(ctx, directory),
       })
       .catch(() => undefined)
   }
 }
 
-/**
- * Opens a draft where the built-in navigation keeps its conversations: in `directory`, else in a folder of the draft's
- * own. False when that navigation does not serve this server, so the caller opens the draft its own way.
- */
-export function useOpenNavigationDraft() {
+// Prepares the folder the built-in navigation gives a draft and hands it to `use`. False when that navigation does not
+// serve this server.
+function useNavigationDraftFolder() {
   const navigation = useShellNavigation()
   const global = useGlobal()
-  const tabs = useTabs()
   const language = useLanguage()
 
   return (
     server: ServerConnection.Key,
     draftID: string,
-    directory?: string,
-    model?: ReturnType<ComposerState["model"]["current"]>,
-    prompt: string | Prompt = "",
+    directory: string | undefined,
+    use: (directory: string) => void | Promise<object>,
   ) => {
     const policy = navigation()?.value
     const ctx = global.serverCtx(server)
@@ -190,7 +188,7 @@ export function useOpenNavigationDraft() {
         signal.throwIfAborted()
         signal.removeEventListener("abort", timedOut)
 
-        await tabs.newDraft({ server, directory: chosen, draftID }, prompt, model)
+        await use(chosen)
       } catch (error) {
         if (hidden !== false)
           await policy
@@ -207,6 +205,82 @@ export function useOpenNavigationDraft() {
       .finally(() => signal.removeEventListener("abort", timedOut))
 
     return true
+  }
+}
+
+/**
+ * Opens a draft where the built-in navigation keeps its conversations: in `directory`, else in a folder of the draft's
+ * own. False when that navigation does not serve this server, so the caller opens the draft its own way.
+ */
+export function useOpenNavigationDraft() {
+  const folder = useNavigationDraftFolder()
+  const tabs = useTabs()
+
+  return (
+    server: ServerConnection.Key,
+    draftID: string,
+    directory?: string,
+    model?: ReturnType<ComposerState["model"]["current"]>,
+    prompt: string | Prompt = "",
+  ) =>
+    folder(server, draftID, directory, (chosen) =>
+      tabs.newDraft({ server, directory: chosen, draftID }, prompt, model),
+    )
+}
+
+/** Moves an open draft out of its project, into a folder of its own. */
+export function useLeaveNavigationProject() {
+  const folder = useNavigationDraftFolder()
+  const tabs = useTabs()
+
+  return (server: ServerConnection.Key, draftID: string) =>
+    folder(server, draftID, undefined, (directory) =>
+      tabs.updateDraft(draftID, { server, directory, worktree: undefined, branch: undefined }),
+    )
+}
+
+/** What the built-in navigation needs to create a project; `open` shows the created project to the person. */
+export function useNavigationProjectActions(
+  server: () => ServerConnection.Key,
+  open: (directory: string) => void,
+): NavigationProjectActions {
+  const global = useGlobal()
+  const language = useLanguage()
+  const ctx = () => global.serverCtx(server())
+
+  return {
+    async projectNames(signal) {
+      const projects = await ctx()?.sdk.api.project.list(undefined, { signal })
+
+      return projects?.map((project) => displayName({ name: project.name, worktree: project.canonical })) ?? []
+    },
+    async createProject(input) {
+      const current = ctx()
+
+      if (!current) throw new Error(language.t("common.requestFailed"))
+
+      input.signal.throwIfAborted()
+
+      const project = await current.sdk.api.experimental.project.register({
+        directory: input.directory,
+        name: input.name,
+      })
+
+      input.signal.throwIfAborted()
+      current.sync.project.update(project)
+      current.projects.touch(project.canonical)
+
+      if (input.open !== false) open(project.canonical)
+    },
+    async forgetProject(directory, options) {
+      const current = ctx()
+
+      if (!current || !(await forgetNavigationWorkspace(current, directory, options?.hiddenOnly ?? false))) return false
+
+      if (options?.withdraw) await current.sync.project.forget(directory)
+
+      return true
+    },
   }
 }
 
@@ -358,6 +432,8 @@ export function PluginNavigation(props: {
     props.onNavigate?.()
   }
 
+  const projectActions = useNavigationProjectActions(key, openProject)
+
   return (
     <Show when={item()} keyed>
       {(entry) => (
@@ -420,39 +496,7 @@ export function PluginNavigation(props: {
 
                 return page.data.length > limit
               },
-              async projectNames(signal) {
-                const projects = await ctx()?.sdk.api.project.list(undefined, { signal })
-
-                return (
-                  projects?.map((project) => displayName({ name: project.name, worktree: project.canonical })) ?? []
-                )
-              },
-              async createProject(input) {
-                const current = ctx()
-
-                if (!current) throw new Error(language.t("common.requestFailed"))
-
-                input.signal.throwIfAborted()
-
-                const project = await current.sdk.api.experimental.project.register({
-                  directory: input.directory,
-                  name: input.name,
-                })
-
-                input.signal.throwIfAborted()
-                current.sync.project.update(project)
-                current.projects.touch(project.canonical)
-                if (input.open !== false) openProject(project.canonical)
-              },
-              async forgetProject(directory, options) {
-                const current = ctx()
-
-                if (!current || !(await forgetNavigationWorkspace(current, directory, options?.hiddenOnly ?? false)))
-                  return false
-
-                if (options?.withdraw) await current.sync.project.forget(directory)
-                return true
-              },
+              ...projectActions,
               openProject,
               openDraft(directory) {
                 const open = () => openNavigationDraft(key(), uuid(), directory)

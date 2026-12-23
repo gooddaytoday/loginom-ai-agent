@@ -14,6 +14,15 @@ import { createDraftMcpControls } from "./mcp"
 import { createNewSessionConversations } from "./conversations"
 import { useServer } from "@/runtime/server/current"
 import { useWorkspaceLocation } from "@/workspaces/location"
+import {
+  hiddenWorkspace,
+  useLeaveNavigationProject,
+  useNavigationProjectActions,
+  useShellNavigation,
+} from "@/runtime/plugin/navigation"
+import { ServerConnection } from "@/runtime/server/registry"
+import { showToast } from "@/shell/notifications/toast"
+import { useLanguage } from "@/runtime/i18n/language"
 import { createDraftStart } from "./draft-start"
 
 /** The draft-only Session page. Submitting promotes the draft into a real Session. */
@@ -21,6 +30,7 @@ export default function NewSessionPage(props: { draftId: string }) {
   const [search, setSearch] = useSearchParams<{ draftId?: string; prompt?: string }>()
   const tabs = useTabs()
   const layout = useLayout()
+  const language = useLanguage()
 
   const draftTab = createMemo(() =>
     tabs.store.find((tab): tab is DraftTab => tab.type === "draft" && tab.draftID === search.draftId),
@@ -78,12 +88,43 @@ export default function NewSessionPage(props: { draftId: string }) {
   )
 
   const project = createPromptProjectController({ controls: composer.project })
-  const location = useNewSessionLocationDialog({ project, workspace, onDone: model.restoreFocus })
+  const server = useServer()
+  const navigation = useShellNavigation()
+  const product = () => (server.conn.type === "sidecar" ? navigation()?.value : undefined)
+  const serverKey = () => ServerConnection.key(server.conn)
+  const leaveProject = useLeaveNavigationProject()
+  // A project created from the field becomes this draft's project; its page is not opened.
+  const projectActions = useNavigationProjectActions(serverKey, () => {})
+
+  const location = useNewSessionLocationDialog({
+    project,
+    workspace,
+    onDone: model.restoreFocus,
+    product() {
+      const entry = product()
+
+      if (!entry) return
+
+      return {
+        leave() {
+          if (hiddenWorkspace(server.ctx, draftTab()?.directory) !== true) leaveProject(serverKey(), props.draftId)
+        },
+        create:
+          entry.newProject &&
+          (() =>
+            void entry
+              .newProject?.(projectActions)
+              .then((directory) => directory && project.select({ worktree: directory }))
+              .catch(() => showToast({ variant: "error", title: language.t("common.requestFailed") }))),
+      }
+    },
+  })
 
   useNewSessionCommands({
     restoreFocus: model.restoreFocus,
     project: {
-      empty: () => !!projectPageDirectory() || project.empty(),
+      // The product's dialog has rows of its own, so it is worth opening with no projects at all.
+      empty: () => !!projectPageDirectory() || (!product() && project.empty()),
       open: () => location(),
     },
     workspace: {
@@ -114,7 +155,6 @@ export default function NewSessionPage(props: { draftId: string }) {
     })
   })
   const recent = createNewSessionConversations()
-  const server = useServer()
   const workspaceLocation = useWorkspaceLocation()
 
   const insertPrompt = (text: string, origin: string) => {

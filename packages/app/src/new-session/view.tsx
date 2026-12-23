@@ -33,7 +33,7 @@ import { Persistence } from "@/runtime/persistence/schema"
 import { useSettings } from "@/settings/model"
 import { PluginSlot } from "@/runtime/plugin/render"
 import { usePluginHost } from "@/runtime/plugin/host"
-import { useNavigationProjectPage, useShellNavigation } from "@/runtime/plugin/navigation"
+import { hiddenWorkspace, useNavigationProjectPage, useShellNavigation } from "@/runtime/plugin/navigation"
 import { useServer } from "@/runtime/server/current"
 import { BuiltinSlot, type BuiltinSlotMap } from "@opencode/plugin/gui/builtin"
 import type { NewSessionWorkspaceController } from "./workspace/controller"
@@ -90,6 +90,7 @@ export function NewSessionView(props: {
   const navigation = useShellNavigation()
   // The product offers no git worktree or branch: a folder that happens to be a repository means nothing there.
   const checkouts = () => !(server.conn.type === "sidecar" && !!navigation())
+  const sdk = useWorkspaceLocation()
   const placeholder = { render: () => <PluginSlot at="session.new.composer.placeholder" input={props.below} /> }
 
   const [wordmark, setWordmark] = createSignal(createWordmarkState(false))
@@ -131,8 +132,28 @@ export function NewSessionView(props: {
               : undefined
         }
         toolbar={
-          <Show when={!projectPlaceholder && projectInToolbar() && props.project.selected()}>
-            {(project) => <NewSessionProjectPicker project={project()} onClick={() => location()} toolbar />}
+          // The product's field always says where the chat will start, with or without a project.
+          <Show
+            when={!projectPlaceholder && !checkouts()}
+            fallback={
+              <Show when={!projectPlaceholder && projectInToolbar() && props.project.selected()}>
+                {(project) => (
+                  <NewSessionProjectPicker
+                    project={project()}
+                    name={displayName(project())}
+                    onClick={() => location()}
+                    toolbar
+                  />
+                )}
+              </Show>
+            }
+          >
+            <NewSessionProjectPicker
+              project={props.project.current()}
+              name={props.project.label(hiddenWorkspace(server.ctx, sdk().directory) === true)}
+              onClick={() => location()}
+              toolbar
+            />
           </Show>
         }
       />
@@ -183,7 +204,7 @@ export function NewSessionView(props: {
                         checkout={props.workspace.bar.checkout()}
                         branch={props.workspace.bar.branch()}
                         onboarding={onboardingVisible()}
-                        onProject={projectInToolbar() ? undefined : () => location()}
+                        onProject={projectInToolbar() || !checkouts() ? undefined : () => location()}
                         onOpen={
                           checkouts() && project().id && project().vcs === "git"
                             ? () => location(project(), "worktrees")
@@ -198,7 +219,7 @@ export function NewSessionView(props: {
                     )}
                   </Show>
                 </div>
-                <Show when={props.project.empty()}>
+                <Show when={checkouts() && props.project.empty()}>
                   <PromptProjectAddButton controller={props.project} />
                 </Show>
                 <PluginSlot at="session.new.below" input={props.below} />
@@ -344,20 +365,31 @@ function fitPath(value: string, width: number, font: string) {
 const TRIGGER =
   "flex h-7 items-center gap-1.5 rounded-sm text-start ps-1.5 pe-2 text-v2-text-text-muted transition-colors hover:bg-v2-overlay-simple-overlay-hover hover:text-v2-text-text-base focus-visible:bg-v2-overlay-simple-overlay-hover focus-visible:text-v2-text-text-base focus-visible:outline-none"
 
-function NewSessionProjectPicker(props: { project: PromptProject; onClick: () => void; toolbar?: boolean }) {
+function NewSessionProjectPicker(props: {
+  /** Missing without a project, or for a folder not found among them. */
+  project?: PromptProject
+  /** Missing without a project. */
+  name: string | undefined
+  onClick: () => void
+  toolbar?: boolean
+}) {
   const language = useLanguage()
   const command = useCommand()
-  const name = () => displayName(props.project)
+  const name = () => props.name ?? language.t("session.new.project.none")
 
   const label = () => (
     <>
-      <ProjectAvatar
-        class="shrink-0"
-        fallback={name()}
-        src={getProjectAvatarSource(props.project.id, props.project.icon)}
-        variant={getProjectAvatarVariant(props.project.icon?.color)}
-        generated={getProjectAvatarGenerated(props.project)}
-      />
+      <Show when={props.project}>
+        {(project) => (
+          <ProjectAvatar
+            class="shrink-0"
+            fallback={name()}
+            src={getProjectAvatarSource(project().id, project().icon)}
+            variant={getProjectAvatarVariant(project().icon?.color)}
+            generated={getProjectAvatarGenerated(project())}
+          />
+        )}
+      </Show>
       <span class="min-w-0 truncate">{name()}</span>
     </>
   )
@@ -390,7 +422,7 @@ function NewSessionProjectPicker(props: { project: PromptProject; onClick: () =>
             at="session.new.composer.project"
             input={{
               get project() {
-                return name()
+                return props.name
               },
             }}
             fallback={label()}
@@ -484,7 +516,13 @@ function NewSessionLocation(props: {
       <div class="flex min-w-0 max-w-full flex-wrap items-center gap-x-0 gap-y-1 py-1.5">
         <div class="flex min-w-0 max-w-full items-center">
           <Show when={props.onProject}>
-            {(onProject) => <NewSessionProjectPicker project={props.project} onClick={onProject()} />}
+            {(onProject) => (
+              <NewSessionProjectPicker
+                project={props.project}
+                name={displayName(props.project)}
+                onClick={onProject()}
+              />
+            )}
           </Show>
           <Show when={props.onOpen}>
             {(onOpen) => (

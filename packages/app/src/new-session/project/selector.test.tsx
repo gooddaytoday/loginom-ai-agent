@@ -98,4 +98,23 @@ describe("new session project selection", () => {
       dispose()
     })
   })
+
+  test("never names another project for a draft whose folder is not found among them", () => {
+    const controls: PromptProjectControls = {
+      available: [{ id: "sales", worktree: "/data/sales", name: "Продажи" }],
+      directory: "/data/raw-files",
+      select() {},
+      add() {},
+    }
+
+    createRoot((dispose) => {
+      const controller = createPromptProjectController({ controls: () => controls })
+      expect(controller.label(false)).toBe("raw-files")
+      // A private folder and the home folder are no project at all.
+      expect(controller.label(true)).toBeUndefined()
+      controls.directory = "/data/sales"
+      expect(controller.label(false)).toBe("Продажи")
+      dispose()
+    })
+  })
 })

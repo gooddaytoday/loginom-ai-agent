@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test"
 import { loginomProductPlugin } from "./loginom-settings"
-import { project, provider, sessionHref } from "./app"
+import { draftHref, project, provider, sessionHref } from "./app"
 import { mockWorkspace, type WorkspaceInput } from "./workspace"
 
 const root = "C:/Loginom/Loginom AI Agent"
@@ -15,6 +15,18 @@ export const conversations = {
   sales: { id: "ses_sales", title: "Отчёт по регионам", projectID: sales.id, directory: sales.directory },
   stock: { id: "ses_stock", title: "Остатки на складе", projectID: stock.id, directory: stock.directory },
   loose: { id: "ses_loose", title: "Разбор файла", projectID: loose.id, directory: loose.directory },
+}
+
+/** An unsent draft the window restores, on the app's own server unless `server` says otherwise. */
+export function restoredDraft(draftID: string, directory: string, server = "sidecar") {
+  return {
+    path: draftHref(draftID),
+    seed: {
+      storage: {
+        "opencode.window.settings-wsl-test.dat:tabs": [{ type: "draft", draftID, server, directory }],
+      },
+    },
+  }
 }
 
 /**

@@ -1,25 +1,20 @@
 import { expect, test, type Page } from "@playwright/test"
-import { REMOTE_SERVER, draftHref, project, provider } from "../utils/app"
+import { Schema } from "effect"
+import { REMOTE_SERVER, project, provider } from "../utils/app"
 import { mockOpenCodeServer } from "../utils/mock-server"
-import { conversations, openLoginomProjects, sales } from "../utils/loginom-projects"
+import { conversations, openLoginomProjects, restoredDraft, sales, stock } from "../utils/loginom-projects"
 
 // The product's own locale, without the English preference the shared config seeds.
 test.use({ storageState: { cookies: [], origins: [] }, viewport: { width: 1440, height: 900 } })
 
 const loose = /^C:\/Loginom\/Loginom AI Agent\/Без проекта\//
 
+const folderOf = (create: Schema.JsonObject) =>
+  Schema.decodeUnknownSync(Schema.Struct({ location: Schema.Struct({ directory: Schema.String }) }))(create).location
+    .directory
+
 test.describe("new conversation", () => {
-  // An unsent draft of the project «Продажи», as a window restores it.
-  const projectDraft = {
-    path: draftHref("draft_sales"),
-    seed: {
-      storage: {
-        "opencode.window.settings-wsl-test.dat:tabs": [
-          { type: "draft", draftID: "draft_sales", server: "sidecar", directory: sales.directory },
-        ],
-      },
-    },
-  }
+  const projectDraft = restoredDraft("draft_sales", sales.directory)
 
   /** Opens the product and records the folder of every conversation the window creates. */
   async function open(page: Page, input: Parameters<typeof openLoginomProjects>[1] = {}) {
@@ -27,7 +22,7 @@ test.describe("new conversation", () => {
 
     const view = await openLoginomProjects(page, {
       ...input,
-      onSessionCreate: (body) => void folders.push((body.location as { directory: string }).directory),
+      onSessionCreate: (body) => void folders.push(folderOf(body)),
     })
 
     const editor = page.locator('[data-component="composer-editor"]')
@@ -50,14 +45,13 @@ test.describe("new conversation", () => {
   const origins = {
     "a project's conversation": async (page: Page) => {
       const view = await open(page)
-      await expect(page.getByText(conversations.sales.title, { exact: true }).last()).toBeVisible()
+      await expect(page.getByRole("heading", { name: conversations.sales.title, exact: true })).toBeVisible()
 
       return view
     },
     "a project page": async (page: Page) => {
-      const view = await open(page)
-      await view.sidebar.getByRole("button", { name: "Продажи", exact: true }).hover()
-      await view.sidebar.getByRole("button", { name: "Открыть страницу проекта" }).first().click()
+      const view = await open(page, { used: [sales.id] })
+      await view.sidebar.getByRole("button", { name: "Продажи", exact: true }).click()
       await expect(page.getByRole("heading", { level: 1, name: "Продажи" })).toBeVisible()
 
       return view
@@ -125,24 +119,160 @@ test.describe("new conversation", () => {
       provider: provider(),
       sessions: [],
       pageMessages: () => ({ items: [] }),
-      onSessionCreate: (body) => void folders.push((body.location as { directory: string }).directory),
+      onSessionCreate: (body) => void folders.push(folderOf(body)),
     })
-    const view = await open(page, {
-      path: draftHref("draft_remote"),
-      seed: {
-        servers: [REMOTE_SERVER],
-        storage: {
-          "opencode.window.settings-wsl-test.dat:tabs": [
-            { type: "draft", draftID: "draft_remote", server: REMOTE_SERVER, directory },
-          ],
-        },
-      },
-    })
+
+    const restored = restoredDraft("draft_remote", directory, REMOTE_SERVER)
+
+    const view = await open(page, { path: restored.path, seed: { ...restored.seed, servers: [REMOTE_SERVER] } })
     await expect(view.editor).toBeEditable()
     await view.editor.fill("Первый черновик")
+    // The old picker: no row «Без проекта».
+    await page.locator('[data-component="new-session"] [data-action="prompt-project"]').click()
+    await expect(page.getByRole("dialog").getByRole("option", { name: "Без проекта" })).toHaveCount(0)
+    await page.keyboard.press("Escape")
     await page.keyboard.press("Control+n")
     await expect(view.editor).toHaveText("")
     await view.send()
     await expect.poll(() => folders).toEqual([directory])
   })
+
+  // Where the draft will start: the button in the message field, named for its project or «Без проекта».
+  const label = (page: Page) => page.locator('[data-component="new-session"] [data-action="prompt-project"]')
+
+  const choose = async (page: Page, row: string | RegExp) => {
+    await label(page).click()
+    await page.getByRole("dialog").getByRole("option", { name: row }).click()
+    await expect(page.getByRole("dialog")).toHaveCount(0)
+  }
+
+  const none = "Без проекта"
+
+  test("says where the chat will start and never names another project", async ({ page }) => {
+    const view = await open(page)
+    await page.keyboard.press("Control+n")
+    await expect(label(page)).toHaveAccessibleName(none)
+    await view.send()
+    await expect.poll(() => view.folders).toEqual([expect.stringMatching(loose)])
+  })
+
+  test("is there with no projects at all", async ({ page }) => {
+    await open(page, { projects: [], sessions: [], used: [], path: "/" })
+    await expect(label(page)).toHaveAccessibleName(none)
+    await page.keyboard.press("Control+Shift+O")
+    await expect(page.getByRole("dialog").getByRole("option")).toHaveText([/Без проекта/, /Открыть папку…/])
+  })
+
+  test("offers no project first, then the projects and any folder", async ({ page }) => {
+    const view = await open(page)
+    await page.keyboard.press("Control+n")
+    await label(page).click()
+    const dialog = page.getByRole("dialog")
+    // The fixture's second server lists the same folders as projects this window has not used.
+    await expect(dialog.getByRole("option")).toHaveText([
+      /Без проекта/,
+      /Продажи/,
+      /Склад/,
+      /Другие проекты/,
+      /Открыть папку…/,
+    ])
+    // The row appears only once the navigation can create a project.
+    await expect(dialog.getByRole("option", { name: /Новый проект/ })).toHaveCount(0)
+    await page.keyboard.press("ArrowDown")
+    await page.keyboard.press("Enter")
+    await expect(dialog).toHaveCount(0)
+    await expect(label(page)).toHaveAccessibleName(/Проект: (Продажи|Склад)/)
+    await expect(view.editor).toBeFocused()
+  })
+
+  test("sends the chat to the chosen project", async ({ page }) => {
+    const view = await open(page)
+    await page.keyboard.press("Control+n")
+    await choose(page, /Склад/)
+    await expect(label(page)).toHaveAccessibleName("Проект: Склад")
+    await view.send()
+    await expect.poll(() => view.folders).toEqual([stock.directory])
+  })
+
+  test("sends a project's draft without a project once it is chosen", async ({ page }) => {
+    const view = await open(page, projectDraft)
+    await expect(label(page)).toHaveAccessibleName("Проект: Продажи")
+    await choose(page, /Без проекта/)
+    await expect(label(page)).toHaveAccessibleName(none)
+    await view.send()
+    await expect.poll(() => view.folders).toEqual([expect.stringMatching(loose)])
+  })
+
+  test("keeps the text, file and effort while the project changes, and leaves no private folder", async ({ page }) => {
+    const prompts: unknown[] = []
+    const creates: unknown[] = []
+    const forgotten: string[] = []
+    page.on("request", (request) => {
+      const path = new URL(request.url()).pathname
+
+      if (request.method() === "DELETE" && path.startsWith("/api/experimental/project/"))
+        forgotten.push(decodeURIComponent(path.slice("/api/experimental/project/".length)))
+    })
+
+    const view = await openLoginomProjects(page, {
+      forgetProjects: true,
+      onFileWrite: () => {},
+      onSessionCreate: (body) => void creates.push(body),
+      onPrompt: ({ body }) => void prompts.push(body),
+    })
+
+    const editor = page.locator('[data-component="composer-editor"]')
+    await page.keyboard.press("Control+n")
+    await expect(label(page)).toHaveAccessibleName(none)
+    await editor.fill("Разбери выгрузку")
+    await page
+      .locator('input[type="file"]')
+      .setInputFiles({ name: "sales.csv", mimeType: "text/csv", buffer: Buffer.from("a,b\n1,2\n") })
+    await expect(page.locator('[data-component="composer-attachments"]').getByText("sales.csv")).toBeVisible()
+    await page.getByRole("button", { name: "Добавить изображения и файлы" }).click()
+    await page.getByRole("menuitem", { name: /^Усилие/ }).hover()
+    await page.getByRole("menuitemradio", { name: /high/i }).click()
+
+    for (const row of [/Продажи/, /Без проекта/, /Склад/]) await choose(page, row)
+
+    await expect(label(page)).toHaveAccessibleName("Проект: Склад")
+    await expect(editor).toHaveText("Разбери выгрузку")
+    await expect(page.locator('[data-component="composer-attachments"]').getByText("sales.csv")).toBeVisible()
+    // Both private folders the draft left are forgotten, and no project is.
+    await expect.poll(() => forgotten.length).toBe(2)
+    expect(forgotten.filter((id) => !id.startsWith("registered:C:/Loginom/drafts/"))).toEqual([])
+    await editor.press("Enter")
+    await expect.poll(() => creates).toMatchObject([{ location: { directory: stock.directory }, model: { variant: "high" } }])
+    await expect.poll(() => prompts).toMatchObject([{ metadata: { attachments: [{ name: "sales.csv" }] } }])
+  })
+
+  test("a project page has no label", async ({ page }) => {
+    const view = await open(page, { used: [sales.id] })
+    await view.sidebar.getByRole("button", { name: "Продажи", exact: true }).hover()
+    await view.sidebar.getByRole("button", { name: "Открыть страницу проекта" }).click()
+    await expect(page.getByRole("heading", { level: 1, name: "Продажи" })).toBeVisible()
+    await expect(view.editor).toBeEditable()
+    await expect(label(page)).toHaveCount(0)
+  })
+
+  for (const width of [1440, 390]) {
+    test(`a restored draft without a project says so and sends so at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 844 })
+      const id = "3f2b9c1e-restored"
+      const directory = `C:/Loginom/drafts/${id}`
+      const own = project({ id: "proj_private", directory, vcs: undefined, experimental: { hidden: true } })
+
+      const view = await open(page, {
+        ...restoredDraft("draft_restored", directory),
+        projects: [
+          ...[sales, stock].map((item) => project({ ...item, vcs: undefined })),
+          own,
+        ],
+      })
+
+      await expect(label(page)).toHaveAccessibleName(none)
+      await view.send()
+      await expect.poll(() => view.folders).toEqual([expect.stringMatching(loose)])
+    })
+  }
 })

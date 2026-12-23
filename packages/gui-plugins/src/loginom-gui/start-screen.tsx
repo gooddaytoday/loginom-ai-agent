@@ -231,10 +231,12 @@ export const registerStartScreen: Plugin.Setup<typeof definition> = (ctx) => {
     at: "session.new.composer.project",
     render: (input) => (
       <>
-        <span class="sr-only">{ctx.t("startProject", { name: input.project })}</span>
+        <span class="sr-only">
+          {input.project ? ctx.t("startProject", { name: input.project }) : ctx.t("startNoProject")}
+        </span>
         <Icon name="folder" size="small" class="shrink-0" />
         <span class="truncate" aria-hidden="true">
-          {input.project}
+          {input.project ?? ctx.t("startNoProject")}
         </span>
         <Icon name="chevron-down" size="small" class="shrink-0" />
       </>

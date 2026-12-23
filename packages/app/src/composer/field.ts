@@ -1,5 +1,3 @@
-import { pathKey } from "@/workspaces/path-key"
-
 // What the Loginom product's message field shows only when there is a reason to.
 
 type Model = { id: string; providerID: string }
@@ -21,24 +19,4 @@ export function modelTrouble(input: {
   if (!last?.error?.type.startsWith("provider.") || last.error.type === "provider.content-filter") return false
 
   return last.model?.id === input.current.id && last.model.providerID === input.current.providerID
-}
-
-/**
- * Whether the conversation is in a project the person created. Folders of conversations without a project are hidden
- * from the project list; the home folder and the default project appear in it without anyone creating them.
- */
-export function inOwnProject(
-  directory: string,
-  projects: readonly { id: string; worktree: string; sandboxes?: readonly string[] }[],
-  home: string,
-) {
-  const key = pathKey(directory)
-
-  return projects.some(
-    (project) =>
-      // The shared `global` ID is the default project, as the workspace picker treats it.
-      project.id !== "global" &&
-      pathKey(project.worktree) !== pathKey(home) &&
-      [project.worktree, ...(project.sandboxes ?? [])].some((path) => pathKey(path) === key),
-  )
 }
