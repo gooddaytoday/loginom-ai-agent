@@ -240,14 +240,13 @@ test.describe("application verification", () => {
       name: "read without running",
       kind: "read",
       phrases: [readTitle],
-      unchecked: "строки за пределами выборки · запуск в рабочем пакете (не было запроса)",
+      unchecked: "строки за пределами выборки",
       scroll: true,
     },
     {
       name: "run without reading",
       kind: "run",
       phrases: [runTitle],
-      unchecked: "чтение таблицы (не было запроса)",
     },
     ...[1280, 390].map((width): Scenario => ({
       name: `save with a missing file at ${width}px`,
@@ -261,7 +260,6 @@ test.describe("application verification", () => {
       name: `checkpoint with a file read and no reopening at ${width}px`,
       kind: "checkpoint",
       phrases: [completedSave, foundFile],
-      unchecked: "чтение схемы после повторного открытия (не было запроса)",
       narrow: width === 390,
       screenshot: true,
     })),
@@ -269,14 +267,12 @@ test.describe("application verification", () => {
       name: "all available facts on desktop",
       kind: "all",
       phrases: allPhrases,
-      unchecked: "запуск сохранённой версии (не было запроса)",
       screenshot: true,
     },
     {
       name: "all available facts on narrow screens",
       kind: "all",
       phrases: allPhrases,
-      unchecked: "запуск сохранённой версии (не было запроса)",
       narrow: true,
       screenshot: true,
     },
@@ -441,6 +437,9 @@ test.describe("application verification", () => {
         await expect(unchecked).toContainText(scenario.unchecked)
       }
 
+      // What nobody asked for is not listed as unchecked.
+      if (!scenario.unchecked) await expect(card.getByText("Не проверено", { exact: true })).toHaveCount(0)
+
       if (scenario.kind === "mixed") await expect(card).not.toContainText(failedRun)
 
       if (scenario.complete) await expect(card.getByText("Не проверено", { exact: true })).toHaveCount(0)
@@ -454,7 +453,6 @@ test.describe("application verification", () => {
         await expect(card).not.toContainText(path)
         await expect(card.getByRole("button", { name: missingFile, exact: true })).toBeVisible()
         await expect(card.getByRole("button", { name: unreadFile, exact: true })).toBeVisible()
-        await expect(card).toContainText("запуск в рабочем пакете (не было запроса)")
       }
 
       if (scenario.kind === "all") {
@@ -537,11 +535,6 @@ test.describe("application verification", () => {
           link: "после сохранения",
           title: "Сохранил «Продажи и прибыль.lgp»",
           step: saveStep(false, { fileExists: null }),
-        },
-        {
-          link: failedRun,
-          title: "Не удалось выполнить узел в Loginom · Нет доступа к выполнению · попытка 1",
-          step: nodeStep({ kind: "execute", failed: true }),
         },
       ]
 
@@ -4261,8 +4254,8 @@ test("delivers the persisted Save comparison and host fields to the Loginom time
 
   await card.locator("summary").click()
   await expect(card.getByRole("listitem")).toHaveText(["Сохранение пакета завершено"])
-  await expect(card).toContainText("чтение схемы после повторного открытия (не было запроса)")
-  await expect(card).toContainText("запуск сохранённой версии (не было запроса)")
+  await expect(card).not.toContainText("чтение схемы после повторного открытия (не было запроса)")
+  await expect(card).not.toContainText("запуск сохранённой версии (не было запроса)")
 })
 
 for (const [locale, action, detail, copy] of [
