@@ -651,6 +651,26 @@ test("deletes a conversation only after accepting the unsaved package decision",
   await expectConversationTabRemoved(page)
 })
 
+test("starts a new conversation from the screen of a deleted one", async ({ page }) => {
+  await openConversation(page, "clean", "saved", false, { sidebar: "conversation" })
+
+  await page.goto(
+    `/e2e/utils/settings-wsl.html?${new URLSearchParams({
+      server: SERVER,
+      mode: "stopped",
+      path: sessionHref("ses_loginom_gone", "sidecar"),
+      loginomWindow: "taskbar",
+    })}`,
+  )
+
+  await expect(page.getByText("Разговор не найден", { exact: true })).toBeVisible()
+
+  await page.getByRole("button", { name: "Новый разговор", exact: true }).click()
+
+  await expect(page.getByText("Разговор не найден", { exact: true })).toBeHidden()
+  await expect(page.getByRole("heading", { name: "Что сделать в Loginom?", exact: true })).toBeVisible()
+})
+
 test("opens the delete conversation confirmation from the command palette at 390px", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   const fixture = await openConversation(page, "clean")

@@ -282,7 +282,8 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement; width: n
 
                   const activeSession = session()
 
-                  if (!activeSession) return false
+                  // A deleted conversation, or one still loading, has no folder to start from.
+                  if (!activeSession) return openNavigationDraft(route.server, draftID)
 
                   const sessionTab = {
                     type: "session" as const,
