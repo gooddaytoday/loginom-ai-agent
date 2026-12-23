@@ -7,6 +7,9 @@
   "license": "MIT",
   "exports": {
     ".": "./src/index.ts",
+    "./activity": "./src/activity.ts",
+    "./en": "./src/en.ts",
+    "./ru": "./src/ru.ts",
     "./app-verified-contract": "./src/app-verified-contract.ts",
     "./host": "./src/host.ts",
     "./package-access": "./src/package-access.ts",

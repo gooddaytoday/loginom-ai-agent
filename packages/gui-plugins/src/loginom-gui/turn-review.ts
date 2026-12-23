@@ -9,7 +9,7 @@ import { sessionTodos } from "@opencode/session-ui/todos"
 import { getFilename } from "@opencode/util/path"
 import { Option, Predicate, Schema } from "effect"
 import type definition from "./index"
-import { documentName } from "./step-activity"
+import { documentName } from "@loginom-ai-agent/loginom-agent/activity"
 import { confirmedSavedPackagePath, decodeFacts, loginomStepPhrase } from "./step-phrase"
 
 type Copy = Pick<Parameters<Plugin.Setup<typeof definition>>[0], "t"> & {

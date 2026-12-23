@@ -1,12 +1,13 @@
 import { expect, test } from "bun:test"
-import { packageList as packageListEnglish, repeatQuestion as repeatEnglish } from "../src/en"
-import { packageList as packageListRussian, repeatQuestion as repeatRussian } from "../src/ru"
+import * as English from "../src/en"
+import * as Russian from "../src/ru"
 
 const placeholders = (message: string) => [...message.matchAll(/{{\s*([^}]+?)\s*}}/g)].map(([, name]) => name).sort()
 
 test.each([
-  { name: "package RPC", english: packageListEnglish, russian: packageListRussian },
-  { name: "repeat question", english: repeatEnglish, russian: repeatRussian },
+  { name: "package RPC", english: English.packageList, russian: Russian.packageList },
+  { name: "repeat question", english: English.repeatQuestion, russian: Russian.repeatQuestion },
+  { name: "activity", english: English.activity, russian: Russian.activity },
 ])("localizes every $name string in Russian and preserves its placeholders", ({ english, russian }) => {
   const translations: Partial<Record<string, string>> = russian
   expect(Object.keys(russian).sort()).toEqual(Object.keys(english).sort())

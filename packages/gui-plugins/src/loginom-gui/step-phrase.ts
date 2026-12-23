@@ -1,53 +1,25 @@
+import {
+  actionTitle,
+  decodeEvidence,
+  decodeFacts,
+  lowercaseInitial,
+  operation,
+  readableName,
+  savedPackagePath,
+  uploadName,
+  type Facts,
+} from "@loginom-ai-agent/loginom-agent/activity"
 import { LoginomEvidence, LoginomMetadata } from "@loginom-ai-agent/loginom-agent/loginom-metadata"
-import { Effect, Function, Option, Schema } from "effect"
+import { Function, Option, Schema } from "effect"
 import type { Plugin } from "@opencode/plugin/gui"
 import type definition from "./index"
-import { readableName, uploadName } from "./import-source-label"
 import { guid, type StepNode } from "./package-schema/contract"
 
 type Copy = Pick<Parameters<Plugin.Setup<typeof definition>>[0], "t">
 
-const count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+export { completedUpload, decodeFacts, decodeProgress, savedPackagePath, uploadPhrase } from "@loginom-ai-agent/loginom-agent/activity"
 
-const positive = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
-
-// Keep independently valid fields readable in older or partially recorded history.
-const displayField = <S extends Schema.Constraint>(schema: S) =>
-  Schema.catchDecoding<S>(() => Effect.succeed(Option.none()))(schema)
-
-const { v, operationId, state, status, kind, node, attempt, error, ports, files, busy, upload, step } = LoginomMetadata.fields
-
-const Receipt = Schema.Struct({
-  v,
-  operationId,
-  state,
-  status: displayField(status),
-  kind: displayField(kind),
-  node: displayField(node),
-  attempt: displayField(attempt),
-  error: displayField(error),
-  ports: displayField(ports),
-  upload: displayField(upload),
-  step: displayField(step),
-  files: displayField(files),
-  manualEdits: displayField(Schema.optional(Schema.Struct({ omitted: count }))),
-  evidence: displayField(Schema.optional(Schema.Array(Schema.Unknown))),
-})
-
-const Progress = Schema.Struct({
-  version: Schema.Literal(1),
-  phase: Schema.Literals(["waiting", "configuring", "executing", "reading"]),
-  startedAt: count,
-  lastReplyAt: Schema.NullOr(count),
-  stalledSince: Schema.NullOr(count),
-  substep: Schema.NullOr(
-    Schema.Struct({
-      kind: Schema.Literal("fields"),
-      index: positive,
-      total: positive,
-    }),
-  ),
-})
+const { busy } = LoginomMetadata.fields
 
 // The live progress producer also sends the busy field before a terminal receipt exists.
 export const busySnapshot = Function.flow(
@@ -56,27 +28,11 @@ export const busySnapshot = Function.flow(
   (metadata) => metadata?.busy,
 )
 
-export const decodeFacts = Schema.decodeUnknownOption(Receipt)
-
-export const decodeProgress = Schema.decodeUnknownOption(Progress)
-
-type Facts = Option.Option.Value<ReturnType<typeof decodeFacts>>
-
 type Evidence = typeof LoginomEvidence.Type
-
-const decodeEvidence = Schema.decodeUnknownOption(LoginomEvidence)
 
 export const decodeTableRead = Function.flow(decodeEvidence, (evidence) =>
   Option.filter(evidence, (fact) => fact.kind === "tableRead"),
 )
-
-export function savedPackagePath(facts?: Facts) {
-  for (const item of facts?.evidence ?? []) {
-    const fact = Option.getOrUndefined(decodeEvidence(item))
-
-    if (fact?.kind === "saved") return fact.path
-  }
-}
 
 export function confirmedSavedPackagePath(facts: Facts) {
   const evidence = facts.evidence?.flatMap((item) => Option.toArray(decodeEvidence(item))) ?? []
@@ -111,21 +67,6 @@ export function verifiedFailureNode(failure: ReturnType<typeof nativeFailure>): 
   if (node_id) return { ...failure.node, node_id }
 }
 
-export function completedUpload(facts?: Facts) {
-  // This field is projected only from a confirmed transfer, independently of the companion operation.
-  return facts?.upload
-}
-
-export function uploadPhrase(copy: Copy, upload: NonNullable<Facts["upload"]>) {
-  return copy.t("step.upload", { name: uploadName(upload.name), directory: upload.folder })
-}
-
-function operation(facts?: Facts) {
-  if (facts?.kind !== "read" && facts?.node?.type.startsWith("imports.") && facts.ports?.length) return "import"
-
-  return facts?.kind
-}
-
 /** Formats the outcome of a completed call, for either a step row or a turn summary. */
 export function loginomStepPhrase(
   copy: Copy,
@@ -136,21 +77,6 @@ export function loginomStepPhrase(
     "kind" in input ? evidenceTitle(copy, input, options?.savePathConfirmed) : completedTitle(copy, input, options?.pending)
 
   return options?.lowercase ? lowercaseInitial(phrase) : phrase
-}
-
-/** Names a settled action when the receipt supplies enough detail to fold it into a turn summary. */
-export function loginomSummaryPhrase(copy: Copy, input: ReturnType<typeof decodeFacts>) {
-  const facts = Option.getOrUndefined(input)
-
-  if (facts?.state !== "settled" || facts.status !== "SUCCEEDED") return
-
-  const phrase = actionTitle(copy, facts)
-
-  if (phrase) return lowercaseInitial(phrase)
-}
-
-function lowercaseInitial(phrase: string) {
-  return phrase.replace(/^\p{Lu}/u, (first) => first.toLowerCase())
 }
 
 function evidenceTitle(copy: Copy, evidence: Evidence, savePathConfirmed?: true) {
@@ -183,73 +109,6 @@ function completedTitle(copy: Copy, input: ReturnType<typeof decodeFacts>, pendi
   if (facts?.status !== "SUCCEEDED") return copy.t("step.done")
 
   return actionTitle(copy, facts) ?? copy.t(facts.kind === "save" ? "step.save.unnamed" : "step.done")
-}
-
-function nodeKind(type: string) {
-  if (type.startsWith("imports.")) return "import"
-
-  if (type.startsWith("exports.")) return "export"
-
-  return Object.hasOwn(nodeKinds, type) ? nodeKinds[type]! : "node"
-}
-
-const nodeKinds: Readonly<Record<string, "join" | "union" | "group" | "calculator" | "filter" | "sort">> = {
-  "transform.join_data": "join",
-  "transform.union_data": "union",
-  "transform.col_union_data": "union",
-  "transform.group_data": "group",
-  "transform.calculator": "calculator",
-  "transform.filter_data": "filter",
-  "transform.sorting": "sort",
-}
-
-function actionTitle(copy: Copy, facts: Facts) {
-  const name = readableName(facts.node?.label)
-  const kind = operation(facts)
-
-  switch (kind) {
-    case "upload": {
-      const upload = completedUpload(facts)
-
-      if (upload) return uploadPhrase(copy, upload)
-      break
-    }
-
-    case "import":
-      return copy.t("step.import")
-    case "save": {
-      const path = savedPackagePath(facts)
-
-      if (!path) return
-
-      const separator = path.lastIndexOf("/")
-
-      if (separator < 0 || separator === path.length - 1) return copy.t("step.save.path", { path })
-
-      const directory = path.slice(0, separator || 1)
-
-      return copy.t("step.save", {
-        name: path.slice(separator + 1),
-        directory,
-      })
-    }
-
-    case "add":
-    case "configure":
-    case "execute":
-    case "read":
-      if (name) return copy.t(`step.${kind}`, { name })
-
-      // A caption that is only a hash says less than the kind of node it names.
-      if (facts.node?.label) return copy.t(`step.${kind}.kind`, { kind: copy.t(`kind.${nodeKind(facts.node.type)}`) })
-      break
-    case "export": {
-      const name = readableName(facts.files?.[0]?.name)
-
-      if (name) return copy.t("step.export", { name })
-      break
-    }
-  }
 }
 
 export function hostFailureTitle(copy: Copy, error?: string) {
