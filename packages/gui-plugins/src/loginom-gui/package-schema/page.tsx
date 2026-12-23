@@ -502,6 +502,11 @@ function WorkflowView(props: {
       <Show when={props.fit && snapshot().source === "saved"}>
         <p class="loginom-schema-section loginom-schema-muted">{props.t("saved")}</p>
       </Show>
+      <Show when={props.state.absent}>
+        <p class="loginom-schema-section loginom-schema-muted" role="status">
+          {props.t("schema.nodeAbsent")}
+        </p>
+      </Show>
       <Show when={comparison()}>
         {(change) => (
           <div class="loginom-schema-toggle" role="group" aria-label={props.t("schema.mode")}>

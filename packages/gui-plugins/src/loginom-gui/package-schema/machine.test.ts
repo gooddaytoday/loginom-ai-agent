@@ -188,3 +188,23 @@ test("a diagram on screen is replaced by a newer read and survives an empty one"
   expect(next).toMatchObject({ status: "ready", selected: 2 })
   expect(next.status === "ready" && next.path[0]?.nodes.length).toBe(3)
 })
+
+test("a step's node the saved diagram no longer holds selects nothing, not a namesake", () => {
+  const owner = { document_id: "document", workflow_id: "submodel" }
+  const step: Request = { ...request, node: { ...owner, node_id: nodeGuid } }
+  const loading = transition({ status: "closed" }, { type: "open", request: step })
+  const namesake = { guid: packageGuid, label: "Check", position: null, type: "", ports: [] }
+  const snapshot = {
+    source: "saved" as const,
+    scope: "package" as const,
+    complete: true as const,
+    observed_at: "2026-11-27T00:00:00.000Z",
+    package: { name: "Sales", guid: packageGuid },
+    target: owner,
+    workflows: [{ key: ["module"], label: "Module", links: [], submodels: [], nodes: [namesake] }],
+  }
+  const shown = transition(loading, { type: "loaded", request: step, snapshot })
+
+  expect(shown).toMatchObject({ status: "ready", absent: true })
+  expect(shown.status === "ready" && shown.selected).toBeUndefined()
+})

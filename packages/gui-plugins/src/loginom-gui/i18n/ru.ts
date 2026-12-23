@@ -404,6 +404,7 @@ export default {
   "does.sorting": "Упорядочивает строки.",
   "does.reformcolumns": "Меняет названия, типы и набор столбцов.",
   "schema.whileOpen": "Схема видна, пока открыт сценарий в Loginom.",
+  "schema.nodeAbsent": "Этого узла на сохранённой схеме нет.",
   "schema.toChat": "К чату",
   "schema.changesTitle": "Изменения в «{{name}}»",
   "schema.mode": "Что показать",

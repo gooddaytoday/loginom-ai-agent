@@ -394,6 +394,7 @@ export default {
   "does.sorting": "Orders the rows.",
   "does.reformcolumns": "Changes column names, types and set.",
   "schema.whileOpen": "The diagram shows while the scenario is open in Loginom.",
+  "schema.nodeAbsent": "This node is not on the saved diagram.",
   "schema.toChat": "Back to chat",
   "schema.changesTitle": "Changes in “{{name}}”",
   "schema.mode": "Diagram view",

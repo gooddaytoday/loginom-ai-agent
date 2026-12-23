@@ -31,6 +31,8 @@ export type State =
       path: readonly Workflow[]
       selected?: number
       comparison?: Comparison
+      /** The step's node is not on this saved diagram, so nothing is selected. */
+      absent?: true
     }
 
 export type LoadResult = Omit<SessionSnapshot, "reason"> & { reason?: SessionSnapshot["reason"] | "workspaceUnavailable" }
@@ -145,7 +147,10 @@ export function transition(state: State, event: Event): State {
         if (snapshot.source === "saved") {
           const [match, duplicate] = findNodes(snapshot.workflows, (entry) => entry.guid === node.node_id)
 
-          if (!match) return { status: "missing", request, reason: "removed" }
+          // The file may be older or newer than the step: show it and say the node is not there.
+          if (!match) {
+            return { status: "ready", request, snapshot, path: snapshot.workflows.slice(0, 1), absent: true }
+          }
 
           if (duplicate) return { status: "missing", request, reason: "unavailable" }
 

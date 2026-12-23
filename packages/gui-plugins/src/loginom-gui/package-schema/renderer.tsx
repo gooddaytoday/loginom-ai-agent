@@ -419,12 +419,17 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
       if (result) snapshots.set(key, result)
 
       if (failed || (result && opens(target.session, node, result))) continue
+      const shown = result?.snapshot?.source === "window" ? result.snapshot.workflow : undefined
+
+      // The window shows this very workflow without the node, so it was removed: there is nothing to offer.
+      if (shown?.document_id === node.document_id && shown.workflow_id === node.workflow_id) continue
 
       // The agent left this workflow: the saved copy names what it holds, and the file is read only on a click.
       copy ??= readPackageCopy(ctx, sessionRequest(target.session))
       const saved = await copy
 
-      if (saved && saved !== "workspaceUnavailable" && samePackage(saved, node)) inSaved.add(key)
+      // A copy that is behind the window is older than the step and may not hold what it made.
+      if (saved && saved !== "workspaceUnavailable" && !saved.lastSave && samePackage(saved, node)) inSaved.add(key)
     }
 
     return { current: () => availabilityTarget() === target, snapshots, inSaved }
@@ -433,7 +438,9 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
   function opens(session: MountedSession, node: StepNode, result: LoadResult) {
     const request = nodeRequest(session, node)
 
-    return transition({ status: "loading", request }, { type: "loaded", request, ...result }).status === "ready"
+    const state = transition({ status: "loading", request }, { type: "loaded", request, ...result })
+
+    return state.status === "ready" && !state.absent
   }
 
   ctx.add(Page, {
