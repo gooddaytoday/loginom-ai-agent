@@ -23,7 +23,7 @@ const ctx = {
 
 test("a new conversation never starts in the home folder", () => {
   expect(hiddenWorkspace(ctx, home)).toBe(true)
-  expect(hiddenWorkspace(ctx, `${home}/`, "home")).toBe(true)
+  expect(hiddenWorkspace(ctx, `${home}/`)).toBe(true)
   expect(hiddenWorkspace(ctx, "/work/sales")).toBe(false)
 })
 

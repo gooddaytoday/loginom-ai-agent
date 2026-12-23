@@ -263,7 +263,10 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement; width: n
               tabsStoreActions.removeSessions(detail)
             })
 
-            /** Opens draft `draftID` for the current context. Returns false when there is nothing to open it in. */
+            /**
+             * Opens draft `draftID` for the current context. Returns false when there is nothing to open it in.
+             * The built-in navigation takes no folder from it: a new conversation is always without a project.
+             */
             const openDraft = (draftID: string) => {
               const route = layout.route()
 
@@ -274,7 +277,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement; width: n
                   if (pending) {
                     const model = tabs.stateValue<ComposerState>(pending.draft, "prompt")?.model.current()
 
-                    if (openNavigationDraft(route.server, draftID, pending.draft.directory, model)) return true
+                    if (openNavigationDraft(route.server, draftID, undefined, model)) return true
                     void tabs.newDraft({ server: route.server, directory: pending.draft.directory, draftID }, "", model)
 
                     return true
@@ -293,16 +296,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement; width: n
 
                   const model = tabs.stateValue<ComposerState>(sessionTab, "prompt")?.model.current()
 
-                  if (
-                    openNavigationDraft(
-                      route.server,
-                      draftID,
-                      activeSession.location.directory,
-                      model,
-                      activeSession.projectID,
-                    )
-                  )
-                    return true
+                  if (openNavigationDraft(route.server, draftID, undefined, model)) return true
                   void tabs.newDraft(
                     { server: sessionTab.server, directory: activeSession.location.directory, draftID },
                     "",
@@ -319,7 +313,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement; width: n
 
                   const model = tabs.stateValue<ComposerState>(activeTab, "prompt")?.model.current()
 
-                  if (openNavigationDraft(activeTab.server, draftID, activeTab.directory, model)) return true
+                  if (openNavigationDraft(activeTab.server, draftID, undefined, model)) return true
                   void tabs.newDraft({ server: activeTab.server, directory: activeTab.directory, draftID }, "", model)
 
                   return true
@@ -342,7 +336,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement; width: n
                     const local = global.servers.list().find((item) => item.type === "sidecar")
 
                     if (local && openNavigationDraft(ServerConnection.key(local), draftID)) return true
-                  } else if (conn && openNavigationDraft(ServerConnection.key(conn), draftID, selection.directory)) {
+                  } else if (conn && openNavigationDraft(ServerConnection.key(conn), draftID)) {
                     return true
                   }
 

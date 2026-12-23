@@ -61,11 +61,11 @@ export function useManagedNavigationConnection() {
   })
 }
 
-export function hiddenWorkspace(ctx: ServerCtx | undefined, directory: string | undefined, projectID?: string) {
+export function hiddenWorkspace(ctx: ServerCtx | undefined, directory: string | undefined) {
   if (!ctx || !directory) return
   if (isHomeFolder(directory, ctx.sync.data.path.home)) return true
 
-  const id = projectID ?? ctx.data.location.info({ directory })?.project.id
+  const id = ctx.data.location.info({ directory })?.project.id
   const key = pathKey(directory)
 
   const project =
@@ -148,7 +148,6 @@ export function useOpenNavigationDraft() {
     draftID: string,
     directory?: string,
     model?: ReturnType<ComposerState["model"]["current"]>,
-    projectID?: string,
     prompt: string | Prompt = "",
   ) => {
     const policy = navigation()?.value
@@ -169,11 +168,11 @@ export function useOpenNavigationDraft() {
     const forget = (directory: string) => forgetNavigationWorkspace(ctx, directory)
 
     const open = async () => {
-      let hidden = hiddenWorkspace(ctx, directory, projectID)
+      let hidden = hiddenWorkspace(ctx, directory)
 
       if (directory && hidden === undefined) {
         await ctx.data.project.sync({ includeHidden: true }).catch(() => undefined)
-        hidden = hiddenWorkspace(ctx, directory, projectID)
+        hidden = hiddenWorkspace(ctx, directory)
       }
 
       signal.throwIfAborted()
