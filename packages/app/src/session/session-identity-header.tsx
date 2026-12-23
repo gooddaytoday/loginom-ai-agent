@@ -726,12 +726,15 @@ export function SessionIdentityHeader(props: { sessionID: string; session?: Sess
           title={title()}
           location={
             <>
-              <SessionLocation
-                project={project()}
-                directory={directory()}
-                compact={!!parentID()}
-                trailing={!!(title() || parentID())}
-              />
+              {/* The home folder is not a project of the person's, so a conversation kept there names none. */}
+              <Show when={!server.ctx.projects.homeFolder(directory() ?? "")}>
+                <SessionLocation
+                  project={project()}
+                  directory={directory()}
+                  compact={!!parentID()}
+                  trailing={!!(title() || parentID())}
+                />
+              </Show>
               <Show when={parentID()}>
                 {(id) => (
                   <SessionAncestorTrail

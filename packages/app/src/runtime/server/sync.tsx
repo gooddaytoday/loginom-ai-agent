@@ -12,7 +12,7 @@ import {
 } from "./global-sync/bootstrap"
 import { createChildStoreManager } from "./global-sync/child-store"
 import type { GlobalStore, ProjectMeta } from "./global-sync/types"
-import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/solid-query"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query"
 import { normalizeProjectInfo, updateProjectInfo } from "./global-sync/utils"
 import { persisted } from "@/runtime/persistence/storage"
 import { createConnectionSync } from "./server-sync/connection"
@@ -28,11 +28,12 @@ function createServerSyncContextInner(serverSDK: ServerSDK, data: Data) {
 
   const connected = () => serverSDK.connection.status() === "connected"
 
-  const [configQuery, pathQuery] = useQueries(() => ({
-    queries: [
-      { ...loadGlobalConfigQuery(serverSDK.scope), enabled: connected() },
-      { ...loadPathQuery(serverSDK.scope, null, serverSDK.api.location), enabled: connected() },
-    ],
+  // Two plain queries: an element taken out of `useQueries` keeps its first state once it starts disabled, so the
+  // server's paths, the home folder among them, were never read.
+  const configQuery = useQuery(() => ({ ...loadGlobalConfigQuery(serverSDK.scope), enabled: connected() }))
+  const pathQuery = useQuery(() => ({
+    ...loadPathQuery(serverSDK.scope, null, serverSDK.api.location),
+    enabled: connected(),
   }))
 
   const [globalStore, setGlobalStore] = createStore<GlobalStore>({
