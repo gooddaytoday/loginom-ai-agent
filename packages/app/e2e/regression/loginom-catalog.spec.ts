@@ -27,35 +27,38 @@ test("the catalog filters bundled actions and skills and resets filters when swi
   const types = page.getByRole("group", { name: "Тип", exact: true })
 
   await expect(page.getByRole("heading", { name: "Каталог", exact: true })).toBeVisible()
-  await expect(cards).toHaveCount(7)
-  await expect(cards.getByText("Доступно", { exact: true })).toHaveCount(3)
+  await expect(cards).toHaveCount(5)
+  await expect(cards.getByText("Доступно", { exact: true })).toHaveCount(5)
+  await expect(page.getByText("Скоро", { exact: true })).toHaveCount(0)
+  await expect(types.getByRole("button", { name: "Подключения", exact: true })).toHaveCount(0)
+  await expect(types.getByRole("button", { name: "Готовые сценарии", exact: true })).toHaveCount(0)
   await expect(page.getByRole("button", { name: "Создать своё" })).toBeEnabled()
 
   await tiers.getByRole("button", { name: "Сообщество" }).click()
   await expect(page.getByRole("status")).toHaveText("Ничего не нашлось")
   await tiers.getByRole("button", { name: "Loginom", exact: true }).click()
-  await expect(cards).toHaveCount(7)
+  await expect(cards).toHaveCount(5)
   await types.getByRole("button", { name: "Действия" }).click()
   await expect(page.getByText("Действие выполняет шаги с пакетом", { exact: false })).toBeVisible()
-  await expect(cards.getByRole("heading")).toHaveText([
-    "Улучшить",
-    "Проверить на эталоне",
-    "Сравнить версии",
-    "Собрать пакет из SQL",
-  ])
+  await expect(cards.getByRole("heading")).toHaveText(["Улучшить"])
   await search.fill("эталон")
-  await expect(cards.getByRole("heading")).toHaveText(["Проверить на эталоне"])
+  await expect(page.getByRole("status")).toHaveText("Ничего не нашлось")
   await search.clear()
   await types.getByRole("button", { name: "Навыки" }).click()
-  await expect(cards.getByRole("heading")).toHaveText(["Построить сценарий Loginom", "Создать дашборд"])
-  await expect(cards.getByRole("button", { name: "Начать разговор" })).toHaveCount(2)
+  await expect(cards.getByRole("heading")).toHaveText([
+    "Построить сценарий Loginom",
+    "Создать дашборд",
+    "Проверить пакет",
+    "Улучшить сценарий Loginom",
+  ])
+  await expect(cards.getByRole("button", { name: "Начать разговор" })).toHaveCount(4)
   await search.fill("дашборд")
 
   await page.getByRole("button", { name: "Установленные" }).click()
   await expect(search).toBeEmpty()
   await expect(tiers.getByRole("button", { name: "Все", exact: true })).toHaveAttribute("aria-pressed", "true")
   await expect(types.getByRole("button", { name: "Все", exact: true })).toHaveAttribute("aria-pressed", "true")
-  await expect(cards).toHaveCount(2)
+  await expect(cards).toHaveCount(4)
 })
 
 test("an action opens its details and drafts the request in the selected project", async ({ page }) => {
@@ -144,7 +147,7 @@ for (const viewport of [
   { width: 1440, height: 900 },
   { width: 390, height: 844 },
 ]) {
-  test(`Loginom catalog reserves planned actions and opens Create your own at ${viewport.width}px`, async ({ page }, info) => {
+  test(`Loginom catalog lists only startable entries and opens Create your own at ${viewport.width}px`, async ({ page }, info) => {
     await page.setViewportSize(viewport)
     const rpc: string[] = []
     const prompts: string[] = []
@@ -167,33 +170,22 @@ for (const viewport of [
     await page.goto("/page/loginom-gui/catalog")
     await inventory
     const cards = page.getByRole("article")
-    await expect(cards).toHaveCount(7)
+    await expect(cards).toHaveCount(5)
     rpc.length = 0
 
-    for (const name of ["Проверить на эталоне", "Сравнить версии", "Собрать пакет из SQL"]) {
-      const card = cards.filter({ has: page.getByRole("heading", { name, exact: true }) })
-      await expect(card.getByText("Скоро", { exact: true })).toBeVisible()
-      const run = card.getByRole("button", { name: "Запустить", exact: true })
-      await expect(run).toBeDisabled()
-      await run.evaluate((button: HTMLButtonElement) => button.click())
-    }
+    for (const name of ["Проверить на эталоне", "Сравнить версии", "Собрать пакет из SQL", "Внешнее обогащение данных"])
+      await expect(page.getByRole("heading", { name, exact: true })).toHaveCount(0)
+    await expect(page.getByText("Скоро", { exact: true })).toHaveCount(0)
 
+    // Browsing and filtering start nothing: no dialog, no request to the server, no prompt.
     const types = page.getByRole("group", { name: "Тип", exact: true })
-    await types.getByRole("button", { name: "Подключения", exact: true }).click()
-    await expect(cards.getByRole("heading")).toHaveText(["Внешнее обогащение данных"])
-    await expect(cards.getByText("Скоро", { exact: true })).toBeVisible()
-    const connect = cards.getByRole("button", { name: "Подключить", exact: true })
-    await expect(connect).toBeDisabled()
-    await connect.evaluate((button: HTMLButtonElement) => button.click())
-    await page.screenshot({ path: info.outputPath(`connector-${viewport.width}.png`), animations: "disabled" })
-
+    const actions = types.getByRole("button", { name: "Действия" })
+    await actions.click()
+    await expect(cards).toHaveCount(1)
     await expect(page.getByRole("dialog")).toHaveCount(0)
     await expect(page).toHaveURL(/\/page\/loginom-gui\/catalog$/)
     expect(rpc).toEqual([])
     expect(prompts).toEqual([])
-    const actions = types.getByRole("button", { name: "Действия" })
-    await actions.click()
-    await expect(cards).toHaveCount(4)
 
     if (viewport.width === 1440) {
       await page.getByRole("heading", { name: "Улучшить", exact: true })
@@ -201,12 +193,6 @@ for (const viewport of [
     }
 
     await page.screenshot({ path: info.outputPath(`catalog-${viewport.width}.png`), animations: "disabled" })
-
-    if (viewport.width === 390) {
-      await page.setViewportSize({ width: 390, height: 980 })
-      await page.getByRole("heading", { name: "Собрать пакет из SQL", exact: true }).scrollIntoViewIfNeeded()
-      await page.screenshot({ path: info.outputPath("catalog-390-bottom.png"), animations: "disabled" })
-    }
 
     const improve = cards.filter({ has: page.getByRole("heading", { name: "Улучшить", exact: true }) })
     await improve.getByRole("button", { name: "Запустить", exact: true }).click()

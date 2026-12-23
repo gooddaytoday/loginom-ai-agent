@@ -389,15 +389,10 @@ export async function openLoginomNodeConversation(page: Page, options: NodeLinks
     },
   })
 
-  // A completed turn with Loginom facts starts collapsed into its summary (C3.19); step actions belong to the
-  // expanded steps. A legacy step without those facts gets no summary and shows its actions directly.
-  const summary = page.getByRole("button", { name: /^Работал / })
-  await expect(summary.or(page.getByRole("button", { name: "Действия шага" }))).toBeVisible()
-
-  if (await summary.isVisible()) {
-    await summary.click()
-    await expect(summary).toHaveAttribute("aria-expanded", "true")
-  }
+  // A completed turn starts collapsed into its summary (C3.19); most step actions belong to the expanded steps.
+  const summary = page.getByRole("button", { name: /^Готово за / })
+  await summary.click()
+  await expect(summary).toHaveAttribute("aria-expanded", "true")
 
   return {
     ...conversation,
@@ -415,6 +410,14 @@ export async function openLoginomNodeConversation(page: Page, options: NodeLinks
       copyFromOtherPackage = true
     },
   }
+}
+
+/** The package line above the chat: opening it shows the path and its copy button. */
+export async function openPackageStrip(page: Page) {
+  const strip = page.getByRole("status", { name: "Рабочий пакет" })
+  await strip.click()
+
+  return strip.locator("xpath=ancestor::details")
 }
 
 export async function openConversationDiagram(page: Page) {

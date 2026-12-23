@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test"
-import { openConversationDiagram, openLoginomNodeConversation } from "../utils/loginom-schema"
+import { openConversationDiagram, openLoginomNodeConversation, openPackageStrip } from "../utils/loginom-schema"
 
 test.use({ permissions: ["clipboard-read", "clipboard-write"] })
 
@@ -33,15 +33,18 @@ for (const width of [1280, 390]) {
     await expect(nodes.last()).toHaveAttribute("aria-pressed", "true")
     await expect(nodes.last()).toBeFocused()
     await expect(nodes.last()).toBeInViewport()
-    await expect(page.getByRole("button", { name: "Скопировать путь" })).toBeEnabled()
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
     await page.screenshot({ path: testInfo.outputPath(`loginom-node-links-${width}.png`), animations: "disabled" })
 
     await page.evaluate(() => navigator.clipboard.writeText(""))
-    await page.getByRole("button", { name: "Скопировать путь" }).click()
-    await expect.poll(readClipboard).toBe("/analyst/Пакеты/Продажи.lgp")
     await page.getByRole("button", { name: "Скопировать имя узла" }).click()
     await expect.poll(readClipboard).toBe("Продажи.lgp › Сценарий продаж › Контроль качества › Внутренняя проверка")
+
+    // In a narrow window the diagram covers the chat, so go back to reach the package line.
+    if (width === 390) await page.getByRole("tab", { name: "Разговор" }).click()
+    const strip = await openPackageStrip(page)
+    await strip.getByRole("button", { name: "Скопировать путь" }).click()
+    await expect.poll(readClipboard).toBe("/analyst/Пакеты/Продажи.lgp")
   })
 }
 
@@ -65,9 +68,11 @@ test("opens the saved submodel from a step after returning to the parent workflo
   await openLoginomNodeConversation(page, { packageState: "saved", graph: "parent" })
   const graph = page.getByRole("region", { name: "Схема пакета", exact: true })
   const node = graph.getByRole("button", { name: "Внутренняя проверка", exact: true })
+  const diagramButton = page.getByRole("button", { name: "Схема", exact: true })
   await openConversationDiagram(page)
   await expect(node).toHaveAttribute("aria-pressed", "false")
-  await page.getByRole("button", { name: "Вернуться к разговору" }).click()
+  await diagramButton.click()
+  await expect(graph).toBeHidden()
 
   await page.getByRole("button", { name: "Действия шага" }).click()
   await page.getByRole("menuitem", { name: "Скопировать путь", exact: true }).click()
@@ -79,20 +84,18 @@ test("opens the saved submodel from a step after returning to the parent workflo
   await expect(node).toHaveAttribute("aria-pressed", "true")
   await expect(node).toBeFocused()
 
-  await page.evaluate(() => navigator.clipboard.writeText(""))
-  const copyPath = page.getByRole("button", { name: "Скопировать путь" })
-  await expect(copyPath).toBeEnabled()
   await page.screenshot({ path: testInfo.outputPath("loginom-saved-submodel-1280.png"), animations: "disabled" })
-  await copyPath.click()
-  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("/analyst/Пакеты/Продажи.lgp")
 })
 
 test("a saved submodel refuses the path of a different package in the same document", async ({ page }) => {
   await openLoginomNodeConversation(page, { packageState: "saved", graph: "parent", copyFromOtherPackage: true })
+  await page.evaluate(() => navigator.clipboard.writeText("без изменений"))
+  await page.getByRole("button", { name: "Действия шага" }).click()
+  await expect(page.getByRole("menuitem", { name: "Скопировать путь", exact: true })).toBeDisabled()
+  await page.keyboard.press("Escape")
   await page.getByRole("button", { name: "Показать на схеме" }).click()
   await expect(page.getByText("Сохранённый файл", { exact: true })).toBeVisible()
-  await expect(page.getByText("Путь пакета недоступен", { exact: true })).toBeVisible()
-  await expect(page.getByRole("button", { name: "Скопировать путь", exact: true })).toBeDisabled()
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("без изменений")
 })
 
 test("explains why schema and path are unavailable in an explicit workspace", async ({ page }) => {
@@ -136,8 +139,9 @@ test("offers no path for an unsaved draft", async ({ page }) => {
   await expect(page.getByRole("menuitem", { name: "Скопировать путь", exact: true })).toBeDisabled()
   await page.keyboard.press("Escape")
   await page.getByRole("button", { name: "Показать на схеме" }).click()
-  await expect(page.getByText("Путь пакета недоступен")).toBeVisible()
-  await expect(page.getByRole("button", { name: "Скопировать путь" })).toBeDisabled()
+  await expect(page.getByRole("region", { name: "Схема пакета", exact: true })).toBeVisible()
+  await openPackageStrip(page)
+  await expect(page.getByRole("button", { name: "Скопировать путь" })).toHaveCount(0)
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("нет пути")
 })
 
@@ -166,14 +170,13 @@ for (const packageState of ["dirty", "resaved"] as const) {
     await menuPath.click()
     await expect.poll(readClipboard).toBe(path)
 
-    await page.getByRole("button", { name: "Показать на схеме" }).click()
-    const schema = page.getByRole("main")
-    await expect(schema.getByText(path, { exact: true })).toBeVisible()
-    await expect(schema.getByText("Путь последнего сохранения", { exact: true })).toHaveCount(
+    const strip = await openPackageStrip(page)
+    await expect(strip.getByText(path, { exact: true })).toBeVisible()
+    await expect(strip.getByText("Путь последнего сохранения", { exact: true })).toHaveCount(
       packageState === "dirty" ? 1 : 0,
     )
     await page.evaluate(() => navigator.clipboard.writeText(""))
-    await page.getByRole("button", { name: "Скопировать путь" }).click()
+    await strip.getByRole("button", { name: "Скопировать путь" }).click()
     await expect.poll(readClipboard).toBe(path)
   })
 }
@@ -201,11 +204,12 @@ for (const [graph, message] of [
 for (const graph of [undefined, "parent"] as const) {
   test(`copies the current package path after Save As while the ${graph ? "saved" : "window"} schema is open`, async ({ page }) => {
     const conversation = await openLoginomNodeConversation(page, { packageState: "saved", graph })
-    const schema = page.getByRole("main")
-    const copy = schema.getByRole("button", { name: "Скопировать путь" })
     const readClipboard = () => page.evaluate(() => navigator.clipboard.readText())
 
     await page.getByRole("button", { name: "Показать на схеме" }).click()
+    await expect(page.getByRole("region", { name: "Схема пакета", exact: true })).toBeVisible()
+    const schema = await openPackageStrip(page)
+    const copy = schema.getByRole("button", { name: "Скопировать путь" })
     await expect(schema.getByText("/analyst/Пакеты/Продажи.lgp", { exact: true })).toBeVisible()
     await expect(copy).toBeEnabled()
     conversation.resave()
@@ -217,14 +221,15 @@ for (const graph of [undefined, "parent"] as const) {
 
 test("does not copy a path when another package owns it at click time", async ({ page }) => {
   const conversation = await openLoginomNodeConversation(page, { packageState: "saved", graph: "parent" })
-  const schema = page.getByRole("main")
-  const copy = schema.getByRole("button", { name: "Скопировать путь" })
   await page.evaluate(() => navigator.clipboard.writeText("без изменений"))
   await page.getByRole("button", { name: "Показать на схеме" }).click()
+  await expect(page.getByRole("region", { name: "Схема пакета", exact: true })).toBeVisible()
+  const strip = await openPackageStrip(page)
+  const copy = strip.getByRole("button", { name: "Скопировать путь" })
   await expect(copy).toBeEnabled()
   conversation.switchCopyPackage()
   await copy.click()
-  await expect(copy).toBeDisabled()
+  await expect(page.getByText("Путь пакета недоступен", { exact: true })).toBeVisible()
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("без изменений")
 })
 
