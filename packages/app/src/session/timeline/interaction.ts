@@ -57,6 +57,8 @@ export function createSessionTimelineInteraction(session: SessionModel, visible:
   // reader's input; everything else only expresses explicit intent.
   const follow = createTimelineFollow(session.identity.sessionKey)
   const detach = () => follow.dispatch({ type: "detach" })
+  // A view held at the start of an answer is still at the end for loading a screenful of history.
+  const atEnd = () => follow.following() || !!follow.anchor()?.answer
 
   let scroller: HTMLDivElement | undefined
   const [revealState, setRevealState] = createSignal(createRouteRevealState())
@@ -251,7 +253,7 @@ export function createSessionTimelineInteraction(session: SessionModel, visible:
 
   // Runs inside the virtualizer's ref and resize effects, so it reads untracked: they must not rerun on each phase.
   const requestFill = () => {
-    if (!canRequestFillProbe(untrack(historyState)) || !untrack(follow.following)) return
+    if (!canRequestFillProbe(untrack(historyState)) || !untrack(atEnd)) return
     dispatchHistory(FILL_REQUESTED_EVENT)
   }
 
@@ -275,7 +277,7 @@ export function createSessionTimelineInteraction(session: SessionModel, visible:
           load =
             !!scroller &&
             (effect.probe === "fill"
-              ? follow.following() && scroller.scrollHeight <= scroller.clientHeight + 1
+              ? atEnd() && scroller.scrollHeight <= scroller.clientHeight + 1
               : !follow.following() && scroller.scrollTop < HISTORY_SCROLL_THRESHOLD)
         },
         () => {
@@ -325,7 +327,7 @@ export function createSessionTimelineInteraction(session: SessionModel, visible:
             previous,
             oldest: oldestMessage(),
             more: timeline.history.more(),
-            following: follow.following(),
+            following: atEnd(),
           }),
         () => settle({ type: "page.failed", attempt: effect.attempt }),
       )
@@ -345,7 +347,7 @@ export function createSessionTimelineInteraction(session: SessionModel, visible:
     if (effect.type === "cooldown.cancel") return
     historyCooldown = setTimeout(() => {
       historyCooldown = undefined
-      dispatchHistory({ type: "cooldown.settled", attempt: effect.attempt, following: follow.following() })
+      dispatchHistory({ type: "cooldown.settled", attempt: effect.attempt, following: atEnd() })
     }, HISTORY_RETRY_COOLDOWN_MS)
   }
 
@@ -378,7 +380,7 @@ export function createSessionTimelineInteraction(session: SessionModel, visible:
       target: id ? { sessionKey: session.identity.sessionKey(), sessionID: id } : undefined,
       ready: timeline.ready(),
       more: timeline.history.more(),
-      following: follow.following(),
+      following: atEnd(),
       oldest: oldestMessage(),
     })
   })

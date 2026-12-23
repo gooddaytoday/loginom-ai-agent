@@ -137,6 +137,8 @@ type Input = {
   reveal?: TimelineRouteReveal
   /** A finished turn shows the start of its answer instead of the end. */
   landsOnAnswer?: Accessor<boolean>
+  /** The route points at a message of this timeline. */
+  linked?: Accessor<boolean>
 }
 
 /** A tool call the route asks this timeline to open on; `consume` marks its history entry attempted. */
@@ -682,6 +684,7 @@ export function createTimelineVirtualizer(input: Input) {
   createAnswerLanding({
     sessionKey: input.sessionKey,
     enabled: () => active() && !!input.landsOnAnswer?.(),
+    linked: () => !!input.linked?.(),
     working: input.working,
     ready: createMemo(() => !coldHidden() && rows().length > 0),
     rows: input.projection.rows,

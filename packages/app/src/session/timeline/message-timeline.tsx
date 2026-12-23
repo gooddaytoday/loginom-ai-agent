@@ -242,8 +242,8 @@ function MessageTimelineView(
   const managedConnection = useManagedNavigationConnection()
   const location = useLocation()
   const virtualized = createTimelineVirtualizer({
-    // A linked message opens where its link points.
-    landsOnAnswer: () => !!managedConnection() && !location.hash,
+    landsOnAnswer: () => !!managedConnection(),
+    linked: () => !!location.hash,
     active: () => props.active !== false,
     sessionKey: () => `${server.key}/${sessionID()}`,
     // Each timeline measures and opens its own rows, so they keep separate caches.

@@ -27,11 +27,12 @@ const second = [...first, part("two", "c", "c:text:0")]
 
 const frame = () => new Promise((resolve) => requestAnimationFrame(resolve))
 
-function landing(input: { working: boolean; enabled?: boolean; detached?: boolean }) {
+function landing(input: { working: boolean; enabled?: boolean; detached?: boolean; linked?: boolean }) {
   return createRoot((dispose) => {
     const [working, setWorking] = createSignal(input.working)
     const [rows, setRows] = createSignal<readonly TimelineRow.TimelineRow[]>(first)
     const follow = createTimelineFollow(() => "session")
+    const [linked, setLinked] = createSignal(!!input.linked)
     const calls = { pin: 0, end: 0 }
 
     if (input.detached) follow.dispatch({ type: "detach" })
@@ -39,6 +40,7 @@ function landing(input: { working: boolean; enabled?: boolean; detached?: boolea
       sessionKey: () => "session",
       enabled: () => input.enabled !== false,
       working,
+      linked,
       ready: () => true,
       rows,
       messages: () => messages,
@@ -47,7 +49,7 @@ function landing(input: { working: boolean; enabled?: boolean; detached?: boolea
       toEnd: () => calls.end++,
     })
 
-    return { follow, calls, setWorking, setRows, dispose }
+    return { follow, calls, setWorking, setRows, setLinked, dispose }
   })
 }
 
@@ -101,5 +103,16 @@ test.each([
   await frame()
   expect(view.follow.peek()).toBe(before)
   expect(view.calls).toEqual({ pin: 0, end: 0 })
+  view.dispose()
+})
+
+test("a turn that ends on a linked message does not land later, when the link is cleared", async () => {
+  const view = landing({ working: true, linked: true })
+
+  view.setWorking(false)
+  await frame()
+  view.setLinked(false)
+  await frame()
+  expect(view.follow.following()).toBe(true)
   view.dispose()
 })

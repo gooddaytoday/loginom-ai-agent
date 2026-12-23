@@ -43,6 +43,8 @@ export function answerAnchor(
 export function createAnswerLanding(input: {
   sessionKey: Accessor<string>
   enabled: Accessor<boolean>
+  /** The route points at a message: that view wins, and a turn that ends meanwhile is not landed on later. */
+  linked: Accessor<boolean>
   working: Accessor<boolean>
   /** The rows are mounted and shown. */
   ready: Accessor<boolean>
@@ -72,6 +74,7 @@ export function createAnswerLanding(input: {
     const working = input.working()
     const ready = input.ready()
     const next = answer()
+    const linked = input.linked()
 
     untrack(() => {
       if (key !== session) {
@@ -99,7 +102,7 @@ export function createAnswerLanding(input: {
       pending = false
       cancel()
 
-      if (!next) return
+      if (!next || linked) return
       // A frame later: the ended turn is laid out and a session switch has finished its own scroll to the end.
       frame = requestAnimationFrame(() => {
         frame = undefined
