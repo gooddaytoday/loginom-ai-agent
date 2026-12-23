@@ -53,6 +53,9 @@ import { scenarioNotesOp } from './scenario-notes.mjs';
 import {accessManageOp} from './access-manage.mjs';
 import {visualizerDataQualityOp} from './visualizer-data-quality.mjs';
 import {visualizerDataQualityManageOp} from './visualizer-data-quality-manage.mjs';
+import {visualizerMlManageOp} from './visualizer-ml-manage.mjs';
+import {visualizerClusterProfilesOp} from './visualizer-cluster-profiles.mjs';
+import {visualizerDuplicatesOp} from './visualizer-duplicates.mjs';
 import {schedulerJobsOp} from './scheduler-jobs.mjs';
 import {schedulerSessionsOp, schedulerRunOp} from './scheduler-sessions.mjs';
 import {visualizerTableWizardPreviewOp} from './visualizer-table-wizard-preview.mjs';
@@ -110,6 +113,9 @@ export const STUDIO_OPS = Object.freeze([
   visualizerDataQualityOp,
   visualizerDataQualityManageOp,
   visualizerTableWizardPreviewOp,
+  visualizerMlManageOp,
+  visualizerClusterProfilesOp,
+  visualizerDuplicatesOp,
 ]);
 const byTool = new Map(STUDIO_OPS.map(op => [op.tool.name, op]));
 export const findStudioOp = name => byTool.get(name) ?? null;
