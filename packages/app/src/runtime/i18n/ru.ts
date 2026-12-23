@@ -17,7 +17,7 @@ export const dict = {
   "session.modelStop.limitUnknown": "Дневной лимит исчерпан",
   "session.modelStop.limitUnresolved": "Дневной лимит исчерпан. Модель не определена, проверяем подключение…",
   "composer.loginom.working": "Можно поправить меня по ходу",
-  "composer.loginom.followUp": "Спросите о результате или поставьте новую задачу",
+  "composer.loginom.followUp": "Вопрос или новая задача",
   "composer.loginom.effort": "Усилие",
   "composer.loginom.model": "Модель: {{model}}",
   "composer.loginom.model.effort": "Модель: {{model}} · {{effort}}",

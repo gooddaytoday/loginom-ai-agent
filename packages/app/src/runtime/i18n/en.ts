@@ -19,7 +19,7 @@ export const dict = {
   "session.modelStop.limitUnknown": "Daily limit reached",
   "session.modelStop.limitUnresolved": "Daily limit reached. Model unknown, checking this connection…",
   "composer.loginom.working": "You can correct me as I go",
-  "composer.loginom.followUp": "Ask about the result or give a new task",
+  "composer.loginom.followUp": "A question or a new task",
   "composer.loginom.effort": "Effort",
   "composer.loginom.model": "Model: {{model}}",
   "composer.loginom.model.effort": "Model: {{model}} · {{effort}}",
