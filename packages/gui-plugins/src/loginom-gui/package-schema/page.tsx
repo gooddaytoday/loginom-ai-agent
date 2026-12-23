@@ -594,7 +594,21 @@ function WorkflowView(props: {
                   const request = props.state.request
                   const focused = "sessionID" in request && (request.finding || request.targetGuid)
 
-                  if (!element.isConnected || !focused) return
+                  if (!element.isConnected) return
+
+                  if (!focused) {
+                    // A diagram too large for the panel opens at its failed node, not out of its sight.
+                    const failed = props.fit ? element.querySelector(".is-error") : null
+
+                    if (!failed) return
+                    const card = failed.getBoundingClientRect()
+                    const box = element.getBoundingClientRect()
+                    element.scrollTop += card.top - box.top - (box.height - card.height) / 2
+                    element.scrollLeft += card.left - box.left - (box.width - card.width) / 2
+
+                    return
+                  }
+
                   const initial = current.nodes.find((node) => "index" in node && node.index === props.state.selected)
 
                   if (initial && initial.x + cardWidth > element.clientWidth) element.scrollLeft = initial.x - 28
