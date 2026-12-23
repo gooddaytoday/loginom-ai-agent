@@ -19,8 +19,7 @@ const readErrorKeys = {
   cancelled: "packages.readCancelled",
   connection_changed: "changed",
   unavailable: "packages.readUnavailable",
-  search_expired: "packages.searchExpired",
-} satisfies Record<Rpc.ErrorName<typeof Definition.methods.search>, string>
+} satisfies Record<Rpc.ErrorName<typeof Definition.methods.list>, string>
 
 const hasErrorType = Schema.is(Schema.Struct({ type: Schema.String }))
 
@@ -95,21 +94,12 @@ export async function packageConnection(server: ServerRef, signal: AbortSignal) 
       const result = await rpc.list({ folder, generation }, { location, signal })
 
       return {
-        folders: result.entries.filter((item) => item.kind === "folder"),
+        folders: result.entries
+          .filter((item) => item.kind === "folder")
+          .map((item) => ({ name: item.name, path: item.path })),
         packages: result.entries
           .filter((item) => item.kind === "package")
           .map((item) => toPackage(item, result.folder)),
-        slow: result.slow,
-      }
-    },
-    search: async (folder: string, text: string, cursor: string | undefined, signal: AbortSignal) => {
-      const page = await rpc.search({ folder, text, recursive: true, cursor, generation }, { location, signal })
-
-      return {
-        cursor: page.cursor,
-        packages: page.entries.map((item) => toPackage(item, page.folder)),
-        slow: page.slow,
-        truncated: page.truncated,
       }
     },
     upload: async (file: File, signal: AbortSignal) => {

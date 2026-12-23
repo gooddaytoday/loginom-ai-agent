@@ -33,8 +33,9 @@ const permission = (page: Page) => page.locator('[data-component="dock-prompt"][
 const copyDock = (page: Page) => permission(page).filter({ hasText: copyQuestion })
 
 const sales = (page: Page) => page.getByRole("dialog")
-  .getByRole("group", { name: "Содержимое папки", exact: true })
-  .getByRole("button", { name: /Продажи\.lgp/ })
+  .getByRole("listbox", { name: "Содержимое папки", exact: true })
+  .getByRole("option", { name: /Продажи/ })
+  .last()
 
 async function openPage(page: Page, id: "packages" | "catalog") {
   await page.goto(new URL("/page/loginom-gui/" + id, page.url()).href)
@@ -136,7 +137,7 @@ test("Improve drafts from catalog, a package and its composer", async ({ page, b
     await expect(page).toHaveURL(/\/new-session\?/)
     const draft = page.url()
     await page.getByRole("button", { name: "Добавить изображения и файлы", exact: true }).click()
-    await page.getByRole("menuitem", { name: "Выбрать пакет из Loginom…", exact: true }).click()
+    await page.getByRole("menuitem", { name: "Пакет из Loginom", exact: true }).click()
     await sales(page).click()
     await editor(page).fill("")
     await improve.click()

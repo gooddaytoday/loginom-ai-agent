@@ -1,18 +1,31 @@
 import { createKeyed, createLatest, usePlugin } from "@opencode/plugin/gui"
 import { MAX_PACKAGE_BYTES, PackageName } from "@loginom-ai-agent/loginom-host/package-upload"
-import { TextField } from "@opencode/ui/text-field"
+import { SearchHighlight, SearchList, type SearchListField, type SearchListRow } from "@opencode/ui/search-list"
+import { TextInput } from "@opencode/ui/text-input"
 import { Schema } from "effect"
-import { batch, createMemo, createSignal, For, Match, onCleanup, Show, Switch, type JSX } from "solid-js"
+import { batch, createMemo, createSignal, For, Match, onCleanup, onMount, Show, Switch, type JSX } from "solid-js"
 import type { PackageSelection } from "./contract"
 import type definition from "./index"
 import { transitionUpload, type UploadState } from "./machine"
-import { matches, visible, type Folder, type Recent, type Listing, type Package } from "./package-model"
-import { packageConnection, packageReadErrorKey, type Connection } from "./package-rpc"
+import {
+  matches,
+  nextFolder,
+  packageAge,
+  PERSONAL,
+  reachable,
+  searchPackages,
+  SHARED,
+  sortPackages,
+  withFolder,
+  type Age,
+  type Folder,
+  type Package,
+  type Recent,
+} from "./package-model"
+import { packageConnection, packageReadErrorKey } from "./package-rpc"
 import { profileService } from "./profile-service"
 
-const PERSONAL = "/user"
-
-const SHARED = "/common"
+const MAX_ROWS = 300
 
 const SessionLimit = Schema.is(Schema.Struct({ type: Schema.Literal("session_limit") }))
 
@@ -24,7 +37,9 @@ const ConnectionChanged = Schema.is(Schema.Struct({ type: Schema.Literal("connec
 
 const isPackageName = Schema.is(PackageName)
 
-type Search = { text: string; controller: AbortController; search: Connection["search"] }
+type Row = { key: string; section: Age | "recent" | "all"; entry: Package; recent?: Recent }
+
+type ReadFailure = NonNullable<ReturnType<typeof packageReadErrorKey>> | "packages.listFailed"
 
 export default function Picker(props: {
   title: string
@@ -43,22 +58,13 @@ export default function Picker(props: {
 }) {
   const ctx = usePlugin<typeof definition>()
   const ui = ctx.ui
-  const [trail, setTrail] = createSignal<readonly Folder[]>([{ name: "", path: PERSONAL }])
+  const [folder, setFolder] = createSignal(PERSONAL)
   const [query, setQuery] = createSignal("")
-  const [searchRequest, setDeep] = createSignal<Search>()
-  const [searchResult, setSearchResult] = createSignal<{ request: Search; items: Listing }>()
-
-  const [searchStatus, setSearchStatus] = createSignal<
-    "running" | "done" | "stopped" | "packages.searchFailed" | NonNullable<ReturnType<typeof packageReadErrorKey>>
-  >("done")
-
-  const searchError = () => {
-    const status = searchStatus()
-
-    if (status !== "running" && status !== "done" && status !== "stopped") return status
-  }
-
   const [byName, setByName] = createSignal(false)
+  // Every folder opened after this moment is read again once.
+  const [since, setSince] = createSignal(Date.now())
+  const [skipped, setSkipped] = createSignal<ReadonlySet<string>>(new Set())
+  const [failure, setFailure] = createSignal<{ path: string; key: ReadFailure }>()
   const [uploadState, setUpload] = createSignal<UploadState>({ kind: "idle", file: props.initialFile })
   const file = () => uploadState().file
   const uploading = () => uploadState().kind === "uploading"
@@ -69,7 +75,6 @@ export default function Picker(props: {
     return state.kind === "idle" ? state.failure : undefined
   }
 
-  const [retry, setRetry] = createSignal(0)
   const [retryStatus, setRetryStatus] = createSignal(0)
   const [statusIssue, setStatusIssue] = createSignal<"changed" | "packages.statusFailed">()
   const [checkingSelection, setCheckingSelection] = createSignal(false)
@@ -107,12 +112,6 @@ export default function Picker(props: {
     return latest?.owns() && !connection.loading && !connection.error && !statusIssue() ? latest.value : undefined
   }
 
-  const deep = () => {
-    const request = searchRequest()
-
-    return request?.search === connected()?.search ? request : undefined
-  }
-
   createKeyed(
     connected,
     (current) => {
@@ -140,101 +139,60 @@ export default function Picker(props: {
     },
   )
 
-  const folder = () => trail().at(-1)?.path
+  const account = () => connected()?.identity.key
 
-  const listing = createLatest(
-    () => {
-      const current = connected()
-      const path = folder()
+  const folders = () => {
+    const stored = ctx.stores.listings.value
 
-      if (!current || !path || props.upload || deep()) return
-
-      return { current, path, attempt: retry() }
-    },
-    async ({ current, path }, signal) => ({
-      list: current.list,
-      path,
-      items: await current.list(path, AbortSignal.any([signal, AbortSignal.timeout(145_000)])),
-    }),
-  )
-
-  createKeyed(
-    () => ConnectionChanged(listing.error) ? true : undefined,
-    () => { setStatusIssue("changed") },
-  )
-
-  createKeyed(
-    () => {
-      const current = connected()
-      const path = folder()
-      const search = deep()
-
-      if (current && path && search) return { current, path, search }
-    },
-    ({ current, path, search }) => {
-      const { controller, text } = search
-      const signal = controller.signal
-
-      if (signal.aborted) return setSearchStatus("stopped")
-      onCleanup(() => controller.abort())
-      void (async () => {
-        let cursor: string | undefined
-        let truncated = false
-        let found: Listing = { folders: [], packages: [], slow: false }
-
-        try {
-          do {
-            const page = await current.search(path, text, cursor, AbortSignal.any([signal, AbortSignal.timeout(145_000)]))
-
-            if (signal.aborted) return
-            cursor = page.cursor
-            truncated ||= page.truncated === true
-            found = { folders: [], packages: [...found.packages, ...page.packages], slow: found.slow || page.slow }
-            setSearchResult({ request: search, items: found })
-          } while (cursor)
-
-          setSearchStatus(truncated ? "packages.searchFailed" : "done")
-        } catch (error) {
-          if (signal.aborted) return
-
-          const key = packageReadErrorKey(error)
-
-          if (key === "changed") setStatusIssue(key)
-          else setSearchStatus(key ?? "packages.searchFailed")
-        }
-      })()
-    },
-  )
-
-  function startSearch() {
-    const current = connected()
-
-    if (!current) return
-
-    setSearchResult(undefined)
-    setSearchStatus("running")
-    setDeep({ text: query().trim(), controller: new AbortController(), search: current.search })
+    return stored.account === account() ? stored.folders : {}
   }
 
-  function stopSearch() {
-    deep()?.controller.abort()
-    setSearchStatus("stopped")
-  }
+  const next = createMemo(
+    () => {
+      const current = connected()
+      const stopped = failure()
 
-  const rows = createMemo(() => {
-    const current = connected()
+      if (!current || props.upload || (stopped && !skipped().has(stopped.path))) return
+      const path = nextFolder(folders(), folder(), since(), skipped())
 
-    if (!current) return
-    const request = deep()
-    const found = searchResult()
-    const listed = !listing.loading && !listing.error ? listing.latest : undefined
+      return path ? { current, path } : undefined
+    },
+    undefined,
+    { equals: (left, right) => left?.current === right?.current && left?.path === right?.path },
+  )
 
-    const latest = request
-      ? found?.request === request ? found.items : undefined
-      : listed?.list === current.list && listed.path === folder() ? listed.items : undefined
+  // One folder at a time: the open one first, then the rest in the background, so a search answers at once.
+  const reading = createLatest(next, async ({ current, path }, signal) => {
+    try {
+      const listing = await current.list(path, AbortSignal.any([signal, AbortSignal.timeout(145_000)]))
 
-    return latest && visible(latest, query(), byName(), ctx.locale.locale())
+      if (signal.aborted) return
+      batch(() => {
+        if (failure()?.path === path) setFailure(undefined)
+        ctx.stores.listings.update((draft) => {
+          const known = draft.account === current.identity.key ? draft.folders : {}
+          draft.account = current.identity.key
+          draft.folders = withFolder(known, path, listing, Date.now())
+        })
+      })
+    } catch (error) {
+      if (signal.aborted) return
+      const key = packageReadErrorKey(error) ?? "packages.listFailed"
+
+      if (key === "changed") return setStatusIssue(key)
+      // A folder without access leaves the others readable. Before any folder was read, Loginom itself did not answer.
+      const denied = key === "packages.readUnavailable" && Object.values(folders()).some((item) => item.readAt >= since())
+      batch(() => {
+        if (denied) setSkipped((paths) => new Set([...paths, path]))
+
+        if (!denied || path === folder()) setFailure({ path, key })
+      })
+    }
   })
+
+  const searching = () => !!query().trim()
+  const listed = () => folders()[folder()]
+  const folderFailure = () => (searching() || failure()?.path === folder() ? failure() : undefined)
 
   const recent = createMemo(() => {
     const current = connected()
@@ -242,10 +200,58 @@ export default function Picker(props: {
     return current ? props.recent(current.identity.key).filter((item) => matches(item.package.name, query())) : []
   })
 
-  const listError = () => ctx.t(packageReadErrorKey(listing.error) ?? "packages.listFailed")
+  const found = createMemo(() => {
+    if (!connected()) return []
 
-  const date = (value: number) =>
-    Number.isFinite(value) ? new Intl.DateTimeFormat(ctx.locale.locale(), { dateStyle: "medium" }).format(value) : "—"
+    return sortPackages(
+      searching() ? searchPackages(folders(), query()) : (listed()?.packages ?? []),
+      byName(),
+      ctx.locale.locale(),
+    )
+  })
+
+  const rows = createMemo<Row[]>(() => {
+    const now = new Date()
+    const recents = searching() ? [] : recent()
+
+    return [
+      ...recents.map((item) => ({
+        key: `recent:${item.package.path}`,
+        section: "recent" as const,
+        entry: item.package,
+        recent: item,
+      })),
+      ...found()
+        .slice(0, MAX_ROWS)
+        .map((entry) => ({
+          key: entry.path,
+          section: searching() || byName() ? ("all" as const) : packageAge(entry.modified, now),
+          entry,
+        })),
+    ]
+  })
+
+  const header = (row: Row) => {
+    if (row.section !== "all") return ctx.t(`packages.age.${row.section}`)
+
+    // Names sorted by themselves need a header only to end the recent ones.
+    return recent().length && !searching() ? ctx.t("packages.contents") : undefined
+  }
+
+  const date = (value: number) => {
+    if (!Number.isFinite(value)) return "—"
+    const now = new Date()
+    const then = new Date(value)
+
+    if (then.toDateString() === now.toDateString())
+      return new Intl.DateTimeFormat(ctx.locale.locale(), { timeStyle: "short" }).format(then)
+
+    return new Intl.DateTimeFormat(ctx.locale.locale(), {
+      day: "numeric",
+      month: "short",
+      ...(then.getFullYear() !== now.getFullYear() && { year: "numeric" }),
+    }).format(then)
+  }
 
   const size = (bytes: number) => {
     const [value, unit] =
@@ -254,15 +260,36 @@ export default function Picker(props: {
     return new Intl.NumberFormat(ctx.locale.locale(), { maximumFractionDigits: 1, style: "unit", unit }).format(value)
   }
 
-  const navigate = (next: readonly Folder[]) => {
-    setDeep(undefined)
-    setQuery("")
-    setTrail(next)
+  const rootName = (path: string) => ctx.t(path === PERSONAL ? "packages.personal" : "packages.shared")
+
+  /** A folder the way the person sees it: the root's name and the folders under it. */
+  const location = (path: string) => {
+    const root = [PERSONAL, SHARED].find((item) => path === item || path.startsWith(item + "/"))
+
+    return root ? [rootName(root), ...path.slice(root.length).split("/").filter(Boolean)].join(" / ") : path
+  }
+
+  function openFolder(path: string) {
+    batch(() => {
+      setQuery("")
+      setFailure(undefined)
+      setSkipped((paths) => new Set([...paths].filter((item) => item !== path)))
+      setFolder(path)
+    })
+  }
+
+  function reload() {
+    batch(() => {
+      setFailure(undefined)
+      setSkipped(new Set<string>())
+      setSince(Date.now())
+    })
   }
 
   function refresh() {
     batch(() => {
-      navigate([{ name: "", path: PERSONAL }])
+      openFolder(PERSONAL)
+      reload()
       setRetryStatus((value) => value + 1)
       setStatusIssue(undefined)
     })
@@ -376,63 +403,165 @@ export default function Picker(props: {
     )
   }
 
-  function PackageRow(row: { entry: Package; detail?: string; meta?: boolean }) {
+  function FolderRow(row: { name: string; path: string; depth: number }) {
+    const selected = () => !searching() && folder() === row.path
+
+    const children = createMemo(() =>
+      folder() === row.path || folder().startsWith(row.path + "/")
+        ? (folders()[row.path]?.folders ?? []).toSorted((left, right) =>
+            new Intl.Collator(ctx.locale.locale(), { numeric: true }).compare(left.name, right.name),
+          )
+        : [],
+    )
+
+    return (
+      <>
+        <button
+          type="button"
+          class="flex h-8 w-full shrink-0 items-center gap-2 rounded-md pe-2 text-start text-v2-text-text-muted hover:bg-v2-overlay-simple-overlay-hover aria-[current]:bg-v2-overlay-simple-overlay-hover aria-[current]:font-medium aria-[current]:text-v2-text-text-base"
+          style={{ "padding-inline-start": `${8 + row.depth * 14}px` }}
+          aria-current={selected() ? "true" : undefined}
+          title={row.name}
+          onClick={() => openFolder(row.path)}
+        >
+          <ui.Icon name="folder" />
+          <span class="min-w-0 truncate">{row.name}</span>
+        </button>
+        <For each={children()}>
+          {(child: Folder) => <FolderRow name={child.name} path={child.path} depth={row.depth + 1} />}
+        </For>
+      </>
+    )
+  }
+
+  function PackageRow(props: { row: Row; attributes: SearchListRow }) {
+    const entry = () => props.row.entry
+
     return (
       <button
         type="button"
-        class={rowClass}
-        disabled={!connected() || checkingSelection()}
-        onClick={() => void choose(row.entry)}
+        tabIndex={-1}
+        {...props.attributes}
+        aria-disabled={checkingSelection() || undefined}
+        title={`${location(entry().folder)} / ${entry().name} · ${size(entry().size)}`}
       >
-        <ui.Icon name="file-document" />
-        <span class="min-w-0 flex-1 break-words">
-          <span class="block text-13-medium">{row.entry.name}</span>
-          <Show when={row.detail}>
-            <small class="text-12-regular text-text-weak">{row.detail}</small>
+        <span class="flex min-w-0 items-center gap-2">
+          <ui.Icon name="cube" class="shrink-0 text-v2-icon-icon-muted" />
+          <span class="min-w-0 truncate">
+            <SearchHighlight text={entry().name.replace(/\.lgp$/i, "")} />
+          </span>
+          <Show when={props.row.recent || searching()}>
+            <small class="min-w-0 max-w-[50%] shrink-0 truncate text-12-regular text-v2-text-text-muted">
+              {location(entry().folder)}
+            </small>
           </Show>
         </span>
-        <Show when={row.meta}>
-          <small class="shrink-0 text-12-regular text-text-weak">
-            {date(Date.parse(row.entry.modified))} · {size(row.entry.size)}
-          </small>
-        </Show>
+        <small class="shrink-0 text-12-regular text-v2-text-text-muted">
+          {props.row.recent
+            ? `${props.row.recent.action ?? ctx.t("packages.opened")}, ${date(props.row.recent.usedAt)}`
+            : date(Date.parse(entry().modified))}
+        </small>
       </button>
     )
   }
 
-  const rowClass =
-    "flex w-full items-center gap-2 rounded-md p-2 text-start hover:bg-surface-base-hover focus-visible:bg-surface-base-hover"
+  function Search(props: { field: SearchListField }) {
+    let input: HTMLInputElement | undefined
+    // The dialog moved focus before the connection check let the field in.
+    onMount(() => input?.focus())
+
+    return (
+      <div class="flex shrink-0 flex-col gap-2 pb-1">
+        <TextInput
+          {...props.field}
+          ref={input}
+          class="w-full"
+          value={query()}
+          autocomplete="off"
+          spellcheck={false}
+          appearance="large"
+          placeholder={ctx.t("packages.search")}
+          aria-label={ctx.t("packages.search")}
+          leadingIcon={<ui.Icon name="magnifying-glass" />}
+        />
+        <Summary />
+      </div>
+    )
+  }
+
+  function Summary() {
+    const read = () => reachable(folders()).filter((path) => folders()[path]).length
+
+    return (
+      <div class="flex min-h-8 flex-wrap items-center gap-x-3 gap-y-1 px-3 text-12-regular text-v2-text-text-muted">
+        <span role="status" class="min-w-0 flex-1 truncate">
+          <Show when={searching()} fallback={`${location(folder())}${listed() ? ` · ${found().length}` : ""}`}>
+            {ctx.t("packages.found", { packages: found().length })}
+            <Show when={reading.loading}>
+              {" · "}
+              {ctx.t("packages.searching", { read: read(), total: reachable(folders()).length })}
+            </Show>
+          </Show>
+          <Show when={!searching() && listed() && reading.loading && next()?.path === folder()}>
+            {" · "}
+            {ctx.t("packages.updating")}
+          </Show>
+        </span>
+        <Show when={listed() && folderFailure()}>
+          {(issue) => (
+            <span class="flex items-center gap-2">
+              <span role="alert">{ctx.t(issue().key)}</span>
+              <button type="button" class="underline" onClick={reload}>
+                {ctx.t("packages.retry")}
+              </button>
+            </span>
+          )}
+        </Show>
+        <div class="flex gap-1" role="group" aria-label={ctx.t("packages.sort")}>
+          <For each={[false, true]}>
+            {(name) => (
+              <button
+                type="button"
+                class="rounded-md px-2 py-1 hover:bg-v2-overlay-simple-overlay-hover aria-pressed:bg-v2-overlay-simple-overlay-hover aria-pressed:text-v2-text-text-base"
+                aria-pressed={byName() === name}
+                onClick={() => setByName(name)}
+              >
+                {ctx.t(name ? "packages.byName" : "packages.newest")}
+              </button>
+            )}
+          </For>
+        </div>
+      </div>
+    )
+  }
+
+  function Empty() {
+    return (
+      <Switch fallback={<p>{ctx.t(searching() ? "packages.notFound" : "packages.empty")}</p>}>
+        <Match when={folderFailure()}>
+          {(issue) => (
+            <div class="flex flex-col items-center gap-3">
+              <p role="alert">{ctx.t(issue().key)}</p>
+              <ui.Button onClick={reload}>{ctx.t("packages.retry")}</ui.Button>
+            </div>
+          )}
+        </Match>
+        <Match when={searching() && reading.loading}>
+          <p>{ctx.t("packages.loading")}</p>
+        </Match>
+        <Match when={!searching() && !listed()}>
+          <p class="flex items-center gap-2">
+            <ui.Loader size="small" />
+            {ctx.t("packages.loading")}
+          </p>
+        </Match>
+      </Switch>
+    )
+  }
 
   return (
-    <ui.Dialog title={props.title} size="large">
-      <div class="flex min-w-0 flex-col gap-3">
-        <Show when={!props.upload && connected()}>
-          <TextField
-            label={ctx.t("packages.search")}
-            hideLabel
-            placeholder={ctx.t("packages.search")}
-            value={query()}
-            onChange={(value) => {
-              setDeep(undefined)
-              setQuery(value)
-            }}
-          />
-        </Show>
-        <Show when={!props.upload && recent().length}>
-          <section aria-label={ctx.t("packages.recent")}>
-            <h3 class="mb-1 text-13-medium">{ctx.t("packages.recent")}</h3>
-            <div class="rounded-lg border border-border-weak-base">
-              <For each={recent()}>
-                {(item) => (
-                  <PackageRow
-                    entry={item.package}
-                    detail={`${item.package.folder} · ${item.action ?? ctx.t("packages.opened")}, ${date(item.usedAt)}`}
-                  />
-                )}
-              </For>
-            </div>
-          </section>
-        </Show>
+    <ui.Dialog title={props.title} size={!props.upload && (connection.loading || connected()) ? "x-large" : "large"}>
+      <div class="flex min-w-0 flex-col gap-3" classList={{ "h-full": !props.upload }}>
         <Switch>
           <Match when={props.upload}>
             <p class="text-13-regular text-text-weak">{ctx.t("packages.copyInfo")}</p>
@@ -450,122 +579,34 @@ export default function Picker(props: {
             </div>
           </Match>
           <Match when={connected()}>
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <div class="flex flex-wrap gap-1" role="group" aria-label={ctx.t("packages.roots")}>
-                <For each={[PERSONAL, SHARED]}>
-                  {(path) => (
-                    <button
-                      type="button"
-                      class="rounded-md px-2 py-1 aria-pressed:bg-surface-base-hover"
-                      aria-pressed={trail()[0]?.path === path}
-                      onClick={() => navigate([{ name: "", path }])}
-                    >
-                      {ctx.t(path === PERSONAL ? "packages.personal" : "packages.shared")}
-                    </button>
-                  )}
-                </For>
-              </div>
-              <ui.Button onClick={() => setByName(!byName())}>
-                {ctx.t(byName() ? "packages.byName" : "packages.newest")}
-              </ui.Button>
-            </div>
-            <Show when={trail().length > 1}>
-              <nav class="flex flex-wrap gap-2 text-12-regular" aria-label={ctx.t("packages.folder")}>
-                <For each={trail()}>
-                  {(folder, index) => (
-                    <button
-                      type="button"
-                      onClick={() => navigate(trail().slice(0, index() + 1))}
-                      class="break-all underline"
-                    >
-                      {folder.name || ctx.t(folder.path === PERSONAL ? "packages.personal" : "packages.shared")}
-                    </button>
-                  )}
-                </For>
+            <div class="flex min-h-0 flex-1 gap-3 max-sm:flex-col">
+              <nav
+                class="no-scrollbar flex w-52 shrink-0 flex-col gap-0.5 overflow-y-auto border-e border-v2-border-border-muted pe-3 text-13-regular max-sm:max-h-32 max-sm:w-full max-sm:border-e-0 max-sm:border-b max-sm:pe-0 max-sm:pb-2"
+                aria-label={ctx.t("packages.roots")}
+              >
+                <For each={[PERSONAL, SHARED]}>{(path) => <FolderRow name={rootName(path)} path={path} depth={0} />}</For>
               </nav>
-            </Show>
-            <div
-              class="min-h-20 max-h-[30vh] overflow-y-auto rounded-lg border border-border-weak-base"
-              aria-busy={deep() ? searchStatus() === "running" : listing.loading}
-              role="group"
-              aria-label={ctx.t("packages.contents")}
-            >
-              <Switch>
-                <Match when={!deep() && listing.loading}>
-                  <p class="p-3" role="status">
-                    {ctx.t("packages.loading")}
-                  </p>
-                </Match>
-                <Match when={!deep() && listing.error !== undefined}>
-                  <div class="p-3">
-                    <p role="alert">{listError()}</p>
-                    <ui.Button onClick={() => setRetry(retry() + 1)}>{ctx.t("packages.retry")}</ui.Button>
-                  </div>
-                </Match>
-                <Match when={rows()}>
-                  {(items) => (
-                    <>
-                      <For each={items().folders}>
-                        {(folder) => (
-                          <button type="button" class={rowClass} onClick={() => navigate([...trail(), folder])}>
-                            <ui.Icon name="folder" />
-                            <span class="min-w-0 break-all">{folder.name}</span>
-                          </button>
-                        )}
-                      </For>
-                      <For each={items().packages}>
-                        {(entry) => <PackageRow entry={entry} detail={deep() ? entry.folder : undefined} meta />}
-                      </For>
-                      <Show when={!items().folders.length && !items().packages.length && (!deep() || searchStatus() === "done")}>
-                        <p class="p-3 text-text-weak">
-                          {ctx.t(query().trim() ? "packages.notFound" : "packages.empty")}
-                        </p>
-                      </Show>
-                    </>
-                  )}
-                </Match>
-              </Switch>
+              <SearchList
+                class="min-w-0 ![--search-list-surface:var(--v2-background-bg-layer-01)]"
+                query={query()}
+                onQuery={setQuery}
+                placeholder={ctx.t("packages.search")}
+                label={ctx.t("packages.contents")}
+                field={(field) => <Search field={field} />}
+                items={rows()}
+                key={(row) => row.key}
+                section={(row) => row.section}
+                header={header}
+                same={(left, right) => left.entry.path === right.entry.path}
+                empty={<Empty />}
+                footer={
+                  found().length > MAX_ROWS ? ctx.t("packages.truncated", { packages: MAX_ROWS }) : undefined
+                }
+                onSelect={(row) => void choose(row.entry)}
+              >
+                {(row, attributes) => <PackageRow row={row()} attributes={attributes} />}
+              </SearchList>
             </div>
-            <div class="flex flex-wrap items-center gap-x-2 text-12-regular text-text-weak">
-              <Show when={rows()}>
-                {(items) => (
-                  <span role="status">
-                    {ctx.t(deep() ? "packages.deepCount" : query().trim() ? "packages.matchCount" : "packages.count", {
-                      packages: items().packages.length,
-                      folders: items().folders.length,
-                    })}
-                  </span>
-                )}
-              </Show>
-              <Show when={query().trim() && !deep()}>
-                <button type="button" class="underline" onClick={startSearch}>
-                  {ctx.t("packages.deepSearch")}
-                </button>
-              </Show>
-              <Show when={deep()}>
-                <Show when={searchStatus() === "running"}>
-                  <span role="status">{ctx.t("packages.searching")}</span>
-                  <button type="button" class="underline" onClick={stopSearch}>{ctx.t("packages.stopSearch")}</button>
-                </Show>
-                <Show when={searchStatus() === "stopped"}>
-                  <span role="status">{ctx.t("packages.searchStopped")}</span>
-                </Show>
-                <Show when={searchError()}>
-                  {(key) => (
-                    <>
-                      <span role="alert">{ctx.t(key())}</span>
-                      <ui.Button onClick={startSearch}>{ctx.t("packages.retry")}</ui.Button>
-                    </>
-                  )}
-                </Show>
-                <button type="button" class="underline" onClick={() => setDeep(undefined)}>
-                  {ctx.t("packages.thisFolder")}
-                </button>
-              </Show>
-            </div>
-            <Show when={rows()?.slow}>
-              <p role="status">{ctx.t("packages.slow")}</p>
-            </Show>
           </Match>
         </Switch>
         <Show when={connection.loading}>

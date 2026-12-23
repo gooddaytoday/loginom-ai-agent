@@ -78,8 +78,8 @@ const MobilePanelDrawer = lazy(async () => {
 type ComposerMode = "normal" | "shell"
 
 type ComposerModelItem = {
-  label: string
-  shortcut?: string
+  title: string
+  value: string
   /** Titles a submenu of efforts, where the model picker offers none. */
   effort?: string
   onSelect: () => void
@@ -117,7 +117,7 @@ export type ComposerEditorProps = {
    * the model is in `trouble`, the agent switch is left to its shortcut and command, and Stop stays on screen while the
    * agent works, also over a typed message.
    */
-  product?: { trouble: boolean; model?: ComposerModelItem }
+  product?: { trouble: boolean; model?: ComposerModelItem; commandsLabel?: string; contextLabel?: string }
   attachKeybind?: string[]
   attachShortcut?: string
   alternateKeybind?: string[]
@@ -545,8 +545,9 @@ export function ComposerEditor(props: ComposerEditorProps) {
                     keybind={props.attachKeybind ?? ["Mod", "U"]}
                     attachLabel={i18n.t("ui.promptInput.attachments")}
                     attachShortcut={props.attachShortcut ?? "Mod+U"}
-                    commandsLabel={i18n.t("ui.promptInput.commands")}
-                    contextLabel={i18n.t("ui.promptInput.context")}
+                    product={!!props.product}
+                    commandsLabel={props.product?.commandsLabel ?? i18n.t("ui.promptInput.commands")}
+                    contextLabel={props.product?.contextLabel ?? i18n.t("ui.promptInput.context")}
                     shellLabel={i18n.t("ui.promptInput.shell")}
                     onAttach={props.controller.attach}
                     onCommands={props.controller.openCommands}
@@ -700,6 +701,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
             <ComposerEditorTouchBar
               controller={props.controller}
               addItems={props.addItems}
+              product={!!props.product}
               model={props.product?.model}
             />
           }
@@ -709,6 +711,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
               <ComposerEditorTouchBar
                 controller={props.controller}
                 addItems={props.addItems}
+                product={!!props.product}
                 model={props.product?.model}
                 docked
               />
@@ -1166,8 +1169,29 @@ function runFromAddMenu(trigger: () => HTMLElement | undefined): RunFromAddMenu 
   }
 }
 
+/** A roomy row of the product's «+» menu: what it is on the first line, what it is for on the second. Its item names it. */
+export function ComposerMenuEntry(props: { icon: JSX.Element; label: string; description?: string; value?: string }) {
+  return (
+    <>
+      <span data-slot="composer-menu-icon" aria-hidden="true">
+        {props.icon}
+      </span>
+      <span class="flex min-w-0 flex-1 flex-col">
+        <span class="truncate">{props.label}</span>
+        <Show when={props.description}>
+          <span data-slot="composer-menu-description">{props.description}</span>
+        </Show>
+      </span>
+      <Show when={props.value}>
+        <span data-slot="composer-menu-value" class="first-letter:uppercase">{props.value}</span>
+      </Show>
+    </>
+  )
+}
+
 function ComposerEditorAddMenu(props: {
   disabled?: boolean
+  product?: boolean
   title: string
   keybind?: string[]
   attachLabel: string
@@ -1212,8 +1236,8 @@ function ComposerEditorAddMenu(props: {
         <Menu.Portal>
           <Menu.Content
             onCloseAutoFocus={focus.onCloseAutoFocus}
-            class="[&_[data-slot=menu-v2-item-shortcut]]:min-w-5 [&_[data-slot=menu-v2-item-shortcut]]:justify-center"
-            style={{ "min-width": "180px" }}
+            class="min-w-[180px] [&_[data-slot=menu-v2-item-shortcut]]:min-w-5 [&_[data-slot=menu-v2-item-shortcut]]:justify-center"
+            data-composer-product={props.product ? "root" : undefined}
           >
             <Show when={!props.addItems?.replacesAttachment}>
               <Menu.Item onSelect={props.onAttach} shortcut={props.attachShortcut}>
@@ -1222,12 +1246,20 @@ function ComposerEditorAddMenu(props: {
             </Show>
             {props.addItems?.render(runFromAddMenu(() => trigger))}
             <Menu.Separator />
-            <Menu.Item onSelect={props.onCommands} shortcut="/">
-              {props.commandsLabel}
-            </Menu.Item>
-            <Menu.Item onSelect={props.onContext} shortcut="@">
-              {props.contextLabel}
-            </Menu.Item>
+            <For
+              each={[
+                { key: "/", label: props.commandsLabel, run: props.onCommands },
+                { key: "@", label: props.contextLabel, run: props.onContext },
+              ]}
+            >
+              {(row) => (
+                <Menu.Item onSelect={row.run} shortcut={props.product ? undefined : row.key} aria-label={row.label}>
+                  <Show when={props.product} fallback={row.label}>
+                    <ComposerMenuEntry icon={row.key} label={row.label} />
+                  </Show>
+                </Menu.Item>
+              )}
+            </For>
             <Show when={props.onShell}>
               {(onShell) => (
                 <Menu.Item onSelect={onShell()} shortcut="!">
@@ -1242,9 +1274,15 @@ function ComposerEditorAddMenu(props: {
                   <Show when={model().effort && (props.efforts?.options().length ?? 0) > 1 ? props.efforts : undefined}>
                     {(efforts) => (
                       <Menu.Sub>
-                        <Menu.SubTrigger>{model().effort}</Menu.SubTrigger>
+                        <Menu.SubTrigger>
+                          <ComposerMenuEntry
+                            icon={<Icon name="sliders" />}
+                            label={model().effort!}
+                            value={efforts().options().find((option) => option.id === efforts().current())?.label}
+                          />
+                        </Menu.SubTrigger>
                         <Menu.Portal>
-                          <Menu.SubContent>
+                          <Menu.SubContent data-composer-product="">
                             <Menu.RadioGroup value={efforts().current()} onChange={efforts().onSelect}>
                               <For each={efforts().options()}>
                                 {(option) => (
@@ -1261,10 +1299,9 @@ function ComposerEditorAddMenu(props: {
                   </Show>
                   <Menu.Item
                     data-action="composer-menu-model"
-                    shortcut={model().shortcut}
                     onSelect={() => runFromAddMenu(() => trigger)(model().onSelect)}
                   >
-                    <span class="max-w-[260px] truncate">{model().label}</span>
+                    <ComposerMenuEntry icon={<Icon name="providers" />} label={model().title} value={model().value} />
                   </Menu.Item>
                 </>
               )}
@@ -1878,6 +1915,7 @@ function ComposerEditorTouchBar(props: {
   controller: ComposerEditorModel
   docked?: boolean
   addItems?: ComposerAddItems
+  product?: boolean
   model?: ComposerModelItem
 }) {
   const i18n = useI18n()
@@ -1964,7 +2002,7 @@ function ComposerEditorTouchBar(props: {
                 onMouseDown={keep}
               />
               <Menu.Portal>
-                <Menu.Content>
+                <Menu.Content data-composer-product={props.product ? "root" : undefined}>
                   <Show when={!items().replacesAttachment}>
                     <Menu.Item onSelect={props.controller.attach}>{i18n.t("ui.promptInput.attachments")}</Menu.Item>
                   </Show>
@@ -1974,7 +2012,7 @@ function ComposerEditorTouchBar(props: {
                       <>
                         <Menu.Separator />
                         <Menu.Item onSelect={() => runFromAddMenu(() => trigger)(model().onSelect)}>
-                          {model().label}
+                          <ComposerMenuEntry icon={<Icon name="providers" />} label={model().title} value={model().value} />
                         </Menu.Item>
                       </>
                     )}

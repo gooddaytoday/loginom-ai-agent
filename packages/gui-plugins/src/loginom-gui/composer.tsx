@@ -189,7 +189,10 @@ export function registerComposer(
     get title() {
       return ctx.t("packages.pickFromLoginom")
     },
-    icon: "folder",
+    get description() {
+      return ctx.t("packages.pickFromLoginom.description")
+    },
+    icon: "cube",
     run(input) {
       const ownerPath = router.path()
 
@@ -207,6 +210,9 @@ export function registerComposer(
     get title() {
       return ctx.t("composerFile")
     },
+    get description() {
+      return ctx.t("composerFileHint")
+    },
     icon: "file-document",
     get keys() {
       return ctx.keybinds.keybind("file.attach")
@@ -218,6 +224,10 @@ export function registerComposer(
     get title() {
       return ctx.t("composerCatalog")
     },
+    get description() {
+      return ctx.t("composerCatalogHint")
+    },
+    icon: "grid-plus",
     run: (input) => input.openPage("catalog"),
   })
   ctx.add(BuiltinSlot, {

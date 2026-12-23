@@ -9,7 +9,7 @@ import { Keybind } from "@opencode/ui/keybind"
 import { Menu } from "@opencode/ui/menu"
 import { Slash } from "@opencode/ui/slash"
 import { Tooltip } from "@opencode/ui/tooltip"
-import { ComposerEditor } from "./editor/editor"
+import { ComposerEditor, ComposerMenuEntry } from "./editor/editor"
 import { modelTrouble } from "./field"
 import { DialogSelectModel, ModelSelectorDrawer } from "@/providers/models/select-dialog"
 import { DialogSelectModelUnpaid } from "@/providers/models/unpaid"
@@ -67,9 +67,24 @@ export function Composer(props: {
         <Menu.Item
           shortcut={entry.value.keys?.length ? <Keybind keys={[...entry.value.keys]} variant="neutral" /> : undefined}
           onSelect={() => run(() => entry.value.run(actions))}
+          aria-label={entry.value.title}
+          aria-description={product() ? entry.value.description : undefined}
         >
-          <Show when={entry.value.icon}>{(icon) => <Icon name={icon()} class="text-v2-icon-icon-muted" />}</Show>
-          <span class="min-w-0 truncate">{entry.value.title}</span>
+          <Show
+            when={product()}
+            fallback={
+              <>
+                <Show when={entry.value.icon}>{(icon) => <Icon name={icon()} class="text-v2-icon-icon-muted" />}</Show>
+                <span class="min-w-0 truncate">{entry.value.title}</span>
+              </>
+            }
+          >
+            <ComposerMenuEntry
+              icon={<Show when={entry.value.icon}>{(icon) => <Icon name={icon()} />}</Show>}
+              label={entry.value.title}
+              description={entry.value.description}
+            />
+          </Show>
         </Menu.Item>
       )}
     </For>
@@ -121,11 +136,8 @@ export function Composer(props: {
     const model = modelName()
 
     return {
-      label:
-        effort && effort !== "default"
-          ? language.t("composer.loginom.model.effort", { model, effort })
-          : language.t("composer.loginom.model", { model }),
-      shortcut: command.keybind("model.choose"),
+      title: language.t("composer.loginom.model"),
+      value: effort && effort !== "default" ? `${model} · ${effort}` : model,
       // The free models' dialog has no effort picker, so the menu carries one.
       effort: props.model.model.paid ? undefined : language.t("composer.loginom.effort"),
       onSelect: () => {
@@ -175,7 +187,16 @@ export function Composer(props: {
         borderUnderlay={props.borderUnderlay}
         readOnly={props.readOnly}
         class={props.class}
-        product={product() ? { trouble: trouble(), model: menuModel() } : undefined}
+        product={
+          product()
+            ? {
+                trouble: trouble(),
+                model: menuModel(),
+                commandsLabel: language.t("composer.loginom.commands"),
+                contextLabel: language.t("composer.loginom.context"),
+              }
+            : undefined
+        }
         modelControlsVisible={!props.model.model.loading || !!props.model.model.preview}
         attachKeybind={command.keybindParts("file.attach")}
         attachShortcut={command.keybind("file.attach")}

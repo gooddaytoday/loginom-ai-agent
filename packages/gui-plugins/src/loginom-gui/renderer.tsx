@@ -407,7 +407,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
           title={
             options.action
               ? ctx.t("packages.actionTitle", { action: options.action.title })
-              : ctx.t(options.upload ? "packages.fromComputer" : "packages.fromLoginom")
+              : ctx.t(options.upload ? "packages.fromComputer" : "packages.pickFromLoginom")
           }
           upload={!!options.upload}
           initialFile={options.upload?.file}

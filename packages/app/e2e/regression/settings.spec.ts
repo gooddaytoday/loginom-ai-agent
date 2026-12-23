@@ -997,8 +997,8 @@ for (const [width, height, pending] of [
 
     await page.locator('[data-action="composer-attach"], [data-action="composer-attach-file"]').filter({ visible: true }).click()
     const before = pendingReads
-    await page.getByRole("menuitem", { name: "Выбрать пакет из Loginom…", exact: true }).click()
-    const picker = page.getByRole("dialog", { name: "Из Loginom" })
+    await page.getByRole("menuitem", { name: "Пакет из Loginom", exact: true }).click()
+    const picker = page.getByRole("dialog", { name: "Пакет из Loginom" })
     const card = picker.getByRole("region", { name: "Подключиться к Loginom" })
     await expect(picker).toBeVisible()
     await expect.poll(() => pendingReads).toBeGreaterThan(before)
@@ -1044,8 +1044,8 @@ test("Loginom package picker offers only server settings on a fresh device profi
   })
 
   await page.locator('[data-action="composer-attach"], [data-action="composer-attach-file"]').filter({ visible: true }).click()
-  await page.getByRole("menuitem", { name: "Выбрать пакет из Loginom…", exact: true }).click()
-  const picker = page.getByRole("dialog", { name: "Из Loginom" })
+  await page.getByRole("menuitem", { name: "Пакет из Loginom", exact: true }).click()
+  const picker = page.getByRole("dialog", { name: "Пакет из Loginom" })
   const card = picker.getByRole("region", { name: "Подключиться к Loginom" })
   const ownServer = card.getByRole("button", { name: "Свой сервер Loginom" })
   await expect(ownServer).toBeEnabled()
@@ -1083,7 +1083,8 @@ test("Loginom package picker connects before listing packages and keeps the sele
       }
 
       if (rpcID === "loginom.packages" && method === "list") {
-        calls.push(method)
+        // The other folders follow in the background.
+        if (!calls.includes(method)) calls.push(method)
 
         return { output: { folder: "/user", slow: false, entries: [
           { kind: "package", name: "Выручка.lgp", path: "/user/Выручка.lgp", modifiedAt: "2026-11-25T12:00:00Z", sizeBytes: 64 },
@@ -1096,13 +1097,13 @@ test("Loginom package picker connects before listing packages and keeps the sele
   await expect(chip.getByText("Loginom не подключён", { exact: true })).toBeVisible()
   await editor.fill("Проверь пакет")
   await page.locator('[data-action="composer-attach"], [data-action="composer-attach-file"]').filter({ visible: true }).click()
-  await page.getByRole("menuitem", { name: "Выбрать пакет из Loginom…", exact: true }).click()
-  const picker = page.getByRole("dialog", { name: "Из Loginom" })
+  await page.getByRole("menuitem", { name: "Пакет из Loginom", exact: true }).click()
+  const picker = page.getByRole("dialog", { name: "Пакет из Loginom" })
   const card = picker.getByRole("region", { name: "Подключиться к Loginom" })
   await expect(card.getByRole("button", { name: "Свой сервер Loginom" })).toBeEnabled()
   expect(calls).not.toContain("list")
   await card.getByRole("button", { name: "Подключить публичный стенд" }).click()
-  await picker.getByRole("button", { name: /Выручка\.lgp/ }).click()
+  await picker.getByRole("option", { name: /Выручка/ }).click()
   await expect(picker).toHaveCount(0)
   await expect(page.getByText("Выручка.lgp", { exact: true })).toBeVisible()
   await expect(editor).toHaveText("Проверь пакет")
@@ -1383,8 +1384,10 @@ for (const response of ["ready", "starting"] as const) {
         }
 
         if (rpcID === "loginom.packages" && method === "list") {
-          calls.push(method)
           expect(body).toMatchObject({ input: { generation: status.generation } })
+
+          // The other folders follow in the background.
+          if (calls.at(-1) !== method) calls.push(method)
 
           return { output: { folder: status.folder, slow: false, entries: [
             { kind: "package", name: "Выручка.lgp", path: `${status.folder}/Выручка.lgp`, modifiedAt: "2026-11-25T12:00:00Z", sizeBytes: 64 },
@@ -1395,8 +1398,8 @@ for (const response of ["ready", "starting"] as const) {
 
     await editor.fill("Продолжи с пакетом")
     await page.locator('[data-action="composer-attach"], [data-action="composer-attach-file"]').filter({ visible: true }).click()
-    await page.getByRole("menuitem", { name: "Выбрать пакет из Loginom…", exact: true }).click()
-    const picker = page.getByRole("dialog", { name: "Из Loginom" })
+    await page.getByRole("menuitem", { name: "Пакет из Loginom", exact: true }).click()
+    const picker = page.getByRole("dialog", { name: "Пакет из Loginom" })
     const card = picker.getByRole("region", { name: "Подключиться к Loginom" })
     await card.getByRole("button", { name: "Завершить восстановление" }).click()
     expect(calls).toEqual([])
@@ -1415,7 +1418,7 @@ for (const response of ["ready", "starting"] as const) {
 
     await expect.poll(() => calls).toEqual(["recover", "list"])
     await expect(card).toHaveCount(0)
-    await picker.getByRole("button", { name: /Выручка\.lgp/ }).click()
+    await picker.getByRole("option", { name: /Выручка/ }).click()
     await expect(picker).toHaveCount(0)
     await expect(page.getByText("Выручка.lgp", { exact: true })).toBeVisible()
     await expect(editor).toHaveText("Продолжи с пакетом")

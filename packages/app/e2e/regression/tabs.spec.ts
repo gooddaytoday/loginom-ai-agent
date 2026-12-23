@@ -248,8 +248,8 @@ for (const viewport of [
     const graph = page.getByRole("region", { name: "Схема пакета" })
 
     await plus.click()
-    await page.getByRole("menuitem", { name: "Выбрать пакет из Loginom…", exact: true }).click()
-    const picker = page.getByRole("dialog", { name: "Из Loginom" })
+    await page.getByRole("menuitem", { name: "Пакет из Loginom", exact: true }).click()
+    const picker = page.getByRole("dialog", { name: "Пакет из Loginom" })
     await picker.locator('input[accept=".lgp"]').setInputFiles(fileURLToPath(attachedPackages.get("reference.lgp")!))
     await expect(page.getByRole("button", { name: "Убрать пакет reference.lgp" })).toBeVisible()
     await page.getByRole("button", { name: "Схема пакета" }).click()
@@ -317,7 +317,7 @@ for (const viewport of [
       const graph = page.getByRole("region", { name: "Схема пакета" })
 
       await page.getByRole("button", { name: "Из Loginom", exact: true }).click()
-      await page.getByRole("dialog", { name: "Из Loginom" }).locator('input[accept=".lgp"]').setInputFiles(file)
+      await page.getByRole("dialog", { name: "Пакет из Loginom" }).locator('input[accept=".lgp"]').setInputFiles(file)
       await expect(graph.getByRole("button", { name: "Калькулятор", exact: true })).toBeVisible()
 
       const url = new URL("/api/fs/read/demo.lgp", origin)
@@ -384,7 +384,7 @@ for (const viewport of [
         const graph = page.getByRole("region", { name: "Схема пакета" })
 
         await page.getByRole("button", { name: "Из Loginom", exact: true }).click()
-        await page.getByRole("dialog", { name: "Из Loginom" }).locator('input[accept=".lgp"]').setInputFiles(file)
+        await page.getByRole("dialog", { name: "Пакет из Loginom" }).locator('input[accept=".lgp"]').setInputFiles(file)
         const calculator = graph.getByRole("button", { name: "Калькулятор", exact: true })
         await expect(calculator).toBeVisible()
 
@@ -408,7 +408,7 @@ for (const viewport of [
     await openLocalPackageDiagram(page, demo)
     await openLocalPackages(second, directory, { startOnPackages: true })
     await second.getByRole("button", { name: "Из Loginom", exact: true }).click()
-    await second.getByRole("dialog", { name: "Из Loginom" }).locator('input[accept=".lgp"]').setInputFiles(reference)
+    await second.getByRole("dialog", { name: "Пакет из Loginom" }).locator('input[accept=".lgp"]').setInputFiles(reference)
     await expect(second.getByRole("heading", { name: "reference.lgp", exact: true })).toBeVisible()
     await expect(second.getByRole("region", { name: "Схема пакета" }).getByRole("button", { name: "Export", exact: true })).toBeVisible()
 
@@ -444,7 +444,7 @@ for (const viewport of [
       [
         "ru",
         {
-          pick: "Пакет из Loginom…",
+          pick: "Пакет из Loginom",
           open: "Открыть страницу «Пакеты»",
           fromComputer: "С компьютера",
           upload: "Загрузить копию и открыть",
@@ -457,7 +457,7 @@ for (const viewport of [
       [
         "en",
         {
-          pick: "Package from Loginom…",
+          pick: "Package from Loginom",
           open: "Open Packages",
           fromComputer: "From this computer",
           upload: "Upload a copy and open",
@@ -644,15 +644,11 @@ for (const viewport of [
     let holdVariables: Promise<void> | undefined
     let packageSchemaAvailable = false
 
-    let nextSearchPage = Promise.withResolvers<void>()
-    const searchCursor = "380e21c6-581f-48d7-8dbd-978650e8c285"
     const directory = "C:/OpenCode/Packages"
     const payload = Schema.decodeUnknownSync(Schema.Struct({ input: Schema.Json }))
     const statusRoute = /\/api\/rpc\/loginom\.connection\/status(?:\?|$)/
 
-    const filter = Schema.decodeUnknownSync(
-      Schema.Struct({ folder: Schema.String, generation: Schema.Number, cursor: Schema.optionalKey(Schema.String) }),
-    )
+    const filter = Schema.decodeUnknownSync(Schema.Struct({ folder: Schema.String, generation: Schema.Number }))
 
     const workspace = await openSession(page, {
       name: "Packages",
@@ -766,23 +762,13 @@ for (const viewport of [
         } })
       }
 
-      const { folder, cursor } = filter(input)
-
-      if (method === "search") {
-        const found = username === "analyst" ? archive : replacement
-
-        if (cursor) {
-          await nextSearchPage.promise
-
-          return answer({ folder: found.folder, entries: [entry(found)], slow: false })
-        }
-
-        return answer({ folder: found.folder, entries: [entry(found)], slow: false, cursor: searchCursor })
-      }
+      const { folder } = filter(input)
 
       if (method !== "list") return route.fallback()
 
       if (folder === "/common") return answer({ folder, entries: [], slow: false })
+
+      if (folder === archive.folder) return answer({ folder, entries: [entry(archive)], slow: false })
 
       if (username === "another-user") return answer({ folder, entries: [entry(replacement)], slow: false })
 
@@ -798,35 +784,28 @@ for (const viewport of [
       .locator('[data-action="composer-attach"], [data-action="composer-attach-file"]')
       .filter({ visible: true })
       .click()
-    await page.getByRole("menuitem", { name: "Выбрать пакет из Loginom…", exact: true }).click()
-    const picker = page.getByRole("dialog", { name: "Из Loginom" })
-    const rows = picker.getByRole("group", { name: "Содержимое папки" }).getByRole("button")
-    await expect(rows).toHaveText(["Архив", /Продажи\.lgp/, /Баланс\.lgp/])
+    await page.getByRole("menuitem", { name: "Пакет из Loginom", exact: true }).click()
+    const picker = page.getByRole("dialog", { name: "Пакет из Loginom" })
+    const list = picker.getByRole("listbox", { name: "Содержимое папки" })
+    const recents = list.getByRole("group", { name: "Недавние" })
+    const rows = list.locator('[role="group"]:not([aria-labelledby$="-recent"]) [role="option"]')
+    const folders = picker.getByRole("navigation", { name: "Папки Loginom" }).getByRole("button")
+    const search = picker.getByRole("combobox", { name: "Найти пакет во всех папках" })
+    await expect(rows).toHaveText([/^Продажи/, /^Баланс/])
+    await expect(folders).toHaveText(["Моя папка", "Архив", "Общие папки"])
+    await expect(search).toBeFocused()
     await page.screenshot({ path: testInfo.outputPath("picker.png") })
-    await picker.getByRole("button", { name: "Сначала новые" }).click()
-    await expect(rows).toHaveText(["Архив", /Баланс\.lgp/, /Продажи\.lgp/])
+    await picker.getByRole("button", { name: "По имени" }).click()
+    await expect(rows).toHaveText([/^Баланс/, /^Продажи/])
 
-    await picker.getByRole("button", { name: "Общие папки" }).click()
-    await expect(picker.getByText("В этой папке ничего нет.")).toBeVisible()
-    await picker.getByRole("button", { name: "Моя папка" }).click()
-    const search = picker.getByRole("textbox", { name: "Найти пакет по имени" })
-    await search.fill("Архив")
-    await expect(picker.getByRole("button", { name: "Архив", exact: true })).toBeVisible()
-    expect(JSON.stringify(calls)).not.toContain("/user/Архив")
-    await picker.getByRole("button", { name: "Искать и во вложенных папках" }).click()
-    const result = picker.getByRole("button", { name: /Архив\.lgp/ })
-    await expect(result).toContainText("/user/Архив")
-    await expect.poll(() => calls).toContainEqual({
-      folder: "/user",
-      text: "Архив",
-      recursive: true,
-      cursor: searchCursor,
-      generation: 1,
-    })
-    await picker.getByRole("button", { name: "Остановить" }).click()
-    nextSearchPage.resolve()
-    await expect(picker.getByText("Поиск остановлен.", { exact: false })).toBeVisible()
-    await expect(result).toBeVisible()
+    await folders.filter({ hasText: "Общие папки" }).click()
+    await expect(picker.getByText("В этой папке нет пакетов.")).toBeVisible()
+    await folders.filter({ hasText: "Моя папка" }).click()
+    // The search answers from every folder, whichever is open.
+    await search.fill("архив")
+    const result = picker.getByRole("option", { name: /Архив/ })
+    await expect(result).toContainText("Моя папка / Архив")
+    await expect(rows).toHaveCount(1)
     await result.click()
     await expect(page).toHaveURL(conversationUrl)
     await expect(page.getByText("Архив.lgp", { exact: true })).toBeVisible()
@@ -966,7 +945,7 @@ for (const viewport of [
 
     await page.getByRole("button", { name: "Из Loginom" }).click()
     await expect(
-      picker.getByRole("region", { name: "Недавние" }).getByRole("button", { name: /Архив\.lgp/ }),
+      recents.getByRole("option", { name: /Архив/ }),
     ).toBeVisible()
 
     const localPackage = await readFile(new URL(
@@ -1100,14 +1079,13 @@ for (const viewport of [
     await page.clock.install()
     await page.reload()
     await page.getByRole("button", { name: "Из Loginom" }).click()
-    const recents = picker.getByRole("region", { name: "Недавние" })
-    const recentCopy = recents.getByRole("button", { name: /Копия\.lgp/ })
+    const recentCopy = recents.getByRole("option", { name: /Копия/ })
 
     await statusResponse.arrived
     await expect(recents).toHaveCount(0)
     statusResponse.release()
     await folderResponse.arrived
-    await expect(recents.getByRole("button")).toHaveText([/Копия\.lgp/, /Архив\.lgp/])
+    await expect(recents.getByRole("option")).toHaveText([/Копия/, /Архив/])
     const searchBox = await search.boundingBox()
     const recentBox = await recents.boundingBox()
 
@@ -1119,7 +1097,7 @@ for (const viewport of [
 
     await expect(oldPackage).toBeVisible()
     await page.getByRole("button", { name: "Из Loginom" }).click()
-    await expect(rows).toHaveText(["Архив", /Продажи\.lgp/, /Баланс\.lgp/])
+    await expect(rows).toHaveText([/^Продажи/, /^Баланс/])
     await expect(recentCopy).toBeVisible()
     const previousRead = await holdRoute(page, listRoute)
 
@@ -1138,7 +1116,7 @@ for (const viewport of [
     await newAccountStatus.arrived
     await expect(recents).toHaveCount(0)
     newAccountStatus.release()
-    await expect(rows).toHaveText([/Другой аккаунт\.lgp/])
+    await expect(rows).toHaveText([/Другой аккаунт/])
     await expect(recents).toHaveCount(0)
     await picker.getByRole("button", { name: "Закрыть" }).click()
     await expect(picker).toBeHidden()
@@ -1148,7 +1126,7 @@ for (const viewport of [
     await expect(packageAction).toHaveCount(0)
 
     await page.getByRole("button", { name: "Из Loginom" }).click()
-    await rows.getByText("Другой аккаунт.lgp").click()
+    await rows.getByText("Другой аккаунт").click()
     await packageAction.click()
     await expect(page.getByText("Package action 1: /user/Другой аккаунт.lgp")).toBeVisible()
 
@@ -1161,24 +1139,18 @@ for (const viewport of [
     await expect(page.getByText("Package action 2: /user/Другой аккаунт.lgp")).toHaveCount(0)
 
     await page.getByRole("button", { name: "Из Loginom" }).click()
-    await expect(recents.getByRole("button")).toHaveText([/Другой аккаунт\.lgp/])
-    nextSearchPage = Promise.withResolvers<void>()
+    await expect(recents.getByRole("option")).toHaveText([/Другой аккаунт/])
     await search.fill("Другой")
-    await picker.getByRole("button", { name: "Искать и во вложенных папках" }).click()
-    await expect(rows).toHaveText([/Другой аккаунт\.lgp/])
-    await expect.poll(() => calls).toContainEqual({
-      folder: "/user", text: "Другой", recursive: true, cursor: searchCursor, generation: 4,
-    })
+    await expect(rows).toHaveText([/Другой аккаунт/])
     username = "analyst"
     generation = 5
     await page.clock.fastForward(5_000)
     await expect(picker.getByRole("alert")).toHaveText(changed)
     await expect(rows).toHaveCount(0)
     await expect(recents).toHaveCount(0)
-    nextSearchPage.resolve()
     await picker.getByRole("button", { name: "Повторить" }).click()
-    await expect(recents.getByRole("button")).toHaveText([/Копия\.lgp/, /Архив\.lgp/])
-    await expect(rows).toHaveText(["Архив", /Продажи\.lgp/, /Баланс\.lgp/])
+    await expect(recents.getByRole("option")).toHaveText([/Копия/, /Архив/])
+    await expect(rows).toHaveText([/^Продажи/, /^Баланс/])
     await picker.getByRole("button", { name: "Закрыть" }).click()
     await expect(picker).toBeHidden()
 
@@ -1195,13 +1167,13 @@ for (const viewport of [
     await page.getByRole("button", { name: "Из Loginom" }).click()
     await expect(connection).toBeVisible()
     await expect(picker.getByRole("button", { name: "Выбрать файл .lgp с компьютера", exact: true })).toBeVisible()
-    await expect(picker.getByRole("textbox")).toHaveCount(0)
-    await expect(picker.getByRole("region", { name: "Недавние" })).toHaveCount(0)
+    await expect(picker.getByRole("combobox")).toHaveCount(0)
+    await expect(recents).toHaveCount(0)
 
     await picker.getByRole("button", { name: "Закрыть" }).click()
     status = "ready"
     await page.getByRole("button", { name: "Из Loginom" }).click()
-    await rows.filter({ hasText: "Продажи.lgp" }).click()
+    await rows.filter({ hasText: "Продажи" }).click()
     await expect(page.getByRole("heading", { name: "Продажи.lgp", exact: true })).toBeVisible()
     await expect(packageAction).toBeEnabled()
   }

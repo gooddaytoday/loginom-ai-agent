@@ -899,6 +899,8 @@ export interface ComposerAddInput extends Pick<ComposerSlotInput, "draft" | "isN
 export interface ComposerAddItem {
   /** Label shown in the menu. */
   readonly title: string
+  /** Optional second line, shown where the menu has room for it. */
+  readonly description?: string
   /** Optional icon shown beside the label. */
   readonly icon?: IconName
   /** Optional displayed keyboard shortcut. */
