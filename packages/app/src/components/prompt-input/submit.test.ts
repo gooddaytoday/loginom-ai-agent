@@ -732,6 +732,117 @@ describe("prompt submit worktree selection", () => {
     })
   }
 
+  for (const delivery of ["initial", "followup"] as const) {
+    test(`${delivery} slash commands preserve @-mentioned files and MCP resources`, async () => {
+      params = { id: "session-1" }
+      commands.push({ name: "columns" })
+      promptValue = [
+        { type: "text", content: "/columns ", start: 0, end: 9 },
+        { type: "file", path: "input.txt", content: "@input.txt", start: 9, end: 19 },
+        { type: "text", content: " ", start: 19, end: 20 },
+        {
+          type: "file",
+          path: "docs/file #1.csv",
+          content: "@docs/file #1.csv",
+          start: 20,
+          end: 37,
+          selection: { startLine: 2, endLine: 4, startChar: 0, endChar: 0 },
+        },
+        { type: "text", content: " ", start: 37, end: 38 },
+        {
+          type: "file",
+          path: "mcp://docs/schema",
+          content: "@schema",
+          start: 38,
+          end: 45,
+          mime: "text/plain",
+          filename: "schema",
+          url: "mcp://docs/schema",
+          source: {
+            type: "resource",
+            text: { value: "@schema", start: 38, end: 45 },
+            clientName: "docs",
+            uri: "mcp://docs/schema",
+          },
+        },
+      ]
+
+      if (delivery === "followup") {
+        await sendFollowupDraft({
+          api: clientFor("/repo/main").api.session as unknown as Parameters<typeof sendFollowupDraft>[0]["api"],
+          serverSync: {} as Parameters<typeof sendFollowupDraft>[0]["serverSync"],
+          sync: { data: { command: commands } } as unknown as Parameters<typeof sendFollowupDraft>[0]["sync"],
+          draft: {
+            sessionID: "session-1",
+            sessionDirectory: "/repo/main",
+            prompt: promptValue,
+            context: [],
+            agent: "agent",
+            model: { providerID: "provider", modelID: "model" },
+          },
+        })
+      }
+
+      if (delivery === "initial") {
+        const submit = createPromptSubmit({
+          prompt,
+          info: () => ({ id: "session-1" }),
+          imageAttachments: () => [],
+          commentCount: () => 0,
+          autoAccept: () => false,
+          mode: () => "normal",
+          working: () => false,
+          editor: () => undefined,
+          queueScroll: () => undefined,
+          promptLength: () => 19,
+          addToHistory: () => undefined,
+          resetHistoryNavigation: () => undefined,
+          setMode: () => undefined,
+          setPopover: () => undefined,
+        })
+        await submit.handleSubmit({ preventDefault: () => undefined } as unknown as Event)
+      }
+
+      expect(sentCommands).toHaveLength(1)
+      const command = sentCommands[0] as {
+        command: string
+        arguments: string
+        files: { uri: string; name: string }[]
+        legacyParts: { type: string; url?: string; filename?: string; source?: Record<string, unknown> }[]
+      }
+      expect(command.command).toBe("columns")
+      expect(command.arguments).toBe("@input.txt @docs/file #1.csv @schema")
+      expect(command.files).toEqual([
+        { uri: "file:///repo/main/input.txt", name: "input.txt" },
+        { uri: "file:///repo/main/docs/file%20%231.csv?start=2&end=4", name: "file #1.csv" },
+        { uri: "mcp://docs/schema", name: "schema" },
+      ])
+      expect(command.legacyParts[0]).toMatchObject({
+        type: "file",
+        url: "file:///repo/main/input.txt",
+        filename: "input.txt",
+      })
+      expect(command.legacyParts[0]).not.toHaveProperty("source")
+      expect(command.legacyParts[1]).toMatchObject({
+        type: "file",
+        url: "file:///repo/main/docs/file%20%231.csv?start=2&end=4",
+        filename: "file #1.csv",
+      })
+      expect(command.legacyParts[1]).not.toHaveProperty("source")
+      expect(command.legacyParts[2]).toMatchObject({
+        type: "file",
+        url: "mcp://docs/schema",
+        filename: "schema",
+        source: {
+          type: "resource",
+          clientName: "docs",
+          uri: "mcp://docs/schema",
+          text: { value: "@schema", start: 0, end: 0 },
+        },
+      })
+    })
+  }
+
   test("uses an injected model selection", async () => {
     params = { id: "session-1" }
     const model = {

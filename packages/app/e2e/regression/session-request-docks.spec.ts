@@ -105,6 +105,42 @@ test("asks once to publish the named dashboard and package", async ({ page }) =>
   expect(request.postDataJSON()).toEqual({ reply: "once" })
 })
 
+test("asks once to install the prepared skill revision", async ({ page }) => {
+  const requestID = "per_skill_install"
+  await mockServer(page, {
+    protocol: "v1",
+    permissions: [
+      {
+        id: requestID,
+        sessionID,
+        permission: "skill_install",
+        patterns: ["check-columns"],
+        always: [],
+        metadata: {
+          operationId: "prepared-revision",
+          skillInstall: ["Install check-columns", "Source: /fixture/columns", "Revision: chosen-revision"],
+        },
+      },
+    ],
+  })
+  await page.goto(`/${base64Encode(directory)}/session/${sessionID}`)
+  await expectSessionTitle(page, title)
+
+  const permission = page.locator('[data-component="dock-prompt"][data-kind="permission"]')
+  await expect(permission.getByText("Install check-columns", { exact: true })).toBeVisible()
+  await expect(permission.getByText("Source: /fixture/columns", { exact: true })).toBeVisible()
+  await expect(permission.getByText("Revision: chosen-revision", { exact: true })).toBeVisible()
+  await expect(permission.getByText("check-columns", { exact: true })).toHaveCount(0)
+  await expect(permission.getByRole("button")).toHaveCount(2)
+
+  const reply = page.waitForRequest((request) =>
+    request.method() === "POST" &&
+    new URL(request.url()).pathname === `/permission/${requestID}/reply`,
+  )
+  await permission.getByRole("button", { name: "Allow once" }).click()
+  expect((await reply).postDataJSON()).toEqual({ reply: "once", message: requestID })
+})
+
 test("restores the draft caret before typing after a request dock closes", async ({ page }) => {
   const transport = await installSseTransport(page, {
     server: `http://${process.env.PLAYWRIGHT_SERVER_HOST ?? "127.0.0.1"}:${process.env.PLAYWRIGHT_SERVER_PORT ?? "4096"}`,
@@ -169,12 +205,13 @@ test("restores the draft caret before typing after a request dock closes", async
 async function mockServer(
   page: Page,
   requests: {
+    protocol?: "v1" | "v2"
     permissions?: unknown[] | (() => unknown[])
     questions?: unknown[] | (() => unknown[])
   },
 ) {
   await mockOpenCodeServer(page, {
-    protocol: "v2",
+    protocol: requests.protocol ?? "v2",
     directory,
     project: {
       id: projectID,

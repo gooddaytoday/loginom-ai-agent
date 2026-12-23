@@ -1,8 +1,9 @@
+import { skillInstallConfirmation } from "@loginom-ai-agent/product"
 import { createStore } from "solid-js/store"
 import { dirname } from "node:path"
 import { createMemo, For, Match, Show, Switch } from "solid-js"
 import { Portal, useRenderer, useTerminalDimensions, type JSX } from "@opentui/solid"
-import type { TextareaRenderable } from "@opentui/core"
+import type { ScrollBoxRenderable, TextareaRenderable } from "@opentui/core"
 import { useTheme, selectedForeground } from "../../context/theme"
 import type { PermissionRequest } from "@opencode-ai/sdk/v2"
 import { useSDK } from "../../context/sdk"
@@ -84,6 +85,61 @@ function EditBody(props: { request: PermissionRequest }) {
         </box>
       </Show>
     </box>
+  )
+}
+
+function SkillInstallBody(props: { lines: string[] }) {
+  const { theme } = useTheme()
+  const config = useTuiConfig()
+  const scrollAcceleration = createMemo(() => getScrollAcceleration(config))
+  let scroll: ScrollBoxRenderable | undefined
+
+  useBindings(() => ({
+    mode: LOGINOM_AI_AGENT_BASE_MODE,
+    bindings: [
+      { key: "up", desc: "Scroll skill details up", group: "Permission", cmd: () => scroll?.scrollBy(-1) },
+      { key: "k", desc: "Scroll skill details up", group: "Permission", cmd: () => scroll?.scrollBy(-1) },
+      { key: "down", desc: "Scroll skill details down", group: "Permission", cmd: () => scroll?.scrollBy(1) },
+      { key: "j", desc: "Scroll skill details down", group: "Permission", cmd: () => scroll?.scrollBy(1) },
+      {
+        key: "pageup",
+        desc: "Scroll skill details up a page",
+        group: "Permission",
+        cmd: () => {
+          if (!scroll) return
+          scroll.scrollBy(-Math.max(1, scroll.height))
+        },
+      },
+      {
+        key: "pagedown",
+        desc: "Scroll skill details down a page",
+        group: "Permission",
+        cmd: () => {
+          if (!scroll) return
+          scroll.scrollBy(Math.max(1, scroll.height))
+        },
+      },
+    ],
+  }))
+
+  return (
+    <scrollbox
+      ref={(element: ScrollBoxRenderable) => (scroll = element)}
+      flexGrow={1}
+      minHeight={0}
+      paddingLeft={1}
+      scrollAcceleration={scrollAcceleration()}
+      verticalScrollbarOptions={{
+        trackOptions: {
+          backgroundColor: theme.background,
+          foregroundColor: theme.borderActive,
+        },
+      }}
+    >
+      <box flexDirection="column">
+        <For each={props.lines}>{(line) => <text fg={theme.text} flexShrink={0}>{line}</text>}</For>
+      </box>
+    </scrollbox>
   )
 }
 
@@ -381,6 +437,7 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
           }
 
           const current = info()
+          const installation = skillInstallConfirmation(props.request)
 
           const header = () => (
             <box flexDirection="column" gap={0}>
@@ -392,7 +449,7 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
                 <text fg={theme.textMuted} flexShrink={0}>
                   {current.icon}
                 </text>
-                <text fg={theme.text}>{current.title}</text>
+                <text fg={theme.text}>{installation?.[0] ?? current.title}</text>
               </box>
             </box>
           )
@@ -401,8 +458,10 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
             <Prompt
               title="Permission required"
               header={header()}
-              body={current.body}
-              options={{ once: "Allow once", always: "Allow always", reject: "Reject" }}
+              body={installation ? <SkillInstallBody lines={installation.slice(1)} /> : current.body}
+              options={installation
+                ? { once: "Allow once", reject: "Reject" }
+                : { once: "Allow once", always: "Allow always", reject: "Reject" }}
               escapeKey="reject"
               fullscreen
               onSelect={(option) => {
@@ -425,6 +484,7 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
                 }
                 void sdk.client.permission.reply({
                   reply: "once",
+                  message: installation ? props.request.id : undefined,
                   requestID: props.request.id,
                   directory: props.directory,
                   workspace: project.workspace.current(),
@@ -646,7 +706,7 @@ function Prompt<const T extends Record<string, string>>(props: {
             position: "relative",
           })}
     >
-      <box gap={1} paddingLeft={1} paddingRight={3} paddingTop={1} paddingBottom={1} flexGrow={1}>
+      <box gap={1} paddingLeft={1} paddingRight={3} paddingTop={1} paddingBottom={1} flexGrow={1} flexShrink={1} minHeight={0}>
         <Show
           when={props.header}
           fallback={

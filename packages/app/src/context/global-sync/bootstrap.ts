@@ -334,7 +334,6 @@ export async function bootstrapDirectory(input: {
   sdk: OpencodeClient
   api: CatalogApi & {
     readonly agent: AgentListApi
-    readonly command: CommandListApi
     readonly mcp: McpApi
     readonly permission: PermissionApi
     readonly project: ProjectApi
@@ -347,6 +346,7 @@ export async function bootstrapDirectory(input: {
   setStore: SetStoreFunction<State>
   vcsCache: VcsCache
   loadSessions: (directory: string) => Promise<void> | void
+  refreshCommands: () => Promise<void>
   translate: (key: string, vars?: Record<string, string | number>) => string
   global: {
     config: Config
@@ -432,11 +432,7 @@ export async function bootstrapDirectory(input: {
             if (next) input.vcsCache.setStore("value", next)
           })
         }),
-      input.mcp &&
-        (() =>
-          loadCommands(input.directory, input.api.command, input.sdk, input.protocol).then((commands) =>
-            input.setStore("command", commands),
-          )),
+      input.mcp && input.refreshCommands,
       () =>
         input.queryClient.fetchQuery(
           loadReferencesQuery(input.scope, input.directory, input.api.reference, input.sdk, input.protocol),

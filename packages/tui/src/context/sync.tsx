@@ -1,3 +1,4 @@
+import { skillInstallConfirmation } from "@loginom-ai-agent/product"
 import type {
   Message,
   Agent,
@@ -176,6 +177,15 @@ export const {
         .then((x) => (x.data ?? []).toSorted((a, b) => a.id.localeCompare(b.id)))
     }
 
+    let commandRequest = 0
+    async function refreshCommands(workspace: string | undefined) {
+      if (workspace !== project.workspace.current()) return
+      const request = ++commandRequest
+      const { data } = await sdk.client.command.list({ workspace })
+      if (request === commandRequest && workspace === project.workspace.current() && data)
+        setStore("command", reconcile(data))
+    }
+
     event.subscribe((event, { directory, workspace }) => {
       switch (event.type) {
         // Catalog diagnostics arrive before SyncProvider renders App.
@@ -206,7 +216,7 @@ export const {
 
         case "permission.asked": {
           const request = event.properties
-          if (permission.mode === "auto") {
+          if (permission.mode === "auto" && !skillInstallConfirmation(request)) {
             void sdk.client.permission.reply({
               requestID: request.id,
               reply: "once",
@@ -531,7 +541,7 @@ export const {
           void Promise.all([
             ...(args.continue ? [] : [sessionListPromise.then((sessions) => setStore("session", reconcile(sessions)))]),
             consoleStatePromise.then((consoleState) => setStore("console_state", reconcile(consoleState))),
-            sdk.client.command.list({ workspace }).then((x) => setStore("command", reconcile(x.data ?? []))),
+            refreshCommands(workspace),
             sdk.client.lsp.status({ workspace }).then((x) => setStore("lsp", reconcile(x.data ?? []))),
             sdk.client.mcp.status({ workspace }).then((x) => setStore("mcp", reconcile(x.data ?? {}))),
             sdk.client.experimental.resource
@@ -578,6 +588,9 @@ export const {
       },
       get path() {
         return project.instance.path()
+      },
+      command: {
+        refresh: () => refreshCommands(project.workspace.current()),
       },
       session: {
         get(sessionID: string) {
