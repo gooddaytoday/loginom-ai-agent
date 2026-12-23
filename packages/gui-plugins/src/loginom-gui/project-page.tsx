@@ -19,7 +19,7 @@ export default function ProjectPage(props: { input: NavigationProjectPageInput; 
   const ctx = usePlugin<typeof definition>()
 
   return (
-    <main class="mx-auto flex w-full max-w-[920px] min-w-0 flex-col gap-5 px-4 py-6 md:px-8 md:py-12">
+    <div class="mx-auto flex w-full max-w-[920px] min-w-0 flex-col gap-5 px-4 py-6 md:px-8 md:py-12">
       <h1 class="flex items-center gap-3 text-xl font-medium">
         <Icon name="folder" class="shrink-0" />
         <span class="min-w-0 break-words" dir="auto">
@@ -40,7 +40,7 @@ export default function ProjectPage(props: { input: NavigationProjectPageInput; 
           </>
         )}
       </Show>
-    </main>
+    </div>
   )
 }
 
