@@ -87,7 +87,7 @@ export const dict = {
   "output.numbered": "Выход {{port}} · {{size}}",
   "phase.waiting": "Жду Loginom {{duration}}",
   "phase.elapsed": "Шаг идёт {{duration}}",
-  "phase.protected": "Агент работает в окне Loginom — не меняйте схему до конца шага",
+  "phase.protected": "Агент работает в окне Loginom",
   "phase.stalled": "Loginom отвечает дольше обычного",
   "phase.fields": "Поле {{index}} из {{total}}",
   "duration.seconds": "{{seconds}} с",

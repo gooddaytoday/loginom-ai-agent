@@ -5050,7 +5050,7 @@ for (const width of [1280, 390]) {
       ],
     })
 
-    const warning = page.getByText("Агент работает в окне Loginom — не меняйте схему до конца шага", { exact: true })
+    const warning = page.getByText("Агент работает в окне Loginom", { exact: true })
     const step = page.locator(`[data-timeline-part-id="${active}"]`)
     const otherStep = page.locator(`[data-timeline-part-id="${unrelated}"]`)
 
@@ -5095,7 +5095,7 @@ for (const width of [1280, 390]) {
 
     const standardError = { name: /^Шаг Loginom/ }
     const localizedError = "Не удалось подтвердить, что Loginom применил изменения"
-    const warning = page.getByText("Агент работает в окне Loginom — не меняйте схему до конца шага", { exact: true })
+    const warning = page.getByText("Агент работает в окне Loginom", { exact: true })
     const step = page.locator(`[data-timeline-part-id="${callID}"]`)
     const otherStep = page.locator(`[data-timeline-part-id="${otherCallID}"]`)
 
@@ -5139,7 +5139,7 @@ for (const width of [1280, 390]) {
       pageMessages: () => ({ items: messages }),
     })
 
-    const warningText = "Агент работает в окне Loginom — не меняйте схему до конца шага"
+    const warningText = "Агент работает в окне Loginom"
     const step = page.locator(`[data-timeline-part-id="${callID}"]`)
     const warning = step.getByText(warningText, { exact: true })
     const delay = page.getByText("Loginom отвечает дольше обычного", { exact: true })
@@ -5284,7 +5284,7 @@ for (const width of [1280, 390]) {
       ],
     })
 
-    const warningText = "Агент работает в окне Loginom — не меняйте схему до конца шага"
+    const warningText = "Агент работает в окне Loginom"
     const step = page.locator(`[data-timeline-part-id="${callID}"]`)
     const warning = step.getByText(warningText, { exact: true })
     await expect(warning).toBeVisible()

@@ -82,7 +82,7 @@ export const dict = {
   "output.numbered": "Output {{port}} · {{size}}",
   "phase.waiting": "Waiting for Loginom {{duration}}",
   "phase.elapsed": "Step elapsed {{duration}}",
-  "phase.protected": "The agent is working in the Loginom window — do not edit the workflow until the step finishes",
+  "phase.protected": "The agent is working in the Loginom window",
   "phase.stalled": "Loginom is taking longer than usual to respond",
   "phase.fields": "Field {{index}} of {{total}}",
   "duration.seconds": "{{seconds}} s",
