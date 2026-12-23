@@ -99,6 +99,9 @@ async function managedFixture() {
     "runtime/src/protected-operation.mjs": await readFile(
       new URL("../../loginom-runtime/src/protected-operation.mjs", import.meta.url), "utf8",
     ),
+    "runtime/src/window-panel.mjs": await readFile(
+      new URL("../../loginom-runtime/src/window-panel.mjs", import.meta.url), "utf8",
+    ),
     "runtime/src/browser-window.mjs": await readFile(
       new URL("../../loginom-runtime/src/browser-window.mjs", import.meta.url),
       "utf8",
@@ -183,15 +186,23 @@ async function managedFixture() {
           async detach() {},
         };
         context.newCDPSession = async () => cdp;
+        const frame = { url: () => 'http://example.test/app/' };
         const page = Object.assign(new EventEmitter(), {
           isClosed: () => JSON.parse(readFileSync(${JSON.stringify(work)}, 'utf8')).closedWindow === true,
           context: () => context,
-          evaluate: async (_fn, { mode, packagePath, path }) => {
+          evaluate: async (_fn, { mode, packagePath, path, panel }) => {
+            if (panel) return page.emit('panel-click', 'chat'), page.emit('panel-click', 'unknown');
             if (mode === "exists") return path === "/user/Plan.lgp";
             if (path !== undefined) return null;
             return { packages: [{ path: packagePath, readOnly: true }] };
           },
           waitForFunction: async () => ({ async dispose() {} }),
+          // A person's click in the panel reaches the runtime through this binding.
+          exposeBinding: async (_name, callback) => {
+            page.on('panel-click', (action) => callback({ frame: page.mainFrame() }, action));
+          },
+          addInitScript: async () => {},
+          mainFrame: () => frame,
         });
         pages.push(page);
         context.pages = () => {
@@ -892,6 +903,40 @@ test("managed runtime session ID reaches its shutdown diagnostic", async () => {
     await rm(directory, { recursive: true, force: true })
   }
 }, 10_000)
+
+test("the window's panel is updated while a tool runs, and its click comes back without a request", async () => {
+  const { node, directory, work, src } = await managedFixture()
+  const clicked: unknown[] = []
+  const panel = { state: "work", title: "Агент работает", done: [] }
+  const start = (chat: string, window: { headless?: boolean; desktopWindow?: boolean }) => supervise({
+    node, entry: join(src, "managed-entry.mjs"), resources: directory, stateDir: join(directory, "state"), generation: 1, chat,
+    connection: { url: "http://example.test", username: "user", apiKey: "fixture", password: "private-password" },
+    ...window, environment: {},
+  }, undefined, undefined, (value) => clicked.push(value))
+  await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false }))
+  const absent = await start("headless", { headless: true, desktopWindow: true })
+  try {
+    expect(await absent.request("panel", panel)).toBe(false)
+    expect(clicked).toEqual([])
+  } finally {
+    await absent.close()
+  }
+  const runtime = await start("chat", { desktopWindow: true })
+  try {
+    expect(await runtime.request("panel", panel)).toBe(false)
+    expect(clicked).toEqual(["chat"])
+    const call = runtime.request("call", { name: "fixture", arguments: { hold: true } }).catch((error: unknown) => error)
+    expect(await runtime.request("panel", panel, 1_000)).toBe(true)
+    // The panel owns nothing: the running call is still the one that works.
+    expect(await runtime.request("work")).toMatchObject({ dispatching: true })
+    await runtime.request("interrupt")
+    await call
+    expect(await runtime.request("panel", panel)).toBe(false)
+  } finally {
+    await runtime.close()
+    await rm(directory, { recursive: true, force: true })
+  }
+}, 20_000)
 
 test("actual managed entry relays work, dispatch and Dock tool progress over private IPC", async () => {
   const {

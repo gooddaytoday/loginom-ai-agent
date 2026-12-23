@@ -1,7 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {runInNewContext} from 'node:vm';
-import {EventEmitter} from 'node:events';
 import {createProtectedOperation} from '../../src/protected-operation.mjs';
 import {prepareNodeTarget,verifyNodeTargetEffect} from '../lib/node-target.mjs';
 import {validateNodeTargetRequest} from '../lib/node-contracts.mjs';
@@ -272,15 +270,8 @@ function runtime(initial=chain(),protectOperation){
  return {runtime:value,calls,adapter,set:v=>{graph=v;},get graph(){return graph;}};
 }
 const args={operation_id:'del-1',document_id:'doc',workflow_ref:workflow,node:ref('b'),label:'Фильтр'};
-for(const outcome of ['success','refused','failure','interrupt'])test('protected delete shows the warning: '+outcome,async()=>{
- let layer;
- const origin='http://loginom.test';
- const document={createElement(){return {style:{},setAttribute(){},remove(){layer=undefined;},
-  attachShadow(){return {append:label=>{this.label=label;}};}};},
-  getElementById:id=>layer?.id===id?layer:undefined,documentElement:{append:node=>{layer=node;}}};
- const page=Object.assign(new EventEmitter(),{isClosed:()=>false,url:()=>origin,
-  evaluate:async (fn,input)=>runInNewContext(`(${fn})(input)`,{document,location:{origin},input})});
- const protectedOperation=createProtectedOperation(page,origin);
+for(const outcome of ['success','refused','failure','interrupt'])test('a protected delete is announced until it is resolved: '+outcome,async()=>{
+ const protectedOperation=createProtectedOperation();
  const f=runtime(chain(),protectedOperation.begin);
  const controller=new AbortController();
  const updates=[];
@@ -297,8 +288,6 @@ for(const outcome of ['success','refused','failure','interrupt'])test('protected
  const unsubscribe=protectedOperation.subscribe(update=>updates.push(update));
  const active=protectedOperation.snapshot();
  assert.equal(active.active,true);assert.equal(active.operationId,args.operation_id);
- assert.equal(layer.label.textContent,'Агент работает в окне Loginom — не меняйте схему до конца шага');
- assert.equal(layer.inert,true);assert.match(layer.style.cssText,/pointer-events:none/);
  if(outcome==='interrupt')controller.abort();
  assert.equal(protectedOperation.snapshot().active,true);
  release.resolve();
@@ -308,33 +297,10 @@ for(const outcome of ['success','refused','failure','interrupt'])test('protected
  if(unresolved){
   assert.deepEqual(updates,[active]);
   assert.equal(protectedOperation.snapshot().active,true);
-  assert.ok(layer);
-  layer=undefined;
-  page.emit('domcontentloaded');
-  assert.ok(layer);
  }else{
   assert.deepEqual(updates,[active,{...active,active:false}]);
-  assert.equal(layer,undefined);
-  page.emit('domcontentloaded');
-  assert.equal(layer,undefined);
  }
  unsubscribe();
-});
-test('a stalled browser renderer does not block the protected gesture or its cleanup', {timeout:3000}, async()=>{
- const evaluations=[];
- const page=Object.assign(new EventEmitter(),{evaluate:(_fn,input)=>{
-  evaluations.push(input);
-  return new Promise(()=>{});
- }});
- const protectedOperation=createProtectedOperation(page,'https://loginom.test');
- const f=runtime(chain(),protectedOperation.begin);
- const result=await dispatchNodeApi(f.runtime,'dock_node_delete',args);
- assert.equal(result.outcome.status,'SUCCEEDED');
- assert.equal(protectedOperation.snapshot()?.active,false);
- assert.equal(evaluations.length,2);
- assert.equal(evaluations[0].id,evaluations[1].id);
- const next=await dispatchNodeApi(f.runtime,'dock_node_delete',{...args,operation_id:'next-delete'});
- assert.equal(next.outcome.status,'NOT_APPLIED');
 });
 test('dock_node_delete deletes through the public tool and reports a user-v1 receipt',async()=>{
  const f=runtime();assert.ok(f.runtime.tools.some(t=>t.name==='dock_node_delete'));

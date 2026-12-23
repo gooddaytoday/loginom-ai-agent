@@ -24,6 +24,7 @@ import { browserDownloadsPath } from "../client/lib/browser-downloads.mjs"
 import { placeBrowserWindow, prepareBrowserWindow, showBrowserWindow } from "./browser-window.mjs"
 import { observeLoginomReplies, withStepProgress } from "../client/lib/step-progress.mjs"
 import { createProtectedOperation } from "./protected-operation.mjs"
+import { createWindowPanel } from "./window-panel.mjs"
 import { withLoginomMetadata, withUploadFeedFields } from "../client/lib/loginom-feed-metadata.mjs"
 
 function normalizePackageGuid(value) {
@@ -89,6 +90,7 @@ const state = {
   browserServer: undefined,
   lastLoginomReplyAt: null,
   protectedOperation: undefined,
+  panel: undefined,
   packageCopyReview: undefined,
   inputs: new Map(),
   owner: undefined,
@@ -483,7 +485,13 @@ async function handle(message) {
       const [browserClientTransport, browserServerTransport] = InMemoryTransport.createLinkedPair()
       await state.browserServer.connect(browserServerTransport)
       state.windowPage ??= authenticated.page
-      state.protectedOperation = createProtectedOperation(state.windowPage, state.owner.origin)
+      state.protectedOperation = createProtectedOperation()
+      // Only the conversation's window on the person's own computer has a panel. The agent works the same without it.
+      if (state.windowControl)
+        state.panel = await createWindowPanel(state.windowPage, {
+          origin: state.owner.origin,
+          onAction: panelAction => send({ panelAction }),
+        }).catch(() => undefined)
       state.bridge = await createBridge(config, session, { browserTransport: browserClientTransport,
         packageCopy: {
           file: packageCopyJournal(input.stateDir, input.connection, input.chat),
@@ -604,6 +612,12 @@ async function handle(message) {
       const binding = { origin: state.owner.origin, pathname: state.owner.pathname, account: state.owner.account }
       const result = page ? await observePackages(page, binding, message.input?.packagePath) : null
       send({ id: message.id, result })
+      return
+    }
+    // Shown at once, also while a tool runs: it reads nothing, owns no controller and leaves no trace.
+    if (message.operation === "panel") {
+      state.panel?.update(message.input)
+      send({ id: message.id, result: Boolean(state.controller) || state.bridge.hasActiveWork() })
       return
     }
     if (message.operation === "showWindow") {
