@@ -1,8 +1,20 @@
 export async function mlViewsSurface(rt,state,chartSurface,reportSurface,vendors,detail,controls,window) {
   const {step,arg,task,view} = state;
   const q = task.parameters;
+  const binding = globalThis.__loginomDockPreparationV1?.receipts?.get(task.sourceOperation)?.chartManageBinding;
+  if ((step === 'ml_inventory' || step === 'graph') && binding?.id === task.operationId
+    && binding.node.FGuid === q.node_id) {
+    const navigationFailed = rt.classifyOverlays().dialogs.some(dialog=>{
+      const message = rt.text(dialog);
+      return /При переходе на ["«][^"»]*Визуализаторы["»] возникла ошибка/i.test(message)
+        || ((dialog.getAttribute('data-tid') === 'msgbox-1' || dialog.id === 'msgbox-1')
+          && /Cannot read properties of undefined \(reading ['"]query['"]\)/i.test(message));
+    });
+    // Abort the inventory and the cleanup's graph probe while the Studio error is open.
+    if (navigationFailed) throw Error('Studio visualizer navigation failed');
+  }
   if (q.action === 'report_reload') {
-    const b = globalThis.__loginomDockPreparationV1?.receipts?.get(task.sourceOperation)?.chartManageBinding;
+    const b = binding;
     const owned = b?.id === task.operationId && b.node.FGuid === q.node_id;
     if (owned && ['ml_cancel_dialog','report_hide_menus','scenario_crumb'].includes(step))
       b.mlReload?.cleanup?.();
@@ -15,9 +27,11 @@ export async function mlViewsSurface(rt,state,chartSurface,reportSurface,vendors
       const result = await chartSurface(rt,state,reportSurface);
       if (step === 'report_command') {
         // The freshly opened report can enable Reload after its card reaches FStatus 4.
-        if (result?.disabled && entry && (await b.node.data.Status) === 4) return null;
-        if (result && !result.disabled && entry)
+        if (result?.disabled && (await b.node.data.Status) === 4) return null;
+        if (result && !result.disabled) {
+          if (!entry) return null;
           b.mlReload = {entry,view:entry.FView,wasReady:entry.FStatus === 4};
+        }
         return result;
       }
       const proof = b.mlReload;
@@ -35,18 +49,23 @@ export async function mlViewsSurface(rt,state,chartSurface,reportSurface,vendors
         watchReload(proof,entry,model);
         return result;
       }
-      if (!proof?.dialog || rt.visible(proof.dialog) || !entry) return null;
+      if (!proof?.dialog || rt.visible(proof.dialog)) return null;
+      proof.closedAt ??= Date.now();
+      if (!entry) return null;
       if (entry.FStatus !== 4) proof.refreshing = true;
       const settled = ()=>entry.FStatus === 4 && !proof.networkPending.size && !proof.methodPending
         && !proof.networkFailed && !proof.methodFailed
         && !rt.all('.bg-notify-msg-color-error').some(el=>!proof.seenErrors.has(el));
       if (result !== true || !settled()) return false;
-      if (!(proof.refreshing || entry !== proof.entry || entry.FView !== proof.view
-        || proof.methodDone || proof.networkDone)) return false;
-      // The node-state read can itself use RPC, so only check it after observing refresh evidence.
-      if ((await b.node.data.Status) !== 4 || readEntry() !== entry || !settled()) return false;
+      const refreshed = ()=>proof.refreshing || entry !== proof.entry || entry.FView !== proof.view
+        || proof.methodDone || proof.networkDone;
+      if (!refreshed() && Date.now() - proof.closedAt < 2800) return false;
+      // Reading the node state can itself use RPC. Recheck the proof once it settles.
+      if ((await b.node.data.Status) !== 4 || readEntry() !== entry || !settled()
+        || rt.classifyOverlays().hasBlockingOverlay) return false;
+      const reloaded = Boolean(refreshed());
       proof.cleanup();
-      return true;
+      return reloaded ? {reloaded:true} : {reloaded:false,unchanged:true};
     }
   }
 
@@ -175,7 +194,8 @@ export async function mlViewsSurface(rt,state,chartSurface,reportSurface,vendors
     return chartSurface(rt,state,reportSurface);
   let overlay = rt.classifyOverlays();
   let clear = !overlay.hasBlockingOverlay;
-  if ((step === 'scenario_crumb' && (!task.kind || clear)) || (step === 'views_crumb' && clear))
+  const leavingViews = step === 'views_crumb' || step === 'scenario_crumb';
+  if ((step === 'scenario_crumb' && !task.kind) || (leavingViews && clear && task.kind !== 'cluster_profiles'))
     return chartSurface(rt,state,reportSurface);
   if (step === 'ml_remember' || step === 'ml_recover') {
     const prepare = globalThis.__loginomDockPreparationV1?.receipts?.get(task.sourceOperation);
@@ -229,7 +249,9 @@ export async function mlViewsSurface(rt,state,chartSurface,reportSurface,vendors
   }
   const root = model?.FView?.el?.dom;
   if (model?.constructor?.name !== 'ViewsForm' || !rt.visible(root) || tag(root) !== prefix+';ViewsForm'
-    || model.FModelNode !== b.node.data) return null;
+    || model.FModelNode !== b.node.data) {
+    return step === 'scenario_crumb' && clear ? chartSurface(rt,state,reportSurface) : null;
+  }
 
   const ports = Object.entries(model.FPortList ?? {}).filter(([id,port])=>
     [0,1].includes(port.Type) && tag(port.Panel?.el?.dom) === tag(root)+';cntPorts;'+id);
@@ -250,12 +272,18 @@ export async function mlViewsSurface(rt,state,chartSurface,reportSurface,vendors
 
   if (ownedDetail && ['duplicates','cluster_profiles'].includes(task.kind)) {
     const ui = controls(rt,scope,base);
-    overlay = ui.localOverlays([scope,ui.dom(ui.cmp('pnlDetailing'))]);
+    const localOverlays = ()=>ui.localOverlays([scope,ui.dom(ui.cmp('pnlDetailing'))]);
+    overlay = localOverlays();
     clear = !overlay.hasBlockingOverlay;
-    if (clear && ['views_crumb','scenario_crumb'].includes(step))
-      return chartSurface({...rt,classifyOverlays:()=>overlay},state,reportSurface);
+    if (clear && leavingViews) {
+      if (task.kind === 'cluster_profiles' && base.FStatus === 4) {
+        await detail(rt,{...state,step:'detail_clear_selection',base,scope,overlay,binding:b},controls,window);
+      }
+      return chartSurface({...rt,classifyOverlays:localOverlays},state,reportSurface);
+    }
   }
-  if (step === 'scenario_crumb') return chartSurface(rt,state,reportSurface);
+  if (step === 'scenario_crumb' || (step === 'views_crumb' && clear))
+    return chartSurface(rt,state,reportSurface);
   if (step === 'ml_cleanup_settled') {
     if (b.id !== task.operationId || !b.mlClosing || b.mlClosing()) return false;
     delete b.mlClosing;

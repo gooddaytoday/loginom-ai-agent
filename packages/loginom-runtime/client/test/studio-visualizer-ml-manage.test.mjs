@@ -87,13 +87,16 @@ for (const reloadMenu of ['enabled','disabled','hidden']) {
   });
 }
 
-test('Report reload waits for a temporarily disabled command on an executed node', async ()=>{
-  const ui = managementFixture({withReport:true,reloadMenu:'loading'});
-  const result = await ui.run('report_reload',{view_guid:ui.cardId});
-  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
-  assert.equal(result.output.data.reloaded,true);
-  assert.equal(ui.reloadConfirmed(),true);
-});
+for (const reloadMenu of ['loading','loading-with-missing-entry','enabled-with-missing-entry']) {
+  test('Report reload waits for the command and card on an executed node with '+reloadMenu, async ()=>{
+    const ui = managementFixture({withReport:true,reloadMenu});
+    const result = await ui.run('report_reload',{view_guid:ui.cardId});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.equal(result.output.data.reloaded,true);
+    assert.equal(ui.reloadConfirmed(),true);
+    assert.equal(ui.waits(),1);
+  });
+}
 
 test('Report reload times out at the command if it stays disabled on an executed node', async ()=>{
   const ui = managementFixture({withReport:true,reloadMenu:'disabled'});
@@ -115,20 +118,27 @@ test('Report reload cancels the confirmation after the node becomes inactive', a
   assert.equal(ui.f.controller.Node.data.node,ui.f.workflow);
 });
 
-test('Report reload rejects a closed confirmation with no refresh of the ready report', async ()=>{
-  const ui = managementFixture({withReport:true,skipReload:true});
+test('A second report reload with no refresh returns unchanged after the quiet window', async ()=>{
+  const ui = managementFixture({withReport:true,refreshOnce:true});
+  const first = await ui.run('report_reload',{view_guid:ui.cardId});
+  assert.equal(first.status,'SUCCEEDED',JSON.stringify(first));
+  assert.equal(first.output.data.reloaded,true);
+  assert.equal(ui.waits(),0);
   const result = await ui.run('report_reload',{view_guid:ui.cardId});
-  assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.data.reloaded,false);
+  assert.equal(result.output.data.unchanged,true);
   assert.equal(result.effect_possible,true);
   assert.equal(result.cleanup_complete,true);
-  assert.equal(ui.reloadConfirmed(),true);
+  assert.equal(ui.waits()*80,2800);
 });
 
-for (const [reload,failed] of [
-  ['synchronous',false],['heartbeat',true],['resource',true],['foreign-card',true],
-  ['native-sync',false],['native-async',false],['native-rejection',true],['native-other',true],
-  ['native-status',false],['ajax',false],['ajax-command',true],['node-status',true],
-  ['other-group-card',true],['exception',true],['notification',true],
+for (const [reload,outcome] of [
+  ['synchronous','reloaded'],['heartbeat','unchanged'],['resource','unchanged'],['foreign-card','unchanged'],
+  ['native-sync','reloaded'],['native-async','reloaded'],['native-rejection','failed'],['native-other','unchanged'],
+  ['native-status','reloaded'],['ajax','reloaded'],['ajax-command','unchanged'],['node-status','unchanged'],
+  ['other-group-card','unchanged'],['exception','failed'],['notification','failed'],
+  ['card-not-ready','failed'],['node-not-ready','failed'],['pending','failed'],
 ]) {
   test('Report reload settles and removes its observers after '+reload, async ()=>{
     const ui = managementFixture({withReport:true,reload,
@@ -139,11 +149,15 @@ for (const [reload,failed] of [
     const methods = ['UpdateVisualizerAsync','DoReportStatusChanged'].map(key=>
       [key,model[key],Object.getOwnPropertyDescriptor(model,key)]);
     const result = await ui.run('report_reload',{view_guid:ui.cardId,return_to_scenario:false});
-    assert.equal(result.status,failed ? 'AMBIGUOUS' : 'SUCCEEDED',JSON.stringify(result));
+    assert.equal(result.status,outcome === 'failed' ? 'AMBIGUOUS' : 'SUCCEEDED',JSON.stringify(result));
     assert.equal(result.cleanup_complete,true);
-    if (failed) assert.match(result.error.message,/stage=report_reloaded/);
-    else assert.equal(result.output.data.reloaded,true);
-    assert.deepEqual(Object.getOwnPropertyDescriptor(ui.reportEntry(),'FStatus'),descriptor);
+    if (outcome === 'failed') assert.match(result.error.message,/stage=report_reloaded/);
+    else {
+      assert.equal(result.output.data.reloaded,outcome === 'reloaded');
+      assert.equal(result.output.data.unchanged,outcome === 'unchanged' ? true : undefined);
+    }
+    assert.deepEqual(Object.getOwnPropertyDescriptor(ui.reportEntry(),'FStatus'),
+      {...descriptor,value:reload === 'card-not-ready' ? 2 : 4});
     assert.deepEqual(Object.getOwnPropertyDescriptor(ui.reportEntry(),'FView'),ui.viewDescriptor());
     assert.equal(ui.ajaxListeners(),0);
     for (const [key,method,own] of methods) {
@@ -196,7 +210,7 @@ test('Duplicates adds and opens a card in a 1280 × 800 viewport after vendor se
 
 function managementFixture({emptyComponent=false,withReport=false,withPaste=false,partialPaste=false,
   transientReady=false,nodeStatus=4,reloadMenu='enabled',deactivateOnConfirm=false,skipReload=false,reload,
-  compactViewport=false}={}) {
+  refreshOnce=false,compactViewport=false}={}) {
   const f = createStudioFixture();
   const prefix = 'MF;TF-1';
   const base = prefix+';ViewsForm';
@@ -212,6 +226,7 @@ function managementFixture({emptyComponent=false,withReport=false,withPaste=fals
   const warmed = [];
   const pasted = ['55555555-5555-4555-8555-555555555555','66666666-6666-4666-8666-666666666666'];
   let pendingPaste = [], pendingReady, pendingReload, pendingVendor, reloadConfirmed = false, reportsOpened = 0;
+  let skipEntryRead = false;
   let reportEntry, reportModel, viewDescriptor, nativePromise, nativeResult, settleNative;
   const listeners = new Map(), resources = [];
   if (reload) {
@@ -343,6 +358,14 @@ function managementFixture({emptyComponent=false,withReport=false,withPaste=fals
     reportEntry = entry;
     viewDescriptor = Object.getOwnPropertyDescriptor(entry,'FView');
     const report = Object.assign(new ReportsForm(),{FView:dom(root),FReportCards:{'report-1':entry}});
+    if (reloadMenu.endsWith('missing-entry')) {
+      const cards = report.FReportCards;
+      Object.defineProperty(report,'FReportCards',{get() {
+        if (!skipEntryRead) return cards;
+        skipEntryRead = false;
+        return {};
+      }});
+    }
     reportModel = report;
     const other = {FId:'report-2',view_guid:tableId};
     if (['foreign-card','native-other'].includes(reload)) {
@@ -384,15 +407,18 @@ function managementFixture({emptyComponent=false,withReport=false,withPaste=fals
       f.controller.FController = report;
     });
     element(card,reportTid+';ReportAnalyticCard;dspViewerDisplayName',()=>{
+      skipEntryRead = reloadMenu.endsWith('missing-entry');
       showMenu('btnReloadViewData',()=>{
-        if (!skipReload && !reload) entry.FStatus = 3;
+        if (!skipReload && !reload && (!refreshOnce || !reloadConfirmed)) entry.FStatus = 3;
         if (deactivateOnConfirm) node.data.Status = 2;
         confirm('yes',nodeStatus === 4 ? 'Для обновления отчёта перевыполнить узел?' : 'Обновить отчёт?',()=>{
           reloadConfirmed = true;
-          if (['synchronous','exception','notification','native-rejection'].includes(reload)) entry.FStatus = 2;
-          entry.FStatus = 4;
+          if (['synchronous','exception','native-rejection'].includes(reload)) entry.FStatus = 2;
+          entry.FStatus = reload === 'card-not-ready' ? 2 : 4;
+          if (reload === 'node-not-ready') node.data.Status = 2;
           const options = {
             ajax:{url:'/rpc',params:{id:entry.FId}},
+            pending:{url:'/rpc',params:{id:entry.FId}},
             'ajax-command':{url:'/rpc',jsonData:{command:'ReloadViewData'}},
             'node-status':{url:'/rpc/NodeStatus',params:{node:node.FGuid}},
             'other-group-card':{url:'/rpc/ReloadViewData',jsonData:{id:'report-other-group'}},
@@ -403,8 +429,10 @@ function managementFixture({emptyComponent=false,withReport=false,withPaste=fals
           if (options) {
             const ajax = f.globals.Ext.Ajax;
             listeners.get('beforerequest')?.(ajax,options);
-            listeners.get(reload === 'exception' ? 'requestexception' : 'requestcomplete')
-              ?.(ajax,{status:reload === 'exception' ? 500 : 200},options);
+            if (reload !== 'pending') {
+              listeners.get(reload === 'exception' ? 'requestexception' : 'requestcomplete')
+                ?.(ajax,{status:reload === 'exception' ? 500 : 200},options);
+            }
           }
           if (report.UpdateVisualizerAsync)
             nativeResult = report.UpdateVisualizerAsync(reload === 'native-other' ? other : entry);
@@ -413,7 +441,7 @@ function managementFixture({emptyComponent=false,withReport=false,withPaste=fals
             resources.push({name:f.globals.location.origin+'/heartbeat',startTime:101,initiatorType:'xmlhttprequest',responseStatus:200});
           if (reload === 'notification') f.addElement(body,'div',{className:'bg-notify-msg-color-error'});
         });
-      },reloadMenu);
+      },reloadMenu.replace('-with-missing-entry',''));
     },'Дубликаты');
     element(root,viewsCrumb,()=>{
       root.remove();
@@ -452,7 +480,7 @@ function managementFixture({emptyComponent=false,withReport=false,withPaste=fals
   f.page.evaluate = async code=>structuredClone(await runInNewContext(code,f.globals));
   f.page.mouse = {click:async (x,y)=>f.document.elementFromPoint(x,y).click?.()};
   f.page.waitForTimeout = async ()=>{
-    if (++waits > 10) throw Error('Fixture could not settle');
+    if (++waits > 150) throw Error('Fixture could not settle');
     settleNative?.();
     const next = pendingPaste.shift();
     if (next) views.FViewDescList[next] = {...views.FViewDescList[cardId]};
@@ -469,11 +497,12 @@ function managementFixture({emptyComponent=false,withReport=false,withPaste=fals
       const op = findStudioOp(tool);
       const prepared = op.prepare({operation_id:'op-1',document_id:'doc-1',workflow_id:'wf-1',node_id:'node-1',
         action,...patch},f.workspaceContext);
-      const start = Date.now();
-      const clock = reloadMenu === 'disabled' ? class extends Date {
+      const start = Date.now() - 80*waits;
+      const clock = withReport ? class extends Date {
         static now() { return start + 80*waits; }
       } : Date;
-      const task = {...prepared.browserTask,operationId:'op-1',deadline:start+(reloadMenu === 'disabled' ? 5400 : 15000)};
+      if (withReport) f.globals.Date = clock;
+      const task = {...prepared.browserTask,operationId:'op-1',deadline:clock.now()+(reloadMenu === 'disabled' ? 5400 : 8500)};
       const result = structuredClone(await runInNewContext(op.browserCode(task),{page:f.page,Date:clock}));
       op.validateReceipt(prepared,result);
       return result;

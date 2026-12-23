@@ -99,8 +99,13 @@ async function manage(page,task,ui,inventory,reportAction) {
   if (action.startsWith('report_')) {
     if (action !== 'report_reload') return reportAction(page,task,ui,view);
     if (!(await ui.wait('ml_node_execution_state')).executed) return {refusal:'ML_REPORT_RELOAD_REQUIRES_EXECUTION'};
-    const mutate = ui.mutate;
-    let refused;
+    const {mutate,wait} = ui;
+    let refused, reload;
+    ui.wait = async (step,arg) => {
+      const value = await wait(step,arg);
+      if (step === 'report_reloaded') reload = value;
+      return value;
+    };
     ui.mutate = async (step,arg) => {
       if (step !== 'reload_yes') return mutate(step,arg);
       const decision = await ui.wait(step,arg);
@@ -113,7 +118,8 @@ async function manage(page,task,ui,inventory,reportAction) {
       await ui.mouse(decision);
     };
     try {
-      return await reportAction(page,task,ui,view);
+      const result = await reportAction(page,task,ui,view);
+      return reload?.unchanged ? {...result,reloaded:false,unchanged:true} : result;
     } catch (error) {
       if (!refused) throw error;
       return {refusal:refused};

@@ -206,8 +206,7 @@ test('Cluster Profiles reopens an owned cycle menu that stays hidden on the thir
   assert.equal(button.menu.el.dom.style.display,'none');
 });
 
-test('Cluster Profiles closes its cycle menu after preflight times out so inventory can reopen', async ()=>{
-  const {f,base,control,run,root,scenario} = await clusterFixture();
+function clusterScenario({f,root,scenario}) {
   const views = f.controller.FController;
   views.FCardsContextMenu = {};
   const {node} = f.prepReceipt.chartManageBinding;
@@ -236,6 +235,37 @@ test('Cluster Profiles closes its cycle menu after preflight times out so invent
     graph.style.display = '';
     f.controller.FController = scenario;
   };
+  return {launch,crumb};
+}
+
+for (const text of [
+  'При переходе на "Кластериз.: X, Y.Визуализаторы" возникла ошибка.',
+  "Cannot read properties of undefined (reading 'query')",
+]) test('Cluster Profiles stops polling inventory when Studio reports '+text, async ()=>{
+  const ui = await clusterFixture();
+  const {launch,crumb} = clusterScenario(ui);
+  const {f,run} = ui;
+  crumb.click();
+  let modal, waits = 0, now = Date.now();
+  launch.click = ()=>{
+    modal = f.addElement(f.document.body,'div',{tid:'msgbox-1',className:'x-message-box',text});
+  };
+  const clock = class extends Date { static now() { return now; } };
+  f.page.waitForTimeout = async ms=>{waits++; now += ms;};
+  const result = await run({action:'read'},{Date:clock,timeout:5800});
+  assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+  assert.equal(result.error.message,'ML_VISUALIZER_UNCONFIRMED (stage=ml_inventory)');
+  assert.equal(result.effect_possible,false);
+  assert.equal(result.cleanup_complete,false);
+  assert.equal(modal.parentElement,f.document.body);
+  assert.equal(waits,0);
+});
+
+test('Cluster Profiles closes its cycle menu after preflight times out so inventory can reopen', async ()=>{
+  const ui = await clusterFixture();
+  const {f,base,control,run,scenario} = ui;
+  clusterScenario(ui);
+  const body = f.document.body;
   const menu = f.addElement(body,'div',{className:'x-menu x-cycle-menu'});
   menu.style.display = 'none';
   const item = f.addElement(menu,'div',{ext:{itemId:'cgpColumns',disabled:true}});
@@ -461,9 +491,12 @@ for (const command of ['ascItem','lockItem']) {
   });
 }
 
-for (const missing of [false,true]) test(missing
-  ? 'Cluster Profiles refuses a missing second cell before changing the comparison'
-  : 'Cluster Profiles clicks each cell at its current position after scrolling', async ()=>{
+for (const [missing,returnToScenario,useActiveController,name] of [
+  [true,false,true,'refuses a missing second cell before changing the comparison'],
+  [false,false,true,'clicks each cell at its current position and keeps the selection in the open card'],
+  [false,true,true,'captures the comparison before clearing selection on the active grid and returning'],
+  [false,true,false,'clears selection on the grid for the current axis before returning'],
+]) test('Cluster Profiles '+name, async ()=>{
   const {f,base,control,run,root,scenario} = await clusterFixture();
   const matrix = base.Items.grdInRows;
   const rows = [...matrix.getStore().getData().items,{data:{Index:2,DisplayName:'Two'}}];
@@ -473,7 +506,10 @@ for (const missing of [false,true]) test(missing
   canvas.style.display = 'none';
   scenario.FDiagram = {FmxGraph:{container:canvas}};
   const crumb = f.addElement(root,'div',{tid:'MF;TF-1;Navigation>Сценарий',ext:{_node:{data:{node:f.workflow}}}});
+  crumb.rect = {x:38,y:185,width:25,height:25};
+  const events = [];
   crumb.click = ()=>{
+    events.push('scenario');
     root.remove();
     canvas.style.display = '';
     f.controller.FController = scenario;
@@ -481,6 +517,14 @@ for (const missing of [false,true]) test(missing
   const comparison = control('btnComparison',{pressed:!missing});
   comparison.el.dom.click = ()=>{comparison.pressed = true;};
   base.Items.btnComparison = comparison;
+  base.Items.pnlComparison = control('pnlComparison');
+  base.Items.grdIndicators = control('grdIndicators',{
+    getStore:()=>{
+      events.push('snapshot');
+      return store;
+    },
+    getColumns:()=>[{dataIndex:'DisplayName'}],
+  });
   const cells = rows.map((row,i)=>{
     const cell = control('comparison-cell-'+row.data.Index).el.dom;
     cell.rect = {x:540,y:80+15*i,width:24,height:15};
@@ -501,12 +545,26 @@ for (const missing of [false,true]) test(missing
     up:async key=>{assert.equal(key,'Control'); controlHeld = false;},
   };
   const clicks = [];
+  const selection = [];
+  const controller = {
+    FSelectedCellData:selection,
+    RemoveCellFromSelection(index) {
+      events.push('remove '+index);
+      selection.splice(index,1)[0].className = '';
+    },
+    FireSelectionChangeEvent() {
+      events.push('notify');
+    },
+  };
+  if (useActiveController) base.FActiveGridController = controller;
+  else base.FClustersInRowsGridController = controller;
   for (const [i,cell] of cells.entries()) cell.click = ()=>{
     clicks.push([rows[i].data.Index,controlHeld]);
+    selection.push(cell);
     cell.classList.add('bg-clusterprofiles-selection-'+clicks.length);
   };
   const addresses = rows.map(row=>({row:row.data.Index,column:'DisplayName'}));
-  const result = await run({action:'compare',cells:addresses});
+  const result = await run({action:'compare',cells:addresses,return_to_scenario:returnToScenario});
   assert.deepEqual(clicks,missing ? [] : [[1,false],[2,true]],JSON.stringify(result));
   assert.equal(scrolls,missing ? 0 : 1);
   if (missing) {
@@ -517,6 +575,10 @@ for (const missing of [false,true]) test(missing
   } else {
     assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
     assert.deepEqual(result.output.data.selected_cells,addresses);
+    assert.deepEqual(result.output.data.comparison.indicators.rows,[{DisplayName:'One'},{DisplayName:'Two'}]);
+    assert.equal(result.output.returned_to_scenario,returnToScenario);
+    assert.deepEqual(events,returnToScenario ? ['snapshot','remove 1','remove 0','notify','scenario'] : ['snapshot']);
+    assert.equal(selection.length,returnToScenario ? 0 : cells.length);
   }
 });
 

@@ -239,6 +239,24 @@ export function clusterProfilesSurface(rt,state,controls,window) {
     return point;
   }
   if (overlay.hasBlockingOverlay) return null;
+  if (step === 'detail_clear_selection') {
+    const controller = base.FActiveGridController ?? (axis() === 'cgpColumns'
+      ? base.FClustersInColumnsGridController : base.FClustersInRowsGridController);
+    const cells = controller?.FSelectedCellData;
+    if (!Array.isArray(cells) || !cells.length) return;
+    if (typeof controller.RemoveCellFromSelection !== 'function')
+      throw Error('Cluster selection cannot be cleared');
+    // Studio 7.4.2 can resume the grid before its view element exists.
+    while (controller.FSelectedCellData.length) {
+      const count = controller.FSelectedCellData.length;
+      controller.RemoveCellFromSelection(count - 1);
+      if (controller.FSelectedCellData.length >= count) throw Error('Cluster selection did not shrink');
+    }
+    controller.FireSelectionChangeEvent?.();
+    if (controller.FSelectedCellData.length !== 0) throw Error('Cluster selection did not clear');
+    if (binding.clusterSelection?.base === base) delete binding.clusterSelection;
+    return true;
+  }
   if (step === 'detail_axis') return axis();
   if (step === 'detail_bounds') {
     const editors = bounds(arg.target);
