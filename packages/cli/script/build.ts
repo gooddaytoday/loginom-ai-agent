@@ -131,6 +131,17 @@ const wsReexportPlugin: BunPlugin = {
     }))
   },
 }
+// Loginom AI Agent: unpdf reads the text of a project's PDF and only names the optional canvas package in an error
+// text. verify-artifact takes that name for the simulation's renderer, which must not ship.
+const unpdfPlugin: BunPlugin = {
+  name: "unpdf-canvas-name",
+  setup(build) {
+    build.onLoad({ filter: /[/\\]unpdf[/\\]dist[/\\]pdfjs\.mjs$/ }, async (args) => ({
+      contents: (await Bun.file(args.path).text()).replaceAll("@napi-rs/canvas", "canvas"),
+      loader: "js",
+    }))
+  },
+}
 
 for (const item of targets) {
   // Loginom AI Agent (B2.7a9, B4.7c): the product CLI and the default build, which Desktop bundles, embed our own pty.
@@ -186,6 +197,7 @@ export default { path: file, version: ${JSON.stringify(opencodePty.version)}, sh
       opencodePtyPlugin,
       pluginRuntimePlugin,
       wsReexportPlugin,
+      unpdfPlugin,
       simulationGraphPlugin,
       modelsSnapshot,
     ],
