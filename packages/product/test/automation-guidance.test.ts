@@ -316,5 +316,5 @@ test("the agent copy section offers a named save without overwriting", async () 
 })
 
 test("a question about the data does not add a node to the package", () => {
-  expect(skill).toContain("Ответ уже есть в готовом результате — прочитай его: ради вопроса или сверки узел не добавляй.")
+  expect(skill).toContain("Ответ есть в результате — прочитай, узел не добавляй.")
 })
