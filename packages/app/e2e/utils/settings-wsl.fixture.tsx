@@ -58,6 +58,8 @@ export function mount(input: {
   updaterDownloadError?: string | null
   groupedSettings?: boolean
   loginomWindow?: string | null
+  /** Whether this window answers «Открыть чат»; the main process picks one of the application's windows. */
+  loginomFront?: string | null
   updaterVersion?: string | null
 }) {
   const root = document.getElementById("root")
@@ -347,6 +349,12 @@ export function mount(input: {
 
         if (request.ipc === "loginom-gui.window" && input.loginomWindow) {
           if (request.method === "track") return
+
+          if (request.method === "front") {
+            setStore("calls", (calls) => [...calls, `front:${request.input}`])
+
+            return input.loginomFront === "yes"
+          }
 
           if (request.method === "show") {
             setStore("calls", (calls) => [...calls, JSON.stringify(request.input)])

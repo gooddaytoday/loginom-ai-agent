@@ -53,6 +53,7 @@ function snapshot(window: BrowserWindow) {
 
 function toChromium(browser: Rectangle, target: Pick<Electron.Display, "scaleFactor">) {
   const displays = process.platform === "linux" ? screen.getAllDisplays() : []
+
   return chromiumBounds(browser, target, process.platform, (bounds) => screen.dipToScreenRect(null, bounds), displays)
 }
 
@@ -182,6 +183,22 @@ const setupWindow: Plugin.MainSetup = (ctx) => {
 
       if (session === null) tracked.delete(window.id)
       else tracked.set(window.id, session === false ? false : chatKey(session))
+    },
+    front(session, caller) {
+      const windows = ctx.windows.list().filter((window) => !window.isDestroyed())
+      const chat = chatKey(session)
+      const window = windows.find((window) => tracked.get(window.id) === chat) ?? ctx.windows.focused() ?? windows[0]
+
+      if (window?.id !== caller.window) return false
+
+      if (window.isMinimized()) window.restore()
+      window.show()
+
+      if (process.platform === "darwin") app.focus({ steal: true })
+
+      window.focus()
+
+      return true
     },
     show(input, caller): typeof WindowFeedback.Type | Promise<typeof WindowFeedback.Type> {
       const { sessionID, location, identity } = input

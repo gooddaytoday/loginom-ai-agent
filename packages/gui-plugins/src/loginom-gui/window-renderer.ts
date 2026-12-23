@@ -1,7 +1,10 @@
 import { Command, createKeyed, type Plugin } from "@opencode/plugin/gui"
 import { showToast } from "@opencode/ui/toast"
+import { onCleanup } from "solid-js"
 import { LoginomWindow, type WindowFeedback } from "./contract"
 import type definition from "./index"
+import { Windows } from "./package-window-rpc"
+import { profileService } from "./profile-service"
 import { windowTarget } from "./window-request"
 
 const PendingSession = Symbol("pending session")
@@ -44,6 +47,24 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     const track = (id: string | false | null) => void window.track(id, { signal: ctx.signal }).catch(() => undefined)
     createKeyed(sessionKey, (id) => track(id === PendingSession ? false : id), { otherwise: () => track(null) })
   })
+
+  // «Открыть чат» in the panel of the Loginom window. Every window of the application hears it, one answers.
+  async function openChat(sessionID: string) {
+    const chosen = await ipc()
+      ?.front(sessionID, { signal: ctx.signal })
+      .catch(() => false)
+
+    const server = profileService(ctx)
+
+    if (chosen && server && !ctx.signal.aborted) ctx.tabs.open({ server: server.id, id: sessionID }, { focus: true })
+  }
+
+  createKeyed(
+    () => profileService(ctx)?.client,
+    (client) => {
+      onCleanup(client.rpc(Windows).events.on("openChat", ({ data }) => void openChat(data.sessionID)))
+    },
+  )
   ctx.add(
     Command,
     (): Command => ({

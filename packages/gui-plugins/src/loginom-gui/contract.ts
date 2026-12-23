@@ -81,6 +81,8 @@ export const LoginomWindow = Ipc.define({
       input: Schema.Struct({ ...WindowTarget.fields, fromSessionID: Schema.optionalKey(Session) }),
       output: WindowFeedback,
     },
+    // Brings forward the one application window that shows the conversation. False in every other window.
+    front: { input: Session, output: Schema.Boolean },
   },
 })
 

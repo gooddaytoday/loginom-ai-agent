@@ -37,7 +37,7 @@ const pollDelay = 2_000
 
 const accessRetryDelays = [0, 2_000, 4_000]
 
-function observe(session: MountedSession, busy: () => boolean) {
+function observe(session: MountedSession, busy: () => boolean, locale: () => string) {
   const lifetime = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
   const [copyState, setCopyState] = createSignal(initialCopy)
@@ -105,7 +105,8 @@ function observe(session: MountedSession, busy: () => boolean) {
     return session.server.client
       .rpc(Windows)
       .list(
-        {},
+        // The panel in the Loginom window speaks the language of the chat.
+        { locale: locale() === "ru" ? "ru" : "en" },
         {
           location: session.location,
           signal: AbortSignal.any([signal, lifetime.signal, AbortSignal.timeout(8_000)]),
@@ -135,7 +136,7 @@ function observe(session: MountedSession, busy: () => boolean) {
   }
 
   const listed = createLatest(
-    () => (session.location && session.server.connected ? revision() : undefined),
+    () => (session.location && session.server.connected ? `${revision()} ${locale()}` : undefined),
     async (_revision, signal) => {
       const client = session.server.client
       const directory = session.location?.directory
@@ -313,7 +314,7 @@ export function registerPackageWindows(
 
       if (session && !session.pending) return session
     },
-    (session) => setObservation(observe(session, busy)),
+    (session) => setObservation(observe(session, busy, ctx.locale.locale)),
     {
       equals: (previous, next) => previous.visit === next.visit && previous.directory === next.directory,
       otherwise: () => setObservation(undefined),
