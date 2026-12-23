@@ -35,6 +35,8 @@ const turnEndpoint = `/api/experimental/rpc/session/${sessionID}/loginom.exports
 
 const turnPath = `**${turnEndpoint}`
 
+const downloaded = `/data/downloads/${report.name}`
+
 const RpcError = Schema.TaggedStruct("RpcError", { type: Schema.String, message: Schema.String })
 
 async function setupExportTimeline(
@@ -42,11 +44,17 @@ async function setupExportTimeline(
   input: NonNullable<Parameters<typeof setupTimeline>[1]> & {
     localExports?: readonly (typeof localFile)[]
     turnExports?: ReadonlyMap<string, typeof receipts.single>
+    download?: (name: string) => Promise<string>
   },
   first = receipts.single,
   beforeReply?: (turn: string) => Promise<typeof RpcError.Type | void>,
 ) {
-  const { localExports = [localFile], turnExports, ...timeline } = input
+  const {
+    localExports = [localFile],
+    turnExports,
+    download = async (name: string) => `/data/downloads/${name}`,
+    ...timeline
+  } = input
   return setupTimeline(page, {
     ...timeline,
     async beforeNavigate() {
@@ -58,6 +66,14 @@ async function setupExportTimeline(
           await route.fulfill({
             headers: { "access-control-allow-origin": "*" },
             json: { output: input.sessionID === sessionID && file ? { path: file.path } : null },
+          })
+        })
+        await page.route(turnPath.replace(/turn$/, "download"), async (route) => {
+          if (route.request().method() !== "POST") return route.fallback()
+          const { input } = route.request().postDataJSON()
+          await route.fulfill({
+            headers: { "access-control-allow-origin": "*" },
+            json: { output: { path: await download(input.name) } },
           })
         })
       }
@@ -101,6 +117,8 @@ function timeline(page: Page) {
 
 test("shows the renamed node on the export card and names the file after the answer", async ({ page }, testInfo) => {
   const revealed: string[] = []
+  const downloads: string[] = []
+  const saving = Promise.withResolvers<void>()
   const opening = Promise.withResolvers<void>()
   await page.route("**/e2e/reveal-path", async (route) => {
     const request = route.request().postDataJSON()
@@ -110,10 +128,16 @@ test("shows the renamed node on the export card and names the file after the ans
       await opening.promise
     }
 
-    await route.fulfill({ status: request.path === localFile.path ? 204 : 404 })
+    await route.fulfill({ status: [localFile.path, downloaded].includes(request.path) ? 204 : 404 })
   })
   await setupExportTimeline(page, {
     desktopReveal: true,
+    async download(name) {
+      downloads.push(name)
+      await saving.promise
+
+      return downloaded
+    },
     locale: "ru",
     viewport: { width: 1280, height: 850 },
     settings: { newTimeline: true },
@@ -132,27 +156,39 @@ test("shows the renamed node on the export card and names the file after the ans
   await expect(timeline(page)).toHaveText(
     new RegExp(`Готово\\. Отчёт по продажам в папке «Продажи»\\.[\\s\\S]*Файлы этого хода:`),
   )
-  await expect(page.getByRole("button", { name: /^Работал / })).toHaveAttribute("aria-expanded", "false")
+  await expect(page.getByRole("button", { name: /^Готово за / })).toHaveAttribute("aria-expanded", "false")
   await expect(page.getByText("Сначала проверю исходную таблицу.")).toHaveCount(0)
 
   const card = page.getByRole("group", { name: report.name })
   await expect(card.getByText("Узел «Выгрузка продаж»", { exact: true })).toBeVisible()
   await expect(card.getByText(report.node.nodeId, { exact: false })).toHaveCount(0)
-  await expect(card.getByText(`Путь в Loginom: ${report.destination}`)).toBeVisible()
+  await expect(card.getByText(report.destination, { exact: false })).toHaveCount(0)
+  await expect(card.getByText(report.name, { exact: true })).toHaveAttribute(
+    "title",
+    `Путь в Loginom: ${report.destination}`,
+  )
   await expect(card.getByText(/512\s*Б/)).toBeVisible()
-  const open = card.getByRole("button", { name: "Открыть папку" })
-  await expect(open).toBeEnabled()
+  const save = card.getByRole("button", { name: "Скачать", exact: true })
+  const show = card.getByRole("button", { name: "Показать в папке", exact: true })
+  await expect(save).toBeEnabled()
 
   try {
-    await open.dblclick()
-    await expect(open).toBeDisabled()
-    await expect.poll(() => revealed).toEqual([localFile.path])
+    await save.dblclick()
+    await expect(card.getByRole("button", { name: "Скачиваю…", exact: true })).toBeDisabled()
+    await expect.poll(() => downloads).toEqual([report.name])
+    saving.resolve()
+    await expect(card.getByRole("status")).toHaveText(`Скачано в «Загрузки»: ${report.name}`)
+    expect(downloads).toEqual([report.name])
+    await show.dblclick()
+    await expect(show).toBeDisabled()
+    await expect.poll(() => revealed).toEqual([downloaded])
   } finally {
+    saving.resolve()
     opening.resolve()
   }
 
-  await expect(open).toBeEnabled()
-  expect(revealed).toEqual([localFile.path])
+  await expect(show).toBeEnabled()
+  expect(revealed).toEqual([downloaded])
   await page.screenshot({ path: testInfo.outputPath("loginom-exports-1280.png"), animations: "disabled" })
 })
 
@@ -165,9 +201,9 @@ test("keeps the export card visible under a collapsed profile-instructions summa
     messages: [userMessage([userText("Выгрузи CSV.")]), reply],
   })
 
-  const summary = page.getByRole("button", { name: /^Работал .*выгрузил / })
+  const summary = page.getByRole("button", { name: /^Готово за / })
   const card = page.getByRole("group", { name: report.name })
-  await expect(page.getByRole("button", { name: /^Работал / })).toHaveCount(1)
+  await expect(summary).toHaveCount(1)
   await expect(summary).toHaveAttribute("aria-expanded", "false")
   await expect(page.getByText("Учёл ваши инструкции", { exact: true })).toBeVisible()
   await expect(card).toBeVisible()
@@ -179,7 +215,10 @@ test("keeps the export card visible under a collapsed profile-instructions summa
 })
 
 for (const width of [1440, 390]) {
-  test(`focus after actions: keeps a focus target while opening the export folder at ${width}px`, async ({ page }, info) => {
+  test(`focus after actions: keeps a focus target while downloading and opening the export at ${width}px`, async ({
+    page,
+  }, info) => {
+    const saving = Promise.withResolvers<void>()
     const opening = Promise.withResolvers<void>()
     await page.route("**/e2e/reveal-path", async (route) => {
       if (!route.request().postDataJSON().checkOnly) await opening.promise
@@ -187,24 +226,36 @@ for (const width of [1440, 390]) {
     })
     await setupExportTimeline(page, {
       desktopReveal: true,
+      async download() {
+        await saving.promise
+
+        return downloaded
+      },
       locale: "ru",
       viewport: { width, height: 900 },
       messages: [userMessage(), assistantMessage([confirmed("prt_export"), answer()])],
     })
     const card = page.getByRole("group", { name: report.name, exact: true })
-    const open = card.getByRole("button", { name: "Открыть папку", exact: true })
-    await expect(open).toBeEnabled()
+    const save = card.getByRole("button", { name: "Скачать", exact: true })
+    const show = card.getByRole("button", { name: "Показать в папке", exact: true })
+    await expect(save).toBeEnabled()
     try {
-      await open.press("Enter")
-      await expect(open).toBeDisabled()
+      await save.press("Enter")
+      await expect(card.getByRole("button", { name: "Скачиваю…", exact: true })).toBeDisabled()
       await expect(card).toBeFocused()
       await expect(card).toHaveCSS("outline-style", "solid")
       await page.screenshot({ path: info.outputPath(`export-pending-${width}.png`), animations: "disabled" })
+      saving.resolve()
+      await expect(show).toBeFocused()
+      await show.press("Enter")
+      await expect(show).toBeDisabled()
+      await expect(card).toBeFocused()
     } finally {
+      saving.resolve()
       opening.resolve()
     }
-    await expect(open).toBeEnabled()
-    await expect(open).toBeFocused()
+    await expect(show).toBeEnabled()
+    await expect(show).toBeFocused()
   })
 }
 
@@ -228,7 +279,8 @@ test("allows another folder opening after the Desktop timeout", async ({ page })
     messages: [userMessage(), assistantMessage([confirmed("prt_export"), answer()])],
   })
 
-  const open = page.getByRole("button", { name: "Открыть папку" })
+  await page.getByRole("button", { name: "Скачать", exact: true }).click()
+  const open = page.getByRole("button", { name: "Показать в папке", exact: true })
   await expect(open).toBeEnabled()
   await page.clock.install()
 
@@ -238,7 +290,7 @@ test("allows another folder opening after the Desktop timeout", async ({ page })
     await expect(open).toBeDisabled()
 
     await page.clock.fastForward(8001)
-    await expect(page.getByText("Локальная копия недоступна", { exact: true })).toBeVisible()
+    await expect(page.getByText("Файл в «Загрузках» не найден", { exact: true })).toBeVisible()
     await expect(open).toBeEnabled()
 
     await open.click()
@@ -275,8 +327,12 @@ test("shows two confirmed export cards at 390 px", async ({ page }, testInfo) =>
   await expect(page.getByRole("group", { name: report.name })).toBeInViewport()
   const card = page.getByRole("group", { name: detailReport.name })
   await expect(card).toBeInViewport()
-  await expect(card.getByText(detailReport.destination, { exact: false })).toBeVisible()
-  await expect(card.getByRole("button", { name: "Открыть папку" })).toHaveCount(0)
+  await expect(card.getByText(detailReport.destination, { exact: false })).toHaveCount(0)
+  await expect(card.getByText(detailReport.name, { exact: true })).toHaveAttribute(
+    "title",
+    `Путь в Loginom: ${detailReport.destination}`,
+  )
+  await expect(card.getByRole("button")).toHaveCount(0)
   expect(await card.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
   await page.screenshot({ path: testInfo.outputPath("loginom-exports-390.png"), animations: "disabled" })
 })
@@ -318,17 +374,19 @@ test("reads files for the owning turn even when only a later status call is load
   await expect(second.getByText(/Файлы этого хода|Файлы не создавались/)).toHaveCount(0)
 })
 
-test("shows a verified resume card and opens its UNC copy", async ({ page }) => {
+test("shows a verified resume card and opens its UNC download", async ({ page }) => {
   const local = { ...localFile, path: `\\\\storage\\profiles\\${report.name}` }
+  const saved = `\\\\storage\\downloads\\${report.name}`
   const revealed: string[] = []
   await page.route("**/e2e/reveal-path", async (route) => {
     const input = route.request().postDataJSON()
 
     if (!input.checkOnly) revealed.push(input.path)
-    await route.fulfill({ status: input.path === local.path ? 204 : 404 })
+    await route.fulfill({ status: [local.path, saved].includes(input.path) ? 204 : 404 })
   })
   await setupExportTimeline(page, {
     desktopReveal: true,
+    download: async () => saved,
     localExports: [local],
     locale: "ru",
     messages: [
@@ -342,10 +400,9 @@ test("shows a verified resume card and opens its UNC copy", async ({ page }) => 
 
   const card = page.getByRole("group", { name: report.name })
   await expect(card.getByText("Узел «Выгрузка продаж»")).toBeVisible()
-  const open = card.getByRole("button", { name: "Открыть папку" })
-  await expect(open).toBeEnabled()
-  await open.click()
-  await expect.poll(() => revealed).toEqual([local.path])
+  await card.getByRole("button", { name: "Скачать", exact: true }).click()
+  await card.getByRole("button", { name: "Показать в папке", exact: true }).click()
+  await expect.poll(() => revealed).toEqual([saved])
 })
 
 test("an export transcript without a local receipt never probes a Desktop path", async ({ page }) => {
@@ -369,7 +426,7 @@ test("an export transcript without a local receipt never probes a Desktop path",
   const card = page.getByRole("group", { name: report.name })
   await expect(card).toBeVisible()
   await page.evaluate(() => window.dispatchEvent(new FocusEvent("focus")))
-  await expect(card.getByRole("button", { name: "Открыть папку" })).toHaveCount(0)
+  await expect(card.getByRole("button")).toHaveCount(0)
   expect(reveals).toEqual([])
 })
 
@@ -391,7 +448,7 @@ for (const newTimeline of [false, true]) {
         files: receipts.double.files.filter((file) => file.artifact_id === detailReport.artifactId),
       }]]),
     }, receipts.single, async (id) => void journalReads.push(id))
-    const summary = page.getByRole("button", { name: /^Работал / })
+    const summary = page.getByRole("button", { name: /^Готово за / })
     const files = page.getByText(/^Файлы этого хода:/)
 
     await timeline.send([
@@ -459,7 +516,7 @@ test("shows both export cards when stop and cancel return completed work", async
   )
 
   await expect(page.getByText(`Файлы этого хода: ${report.name} и ${detailReport.name}`, { exact: true })).toBeVisible()
-  await expect(page.getByRole("button", { name: /^Работал / })).toHaveAttribute("aria-expanded", "false")
+  await expect(page.getByRole("button", { name: /^Готово за / })).toHaveAttribute("aria-expanded", "false")
   await expect(page.getByRole("group", { name: report.name })).toBeVisible()
   await expect(page.getByRole("group", { name: detailReport.name })).toBeVisible()
 })
@@ -735,7 +792,7 @@ test("focus rechecks a local file without detaching the timeline or resetting sc
     messages: [userMessage(), assistantMessage([confirmed("prt_export"), answer()])],
   })
   const card = page.getByRole("group", { name: report.name })
-  const button = card.getByRole("button", { name: "Открыть папку" })
+  const button = card.getByRole("button", { name: "Скачать", exact: true })
   await expect(button).toBeEnabled()
   const scroller = timeline(page)
   await scroller.hover()
