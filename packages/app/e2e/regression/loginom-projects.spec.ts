@@ -123,6 +123,30 @@ test.describe("project row", () => {
     await expect(sidebar.getByText("Разговоров пока нет", { exact: true })).toHaveCount(0)
   })
 
+  test("a deleted project leaves no page and no chat of its own behind", async ({ page }) => {
+    // The mock server lists every conversation for any project, so there are none.
+    const { sidebar } = await open(page, 1440, { sessions: [], path: "/", forgetProjects: true })
+    const project = row(page, stock.name)
+    await project.name.hover()
+    await project.create.click()
+    const label = page.locator('[data-component="new-session"] [data-action="prompt-project"]')
+    await expect(label).toHaveAccessibleName(`Проект: ${stock.name}`)
+    await prompt(page).fill("Сверь остатки")
+    await project.name.click()
+    await expect(page.getByRole("heading", { level: 1, name: stock.name, exact: true })).toBeVisible()
+
+    await project.menu.click()
+    await page.getByRole("menuitem", { name: "Удалить проект", exact: true }).click()
+    await page.getByRole("dialog", { name: "Удалить проект" }).getByRole("button", { name: "Удалить проект" }).click()
+    await expect(sidebar.getByText(stock.name, { exact: true })).toHaveCount(0)
+    await expect(page.getByRole("heading", { level: 1, name: stock.name, exact: true })).toHaveCount(0)
+
+    // The unsent message goes on without a project.
+    await page.keyboard.press("Control+[")
+    await expect(prompt(page)).toHaveText("Сверь остатки")
+    await expect(label).toHaveAccessibleName("Без проекта")
+  })
+
   test("a pinned project has the same row", async ({ page }) => {
     const { sidebar } = await open(page, 1440)
     const project = row(page, stock.name)

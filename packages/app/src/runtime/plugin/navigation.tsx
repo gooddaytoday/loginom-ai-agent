@@ -246,7 +246,22 @@ export function useNavigationProjectActions(
 ): NavigationProjectActions {
   const global = useGlobal()
   const language = useLanguage()
+  const tabs = useTabs()
+  const leaveProject = useLeaveNavigationProject()
   const ctx = () => global.serverCtx(server())
+
+  // A deleted project has no page, and what was not sent in it goes on without a project.
+  const leaveDeleted = (directory: string) => {
+    const drafts = tabs.store.filter(
+      (tab): tab is DraftTab =>
+        tab.type === "draft" && tab.server === server() && pathKey(tab.directory) === pathKey(directory),
+    )
+
+    for (const draft of drafts) {
+      if (draft.projectPage) void tabs.closeTab(tabs.store.indexOf(draft))
+      else leaveProject(server(), draft.draftID)
+    }
+  }
 
   return {
     async projectNames(signal) {
@@ -277,7 +292,10 @@ export function useNavigationProjectActions(
 
       if (!current || !(await forgetNavigationWorkspace(current, directory, options?.hiddenOnly ?? false))) return false
 
-      if (options?.withdraw) await current.sync.project.forget(directory)
+      if (options?.withdraw) {
+        await current.sync.project.forget(directory)
+        leaveDeleted(directory)
+      }
 
       return true
     },
