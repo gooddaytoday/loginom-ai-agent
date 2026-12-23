@@ -193,12 +193,19 @@ async function runPreview(page, task, runtime, poll, evaluate, surface, run, for
   } catch (error) {
     let cleanupComplete = true;
     try { await dismiss(); } catch { cleanupComplete = false; }
-    const code = String(error.message).match(/\bPREVIEW_[A-Z_]+\b/)?.[0] ?? 'PREVIEW_UNCONFIRMED';
+    const raw = String(error.message ?? '');
+    const code = raw.match(/\bPREVIEW_[A-Z_]+\b/)?.[0] ?? 'PREVIEW_UNCONFIRMED';
+    const boundary = raw.match(/\bPREVIEW_SEARCH_UNAVAILABLE: ([^\r\n]+)/)?.[1];
+    const message = code === 'PREVIEW_SEARCH_UNAVAILABLE' && (
+      boundary === 'no active match yet; navigate next to activate match 1 before prev'
+      || /^already at first match \(1\/\d+\); navigate next to a later match before prev$/.test(boundary)
+      || /^already at last match \(\d+\/\d+\)$/.test(boundary)
+    ) ? `${code}: ${boundary}` : undefined;
     const status = code === 'PREVIEW_DELETE_REQUIRES_MODAL' ? 'NOT_APPLIED'
       : code === 'PREVIEW_CLIPBOARD_DENIED' && cleanupComplete && changed ? 'FAILED'
       : changed || !cleanupComplete ? 'AMBIGUOUS' : 'NOT_APPLIED';
     const ambiguous = status === 'AMBIGUOUS';
-    return result({status, effectPossible: ambiguous, cleanupComplete: !ambiguous, code});
+    return result({status, effectPossible: ambiguous, cleanupComplete: !ambiguous, code, message});
   }
 }
 

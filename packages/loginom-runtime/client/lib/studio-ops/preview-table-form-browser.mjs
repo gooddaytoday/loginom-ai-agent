@@ -92,14 +92,34 @@ export function tableFormSurface(rt, ui, context, {step, arg, task}) {
   const currentMatch = row => row.elements.some(el => el.classList.contains('bg-gridmenu-curmatch')
     || el.closest('.x-grid-item')?.classList.contains('bg-gridmenu-curmatch')
     || rt.all('.bg-gridmenu-curmatch', el).length > 0);
-  const active = rows.find(currentMatch)?.record.data.Name ?? null;
+  const activeRow = rows.find(currentMatch) ?? null;
+  const active = activeRow?.record.data.Name ?? null;
   const isMatch = row => row?.elements.some(el => rt.all('span.bg-gridmenu-searched', el).length > 0)
     || Boolean(row && currentMatch(row));
   const matches = rows.filter(isMatch);
-  const spinnerDisabled = dir => !searchAvailable() || !matches.length || disabled(spinner(dir));
+  const matchPosition = activeRow ? matches.indexOf(activeRow) : -1;
+  const currentMatchIndex = matchPosition >= 0 ? matchPosition + 1 : null;
+  const activeRecordIndex = activeRow ? records.indexOf(activeRow.record) : -1;
+  const hasUnrenderedBefore = activeRecordIndex > 0
+    && records.slice(0, activeRecordIndex).some(record => !rendered.has(record));
+  const hasUnrenderedAfter = activeRecordIndex >= 0
+    && records.slice(activeRecordIndex + 1).some(record => !rendered.has(record));
+  const atStart = currentMatchIndex === null || (currentMatchIndex === 1 && !hasUnrenderedBefore);
+  const atEnd = currentMatchIndex !== null && currentMatchIndex === matches.length && !hasUnrenderedAfter;
+  const spinnerUnavailable = dir => !searchAvailable() || !matches.length || disabled(spinner(dir));
+  const spinnerDisabled = dir => spinnerUnavailable(dir) || (dir === 'up' ? atStart : atEnd);
   if (step === 'search_navigate') {
     const direction = arg === 'next' ? 'down' : 'up';
-    rt.need(!spinnerDisabled(direction), 'PREVIEW_SEARCH_UNAVAILABLE');
+    rt.need(!spinnerUnavailable(direction), 'PREVIEW_SEARCH_UNAVAILABLE');
+    if (direction === 'up' && currentMatchIndex === null) {
+      throw Error('PREVIEW_SEARCH_UNAVAILABLE: no active match yet; navigate next to activate match 1 before prev');
+    }
+    if (direction === 'up' && atStart) {
+      throw Error(`PREVIEW_SEARCH_UNAVAILABLE: already at first match (1/${matches.length}); navigate next to a later match before prev`);
+    }
+    if (direction === 'down' && atEnd) {
+      throw Error(`PREVIEW_SEARCH_UNAVAILABLE: already at last match (${currentMatchIndex}/${matches.length})`);
+    }
     return {active, hit: point(spinner(direction), 'PREVIEW_SEARCH_UNAVAILABLE')};
   }
   if (step === 'search_transition') {
@@ -128,7 +148,7 @@ export function tableFormSurface(rt, ui, context, {step, arg, task}) {
     nav_buttons: Object.fromEntries(steps.map(name => [name + '_disabled', disabled(button(name))])),
     search: {display_name_query: input(getField('display_name'))?.value ?? '',
       name_query: input(getField('name'))?.value ?? '', matches_count: matches.length,
-      up_disabled: spinnerDisabled('up'), down_disabled: spinnerDisabled('down')},
+      current_match_index: currentMatchIndex, up_disabled: spinnerDisabled('up'), down_disabled: spinnerDisabled('down')},
     fields: fieldData, fields_total: records.length, fields_truncated: records.length > fieldData.length,
     ...(fieldData.length < Math.min(50, records.length) ? {response_truncated: true} : {}),
     selection};

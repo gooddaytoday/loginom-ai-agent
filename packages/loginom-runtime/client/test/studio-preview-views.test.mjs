@@ -1127,9 +1127,9 @@ test('refuses a nonempty tree when rendered rows cannot be associated with nativ
   assert.equal(result.effect_possible, false);
 });
 
-test('navigates form search matches marked on the grid item', async t => {
-  for (const field of ['display_name', 'name']) {
-    await t.test(field, async () => {
+test('navigates form search matches without clicking past either boundary', async t => {
+  for (const [field, virtualized] of [['display_name', false], ['name', false], ['name', true]]) {
+    await t.test(virtualized ? 'virtualized ' + field : field, async () => {
       const ui = formFixture(2, 1);
       const header = field === 'name' ? 'colFormName' : 'colFormDisplayName';
       const title = ui.addElement(ui.form, 'div', {tid: 'grdDataForm;' + header, ext: {}});
@@ -1139,42 +1139,96 @@ test('navigates form search matches marked on the grid item', async t => {
       const search = field === 'name' ? 'fldNameSearch' : 'fldDisplayNameSearch';
       const searchField = ui.addElement(ui.dataset, 'div', {tid: 'DataSetForm;' + search});
       const input = ui.addElement(searchField, 'input');
-      input.value = field === 'name' ? 'Column' : 'Метка';
+      input.value = '';
+      input.rect.x = 480;
       const lines = ui.cells.map(cell => cell.parentElement);
       const items = lines.map(line => line.parentElement);
+      const view = items[0].parentElement;
+      if (virtualized) ui.components.get(view.id).getRecord = line => ui.records[lines.indexOf(line)];
       const arrows = ['up', 'down'].map((dir, i) => {
-        const arrow = ui.addElement(searchField, 'div', {className: 'x-form-spinner-' + dir + ' x-form-spinner-' + dir + '-disabled'});
+        const arrow = ui.addElement(searchField, 'div', {className: 'x-form-spinner-' + dir});
         arrow.rect.x = 630 + 130 * i;
         return arrow;
       });
-      let active = -1, matches = 0, clicks = 0;
+      let active = -1, clicks = 0;
+      const renderMatch = index => {
+        for (const item of items) item.remove();
+        view.appendChild(items[index]);
+      };
       ui.page.mouse = {async click(x, y) {
         ++clicks;
-        const next = active + (ui.document.elementFromPoint(x, y) === arrows[0] ? -1 : 1);
-        if (next < 0 || next >= matches) return;
+        const target = ui.document.elementFromPoint(x, y);
+        if (target === input) {
+          ui.document.activeElement = input;
+          return;
+        }
+        assert.ok(arrows.includes(target));
+        const next = active + (target === arrows[0] ? -1 : 1);
+        if (next < 0 || next >= items.length) return;
         items[active]?.classList.remove('bg-gridmenu-curmatch');
         active = next;
+        if (virtualized) renderMatch(active);
         items[active].classList.add('bg-gridmenu-curmatch');
       }};
-      const navigate = direction => invoke(ui, 'dock_preview_table', {action: 'form_search', field, navigate: direction});
+      ui.page.keyboard = {
+        async press(key) { assert.equal(key, 'ControlOrMeta+a'); },
+        async insertText(text) {
+          input.value = text;
+          for (const line of lines) ui.addElement(line, 'span', {className: 'bg-gridmenu-searched'});
+          if (virtualized) renderMatch(0);
+        },
+      };
+      const searchForm = args => invoke(ui, 'dock_preview_table', {action: 'form_search', field, ...args});
+      const navigate = direction => searchForm({navigate: direction});
+      const checkSearch = (receipt, count, index, up, down) => {
+        assert.equal(receipt.status, 'SUCCEEDED', JSON.stringify(receipt));
+        const {matches_count, current_match_index, up_disabled, down_disabled} = receipt.output.search;
+        assert.deepEqual([matches_count, current_match_index, up_disabled, down_disabled], [count, index, up, down]);
+      };
+      const checkBoundary = async (direction, message) => {
+        const before = clicks;
+        const receipt = await navigate(direction);
+        assert.equal(receipt.status, 'NOT_APPLIED', JSON.stringify(receipt));
+        assert.equal(receipt.effect_possible, false);
+        assert.equal(receipt.cleanup_complete, true);
+        assert.deepEqual(receipt.error, {code: 'PREVIEW_SEARCH_UNAVAILABLE',
+          message: 'PREVIEW_SEARCH_UNAVAILABLE: ' + message});
+        assert.equal(clicks, before);
+      };
       const empty = await navigate('next');
       assert.equal(empty.error?.code, 'PREVIEW_SEARCH_UNAVAILABLE');
       assert.equal(clicks, 0);
-      for (const [i, line] of lines.entries()) {
-        matches = i + 1;
-        ui.addElement(line, 'span', {className: 'bg-gridmenu-searched'});
-        const result = await navigate('next');
-        assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
-        assert.equal(active, i);
-        const edge = await navigate('next');
-        assert.equal(edge.error?.code, 'PREVIEW_SEARCH_UNAVAILABLE');
-        assert.equal(active, i);
-        assert.equal(clicks, (i + 1) * 2);
+
+      const query = field === 'name' ? 'Column' : 'Метка';
+      const queried = await searchForm({query});
+      await checkBoundary('prev', 'no active match yet; navigate next to activate match 1 before prev');
+      checkSearch(queried, virtualized ? 1 : 2, null, true, false);
+      const first = await navigate('next');
+      assert.equal(active, 0);
+      if (virtualized) {
+        checkSearch(first, 1, 1, true, false);
+        checkSearch(await navigate('next'), 1, 1, false, true);
+        assert.equal(active, 1);
+        checkSearch(await navigate('prev'), 1, 1, true, false);
+      } else {
+        checkSearch(first, 2, 1, true, false);
+        await checkBoundary('prev', 'already at first match (1/2); navigate next to a later match before prev');
+        checkSearch(await navigate('next'), 2, 2, false, true);
+        assert.equal(active, 1);
+        await checkBoundary('next', 'already at last match (2/2)');
+        checkSearch(await navigate('prev'), 2, 1, true, false);
       }
-      assert.equal((await navigate('prev')).status, 'SUCCEEDED');
       assert.equal(active, 0);
     });
   }
+});
+
+test('omits arbitrary browser details from a preview search error', async () => {
+  const ui = formFixture(1, 1);
+  ui.page.evaluate = async () => { throw Error('page.evaluate: PREVIEW_SEARCH_UNAVAILABLE: raw browser detail'); };
+  const result = await invoke(ui, 'dock_preview_table', {action: 'form_search', navigate: 'next'});
+  assert.equal(result.status, 'NOT_APPLIED');
+  assert.deepEqual(result.error, {code: 'PREVIEW_SEARCH_UNAVAILABLE', message: 'PREVIEW_SEARCH_UNAVAILABLE'});
 });
 
 test('shows a form Name column without an element and waits for the column submenu trigger', async () => {

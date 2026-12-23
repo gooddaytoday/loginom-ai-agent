@@ -22,7 +22,8 @@ const grid = {...common, view_mode: {const: 'grid'}, columns: {type: 'array', it
 const form = {...common, view_mode: {const: 'form'}, show_display_name: bool, show_name: bool,
   row_number: nullable(row), row_input_text: str, row_count_label: str,
   nav_buttons: shape({first_disabled: bool, prev_disabled: bool, next_disabled: bool, last_disabled: bool}),
-  search: shape({display_name_query: str, name_query: str, matches_count: count, up_disabled: bool, down_disabled: bool}),
+  search: shape({display_name_query: str, name_query: str, matches_count: count,
+    current_match_index: nullable(row), up_disabled: bool, down_disabled: bool}),
   fields: {type: 'array', items: field}, fields_total: count, fields_truncated: bool};
 const optional = {...copyOutput, readonly_edit_unchanged: bool, response_truncated: bool};
 const boundedText = {...str, maxLength: 1024};
