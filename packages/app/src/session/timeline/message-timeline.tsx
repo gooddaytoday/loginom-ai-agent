@@ -737,7 +737,7 @@ function MessageTimelineView(
   const activityRow = createMemo(() => projection.rows().some((row) => Predicate.isTagged(row, "Activity")))
 
   const hint = (live: () => boolean) => (
-    <Show when={live() && backgroundHintPresence.present()}>
+    <Show when={live() && backgroundHintPresence.present() && !managedConnection()}>
       <div
         ref={setBackgroundHintRef}
         data-component="session-background-hint-row"
