@@ -87,3 +87,13 @@ test("a finished call with something to tell or to show keeps its row", () => {
   expect(quiet("loginom_dock_node_apply", receipt({ status: "FAILED" }))).toBe(false)
   expect(quiet("loginom_dock_workspace_observe", { loginomWindowRestarted: true })).toBe(false)
 })
+
+test("preparing Loginom says nothing once done, unless it failed", () => {
+  expect(quiet("loginom_dock_prepare", receipt({}))).toBe(true)
+  expect(quiet("loginom_dock_prepare", receipt({ status: "FAILED" }))).toBe(false)
+})
+
+test("delivering the person's file is sending it, not preparing a result", () => {
+  expect(say("loginom_dock_artifact_deliver", { artifact_id: "a" })?.text).toBe("Передаю файл в Loginom")
+  expect(say("loginom_dock_artifact_deliver", { path: "/data/me/sales.csv" })?.text).toBe("Передаю «sales.csv» в Loginom")
+})

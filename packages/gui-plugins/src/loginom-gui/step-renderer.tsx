@@ -341,9 +341,16 @@ function Step(
     if (!running()) {
       if (windowRestarted() && !facts()) return ctx.t("step.windowRestarted")
 
-      return loginomStepPhrase(ctx, outcome(), {
+      const phrase = loginomStepPhrase(ctx, outcome(), {
         pending: props.metadata.loginomPending === true,
       })
+
+      if (phrase !== ctx.t("step.done")) return phrase
+
+      // The call's own input often says more than "a step was done".
+      const said = stepActivity(ctx, { tool: props.tool, input: props.input, metadata: props.metadata, running: false })
+
+      return said && !said.minor ? said.text : phrase
     }
 
     const step = progress()

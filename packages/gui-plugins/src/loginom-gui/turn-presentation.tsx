@@ -13,9 +13,7 @@ import { createMemo, Show } from "solid-js"
 import { confirmedExport, isExportRequest, turnFilesLine } from "./export-receipt"
 import { hasGraphNotices } from "./graph-notices"
 import type definition from "./index"
-import { decodeNodeOutput } from "./node-output"
-import { completedUpload, decodeFacts, loginomSummaryPhrase } from "./step-phrase"
-import type { StepConfirmation } from "./step-renderer"
+import { decodeFacts } from "./step-phrase"
 
 const decodeTurnFiles = Schema.decodeUnknownOption(
   Schema.Struct({
@@ -37,20 +35,40 @@ function transient(error: Error | RpcError | RpcInternalError) {
   )
 }
 
-function showsResult(call: SessionMessageAssistantTool) {
-  if (call.state.status !== "completed") return false
+// What OpenCode's own calls leave to read or answer.
+const shownCalls = new Set(["question", "subagent", "edit", "write", "patch"])
+
+/**
+ * Whether a finished turn keeps a call's row outside its closing line: a file to take, a notice about the person's own
+ * edits, or a problem that is still open. Everything else opens from the line.
+ */
+function staysOutside(call: SessionMessageAssistantTool, later: readonly { part: SessionMessageAssistantTool }[]) {
+  if (call.state.status !== "completed" && call.state.status !== "error") return true
+
+  if (shownCalls.has(call.name)) return true
 
   const metadata = call.state.metadata
+
+  if (confirmedExport(call.name, call.state.status, metadata) || hasGraphNotices(metadata?.loginom)) return true
+
+  if (metadata?.loginomHostError !== undefined) return true
+
   const facts = Option.getOrUndefined(decodeFacts(metadata?.loginom))
+  const failed =
+    call.state.status === "error" ||
+    metadata?.isError === true ||
+    (facts?.state === "settled" && facts.status !== undefined && facts.status !== "SUCCEEDED")
 
-  if (confirmedExport(call.name, call.state.status, metadata) || completedUpload(facts)) return true
+  // A successful turn got past a failure that changed nothing, or one whose node ran well later.
+  if (!failed || !facts || facts.step?.outcome === "not_applied") return false
 
-  if (call.name === "loginom_dock_operation_inspect" && facts?.state === "settled" && facts.status === "SUCCEEDED")
-    return true
+  return !later.some((other) => {
+    if (other.part.state.status !== "completed") return false
 
-  const output = decodeNodeOutput(metadata?.loginom)
+    const next = Option.getOrUndefined(decodeFacts(other.part.state.metadata?.loginom))
 
-  return output !== undefined && (output.ports.length > 0 || output.reads.length > 0)
+    return next?.status === "SUCCEEDED" && !!facts.node && next.node?.guid === facts.node.guid
+  })
 }
 
 type Context = Parameters<Plugin.Setup<typeof definition>>[0]
@@ -59,7 +77,6 @@ function setup(
   ctx: Pick<Context, "servers" | "locale" | "t" | "plural"> & {
     add(registry: typeof TurnPresentation, value: TurnPresentation): void
   },
-  confirmed: StepConfirmation,
 ) {
   const exportReads = Semaphore.makeUnsafe(1)
   const backgroundReads = Semaphore.makeUnsafe(1)
@@ -242,28 +259,15 @@ function setup(
       const visibleToolIDs: string[] = []
       const summarizedParts: { messageID: string; partID: string }[] = []
 
-      for (const message of input.messages) {
-        for (const part of message.content) {
-          if (part.type !== "tool" || !part.name.startsWith("loginom_")) continue
+      const calls = input.messages.flatMap((message) =>
+        message.content.flatMap((part) => (part.type === "tool" ? [{ messageID: message.id, part }] : [])),
+      )
 
-          worked = true
+      for (const [index, { messageID, part }] of calls.entries()) {
+        if (part.name.startsWith("loginom_")) worked = true
 
-          if (part.state.status !== "completed") continue
-
-          const metadata = part.state.metadata
-
-          if (metadata?.loginomPending === true || metadata?.isError === true) continue
-
-          const receipt = decodeFacts(metadata?.loginom)
-          const staysVisible =
-            showsResult(part) || hasGraphNotices(metadata?.loginom) || confirmed(input.sessionKey, part.id)
-
-          if (staysVisible) visibleToolIDs.push(part.id)
-
-          if (!loginomSummaryPhrase(ctx, receipt)) continue
-
-          if (!staysVisible) summarizedParts.push({ messageID: message.id, partID: part.id })
-        }
+        if (staysOutside(part, calls.slice(index + 1))) visibleToolIDs.push(part.id)
+        else summarizedParts.push({ messageID, partID: part.id })
       }
 
       if (!worked) return { kind: "summary", summarizedParts, footer: ExportFooter, visibleToolIDs }

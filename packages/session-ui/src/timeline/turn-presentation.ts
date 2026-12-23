@@ -32,8 +32,8 @@ export function createTurnPresentationProjection(input: {
         content?.type === "reasoning" ||
         (presentation.summarizedParts.some((part) => part.messageID === ref.messageID && part.partID === ref.partID) &&
           content?.type === "tool" &&
-          content.state.status === "completed" &&
-          content.state.content.every((item) => item.type === "text"))
+          (content.state.status === "completed" || content.state.status === "error") &&
+          (content.state.content ?? []).every((item) => item.type === "text"))
       )
     })
   }

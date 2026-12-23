@@ -55,3 +55,18 @@ export function liveWork(
 
   return { kind: answers.at(-1)?.content.at(-1)?.type === "text" ? ("writing" as const) : ("thinking" as const), stalled }
 }
+
+/** The path of the file a delivery sends: the delivery names only the artifact an earlier call admitted. */
+export function admittedPath(messages: readonly SessionMessageInfo[], artifactID: string) {
+  return messages
+    .flatMap((message) => (message.type === "assistant" ? message.content : []))
+    .flatMap((part) => {
+      if (part.type !== "tool" || part.state.status !== "completed") return []
+
+      const path = part.state.input.path
+      const said = part.state.content.some((item) => item.type === "text" && item.text.includes(artifactID))
+
+      return said && typeof path === "string" ? [path] : []
+    })
+    .at(-1)
+}

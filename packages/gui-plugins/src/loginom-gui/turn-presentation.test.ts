@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import { setImmediate } from "node:timers/promises"
 import { OpenCode } from "@opencode/client/promise"
 import { createData } from "@opencode/client/solid"
+import type { JsonValue } from "@opencode/client/promise"
 import type { TurnPresentation, TurnPresentationFooterProps } from "@opencode/plugin/gui/builtin"
 import { Schema } from "effect"
 import { createRoot, createSignal } from "solid-js"
@@ -64,7 +65,6 @@ test("reads a turn summary once for equivalent rows and again when the turn or p
         t: (key, params) => `${key} ${params?.names ?? ""}`,
         plural: (key) => key,
       },
-      () => false,
     )
 
     const value = presentation?.describe({
@@ -126,7 +126,6 @@ test.each([
       t: (key) => key,
       plural: (key, count) => `${key}:${count}`,
     },
-    () => false,
   )
 
   const value = presentation?.describe({
@@ -154,4 +153,79 @@ test.each([
   })
 
   expect(value?.kind === "summary" && value.label).toBe(label)
+})
+
+test("after the answer only open problems, exports and notices stay outside the finished line", () => {
+  let presentation: TurnPresentation | undefined
+  setup(
+    {
+      add: (_, value) => (presentation = value),
+      servers: { get: () => undefined, list: () => [] },
+      locale: { locale: () => "en", direction: () => "ltr" },
+      t: (key) => key,
+      plural: (key, count) => `${key}:${count}`,
+    },
+  )
+
+  const done = (id: string, name: string, loginom: Record<string, JsonValue> = {}) => ({
+    type: "tool" as const,
+    id,
+    name,
+    time: { created: 1 },
+    state: {
+      status: "completed" as const,
+      input: {},
+      content: [{ type: "text" as const, text: "" }] as [{ type: "text"; text: string }],
+      metadata: { loginom: { v: 1, operationId: id, state: "settled", ...loginom } },
+    },
+  })
+  const failed = (id: string, step: string) => ({
+    type: "tool" as const,
+    id,
+    name: "loginom_dock_node_apply",
+    time: { created: 1 },
+    state: {
+      status: "error" as const,
+      input: {},
+      error: { type: "tool.error" as const, message: "FAILED" },
+      metadata: {
+        loginom: {
+          v: 1,
+          operationId: id,
+          state: "settled",
+          status: "FAILED",
+          step: { outcome: step, retryAvailable: false, persistence: "unknown", save: null },
+        },
+      },
+    },
+  })
+
+  const value = presentation?.describe({
+    sessionKey: "server\nsession",
+    phase: "completed",
+    durationMs: 1_000,
+    messages: [
+      {
+        id: "work",
+        type: "assistant",
+        agent: "build",
+        model: { id: "fixture", providerID: "test" },
+        time: { created: 1, completed: 2 },
+        content: [
+          done("skill", "skill"),
+          done("upload", "loginom_dock_artifact_upload", {
+            status: "SUCCEEDED",
+            upload: { name: "sales.csv", folder: "/demo", destination: "/demo/sales.csv", operationId: "upload" },
+          }),
+          done("plain", "loginom_dock_node_apply", { status: "SUCCEEDED" }),
+          failed("passed", "not_applied"),
+          failed("unknown", "check_required"),
+        ],
+      },
+    ],
+  })
+
+  if (value?.kind !== "summary") throw new Error("Missing summary")
+  expect(value.summarizedParts.map((part) => part.partID)).toEqual(["skill", "upload", "plain", "passed"])
+  expect(value.visibleToolIDs).toEqual(["unknown"])
 })

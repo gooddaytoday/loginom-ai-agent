@@ -6,7 +6,7 @@ import { createMemo, createSignal, onCleanup, Show } from "solid-js"
 import type definition from "./index"
 import { stepActivity } from "./step-activity"
 import type { createStepProtection } from "./step-busy"
-import { liveWork, workProgress } from "./work-progress"
+import { admittedPath, liveWork, workProgress } from "./work-progress"
 
 /**
  * The one live line of the product's conversation: what the agent does now, which step of its plan and how long. The
@@ -78,14 +78,18 @@ function WorkLine(props: { session: MountedSession }) {
 
     if (!progress) return
 
-    const work = liveWork(messages, (tool) =>
-      stepActivity(ctx, {
+    const work = liveWork(messages, (tool) => {
+      const input = tool.state.status === "streaming" ? {} : tool.state.input
+      const artifact = input.artifact_id
+      const path = typeof artifact === "string" ? admittedPath(messages, artifact) : undefined
+
+      return stepActivity(ctx, {
         tool: tool.name,
-        input: tool.state.status === "streaming" ? {} : tool.state.input,
+        input: path ? { ...input, path } : input,
         metadata: tool.state.status === "streaming" ? {} : (tool.state.metadata ?? {}),
         running: true,
-      }),
-    )
+      })
+    })
     const phrase = (() => {
       if (work.kind === "call") return work.text
 

@@ -25,7 +25,11 @@ export function PlainWorkGroup(props: {
     work().lines.length > 1 || extras().length > 0 || work().lines.some((line) => line.error !== undefined)
 
   return (
-    <Show when={work().title}>
+    <Show
+      when={work().title}
+      // Notes with no step to head them stand by themselves.
+      fallback={<For each={extras()}>{(part) => <div data-slot="context-tool-group-item">{part.render()}</div>}</For>}
+    >
       {(title) => (
         <div
           data-component="collapsed-tool-group"

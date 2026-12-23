@@ -14,6 +14,7 @@ import {
   TimelineRow,
   type PartGroup,
 } from "./projection"
+import { timelinePresets } from "./detail"
 
 const context = (key: string, partIDs: string[], identity: { userMessageID?: string; messageID?: string } = {}) =>
   new TimelineRow.AssistantPart({
@@ -444,6 +445,27 @@ describe("a host that names work in plain words", () => {
 
   test("keeps a quiet call inside a stretch that says something", () => {
     expect(drawn([call("plan", "loginom_dock_workspace_observe"), call("load", "loginom_file_profile")], quiet)).toEqual([2])
+  })
+
+  test("draws no row for the note that a skill was loaded", () => {
+    const rows = Timeline.constructSessionMessageRows(
+      [
+        { id: "user", type: "user", time: { created: 0 }, text: "go" },
+        { id: "skill", type: "skill", skill: "build", name: "Build", text: "instructions", time: { created: 1 } },
+      ],
+      true,
+      { type: "busy" },
+      undefined,
+      false,
+      false,
+      undefined,
+      timelinePresets[0].value,
+      undefined,
+      false,
+      { has: () => false, quiet },
+    ).rows
+
+    expect(rows.filter((row) => row._tag === "AssistantPart" || row._tag === "Notice")).toEqual([])
   })
 
   test("leaves the rows of a host without it", () => {

@@ -17,7 +17,7 @@ export function plainStep(
   running: boolean,
   activity: ToolRenderers["activity"],
   t: (key: PlainKey) => string,
-): { text: string; minor?: true } {
+): { text: string; minor?: true; vague?: true } {
   const named = activity?.({
     tool: tool.name,
     input: currentToolInput(tool),
@@ -29,7 +29,7 @@ export function plainStep(
 
   if (reading.has(tool.name)) return { text: t(running ? "ui.timeline.plain.reading" : "ui.timeline.plain.read") }
 
-  return { text: t(running ? "ui.timeline.plain.working" : "ui.timeline.plain.worked"), minor: true }
+  return { text: t(running ? "ui.timeline.plain.working" : "ui.timeline.plain.worked"), minor: true, vague: true }
 }
 
 /**
@@ -55,16 +55,17 @@ export function plainWork(
     // A call that failed did not do the thing, so it is named as the attempt.
     return { tool, ...plainStep(tool, error !== undefined, activity, t), error }
   })
-  const lines = steps.filter(
+  // "Worked on the task" tells nothing, so it never stands as a step unless it failed.
+  const told = steps.filter((step) => !step.vague || step.error !== undefined)
+  const lines = told.filter(
     (step, index) =>
-      step.error !== undefined || steps[index - 1]?.error !== undefined || step.text !== steps[index - 1]?.text,
+      step.error !== undefined || told[index - 1]?.error !== undefined || step.text !== told[index - 1]?.text,
   )
   const named =
-    steps.findLast((step) => !step.minor && step.error === undefined) ??
-    steps.findLast((step) => step.error === undefined) ??
-    steps.at(-1)
-  // Notices need a heading of their own; thoughts and calls under way do not.
-  const title = named?.text ?? (parts.some((part) => "render" in part) ? t("ui.timeline.plain.worked") : undefined)
+    told.findLast((step) => !step.minor && step.error === undefined) ??
+    told.findLast((step) => step.error === undefined) ??
+    told.at(-1)
+  const title = named?.text
 
   return { title, lines }
 }

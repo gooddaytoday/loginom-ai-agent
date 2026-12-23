@@ -37,7 +37,7 @@ test("names a finished stretch by its last real work, not by the looking around"
 })
 
 test("never names a tool the host does not know", () => {
-  expect(work([tool("1", "shell")]).title).toBe("ui.timeline.plain.worked")
+  expect(work([tool("1", "shell")]).title).toBeUndefined()
   expect(work([tool("1", "read")]).title).toBe("ui.timeline.plain.read")
 })
 
@@ -58,4 +58,10 @@ test("lists each step once in a row and keeps every failure", () => {
     ["Соединяю таблицы", "No Execute was sent."],
     ["Соединил таблицы", undefined],
   ])
+})
+
+test("never heads a stretch with words that say nothing", () => {
+  const notice = { type: "notice" as const, id: "notice" }
+
+  expect(work([tool("1", "skill"), notice]).title).toBeUndefined()
 })

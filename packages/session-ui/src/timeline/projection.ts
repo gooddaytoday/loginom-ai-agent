@@ -521,6 +521,12 @@ export namespace Timeline {
                   : [],
               ),
             ),
+            // A host that names work in plain words tells nothing by noting a loaded skill or new instructions.
+            new Set(
+              toolSeparate?.quiet
+                ? messages.flatMap((message) => (message.type === "skill" || message.type === "system" ? [message.id] : []))
+                : [],
+            ),
           )
         : rows,
     }
@@ -822,8 +828,13 @@ function turnCommentary(entries: Entry[], settled: boolean, visible: (content: C
   return commentary.filter((content) => content !== texts.at(-1))
 }
 
-function groupMessages(rows: TimelineRow.TimelineRow[], detail: TimelineDetail, separate: ReadonlySet<string>) {
-  return rows.reduce<TimelineRow.TimelineRow[]>((result, row) => {
+function groupMessages(
+  rows: TimelineRow.TimelineRow[],
+  detail: TimelineDetail,
+  separate: ReadonlySet<string>,
+  silent: ReadonlySet<string>,
+) {
+  return rows.filter((row) => !Predicate.isTagged(row, "Notice") || !silent.has(row.messageID)).reduce<TimelineRow.TimelineRow[]>((result, row) => {
     const previous = result.at(-1)
     // Live status renders nothing while other feedback shows, so a group below it spaces from the content above it.
     const above = Predicate.isTagged(previous, "Activity") ? result.at(-2) : previous

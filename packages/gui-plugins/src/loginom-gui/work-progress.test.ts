@@ -1,6 +1,6 @@
 import type { JsonValue, SessionMessageAssistantTool, SessionMessageInfo } from "@opencode/client/promise"
 import { expect, test } from "bun:test"
-import { liveWork, workProgress } from "./work-progress"
+import { admittedPath, liveWork, workProgress } from "./work-progress"
 
 const prompt = (id: string, created: number): SessionMessageInfo => ({ id, type: "user", time: { created }, text: "go" })
 
@@ -82,4 +82,21 @@ test("a step reporting its phase wins over looking around", () => {
 test("between calls the agent is thinking, and writing once words come", () => {
   expect(liveWork([prompt("a", 0), said([call("1", "join", "completed")])], name)).toEqual({ kind: "thinking", stalled: false })
   expect(liveWork([prompt("a", 0), said([{ type: "text", text: "Готово" }])], name)).toEqual({ kind: "writing", stalled: false })
+})
+
+test("names the file being delivered by the call that admitted it", () => {
+  const admit: SessionMessageAssistantTool = {
+    type: "tool",
+    id: "admit",
+    name: "loginom_file_admit",
+    time: { created: 1 },
+    state: {
+      status: "completed",
+      input: { path: "/data/sales.csv" },
+      content: [{ type: "text", text: '{"artifact_id":"art-1"}' }],
+    },
+  }
+
+  expect(admittedPath([said([admit])], "art-1")).toBe("/data/sales.csv")
+  expect(admittedPath([said([admit])], "art-2")).toBeUndefined()
 })

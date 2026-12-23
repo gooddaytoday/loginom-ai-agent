@@ -60,14 +60,18 @@ const tools = new Map<string, Kind>([
   ["dock_browser_recovery", "check"],
   ["dock_diagnostics", "check"],
   ["dock_artifact_upload", "upload"],
-  ["dock_artifact_deliver", "deliver"],
+  // Delivery sends the person's file to Loginom, whatever its name suggests.
+  ["dock_artifact_deliver", "upload"],
+  ["dock_artifact_delivery_resume", "upload"],
+  ["dock_artifact_delivery_status", "wait"],
+  ["dock_artifact_delivery_cancel", "stop"],
   ["file_admit", "file"],
   ["file_profile", "file"],
   ["file_scan", "file"],
   ["file_sample", "file"],
 ])
 
-const minor = new Set<Kind>(["look", "wait", "check", "result", "other"])
+const minor = new Set<Kind>(["open", "look", "wait", "check", "result", "other"])
 
 // Whether a finished call's row would have nothing but "a step was done" on it.
 function nothingToShow(tool: string, metadata: Readonly<Record<string, unknown>>) {
@@ -134,7 +138,7 @@ export function stepActivity(
       return "other"
     }
 
-    if (name.startsWith("dock_storage_download") || name.startsWith("dock_artifact_delivery")) return "deliver"
+    if (name.startsWith("dock_storage_download")) return "deliver"
 
     return tools.get(name) ?? "other"
   })()

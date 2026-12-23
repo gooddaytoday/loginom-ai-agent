@@ -207,6 +207,8 @@ C5.4: отдельная сессия в `packages/gui-plugins/src/updater/platf
 
 - **Одна живая строка.** `ToolSeparation.quiet` (`session-ui/src/context/data.tsx`, `timeline/projection.ts`): лента продукта не рисует ряд из одних вызовов, которые ничего не сообщают, мыслей и идущих вызовов; в `app` правку задают `session/timeline/tool-renderers.tsx` (только `managedConnection()`) и `message-timeline.tsx` (без строки «Работает»). Что идёт сейчас, шаг плана и время показывает плагин Loginom одной строкой.
 
+- **Свёртка законченного хода.** `session-ui/src/timeline/turn-presentation.ts` прячет под строкой итога и неудачные вызовы, перечисленные итогом: пройденная ошибка открывается по клику, а не стоит в ленте. Что остаётся снаружи, решает плагин Loginom.
+
 - **Формы подключения провайдеров (C2.6, В-90).** `plugin/src/gui/builtin.ts` объявляет реестр `BuiltinProviderSetup`; `app/src/runtime/plugin/host.tsx` разрешает его только встроенным плагинам. `app/component-tests/plugin-host.spec.ts` (CAT-21) проверяет попытку зарегистрировать тот же ID из стороннего плагина.
 
 C3.20 использует общий шов `TurnResultRenderer` из #1516: хост разрешает реестр только встроенным плагинам,
