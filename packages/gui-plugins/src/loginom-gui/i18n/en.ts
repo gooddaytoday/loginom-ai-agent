@@ -201,6 +201,7 @@ export const dict = {
   "verified.reason.noSavedVersionExecutionReceipt": "running the saved version",
   "verified.gap.notRequested": "{{subject}} (not requested)",
   "verified.gap.unconfirmed": "{{subject}} (unconfirmed)",
+  "verified.gap.someRuns": "not all runs are confirmed",
   "failure.packageOpenUnconfirmed": "Opening the package in Loginom could not be confirmed",
   "failure.copyCheckRequired": "Could not confirm that the copy was created. Check the package before retrying.",
   "failure.generic": "Could not complete the step in Loginom",

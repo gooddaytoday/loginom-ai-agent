@@ -83,7 +83,7 @@ function AppVerified(input: TurnResultProps) {
               gap.reason === "unreadTableRows"
                 ? subject
                 : someRuns
-                  ? ctx.t("verified.summary.someRuns")
+                  ? ctx.t("verified.gap.someRuns")
                   : ctx.t(`verified.gap.${gap.status}`, { subject })
             const calls = groups.get(label) ?? []
 

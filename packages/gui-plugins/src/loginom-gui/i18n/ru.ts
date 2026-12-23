@@ -206,6 +206,7 @@ export const dict = {
   "verified.reason.noSavedVersionExecutionReceipt": "запуск сохранённой версии",
   "verified.gap.notRequested": "{{subject}} (не было запроса)",
   "verified.gap.unconfirmed": "{{subject}} (нет подтверждения)",
+  "verified.gap.someRuns": "не все запуски подтверждены",
   "failure.packageOpenUnconfirmed": "Не удалось подтвердить открытие пакета в Loginom",
   "failure.copyCheckRequired": "Не удалось подтвердить создание копии. Проверьте пакет перед повтором.",
   "failure.generic": "Не удалось выполнить шаг в Loginom",

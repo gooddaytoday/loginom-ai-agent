@@ -669,6 +669,9 @@ export function createTimelineVirtualizer(input: Input) {
     virtualizer.scrollToOffset(offset)
   }
 
+  // The headers that stick above the timeline can get their height after a pin, with no row changing size.
+  createEffect(on([headerHeight, extraHeaderHeight], () => requestAnimationFrame(pinAnchor), { defer: true }))
+
   // An anchored row that leaves the list lets its anchor go. Reads the rows only while anchored, never while scrolling.
   createEffect(() => {
     const anchor = input.follow.anchor()
