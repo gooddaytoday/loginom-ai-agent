@@ -280,7 +280,7 @@ export const dict = {
   "output.copy": "Copy table",
   "output.copied": "Table copied",
   "output.copyFailed": "Could not copy the table",
-  "number.line": "Table from the calculation: “{{node}}”",
+  "number.line": "Where these numbers come from: “{{node}}”",
   "number.hint": "Press any number",
   "number.title": "Where this number comes from",
   "number.row": "Row {{number}}",

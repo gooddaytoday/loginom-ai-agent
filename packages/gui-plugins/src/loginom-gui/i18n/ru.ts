@@ -289,7 +289,7 @@ export const dict = {
   "output.copy": "Копировать таблицу",
   "output.copied": "Таблица скопирована",
   "output.copyFailed": "Не удалось скопировать таблицу",
-  "number.line": "Таблица из расчёта: «{{node}}»",
+  "number.line": "Откуда эти числа: «{{node}}»",
   "number.hint": "Нажмите на любое число",
   "number.title": "Откуда это число",
   "number.row": "Строка {{number}}",
