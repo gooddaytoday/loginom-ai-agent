@@ -787,8 +787,13 @@ export default (
       send: ServiceHost.windowPanel,
       sentAt: async (sessionID) =>
         (await ctx.session.context({ sessionID })).findLast((message) => message.type === "user")?.time.created,
-      // As the chat's «Стоп».
-      interrupt: async (sessionID) => ctx.session.interrupt({ sessionID: await conversation(sessionID), resume: true }),
+      // As the chat's «Стоп». A subagent runs on its own: stopping only the conversation that started it would leave it at
+      // work in this window.
+      interrupt: async (sessionID) => {
+        const started = await conversation(sessionID)
+        await ctx.session.interrupt({ sessionID, resume: true })
+        if (started !== sessionID) await ctx.session.interrupt({ sessionID: started, resume: true })
+      },
       subagent: async (sessionID) => (await conversation(sessionID)) !== sessionID,
     })
     void (async () => {
@@ -798,6 +803,7 @@ export default (
         "session.execution.failed",
         "session.execution.interrupted",
         "session.deleted",
+        "session.moved",
         "session.inbox.delivered",
         "session.step.started",
         "session.text.started",
@@ -819,6 +825,7 @@ export default (
         else if (event.type === "session.step.started") panels.thinking(event.data.sessionID)
         else if (event.type === "session.text.started") panels.writing(event.data.sessionID)
         else if (event.type === "session.deleted") panels.deleted(event.data.sessionID)
+        else if (event.type === "session.moved") panels.moved(event.data.sessionID)
         else void panels.ended(event.data.sessionID, event.type === "session.execution.succeeded" ? "succeeded"
           : event.type === "session.execution.failed" ? "failed" : "interrupted")
       }

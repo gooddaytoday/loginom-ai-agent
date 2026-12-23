@@ -207,6 +207,44 @@ test("a subagent's window closes its panel quietly: the answer is its parent's",
   expect(last()?.state).toBe("none")
 })
 
+test("a message sent while the agent stops keeps the window closed over the step it still finishes", async () => {
+  const { panels, sent, call, last } = open({ busy: () => true })
+  panels.started(session)
+  call("a", "dock_node_apply", node("transform.join_data"))
+  await panels.stop(session)
+  const before = sent.length
+  const ended = panels.ended(session, "interrupted")
+  panels.started(session)
+  await settle()
+  jest.advanceTimersByTime(500)
+  await ended
+  expect(last()?.state).toBe("work")
+  expect(sent.slice(before).map((panel) => panel.state)).not.toContain("none")
+  await panels.ended(session, "succeeded")
+  expect(last()?.state).toBe("done")
+})
+
+test("a call that comes before its turn's event, or in the middle of a turn, still has a panel", async () => {
+  const { panels, sent, call, last } = open()
+  call("a", "dock_prepare")
+  expect(last()).toMatchObject({ state: "work", now: "Открываю Loginom…" })
+  panels.started(session)
+  expect(sent.some((panel) => panel.state === "none")).toBe(false)
+  await panels.ended(session, "succeeded")
+  panels.started(session)
+  expect(last()?.state).toBe("none")
+})
+
+test("a conversation moved to another folder is no longer followed here", () => {
+  const { panels, sent, call } = open()
+  panels.started(session)
+  call("a", "dock_prepare")
+  panels.moved(session)
+  const before = sent.length
+  jest.advanceTimersByTime(20_000)
+  expect(sent.length).toBe(before)
+})
+
 test("a deleted conversation sends nothing more", () => {
   const { panels, sent, call } = open()
   panels.started(session)

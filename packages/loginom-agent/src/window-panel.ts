@@ -163,6 +163,8 @@ export function windowPanels(options: {
 }) {
   type Entry = {
     turn: Turn
+    /** A call came before the event that starts its turn, or in the middle of a turn this process took over. */
+    implicit: boolean
     timer?: ReturnType<typeof setInterval>
     asking: Map<string, ReturnType<typeof setTimeout>>
     inputs: Map<string, { tool: string; input: Record<string, unknown> }>
@@ -181,16 +183,29 @@ export function windowPanels(options: {
     for (const timer of entry.asking.values()) clearTimeout(timer)
     entry.asking.clear()
   }
+  const beats = (sessionID: string, entry: Entry) => {
+    void show(sessionID, entry)
+    if (!entry.turn.shown || !running(entry.turn)) return
+    entry.timer ??= setInterval(() => void show(sessionID, entry), beat)
+    entry.timer.unref?.()
+  }
   const apply = (sessionID: string, event: TurnEvent) => {
     const entry = entries.get(sessionID)
     if (!entry) return
     const turn = turnPanel(entry.turn, event)
     if (!turn || turn === entry.turn) return
     entry.turn = turn
-    void show(sessionID, entry)
-    if (!turn.shown || !running(turn)) return
-    entry.timer ??= setInterval(() => void show(sessionID, entry), beat)
-    entry.timer.unref?.()
+    beats(sessionID, entry)
+  }
+  const begin = (sessionID: string, options: { implicit: boolean; shown: boolean; files?: Map<string, string> }) => {
+    const turn = { ...turnPanel(undefined, { type: "started", at: Date.now() })!, shown: options.shown }
+    const entry: Entry = {
+      turn, implicit: options.implicit, asking: new Map(), inputs: new Map(), files: options.files ?? new Map(),
+    }
+    entries.set(sessionID, entry)
+    beats(sessionID, entry)
+    readSentAt(sessionID, entry)
+    return entry
   }
   const readSentAt = (sessionID: string, entry: Entry) =>
     void options.sentAt(sessionID).then(
@@ -210,14 +225,15 @@ export function windowPanels(options: {
   return {
     started(sessionID: string) {
       const previous = entries.get(sessionID)
-      if (previous) {
-        quiet(previous)
-        if (previous.turn.shown) void options.send(sessionID, none)
+      if (previous?.implicit && running(previous.turn)) {
+        previous.implicit = false
+        return
       }
-      const turn = turnPanel(undefined, { type: "started", at: Date.now() })!
-      const entry: Entry = { turn, asking: new Map(), inputs: new Map(), files: previous?.files ?? new Map() }
-      entries.set(sessionID, entry)
-      readSentAt(sessionID, entry)
+      // A message sent while the agent stops goes on at once: the window stays closed over the step it still finishes.
+      const shown = previous?.turn.shown === true && previous.turn.phase === "stopping"
+      if (previous) quiet(previous)
+      if (previous?.turn.shown && !shown) void options.send(sessionID, none)
+      begin(sessionID, { implicit: false, shown, files: previous?.files })
     },
     /** A message the person sent while the agent works restarts the chat's clock, and this one. */
     delivered(sessionID: string) {
@@ -225,8 +241,7 @@ export function windowPanels(options: {
       if (entry) readSentAt(sessionID, entry)
     },
     called(sessionID: string, call: { id: string; tool: string; input: Record<string, unknown> }) {
-      const entry = entries.get(sessionID)
-      if (!entry) return
+      const entry = entries.get(sessionID) ?? begin(sessionID, { implicit: true, shown: false })
       entry.inputs.set(call.id, call)
       const said = callActivity(panelCopy(shared.locale), {
         tool: call.tool,
@@ -307,6 +322,12 @@ export function windowPanels(options: {
       if (hidden) void options.send(sessionID, none)
     },
     deleted(sessionID: string) {
+      const entry = entries.get(sessionID)
+      if (entry) quiet(entry)
+      entries.delete(sessionID)
+    },
+    /** The conversation now belongs to another folder, whose own plugin goes on with its panel. */
+    moved(sessionID: string) {
       const entry = entries.get(sessionID)
       if (entry) quiet(entry)
       entries.delete(sessionID)

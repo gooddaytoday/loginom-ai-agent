@@ -295,7 +295,7 @@ for(const status of ['SUCCEEDED','NOT_APPLIED'])
 for(const protectedSave of [false,true])
 test(`Save reconciliation releases the gate for ${status} with protection ${protectedSave}`,async()=>{
  const page=await restSavePage([false],false),binding={...page.storageBinding,loginom_build:build};
- const tracker=createProtectedOperation();
+ const tracker=createProtectedOperation(undefined,'https://loginom.invalid');
  const path='/user/data/packages/reconciled.lgp';
  const engine=runtime(page,{getStorageBinding:()=>binding,
   protectOperation:protectedSave?tracker.begin:undefined,
@@ -385,7 +385,7 @@ test(action+' reconciles a lost Save As response without repeating Save: '+fault
  const form=page.app.Application.FInstance.FMainForm,connection=form.FMapTree.FServerConnection;
  connection.FSession={};connection.FRemoteSession={};form.FReconnecting=false;
  if(fault==='retry-restore')page.context.Ext.Msg={cfg:{}};
- const tracker=createProtectedOperation();
+ const tracker=createProtectedOperation(undefined,'https://loginom.invalid');
  const updates=[];
  tracker.subscribe(update=>updates.push(update.active));
  const engine=runtime(page,{getStorageBinding:()=>binding,

@@ -482,7 +482,7 @@ test('browser recovery refuses a graph that changes after manual cleanup',async(
 });
 
 for(const nativeStatus of ['NOT_APPLIED','AMBIGUOUS'])test('check releases a lost first graph gesture only with a no-write receipt: '+nativeStatus,async()=>{
- const protection=createProtectedOperation();
+ const protection=createProtectedOperation(undefined,'http://example.test');
  const f=fixture({protectOperation:protection.begin});
  const graph={...graphOf(),nodes:[],interaction_ready:true};
  const adapter=f.adapter;

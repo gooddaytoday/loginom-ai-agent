@@ -1353,7 +1353,7 @@ test('sample refuses a changed document or disconnected session without restorin
 });
 
 test('interrupting Wait does not cancel Apply or clear its busy signal',async()=>{
- const tracker=createProtectedOperation();
+ const tracker=createProtectedOperation(undefined,'http://loginom.test');
  const invocation={turn:"assistant-apply",call:"call-apply"};
  const entered=Promise.withResolvers(),release=Promise.withResolvers();
  const f=fixture({protectOperation:id=>tracker.begin(id,invocation),wrapDrivers:(_context,drivers)=>({...drivers,mapPorts:async(mappings,ctx)=>{
@@ -1382,7 +1382,7 @@ for (const [action, run] of [
   runtime.runNodeTarget({document_id, workflow_ref, target, inputs}, {operationId: operation_id})],
  ['node.apply', (runtime, args) => runtime.runNodeApply(args)],
 ]) test(action+' can retry an operation refused before acquiring protection', async () => {
- const tracker = createProtectedOperation();
+ const tracker = createProtectedOperation(undefined, 'http://loginom.test');
  const {runtime, graph} = fixture({protectOperation: tracker.begin});
  const args = request();
  const end = await tracker.begin('already-active');
