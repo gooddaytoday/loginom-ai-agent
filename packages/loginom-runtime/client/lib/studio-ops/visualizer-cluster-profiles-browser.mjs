@@ -212,9 +212,10 @@ export function clusterProfilesSurface(rt,state,controls,window) {
     return (arg.min === undefined || min.getValue() === arg.min)
       && (arg.max === undefined || max.getValue() === arg.max);
   }
-  if (step === 'detail_cell') {
-    const el = cell(arg);
-    return scrollPoint(el) ?? {refusal:'CLUSTER_CELL_UNAVAILABLE'};
+  if (step === 'detail_cell_exists' || step === 'detail_cell') {
+    const target = cell(arg);
+    const result = step === 'detail_cell_exists' ? Boolean(target) : scrollPoint(target);
+    return result || {refusal:'CLUSTER_CELL_UNAVAILABLE'};
   }
   if (step === 'detail_selected') return selectionVisible(arg);
   if (step === 'detail_track_selection') {

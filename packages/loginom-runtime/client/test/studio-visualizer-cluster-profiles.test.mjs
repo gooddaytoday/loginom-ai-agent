@@ -383,6 +383,65 @@ for (const command of ['ascItem','lockItem']) {
   });
 }
 
+for (const missing of [false,true]) test(missing
+  ? 'Cluster Profiles refuses a missing second cell before changing the comparison'
+  : 'Cluster Profiles clicks each cell at its current position after scrolling', async ()=>{
+  const {f,base,control,run,root,scenario} = await clusterFixture();
+  const matrix = base.Items.grdInRows;
+  const rows = [...matrix.getStore().getData().items,{data:{Index:2,DisplayName:'Two'}}];
+  const store = f.makeStore(rows);
+  matrix.getStore = ()=>store;
+  const canvas = f.addElement(f.document.body,'div',{tid:'MF;TF-1;ModelForm;cmpDiagram'});
+  canvas.style.display = 'none';
+  scenario.FDiagram = {FmxGraph:{container:canvas}};
+  const crumb = f.addElement(root,'div',{tid:'MF;TF-1;Navigation>Сценарий',ext:{_node:{data:{node:f.workflow}}}});
+  crumb.click = ()=>{
+    root.remove();
+    canvas.style.display = '';
+    f.controller.FController = scenario;
+  };
+  const comparison = control('btnComparison',{pressed:!missing});
+  comparison.el.dom.click = ()=>{comparison.pressed = true;};
+  base.Items.btnComparison = comparison;
+  const cells = rows.map((row,i)=>{
+    const cell = control('comparison-cell-'+row.data.Index).el.dom;
+    cell.rect = {x:540,y:80+15*i,width:24,height:15};
+    return cell;
+  });
+  if (missing) cells[1].remove();
+  matrix.getView = ()=>({getCell:row=>cells[rows.indexOf(row)]});
+  const hit = f.document.elementFromPoint.bind(f.document);
+  f.document.elementFromPoint = (x,y)=>x >= 540 && y >= 100 ? f.document.body : hit(x,y);
+  let scrolls = 0;
+  cells[1].scrollIntoView = ()=>{
+    scrolls++;
+    for (const cell of cells) cell.rect.y -= 15;
+  };
+  let controlHeld = false;
+  f.page.keyboard = {
+    down:async key=>{assert.equal(key,'Control'); controlHeld = true;},
+    up:async key=>{assert.equal(key,'Control'); controlHeld = false;},
+  };
+  const clicks = [];
+  for (const [i,cell] of cells.entries()) cell.click = ()=>{
+    clicks.push([rows[i].data.Index,controlHeld]);
+    cell.classList.add('bg-clusterprofiles-selection-'+clicks.length);
+  };
+  const addresses = rows.map(row=>({row:row.data.Index,column:'DisplayName'}));
+  const result = await run({action:'compare',cells:addresses});
+  assert.deepEqual(clicks,missing ? [] : [[1,false],[2,true]],JSON.stringify(result));
+  assert.equal(scrolls,missing ? 0 : 1);
+  if (missing) {
+    assert.equal(comparison.pressed,false);
+    assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+    assert.equal(result.error.code,'CLUSTER_CELL_UNAVAILABLE');
+    assert.equal(result.effect_possible,false);
+  } else {
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.deepEqual(result.output.data.selected_cells,addresses);
+  }
+});
+
 test('Cluster Profiles addresses visible columns in both halves of a locking grid', async ()=>{
   const {f,base,column,sorters,control,run} = await clusterFixture();
   const x = control('column-x',{dataIndex:'Col2',text:'X',locked:false});

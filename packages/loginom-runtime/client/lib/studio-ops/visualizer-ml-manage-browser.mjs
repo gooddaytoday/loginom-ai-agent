@@ -8,6 +8,7 @@ export async function mlViewsSurface(rt,state,chartSurface,reportSurface,vendors
       b.mlReload?.cleanup?.();
     if (['report_command','reload_yes','report_reloaded'].includes(step)) {
       if (!owned) return null;
+      const model = b.session.controller.FController;
       const readEntry = ()=>Object.values(b.session.controller.FController?.FReportCards ?? {})
         .find(card=>card.FId === b.reportTarget?.id);
       const entry = readEntry();
@@ -29,39 +30,32 @@ export async function mlViewsSurface(rt,state,chartSurface,reportSurface,vendors
         if (!proof || !entry) return null;
         proof.dialog = dialog;
         proof.refreshing = proof.wasReady && entry.FStatus !== 4;
-        watchReload(proof,entry);
+        watchReload(proof,entry,model);
         return result;
       }
       if (!proof?.dialog || rt.visible(proof.dialog) || !entry) return null;
       if (entry.FStatus !== 4) proof.refreshing = true;
-      if (entry.FStatus !== 4 || proof.networkPending.size || result !== true) return false;
-      const resources = globalThis.performance?.getEntriesByType?.('resource') ?? [];
-      const recentRpc = resources.length > proof.resourceCount ? resources.filter(item=>
-        item.startTime >= proof.startedAt && ['xmlhttprequest','fetch'].includes(item.initiatorType)
-        && (!globalThis.location?.origin || item.name?.startsWith(globalThis.location.origin+'/'))) : [];
-      const hasErrors = ()=>proof.networkFailed || rt.all('.bg-notify-msg-color-error')
-        .some(el=>!proof.seenErrors.has(el));
-      if (hasErrors() || recentRpc.some(item=>item.responseStatus >= 400)) return false;
-      const completedRpc = recentRpc.some(item=>item.responseStatus == null || item.responseStatus >= 200);
+      const settled = ()=>entry.FStatus === 4 && !proof.networkPending.size && !proof.methodPending
+        && !proof.networkFailed && !proof.methodFailed
+        && !rt.all('.bg-notify-msg-color-error').some(el=>!proof.seenErrors.has(el));
+      if (result !== true || !settled()) return false;
       if (!(proof.refreshing || entry !== proof.entry || entry.FView !== proof.view
-        || proof.networkDone || completedRpc)) return false;
+        || proof.methodDone || proof.networkDone)) return false;
       // The node-state read can itself use RPC, so only check it after observing refresh evidence.
-      if ((await b.node.data.Status) !== 4 || readEntry() !== entry || entry.FStatus !== 4
-        || proof.networkPending.size || hasErrors()) return false;
+      if ((await b.node.data.Status) !== 4 || readEntry() !== entry || !settled()) return false;
       proof.cleanup();
       return true;
     }
   }
 
-  function watchReload(proof,entry) {
+  function watchReload(proof,entry,model) {
     const undo = [];
     proof.cleanup = ()=>{
       for (const restore of undo.splice(0).reverse()) restore();
     };
     proof.seenErrors = new Set(rt.all('.bg-notify-msg-color-error'));
-    proof.startedAt = globalThis.performance?.now?.() ?? Infinity;
-    proof.resourceCount = globalThis.performance?.getEntriesByType?.('resource')?.length ?? 0;
     proof.networkPending = new Set();
+    proof.methodPending = 0;
     for (const key of ['FStatus','FView']) {
       const original = Object.getOwnPropertyDescriptor(entry,key);
       if (!original?.configurable || !original.writable && !original.set) continue;
@@ -81,11 +75,79 @@ export async function mlViewsSurface(rt,state,chartSurface,reportSurface,vendors
           Object.defineProperty(entry,key,data ? {...original,value} : original);
       });
     }
+    const cardArgs = [entry,entry.FId,entry.FData,entry.FViewNode].filter(value=>value != null);
+    const updateArgs = [...cardArgs,entry.FView,view,q.node_id].filter(value=>value != null);
+    const matchesArgs = (args,targets)=>args.flat().some(arg=>targets.includes(arg));
+    const watchMethod = (key,observe)=>{
+      const method = model?.[key];
+      if (typeof method !== 'function') return;
+      const own = Object.getOwnPropertyDescriptor(model,key);
+      if (own && !own.configurable && !own.writable) return;
+      const wrapped = function(...args) {return observe(method,this,args);};
+      const descriptor = own && Object.hasOwn(own,'value') ? {...own,value:wrapped}
+        : {configurable:true,enumerable:own?.enumerable ?? false,writable:true,value:wrapped};
+      Object.defineProperty(model,key,descriptor);
+      undo.push(()=>{
+        if (Object.getOwnPropertyDescriptor(model,key)?.value !== wrapped) return;
+        if (own) Object.defineProperty(model,key,own);
+        else delete model[key];
+      });
+    };
+    watchMethod('UpdateVisualizerAsync',(method,receiver,args)=>{
+      const cards = args.length ? [] : Object.values(model.FReportCards ?? {});
+      const targeted = args.length ? matchesArgs(args,updateArgs)
+        : model.GetOneSelectedCard?.() === entry || (cards.length === 1 && cards[0] === entry);
+      if (!targeted) return method.apply(receiver,args);
+      proof.methodPending++;
+      const finish = failed=>{
+        proof.methodPending--;
+        if (failed) proof.methodFailed = true;
+        else proof.methodDone = true;
+      };
+      try {
+        const result = method.apply(receiver,args);
+        if (typeof result?.then === 'function') result.then(()=>finish(false),()=>finish(true));
+        else finish(false);
+        return result;
+      } catch (error) {
+        finish(true);
+        throw error;
+      }
+    });
+    watchMethod('DoReportStatusChanged',(method,receiver,args)=>{
+      if (args.length ? matchesArgs(args,cardArgs) : model.GetOneSelectedCard?.() === entry)
+        proof.refreshing = true;
+      return method.apply(receiver,args);
+    });
+
     const ajax = globalThis.Ext?.Ajax;
     if (!ajax?.on || !ajax?.un) return;
+    const identifierPatterns = ids=>ids
+      .filter(id=>typeof id === 'string' ? id.trim() : Number.isFinite(id))
+      .map(id=>{
+        const literal = String(id).replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+        return new RegExp('(?:^|[^\\w-])'+literal+'(?=$|[^\\w-])','i');
+      });
+    const cardIds = card=>[card.FId,card.FData?.__ObjectId,card.view_guid];
+    const targetIds = identifierPatterns([...cardIds(entry),view,q.view_guid]);
+    const otherIds = identifierPatterns(Object.values(model.FReportCards ?? {})
+      .filter(card=>card !== entry).flatMap(cardIds));
+    const nodeIds = identifierPatterns([q.node_id]);
+    const matchesRequest = options=>{
+      if (!options) return false;
+      const payload = [options.url,options.params,options.jsonData,options.rawData].map(value=>{
+        if (typeof value !== 'string') {
+          try { return JSON.stringify(value); } catch { return ''; }
+        }
+        try { return decodeURIComponent(value); } catch { return value; }
+      }).join(' ');
+      if (targetIds.some(pattern=>pattern.test(payload))) return true;
+      if (otherIds.some(pattern=>pattern.test(payload))) return false;
+      return nodeIds.some(pattern=>pattern.test(payload)) || /ReloadViewData|UpdateVisualizer/i.test(payload);
+    };
     const pending = proof.networkPending;
     const listeners = {
-      beforerequest:(_connection,options)=>{if (options) pending.add(options);},
+      beforerequest:(_connection,options)=>{if (matchesRequest(options)) pending.add(options);},
       requestcomplete:(_connection,response,options)=>{
         if (!pending.delete(options)) return;
         if (response?.status >= 400) proof.networkFailed = true;

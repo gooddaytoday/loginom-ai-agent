@@ -43,6 +43,10 @@ async function changeClusterProfiles(page,task,ui) {
     if (q.cells) {
       const field = await ui.wait('detail_axis') === 'cgpRows' ? 'column' : 'row';
       if (q.cells.some(cell=>cell[field] !== q.cells[0][field])) return {refusal:'CLUSTER_COMPARE_ONE_FIELD'};
+      for (const address of q.cells) {
+        const available = await ui.wait('detail_cell_exists',address);
+        if (available.refusal) return available;
+      }
     }
     await ui.toggle('btnComparison',true);
   }
@@ -73,13 +77,9 @@ async function changeClusterProfiles(page,task,ui) {
   }
   if (q.cells) {
     await ui.wait('detail_track_selection',q.cells);
-    const points = [];
-    for (const address of q.cells) {
+    for (const [i,address] of q.cells.entries()) {
       const point = await ui.wait('detail_cell',address);
       if (point.refusal) return point;
-      points.push(point);
-    }
-    for (const [i,point] of points.entries()) {
       if (i) await page.keyboard.down('Control');
       try {
         ui.markEffect();

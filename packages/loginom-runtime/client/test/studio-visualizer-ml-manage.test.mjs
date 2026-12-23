@@ -104,12 +104,19 @@ test('Report reload rejects a closed confirmation with no refresh of the ready r
   assert.equal(ui.reloadConfirmed(),true);
 });
 
-for (const reload of ['synchronous','ajax','resource','exception','notification']) {
+for (const [reload,failed] of [
+  ['synchronous',false],['heartbeat',true],['resource',true],['foreign-card',true],
+  ['native-sync',false],['native-async',false],['native-rejection',true],['native-other',true],
+  ['native-status',false],['ajax',false],['ajax-command',false],['exception',true],['notification',true],
+]) {
   test('Report reload settles and removes its observers after '+reload, async ()=>{
-    const ui = managementFixture({withReport:true,reload});
+    const ui = managementFixture({withReport:true,reload,
+      skipReload:['heartbeat','resource','foreign-card','native-other'].includes(reload)});
     const descriptor = Object.getOwnPropertyDescriptor(ui.reportEntry(),'FStatus');
+    const model = ui.reportModel();
+    const methods = ['UpdateVisualizerAsync','DoReportStatusChanged'].map(key=>
+      [key,model[key],Object.getOwnPropertyDescriptor(model,key)]);
     const result = await ui.run('report_reload',{view_guid:ui.cardId,return_to_scenario:false});
-    const failed = ['exception','notification'].includes(reload);
     assert.equal(result.status,failed ? 'AMBIGUOUS' : 'SUCCEEDED',JSON.stringify(result));
     assert.equal(result.cleanup_complete,true);
     if (failed) assert.match(result.error.message,/stage=report_reloaded/);
@@ -117,6 +124,14 @@ for (const reload of ['synchronous','ajax','resource','exception','notification'
     assert.deepEqual(Object.getOwnPropertyDescriptor(ui.reportEntry(),'FStatus'),descriptor);
     assert.deepEqual(Object.getOwnPropertyDescriptor(ui.reportEntry(),'FView'),ui.viewDescriptor());
     assert.equal(ui.ajaxListeners(),0);
+    for (const [key,method,own] of methods) {
+      assert.equal(model[key],method);
+      assert.deepEqual(Object.getOwnPropertyDescriptor(model,key),own);
+    }
+    if (['native-async','native-rejection'].includes(reload)) {
+      assert.equal(ui.nativeResult(),ui.nativePromise());
+      assert.ok(ui.waits() > 0);
+    }
   });
 }
 
@@ -163,7 +178,7 @@ function managementFixture({emptyComponent=false,withReport=false,withPaste=fals
   const warmed = [];
   const pasted = ['55555555-5555-4555-8555-555555555555','66666666-6666-4666-8666-666666666666'];
   let pendingPaste = [], pendingReady, reloadConfirmed = false, reportsOpened = 0;
-  let reportEntry, viewDescriptor;
+  let reportEntry, reportModel, viewDescriptor, nativePromise, nativeResult, settleNative;
   const listeners = new Map(), resources = [];
   if (reload) {
     f.globals.Ext.Ajax = {
@@ -280,6 +295,25 @@ function managementFixture({emptyComponent=false,withReport=false,withPaste=fals
     reportEntry = entry;
     viewDescriptor = Object.getOwnPropertyDescriptor(entry,'FView');
     const report = Object.assign(new ReportsForm(),{FView:dom(root),FReportCards:{'report-1':entry}});
+    reportModel = report;
+    const other = {FId:'report-2',view_guid:tableId};
+    if (['foreign-card','native-other'].includes(reload)) {
+      const otherCard = element(root,reportTid+';ReportAnalyticCard-2');
+      element(otherCard,reportTid+';ReportAnalyticCard-2;dspViewerDisplayName',()=>{},'Таблица');
+      other.FView = dom(otherCard);
+      report.FReportCards[other.FId] = other;
+    }
+    if (reload === 'native-sync') ReportsForm.prototype.UpdateVisualizerAsync = ()=>true;
+    if (reload === 'native-status') report.DoReportStatusChanged = ()=>{};
+    if (['native-async','native-rejection','native-other'].includes(reload)) {
+      report.UpdateVisualizerAsync = ()=>{
+        nativePromise = new Promise((resolve,reject)=>{
+          settleNative = ()=>reload === 'native-rejection' ? reject(Error('Refresh failed')) : resolve();
+        });
+        nativePromise.catch(()=>{});
+        return nativePromise;
+      };
+    }
     const showMenu = (id,action,visibility='enabled')=>{
       const menu = element(body,prefix+';mn');
       menu.className = 'x-menu';
@@ -295,21 +329,30 @@ function managementFixture({emptyComponent=false,withReport=false,withPaste=fals
     });
     element(card,reportTid+';ReportAnalyticCard;dspViewerDisplayName',()=>{
       showMenu('btnReloadViewData',()=>{
-        if (!skipReload && (!reload || ['exception','notification'].includes(reload))) entry.FStatus = 3;
+        if (!skipReload && !reload) entry.FStatus = 3;
         if (deactivateOnConfirm) node.data.Status = 2;
         confirm('yes',nodeStatus === 4 ? 'Для обновления отчёта перевыполнить узел?' : 'Обновить отчёт?',()=>{
           reloadConfirmed = true;
-          if (['synchronous','exception','notification'].includes(reload)) entry.FStatus = 2;
+          if (['synchronous','exception','notification','native-rejection'].includes(reload)) entry.FStatus = 2;
           entry.FStatus = 4;
-          if (reload === 'ajax' || reload === 'exception') {
+          if (['ajax','ajax-command','exception','heartbeat','foreign-card'].includes(reload)) {
             const ajax = f.globals.Ext.Ajax;
-            const options = {url:'/rpc'};
+            const options = {
+              ajax:{url:'/rpc',params:{id:entry.FId}},
+              'ajax-command':{url:'/rpc',jsonData:{command:'ReloadViewData'}},
+              exception:{url:'/rpc',rawData:JSON.stringify({id:entry.FId})},
+              heartbeat:{url:'/heartbeat'},
+              'foreign-card':{url:'/rpc/ReloadViewData',params:{id:other.FId,node:node.FGuid}},
+            }[reload];
             listeners.get('beforerequest')?.(ajax,options);
-            listeners.get(reload === 'ajax' ? 'requestcomplete' : 'requestexception')
-              ?.(ajax,{status:reload === 'ajax' ? 200 : 500},options);
+            listeners.get(reload === 'exception' ? 'requestexception' : 'requestcomplete')
+              ?.(ajax,{status:reload === 'exception' ? 500 : 200},options);
           }
+          if (report.UpdateVisualizerAsync)
+            nativeResult = report.UpdateVisualizerAsync(reload === 'native-other' ? other : entry);
+          if (report.DoReportStatusChanged) report.DoReportStatusChanged(entry.FId);
           if (reload === 'resource')
-            resources.push({name:f.globals.location.origin+'/rpc',startTime:101,initiatorType:'xmlhttprequest',responseStatus:200});
+            resources.push({name:f.globals.location.origin+'/heartbeat',startTime:101,initiatorType:'xmlhttprequest',responseStatus:200});
           if (reload === 'notification') f.addElement(body,'div',{className:'bg-notify-msg-color-error'});
         });
       },reloadMenu);
@@ -352,6 +395,7 @@ function managementFixture({emptyComponent=false,withReport=false,withPaste=fals
   f.page.mouse = {click:async (x,y)=>f.document.elementFromPoint(x,y).click?.()};
   f.page.waitForTimeout = async ()=>{
     if (++waits > 10) throw Error('Fixture could not settle');
+    settleNative?.();
     const next = pendingPaste.shift();
     if (next) views.FViewDescList[next] = {...views.FViewDescList[cardId]};
     if (pendingReady) pendingReady.FStatus = 4;
@@ -359,6 +403,7 @@ function managementFixture({emptyComponent=false,withReport=false,withPaste=fals
   return {
     component,table,cardId,views,f,pasted,waits:()=>waits,warmed:()=>warmed,buffer:()=>buffer,reloadConfirmed:()=>reloadConfirmed,reportsOpened:()=>reportsOpened,
     reportEntry:()=>reportEntry,viewDescriptor:()=>viewDescriptor,ajaxListeners:()=>listeners.size,
+    reportModel:()=>reportModel,nativeResult:()=>nativeResult,nativePromise:()=>nativePromise,
     async run(action,patch,tool='dock_visualizer_ml_manage') {
       const op = findStudioOp(tool);
       const prepared = op.prepare({operation_id:'op-1',document_id:'doc-1',workflow_id:'wf-1',node_id:'node-1',
