@@ -250,13 +250,27 @@ export interface ToolRenderer {
   /**
    * Says in plain words what a call does. A host with a renderer that has this names no tool, thought or token.
    * `minor` marks a call that names a stretch of work only when nothing else does.
+   * @param call - The call to describe.
    */
   activity?(call: {
+    /** The tool's name. */
     tool: string
+    /** The call's input, as far as it has arrived. */
     input: Readonly<Record<string, unknown>>
+    /** The metadata the call has recorded. */
     metadata: Readonly<Record<string, unknown>>
+    /** Whether the call has not settled yet. */
     running: boolean
-  }): { text: string; minor?: true; quiet?: true } | undefined
+  }):
+    | {
+        /** The words shown for the call. */
+        text: string
+        /** Set when the words name a stretch of work only if nothing else does. */
+        minor?: true
+        /** Set when a finished call has nothing to show on a row of its own. */
+        quiet?: true
+      }
+    | undefined
   /**
    * Draws call notices above the timeline's standard error card while leaving its reason and controls intact.
    * If omitted or if rendering throws, the card appears on its own.
@@ -1043,7 +1057,14 @@ export interface NewSessionSlotInput {
    */
   start(text: string, origin: string, file?: File): void
   /** The skill this draft was opened to run; undefined for an ordinary draft. */
-  skill(): { readonly id: string; readonly name: string } | undefined
+  skill():
+    | {
+        /** The skill to run. */
+        readonly id: string
+        /** The skill's name as shown to the user. */
+        readonly name: string
+      }
+    | undefined
   /** Sends the draft as it stands, its skill and attachments included. */
   send(): void
   /** The server the draft talks to, as `ctx.servers` names it. */

@@ -37,7 +37,7 @@ function transient(error: Error | RpcError | RpcInternalError) {
 }
 
 // What OpenCode's own calls leave to read or answer.
-const shownCalls = new Set(["question", "subagent", "edit", "write", "patch"])
+const shownCalls: readonly string[] = ["question", "subagent", "edit", "write", "patch"]
 
 /**
  * Whether a finished turn keeps a call's row outside its closing line: a file to take, a notice about the person's own
@@ -46,7 +46,7 @@ const shownCalls = new Set(["question", "subagent", "edit", "write", "patch"])
 function staysOutside(call: SessionMessageAssistantTool, later: readonly { part: SessionMessageAssistantTool }[]) {
   if (call.state.status !== "completed" && call.state.status !== "error") return true
 
-  if (shownCalls.has(call.name)) return true
+  if (shownCalls.includes(call.name)) return true
 
   const metadata = call.state.metadata
 

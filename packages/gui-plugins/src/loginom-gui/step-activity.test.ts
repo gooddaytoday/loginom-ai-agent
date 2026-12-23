@@ -97,3 +97,20 @@ test("delivering the person's file is sending it, not preparing a result", () =>
   expect(say("loginom_dock_artifact_deliver", { artifact_id: "a" })?.text).toBe("Передаю файл в Loginom")
   expect(say("loginom_dock_artifact_deliver", { path: "/data/me/sales.csv" })?.text).toBe("Передаю «sales.csv» в Loginom")
 })
+
+test("a name from the object prototype is an unknown call like any other", () => {
+  const unknown = stepActivity(russianCopy(), { tool: "loginom_whatever", input: {}, metadata: {}, running: true })
+
+  for (const tool of ["loginom_toString", "loginom___proto__"])
+    expect(stepActivity(russianCopy(), { tool, input: {}, metadata: {}, running: true })).toEqual(unknown!)
+
+  const configured = (type: string) =>
+    stepActivity(russianCopy(), {
+      tool: "loginom_dock_node_apply",
+      input: { target: { type } },
+      metadata: {},
+      running: true,
+    })
+
+  expect(configured("constructor")).toEqual(configured("unknown.type")!)
+})

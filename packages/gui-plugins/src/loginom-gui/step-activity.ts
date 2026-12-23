@@ -35,43 +35,43 @@ type Kind =
   | "open" | "join" | "union" | "group" | "calculate" | "filter" | "sort" | "configure" | "add" | "link" | "save"
   | "result" | "wait" | "remove" | "stop" | "look" | "check" | "deliver" | "other"
 
-const nodeTypes = new Map<string, Kind>([
-  ["transform.join_data", "join"],
-  ["transform.union_data", "union"],
-  ["transform.col_union_data", "union"],
-  ["transform.group_data", "group"],
-  ["transform.calculator", "calculate"],
-  ["transform.filter_data", "filter"],
-  ["transform.sorting", "sort"],
-])
+const nodeTypes: Readonly<Record<string, Kind>> = {
+  "transform.join_data": "join",
+  "transform.union_data": "union",
+  "transform.col_union_data": "union",
+  "transform.group_data": "group",
+  "transform.calculator": "calculate",
+  "transform.filter_data": "filter",
+  "transform.sorting": "sort",
+}
 
-const tools = new Map<string, Kind>([
-  ["dock_prepare", "open"],
-  ["dock_node_read", "result"],
-  ["dock_node_wait", "wait"],
-  ["dock_node_status", "wait"],
-  ["dock_node_delete", "remove"],
-  ["dock_node_stop", "stop"],
-  ["dock_node_cancel", "stop"],
-  ["dock_workspace_observe", "look"],
-  ["dock_action_describe", "look"],
-  ["dock_operation_inspect", "check"],
-  ["dock_operation_recover", "check"],
-  ["dock_browser_recovery", "check"],
-  ["dock_diagnostics", "check"],
-  ["dock_artifact_upload", "upload"],
+const tools: Readonly<Record<string, Kind>> = {
+  "dock_prepare": "open",
+  "dock_node_read": "result",
+  "dock_node_wait": "wait",
+  "dock_node_status": "wait",
+  "dock_node_delete": "remove",
+  "dock_node_stop": "stop",
+  "dock_node_cancel": "stop",
+  "dock_workspace_observe": "look",
+  "dock_action_describe": "look",
+  "dock_operation_inspect": "check",
+  "dock_operation_recover": "check",
+  "dock_browser_recovery": "check",
+  "dock_diagnostics": "check",
+  "dock_artifact_upload": "upload",
   // Delivery sends the person's file to Loginom, whatever its name suggests.
-  ["dock_artifact_deliver", "upload"],
-  ["dock_artifact_delivery_resume", "upload"],
-  ["dock_artifact_delivery_status", "wait"],
-  ["dock_artifact_delivery_cancel", "stop"],
-  ["file_admit", "file"],
-  ["file_profile", "file"],
-  ["file_scan", "file"],
-  ["file_sample", "file"],
-])
+  "dock_artifact_deliver": "upload",
+  "dock_artifact_delivery_resume": "upload",
+  "dock_artifact_delivery_status": "wait",
+  "dock_artifact_delivery_cancel": "stop",
+  "file_admit": "file",
+  "file_profile": "file",
+  "file_scan": "file",
+  "file_sample": "file",
+}
 
-const minor = new Set<Kind>(["open", "look", "wait", "check", "result", "other"])
+const minor: readonly Kind[] = ["open", "look", "wait", "check", "result", "other"]
 
 // Whether a finished call's row would have nothing but "a step was done" on it.
 function nothingToShow(tool: string, metadata: Readonly<Record<string, unknown>>) {
@@ -125,7 +125,7 @@ export function stepActivity(
 
       if (type?.startsWith("exports.")) return "deliver"
 
-      return nodeTypes.get(type ?? "") ?? "configure"
+      return type && Object.hasOwn(nodeTypes, type) ? nodeTypes[type]! : "configure"
     }
 
     if (name === "dock_action_run") {
@@ -140,7 +140,7 @@ export function stepActivity(
 
     if (name.startsWith("dock_storage_download")) return "deliver"
 
-    return tools.get(name) ?? "other"
+    return Object.hasOwn(tools, name) ? tools[name]! : "other"
   })()
 
   const tense = call.running ? "now" : "done"
@@ -153,7 +153,7 @@ export function stepActivity(
 
   const label = input?.target?.label
   // Without a name these say only that work went on.
-  const vague = minor.has(kind) || (!label && (kind === "configure" || kind === "add")) || (!file && kind === "file")
+  const vague = minor.includes(kind) || (!label && (kind === "configure" || kind === "add")) || (!file && kind === "file")
   // An answer that is only interim tells nothing whatever it was for.
   const silent =
     !call.running &&

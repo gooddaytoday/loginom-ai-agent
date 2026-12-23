@@ -7,9 +7,8 @@ import { BuiltinSlot, ToolRenderer } from "@opencode/plugin/gui/builtin"
 import { Button } from "@opencode/ui/button"
 import { actionCardFocusClass, focusElement, holdActionFocus } from "@opencode/ui/focus"
 // oxlint-disable-next-line no-restricted-imports -- Move focus before Solid disables the active button and settle after it renders the enabled controls.
+import { createComputed, createEffect } from "solid-js"
 import {
-  createComputed,
-  createEffect,
   createMemo,
   createSignal,
   createUniqueId,
