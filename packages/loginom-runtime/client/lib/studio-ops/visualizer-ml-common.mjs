@@ -206,7 +206,9 @@ async function runMl(page, task, runtime, poll, evaluate, browserSurface, driver
     const data = inventory.refusal ? inventory : await driver(page,task,ui,inventory,...helpers);
     if (data.refusal) {
       const refusedStage = stage;
-      if (launched && !returned) await graph();
+      const keepOpen = task.kind === 'cluster_profiles' && !q.return_to_scenario
+        && inventory?.resumed && !changed;
+      if (launched && !returned && !keepOpen) await graph();
       stage = refusedStage;
       return settle(changed ? 'AMBIGUOUS' : 'NOT_APPLIED',data.refusal);
     }

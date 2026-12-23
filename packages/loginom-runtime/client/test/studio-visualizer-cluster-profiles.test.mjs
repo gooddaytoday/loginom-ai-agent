@@ -75,7 +75,7 @@ async function clusterFixture() {
   const run = async (options,{Date:clock = Date,timeout = 15000} = {})=>{
     const admitted = op.prepare({operation_id:'op-1',document_id:'doc-1',workflow_id:'wf-1',node_id:'node-1',
       view_guid:view_id,return_to_scenario:false,...options},f.workspaceContext);
-    const task = {...admitted.browserTask,operationId:'op-1',deadline:clock.now()+timeout};
+    const task = {...admitted.browserTask,operationId:admitted.parameters.operation_id,deadline:clock.now()+timeout};
     const receipt = structuredClone(await runInNewContext(op.browserCode(task),{page:f.page,Date:clock}));
     op.validateReceipt(admitted,receipt);
     return receipt;
@@ -493,11 +493,11 @@ for (const command of ['ascItem','lockItem']) {
 
 for (const [missing,returnToScenario,useActiveController,hasComparisonSync,name] of [
   [true,false,true,true,'refuses a missing second cell before changing the comparison'],
-  [false,false,true,true,'clicks each cell at its current position and keeps the selection in the open card'],
+  [false,false,true,true,'keeps the selection after a refused comparison until an explicit return'],
   [false,true,true,true,'awaits comparison synchronization after the snapshot and before returning'],
   [false,true,false,false,'notifies the grid for the current axis when comparison synchronization is unavailable'],
 ]) test('Cluster Profiles '+name, async ()=>{
-  const {f,base,control,run,root,scenario} = await clusterFixture();
+  const {f,base,column,control,run,root,scenario} = await clusterFixture();
   const matrix = base.Items.grdInRows;
   const rows = [...matrix.getStore().getData().items,{data:{Index:2,DisplayName:'Two'}}];
   const store = f.makeStore(rows);
@@ -590,6 +590,25 @@ for (const [missing,returnToScenario,useActiveController,hasComparisonSync,name]
     assert.deepEqual(events,returnToScenario ? ['snapshot','remove 1','remove 0',...notification,'scenario'] : ['snapshot']);
     assert.equal(selection.length,returnToScenario ? 0 : cells.length);
   }
+
+  if (missing || returnToScenario) return;
+  const secondField = control('column-2',{dataIndex:'Col2'});
+  matrix.getColumns = ()=>[column,secondField];
+  const refused = await run({operation_id:'op-2',action:'compare',
+    cells:[addresses[0],{...addresses[1],column:'Col2'}],return_to_scenario:false});
+  assert.equal(refused.status,'NOT_APPLIED',JSON.stringify(refused));
+  assert.equal(refused.error.code,'CLUSTER_COMPARE_ONE_FIELD');
+  assert.equal(refused.effect_possible,false);
+  assert.equal(refused.cleanup_complete,true);
+  assert.deepEqual(events,['snapshot']);
+  assert.deepEqual(selection,cells);
+  assert.equal(canvas.style.display,'none');
+
+  const read = await run({operation_id:'op-3',action:'read',return_to_scenario:true});
+  assert.equal(read.status,'SUCCEEDED',JSON.stringify(read));
+  assert.equal(read.output.returned_to_scenario,true);
+  assert.deepEqual(selection,[]);
+  assert.deepEqual(events,['snapshot','snapshot','remove 1','remove 0','sync started','synchronized','scenario']);
 });
 
 test('Cluster Profiles addresses visible columns in both halves of a locking grid', async ()=>{
