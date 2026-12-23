@@ -1,11 +1,13 @@
 import { expect, test } from "bun:test"
 import { Report } from "@loginom-ai-agent/loginom-agent/app-verified-contract"
 import { Schema } from "effect"
+import { dict } from "./i18n/ru"
 import {
   initialVerification,
   transitionVerification,
   turnStopped,
   verificationAttempt,
+  verificationList,
   verificationVerdict,
   verificationView,
   type State,
@@ -120,4 +122,58 @@ test("knows a stopped or failed turn from its own answers and its end marker", (
   expect(turnStopped([], history("failed"), "one")).toBe(true)
   expect(turnStopped([], history("interrupted"), "two")).toBe(false)
   expect(turnStopped([{ error: { type: "aborted" } }], [], "one")).toBe(true)
+})
+
+const copy = {
+  t: (key: keyof typeof dict, params?: Record<string, string | number>) =>
+    dict[key].replace(/{{(\w+)}}/g, (_, name: string) => String(params?.[name] ?? "")),
+}
+
+const big = (rowsRead: number, executionId?: string) => ({
+  kind: "tableRead",
+  port: 0,
+  portGuid: "port",
+  rowsRead,
+  rowCount: 3669,
+  ...(executionId ? { executionId } : {}),
+})
+const lines = (input: typeof Report.Type) => verificationList(copy, "ru", input).facts.map((line) => line.text)
+const unchecked = (input: typeof Report.Type) => verificationList(copy, "ru", input).gaps.map((gap) => gap.label)
+
+test("a preview of a completed run does not read as a partial calculation", () => {
+  const input = checked([run, big(3, "run")], [unconfirmed("unreadTableRows")])
+
+  expect(dict[`verified.summary.${verificationVerdict(input, false)!}`]).toBe("Проверено: расхождений нет")
+  expect(lines(input)[1]).toBe("Просмотрены первые строки: 3 из 3\u00a0669, расчёт шёл по всем")
+  expect(unchecked(input)).toEqual([])
+  expect(lines(checked([run, big(0, "run")]))[1]).toBe(
+    "Расчёт шёл по всем строкам (3\u00a0669), сами строки не просматривались",
+  )
+})
+
+test.each([
+  ["without a launch", [big(3)], "Прочитаны строки таблицы · 3 из 3\u00a0669"],
+  ["with another launch", [run, big(3, "other")], "Прочитаны строки результата · 3 из 3\u00a0669"],
+])("keeps the plain words for a preview %s", (_, evidence, text) => {
+  const input = checked(evidence, [unconfirmed("unreadTableRows")])
+
+  expect(lines(input).at(-1)).toBe(text)
+  expect(unchecked(input)).toEqual(["строки за пределами выборки"])
+})
+
+test("lists only real gaps, never what nobody asked for", () => {
+  expect(unchecked(checked([run], [never("noSaveReceipt"), never("noTableReadReceipt")]))).toEqual([])
+  expect(unchecked(checked([run], [never("noTableReadReceipt"), unconfirmed("noSaveReceipt")]))).toEqual([
+    "сохранение пакета (нет подтверждения)",
+  ])
+})
+
+test("merges equal lines and keeps every step behind them", () => {
+  const again = (id: string) => ({ ...run, executionId: id })
+  const list = verificationList(copy, "ru", checked([again("one"), again("two"), read(5)]))
+
+  expect(list.facts.map((line) => [line.text, line.sources.length])).toEqual([
+    ["Запуск в рабочем пакете завершён", 2],
+    ["Прочитаны строки таблицы · 5 из 5", 1],
+  ])
 })

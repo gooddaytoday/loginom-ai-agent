@@ -5,10 +5,9 @@ import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
 import { Schema } from "effect"
 import { createMemo, For, Show } from "solid-js"
-import { turnStopped, verificationVerdict } from "./app-verified-machine"
+import { turnStopped, verificationList, verificationVerdict } from "./app-verified-machine"
 import { createAppVerification } from "./app-verified-request"
 import type definition from "./index"
-import { loginomStepPhrase } from "./step-phrase"
 
 const decodeReport = Schema.decodeUnknownSync(Report)
 
@@ -56,9 +55,11 @@ function AppVerified(input: TurnResultProps) {
 
         const hasFacts = () => Boolean(report()?.facts.length)
 
-        const gaps = createMemo(
-          () => report()?.notVerified.filter((gap) => hasFacts() || gap.status === "unconfirmed") ?? [],
-        )
+        const list = createMemo(() => {
+          const value = report()
+
+          return value ? verificationList(ctx, ctx.locale.locale(), value) : { facts: [], gaps: [] }
+        })
 
         const verdict = createMemo(() => {
           const value = report()
@@ -69,30 +70,6 @@ function AppVerified(input: TurnResultProps) {
             value,
             turnStopped(input.messages, input.session.server.data.session.message.list(sessionID), input.promptID),
           )
-        })
-
-        // The same limit applies to many reads: name it once with their number; each click shows the next one.
-        const limits = createMemo(() => {
-          const groups = new Map<string, NonNullable<ReturnType<typeof gaps>[number]["call"]>[]>()
-
-          for (const gap of gaps()) {
-            const subject = ctx.t(`verified.reason.${gap.reason}`)
-            // A run without a receipt beside confirmed ones must not read as the opposite of «Запуск завершён».
-            const someRuns =
-              gap.reason === "noExecutionReceipt" && report()?.facts.some((fact) => fact.evidence.kind === "executed")
-            const label =
-              gap.reason === "unreadTableRows"
-                ? subject
-                : someRuns
-                  ? ctx.t("verified.gap.someRuns")
-                  : ctx.t(`verified.gap.${gap.status}`, { subject })
-            const calls = groups.get(label) ?? []
-
-            if (gap.call) calls.push(gap.call)
-            groups.set(label, calls)
-          }
-
-          return [...groups].map(([label, calls]) => ({ label, calls }))
         })
 
         return (
@@ -116,48 +93,50 @@ function AppVerified(input: TurnResultProps) {
                       <Icon name="outline-chevron-right" size="small" class="shrink-0 group-open:rotate-90" />
                       {ctx.t(`verified.summary.${verdict}`)}
                     </summary>
-                    <Show when={report()!.facts.length > 0}>
+                    <Show when={list().facts.length > 0}>
                       <ul class="my-2 list-disc space-y-1 pl-5 text-14-regular">
-                        <For each={report()!.facts}>
-                          {(fact) => (
-                            <li>
-                              <button
-                                type="button"
-                                class={verificationLink}
-                                onClick={() => input.revealTool(fact.source)}
-                              >
-                                {fact.saveConfirmedLater
-                                  ? ctx.t("verified.saveConfirmedLater")
-                                  : // The file counts every workflow, the reopened screen only one: no second node count.
-                                    fact.evidence.kind === "savedFileRead"
-                                    ? ctx.t("verified.savedFileReadLine")
-                                    : loginomStepPhrase(ctx, fact.evidence, {
-                                        savePathConfirmed: fact.savePathConfirmed,
-                                      })}
-                              </button>
-                              <Show when={fact.relativeToSave}>
-                                {(save) => (
-                                  <>
-                                    {" · "}
-                                    <button
-                                      type="button"
-                                      class={verificationLink}
-                                      onClick={() => input.revealTool(save().source)}
-                                    >
-                                      {ctx.t(`verified.saveTiming.${save().timing}`)}
-                                    </button>
-                                  </>
-                                )}
-                              </Show>
-                            </li>
-                          )}
+                        <For each={list().facts}>
+                          {(line) => {
+                            // Each click on a merged line shows its next step.
+                            let next = 0
+                            let timed = 0
+
+                            return (
+                              <li>
+                                <button
+                                  type="button"
+                                  class={verificationLink}
+                                  onClick={() => input.revealTool(line.sources[next++ % line.sources.length]!)}
+                                >
+                                  {line.text}
+                                </button>
+                                <Show when={line.timing}>
+                                  {(timing) => (
+                                    <>
+                                      {" · "}
+                                      <button
+                                        type="button"
+                                        class={verificationLink}
+                                        onClick={() =>
+                                          input.revealTool(line.timingSources[timed++ % line.timingSources.length]!)
+                                        }
+                                      >
+                                        {ctx.t(`verified.saveTiming.${timing()}`)}
+                                      </button>
+                                    </>
+                                  )}
+                                </Show>
+                                {line.sources.length > 1 ? ` · ${line.sources.length}` : ""}
+                              </li>
+                            )
+                          }}
                         </For>
                       </ul>
                     </Show>
-                    <Show when={gaps().length > 0}>
+                    <Show when={list().gaps.length > 0}>
                       <p>
                         <strong>{ctx.t("verified.unchecked")}</strong>
-                        <For each={limits()}>
+                        <For each={list().gaps}>
                           {(limit) => {
                             let next = 0
 

@@ -1,4 +1,5 @@
 import type { Report } from "@loginom-ai-agent/loginom-agent/app-verified-contract"
+import { loginomStepPhrase } from "./step-phrase"
 
 export type State =
   | { type: "loading" | "failed"; attempt: number }
@@ -91,4 +92,95 @@ export function turnStopped(
   const end = start < 0 ? undefined : history.slice(start + 1).find((message) => message.type === "idle")
 
   return answers.some((answer) => answer.error) || (end !== undefined && end.outcome !== "succeeded")
+}
+
+type Fact = (typeof Report.Type)["facts"][number]
+type Gap = (typeof Report.Type)["notVerified"][number]
+
+/**
+ * What the opened check line lists. A preview of a completed run is worded as a preview, only real gaps are named,
+ * and equal lines are one line that keeps every step behind it.
+ */
+export function verificationList(
+  copy: Parameters<typeof loginomStepPhrase>[0],
+  locale: string,
+  report: typeof Report.Type,
+) {
+  const runs = new Set(report.facts.flatMap((f) => (f.evidence.kind === "executed" ? [f.evidence.executionId] : [])))
+  // Only a confirmed launch of the same execution proves that the calculation covered every row.
+  const preview = (fact: Fact) =>
+    fact.evidence.kind === "tableRead" &&
+    fact.evidence.rowsRead < fact.evidence.rowCount &&
+    fact.evidence.executionId !== undefined &&
+    runs.has(fact.evidence.executionId)
+  const number = new Intl.NumberFormat(locale)
+  const phrase = (fact: Fact) => {
+    const evidence = fact.evidence
+
+    if (fact.saveConfirmedLater) return copy.t("verified.saveConfirmedLater")
+
+    // The file counts every workflow, the reopened screen only one: no second node count.
+    if (evidence.kind === "savedFileRead") return copy.t("verified.savedFileReadLine")
+
+    if (evidence.kind !== "tableRead")
+      return loginomStepPhrase(copy, evidence, { savePathConfirmed: fact.savePathConfirmed })
+
+    const rows = { rowsRead: number.format(evidence.rowsRead), rowCount: number.format(evidence.rowCount) }
+
+    if (!preview(fact)) return copy.t(evidence.executionId ? "verified.resultRead" : "verified.tableRead", rows)
+
+    return copy.t(evidence.rowsRead ? "verified.previewRead" : "verified.previewNone", rows)
+  }
+
+  const facts = new Map<
+    string,
+    { text: string; timing?: "before" | "after"; sources: Fact["source"][]; timingSources: Fact["source"][] }
+  >()
+
+  for (const fact of report.facts) {
+    const text = phrase(fact)
+    const timing = fact.relativeToSave?.timing
+    const key = JSON.stringify([text, timing])
+    const line = facts.get(key) ?? { text, timing, sources: [], timingSources: [] }
+    line.sources.push(fact.source)
+
+    if (fact.relativeToSave) line.timingSources.push(fact.relativeToSave.source)
+    facts.set(key, line)
+  }
+
+  // A read whose partial rows are all previews of completed runs leaves nothing unchecked.
+  const explained = (gap: Gap) => {
+    if (gap.reason !== "unreadTableRows") return false
+
+    const partial = report.facts.filter(
+      (fact) =>
+        fact.source.messageID === gap.call?.messageID &&
+        fact.source.toolCallID === gap.call.toolCallID &&
+        fact.evidence.kind === "tableRead" &&
+        fact.evidence.rowsRead < fact.evidence.rowCount,
+    )
+
+    return partial.length > 0 && partial.every(preview)
+  }
+
+  const gaps = new Map<string, NonNullable<Gap["call"]>[]>()
+
+  for (const gap of report.notVerified) {
+    if (gap.status !== "unconfirmed" || explained(gap)) continue
+
+    const subject = copy.t(`verified.reason.${gap.reason}`)
+    // A run without a receipt beside confirmed ones must not read as the opposite of «Запуск завершён».
+    const label =
+      gap.reason === "unreadTableRows"
+        ? subject
+        : gap.reason === "noExecutionReceipt" && runs.size
+          ? copy.t("verified.gap.someRuns")
+          : copy.t("verified.gap.unconfirmed", { subject })
+    const calls = gaps.get(label) ?? []
+
+    if (gap.call) calls.push(gap.call)
+    gaps.set(label, calls)
+  }
+
+  return { facts: [...facts.values()], gaps: [...gaps].map(([label, calls]) => ({ label, calls })) }
 }
