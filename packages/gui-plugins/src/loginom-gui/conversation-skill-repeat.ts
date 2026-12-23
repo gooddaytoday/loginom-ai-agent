@@ -155,7 +155,8 @@ export function repeatDraft(facts: RepeatFacts, describe: (name: string, files: 
           : "Deliver the new file and point the existing import of the old file at it. Do not rebuild the scenario; keep every other node and setting. If the new file lacks a column the package needs, name it.",
         "Loginom reads the columns of a new file anew, so the first import request already carries the whole `settings`: source, format and every column (source_name, name, label, type, data_kind, used) as `loginom_package_inspect` shows them. The new path alone is refused.",
         ...(extension ? [`Before running, give every export node a new file name, keeping .${extension}, so earlier files stay.`] : []),
-        "Run the package and read the result node.",
+        "If a date or period written into the package (a filter, a formula, a caption) does not fit the dates of the new file, move it in your copy to the same kind of period in that file: a month to its last month with data, an end date to its last date. Say in the first line which period you used.",
+        "Run the package and read the result node. Never hand over an empty report: if no rows come out, find the reason and correct it in your copy.",
         'Then save your copy once, so nothing is left unsaved: `package.save_checkpoint` with the path `agent_copy.path` and `conflict_policy: "replace"`.',
         `${
           facts.form

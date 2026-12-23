@@ -118,6 +118,8 @@ test("the record names the package, the file and the columns, and keeps the orig
     "loginom_dock_prepare",
     "copy_for_edit: true",
     "already carries the whole `settings`",
+    "move it in your copy to the same kind of period",
+    "Never hand over an empty report",
     "Never save over",
   ])
     expect(draft.instructions).toContain(part)
