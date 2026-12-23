@@ -36,7 +36,10 @@ for (const width of [1280, 390]) {
     await page.screenshot({ path: testInfo.outputPath(`loginom-node-links-${width}.png`), animations: "disabled" })
 
     // In a narrow window the diagram covers the chat, so go back to reach the package line.
-    if (width === 390) await page.getByRole("tab", { name: "Разговор" }).click()
+    if (width === 390) {
+      await page.keyboard.press("Escape")
+      await expect(graph).toBeHidden()
+    }
     const strip = await openPackageStrip(page)
     await strip.getByRole("button", { name: "Скопировать путь" }).click()
     await expect.poll(readClipboard).toBe("/analyst/Пакеты/Продажи.lgp")
