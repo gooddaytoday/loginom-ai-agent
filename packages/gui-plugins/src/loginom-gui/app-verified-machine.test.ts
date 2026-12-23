@@ -144,11 +144,10 @@ test("a preview of a completed run does not read as a partial calculation", () =
   const input = checked([run, big(3, "run")], [unconfirmed("unreadTableRows")])
 
   expect(dict[`verified.summary.${verificationVerdict(input, false)!}`]).toBe("Проверено: расхождений нет")
-  expect(lines(input)[1]).toBe("Просмотрены первые строки: 3 из 3\u00a0669, расчёт шёл по всем")
+  expect(lines(input)).toEqual(["Расчёт выполнен, шагов: 1", "Посчитано по всем строкам: 3\u00a0669"])
   expect(unchecked(input)).toEqual([])
-  expect(lines(checked([run, big(0, "run")]))[1]).toBe(
-    "Расчёт шёл по всем строкам (3\u00a0669), сами строки не просматривались",
-  )
+  // Not one row looked at changes nothing: the line says what the calculation covered.
+  expect(lines(checked([run, big(0, "run")]))[1]).toBe("Посчитано по всем строкам: 3\u00a0669")
 })
 
 test.each([
@@ -168,12 +167,31 @@ test("lists only real gaps, never what nobody asked for", () => {
   ])
 })
 
-test("merges equal lines and keeps every step behind them", () => {
+test("counts the runs in one line and keeps every step behind it", () => {
   const again = (id: string) => ({ ...run, executionId: id })
   const list = verificationList(copy, "ru", checked([again("one"), again("two"), read(5)]))
 
-  expect(list.facts.map((line) => [line.text, line.sources.length])).toEqual([
-    ["Запуск в рабочем пакете завершён", 2],
-    ["Прочитаны строки таблицы · 5 из 5", 1],
+  expect(list.facts.map((line) => [line.text, line.sources.length, line.count])).toEqual([
+    ["Расчёт выполнен, шагов: 2", 2, undefined],
+    ["Результат прочитан полностью: 5 строк", 1, undefined],
   ])
+})
+
+test("puts the calculation first, then what it covered, then what was read, then the rest", () => {
+  const saved = { kind: "saved", path: "/a.lgp" }
+
+  expect(lines(checked([saved, read(5), big(3, "run"), run]))).toEqual([
+    "Расчёт выполнен, шагов: 1",
+    "Посчитано по всем строкам: 3\u00a0669",
+    "Результат прочитан полностью: 5 строк",
+    "Сохранение пакета завершено",
+  ])
+})
+
+test.each([
+  [1, "1 строка"],
+  [3, "3 строки"],
+  [21, "21 строка"],
+])("agrees the word with %s rows", (rowCount, words) => {
+  expect(lines(checked([{ ...read(rowCount), rowCount }]))[0]).toBe(`Результат прочитан полностью: ${words}`)
 })

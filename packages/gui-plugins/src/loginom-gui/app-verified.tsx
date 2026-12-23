@@ -127,7 +127,7 @@ function AppVerified(input: TurnResultProps) {
                                     </>
                                   )}
                                 </Show>
-                                {line.sources.length > 1 ? ` · ${line.sources.length}` : ""}
+                                {line.count ? ` · ${line.count}` : ""}
                               </li>
                             )
                           }}

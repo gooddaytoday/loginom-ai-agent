@@ -114,6 +114,7 @@ export function verificationList(
     fact.evidence.executionId !== undefined &&
     runs.has(fact.evidence.executionId)
   const number = new Intl.NumberFormat(locale)
+  const plural = new Intl.PluralRules(locale)
   const phrase = (fact: Fact) => {
     const evidence = fact.evidence
 
@@ -125,28 +126,62 @@ export function verificationList(
     if (evidence.kind !== "tableRead")
       return loginomStepPhrase(copy, evidence, { savePathConfirmed: fact.savePathConfirmed })
 
-    const rows = { rowsRead: number.format(evidence.rowsRead), rowCount: number.format(evidence.rowCount) }
+    const rowCount = number.format(evidence.rowCount)
 
-    if (!preview(fact)) return copy.t(evidence.executionId ? "verified.resultRead" : "verified.tableRead", rows)
+    if (preview(fact)) return copy.t("verified.calculatedAll", { rowCount })
 
-    return copy.t(evidence.rowsRead ? "verified.previewRead" : "verified.previewNone", rows)
+    if (evidence.rowsRead === evidence.rowCount) {
+      const form = plural.select(evidence.rowCount)
+
+      return copy.t(`verified.fullRead.${form === "one" || form === "few" || form === "many" ? form : "other"}`, {
+        rowCount,
+      })
+    }
+
+    return copy.t(evidence.executionId ? "verified.resultRead" : "verified.tableRead", {
+      rowsRead: number.format(evidence.rowsRead),
+      rowCount,
+    })
+  }
+  // The calculation first, then what it covered, then what was read; files and saves keep their order after them.
+  const rank = (fact: Fact) => {
+    if (fact.evidence.kind === "executed") return 0
+
+    if (fact.evidence.kind !== "tableRead") return 3
+
+    return preview(fact) ? 1 : 2
   }
 
-  const facts = new Map<
+  const lines = new Map<
     string,
-    { text: string; timing?: "before" | "after"; sources: Fact["source"][]; timingSources: Fact["source"][] }
+    {
+      kind: Fact["evidence"]["kind"]
+      text: string
+      timing?: "before" | "after"
+      sources: Fact["source"][]
+      timingSources: Fact["source"][]
+    }
   >()
 
-  for (const fact of report.facts) {
-    const text = phrase(fact)
+  for (const fact of report.facts.toSorted((left, right) => rank(left) - rank(right))) {
+    const kind = fact.evidence.kind
+    // Runs are one line whatever their scope: only their number is worth saying.
+    const text = kind === "executed" ? "" : phrase(fact)
     const timing = fact.relativeToSave?.timing
-    const key = JSON.stringify([text, timing])
-    const line = facts.get(key) ?? { text, timing, sources: [], timingSources: [] }
+    const key = JSON.stringify([kind, text, timing])
+    const line = lines.get(key) ?? { kind, text, timing, sources: [], timingSources: [] }
     line.sources.push(fact.source)
 
     if (fact.relativeToSave) line.timingSources.push(fact.relativeToSave.source)
-    facts.set(key, line)
+    lines.set(key, line)
   }
+
+  const facts = [...lines.values()].map((line) => ({
+    ...line,
+    text: line.kind === "executed" ? copy.t("verified.runs", { count: line.sources.length }) : line.text,
+    // How many reads stand behind a line about rows says nothing to the person.
+    count: line.kind === "executed" || line.kind === "tableRead" || line.sources.length < 2 ? undefined : line.sources.length,
+  }))
 
   // A read whose partial rows are all previews of completed runs leaves nothing unchecked.
   const explained = (gap: Gap) => {
@@ -182,5 +217,5 @@ export function verificationList(
     gaps.set(label, calls)
   }
 
-  return { facts: [...facts.values()], gaps: [...gaps].map(([label, calls]) => ({ label, calls })) }
+  return { facts, gaps: [...gaps].map(([label, calls]) => ({ label, calls })) }
 }
