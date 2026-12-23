@@ -255,7 +255,9 @@ export async function copyPreviewSelection(driver, q, state, target = null) {
         await page.waitForTimeout(150);
         const settled = await read();
         if (settled.view_mode === 'grid' && !selectedCells(settled)?.length) {
-          await click(await get('cell_point', cells[0]), {delay: 80});
+          // On first open, NavigationModel sends repeat clicks to colRowNo.
+          // Moving within the cell selects it through SpreadsheetModel drag-select.
+          await driver.drag(await get('cell_point', {...cells[0], drag: true}));
         }
       }
     }

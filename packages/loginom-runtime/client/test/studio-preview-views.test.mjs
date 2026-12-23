@@ -180,16 +180,34 @@ test('copies a single grid cell with one sustained click when selection succeeds
   assert.deepEqual(clicks, [80]);
 });
 
-test('copies after the first grid click clears the preselection', async () => {
+test('copies after a micro-drag restores selection on the first opening of the preview window', async () => {
   const ui = probeFixture({window: true});
-  const readClipboard = mockClipboard(ui, () => ui.cell.textContent);
-  const click = ui.page.mouse.click;
+  const readClipboard = mockClipboard(ui, () => {
+    assert.ok(ui.cell.classList.contains('x-grid-cell-selected'));
+    return ui.cell.textContent;
+  });
   const clicks = [];
+  const drag = [];
   ui.cell.classList.add('x-grid-cell-selected');
-  ui.page.mouse.click = async (x, y, options) => {
-    clicks.push({x, delay: options?.delay});
-    if (clicks.length === 1) ui.cell.classList.remove('x-grid-cell-selected');
-    else await click(x, y);
+  ui.page.mouse = {
+    async click(x, y, options) {
+      clicks.push(options?.delay);
+      assert.equal(ui.document.elementFromPoint(x, y), ui.cell);
+      ui.cell.classList.remove('x-grid-cell-selected');
+    },
+    async move(x, y, options) {
+      const rect = ui.cell.getBoundingClientRect();
+      assert.equal(rect.x, 550);
+      assert.ok(x > rect.x && x < rect.x + rect.width);
+      assert.ok(y > rect.y && y < rect.y + rect.height);
+      assert.equal(ui.document.elementFromPoint(x, y), ui.cell);
+      drag.push(['move', x, y, options?.steps]);
+    },
+    async down() { drag.push(['down']); },
+    async up() {
+      drag.push(['up']);
+      ui.cell.classList.add('x-grid-cell-selected');
+    },
   };
   ui.page.waitForTimeout = async ms => {
     if (ms === 150) ui.cell.rect.x = 550;
@@ -200,8 +218,13 @@ test('copies after the first grid click clears the preselection', async () => {
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
   assert.equal(result.output.copied_text, ui.cell.textContent);
   assert.equal(readClipboard(), ui.cell.textContent);
-  assert.deepEqual(clicks.map(({delay}) => delay), [80, 80]);
-  assert.equal(clicks[1].x - clicks[0].x, 150);
+  assert.deepEqual(clicks, [80]);
+  assert.deepEqual(drag.map(([event]) => event), ['move', 'down', 'move', 'up']);
+  const [, fromX, fromY, fromSteps] = drag[0];
+  const [, toX, toY, toSteps] = drag[2];
+  assert.equal(fromSteps, undefined);
+  assert.equal(toSteps, 12);
+  assert.ok(fromX !== toX || fromY !== toY);
 });
 
 test('stops single-cell grid copy when selection cannot be confirmed', async t => {
@@ -209,14 +232,18 @@ test('stops single-cell grid copy when selection cannot be confirmed', async t =
     ['wrong cell', 'PREVIEW_UNCONFIRMED'],
     ['form mode', 'PREVIEW_UNCONFIRMED'],
     ['cell disappears during the wait', 'PREVIEW_CELL_UNAVAILABLE'],
+    ['only the cell center is hittable', 'PREVIEW_CELL_UNAVAILABLE'],
   ]) {
     await t.test(fault, async () => {
       const ui = probeFixture({window: true});
       const readClipboard = mockClipboard(ui, () => assert.fail('Copy ran without confirmed selection'));
       const waits = [];
       ui.cell.classList.add('x-grid-cell-selected');
-      ui.page.mouse.click = async () => {
-        ui.gestures.push('click');
+      ui.page.mouse.move = async () => { ui.gestures.push('move'); };
+      ui.page.mouse.down = async () => { ui.gestures.push('down'); };
+      ui.page.mouse.up = async () => { ui.gestures.push('up'); };
+      ui.page.mouse.click = async (_x, _y, options) => {
+        ui.gestures.push(['click', options?.delay]);
         ui.cell.classList.remove('x-grid-cell-selected');
         if (fault === 'wrong cell') {
           ui.addElement(ui.cell.parentElement, 'div', {tid: 'normalHeaderCt;other_key_0',
@@ -233,14 +260,23 @@ test('stops single-cell grid copy when selection cannot be confirmed', async t =
         if (ms !== 150) return;
         waits.push(ms);
         if (fault === 'cell disappears during the wait') ui.cell.remove();
+        if (fault === 'only the cell center is hittable') {
+          const hitTest = ui.document.elementFromPoint.bind(ui.document);
+          const {x, y, width, height} = ui.cell.getBoundingClientRect();
+          ui.document.elementFromPoint = (px, py) => {
+            const hit = hitTest(px, py);
+            return hit === ui.cell && (px !== x + width / 2 || py !== y + height / 2)
+              ? ui.grid : hit;
+          };
+        }
       };
       const result = await invoke(ui, 'dock_preview_table', {
         action: 'select_and_copy', surface: 'grid', row: 1, columns: ['Probe'], copy: true,
       });
       assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
       assert.equal(result.error?.code, code);
-      assert.deepEqual(ui.gestures, ['click']);
-      assert.deepEqual(waits, fault === 'cell disappears during the wait' ? [150] : []);
+      assert.deepEqual(ui.gestures, [['click', 80]]);
+      assert.deepEqual(waits, code === 'PREVIEW_CELL_UNAVAILABLE' ? [150] : []);
       assert.equal(readClipboard(), 'fixture baseline');
     });
   }

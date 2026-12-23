@@ -326,7 +326,27 @@ export function previewSurface(rt, payload, tableForm, structured) {
             && position?.record === record && visible.some(c => c.name === target.column && c.cmp === position.column));
         });
       };
-      if (step === 'cell_point') return point(resolve(arg).el, 'PREVIEW_CELL_UNAVAILABLE');
+      if (step === 'cell_point') {
+        const {el} = resolve(arg);
+        const from = point(el, 'PREVIEW_CELL_UNAVAILABLE');
+        if (arg.drag !== true) return from;
+        const {x, y, width, height} = el.getBoundingClientRect();
+        const right = x + width;
+        const bottom = y + height;
+        const maxX = globalThis.innerWidth ?? Infinity;
+        const maxY = globalThis.innerHeight ?? Infinity;
+        const to = [
+          {x: Math.min(right - 1, from.x + 2), y: from.y},
+          {x: Math.max(x + 1, from.x - 2), y: from.y},
+          {x: from.x, y: Math.min(bottom - 1, from.y + 2)},
+          {x: from.x, y: Math.max(y + 1, from.y - 2)},
+        ].find(p => (p.x !== from.x || p.y !== from.y)
+          && p.x >= x && p.x < right && p.y >= y && p.y < bottom
+          && p.x >= 0 && p.x < maxX && p.y >= 0 && p.y < maxY
+          && el.contains(document.elementFromPoint(p.x, p.y)));
+        rt.need(to, 'PREVIEW_CELL_UNAVAILABLE');
+        return {from, to};
+      }
       if (step === 'selection_values') return selectionValues(anchor, arg, resolve, matchesSelection(arg.cells));
       if (step === 'edit_focus') {
         if (!editFocused(arg.cells)) {
