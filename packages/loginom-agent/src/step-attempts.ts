@@ -482,6 +482,33 @@ export function succeeded(result: StepTool) {
   )
 }
 
+/**
+ * What a receipt proves to be behind an earlier failed step: the operation a completed recovery released or one that
+ * ran well after all, and the node a later apply set up.
+ */
+export function settlement(tool: StepTool) {
+  if (tool.state.status !== "completed" || receiptPending(tool)) return
+
+  const value = facts(tool)
+
+  if (tool.name === "loginom_dock_operation_recover") {
+    const released =
+      value?.state === "settled" &&
+      (value.step ? value.step.outcome === "released" || value.step.outcome === "completed" : value.status === "SUCCEEDED")
+    const operation = tool.state.input.operation_id
+
+    return released && typeof operation === "string" ? { operation } : undefined
+  }
+
+  if (!value || !succeeded(tool)) return
+
+  // Looking at a node says nothing about what was left undone on it.
+  const applied =
+    value.kind !== "read" && (tool.name === "loginom_dock_node_apply" || tool.name === "loginom_dock_node_wait")
+
+  return { operation: value.operationId, ...(applied && value.node ? { node: value.node.guid } : {}) }
+}
+
 export function repeatedReadFailed(messages: readonly SessionMessage.Info[]) {
   return attemptsIn(messages).read !== undefined
 }

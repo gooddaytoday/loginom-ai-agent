@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { unknownWriteStep } from "@loginom-ai-agent/loginom-host/step-state"
-import type { SessionMessageAssistantTool, SessionMessageInfo } from "@opencode/client/promise"
+import type { JsonValue, SessionMessageAssistantTool, SessionMessageInfo } from "@opencode/client/promise"
 import { checkResult, clearable, clearResult, currentRecovery, needsCheck, recoveryHistory, shownWhileBusy } from "./machine"
 
 const writeID = "7e0cba6c-6ae5-4db4-b482-c9d42a0160f7"
@@ -384,5 +384,66 @@ test("a turn that succeeded keeps the card of a step with an unknown effect", ()
 
   expect(recovery([apply("unknown", 1, unknown), idle("succeeded")])).toMatchObject({
     failure: { operationId: "unknown" },
+  })
+})
+
+// Receipts of a live turn: an import stopped with an unknown effect, was released, and the same node was then set up
+// under a new operation.
+const nodeID = "{5a0d9f6e-2f6e-4f0a-9d8b-0a3c1f2b4d11}"
+const stoppedNode = { guid: nodeID, label: "Продажи", type: "imports.text" }
+const receipt = (
+  id: string,
+  created: number,
+  name: string,
+  input: Record<string, JsonValue>,
+  loginom: Record<string, JsonValue>,
+  failed = false,
+): SessionMessageInfo => ({
+  id,
+  type: "assistant",
+  agent: "build",
+  model: { id: "fixture", providerID: "test" },
+  time: { created, completed: created + 1 },
+  content: [{
+    type: "tool",
+    id: id + "-call",
+    name,
+    time: { created, ran: created, completed: created + 1 },
+    state: failed
+      ? { status: "error", input, error: { type: "tool.error", message: "NODE_APPLY_STOPPED" },
+        metadata: { loginom: { v: 1, state: "settled", ...loginom } } }
+      : { status: "completed", input, content: [{ type: "text", text: "ok" }],
+        metadata: { loginom: { v: 1, state: "settled", ...loginom } } },
+  }],
+})
+const unknownEffect = { outcome: "check_required", retryAvailable: false, persistence: "unknown", save: null }
+const done = { outcome: "completed", retryAvailable: false, persistence: "unknown", save: null }
+const applied = receipt("apply", 1, "loginom_dock_node_apply", { operation_id: "X-import" },
+  { operationId: "X-import", status: "SUCCEEDED", state: "running", node: stoppedNode })
+const stopped = receipt("wait", 2, "loginom_dock_node_wait", { operation_id: "X-import" },
+  { operationId: "X-import", status: "AMBIGUOUS", phase: "configure", node: stoppedNode, step: unknownEffect }, true)
+const recovered = receipt("recover", 4, "loginom_dock_operation_recover",
+  { operation_id: "X-import", recovery_operation_id: "repair-1", strategy: "abandon_operation" },
+  { operationId: "X-import", status: "SUCCEEDED", step: { ...done, outcome: "released" } })
+const again = receipt("again", 5, "loginom_dock_node_apply", { operation_id: "X-import-configure" },
+  { operationId: "X-import-configure", status: "SUCCEEDED", kind: "configure", node: stoppedNode, step: done })
+const elsewhere = receipt("other", 6, "loginom_dock_node_apply", { operation_id: "calc" },
+  { operationId: "calc", status: "SUCCEEDED", kind: "configure", step: done,
+    node: { guid: "{9b1c2d3e-0000-4000-8000-000000000001}", label: "Калькулятор", type: "transform.calculator" } })
+
+test.each([
+  { proof: "a completed recovery", later: [recovered] },
+  { proof: "a later success on the same node", later: [again] },
+  { proof: "both, as it happened", later: [recovered, again, elsewhere] },
+])("a stopped step is settled by $proof", ({ later }) => {
+  const history = recoveryHistory([applied, stopped, ...later, idle("succeeded")])
+
+  expect(history.writes).toEqual([])
+  expect(currentRecovery(history, () => ({ kind: "idle" }))).toBeUndefined()
+})
+
+test("a stopped step nobody recovered keeps its card after the turn", () => {
+  expect(recovery([applied, stopped, elsewhere, idle("succeeded")])).toMatchObject({
+    failure: { operationId: "X-import" },
   })
 })

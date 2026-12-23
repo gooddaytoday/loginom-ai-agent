@@ -568,3 +568,39 @@ test("a retry of an ambiguous Save refused before Runtime is the original attemp
     ).toEqual([unconfirmed("noSaveReceipt", ref("save", "save-tool"))])
   }
 })
+
+test("a stopped step that was recovered or done again leaves no unconfirmed gap", () => {
+  const node = { guid: "{5a0d9f6e-2f6e-4f0a-9d8b-0a3c1f2b4d11}", label: "Продажи", type: "imports.text" }
+  const call = (id: string, name: string, status: string, input: object, loginom: object) => ({
+    type: "assistant",
+    id,
+    content: [
+      {
+        type: "tool" as const,
+        id: id + "-tool",
+        name,
+        state: { status, input, metadata: { generation: 4, loginom: { v: 1, attempt: 1, ...loginom } } },
+      },
+    ],
+  })
+  const apply = call("apply", "loginom_dock_node_apply", "completed", { finish: "execute", target: { type: "imports.text" } },
+    { operationId: "X-import", state: "running", node })
+  const stopped = call("wait", "loginom_dock_node_wait", "error", { operation_id: "X-import" },
+    { operationId: "X-import", state: "settled", status: "AMBIGUOUS", node })
+  const recovered = call("recover", "loginom_dock_operation_recover", "completed",
+    { operation_id: "X-import", strategy: "abandon_operation" },
+    { operationId: "X-import", state: "settled", status: "SUCCEEDED" })
+  const again = call("again", "loginom_dock_node_apply", "completed", { finish: "done", target: { type: "imports.text" }, read: { ports: [] } },
+    { operationId: "X-import-configure", state: "settled", status: "SUCCEEDED", node })
+  const unconfirmedGaps = (...later: ReturnType<typeof call>[]) =>
+    appVerifiedSummary([user("prompt"), apply, stopped, ...later], "prompt").notVerified.filter(
+      (gap) => gap.status === "unconfirmed",
+    )
+
+  expect(unconfirmedGaps(recovered)).toEqual([])
+  expect(unconfirmedGaps(again)).toEqual([])
+  expect(unconfirmedGaps()).toEqual([
+    unconfirmed("noExecutionReceipt", ref("apply", "apply-tool")),
+    unconfirmed("noTableReadReceipt", ref("apply", "apply-tool")),
+  ])
+})

@@ -2,6 +2,7 @@ import { Option, Schema } from "effect"
 import { defaultUserNodeReadPorts } from "../../loginom-runtime/client/lib/user-workflow.mjs"
 import type { Report, call, gap, request, summaryFact } from "./app-verified-contract"
 import { decodeLoginomMetadata, LoginomEvidence, type LoginomMetadata } from "./loginom-metadata"
+import { settlement } from "./step-attempts"
 
 const decodeReceipt = Schema.decodeUnknownOption(Schema.Struct({ generation: Schema.Int, loginom: Schema.Unknown }))
 const decodeInput = Schema.decodeUnknownOption(
@@ -15,6 +16,7 @@ const decodeInput = Schema.decodeUnknownOption(
     operation_id: Schema.optional(Schema.String),
   }),
 )
+const decodeRecord = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.Unknown))
 const decodeSavePath = Schema.decodeUnknownOption(Schema.Struct({ parameters: Schema.Struct({ path: Schema.String }) }))
 
 const checks = {
@@ -175,7 +177,13 @@ export function appVerifiedSummary(messages: readonly Message[], promptID: strin
 }
 
 function projectTurn(messages: readonly Message[], start: number) {
-  const attempts: { checks: Check[]; call: typeof call.Type; observed: Set<EvidenceKind> }[] = []
+  const attempts: {
+    checks: Check[]
+    call: typeof call.Type
+    observed: Set<EvidenceKind>
+    operationId?: string
+    node?: string
+  }[] = []
   const pending = new Map<string, (typeof attempts)[number]["observed"]>()
   const saveAttempts = new Map<string, (typeof attempts)[number]["observed"]>()
   const originalSaves = new Set<string>()
@@ -215,7 +223,16 @@ function projectTurn(messages: readonly Message[], start: number) {
         originalSaves.add(loginom.operationId)
       }
       if (wanted.length) {
-        attempts.push({ checks: wanted, call: reference, observed })
+        const input = Option.getOrUndefined(decodeInput(part.state.input))
+        attempts.push({
+          checks: wanted,
+          call: reference,
+          observed,
+          // Saves are settled by their own receipts; only a node step can be released or done again.
+          ...(part.name === "loginom_dock_action_run"
+            ? {}
+            : { operationId: loginom?.operationId ?? input?.operation_id, node: loginom?.node?.guid }),
+        })
         if (operation && loginom?.state === "running") pending.set(operation, observed)
       }
       if (
@@ -307,8 +324,48 @@ function projectTurn(messages: readonly Message[], start: number) {
     }
     return fact
   })
+  // A step released by a recovery, or whose node a later apply set up, is no longer a launch left unconfirmed.
+  const calls = messages.slice(start + 1).flatMap((message) =>
+    message.type !== "assistant"
+      ? []
+      : (message.content ?? []).flatMap((part) => {
+          if (part.type !== "tool" || part.state.status !== "completed") return []
+
+          return [
+            {
+              messageID: message.id,
+              tool: {
+                type: "tool" as const,
+                id: part.id,
+                name: part.name,
+                state: {
+                  status: "completed" as const,
+                  input: Option.getOrElse(decodeRecord(part.state.input), () => ({})),
+                  metadata: Option.getOrElse(decodeRecord(part.state.metadata), () => ({})),
+                },
+              },
+            },
+          ]
+        }),
+  )
+  const behind = (attempt: (typeof attempts)[number]) => {
+    const from = calls.findIndex(
+      (call) => call.messageID === attempt.call.messageID && call.tool.id === attempt.call.toolCallID,
+    )
+
+    return calls.slice(from + 1).some((call) => {
+      const settled = settlement(call.tool)
+
+      if (!settled) return false
+
+      if (call.tool.name === "loginom_dock_operation_recover") return settled.operation === attempt.operationId
+
+      // Only a step that brought nothing back can be done again by another one.
+      return !!attempt.node && settled.node === attempt.node && attempt.observed.size === 0
+    })
+  }
   const notVerified: (typeof gap.Type)[] = []
-  for (const attempt of attempts)
+  for (const attempt of attempts.filter((attempt) => !behind(attempt)))
     for (const check of attempt.checks)
       if (!attempt.observed.has(check))
         notVerified.push({ reason: checks[check], status: "unconfirmed", call: attempt.call })

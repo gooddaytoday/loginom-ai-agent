@@ -167,14 +167,14 @@ test("after the answer only open problems, exports and notices stay outside the 
     },
   )
 
-  const done = (id: string, name: string, loginom: Record<string, JsonValue> = {}) => ({
+  const done = (id: string, name: string, loginom: Record<string, JsonValue> = {}, input: Record<string, JsonValue> = {}) => ({
     type: "tool" as const,
     id,
     name,
     time: { created: 1 },
     state: {
       status: "completed" as const,
-      input: {},
+      input,
       content: [{ type: "text" as const, text: "" }] as [{ type: "text"; text: string }],
       metadata: { loginom: { v: 1, operationId: id, state: "settled", ...loginom } },
     },
@@ -220,12 +220,14 @@ test("after the answer only open problems, exports and notices stay outside the 
           done("plain", "loginom_dock_node_apply", { status: "SUCCEEDED" }),
           failed("passed", "not_applied"),
           failed("unknown", "check_required"),
+          failed("released", "check_required"),
+          done("recover", "loginom_dock_operation_recover", { status: "SUCCEEDED" }, { operation_id: "released" }),
         ],
       },
     ],
   })
 
   if (value?.kind !== "summary") throw new Error("Missing summary")
-  expect(value.summarizedParts.map((part) => part.partID)).toEqual(["skill", "upload", "plain", "passed"])
+  expect(value.summarizedParts.map((part) => part.partID)).toEqual(["skill", "upload", "plain", "passed", "released", "recover"])
   expect(value.visibleToolIDs).toEqual(["unknown"])
 })

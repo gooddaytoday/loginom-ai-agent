@@ -5,6 +5,7 @@ import {
   interruptedWriteWithContents,
   isPoll,
   isRead,
+  settlement,
   receiptPending,
   sameStep,
   succeeded,
@@ -138,6 +139,7 @@ function recoverTurn(
   roots: Map<string, OriginCall>,
   older: ReadonlyMap<string, OriginCall> | undefined,
   confirmations: readonly (typeof ConfirmedWriteAcceptance.Type)[],
+  nodes: Map<string, string>,
   latest = false,
 ): TurnRecovery {
   const source = Option.getOrUndefined(retrySource(user?.metadata?.loginomRetry))
@@ -152,6 +154,21 @@ function recoverTurn(
     if (write) sources.set(write.id, { failure: write, messageID: attempt.messageID, call: attempt.call })
 
     recordWrite(writes, attempt, confirmations, write)
+
+    // Which node each failed step worked on, to see a later apply set it up after all.
+    const node = facts(attempt.result)?.node?.guid ?? facts(attempt.call)?.node?.guid
+    if (write && node) nodes.set(write.operationId, node)
+
+    // A completed recovery, or a later success on the same node, is proof that the step is behind. A failed save or
+    // copy keeps its own card: its file is checked, not its node.
+    const settled = settlement(attempt.result)
+    if (settled)
+      for (const [key, failure] of writes) {
+        if (failure.contents || failure.reaccept) continue
+
+        if (failure.operationId === settled.operation || (settled.node && nodes.get(failure.operationId) === settled.node))
+          writes.delete(key)
+      }
 
     // Owner decision step-check-closed-by-save: a later verified save of the chat's working copy supersedes earlier
     // steps whose package effect stayed unconfirmed. «Изменения пакета» shows what the copy holds. Failed saves and
@@ -255,6 +272,7 @@ export function recoveryHistory(
   const missing: RetryOrigin[] = []
   const sources = new Map<string, Source>()
   const roots = new Map<string, OriginCall>()
+  const nodes = new Map<string, string>()
   let start = 0
   let user: RecoveryUser | undefined
 
@@ -274,7 +292,7 @@ export function recoveryHistory(
 
     if (source) attempted.add(source)
 
-    const turn = recoverTurn(user, transcript.slice(start, index), sources, writes, roots, older, confirmations)
+    const turn = recoverTurn(user, transcript.slice(start, index), sources, writes, roots, older, confirmations, nodes)
 
     if (turn.confirmed) confirmed.add(turn.confirmed)
 
@@ -288,7 +306,7 @@ export function recoveryHistory(
     start = index + 1
   }
 
-  const latest = recoverTurn(user, transcript.slice(start), sources, writes, roots, older, confirmations, true)
+  const latest = recoverTurn(user, transcript.slice(start), sources, writes, roots, older, confirmations, nodes, true)
 
   if (latest.confirmed) confirmed.add(latest.confirmed)
 

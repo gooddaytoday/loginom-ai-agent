@@ -14,6 +14,7 @@ import { confirmedExport, isExportRequest, turnFilesLine } from "./export-receip
 import { hasGraphNotices } from "./graph-notices"
 import type definition from "./index"
 import { decodeFacts } from "./step-phrase"
+import { settlement } from "@loginom-ai-agent/loginom-agent/step-attempts"
 
 const decodeTurnFiles = Schema.decodeUnknownOption(
   Schema.Struct({
@@ -63,11 +64,9 @@ function staysOutside(call: SessionMessageAssistantTool, later: readonly { part:
   if (!failed || !facts || facts.step?.outcome === "not_applied") return false
 
   return !later.some((other) => {
-    if (other.part.state.status !== "completed") return false
+    const settled = settlement(other.part)
 
-    const next = Option.getOrUndefined(decodeFacts(other.part.state.metadata?.loginom))
-
-    return next?.status === "SUCCEEDED" && !!facts.node && next.node?.guid === facts.node.guid
+    return !!settled && (settled.operation === facts.operationId || (!!facts.node && settled.node === facts.node.guid))
   })
 }
 
