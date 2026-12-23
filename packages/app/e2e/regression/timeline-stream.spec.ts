@@ -425,6 +425,11 @@ test.describe("application verification", () => {
       const unchecked = scenario.kind === "failed" ? page.getByRole("region", { name: "Не проверено" }) : card
       const facts = card.getByRole("listitem")
 
+      // The result is one line; the list and the links open on click.
+      await expect(unchecked.locator("summary")).toHaveText(/^(Проверено|Не проверено)/)
+      await expect(facts).toHaveCount(0)
+      await unchecked.locator("summary").click()
+
       if (scenario.phrases.length) await expect(facts).toHaveText(scenario.phrases)
       else await expect(card).toHaveCount(0)
       expect(requests.length).toBeGreaterThan(0)
@@ -454,13 +459,6 @@ test.describe("application verification", () => {
         const node = page.locator(`[data-timeline-part-id="${renderedPartID("prt_verification_execution_1")}"]`)
 
         await expect(node.getByText("Выполнил узел «Фильтр»", { exact: true })).toBeVisible()
-        await page.getByRole("button", { name: "Подробно", exact: true }).click()
-        const output = node.getByRole("button", { name: "80 строк · 1 столбец", exact: true })
-
-        await expect(output).toBeVisible()
-        await output.click()
-        await expect(node.getByRole("table", { name: "Строки, которые получил агент" }).getByRole("row")).toHaveCount(81)
-        await output.click()
       }
 
       if (scenario.screenshot && testInfo.repeatEachIndex === 0) {
@@ -511,13 +509,14 @@ test.describe("application verification", () => {
         },
       })
 
-      const step = page.getByText("Сохранил «Продажи и прибыль.lgp» в /user", { exact: true })
+      const step = page.getByText("Сохранил «Продажи и прибыль.lgp»", { exact: true })
       const card = page.getByRole("region", { name: "Проверено приложением" })
-      const summary = page.getByRole("button", { name: /^Работал / })
+      const summary = page.getByRole("button", { name: /^Готово за / })
 
       await expect(summary).toHaveAttribute("aria-expanded", "false")
       await expect(card).toBeVisible()
       await expect(step).toHaveCount(0)
+      await card.locator("summary").click()
       await card.getByRole("button", { name: completedSave, exact: true }).click()
       await expect(step).toBeInViewport()
       await expect(card).toHaveCount(1)
@@ -534,7 +533,7 @@ test.describe("application verification", () => {
         },
         {
           link: "после сохранения",
-          title: "Сохранил «Продажи и прибыль.lgp» в /user",
+          title: "Сохранил «Продажи и прибыль.lgp»",
           step: saveStep(false, { fileExists: null }),
         },
         {
@@ -578,6 +577,8 @@ test.describe("application verification", () => {
 
       const card = page.getByRole("region", { name: "Проверено приложением" })
       const later = page.getByText("Выполнил узел «Расчёт остатков»", { exact: true })
+
+      await card.locator("summary").click()
 
       for (const [index, source] of sources.entries()) {
         if (index > 0) await page.getByRole("button", { name: "Перейти к последнему", exact: true }).click()
@@ -643,6 +644,7 @@ test.describe("application verification", () => {
 
       pending.release()
       await retry.click()
+      await card.locator("summary").click()
       await expect(card.getByRole("listitem")).toHaveText([runTitle])
       await expect(failure).toHaveCount(0)
     } finally {
@@ -4252,7 +4254,7 @@ test("delivers the persisted Save comparison and host fields to the Loginom time
     },
   })
 
-  await expect(page.getByText("Сохранил «ABC-анализ.lgp» в /user", { exact: true })).toBeVisible()
+  await expect(page.getByText("Сохранил «ABC-анализ.lgp»", { exact: true })).toBeVisible()
   const card = page.getByRole("region", { name: "Проверено приложением" })
 
   await expect(card.getByRole("listitem")).toHaveText(["Сохранение пакета завершено"])
@@ -4396,7 +4398,7 @@ for (const width of [1280, 390]) {
 
     await expect(brief).toHaveAttribute("aria-pressed", "true")
     await expect(imported.getByText("Прочитал таблицу", { exact: true })).toBeVisible()
-    await expect(saved.getByText("Сохранил «ABC-анализ.lgp» в /user", { exact: true })).toBeVisible()
+    await expect(saved.getByText("Сохранил «ABC-анализ.lgp»", { exact: true })).toBeVisible()
     await expect(activity).toBeVisible()
     await activity.click()
     await expect(profileTitle).toBeVisible()
@@ -4535,7 +4537,7 @@ test("Loginom shows aborted steps as stopped and preserves tool failures", async
       await expect(step.getByText("Шаг остановлен", { exact: true })).toBeVisible()
     }
 
-    await expect(page.getByText("Загрузил «Demo.lgp» в /user", { exact: true })).toBeVisible()
+    await expect(page.getByText("Загрузил «Demo.lgp»", { exact: true })).toBeVisible()
 
     await expect(failure).toContainText(
       "Не удалось выполнить узел в Loginom · Loginom не ответил · попытка 1",
@@ -4879,7 +4881,7 @@ for (const width of [1280, 390]) {
       loginom: { v: 1, kind: "upload", state: "settled", status: "SUCCEEDED", operationId: upload.operationId, upload },
     }
 
-    const phrase = page.getByText("Загрузил «sales#2025.csv» в /user", { exact: true })
+    const phrase = page.getByText("Загрузил «sales#2025.csv»", { exact: true })
     await expect(page.getByText("Жду подтверждения передачи.", { exact: true })).toBeVisible()
     await expect(phrase).toHaveCount(0)
     await timeline.send(partUpdated(toolPart("prt_verified_status", name, "error", {}, {
@@ -4893,7 +4895,7 @@ for (const width of [1280, 390]) {
       metadata: { loginom: { ...metadata.loginom,
         upload: { ...upload, runtimeId: "22222222-2222-4222-8222-222222222222", name: "north.tsv", destination: "/user/north.tsv" } } },
     })))
-    await expect(page.getByText("Загрузил «north.tsv» в /user", { exact: true })).toBeVisible()
+    await expect(page.getByText("Загрузил «north.tsv»", { exact: true })).toBeVisible()
     await expect(phrase).toHaveCount(1)
 
     const again = { ...upload, runtimeId: "33333333-3333-4333-8333-333333333333" }
@@ -4953,7 +4955,7 @@ for (const width of [1280, 390]) {
     await expect(read).toHaveCount(0)
 
     for (const name of ["sales.csv", "north.tsv"]) {
-      const receipt = page.getByText(`Загрузил «${name}» в /user`, { exact: true })
+      const receipt = page.getByText(`Загрузил «${name}»`, { exact: true })
       await expect(receipt).toHaveCount(1)
       await expect(receipt).toBeVisible()
     }
@@ -5005,10 +5007,10 @@ for (const width of [1280, 390]) {
     })
     await expect(page.getByRole("button", { name: /^Работал / })).toHaveAttribute("aria-expanded", "false")
     await expect(page.getByText("Не удалось подтвердить открытие пакета в Loginom", { exact: true })).toBeVisible()
-    await expect(page.getByText("Загрузил «Demo.lgp» в /user", { exact: true })).toBeVisible()
+    await expect(page.getByText("Загрузил «Demo.lgp»", { exact: true })).toBeVisible()
     await expect(page.getByText("Прочитал результат узла «Sales»", { exact: true })).toBeVisible()
     await expect(page.getByText("Прочитал результат узла «Other»", { exact: true })).toBeVisible()
-    const upload = page.getByText("Загрузил «sales.csv» в /user", { exact: true })
+    const upload = page.getByText("Загрузил «sales.csv»", { exact: true })
     await expect(upload).toBeVisible()
     await expect(upload).toHaveCount(1)
     await page.screenshot({ path: testInfo.outputPath(`loginom-upload-companion-${width}.png`), animations: "disabled" })

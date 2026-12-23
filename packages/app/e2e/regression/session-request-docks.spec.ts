@@ -923,7 +923,7 @@ for (const [file, serverName, action] of [
       const notice = `${locale === "ru" ? "Вы разрешили один раз" : "You allowed once"}: ${uploadLabel}`
       const receipt = page.getByText(notice, { exact: true })
       const delivered = page.getByText(
-        locale === "ru" ? `Загрузил «${file}» в /user` : `Uploaded “${file}” to /user`,
+        locale === "ru" ? `Загрузил «${file}»` : `Uploaded “${file}”`,
         { exact: true },
       )
       expect(replies).toEqual([])

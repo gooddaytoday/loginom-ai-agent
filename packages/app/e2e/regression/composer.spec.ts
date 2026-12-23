@@ -370,7 +370,7 @@ test("Loginom composer offers the package menu and shows an .lgp above the edito
   await expect(view.editor).toHaveText("Inspect package")
 
   await actions.getByRole("button", { name: "Ещё", exact: true }).click()
-  await expect(page).toHaveURL(/\/page\/loginom-gui\/catalog$/)
+  await expect(page).toHaveURL(/\/page\/loginom-gui\/packages\?/)
   await page.goBack()
   await expect(remove).toBeVisible()
   await remove.click()

@@ -1981,15 +1981,15 @@ test("reverting to another prompt replaces the file chips of an earlier restore"
 
   // The newest prompt's revert is Undo. The mock never hides the reverted prompt, so the first stays an earlier one.
   for (const [id, text, chips, action] of [
-    ["msg_queue_second", "Second prompt", 1, "Undo"],
+    ["msg_queue_second", "Second prompt", 1, "Edit question"],
     ["msg_queue_first", "First prompt", 0, "Revert to here"],
   ] as const) {
     await chooseUserMessageAction(page, userRow(page, id), action)
     await expect(view.input).toHaveText(text)
     await expect(chip).toHaveCount(chips)
 
-    if (action === "Undo") {
-      const toast = page.locator("[data-sonner-toast]").filter({ has: page.getByText("Reverted", { exact: true }) })
+    if (action === "Edit question") {
+      const toast = page.locator("[data-sonner-toast]").filter({ has: page.getByText("You can edit your question", { exact: true }) })
       await toast.getByRole("button", { name: "Dismiss", exact: true }).click()
       await expect(toast).toBeHidden()
     }
@@ -2036,7 +2036,7 @@ test("reverting a delivered prompt leaves queued prompts alone, as in the TUI", 
     (response) => new URL(response.url()).pathname === `/api/session/${sessionID}/revert/stage`,
   )
 
-  await chooseUserMessageAction(page, delivered, "Undo")
+  await chooseUserMessageAction(page, delivered, "Edit question")
   expect((await staged).ok()).toBe(true)
 
   await expect(view.input).toHaveText("First prompt")
@@ -2110,7 +2110,7 @@ for (const [action, status] of [
     if (status === "steering") await expect(message).toHaveAttribute("data-pending", "true")
     else await expect(message).not.toHaveAttribute("data-pending")
     const menu = await openUserMessageMenu(page, pending)
-    await expect(menu.getByRole("menuitem", { name: /^(Revert to here|Undo)$/ })).toHaveCount(0)
+    await expect(menu.getByRole("menuitem", { name: /^(Revert to here|Edit question)$/ })).toHaveCount(0)
     await menu.getByRole("menuitem", { name: action, exact: true }).click()
 
     await expect(pending).toHaveCount(0)

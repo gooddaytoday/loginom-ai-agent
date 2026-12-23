@@ -982,7 +982,7 @@ test.describe("revert", () => {
     )
 
     // The newest prompt's revert undoes the last turn.
-    await chooseUserMessageAction(page, message, "Undo")
+    await chooseUserMessageAction(page, message, "Edit question")
     expect((await response).ok()).toBe(true)
 
     await expect(page.getByRole("textbox", { name: "Prompt" })).toHaveText("Second prompt")
@@ -995,7 +995,7 @@ test.describe("revert", () => {
     { width: 1440, height: 900 },
     { width: 390, height: 844 },
   ]) {
-    test(`Undo on the Reverted toast restores the draft during its entrance at ${viewport.width}px`, async ({
+    test(`Put it back on the question-edit toast restores the draft during its entrance at ${viewport.width}px`, async ({
       page,
     }) => {
       await page.setViewportSize(viewport)
@@ -1010,7 +1010,7 @@ test.describe("revert", () => {
 
           if (!(toast instanceof HTMLElement) || !toast.matches('[data-sonner-toast][data-mounted="true"]')) return
 
-          if (toast.querySelector("[data-title]")?.textContent !== "Reverted") return
+          if (toast.querySelector("[data-title]")?.textContent !== "You can edit your question") return
 
           document.removeEventListener("transitionrun", pauseEntrance)
 
@@ -1028,11 +1028,11 @@ test.describe("revert", () => {
       })
 
       const message = page.locator('[data-message-id="msg_second"]')
-      await chooseUserMessageAction(page, message, "Undo")
+      await chooseUserMessageAction(page, message, "Edit question")
       await expect(prompt).toHaveText("Second prompt")
 
       const toast = page.locator('[data-sonner-toast][data-mounted="true"]').filter({
-        has: page.getByText("Reverted", { exact: true }),
+        has: page.getByText("You can edit your question", { exact: true }),
       })
 
       await expect(toast).toBeVisible()
@@ -1042,7 +1042,7 @@ test.describe("revert", () => {
         )
         .toBe(true)
 
-      const undo = toast.getByRole("button", { name: "Undo", exact: true })
+      const undo = toast.getByRole("button", { name: "Put it back", exact: true })
 
       const point = await undo.evaluate((button) => {
         const rect = button.getBoundingClientRect()
@@ -1082,7 +1082,7 @@ test.describe("revert", () => {
     const staged: { sessionID: string; messageID: string }[] = []
     const { session, editor } = await openSession(page, { ...workspace, onRevertStage: (input) => staged.push(input) })
     const prompt = page.getByRole("textbox", { name: "Prompt" })
-    const undoToast = page.getByRole("button", { name: "Undo", exact: true })
+    const undoToast = page.getByRole("button", { name: "Put it back", exact: true })
 
     const slash = async (command: string) => {
       await editor.press("ControlOrMeta+a")
@@ -1116,7 +1116,7 @@ test.describe("revert", () => {
     await expect(undoToast).toHaveCount(0)
   })
 
-  test("Undo after switching tabs restages the earlier revert in the Session it came from", async ({
+  test("the offer to undo a question edit leaves with its conversation", async ({
     page,
     viewport,
   }) => {
@@ -1146,29 +1146,20 @@ test.describe("revert", () => {
     await editor.pressSequentially("Draft in source")
     // The session is already reverted to msg_second, so msg_first is the newest prompt left.
     const message = page.locator('[data-timeline-row="UserMessage"][data-message-id="msg_first"]')
-    await chooseUserMessageAction(page, message, "Undo")
+    await chooseUserMessageAction(page, message, "Edit question")
     await expect(prompt).toHaveText("First prompt")
 
     await switchTab("Rewind other")
     await expectSessionTitle(page, "Rewind other")
 
-    const restaged = page.waitForResponse(
-      (response) =>
-        response.request().method() === "POST" &&
-        new URL(response.url()).pathname === "/api/session/ses_rewind_a/revert/stage",
-    )
-
-    await page.getByRole("button", { name: "Undo", exact: true }).click()
-    await restaged
-    expect(staged).toEqual([
-      { sessionID: "ses_rewind_a", messageID: "msg_first" },
-      { sessionID: "ses_rewind_a", messageID: "msg_second" },
-    ])
+    // The offer to put it back leaves with its conversation, and what was rewound stays rewound.
+    await expect(page.getByRole("button", { name: "Put it back", exact: true })).toHaveCount(0)
+    expect(staged).toEqual([{ sessionID: "ses_rewind_a", messageID: "msg_first" }])
     expect(cleared).toEqual([])
 
     await switchTab("Rewind source")
     await expectSessionTitle(page, "Rewind source")
-    await expect(prompt).toHaveText("Draft in source")
+    await expect(prompt).toHaveText("First prompt")
   })
 
   test("redo restores every reverted message at once, as in the TUI", async ({ page }) => {
@@ -1207,7 +1198,7 @@ test.describe("revert", () => {
     await page.goto(sessionHref("ses_child"))
     await expectSessionTitle(page, "Session message revert")
     const menu = await openUserMessageMenu(page, page.locator('[data-message-id="msg_second"]'))
-    await expect(menu.getByRole("menuitem", { name: /^(Revert to here|Undo)$/ })).toHaveCount(0)
+    await expect(menu.getByRole("menuitem", { name: /^(Revert to here|Edit question)$/ })).toHaveCount(0)
   })
 })
 
@@ -1218,13 +1209,18 @@ for (const width of [360, 390, 1440]) {
     await page.emulateMedia({ reducedMotion: "reduce" })
     const loginom = await openLoginomWindowFixture(page, 1, { canCopy: true })
     const row = page.getByRole("status", { name: "Рабочий пакет", exact: true })
-    const copy = row.getByRole("button", { name: "Скопировать путь", exact: true })
+    // The package is one line; a click opens it for the path and its copy button.
+    const strip = row.locator("xpath=ancestor::details")
+    const copy = strip.getByRole("button", { name: "Скопировать путь", exact: true })
     const clipboard = () => page.evaluate(() => navigator.clipboard.readText())
     const newPath = "/demo/Продажи — версия 2.lgp"
 
-    await expect(row.getByText("/demo/Продажи.lgp", { exact: true })).toBeVisible()
+    await expect(row.getByText("Продажи.lgp", { exact: true })).toBeVisible()
+    await expect(copy).toBeHidden()
+    await row.click()
+    await expect(strip.getByText("/demo/Продажи.lgp", { exact: true })).toBeVisible()
     await expect(copy).toBeVisible()
-    await expect(row.getByText("Путь последнего сохранения", { exact: true })).toBeVisible()
+    await expect(strip.getByText("Путь последнего сохранения", { exact: true })).toBeVisible()
     await copy.click()
     await expect.poll(clipboard).toBe("/demo/Продажи.lgp")
 
@@ -1234,7 +1230,7 @@ for (const width of [360, 390, 1440]) {
       ? page.getByRole("tablist", { name: "Вид разговора", exact: true })
       : page.getByRole("button", { name: "Файлы и шаги", exact: true })
     const [notice, navigation, workingPackage] = await Promise.all([
-      toast.boundingBox(), header.boundingBox(), row.boundingBox(),
+      toast.boundingBox(), header.boundingBox(), strip.boundingBox(),
     ])
 
     if (!notice || !navigation || !workingPackage) throw new Error("Missing session control or notification bounds")
@@ -1246,12 +1242,12 @@ for (const width of [360, 390, 1440]) {
     await loginom.save(newPath)
     await copy.click()
     await expect.poll(clipboard).toBe(newPath)
-    await expect(row.getByText(newPath, { exact: true })).toBeVisible()
-    await expect(row.getByText("Путь последнего сохранения", { exact: true })).toHaveCount(0)
+    await expect(strip.getByText(newPath, { exact: true })).toBeVisible()
+    await expect(strip.getByText("Путь последнего сохранения", { exact: true })).toHaveCount(0)
     await page.screenshot({ path: testInfo.outputPath(`working-package-copy-${width}.png`), animations: "disabled" })
 
     await loginom.closePackage()
-    await expect(row.getByText("Путь последнего сохранения", { exact: true })).toBeVisible()
+    await expect(strip.getByText("Путь последнего сохранения", { exact: true })).toBeVisible()
     await page.evaluate(() => navigator.clipboard.writeText(""))
     await copy.click()
     await expect.poll(clipboard).toBe(newPath)
@@ -1273,18 +1269,19 @@ for (const width of [1280, 390]) {
     await expect(row).toBeInViewport({ timeout: 30_000 })
     await expect(row.getByText("Продажи.lgp", { exact: true })).toBeVisible()
     await expect(row.getByText("не сохранено", { exact: true })).toBeVisible()
-    await expect(row.getByText("/common/demo/Продажи.lgp", { exact: true })).toBeVisible()
-    await expect(row.getByText(/Правка обнаружена: .+/)).toBeVisible()
-    await expect(row.getByText("окно открыто", { exact: true })).toBeVisible()
+    const strip = row.locator("xpath=ancestor::details")
+    await expect(strip.getByText("/common/demo/Продажи.lgp", { exact: true })).toBeHidden()
+    await row.click()
+    await expect(strip.getByText("/common/demo/Продажи.lgp", { exact: true })).toBeVisible()
+    await expect(strip.getByText(/Правка обнаружена|окно открыто/)).toHaveCount(0)
     expect(loginom.snapshotRequests[0]).toEqual({
       directory: fixture.directory,
       body: { input: { sessionID: fixture.targetID } },
     })
 
     await loginom.save()
-    await expect(row.getByText("сохранено", { exact: true })).toBeVisible()
     await expect(row.getByText("не сохранено", { exact: true })).toHaveCount(0)
-    await expect(row.getByText(/Сохранение подтверждено: .+/)).toBeVisible()
+    await expect(strip.getByText(/Сохранение подтверждено: .+/)).toBeVisible()
     await expect(row.getByText("только чтение", { exact: true })).toBeVisible()
     expect(loginom.accessRequests).toEqual([
       { input: { sessionID: fixture.targetID, packagePath: "/common/demo/Продажи.lgp" } },
@@ -1292,16 +1289,12 @@ for (const width of [1280, 390]) {
     ])
 
     loginom.setBusy()
-    await expect(row.getByText("Агент работает в окне", { exact: true })).toBeVisible()
     loginom.setBusyUnavailable(true)
     loginom.setUnavailable(true)
-    await expect(row.getByText(/данные устарели/)).toBeVisible()
-    await expect(row.getByText("/common/demo/Продажи.lgp", { exact: true })).toBeVisible()
     await expect(row.getByText("только чтение", { exact: true })).toHaveCount(0)
-    await expect(row.getByText("Агент работает в окне", { exact: true })).toBeVisible()
+    await expect(strip.getByText("/common/demo/Продажи.lgp", { exact: true })).toBeVisible()
     loginom.setBusyUnavailable(false)
     loginom.setUnavailable(false)
-    await expect(row.getByText(/данные устарели/)).toHaveCount(0)
     await expect(row.getByText("только чтение", { exact: true })).toBeVisible()
     await page.screenshot({ path: testInfo.outputPath(`package-row-${width}.png`) })
 
@@ -1362,9 +1355,8 @@ for (const width of [1280, 390]) {
     await expect(own).toBeVisible()
     await page.keyboard.press("Escape")
     await expect(menu).toBeHidden()
-    await expect(row.getByText("Нет открытого пакета", { exact: true })).toBeVisible()
-    await expect(row.getByText("Пакет без имени", { exact: true })).toHaveCount(0)
-    await expect(row.getByText("Агент работает в окне", { exact: true })).toHaveCount(0)
+    // Without an open package the line is not there at all.
+    await expect(row).toHaveCount(0)
     await expect(variables).toHaveCount(0)
     await expect(table).toHaveCount(0)
 
@@ -1388,7 +1380,9 @@ for (const width of [1280, 390]) {
 
     await expect(row.getByText("Пакет без имени", { exact: true })).toBeVisible()
     await expect(row.getByText("не сохранено", { exact: true })).toBeVisible()
-    await expect(unread.getByText("Не прочитано", { exact: true })).toBeVisible()
+    await row.click()
+    await expect(unread).toHaveCount(0)
+    await expect(page.getByText("Переменные", { exact: true })).toHaveCount(0)
     await expect(table).toHaveCount(0)
     expect(loginom.variableRequests).toHaveLength(0)
     expect(loginom.schemaRequests).toHaveLength(0)
@@ -1403,7 +1397,7 @@ for (const width of [1280, 390]) {
     expect(loginom.variableRequests).toHaveLength(1)
 
     await loginom.closePackage()
-    await expect(row.getByText("Нет открытого пакета", { exact: true })).toBeVisible()
+    await expect(row).toHaveCount(0)
     await expect(page.getByText("Переменные", { exact: true })).toHaveCount(0)
   })
 
@@ -1411,18 +1405,23 @@ for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
     const loginom = await openLoginomWindowFixture(page, 1, { savedSchema: true, storedPath: true })
     const graph = page.getByRole("region", { name: "Схема пакета" })
+    const row = page.getByRole("status", { name: "Рабочий пакет", exact: true })
 
     for (const label of ["Фильтр продаж", "Внутренняя проверка"]) {
       loginom.setSchemaAvailable(true)
       const before = loginom.schemaRequests.length
-      await page.getByText("Переменные", { exact: true }).click()
+      // Coming back from the diagram may or may not have kept the line and its section open.
+      await expect(row).toBeVisible()
+      const section = page.getByText("Переменные", { exact: true })
+      if (!(await section.isVisible())) await row.click()
       const table = page.getByRole("table", { name: "Переменные", exact: true })
+      await expect(section).toBeVisible()
+      if (!(await table.isVisible())) await section.click()
       const usage = table.getByRole("button", { name: `${label} · Filter.Expression`, exact: true })
 
       await expect(usage).toBeVisible()
       loginom.setSchemaAvailable(false)
       await usage.click()
-      await expect(page.getByRole("status", { name: "Рабочий пакет", exact: true })).toHaveCount(0)
       await expect(graph.getByRole("button", { name: label, exact: true })).toHaveAttribute("aria-pressed", "true")
       await expect(page.getByRole("heading", { name: label, exact: true })).toBeVisible()
       expect(loginom.schemaRequests).toHaveLength(before + 1)
@@ -1430,8 +1429,11 @@ for (const width of [1280, 390]) {
       if (label === "Внутренняя проверка")
         await page.screenshot({ path: testInfo.outputPath(`conversation-schema-node-${width}.png`) })
 
-      await page.getByRole("button", { name: "Вернуться к разговору", exact: true }).click()
-      await expect(page.getByRole("status", { name: "Рабочий пакет", exact: true })).toBeVisible()
+      // In a narrow window the diagram covers the chat; in a wide one it closes with its own button.
+      if (width === 390) await page.getByRole("tab", { name: "Разговор", exact: true }).click()
+      else await page.getByRole("button", { name: "Схема", exact: true }).click()
+      await expect(row).toBeVisible()
+      await expect(graph).toBeHidden()
     }
   })
 }
