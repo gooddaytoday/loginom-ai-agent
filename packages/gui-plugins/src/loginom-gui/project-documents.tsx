@@ -157,12 +157,17 @@ export function ProjectDocuments(props: { directory: string; folders: IpcClient<
         if (files.length) void add(files)
       }}
     >
-      <h2 id="project-documents" class="font-medium">
-        {ctx.t("projectDocuments")}
-      </h2>
-      <Show when={dropping()}>
-        <p role="status">{ctx.t("documentsDrop")}</p>
-      </Show>
+      {/* On the heading's line: a line of its own would move what is under the pointer. */}
+      <div class="flex min-w-0 items-baseline justify-between gap-3">
+        <h2 id="project-documents" class="font-medium">
+          {ctx.t("projectDocuments")}
+        </h2>
+        <Show when={dropping()}>
+          <p role="status" class="min-w-0 truncate">
+            {ctx.t("documentsDrop")}
+          </p>
+        </Show>
+      </div>
       <Show when={!documents() && !failed()}>
         <p role="status">{ctx.t("projectContentLoading")}</p>
       </Show>

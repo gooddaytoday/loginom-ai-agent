@@ -280,8 +280,12 @@ test.describe("project page", () => {
 
       return transfer
     })
+    await expect(view.list.getByText("old.pdf")).toBeVisible()
+    const still = await view.list.boundingBox()
     await view.list.dispatchEvent("dragover", { dataTransfer: data })
     await expect(view.list.getByText("Отпустите файлы, чтобы добавить")).toBeVisible()
+    // Nothing moves under the pointer: a drop on what has slid away would be lost.
+    expect(await view.list.boundingBox()).toEqual(still)
     await view.list.dispatchEvent("drop", { dataTransfer: data })
     await expect.poll(async () => (await folders(page)).calls).toContain(
       `addProjectDocuments ${JSON.stringify({ directory: stock.directory, files: ["/data/api.json"] })}`,
