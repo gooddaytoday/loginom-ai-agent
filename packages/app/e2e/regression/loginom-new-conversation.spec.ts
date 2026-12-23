@@ -160,7 +160,7 @@ test.describe("new conversation", () => {
     await open(page, { projects: [], sessions: [], used: [], path: "/" })
     await expect(label(page)).toHaveAccessibleName(none)
     await page.keyboard.press("Control+Shift+O")
-    await expect(page.getByRole("dialog").getByRole("option")).toHaveText([/Без проекта/, /Открыть папку…/])
+    await expect(page.getByRole("dialog").getByRole("option")).toHaveText([/Без проекта/, /Новый проект…/, /Открыть папку…/])
   })
 
   test("offers no project first, then the projects and any folder", async ({ page }) => {
@@ -174,10 +174,9 @@ test.describe("new conversation", () => {
       /Продажи/,
       /Склад/,
       /Другие проекты/,
+      /Новый проект…/,
       /Открыть папку…/,
     ])
-    // The row appears only once the navigation can create a project.
-    await expect(dialog.getByRole("option", { name: /Новый проект/ })).toHaveCount(0)
     await page.keyboard.press("ArrowDown")
     await page.keyboard.press("Enter")
     await expect(dialog).toHaveCount(0)
@@ -246,10 +245,45 @@ test.describe("new conversation", () => {
     await expect.poll(() => prompts).toMatchObject([{ metadata: { attachments: [{ name: "sales.csv" }] } }])
   })
 
+  test("a project created from the label takes the same draft with its text", async ({ page }) => {
+    const listed = [sales, stock].map((item) => project({ ...item, vcs: undefined }))
+    // Like the server, lists a project from its registration on.
+    page.on("request", (request) => {
+      if (request.method() !== "POST" || new URL(request.url()).pathname !== "/api/experimental/project") return
+      const { directory, name } = request.postDataJSON()
+
+      if (name) listed.push(project({ id: `registered:${directory}`, directory, name, vcs: undefined }))
+    })
+
+    const view = await open(page, { projects: () => listed })
+    await page.keyboard.press("Control+n")
+    await expect(label(page)).toHaveAccessibleName(none)
+    await view.editor.fill("Собери закупки за неделю")
+    await label(page).click()
+    await page.getByRole("dialog").getByRole("option", { name: /Новый проект…/ }).click()
+    const dialog = page.getByRole("dialog", { name: "Новый проект" })
+    // Closing the window without a project changes nothing.
+    await dialog.getByRole("button", { name: "Отмена", exact: true }).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(label(page)).toHaveAccessibleName(none)
+
+    await label(page).click()
+    await page.getByRole("dialog").getByRole("option", { name: /Новый проект…/ }).click()
+    await expect(dialog.getByRole("textbox", { name: "Название проекта" })).toBeFocused()
+    await page.keyboard.type("Закупки")
+    await page.keyboard.press("Enter")
+    await expect(dialog).toHaveCount(0)
+    await expect(label(page)).toHaveAccessibleName("Проект: Закупки")
+    await expect(page.getByRole("heading", { name: "Что сделать в Loginom?" })).toBeVisible()
+    await expect(view.editor).toHaveText("Собери закупки за неделю")
+    await expect(view.editor).toBeFocused()
+    await view.editor.press("Enter")
+    await expect.poll(() => view.folders).toEqual([expect.stringMatching(/\/Проекты\/Закупки$/)])
+  })
+
   test("a project page has no label", async ({ page }) => {
     const view = await open(page, { used: [sales.id] })
-    await view.sidebar.getByRole("button", { name: "Продажи", exact: true }).hover()
-    await view.sidebar.getByRole("button", { name: "Открыть страницу проекта" }).click()
+    await view.sidebar.getByRole("button", { name: "Продажи", exact: true }).click()
     await expect(page.getByRole("heading", { level: 1, name: "Продажи" })).toBeVisible()
     await expect(view.editor).toBeEditable()
     await expect(label(page)).toHaveCount(0)
