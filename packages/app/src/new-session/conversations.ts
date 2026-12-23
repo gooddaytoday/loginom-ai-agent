@@ -1,7 +1,8 @@
 import { createMemo } from "solid-js"
 import { useQuery } from "@tanstack/solid-query"
-import type { NavigationSession } from "@opencode/plugin/gui/builtin"
+import { BuiltinSlot, type NavigationSession } from "@opencode/plugin/gui/builtin"
 import { homeSessionsQuery } from "../home/sessions/queries"
+import { usePluginHost } from "@/runtime/plugin/host"
 import { useServer } from "@/runtime/server/current"
 import { sessionLabel } from "@/session/title"
 import { projectSettingsKey, useSettings } from "@/settings/model"
@@ -14,16 +15,23 @@ export function createNewSessionConversations() {
   const server = useServer()
   const settings = useSettings()
   const actions = createProjectSessionActions()
+  const host = usePluginHost()
+
+  // Only a start screen that fills the slot lists them; the stock draft asks the server for nothing.
+  const wanted = () => host.items(BuiltinSlot).some((item) => item.value.at === "session.new.below")
 
   const query = useQuery(() => ({
     ...homeSessionsQuery(server.conn, server.ctx),
-    enabled: server.ctx.sdk.connection.status() === "connected",
+    enabled: wanted() && server.ctx.sdk.connection.status() === "connected",
   }))
 
   // `data` is read only after a success: reading it earlier suspends the draft page.
   const sessions = createMemo(() =>
-    query.isSuccess
-      ? server.ctx.data.session.apply(mergeSidebarSessions(query.data(), server.ctx.data.session.known()))
+    // A failed load still leaves the screen its question and the conversations the window already knows.
+    query.isSuccess || query.isError
+      ? server.ctx.data.session.apply(
+          mergeSidebarSessions(query.isSuccess ? query.data() : [], server.ctx.data.session.known()),
+        )
       : undefined,
   )
 
