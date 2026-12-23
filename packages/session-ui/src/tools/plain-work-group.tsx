@@ -4,6 +4,7 @@ import { Icon } from "@opencode/ui/icon"
 import { createMemo, For, Show, type JSX } from "solid-js"
 import { ToolErrorCard } from "../components/tool-error-card"
 import { useData } from "../context/data"
+import { currentToolMetadata } from "../message/current-tool-state"
 import { plainWork } from "./plain-work"
 
 /** The host's plain-words stand-in for a group of calls and thoughts. */
@@ -20,6 +21,17 @@ export function PlainWorkGroup(props: {
   const data = useData()
   const work = createMemo(() => plainWork(props.parts, data.toolRenderers?.activity, (key) => i18n.t(key)))
   const extras = createMemo(() => props.parts.flatMap((part) => ("render" in part ? [part] : [])))
+  // A group of nothing but failures the agent got past says just that, not what was tried.
+  const retried = createMemo(() => {
+    const separate = data.toolRenderers?.separate()
+    const kinds = work().lines.map((line) =>
+      line.error === undefined ? undefined : separate?.retried?.(currentToolMetadata(line.tool)),
+    )
+
+    if (kinds.length === 0 || kinds.includes(undefined)) return
+
+    return i18n.t(kinds.includes("now") ? "ui.timeline.plain.retrying" : "ui.timeline.plain.retried")
+  })
   // One step that went well is all said by the title.
   const expandable = () =>
     work().lines.length > 1 || extras().length > 0 || work().lines.some((line) => line.error !== undefined)
@@ -43,9 +55,9 @@ export function PlainWorkGroup(props: {
             onClick={() => props.onOpenChange(!props.open)}
           >
             <span class="flex size-5 shrink-0 items-center justify-center" aria-hidden="true">
-              <Icon name={work().lines.every((line) => line.error !== undefined) && work().lines.length ? "outline-hexagonal-warning" : "check"} size="small" />
+              <Icon name={!retried() && work().lines.every((line) => line.error !== undefined) && work().lines.length ? "outline-hexagonal-warning" : "check"} size="small" />
             </span>
-            <span class="min-w-0 break-words">{title()}</span>
+            <span class="min-w-0 break-words">{retried() ?? title()}</span>
             <Show when={expandable()}>
               <Icon
                 name="outline-chevron-right"

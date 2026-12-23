@@ -383,6 +383,8 @@ export const dict = {
   "ui.timeline.plain.working": "Работаю над задачей",
   "ui.timeline.plain.worked": "Поработал над задачей",
   "ui.timeline.plain.thinking": "Думаю над задачей",
+  "ui.timeline.plain.retrying": "Не получилось с первого раза, пробую иначе",
+  "ui.timeline.plain.retried": "Не получилось с первого раза",
   "ui.timeline.plain.failed": "Не получилось",
   "ui.timeline.activity.instructionsUsed": "Учёл ваши инструкции",
   "ui.timeline.activity.instructionsUsedSummary": "{{worked}} · учёл ваши инструкции",

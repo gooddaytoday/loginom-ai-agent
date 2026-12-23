@@ -157,6 +157,8 @@ const source = {
   "ui.timeline.plain.working": "Working on the task",
   "ui.timeline.plain.worked": "Worked on the task",
   "ui.timeline.plain.thinking": "Thinking about the task",
+  "ui.timeline.plain.retrying": "Didn’t work the first time, trying another way",
+  "ui.timeline.plain.retried": "Didn’t work the first time",
   "ui.timeline.plain.failed": "Didn’t work",
   "ui.timeline.activity.instructionsUsed": "Used your instructions",
   "ui.timeline.activity.instructionsUsedSummary": "{{worked}} · used your instructions",

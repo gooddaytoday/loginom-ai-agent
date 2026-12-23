@@ -79,6 +79,8 @@ export type ToolSeparation = {
    * one that says something keeps them inside. A host that has this shows no thoughts.
    */
   quiet?(call: SessionMessageAssistantTool): boolean
+  /** Whether the agent gets past this failed call on its own, in the run still going or one that ended well. */
+  retried?(metadata: Readonly<Record<string, unknown>>): "now" | "done" | undefined
 }
 
 /** Lookups scoped to the host that owns the session's contributed tools. */

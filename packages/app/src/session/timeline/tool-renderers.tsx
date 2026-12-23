@@ -5,6 +5,7 @@ import { Predicate } from "effect"
 import { createMemo, For, mergeProps } from "solid-js"
 import { useLanguage } from "@/runtime/i18n/language"
 import { usePluginHost, type Item } from "@/runtime/plugin/host"
+import { callKey, retriedCalls } from "./retried-calls"
 import { useManagedNavigationConnection } from "@/runtime/plugin/navigation"
 import { Contribution } from "@/runtime/plugin/render"
 
@@ -251,6 +252,10 @@ export function createToolRenderers(
 
       if (!separate || !activity || !managed()) return separate
 
+      // A failure the agent gets past on its own joins its neighbours as one quiet line.
+      const soft = retriedCalls(messages?.() ?? [])
+      const retried: NonNullable<ToolSeparation["retried"]> = (metadata) => soft.get(callKey(metadata))
+
       // A card drawn by a renderer of its own, such as a connection or a skill, may wait for the person.
       const card = (tool: string, status: ToolRendererProps["status"], metadata: ToolRendererProps["metadata"]) => {
         const chosen = items().find(tool, status, metadata)
@@ -276,6 +281,7 @@ export function createToolRenderers(
       return {
         has: (tool, status, metadata, stopped) =>
           separate.has(tool, status, metadata, stopped) &&
+          !(status === "error" && retried(metadata ?? {})) &&
           (card(tool, status, metadata) ||
             (status !== "running" &&
               status !== "streaming" &&
@@ -283,6 +289,7 @@ export function createToolRenderers(
               !(status === "completed" &&
                 activity({ tool, input: {}, metadata: metadata ?? {}, running: false })?.quiet === true))),
         quiet,
+        retried,
       }
     },
     get activity() {
