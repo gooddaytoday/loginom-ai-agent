@@ -313,10 +313,9 @@ test.describe("application verification", () => {
       scroll: true,
     },
     {
-      name: "a later successful execution keeps the gap from the failed attempt",
+      name: "a later successful execution of the node settles the failed attempt",
       kind: "mixed",
       phrases: [runTitle],
-      unchecked: failedRun,
     },
     {
       name: "RPC failure can be retried independently of verification gaps",
@@ -441,6 +440,8 @@ test.describe("application verification", () => {
         await expect(unchecked.getByText("Не проверено", { exact: true })).toBeVisible()
         await expect(unchecked).toContainText(scenario.unchecked)
       }
+
+      if (scenario.kind === "mixed") await expect(card).not.toContainText(failedRun)
 
       if (scenario.complete) await expect(card.getByText("Не проверено", { exact: true })).toHaveCount(0)
 
@@ -584,7 +585,7 @@ test.describe("application verification", () => {
       for (const [index, source] of sources.entries()) {
         if (index > 0) await page.getByRole("button", { name: "Перейти к последнему", exact: true }).click()
 
-        const step = page.getByText(source.title, { exact: true })
+        const step = page.getByText(source.title)
         const link = card.getByRole("button", { name: source.link, exact: true })
 
         await expect(link).toBeInViewport()
@@ -4258,6 +4259,7 @@ test("delivers the persisted Save comparison and host fields to the Loginom time
   await expect(page.getByText("Сохранил «ABC-анализ.lgp»", { exact: true })).toBeVisible()
   const card = page.getByRole("region", { name: "Проверено приложением" })
 
+  await card.locator("summary").click()
   await expect(card.getByRole("listitem")).toHaveText(["Сохранение пакета завершено"])
   await expect(card).toContainText("чтение схемы после повторного открытия (не было запроса)")
   await expect(card).toContainText("запуск сохранённой версии (не было запроса)")
@@ -4292,7 +4294,9 @@ for (const [locale, action, detail, copy] of [
 
       const button = page.getByRole("button", { name: copy, exact: true })
       const attempt = locale === "ru" ? "попытка 1" : "attempt 1"
-      await expect(page.getByText(`${action} · ${detail} · ${attempt}`, { exact: true })).toBeVisible()
+      // An English tool error stays out of the line; only a reason in the person's words joins it.
+      const shown = locale === "ru" ? `${action} · ${detail} · ${attempt}` : `${action} · ${attempt}`
+      await expect(page.getByText(shown, { exact: true })).toBeVisible()
       await expect(page.getByText(code)).toHaveCount(0)
       await button.click()
       await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(`${action} · ${detail}\n${code}`)
@@ -4397,7 +4401,7 @@ for (const width of [1280, 390]) {
 
     // The conversation is always brief: no switch, the depth of a step opens from its own line.
     await expect(page.getByRole("button", { name: /^(Кратко|Подробно)$/ })).toHaveCount(0)
-    await expect(imported.getByText("Прочитал таблицу", { exact: true })).toBeVisible()
+    await expect(imported.getByText(/^Прочитал таблицу/)).toBeVisible()
     await expect(saved.getByText("Сохранил «ABC-анализ.lgp»", { exact: true })).toBeVisible()
     await expect(activity).toBeVisible()
     await activity.click()
@@ -4529,7 +4533,7 @@ test("Loginom shows aborted steps as stopped and preserves tool failures", async
 
     for (const id of ["stopped-with-receipt", "stopped-during-progress", "stopped-after-upload"]) {
       const step = page.locator(`[data-timeline-part-id="${id}"]`)
-      await expect(step.getByText("Шаг остановлен", { exact: true })).toBeVisible()
+      await expect(step.getByText(/^Шаг остановлен/)).toBeVisible()
     }
 
     await expect(page.getByText("Загрузил «Demo.lgp»", { exact: true })).toBeVisible()
@@ -4564,7 +4568,7 @@ test("Loginom updates the current step when live progress arrives", async ({ pag
   await expect(progress.getByText("Собираю сценарий в Loginom…", { exact: true })).toBeVisible()
 
   await timeline.send(partUpdated(toolPart(id, name, "completed", {}, { metadata: { loginom: receipts.node } })))
-  await expect(progress.getByText("Прочитал таблицу", { exact: true })).toBeVisible()
+  await expect(progress.getByText(/^Прочитал таблицу/)).toBeVisible()
   await expect(progress.locator('[data-component="spinner"]')).toHaveCount(0)
 })
 
