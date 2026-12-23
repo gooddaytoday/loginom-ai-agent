@@ -19,6 +19,8 @@ enabled:false выключает. Пропуск сохраняет. Readback и
 
 `dock_node_apply`, mode request, finish execute.
 connection: name/base_url/method. Разные методы — разные имена.
+base_url — адрес метода целиком, с путём: `https://host/v2/orders`.
+Отдельного поля для пути нет.
 POST/PUT/PATCH: request_content_type application/json, text/plain или application/xml;
 body_field — наблюдённое строковое поле входа 0.
 Body — исходный UTF-8; query бери из других полей.
