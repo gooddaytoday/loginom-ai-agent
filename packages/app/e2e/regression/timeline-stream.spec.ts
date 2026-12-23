@@ -4938,7 +4938,7 @@ for (const width of [1280, 390]) {
       ],
     })
 
-    await expect(page.getByRole("button", { name: /^Работал / })).toHaveAttribute("aria-expanded", "false")
+    await expect(page.getByRole("button", { name: /^Готово за / })).toHaveAttribute("aria-expanded", "false")
     const read = page.getByText("Прочитал результат узла «Продажи»", { exact: true })
     await expect(read).toHaveCount(0)
 
@@ -4993,7 +4993,7 @@ for (const width of [1280, 390]) {
         ]),
       ],
     })
-    await expect(page.getByRole("button", { name: /^Работал / })).toHaveAttribute("aria-expanded", "false")
+    await expect(page.getByRole("button", { name: /^Готово за / })).toHaveAttribute("aria-expanded", "false")
     await expect(page.getByText("Не удалось подтвердить открытие пакета в Loginom", { exact: true })).toBeVisible()
     await expect(page.getByText("Загрузил «Demo.lgp»", { exact: true })).toBeVisible()
     await expect(page.getByText("Прочитал результат узла «Sales»", { exact: true })).toBeVisible()

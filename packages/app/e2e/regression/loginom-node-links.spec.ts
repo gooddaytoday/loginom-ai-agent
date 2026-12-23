@@ -35,10 +35,6 @@ for (const width of [1280, 390]) {
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
     await page.screenshot({ path: testInfo.outputPath(`loginom-node-links-${width}.png`), animations: "disabled" })
 
-    await page.evaluate(() => navigator.clipboard.writeText(""))
-    await page.getByRole("button", { name: "Скопировать имя узла" }).click()
-    await expect.poll(readClipboard).toBe("Продажи.lgp › Сценарий продаж › Контроль качества › Внутренняя проверка")
-
     // In a narrow window the diagram covers the chat, so go back to reach the package line.
     if (width === 390) await page.getByRole("tab", { name: "Разговор" }).click()
     const strip = await openPackageStrip(page)
@@ -92,8 +88,6 @@ test("a saved submodel refuses the path of a different package in the same docum
   await page.getByRole("button", { name: "Действия шага" }).click()
   await expect(page.getByRole("menuitem", { name: "Скопировать путь", exact: true })).toBeDisabled()
   await page.keyboard.press("Escape")
-  await page.getByRole("button", { name: "Показать на схеме" }).click()
-  await expect(page.getByText("Сохранённый файл", { exact: true })).toBeVisible()
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("без изменений")
 })
 
@@ -119,15 +113,15 @@ test("explains why schema and path are unavailable in an explicit workspace", as
   await openConversationDiagram(page)
   await expect(page.getByRole("status").filter({ hasText: message })).toBeVisible()
   await expect(page.getByText("Для этого разговора нет доступной схемы пакета.")).toHaveCount(0)
-  await page.getByRole("button", { name: "Вернуться к разговору" }).click()
+  await page.getByRole("complementary").getByRole("button", { name: "Закрыть вкладку" }).click()
   await page.getByRole("button", { name: "Показать на схеме" }).click()
   await expect(page.getByRole("status").filter({ hasText: message })).toBeVisible()
 })
 
-test("requires saving before opening a departed submodel after an unsaved edit", async ({ page }) => {
+test("offers no diagram for a departed submodel after an unsaved edit", async ({ page }) => {
   await openLoginomNodeConversation(page, { packageState: "dirty", graph: "parent" })
-  await page.getByRole("button", { name: "Показать на схеме" }).click()
-  await expect(page.getByRole("status").filter({ hasText: "Сохраните пакет и попробуйте снова." })).toBeVisible()
+  await expect(page.getByRole("button", { name: "Действия шага" })).toBeVisible()
+  await expect(page.getByRole("button", { name: "Показать на схеме" })).toHaveCount(0)
   await expect(page.getByRole("button", { name: "Внутренняя проверка", exact: true })).toHaveCount(0)
 })
 
@@ -180,12 +174,10 @@ for (const packageState of ["dirty", "resaved"] as const) {
   })
 }
 
-for (const [graph, message] of [
-  ["removed", "Узел удалён из этой схемы."],
-  ["savedRemoved", "Узел удалён из этой схемы."],
-  ["other", "Для этого шага доступен только другой снимок схемы."],
-] as const) {
-  test(`reports a node reference with graph state ${graph} without selecting a namesake`, async ({ page }) => {
+for (const graph of ["removed", "savedRemoved", "other"] as const) {
+  test(`offers no diagram for a node reference with graph state ${graph}, so no namesake is selected`, async ({
+    page,
+  }) => {
     await openLoginomNodeConversation(page, { packageState: "saved", graph })
 
     if (graph === "other") {
@@ -194,19 +186,22 @@ for (const [graph, message] of [
       await page.keyboard.press("Escape")
     }
 
-    await page.getByRole("button", { name: "Показать на схеме" }).click()
-    await expect(page.getByRole("status").filter({ hasText: message })).toBeVisible()
+    await expect(page.getByRole("button", { name: "Действия шага" })).toBeVisible()
+    await expect(page.getByRole("button", { name: "Показать на схеме" })).toHaveCount(0)
     await expect(page.getByRole("button", { name: "Внутренняя проверка", exact: true })).toHaveCount(0)
   })
 }
 
 for (const graph of [undefined, "parent"] as const) {
-  test(`copies the current package path after Save As while the ${graph ? "saved" : "window"} schema is open`, async ({ page }) => {
+  test(`copies the current package path after Save As while the ${graph ? "node is in a departed submodel" : "window schema is open"}`, async ({ page }) => {
     const conversation = await openLoginomNodeConversation(page, { packageState: "saved", graph })
     const readClipboard = () => page.evaluate(() => navigator.clipboard.readText())
 
-    await page.getByRole("button", { name: "Показать на схеме" }).click()
-    await expect(page.getByRole("region", { name: "Схема пакета", exact: true })).toBeVisible()
+    // Only the window's own scenario offers its diagram from a successful step.
+    if (!graph) {
+      await page.getByRole("button", { name: "Показать на схеме" }).click()
+      await expect(page.getByRole("region", { name: "Схема пакета", exact: true })).toBeVisible()
+    }
     const schema = await openPackageStrip(page)
     const copy = schema.getByRole("button", { name: "Скопировать путь" })
     await expect(schema.getByText("/analyst/Пакеты/Продажи.lgp", { exact: true })).toBeVisible()
@@ -221,8 +216,6 @@ for (const graph of [undefined, "parent"] as const) {
 test("does not copy a path when another package owns it at click time", async ({ page }) => {
   const conversation = await openLoginomNodeConversation(page, { packageState: "saved", graph: "parent" })
   await page.evaluate(() => navigator.clipboard.writeText("без изменений"))
-  await page.getByRole("button", { name: "Показать на схеме" }).click()
-  await expect(page.getByRole("region", { name: "Схема пакета", exact: true })).toBeVisible()
   const strip = await openPackageStrip(page)
   const copy = strip.getByRole("button", { name: "Скопировать путь" })
   await expect(copy).toBeEnabled()

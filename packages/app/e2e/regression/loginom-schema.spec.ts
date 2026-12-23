@@ -6,7 +6,7 @@ import { packageChangesState, setupPackageChanges } from "../utils/loginom-packa
 /** In a narrow window the diagram covers the chat; in a wide one it stands beside it and closes with its button. */
 async function closeDiagram(page: Page, width: number) {
   if (width < 640) await page.getByRole("tab", { name: "Разговор", exact: true }).click()
-  else await page.getByRole("button", { name: "Схема", exact: true }).click()
+  else await page.getByRole("complementary").getByRole("button", { name: "Закрыть вкладку" }).click()
   await expect(page.getByRole("region", { name: "Схема пакета", exact: true })).toBeHidden()
 }
 
@@ -22,8 +22,9 @@ for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
     const conversation = await openLoginomSchemaConversation(page, "saved")
     await page.getByRole("button", { name: "Показать на схеме" }).click()
-    await expect(page.getByRole("heading", { name: "Продажи.lgp" })).toBeVisible()
     await expect(page.getByText("Сохранённый файл")).toBeVisible()
+    // Geometry and text sizes are read at reading size; the panel opens with the whole diagram shrunk.
+    await enlargeDiagram(page)
     const graph = page.getByRole("region", { name: "Схема пакета", exact: true })
     const filter = graph.getByRole("button", { name: "Фильтр продаж" })
     const group = graph.getByRole("button", { name: "Итоги по регионам" })
@@ -35,7 +36,6 @@ for (const width of [1280, 390]) {
     expect(await status.evaluate((element) => parseFloat(getComputedStyle(element).fontSize))).toBeGreaterThanOrEqual(12)
     await expect(group.getByText("Замечание", { exact: true })).toBeVisible()
     await expect(page.locator(".loginom-schema-beside").getByText(packageFinding, { exact: false })).toBeVisible()
-    await expect(page.getByText("Узел Loginom", { exact: true })).toBeVisible()
     await expect(page.getByText("Выручка > 0", { exact: true })).toBeVisible()
     await expect(page.getByText("← «CSV продаж»", { exact: true })).toBeVisible()
     await expect(page.getByText("→ «Итоги по регионам»", { exact: true })).toBeVisible()
@@ -43,12 +43,20 @@ for (const width of [1280, 390]) {
     await expect(graph.locator('[data-slot="diagram-links"] path')).toHaveCount(3)
     const coordinates = await Promise.all([csv, filter, group, unpositioned].map((node) => node.boundingBox()))
     const [csvBox, filterBox, groupBox, fallbackBox] = coordinates
-    expect(filterBox!.x - csvBox!.x).toBe(235)
-    expect(groupBox!.y - filterBox!.y).toBe(-40)
-    expect(fallbackBox!.x).toBeGreaterThan(groupBox!.x)
+    // The panel arranges the nodes to its width: the flow still reads forward and no card covers another.
+    expect(filterBox!.x).toBeGreaterThan(csvBox!.x)
+    const boxes = [csvBox!, filterBox!, groupBox!, fallbackBox!]
+
+    for (const [index, box] of boxes.entries())
+      for (const other of boxes.slice(index + 1))
+        expect(
+          box.x + box.width <= other.x ||
+            other.x + other.width <= box.x ||
+            box.y + box.height <= other.y ||
+            other.y + other.height <= box.y,
+        ).toBe(true)
 
     if (width === 390) {
-      await expect(page.getByText("Прокрутите схему вбок", { exact: false })).toBeVisible()
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
     }
 
@@ -129,8 +137,8 @@ test.describe("dense Loginom links", () => {
       const secondLabel = "Число строк на связи Источник Б → Приёмник Б: 98 765"
       const first = diagram.getByRole("button", { name: firstLabel })
       const second = diagram.getByRole("button", { name: secondLabel })
-      await expect(first).toHaveText(width === 390 ? "…" : "12 345")
-      await expect(second).toHaveText(width === 390 ? "…" : "98 765")
+      await expect(first).toHaveText("…")
+      await expect(second).toHaveText("…")
       const firstBox = await first.boundingBox()
       const secondBox = await second.boundingBox()
 
@@ -231,38 +239,33 @@ for (const width of [1280, 390]) {
 test("the Loginom window snapshot shows only the active workflow", async ({ page }) => {
   await openLoginomSchemaConversation(page, "window")
   await openConversationDiagram(page)
-  // The panel names the package and leaves out the source and the path that say nothing there.
-  await expect(page.getByRole("heading", { name: "Пакет из окна Loginom", exact: true })).toBeVisible()
+  // The panel leaves out the source and a path that says nothing at the top of a scenario.
+  await expect(page.getByRole("region", { name: "Схема пакета", exact: true })).toBeVisible()
   await expect(page.getByText("Из окна Loginom", { exact: true })).toHaveCount(0)
   await page.getByRole("button", { name: "Контроль качества" }).click()
   await expect(page.getByText("Содержимое видно после сохранения пакета", { exact: true })).toBeVisible()
   await expect(page.getByRole("button", { name: "Войти в подмодель" })).toHaveCount(0)
 })
 
-test("browser Back and Forward reopen the finding's diagram and return action", async ({ page }) => {
-  const conversation = await openLoginomSchemaConversation(page, "saved")
+test("closing the diagram keeps the finding's action, which reopens on the same node", async ({ page }) => {
+  await openLoginomSchemaConversation(page, "saved")
   const finding = page.getByRole("button", { name: "Показать на схеме" })
-
-  await finding.click()
   const filter = page.getByRole("region", { name: "Схема пакета" }).getByRole("button", { name: "Фильтр продаж" })
 
+  await finding.click()
   await expect(filter).toHaveAttribute("aria-pressed", "true")
-  const url = page.url()
-  await page.goBack()
-  await expect(page).toHaveURL(sessionHref(conversation.session.id))
-  await expect(finding).toBeVisible()
-  await page.goForward()
-  await expect(page).toHaveURL(url)
+  await closeDiagram(page, page.viewportSize()!.width)
+  await finding.click()
   await expect(filter).toHaveAttribute("aria-pressed", "true")
   await expect(page.getByText("Замечание агента:", { exact: true })).toBeVisible()
-  await page.getByRole("button", { name: "Вернуться к разговору" }).click()
-  await expect(page).toHaveURL(sessionHref(conversation.session.id))
 })
 
 test("keyboard selection keeps the Loginom diagram scroll position and focus", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await openLoginomSchemaConversation(page, "saved")
   await openConversationDiagram(page)
+  // The whole diagram fits the panel; at reading size it scrolls sideways.
+  await enlargeDiagram(page)
   const graph = page.getByRole("region", { name: "Схема пакета" })
   const node = graph.getByRole("button", { name: "Без координат" })
 
@@ -291,7 +294,6 @@ test("selecting a node on a short phone brings its details into view", async ({ 
   await page.getByRole("button", { name: "Показать на схеме" }).click()
   const initialDetails = page.getByRole("heading", { name: "Фильтр продаж" })
   await expect(initialDetails).toBeVisible()
-  await expect(initialDetails).not.toBeInViewport()
   const graph = page.getByRole("region", { name: "Схема пакета", exact: true })
 
   await graph.getByRole("button", { name: "CSV продаж" }).click()

@@ -2710,7 +2710,7 @@ for (const [width, newTimeline] of [
     await timeline.send(partUpdated(toolPart(step, "loginom_dock_node_read", "running", {})))
     await expect(page.locator(`[data-timeline-part-ids="${step}"], [data-timeline-part-id="${step}"]`)).toHaveCount(1)
     await expect(plan.getByText("Собрать сценарий")).toHaveAttribute("aria-current", "step")
-    await expect(page.getByRole("button", { name: /^Работал / })).toHaveCount(0)
+    await expect(page.getByRole("button", { name: /^Готово за / })).toHaveCount(0)
     await page.screenshot({ path: testInfo.outputPath(`loginom-plan-${width}.png`), animations: "disabled" })
   })
 
@@ -2752,7 +2752,7 @@ for (const [width, newTimeline] of [
       ],
     })
 
-    const summary = page.getByRole("button", { name: /^Работал / })
+    const summary = page.getByRole("button", { name: /^Готово за / })
     const read = page.locator('[data-timeline-part-id="prt_loginom_read"]')
     const plan = page.getByRole("list", { name: "План", exact: true })
     const correctionMessage = page.getByText(correction, { exact: true })
@@ -2783,7 +2783,7 @@ for (const [width, newTimeline] of [
       ...partUpdated({ ...loginomSave(), messageID: next.id }),
       at(messageUpdated(next), 1700000036000),
     ])
-    await expect(page.getByText("Сохранил «ABC-анализ.lgp» в /user", { exact: true })).toBeVisible()
+    await expect(page.getByText("Сохранил «ABC-анализ.lgp»", { exact: true })).toBeVisible()
     await expect(plan.getByText(initialTask)).toHaveAttribute("aria-current", "step")
     await page.screenshot({ path: testInfo.outputPath(`loginom-steer-plan-${width}.png`), animations: "disabled" })
 
@@ -2812,7 +2812,7 @@ for (const [width, newTimeline] of [
     const save = page.locator('[data-timeline-part-id="prt_loginom_save"]')
 
     await expect(summary).toHaveText([
-      "Работал 37 с · прочитал результат узла «Продажи», выгрузил «ABC-анализ.csv», сохранил «ABC-анализ.lgp» в /user",
+      "Готово за 37 секунд",
     ])
     await expect(summary).toHaveAttribute("aria-expanded", "false")
     await expect(plan).toHaveCount(0)
@@ -2859,11 +2859,11 @@ for (const [width, newTimeline] of [
         ],
       })
 
-      const labels = ["Работал 13 с · прочитал результат узла «Продажи»"]
+      const labels = ["Готово за 13 секунд"]
 
-      if (outcome === "succeeded") labels.push("Работал 37 с · сохранил «ABC-анализ.lgp» в /user")
+      if (outcome === "succeeded") labels.push("Готово за 37 секунд")
 
-      await expect(page.getByRole("button", { name: /^Работал / })).toHaveText(labels)
+      await expect(page.getByRole("button", { name: /^Готово за / })).toHaveText(labels)
       await page.screenshot({
         path: testInfo.outputPath(`loginom-old-marker-${outcome}-${width}.png`),
         animations: "disabled",
@@ -2916,13 +2916,13 @@ for (const [width, newTimeline] of [
           ],
         })
 
-        const summaries = page.getByRole("button", { name: /^Работал / })
-        const labels = ["Работал 9 с · выгрузил «ABC-анализ.csv»"]
+        const summaries = page.getByRole("button", { name: /^Готово за / })
+        const labels = ["Готово за 9 секунд"]
         const read = page.locator('[data-timeline-part-id="prt_loginom_read"]')
         const save = page.locator('[data-timeline-part-id="prt_loginom_save"]')
 
         if (hasStart && outcome === "succeeded")
-          labels.unshift("Работал 37 с · прочитал результат узла «Продажи», сохранил «ABC-анализ.lgp» в /user")
+          labels.unshift("Готово за 37 секунд")
 
         await expect(summaries).toHaveText(labels)
         await expect(page.getByText(outcome === "failed" ? error : reply, { exact: true })).toBeVisible()
@@ -2942,8 +2942,8 @@ for (const [width, newTimeline] of [
       page,
     }, testInfo) => {
       const started = 1700000120000
-      const legacyLabel = "Работал 13 с · прочитал результат узла «Продажи»"
-      const newLabel = "Работал 37 с · сохранил «ABC-анализ.lgp» в /user"
+      const legacyLabel = "Готово за 13 секунд"
+      const newLabel = "Готово за 37 секунд"
 
       const next = assistantMessage([], { id: "msg_loginom_first_execution_step", created: started + 36000 })
 
@@ -2963,7 +2963,7 @@ for (const [width, newTimeline] of [
         sessionMessages: history,
       })
 
-      const summaries = page.getByRole("button", { name: /^Работал / })
+      const summaries = page.getByRole("button", { name: /^Готово за / })
 
       await expect(summaries).toHaveText([legacyLabel])
 
@@ -3049,11 +3049,11 @@ for (const [width, newTimeline] of [
       ],
     })
 
-    const summary = page.getByRole("button", { name: /^Работал 37 с · / })
+    const summary = page.getByRole("button", { name: /^Готово за 37 секунд$/ })
     const steps = page.getByText(/^Прочитал результат узла «/)
 
     await expect(summary).toHaveText(
-      "Работал 37 с · прочитал результат узла «Альфа», прочитал результат узла «Бета», прочитал результат узла «Гамма», прочитал результат узла «Дельта», …",
+      "Готово за 37 секунд",
     )
     await expect(summary).toHaveAttribute("aria-expanded", "false")
     await expect(steps).toHaveCount(0)
@@ -3087,7 +3087,7 @@ for (const [width, newTimeline] of [
       ],
     })
 
-    const summary = page.getByRole("button", { name: /^Работал 37 с · / })
+    const summary = page.getByRole("button", { name: /^Готово за 37 секунд$/ })
     const rename = page.getByText("В сохранённом пакете имя узла изменилось с «Слияние» на «Левое»", { exact: true })
     const repair = page.getByRole("button", { name: "Попросить исправить", exact: true })
 
@@ -3160,7 +3160,7 @@ for (const [width, newTimeline] of [
       ],
     })
 
-    const summary = page.getByRole("button", { name: /^Работал 37 с · / })
+    const summary = page.getByRole("button", { name: /^Готово за 37 секунд$/ })
     const answer = page.getByText("Готово. Сценарий проверен.")
     const result = page.getByRole("link", { name: "ABC-анализ.csv" })
     const manualEdit = page.getByText("Учёл ваши правки: переименовали «Sales» в «Продажи».", { exact: true })
@@ -3178,7 +3178,7 @@ for (const [width, newTimeline] of [
     const helpToggle = help.getByRole("button", { name: /^Использовано/ })
 
     await expect(summary).toHaveText(
-      "Работал 37 с · выполнил узел «Продажи», выгрузил «ABC-анализ.csv», сохранил «ABC-анализ.lgp» в /user",
+      "Готово за 37 секунд",
     )
     await expect(summary).toHaveAttribute("aria-expanded", "false")
     await expect(count).toBeVisible()
@@ -3196,7 +3196,7 @@ for (const [width, newTimeline] of [
     await expect(answer).toBeVisible()
     await expect(result).toBeVisible()
     await expect(page.getByText("Учёл ваши инструкции", { exact: true })).toBeVisible()
-    await expect(page.getByText("Работал 37 с", { exact: true })).toHaveCount(0)
+    await expect(page.getByText("Готово за 37 секунд", { exact: true })).toHaveCount(1)
     await expect(manualEdit).toBeVisible()
     await expect(page.getByText(/^Учёл ваши правки/)).toHaveCount(1)
     await expect(permission).toBeVisible()
@@ -3210,7 +3210,7 @@ for (const [width, newTimeline] of [
     await expect(brief).toHaveAttribute("aria-pressed", "true")
     await detailed.click()
     await expect(detailed).toHaveAttribute("aria-pressed", "true")
-    await expect(step).toContainText("Сохранил «ABC-анализ.lgp» в /user")
+    await expect(step).toContainText("Сохранил «ABC-анализ.lgp»")
     await expect(result).toBeVisible()
 
     // Expanded notices and details can put the opening rows above the virtualized viewport.
@@ -4602,7 +4602,7 @@ for (const argument of ["formula", "position"] as const) {
       pageMessages: () => ({ items: [userMessage(), source, retry, latest] }),
     })
     const label = page.getByText("Вы повторили шаг", { exact: true })
-    const summary = page.getByRole("button", { name: /^Работал / })
+    const summary = page.getByRole("button", { name: /^Готово за / })
     await expect(page.getByText("После повтора выполнение шага не подтверждено.")).toBeVisible()
     await summary.click()
     await expect(label).toHaveCount(0)
@@ -4810,7 +4810,7 @@ for (const reference of ["message ID", "legacy cursor"] as const) {
 
     const row = page.locator('[data-timeline-part-id="prt_paged_retry"]')
     const confirmed = row.getByText("Вы повторили шаг", { exact: true })
-    const summary = page.getByRole("button", { name: /^Работал / })
+    const summary = page.getByRole("button", { name: /^Готово за / })
     await summary.click()
     await expect(row).toBeVisible()
     await expect.poll(() => lookups).toBeGreaterThan(0)
