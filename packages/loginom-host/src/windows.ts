@@ -19,3 +19,18 @@ export const WindowList = Schema.Array(
     ...WindowSnapshot.fields,
   }),
 )
+
+/** What the panel in a conversation's Loginom window says, ready to show. The window forgets the lock by itself. */
+export const WindowPanel = Schema.Struct({
+  state: Schema.Literals(["none", "work", "stopping", "stopped", "done", "ask", "fail"]),
+  title: Schema.String,
+  time: Schema.optionalKey(Schema.String),
+  now: Schema.optionalKey(Schema.String),
+  done: Schema.Array(Schema.String).check(Schema.isMaxLength(3)),
+  button: Schema.optionalKey(Schema.String),
+})
+export type WindowPanel = typeof WindowPanel.Type
+
+/** A person's click in the panel: end the turn, or show the conversation in the application. */
+export const WindowPanelAction = Schema.Literals(["stop", "chat"])
+export type WindowPanelAction = typeof WindowPanelAction.Type

@@ -2,6 +2,7 @@ import type {
   activity as russianActivity,
   packageList as russianPackageList,
   repeatQuestion as russianRepeatQuestion,
+  windowPanel as russianWindowPanel,
 } from "./ru"
 
 export const packageList = {
@@ -112,3 +113,15 @@ export const activity = {
   "phase.executing": "Running a step in Loginom…",
   "phase.reading": "Reading results from Loginom…",
 } satisfies Record<keyof typeof russianActivity, string>
+
+export const windowPanel = {
+  work: "The agent is working",
+  stopping: "Stopping…",
+  finishing: "Finishing the current step",
+  stopped: "Stopped. The finished steps are kept",
+  done: "Done. The answer is in the chat",
+  ask: "The agent is asking you in the chat",
+  fail: "The agent stopped. See the chat for details",
+  stop: "Stop",
+  chat: "Open the chat",
+} satisfies Record<keyof typeof russianWindowPanel, string>

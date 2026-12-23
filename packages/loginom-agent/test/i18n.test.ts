@@ -8,6 +8,7 @@ test.each([
   { name: "package RPC", english: English.packageList, russian: Russian.packageList },
   { name: "repeat question", english: English.repeatQuestion, russian: Russian.repeatQuestion },
   { name: "activity", english: English.activity, russian: Russian.activity },
+  { name: "window panel", english: English.windowPanel, russian: Russian.windowPanel },
 ])("localizes every $name string in Russian and preserves its placeholders", ({ english, russian }) => {
   const translations: Partial<Record<string, string>> = russian
   expect(Object.keys(russian).sort()).toEqual(Object.keys(english).sort())

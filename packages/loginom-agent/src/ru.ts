@@ -107,3 +107,16 @@ export const activity = {
   "phase.executing": "Выполняю шаг в Loginom…",
   "phase.reading": "Читаю результат из Loginom…",
 }
+
+/** The panel in the Loginom window; what the agent does there comes from `activity`. */
+export const windowPanel = {
+  work: "Агент работает",
+  stopping: "Останавливаю…",
+  finishing: "Заканчиваю начатый шаг",
+  stopped: "Остановлено. Сделанные шаги на месте",
+  done: "Готово. Ответ в чате",
+  ask: "Агент спрашивает вас в чате",
+  fail: "Агент остановился. Подробности в чате",
+  stop: "Остановить",
+  chat: "Открыть чат",
+}
