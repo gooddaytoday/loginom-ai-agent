@@ -47,6 +47,7 @@ import { TimelineSearchBar } from "./timeline/search-bar"
 import { createTimelineQuote, TimelineQuote } from "./timeline/quote"
 import { createTimelineQuoteHighlight } from "./timeline/quote-highlight"
 import { ActiveSessionComposerRegion, createActiveSessionRegion } from "./composer/region"
+import { hiddenConversation, useManagedNavigationConnection } from "@/runtime/plugin/navigation"
 import { SessionAncestorTrail, SessionIdentityHeader, SessionLocation } from "./session-identity-header"
 import { SessionHeaderDrag, windowDragEnabled } from "./header/drag-area"
 import { usePlatform } from "@/runtime/platform/platform"
@@ -86,6 +87,7 @@ function SessionScreenContent(props: {
   const attachment = usePluginAttachment()
   const settings = useSettings()
   const server = useServer()
+  const managedConnection = useManagedNavigationConnection()
   const isDesktop = session.isDesktop
   const bottomMobileTabs = () => settings.general.mobileTitlebarPosition() === "bottom"
   const sidebar = createPanelSidebar()
@@ -154,6 +156,12 @@ function SessionScreenContent(props: {
   })
 
   const sideVisible = createMemo(() => isDesktop() && screen.side.open())
+
+  const standalone = () => {
+    const info = session.data.info()
+
+    return !!managedConnection() && !!info && hiddenConversation(server.ctx, info)
+  }
 
   const location = {
     directory: () => session.data.info()?.location.directory,
@@ -392,7 +400,7 @@ function SessionScreenContent(props: {
               data-slot="session-location-bar"
               class="group/session-location flex h-9 shrink-0 items-center border-b border-v2-border-border-base px-2"
             >
-              <Show when={!server.ctx.projects.homeFolder(location.directory() ?? "")}>
+              <Show when={!standalone()}>
                 <SessionLocation
                   project={location.project()}
                   directory={location.directory()}

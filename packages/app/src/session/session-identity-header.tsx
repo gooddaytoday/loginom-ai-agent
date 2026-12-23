@@ -23,7 +23,13 @@ import {
   type ParentProps,
 } from "solid-js"
 import { createStore } from "solid-js/store"
-import { useOpenNavigationProject, useShellNavigation } from "@/runtime/plugin/navigation"
+import {
+  hiddenConversation,
+  hiddenWorkspace,
+  useManagedNavigationConnection,
+  useOpenNavigationProject,
+  useShellNavigation,
+} from "@/runtime/plugin/navigation"
 import { PluginSlot } from "@/runtime/plugin/render"
 import { useServer } from "@/runtime/server/current"
 import { ServerConnection, useServers } from "@/runtime/server/registry"
@@ -644,6 +650,7 @@ export function useOpenSessionRoute() {
 
 export function SessionIdentityHeader(props: { sessionID: string; session?: SessionInfo }) {
   const server = useServer()
+  const managedConnection = useManagedNavigationConnection()
   const tabs = useTabs()
   const language = useLanguage()
   const pending = createMemo(() => tabs.pendingSession(server.key, props.sessionID))
@@ -691,6 +698,12 @@ export function SessionIdentityHeader(props: { sessionID: string; session?: Sess
     () => props.session?.location.directory ?? pending()?.draft.directory ?? info()?.directory,
   )
 
+  const standalone = () =>
+    !!managedConnection() &&
+    (props.session
+      ? hiddenConversation(server.ctx, props.session)
+      : hiddenWorkspace(server.ctx, directory()) === true)
+
   const title = createMemo(() =>
     pending()
       ? language.t("session.tab.session")
@@ -719,8 +732,8 @@ export function SessionIdentityHeader(props: { sessionID: string; session?: Sess
           title={title()}
           location={
             <>
-              {/* The home folder is not a project of the person's, so a conversation kept there names none. */}
-              <Show when={!server.ctx.projects.homeFolder(directory() ?? "")}>
+              {/* A conversation without a project of the person's (its own folder or the home folder) names none. */}
+              <Show when={!standalone()}>
                 <SessionLocation
                   project={project()}
                   directory={directory()}

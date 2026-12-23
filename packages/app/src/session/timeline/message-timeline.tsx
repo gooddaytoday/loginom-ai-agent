@@ -44,7 +44,7 @@ import { parseCommentNote, readPromptPresentation, readShownText } from "@/compo
 import { parseVoiceDelegation } from "./voice-delegation"
 import { useCommand } from "@/shell/commands/command"
 import { usePluginScoped } from "@/runtime/plugin/commands"
-import { useManagedNavigationConnection } from "@/runtime/plugin/navigation"
+import { hiddenConversation, useManagedNavigationConnection } from "@/runtime/plugin/navigation"
 import {
   SessionAncestorTrail,
   SessionHeaderLayout,
@@ -215,6 +215,12 @@ function MessageTimelineView(
   })
 
   const workspaceSession = createMemo(() => isWorkspaceDirectory(project(), sessionDirectory()))
+
+  const standalone = () => {
+    const session = props.session.data.info()
+
+    return !!managedConnection() && !!session && hiddenConversation(server.ctx, session)
+  }
 
   const headerProject = createMemo(() => {
     const session = props.session.data.info()
@@ -915,8 +921,8 @@ function MessageTimelineView(
               title={title().editing ? title().draft : childTitle()}
               location={
                 <>
-                  {/* The home folder is not a project of the person's, so a conversation kept there names none. */}
-                  <Show when={!server.ctx.projects.homeFolder(sessionDirectory() ?? "")}>
+                  {/* A conversation without a project of the person's (its own folder or the home folder) names none. */}
+                  <Show when={!standalone()}>
                     <SessionLocation
                       project={headerProject()}
                       directory={sessionDirectory()}
