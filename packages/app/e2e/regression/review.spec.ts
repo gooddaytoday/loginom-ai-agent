@@ -342,6 +342,8 @@ for (const width of [1440, 900, 390]) {
       expect(await ready.json()).toMatchObject({ output: { ok: true, value: stand } })
 
       const uploadTitle = "Загрузил «sales.csv»"
+      // The finished turn folds the upload with the other steps.
+      await page.getByRole("button", { name: /^Готово за / }).click()
       await expect(page.getByText(uploadTitle, { exact: true })).toBeVisible()
 
       const panel = "Файлы и шаги"
