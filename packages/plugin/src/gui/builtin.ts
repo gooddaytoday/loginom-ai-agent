@@ -659,6 +659,12 @@ export interface ShellNavigationInput {
    */
   openProject(directory: string): void
   /**
+   * Start an unsent conversation in an existing project.
+   *
+   * @param directory - The project's canonical directory.
+   */
+  openDraft(directory: string): void
+  /**
    * Open a session tab.
    *
    * @param id - Session ID from the inventory.
@@ -672,6 +678,9 @@ export interface ShellNavigationInput {
    */
   announce(status: NavigationActivity, label: string): void
 }
+
+/** The shell actions that creating a project needs, also outside the navigation. */
+export type NavigationProjectActions = Pick<ShellNavigationInput, "projectNames" | "createProject" | "forgetProject">
 
 /** A project page can place the normal, unsent composer inside its own layout. */
 export interface NavigationProjectPageInput {
@@ -716,6 +725,13 @@ export interface ShellNavigation {
    * @param input - The selected project, its composer and history.
    */
   projectPage?(input: NavigationProjectPageInput): JSX.Element
+  /**
+   * Ask for a new project and create it without leaving the current page.
+   *
+   * @param actions - Registers the project and rolls it back.
+   * @returns The project's directory, or nothing when the person changed their mind.
+   */
+  newProject?(actions: NavigationProjectActions): Promise<string | undefined>
   /**
    * Choose the directory the new draft opens in.
    *

@@ -2,6 +2,7 @@ import { createEffect, createMemo, createSignal, onCleanup, Show, type JSX } fro
 import type { SessionInfo } from "@opencode/client/promise"
 import { useQuery } from "@tanstack/solid-query"
 import { displayName } from "@opencode/ui/project-avatar"
+import { uuid } from "@opencode/util/uuid"
 import { ShellNavigation, type NavigationSession } from "@opencode/plugin/gui/builtin"
 import { homeSessionsQuery } from "../../home/sessions/queries"
 import type { ComposerState } from "@/composer/persistence"
@@ -311,6 +312,7 @@ export function PluginNavigation(props: {
   const tabs = useTabs()
   const actions = createProjectSessionActions()
   const openProjectPage = useOpenNavigationProject()
+  const openNavigationDraft = useOpenNavigationDraft()
   const settingsSurface = useSettingsSurface()
   const key = () => ServerConnection.key(props.connection)
   const ctx = () => global.serverCtx(key())
@@ -453,6 +455,10 @@ export function PluginNavigation(props: {
                 return true
               },
               openProject,
+              openDraft(directory) {
+                openNavigationDraft(key(), uuid(), directory)
+                props.onNavigate?.()
+              },
               openProjectSettings(directory) {
                 props.onNavigate?.()
                 settingsSurface.openProject({ server: key(), project: directory })

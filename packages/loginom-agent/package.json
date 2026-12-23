@@ -21,7 +21,8 @@
     "./package-variables": "./src/package-variables-contract.ts",
     "./step-attempts": "./src/step-attempts.ts",
     "./own-skills": "./src/own-skills-contract.ts",
-    "./file-summary": "./src/file-summary-contract.ts"
+    "./file-summary": "./src/file-summary-contract.ts",
+    "./project-documents": "./src/project-documents-contract.ts"
   },
   "scripts": {
     "typecheck": "bun check --no-script",
