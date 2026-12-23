@@ -22,7 +22,7 @@ test('registers wizard preview with the guarded Studio action runtime', () => {
 
 function makePreview({
   startInWizard = false, active = false, noPreview = false, disabledPreview = false,
-  scriptError = false, closeConfirm = false, beforeCloseConfirm, rowText = () => '', sourceRows = 120,
+  scriptError = false, closeConfirm = false, beforeCloseConfirm, onReadCell, rowText = () => '', sourceRows = 120,
   wizardMasks = false, loadingMask, closeLoadingMask, deactivationMask,
   physicalOnly = false, missNext = false, coverNext = false, modalRace = false, strictMenu = false,
   buffered = false, missingRow, storeCounts = {}, wrappedCell = false, unknownHeaders = false, virtualRow,
@@ -154,6 +154,7 @@ function makePreview({
               throw TypeError("Cannot read properties of null (reading 'down')");
             }
             if (record !== row) return null;
+            onReadCell?.(record);
             const display = [String(record.data[0]), '123,46', '02.01.2025, 09:15', '\u00a0',
               record.data[4] || '\u00a0'];
             column.inner.textContent = display[Number(column.dataIndex)];
@@ -508,6 +509,33 @@ test('tracks a tool-reopened preview when it stays open for the next call', asyn
   }
 });
 
+test('keeps the wizard after a manual preview reopen during row reads', async t => {
+  for (const returns of [true, false]) {
+    await t.test(returns ? 'return in the same call' : 'return in the next call', async () => {
+      let manuallyReopened = false;
+      const studio = makePreview({closeConfirm: true, onReadCell: record => {
+        if (manuallyReopened || record.data[0] !== 2) return;
+        manuallyReopened = true;
+        studio.reopenManually(false);
+      }});
+      const read = await studio.run({
+        reopen_preview: true, max_rows: 100, return_to_scenario: returns, close_preview: false,
+      });
+      assert.equal(manuallyReopened, true);
+      if (!returns) {
+        assert.equal(read.status, 'SUCCEEDED');
+        assert.equal(read.output.preview_open, true);
+      }
+
+      const result = returns ? read : await studio.run({return_to_scenario: true, max_rows: 0});
+      assert.equal(result.error?.code, 'WIZARD_PREVIEW_UNSAVED_CHANGES', result.status);
+      assert.equal(result.output.wizard_open, true);
+      assert.equal(studio.events.at(-1), 'keep-draft');
+      assert.equal(studio.document.querySelectorAll('[data-tid="MF;TF-1;WizrdMCF"]').length, 1);
+    });
+  }
+});
+
 test('declines discarding edits to a wizard left open by the tool', async t => {
   for (const [field, property, value] of [
     ['editor', 'value', 'edited script'],
@@ -810,6 +838,24 @@ test('refuses missing and disabled Preview buttons and closes the tool-owned wiz
     assert.equal(result.error.code, 'WIZARD_PREVIEW_UNAVAILABLE');
     assert.equal(studio.events.includes('open-preview'), false);
     assert.equal(studio.events.at(-1), 'close-wizard');
+  }
+});
+
+test('confirms closing the tool-owned wizard when Preview is unavailable', async t => {
+  for (const [label, options] of [
+    ['missing Preview and Next', {noPreview: true}],
+    ['disabled Preview after Next', {disabledPreview: true}],
+  ]) {
+    await t.test(label, async () => {
+      const studio = makePreview({...options, closeConfirm: true});
+      const result = await studio.run({return_to_scenario: true});
+      assert.equal(result.error?.code, 'WIZARD_PREVIEW_UNAVAILABLE');
+      assert.equal(result.output.wizard_open, false);
+      assert.equal(result.output.returned_to_scenario, true);
+      assert.equal(result.cleanup_complete, true);
+      assert.equal(studio.events.at(-1), 'close-wizard');
+      assert.equal(studio.document.querySelectorAll('[data-tid="MF;TF-1;WizrdMCF"]').length, 0);
+    });
   }
 });
 
