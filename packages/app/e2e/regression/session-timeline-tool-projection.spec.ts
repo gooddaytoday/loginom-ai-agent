@@ -3246,7 +3246,7 @@ test("a shell notice locates its call without expanding the Loginom summary", as
     ],
   })
 
-  const summary = page.getByRole("button", { name: /^Worked / })
+  const summary = page.getByRole("button", { name: /^Done in / })
   const notice = page.getByRole("button", { name: /^Shell finished/ })
   const call = page.locator('[data-timeline-part-id="prt_loginom_shell"]')
 
@@ -3257,7 +3257,7 @@ test("a shell notice locates its call without expanding the Loginom summary", as
   await expect(summary).toHaveAttribute("aria-expanded", "false")
 })
 
-test("a Loginom help call without a receipt does not create a turn summary", async ({ page }) => {
+test("a Loginom help call without a receipt stays reachable under the closing line", async ({ page }) => {
   await setupTimeline(page, {
     settings: { timelineDetail: timelinePresets[2].value },
     messages: [
@@ -3272,9 +3272,9 @@ test("a Loginom help call without a receipt does not create a turn summary", asy
   })
 
   const activity = page.locator('[data-timeline-part-ids="prt_loginom_help_only"]')
+  await page.getByRole("button", { name: /^Done in / }).click()
   await expect(activity).toBeVisible()
   await expect(page.getByText("Here is the action description.")).toBeVisible()
-  await expect(page.getByRole("button", { name: /^Worked / })).toHaveCount(0)
 })
 
 test("an OpenCode turn keeps its native tools and reply", async ({ page }) => {
@@ -3457,7 +3457,7 @@ test("Loginom: a retry with a new operation ID needs a matching terminal receipt
   const answer = assistantMessage([], answered)
   const note = textPart("prt_loginom_retried_answer", "Чтение ещё выполняется.", answered.id)
   await timeline.send([stepStarted(answer), ...partUpdated(note), messageUpdated(answer)])
-  await timeline.waitForPart(read.id)
+  await page.locator(`[data-timeline-row="TurnPresentation"][data-message-id="${retryID}"]`).getByRole("button", { name: /^Готово за / }).click()
   await expect(pending).toBeVisible()
   await expect(succeeded).toHaveCount(0)
   await expect(attention).toBeVisible()
@@ -3997,6 +3997,7 @@ test("Loginom: parallel read confirmation keeps timeouts of distinct reads separ
   })
 
   await expect(page.getByText("Чтение завершилось, ход продолжился.", { exact: true })).toBeVisible()
+  await page.getByRole("button", { name: /^Готово за / }).click()
   await page.getByRole("button", { name: "Использовано 2 loginom_dock_node_read", exact: true }).click()
   await expect(page.locator('[data-timeline-part-id="prt_read_all"]')).toBeVisible()
   await expect(page.locator('[data-timeline-part-id="prt_read_subset"]')).toBeVisible()
@@ -4226,6 +4227,8 @@ test("Loginom: an unknown write survives unrelated success and the next user mes
     ),
   )
   await page.reload()
+  // A turn that ended well folds the confirming check into its closing line.
+  await page.locator(`[data-timeline-row="TurnPresentation"][data-message-id="${followUpID}"]`).getByRole("button", { name: /^Готово за / }).click()
   await expect(page.locator('[data-timeline-part-id="prt_original_resolved"]')).toBeVisible()
   await expect(check).toHaveCount(0)
   await expect(attention).toHaveCount(0)
@@ -4361,6 +4364,8 @@ test("Loginom: finds an unresolved write before loading its timeline page", asyn
     ...partUpdated({ ...inspection("prt_cold_resolved", operationId), messageID: resolved.id }),
     messageUpdated(resolved),
   ])
+  // A turn that ended well folds the confirming check into its closing line.
+  await page.getByRole("button", { name: /^Готово за / }).click()
   await expect(page.locator('[data-timeline-part-id="prt_cold_resolved"]')).toBeVisible()
   await expect(button).toHaveCount(0)
   await expect(attention).toHaveCount(0)
@@ -4504,6 +4509,8 @@ test("Loginom: never offers a successful historical write retry again", async ({
     messageUpdated(resolved),
   ])
 
+  // A turn that ended well folds the confirming check into its closing line.
+  await page.getByRole("button", { name: /^Готово за / }).click()
   await expect(page.locator('[data-timeline-part-id="prt_new_resolution"]')).toBeVisible()
   await expect(page.getByRole("button", { name: "Повторить шаг", exact: true })).toHaveCount(0)
   await expect(
@@ -4571,7 +4578,9 @@ for (const argument of ["formula", "position"] as const) {
       pageMessages: () => ({ items: [userMessage(), source, retry, latest] }),
     })
     const label = page.getByText("Вы повторили шаг", { exact: true })
-    const summary = page.getByRole("button", { name: /^Готово за / })
+    const summary = page
+      .locator('[data-timeline-row="TurnPresentation"][data-message-id="msg_formula_retry"]')
+      .getByRole("button", { name: /^Готово за / })
     await expect(page.getByText("После повтора выполнение шага не подтверждено.")).toBeVisible()
     await summary.click()
     await expect(label).toHaveCount(0)
@@ -4580,6 +4589,7 @@ for (const argument of ["formula", "position"] as const) {
     latest = result(false)
     await page.reload()
     await expect(summary).toHaveAttribute("aria-expanded", "false")
+    await summary.click()
     await expect(label).toBeVisible()
   })
 }
@@ -4678,6 +4688,7 @@ test("Loginom: a late wait authorizes retry of the original Execute", async ({ p
     ),
   )
   await page.reload()
+  await page.locator(`[data-timeline-row="TurnPresentation"][data-message-id="${sent.id}"]`).getByRole("button", { name: /^Готово за / }).click()
   await expect(page.locator('[data-timeline-part-id="prt_late_confirmed"]').getByText("Вы повторили шаг")).toBeVisible()
 })
 
@@ -4791,6 +4802,7 @@ for (const reference of ["message ID", "legacy cursor"] as const) {
     const previousLookups = lookups
     await page.reload()
     await expect(summary).toHaveAttribute("aria-expanded", "false")
+    await summary.click()
     await expect(confirmed).toBeVisible()
     await expect(page.locator('[data-timeline-part-id="prt_old_read"]')).toHaveCount(0)
     expect(lookups).toBeGreaterThan(previousLookups)
@@ -6374,9 +6386,7 @@ for (const mode of ["detailed", "compact"] as const) {
     await expect(empty.getByText(/^Учёл ваши правки/)).toHaveCount(0)
     await expect(page.getByText("В сохранённой схеме узел называется «Левое».", { exact: false })).toBeVisible()
 
-    await expect(
-      page.getByRole("button", { name: mode === "detailed" ? "Подробно" : "Кратко", exact: true }),
-    ).toHaveAttribute("aria-pressed", "true")
+    await expect(page.getByRole("button", { name: /^(Кратко|Подробно)$/ })).toHaveCount(0)
     const width = page.viewportSize()?.width
     await page.screenshot({ path: testInfo.outputPath(`manual-edits-${width}.png`), animations: "disabled" })
 
@@ -6508,7 +6518,8 @@ test("shares one window schema check across manual edit notices", async ({ page 
   const secondRow = page.locator(`[data-timeline-part-id="${renderedPartID(secondID)}"]`)
 
   try {
-    await page.getByRole("button", { name: "Подробно", exact: true }).click()
+    for (const row of [firstRow, secondRow])
+      await row.getByRole("button", { name: "Показать подробности шага", exact: true }).click()
     await expect(firstRow.getByText("Узел добавлен", { exact: true })).toBeVisible()
     await expect(secondRow.getByText("Узел добавлен", { exact: true })).toBeVisible()
     await expect.poll(() => reads).toBeGreaterThan(0)
