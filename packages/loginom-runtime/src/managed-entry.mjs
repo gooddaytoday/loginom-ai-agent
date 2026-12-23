@@ -486,8 +486,9 @@ async function handle(message) {
       const [browserClientTransport, browserServerTransport] = InMemoryTransport.createLinkedPair()
       await state.browserServer.connect(browserServerTransport)
       state.windowPage ??= authenticated.page
-      state.protectedOperation = createProtectedOperation()
-      // Only the conversation's window on the person's own computer has a panel. The agent works the same without it.
+      // Only the conversation's window on the person's own computer has a panel. The agent works the same without it. A
+      // window the command line opened keeps its plain warning.
+      state.protectedOperation = createProtectedOperation(state.windowControl ? undefined : state.windowPage, state.owner.origin)
       if (state.windowControl)
         state.panel = await createWindowGuard(state.windowPage).then(async guard => {
           const panel = await createWindowPanel(state.windowPage, {

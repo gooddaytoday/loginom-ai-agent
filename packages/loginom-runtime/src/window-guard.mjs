@@ -104,7 +104,8 @@ export async function createWindowGuard(page) {
         const result = await act(...input)
         if (method === 'up' && down && await stolen()) {
           await open(id, { ...pass, click: true })
-          await Promise.all([press(...down), act(...input)])
+          // The agent's own gesture has already succeeded: a page that is gone by now is not its failure.
+          await Promise.all([press(...down), act(...input)]).catch(() => undefined)
         }
         return result
       } finally { await close(id) }
