@@ -363,7 +363,7 @@ async function runStatisticsManage(page, task, runtime, poll, evaluate, surface,
       };
       const ui = {read, wait: waitReport, mouse: mouseReport, click: clickReport, mutate: mutateReport, source, graph,
         openViews: action === 'report_delete' ? reopenReportSource : openViews, boundListing,
-        markEffect, effect: () => changed, clearEffect: () => {
+        markEffect, setDraftPending: pending => { draftPending = pending; }, effect: () => changed, clearEffect: () => {
           changed = false;
           draftPending = false;
         }};

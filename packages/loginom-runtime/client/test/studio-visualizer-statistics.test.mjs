@@ -299,8 +299,10 @@ test('reads the cached Score histogram after selecting its minimum in rows mode'
   const scoreColumn = columns[2];
   const scoreCell = add(dom(rowGrid), tid + 'grdStatisticsInRows;Score_0', {},
     () => { position.column = scoreColumn; });
-  rowGrid.getView = () => ({getCell: (record, column) =>
-    record === visibleRows[0] && column === scoreColumn ? dom(scoreCell) : null});
+  rowGrid.getView = () => ({
+    getNode: record => record === visibleRows[0] ? dom(scoreCell) : null,
+    getCell: (record, column) => record === visibleRows[0] && column === scoreColumn ? dom(scoreCell) : null,
+  });
 
   const panel = add(root, tid + 'pnlSideHistogram');
   dom(panel).style.display = 'none';
@@ -516,7 +518,7 @@ test('refuses an out-of-range Statistics selector page before editing without a 
 
 function filteredFieldsSelector(fixture, {
   initial = '', flags = {Value: true, Score: true, Flag: true, Label: true},
-  onClose = () => {}, onBulk, onApply, indicators = false, ambiguous = false,
+  onClose = () => {}, onBulk, onApply, indicators = false, ambiguous = false, keepOpen = false,
 } = {}) {
   const {ui, add, dom, viewRoot, page} = fixture;
   let search = initial;
@@ -585,6 +587,7 @@ function filteredFieldsSelector(fixture, {
     }
     add(dialog, 'ModalWindow_RecordsSelector;btnCancel', {}, () => {
       onClose(applied, records);
+      if (keepOpen) return;
       search = applied = '';
       dialog.remove();
     });
@@ -734,6 +737,27 @@ test('STAT-23 waits for the exact applied DisplayName filter, including an uncha
     assert.deepEqual(result.output.selection.records.map(record => record.key), keys);
     assert.equal(appliedOnClose, search ?? '', 'the dialog must close after the requested filter is applied');
   }
+});
+
+test('reports uncertainty if Cancel leaves the selector open after filtering out a requested key', async () => {
+  const request = {
+    action: 'configure', selector: 'fields', decision: 'apply', search: 'Sco', deselect: ['Value'],
+    return_to_scenario: false,
+  };
+  const closed = statisticsFixture();
+  filteredFieldsSelector(closed);
+  const refused = await closed.run(request);
+  assert.equal(refused.status, 'NOT_APPLIED');
+  assert.equal(refused.error.code, 'STATISTICS_SELECTOR_KEY_FILTERED');
+
+  const stuck = statisticsFixture();
+  filteredFieldsSelector(stuck, {keepOpen: true});
+  const result = await stuck.run(request);
+  assert.equal(stuck.gestures.at(-1), 'ModalWindow_RecordsSelector;btnCancel');
+  assert.match(result.error?.message, /stage=snapshot/);
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.effect_possible, true);
+  assert.equal(result.cleanup_complete, false);
 });
 
 test('Statistics resolves indicator labels and refuses ambiguous search evidence', async () => {
@@ -1525,6 +1549,7 @@ test('Statistics forwards the shared Reports root fallback and implicit menu cho
 function reportsFixture({
   deleteCommandMissing = false, deleteConfirmationMissing = false, reloadDisabled,
   loseSource = false, wrongReport = false, sourceUpdated = true, readOnly = false, deleteOnCancel = false,
+  keepSelectorOpen,
 } = {}) {
   const fixture = statisticsFixture();
   const {ui, add, dom, graph, scenario, views} = fixture;
@@ -1560,6 +1585,7 @@ function reportsFixture({
   const reportRows = sourceRows.map(row => ({data: {...row.data}}));
   let neighborSelections = [true, true];
   function addFields(root, rows, apply) {
+    const surface = root === dom(fixture.viewRoot) ? 'original' : 'report';
     add(root, root.getAttribute('data-tid') + ';btnShowTuneColumns', {}, () => {
       const flags = rows.map(row => ({data: {Name: row.data.Name, Visible: row.data.Hidden !== true}}));
       const dialog = ui.addElement(document.body, 'div', {tid: 'ModalWindow_RecordsSelector', className: 'x-window'});
@@ -1574,7 +1600,9 @@ function reportsFixture({
         }));
         if (data.Visible) cell.classList.add('x-grid-checkcolumn-checked');
       }
-      add(dialog, 'ModalWindow_RecordsSelector;btnCancel', {}, () => dialog.remove());
+      add(dialog, 'ModalWindow_RecordsSelector;btnCancel', {}, () => {
+        if (keepSelectorOpen !== surface) dialog.remove();
+      });
       add(dialog, 'ModalWindow_RecordsSelector;btnApply', {}, () => {
         apply(flags.map(r => r.data.Visible));
         dialog.remove();
@@ -1788,6 +1816,51 @@ test('applies fields in ReportsView and verifies the original selector without c
   assert.equal(result.output.package_saved, false);
 });
 
+test('reports uncertainty when report field cleanup cannot be confirmed', async t => {
+  for (const [surface, field, stage] of [
+    ['report', 'missing', 'report_stat_view_snapshot'],
+    ['original', 'field0', 'report_stat_view_original_snapshot'],
+  ]) {
+    for (const failure of ['Cancel leaves selector open', 'snapshot fails after Cancel']) {
+      await t.test(surface + ': ' + failure, async () => {
+        const stuck = failure.startsWith('Cancel');
+        const fixture = reportsFixture({keepSelectorOpen: stuck ? surface : undefined});
+        const cancel = 'ModalWindow_RecordsSelector;btnCancel';
+        if (!stuck) {
+          const evaluate = fixture.page.evaluate;
+          fixture.page.evaluate = async code => {
+            if (fixture.gestures.at(-1) === cancel && code.includes(`"step":"${stage}"`)) {
+              throw Error('Statistics snapshot unavailable after Cancel');
+            }
+            return evaluate(code);
+          };
+        }
+
+        const result = await fixture.manage({
+          action: 'report_configure', decision: 'apply', deselect: [field], return_to_scenario: false,
+        });
+        assert.equal(fixture.gestures.at(-1), cancel);
+        assert.equal(fixture.ui.document.querySelectorAll('[data-tid="ModalWindow_RecordsSelector"]').length, Number(stuck));
+        assert.ok(result.error?.message.includes(`(stage=${stage})`), JSON.stringify(result.error));
+        assert.equal(result.status, 'AMBIGUOUS');
+        assert.equal(result.effect_possible, true);
+        assert.equal(result.cleanup_complete, false);
+      });
+    }
+  }
+});
+
+test('refuses a missing report field cleanly after Cancel and snapshot succeed', async () => {
+  const fixture = reportsFixture();
+  const result = await fixture.manage({
+    action: 'report_configure', decision: 'apply', deselect: ['missing'], return_to_scenario: false,
+  });
+  assert.equal(result.status, 'NOT_APPLIED');
+  assert.equal(result.error.code, 'STATISTICS_SELECTOR_KEY_UNAVAILABLE');
+  assert.equal(result.effect_possible, false);
+  assert.equal(result.cleanup_complete, true);
+});
+
 test('refuses field edits if the active report belongs to a different placement', async () => {
   const fixture = reportsFixture({wrongReport: true});
   const result = await fixture.manage({action: 'report_configure', decision: 'apply', deselect: ['field0']});
@@ -1887,7 +1960,7 @@ test('C10 unique calculation waits for the deferred string field after numeric r
   assert.deepEqual(result.output.matrix.fields.map(field => field.indicators[16].value), [7, 2]);
 });
 
-test('C10 columns selects Score through row selection and waits for changed histogram contents', async () => {
+test('C10 columns scrolls an unrendered row into view and waits for changed histogram contents', async () => {
   const fixture = statisticsFixture();
   const {add, dom, grid, fields, page, viewRoot} = fixture;
   const root = dom(viewRoot);
@@ -1898,7 +1971,16 @@ test('C10 columns selects Score through row selection and waits for changed hist
   grid.getSelectionModel = () => selectionModel;
   const cell = add(dom(grid), tid + 'colDisplayName', {}, () => { selected = fields[1]; });
   grid.getColumnManager = () => ({getColumns: () => [{dataIndex: 'DisplayName'}]});
-  grid.getView = () => ({getCell: () => dom(cell)});
+  const visibilityRequests = [];
+  const getNode = record => visibilityRequests.includes(record) ? dom(cell) : null;
+  grid.getView = () => ({
+    getNode,
+    getCell(record) {
+      if (!getNode(record)) throw Error('ExtJS has no rendered row for this record');
+      return dom(cell);
+    },
+  });
+  grid.ensureVisible = record => { visibilityRequests.push(record); };
   const panel = dom(add(root, tid + 'pnlSideHistogram'));
   panel.style.display = 'none';
   const toggle = add(root, tid + 'btnShowHistogram', {pressed: false}, () => {
@@ -1920,6 +2002,7 @@ test('C10 columns selects Score through row selection and waits for changed hist
   };
   const result = await fixture.run({action: 'histogram', field: 'Score'});
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.deepEqual(visibilityRequests, [fields[1]]);
   assert.equal(result.output.matrix.selected_field, 'Score');
   assert.equal(result.output.histogram.rows[0].Mark, 'Score bin');
 });

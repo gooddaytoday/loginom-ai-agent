@@ -123,7 +123,7 @@ export async function runStatisticsReportView(page, task, ui, view, report, conf
   const initial = await openReport('report_open');
   if (initial.refusal || q.action === 'report_open') return initial;
   if (!(await viewWait('write')).writable) return {refusal: 'STATISTICS_REPORT_FIELDS_READ_ONLY'};
-  const configured = await configure(q, viewWait, viewClick, mouse, page);
+  const configured = await configure(q, viewWait, viewClick, mouse, page, ui.setDraftPending);
   if (configured.refusal) return configured;
   await viewWait('selection_applied', configured.expected);
   const applied = await snapshot();
@@ -143,10 +143,12 @@ export async function runStatisticsReportView(page, task, ui, view, report, conf
   await source();
   if ((await verifySource()).refusal) throw Error('Statistics report source changed');
   await viewClick('original_enter');
+  ui.setDraftPending?.(true);
   await viewClick('original_control', 'btnShowTuneColumns');
   const original = await viewWait('original_selector_state');
   await viewClick('original_selector_button', 'btnCancel');
   await viewWait('original_snapshot');
+  ui.setDraftPending?.(false);
   const actual = new Map(original.records.map(({key, visible}) => [key, visible]));
   if (actual.size !== configured.flags.length
     || configured.flags.some(([key, visible]) => actual.get(key) !== visible)) {

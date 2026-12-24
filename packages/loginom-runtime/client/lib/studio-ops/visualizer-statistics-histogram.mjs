@@ -78,7 +78,9 @@ export function statisticsHistogram(ctx, state) {
     const record = transposed ? axisRows.items[0] : displayedRows[matrix.shown_fields.indexOf(target)];
     if (!column || !record) return null;
     const part = column.getView?.() ?? grid.lockedGrid?.getView?.() ?? grid.getView?.();
-    const cell = part?.getCell?.(record, column, true) ?? grid.normalGrid?.getView?.()?.getCell?.(record, column, true);
+    const renderedCell = candidate => candidate?.getNode?.(record)
+      ? candidate.getCell?.(record, column, true) : null;
+    const cell = renderedCell(part) ?? renderedCell(grid.normalGrid?.getView?.());
     const point = rt.hitPoint(cell?.dom ?? cell);
     if (!point) grid.ensureVisible?.(record, {column, select: false, focus: false});
     return point;
