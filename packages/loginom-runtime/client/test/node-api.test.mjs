@@ -25,8 +25,9 @@ test('model schema inventory pins W1 variable inputs and excludes private cold w
  // beta-stabilize D27 admits an empty text export qualifier for raw JSON lines (+6 full, 0 compact).
  // beta-stabilize D45 admits datetime variables and manual fields in the variables column union (+22 full, 0 compact).
  // beta-stabilize D74 tells the model to leave the place of a new node to the program (+76 full, +38 compact).
+ // An existing Excel import keeps its saved worksheet when sheet_name is omitted (-16 full, 0 compact).
  for(const [tools,bytes,hash] of [
-  [nodeApiTools,223287,'3205b0a2bf78f72eae05ea7c8fb9a28f4d1a54270ab88e5bcce39f6a487d37dc'],
+  [nodeApiTools,223271,'ee96a0e511311a9ed5ac93cd284c4edafcc8661682af960fe682ab23eee47af1'],
   [nodeApiTools.map(userNodeTool),15442,'3d3afa12ffdaf66c8d0eebb1424a926e289576177e6a909fec940541a7e75e2e'],
  ]){
   const json=JSON.stringify(tools.map(t=>t.inputSchema));

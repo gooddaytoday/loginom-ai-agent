@@ -821,12 +821,12 @@ export async function applyNode({request, operation, handlers, drivers, record,
     // A handler's own check stopped the step inside its wizard or at reading (a field of another kind, a blocked port), or
     // Loginom itself refused the page and named the reason: every browser gesture before it is confirmed. Cancel that
     // draft at once, so the answer is the reason and the next request.
-    // A stopped gesture, a lost reply, an expired or cancelled step keep their phase for the inspection, and so does an
-    // export, whose release cannot tell whether a file was written.
+    // A stopped gesture, a lost reply, an expired or cancelled step keep their phase for the inspection, and so do an
+    // export, whose release cannot tell whether a file was written, and JavaScript, which proves its own refusals.
     if(['input_mapping','open','configure','output_mapping','read'].includes(state.pending?.phase)&&!operation.transportUncertain
       &&operation.cleanupConfirmed!==false&&(!error.receipt&&!error.code&&error.name==='Error'||error.receipt?.error?.code==='WIZARD_PAGE_REFUSED')
       &&!signal?.aborted&&now()<(state.pending.phase==='read'?state.deadline:draftDeadline)
-      &&!state.output_mapping_refusal&&!['exports.text','exports.excel','exports.lgd'].includes(request.target.type)){
+      &&!state.output_mapping_refusal&&!['exports.text','exports.excel','exports.lgd','programming.javascript'].includes(request.target.type)){
       try{return await releaseNodeApply({operation,handlers,drivers,record,signal,
         failure:{code:'NODE_APPLY_STOPPED',message:String(error.message).slice(0,1000)}});}
       catch { /* Without the proof of a quiet node the phase stays pending. */ }
