@@ -152,7 +152,7 @@ async function readBrowserInspection(input, redact) {
     "IBGReferenceNodeComponentEngine", ...nestedInterfaces, "IBGModelVariablesComponent", "IBGDataToVariablesEngine",
     "IBGVariablesToDataEngine", "IBGJavaScriptEngine", "IBGPythonEngine", "IBGSQLScriptEngine", "IBGRESTClient",
   ]
-  const conditionFields = ["Name", "DisplayName", "RelationType", "ConcatenationType", "CompareValue",
+  const conditionFields = ["Name", "DisplayName", "RowNumberer", "RelationType", "ConcatenationType", "CompareValue",
     "CompareValueLowerBound", "CompareValueUpperBound", "CompareValueListAsString", "CaseSensitive"]
   const columnFields = ["Name", "DisplayName", "UsageType", "DataType"]
   const sortFields = ["Name", "DisplayName", "SortDirection"]
@@ -217,6 +217,24 @@ async function readBrowserInspection(input, redact) {
     return inOrder(await itemsOf(collection, 64, true), item => scalar(item) ?? values(item, fields, decode))
   }
 
+  // A saved package keeps a grouping mask in the column's extension rather than in the column itself.
+  async function extensionFunctions(column) {
+    for (const entry of await itemsOf(await invoke(column, "get_Extensions", true), 8, true)) {
+      const extension = await invoke(entry, "get_Extension", true) ?? entry
+      const mask = scalar(await invoke(extension, "get_GroupFunctions", true))
+      if (mask !== undefined) return mask
+    }
+  }
+
+  async function groupingRows(collection) {
+    const columns = await itemsOf(collection, 64, true)
+    return inOrder(columns, async column => {
+      const row = await values(column, [...columnFields, "GroupFunctions"])
+      const mask = row.groupFunctions ?? await extensionFunctions(column)
+      return mask === undefined ? row : { ...row, groupFunctions: mask }
+    })
+  }
+
   function settableProperties(engine) {
     const methods = new Set()
     for (let level = engine; level && level !== Object.prototype; level = Object.getPrototypeOf(level))
@@ -259,10 +277,12 @@ async function readBrowserInspection(input, redact) {
       }
     }
     // Any engine kind: its fields with their roles, then its settable scalar properties.
+    // A grouping field also carries the bit mask of its aggregation functions.
     const readColumns = async () => {
       for (const engine of matched.values()) {
         const columns = await invoke(engine, "get_ColumnDefs", true)
-        if (columns) return { rows: await settingRows(columns, columnFields) }
+        if (columns) return { rows: matched.has("IBGGroupDataEngine") ? await groupingRows(columns)
+          : await settingRows(columns, columnFields) }
       }
     }
     const properties = [...matched.values()].flatMap(engine => settableProperties(engine).map(property => ({ engine, property })))

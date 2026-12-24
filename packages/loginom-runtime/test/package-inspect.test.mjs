@@ -11,6 +11,7 @@ import {
   normalizePackageInspection,
   redactInspectUrl,
 } from "../src/package-inspect.mjs"
+import { GROUPING_FUNCTIONS } from "../client/lib/grouping-parameters.mjs"
 
 const origin = "https://loginom.test"
 const path = "/fixture/Stored.lgp"
@@ -173,6 +174,7 @@ function nativeFixture({ modified = false, connected = true, account = username,
     IBGJoinDataEngine: Symbol("IBGJoinDataEngine"),
     IBGCalcData: Symbol("IBGCalcData"),
     IBGDataRecoveryEngine: Symbol("IBGDataRecoveryEngine"),
+    IBGGroupDataEngine: Symbol("IBGGroupDataEngine"),
   }
   if (missingInterface) delete interfaces[missingInterface]
   // A fixed delay per native call stands in for the server round trip of the web client.
@@ -473,6 +475,69 @@ test("reads the fields and settable scalar properties of an engine without its o
     maxNullsPercent: 30,
     orderedSample: true,
   })
+})
+
+// Without the function a report cannot tell a sum from a count, and a row-number condition looks like a broken one.
+// The getter names are the property names of the wizard records that client/lib reads (GroupFunctions, RowNumberer).
+test("says what each grouping measure computes and which filter condition is by row number", async () => {
+  const fixture = nativeFixture({ scan: ({ component, flow, module, proxy }) => {
+    const items = (name, rows) => proxy(name, { get_Count: async () => rows.length, getItem: async (index) => proxy(`${name} ${index}`, rows[index]) })
+    const column = (name, usageType, mask) => ({
+      get_Name: async () => name, get_UsageType: async () => usageType, get_GroupFunctions: async () => mask,
+    })
+    const grouping = component(1, "GroupOrders", "Group orders", { IBGGroupDataEngine: {
+      get_ColumnDefs: async () => items("columns", [column("city", 6, 0), column("sum", 7, 1), column("both", 7, 2 | 8), column("unread", 7)]),
+    } })
+    const condition = (name, byRow) => ({
+      get_Name: async () => name, get_DisplayName: async () => name, get_RelationType: async () => 1, get_RowNumberer: async () => byRow,
+    })
+    const filter = component(2, "FilterOrders", "Filter orders", {
+      IBGFilterDataEngine: { get_Filter: async () => items("filter", [condition("", 1), condition("total", 0)]) },
+    })
+    return [module(0, () => flow("main workflow", [grouping, filter]))]
+  } })
+
+  const [grouping, filter] = (await inspectStoredPackage(fixture.page, options())).modules[0].workflow.nodes
+
+  assert.deepEqual(grouping.settings.columns.map(({ name, aggregation, groupFunctions }) => ({ name, aggregation, groupFunctions })), [
+    { name: "city", aggregation: undefined, groupFunctions: undefined },
+    { name: "sum", aggregation: "sum", groupFunctions: undefined },
+    { name: "both", aggregation: "count, max", groupFunctions: undefined },
+    { name: "unread", aggregation: undefined, groupFunctions: undefined },
+  ])
+  assert.deepEqual(filter.settings.conditions, [
+    { rowNumber: true, relationType: 1, relationLabel: "<=" },
+    { name: "total", displayName: "total", relationType: 1, relationLabel: "<=" },
+  ])
+})
+
+// A saved package keeps the mask in the column's extension (TBGGroupDataColumnDefExtension.GroupFunctions).
+test("finds the grouping function in the column extension and keeps an unreadable mask as it is", async () => {
+  const fixture = nativeFixture({ scan: ({ component, flow, module, proxy }) => {
+    const items = (name, rows) => proxy(name, { get_Count: async () => rows.length, getItem: async (index) => proxy(`${name} ${index}`, rows[index]) })
+    const column = (name, fields) => ({ get_Name: async () => name, get_UsageType: async () => 7, ...fields })
+    const extended = (mask) => ({ get_Extensions: async () => items("extensions", [
+      { get_Extension: async () => proxy("extension", { get_GroupFunctions: async () => mask }) },
+    ]) })
+    const grouping = component(1, "GroupOrders", "Group orders", { IBGGroupDataEngine: {
+      get_ColumnDefs: async () => items("columns", [column("amount", extended(2)), column("other", { get_GroupFunctions: async () => "gfSum" })]),
+    } })
+    return [module(0, () => flow("main workflow", [grouping]))]
+  } })
+
+  const [grouping] = (await inspectStoredPackage(fixture.page, options())).modules[0].workflow.nodes
+
+  assert.deepEqual(grouping.settings.columns.map(({ name, aggregation, groupFunctions }) => ({ name, aggregation, groupFunctions })), [
+    { name: "amount", aggregation: "count", groupFunctions: undefined },
+    { name: "other", aggregation: undefined, groupFunctions: "gfSum" },
+  ])
+})
+
+test("names every grouping function the agent can set", () => {
+  const measures = Object.values(GROUPING_FUNCTIONS).map(({ bit }) => ({ usageType: 7, groupFunctions: bit }))
+  const result = normalizePackageInspection(inspection([workflow({ nodes: [node(1, { settings: { columns: measures } })] })]))
+  assert.deepEqual(result.modules[0].workflow.nodes[0].settings.columns.map((column) => column.aggregation),
+    Object.keys(GROUPING_FUNCTIONS))
 })
 
 // Live P2a (36 nodes) took 50-120 s at ~52 ms per native call and exceeded the product budget: the reader waited
