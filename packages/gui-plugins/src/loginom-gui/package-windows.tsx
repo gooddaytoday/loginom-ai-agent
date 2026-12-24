@@ -20,7 +20,7 @@ import { locateSavedNode } from "./package-schema/machine"
 import type setupPackageSchema from "./package-schema/renderer"
 import { watchVariables } from "./package-selection"
 import { PackageVariables } from "./package-variables"
-import { copyAttempt, initial, initialCopy, lastSave, packageTitle, savedState, transitionCopy, updatePackage, windowInSight } from "./package-window-machine"
+import { copyAttempt, initial, initialCopy, lastSave, nextLeavingWindow, packageTitle, savedState, transitionCopy, updatePackage, windowInSight, windowOpening } from "./package-window-machine"
 import { WindowList, Windows, type ListedWindow } from "./package-window-rpc"
 import { showWindowFeedback } from "./window-renderer"
 import { windowTarget } from "./window-request"
@@ -307,6 +307,7 @@ export function registerPackageWindows(
 ) {
   const [observation, setObservation] = createSignal<ReturnType<typeof observe>>()
   const [closing, setClosing] = createSignal(false)
+  const asked = new Set<string>()
   const ipc = ctx.use(LoginomWindow)
   createKeyed(
     () => {
@@ -618,6 +619,17 @@ export function registerPackageWindows(
         setClosing(false)
       }
     }
+
+    // The closed contour cannot reach into an open window, so it asks once about each unsaved package. A person who
+    // answers «Отмена» keeps the window and can close it from the menu.
+    createKeyed(
+      () => (canShow() && !closing() ? nextLeavingWindow(current()?.windows(), asked) : undefined),
+      (window) => {
+        asked.add(windowOpening(window))
+        ctx.toast.show({ title: ctx.t("windows.leaving") })
+        void close(window, input.session.server.data.session.get(window.sessionID)?.title || window.sessionID)
+      },
+    )
 
     return (
       <Show when={current()?.windows()}>

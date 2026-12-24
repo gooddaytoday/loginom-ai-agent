@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { copyAttempt, initial, initialCopy, lastSave, savedState, transitionCopy, updatePackage, windowInSight, packageTitle } from "./package-window-machine"
+import { copyAttempt, initial, initialCopy, lastSave, nextLeavingWindow, savedState, transitionCopy, updatePackage, windowInSight, windowOpening, packageTitle } from "./package-window-machine"
 import type { PackageSnapshot } from "@loginom-ai-agent/loginom-agent/package-state-contract"
 
 const dirty: typeof PackageSnapshot.Type = {
@@ -75,4 +75,15 @@ test.each([
   { path: null, name: null, title: undefined },
 ])("names a package by its file, not by Loginom's identifier: $title", ({ path, name, title }) => {
   expect(packageTitle(path, name)).toBe(title)
+})
+
+test("asks once about each window that has to go, and again about a window opened later", () => {
+  const window = { sessionID: "ses_one", generation: 1, openedAt: 5, state: "open", package: null } as const
+  const leaving = { ...window, sessionID: "ses_two", leaving: true } as const
+  expect(nextLeavingWindow(undefined, new Set())).toBeUndefined()
+  expect(nextLeavingWindow([window], new Set())).toBeUndefined()
+  expect(nextLeavingWindow([window, leaving], new Set())).toBe(leaving)
+  const asked = new Set([windowOpening(leaving)])
+  expect(nextLeavingWindow([window, leaving], asked)).toBeUndefined()
+  expect(nextLeavingWindow([{ ...leaving, openedAt: 6 }], asked)).toMatchObject({ openedAt: 6 })
 })

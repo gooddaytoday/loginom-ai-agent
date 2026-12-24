@@ -62,6 +62,7 @@ export const Issue = Schema.Literals([
   "knowledgeAuthFailed",
   "credentialsRejected",
   "loginUnavailable",
+  "networkClosed",
   "logoutUnconfirmed",
   "checkFailed",
   "changed",

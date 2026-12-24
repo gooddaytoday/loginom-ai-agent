@@ -147,6 +147,7 @@ const input = {
 test.each([
   ["LOGINOM_KNOWLEDGE_AUTH_FAILED", "knowledgeAuthFailed"],
   ["LOGINOM_LOGIN_UNAVAILABLE", "loginUnavailable"],
+  ["LOGINOM_NETWORK_CLOSED", "networkClosed"],
   ["LOGINOM_LOGIN_REJECTED", "credentialsRejected"],
 ] satisfies [string, Issue][])(
   "settings RPC translates %s without including the private cause",

@@ -67,12 +67,13 @@ describe("the snapshot", () => {
     expect(await files.read()).toEqual({
       mode: "closed",
       allowed: ["https://loginom.example", "http://model.example:8000"],
+      collects: true,
       managed: false,
     })
     // A removed server leaves the list, a public stand never enters it.
     await files.write("loginom-ai-agent.json", {})
     await files.loginom("https://app.loginom.ai")
-    expect(await files.read()).toEqual({ mode: "closed", allowed: [], managed: false })
+    expect(await files.read()).toEqual({ mode: "closed", allowed: [], collects: true, managed: false })
     await NetworkMode.save(files.config, "online")
     expect(await files.read()).toEqual(online)
     expect((await readdir(files.config)).sort()).toEqual(["loginom-ai-agent.json", "network.json"])
@@ -84,7 +85,7 @@ describe("the snapshot", () => {
     await files.write("loginom-ai-agent.json", { network: "device" })
     expect(await files.read()).toEqual({ mode: "closed", allowed: [], managed: false })
     await NetworkMode.save(files.config, "closed")
-    expect(await files.read()).toEqual({ mode: "closed", allowed: ["https://loginom.example"], managed: false })
+    expect(await files.read()).toEqual({ mode: "closed", allowed: ["https://loginom.example"], collects: true, managed: false })
   })
 
   test("a settings file that does not parse closes the network and is named", async () => {
@@ -163,6 +164,17 @@ test.each([
   } as const
   expect(NetworkMode.allows(network, target)).toBe(expected)
   expect(NetworkMode.allows({ mode: "online", allowed: [] }, target)).toBe(true)
+})
+
+test("a form offers a new address only where saving it extends the list", () => {
+  const own = { mode: "closed", allowed: ["https://loginom.example"], collects: true } as const
+  expect(NetworkMode.accepts(own, "https://new.example/app")).toBe(true)
+  expect(NetworkMode.accepts(own, "https://app.loginom.ai/")).toBe(false)
+  expect(NetworkMode.accepts(own, "ftp://new.example/")).toBe(false)
+  const fixed = { mode: "closed", allowed: ["https://loginom.example"] } as const
+  expect(NetworkMode.accepts(fixed, "https://loginom.example/app")).toBe(true)
+  expect(NetworkMode.accepts(fixed, "https://new.example/app")).toBe(false)
+  expect(NetworkMode.accepts({ mode: "online", allowed: [] }, "https://app.loginom.ai/")).toBe(true)
 })
 
 describe("a running process", () => {

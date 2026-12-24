@@ -14,6 +14,8 @@ export const WindowList = Schema.Array(
     sessionID: Schema.NonEmptyString,
     generation: positive,
     openedAt: positive,
+    // The network closed while this window was open: it has to go, and its package has unsaved changes.
+    leaving: Schema.optionalKey(Schema.Literal(true)),
     state: Schema.Literals(["open", "minimized", "busy"]),
     package: Schema.NullOr(Schema.Struct({ name: Schema.NullOr(Schema.String), path: Schema.NullOr(Schema.String) })),
   }),

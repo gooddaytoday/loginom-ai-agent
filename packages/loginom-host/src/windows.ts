@@ -16,6 +16,8 @@ export const WindowList = Schema.Array(
   Schema.Struct({
     sessionID: Schema.NonEmptyString,
     generation: Schema.Int.check(Schema.isGreaterThan(0)),
+    // The network closed while this window was open. It closes once its package is saved or let go.
+    leaving: Schema.optionalKey(Schema.Literal(true)),
     ...WindowSnapshot.fields,
   }),
 )

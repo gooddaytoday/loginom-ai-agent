@@ -8,12 +8,13 @@ import { executableExists, privateDirectory } from './platform.mjs';
 import {createArtifactStore} from './artifacts.mjs';
 import {browserDownloadScript,browserDownloadsPath} from './browser-downloads.mjs';
 import {browserLaunch, prepareBrowserProfile} from './browser-launch.mjs';
+import {browserNetworkArguments} from './browser-network.mjs';
 
 const require = createRequire(import.meta.url);
 const packagePath = (name) => require.resolve(`${name}/package.json`);
 const json = async (path) => JSON.parse(await readFile(path, 'utf8'));
 
-export async function createSession(config, { headless = false, managed = null, desktopWindow, windowBounds } = {}) {
+export async function createSession(config, { headless = false, managed = null, desktopWindow, windowBounds, network } = {}) {
   const expectedNode = (await readFile(new URL('../.node-version', import.meta.url), 'utf8')).trim();
   if (process.versions.node !== expectedNode) throw new Error(`Dock requires Node.js ${expectedNode}`);
   if (!['darwin', 'linux', 'win32'].includes(process.platform)) throw new Error('Dock supports macOS, Linux and Windows');
@@ -75,7 +76,7 @@ export async function createSession(config, { headless = false, managed = null, 
   await writeFile(browserConfig, JSON.stringify({
     browser: { browserName: 'chromium', userDataDir: profile, initScript: [downloadScript],
       launchOptions: { executablePath, headless, downloadsPath, ...(managed ? { chromiumSandbox: true } : {}),
-        args: ['--no-proxy-server', ...launch.args] }, contextOptions: { viewport: browserViewport } },
+        args: [...browserNetworkArguments(network), ...launch.args] }, contextOptions: { viewport: browserViewport } },
     // Keep the browser catalog independent of page-provided WebMCP tools.
     webmcp: false,
     capabilities: ['core', 'vision'], outputDir: artifacts,

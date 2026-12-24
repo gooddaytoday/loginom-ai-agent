@@ -52,6 +52,11 @@ const turn = Schema.decodeUnknownOption(
 )
 const cancel = Schema.decodeUnknownOption(Loginom.Cancel)
 const recover = Schema.decodeUnknownOption(Loginom.AcknowledgeRecovery)
+const Network = Schema.Struct({
+  mode: Schema.Literals(["online", "closed"]),
+  allowed: Schema.Array(Schema.String),
+  collects: Schema.optionalKey(Schema.Literal(true)),
+})
 const PanelRequest = Schema.Struct({ sessionID: Schema.NonEmptyString, panel: WindowPanel })
 
 process.on("message", (message: unknown) => {
@@ -134,7 +139,8 @@ async function dispatch(message: unknown) {
         ("strictRecovery" in input && typeof input.strictRecovery !== "boolean") ||
         ("desktopWriteOutcomes" in input && typeof input.desktopWriteOutcomes !== "boolean") ||
         ("closeSavedPackageOnShutdown" in input && typeof input.closeSavedPackageOnShutdown !== "boolean") ||
-        ("browserRecovery" in input && typeof input.browserRecovery !== "boolean")
+        ("browserRecovery" in input && typeof input.browserRecovery !== "boolean") ||
+        ("network" in input && !Schema.is(Network)(input.network))
       )
         throw new Error("LOGINOM_HANDSHAKE_INVALID")
       const fixture =
@@ -154,6 +160,7 @@ async function dispatch(message: unknown) {
         closeSavedPackageOnShutdown:
           "closeSavedPackageOnShutdown" in input && input.closeSavedPackageOnShutdown === true,
         browserRecovery: "browserRecovery" in input && input.browserRecovery === true,
+        network: "network" in input && Schema.is(Network)(input.network) ? input.network : undefined,
         codec: cliCredentials(process.platform, {
           root: input.root,
           resources: input.resources,
@@ -185,6 +192,11 @@ async function dispatch(message: unknown) {
       } finally {
         cancellable.delete(message.id)
       }
+      return
+    }
+    if (message.method === "network.set") {
+      await state.host.setNetwork(Schema.decodeUnknownSync(Network)(input))
+      reply({ id: message.id, result: {} })
       return
     }
     if (message.method === "package.recheck") {

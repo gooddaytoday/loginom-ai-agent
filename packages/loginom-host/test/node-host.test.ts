@@ -2617,3 +2617,30 @@ test("only its own conversation sees and clears an unknown write, and it holds n
     await host.close()
   }
 }, 60_000)
+
+test("the bundled Host takes the network snapshot at start and every later one", async () => {
+  const directory = await mkdtemp(join(fixture.directory, "network-"))
+  const root = join(directory, "profile")
+  const resources = join(directory, "resources")
+  await mkdir(join(resources, "bin"), { recursive: true })
+  await symlink(fixture.node, join(resources, "bin", process.platform === "win32" ? "node.exe" : "node"))
+  await stageKnowledgeFixture(resources)
+  const candidate = { revision: 0, url: "https://loginom.example/app/", username: "analyst", password: { operation: "empty" } }
+  const host = await launchNodeHost({
+    node: fixture.node, entry: fixture.entry, root, resources, headless: true,
+    network: { mode: "closed", allowed: ["https://other.example"] },
+  })
+  try {
+    await expect(host.request("connection.settings.check", candidate)).rejects.toThrow("LOGINOM_NETWORK_CLOSED")
+    await host.request("network.set", { mode: "closed", allowed: ["https://loginom.example"] })
+    // Past the contour's check: the fixture has no browser to start.
+    await expect(host.request("connection.settings.check", candidate)).rejects.not.toThrow("LOGINOM_NETWORK_CLOSED")
+    await expect(host.request("network.set", { mode: "device" })).rejects.toThrow()
+  } finally {
+    await host.close()
+  }
+  await expect(launchNodeHost({
+    node: fixture.node, entry: fixture.entry, root, resources, headless: true,
+    network: { mode: "closed", allowed: "any" } as never,
+  })).rejects.toThrow()
+})

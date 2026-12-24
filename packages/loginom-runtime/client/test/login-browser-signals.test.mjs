@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {loginBrowser} from '../../src/connection-check.mjs';
 import {browserDownloadEnvironment,chromiumFeatureOptions} from '../lib/browser-launch.mjs';
+import {allowsAddress,browserNetworkArguments} from '../lib/browser-network.mjs';
 import {connectionTimelineScript} from '../lib/connection-recovery.mjs';
 
 for(const keepOpen of [true,false])test('browser signal ownership follows keepOpen='+keepOpen,async()=>{
@@ -12,7 +13,7 @@ for(const keepOpen of [true,false])test('browser signal ownership follows keepOp
   require:()=>({chromium:{launchPersistentContext:async(_path,options)=>{launched=options;return context;}}}),
   browserLaunch:()=>({args:[],viewport:{width:1280,height:800}}),prepareBrowserProfile:async()=>{},
   chromiumFeatureOptions:args=>chromiumFeatureOptions(args,'linux'),
-  browserEnvironment:()=>({}),browserLoggingArguments:()=>[],browserDownloadScript:()=>'',browserDownloadEnvironment,connectionTimelineScript,
+  browserEnvironment:()=>({}),browserLoggingArguments:()=>[],browserDownloadScript:()=>'',browserDownloadEnvironment,connectionTimelineScript,allowsAddress,browserNetworkArguments,
   setTimeout,clearTimeout,performance,loginPage:async()=>({authenticated:true}),process:{platform:'linux',env:{}},
  });
  const result=await run({browserPath:'/own/chromium',profile:'/own/profile',candidate:{url:'https://loginom.invalid'},headless:true,keepOpen,onRetry:async()=>{}});

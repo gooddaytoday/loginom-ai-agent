@@ -1,5 +1,6 @@
 import type { PackageSnapshot } from "@loginom-ai-agent/loginom-agent/package-state-contract"
 import { getFilename } from "@opencode/util/path"
+import type { ListedWindow } from "./package-window-rpc"
 
 type Snapshot = typeof PackageSnapshot.Type
 
@@ -80,4 +81,12 @@ export function transitionCopy(state: CopyState, event: CopyEvent): CopyState {
   if (event.type === "settled" && copyAttempt(state) === event.attempt) return initialCopy
 
   return state
+}
+
+/** One opening of a conversation's window; a window opened later is another one. */
+export const windowOpening = (window: ListedWindow) => `${window.sessionID}:${window.generation}:${window.openedAt}`
+
+/** The next window that has to go with unsaved changes and that the person was not asked about yet. */
+export function nextLeavingWindow(windows: readonly ListedWindow[] | undefined, asked: ReadonlySet<string>) {
+  return windows?.find((window) => window.leaving && !asked.has(windowOpening(window)))
 }

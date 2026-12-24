@@ -47,6 +47,8 @@ export type Launch = {
   closeSavedPackageOnShutdown?: boolean
   // Private launcher capability for temporary browser recovery tools.
   browserRecovery?: boolean
+  // The closed contour: the only servers this launch's browser opens. Absent on the Internet.
+  network?: { allowed: readonly string[] }
   startupDeadline?: number
   resourceManifestHash?: string
   resourceCachePath?: string

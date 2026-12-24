@@ -20,6 +20,7 @@ export type Candidate = typeof Candidate.Type
 
 export const State = Schema.Literals(["unconfigured", "ready", "pending", "starting", "recoverable-error"])
 export const BrowserFailure = Schema.Literals([
+  "LOGINOM_NETWORK_CLOSED",
   "LOGINOM_LOGIN_REJECTED",
   "LOGINOM_ACCOUNT_MISMATCH",
   "LOGINOM_LOGIN_UNAVAILABLE",

@@ -2,6 +2,7 @@ import { fork } from "node:child_process"
 import { isAbsolute } from "node:path"
 import { EventEmitter } from "node:events"
 import { Option, Schema } from "effect"
+import type { HostNetwork } from "./host"
 import { Loginom } from "./loginom"
 import { shortLoginShutdownTimeout } from "../../loginom-runtime/src/short-login-timeouts.mjs"
 import { runtimeEnvironment } from "./supervisor"
@@ -41,6 +42,8 @@ export async function launchNodeHost(
     desktopWriteOutcomes?: boolean
     closeSavedPackageOnShutdown?: boolean
     browserRecovery?: boolean
+    // The service's network snapshot. `network.set` brings the later ones.
+    network?: HostNetwork
     onConnectionApplication?: Loginom.ConnectionApplicationListener
   },
   timing: { start?: number; close?: number; terminate?: number; teardown?: number } = {},
@@ -213,6 +216,7 @@ export async function launchNodeHost(
           ? { closeSavedPackageOnShutdown: input.closeSavedPackageOnShutdown }
           : {}),
         ...(input.browserRecovery !== undefined ? { browserRecovery: input.browserRecovery } : {}),
+        ...(input.network !== undefined ? { network: input.network } : {}),
       },
       // Restored startup acknowledges local activation independently of the Help catalog.
       // Preserve the bounded private-host budget; explicit Help preflight is a separate request.

@@ -1,10 +1,11 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
+import { browserNetworkPreferences } from './browser-network.mjs';
 
 const require = createRequire(import.meta.url);
 
-export async function prepareBrowserProfile(profile, downloadsPath) {
+export async function prepareBrowserProfile(profile, downloadsPath, network) {
   const directory = join(profile, 'Default');
   const path = join(directory, 'Preferences');
   await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -25,7 +26,7 @@ export async function prepareBrowserProfile(profile, downloadsPath) {
       await writeFile(join(config, 'user-dirs.dirs'), `XDG_DOWNLOAD_DIR="${downloadsPath.replace(/["\\$`]/g, '\\$&')}"\n`, { mode: 0o600 });
     }
   }
-  await writeFile(path, JSON.stringify(preferences), { mode: 0o600 });
+  await writeFile(path, JSON.stringify(browserNetworkPreferences(preferences, network)), { mode: 0o600 });
 }
 
 export function browserDownloadEnvironment(profile, platform = process.platform) {

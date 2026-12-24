@@ -3,6 +3,7 @@ import { mkdir } from "node:fs/promises"
 import { join } from "node:path"
 import { browserDownloadScript } from "../client/lib/browser-downloads.mjs"
 import { browserDownloadEnvironment, browserLaunch, chromiumFeatureOptions, prepareBrowserProfile } from "../client/lib/browser-launch.mjs"
+import { allowsAddress, browserNetworkArguments } from "../client/lib/browser-network.mjs"
 import { createRedactor } from "../client/lib/redact.mjs"
 import { createExecutionJournal } from "../client/lib/execution-journal.mjs"
 import { connectionTimelineScript } from "../client/lib/connection-recovery.mjs"
@@ -458,10 +459,11 @@ function loginFailure(error, candidate, phase, duration, elapsed) {
   }
 }
 
-export async function loginBrowser({ browserPath, profile, candidate, httpCachePath, headless = false, keepOpen = false, signal, onContextCreated, onWindowPage, downloadsPath, desktopWindow, windowBounds,
+export async function loginBrowser({ browserPath, profile, candidate, httpCachePath, headless = false, keepOpen = false, signal, onContextCreated, onWindowPage, downloadsPath, desktopWindow, windowBounds, network,
   deadline = Date.now() + 150_000, onRetry, onPhase, validationLogout = false, readAuthenticated, reportSessionLimit = false,
   cleanupAbandonedLogin = false }) {
   signal?.throwIfAborted()
+  if (!allowsAddress(network, candidate.url)) throw Error("LOGINOM_NETWORK_CLOSED")
   const phase = onPhase ?? (async () => {})
   const dependenciesStarted = performance.now()
   await phase({ phase: "browser.dependencies", status: "starting" })
@@ -470,7 +472,7 @@ export async function loginBrowser({ browserPath, profile, candidate, httpCacheP
   const launch = browserLaunch(headless, process.platform, process.env, desktopWindow, windowBounds)
   const chromiumOptions = await chromiumFeatureOptions([
     // Browser traffic is always direct; backend proxy policy is independent.
-    "--no-proxy-server",
+    ...browserNetworkArguments(network),
     ...browserLoggingArguments(profile),
     ...(httpCachePath && !keepOpen ? [`--disk-cache-dir=${httpCachePath}`, "--disk-cache-size=16777216"] : []),
     ...launch.args,
@@ -479,7 +481,7 @@ export async function loginBrowser({ browserPath, profile, candidate, httpCacheP
   ])
   const profileStarted = performance.now()
   await phase({ phase: "browser.profile", status: "starting" })
-  await prepareBrowserProfile(profile, downloadsPath)
+  await prepareBrowserProfile(profile, downloadsPath, network)
   if (httpCachePath && !keepOpen) await mkdir(httpCachePath, { recursive: true, mode: 0o700 })
   await phase({ phase: "browser.profile", status: "ready", duration_ms: Math.round(performance.now() - profileStarted), http_cache: !!httpCachePath && !keepOpen })
   signal?.throwIfAborted()

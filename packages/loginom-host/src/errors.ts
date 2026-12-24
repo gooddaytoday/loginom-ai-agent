@@ -56,6 +56,7 @@ const codes = new Set([
   "LOGINOM_KNOWLEDGE_REQUEST_BUSY",
   "LOGINOM_KNOWLEDGE_CATALOG_INVALID",
   "LOGINOM_KNOWLEDGE_CLOSED",
+  "LOGINOM_NETWORK_CLOSED",
   "LOGINOM_LOGIN_REJECTED",
   "LOGINOM_SESSION_LIMIT",
   "LOGINOM_PACKAGE_FOLDER_INVALID",
@@ -111,6 +112,7 @@ export function hostError(value: unknown) {
 }
 
 const reasons: Record<string, string> = {
+  LOGINOM_NETWORK_CLOSED: "Окно Loginom в закрытом контуре не открывается. Повтор не поможет: список задают в «Настройки → Сеть» или администратор.",
   LOGINOM_PACKAGE_BUSY: "С этим пакетом прямо сейчас работает другое действие Loginom. Этот вызов не выполнялся: подождите и повторите его.",
   LOGINOM_REPEAT_OUTSIDE: "Прошлый запуск этого узла мог уже отправить данные. Повторный запуск требует согласия пользователя; этот вызов не выполнялся.",
   LOGINOM_EXPORT_PLAN_UNAVAILABLE: "Не удалось определить выгрузки для выбранного узла. Сверка запуском не выполнена.",
@@ -164,6 +166,13 @@ export function hostFailure(value: unknown) {
   if (error === "LOGINOM_ACCEPTED_FILE_CHANGED" && Schema.is(Schema.Struct({ fileConflict: AcceptedFileConflict }))(source)) {
     const { writeID, contents } = source.fileConflict
     return { error, details: { reason, fileConflict: { writeID, contents } } }
+  }
+  if (error === "LOGINOM_NETWORK_CLOSED") {
+    const address = source && typeof source === "object" && "address" in source ? source.address : undefined
+    const origin = typeof address === "string" ? URL.parse(address)?.origin : undefined
+    if (!origin) return { error, details: { reason } }
+    // The address crosses the private IPC with the code: each side names it again.
+    return { error, details: { reason: `Закрытый контур: адреса Loginom ${origin} нет в списке разрешённых. ${reason}`, address: origin } }
   }
   if (error === "LOGINOM_COPY_ROLLBACK_PATH_OCCUPIED" && Schema.is(CopyRollbackPath)(source))
     return { error, details: { reason, path: source.path } }

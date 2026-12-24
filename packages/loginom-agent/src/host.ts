@@ -113,7 +113,7 @@ export async function start(input: {
         return record ? [record.session] : []
       }),
   ).then((sessions) => sessions.flat())
-  const connect = input.connect ?? (input.resources ? nodeHost(root, input.resources, input.browserRecovery) : undefined)
+  const connect = input.connect ?? (input.resources ? nodeHost(root, input.resources, input.browserRecovery, input.network) : undefined)
   const current: Started = {
     root,
     resources: input.resources,
@@ -535,14 +535,16 @@ function alive(pid: number) {
 }
 
 // The bundled Node and the Host entry that `build-cli.ts` stages into the resources (`host/node-host.mjs`).
-function nodeHost(root: string, resources: string, browserRecovery?: boolean) {
-  return () =>
-    launchNodeHost({
+function nodeHost(root: string, resources: string, browserRecovery?: boolean, network?: NetworkMode.Live) {
+  return async () => {
+    const start = await network?.snapshot()
+    const host = await launchNodeHost({
       node: join(resources, bundledNodeRelativePath()),
       entry: join(resources, "host", "node-host.mjs"),
       root,
       resources,
       browserRecovery,
+      network: start && hostNetwork(start),
       onConnectionApplication: (outcome, event) => applicationListeners.forEach((listener) => listener(outcome, event)),
       // As the Desktop Host of 0.4, the user sees the browser at work. The product CLI's `run --headless` reaches only the
       // private server of that run (B2.7a4b): the profile's service started its Host before, for every client. Strict
@@ -565,4 +567,18 @@ function nodeHost(root: string, resources: string, browserRecovery?: boolean) {
         process.env.LOGINOM_AI_AGENT_CLI_ROOT !== undefined && process.env.LOGINOM_AI_AGENT_CLOSE_SAVED_PACKAGE === "1",
       environment: process.env,
     })
+    if (!network) return host
+    // The Host has no snapshot of its own. Send every change, the one made during its handshake too.
+    const send = (snapshot: NetworkMode.Snapshot) =>
+      void host.request("network.set", hostNetwork(snapshot)).catch(() => undefined)
+    const stop = network.onChange(send)
+    send(await network.snapshot())
+    const close = host.close
+    host.close = () => close().finally(stop)
+    return host
+  }
+}
+
+function hostNetwork({ mode, allowed, collects }: NetworkMode.Snapshot) {
+  return { mode, allowed, ...(collects && { collects }) }
 }

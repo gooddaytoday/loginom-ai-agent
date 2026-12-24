@@ -5,6 +5,12 @@ import { validWindowBounds } from "./browser-window.mjs"
 // managed entry builds its config directly, so the guard must be repeated here.
 const packagePath = /^\/(?:[^/\\\x00-\x1f]+\/)*[^/\\\x00-\x1f]+\.lgp$/
 
+/** The closed contour's network of one launch; its absence means the Internet, so a damaged one never passes for it. */
+export function validNetwork(network) {
+  return !!network && typeof network === "object" && Array.isArray(network.allowed) &&
+    network.allowed.every(origin => typeof origin === "string" && URL.parse(origin)?.origin === origin)
+}
+
 export function validateStartInput(input) {
   if (
     !input ||
@@ -23,6 +29,7 @@ export function validateStartInput(input) {
   if (input.startupLogDir !== undefined && (typeof input.startupLogDir !== "string" ||
       dirname(input.startupLogDir) !== input.stateDir || !/^startup-\d+$/.test(basename(input.startupLogDir))))
     throw Error("LOGINOM_START_INVALID")
+  if (input.network !== undefined && !validNetwork(input.network)) throw Error("LOGINOM_START_INVALID")
   if (input.desktopWindow !== undefined && (typeof input.desktopWindow !== "boolean" ||
       (input.desktopWindow && input.validation === true)))
     throw Error("LOGINOM_START_INVALID")

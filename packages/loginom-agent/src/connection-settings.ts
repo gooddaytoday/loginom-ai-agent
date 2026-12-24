@@ -150,6 +150,8 @@ function issue(error: unknown, fallback: Issue): Issue {
       return "logoutUnconfirmed"
     case "LOGINOM_LOGIN_UNAVAILABLE":
       return "loginUnavailable"
+    case "LOGINOM_NETWORK_CLOSED":
+      return "networkClosed"
     case "LOGINOM_REVISION_CONFLICT":
     case "LOGINOM_APPLICATION_PENDING":
     case "LOGINOM_RECOVERY_CONFLICT":

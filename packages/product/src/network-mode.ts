@@ -6,17 +6,21 @@ import { parse, type ParseError } from "jsonc-parser"
 import { Product } from "./index.js"
 import { isModelServerID } from "./model-server-id.js"
 import { MachinePolicy } from "./policy.js"
+import { accepts, allows, isLoopback } from "./network-address.js"
 
 // Loginom AI Agent: one snapshot of the network for the service, Desktop, the CLI and updates (plan of the closed
 // contour, section 3). "online" is «Интернет», the default (В-32). "closed" is «Закрытый контур»: the app connects to
 // this computer and to `allowed`, nothing else. The administrator's file decides first, then the employee's choice. A
 // project's `.loginom-ai-agent` or an environment variable cannot change it.
 export type Mode = "online" | "closed"
+export { accepts, allows, isLoopback }
 
 export interface Snapshot {
   readonly mode: Mode
   /** Origins the closed contour connects to besides this computer. Empty in "online", which has no list. */
   readonly allowed: readonly string[]
+  /** The list comes from the forms «Loginom» and «Свой сервер»: an address a person saves there joins it. */
+  readonly collects?: true
   /** The administrator's file decides, so the employee cannot change the mode or the addresses. */
   readonly managed: boolean
   /** Why the contour is closed without addresses although nobody asked for it. */
@@ -51,7 +55,9 @@ export async function read(profile: Profile, readPolicy = MachinePolicy.read): P
   const chosen = await choice(profile.config)
   if (chosen.mode === "online") return { ...online, managed: false, policy }
   if (chosen.issue) return { ...closed, managed: false, issue: { file: chosen.issue, reason: "settings" }, policy }
-  return { ...closed, allowed: chosen.addresses ? await savedAddresses(profile) : [], managed: false, policy }
+  return chosen.addresses
+    ? { ...closed, allowed: await savedAddresses(profile), collects: true, managed: false, policy }
+    : { ...closed, managed: false, policy }
 }
 
 const online = { mode: "online", allowed: [] } as const
@@ -116,26 +122,6 @@ export async function save(config: string, network: Mode) {
     await fs.rm(temporary, { force: true })
     throw error
   })
-}
-
-export function isLoopback(url: URL) {
-  return url.hostname === "localhost" || url.hostname === "[::1]" || /^127(?:\.\d{1,3}){3}$/.test(url.hostname)
-}
-
-/**
- * The one check of the contour: scheme, host and port have to match exactly; `ws` counts as `http` and `wss` as
- * `https`. This computer is always open: the service and the browser window live there.
- */
-export function allows(network: Pick<Snapshot, "mode" | "allowed">, target: string | URL) {
-  if (network.mode === "online") return true
-  const url = typeof target === "string" ? URL.parse(target) : target
-  if (!url) return false
-  if (url.protocol === "data:" || url.protocol === "blob:" || url.protocol === "about:") return true
-  // file://server/share opens a network share on Windows.
-  if (url.protocol === "file:") return url.hostname === "" && !url.pathname.startsWith("//")
-  const scheme = { "http:": "http:", "ws:": "http:", "https:": "https:", "wss:": "https:" }[url.protocol]
-  if (!scheme) return false
-  return isLoopback(url) || network.allowed.includes(new URL(`${scheme}//${url.host}`).origin)
 }
 
 export class ClosedError extends Error {

@@ -19,6 +19,8 @@ export type RuntimeHandle = {
 export type ConnectionRuntime = {
   check(candidate: ActiveConnection, signal?: AbortSignal, settings?: boolean): Promise<void | Loginom.BrowserStatus>
   prepare(candidate: ActiveConnection, switchSignal?: AbortSignal): Promise<RuntimeHandle>
+  /** Whether the closed contour lets this process open the address. */
+  permits?(address: string): boolean
 }
 const decodeCandidate = Schema.decodeUnknownOption(Loginom.Candidate)
 const credentialKeyMissing = "LOGINOM_CREDENTIAL_KEY_MISSING"
@@ -491,6 +493,7 @@ export async function connectionService(
             [
               "LOGINOM_KNOWLEDGE_AUTH_FAILED",
               "LOGINOM_KNOWLEDGE_UNAVAILABLE",
+              "LOGINOM_NETWORK_CLOSED",
               "LOGINOM_LOGIN_REJECTED",
               "LOGINOM_ACCOUNT_MISMATCH",
               "LOGINOM_LOGIN_UNAVAILABLE",
@@ -593,7 +596,8 @@ export async function connectionService(
       }
       if (!current || !ready() || signal.aborted) return { reachable: false }
       const lifetime = AbortSignal.any([signal, switching.signal, AbortSignal.timeout(3500)])
-      const reachable = await probeLoginom(current.url, lifetime).catch(() => false)
+      const permits = (address: string) => runtime.permits?.(address) ?? true
+      const reachable = await probeLoginom(current.url, lifetime, permits).catch(() => false)
       return { reachable: reachable && !lifetime.aborted && state.active === current && ready() }
     },
     turn(id: string, task: string, active: boolean) {
@@ -607,6 +611,10 @@ export async function connectionService(
     browserStatus(generation: number, browser: Loginom.BrowserStatus) {
       if (state.closing || generation !== state.active?.generation) return
       state.browser = { ...browser }
+    },
+    /** A turn or a call of this conversation is under way. */
+    working(task: string) {
+      return [...turns.values()].includes(task) || [...leases.values()].some((lease) => lease.active && lease.task === task)
     },
     acquire(run: string, task = run) {
       if (
@@ -667,11 +675,12 @@ export async function connectionService(
 }
 
 // Target the saved web entry point without opening a browser, a Loginom session or a package.
-async function probeLoginom(address: string, signal: AbortSignal) {
+async function probeLoginom(address: string, signal: AbortSignal, permits: (address: string) => boolean) {
   const saved = settingsAddress(address)
   if (!Schema.is(Address)(saved)) return false
   let url = new URL(saved)
   for (let hop = 0; hop < 4; hop++) {
+    if (!permits(url.href)) return false
     const get = url.protocol === "https:" ? getHttps : getHttp
     // Loginom Chromium connects directly. A per-request agent avoids Node's global proxy.
     const response = await new Promise<IncomingMessage>((resolve, reject) => {

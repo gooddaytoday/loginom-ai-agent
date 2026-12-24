@@ -1,0 +1,36 @@
+import { Product } from "./index.js"
+import type { Snapshot } from "./network-mode.js"
+
+// The contour's check of one address. It stays apart from the policy reader, so the Node Host can bundle it.
+type Network = Pick<Snapshot, "mode" | "allowed" | "collects">
+
+export function isLoopback(url: URL) {
+  return url.hostname === "localhost" || url.hostname === "[::1]" || /^127(?:\.\d{1,3}){3}$/.test(url.hostname)
+}
+
+/**
+ * The one check of the contour: scheme, host and port have to match exactly; `ws` counts as `http` and `wss` as
+ * `https`. This computer is always open: the service and the browser window live there.
+ */
+export function allows(network: Network, target: string | URL) {
+  if (network.mode === "online") return true
+  const url = typeof target === "string" ? URL.parse(target) : target
+  if (!url) return false
+  if (url.protocol === "data:" || url.protocol === "blob:" || url.protocol === "about:") return true
+  // file://server/share opens a network share on Windows.
+  if (url.protocol === "file:") return url.hostname === "" && !url.pathname.startsWith("//")
+  const scheme = { "http:": "http:", "ws:": "http:", "https:": "https:", "wss:": "https:" }[url.protocol]
+  if (!scheme) return false
+  return isLoopback(url) || network.allowed.includes(new URL(`${scheme}//${url.host}`).origin)
+}
+
+/**
+ * Whether a form may offer the address: the contour allows it, or saving it would add it to the list the forms collect.
+ * The public stand is the Internet and never joins that list.
+ */
+export function accepts(network: Network, target: string | URL) {
+  if (allows(network, target)) return true
+  const url = typeof target === "string" ? URL.parse(target) : target
+  if (!network.collects || !url || (url.protocol !== "http:" && url.protocol !== "https:")) return false
+  return url.hostname !== new URL(Product.connection.url).hostname
+}

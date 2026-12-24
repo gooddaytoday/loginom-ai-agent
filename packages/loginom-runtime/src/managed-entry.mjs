@@ -9,7 +9,7 @@ import { appendFile, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promise
 import { AsyncLocalStorage, createHook } from "node:async_hooks"
 import { once } from "node:events"
 import { verifyResources } from "./resources.mjs"
-import { validateStartInput } from "./start-input.mjs"
+import { validateStartInput, validNetwork } from "./start-input.mjs"
 import { closeManagedResources, writeCloseDiagnostics } from "./managed-resources-close.mjs"
 import { observeLoginomWindow } from "./window-observer.mjs"
 import { dashboardStorage } from "./dashboard-storage.mjs"
@@ -319,6 +319,7 @@ async function handle(message) {
         headless: input.headless === true,
         desktopWindow: input.desktopWindow,
         windowBounds: input.windowBounds,
+        network: input.network,
         signal: state.startupController.signal,
         deadline,
         onPhase: startupPhase,
@@ -474,6 +475,7 @@ async function handle(message) {
         headless: input.headless === true,
         desktopWindow: input.desktopWindow,
         windowBounds: login.windowBounds,
+        network: login.network,
         managed: { directory, browserPath: resources.browserPath, browserRoot: resources.browserRoot },
       })
       state.session = session
@@ -599,6 +601,14 @@ async function handle(message) {
       return
     }
     if (state.closing) throw Error("LOGINOM_RUNTIME_CLOSING")
+    // The contour closed around an open window. The Host closes it once the package in it is safe.
+    if (message.operation === "restrictNetwork") {
+      if (!validNetwork(message.input) || !state.browser) throw Error("LOGINOM_REQUEST_INVALID")
+      const { restrictBrowser } = await import("../client/lib/browser-network.mjs")
+      await restrictBrowser(state.browser, message.input)
+      send({ id: message.id, result: true })
+      return
+    }
     if (state.packageView) {
       if (message.operation === "showWindow") {
         send({ id: message.id, result: await showBrowserWindow(state.windowPage, process.platform, state.startupController.signal) })
