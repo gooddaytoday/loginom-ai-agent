@@ -21,11 +21,28 @@ export async function runRestScenario(page, task, runtime, poll, _evaluate, surf
     return waitForWizard && !recovering ? cutoff : Math.min(Date.now() + 4500, cutoff);
   };
   const read = (phase, value) => browser.evaluate((dispatch, args) => dispatch(...args), [phase, value]);
+  const nodeIdleBlockers = new Set([
+    'REST_TIMEOUT_WIZ_NODE_IDLE_WHERE',
+    'REST_TIMEOUT_WIZ_NODE_IDLE_OVERLAY',
+    'REST_TIMEOUT_WIZ_NODE_IDLE_DATA_LOCKED',
+    'REST_TIMEOUT_WIZ_NODE_IDLE_NODE_LOCKED',
+    'REST_TIMEOUT_WIZ_NODE_IDLE_MODEL_FORM_QUEUE',
+    'REST_TIMEOUT_WIZ_NODE_IDLE_COMMAND_PENDING',
+  ]);
   // Only convert a timeout for the phase selected by this operation.
-  const phaseError = (failure, phase) => failure?.message === 'Timed out waiting for ' + phase
-    ? Error('REST_TIMEOUT_' + phase.replace(/[A-Z]/g, letter => '_' + letter).toUpperCase()) : failure;
-  const wait = (phase, value) => poll(page, deadline(['wizard', 'wizSubmitted', 'wizNodeIdle'].includes(phase)),
-    () => read(phase, value), { label: phase }).catch(failure => { throw phaseError(failure, phase); });
+  const phaseError = (failure, phase, code) => failure?.message === 'Timed out waiting for ' + phase
+    ? Error(code ?? 'REST_TIMEOUT_' + phase.replace(/[A-Z]/g, letter => '_' + letter).toUpperCase()) : failure;
+  const wait = (phase, value) => {
+    let nodeIdleCode = 'REST_TIMEOUT_WIZ_NODE_IDLE';
+    const step = async () => {
+      const observed = await read(phase, value);
+      if (phase !== 'wizNodeIdle' || observed === true) return observed;
+      nodeIdleCode = nodeIdleBlockers.has(observed) ? observed : 'REST_TIMEOUT_WIZ_NODE_IDLE';
+      return false;
+    };
+    return poll(page, deadline(['wizard', 'wizSubmitted', 'wizNodeIdle'].includes(phase)), step, { label: phase })
+      .catch(failure => { throw phaseError(failure, phase, phase === 'wizNodeIdle' ? nodeIdleCode : undefined); });
+  };
   const point = async (phase, value, options = {}) => {
     const pos = await wait(phase, value);
     return page.mouse.click(pos.x, pos.y, options);
@@ -655,7 +672,11 @@ export function openRestScenario(task, runtime, guid, createRedactor, urlCredent
     const queue = queues?.[ownSymbol(queues, 'ModelFormQueue')];
     return queue?.IsEmpty === false || Boolean(queue?.FLast);
   };
-  const nodeIdle = async (node, data) => await data?.Locked === false && node.FLocked !== true && !modelFormQueueBusy();
+  const nodeIdleBlocker = async (node, data) => {
+    if (await data?.Locked !== false) return 'REST_TIMEOUT_WIZ_NODE_IDLE_DATA_LOCKED';
+    if (node.FLocked === true) return 'REST_TIMEOUT_WIZ_NODE_IDLE_NODE_LOCKED';
+    return modelFormQueueBusy() ? 'REST_TIMEOUT_WIZ_NODE_IDLE_MODEL_FORM_QUEUE' : null;
+  };
 
   function hideOpenedMenu(menus) {
     if (!openedMenu || menus.length !== 1 || menus[0] !== openedMenu.el?.dom) return false;
@@ -760,7 +781,7 @@ export function openRestScenario(task, runtime, guid, createRedactor, urlCredent
     if (phase === 'wizard' || phase.startsWith('wiz') || phase === 'commandSettled' || phase === 'dismiss') {
       const outcome = await wizardSurface({ phase, value, ui, guard, view, active, root, model, where, prefix,
         workflow, wizardNode, wizardData, p, spec, redact, guid, bindingId, exact, within, hit, tid, completeRows,
-        normal, choice, message, modalClear, closeArmed, setupBox, versions, nodeCommand, nodeIdle,
+        normal, choice, message, modalClear, closeArmed, setupBox, versions, nodeCommand, nodeIdleBlocker,
         armClose: () => { closeArmed = { cfg: normal?.cfg }; } });
       if (phase === 'wizard' && (outcome === 'reference' || outcome === 'derived')) nodeCommand.wizardObserved = true;
       if (outcome || phase !== 'dismiss') return outcome;
@@ -954,7 +975,7 @@ export function openRestScenario(task, runtime, guid, createRedactor, urlCredent
         fail('REST_NODE_NOT_FOUND');
       const menu = model.FNodeContextMenu, command = menu?.getComponent?.(value.name);
       const data = await node.GetData();
-      if (nodeCommand?.pending || !await nodeIdle(node, data) || guard().where !== 'scenario') return null;
+      if (nodeCommand?.pending || await nodeIdleBlocker(node, data) || guard().where !== 'scenario') return null;
       if (phase === 'nodeMenu') {
         diagram.SelectItems([node], []);
         if (!onlyCell(node.FCell) || model.GetOneSelectedNode(false) !== node || !command) return null;
@@ -1043,8 +1064,10 @@ export async function wizardAction({ p, alternatives, wait, read, point, page, n
   }
 
   require(node.node_kind === 'derived', 'REST_NODE_NOT_FOUND');
-  const reconfigure = action === 'restore_derived' || action === 'update_derived_from_base';
+  const update = action === 'update_derived_from_base';
+  const reconfigure = action === 'restore_derived' || update;
   if (reconfigure) require(!node.orphaned, 'REST_DERIVED_BASE_MISSING');
+  if (update) require(node.update_available, 'REST_DERIVED_UPDATE_UNAVAILABLE');
   const fill = async (control, value, commit = 'Tab') => {
     const selector = await wait('wizInput', control);
     const editor = page.locator(selector);
@@ -1170,11 +1193,14 @@ export async function wizardAction({ p, alternatives, wait, read, point, page, n
     require(same((await params()).map(({ name, type }) => ({ name, type })), desired), 'REST_URL_PARAMETERS_UNVERIFIED');
   }
 
-  await open();
-  const original = await snapshot();
+  let original;
+  // Opening and closing the wizard can clear VendorModified before the update command.
+  if (!update) {
+    await open();
+    original = await snapshot();
+  }
   if (reconfigure) {
-    const update = action === 'update_derived_from_base';
-    await close();
+    if (!update) await close();
     require(await nodeMenu(node_id, update ? 'mniUpdateConfiguration' : 'mniResetConfiguration', true),
       update ? 'REST_DERIVED_UPDATE_UNAVAILABLE' : 'REST_NODE_COMMAND_UNAVAILABLE');
     const settled = await wait('wizAfterReset', node.update_available).catch(failure => {
@@ -1184,12 +1210,12 @@ export async function wizardAction({ p, alternatives, wait, read, point, page, n
     if (settled === 'confirm') await control('resetYes');
     await wait('commandSettled', node.update_available);
     await wait('wizNodeIdle');
-    const changed = node.update_available && await read('wizVendorReset');
+    const reset = node.update_available && await read('wizVendorReset');
     await open();
     const { versions, secretVersion, ...result } = await snapshot();
     await close();
-    require(changed || !same(original.versions, versions) || original.secretVersion !== secretVersion,
-      'REST_DERIVED_CONFIGURATION_UNVERIFIED');
+    const changed = reset || (!update && (!same(original.versions, versions) || original.secretVersion !== secretVersion));
+    require(changed, 'REST_DERIVED_CONFIGURATION_UNVERIFIED');
     require(same(graph, await wait('graph')), 'REST_UNEXPECTED_GRAPH_DELTA');
     return { node_id, ...result };
   }
@@ -1250,7 +1276,7 @@ export async function wizardAction({ p, alternatives, wait, read, point, page, n
 export async function wizardSurface(env) {
   const { phase, value, ui, guard, view, active, root, where, prefix, workflow, wizardNode, wizardData, spec, redact,
     guid, bindingId, exact, within, hit, tid, completeRows, normal, choice, message, modalClear, closeArmed,
-    setupBox, versions, armClose, nodeCommand, nodeIdle } = env;
+    setupBox, versions, armClose, nodeCommand, nodeIdleBlocker } = env;
   if (!wizardNode) return null;
   const wizardTid = prefix + ';WizrdMCF', formTid = wizardTid + ';ConnectionWizard';
   const authTid = wizardTid + ';AuthModalWindow';
@@ -1264,9 +1290,14 @@ export async function wizardSurface(env) {
   const confirmation = nodeCommand?.name === 'mniResetConfiguration' && where === 'scenario' &&
     normal?.cfg && normal.cfg !== setupBox?.[0] && modalClear(null, normal) &&
     /^Восстановить исходную конфигурацию (?:выделенного )?узла\?$/i.test(String(message(normal)));
-  const idle = async () => where === 'scenario' && !ui.classifyOverlays().hasBlockingOverlay &&
-    await nodeIdle(wizardNode, await wizardNode.GetData()) &&
-    guard().where === 'scenario' && !ui.classifyOverlays().hasBlockingOverlay;
+  const idleBlocker = async () => {
+    if (where !== 'scenario') return 'REST_TIMEOUT_WIZ_NODE_IDLE_WHERE';
+    if (ui.classifyOverlays().hasBlockingOverlay) return 'REST_TIMEOUT_WIZ_NODE_IDLE_OVERLAY';
+    const blocker = await nodeIdleBlocker(wizardNode, await wizardNode.GetData());
+    if (blocker) return blocker;
+    if (guard().where !== 'scenario') return 'REST_TIMEOUT_WIZ_NODE_IDLE_WHERE';
+    return ui.classifyOverlays().hasBlockingOverlay ? 'REST_TIMEOUT_WIZ_NODE_IDLE_OVERLAY' : null;
+  };
   const vendorReset = async () => (await (await wizardNode.GetData())?.VendorModified) === false;
   if (phase === 'wizAfterReset' || phase === 'commandSettled') {
     if (nodeCommand.failed) throw Error('REST_NODE_COMMAND_UNCONFIRMED');
@@ -1274,7 +1305,7 @@ export async function wizardSurface(env) {
     if (phase === 'commandSettled' && !nodeCommand.pending)
       return where === 'scenario' && !ui.classifyOverlays().hasBlockingOverlay;
     // VendorModified was true before the command. Its reset on the idle canvas confirms the update.
-    if (value && where === 'scenario' && await vendorReset() && await idle()) {
+    if (value && where === 'scenario' && await vendorReset() && !await idleBlocker()) {
       if (nodeCommand.failed) throw Error('REST_NODE_COMMAND_UNCONFIRMED');
       nodeCommand.pending = false;
       return phase === 'wizAfterReset' ? 'closed' : true;
@@ -1282,11 +1313,12 @@ export async function wizardSurface(env) {
     return null;
   }
   if (phase === 'wizNodeIdle') {
-    if (!await idle()) return false;
+    const blocker = await idleBlocker();
+    if (blocker) return blocker;
     if (nodeCommand.failed) throw Error('REST_NODE_COMMAND_UNCONFIRMED');
     // Setup can outlive its wizard. The owned wizard and idle scenario prove the UI transition.
     if (nodeCommand.wizardObserved) nodeCommand.pending = false;
-    return !nodeCommand.pending;
+    return nodeCommand.pending === true ? 'REST_TIMEOUT_WIZ_NODE_IDLE_COMMAND_PENDING' : true;
   }
   if (phase === 'wizVendorReset') return vendorReset();
   if (phase === 'wizControl' && value === 'resetYes') return confirmation && choice(normal, 'yes', 'Да');

@@ -5,6 +5,7 @@ import { mkdtempSync, symlinkSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createActionRuntime } from '../lib/executor.mjs';
+import { wizardSurface } from '../lib/studio-ops/connection-rest-scenario-browser.mjs';
 import { findStudioOp } from '../lib/studio-ops/registry.mjs';
 import { createStudioFixture } from './support/studio-fixture.mjs';
 import { formatRestScenarioError, saveRestScenarioCopy, verifyRestVariableLink } from './support/studio-live-rest-scenario.mjs';
@@ -76,7 +77,8 @@ function scenarioFixture(readOnly = false, twoCards = false, {
   unrelatedOrphan = false, deleteWithoutDialog = false, derivedDependencies = false, deletedInputLink,
   dragFailure, reopenedGraph,
   openDelay = 0, setupPending = false, setupPendingAfterOpen = false, doneDelay = 0, lockAfterDone = 0, resetMode, guidInReferenceTree = false,
-  foreignClose = false, retainBindingAfterCancel = false,
+  blockNodeIdle, nodeIdleReply,
+  foreignClose = false, retainBindingAfterCancel = false, vendorResetOnClose = false,
   refreshExample = false,
   derivedPassword, passwordAfterReset = derivedPassword, passwordAfterCancel, passwordAfterDone,
   urlParameters = [],
@@ -334,7 +336,8 @@ function scenarioFixture(readOnly = false, twoCards = false, {
       links.splice(links.indexOf(link), 1);
     }, modelRoot);
   }, {});
-  let savedBinding = { mode: 'direct', variable: null }, releaseLocks, lateDialog, lateUpdate, setupCalls = 0;
+  let savedBinding = { mode: 'direct', variable: null }, releaseLocks, lateDialog, lateUpdate;
+  const nodeCommands = [];
   let savedPassword = derivedPassword;
   let clearOpeningMask, finishDone;
   let refreshAt, exampleURL = derivedUrl;
@@ -353,7 +356,11 @@ function scenarioFixture(readOnly = false, twoCards = false, {
     }
     const view = new WizardModelComponentForm();
     const draft = { ...savedBinding };
-    const leave = () => { root.remove(); switchTo(workflow, model); };
+    const leave = () => {
+      if (vendorResetOnClose) data.VendorModified = false;
+      root.remove();
+      switchTo(workflow, model);
+    };
     add(form, '', null, {}, root);
     const field = (name, value) => add(form + ';' + name + ';ValueControl', '', null, { getValue: () => value }, root);
     for (const [name, value] of Object.entries({ pedURL: derivedUrl, pedVerb: 0, pedFieldType: 0,
@@ -501,8 +508,8 @@ function scenarioFixture(readOnly = false, twoCards = false, {
   model.FNodeContextMenu = { getComponent: name => ({
     scope: model,
     handler() {
+      nodeCommands.push(name);
       if (name === 'mniSetupNode') {
-        setupCalls++;
         if (setupPending) return new Promise(() => {});
         if (derivedData.Locked || derived.FLocked || !modelQueue.IsEmpty) return;
         if (model.GetOneSelectedNode(false) === reference) openReference();
@@ -580,7 +587,22 @@ function scenarioFixture(readOnly = false, twoCards = false, {
   const page = {
     async evaluateHandle(code) {
       const dispatch = runInNewContext(code, globals);
-      return { evaluate: async (fn, args) => structuredClone(await fn(dispatch, args)), async dispose() {} };
+      return {
+        async evaluate(fn, args) {
+          const value = await fn(dispatch, args);
+          if (args[0] === 'wizSubmitted' && value === 'closed') {
+            if (blockNodeIdle === 'data' || blockNodeIdle === 'data-then-node') derivedData.Locked = true;
+            if (blockNodeIdle === 'data-then-node') derived.FLocked = true;
+            if (blockNodeIdle === 'queue') modelQueue.IsEmpty = false;
+            if (blockNodeIdle === 'overlay') modelRoot.classList.add('x-mask-msg');
+            if (blockNodeIdle === 'where') switchTo(module, moduleView);
+          }
+          if (args[0] === 'wizNodeIdle' && blockNodeIdle === 'data-then-node') derivedData.Locked = false;
+          if (args[0] === 'wizNodeIdle' && nodeIdleReply !== undefined) return nodeIdleReply;
+          return structuredClone(value);
+        },
+        async dispose() {},
+      };
     },
     waitForTimeout(ms) {
       clock += ms;
@@ -641,7 +663,7 @@ function scenarioFixture(readOnly = false, twoCards = false, {
     now: () => clock, execute: code => runInNewContext(code, { Date: globals.Date })(page), onRecord: record => journal.push(record) });
   return { runtime, journal, clickedReferences, otherId, layout, accordion, vendors, section, vendorHeaderClicks,
     paletteGroup, menuOpen: () => paletteMenuOpen,
-    confirmations: () => confirmations, setupCalls: () => setupCalls,
+    confirmations: () => confirmations, nodeCommands, setupCalls: () => nodeCommands.filter(name => name === 'mniSetupNode').length,
     now: () => clock, addedGeometry: () => nodes.find(node => node.FGuid === 'derived-new')?.FCell.geometry,
     onScenario: () => controller.Node.data.node === workflow, targetMoved: () => targetMoved, releases: () => releases };
 }
@@ -988,6 +1010,49 @@ test('preserves the cleanup reserve when a submitted wizard remains locked', asy
   assert.equal(f.now() - started, op().action.timeout_ms - 7000);
 });
 
+test('reports only static wizard node idle blockers after submission', async t => {
+  for (const [blocker, code] of [
+    ['data', 'REST_TIMEOUT_WIZ_NODE_IDLE_DATA_LOCKED'],
+    ['data-then-node', 'REST_TIMEOUT_WIZ_NODE_IDLE_NODE_LOCKED'],
+    ['queue', 'REST_TIMEOUT_WIZ_NODE_IDLE_MODEL_FORM_QUEUE'],
+    ['overlay', 'REST_TIMEOUT_WIZ_NODE_IDLE_OVERLAY'],
+    ['where', 'REST_TIMEOUT_WIZ_NODE_IDLE_WHERE'],
+  ]) await t.test(blocker, async () => {
+    const f = scenarioFixture(false, false, { blockNodeIdle: blocker });
+    const result = await f.runtime.runStudioOp(op(), { ...scope, action: 'update_derived', node_id: 'derived' });
+    assert.partialDeepStrictEqual(result, {
+      status: 'AMBIGUOUS', effect_possible: true, cleanup_complete: false, error: { code, message: code },
+    });
+  });
+  for (const reply of [null, 'REST_TIMEOUT_WIZ_NODE_IDLE_DATA_LOCKED fixture detail']) {
+    await t.test(reply === null ? 'missing blocker' : 'unrecognized reply', async () => {
+      const f = scenarioFixture(false, false, { nodeIdleReply: reply });
+      const result = await f.runtime.runStudioOp(op(), { ...scope, action: 'update_derived', node_id: 'derived' });
+      const code = 'REST_TIMEOUT_WIZ_NODE_IDLE';
+      assert.partialDeepStrictEqual(result, {
+        status: 'AMBIGUOUS', effect_possible: true, cleanup_complete: false, error: { code, message: code },
+      });
+      assert.doesNotMatch(JSON.stringify({ result, journal: f.journal }), /fixture detail/);
+    });
+  }
+});
+
+test('distinguishes a pending wizard command on an idle scenario', async () => {
+  const surface = runInNewContext(`(${wizardSurface})`, { bg: {} });
+  const where = 'scenario';
+  const nodeCommand = { pending: true };
+  const env = {
+    phase: 'wizNodeIdle', where, nodeCommand,
+    wizardNode: { GetData: () => ({ Locked: false }) },
+    ui: { classifyOverlays: () => ({ hasBlockingOverlay: false }) },
+    guard: () => ({ where }),
+    nodeIdleBlocker: async () => null,
+  };
+  assert.equal(await surface(env), 'REST_TIMEOUT_WIZ_NODE_IDLE_COMMAND_PENDING');
+  nodeCommand.wizardObserved = true;
+  assert.equal(await surface(env), true);
+});
+
 test('requires a verified reset or update and waits for delayed reset confirmation', async () => {
   for (const [action, resetMode, success] of [
     ['restore_derived', 'empty', false], ['update_derived_from_base', 'empty', false], ['restore_derived', 'late', true],
@@ -1001,11 +1066,30 @@ test('requires a verified reset or update and waits for delayed reset confirmati
 });
 
 test('reopens the wizard after a base update is confirmed by Studio while its command promise is pending', async () => {
-  const f = scenarioFixture(false, false, { setupPendingAfterOpen: true, resetMode: 'pending-update' });
+  const f = scenarioFixture(false, false, { setupPendingAfterOpen: true, resetMode: 'pending-update', vendorResetOnClose: true });
   const result = await f.runtime.runStudioOp(op(), { ...scope, action: 'update_derived_from_base', node_id: 'derived' });
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
   assert.equal(result.cleanup_complete, true);
-  assert.equal(f.setupCalls(), 2);
+  assert.deepEqual(f.nodeCommands, ['mniUpdateConfiguration', 'mniSetupNode']);
+  assert.equal(f.onScenario(), true);
+});
+
+test('refuses a base update without opening the wizard when there is no update available', async () => {
+  const f = scenarioFixture(false, false, { derivedPassword: 'fixture value' });
+  const result = await f.runtime.runStudioOp(op(), { ...scope, action: 'update_derived_from_base', node_id: 'derived' });
+  assert.partialDeepStrictEqual(result, {
+    status: 'NOT_APPLIED', effect_possible: false, cleanup_complete: true, error: { code: 'REST_DERIVED_UPDATE_UNAVAILABLE' },
+  });
+  assert.deepEqual(f.nodeCommands, []);
+});
+
+test('a base update must clear VendorModified before the verification wizard closes', async () => {
+  const f = scenarioFixture(false, false, { vendorResetOnClose: true });
+  const result = await f.runtime.runStudioOp(op(), { ...scope, action: 'update_derived_from_base', node_id: 'derived' });
+  assert.partialDeepStrictEqual(result, {
+    status: 'AMBIGUOUS', effect_possible: true, cleanup_complete: false, error: { code: 'REST_DERIVED_CONFIGURATION_UNVERIFIED' },
+  });
+  assert.deepEqual(f.nodeCommands, ['mniUpdateConfiguration', 'mniSetupNode']);
   assert.equal(f.onScenario(), true);
 });
 
@@ -1015,7 +1099,7 @@ test('preserves the command timeout when the pending base update has no effect t
   assert.partialDeepStrictEqual(result, {
     status: 'AMBIGUOUS', cleanup_complete: false, error: { code: 'REST_TIMEOUT_COMMAND_SETTLED' },
   });
-  assert.equal(f.setupCalls(), 1);
+  assert.deepEqual(f.nodeCommands, ['mniUpdateConfiguration']);
 });
 
 test('verifies persisted secret-only changes in derived restore and cancel', async t => {
