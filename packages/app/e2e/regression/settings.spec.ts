@@ -4807,7 +4807,8 @@ test("providers: the closed network offers nothing it blocks and keeps a saved c
   // The only offer left is the company's own server.
   await expect(settings.getByRole("button", { name: "Connect", exact: true })).toHaveCount(1)
   await expect(settings.locator('[data-component="connected-providers-section"]')).toContainText("Custom server")
-  // Nothing more stands behind the list.
+  // Nothing more stands behind the list, and a list of nothing has no heading.
+  await expect(settings.getByRole("heading", { name: "Popular providers", exact: true })).toHaveCount(0)
   await expect(settings.getByRole("button", { name: "Show more providers", exact: true })).toHaveCount(0)
   allowed = true
   await blocked.getByRole("button", { name: "Disconnect", exact: true }).click()
@@ -4818,6 +4819,8 @@ test("providers: the closed network offers nothing it blocks and keeps a saved c
   await expect(blocked).toHaveCount(0)
   // A provider the administrator allowed is offered in the list itself, popular or not.
   await expect(settings.locator(".settings-provider-row", { hasText: "Mistral" })).toBeVisible()
+  await expect(settings.getByRole("heading", { name: "Allowed by your administrator", exact: true })).toBeVisible()
+  await expect(settings.getByRole("heading", { name: "Popular providers", exact: true })).toHaveCount(0)
   await expect(settings.getByText("LMStudio", { exact: true })).toHaveCount(0)
   await expect(settings.getByRole("button", { name: "Show more providers", exact: true })).toHaveCount(0)
 })

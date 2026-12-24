@@ -920,6 +920,7 @@ export const dict = {
   "settings.providers.section.connected": "Подключённые провайдеры",
   "settings.providers.connected.empty": "Нет подключённых провайдеров",
   "settings.providers.section.popular": "Популярные провайдеры",
+  "settings.providers.section.allowed": "Разрешены администратором",
   "settings.providers.networkClosed":
     "В закрытом контуре облачные провайдеры недоступны. Подключите «Свой сервер» или попросите администратора разрешить адрес провайдера.",
   "settings.providers.networkClosed.saved": "Недоступен в закрытом контуре",

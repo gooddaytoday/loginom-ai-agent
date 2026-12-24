@@ -1336,6 +1336,7 @@ export const dict = {
   "settings.providers.console.available.one": "{{count}} provider available",
   "settings.providers.console.available.other": "{{count}} providers available",
   "settings.providers.section.popular": "Popular providers",
+  "settings.providers.section.allowed": "Allowed by your administrator",
   "settings.providers.networkClosed":
     "Cloud providers are unavailable in the closed network. Connect your own server, or ask your administrator to allow a provider's address.",
   "settings.providers.networkClosed.saved": "Unavailable in the closed network",

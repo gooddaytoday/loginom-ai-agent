@@ -808,44 +808,48 @@ export const SettingsProviders: Component<{
           </SettingsList>
         </div>
 
-        <div class="settings-section">
-          <h3 class="settings-section-title">{language.t("settings.providers.section.popular")}</h3>
-          <SettingsList variant="catalog">
-            <Show when={networkClosed() && offered().length === 0}>
-              <div class="settings-provider-empty">{language.t("settings.providers.networkClosed")}</div>
-            </Show>
-            <Key each={offered()} by="id">
-              {(item) => (
-                <div class="settings-provider-row">
-                  <div class="settings-provider-lead">
-                    <ProviderModelIcon provider={item()} class="settings-provider-icon shrink-0" />
+        <Show
+          when={!networkClosed() || offered().length > 0}
+          fallback={<p class="settings-provider-empty">{language.t("settings.providers.networkClosed")}</p>}
+        >
+          <div class="settings-section">
+            <h3 class="settings-section-title">
+              {language.t(networkClosed() ? "settings.providers.section.allowed" : "settings.providers.section.popular")}
+            </h3>
+            <SettingsList variant="catalog">
+              <Key each={offered()} by="id">
+                {(item) => (
+                  <div class="settings-provider-row">
+                    <div class="settings-provider-lead">
+                      <ProviderModelIcon provider={item()} class="settings-provider-icon shrink-0" />
 
-                    <div class="settings-provider-copy">
-                      <div class="settings-provider-main">
-                        <span class="settings-provider-name">{item().name}</span>
-                        <Show when={item().id === "opencode"}>
-                          <Badge>{language.t("dialog.provider.tag.recommended")}</Badge>
+                      <div class="settings-provider-copy">
+                        <div class="settings-provider-main">
+                          <span class="settings-provider-name">{item().name}</span>
+                          <Show when={item().id === "opencode"}>
+                            <Badge>{language.t("dialog.provider.tag.recommended")}</Badge>
+                          </Show>
+                        </div>
+                        <Show when={note(item().id)}>
+                          {(key) => <p class="settings-provider-description">{language.t(key())}</p>}
                         </Show>
                       </div>
-                      <Show when={note(item().id)}>
-                        {(key) => <p class="settings-provider-description">{language.t(key())}</p>}
-                      </Show>
                     </div>
+                    <Button size="normal" variant="neutral" icon="plus" onClick={() => connect(item().id)}>
+                      {language.t("common.connect")}
+                    </Button>
                   </div>
-                  <Button size="normal" variant="neutral" icon="plus" onClick={() => connect(item().id)}>
-                    {language.t("common.connect")}
-                  </Button>
-                </div>
-              )}
-            </Key>
-          </SettingsList>
+                )}
+              </Key>
+            </SettingsList>
 
-          <Show when={!networkClosed()}>
-            <button type="button" class="settings-providers-view-all" onClick={() => connect()}>
-              {language.t("dialog.provider.viewAll")}
-            </button>
-          </Show>
-        </div>
+            <Show when={!networkClosed()}>
+              <button type="button" class="settings-providers-view-all" onClick={() => connect()}>
+                {language.t("dialog.provider.viewAll")}
+              </button>
+            </Show>
+          </div>
+        </Show>
       </div>
     </>
   )
