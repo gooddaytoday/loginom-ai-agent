@@ -37,7 +37,7 @@ test('D44 the existing converter keeps its only variable link and refuses none o
  await assert.rejects(preflightVariablesToTable({operation:operation(request(),graph())},ctx),/нет связи/);
  await assert.rejects(preflightVariablesToTable({operation:operation(request(),{...graph(link('calc',0)),complete:false})},ctx),/полный граф/);
  for(const change of [r=>r.target={kind:'new',type:'variables.to_table'},r=>r.finish='close',
-  r=>r.variable_inputs=[{source:ref('calc'),output:0,input:0,kind:'variables'}]]){
+  r=>r.variable_inputs=[{source:ref('calc'),output:0,input:1,kind:'variables'}]]){
   observed.length=0;
   assert.deepEqual(await preflightVariablesToTable({operation:operation(request(change),graph())},ctx),{verified:true,cleanup_complete:true,not_applicable:true});
   assert.equal(observed.length,0);
@@ -63,4 +63,19 @@ test('D50 an existing converter whose variables source has not run in this sessi
  // Scenario variables are static: the user output needs no run.
  assert.deepEqual(await preflightVariablesToTable({operation:operation(graph(link('vars',4))),nodeHistory:()=>[]},ctx),
   {verified:true,cleanup_complete:true,target_variable_inputs:[{source:ref('vars'),output:4,input:0,kind:'variables'}]});
+});
+
+// Repeating the current link in variable_inputs rewires nothing: the output is
+// just as empty until that source runs.
+test('D50 applies when variable_inputs repeats the current source',async()=>{
+ const same=request(r=>r.variable_inputs=[{source:ref('calc'),output:0,input:0,kind:'variables'}]);
+ const run=(r,g,nodeHistory)=>preflightVariablesToTable({operation:{parameters:r,nodeTargetAdapter:{observe:async()=>g}},nodeHistory},{deadline:5,signal:'signal'});
+ await assert.rejects(run(same,graph(link('calc',0)),()=>[]),error=>{
+  assert.deepEqual(error.nodePhaseRefusal,{phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true});
+  assert.match(error.message,/«Расчёт» не выполнен в этой сессии/);return true;
+ });
+ const passed={verified:true,cleanup_complete:true,not_applicable:true};
+ assert.deepEqual(await run(same,graph(link('calc',0)),ran('calc')),passed);
+ // A new link, or another output of the same node, is left to the target.
+ for(const g of [graph(),graph(link('vars',4)),graph(link('calc',1))])assert.deepEqual(await run(same,g,()=>[]),passed);
 });

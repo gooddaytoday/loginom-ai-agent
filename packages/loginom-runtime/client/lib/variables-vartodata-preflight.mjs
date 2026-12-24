@@ -18,12 +18,16 @@ export function variablesToTableGraphSource(request,graph){
 
 export async function preflightVariablesToTable({operation,nodeHistory},ctx){
  const request=operation.parameters;
- if(request.target.kind!=='existing'||request.variable_inputs?.length||request.finish==='close')
-  return {verified:true,cleanup_complete:true,not_applicable:true};
+ const passed={verified:true,cleanup_complete:true,not_applicable:true};
+ const requested=request.variable_inputs?.find(i=>i.input===0);
+ if(request.target.kind!=='existing'||request.variable_inputs?.length&&!requested||request.finish==='close')return passed;
  const graph=await operation.nodeTargetAdapter.observe({document_id:request.document_id,workflow_ref:request.workflow_ref},ctx.deadline,ctx.signal);
  if(graph?.complete!==true||graph.document_id!==request.document_id||graph.workflow_ref?.workflow_id!==request.workflow_ref.workflow_id)
   throw refused('нужен полный граф текущего сценария, чтобы найти связь переменных');
- const input=variablesToTableGraphSource(request,graph),source=graph.nodes.find(n=>n.ref?.node_id===input.source.node_id);
+ // A requested link equal to the current one rewires nothing, so it needs the same check.
+ if(requested&&!(graph.variable_links??[]).some(l=>l.target===request.target.ref.node_id&&l.kind==='variables'&&l.input===0
+   &&l.source===requested.source.node_id&&l.output===requested.output))return passed;
+ const input=requested??variablesToTableGraphSource(request,graph),source=graph.nodes.find(n=>n.ref?.node_id===input.source.node_id);
  // D50: a reopened package has run nothing yet, and this node's derived output stays empty until its variables source
  // runs; the output mapping then timed out. Nothing was read or changed: refuse before the target with the run route.
  // Scenario variables are static and need no run.
@@ -33,5 +37,5 @@ export async function preflightVariablesToTable({operation,nodeHistory},ctx){
   throw refused('источник переменных на входе 0 «'+(source?.label??input.source.node_id)+'» не выполнен в этой сессии, а выход узла пуст до его выполнения. '
    +'Узел не изменён. Сначала выполни этот источник без изменений: dock_node_apply с target:{kind:"existing",ref:'+JSON.stringify(input.source)
    +'}, inputs:[] и finish:"execute"; дождись SUCCEEDED, затем повтори это применение с новым operation_id');
- return {verified:true,cleanup_complete:true,target_variable_inputs:[input]};
+ return requested?passed:{verified:true,cleanup_complete:true,target_variable_inputs:[input]};
 }
