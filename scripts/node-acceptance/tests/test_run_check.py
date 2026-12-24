@@ -766,7 +766,7 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
         out.mkdir()
         (root / 'pair').mkdir()
         runner.write(root / 'pair/worker.json', dict(package_directory='/test', loginom=dict(
-            username='test', password='test', url='https://example.test')))
+            username='test', password='test-login-password', url='https://example.test')))
         runner.write(out / 'request.json', dict(cases=str(case.parent), pair=str(root / 'pair'), cold=True))
         runner.write(out / 'results.json', dict(head='a' * 40, tree='b' * 40, started=time.time(),
                      runs=[dict(scenario=case.name, status='PENDING')]))
@@ -952,7 +952,7 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
             runner.write(profile / 'saved-package-cleanup.json', {'package_closed': True, 'logged_out': True, 'unsaved_changes_discarded': False})
             runner.write(profile / 'runtime-close-1.json', {'closed_ack': True})
             event = {'type': 'tool_use', 'sessionID': 'own-session', 'part': {'tool': 'loginom_dock_action_run', 'state': {
-                'status': 'completed', 'output': json.dumps({'status': 'SUCCEEDED', 'action_key': 'package.save_checkpoint', 'output': {'save_completed': True}})}}}
+                'status': 'completed', 'output': json.dumps({'status': 'SUCCEEDED', 'action_key': 'package.save_checkpoint', 'output': {'save_completed': True, 'package_ref': {'kind': 'package', 'path': '/test/run-x.lgp', 'active_identity': '/test/run-x.lgp'}}})}}}
             instance = runner.Runner.__new__(runner.Runner)
             instance.out, instance.env, instance.options, instance.current = root, {}, {}, {}
             def phase(name, command, *args, **kwargs):
@@ -1069,7 +1069,7 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
                 runner.write(profile / 'saved-package-cleanup.json', {'package_closed': True, 'logged_out': True, 'unsaved_changes_discarded': False})
                 runner.write(profile / 'runtime-close-1.json', {'closed_ack': True})
                 event = {'type': 'tool_use', 'sessionID': 'own-session', 'part': {'tool': 'loginom_dock_action_run', 'state': {
-                    'status': 'completed', 'output': json.dumps({'status': 'SUCCEEDED', 'action_key': 'package.save_checkpoint', 'output': {'save_completed': True}})}}}
+                    'status': 'completed', 'output': json.dumps({'status': 'SUCCEEDED', 'action_key': 'package.save_checkpoint', 'output': {'save_completed': True, 'package_ref': {'kind': 'package', 'path': '/test/result.lgp', 'active_identity': '/test/result.lgp'}}})}}}
                 instance = runner.Runner.__new__(runner.Runner)
                 instance.out, instance.env, instance.options, instance.current = root, {}, {}, {}
                 calls = []
@@ -1625,7 +1625,7 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
                           error=dict(code='LOGINOM_FILE_CHANGED'), output=dict(
                               execution=dict(status='not_requested'), output=dict(status='not_refreshed', ports=[])))),
                 call('loginom_dock_action_run', {}, dict(status='SUCCEEDED', action_key='package.save_checkpoint',
-                     output=dict(save_completed=True)))]
+                     output=dict(save_completed=True, package_ref=dict(kind='package', path='/test/run.lgp', active_identity='/test/run.lgp'))))]
 
     def test_tamper_accepts_only_guard_after_overwrite_without_stale_rows(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1992,7 +1992,7 @@ signal.pause()
                                            'host_load_max': 8, 'spacing': 60})
         (root / 'pair').mkdir()
         runner.write(root / 'pair/worker.json', {'package_directory': '/test', 'loginom': {
-            'username': 'test', 'password': 'test', 'url': 'https://example.test', 'api_key': 'test'}})
+            'username': 'test', 'password': 'test-login-password', 'url': 'https://example.test', 'api_key': 'test-api-key'}})
         runner.write(root / 'results.json', {'head': 'a' * 40, 'tree': 'b' * 40,
             'started': time.time(), 'phase': 'build', 'runs': [{'scenario': n, 'status': 'PENDING'} for n in names]})
         return runner.Runner(root)
@@ -3044,7 +3044,7 @@ matchExpectedOutputs([{node,type:'transform.reform_columns',output_port:0,data}]
                 runner.write(out / 'request.json', {'case_root': str(root / 'cases'), 'pair': str(root / 'pair'), 'cold': True})
                 (root / 'pair').mkdir()
                 runner.write(root / 'pair/worker.json', {'package_directory': '/test', 'loginom': {
-                    'username': 'test', 'password': 'test', 'url': 'https://example.test', 'api_key': 'test'}})
+                    'username': 'test', 'password': 'test-login-password', 'url': 'https://example.test', 'api_key': 'test-api-key'}})
                 runner.write(out / 'results.json', {'head': 'a' * 40, 'tree': 'b' * 40,
                     'started': time.time(), 'runs': [{'scenario': 'repeat', 'status': 'PENDING'}]})
                 instance = runner.Runner(out)
@@ -3113,7 +3113,7 @@ matchExpectedOutputs([{node,type:'transform.reform_columns',output_port:0,data}]
                 runner.write(out / 'request.json', {'case_root': str(root / 'cases'), 'pair': str(root / 'pair'), 'cold': corrupt != 'disabled'})
                 (root / 'pair').mkdir()
                 runner.write(root / 'pair/worker.json', {'package_directory': '/test', 'loginom': {
-                    'username': 'test', 'password': 'test', 'url': 'https://example.test', 'api_key': 'test'}})
+                    'username': 'test', 'password': 'test-login-password', 'url': 'https://example.test', 'api_key': 'test-api-key'}})
                 runner.write(out / 'results.json', {'head': 'a' * 40, 'tree': 'b' * 40,
                     'started': time.time(), 'runs': [{'scenario': 'types300', 'status': 'PENDING'}]})
                 instance = runner.Runner(out)

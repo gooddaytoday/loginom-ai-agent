@@ -84,7 +84,13 @@ def validate_stand_url(url, expected_url=None):
     parsed = urlsplit(url)
     if parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username or parsed.password:
         raise ValueError('LOGINOM_URL_INVALID')
-    if parsed.hostname != 'app.loginom.ai' and not (parsed.path == '/app/' or parsed.path.startswith('/app/')):
+    needs_app_path = parsed.hostname != 'app.loginom.ai' and (
+        parsed.hostname in ('127.0.0.1', 'localhost', '::1')
+        or parsed.port is not None
+        or expected_url is not None
+        or parsed.hostname.endswith('.local')
+    )
+    if needs_app_path and not (parsed.path == '/app/' or parsed.path.startswith('/app/')):
         raise ValueError(f'LOGINOM_STAND_URL_PATH_REQUIRED: {url}')
     if expected_url is not None and url != expected_url:
         raise ValueError(f'LOGINOM_STAND_URL_MISMATCH: expected {expected_url}, got {url}')
@@ -107,13 +113,29 @@ def should_skip_csv_export(spec, expected):
     return bool(spec.get('no_csv') or (isinstance(expected, dict) and expected.get('external_effects')))
 
 
+def check_text_secrets(text, secrets):
+    active = [s for s in secrets if isinstance(s, str) and s]
+    if not active:
+        return
+    for secret in active:
+        escaped = json.dumps(secret)[1:-1]
+        assert secret not in text and escaped not in text, 'SECRET_IN_RESULT'
+
+
 def check_result_secrets(payload, secrets):
     active = [s for s in secrets if isinstance(s, str) and s]
     if not active:
         return
-    serialized = json.dumps(payload, ensure_ascii=False)
-    for secret in active:
-        assert secret not in serialized, 'SECRET_IN_RESULT'
+    check_text_secrets(json.dumps(payload, ensure_ascii=False), active)
+
+
+def redact_secrets(text, secrets):
+    result = str(text)
+    for secret in secrets:
+        if isinstance(secret, str) and secret:
+            result = result.replace(secret, '[REDACTED]')
+            result = result.replace(json.dumps(secret)[1:-1], '[REDACTED]')
+    return result
 
 
 def pair_login(config, source, expected_url=None):
@@ -121,7 +143,7 @@ def pair_login(config, source, expected_url=None):
     login = config.get('loginom', config)
     if not isinstance(directory, str) or not directory.startswith('/') or not isinstance(login, dict) or not login.get('username'):
         raise ValueError(f'{source}: expected loginom.username and package_directory or personal_folder; keys: ' + ', '.join(sorted(config)))
-    if expected_url is not None:
+    if login.get('url') or expected_url is not None:
         validate_stand_url(login.get('url', ''), expected_url=expected_url)
     external_secrets = []
     if isinstance(config.get('dw_password'), str) and config['dw_password']:
@@ -1696,9 +1718,7 @@ def save_confirmed(case, receipt, package):
             return True
         if 'path' in output:
             return output.get('path') == package
-        if receipt.get('action_key') == 'package.save_as':
-            return False
-        return True
+        return False
     # The verified save_as v2 receipt has no save_completed field (LAB-1298).
     # Require the complete reopened path identity in every scenario.
     return (receipt.get('action_key') == 'package.save_as'
@@ -1724,7 +1744,7 @@ def arguments(argv=None):
     start.add_argument('--spacing', type=float, default=60)
     start.add_argument('--role', choices=['worker', 'reviewer'], default='worker')
     start.add_argument('--model', default=MODEL)
-    start.add_argument('--variant', default='')
+    start.add_argument('--variant', default=None)
     start.add_argument('--build-sha256', default=None)
     start.add_argument('--expected-url', default=None)
     start.add_argument('--batch-budget-seconds', type=int, default=85 * 60)
@@ -1746,8 +1766,13 @@ def arguments(argv=None):
             parser.error('batch-budget-seconds must be between 60 and 28800')
         if args.model_timeout is not None and not (60 <= args.model_timeout <= 7200):
             parser.error('model-timeout must be between 60 and 7200')
-        if not args.variant:
-            args.variant = SUPPORTED_MODELS[args.model][2] if args.model in SUPPORTED_MODELS else VARIANT
+        if args.variant is None:
+            if args.model == MODEL and VARIANT:
+                args.variant = VARIANT
+            elif args.model in SUPPORTED_MODELS:
+                args.variant = SUPPORTED_MODELS[args.model][2]
+            else:
+                args.variant = ''
     return args
 
 
@@ -2326,7 +2351,8 @@ class Runner:
         self.options = read(directory / 'request.json')
         requested_budget = int(self.options.get('batch_budget_seconds') or 85 * 60)
         requested_model_timeout = int(self.options.get('model_timeout') or 0)
-        effective_budget = max(requested_budget, requested_model_timeout + 900) if requested_model_timeout else requested_budget
+        num_runs = max(1, len(self.report.get('runs') or []))
+        effective_budget = max(requested_budget, requested_model_timeout * num_runs + 900) if requested_model_timeout else requested_budget
         self.deadline = self.report['started'] + effective_budget
         self.model_id = self.options.get('model') or MODEL
         self.model_variant = self.options.get('variant') if 'variant' in self.options else (
@@ -2335,7 +2361,7 @@ class Runner:
         self.external_secrets = []
         self.last_model_start = 0
         self.current = None
-        self.env = {k: v for k, v in os.environ.items() if not k.startswith(('MULTICA_', 'CODEX_'))}
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith(('MULTICA_', 'CODEX_')) and k != 'LOGINOM_AI_AGENT_CLI_BUNDLE'}
         self.env['LOGINOM_AI_AGENT_ACCEPTANCE_VIEWPORT'] = self.options.get('viewport', '1280x800')
         proxy = self.env.get('HTTP_PROXY') or self.env.get('http_proxy') or 'http://127.0.0.1:2080'
         https_proxy = self.env.get('HTTPS_PROXY') or self.env.get('https_proxy') or proxy
@@ -2369,14 +2395,22 @@ class Runner:
         return totals
 
     def save(self):
-        check_result_secrets(self.report, getattr(self, 'external_secrets', ()))
+        secrets = getattr(self, 'external_secrets', ())
+        check_result_secrets(self.report, secrets)
+        rendered = summary(self.report)
+        check_text_secrets(rendered, secrets)
         write(self.out / 'results.json', self.report)
-        (self.out / 'summary.md').write_text(summary(self.report))
+        (self.out / 'summary.md').write_text(rendered)
 
     def failure(self, result, error, folder):
-        result.update(status='UNKNOWN' if isinstance(error, TimeoutError) else 'FAIL', failure_class=str(error).split(':')[0] or type(error).__name__, detail=str(error), failure_load=list(os.getloadavg()), failed_phase=self.report['phase'], failed_at=time.time())
+        secrets = getattr(self, 'external_secrets', ())
+        raw_detail = str(error)
+        safe_detail = redact_secrets(raw_detail, secrets)
+        failure_class = 'SECRET_IN_RESULT' if safe_detail != raw_detail else (raw_detail.split(':')[0] or type(error).__name__)
+        result.update(status='UNKNOWN' if isinstance(error, TimeoutError) else 'FAIL', failure_class=failure_class, detail=safe_detail, failure_load=list(os.getloadavg()), failed_phase=self.report['phase'], failed_at=time.time())
         journal = folder / (result['scenario'] + '-checks.jsonl')
         result['location'] = str(journal) + ':1'
+        check_result_secrets(result, secrets)
         journal.write_text(json.dumps(result, ensure_ascii=False) + '\n')
 
     def phase(self, name, command, folder, timeout=1800, stdin=None, env=None, cwd=None):
@@ -2709,8 +2743,10 @@ class Runner:
                     and not rejection and not spec.get('upload_only')), 'INVALID_EXECUTION_ERROR_ORACLE'
         if rejection is not None:
             assert rejection == dict(code='LOGINOM_FILE_CHANGED', node_type='transform.group_data') and expected['outputs'] == [], 'INVALID_REJECTION_ORACLE'
+        skip_csv = should_skip_csv_export(spec, expected)
         filenames = re.findall(r'[\w-]+\.(?:csv|xlsx|txt)', prompt)
-        exports = ([Path(output['export_destination']).name for output in expected['outputs']]
+        exports = ([] if skip_csv else
+                   [Path(output['export_destination']).name for output in expected['outputs'] if output.get('export_destination')]
                    if spec.get('external') else
                    list(dict.fromkeys(name for name in filenames if not (spec['data'] / name).exists()
                                         and name != (spec.get('local_file').name if spec.get('local_file') else None))))
@@ -2718,11 +2754,10 @@ class Runner:
         if spec.get('text_mask'): exports = ['text-mask-initial.csv', 'text-mask-final.csv']
         if spec.get('excel_mode'): exports = [b['filename'] for b in expected['excel_books']]
         if spec.get('text_file_variable'): exports = [Path(o['export_destination']).name for o in expected['outputs']]
-        if spec.get('external'):
+        if spec.get('external') and not skip_csv:
             assert all(re.fullmatch(r'[\w-]+\.csv', name) for name in exports), 'Invalid CSV export filename'
             if exports and not any(name in prompt for name in exports):
                 prompt += '\nВыгрузи и скачай итоговые таблицы в файлы ' + ', '.join(exports) + '.'
-        skip_csv = should_skip_csv_export(spec, expected)
         if spec.get('variable_only') or spec.get('tree_only') or spec.get('text_folder_masks') or spec.get('upload_only') or rejection or refusal or execution_error or lgd_corrupt or skip_csv: exports = []
         if not exports and not spec.get('variable_only') and not spec.get('tree_only') and not spec.get('text_folder_masks') and not spec.get('upload_only') and not rejection and not refusal and not execution_error and not lgd_corrupt and not skip_csv:
             count = spec.get('export_count', 2 if src.parent.name == 'datamining-clustering' else 1)
@@ -2759,7 +2794,7 @@ class Runner:
             if spec.get('logreg_normalization'):
                 prompt += '\n' + logreg_normalization_exports(destinations)
             prompt += f'\nСохрани пакет как {package}.'
-            if not spec.get('variable_only') and not spec.get('tree_only') and not spec.get('text_folder_masks') and not spec.get('text_export_cases') and not spec.get('text_file_variable') and not rejection and not refusal and not execution_error and not lgd_corrupt: prompt += ' Выгрузи и скачай полную итоговую книгу XLSX.' if spec.get('xlsx') else ' Доставь все итоговые книги Excel.' if spec.get('excel_mode') else ' Выгрузи и скачай полный итоговый CSV.'
+            if not spec.get('variable_only') and not spec.get('tree_only') and not spec.get('text_folder_masks') and not spec.get('text_export_cases') and not spec.get('text_file_variable') and not rejection and not refusal and not execution_error and not lgd_corrupt and not skip_csv: prompt += ' Выгрузи и скачай полную итоговую книгу XLSX.' if spec.get('xlsx') else ' Доставь все итоговые книги Excel.' if spec.get('excel_mode') else ' Выгрузи и скачай полный итоговый CSV.'
         (folder / 'task.md').write_text(prompt)
         for index, output in enumerate(expected['outputs']):
             if spec.get('excel_mode') or spec.get('fs_case') == 'paths' or spec.get('text_file_variable'): output['export_destination'] = destinations[index]
@@ -3289,6 +3324,10 @@ class Runner:
             assert self.current.get('tree-read') == 'PASS', 'TREE_READ_MISSING'
             self.current['csv'] = '— (tree)'
             return session, expected, None, None
+        if should_skip_csv_export(spec, expected):
+            assert any(save_confirmed(spec, o, package) for _, o in replies), 'SAVE_NOT_CONFIRMED'
+            self.current.update(save='PASS', csv='— (external)')
+            return session, expected, None, None
         if spec.get('linreg_summary'):
             evidence = [event for log in profile.rglob('execution-events.jsonl') for _, event in records(log)]
             write(folder / 'linreg-summary-events.json', evidence)
@@ -3665,7 +3704,10 @@ class Runner:
             account_file = role + '.json'
             account = read(Path(self.options['pair']) / account_file)
             login = pair_login(account, account_file, expected_url=self.options.get('expected_url'))
-            self.external_secrets = list(login.get('external_secrets', []))
+            self.external_secrets = list(dict.fromkeys([
+                s for s in (login.get('password'), login.get('api_key'), *login.get('external_secrets', []))
+                if isinstance(s, str) and s
+            ]))
             self.report.update(role=role, account=login['username'])
             for r in self.report['runs']:
                 self.current = r
@@ -3725,7 +3767,15 @@ class Runner:
                         write(folder / 'cold-config.json', cold_config)
                         external_audit = self.options.get('external_audit')
                         skip_csv = should_skip_csv_export(spec, expected)
-                        self.phase('cold', [build / 'resources/loginom/bin/node', REPO / 'scripts/node-acceptance/cold-check.mjs', '--config', folder / 'cold-config.json', '--resources', build / 'resources/loginom', '--saved', r['package'], '--expected', cold_expected, '--output', folder / 'cold', *(['--xlsx', actual, '--xlsx-expected', stage / 'xlsx-expected.json'] if spec.get('xlsx') else ['--excel-books', actual] if spec.get('excel_mode') else [] if spec.get('variable_only') or spec.get('tree_only') or spec.get('text_folder_masks') or skip_csv else ['--csv', actual, '--csv-delimiter', delimiter, '--csv-header', spec.get('csv_header', 'names')]), *(['--csv-encoding', spec['csv_encoding'], '--text-export-case', spec['text_export_cases'][-1]] if spec.get('text_export_cases') else []), *(['--exact-port-windows'] if case == 'types300' else []), *(['--sampling-baseline', stage / 'sampling-baseline.json'] if expected.get('sampling_modes') else []), *(['--external-audit', external_audit] if external_audit else [])], folder)
+                        try:
+                            self.phase('cold', [build / 'resources/loginom/bin/node', REPO / 'scripts/node-acceptance/cold-check.mjs', '--config', folder / 'cold-config.json', '--resources', build / 'resources/loginom', '--saved', r['package'], '--expected', cold_expected, '--output', folder / 'cold', *(['--xlsx', actual, '--xlsx-expected', stage / 'xlsx-expected.json'] if spec.get('xlsx') else ['--excel-books', actual] if spec.get('excel_mode') else [] if spec.get('variable_only') or spec.get('tree_only') or spec.get('text_folder_masks') or skip_csv else ['--csv', actual, '--csv-delimiter', delimiter, '--csv-header', spec.get('csv_header', 'names')]), *(['--csv-encoding', spec['csv_encoding'], '--text-export-case', spec['text_export_cases'][-1]] if spec.get('text_export_cases') else []), *(['--exact-port-windows'] if case == 'types300' else []), *(['--sampling-baseline', stage / 'sampling-baseline.json'] if expected.get('sampling_modes') else []), *(['--external-audit', external_audit] if external_audit else [])], folder)
+                        except AssertionError:
+                            cold_path = folder / 'cold/result.json'
+                            if cold_path.is_file():
+                                cold_error = read(cold_path).get('error')
+                                if isinstance(cold_error, str) and cold_error.strip():
+                                    raise RuntimeError(cold_error.strip()) from None
+                            raise
                         cold = read(folder / 'cold/result.json')
                         if isinstance(cold.get('external_write_audit'), dict):
                             r['external_write_audit'] = cold['external_write_audit'].get('status')
@@ -3808,8 +3858,7 @@ def main():
         assert args.case_root or spec.get('oracle', spec['source'] / 'oracle.py').is_file(), 'Scenario oracle missing'
         expected_for(spec, '/preflight/package.lgp')
     pair = args.pair.expanduser().resolve()
-    for role in ['worker', 'reviewer']:
-        pair_login(read(pair / (role + '.json')), role + '.json', expected_url=args.expected_url)
+    pair_login(read(pair / (args.role + '.json')), args.role + '.json', expected_url=args.expected_url)
     build = args.build.expanduser().resolve() if args.build else None
     if build:
         meta = read(build / 'cli-manifest.json')['metadata']
