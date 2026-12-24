@@ -1,18 +1,20 @@
 import {configureLogRegressionNormalization} from './log-regression-normalization.mjs';
 import {resolveLogRegressionRoles} from './log-regression-parameters.mjs';
+import {keptNormType} from './saved-normalization.mjs';
 import {bindReformInput} from './reform-input.mjs';
 import {readOutputDefinitionPages,observeOutputDefinitionPage} from './import-definition-pages.mjs';
 import {closePreparedWizard} from './node-wizard-close.mjs';
 const need=(v,m)=>{if(!v)throw Error('Logistic regression: '+m);};
 const semantic=fs=>fs.map(({selected,origin_type,...f})=>f);
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
-export async function configureLogRegressionRoles(channel,p,inputMapping){
+export async function configureLogRegressionRoles(channel,p,inputMapping,beforeEdits){
  const ready=s=>s.wizard?.stage==='input_mapping'&&s.node_logregression?.verified===true;
  const observe=condition=>channel.observe({condition,readLogRegression:true,ready});
  const bind=s=>bindReformInput(s.node_logregression,inputMapping);
  const baseline=bind(await observe('complete regression roles'));
  need(baseline.fields.every((f,i)=>['name','label','type','data_kind'].every(k=>f[k]===inputMapping.target_fields[i][k])),'role schema differs from incoming fields');
  const expected=resolveLogRegressionRoles({logistic:p},baseline.fields);let current=baseline.fields,edits=0;
+ if(beforeEdits)await beforeEdits(baseline.fields,expected);
  for(const wanted of expected){
   const original=current.find(f=>f.record_id===wanted.record_id);if(original.usage_type===wanted.usage_type)continue;
   const check=bind(await observe('roles before edit'));need(same(semantic(check.fields),semantic(current)),'roles changed before editor');
@@ -47,12 +49,29 @@ export async function configureLogRegressionRoles(channel,p,inputMapping){
 
 export async function configureLogRegression(channel,parameters,{inputMapping,request}){
  if(request?.mode==='apply')return configureLogRegressionApply(channel,parameters.logistic);
- const mode=request?.mode??'enter',p=parameters.logistic,roles=await configureLogRegressionRoles(channel,p,inputMapping);
+ const mode=request?.mode??'enter',p=parameters.logistic;
  const one=(s,predicate,message)=>{const es=s.ui.elements.filter(predicate);need(es.length===1,message);return es[0];};
  const ready=kind=>s=>s.node_logregression?.verified===true&&s.node_logregression.kind===kind;
  const observe=(kind,condition)=>channel.observe({condition,readLogRegression:true,ready:ready(kind)});
- const next=async(stage,destination)=>channel.perform({condition:'logistic '+stage+' accepted',ready:s=>s.wizard?.stage===stage,identity:s=>s.prepared_node_context,
-  resolve:s=>({verb:'wizard_step',ref:one(s,e=>e.tid===s.wizard.root_tid+';btnNext'&&e.allowed_actions.includes('wizard_step'),'Next unavailable').ref,expected_stage:destination})});
+ const step=(button,stage,destination)=>channel.perform({condition:'logistic '+stage+' accepted',ready:s=>s.wizard?.stage===stage,identity:s=>s.prepared_node_context,
+  resolve:s=>({verb:'wizard_step',ref:one(s,e=>e.tid===s.wizard.root_tid+';'+button&&e.allowed_actions.includes('wizard_step'),button+' unavailable').ref,expected_stage:destination})});
+ const next=(stage,destination)=>step('btnNext',stage,destination);
+ // Saved settings of an existing node are read before role edits: the edits
+ // change which fields the later pages list.
+ let kept;
+ const readSaved=async(before,after)=>{
+  const predictors=fields=>fields.filter(f=>f.usage_type===3).map(f=>f.name);
+  const changed=after.some((f,i)=>f.usage_type!==before[i].usage_type);
+  if(!(p.normalization===undefined&&changed&&predictors(before).length))return;
+  await next('input_mapping','normalization');
+  kept=keptNormType((await observe('normalization','saved normalizers before role edits')).node_logregression.fields,predictors(before),predictors(after));
+  if(![0,5].includes(kept)){
+   await closePreparedWizard(channel);
+   need(false,'existing mixed normalization requires explicit none or standardize; nothing was changed');
+  }
+  await step('btnPrev','normalization','input_mapping');
+ };
+ const roles=await configureLogRegressionRoles(channel,p,inputMapping,request?.target.kind==='existing'?readSaved:undefined);
  await next('input_mapping','normalization');
  let state=await observe('normalization','complete logistic normalizers');const baseline=state.node_logregression;
  const used=roles.configuration.fields.filter(f=>[3,4].includes(f.usage_type));
@@ -60,7 +79,7 @@ export async function configureLogRegression(channel,parameters,{inputMapping,re
   &&baseline.fields.every(f=>used.filter(role=>['name','label','type','index'].every(k=>f[k]===role[k])).length===1
    &&(p.input_fields.includes(f.name)?[0,5].includes(f.norm_type)&&(mode==='enter'||f.importance===1&&f.irremovable===false):Number.isInteger(f.norm_type))),
   'only none/standardize continuous predictors and native categorical target encoding are supported');
- const normalization=await configureLogRegressionNormalization(channel,p,{request,baseline});
+ const normalization=await configureLogRegressionNormalization(channel,p,{request,baseline,kept});
  state=await observe('normalization','complete logistic normalizers after edit');
  if(normalization.source_status==='Не активировано'&&!p.partition){
   await channel.perform({condition:'activate connected logistic input',initialObservation:state,ready:ready('normalization'),identity:s=>s.prepared_node_context,

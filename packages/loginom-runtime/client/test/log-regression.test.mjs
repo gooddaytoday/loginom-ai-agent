@@ -7,6 +7,7 @@ import {logRegressionConfigurationReadback,readLogRegressionValidation} from '..
 import {createCandidateNodeSupport} from '../lib/node-support.mjs';
 import {describeNodeTypes} from '../lib/node-contracts.mjs';
 import {validateNodeApplyRequest} from '../lib/node-apply.mjs';
+import {roleEditor} from './role-editor.fixture.mjs';
 import {validateUiAction} from '../lib/workspace-ui.mjs';
 
 const logistic={input_fields:['X'],target_field:'Target',event:'yes',threshold:0.8};
@@ -47,8 +48,11 @@ test('logistic roles keep identifiers and comments and require a discrete string
 });
 
 const globalFields=fields;
-function fixture({classes=[{index:7,label:'no'},{index:2,label:'yes'}],optionLabels=['7 (no)','2 (yes)'],mode='enter',selection,regularization,needsScroll=false,initialCriterion=1,validation,corruptValidation=false,partition,initialPartition,corruptPartition=false,partitionUnactivated=false,inputUnactivated=false,sequence=[0,1,2],normalization,initialNorm=0,existing=false,corruptTarget=false,weightType}={}){
- const fields=[...(weightType?[...globalFields,{name:"Weight",label:"Weight",type:weightType,data_kind:"Непрерывный",usage_type:7,index:4,field_id:"4",record_id:"role-4"}]:globalFields),...(partition?.method==='column'?[{...globalFields[0],name:'Split',label:'Split',type:'boolean',data_kind:'Дискретный',usage_type:0,index:4,field_id:'4',record_id:'flag'}]:[])];
+function fixture({classes=[{index:7,label:'no'},{index:2,label:'yes'}],optionLabels=['7 (no)','2 (yes)'],mode='enter',selection,regularization,needsScroll=false,initialCriterion=1,validation,corruptValidation=false,partition,initialPartition,corruptPartition=false,partitionUnactivated=false,inputUnactivated=false,sequence=[0,1,2],normalization,initialNorm=0,existing=false,corruptTarget=false,weightType,spare,roles:savedRoles,inputs}={}){
+ const fields=[...(weightType?[...globalFields,{name:"Weight",label:"Weight",type:weightType,data_kind:"Непрерывный",usage_type:7,index:4,field_id:"4",record_id:"role-4"}]:globalFields),...(partition?.method==='column'?[{...globalFields[0],name:'Split',label:'Split',type:'boolean',data_kind:'Дискретный',usage_type:0,index:4,field_id:'4',record_id:'flag'}]:[]),...(spare?[{name:'Y',label:'Y',type:'real',data_kind:'Непрерывный',usage_type:0,index:4,field_id:'4',record_id:'role-4'}]:[])].map(f=>({...f,...(savedRoles&&f.name in savedRoles?{usage_type:savedRoles[f.name]}:{})}));
+ const editor=roleEditor(fields,{0:'Не задано',3:'Входное',4:'Выходное',7:'Вес'});
+ // Every predictor keeps its own normalizer; a newly used one gets Standardize.
+
  const source_fields=fields.map(f=>({record_id:'source-'+f.index,field_id:f.field_id,name:f.name,label:f.label,type:f.type}));
  const inputMapping={verified:true,inventory_complete:true,source_identity_verified:true,mapping_wizard:'TuneDataSourceMappingWizard',node_context:{...node,verified:true,input_port:{port:0}},source_fields,target_fields:fields.map((f,i)=>({...f,source:source_fields[i]}))};
  const values={pedAutoMethod:true,pedRegressionMethod:4,pedDenormalize:true,pedUseDetailedSettings:false,pedEventType:2,pedEventId:7,pedUseScoring:false,pedSetupCalibration:false};
@@ -58,11 +62,11 @@ function fixture({classes=[{index:7,label:'no'},{index:2,label:'yes'}],optionLab
  if(mode==='apply'){Object.assign(values,{pedAutoMethod:false,pedRegressionMethod:0,pedUseDetailedSettings:true,pedEventType:4,pedEventId:2});Object.assign(details,{pedEpsilon:1e-10,pedThreshold:0.8});}
  const partitionValues={train:100,test:0,sampling:0,validation:0,folds:5,fold_sampling:0,...initialPartition};
  let inputActive=!inputUnactivated,partitionActive=!partitionUnactivated&&!inputUnactivated;
- let stage='input_mapping',picker=null,scrollTop=0,normType=initialNorm,normSelected=false,normEditor=false,editorNorm=initialNorm;const actions=[];
- const rawState=()=>({prepared_node_context:{...node,verified:true,surface:'wizard'},wizard:{status:'observed',owner_context:{status:'observed'},stage,root_tid:'MF;TF-1;WizrdMCF',root_ref:'wizard'},ui:{dialogs:[],masks:[],elements:[{tid:'MF;TF-1;WizrdMCF;btnClose',ref:'close',allowed_actions:['click']},{tid:'MF;TF-1;WizrdMCF;btnNext',ref:'ui-next',allowed_actions:['wizard_step']},
+ let stage='input_mapping',picker=null,scrollTop=0,norms={X:initialNorm,Y:5,RowID:5},normSelected=null,normEditor=false,editorNorm=initialNorm;const actions=[];
+ const rawState=()=>({prepared_node_context:{...node,verified:true,surface:'wizard'},wizard:{status:'observed',owner_context:{status:'observed'},stage,root_tid:'MF;TF-1;WizrdMCF',root_ref:'wizard',...(stage==='input_mapping'?editor.wizard():{})},ui:{dialogs:[],masks:[],elements:[...(stage==='input_mapping'?editor.elements():[]),{tid:'MF;TF-1;WizrdMCF;btnPrev',ref:'ui-prev',allowed_actions:['wizard_step']},{tid:'MF;TF-1;WizrdMCF;btnClose',ref:'close',allowed_actions:['click']},{tid:'MF;TF-1;WizrdMCF;btnNext',ref:'ui-next',allowed_actions:['wizard_step']},
   ...Object.keys(stage==='lin_regression_details'?details:values).flatMap(key=>(stage==='lin_regression_details'?['','trg_picker']:['DisplayEl','trg_picker','InputEl']).map(part=>({tid:'MF;TF-1;WizrdMCF;'+(stage==='lin_regression_details'?'LogRegressionWizard-1':'LogRegressionWizard')+';'+key+';ValueControl'+(part?';'+part:''),ref:key+':'+part,allowed_actions:['click','set_checked','fill','press']}))),
   ...(picker==='pedEventId'?optionLabels.map((label,i)=>({label,tid:'MF;TF-1;WizrdMCF;LogRegressionWizard;pedEventId;ValueControl;boundlist;'+i,ref:'event-'+i,allowed_actions:['click']})):picker?[{label:picker==='pedRegressionMethod'?({enter:'Enter (Принудительное включение)',forward:'Forward (Пошаговое включение)',backward:'Backward (Пошаговое исключение)',stepwise:'Stepwise (Пошаговое включение/исключение)',ridge:'Ridge (Гребневая регрессия)',lasso:'LASSO (L1-регуляризация)',elastic_net:'Elastic-net (Регрессия эластичная сеть)'})[mode]:picker==='pedRegSelQuality'?({deviance:'Deviance',aic:'Информационный критерий Акаике',aicc:'Информационный критерий Акаике скорректированный',bic:'Информационный критерий Байеса',hqic:'Информационный критерий Ханнана-Куинна'})[selection?.criterion??'deviance']:['pedRidgeSetupMethod','pedLassoSetupMethod'].includes(picker)?'Задать вручную':'Задано явно',tid:'boundlist-option',ref:'option',allowed_actions:['click']}]:[])]},
-  node_logregression:{verified:true,...(['lasso','elastic_net'].includes(mode)?{method_choices:[{value:5,label:'LASSO (L1-регуляризация)'},{value:6,label:'Elastic-net (Регрессия эластичная сеть)'}]}:{}),node_context:{...node,verified:true},...(stage==='input_mapping'?{fields,inventory_complete:true}:stage==='normalization'?{kind:'normalization',fields:fields.filter(f=>[3,4].includes(f.usage_type)).map(f=>({...f,norm_type:f.usage_type===3?0:1,importance:1,irremovable:false})),source_status:inputActive?'Вход активирован':'Не активировано'}:stage==='learn_partition'?{kind:'partition',values:Object.fromEntries(Object.entries(partitionValues).filter(([k])=>!['folds','fold_sampling'].includes(k)||partitionValues.validation===1)),source_status:(inputUnactivated?inputActive:partitionActive)?'Вход активирован':'Не активировано',sequence,switches:{},disabled:{train:partitionValues.sampling===2,test:partitionValues.sampling===2,field:false,validation:false,folds:false,fold_sampling:false},...(partitionValues.sampling===2?{column_choices:[{name:'Split',label:'Split'}]}:{}),...(partition&&partitionActive?{train_count:Math.floor(64*partitionValues.train/100),test_count:Math.floor(64*partitionValues.test/100),total_count:64}:{})}:stage==='lin_regression'?{kind:'parameters',values,classes,switches:{}}:{kind:'details',values:details,switches:{},disabled:{pedRegSelQuality:['ridge','lasso','elastic_net'].includes(mode),pedAddSignificance:['ridge','lasso','elastic_net'].includes(mode)||details.pedRegSelQuality!==0||mode==='backward',pedRemoveSignificance:['ridge','lasso','elastic_net'].includes(mode)||details.pedRegSelQuality!==0||mode==='forward',...(['ridge','elastic_net'].includes(mode)?{pedRidgeSetupMethod:false,pedLambdaRidge:false}:{}),...(['lasso','elastic_net'].includes(mode)?{pedLassoSetupMethod:false,pedLambdaLasso:false}:{})}})}});
+  node_logregression:{verified:true,...(['lasso','elastic_net'].includes(mode)?{method_choices:[{value:5,label:'LASSO (L1-регуляризация)'},{value:6,label:'Elastic-net (Регрессия эластичная сеть)'}]}:{}),node_context:{...node,verified:true},...(stage==='input_mapping'?{fields,inventory_complete:true}:stage==='normalization'?{kind:'normalization',fields:fields.filter(f=>[3,4].includes(f.usage_type)).map(f=>({...f,norm_type:f.usage_type===3?norms[f.name]:1,importance:1,irremovable:false})),source_status:inputActive?'Вход активирован':'Не активировано'}:stage==='learn_partition'?{kind:'partition',values:Object.fromEntries(Object.entries(partitionValues).filter(([k])=>!['folds','fold_sampling'].includes(k)||partitionValues.validation===1)),source_status:(inputUnactivated?inputActive:partitionActive)?'Вход активирован':'Не активировано',sequence,switches:{},disabled:{train:partitionValues.sampling===2,test:partitionValues.sampling===2,field:false,validation:false,folds:false,fold_sampling:false},...(partitionValues.sampling===2?{column_choices:[{name:'Split',label:'Split'}]}:{}),...(partition&&partitionActive?{train_count:Math.floor(64*partitionValues.train/100),test_count:Math.floor(64*partitionValues.test/100),total_count:64}:{})}:stage==='lin_regression'?{kind:'parameters',values,classes,switches:{}}:{kind:'details',values:details,switches:{},disabled:{pedRegSelQuality:['ridge','lasso','elastic_net'].includes(mode),pedAddSignificance:['ridge','lasso','elastic_net'].includes(mode)||details.pedRegSelQuality!==0||mode==='backward',pedRemoveSignificance:['ridge','lasso','elastic_net'].includes(mode)||details.pedRegSelQuality!==0||mode==='forward',...(['ridge','elastic_net'].includes(mode)?{pedRidgeSetupMethod:false,pedLambdaRidge:false}:{}),...(['lasso','elastic_net'].includes(mode)?{pedLassoSetupMethod:false,pedLambdaLasso:false}:{})}})}});
  const state=()=>{if(stage==='closed')return {wizard:{status:'absent'},prepared_node_context:{...node,verified:true,surface:'graph',locked:false},ui:{dialogs:[],masks:[],elements:[]}};const s=rawState();
   if(stage==='learn_partition'){
    s.ui.elements.push({ref:'partition-activate',tid:s.wizard.root_tid+';LearnPartitionWizard;btnActivationPort',allowed_actions:inputUnactivated&&inputActive?[]:['click']});
@@ -75,10 +79,11 @@ function fixture({classes=[{index:7,label:'no'},{index:2,label:'yes'}],optionLab
   }
   if(stage==='normalization'){
    s.ui.elements.push({ref:'norm-activate',tid:s.wizard.root_tid+';NormTuneWizard;btnActivationPort',allowed_actions:inputActive?[]:['click']});
-   s.node_logregression.fields[0].norm_type=normType;
-   if(corruptTarget&&normType!==initialNorm)s.node_logregression.fields[1].norm_type=8;
-   s.node_logregression.selected=normSelected?['role-1']:[];
-   s.node_logregression.editor=normEditor?{root_tid:s.wizard.root_tid+';ColumnsEditForm',record_ids:['role-1'],norm_type:editorNorm}:null;
+   if(corruptTarget&&norms.X!==initialNorm)s.node_logregression.fields.find(f=>f.name==='Target').norm_type=8;
+   const selected=fields.find(f=>f.name===normSelected)?.record_id;
+   s.node_logregression.selected=selected?[selected]:[];
+   s.node_logregression.editor=normEditor?{root_tid:s.wizard.root_tid+';ColumnsEditForm',record_ids:[selected],norm_type:editorNorm}:null;
+   for(const name of ['Y','RowID'])s.ui.elements.push({ref:'norm-row:'+name,tid:s.wizard.root_tid+';NormTuneWizard;colDisplayName_'+name,allowed_actions:['click']});
    for(const [key,tid] of [['norm-row','NormTuneWizard;colDisplayName_X'],['norm-edit','NormTuneWizard;btnEdit'],['norm-picker','ColumnsEditForm;cbxNormType;trg_picker'],['norm-apply','ColumnsEditForm;btnApply']])s.ui.elements.push({ref:key,tid:s.wizard.root_tid+';'+tid,allowed_actions:['click']});
    if(picker==='norm')for(const [value,label] of [[0,'Нет'],[5,'Стандартизация']])s.ui.elements.push({ref:'norm-option-'+value,tid:s.wizard.root_tid+';ColumnsEditForm;cbxNormType;boundlist;'+label,label,role:'option',allowed_actions:['click']});
   }
@@ -87,6 +92,7 @@ function fixture({classes=[{index:7,label:'no'},{index:2,label:'yes'}],optionLab
   const s=initialObservation??state();assert.ok(ready(s));const a=resolve(s);actions.push(a);
   if(a.ref==='close'){stage='closed';return;}
   if(a.verb==='wizard_step'){validateUiAction(a,s);stage=a.expected_stage;return;}
+  if(stage==='input_mapping'&&editor.perform(a))return;
   if(a.ref==='norm-activate'){inputActive=true;return;}
   if(a.ref==='partition-activate'){partitionActive=true;inputActive=true;return;}
   if(a.ref==='kfold-option'){partitionValues.validation=1;picker=null;return;}
@@ -95,11 +101,11 @@ function fixture({classes=[{index:7,label:'no'},{index:2,label:'yes'}],optionLab
   if(a.ref==='split-option'){partitionValues.field=corruptPartition?'Other':'Split';picker=null;return;}
   if(a.ref==='sequential'){partitionValues.sampling=1;picker=null;return;}
   if(a.ref.startsWith('partition-')){const key=a.ref.slice(10);if(a.verb==='click')picker=key;else if(a.verb==='fill')partitionValues[key]=corruptPartition?99:Number(a.text);return;}
-  if(a.ref==='norm-row'){normSelected=true;return;}
-  if(a.ref==='norm-edit'){normEditor=true;editorNorm=normType;return;}
+  if(a.ref.startsWith('norm-row')){normSelected=a.ref.split(':')[1]??'X';return;}
+  if(a.ref==='norm-edit'){normEditor=true;editorNorm=norms[normSelected];return;}
   if(a.ref==='norm-picker'){picker='norm';return;}
   if(a.ref.startsWith('norm-option-')){editorNorm=Number(a.ref.slice(12));picker=null;return;}
-  if(a.ref==='norm-apply'){normType=editorNorm;normEditor=false;return;}
+  if(a.ref==='norm-apply'){norms[normSelected]=editorNorm;normEditor=false;return;}
   const key=a.ref.split(':')[0],target=stage==='lin_regression_details'?details:values;
   if(a.verb==='scroll'){scrollTop=43;return;}
   if(a.verb==='fill'&&key==='pedRemoveSignificance'&&needsScroll&&scrollTop===0)throw Error('UI_REFERENCE_OBSCURED');
@@ -109,7 +115,7 @@ function fixture({classes=[{index:7,label:'no'},{index:2,label:'yes'}],optionLab
   else if(a.ref==='option'){target[picker]=picker==='pedRegressionMethod'?['enter','forward','backward','stepwise','ridge','lasso','elastic_net'].indexOf(mode):picker==='pedRegSelQuality'?['deviance','aic','aicc','bic','hqic'].indexOf(selection?.criterion??'deviance'):picker==='pedEventType'?4:['pedRidgeSetupMethod','pedLassoSetupMethod'].includes(picker)?0:2;picker=null;}
   else if(a.verb==='click')picker=key;
  }};
- return {channel,inputMapping,actions,values,details,run:()=>configureLogRegression(channel,{logistic:{...logistic,...(partition?{partition}:{}),...(validation?{validation}:{}),...(weightType?{weight_field:"Weight"}:{}),...(normalization!==undefined?{normalization}:{}),...(selection?{selection}:{}),...(regularization?{regularization}:{})}},{request:{...request,mode,target:existing?{kind:'existing',ref:node}:request.target},inputMapping})};
+ return {channel,inputMapping,actions,values,details,fields,run:()=>configureLogRegression(channel,{logistic:{...logistic,...(inputs?{input_fields:inputs}:{}),...(partition?{partition}:{}),...(validation?{validation}:{}),...(weightType?{weight_field:"Weight"}:{}),...(normalization!==undefined?{normalization}:{}),...(selection?{selection}:{}),...(regularization?{regularization}:{})}},{request:{...request,mode,target:existing?{kind:'existing',ref:node}:request.target},inputMapping})};
 }
 
 test('normalization validates the native none/standardize choices before mutation',()=>{
@@ -468,4 +474,20 @@ test('validation execution proof rejects missing counts, stale training, wrong f
  for(const change of [s=>s.output.variables.pop(),s=>s.output.variables[0].cell.value='5',s=>s.output.variables[0].type='real',s=>s.output.variables[1].cell.is_null=true,s=>s.output.variables[1].cell.value='0',s=>s.output.variables.push(s.output.variables[0]),s=>s.output.execution_id='stale',s=>s.output.complete=false,s=>s.cleanup_complete=false]){
   const value=structuredClone(summary);change(value);await assert.rejects(run(value));
  }
+});
+
+const predictorNorms=result=>result.configuration.normalization.filter(f=>f.usage_type===3).map(f=>[f.name,f.norm_type]);
+test('a predictor added to a saved regression takes the saved method, not its own default',async()=>{
+ const added=await fixture({existing:true,spare:true,inputs:['X','Y']}).run();
+ assert.deepEqual(predictorNorms(added),[['X',0],['Y',0]]);
+ const replaced=await fixture({existing:true,spare:true,inputs:['Y']}).run();
+ assert.deepEqual(predictorNorms(replaced),[['Y',0]]);
+});
+test('mixed saved predictors refuse an added one before any role edit and close the wizard',async()=>{
+ const f=fixture({existing:true,spare:true,roles:{Y:3},inputs:['X','Y','RowID'],initialNorm:0});
+ const before=f.fields.map(f=>f.usage_type);
+ await assert.rejects(f.run(),/explicit none or standardize.*nothing was changed/);
+ assert.deepEqual(f.fields.map(f=>f.usage_type),before);
+ assert.equal(f.actions.at(-1).ref,'close');
+ assert.ok(f.actions.every(a=>a.verb==='wizard_step'||a.ref==='close'));
 });
