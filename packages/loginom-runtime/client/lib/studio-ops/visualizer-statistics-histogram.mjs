@@ -272,7 +272,9 @@ export async function inspectStatisticsHistogram(q, wait, click, mouse, page, ma
       if (plan.clear) {
         const header = await wait('histogram_clear_header');
         await page.mouse.move(header.x, header.y);
-        await click('histogram_clear_menu');
+        const menuPoint = await wait('histogram_clear_menu');
+        setDraftPending(true);
+        await mouse(menuPoint);
         await click('histogram_clear_item', null, true);
       }
       if (plan.native) {
@@ -281,6 +283,7 @@ export async function inspectStatisticsHistogram(q, wait, click, mouse, page, ma
       }
       const verified = await wait('histogram_layout_ready');
       if (verified.refusal) return verified;
+      if (plan.clear) setDraftPending(false);
     }
   }
   const result = await wait('histogram_rows');

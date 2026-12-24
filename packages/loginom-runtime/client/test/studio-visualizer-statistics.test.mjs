@@ -1057,6 +1057,48 @@ test('STAT-104 hovers the CountOf header and clears sorting through its visible 
   assert.ok(!fixture.gestures.includes(foreignTid + ';clearItem'));
 });
 
+test('STAT-104 reports an unconfirmed clear-sort menu only after the opening click', async t => {
+  for (const [label, triggerVisible] of [['missing clear item', true], ['missing header trigger', false]]) {
+    await t.test(label, async () => {
+      const fixture = statisticsFixture();
+      const {ui, add, dom, grid, viewRoot} = fixture;
+      const root = dom(viewRoot);
+      const tid = root.getAttribute('data-tid') + ';';
+      grid.getSelectionModel = () => ({getPosition: () => ({rowIdx: 0})});
+      add(root, tid + 'btnShowHistogram', {pressed: true});
+      const panel = dom(add(root, tid + 'pnlSideHistogram'));
+      const gridTid = tid + 'pnlSideHistogram;grdHistogram';
+      const store = ui.makeStore([]);
+      store.getSorters = () => ({getRange: () => [{getProperty: () => 'CountOf', getDirection: () => 'DESC'}]});
+      const histogramGrid = add(panel, gridTid, {
+        getStore: () => store, getColumnManager: () => ({getColumns: () => [column]}),
+      });
+      const columnTid = gridTid + ';colHistogramCount';
+      const column = add(dom(histogramGrid), columnTid, {dataIndex: 'CountOf'});
+      const menu = dom(add(root, columnTid + ';mn'));
+      menu.setAttribute('role', 'menu');
+      menu.style.display = 'none';
+      const triggerTid = columnTid + ';HeaderTrg';
+      const trigger = dom(add(dom(column), triggerTid, {}, () => { menu.style.display = ''; }));
+      if (!triggerVisible) trigger.style.display = 'none';
+
+      const result = await fixture.run({
+        action: 'histogram', field: 'field0', sort: {key: 'CountOf', direction: 'clear'}, return_to_scenario: false,
+      });
+
+      assert.equal(fixture.gestures.includes(triggerTid), triggerVisible);
+      assert.equal(menu.style.display === '', triggerVisible);
+      assert.deepEqual({
+        status: result.status, effect_possible: result.effect_possible, cleanup_complete: result.cleanup_complete,
+      }, {
+        status: triggerVisible ? 'AMBIGUOUS' : 'NOT_APPLIED',
+        effect_possible: triggerVisible,
+        cleanup_complete: !triggerVisible,
+      }, JSON.stringify(result.error));
+    });
+  }
+});
+
 test('STAT-110 applies integer histogram bounds after their containers become enabled', async t => {
   for (const [key, value] of [['lower', 5], ['upper', 20]]) {
     await t.test(key, async () => {
