@@ -12,7 +12,8 @@ export async function excelConfigureCapability(page,t,readContext){
  const binding={document_id:t.document_id,workflow_ref:t.workflow_ref,node:t.node};
  const root=t.workflow_ref.prefix+';WizrdMCF',file=root+';ImportExcelFilePreviewWizard;',defs=root+';ImportExcelColumnDefsWizard;',grid=defs+'ColumnDefsTuning;grdSettings;grd-1';
  const find=tid=>page.locator('[data-tid='+JSON.stringify(tid)+']');
- let effect=false,waitingFor=null,observedAuto;
+ let effect=false,waitingFor=null,observedAuto,kept;
+ const NAMED='Именованный диапазон';
  // One path, a U+FF5C-joined ordered list or one mask in the native input.
  const e=t.excel??{},want=e.source_paths?e.source_paths.join('｜'):e.source_mask??e.source_path,multi=want?.includes('｜')||want?.includes('*');
  const threadLabel=e.max_threads==='auto'?'Автоопределение':e.max_threads===undefined?undefined:String(e.max_threads);
@@ -46,7 +47,7 @@ export async function excelConfigureCapability(page,t,readContext){
    const count=await locator.count();
    // Choosing a named object remounts dependent controls after the native mask
    // has gone. Wait before a gesture; multiple owners still refuse immediately.
-   if(count===0&&t.excel.named_range!==undefined)return null;
+   if(count===0&&(t.excel.named_range!==undefined||kept?.method===NAMED))return null;
    need(count===1,'control missing or ambiguous: '+locator);
    return locator.evaluate(e=>{const r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2,hit=document.elementFromPoint(x,y);
     if(r.width<=0||r.height<=0||!hit||!(hit===e||e.contains(hit))||e.closest('.x-item-disabled,.x-btn-disabled'))return null;return{x,y};});
@@ -65,6 +66,7 @@ export async function excelConfigureCapability(page,t,readContext){
    // D29: one more picker click when the list did not open, then a bounded refusal.
    if(!await react('owned dropdown',opened,true)){await click(picker);await react('owned dropdown',opened);}
    const option=optionTid?find(optionTid):portal.getByRole('option',{name:value,exact:true});
+   if(optionTid&&kept)need(await react('saved named range in the list',()=>option.count().then(n=>n===1),true),'the new file does not list this named range');
    await click(option,false,selected);await react('selected dropdown value',()=>input.inputValue().then(v=>v===value));
    if(optionTid&&await portal.isVisible()){
     await quiet();await guard();await point(input);effect=true;await input.press('Escape');
@@ -78,6 +80,14 @@ export async function excelConfigureCapability(page,t,readContext){
   // A variable-bound filename hides the literal path behind its VariableControl.
   await wait('Excel source page',async()=>await find(file+'edtFileName;ValueControl').isVisible()||await find(file+'edtFileName;VariableControl').isVisible());
   if(!t.inspect){
+  // An existing node keeps its saved worksheet or named range unless the request names one. Read it before the file changes.
+  const current=key=>find(file+key).locator('input:not([type="hidden"])').inputValue();
+  const checked=e=>e.classList.contains('x-form-cb-checked');
+  if(t.existing&&t.excel.sheet_name===undefined&&t.excel.named_range===undefined){
+   await quiet();
+   const method=await current('cbbTableNamingMethod;ValueControl'),name=await current('cbbTableName;ValueContainer;cbx');
+   if(name)kept={method,name,...(method===NAMED?{extend:await find(file+'chkAllRows;ValueControl').evaluate(checked)}:{})};
+  }
   if(t.binding){
    // Select the mapped variable; its independently read value is the file.
    const name=file+'edtFileName;',chosen=c=>c===t.binding.label||c===t.binding.label+' ( '+t.binding.value+' )';
@@ -102,7 +112,15 @@ export async function excelConfigureCapability(page,t,readContext){
   const saved=await pathInput.inputValue();
   if(saved!==want)await fill(pathInput,want,saved.includes('｜'));
   }
-  if(!t.preserve||t.excel.sheet_name!==undefined){
+  if(kept){
+   // Loginom may reset the selection while it reads another file: put the saved one back.
+   await choose(file+'cbbTableNamingMethod;ValueControl',kept.method);
+   const tid=file+'cbbTableName;ValueContainer;cbx';
+   if(await current('cbbTableName;ValueContainer;cbx')!==kept.name){
+    if(kept.method===NAMED)await choose(tid,kept.name,tid+';boundlist;'+kept.name);
+    else await fill(find(tid).locator('input'),kept.name);
+   }
+  }else if(!t.preserve||t.excel.sheet_name!==undefined){
   await choose(file+'cbbTableNamingMethod;ValueControl',t.excel.named_range!==undefined?'Именованный диапазон':t.excel.sheet_name===undefined?'По номеру':'По имени');
   if(t.excel.named_range!==undefined)await choose(file+'cbbTableName;ValueContainer;cbx',t.excel.named_range,file+'cbbTableName;ValueContainer;cbx;boundlist;'+t.excel.named_range);
   else{
@@ -112,9 +130,9 @@ export async function excelConfigureCapability(page,t,readContext){
   }
   }
   if(!t.inspect&&!t.preserve){
-  if(t.excel.named_range!==undefined){
+  if(t.excel.named_range!==undefined||kept?.method===NAMED){
    const all=find(file+'chkAllRows;ValueControl');
-   if(await all.evaluate(e=>e.classList.contains('x-form-cb-checked'))!==(t.excel.extend_range??false))await click(find(file+'chkAllRows;ValueControl;DisplayEl'));
+   if(await all.evaluate(e=>e.classList.contains('x-form-cb-checked'))!==(kept?.extend??t.excel.extend_range??false))await click(find(file+'chkAllRows;ValueControl;DisplayEl'));
   }else{
    const whole=find(file+'chkUsedRange;ValueControl');
    if(!await whole.evaluate(e=>e.classList.contains('x-form-cb-checked')))await click(whole);
@@ -152,11 +170,13 @@ export async function excelConfigureCapability(page,t,readContext){
    source.source_path=t.binding.value;}
   if(t.source_only)return {verified:true,cleanup_complete:true,effect_possible:effect,configuration:{verified:true,node_context:{...t.node,verified:true},source}};
   const named=source.sheet_method==='Именованный диапазон';
-  need((t.inspect||source.source_path===want&&(!multi||t.preserve||source.parallel_processing===(e.parallel_processing===true)&&(threadLabel===undefined||source.max_threads===threadLabel))&&(t.preserve&&t.excel.sheet_name===undefined||source.sheet===(t.excel.named_range??t.excel.sheet_name??'1')))
+  need((t.inspect||source.source_path===want&&(!multi||t.preserve||source.parallel_processing===(e.parallel_processing===true)&&(threadLabel===undefined||source.max_threads===threadLabel))&&(kept?source.sheet_method===kept.method&&source.sheet===kept.name&&(kept.extend===undefined||source.extend_range===kept.extend)
+    :t.preserve&&t.excel.sheet_name===undefined||source.sheet===(t.excel.named_range??t.excel.sheet_name??'1')))
    &&(t.inspect||t.preserve||source.header_rows===t.excel.header_rows)
    &&(named?typeof source.extend_range==='boolean':source.whole_sheet)&&source.blank_rows==='Импортировать','source settings differ');
   if(!t.inspect&&!t.preserve&&t.excel.named_range!==undefined)need(named&&source.named_range===t.excel.named_range&&source.extend_range===(t.excel.extend_range??false),'named range settings differ');
   await advance();await wait('Excel column page',()=>find(grid).isVisible());
+  kept=undefined; // The source page is behind: later failures are not about the saved selection.
   const modes={none:'Нет',new:'Только новые',all:'Все'};
   if(!t.inspect&&(!t.preserve||e.auto_detect!==undefined))await choose(defs+'cbbAutoDetectColumnsMode;ValueControl',modes[e.auto_detect??'none']);
   const types={integer:'Целый',real:'Вещественный',string:'Строковый',datetime:'Дата/Время',boolean:'Логический'};
@@ -213,6 +233,8 @@ export async function excelConfigureCapability(page,t,readContext){
   const reverse=Object.fromEntries(Object.entries(types).map(([k,v])=>[v,k]));
   return {verified:true,cleanup_complete:true,effect_possible:effect,configuration:{verified:true,node_context:{...t.node,verified:true},source,auto_detect:auto,columns:current.map(f=>({...f,type:reverse[f.type]}))}};
  }catch(error){
+  if(kept)error.message='Excel import: the saved '+(kept.method===NAMED?'named range':'worksheet')+' "'+kept.name+'" was to be kept; '+error.message
+   +'. If the new file has no such '+(kept.method===NAMED?'range':'worksheet')+', name one with excel.sheet_name or excel.named_range';
   // Private failure evidence, journaled by node_step_completed. No gestures or
   // arbitrary field values: capture only this still-owned wizard's DOM controls.
   let diagnostic;

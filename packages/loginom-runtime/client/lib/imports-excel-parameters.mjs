@@ -8,7 +8,7 @@ export const excelSettingsSchema=object({
  parallel_processing:{type:'boolean'},
  max_threads:{enum:['auto',2,4,8,16,32]},
  auto_detect:{enum:['none','new','all'],description:'none keeps positions/types; new adds fields; all redetects names/types, forbids columns. Path-only existing patch: mode, no headers/columns.'},
- sheet_name:{...text(120),description:'Exact sheet, exclusive with named_range. Omitted: first initially, saved on switch.'},
+ sheet_name:{...text(120),description:'Exact sheet, exclusive with named_range. Omitted: first if new, else saved.'},
  named_range:{...text(120),description:'Exact defined name (SalesRange); its columns only, no sheet_name.'},
  extend_range:{type:'boolean',description:'named_range only: false/default=its bounds; true=its columns through last populated row.'},
  header_rows:{type:'integer',minimum:1,maximum:1000,description:'Initial required, usually 1; omit on switch to preserve.'},

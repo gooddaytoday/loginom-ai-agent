@@ -223,7 +223,8 @@ export function createExcelImportNodeSupport(config){
      need(f.length===1&&b.mapping.fields.filter(x=>x.label===f[0].label).length===1
       &&resolveImportBindingValue(b.proof,b.name,b.mapping,undefined,excelBindingHooks.validate).value===b.value,'LOGINOM_BINDING_SOURCE_UNVERIFIED: mapped filename variable changed');
      binding={label:f[0].label,value:b.value};}
-    const result=await configure(bound?{...p.excel,source_path:binding.value}:p.excel,switching||policyPatch?{preserve:true}:bound?{binding}:{});
+    const result=await configure(bound?{...p.excel,source_path:binding.value}:p.excel,switching||policyPatch?{preserve:true}
+     :{...(bound?{binding}:{}),...(request.target.kind==='existing'?{existing:true}:{})});
     detectedConfiguration=result.configuration;
     if(switching)verifyImportSchema(schemaBefore,excelSchemaSnapshot(result.configuration,beforeMapping));
     return result;

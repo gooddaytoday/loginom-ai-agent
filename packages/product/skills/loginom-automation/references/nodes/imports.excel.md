@@ -5,7 +5,7 @@
 
 Исходная XLSX: `imports.excel`, `mode:"xlsx"`, проверенные `parameters.source` и
 `excel.source_path`. `sheet_name` — точное имя листа с пробелами/регистром;
-без него первый, при `source_switch` прежний. `header_rows`: 1–1000;
+без него у нового первый, у existing прежний. `header_rows`: 1–1000;
 `columns`: все 1–64 поля в исходном порядке с `name`, `label`, `type`.
 Имя — ASCII identifier; иной исходный заголовок — `source_name`.
 Прокрути к правым полям. Сохраняй NULL.
