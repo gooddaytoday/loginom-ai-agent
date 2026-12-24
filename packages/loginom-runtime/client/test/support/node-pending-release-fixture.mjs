@@ -36,7 +36,8 @@ const proved=({wizard_closed=false,read_view_restored=false}={})=>()=>({verified
 
 const stop=async(f,phase)=>{
  const key=phase==='read'?'readOutput':'finish',original=f.drivers[key];let first=true;
- f.drivers[key]=async(...args)=>{if(!first)return original(...args);first=false;f.calls.push(phase);throw Error('Local node cancellation requested');};
+ f.drivers[key]=async(...args)=>{if(!first)return original(...args);first=false;f.calls.push(phase);
+  throw Object.assign(Error('Local node cancellation requested'),{receipt:{status:'AMBIGUOUS'}});};
  f.runtime.startNodeApply(request());
  const job=await f.runtime.waitNodeApply('apply',{timeoutMs:1000});
  assert.equal(job.outcome.status,'AMBIGUOUS');assert.equal(job.outcome.output.pending_phase,phase);

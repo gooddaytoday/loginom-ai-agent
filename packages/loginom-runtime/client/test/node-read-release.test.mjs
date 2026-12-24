@@ -35,9 +35,9 @@ async function fixture(fault,phase='finish'){
      calls.push('read');
      if(fault?.startsWith('second-')&&port===0){operation.portReadCleanupComplete=operation.cleanupConfirmed=true;return {output:{port,port_guid:'p0',
       fresh:true,execution_id:'fresh',freshness_basis:'completed_execution_port_source',schema,row_count:0,sample_rows:0,sample_complete:true,sample:[]}};}
-     if(['unstarted','second-unstarted'].includes(fault))throw Error('Read refused before dispatch');
+     if(['unstarted','second-unstarted'].includes(fault))throw Object.assign(Error('Read refused before dispatch'),{receipt:refused});
      operation.portReadCleanupComplete=operation.cleanupConfirmed=!['port-cleanup','second-port-cleanup'].includes(fault);operation.transportUncertain=fault==='transport';
-     throw Error('The owned port read was refused after cleanup');
+     throw Object.assign(Error('The owned port read was refused after cleanup'),{receipt:refused});
     }};
    const create=vm.runInNewContext('('+createNodeReadDrivers.toString()+')',{
     createNodeProcedure:()=>channel,createNodeExecutionProcedure:()=>({async prepare(){},async waitCompleted(){return {

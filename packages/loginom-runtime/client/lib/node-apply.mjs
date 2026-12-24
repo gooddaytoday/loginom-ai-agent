@@ -818,13 +818,14 @@ export async function applyNode({request, operation, handlers, drivers, record,
       try{return await releaseNodeApply({operation,handlers,drivers,record,signal,failure:error.restConfigureFailure??jsonTreeConfigureFailure});}
       catch(cleanupError){error.message+='; owned wizard cancellation unconfirmed: '+String(cleanupError.message).slice(0,240);}
     }
-    // A handler's own check stopped the step inside its wizard (a field of another kind, a missing key), or Loginom itself
-    // refused the page and named the reason: every browser gesture before it is confirmed. Cancel that draft at once, so the answer is the reason and the next request.
+    // A handler's own check stopped the step inside its wizard or at reading (a field of another kind, a blocked port), or
+    // Loginom itself refused the page and named the reason: every browser gesture before it is confirmed. Cancel that
+    // draft at once, so the answer is the reason and the next request.
     // A stopped gesture, a lost reply, an expired or cancelled step keep their phase for the inspection, and so does an
     // export, whose release cannot tell whether a file was written.
-    if(['input_mapping','open','configure','output_mapping'].includes(state.pending?.phase)&&!operation.transportUncertain
-      &&operation.cleanupConfirmed!==false&&(!error.receipt&&error.name==='Error'||error.receipt?.error?.code==='WIZARD_PAGE_REFUSED')
-      &&!signal?.aborted&&now()<draftDeadline
+    if(['input_mapping','open','configure','output_mapping','read'].includes(state.pending?.phase)&&!operation.transportUncertain
+      &&operation.cleanupConfirmed!==false&&(!error.receipt&&!error.code&&error.name==='Error'||error.receipt?.error?.code==='WIZARD_PAGE_REFUSED')
+      &&!signal?.aborted&&now()<(state.pending.phase==='read'?state.deadline:draftDeadline)
       &&!state.output_mapping_refusal&&!['exports.text','exports.excel','exports.lgd'].includes(request.target.type)){
       try{return await releaseNodeApply({operation,handlers,drivers,record,signal,
         failure:{code:'NODE_APPLY_STOPPED',message:String(error.message).slice(0,1000)}});}
@@ -862,7 +863,7 @@ export async function applyNode({request, operation, handlers, drivers, record,
           :state.javascript_read_refusal?{tool:'dock_node_apply',original_operation_id:operation.id,
           instruction:'JavaScript full reading exceeds the bounded row, cell or byte window. The owned output read has confirmed cleanup and execution is retained. No phase remains unresolved; saving or another action is allowed. Do not recreate or reconfigure the node. Use a NEW operation_id on the SAME existing target with parameters:{}, inputs:[], mappings:[], finish:"execute" and read:{ports:[0],sample_rows:100,require_exact_numbers:true} without full coverage for a sample, or verify the complete downloaded CSV Export.'}
           :state.native_read_refusal?{tool:'dock_node_apply',original_operation_id:operation.id,
-          instruction:'Full native reading was refused by the unchanged 50x8 limit. The owned Preview is closed, workflow restored and execution retained. No operation remains unresolved; saving or another action is allowed. Do not recreate or reconfigure the node. For a scalar report use a NEW operation_id with the SAME existing target, parameters:{}, inputs:[], mappings:[], finish:"execute" and read:{ports:[0],sample_rows:100,require_exact_numbers:true} without full coverage. This does not authorize ordinary reading of Variant values.'}:state.input_materialization_refusal?{tool:'dock_node_apply',original_operation_id:operation.id,
+          instruction:'Full native reading was refused, as the error says. The owned Preview is closed, workflow restored and execution retained. No operation remains unresolved; saving or another action is allowed. Do not recreate or reconfigure the node. For a scalar report use a NEW operation_id with the SAME existing target, parameters:{}, inputs:[], mappings:[], finish:"execute" and read:{ports:[0],sample_rows:100,require_exact_numbers:true} without full coverage. This does not authorize ordinary reading of Variant values.'}:state.input_materialization_refusal?{tool:'dock_node_apply',original_operation_id:operation.id,
           instruction:'The input draft was closed unchanged and no phase is pending; saving the package and work on other nodes are allowed. '
             +'Loginom could not run the saved configuration of this node before reading its input ('+state.input_materialization_refusal+'). '
             +'If the node is on a Condition branch that the current variable value leaves inactive, set the variable value that activates this branch, execute the Condition, then repeat this request with a NEW operation_id on the SAME target '+JSON.stringify(state.node)+'. '
