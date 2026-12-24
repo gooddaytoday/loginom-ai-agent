@@ -197,7 +197,8 @@ async function stoppedRuntime(phase,{browserRecovery=false,blocked=false,record=
    }
    return result({status:'SUCCEEDED',output});
   },
-  nodeTargetAdapterFactory:()=>({observe:async()=>structuredClone(graph),preflight:ok,positionMatches:()=>true}),
+  nodeTargetAdapterFactory:()=>({verifyWorkflow:async value=>({status:'SUCCEEDED',verified:true,cleanup_complete:true,effect_possible:false,document_id:value.document_id,workflow_ref:value.workflow_ref}),
+   observe:async()=>structuredClone(graph),preflight:ok,positionMatches:()=>true}),
   nodeApplyHandlers:support.nodeApplyHandlers,nodeApplyDriverFactory:options=>({
    ...support.nodeApplyDriverFactory(options),verifySource:ok,
    ...(!lostOpening?{mapPorts:async()=>{stop('input_mapping');return ok();}}:{}),openWizard:ok,

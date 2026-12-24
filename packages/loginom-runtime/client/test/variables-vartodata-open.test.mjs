@@ -33,7 +33,7 @@ for(const fault of [null,'icon','stage','label','node','path'])test('VarToData n
  assert.equal(clicks,1);
 });
 test('VarToData read dispatch uses the common read driver while columns keeps its own driver',()=>{
- const source=createCandidateNodeSupport.toString(),context={createRedactor:()=>({redact:v=>v}),nodeOutputForJournal:v=>v,NODE_READ_MODE:'read',isUnchangedTextImportExecution:()=>false,isUnchangedTransformExecution:()=>false,createNodeReadDrivers:()=>({route:'read'})};
+ const source=createCandidateNodeSupport.toString(),context={createRedactor:()=>({redact:v=>v}),withSourceActivation:drivers=>drivers,nodeOutputForJournal:v=>v,NODE_READ_MODE:'read',isUnchangedTextImportExecution:()=>false,isUnchangedTransformExecution:()=>false,createNodeReadDrivers:()=>({route:'read'})};
  for(const name of new Set(source.match(/create[A-Za-z]+NodeSupport/g)))context[name]=()=>({nodeApplyHandlers:new Map(),nodeApplyDriverFactory:()=>({route:name==='createVariablesToTableNodeSupport'?'columns':'other'})});
  const support=vm.runInNewContext('('+source+')',context)({});
  for(const mode of ['read','columns'])assert.equal(support.nodeApplyDriverFactory({operation:{parameters:{target:{type:'variables.to_table'},mode}}}).route,mode);

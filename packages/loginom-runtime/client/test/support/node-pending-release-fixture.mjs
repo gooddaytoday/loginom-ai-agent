@@ -51,7 +51,7 @@ async function stoppedFinishWithRelease() {
  return {...f,job,recover};
 }
 
-async function stoppedFinishWithGuard({receiptState='completed'}={}) {
+async function stoppedFinishWithGuard({receiptState='completed',beforeTarget=false}={}) {
  const input=request(),id=input.operation_id,scope={document_id:node.document_id,workflow_ref:workflow};
  const browserReceipt={operation_id:id+':finish',action_key:'ui.act',action_revision:'1',status:'SUCCEEDED',
   phase:'observed',effect_possible:true,cleanup_complete:true,output:{},error:null,trace:[]};
@@ -75,7 +75,8 @@ async function stoppedFinishWithGuard({receiptState='completed'}={}) {
   checkContinuation:async()=>null,settleUnapplied:async()=>false,confirmedSave:()=>null,label:()=>input.target.label,
  });
  const admitted=guard.admit('dock_node_apply',input);
- const job=await stop(f,'finish');
+ if(beforeTarget)f.drivers.beforeTarget=async()=>{f.context().operation.nodeEffectPossible=true;throw Error('Active executable variable node required');};
+ const job=beforeTarget?(f.runtime.startNodeApply(input),await f.runtime.waitNodeApply(id,{timeoutMs:1000})):await stop(f,'finish');
  f.context().operation.lastReceipt={id:browserReceipt.operation_id,operation_id:browserReceipt.operation_id,
   action_key:browserReceipt.action_key,signature:'finish-fixture'};
  await guard.finish('dock_node_wait',{operation_id:id},{structuredContent:job},admitted.step,signal);

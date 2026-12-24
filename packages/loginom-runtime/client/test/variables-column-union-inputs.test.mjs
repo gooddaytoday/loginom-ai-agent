@@ -166,9 +166,9 @@ test('production target adds only the third port, connects it and later removes 
 // Manual mapping reads both source outputs before the union changes. A source
 // with no execution in the process history used to leave the console open and
 // end with an unknown outcome.
-async function manualPreflight(history){
+async function manualPreflight(history,change=()=>{}){
  const g=graph(),r=request(),node=ref('u'),events=[];
- g.variable_links=g.variable_links.slice(0,2);r.variable_inputs=[];r.parameters={column_union:{mapping:'manual',fields:[]}};
+ g.variable_links=g.variable_links.slice(0,2);r.variable_inputs=[];r.parameters={column_union:{mapping:'manual',fields:[]}};change(g);
  const channelFor=({preparedNodeContext:{node:source}})=>{
   let console=false;
   const state=()=>({prepared_node_context:{...source,verified:true,surface:'graph'},
@@ -204,4 +204,11 @@ test('manual union mapping closes the console when the latest source execution d
  const run=await manualPreflight(id=>completed(id).map(p=>({...p,state:'failed',error:true})));
  assert.match(run.error.message,/latest source execution must be completed/);
  assert.equal(run.open,0);assert.deepEqual(run.events,['prepare s0','close s0']);
+});
+// Live 2026-12-23: the scenario variables have no run of their own, so running them ended with an unknown outcome.
+test('scenario variables as a direct source are refused before any effect with the way through a calculator',async()=>{
+ const run=await manualPreflight(()=>[],g=>{g.nodes.find(n=>n.ref.node_id==='s0').type='variables.user';});
+ assert.match(run.error.message,/cannot be its direct source.*variables\.calculator/);
+ assert.deepEqual({...run.error.nodePhaseRefusal},{phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true});
+ assert.deepEqual(run.events,[]);
 });

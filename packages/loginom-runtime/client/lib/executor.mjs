@@ -3764,7 +3764,9 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     const file=isSaveAction(operation.action.action_key)||operation.action.capability==='artifact.upload';
     const known=node&&state.pending&&!state.result&&graph.nodes.some(n=>n.ref.document_id===node.document_id
       &&n.ref.workflow_id===node.workflow_id&&n.ref.node_id===node.node_id);
-    if(!file&&!known)return false;
+    // Stopped before its target was confirmed (a source check): there is no node to name yet, only what the graph shows.
+    const early=!node&&!!state?.pending&&!state.result&&['source','workflow','target'].includes(state.pending.phase);
+    if(!file&&!known&&!early)return false;
     running=true;
     try{
       // A browser call that may still run keeps the page.
@@ -3775,8 +3777,17 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       if(known)operation.outcome=nodeApplyOutcome(operation,await releaseNodeApply({operation,handlers:nodeApplyHandlers,record:onRecord,signal,
         editedDraft:true,failure,drivers:{releasePending:()=>({verified:true,cleanup_complete:true,node_context:node,cleanup:{}})}}));
       else{
-        const outcome={...operation.outcome,status:'FAILED',effect_possible:true,cleanup_complete:true,error:failure};
-        await remember(operation,'released_unconfirmed',outcome);
+        let outcome={...operation.outcome,status:'FAILED',effect_possible:true,cleanup_complete:true,error:failure};
+        if(early){
+          const request=state.request,id=request.target.ref?.node_id??operation.targetPhase?.targetId;
+          const result={...operation.outcome?.output,operation_id:operation.id,status:'FAILED',effect_possible:true,cleanup_complete:true,
+            node:graph.nodes.find(n=>n.ref.node_id===id)?.ref??null,pending_phase:null,released_phase:state.pending.phase,
+            checkpoint_kind:'local_node_released',configuration:{status:'unknown'},error:failure,
+            next_step:{tool:'dock_workspace_observe',original_operation_id:operation.id,instruction:failure.message}};
+          outcome=nodeApplyOutcome(operation,result);
+          await remember(operation,'released_unconfirmed',outcome);
+          Object.assign(state,{pending:null,cleanup_complete:true,effect_possible:true,result:structuredClone(result)});
+        }else await remember(operation,'released_unconfirmed',outcome);
         operation.outcome=outcome;
       }
       operation.transportUncertain=false;operation.cleanupConfirmed=true;

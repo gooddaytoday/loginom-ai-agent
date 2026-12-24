@@ -23,6 +23,11 @@ export async function preflightVariablesColumnUnion(options,ctx,config){
  const {operation,execute,onRecord,now,receiptOptions}=options,request=operation.parameters;
  const graph=await createNodeTargetBrowserAdapter({execute,origin:config.targetOrigin,build:config.targetBuild}).observe(request,ctx.deadline);
  const inputs=resolveVariablesColumnUnionInputs(request,graph),outputs=[];
+ // This node reads its sources from their last run, and the scenario variables are never run.
+ if(inputs.some(i=>graph.nodes.find(n=>n.ref.node_id===i.source.node_id)?.type==='variables.user')){
+  const error=Error('Variables union: «Переменные сценария» cannot be its direct source. Read them with a variables.calculator node (variable_inputs from their output 4) and use the output 0 of that executed node here');
+  error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;
+ }
  const channelFor=node=>createNodeProcedure({operation,execute,record:onRecord,now,maxSteps:2048,...config,signal:ctx.signal,
   preparedNodeContext:{document_id:request.document_id,workflow_ref:request.workflow_ref,node},
   wrapMutation:(code,r)=>withBrowserReceipt('('+code+')(page)',{...receiptOptions(r.id,r.action_key,r.signature),operation_id:r.id})});

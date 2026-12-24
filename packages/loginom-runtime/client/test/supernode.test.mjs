@@ -55,7 +55,8 @@ test('native output boundary passes executor admission without enabling executio
  let probes=0,browserCalls=0;
  const runtime=createActionRuntime({pinned:{actions,selectors:new Map(),pins:{}},allowCandidate:true,
   ...support,execute:async()=>{browserCalls++;throw Error('Unexpected browser effect');},
-  nodeTargetAdapterFactory:()=>({observe:async()=>{probes++;throw Error('native-boundary-probe');}}),onRecord:async e=>e});
+  nodeTargetAdapterFactory:()=>({verifyWorkflow:async value=>({status:'SUCCEEDED',verified:true,cleanup_complete:true,effect_possible:false,document_id:value.document_id,workflow_ref:value.workflow_ref}),
+   observe:async()=>{probes++;throw Error('native-boundary-probe');}}),onRecord:async e=>e});
  const result=await runtime.runNodeApply(r);
  assert.ok(probes>0,JSON.stringify(result));
  assert.match(result.error.message,/native-boundary-probe/);

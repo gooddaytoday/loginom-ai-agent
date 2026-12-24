@@ -41,3 +41,16 @@ test('an open window, a browser call that may still run or manual edits keep the
   assert.ok(f.guard.admit('dock_node_apply',next()).blocked);
  }
 });
+
+// Live 2026-12-23: a union of variables was refused while its sources were checked, before any node was known. Neither the
+// proof-based release nor this last resort covered that, and every later step of the conversation was refused.
+test('a step stopped before its node was known is released on a quiet scenario and names what is unconfirmed',async()=>{
+ const f=await stoppedFinishWithGuard({beforeTarget:true});
+ assert.equal(f.job.outcome.output.pending_phase,'target');assert.equal(f.job.outcome.output.node,null);
+ assert.equal(await f.guard.releaseQuiet(f.id,f.signal),false,'an open wizard keeps the step');
+ f.closeWizard();
+ assert.equal(await f.guard.releaseQuiet(f.id,f.signal),true);
+ const {outcome}=f.runtime.nodeApplyStatus(f.id);
+ assert.equal(outcome.status,'FAILED');assert.equal(outcome.error.code,'STEP_OUTCOME_UNCONFIRMED');assert.equal(outcome.output.released_phase,'target');
+ assert.equal(f.guard.blockedOperation(),undefined);assert.equal(f.runtime.hasUnsettledWork(),false);
+});
