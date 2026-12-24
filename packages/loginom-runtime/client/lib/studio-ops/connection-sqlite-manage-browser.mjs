@@ -607,17 +607,21 @@ export function openSqliteManagement(task, runtime, guid, sensitive, access) {
     const inspectorRoot = root && root !== canvas ? root : canvas.parentElement;
     const inspectorTid = form + ';PropertyInspector';
     const treeTid = inspectorTid + ';trpInspector';
+    const headerTid = treeTid + ';headercontainer';
     const inspector = () => exact(inspectorTid, inspectorRoot);
+    const activeInspectorItem = pi => pi.View?.getLayout?.()?.getActiveItem?.();
+    const queueIdle = scope => !scope || Object.getOwnPropertySymbols(scope)
+      .filter(sym => sym.description === 'LockQueue')
+      .every(sym => scope[sym]?.IsEmpty === true && !scope[sym]?.FLast);
     const isOpen = () => {
       const panel = inspector();
       const pi = view.FPropertyInspector;
       if (!panel || !pi || pi.IsDisposed?.() || view.Items?.btnTogglePropInspector?.pressed !== true) return false;
       const stub = pi.Items?.cntStubView;
-      const active = pi.View?.getLayout?.()?.getActiveItem?.();
-      return Boolean((stub && active === stub) || exact(treeTid + ';headercontainer', panel));
+      return Boolean((stub && activeInspectorItem(pi) === stub) || exact(headerTid, panel));
     };
     const propertyTree = panel => {
-      const header = ui.native(exact(treeTid + ';headercontainer', panel));
+      const header = ui.native(exact(headerTid, panel));
       return ui.native(exact(treeTid, panel)) ?? header?.up?.('treepanel');
     };
     const graphObjects = () => [...view.FDiagram.FNodes.FCollection, ...view.FDiagram.FLinks.FCollection];
@@ -625,6 +629,14 @@ export function openSqliteManagement(task, runtime, guid, sensitive, access) {
       const byCell = new Map(graphObjects().map(object => [object.FCell, object.FGuid]));
       const cells = graphSelection();
       inspectorOpening = { open: isOpen(), selection: cells.map(cell => [cell, byCell.get(cell)]) };
+      if (inspectorOpening.open) {
+        const pi = view.FPropertyInspector;
+        const activeItem = activeInspectorItem(pi);
+        const stub = Boolean(pi.Items?.cntStubView && activeItem === pi.Items.cntStubView);
+        Object.assign(inspectorOpening, {
+          stub, activeItem, modelNode: stub ? null : pi.FModelNode, binder: !stub && Boolean(pi.FPropBinder),
+        });
+      }
       return true;
     }
     if (phase === 'inspectorOpen') return isOpen();
@@ -635,8 +647,26 @@ export function openSqliteManagement(task, runtime, guid, sensitive, access) {
       const byId = new Map(graphObjects().map(object => [object.FGuid, object.FCell]));
       const cells = inspectorOpening.selection.map(([cell, id]) => id ? byId.get(id) : cell);
       if (cells.some(cell => !cell)) return null;
-      graph.setSelectionCells(cells);
-      return graphSelection().length === cells.length && graphSelection().every((cell, i) => cell === cells[i]);
+      const matchesSelection = selected => selected.length === cells.length && selected.every((cell, i) => cell === cells[i]);
+      if (!matchesSelection(graphSelection())) graph.setSelectionCells(cells);
+      if (!matchesSelection(graphSelection())) return null;
+      if (!inspectorOpening.open) return true;
+
+      const pi = view.FPropertyInspector;
+      if (!pi || !queueIdle(pi.View) || !queueIdle(pi)) return null;
+      const activeItem = activeInspectorItem(pi);
+      if (inspectorOpening.stub) {
+        const stub = pi.Items?.cntStubView;
+        const panel = inspector();
+        return stub && activeItem === stub && pi.FModelNode == null && !pi.FPropBinder
+          && panel && !exact(headerTid, panel) ? true : null;
+      }
+      const modelNode = inspectorOpening.modelNode;
+      const modelMatches = pi.FModelNode == null || modelNode == null
+        ? pi.FModelNode == null && modelNode == null
+        : globalThis.bg?.ObjectEqualsCached?.(pi.FModelNode, modelNode) === true;
+      return activeItem === inspectorOpening.activeItem && modelMatches
+        && Boolean(pi.FPropBinder) === inspectorOpening.binder ? true : null;
     }
     if (phase === 'inspectorToggle') return selector(toggle);
     if (phase === 'selectPropertyNode') {
@@ -656,13 +686,10 @@ export function openSqliteManagement(task, runtime, guid, sensitive, access) {
         && singleton(selection.cell);
       if (!selected()) return null;
       const pi = view.FPropertyInspector;
-      const queueIdle = scope => !scope || Object.getOwnPropertySymbols(scope)
-        .filter(sym => sym.description === 'LockQueue')
-        .every(sym => scope[sym]?.IsEmpty === true && !scope[sym]?.FLast);
       const inspectorReady = () => pi && view.FPropertyInspector === pi && !pi.IsDisposed?.()
         && view.Items?.btnTogglePropInspector?.pressed === true
         && queueIdle(pi.View) && queueIdle(pi)
-        && pi.Items?.trpInspector && pi.View?.getLayout?.()?.getActiveItem?.() === pi.Items.trpInspector
+        && pi.Items?.trpInspector && activeInspectorItem(pi) === pi.Items.trpInspector
         && pi.FPropBinder && pi.FModelNode != null;
       if (!inspectorReady()) return null;
       const targetData = await targetNode?.GetData?.() ?? targetNode?.data;

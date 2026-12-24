@@ -406,11 +406,13 @@ function studio(options = {}) {
   };
   const lockQueue = Symbol('LockQueue');
   const viewQueue = {
-    get IsEmpty() { return !refreshInspector && !finishExpansion && options.inspectorBlocked !== 'view queue'; },
+    get IsEmpty() {
+      return !refreshInspector && !finishExpansion && !(inspectorCell && options.inspectorBlocked === 'view queue');
+    },
     get FLast() { return refreshInspector ?? finishExpansion; },
   };
   const trpInspector = tree, cntStubView = {};
-  const activeInspectorItem = () => cells.length === 1 && options.inspectorBlocked !== 'stub'
+  const activeInspectorItem = () => inspectorCell && options.inspectorBlocked !== 'stub'
     ? trpInspector : cntStubView;
   const pi = model.FPropertyInspector = {
     View: {
@@ -418,8 +420,11 @@ function studio(options = {}) {
       getLayout: () => ({ getActiveItem: activeInspectorItem }),
     },
     Items: { trpInspector, cntStubView },
-    [lockQueue]: { IsEmpty: true, FLast: options.inspectorBlocked === 'pending callback' ? () => {} : null },
-    FPropBinder: options.inspectorBlocked === 'binder' ? null : {},
+    [lockQueue]: {
+      IsEmpty: true,
+      get FLast() { return Boolean(inspectorCell && options.inspectorBlocked === 'pending callback'); },
+    },
+    FPropBinder: null,
     FModelNode: null,
     FTreeStore: store,
     IsDisposed: () => false,
@@ -433,12 +438,13 @@ function studio(options = {}) {
     };
   }
   function prepareInspector() {
+    inspectorCell = cells.length === 1 ? cells[0] : undefined;
     const display = activeInspectorItem() === trpInspector ? '' : 'none';
     grid.style.display = header.style.display = display;
-    const node = graphNodes.find(n => n.FCell === cells[0]);
-    if (node?.data === pi.FModelNode) return;
-    inspectorCell = cells[0];
-    pi.FModelNode = (options.inspectorBlocked === 'owner' ? output : node)?.data ?? null;
+    const node = graphNodes.find(n => n.FCell === inspectorCell);
+    const owner = node && options.inspectorBlocked === 'owner' ? output : node;
+    pi.FModelNode = owner?.data ?? null;
+    pi.FPropBinder = node && options.inspectorBlocked !== 'binder' ? {} : null;
   }
   const header = el(grid, inspectorTid + ';trpInspector;headercontainer', { ext: { up: () => tree } });
   grid.style.display = header.style.display = 'none';
@@ -486,8 +492,9 @@ function studio(options = {}) {
       finishExpansion = null;
       pendingMarker?.();
       pendingMarker = null;
-      refreshInspector?.();
-      refreshInspector = null;
+      const restoreBlocked = cells.length === 0 && options.inspectorRestoreBlocked;
+      if (restoreBlocked !== 'panel') refreshInspector?.();
+      if (restoreBlocked !== 'queue') refreshInspector = null;
     },
     mouse: {
       async move(x, y) {
@@ -570,7 +577,7 @@ function studio(options = {}) {
   };
   if (options.unobservedInput) delete ports(input)[0].FCell.drawing.attrs['data-tid'];
   return { run, graphNodes, graphLinks, palette, controller, workflow, inspector, original, copy, records, gestures, selectionSizes,
-    graph, inspectorToggle, pi, get mouseUps() { return mouseUps; },
+    graph, inspectorToggle, pi, viewQueue, header, get mouseUps() { return mouseUps; },
     get selected() { return selected; }, get removeCount() { return removeCount; },
     get referencePropertiesVisible() { return expanded; } };
 }
@@ -829,6 +836,54 @@ test('inspection reads properties from empty selection and restores the inspecto
       assert.equal(f.pi.Items.trpInspector.el.dom.style.display, 'none');
     });
   }
+});
+
+test('inspection waits for the open inspector to settle on the empty selection', async () => {
+  const f = studio({ inspectorOpen: true, staleInspector: true });
+  const result = await f.run({ action: 'inspect_references', include_properties: true });
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.equal(result.cleanup_complete, true);
+  assert.deepEqual(f.graph.getSelectionCells(), []);
+  assert.ok(f.pi.View.getLayout().getActiveItem() === f.pi.Items.cntStubView,
+    'restoring selection must wait for the inspector stub');
+  assert.equal(f.header.style.display, 'none');
+  assert.equal(f.viewQueue.IsEmpty, true);
+  assert.ok(!f.viewQueue.FLast);
+  assert.equal(f.pi.FModelNode, null);
+  assert.ok(!f.pi.FPropBinder);
+});
+
+test('inspection leaves cleanup unconfirmed if the open inspector cannot settle', async t => {
+  for (const inspectorRestoreBlocked of ['queue', 'panel']) {
+    await t.test(inspectorRestoreBlocked, async () => {
+      const f = studio({ inspectorOpen: true, staleInspector: true, inspectorRestoreBlocked });
+      const result = await f.run({ action: 'inspect_references', include_properties: true });
+      assert.equal(result.status, 'AMBIGUOUS');
+      assert.equal(result.error.code, 'SQLITE_MANAGE_UNCONFIRMED');
+      assert.equal(result.cleanup_complete, false);
+      assert.equal(result.effect_possible, false);
+      assert.deepEqual(f.graph.getSelectionCells(), []);
+      assert.equal(f.viewQueue.IsEmpty, inspectorRestoreBlocked !== 'queue');
+      assert.equal(f.pi.View.getLayout().getActiveItem() === f.pi.Items.cntStubView,
+        inspectorRestoreBlocked !== 'panel');
+    });
+  }
+});
+
+test('inspection waits for the open inspector to return to the previously selected node', async () => {
+  const f = studio({ inspectorOpen: true, selectedPropertyNode: 'copy' });
+  const prior = f.graph.getSelectionCells()[0];
+  const active = f.pi.View.getLayout().getActiveItem();
+  const owner = f.pi.FModelNode;
+  const result = await f.run({ action: 'inspect_references', inspect_node_id: 'import' });
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.equal(result.cleanup_complete, true);
+  assert.deepEqual(f.graph.getSelectionCells(), [prior]);
+  assert.ok(f.pi.View.getLayout().getActiveItem() === active);
+  assert.ok(f.pi.FModelNode === owner, 'the inspector must return to the previously selected model node');
+  assert.ok(f.pi.FPropBinder);
+  assert.equal(f.viewQueue.IsEmpty, true);
+  assert.ok(!f.viewQueue.FLast);
 });
 
 test('cancel restores the prior selection and leaves the original and its links in place', async () => {
@@ -1256,6 +1311,7 @@ test('inspection fails closed while the native inspector is unsettled or has no 
       assert.match(result.error.message, /stage=properties/);
       assert.equal(result.output?.properties, undefined);
       assert.equal(result.effect_possible, false);
+      assert.equal(result.cleanup_complete, true);
     });
   }
 });
