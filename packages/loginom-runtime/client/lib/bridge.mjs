@@ -314,7 +314,7 @@ export async function createBridge(config, session, { browserTransport: managedB
         },
         getNodeContractPins: () => ({...pinned.pins, skillRevision:session.metadata.skillRevision, loginomProfile:session.metadata.targetIdentity ?? pinned.compatibility}),
         artifactStore:session.artifactStore, allowCandidate: replay, onRecord:recordExecution, redactor,
-        browserRecovery: config.browserRecovery === true && userProfile,nodeOutputRedactor,nodeOutputPages,
+        browserRecovery: config.browserRecovery === true && userProfile,nodeOutputRedactor,nodeOutputPages,personTouched,
         ...(userProfile&&managedBrowserTransport&&config.loginomUrl?{retainedWorkspace:{
           origin:new URL(config.loginomUrl).origin,pathname:new URL(config.loginomUrl).pathname,
           sessionId:session.metadata.sessionId,expectedBuild:pinned.compatibility?.loginom_build}}:{}),

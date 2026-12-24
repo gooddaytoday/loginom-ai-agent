@@ -1,3 +1,4 @@
+import {withSourceActivation} from './source-activation.mjs';
 import {createLoopNodeSupport} from './loop-node.mjs';
 import {createSupernodeNodeSupport,createSupernodeOutputNodeSupport} from './supernode-node.mjs';
 import {createDatabaseImportNodeSupport} from './imports-database-node.mjs';
@@ -192,7 +193,7 @@ export function createCandidateNodeSupport(config) {
   throw Error('No candidate driver for '+type);
   })();
   const fileImport=['imports.text','imports.excel'].includes(type);
-  return {...drivers,...(fileImport?{settleBeforeTarget(receipt,ctx){
+  return {...withSourceActivation(drivers,options,config,{readOnly}),...(fileImport?{settleBeforeTarget(receipt,ctx){
    return settleImportBindingBeforeTarget(options,ctx,config,receipt);
   }}:{}),...(fileImport&&readOnly&&options.operation.parameters.finish==='execute'
     ?{async beforeTarget(ctx){

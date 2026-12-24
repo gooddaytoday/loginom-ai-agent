@@ -8,13 +8,14 @@ import {configureJoinInputs,configureJoinOutput,effectiveJoinInput} from './join
 import {joinConfigurationReadback} from './join-readback.mjs';
 import {joinParametersSchema} from './node-api.mjs';
 import {preflightTabularSource} from './sorting-preflight.mjs';
+import {savedInputRefusal} from './saved-inputs.mjs';
 import {configureDerivedInlineMapping} from './grouping-inline-mapping.mjs';
 import {verifyJoinOutputSync} from './join-output-sync.mjs';
 const need=(v,m)=>{if(!v)throw Error(m);};
 export async function preflightJoin(options,ctx,config){
  const request=options.operation.parameters;
  if(request.finish==='close'||!request.parameters.keys)return {verified:true,not_applicable:true};
- const schemas=[],proofs=[];
+ const schemas=[],proofs=[],saved=[];
  for(const inputPort of [0,1]){
   if(request.target.kind==='new'){
    proofs.push(await preflightTabularSource(options,ctx,config,{required:true,inputPort,label:'join_input_'+inputPort,resolve:(p,fields)=>{schemas[inputPort]=fields;}}));
@@ -26,17 +27,22 @@ export async function preflightJoin(options,ctx,config){
    await channel.openInputPort(inputPort);
    const state=await channel.observe({condition:'join unchanged input preflight',readMappings:true,ready:s=>s.node_mapping?.verified&&s.node_mapping.node_context.input_port?.port===inputPort});
    let error;try{schemas[inputPort]=effectiveJoinInput(request.mappings.find(m=>m.direction==='input'&&m.port===inputPort)??{direction:'input',port:inputPort},state.node_mapping);}catch(e){error=e;}
-   const closed=await closePreparedWizard(channel);proofs.push({port:inputPort,native_mapping:state.node_mapping,closed});
-   if(error){error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;}
+   const closed=await closePreparedWizard(channel);proofs.push({port:inputPort,native_mapping:state.node_mapping,closed});saved.push({port:inputPort,native_mapping:state.node_mapping});
+   if(error)throw savedInputRefusal(error,operation,saved);
   }
  }
  try{
+  for(const k of request.parameters.keys)for(const [port,name] of [k.left,k.right].entries())
+   need(schemas[port].filter(f=>f.name===name).length===1,'Join key is absent or ambiguous: input '+port+' has no single field '+JSON.stringify(name.slice(0,100)));
   resolveJoinKeys(request.parameters,schemas);
   const output=request.mappings.find(m=>m.direction==='output');
   const fields=joinOutputFields({input_fields:schemas,...request.parameters,mode:request.mode},output);
   need(new Set(fields.map(f=>f.name.toLowerCase())).size===fields.length,'Join output source names conflict; rename an input field');
   if(output?.fields)need(output.fields.length===fields.length&&output.fields.every(f=>fields.some(s=>s.name===f.source.name)),'Join output mapping is incomplete');
- }catch(error){error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;}
+ }catch(error){
+  if(saved.length)throw savedInputRefusal(error,options.operation,saved);
+  error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;
+ }
  return {verified:true,proofs};
 }
 export function validateJoinInlineSources(configuration,native){

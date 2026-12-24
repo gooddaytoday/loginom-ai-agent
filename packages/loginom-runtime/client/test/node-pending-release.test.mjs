@@ -618,6 +618,22 @@ const retainedWorkspace={origin:'http://test',pathname:'/app',expectedBuild:'7.4
 const checksDraft=code=>code.includes("action_key:'workspace.step'")&&code.includes('verifyRetainedDraft');
 const unchangedDraft={status:'SUCCEEDED',output:{draft:true}};
 
+// Live 2026-12-23: a factor analysis refused by its own check left its wizard open, and every later step was told to ask
+// the user to save changes they had never made.
+for(const touched of [false,true,undefined])test('a running step closes the wizard it opened itself, a person who touched the window keeps it: '+touched,async()=>{
+ const ui=surface({wizard:true}),since=[];
+ const f=fixture({type:'transform.sorting',retainedWorkspace,personTouched:async time=>{since.push(time);return touched;},
+  release:()=>releasePendingNode({operation:f.context().operation,channel:ui.channel,readReceipt:async()=>({state:'completed',receipt:{cleanup_complete:true}}),deadline:Date.now()+10000})});
+ f.handler.modes=['keys'];f.handler.configure=async()=>{throw Error('Sorting: unknown field');};
+ const base=request(),before=Date.now();f.runtime.startNodeApply({...base,mode:'keys',target:{...base.target,type:'transform.sorting'}});
+ const {outcome}=await f.runtime.waitNodeApply('apply',{timeoutMs:1000});
+ assert.equal(outcome.error.message,'Sorting: unknown field');
+ assert.equal(since.length,1);assert.ok(since[0]>=before&&since[0]<=Date.now());
+ assert.deepEqual(ui.gestures,touched===false?[{verb:'click',ref:'ui-close'}]:[]);
+ assert.equal(outcome.status,touched===false?'FAILED':'AMBIGUOUS');assert.equal(f.runtime.hasUnsettledWork(),touched!==false);
+ assert.equal(f.runtime.isEditedDraft('apply'),touched!==false);
+});
+
 for(const [type,stage,port,nativeIndex] of [
  ['exports.text','wizard',0,0],['exports.excel','wizard',0,0],['exports.lgd','wizard',0,0],
  ['transform.sorting','wizard',0,0],['transform.join_data','wizard',1,2],

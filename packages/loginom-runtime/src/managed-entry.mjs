@@ -511,7 +511,8 @@ async function handle(message) {
         },
         browserSecrets: knownSecrets,
         nodeOutputPages: () => authenticated.context.pages(),
-        personTouched: since => state.windowGuard?.touchedSince(since),
+        // A window without a screen has no person in front of it.
+        personTouched: since => input.headless === true ? false : state.windowGuard?.touchedSince(since),
         protectOperation: operationId => state.protectedOperation.begin(operationId, toolInvocation.getStore()?.invocation),
         presentCopyReview: review => { state.packageCopyReview = review },
         reauthenticateReload: binding => reauthenticateReloadedPage(authenticated.context, input.connection, binding),

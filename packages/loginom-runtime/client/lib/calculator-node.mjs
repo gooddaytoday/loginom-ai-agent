@@ -208,9 +208,9 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
      const request=operation.nodeApply.request;
      // The graph is read on the scenario surface, before the input wizard opens.
      let inputGraph=null;
-     if(implementation?.skipInputMapping&&request.inputs.length===0&&mappings.length===0){
+     if(implementation?.skipInputMapping&&(request.target.kind==='existing'||request.inputs.length===0&&mappings.length===0)){
       const graph=inputGraph=await operation.nodeTargetAdapter.observe({document_id:ctx.document_id,workflow_ref:ctx.workflow_ref},ctx.deadline);
-      if(implementation.skipInputMapping(graph,ctx.node))return verified({not_applicable:true,mappings:[]});
+      if(request.inputs.length===0&&mappings.length===0&&implementation.skipInputMapping(graph,ctx.node))return verified({not_applicable:true,mappings:[]});
      }
      if(implementation?.beforeInput)await implementation.beforeInput(options,ctx,{targetOrigin,targetBuild,channel,finishWizard});
      if(implementation?.configureInputs)return implementation.configureInputs(channel,mappings,ctx,operation.nodeApply.request,finishWizard,
@@ -280,10 +280,11 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
      const unconnected=s.node_mapping.target_fields.filter(f=>!f.source).length;
      // A reopened, unexecuted package shows a linked input with no fields at all (D5b). Only a Python node may
      // have no link here; any other node without one is refused by its own failed run below.
-     const empty=request.target.kind==='existing'&&mappings.length===0&&!unconnected
+     // A requested input column edit needs the same whole schema, so it does not skip the run.
+     const empty=request.target.kind==='existing'&&!unconnected
       &&!s.node_mapping.source_fields.length&&!s.node_mapping.target_fields.length
       &&(implementation?.type!=='programming.python'||inputGraph?.links?.filter(l=>l.target===ctx.node.node_id&&l.input===0).length===1);
-     if(request.target.kind==='existing'&&mappings.length===0&&(unconnected>0||empty)){
+     if(request.target.kind==='existing'&&(unconnected>0||empty)){
       const closed=await closePreparedWizard(channel);
       requireValue(closed?.verified===true&&closed.settings_applied===false&&closed.draft_discarded===true,
        'Input materialization: the untouched input draft was not discarded');

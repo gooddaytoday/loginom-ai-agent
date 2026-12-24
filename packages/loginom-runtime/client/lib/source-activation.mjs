@@ -1,0 +1,74 @@
+import {createNodeProcedure} from './node-procedure.mjs';
+import {withBrowserReceipt} from './executor.mjs';
+import {createNodeExecutionProcedure,finishConfiguredGraph} from './node-execution-procedure.mjs';
+import {NODE_TYPES} from './node-contracts.mjs';
+import {captionOnlyRename} from './node-read-contract.mjs';
+const need=(v,m)=>{if(!v)throw Error(m);};
+
+// Running these sends data or runs user code, so finish "done" never starts them unasked. An unknown type counts too.
+const sideEffects=type=>!NODE_TYPES[type]||/^(integration|programming|exports)\.|^imports\.database$/.test(type);
+
+// The effective sources of the edited node: the present links, replaced by the links this request names.
+function inputSources(graph,request){
+ const target=request.target.ref.node_id,inputs=new Map();
+ const set=(kind,input,node_id,output)=>inputs.set(kind+':'+input,{kind,node_id,output});
+ for(const e of graph.links??[])if(e.target===target)set('table',e.input,e.source,e.output);
+ for(const e of graph.variable_links??[])if(e.target===target)set(e.kind,e.input,e.source,e.output);
+ for(const i of request.inputs??[])set('table',i.input,i.source.node_id,i.output);
+ for(const i of request.variable_inputs??[])set(i.kind,i.input,i.source.node_id,i.output);
+ return [...inputs.values()].filter(s=>s.node_id!==target);
+}
+const chainTypes=(graph,id,seen=new Set())=>{
+ if(seen.has(id))return [];seen.add(id);
+ return [graph.nodes.find(n=>n.ref.node_id===id)?.type,...[...graph.links??[],...graph.variable_links??[]].filter(e=>e.target===id)
+  .flatMap(e=>chainTypes(graph,e.source,seen))];
+};
+
+// A source that has not run in this session (a reopened package) gives the next node only a part of its fields, all of
+// them linked, so nothing in that node shows the gap. Loginom's own sign is an inactive output. Run each such SOURCE once
+// before the edit; the edited node itself is never run here, it may be the broken one.
+export async function activateSources(options,ctx,config){
+ const {operation,execute,onRecord,now,receiptOptions}=options,request=operation.parameters;
+ const graph=await operation.nodeTargetAdapter.observe({document_id:request.document_id,workflow_ref:request.workflow_ref},ctx.deadline,ctx.signal);
+ for(const source of inputSources(graph,request)){
+  const found=graph.nodes.find(n=>n.ref.node_id===source.node_id);
+  if(!found||found.locked||found.boundary_role!==undefined||found.type==='variables.user')continue;
+  if(request.finish==='done'&&chainTypes(graph,source.node_id).some(sideEffects))continue;
+  const channel=createNodeProcedure({operation,execute,record:onRecord,now,maxSteps:4096,...config,signal:ctx.signal,
+   preparedNodeContext:{document_id:request.document_id,workflow_ref:request.workflow_ref,node:found.ref},
+   wrapMutation:(code,r)=>withBrowserReceipt('('+code+')(page)',{...receiptOptions(r.id,r.action_key,r.signature),operation_id:r.id})});
+  // Read just before the decision: an earlier run may have activated this source through a common ancestor.
+  const state=await channel.observe({condition:'source output activity before the edit',readOutputs:true,
+   ready:s=>s.prepared_node_context?.surface==='graph'&&s.wizard?.status==='absent'&&s.node_outputs?.verified===true});
+  const ports=source.kind==='table'?state.node_outputs.ports:state.node_outputs.variable_ports??[];
+  if(ports.find(p=>p.index===source.output)?.active!==false)continue;
+  const driver=(config.createDriver??createNodeExecutionProcedure)(channel,found.ref);
+  await driver.prepare();
+  await (config.finishGraph??finishConfiguredGraph)(channel,driver,'execute',found.ref);
+  const execution=await driver.waitCompleted({signal:ctx.signal,stopSignal:ctx.stopSignal});
+  if(execution?.verified===true&&execution.status==='failed'&&execution.failure_verified===true&&execution.cleanup_complete===true){
+   const verification='source_activation_failed',proof={verified:true,settings_unchanged:true,cleanup_complete:true,
+    source:found.ref,execution:{execution_id:execution.execution_id,error:execution.error??null}};
+   const saved=await onRecord({operation_id:operation.id,action_key:'node.apply',phase:verification,proof});
+   need(saved?.phase===verification&&JSON.stringify(saved.proof)===JSON.stringify(proof),'Source failure was not durably acknowledged');
+   const error=Error('The source node «'+String(found.label).slice(0,100)+'» feeding this node could not run, so nothing was changed. Loginom: '
+    +String(execution.error?.message||'failed').slice(0,400)+'. Fix that source first, then repeat this request with a NEW operation_id.');
+   error.nodePhaseRefusal={phase:'target',status:'FAILED',effect_possible:true,cleanup_complete:true,settings_unchanged:true,verification,proof};
+   throw error;
+  }
+  need(execution?.verified===true&&execution.owner_verified===true&&execution.status==='completed',
+   'Source execution unconfirmed (status '+String(execution?.status)+')');
+  await onRecord({operation_id:operation.id,action_key:'node.apply',phase:'node_source_activated',node:found.ref,execution_id:execution.execution_id});
+ }
+}
+
+// One place for every node type: an edit of an existing node first brings its sources up. A read, an unchanged rerun
+// (it runs the whole chain itself), Close, a rename and graph-only edits do not need it.
+export function withSourceActivation(drivers,options,config,{readOnly=false}={}){
+ const request=options.operation.parameters;
+ if(readOnly||request?.target?.kind!=='existing'||request.finish==='close'||request.remove_inputs?.length||captionOnlyRename(request))return drivers;
+ return {...drivers,async beforeTarget(ctx){
+  await activateSources(options,ctx,config);
+  return drivers.beforeTarget?await drivers.beforeTarget(ctx):{verified:true,cleanup_complete:true,effect_possible:false};
+ }};
+}

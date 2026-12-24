@@ -5,6 +5,7 @@ import {preflightTabularSource} from './sorting-preflight.mjs';
 import {closePreparedWizard} from './node-wizard-close.mjs';
 import {effectiveEnrichInput} from './enrich-mappings.mjs';
 import {validateEnrichSchemas,MAX_ENRICH_LOOKUPS} from './enrich-parameters.mjs';
+import {savedInputRefusal} from './saved-inputs.mjs';
 const need=(v,m)=>{if(!v)throw Error(m);};
 export function validateEnrichGraphInputs(request,graph){
  for(const input of request.inputs){
@@ -20,7 +21,7 @@ export function enrichInputSchemaOrigin(existing,graph,port){
 export async function preflightEnrich(options,ctx,config){
  const {operation,execute,onRecord,now,receiptOptions}=options,request=operation.parameters;
  if(request.finish==='close')return {verified:true,not_applicable:true};
- const schemas=[],proofs=[];
+ const schemas=[],proofs=[];const saved=[];
  const graph=await createNodeTargetBrowserAdapter({execute,origin:config.targetOrigin,build:config.targetBuild}).observe(request,ctx.deadline);
  const existing=request.target.kind==='existing'?graph.nodes.find(n=>n.ref.node_id===request.target.ref.node_id):null;
  const count=request.parameters.enrichment?request.parameters.enrichment.tables.length+1:existing?.inputs.length;
@@ -41,10 +42,13 @@ export async function preflightEnrich(options,ctx,config){
    await channel.openInputPort(port);
    const s=await channel.observe({condition:'enrich existing input preflight',readMappings:true,ready:s=>s.node_mapping?.verified&&s.node_mapping.node_context.input_port?.port===port});
    let error;try{schemas[port]=effectiveEnrichInput(request.mappings.find(m=>m.direction==='input'&&m.port===port)??{direction:'input',port},s.node_mapping);}catch(e){error=e;}
-   const closed=await closePreparedWizard(channel);proofs.push({port,native_mapping:s.node_mapping,closed});
-   if(error){error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;}
+   const closed=await closePreparedWizard(channel);proofs.push({port,native_mapping:s.node_mapping,closed});saved.push({port,native_mapping:s.node_mapping});
+   if(error)throw savedInputRefusal(error,operation,saved);
   }
  }
- try{if(request.parameters.enrichment)validateEnrichSchemas(request,schemas);}catch(error){error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;}
+ try{if(request.parameters.enrichment)validateEnrichSchemas(request,schemas);}catch(error){
+  if(saved.length)throw savedInputRefusal(error,operation,saved);
+  error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;
+ }
  return {verified:true,proofs};
 }

@@ -7,6 +7,7 @@ import {withBrowserReceipt} from './executor.mjs';
 import {closePreparedWizard} from './node-wizard-close.mjs';
 import {resolveConfiguredOutputMapping,configureOutputFields,reorderOutputFields,configureOutputAutosync} from './port-mapping-procedure.mjs';
 import {readOutputDefinitionPages} from './import-definition-pages.mjs';
+import {savedInputRefusal} from './saved-inputs.mjs';
 const need=(v,m)=>{if(!v)throw Error(m);};
 const effective=(mapping,native)=>{
  need(native?.verified&&native.inventory_complete&&native.source_identity_verified&&native.target_fields.length===native.source_fields.length&&native.target_fields.every(f=>f.source&&!f.excluded),'Complete external replacement input required');
@@ -15,7 +16,7 @@ const effective=(mapping,native)=>{
 async function preflightExternalReplacement(options,ctx,config){
  const request=options.operation.parameters;
  if(request.finish==='close'||!request.parameters.rules)return {verified:true,not_applicable:true};
- const schemas=[],proofs=[];
+ const schemas=[],proofs=[],saved=[];
  for(const port of [0,1]){
   if(request.target.kind==='new'||request.inputs.some(i=>i.input===port))proofs.push(await preflightTabularSource(options,ctx,config,{required:true,existingSource:true,inputPort:port,label:'replacement_input_'+port,resolve:(_,fields)=>{schemas[port]=fields;}}));
   else{
@@ -24,10 +25,14 @@ async function preflightExternalReplacement(options,ctx,config){
    await channel.openInputPort(port);
    const state=await channel.observe({condition:'external replacement unchanged input preflight',readMappings:true,ready:s=>s.node_mapping?.verified&&s.node_mapping.node_context.input_port?.port===port});
    let error;try{schemas[port]=effective(request.mappings.find(m=>m.direction==='input'&&m.port===port)??{direction:'input',port},state.node_mapping);}catch(e){error=e;}
-   const closed=await closePreparedWizard(channel);proofs.push({port,native_mapping:state.node_mapping,closed});if(error)throw error;
+   const closed=await closePreparedWizard(channel);proofs.push({port,native_mapping:state.node_mapping,closed});saved.push({port,native_mapping:state.node_mapping});
+   if(error)throw savedInputRefusal(error,operation,saved);
   }
  }
- try{resolveExternalReplacementParameters(request.parameters,schemas);}catch(error){error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;}
+ try{resolveExternalReplacementParameters(request.parameters,schemas);}catch(error){
+  if(saved.length)throw savedInputRefusal(error,options.operation,saved);
+  error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;
+ }
  return {verified:true,proofs};
 }
 export async function configureExternalReplacementInputs(channel,mappings,ctx,request,finishWizard){

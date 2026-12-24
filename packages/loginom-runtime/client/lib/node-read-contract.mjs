@@ -3,6 +3,11 @@ import {retainCrossTableReadPolicy} from './crosstable-schema.mjs';
 // formulas or arbitrary browser/node identities. Its runtime uses the same gate.
 export const NODE_READ_MODE='read_existing_output';
 const need=(ok,message)=>{if(!ok)throw Error(message);};
+// Owner decision node-rename-graph: the caption of an existing node is typed on the graph and nothing is configured.
+export const captionOnlyRename=request=>request.target?.kind==='existing'&&request.target.label!==undefined&&request.finish==='done'
+ &&request.mode!==NODE_READ_MODE&&request.parameters&&Object.keys(request.parameters).length===0&&!request.inputs?.length&&!request.mappings?.length
+ &&!request.bindings?.length&&!request.variable_inputs?.length&&!request.read?.ports?.length&&!request.read?.variable_ports?.length;
+
 // No input/configuration/mapping edit is requested. Execute the saved node
 // through the existing read lifecycle, rather than committing its wizards
 // after a preliminary execution (which would deactivate that result).

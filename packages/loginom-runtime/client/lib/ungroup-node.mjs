@@ -5,6 +5,7 @@ import {configureUngroupInputs,configureUngroupOutput,configureUngroupOutputs,re
 import {ungroupConfigurationReadback} from './ungroup-readback.mjs';
 import {ungroupParametersSchema} from './node-api.mjs';
 import {preflightTabularSource} from './sorting-preflight.mjs';
+import {savedInputRefusal} from './saved-inputs.mjs';
 import {createNodeProcedure} from './node-procedure.mjs';
 import {withBrowserReceipt} from './executor.mjs';
 import {closePreparedWizard} from './node-wizard-close.mjs';
@@ -13,33 +14,8 @@ import {verifyJoinOutputSync} from './join-output-sync.mjs';
 const need=(v,m)=>{if(!v)throw Error('Ungroup: '+m);};
 export async function preflightUngroup(options,ctx,config){
  const request=options.operation.parameters;
- if(request.target.kind==='existing'&&request.finish!=='close'){
-  // D32: a source that has not run in this session (a reopened package) exposes only part of its fields, so the
-  // committed input links lose fields and Loginom asks about lost links or reopens its input columns. Nothing was
-  // read or changed yet: refuse before the target with the run route, as for «Дерево в таблицу» (D30).
-  const graph=await options.operation.nodeTargetAdapter.observe(request,ctx.deadline,ctx.signal),history=options.nodeHistory?.()??[];
-  const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
-  const confirmed=h=>{const outcome=h.outcome,out=outcome?.output;
-   return h.cleanup_confirmed===true&&outcome.status==='SUCCEEDED'&&outcome.cleanup_complete===true&&out?.cleanup_complete===true&&out.execution?.status==='completed';};
-  const ranOwn=source=>{const latest=history.filter(h=>same(h.outcome?.output?.node,source)).at(-1);return !!latest&&confirmed(latest);};
-  // D59: Loginom also runs the ancestors of an executed node, so a source whose descendant ran in this session counts as run.
-  // Strict: the source->descendant path must exist in the current observed links (history has no link epoch).
-  const feeds=(source,node)=>{const seen=new Set(),walk=id=>{if(id===node.node_id)return true;if(seen.has(id))return false;seen.add(id);return graph.links.some(e=>e.source===id&&walk(e.target));};
-   return graph.links.some(e=>e.source===source.node_id&&walk(e.target));};
-  const ran=source=>ranOwn(source)||graph.nodes.some(n=>feeds(source,n.ref)&&n.ref.node_id!==source.node_id&&ranOwn(n.ref));
-  const waiting=[0,1].filter(input=>{
-   const link=graph.links.find(e=>e.target===request.target.ref.node_id&&e.input===input);
-   const source=request.inputs.find(i=>i.input===input)?.source??(link&&graph.nodes.find(n=>n.ref.node_id===link.source)?.ref);
-   return source&&!ran(source);
-  });
-  if(waiting.length){
-   const error=Error('Ungroup needs the sources of both inputs run in this session before it reads their fields. No node was changed. First execute the node'
-    +(waiting.length>1?'s feeding inputs 0 and 1':' feeding input '+waiting[0])+' via dock_node_apply with its existing ref, inputs:[] and finish:"execute"; wait for SUCCEEDED, then repeat this apply with a NEW operation_id.');
-   error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;
-  }
- }
  if(request.finish==='close'||!request.parameters.ungroup)return {verified:true,not_applicable:true};
- const schemas=[],proofs=[];
+ const schemas=[],proofs=[],saved=[];
  for(const inputPort of [0,1]){
   if(request.target.kind==='new')proofs.push(await preflightTabularSource(options,ctx,config,{required:true,inputPort,label:'ungroup_input_'+inputPort,resolve:(p,fields)=>{schemas[inputPort]=fields;}}));
   else{
@@ -50,8 +26,8 @@ export async function preflightUngroup(options,ctx,config){
    await channel.openInputPort(inputPort);
    const s=await channel.observe({condition:'ungroup effective input schema',readMappings:true,ready:s=>s.node_mapping?.verified&&s.node_mapping.node_context.input_port?.port===inputPort});
    let error;try{schemas[inputPort]=effectiveUngroupInput(request.mappings.find(m=>m.direction==='input'&&m.port===inputPort)??{direction:'input',port:inputPort},s.node_mapping);}catch(e){error=e;}
-   const closed=await closePreparedWizard(channel);proofs.push({port:inputPort,native_mapping:s.node_mapping,closed});
-   if(error){error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;}
+   const closed=await closePreparedWizard(channel);proofs.push({port:inputPort,native_mapping:s.node_mapping,closed});saved.push({port:inputPort,native_mapping:s.node_mapping});
+   if(error)throw savedInputRefusal(error,options.operation,saved);
   }
  }
  try{
@@ -60,7 +36,10 @@ export async function preflightUngroup(options,ctx,config){
   resolveUngroupFields(request.parameters.ungroup,schemas,{requireKinds:request.target.kind==='existing',seasonality:request.parameters.seasonality});
   const fields=ungroupOutputFields({input_fields:schemas,ungroup:request.parameters.ungroup,method:request.mode});
   need(new Set(fields.map(f=>f.name.toLowerCase())).size===fields.length,'generated names conflict; rename inputs explicitly');
- }catch(error){error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;}
+ }catch(error){
+  if(saved.length)throw savedInputRefusal(error,options.operation,saved);
+  error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;
+ }
  return {verified:true,proofs};
 }
 export function validateUngroupInlineSources(c,native){

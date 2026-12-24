@@ -10,7 +10,7 @@ import {verifiedJavascriptExistingSchemaRefusal} from './javascript-existing-sch
 import {verifiedJavascriptWizardRefusal} from './javascript-wizard-recovery.mjs';
 import {verifiedJavascriptSourcePolicyRefusal,verifiedJavascriptEffectsSourceRefusal,JAVASCRIPT_EFFECTS_REQUIRE_DECLARED_OUTPUT} from './javascript-source-policy-refusal.mjs';
 import {NODE_ADD_ONLY_MODE, NODE_CONTRACT_REVISION, nodeFieldNamePattern, validateNodeTargetRequest} from './node-contracts.mjs';
-import {NODE_READ_MODE,nodeReadHandler,isUnchangedTextImportExecution,isUnchangedTransformExecution} from './node-read-contract.mjs';
+import {NODE_READ_MODE,nodeReadHandler,isUnchangedTextImportExecution,isUnchangedTransformExecution,captionOnlyRename} from './node-read-contract.mjs';
 
 const stable = v => Array.isArray(v) ? v.map(stable) : v && typeof v === 'object'
   ? Object.fromEntries(Object.keys(v).sort().map(k => [k, stable(v[k])])) : v;
@@ -56,11 +56,6 @@ function validateFreshVariableInputs(request,capabilities,mappings) {
         'Add a matching variable_inputs connection for '+label+' or remove its mapping.');
   }
 }
-
-// Owner decision node-rename-graph: the caption of an existing node is typed on the graph and nothing is configured.
-export const captionOnlyRename=request=>request.target?.kind==='existing'&&request.target.label!==undefined&&request.finish==='done'
-  &&request.mode!==NODE_READ_MODE&&request.parameters&&Object.keys(request.parameters).length===0&&!request.inputs.length&&!request.mappings?.length
-  &&!request.bindings?.length&&!request.variable_inputs?.length&&!request.read?.ports?.length&&!request.read?.variable_ports?.length;
 
 /** This shell is private until every required live driver and audit is admitted.
  * It does not interpret recipes and never invokes another executor or a model.
@@ -521,7 +516,7 @@ export async function applyNode({request, operation, handlers, drivers, record,
         state.effect_possible=true;state.pending=null;state.cleanup_complete=true;state.verified_refusal=true;
         state.pre_target_refusal=refusal.verification;
       }
-      if((name==='target'&&(['reform_mapped_preflight_completed','missing_values_preflight_completed','crosstable_preflight_completed'].includes(refusal?.verification)
+      if((name==='target'&&(PRE_TARGET_REFUSALS.includes(refusal?.verification)
           ||refusal?.verification==='node_move_position_mismatch'&&operation.targetPhase?.move_mismatch&&!operation.targetPhase.pending)
           ||replacementRefusal||regressionRefusal)
         &&refusal?.phase===name&&refusal.status==='FAILED'
@@ -530,7 +525,7 @@ export async function applyNode({request, operation, handlers, drivers, record,
         await acknowledge({phase:'node_phase_refused',signature,receipt:{...pending,...refusal}});
         state.effect_possible=true;state.pending=null;state.cleanup_complete=true;state.verified_refusal=true;
         // A read-only check before the target gesture refused the request: no node was created or changed.
-        if(name==='target'&&['reform_mapped_preflight_completed','missing_values_preflight_completed','crosstable_preflight_completed'].includes(refusal.verification))
+        if(name==='target'&&PRE_TARGET_REFUSALS.includes(refusal.verification))
           state.pre_target_refusal=refusal.verification==='crosstable_preflight_completed'&&refusal.proof?.parameters_valid===false
             ?'crosstable_fields':refusal.verification;
       }
@@ -794,14 +789,17 @@ export async function applyNode({request, operation, handlers, drivers, record,
       await acknowledge({phase:'node_draft_cleanup_required',signature,receipt});
       state.node=node;state.pending=receipt;state.cleanup_complete=false;
     }
+    const releaseNow=failure=>{
+      const release=()=>releaseNodeApply({operation,handlers,drivers,record,signal,failure});
+      return operation.releaseOwnDraft?operation.releaseOwnDraft(release):release();
+    };
     if(calculatorVariableMappingRefusal(operation,error.receipt)||restVariableMappingNoEffectRefusal(operation,error.receipt)||unionWizardOpeningRefusal(operation,error.receipt)
       ||variablesCalculatorDeactivationRefusal(operation,error.receipt)){
-      try{return await releaseNodeApply({operation,handlers,drivers,record,signal,
-        failure:{code:'NODE_APPLY_STOPPED',message:String(error.message).slice(0,1000)}});}
+      try{return await releaseNow({code:'NODE_APPLY_STOPPED',message:String(error.message).slice(0,1000)});}
       catch { /* Foreign owners/masks and unknown cleanup retain the original phase. */ }
     }
     if(error.nodeExecutionFailure?.code==='NODE_EXECUTION_FAILED'&&state.node&&state.pending&&!operation.transportUncertain) {
-      try {return await releaseNodeApply({operation,handlers,drivers,record,signal,failure:error.nodeExecutionFailure});}
+      try {return await releaseNow(error.nodeExecutionFailure);}
       catch { /* A native error never promotes an unconfirmed cleanup to PASS. */ }
     }
     if(request.target.type==='transform.enrich_data'&&state.pending?.phase==='output_mapping'&&error.code==='NODE_OUTPUT_FIELD_REQUIRED'){
@@ -815,7 +813,7 @@ export async function applyNode({request, operation, handlers, drivers, record,
       ?{code:'NODE_APPLY_STOPPED',message:String(error.message).slice(0,1000)}:undefined;
     if(state.pending?.phase==='configure'&&!operation.transportUncertain
       &&(jsonTreeConfigureFailure||error.restConfigureFailure||['exports.text','exports.excel','exports.lgd'].includes(request.target.type)&&operation.lastReceipt?.action_key==='node.export.next')){
-      try{return await releaseNodeApply({operation,handlers,drivers,record,signal,failure:error.restConfigureFailure??jsonTreeConfigureFailure});}
+      try{return await releaseNow(error.restConfigureFailure??jsonTreeConfigureFailure);}
       catch(cleanupError){error.message+='; owned wizard cancellation unconfirmed: '+String(cleanupError.message).slice(0,240);}
     }
     // A handler's own check stopped the step inside its wizard or at reading (a field of another kind, a blocked port), or
@@ -827,8 +825,7 @@ export async function applyNode({request, operation, handlers, drivers, record,
       &&operation.cleanupConfirmed!==false&&(!error.receipt&&!error.code&&error.name==='Error'||error.receipt?.error?.code==='WIZARD_PAGE_REFUSED')
       &&!signal?.aborted&&now()<(state.pending.phase==='read'?state.deadline:draftDeadline)
       &&!state.output_mapping_refusal&&!['exports.text','exports.excel','exports.lgd','programming.javascript'].includes(request.target.type)){
-      try{return await releaseNodeApply({operation,handlers,drivers,record,signal,
-        failure:{code:'NODE_APPLY_STOPPED',message:String(error.message).slice(0,1000)}});}
+      try{return await releaseNow({code:'NODE_APPLY_STOPPED',message:String(error.message).slice(0,1000)});}
       catch { /* Without the proof of a quiet node the phase stays pending. */ }
     }
     // A cancelled output reread has no unresolved launch. Release only after
@@ -1033,6 +1030,9 @@ export async function releaseNodeApply({operation,handlers,drivers,record,signal
 const removedLinks=target=>target.target?.removed_links?.length
   ?{removed_links:target.target.removed_links.map(link=>Object.fromEntries(['source','output','target','input'].map(f=>[f,link[f]])))}:{};
 
+const PRE_TARGET_REFUSALS=['reform_mapped_preflight_completed','missing_values_preflight_completed','crosstable_preflight_completed',
+  'saved_input_preflight_completed','source_activation_failed'];
+
 function preTargetRefusalInstruction(request,kind) {
   const target=JSON.stringify(request.target);
   if(kind==='crosstable_fields')return (request.target.kind==='new'?'No CrossTable node was created':'The existing CrossTable was not changed')
@@ -1040,7 +1040,11 @@ function preTargetRefusalInstruction(request,kind) {
     +target+'.';
   return (request.target.kind==='new'?'No node was created':'The existing node\'s settings were not changed')
     +': the request was refused before any target gesture, as the error describes. '
-    +(kind==='reform_mapped_preflight_completed'
+    +(kind==='saved_input_preflight_completed'
+      ?'Its saved inputs were read for the check and closed unchanged; opening them may have left the node inactive. '
+      :kind==='source_activation_failed'
+      ?'Only the source was run. '
+      :kind==='reform_mapped_preflight_completed'
       ?'Its input mapping and saved settings were read for the check and closed unchanged; opening them may have left the node inactive. '
       :kind==='javascript_existing_schema_mode_refused'
       ?'Its saved source and settings were read for the check and that read was discarded unchanged. '

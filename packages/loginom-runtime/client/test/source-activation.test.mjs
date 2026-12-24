@@ -1,0 +1,82 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {activateSources,withSourceActivation} from '../lib/source-activation.mjs';
+import {createCandidateNodeSupport} from '../lib/node-support.mjs';
+
+const workflow={workflow_id:'wf',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',navigation_path:[{tid:'path',label:'Scenario'}]};
+const config={targetOrigin:'http://localhost',targetBuild:'7.4.2'};
+const ref=node_id=>({document_id:'doc',workflow_id:'wf',node_id});
+const node=(id,type='transform.calculator',extra={})=>({ref:ref(id),type,label:id,locked:false,inputs:[0],outputs:[0],...extra});
+const link=(source,target,input=0)=>({source,output:0,target,input});
+
+// The browser is replaced at its boundary: the port activity it reads, and the run of a graph node.
+function fixture({nodes,links=[],variable_links,request={},inactive=[]}){
+ const runs=[],idle=new Set(inactive);
+ const parameters={document_id:'doc',workflow_ref:workflow,target:{kind:'existing',type:'transform.calculator',ref:ref('edited')},inputs:[],mappings:[],
+  mode:'expression',parameters:{expressions:[]},finish:'execute',...request};
+ const execute=async code=>{
+  const owner=nodes.find(n=>code.includes(JSON.stringify(n.ref))).ref,context={...owner,verified:true,surface:'graph',locked:false};
+  const port={index:0,native_index:0,active:!idle.has(owner.node_id),port_guid:'out',tid:'MF;TF-1;Graph;'+owner.node_id+';Output_Data-0'};
+  return code.includes('readOutputContext')?{verified:true,node_context:context,ports:[port],variable_ports:[port]}
+   :{status:'SUCCEEDED',output:{origin:config.targetOrigin,loginom_build:config.targetBuild,workflow_ref:workflow,dom_epoch:{document:'doc'},scan:{complete:true},
+    wizard:{status:'absent'},prepared_node_context:context,ui:{masks:[],dialogs:[],truncated:{elements:false,masks:false,dialogs:false},elements:[]}}};
+ };
+ const options={operation:{id:'apply',parameters,action:{action_key:'node.apply',revision:'1'},deadline:Date.now()+60000,nodeTargetAdapter:{observe:async()=>structuredClone({nodes,links,variable_links,foreign_links:[]})}},
+  execute,now:Date.now,onRecord:async event=>structuredClone(event),receiptOptions:()=>assert.fail('Reading activity needs no gesture')};
+ const runner={createDriver:()=>({prepare:async()=>{},waitCompleted:async()=>({verified:true,owner_verified:true,status:'completed',execution_id:'run'})}),
+  finishGraph:async(channel,driver,mode,target)=>{runs.push(target.node_id);idle.delete(target.node_id);return {execution_id:'run'};}};
+ return {options,runs,run:()=>activateSources(options,{deadline:Date.now()+60000},{...config,...runner})};
+}
+
+test('only the source is run: the edited node may be the broken one',async()=>{
+ const f=fixture({nodes:[node('source'),node('edited')],links:[link('source','edited')],inactive:['source','edited']});
+ await f.run();
+ assert.deepEqual(f.runs,['source']);
+});
+
+test('a source named by the request replaces the present link',async()=>{
+ const f=fixture({nodes:[node('old'),node('new'),node('edited')],links:[link('old','edited')],inactive:['old','new'],
+  request:{inputs:[{source:ref('new'),output:0,input:0}]}});
+ await f.run();
+ assert.deepEqual(f.runs,['new']);
+});
+
+test('the source of a variable input is run too',async()=>{
+ const f=fixture({nodes:[node('table'),node('vars','variables.from_table'),node('edited')],links:[link('table','edited')],
+  variable_links:[{...link('vars','edited'),kind:'variables'}],inactive:['vars']});
+ await f.run();
+ assert.deepEqual(f.runs,['vars']);
+});
+
+test('scenario variables, boundary and locked nodes are left as they are',async()=>{
+ const f=fixture({nodes:[node('user','variables.user'),node('boundary','control.supernode_output',{boundary_role:'input'}),node('busy','transform.calculator',{locked:true}),node('edited')],
+  links:[link('user','edited'),link('boundary','edited',1),link('busy','edited',2)],inactive:['user','boundary','busy']});
+ await f.run();
+ assert.deepEqual(f.runs,[]);
+});
+
+for(const type of ['integration.rest_request','integration.soap_request','programming.javascript','programming.python','exports.text','imports.database','bg-vendor-icon-unknown'])
+for(const [finish,expected] of [['done',[]],['execute',['middle']]])
+test('a source behind '+type+' is run only when the request executes: finish '+finish,async()=>{
+ const f=fixture({nodes:[node('origin',type),node('middle'),node('edited')],links:[link('origin','middle'),link('middle','edited')],
+  inactive:['middle'],request:{finish}});
+ await f.run();
+ assert.deepEqual(f.runs,expected);
+});
+
+test('the step is wrapped only for an edit of an existing node',()=>{
+ const drivers={},existing={kind:'existing',type:'transform.calculator',ref:ref('edited')};
+ const base={target:existing,inputs:[],mappings:[],parameters:{expressions:[]},finish:'execute'};
+ const wrapped=(request,extra)=>withSourceActivation(drivers,{operation:{parameters:{...base,...request}}},config,extra)!==drivers;
+ assert.equal(wrapped({}),true);
+ for(const request of [{target:{kind:'new',type:'transform.calculator'}},{finish:'close'},{remove_inputs:[0]},{finish:'done',parameters:{},target:{...existing,label:'Renamed'}}])
+  assert.equal(wrapped(request),false,JSON.stringify(request));
+ assert.equal(wrapped({},{readOnly:true}),false);
+});
+
+for(const type of ['transform.calculator','transform.date_time','transform.reform_columns','transform.group_data','transform.union_data','transform.replace_columns','preprocessing.smoothing','exports.text'])
+test('every node type goes through the one activation place: '+type,()=>{
+ const operation={parameters:{target:{kind:'existing',type,ref:ref('edited')},inputs:[],mappings:[],parameters:{x:1},finish:'execute',mode:'x'}};
+ const drivers=createCandidateNodeSupport(config).nodeApplyDriverFactory({operation,execute:async()=>{},onRecord:async e=>e,now:Date.now,receiptOptions:()=>({})});
+ assert.match(drivers.beforeTarget.toString(),/activateSources/);
+});

@@ -56,7 +56,7 @@ export function resolveEnrichTables(p,schemas){
   const input=schemas[t.port];need(input&&t.keys.length>0,'Enrich lookup schema and nonempty keys required');
   const pairs=t.keys.map(k=>{
    const main=schemas[0].filter(f=>f.name===k.main),lookup=input.filter(f=>f.name===k.lookup);
-   need(main.length===1&&lookup.length===1,'Exact enrichment key field is missing or ambiguous');
+   need(main.length===1&&lookup.length===1,'Exact enrichment key field is missing or ambiguous: input '+(main.length===1?t.port+' has no single field '+JSON.stringify(k.lookup.slice(0,100)):'0 has no single field '+JSON.stringify(k.main.slice(0,100))));
    need(main[0].type===lookup[0].type,'Enrich key types differ; convert upstream explicitly');
    return {main:k.main,source:k.lookup};
   });

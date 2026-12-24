@@ -32,7 +32,7 @@ const retypedMapping={...partial,autosync:true,
   target_fields:[typed('margin','integer'),typed('region_code','string',null),typed('revenue','integer'),typed('cost','integer'),
     typed('store_id','string'),{...typed('COL10','integer','region_code')},typed('payroll','integer')]};
 
-function fixture({materialized=false,executionFails=false,mappings=[],finish='execute',python=false,noFields=false,tabular,linked=true,stays=false,initial,failure,timeoutCondition}={}){
+function fixture({materialized=false,executionFails=false,mappings=[],finish='execute',python=false,noFields=false,tabular,linked=true,stays=false,initial,failure,timeoutCondition,edits=false}={}){
   const calls=[],records=[];
   let surface='graph',executed=materialized;
   const state=()=>({prepared_node_context:{...node,verified:true,surface,locked:false},
@@ -52,8 +52,8 @@ function fixture({materialized=false,executionFails=false,mappings=[],finish='ex
     control:(s,key,verb)=>{const es=s.ui.elements.filter(e=>e.tid===s.wizard.root_tid+';'+key&&e.allowed_actions.includes(verb));if(es.length!==1)throw Error('control '+key);return es[0];},
     createNodeProcedure:()=>channel,calculatorParametersSchema:{},calculatorConfigurationReadback:()=>{},validateCalculatorParameters:()=>{},
     inputMappingGraph:g=>g,inputMappingOrigin:()=>'origin',inputMappingState:()=>({}),sameInputRecovery:()=>true,journalCopy,
-    resolveConfiguredOutputMapping,configureOutputFields:async()=>{throw Error('no field edits expected');},
-    reorderOutputFields:async()=>{throw Error('no reorder expected');},
+    resolveConfiguredOutputMapping,configureOutputFields:async(c,requested)=>{if(!edits)throw Error('no field edits expected');calls.push('edit');return {fields:requested.fields.length};},
+    reorderOutputFields:async()=>{if(!edits)throw Error('no reorder expected');return {};},
     configureOutputAutosync:async(c,value)=>{calls.push('autosync:'+value);return {autosync:value};},
     readOutputDefinitionPages:async(c,{expectedCount})=>{const fields=state().node_mapping.target_fields;
       assert.equal(fields.length,expectedCount);return {fields:fields.map(({name,label,type,data_kind})=>({name,label,type,data_kind})),total_columns:fields.length};},
@@ -140,6 +140,29 @@ test('an empty Python input that stays empty after the run is refused before any
   const f=fixture({python:true,stays:true});
   await assert.rejects(f.run(),/Input materialization/);
   assert.ok(!f.calls.includes('finish_wizard'));
+});
+
+// An input column edit on a reopened, unexecuted package needs the whole upstream schema just as an unchanged input does.
+const rename=[{direction:'input',port:0,fields:['a','b','c','d','key','e'].map(n=>({source:{kind:'configured_field',name:n},
+  name:n==='a'?'amount':n,label:n==='a'?'Amount':n}))}];
+for(const [name,options] of [['partial',{}],['empty',{noFields:true}]])
+test('a requested input column edit on a '+name+' reopened input runs the saved configuration once first',async()=>{
+  const f=fixture({...options,mappings:rename,edits:true});
+  const value=await f.run();
+  assert.deepEqual(f.calls,['openInputPort','close','prepare','execute:execute','wait','openInputPort','edit','finish_wizard']);
+  assert.ok(value.input_materialization);
+});
+
+test('a requested input column edit on a complete input starts no run',async()=>{
+  const f=fixture({materialized:true,mappings:rename,edits:true});
+  await f.run();
+  assert.deepEqual(f.calls,['openInputPort','edit','finish_wizard']);
+});
+
+test('a reopened Python input without fields is run before a requested input edit too',async()=>{
+  const f=fixture({python:true,mappings:[{direction:'input',port:0,autosync:true}]});
+  await f.run();
+  assert.deepEqual(f.calls,['openInputPort','close','prepare','execute:execute','wait','openInputPort','autosync:true','finish_wizard']);
 });
 
 for(const [name,mappings] of [['an unchanged',[]],['an autosync',[{direction:'input',port:0,autosync:true}]]])

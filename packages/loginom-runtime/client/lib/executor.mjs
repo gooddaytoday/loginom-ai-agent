@@ -34,7 +34,8 @@ import {nodeOutputReadBudget,nodeOutputCleanupAllowance} from '../../src/call-ti
 import {readQualityPortOutput} from './quality-moda.mjs';
 import {linkedInputReceipt} from './user-results.mjs';
 import {confirmedTablePort,sampleFromReceipt} from './node-output-view.mjs';
-import { applyNode, validateNodeApplyRequest, reconcileNodeWorkflow, releaseNodeApply, NodeVariableInputError, captionOnlyRename } from './node-apply.mjs';
+import { applyNode, validateNodeApplyRequest, reconcileNodeWorkflow, releaseNodeApply, NodeVariableInputError } from './node-apply.mjs';
+import { captionOnlyRename } from './node-read-contract.mjs';
 import {reconcileOutputMappingPhase} from './node-output-mapping-recovery.mjs';
 import {reconcileInputMappingPhase} from './node-input-mapping-recovery.mjs';
 import { createNodeOperationRunner } from './node-operation-runner.mjs';
@@ -2798,7 +2799,7 @@ export function parseCapabilityResult(response,{redactor}={}) {
   throw error;
 }
 
-export function createActionRuntime({ pinned, execute, artifactStore, allowCandidate = false, onRecord = async () => {}, redactor, now = Date.now, targetBuild = pinned?.compatibility?.loginom_build, targetOrigin, retainedWorkspace, getNodeContractPins = () => pinned.pins, nodeTargetAdapterFactory = createNodeTargetBrowserAdapter,
+export function createActionRuntime({ pinned, execute, artifactStore, allowCandidate = false, onRecord = async () => {}, redactor, now = Date.now, targetBuild = pinned?.compatibility?.loginom_build, targetOrigin, retainedWorkspace, personTouched, getNodeContractPins = () => pinned.pins, nodeTargetAdapterFactory = createNodeTargetBrowserAdapter,
   javascriptSourceAdapterFactory = createJavascriptManagedSourceAdapter,
   nodeApplyHandlers = new Map(), nodeApplyDriverFactory, getStorageBinding = () => null, getPreparationReceipt = () => null,
   browserRecovery = false, probePreparedPage, reopenNodePackage, cacheDirectory, serverSourceCache = true, receiptSequence, protectOperation, nodeOutputRedactor, nodeOutputPages }) {
@@ -5778,6 +5779,15 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           }
           // Private attestation of the existing session gate, including cleanup.
           operation.exclusiveNodeExecution=()=>running===true&&pending===operation;
+          // While the step still runs, the wizard it opened holds only its own draft unless a person reached the window
+          // since the step began. An unknown answer leaves an open wizard to the person, as before.
+          const startedAt=Date.now();
+          if(retainedWorkspace)operation.releaseOwnDraft=async release=>{
+            if(operation.agentDraft||await personTouched?.(startedAt)!==false)return release();
+            operation.agentDraft=true;
+            try{return await release();}
+            catch(error){delete operation.agentDraft;throw error;}
+          };
           if(retainedWorkspace)operation.requireReleaseDraft=()=>{
             if(operation.agentDraft||operation.releaseDraftKey&&!operation.retainedDraftChanged)return;
             markEditedDraft(operation.id,'release_wizard_snapshot');

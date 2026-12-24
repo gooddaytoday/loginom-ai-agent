@@ -21,6 +21,7 @@ import {preflightColUnion} from '../lib/col-union-preflight.mjs';
 import {preflightEnrich} from '../lib/enrich-preflight.mjs';
 import {preflightJoin} from '../lib/join-node.mjs';
 import {preflightUngroup} from '../lib/ungroup-node.mjs';
+import {withSourceActivation} from '../lib/source-activation.mjs';
 import {prepareImportBinding,settleImportBindingBeforeTarget} from '../lib/import-bindings.mjs';
 import {actions} from './support/executor-fixture.mjs';
 import {chromiumSandbox} from './support/chromium-fixture.mjs';
@@ -2291,6 +2292,8 @@ test('invalid filter output leaves the direct link intact and releases the node 
 });
 
 const prefixes={enabled:false,name:'',label:''};
+// A saved input is read and closed, then the preview of a REQUESTED source is refused: that stopped phase still needs its
+// release. Refusals of the request against the saved inputs themselves are clean («saved inputs» below).
 for(const [type,mode,preflight,parameters,sourceLabel] of [
  ['replace_columns','external',preflightReplacementSource,{output_mode:'replace',rules:[
   {field:{kind:'input_field',name:'Code'},type:'string',case_sensitive:true,other:{mode:'keep'},
@@ -2298,9 +2301,6 @@ for(const [type,mode,preflight,parameters,sourceLabel] of [
  ['union_data','append_all',preflightUnion,{prefixes,tables:[{port:1,fields:[{source:'Code',main:'Code'}]}]},'union_input_1'],
  ['col_union_data','positional',preflightColUnion,{},'col_union_input_1'],
  ['enrich_data','left',preflightEnrich,{enrichment:{prefixes,tables:[{port:1,keys:[{main:'Code',lookup:'Code'}]}]}},'enrich_input_1'],
- ['join_data','inner',preflightJoin,{keys:[{left:'Code',right:'Code'}],case_sensitive:true,include_joined_keys:false}],
- ['ungroup_data','shares',preflightUngroup,{ungroup:{keys:[{total:'Group',support:'Group'}],value_field:'Total',item_field:'Item',
-  share_field:'Share',rounding:{format:'none'},balance:'none'}}],
 ])for(const scenario of type==='union_data'?['settled','inactive','missing receipt','unconfirmed cleanup','changed graph',
  'changed graph between reads','lost Close reply','lost Close reply with late receipt','repainted node']:['settled'])
 test(type+' preflight after cancelling input 0: '+scenario,async()=>{
@@ -2357,7 +2357,7 @@ test(type+' preflight after cancelling input 0: '+scenario,async()=>{
     return closeReceipt;
    }
    if(code.includes('async page => (async function readGraph'))return structuredClone(f.graph);
-   if(code.includes('async function readNodeMapping'))return {verified:true,inventory_complete:sourceLabel!==undefined,source_identity_verified:true,
+   if(code.includes('async function readNodeMapping'))return {verified:true,inventory_complete:true,source_identity_verified:true,
     mapping_wizard:'TuneDataSourceMappingWizard',node_context:wizardContext,source_fields:[field],target_fields:[{...field,source:field}]};
    if(code.includes('readOutputContext'))return {verified:true,node_context:graphContext(source),ports:[port]};
    const owner=code.includes(JSON.stringify(source))?source:target;
@@ -2372,13 +2372,13 @@ test(type+' preflight after cancelling input 0: '+scenario,async()=>{
  f.graph.nodes.push({ref:source,type:'imports.text',inputs:[],outputs:[0,1],locked:false},
   {ref:target,type:nodeType,inputs:[0,1],outputs:[0],locked:false});
  const replaceExisting=type==='replace_columns';
- const connected=replaceExisting||!sourceLabel?[0,1]:[0];
+ const connected=replaceExisting?[0,1]:[0];
  f.graph.links.push(...connected.map(input=>({source:source.node_id,target:target.node_id,input,output:0})));
  f.adapter.verifyWorkflow=async()=>({status:'SUCCEEDED',verified:true,document_id:'doc',workflow_ref:workflow,effect_possible:false,cleanup_complete:true});
  f.adapter.activateWorkflow=f.adapter.verifyWorkflow;
  const before=structuredClone(f.graph);
 
- const inputs=sourceLabel?[{source,output:1,input:1,...(replaceExisting?{replace_existing:true}:{})}]:[];
+ const inputs=[{source,output:1,input:1,...(replaceExisting?{replace_existing:true}:{})}];
  await f.runtime.startNodeApply({...request(),target:{kind:'existing',type:nodeType,ref:target},mode,inputs,parameters});
  const {outcome:result}=await f.runtime.waitNodeApply('apply',{timeoutMs:1000});
  assert.equal(active,false,JSON.stringify(result.error));
@@ -2386,7 +2386,7 @@ test(type+' preflight after cancelling input 0: '+scenario,async()=>{
  assert.deepEqual(f.graph,before);
  const lateReceipt=scenario==='lost Close reply with late receipt';
  assert.match(result.error?.message,lateReceipt?/Close reply lost/:
-  sourceLabel?new RegExp('Exact upstream '+sourceLabel+' port required'):/Complete native mapping source identity required/);
+  new RegExp('Exact upstream '+sourceLabel+' port required'));
  assert.equal(result.status,wasActive?'AMBIGUOUS':'NOT_APPLIED');
  assert.equal(result.effect_possible,wasActive);
  assert.equal(result.cleanup_complete,!wasActive);
@@ -2440,6 +2440,138 @@ test(type+' preflight after cancelling input 0: '+scenario,async()=>{
  assert.deepEqual(f.graph,retainedGraph);
  assert.deepEqual(f.calls,['source']);
  f.runtime.assertPreparationAllowed();
+});
+
+// Live: in a reopened package a source that has not run gives the next node only a part of its fields, all of them linked.
+// Every edit of an existing node first runs such sources; nodes with several inputs then check the request against their
+// saved inputs before anything changes.
+const column=(name,type='string',data_kind='Дискретный')=>({name,label:name,type,data_kind});
+const savedInputKinds={
+ join_data:{mode:'inner',preflight:preflightJoin,fields:[[column('Code'),column('Sum','real','Непрерывный')],[column('Code'),column('Name')]],
+  parameters:key=>({keys:[{left:key,right:'Code'}],case_sensitive:true,include_joined_keys:false})},
+ union_data:{mode:'append_all',preflight:preflightUnion,fields:[[column('Code'),column('Sum','real','Непрерывный')],[column('Code')]],
+  parameters:key=>({prefixes,tables:[{port:1,fields:[{source:key,main:'Code'}]}]})},
+ col_union_data:{mode:'positional',preflight:preflightColUnion,fields:[[column('Code'),column('Sum','real','Непрерывный')],[column('Code')]],parameters:()=>({})},
+ enrich_data:{mode:'left',preflight:preflightEnrich,fields:[[column('Code'),column('Sum','real','Непрерывный')],[column('Code'),column('Name')]],
+  parameters:key=>({enrichment:{prefixes,tables:[{port:1,keys:[{main:key,lookup:'Code'}]}]}})},
+ replace_columns:{mode:'external',preflight:preflightReplacementSource,fields:[[column('Code')],[column('Value'),column('Replacement')]],
+  parameters:key=>({output_mode:'replace',rules:[{field:{kind:'input_field',name:key},type:'string',case_sensitive:true,other:{mode:'keep'},
+   external:{port:1,value:'Value',replacement:'Replacement',information:[],unused:[]}}]})},
+ ungroup_data:{mode:'shares',preflight:preflightUngroup,fields:[[column('Group'),column('Total','real','Непрерывный')],
+   [column('Group'),column('Item'),column('Share','real','Непрерывный')]],
+  parameters:key=>({ungroup:{keys:[{total:key==='Code'?'Group':key,support:'Group'}],value_field:'Total',item_field:'Item',share_field:'Share',rounding:{format:'none'},balance:'none'}})},
+};
+async function savedInputs(type,{inactive=[],cascade=false,run='completed',key='Code',deactivates=true}={}){
+ const kind=savedInputKinds[type],nodeType='transform.'+type,config={targetOrigin:'http://localhost',targetBuild:'7.4.2'};
+ const sources=[{document_id:'doc',workflow_id:'wf',node_id:'left'},{document_id:'doc',workflow_id:'wf',node_id:'right'}];
+ const target={document_id:'doc',workflow_id:'wf',node_id:'transform'},rootTid=workflow.prefix+';WizrdMCF';
+ const graphContext={...target,verified:true,surface:'graph',locked:false};
+ const count={opens:0,closes:0},runs=[],idle=new Set(inactive);let open,opened,mutation,active=deactivates;
+ const stored=port=>kind.fields[port].map((f,index)=>({...f,index,record_id:'r'+port+index,field_id:'f'+port+index}));
+ const mapping=port=>{
+  const all=stored(port),full={source_fields:all,target_fields:all.map(f=>({...f,source:f}))};
+  // Until its source runs, only the first field is known, and it looks complete: linked, nothing empty.
+  return idle.has(sources[port].node_id)?{source_fields:full.source_fields.slice(0,1),target_fields:full.target_fields.slice(0,1)}:full;
+ };
+ const read=code=>{
+  const wizardContext={...target,verified:true,surface:'wizard',tid:rootTid,locked:false,input_port:opened};
+  if(mutation){
+   const receipt={...mutation,status:'SUCCEEDED',effect_possible:true,cleanup_complete:true};mutation=undefined;
+   if(receipt.action_key==='node.input_port.open.internal'){
+    open=Number(/"port":(\d+)/.exec(code)[1]);count.opens++;
+    const trace=active?[{event:'input_port_deactivation_issued'}]:[];active=false;trace.push({event:'input_port_wizard_verified'});
+    opened={direction:'input',port:open,native_index:open,port_guid:'in-'+open,opening_operation_id:receipt.operation_id};
+    return {...receipt,output:{...opened,...target,verified:true,surface:'wizard'},trace};
+   }
+   count.closes++;open=undefined;
+   return {...receipt,action_revision:'1',phase:'verified',output:{},error:null,trace:[]};
+  }
+  if(code.includes('async page => (async function readGraph'))return structuredClone(f.graph);
+  const asked=sources.find(source=>code.includes(JSON.stringify(source)));
+  if(code.includes('readOutputContext'))return {verified:true,node_context:{...asked,verified:true,surface:'graph',locked:false},
+   ports:[{index:0,native_index:0,active:!idle.has(asked.node_id),port_guid:'out-'+asked.node_id,tid:'MF;TF-1;Graph;'+asked.node_id+';Output_Data-0'}]};
+  if(code.includes('async function readNodeMapping'))return {verified:true,inventory_complete:true,source_identity_verified:true,
+   mapping_wizard:'TuneDataSourceMappingWizard',node_context:wizardContext,...mapping(open)};
+  const wizard=open===undefined?{status:'absent'}:{status:'observed',stage:'input_mapping',root_tid:rootTid,root_ref:'ui-wizard'};
+  return {status:'SUCCEEDED',output:{origin:'http://localhost',loginom_build:'7.4.2',workflow_ref:workflow,dom_epoch:{document:'doc'},scan:{complete:true},
+   wizard,prepared_node_context:open!==undefined?wizardContext:asked?{...asked,verified:true,surface:'graph',locked:false}:graphContext,
+   ui:{masks:[],dialogs:[],truncated:{elements:false,masks:false,dialogs:false},elements:open===undefined?[]:[{tid:rootTid+';btnClose',ref:'ui-close',allowed_actions:['click']}]}}};
+ };
+ const runner={
+  createDriver:()=>({prepare:async()=>{},waitCompleted:async()=>run==='completed'
+   ?{verified:true,owner_verified:true,status:'completed',execution_id:'source-run'}
+   :{verified:true,failure_verified:true,cleanup_complete:true,status:'failed',execution_id:'source-run',error:{message:'Файл не найден'}}}),
+  finishGraph:async(channel,driver,mode,node)=>{runs.push(node.node_id);if(run==='completed'){idle.delete(node.node_id);if(cascade)idle.clear();}return {execution_id:'source-run'};},
+ };
+ const f=fixture({execute:async code=>code.includes('action_key:"node.apply.transport"')?{status:'SUCCEEDED',output:{value:read(code)}}:assert.fail('unexpected call'),
+  wrapDrivers:({operation,receiptOptions,execute},drivers)=>{
+   const options={operation,execute,now:Date.now,onRecord:async event=>structuredClone(event),
+    receiptOptions:(id,actionKey,signature)=>{mutation={operation_id:id,action_key:actionKey};return receiptOptions(id,actionKey,signature);}};
+   // The runtime sets the request on the operation before it builds the drivers.
+   return withSourceActivation({...drivers,beforeTarget:ctx=>kind.preflight(options,ctx,config)},options,{...config,...runner});
+  }});
+ const {validate}=createCandidateNodeSupport(config).nodeApplyHandlers.get(nodeType);
+ f.handlers.set(nodeType,{...f.handler,modes:[kind.mode],validate});
+ f.graph.nodes.push(...sources.map(ref=>({ref,label:ref.node_id,type:'imports.text',inputs:[],outputs:[0],locked:false})),{ref:target,type:nodeType,inputs:[0,1],outputs:[0],locked:false});
+ f.graph.links.push(...sources.map((s,input)=>({source:s.node_id,target:target.node_id,input,output:0})));
+ f.adapter.verifyWorkflow=async()=>({status:'SUCCEEDED',verified:true,document_id:'doc',workflow_ref:workflow,effect_possible:false,cleanup_complete:true});
+ f.adapter.activateWorkflow=f.adapter.verifyWorkflow;
+ const r={...request(),target:{kind:'existing',type:nodeType,ref:target},mode:kind.mode,inputs:[],parameters:kind.parameters(key)};
+ const result=await f.runtime.runNodeApply(r);
+ return {f,result,count,runs,target};
+}
+
+for(const type of Object.keys(savedInputKinds))
+test('source activation: '+type+' runs each inactive source once, then the edit sees the whole schema',async()=>{
+ const {result,count,runs}=await savedInputs(type,{inactive:['left','right']});
+ assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+ assert.deepEqual(runs,['left','right']);assert.deepEqual(count,{opens:2,closes:2});
+});
+for(const type of Object.keys(savedInputKinds))
+test('source activation: '+type+' with active sources starts no run',async()=>{
+ const {result,runs}=await savedInputs(type);
+ assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+ assert.deepEqual(runs,[]);
+});
+test('source activation: a source activated through a common ancestor is not run again',async()=>{
+ const {result,runs}=await savedInputs('join_data',{inactive:['left','right'],cascade:true});
+ assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+ assert.deepEqual(runs,['left']);
+});
+test('source activation: a source that cannot run is a clean refusal before any change',async()=>{
+ const {f,result,count,runs}=await savedInputs('join_data',{inactive:['left'],run:'failed'});
+ assert.equal(result.status,'FAILED',JSON.stringify(result.error));
+ assert.equal(result.cleanup_complete,true);assert.equal(result.output.pending_phase,null);assert.equal(result.output.node,null);
+ assert.match(result.error.message,/source node «left» feeding this node could not run.*Файл не найден/);
+ assert.equal(result.output.next_step.tool,'dock_node_apply');assert.match(result.output.next_step.instruction,/settings were not changed/);
+ assert.deepEqual(runs,['left']);assert.equal(count.opens,0);f.runtime.assertPreparationAllowed();
+});
+for(const type of Object.keys(savedInputKinds).filter(t=>t!=='col_union_data'))
+for(const deactivates of [true,false])
+test('saved inputs: '+type+' with an absent field is a clean failure naming it, node active='+deactivates,async()=>{
+ const {f,result,runs,target}=await savedInputs(type,{key:'Cod',deactivates});
+ assert.equal(result.status,'FAILED',JSON.stringify(result.error));
+ assert.equal(result.cleanup_complete,true);assert.equal(result.output.pending_phase,null);assert.equal(result.output.node,null);
+ assert.match(result.error.message,/Visible input fields: input 0: (Code|Group)/);
+ assert.equal(result.output.next_step.tool,'dock_node_apply');
+ assert.equal(result.output.next_step.original_operation_id,'apply');
+ assert.ok(result.output.next_step.instruction.includes(JSON.stringify(target)));
+ assert.deepEqual(runs,[]);f.runtime.assertPreparationAllowed();
+ const compact=compactNodeResult({operation_id:'apply',state:'settled',outcome:result});
+ assert.equal(compact.status,'FAILED');assert.equal(compact.next_step.instruction,result.output.next_step.instruction);
+ assert.match(compact.error.message,/Visible input fields/);
+ // The Desktop write gate admits the corrected request.
+ let settled=false;
+ const graph={document_id:'doc',workflow_ref:workflow,complete:true,interaction_ready:true,nodes:[],links:[],foreign_links:[]};
+ const gate=createStepRetry({workspace:()=>({document_id:'doc',workflow_ref:workflow}),receipt:id=>settled&&id==='apply'?result:undefined,rebound:()=>null,unsettled:()=>false,busy:()=>false,
+  confirmedSave:()=>false,label:()=>'',observe:async()=>({status:'READY',document_id:'doc',workflow_ref:workflow,graph,package_ref:{path:'/p.lgp'},modified:true})});
+ const step=gate.admit('dock_node_apply',{operation_id:'apply'});settled=true;
+ await gate.finish('dock_node_apply',{operation_id:'apply'},{structuredContent:result},step.step,new AbortController().signal);
+ assert.equal(gate.admit('dock_node_apply',{operation_id:'corrected'}).blocked,undefined);
+});
+test('saved inputs: the absent join key is named',async()=>{
+ const {result}=await savedInputs('join_data',{key:'Cod'});
+ assert.match(result.error.message,/Join key is absent or ambiguous: input 0 has no single field "Cod"/);
 });
 
 test('fresh reopened graph is bound before source schema preflight',async()=>{
