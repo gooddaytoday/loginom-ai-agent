@@ -132,11 +132,12 @@ const wsReexportPlugin: BunPlugin = {
   },
 }
 // Loginom AI Agent: unpdf reads the text of a project's PDF and only names the optional canvas package in an error
-// text. verify-artifact takes that name for the simulation's renderer, which must not ship.
+// text. verify-artifact takes that name for the simulation's renderer, which must not ship. The dev channel's source maps
+// carry it from every module of the package, not only from the one that stays in the code.
 const unpdfPlugin: BunPlugin = {
   name: "unpdf-canvas-name",
   setup(build) {
-    build.onLoad({ filter: /[/\\]unpdf[/\\]dist[/\\]pdfjs\.mjs$/ }, async (args) => ({
+    build.onLoad({ filter: /[/\\]unpdf[/\\]dist[/\\][^/\\]+\.mjs$/ }, async (args) => ({
       contents: (await Bun.file(args.path).text()).replaceAll("@napi-rs/canvas", "canvas"),
       loader: "js",
     }))
