@@ -89,7 +89,7 @@ async function runQuickAccess(page, task, runtime, poll, _evaluate, surface, rec
           return verified ? next : null;
         }, {label:'the verified Quick Access update'});
       } else {
-        if (!await read('close')) throw Error('The owned component context menu could not be closed');
+        await poll(page, task.deadline, () => read('close'), {label:'dismissible component context menu'});
         state = await poll(page, task.deadline, async () => {
           const next = await read('quiet');
           return next && !next.animating ? next : null;
@@ -143,7 +143,7 @@ function quickAccessSurface(rt, {task, phase, menuCommands, vendorGuid}, surface
     ? Boolean(targetRecord && targetGuid === (vendorGuid ?? targetGuid) && pnlVendors.getSelection()?.[0] === targetRecord)
     : null;
   if (phase === 'menu' || phase === 'close') {
-    if (!overlays.menus.length) return null;
+    if (!overlays.menus.length) return phase === 'close' ? true : null;
     const menu = rt.one(overlays.menus, 'component context menu');
     const menuTid = 'mnComponentsContextMenu';
     rt.need(menu.getAttribute('data-tid') === menuTid || rt.inside(menu, menuTid + ';mniAddNewNode'),

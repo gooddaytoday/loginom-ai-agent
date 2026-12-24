@@ -1181,7 +1181,9 @@ for (const [action, source, unexpectedMessage, lock] of [
 
 for (const [action, mode, initial, text, delay] of [
   ['cancel', 'unnamed link', '', undefined, 1],
+  ['cancel', 'unexpected label on cancel', '', undefined, 1],
   ['cancel', 'existing label', 'Existing label', undefined, 1],
+  ['cancel', 'applied label covering the link midpoint', '', undefined, 1],
   ['apply', 'clear label', 'Existing label', '', 2],
   ['apply', 'wrapped SVG text', 'Existing label', 'Выходной набор данных', 2],
   ['apply', 'mxGraph foreignObject', 'Existing label', 'New label', 2],
@@ -1243,6 +1245,8 @@ for (const [action, mode, initial, text, delay] of [
         return;
       }
       const svgText = addElement(caption, 'text', {text:value});
+      if (mode === 'applied label covering the link midpoint' && value === 'New label')
+        caption.rect = svgText.rect = {x:740, y:200, width:20, height:20};
       caption.textContent = value;
       if (mode === 'wrapped SVG text' && value === text) {
         addElement(svgText, 'tspan', {text:'Выходной'});
@@ -1275,7 +1279,7 @@ for (const [action, mode, initial, text, delay] of [
       insertText:async value => { editor.value = value; },
       press:async key => {
         if (key === 'F2') {
-          if (!link.FLabel) setCaption('DataSource');
+          if (!link.FLabel) setCaption('Выходной набор данных');
           editor = addElement(canvas, 'textarea', {className:'mxCellEditor'});
           editor.value = link.FLabel.FRawValue;
           document.activeElement = editor;
@@ -1283,14 +1287,23 @@ for (const [action, mode, initial, text, delay] of [
         } else if (key === 'Backspace') editor.value = '';
         else if (key === 'Escape' || key === 'Enter') {
           if (mode === 'stale SVG text') link.FLabel = null;
-          else setCaption(editor.value);
+          else setCaption(mode === 'unexpected label on cancel' ? 'Выходной набор данных' : editor.value);
           if (mode === 'missing SVG text') caption.remove();
           if (mode === 'foreign label cell') link.FLabel.FCell = {parent:{}};
           editor.remove();
+          document.activeElement = document.body;
           selected = mode === 'foreign selection on settle' ? [{}] : [];
         } else assert.equal(key, 'ControlOrMeta+A');
       },
     };
+    if (mode === 'applied label covering the link midpoint') {
+      const applied = await run('link_label', {action:'apply', link_tid, text:'New label'});
+      assert.equal(applied.status, 'SUCCEEDED', JSON.stringify(applied));
+      assert.equal(applied.output.label, 'New label');
+      assert.ok(caption.contains(document.elementFromPoint(750, 210)));
+      waits = 0;
+    }
+    const before = link.FLabel?.FRawValue ?? '';
     const result = await run('link_label', {action, link_tid, ...(action === 'apply' ? {text} : {})});
     if (mode === 'hidden mxGraph foreignObject') {
       assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
@@ -1309,6 +1322,7 @@ for (const [action, mode, initial, text, delay] of [
       'missing SVG text':/rendered text.*does not match/,
       'foreign label cell':/model label.*does not belong/,
       'stale SVG text':/rendered text.*does not match/,
+      'unexpected label on cancel':/did not preserve the original link label/,
     }[mode];
     if (expectedError) {
       assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
@@ -1320,8 +1334,9 @@ for (const [action, mode, initial, text, delay] of [
     assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
     assert.equal(result.effect_possible, true);
     assert.equal(waits, delay);
-    assert.equal(result.output.editor_value, initial || 'DataSource');
-    assert.equal(result.output.label, action === 'apply' ? text : initial || 'DataSource');
+    assert.equal(result.output.editor_value, before || 'Выходной набор данных');
+    assert.equal(result.output.label, action === 'apply' ? text : before);
+    assert.equal(link.FLabel?.FRawValue ?? '', result.output.label);
     assert.deepEqual(graph.getSelectionCells(), []);
     assert.equal(result.output.links_preserved, true);
     assert.equal(graph.isEditing(), false);
@@ -1882,19 +1897,23 @@ for (const mode of [
 test('SCNC-28–30 verifies the selected palette row and the native Quick Access effect', async t => {
   for (const [action, mode] of [
     ['component_commands', 'inspect'], ['component_commands', 'missing hide'], ['component_commands', 'stuck menu'],
+    ['component_commands', 'already closed'], ['component_commands', 'delayed hide after busy canvas'],
     ['add_favorite', 'catalog'], ['add_favorite', 'quick access'], ['remove_favorite', 'quick access'],
     ['remove_frequent', 'quick access'], ['remove_frequent', 'hidden item'], ['add_favorite', 'disabled item'],
     ['add_favorite', 'foreign selection'], ['add_favorite', 'effect absent'],
   ]) await t.test(action + ': ' + mode, async () => {
     const {run, base, form, document, addElement, handlers, page, clicks, controller, components,
       expireBrowserDeadline} = graphFixture();
-    const path = mode === 'quick access' ? 'Быстрый_доступ>Сортировка' : 'Трансформация>Сортировка';
+    const alreadyClosed = mode === 'already closed';
+    const delayedHide = mode === 'delayed hide after busy canvas';
+    const quickPath = mode === 'quick access' || alreadyClosed || delayedHide;
+    const path = quickPath ? 'Быстрый_доступ>Сортировка' : 'Трансформация>Сортировка';
     const palette = base + ';colVendors_Компоненты>';
     const prefix = palette + 'Быстрый_доступ';
     const guid = 'vendor-sort';
     const targetRecord = {data:{guid}};
     const favorite = new Set(action === 'remove_favorite' ? [guid] : []);
-    const stats = new Map(action === 'remove_frequent' || mode === 'quick access' && action === 'add_favorite'
+    const stats = new Map(action === 'remove_frequent' || quickPath && action !== 'remove_favorite'
       ? [[guid, 1]] : []);
     const displayed = [...stats.keys()];
     const group = {childNodes:[], isExpanded:() => true};
@@ -1933,7 +1952,7 @@ test('SCNC-28–30 verifies the selected palette row and the native Quick Access
     const menu = addElement(document.body, 'div', {tid:menuTid, className:'x-menu', ext:{
       hide:mode === 'missing hide' ? undefined : () => {
         hides += 1;
-        if (mode !== 'stuck menu') menu.style.display = 'none';
+        if (mode !== 'stuck menu' && !delayedHide) menu.style.display = 'none';
       },
     }});
     menu.style.display = 'none';
@@ -1979,6 +1998,24 @@ test('SCNC-28–30 verifies the selected palette row and the native Quick Access
     });
     page.keyboard = {press:async () => {}};
     page.waitForTimeout = expireBrowserDeadline;
+    let waits = 0;
+    if (alreadyClosed || delayedHide) {
+      const evaluate = page.evaluate.bind(page);
+      page.evaluate = async expression => {
+        const observed = await evaluate(expression);
+        if (observed?.commands?.add_node) {
+          if (alreadyClosed) menu.style.display = 'none';
+          if (delayedHide) model.FSynchronizeCount = 1;
+        }
+        return observed;
+      };
+    }
+    if (delayedHide) page.waitForTimeout = async () => {
+      waits += 1;
+      if (waits === 1) model.FSynchronizeCount = 0;
+      if (hides === 1 && waits === 3) menu.style.display = 'none';
+      if (waits > 3) await expireBrowserDeadline();
+    };
     const result = await run('quick_access', {action, component_path:path});
     assert.equal(correctAtOpen, true, JSON.stringify(result));
     assert.deepEqual(clicks.slice(0, 2), [tid, tid]);
@@ -1992,8 +2029,10 @@ test('SCNC-28–30 verifies the selected palette row and the native Quick Access
       return;
     }
     const refused = ['hidden item', 'disabled item', 'foreign selection'].includes(mode);
+    if (!refused) assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
     if (refused || action === 'component_commands') {
-      assert.equal(hides, 1);
+      assert.equal(hides, alreadyClosed ? 0 : 1);
+      if (delayedHide) assert.equal(waits, 3);
       assert.equal(menu.checkVisibility(), false);
       assert.equal(applied, 0);
       assert.equal(clicks.length, 2);
@@ -2004,7 +2043,6 @@ test('SCNC-28–30 verifies the selected palette row and the native Quick Access
       assert.equal(result.cleanup_complete, true);
       return;
     }
-    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
     assert.equal(result.output.commands.add_node, 'disabled');
     if (action === 'component_commands') return;
     assert.equal(result.output.commands[action], 'available');

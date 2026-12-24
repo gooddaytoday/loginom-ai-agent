@@ -39,18 +39,22 @@ async function runLinkLabel(page, task, runtime, poll, _evaluate, surface, recei
     if (selected.label !== before.label) throw Error('The exact connection was not selected');
     await page.keyboard.press('F2');
     const opened = await poll(page, task.deadline, () => withSameGraph('editing'), {label:'owned link label editor'});
-    if (action === 'apply') {
+    const value = action === 'cancel' ? before.label : text;
+    // Studio can keep the port name suggested by F2 even when the editor closes with Escape.
+    const commit = action === 'apply' || opened.value !== value;
+    if (commit) {
       await page.keyboard.press('ControlOrMeta+A');
       if ((await withSameGraph('editing'))?.value !== opened.value) throw Error('The link label editor lost focus');
-      if (text) await page.keyboard.insertText(text);
+      if (value) await page.keyboard.insertText(value);
       else await page.keyboard.press('Backspace');
-      if ((await withSameGraph('editing'))?.value !== text) throw Error('Studio did not accept the requested link label');
+      if ((await withSameGraph('editing'))?.value !== value) throw Error('Studio did not accept the requested link label');
     }
-    await page.keyboard.press(action === 'apply' ? 'Enter' : 'Escape');
-    const value = action === 'cancel' ? opened.value : text;
-    const expected = value.trim() ? value : '';
+    await page.keyboard.press(commit ? 'Enter' : 'Escape');
+    const expected = action === 'cancel' || value.trim() ? value : '';
     const after = await poll(page, task.deadline, async () => {
       const current = await withSameGraph('settled');
+      if (action === 'cancel' && current && current.label !== before.label)
+        throw Error('Studio did not preserve the original link label');
       return current?.label === expected ? current : null;
     }, {label:'closed editor and verified rendered link label'});
     return receipt(task, {actionKey:task.key, status:'SUCCEEDED', effectPossible:clicked,
@@ -116,10 +120,12 @@ function linkLabelSurface(rt, {task, step}, surface, inventory) {
     const length = curve.getTotalLength?.();
     const matrix = curve.getScreenCTM?.();
     if (!(length > 0) || !matrix) continue;
-    const midpoint = curve.getPointAtLength(length / 2);
-    const x = matrix.a * midpoint.x + matrix.c * midpoint.y + matrix.e;
-    const y = matrix.b * midpoint.x + matrix.d * midpoint.y + matrix.f;
-    if (drawing.contains(document.elementFromPoint(x, y))) return {point:{x, y}, label, stamp};
+    for (const fraction of [0.5, 0.25, 0.75, 0.125, 0.875]) {
+      const point = curve.getPointAtLength(length * fraction);
+      const x = matrix.a * point.x + matrix.c * point.y + matrix.e;
+      const y = matrix.b * point.x + matrix.d * point.y + matrix.f;
+      if (drawing.contains(document.elementFromPoint(x, y))) return {point:{x, y}, label, stamp};
+    }
   }
   return null;
 }
