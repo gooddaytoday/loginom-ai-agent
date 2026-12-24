@@ -3,7 +3,7 @@ import { constants, type Stats } from "node:fs"
 import { lstat, mkdir, open, readdir, rename, rm } from "node:fs/promises"
 import { join } from "node:path"
 import { Schema } from "effect"
-import { uncertainCall } from "../errors"
+import { hostException } from "../errors"
 import { type ConfirmedWriteAcceptance, Step, StepOperationId, unknownWriteStep, WriteCallRef, WriteVerdict } from "../step-state"
 
 export { SavedCopyReadback, WriteOutcomeInput, WriteOutcomeResult, WriteVerdict } from "../step-state"
@@ -31,6 +31,8 @@ const Write = Schema.Struct({
   paths: Schema.Array(path),
   receipt,
   baseline,
+  // The step sends data out of Loginom, so running it again can send the same data twice.
+  outside: Schema.optional(Schema.Literal(true)),
 })
 export const WriteIntent = Schema.Union([
   Schema.Struct({ effect: Schema.Literal("read") }),
@@ -62,6 +64,8 @@ const Record = Schema.Struct({
 })
 export type WriteRecord = typeof Record.Type
 const retentionMs = 24 * 60 * 60 * 1000
+// A call waits this long for a write that runs right now; the transport budgets leave 15 seconds for the Host.
+const runningWriteWaitMs = 10_000
 
 export function writeStep(status: typeof WriteVerdict.Type): typeof Step.Type {
   if (status === "unknown" || status === "resolved_by_user") return unknownWriteStep
@@ -91,8 +95,6 @@ export async function writeOutcomes(
   if (!info.isDirectory() || !privateFile(info)) throw Error("LOGINOM_WRITE_JOURNAL_INVALID")
   const entries = new Map<string, WriteRecord>()
   const active = new Set<string>()
-  // D41: the unknown write of another conversation that refused a call, by conversation and call (memory only).
-  const refusedBy = new Map<string, string>()
   let lastEvent = 0
   for (const name of await readdir(directory)) {
     if (!name.endsWith(".json")) continue
@@ -197,54 +199,57 @@ export async function writeOutcomes(
       active.has(entry.id) && entry.checkedTargets?.some(({path}) => targets.includes(pathKey(path))) ||
       (!entry.paths.length && !entry.baseline.draft)
   }
-  // An upload puts a file into the server storage. It names a package only because that package was open, so its lost
-  // outcome holds the conversation that could send the file again and nobody else.
-  const foreignUpload = (entry: WriteRecord, chat: string) =>
-    entry.chat !== chat && entry.operation === "dock_artifact_deliver" && !active.has(entry.id)
+  type Admission = Omit<WriteRecord, "id" | "status" | "step" | "createdAt" | "settledAt" | "acceptedFile" | "priorAcceptance" | "acceptedTargets" | "clearedByUser" | "acceptedPublication" | "reacceptedCalls" | "checkedTargets" | "dispatchedAt" | "changedPath">
+  function admission(input: Admission) {
+    // Package Copy can explicitly resume its own durable runtime journal.
+    const resumable = !input.copyRetryKey || !input.copyScope ? undefined : [...entries.values()].find((entry) =>
+      entry.copyRetryKey === input.copyRetryKey && entry.copyScope === input.copyScope &&
+      entry.server === input.server && entry.chat === input.chat && entry.status === "unknown" && !active.has(entry.id))
+    const targets = [...new Set([...input.paths, ...(resumable?.paths ?? [])])]
+    const requestedPaths = new Map(targets.map((path) => [pathKey(path), path]))
+    const checks = new Map<string, NonNullable<WriteRecord["checkedTargets"]>[number]>()
+    for (const path of targets) {
+      const acceptance = acceptanceFor(input.server, path)
+      if (!acceptance) continue
+      const accepted = entries.get(acceptance.acceptance)
+      if (accepted?.effect === "save" && input.effect !== "save") continue
+      // Check the other accepted file while its snapshot still applies.
+      const paired = accepted?.effect === "package"
+        ? acceptedTargets(accepted).map((target) => target.path).filter((target) =>
+            acceptanceFor(input.server, target)?.acceptance === accepted.id)
+        : [path]
+      for (const target of paired) {
+        const key = pathKey(target)
+        checks.set(acceptance.acceptance + ":" + key, { path: requestedPaths.get(key) ?? target, ...acceptance })
+      }
+    }
+    const checkedTargets = [...checks.values()]
+    return { resumable, targets, checkedTargets, paths: [...targets, ...checkedTargets.map(({ path }) => path)].map(pathKey) }
+  }
+  function running(input: Admission, paths: readonly string[]) {
+    return [...entries.values()].some((entry) => active.has(entry.id) && entry.server === input.server &&
+      (overlaps(entry, paths) || (!paths.length && !input.baseline.draft) ||
+        (entry.chat === input.chat && (entry.baseline.draft || input.baseline.draft))))
+  }
   await prune(Date.now())
   return {
-    async begin(input: Omit<WriteRecord, "id" | "status" | "step" | "createdAt" | "settledAt" | "acceptedFile" | "priorAcceptance" | "acceptedTargets" | "clearedByUser" | "acceptedPublication" | "reacceptedCalls" | "checkedTargets" | "dispatchedAt" | "changedPath">) {
+    /**
+     * Admits a write. Only a write that runs right now holds another one, and only for a short wait: an unknown outcome
+     * never does (owner decision look-and-continue, 2026-12-23). The model looks at the package and goes on.
+     */
+    async begin(
+      input: Admission,
+      { waitMs = runningWriteWaitMs, stopped = () => false }: { waitMs?: number; stopped?: () => boolean } = {},
+    ) {
       await prune(Date.now())
-      // Package Copy can explicitly resume its own durable runtime journal.
-      // Every other active or unknown write still participates in admission.
-      const resumable = !input.copyRetryKey || !input.copyScope ? undefined : [...entries.values()].find((entry) =>
-        entry.copyRetryKey === input.copyRetryKey && entry.copyScope === input.copyScope &&
-        entry.server === input.server && entry.chat === input.chat && entry.status === "unknown" && !active.has(entry.id))
-      const targets = [...new Set([...input.paths, ...(resumable?.paths ?? [])])]
-      const requestedPaths = new Map(targets.map((path) => [pathKey(path), path]))
-      const checks = new Map<string, NonNullable<WriteRecord["checkedTargets"]>[number]>()
-      for (const path of targets) {
-        const acceptance = acceptanceFor(input.server, path)
-        if (!acceptance) continue
-        const accepted = entries.get(acceptance.acceptance)
-        if (accepted?.effect === "save" && input.effect !== "save") continue
-        // Check the other accepted file while its snapshot still applies.
-        const paired = accepted?.effect === "package"
-          ? acceptedTargets(accepted).map((target) => target.path).filter((target) =>
-              acceptanceFor(input.server, target)?.acceptance === accepted.id)
-          : [path]
-        for (const target of paired) {
-          const key = pathKey(target)
-          checks.set(acceptance.acceptance + ":" + key, { path: requestedPaths.get(key) ?? target, ...acceptance })
-        }
+      const deadline = Date.now() + waitMs
+      let plan = admission(input)
+      while (running(input, plan.paths)) {
+        if (stopped() || Date.now() >= deadline) throw hostException("LOGINOM_PACKAGE_BUSY")
+        await new Promise((resolve) => setTimeout(resolve, 50))
+        plan = admission(input)
       }
-      const checkedTargets = [...checks.values()]
-      const paths = [...targets, ...checkedTargets.map(({path}) => path)].map(pathKey)
-      const conflict = [...entries.values()].find((entry) => entry !== resumable && entry.server === input.server &&
-        !foreignUpload(entry, input.chat) && (active.has(entry.id) || entry.status === "unknown") &&
-        (overlaps(entry, paths) || (!paths.length && !input.baseline.draft) ||
-          (entry.chat === input.chat && (entry.baseline.draft || input.baseline.draft))))
-      if (conflict?.chat === input.chat) throw uncertainCall(conflict.receipt.operationID ?? undefined)
-      // D41 (function 7): a call that another conversation's unknown write blocks names its own operation, so its card
-      // asks by call and offers to clear that write first. A copy keeps its copy operation reference; a running write
-      // of another conversation is no record to clear.
-      if (conflict) {
-        const clearable = conflict.status === "unknown" && !active.has(conflict.id)
-        const blocked = clearable && !input.copyRetryKey
-        // The card of a refused copy asks by call too: without this it offered an unrelated write of the server.
-        if (clearable) refusedBy.set(input.chat + "\0" + input.call, conflict.id)
-        throw uncertainCall(blocked ? input.receipt.operationID ?? undefined : undefined, undefined, blocked)
-      }
+      const { resumable, targets, checkedTargets } = plan
       if (resumable) {
         active.add(resumable.id)
         return { ...resumable, paths: targets }
@@ -261,21 +266,10 @@ export async function writeOutcomes(
     pending: (chat: string) => [...entries.values()].filter((entry) => entry.chat === chat && entry.status === "unknown"),
     unsettled: (chat: string) => [...entries.values()].filter((entry) =>
       entry.chat === chat && (active.has(entry.id) || entry.status === "unknown")),
-    hasPending: (server: string) => [...entries.values()].some((entry) => entry.server === server && (active.has(entry.id) || entry.status === "unknown")),
-    // D41: paths that an active or unknown write still holds on this server, in any conversation. Admission refuses every
-    // later write to them until the user clears the record, so a new agent copy must take another name.
+    // D41: paths that a running write holds on this server, in any conversation: a new agent copy takes another name.
     reservedPaths: (server: string, except?: string) => [...new Set([...entries.values()]
-      .filter((entry) => entry.id !== except && entry.server === server && (active.has(entry.id) || entry.status === "unknown"))
+      .filter((entry) => entry.id !== except && entry.server === server && active.has(entry.id))
       .flatMap((entry) => [...entry.paths, ...(entry.checkedTargets ?? []).map(({ path }) => path)]))],
-    // Unknown writes of other conversations that admission holds against this one on the same server; the one that
-    // refused the given call comes first.
-    blockers: (chat: string, server: string, call?: string) => {
-      const refused = call === undefined ? undefined : refusedBy.get(chat + "\0" + call)
-      return [...entries.values()].filter((entry) =>
-        entry.chat !== chat && entry.server === server && entry.status === "unknown" && !active.has(entry.id) &&
-        !foreignUpload(entry, chat))
-        .sort((a, b) => Number(b.id === refused) - Number(a.id === refused))
-    },
     find(chat: string, writeID?: string, operationId?: string, callID?: string) {
       if (writeID !== undefined) {
         const entry = entries.get(writeID)
@@ -344,7 +338,7 @@ export async function writeOutcomes(
       const paths = targets.map((target) => pathKey(target.path))
       return targets.some(({path}) => acceptanceFor(entry.server, path)?.acceptance === entry.id) &&
         ![...entries.values()].some((other) => other.id !== entry.id && other.server === entry.server &&
-          !foreignUpload(other, entry.chat) && (active.has(other.id) || other.status === "unknown") && overlaps(other, paths))
+          active.has(other.id) && overlaps(other, paths))
     },
     accept(
       entry: WriteRecord,
@@ -362,8 +356,8 @@ export async function writeOutcomes(
         ...(conflict && { reacceptedCalls: [...entry.reacceptedCalls ?? [], conflict] }),
       })
     },
-    // The user checked the package by hand. Only an unknown write that no check or write holds is cleared; it stays
-    // resolved by the user without a file snapshot, so it no longer blocks admission and accepts no file contents.
+    // The user decided what to do with an unknown write: checked the package by hand, or agreed to send data outside
+    // again. It stays resolved by the user without a file snapshot, so it accepts no file contents.
     async clear(entry: WriteRecord) {
       if (entry.status !== "unknown" || active.has(entry.id) || entries.get(entry.id) !== entry) return false
       active.add(entry.id)

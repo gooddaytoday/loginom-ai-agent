@@ -116,6 +116,8 @@ export function settle(
   // lifts it, and its text stays.
   if (request.effect === "deny") return { effect: "deny" as const }
   if (own) return { effect: "allow" as const }
+  // Data could have left Loginom already: nothing but this user's answer sends it again.
+  if (request.metadata?.[repeats] === true) return { effect: "ask" as const }
   const entry = classify(request.action, request.resources)
   if (!entry) return { effect: request.effect }
   if (entry.kind === "terminal") {
@@ -140,6 +142,7 @@ export function settle(
 // В-75: the question before an agent copy names the package and the folder the copy goes to. `permission.assert` takes
 // no message, so the text travels in the request's metadata and `permission.evaluate` shows it when the request asks.
 const question = "loginomQuestion"
+const repeats = "loginomRepeat"
 
 // Owner decision copy-next-to-original: an own package is copied beside its original; a shared /common one goes to
 // «Копии агента» in the personal folder.
@@ -167,6 +170,13 @@ export const exportsQuestion = (nodes: readonly { label: string }[]) => ({
   loginomExports: nodes.map(({ label }) => label),
   requireUserDecision: true,
 })
+
+// A step that sends data outside lost its reply, and the model runs such a step again.
+export const repeatQuestion = {
+  [question]: "Прошлый запуск мог уже отправить данные из Loginom. Отправить ещё раз?",
+  [repeats]: true,
+  requireUserDecision: true,
+}
 
 export function questionText(metadata: Readonly<Record<string, unknown>> | undefined) {
   const text = metadata?.[question]

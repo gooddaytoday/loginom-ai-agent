@@ -121,9 +121,3 @@ export function uncertainStep(operationId: string) {
   return StepMetadata.make({ v: 1, operationId, state: "settled", step: unknownWriteStep })
 }
 
-/** D41: the Host refused this call before dispatch because another conversation's unknown write holds its package. */
-export const blockedWriteStep = { ...unknownWriteStep, reason: "blocked_write" } as const satisfies typeof Step.Type
-
-export function blockedStep(operationId: string) {
-  return StepMetadata.make({ v: 1, operationId, state: "settled", step: blockedWriteStep })
-}

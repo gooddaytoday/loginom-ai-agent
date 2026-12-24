@@ -19,6 +19,17 @@ export function isReadCall({ name, arguments: args, packageArtifact }) {
       && ['open_package', 'existing_workflow'].includes(args?.intent);
 }
 
+// A step that sends data out of Loginom when it runs: a repeat can send the same data twice. A GET only reads, and a
+// new REST node without a method is a GET.
+function sendsOutside(name, args) {
+  const type = args?.target?.type;
+  if (name !== 'dock_node_apply' || args?.finish !== 'execute' || typeof type !== 'string') return false;
+  if (type === 'exports.database' || type === 'integration.soap_request') return true;
+  if (type !== 'integration.rest_request') return false;
+  const method = args.parameters?.connection?.method;
+  return method === undefined ? args.target.kind !== 'new' : method !== 'GET';
+}
+
 export function writeIntent(input, workspace, { owner, uploadPath, knownOperation }) {
   const { name, arguments: args } = input;
   const prepare = name === 'dock_prepare';
@@ -37,6 +48,7 @@ export function writeIntent(input, workspace, { owner, uploadPath, knownOperatio
     operation: action,
     paths: copyForEdit ? [] : [...new Set([current, destination].filter(Boolean))],
     receipt: { owner, operationID, fresh: operationID !== null && !knownOperation(operationID) },
+    ...(sendsOutside(name, args) && { outside: true }),
     baseline: {
       document: workspace?.document_id ?? null,
       workflow: workspace?.workflow_ref?.workflow_id ?? null,

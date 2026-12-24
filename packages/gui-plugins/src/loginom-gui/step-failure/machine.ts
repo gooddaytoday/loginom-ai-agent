@@ -181,10 +181,11 @@ function recoverTurn(
     )
       for (const [key, failure] of writes) if (!failure.contents) writes.delete(key)
 
-    // A later step that succeeded shows that the agent went past an earlier step that changed nothing; its answer says
-    // what was left undone. A step with an unknown effect keeps its card until it is checked or the copy is saved.
-    if (succeeded(attempt.result) && !isRead(attempt.call))
-      for (const [key, failure] of writes) if (failure.step?.outcome === "not_applied" && !failure.contents) writes.delete(key)
+    // A later step that succeeded shows that the agent looked at the package and went past an earlier step, whether it
+    // changed nothing or its outcome stayed unknown (owner decision look-and-continue, 2026-12-23).
+    // A look at another operation is no such step.
+    if (succeeded(attempt.result) && !isRead(attempt.call) && !isPoll(attempt.call.name))
+      for (const [key, failure] of writes) if (!failure.contents && !failure.reaccept) writes.delete(key)
   }
 
   // A run that ended well got past what changed nothing and past what it could not read: its answer says what was

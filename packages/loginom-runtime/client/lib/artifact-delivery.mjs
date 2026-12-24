@@ -20,6 +20,7 @@ const UPLOAD_CLEANUP_BLOCKER='The original upload browser cleanup is unconfirmed
 
 // Private orchestration over the existing upload/inspect/download verifiers.
 // Never submits bytes itself and never repeats an uncertain child operation.
+const uncertainHoldMs=60_000;
 export function createArtifactDelivery({runtime,artifactStore,record,admit,admitResume=()=>{},now=Date.now}) {
  const jobs=new Map();let active=null;
  const acknowledge=async(job,phase,details={})=>{
@@ -401,6 +402,7 @@ export function createArtifactDelivery({runtime,artifactStore,record,admit,admit
     catch(cleanupError){try{await acknowledge(job,'large_upload_cleanup_failed',{cause:operationFailureDiagnostic(cleanupError)});}catch{}}
     const cancelled=signal?.aborted===true&&cleanup;
     job.status=!cleanup?'uncertain':cancelled?'cancelled':'failed';job.phase=job.status;
+    if(!cleanup)job.uncertainSince=now();
     const code=!cleanup?'LOGINOM_UPLOAD_UNCERTAIN':cancelled?'LOGINOM_UPLOAD_CANCELLED':error.code==='UPLOAD_PATH_CONFLICT'?'UPLOAD_PATH_CONFLICT':error.message==='LOGINOM_FILE_CHANGED'?'LOGINOM_FILE_CHANGED':'LOGINOM_UPLOAD_FAILED';
     job.error={code,message:code};job.outcome={status:cleanup?'FAILED':'AMBIGUOUS',code,cleanup_complete:cleanup,effect_possible:!cleanup,upload_completion_verified:false};
     if(code==='UPLOAD_PATH_CONFLICT'){
@@ -459,12 +461,15 @@ export function createArtifactDelivery({runtime,artifactStore,record,admit,admit
   }
   return snapshot(job);
  }
+ const uncertainHold=job=>job.largeUpload&&job.status==='uncertain'&&now()-(job.uncertainSince??=now())<uncertainHoldMs;
  return Object.freeze({
   get busy(){return active!==null;},
-  get blocksMutations(){return [...jobs.values()].some(job=>job.largeUpload&&job.status==='uncertain');},
+  // The browser was told to stop the transfer; after the hold nothing of it is left to wait for.
+  get blocksMutations(){return [...jobs.values()].some(uncertainHold);},
   // Confirmed navigation remains an effect, but its acknowledged pre-upload
   // checkpoint can resume without putting the managed host into recovery.
   get unsettled(){return active!==null || [...jobs.values()].some(job=>job.phase!=='completed' && job.outcome?.effect_possible===true
+    && !(job.largeUpload && job.status==='uncertain' && !uncertainHold(job))
     && !(job.preUploadResume===true && job.outcome.inspection_required===false && job.outcome.cleanup_complete===true));},
   deliver(request,{signal,packageUpload=false,requestStartedAt}={}) {
    requireValue(request&&Object.keys(request).sort().join(',')==='artifact_id,budget_ms,operation_id,upload_grant_id','Exact delivery request required');
@@ -472,7 +477,7 @@ export function createArtifactDelivery({runtime,artifactStore,record,admit,admit
    requireValue(Number.isInteger(request.budget_ms)&&request.budget_ms>=1000&&request.budget_ms<=1800000,'Delivery budget must be 1000..1800000 ms');
    const signature=hash([request.artifact_id,request.upload_grant_id,request.budget_ms,...(packageUpload?['local-package']:[])]),previous=jobs.get(request.operation_id);
    if(previous){requireValue(previous.signature===signature,'Delivery ID has different parameters');return previous.largeUpload?snapshot(previous):previous.promise;}
-   requireValue(!active&&!([...jobs.values()].some(job=>job.largeUpload&&job.status==='uncertain')),'Another artifact delivery is in progress or uncertain');signal?.throwIfAborted();
+   requireValue(!active&&![...jobs.values()].some(uncertainHold),'Another artifact delivery is in progress or uncertain');signal?.throwIfAborted();
    requireValue(artifactStore,'Artifact delivery requires an admitted artifact store');
    const artifact=artifactStore.getUploadGrant(request.artifact_id,request.upload_grant_id);
    requireValue(['replace','reject'].includes(artifact.upload.overwrite),'Unsupported upload conflict policy');

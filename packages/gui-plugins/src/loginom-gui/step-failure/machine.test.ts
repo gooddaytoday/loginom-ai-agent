@@ -199,10 +199,14 @@ test("a later successful step closes an earlier step that changed nothing", () =
   expect(recovery([apply("failed", 1, unapplied), apply("next", 3, completed, false)])).toBeUndefined()
 })
 
-test("a step with an unknown effect keeps its card after a later successful step", () => {
+// Owner decision look-and-continue (2026-12-23): the agent looked at the package and went on, so nothing is left to ask.
+test("a later successful step closes the card of a step with an unknown effect", () => {
   const unknown = { status: "FAILED", step: { outcome: "check_required", retryAvailable: false, persistence: "unknown", save: null } }
-  expect(recovery([apply("unknown", 1, unknown), apply("next", 3, completed, false)]))
-    .toMatchObject({ failure: { operationId: "unknown" } })
+  expect(recovery([apply("unknown", 1, unknown)])).toMatchObject({ failure: { operationId: "unknown" } })
+  expect(recovery([apply("unknown", 1, unknown), apply("next", 3, completed, false)])).toBeUndefined()
+  const look = receipt("look", 3, "loginom_dock_operation_inspect", { operation_id: "another" },
+    { v: 1, operationId: "another", state: "settled", status: "SUCCEEDED" })
+  expect(recovery([apply("unknown", 1, unknown), look])).toMatchObject({ failure: { operationId: "unknown" } })
 })
 
 // The card's actions are disabled while the agent works, and the agent may still get past the failure.
@@ -442,8 +446,9 @@ test.each([
   expect(currentRecovery(history, () => ({ kind: "idle" }))).toBeUndefined()
 })
 
-test("a stopped step nobody recovered keeps its card after the turn", () => {
-  expect(recovery([applied, stopped, elsewhere, idle("succeeded")])).toMatchObject({
+test("a stopped step keeps its card after the turn unless a later step succeeded", () => {
+  expect(recovery([applied, stopped, elsewhere, idle("succeeded")])).toBeUndefined()
+  expect(recovery([applied, stopped, idle("succeeded")])).toMatchObject({
     failure: { operationId: "X-import" },
   })
 })

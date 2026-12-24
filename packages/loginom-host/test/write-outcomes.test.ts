@@ -21,7 +21,6 @@ async function journal() {
   return { directory, writes: await writeOutcomes(join(directory, "write-outcomes")) }
 }
 
-// A Package Copy of a fresh chat knows no copy paths yet, so it conflicts with every unsettled write on the server.
 function copy(chat: string, call: string) {
   return {
     chat, server, generation: 1, turn: "msg_" + call, call, effect: "package" as const, operation: "dock_prepare",
@@ -40,35 +39,73 @@ async function lostCopy(writes: Awaited<ReturnType<typeof journal>>["writes"]) {
   return lost
 }
 
-test("clearing an unknown write by hand lets another conversation copy the same package", async () => {
+const node = (chat: string, call: string, path: string) => ({ ...copy(chat, call), effect: "node" as const,
+  operation: "dock_node_apply", paths: [path], copyRetryKey: undefined, copyScope: undefined,
+  baseline: { document: null, workflow: null, packagePath: path, savedDigest: null, draft: false } })
+type Journal = Awaited<ReturnType<typeof journal>>["writes"]
+async function lost(writes: Journal, input: Parameters<Journal["begin"]>[0]) {
+  const entry = await writes.begin(input)
+  await writes.dispatch(entry)
+  writes.release(entry)
+  return entry
+}
+
+// Owner decision look-and-continue (2026-12-23). In the Beta 33 conversations met the old refusal and 27 of them never
+// wrote again; one finished upload held a package for two days.
+test("a write with an unknown outcome holds no later write of any conversation, before and after a restart", async () => {
   const { directory, writes } = await journal()
-  const lost = await lostCopy(writes)
-  expect(lost.status).toBe("unknown")
-  await expect(writes.begin(copy(other, "blocked-copy"))).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
-  expect(writes.blockers(other, server).map((entry) => entry.id)).toEqual([lost.id])
-  expect(writes.blockers(owner, server)).toEqual([])
-  expect(writes.blockers(other, digest("https://another.example"))).toEqual([])
+  const path = "/user/P2a.lgp"
+  const upload = { ...node(owner, "lost-upload", path), effect: "other" as const, operation: "dock_artifact_deliver" }
+  const save = { ...node(owner, "lost-save", path), effect: "save" as const, operation: "package.save_checkpoint" }
+  const draft = { ...node(owner, "lost-draft", path), paths: [], baseline: { ...node(owner, "", path).baseline, packagePath: null, draft: true } }
+  for (const input of [node(owner, "lost-node", path), upload, save, draft, { ...copy(owner, "lost-copy"), paths: [path] }]) await lost(writes, input)
+  expect(writes.pending(owner)).toHaveLength(5)
 
-  expect(await writes.clear(lost)).toBe(true)
+  for (const current of [writes, await writeOutcomes(join(directory, "write-outcomes"))])
+    for (const chat of [owner, other]) {
+      const next = `${chat === owner ? "own" : "other"}-${current === writes ? "live" : "restarted"}`
+      for (const input of [node(chat, next + "-node", path), { ...copy(chat, next + "-copy"), paths: [path] }, copy(chat, next + "-pathless"),
+        { ...save, chat, call: next + "-save" }]) {
+        const admitted = await current.begin(input, { waitMs: 0 })
+        await current.finish(admitted, "applied")
+        current.release(admitted)
+      }
+    }
+  // The records stay: the card and the settlement of the same operation still find them.
+  expect(writes.pending(owner)).toHaveLength(5)
+})
 
-  const cleared = writes.find(owner, lost.id)
+test("a write that runs right now is waited for and then refused as busy, never as uncertain", async () => {
+  const { writes } = await journal()
+  const running = await writes.begin(node(owner, "running", "/user/A.lgp"))
+  await writes.dispatch(running)
+  await expect(writes.begin(node(other, "elsewhere", "/user/B.lgp"), { waitMs: 0 })).resolves.toMatchObject({ chat: other })
+  await expect(writes.begin(node(other, "late", "/user/A.lgp"), { waitMs: 60 })).rejects.toMatchObject({
+    message: "LOGINOM_PACKAGE_BUSY", details: { reason: expect.stringContaining("повторите") } })
+  await expect(writes.begin(node(other, "stopped", "/user/A.lgp"), { stopped: () => true })).rejects.toThrow("LOGINOM_PACKAGE_BUSY")
+
+  const waiting = writes.begin(node(other, "waits", "/user/A.lgp"))
+  setTimeout(() => writes.release(running), 80)
+  await expect(waiting).resolves.toMatchObject({ chat: other, status: "not_applied" })
+})
+
+test("a cleared write is resolved by the user and accepts no file contents", async () => {
+  const { directory, writes } = await journal()
+  const unknown = await lostCopy(writes)
+  expect(await writes.clear(unknown)).toBe(true)
+  const cleared = writes.find(owner, unknown.id)
   expect(cleared).toMatchObject({ status: "resolved_by_user", clearedByUser: true, acceptedTargets: [] })
-  expect(cleared?.settledAt).toBeGreaterThan(lost.createdAt)
+  expect(cleared?.settledAt).toBeGreaterThan(unknown.createdAt)
   expect(writes.pending(owner)).toEqual([])
-  expect(writes.hasPending(server)).toBe(false)
-  expect(writes.blockers(other, server)).toEqual([])
-  // No file was read, so nothing counts as accepted content of the package.
   expect(writes.canReaccept(cleared!)).toBe(false)
   expect(writes.resumeAcceptances(owner)).toEqual({ savedFile: false, packageCopy: false })
   const next = await writes.begin(copy(other, "next-copy"))
-  expect(next).toMatchObject({ status: "not_applied", chat: other })
   expect(next.checkedTargets).toBeUndefined()
 
   const restarted = await writeOutcomes(join(directory, "write-outcomes"))
-  expect(restarted.find(owner, lost.id)).toMatchObject({
+  expect(restarted.find(owner, unknown.id)).toMatchObject({
     status: "resolved_by_user", clearedByUser: true, settledAt: cleared?.settledAt,
   })
-  expect(restarted.hasPending(server)).toBe(false)
 })
 
 test("a manual clear refuses a settled, already cleared, stale or checked write", async () => {
@@ -94,107 +131,13 @@ test("a manual clear refuses a settled, already cleared, stale or checked write"
   expect(writes.find(owner, lost.id)).toEqual(cleared)
 })
 
-// D41 live B17 №2/№3: unknown writes of an earlier day still held the first two copy paths of the package; a new copy
-// must not take them. The records stay as they are: only the user clears them.
-test("D41 reserved paths are the paths of active or unknown writes on the same server", async () => {
+test("D41 a new agent copy avoids only the paths of writes that run right now on the same server", async () => {
   const { writes } = await journal()
-  const node = (chat: string, call: string, path: string) => ({ ...copy(chat, call), effect: "node" as const, operation: "dock_node_apply", paths: [path],
-    copyRetryKey: undefined, copyScope: undefined, baseline: { document: null, workflow: null, packagePath: path, savedDigest: null, draft: false } })
-  const lost = await writes.begin(node(owner, "lost-node", "/user/P2a — правка агента.lgp"))
-  await writes.dispatch(lost)
-  writes.release(lost)
-  const done = await writes.begin(node(owner, "done-node", "/user/P2a — правка агента 5.lgp"))
-  await writes.finish(done, "applied")
-  writes.release(done)
+  await lost(writes, node(owner, "lost-node", "/user/P2a — правка агента.lgp"))
   const running = await writes.begin(node(other, "running-node", "/user/P2a — правка агента 2.lgp"))
-  expect(writes.reservedPaths(server).sort()).toEqual(["/user/P2a — правка агента 2.lgp", "/user/P2a — правка агента.lgp"])
-  expect(writes.reservedPaths(server, running.id)).toEqual(["/user/P2a — правка агента.lgp"])
+  expect(writes.reservedPaths(server)).toEqual(["/user/P2a — правка агента 2.lgp"])
+  expect(writes.reservedPaths(server, running.id)).toEqual([])
   expect(writes.reservedPaths(digest("https://another.example"))).toEqual([])
-  expect(writes.find(owner, lost.id)?.status).toBe("unknown")
-})
-
-// D41 (function 7) live B17 №3: another conversation's unknown write blocked a node write, the refusal named no operation,
-// so the step card had nothing to check and showed only a later «Unknown node operation». The refusal of a blocked call now
-// names the call's own operation and marks it blocked; a copy keeps its own reference, an own write names its original.
-test("D41 a write blocked by another conversation names its own operation and is marked blocked", async () => {
-  const { writes } = await journal()
-  const node = (chat: string, call: string) => ({ ...copy(chat, call), effect: "node" as const, operation: "dock_node_apply",
-    paths: ["/user/P2a — правка агента.lgp"], copyRetryKey: undefined, copyScope: undefined,
-    baseline: { document: null, workflow: null, packagePath: "/user/P2a — правка агента.lgp", savedDigest: null, draft: false } })
-  const lost = await writes.begin(node(owner, "lost-node"))
-  await writes.dispatch(lost)
-  writes.release(lost)
-  await expect(writes.begin(node(other, "blocked-node"))).rejects.toMatchObject({
-    message: "LOGINOM_CALL_UNCERTAIN", details: { checkWriteOutcome: true, operationId: "blocked-node", blocked: true } })
-  await expect(writes.begin(node(owner, "own-node"))).rejects.toMatchObject({ details: { operationId: "lost-node" } })
-  await expect(writes.begin(node(owner, "own-node"))).rejects.not.toMatchObject({ details: { blocked: true } })
-  await expect(writes.begin(copy(other, "blocked-copy"))).rejects.not.toMatchObject({ details: { operationId: expect.anything() } })
-})
-
-// D41 (function 7): with two unknown writes of another conversation, the card offers first the one that refused the call.
-test("D41 the write that refused a call is its first blocker; a running write of another conversation is not one", async () => {
-  const { writes } = await journal()
-  const node = (chat: string, call: string, path: string) => ({ ...copy(chat, call), effect: "node" as const,
-    operation: "dock_node_apply", paths: [path], copyRetryKey: undefined, copyScope: undefined,
-    baseline: { document: null, workflow: null, packagePath: path, savedDigest: null, draft: false } })
-  for (const [call, path] of [["lost-first", "/user/A.lgp"], ["lost-second", "/user/B.lgp"]] as const) {
-    const lost = await writes.begin(node(owner, call, path))
-    await writes.dispatch(lost)
-    writes.release(lost)
-  }
-  const [first, second] = writes.blockers(other, server)
-  expect(writes.blockers(other, server).map((entry) => entry.paths)).toEqual([["/user/A.lgp"], ["/user/B.lgp"]])
-  await expect(writes.begin(node(other, "blocked-b", "/user/B.lgp"))).rejects.toMatchObject({ details: { blocked: true } })
-  expect(writes.blockers(other, server, "blocked-b").map((entry) => entry.id)).toEqual([second.id, first.id])
-  expect(writes.blockers(other, server, "another-call").map((entry) => entry.id)).toEqual([first.id, second.id])
-
-  const running = await writes.begin(node(owner, "running", "/user/C.lgp"))
-  await expect(writes.begin(node(other, "waits", "/user/C.lgp"))).rejects.not.toMatchObject({ details: { blocked: true } })
-  await expect(writes.begin(node(other, "waits", "/user/C.lgp"))).rejects.not.toMatchObject({ details: { operationId: expect.anything() } })
-  writes.release(running)
-})
-
-// A copy that another conversation's unknown write refused did not remember which one, so its card offered to clear the
-// oldest unknown write of the whole server. The user cleared unrelated writes and the package stayed blocked.
-test("a refused copy offers first the write that refused it", async () => {
-  const { writes } = await journal()
-  const node = (call: string, path: string) => ({ ...copy(owner, call), effect: "node" as const,
-    operation: "dock_node_apply", paths: [path], copyRetryKey: undefined, copyScope: undefined,
-    baseline: { document: null, workflow: null, packagePath: path, savedDigest: null, draft: false } })
-  for (const [call, path] of [["unrelated", "/user/A.lgp"], ["holder", "/user/P2a.lgp"]] as const) {
-    const lost = await writes.begin(node(call, path))
-    await writes.dispatch(lost)
-    writes.release(lost)
-  }
-  const again = { ...copy(other, "copy"), paths: ["/user/P2a.lgp"] }
-  await expect(writes.begin(again)).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
-  const [offered] = writes.blockers(other, server, "copy")
-  expect(offered.receipt.operationID).toBe("holder")
-  expect(await writes.clear(offered)).toBe(true)
-  await expect(writes.begin(again)).resolves.toMatchObject({ chat: other, status: "not_applied" })
-})
-
-// An upload puts a file into the server storage and names the package only because it was open. Its lost outcome matters
-// to the conversation that would send the file again, never to another conversation that works with the package.
-test("an unknown upload holds its own conversation, not the package for the others", async () => {
-  const { directory, writes } = await journal()
-  const step = (chat: string, call: string, operation: string) => ({ ...copy(chat, call), effect: "other" as const, operation,
-    paths: ["/user/P2a.lgp"], copyRetryKey: undefined, copyScope: undefined })
-  const upload = await writes.begin(step(owner, "upload", "dock_artifact_deliver"))
-  // A running call still keeps the others out.
-  await expect(writes.begin({ ...copy(other, "early"), paths: ["/user/P2a.lgp"] })).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
-  await writes.dispatch(upload)
-  writes.release(upload)
-
-  const reopened = await writeOutcomes(join(directory, "write-outcomes"))
-  expect(reopened.blockers(other, server)).toEqual([])
-  for (const next of [{ ...copy(other, "copy"), paths: ["/user/P2a.lgp"] }, step(other, "node", "dock_node_apply"), copy(other, "fresh")]) {
-    const admitted = await reopened.begin(next)
-    await reopened.finish(admitted, "applied")
-    reopened.release(admitted)
-  }
-  await expect(reopened.begin(step(owner, "again", "dock_artifact_deliver"))).rejects.toMatchObject({ details: { operationId: "upload" } })
-  expect(reopened.pending(owner)).toHaveLength(1)
 })
 
 test("an old unknown record of a server file download no longer holds the chat or its package", async () => {
@@ -211,7 +154,6 @@ test("an old unknown record of a server file download no longer holds the chat o
 
   const reopened = await writeOutcomes(join(directory, "write-outcomes"))
   expect(reopened.pending(owner)).toEqual([])
-  expect(reopened.hasPending(server)).toBe(false)
   const delivery = await reopened.begin(step("dock_artifact_deliver", "delivery"))
   await reopened.dispatch(delivery)
   reopened.release(delivery)

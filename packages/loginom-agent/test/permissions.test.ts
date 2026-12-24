@@ -7,6 +7,8 @@ import {
   deniedKindsText,
   deniedText,
   exportsQuestion,
+  questionText,
+  repeatQuestion,
   grantable,
   isDecline,
   kinds,
@@ -453,4 +455,14 @@ test("the copy question names the original's folder, or «Копии агент�
     loginomQuestion: "Сделать копию «План.lgp» в «Копии агента»?",
     input: { Папка: "/soap/Копии агента" },
   })
+})
+
+// Owner decision look-and-continue (2026-12-23): data that could have left Loginom goes out again only on a direct answer.
+test("a repeated send outside asks whatever was allowed before", () => {
+  const request = { action: "loginom_dock_node_apply", resources: ["integration.rest_request"], effect: "allow" as const, metadata: repeatQuestion }
+  expect(settle(request, false, new Set())).toEqual({ effect: "ask" })
+  expect(settle(request, true, new Set(["export"]))).toEqual({ effect: "ask" })
+  expect(settle({ ...request, effect: "deny" }, false, new Set())).toEqual({ effect: "deny" })
+  expect(settle({ ...request, metadata: {} }, false, new Set())).toEqual({ effect: "allow" })
+  expect(questionText(repeatQuestion)).toBe("Прошлый запуск мог уже отправить данные из Loginom. Отправить ещё раз?")
 })

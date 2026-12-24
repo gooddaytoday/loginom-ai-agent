@@ -203,6 +203,7 @@ export async function acquire(session: string) {
       progress?: (value: DockProgress) => void,
       invocation?: { turn: string; call: string },
       approvedReadExports?: typeof ReadExports.Type,
+      repeatOutside?: true,
     ) {
       // Serialize before transport admission so waiting does not consume the IPC timeout
       // or create durable recovery records for calls that have not started.
@@ -228,7 +229,7 @@ export async function acquire(session: string) {
           signal?.addEventListener("abort", abort, { once: true })
           return await connection.request(
             "call",
-            { run, name, args, userMessage, admissions, ...(packageInput ? { packageInput } : {}), ...(scanReceipt ? { scanReceipt } : {}), ...(progress ? { stepProgress: true } : {}), ...(invocation ? { invocation } : {}), ...(approvedReadExports ? { approvedReadExports } : {}) },
+            { run, name, args, userMessage, admissions, ...(packageInput ? { packageInput } : {}), ...(scanReceipt ? { scanReceipt } : {}), ...(progress ? { stepProgress: true } : {}), ...(invocation ? { invocation } : {}), ...(approvedReadExports ? { approvedReadExports } : {}), ...(repeatOutside ? { repeatOutside } : {}) },
             Math.max(180_000, runtimeCallTimeout(name, args) + 30_000),
             observe,
             progress && ((value) => {

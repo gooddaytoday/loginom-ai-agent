@@ -11,7 +11,7 @@ const patience = 1_000
 
 function install({ name }) {
   if (globalThis[name]) return
-  const guard = { passes: new Map(), until: 0, stop: undefined, target: undefined, pressed: '', foreign: false, clicked: true, lost: false }
+  const guard = { passes: new Map(), until: 0, stop: undefined, target: undefined, pressed: '', foreign: false, clicked: true, lost: false, touched: 0 }
   Object.defineProperty(globalThis, name, { value: guard })
   const offset = side => {
     let value = 0
@@ -56,7 +56,10 @@ function install({ name }) {
     if (!pass && /^(?:pointer|mouse)(?:down|up)$/.test(type)) guard.foreign = true
     const stop = !pass && globalThis === top && event instanceof MouseEvent && guard.stop?.(event)
     // The clock decides here, not a timer: a covered window runs its timers late.
-    if (!pass && !stop && Date.now() >= guard.until) return
+    if (!pass && !stop && Date.now() >= guard.until) {
+      if (/^(?:mousedown|keydown|beforeinput|paste|drop)$/.test(type)) guard.touched = Date.now()
+      return
+    }
     // A cancelled pointer event would take the agent's next mouse events away with it: it is only hidden.
     if (!type.startsWith('pointer')) event.preventDefault()
     event.stopImmediatePropagation()
@@ -71,7 +74,7 @@ export async function createWindowGuard(page) {
   const gestures = [[mouse, ['move', 'down', 'up', 'wheel']], [keyboard, ['keydown', 'keyup', 'sendText']]]
   if (gestures.some(([raw, methods]) => methods.some(method => typeof raw?.[method] !== 'function'))) return
 
-  const state = { active: false, until: 0, sequence: 0, pressed: undefined }
+  const state = { active: false, until: 0, sequence: 0, pressed: undefined, unmarked: 0 }
   // A native dialog holds the page: the agent's gesture then goes on without its pass.
   const everyFrame = async (action, input) => {
     let timer
@@ -96,7 +99,10 @@ export async function createWindowGuard(page) {
       const down = state.pressed
       if (method === 'down') state.pressed = input
       if (method === 'up') state.pressed = undefined
-      if (!state.active) return act(...input)
+      if (!state.active) {
+        state.unmarked = Date.now()
+        return act(...input)
+      }
       const id = ++state.sequence
       const pass = raw === mouse ? { x: input[1], y: input[2] } : { code: method === 'sendText' ? undefined : input[3]?.code }
       try {
@@ -120,6 +126,12 @@ export async function createWindowGuard(page) {
   for (const frame of page.frames()) await frame.evaluate(install, { name }).catch(() => undefined)
   page.on('framenavigated', frame => { if (state.until > Date.now()) void apply(frame) })
   return {
+    /** Whether a person's click or key reached the page since then. True as well when that cannot be told. */
+    async touchedSince(time) {
+      if (state.unmarked >= time) return true
+      const seen = await everyFrame(({ name }) => globalThis[name]?.touched ?? null, { name })
+      return !seen.length || seen.some(at => typeof at !== 'number' || at >= time)
+    },
     /** `active`: the agent works in the window, so its input is told apart. `until`: the person's input is stopped until then. */
     update({ active, until = 0 }) {
       state.active = active

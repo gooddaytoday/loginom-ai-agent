@@ -49,7 +49,7 @@ import {compareSavedPackageGraph,makeSavedPackageGraphCode,makeSavedPackageRelea
 import { createStorageBinding, requireStorageDestination, withStorageIdentity,isServerDownloadTool } from './storage-policy.mjs';
 import { createBrowserRecovery, makeRecoveryPageProbeCode, parseRecoveryPageProbe } from './browser-recovery.mjs';
 import {createPackageCopy, packageCopyPath, PackageCopyError} from './package-copy.mjs';
-import {createStepRetry,withStepFields} from './step-retry.mjs';
+import {offersResume,createStepRetry,withStepFields} from './step-retry.mjs';
 import {runtimeCallTimeout} from '../../src/call-timeout.mjs';
 import {awaitDeliveryStep} from './artifact-delivery-timeout.mjs';
 
@@ -75,7 +75,7 @@ export function browserProcessEnvironment(browserRoot, { platform = process.plat
   return inherited;
 }
 
-export async function createBridge(config, session, { browserTransport: managedBrowserTransport, startup: startupOptions, reauthenticateReload, packageCopy, presentCopyReview, presentNodeReply, protectOperation, browserSecrets = [], nodeOutputPages } = {}) {
+export async function createBridge(config, session, { browserTransport: managedBrowserTransport, startup: startupOptions, reauthenticateReload, packageCopy, presentCopyReview, presentNodeReply, protectOperation, browserSecrets = [], nodeOutputPages, personTouched } = {}) {
   if (config.closeSavedPackageOnShutdown !== undefined && typeof config.closeSavedPackageOnShutdown !== 'boolean'
       || config.closeSavedPackageOnShutdown === true && config.acceptanceCleanupPackage)
     throw Error('Invalid private saved-package cleanup policy');
@@ -494,12 +494,43 @@ export async function createBridge(config, session, { browserTransport: managedB
       markEditedDraft:actionRuntime.markEditedDraft,isEditedDraft:actionRuntime.isEditedDraft,
       manualGraphEditObserved:actionRuntime.manualGraphEditObserved,
       settleEditedDraft:actionRuntime.settleEditedDraft,
+      settleQuietStep:actionRuntime.settleQuietStep,
       inspectReleasedDraft:async(id,signal)=>deliverAction(await actionRuntime.inspect({operationId:id,signal,observeOnly:true})),
       settleUnapplied:(id,graph,signal)=>actionRuntime.settleUnappliedStep(id,graph,{signal,deadline:Date.now()+6000}),
       confirmedSave:id=>lastSavedPackage?.operation_id===id?lastSavedPackage:null,
       label:(name,args)=>redactor.text((typeof args?.target?.label==='string'&&args.target.label?args.target.label:undefined)??NODE_TYPES[args?.target?.type]?.title
         ??(name==='dock_action_run'?'Сохранение пакета':name==='dock_node_delete'?'Удаление узла':'Шаг Loginom')).slice(0,240),
     }):null;
+    // The agent goes on past a stopped operation (owner decision look-and-continue): find out how it ended, release it
+    // with proof, or release it because its window is closed. Manual edits in an open wizard stay the user's to finish.
+    const goesOn=(name,args)=>name==='dock_prepare'||!isReadCall({name,arguments:args})
+      &&['dock_node_apply','dock_node_delete','dock_node_read','dock_action_run','dock_artifact_deliver'].includes(name);
+    const resumeOffered=new Set();
+    const settleStopped=async(args,signal)=>{
+      const held=()=>stepRetry.blockedOperation()?.id??actionRuntime.stoppedOperation();
+      const id=held();
+      if(!id||id===args?.operation_id)return;
+      const bounded=AbortSignal.any([signal,AbortSignal.timeout(30000)]);
+      const ask=async(name,request)=>{
+        const reply=await callTool({params:{name,arguments:request}},{signal:bounded}).catch(()=>null);
+        signal.throwIfAborted();
+        await stepRetry.finish(name,request,reply,undefined,bounded);
+        return reply;
+      };
+      const inspected=await ask('dock_operation_inspect',{operation_id:id});
+      // The inspection releases manual edits once the user has closed that wizard; until then they stay the user's.
+      if(actionRuntime.isEditedDraft(id)){
+        const startedAt=stepRetry.startedAt(id);
+        if(startedAt===undefined||await personTouched?.(startedAt)!==false)return;
+        actionRuntime.disownDraft(id);
+        stepRetry.disownDraft(id);
+      }
+      // The step can go on from where it stopped: say so once before giving it up.
+      if(held()===id&&offersResume(inspected,id)&&!resumeOffered.has(id)){resumeOffered.add(id);return;}
+      if(held()===id)await ask('dock_operation_recover',{operation_id:id,strategy:'abandon_operation',recovery_operation_id:'continue-'+randomUUID()});
+      if(held()===id)await stepRetry.releaseQuiet(id,bounded);
+      signal.throwIfAborted();
+    };
     // A Dock request may wait in the gate while a recovery action settles: recheck the lease inside it.
     const dockGate = (name, operation) => browserGate(async () => {
       if (recovery.refusesDock(name))
@@ -1993,20 +2024,6 @@ export async function createBridge(config, session, { browserTransport: managedB
         const reply = await inspectReviewingSave(operationId, signal);
         if (reply) return boundedUserToolReply(reply, {tool:'dock_operation_inspect', operationId});
       },
-      async inspectWithoutRecovery(args, options) {
-        // Refuse as the MCP route does. A thrown refusal (for example an unknown
-        // operation ID) would otherwise reach the Host as LOGINOM_HOST_REQUEST_FAILED.
-        try {
-          requirePreparedWorkspace(session.metadata);
-          return deliverAction(await actionRuntime.inspect({ operationId: args?.operation_id, signal: options.signal, observeOnly: true }));
-        } catch (error) {
-          options.signal?.throwIfAborted();
-          const detail = String(error?.message ?? error);
-          const failure = actionRuntime.requestFailure(new Error(config.apiKey ? maskKnownValues(detail, [config.apiKey]) : detail, { cause: error }));
-          if (userProfile) failure.output = userActionInventory(failure.output);
-          return actionReply(failure, { userProfile });
-        }
-      },
       async trackedStep(name,args,dispatch,signal,checkedCopy){
         if(checkedCopy){
           try{
@@ -2026,6 +2043,7 @@ export async function createBridge(config, session, { browserTransport: managedB
           }
         }
         if(!stepRetry)return dispatch();
+        if(goesOn(name,args))await settleStopped(args,signal);
         const admitted=stepRetry.admit(name,args);
         if(admitted?.blocked)return withStepFields({isError:true,content:[{type:'text',text:
           admitted.retainedDraftChanged

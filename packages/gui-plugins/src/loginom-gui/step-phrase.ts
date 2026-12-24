@@ -118,6 +118,7 @@ export function hostFailureTitle(copy: Copy, error?: string) {
     case "LOGINOM_ACCEPTED_FILE_CHANGED":
       return copy.t("failure.host.fileChanged")
     case "LOGINOM_CALL_BUSY":
+    case "LOGINOM_PACKAGE_BUSY":
       return copy.t("failure.host.busy")
     case "LOGINOM_HOST_CLOSED":
     case "LOGINOM_HOST_NOT_READY":

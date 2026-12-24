@@ -251,3 +251,24 @@ test("a page held by a native dialog does not hold the agent's gesture for more 
   await page.locator("#a").click()
   assert.equal((await seen()).a, 1)
 })
+
+test("the guard knows whether a person touched the page since the step began", { skip }, async () => {
+  const { page, guard } = shared
+  await start()
+  const step = Date.now()
+  await page.click("#a")
+  await page.fill("#text", "agent")
+  await everythingAPersonDoes()
+  // The agent's own input and what a closed window stopped are no touch.
+  assert.equal(await guard.touchedSince(step), false)
+  guard.update({ active: true, until: 0 })
+  await person.click(260, 230)
+  assert.equal(await guard.touchedSince(step), true)
+  await page.waitForTimeout(5)
+  const next = Date.now()
+  assert.equal(await guard.touchedSince(next), false)
+  // Input of the agent that nobody marked cannot be told from a person's.
+  guard.update({ active: false })
+  await page.click("#b")
+  assert.equal(await guard.touchedSince(next), true)
+})

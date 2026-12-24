@@ -309,6 +309,8 @@ export async function createLoginomHost(options: {
   const restarts = new Map<string, number>()
   const lost = new Set<string>()
   const stale = new Set<string>()
+  // Chats whose window is stale only because a step in it is unresolved: it is fit again once that step settles.
+  const unresolvedStep = new Set<string>()
   const sampleCleanupPending = new WeakSet<Promise<Runtime>>()
   const readCleanupRestarts = new Set<string>()
   const windowListeners = new Set<() => void>()
@@ -1831,9 +1833,19 @@ export async function createLoginomHost(options: {
       restarts.delete(chat)
       lost.delete(chat)
     },
-    markRuntimeStale(chat: string, cause: "uncertain" | "read-cleanup" = "uncertain") {
+    // The open window keeps the user's unsaved work, so a step that settled after all does not cost the window.
+    stepSettled(chat: string) {
+      if (!unresolvedStep.delete(chat) || !stale.delete(chat)) return
+      for (const [generation, current] of generations) {
+        const child = current.children.get(chat)
+        if (child && conversations.get(child) && windowSnapshots.has(child)) void activeWindowsChanged(generation)
+      }
+    },
+    markRuntimeStale(chat: string, cause: "uncertain" | "read-cleanup" | "unresolved-step" = "uncertain") {
       if (cause === "read-cleanup") readCleanupRestarts.add(chat)
+      if (cause !== "unresolved-step") unresolvedStep.delete(chat)
       if (stale.has(chat)) return
+      if (cause === "unresolved-step") unresolvedStep.add(chat)
       stale.add(chat)
       for (const [generation, current] of generations) {
         const child = current.children.get(chat)
@@ -1846,6 +1858,7 @@ export async function createLoginomHost(options: {
     },
     async retireRuntime(chat: string) {
       const staleRuntime = stale.delete(chat)
+      unresolvedStep.delete(chat)
       const closing: Promise<void>[] = []
       for (const [generationID, generation] of generations) {
         const child = generation.children.get(chat)

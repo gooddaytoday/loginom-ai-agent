@@ -1717,8 +1717,7 @@ test('user-v1 Save inspection keeps its pending receipt through both delivery ro
   const [a,b]=InMemoryTransport.createLinkedPair();await bridge.server.connect(b);await client.connect(a);
   await client.callTool({name:'dock_prepare',arguments:{}});
   const args={operation_id};
-  for(const reply of [await client.callTool({name:'dock_operation_inspect',arguments:args}),
-   await bridge.inspectWithoutRecovery(args,{signal:AbortSignal.timeout(10000)})]){
+  for(const reply of [await client.callTool({name:'dock_operation_inspect',arguments:args})]){
    assert.ok(!reply.isError,reply.content[0].text);
    assert.ok(Buffer.byteLength(JSON.stringify(reply),'utf8')<=46000);
    const value=JSON.parse(reply.content[0].text);
@@ -1727,33 +1726,6 @@ test('user-v1 Save inspection keeps its pending receipt through both delivery ro
    assert.deepEqual(value.output.outcome,receipt);
   }
   assert.equal(f.saves,0);
- }finally{try{await client.close();}finally{await bridge.close();}}
-});
-
-test('observe-only inspection refuses an unknown operation like the MCP route',async t=>{
- const directory=await mkdtemp(join(tmpdir(),'inspect-unknown-'));
- t.after(()=>rm(directory,{recursive:true,force:true}));
- const resources=await createBundledSkillFixture(t),catalog=await createActionCatalogFixture(target);
- const f=current={scenario:'success',events:[],saves:0,path,receipts:new Map(),catalog};
- // A delivery job ID is not an executor operation; only its ':upload' child is.
- Object.defineProperty(f,'inspection',{get(){throw Error('Operation is not known in this session');}});
- const session={directory,browserCli:'/test/browser',browserRoot:'/test',browserConfig:'/test/config',
-  metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},artifactStore:{list:()=>[],async releaseUploads(){}}};
- const bridge=await createBridge({resources:resources.resources,actionManifestUri:catalog.manifestUri,actionManifestSha256:catalog.manifestSha256,
-  mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',endpoint:'https://dock.invalid/mcp',stateDir:directory,
-  loginomUrl:'http://loginom.invalid/app',replayBootstrap:true,replayLoginUser:'test-2'},session);
- const client=new AgentClient({name:'inspect-unknown',version:'1'});
- try{
-  const [a,b]=InMemoryTransport.createLinkedPair();await bridge.server.connect(b);await client.connect(a);
-  await client.callTool({name:'dock_prepare',arguments:{}});
-  const args={operation_id:'credit-up-shipments'};
-  const routed=await client.callTool({name:'dock_operation_inspect',arguments:args});
-  // The Host takes this route while an unknown write is pending; a throw becomes LOGINOM_HOST_REQUEST_FAILED.
-  const direct=await bridge.inspectWithoutRecovery(args,{signal:AbortSignal.timeout(10000)});
-  const [route,observeOnly]=[routed,direct].map(reply=>JSON.parse(reply.content[0].text));
-  assert.equal(observeOnly.error.code,'REQUEST_REJECTED');
-  assert.match(observeOnly.error.message,/Operation is not known in this session/);
-  assert.deepEqual(observeOnly,route);
  }finally{try{await client.close();}finally{await bridge.close();}}
 });
 

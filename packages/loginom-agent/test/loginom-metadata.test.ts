@@ -222,13 +222,12 @@ test("a copy refused for another conversation's write keeps a step card under th
 
 // D41 (function 7): a node write that another conversation's unknown write blocked carries its own operation as a
 // blocked step, so the card checks it by call and offers to clear the blocking write.
-test("a write blocked by another conversation's write is a blocked step under its own operation", () => {
-  const blocked = { error: "LOGINOM_CALL_UNCERTAIN", details: { checkWriteOutcome: true, operationId: "baseline-result-01", blocked: true } }
-  expect(dockHostFailure(blocked, 4).metadata).toMatchObject({
-    loginom: { operationId: "baseline-result-01", step: { outcome: "check_required", reason: "blocked_write" } },
-  })
-  const own = { error: "LOGINOM_CALL_UNCERTAIN", details: { checkWriteOutcome: true, operationId: "baseline-result-01" } }
-  expect(dockHostFailure(own, 4).metadata).toMatchObject({ loginom: { step: { reason: "unknown_write" } } })
+test("a lost reply tells the model to look and go on, and stays an unconfirmed step for the person", () => {
+  const lost = { error: "LOGINOM_CALL_UNCERTAIN", details: { checkWriteOutcome: true, lookAgain: true, operationId: "baseline-result-01" } }
+  const failure = dockHostFailure(lost, 4)
+  expect(failure.metadata).toMatchObject({ loginom: { operationId: "baseline-result-01", step: { reason: "unknown_write" } } })
+  expect(failure.message).toContain("dock_prepare")
+  expect(failure.message).not.toContain("Не повторяйте запись")
 })
 
 test("Dock passes the accepted write reference to the conflict card without adding it to tool text", () => {

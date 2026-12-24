@@ -50,13 +50,13 @@ async function stoppedFinishWithRelease() {
  return {...f,job,recover};
 }
 
-async function stoppedFinishWithEditedDraft() {
+async function stoppedFinishWithGuard({receiptState='completed'}={}) {
  const input=request(),id=input.operation_id,scope={document_id:node.document_id,workflow_ref:workflow};
  const browserReceipt={operation_id:id+':finish',action_key:'ui.act',action_revision:'1',status:'SUCCEEDED',
   phase:'observed',effect_possible:true,cleanup_complete:true,output:{},error:null,trace:[]};
  const f=fixture({execute:async code=>{
   assert.match(code,/"receipt_read":true/);
-  return {...browserReceipt,operation_id:id,action_key:'operation.receipt',output:{state:'completed',receipt:browserReceipt}};
+  return {...browserReceipt,operation_id:id,action_key:'operation.receipt',output:{state:receiptState,receipt:browserReceipt}};
  }});
  const {runtime}=f,signal=new AbortController().signal;
  let wizardOpen=true;
@@ -69,6 +69,7 @@ async function stoppedFinishWithEditedDraft() {
   observe:async()=>wizardOpen?{status:'UNAVAILABLE'}:{...scope,status:'READY',modified:true,package_ref:{path:'/Draft.lgp'},graph},
   busy:runtime.stepCheckBusy,unsettled:runtime.hasUnsettledWork,receipt:runtime.stepReceipt,rebound:runtime.stepReboundScope,
   markEditedDraft:runtime.markEditedDraft,isEditedDraft:runtime.isEditedDraft,settleEditedDraft:runtime.settleEditedDraft,
+  settleQuietStep:runtime.settleQuietStep,
   inspectReleasedDraft:async()=>({structuredContent:await inspect()}),
   checkContinuation:async()=>null,settleUnapplied:async()=>false,confirmedSave:()=>null,label:()=>input.target.label,
  });
@@ -77,11 +78,16 @@ async function stoppedFinishWithEditedDraft() {
  f.context().operation.lastReceipt={id:browserReceipt.operation_id,operation_id:browserReceipt.operation_id,
   action_key:browserReceipt.action_key,signature:'finish-fixture'};
  await guard.finish('dock_node_wait',{operation_id:id},{structuredContent:job},admitted.step,signal);
- runtime.markEditedDraft(id,'wizard_input_event');
- return {runtime,job,closeWizard(){wizardOpen=false;},async inspect(){
+ return {runtime,guard,id,signal,job,closeWizard(){wizardOpen=false;},async inspect(){
   const reply=await guard.finish('dock_operation_inspect',{operation_id:id},{structuredContent:await inspect()},undefined,signal);
   return reply.structuredContent;
  }};
 }
 
-export {node,workflow,graphOf,request,fixture,proved,stop,stoppedFinishWithRelease,stoppedFinishWithEditedDraft};
+async function stoppedFinishWithEditedDraft() {
+ const f=await stoppedFinishWithGuard();
+ f.runtime.markEditedDraft(f.id,'wizard_input_event');
+ return f;
+}
+
+export {stoppedFinishWithGuard,node,workflow,graphOf,request,fixture,proved,stop,stoppedFinishWithRelease,stoppedFinishWithEditedDraft};

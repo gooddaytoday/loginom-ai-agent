@@ -491,6 +491,7 @@ async function handle(message) {
       state.protectedOperation = createProtectedOperation(state.windowControl ? undefined : state.windowPage, state.owner.origin)
       if (state.windowControl)
         state.panel = await createWindowGuard(state.windowPage).then(async guard => {
+          state.windowGuard = guard
           const panel = await createWindowPanel(state.windowPage, {
             origin: state.owner.origin, onAction: panelAction => send({ panelAction }), guard,
           })
@@ -509,6 +510,7 @@ async function handle(message) {
         },
         browserSecrets: knownSecrets,
         nodeOutputPages: () => authenticated.context.pages(),
+        personTouched: since => state.windowGuard?.touchedSince(since),
         protectOperation: operationId => state.protectedOperation.begin(operationId, toolInvocation.getStore()?.invocation),
         presentCopyReview: review => { state.packageCopyReview = review },
         reauthenticateReload: binding => reauthenticateReloadedPage(authenticated.context, input.connection, binding),
@@ -1091,10 +1093,10 @@ async function handle(message) {
       controller.signal.throwIfAborted()
       if (graphBefore) send({ id: message.id, progress: { graphBefore } })
       const before = state.session.metadata.workspacePreparation
-      const { name, arguments: args, packageArtifact, scanReceipt, writeReceipt, observeOnly } = message.input
+      const { name, arguments: args, packageArtifact, scanReceipt, writeReceipt, reportOwner } = message.input
       let dispatched = false
       const copyWriteID = writeReceipt?.owner === state.owner.attempt ? writeReceipt.copyWriteID : undefined
-      // D41: paths held by unresolved write records; a new agent copy chooses another name.
+      // D41: paths held by running writes; a new agent copy chooses another name.
       const reservedCopyPaths = copyWriteID !== undefined && Array.isArray(writeReceipt.reservedCopyPaths)
         ? writeReceipt.reservedCopyPaths.filter((path) => typeof path === "string") : []
       const reply = await toolInvocation.run({ invocation: message.input.invocation, copyWriteID, reservedCopyPaths }, () => withStepProgress({
@@ -1118,7 +1120,6 @@ async function handle(message) {
           })
         if (checkedCopy && name === "dock_prepare") return state.bridge.prepareCheckedPackage(args, checkedCopy.sha256, options)
         if (scanReceipt !== undefined) return state.bridge.applyWithScanReceipt(args, scanReceipt, options)
-        if (observeOnly === true && name === "dock_operation_inspect") return state.bridge.inspectWithoutRecovery(args, options)
         if (name === "dock_node_read" && Array.isArray(message.input.approvedReadExports))
           return state.bridge.readApprovedExports(args, message.input.approvedReadExports, options)
         return state.client.callTool({ name, arguments: args }, undefined, options)
@@ -1169,7 +1170,7 @@ async function handle(message) {
           activeWork: state.bridge.hasActiveWork(),
           ...(graphAfter ? { graphAfter } : {}),
           ...(writeVerdict ? { writeVerdict } : {}),
-          ...(observeOnly ? { writeOwner: state.owner.attempt } : {}),
+          ...(reportOwner ? { writeOwner: state.owner.attempt } : {}),
         },
       })
     } finally {

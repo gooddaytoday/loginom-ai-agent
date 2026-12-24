@@ -379,7 +379,7 @@ export async function releasePendingNode({operation,channel,readReceipt,restoreR
    current.prepared_node_context.input_port?.[key]===(key==='direction'?'input':portOpening[key]))))
   throw inputWizardBlocked('The stopped input port wizard owner changed');
  if(current.wizard.status==='observed'){
-  if(inputRelease?.opening.surface==='wizard'&&!operation.releaseDraftKey)
+  if(inputRelease?.opening.surface==='wizard'&&!operation.releaseDraftKey&&!operation.agentDraft)
    throw inputWizardBlocked('The original input wizard draft is changed or could not be verified');
   if(current.prepared_node_context?.surface!=='wizard'||!sameNode(current.prepared_node_context,node))
    throw new NodeReleaseBlocked('A Loginom wizard of another node is open',

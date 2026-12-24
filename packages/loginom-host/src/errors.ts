@@ -29,6 +29,8 @@ const codes = new Set([
   "LOGINOM_ACCEPTED_FILE_UNAVAILABLE",
   "LOGINOM_WRITE_JOURNAL_INVALID",
   "LOGINOM_CALL_BUSY",
+  "LOGINOM_PACKAGE_BUSY",
+  "LOGINOM_REPEAT_OUTSIDE",
   "LOGINOM_CANDIDATE_INVALID",
   "LOGINOM_SAVE_INVALID",
   "LOGINOM_CANCEL_INVALID",
@@ -109,6 +111,8 @@ export function hostError(value: unknown) {
 }
 
 const reasons: Record<string, string> = {
+  LOGINOM_PACKAGE_BUSY: "С этим пакетом прямо сейчас работает другое действие Loginom. Этот вызов не выполнялся: подождите и повторите его.",
+  LOGINOM_REPEAT_OUTSIDE: "Прошлый запуск этого узла мог уже отправить данные. Повторный запуск требует согласия пользователя; этот вызов не выполнялся.",
   LOGINOM_EXPORT_PLAN_UNAVAILABLE: "Не удалось определить выгрузки для выбранного узла. Сверка запуском не выполнена.",
   LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED: "Освобождение источника образца ещё не подтверждено. Повторите вызов для проверки. Не закрывайте браузер, не сохранив пакет.",
   LOGINOM_COPY_ROLLBACK_UNCONFIRMED: "Не удалось подтвердить удаление временного файла копии. Следующая операция записи снова проверит состояние файла.",
@@ -144,13 +148,15 @@ export function hostFailure(value: unknown) {
       stepOperationIdPattern.test(source.operationId) ? source.operationId : undefined
     const operationRef = "operationRef" in source && Schema.is(WriteOperationRef)(source.operationRef)
       ? source.operationRef : undefined
-    const blocked = "blocked" in source && source.blocked === true
+    const lookAgain = "lookAgain" in source && source.lookAgain === true
     return { error, details: {
       checkWriteOutcome: true,
-      reason: "Исход записи в целевой пакет неизвестен. Не повторяйте запись. Прочитайте текущее состояние пакета и запросите проверку исхода исходного вызова.",
+      reason: lookAgain
+        ? "Ответ Loginom на это действие потерян: оно могло выполниться. Работу это не останавливает. Вызовите dock_prepare, посмотрите текущую схему и выполните только то, чего в ней не хватает."
+        : "Исход записи в целевой пакет неизвестен. Не повторяйте запись. Прочитайте текущее состояние пакета и запросите проверку исхода исходного вызова.",
+      ...(lookAgain ? { lookAgain: true as const } : {}),
       ...(operationId ? { operationId } : {}),
       ...(operationRef ? { operationRef } : {}),
-      ...(blocked && operationId ? { blocked: true as const } : {}),
     } }
   }
   const reason = reasons[error]
@@ -178,10 +184,11 @@ export function hostException(value: unknown) {
   return Object.assign(new Error(failure.error), failure.details ? { details: failure.details } : {})
 }
 
-export function uncertainCall(operationId?: string, writeID?: string, blocked = false) {
+/** The reply to a dispatched write is lost. With `lookAgain` later writes are admitted, so the model looks and goes on. */
+export function uncertainCall(operationId?: string, writeID?: string, lookAgain = false) {
   return hostException({
     error: "LOGINOM_CALL_UNCERTAIN",
-    details: { checkWriteOutcome: true, operationId, operationRef: writeID && writeOperationRef(writeID), blocked },
+    details: { checkWriteOutcome: true, operationId, operationRef: writeID && writeOperationRef(writeID), lookAgain },
   })
 }
 

@@ -18,7 +18,7 @@ import {
 } from "@loginom-ai-agent/loginom-host/loginom-result"
 import { stepOperationIdPattern } from "@loginom-ai-agent/loginom-host/step-operation-id"
 import type { DockProgress } from "@loginom-ai-agent/loginom-host/step-progress"
-import { blockedStep, StepFields, uncertainStep } from "@loginom-ai-agent/loginom-host/step-state"
+import { StepFields, uncertainStep } from "@loginom-ai-agent/loginom-host/step-state"
 import { WriteOperationRef } from "@loginom-ai-agent/loginom-host/write-operation-ref"
 import { SessionV1 } from "@loginom-ai-agent/loginom-host/session-v1"
 import { localPackageUploadPermission, serverPackageCopyPermission } from "@loginom-ai-agent/product/permissions"
@@ -38,7 +38,7 @@ import { ServiceHost } from "./host"
 import { permissionFailure, type localFiles } from "./local-file"
 import { decodeLoginomMetadata, ExportMetadata, PackageSchemaRef, type LoginomMetadataInput } from "./loginom-metadata"
 import { manualEditNotice } from "./manual-edits"
-import { copyQuestion, exportsQuestion } from "./permissions"
+import { copyQuestion, exportsQuestion, repeatQuestion } from "./permissions"
 import { rememberSavedPackage } from "./package-schema"
 import { visiblePackageAccess } from "./package-access"
 import { copyStateCheckCode } from "./step-attempts"
@@ -375,7 +375,7 @@ export async function dockTools(input: {
       ? forwarded.operation_id
       : prepareOperationId(call.id)
     let confirmedUpload: ReturnType<typeof decodeLoginomMetadata>
-    const result = await lease
+    const send = async (repeatOutside?: true) => lease
       .call(
         name,
         forwarded,
@@ -411,7 +411,15 @@ export async function dockTools(input: {
         },
         { turn: call.messageID, call: call.id },
         approvedReadExports,
+        repeatOutside,
       )
+    const result = await send()
+      .catch(async (error) => {
+        // The Host refused before dispatch: an earlier run of such a node could have sent its data already.
+        if (hostFailure(error).error !== "LOGINOM_REPEAT_OUTSIDE") throw error
+        await input.files.ask(call, { action: key, resources: [resource], save: [], metadata: repeatQuestion })
+        return send(true)
+      })
       .finally(() => publishing)
       .then(decodeReply)
       .catch((error) => {
@@ -498,8 +506,7 @@ export function dockHostFailure(
   const operationId = reportedId ?? (code === "LOGINOM_CALL_UNCERTAIN" ? copyOperationId : undefined)
   const metadataFeed = feed && { ...feed, toolCallId: prepareOperationId(feed.toolCallId) }
   if (operationId) {
-    const blocked = !!details && "blocked" in details && details.blocked === true
-    const loginom = decodeLoginomMetadata(blocked ? blockedStep(operationId) : uncertainStep(operationId), metadataFeed && {
+    const loginom = decodeLoginomMetadata(uncertainStep(operationId), metadataFeed && {
       ...metadataFeed,
       operation: { operationId, state: "settled" },
     })

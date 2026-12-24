@@ -521,7 +521,7 @@ test("8 · Сбои", async ({ page, baseURL }, info) => {
         calls: ["dock_prepare", "dock_workspace_observe", "dock_action_run"],
         saveBrowserCalls: ["prepare:gate-write", "apply:gate-write"],
       })
-      await expect(page.getByRole("heading", { name: "Нужно проверить состояние", exact: true })).toBeVisible()
+      await expect(page.getByRole("heading", { name: "Неизвестно, сработал ли шаг", exact: true })).toBeVisible()
       await expect(page.getByText("Loginom отвечает.", { exact: true })).toBeVisible()
       await expect(retry).toBeDisabled()
       await page.getByRole("button", { name: "Проверить состояние", exact: true }).click()

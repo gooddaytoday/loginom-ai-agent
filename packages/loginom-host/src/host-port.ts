@@ -590,6 +590,14 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               const copySave = mutation.action === "save-version" && "revision" in mutation
                 ? { revision: mutation.revision, fingerprint: mutation.fingerprint } : undefined
               const copyRetryKey = copySave ? packageCopySaveKey(copySave) : createHash("sha256").update(key).digest("hex")
+              // The one place where an unknown outcome still stops: publishing over the user's files. The same action
+              // resumes from its own journal; another one waits until that outcome is known.
+              if (writes.pending(run.chat).some((entry) => entry.operation.startsWith("packageCopy.") &&
+                (entry.copyRetryKey !== copyRetryKey || entry.copyScope !== target.copyScope) &&
+                entry.server === service.writeServer(lease.generation))) {
+                reply({ id: data.id, result: { failure: { code: "state_check_required", data: {} } } }, lease.generation)
+                return
+              }
               write = await writes.begin({
                 chat: run.chat, server: service.writeServer(lease.generation), generation: lease.generation,
                 turn: data.id, call: data.id, effect: "package", operation: `packageCopy.${mutation.action}`,
@@ -599,7 +607,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
                 baseline: { document: null, workflow: null, packagePath: null, savedDigest: null, draft: false },
               })
             } catch (error) {
-              if (hostFailure(error).error !== "LOGINOM_CALL_UNCERTAIN") throw error
+              if (hostFailure(error).error !== "LOGINOM_PACKAGE_BUSY") throw error
               reply({ id: data.id, result: { failure: { code: "state_check_required", data: {} } } }, lease.generation)
               return
             }
@@ -1041,15 +1049,15 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               return
             }
             if (intent.effect === "control") {
-              const pending = writes.pending(run.chat)
-              if (pending.length && !pending.some((entry) => entry.generation === lease.generation &&
-                (input.name !== "dock_operation_recover" || entry.effect === "node") &&
-                entry.receipt.owner === intent.owner && entry.receipt.operationID === intent.operationId)) throw uncertainCall()
+              // The runtime knows its own operations: a stop or a release of an unknown one changes nothing there.
             } else if (intent.effect !== "read") {
               const rollbackFailure = await service.rollbackPackageCopy(lease.generation, run.chat, runtime)
-              if (rollbackFailure?.code === "rollback_path_occupied")
-                throw hostException({ error: "LOGINOM_COPY_ROLLBACK_PATH_OCCUPIED", details: rollbackFailure.data })
-              if (rollbackFailure) throw new Error("LOGINOM_COPY_ROLLBACK_UNCONFIRMED")
+              // A leftover of an earlier copy matters to the next copy only; a step in the open package goes on.
+              if (rollbackFailure && copyPreparation) {
+                if (rollbackFailure.code === "rollback_path_occupied")
+                  throw hostException({ error: "LOGINOM_COPY_ROLLBACK_PATH_OCCUPIED", details: rollbackFailure.data })
+                throw new Error("LOGINOM_COPY_ROLLBACK_UNCONFIRMED")
+              }
               // Desktop holds one durable write for the whole browser lease. Only this run can continue
               // that exact start, and only the same runtime can return the page to Dock.
               const browser = run.recoveryWrite && run.recovery && intent.effect === "other" &&
@@ -1083,10 +1091,15 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
                     packagePath, "operation_id" in callArgs ? callArgs.operation_id : null])).digest("hex"),
                   ...await service.copyWriteTarget(lease.generation, run.chat, { action: "begin", originalPath: packagePath }),
                 } : undefined
+                // An earlier step of this chat could have sent its data outside; only the user agrees to send it again.
+                const sent = intent.outside ? writes.pending(run.chat).filter((entry) => entry.outside) : []
+                if (sent.length && !("repeatOutside" in input && input.repeatOutside === true))
+                  throw hostException("LOGINOM_REPEAT_OUTSIDE")
                 write = await writes.begin({ ...intent, ...(invocation ?? { turn: input.userMessage, call: data.id }),
                   generation: lease.generation, chat: run.chat, server,
                   ...copyTarget,
-                })
+                }, { stopped: () => state.closed || run.released || packageAborted() === true })
+                for (const entry of sent) await writes.clear(entry)
               }
             }
           } else {
@@ -1157,7 +1170,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
                 }),
               } } : {}),
               ...(approvedReadExports ? { approvedReadExports } : {}),
-              ...(!write && writes && server && writes.hasPending(server) ? { observeOnly: true } : {}),
+              ...(!write && writes?.pending(run.chat).length ? { reportOwner: true } : {}),
             },
             runtimeCallTimeout(input.name, "args" in input ? input.args : undefined) + 15_000,
             stepProgress || graph.readBefore
@@ -1213,10 +1226,10 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
                 || result.writeVerdict === "not_applied" && !resumingWrite && (!write.copyRetryKey || write.status !== "unknown")))
                 await writes.finish(write, result.writeVerdict)
             }
-            const checkedRelease = (input.name === "dock_operation_inspect" || input.name === "dock_operation_recover")
-              && verdict === "released"
+            // Whatever tool learned how the step ended, its record settles with that answer.
+            const checked = (input.name === "dock_operation_inspect" || input.name === "dock_operation_recover")
               && step?.operationId === requestedOperationId
-            if (!write && (input.name === "dock_node_wait" || checkedRelease) && step && verdict && !result.recoveryPending) {
+            if (!write && (input.name === "dock_node_wait" || checked) && step && verdict && !result.recoveryPending) {
               const entry = writes.find(run.chat, undefined, step.operationId)
               if (entry?.status === "unknown" && entry.receipt.fresh && entry.generation === lease.generation &&
                 (verdict !== "released" || entry.effect === "node") &&
@@ -1239,15 +1252,11 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             }
           }
           const recoveryRequired = result.recoveryPending && !("activeWork" in result && result.activeWork === true)
-          if (recoveryRequired && write?.effect === "save") {
-            service.markRuntimeStale(run.chat)
-            await service.retireRuntime(run.chat)
-            throw uncertainCall(stepId)
-          }
           if (recoveryRequired && !writes) await abandon(run)
           const readCleanupPending = "readCleanupPending" in result && result.readCleanupPending === true
           if (recoveryRequired || readCleanupPending)
-            service.markRuntimeStale(run.chat, readCleanupPending ? "read-cleanup" : "uncertain")
+            service.markRuntimeStale(run.chat, readCleanupPending ? "read-cleanup" : writes ? "unresolved-step" : "uncertain")
+          else if (writes && !result.recoveryPending) service.stepSettled(run.chat)
           if (!writes && result.recoveryPending === false) {
             // Only this owner and runtime can prove completion of its prior async work.
             // Keep records durable across wait timeouts; a restart recovers them.
@@ -1342,9 +1351,14 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           if (writes && dispatched && write) {
             if (write.id === run.recoveryWrite) run.recoveryWrite = undefined
             service.markRuntimeStale(run.chat)
-            throw uncertainCall(stepId ?? (copyPreparation ? write.receipt.operationID ?? undefined : undefined), write.id)
+            throw uncertainCall(stepId ?? (copyPreparation ? write.receipt.operationID ?? undefined : undefined), write.id, true)
           }
           if (error instanceof Error && error.message === "LOGINOM_RUNTIME_UNAVAILABLE") throw error
+          // The window died before this call reached it. A call about an earlier step names that step: its outcome is lost.
+          if (writes && error instanceof Error && error.message === "LOGINOM_RUNTIME_DISCONNECTED") {
+            const earlier = requestedOperationId && writes.find(run.chat, undefined, requestedOperationId)
+            throw uncertainCall(earlier ? requestedOperationId : undefined, undefined, true)
+          }
           // A journal write failure precedes runtime dispatch and cannot establish
           // an uncertain external operation without an admitted journal identity.
           if (!recovery.id) throw hostException(error)

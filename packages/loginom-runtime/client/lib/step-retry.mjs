@@ -58,7 +58,7 @@ function recoveredFailure(reply,args) {
 }
 
 // Inspection of a pending operation can offer to continue it under its original ID.
-function offersResume(reply,id) {
+export function offersResume(reply,id) {
   const result=replyReceipt(reply,id);
   return result?.action_key==='operation.inspect'&&result.output?.state==='pending'
     &&(result.output.internal_resume_available===true||result.output.next_steps?.some(next=>next.tool==='dock_node_resume'));
@@ -83,7 +83,7 @@ function inspectedOutcome(reply,id) {
     &&result.output?.state==='resolved'&&result.output.cleanup_confirmed===true&&original?.operation_id===id)return original;
 }
 
-export function createStepRetry({workspace,observe,receipt,rebound,checkContinuation,settleUnapplied,markEditedDraft,isEditedDraft,manualGraphEditObserved,settleEditedDraft,inspectReleasedDraft,busy,unsettled,confirmedSave,label,now=Date.now}) {
+export function createStepRetry({workspace,observe,receipt,rebound,checkContinuation,settleUnapplied,markEditedDraft,isEditedDraft,manualGraphEditObserved,settleEditedDraft,settleQuietStep,inspectReleasedDraft,busy,unsettled,confirmedSave,label,now=Date.now}) {
   const steps=new Map();
   let blocked, completed, saved;
   let sequence=0;
@@ -102,6 +102,7 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
   };
 
   function refuseDraft(step) {
+    if(step.agentDraft)return;
     if(!step.retainedDraftChanged){
       step.retainedDraftChanged=true;
       markEditedDraft?.(step.id);
@@ -127,7 +128,7 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
       if(proof.ticket)return {continuation:{ticket:proof.ticket,expiresAt:proof.expiresAt,refuseDraft:()=>refuseDraft(original)}};
     }
     if(typeof id!=='string'||!idPattern.test(id)||steps.has(id)||receipt(id))return;
-    const step={id,sequence:++sequence,scope:workspace(),save:name==='dock_action_run',name,
+    const step={id,sequence:++sequence,startedAt:now(),scope:workspace(),save:name==='dock_action_run',name,
       label:label(name,args)};
     steps.set(id,step);
     return {step};
@@ -298,7 +299,34 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
       step:facts(step).step};
   }
 
-  return {admit,finish,check,has:id=>steps.has(id),blockedOperation:()=>blocked&&{
+  // The last resort before the agent goes on: nothing proves how the operation ended, and its window is closed.
+  async function releaseQuiet(id,signal) {
+    const scope=workspace(),step=steps.get(id);
+    if(!scope||!settleQuietStep||step?.retainedDraftChanged)return false;
+    const read=()=>observe(scope,signal).catch(()=>null);
+    const first=await read();
+    if(!quiet(first)||!sameScope(scope,first))return false;
+    const verifyWindow=async()=>{
+      const second=await read();
+      return quiet(second)&&sameWindow(first,second)&&sameScope(scope,workspace());
+    };
+    if(!await settleQuietStep(id,first.graph,signal,verifyWindow).catch(()=>false))return false;
+    if(step){
+      delete step.continuation;
+      step.reason='partial_effect';
+      if(!step.save)step.outcome='released';
+      if(blocked===step)blocked=undefined;
+    }
+    return true;
+  }
+
+  // Nobody touched the window since the step began: its half-done wizard is the agent's own.
+  const disownDraft=id=>{
+    const step=steps.get(id);
+    if(step){step.agentDraft=true;delete step.retainedDraftChanged;}
+  };
+
+  return {admit,finish,check,releaseQuiet,disownDraft,startedAt:id=>steps.get(id)?.startedAt,has:id=>steps.has(id),blockedOperation:()=>blocked&&{
     id:blocked.id,retainedDraftChanged:blocked.retainedDraftChanged||isEditedDraft?.(blocked.id),
   }};
 }

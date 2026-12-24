@@ -317,23 +317,18 @@ async function dispatch(message: unknown) {
           } })
         }
         if (!journal) return reply({ id: message.id, result: { ready: false } })
-        for (const entry of journal.unsettled(chat)) {
-          await checkWriteOutcome(host, { sessionID, writeID: entry.id }, controller.signal)
+        // Only the open window or the journal of a copy can still tell how the step ended. Without an answer the turn goes
+        // on all the same: its prompt has the model look at the package first. Only a write that runs now is waited for.
+        for (const entry of journal.pending(chat)) {
+          if (entry.copyRetryKey || host.hasRuntime(entry.generation, chat))
+            await checkWriteOutcome(host, { sessionID, writeID: entry.id }, controller.signal)
         }
         controller.signal.throwIfAborted()
-        const unsettled = journal.unsettled(chat)
-        const ready = unsettled.length === 0
-        // Clearing the refusal after acceptance is safe only when this file was the sole blocker.
-        const sole = unsettled.length === 1 ? unsettled[0] : undefined
-        const blockingFile = sole && (sole.effect === "save" && sole.baseline.packagePath ||
-          sole.operation === "dock_prepare" && sole.copyRetryKey)
-          ? { messageID: sole.turn, callID: sole.call }
-          : undefined
+        const ready = !journal.unsettled(chat).some((entry) => journal.active(entry))
         const accepted = ready ? journal.resumeAcceptances(chat) : undefined
         const calls = ready ? acceptedCalls() : []
         reply({ id: message.id, result: {
           ready,
-          ...(blockingFile && { blockingFile }),
           ...(accepted?.savedFile && { resolvedByUser: true }),
           ...(accepted?.packageCopy && { resolvedCopyByUser: true }),
           ...(calls.length && { acceptedCalls: calls }),
@@ -384,16 +379,10 @@ async function checkWriteOutcome(
   const journal = host.writes
   const chat = createHash("sha256").update(input.sessionID).digest("hex")
   const entry = journal?.find(chat, input.writeID, input.operationId, input.callID)
-  if (!journal || !entry) {
-    // Only the card of a call the Host refused asks by its call ID. Other checks of another conversation learn nothing.
-    const blockedBy = journal && !accept && input.callID !== undefined
-      ? (await blockingWrites(host, chat, input.callID)).map((write) => ({ writeID: write.id, ...writeSubject(write) }))
-      : []
-    return { status: "unknown", ...(blockedBy.length && { blockedBy }) }
-  }
+  if (!journal || !entry) return { status: "unknown" }
   const operationId = entry.receipt.operationID
   const ref = { writeID: entry.id, ...(Schema.is(StepOperationId)(operationId) ? { operationId } : {}) }
-  if (journal.active(entry)) return { ...ref, status: "unknown", step: writeStep("unknown"), ...writeSubject(entry) }
+  if (journal.active(entry)) return { ...ref, status: "unknown", step: writeStep("unknown") }
   if (conflict && entry.status !== "resolved_by_user") return { ...ref, status: "unknown" }
   const alreadyAccepted = conflict && entry.reacceptedCalls?.some((call) =>
     call.messageID === conflict.messageID && call.callID === conflict.callID)
@@ -402,43 +391,31 @@ async function checkWriteOutcome(
     ...(entry.status === "resolved_by_user" && { acceptAvailable: journal.canReaccept(entry) }),
     ...(entry.clearedByUser && { clearedByUser: true as const }),
   }
-  const { observation, ...result } = await host.checkRecordedStep(entry, signal, accept, conflict)
-  return { ...ref, ...result, ...(result.status === "unknown" && writeSubject(entry)) }
+  const { observation, acceptAvailable, ...result } = await host.checkRecordedStep(entry, signal, accept, conflict)
+  // An unknown Save needs no decision of the user: the model opens the package and goes on from what the file holds.
+  const offered = acceptAvailable && !(result.status === "unknown" && entry.effect === "save")
+  return { ...ref, ...result, ...(offered !== undefined && { acceptAvailable: offered }) }
 }
 
-// The packages of a write and its start: what the user checks by hand before clearing it.
-function writeSubject(entry: WriteRecord) {
-  const packages = [...new Set([...entry.paths, ...(entry.baseline.packagePath ? [entry.baseline.packagePath] : [])])]
-  return { packages, startedAt: entry.createdAt }
-}
-
-async function blockingWrites(host: Awaited<ReturnType<typeof createLoginomHost>>, chat: string, call?: string) {
-  const server = await host.currentWriteServer()
-  return server && host.writes ? host.writes.blockers(chat, server, call) : []
-}
-
-// Only the user's UI clears a write, after its confirmation: the conversation's own unknown write, or one of another
-// conversation that blocks it on the current server. Nothing is read, so a lost runtime or file cannot fail it.
+// Only the user's UI clears the conversation's own unknown write, after its confirmation. Nothing is read, so a lost
+// runtime or file cannot fail it.
 async function clearWriteOutcome(
   host: Awaited<ReturnType<typeof createLoginomHost>>,
   input: typeof WriteOutcomeClear.Type,
 ): Promise<typeof WriteOutcomeResult.Type> {
   const journal = host.writes
   const chat = createHash("sha256").update(input.sessionID).digest("hex")
-  const own = journal?.find(chat, input.writeID)
-  const entry = own ?? (journal && (await blockingWrites(host, chat)).find((write) => write.id === input.writeID))
+  const entry = journal?.find(chat, input.writeID)
   if (!journal || !entry) return { status: "unknown" }
   await journal.clear(entry)
   const current = journal.find(entry.chat, entry.id) ?? entry
   const operationId = current.receipt.operationID
   return {
     writeID: current.id,
-    // Another conversation's operation ID comes from its tool input and stays there.
-    ...(own && Schema.is(StepOperationId)(operationId) && { operationId }),
+    ...(Schema.is(StepOperationId)(operationId) && { operationId }),
     status: current.status,
     step: current.step ?? writeStep(current.status),
     ...(current.clearedByUser && { clearedByUser: true as const }),
-    ...writeSubject(current),
   }
 }
 

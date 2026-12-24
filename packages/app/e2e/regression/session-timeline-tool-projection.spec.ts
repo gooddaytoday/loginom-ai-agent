@@ -3769,7 +3769,7 @@ for (const count of [1, 2]) {
     await expect(check).toBeEnabled()
     await expect(retry).toBeDisabled()
     await check.click()
-    await expect(page.getByText("Проверка не подтвердила исход. Пока не повторяйте шаг.")).toBeVisible()
+    await expect(page.getByText("Узнать, сработал ли шаг, не удалось. Напишите «продолжай»: агент посмотрит на схему и доделает недостающее.")).toBeVisible()
     await expect(retry).toBeDisabled()
     expect(checks).toBe(1)
   })
@@ -4212,7 +4212,7 @@ test("Loginom: an unknown write survives unrelated success and the next user mes
   await expect(check).toBeEnabled()
   await expect(attention).toBeVisible()
   await check.click()
-  await expect(page.getByText("Проверка не подтвердила исход. Пока не повторяйте шаг.")).toBeVisible()
+  await expect(page.getByText("Узнать, сработал ли шаг, не удалось. Напишите «продолжай»: агент посмотрит на схему и доделает недостающее.")).toBeVisible()
   await expect(attention).toBeVisible()
   expect(checks).toBe(1)
 
@@ -4359,7 +4359,7 @@ test("Loginom: finds an unresolved write before loading its timeline page", asyn
   expect(olderRequests - priorRequests).toBe(1)
   await expect(attention).toBeVisible()
   await button.click()
-  await expect(page.getByText("Проверка не подтвердила исход. Пока не повторяйте шаг.")).toBeVisible()
+  await expect(page.getByText("Узнать, сработал ли шаг, не удалось. Напишите «продолжай»: агент посмотрит на схему и доделает недостающее.")).toBeVisible()
   expect(checks).toBe(1)
   await expect(page.locator('[data-timeline-part-id="prt_hidden_execute"]')).toHaveCount(0)
   expect(loadedOlderPage).toBe(0)
@@ -5150,7 +5150,7 @@ for (const [newTimeline, width] of [[false, 1440], [false, 390], [true, 1440], [
 
     expect((await accepted).ok()).toBe(true)
     const interruption = page.locator("section").filter({ has: page.getByRole("heading", { name: "Ход прерван" }) })
-    await expect(interruption.getByText(/^Проверьте, сохранился ли пакет/)).toHaveCount(0)
+    await expect(interruption.getByText(/^Неизвестно, сохранился ли пакет/)).toHaveCount(0)
 
     const proceed = interruption.getByRole("button", { name: "Продолжить", exact: true })
     await expect(proceed).toBeEnabled()
@@ -5173,7 +5173,7 @@ for (const { width, locale, callID, operationId, message, check, retry } of [
     locale: "ru",
     callID: "prt_legacy_copy",
     operationId: "interrupted-copy-prepare",
-    message: "Не удалось подтвердить создание копии. Проверьте пакет перед повтором.",
+    message: "Не удалось подтвердить создание копии",
     check: "Проверить состояние",
     retry: "Повторить шаг",
   },
@@ -5181,7 +5181,7 @@ for (const { width, locale, callID, operationId, message, check, retry } of [
     width: 390,
     locale: "en",
     callID: "call:provider/1",
-    message: "Could not confirm that the copy was created. Check the package before retrying.",
+    message: "Could not confirm that the copy was created",
     check: "Check state",
     retry: "Retry step",
   },
@@ -5403,8 +5403,8 @@ for (const { width, copy, focusOnly = false, saveAs = false, newTimeline = width
 
       const instruction = interruption.getByText(
         copy
-          ? "Проверьте, удалось ли подготовить копию. Если результат неизвестен, нажмите «Принять текущее содержимое», чтобы продолжить."
-          : "Проверьте, сохранился ли пакет. Если результат неизвестен, нажмите «Принять текущее содержимое», чтобы продолжить.",
+          ? "Неизвестно, готова ли копия. Агент проверит это сам, когда продолжит."
+          : "Неизвестно, сохранился ли пакет. Агент проверит это сам, когда продолжит.",
         { exact: true },
       )
 
@@ -5414,7 +5414,7 @@ for (const { width, copy, focusOnly = false, saveAs = false, newTimeline = width
         const step = page.locator('[data-timeline-part-id="prt_interrupted_save"]')
 
         const message = copy
-          ? "Не удалось подтвердить создание копии. Проверьте пакет перед повтором."
+          ? "Не удалось подтвердить создание копии"
           : "Не удалось подтвердить, что Loginom применил изменения"
 
         await expect(step.getByText(message, { exact: true })).toBeVisible()
@@ -5623,7 +5623,7 @@ test("Loginom: error text without a valid operation does not offer write recover
     ],
   })
 
-  await expect(page.getByRole("heading", { name: "Нужно проверить состояние", exact: true })).toHaveCount(0)
+  await expect(page.getByRole("heading", { name: "Неизвестно, сработал ли шаг", exact: true })).toHaveCount(0)
   await expect(page.getByRole("button", { name: "Повторить шаг", exact: true })).toHaveCount(0)
   await expect(page.getByRole("img", { name: "Шаг Loginom требует внимания" })).toHaveCount(0)
 })
@@ -5820,7 +5820,7 @@ for (const outcome of ["applied", "not_applied", "unknown", "different-operation
       onPrompt: () => void prompts++,
     })
 
-    const heading = page.getByRole("heading", { name: "Нужно проверить состояние" })
+    const heading = page.getByRole("heading", { name: "Неизвестно, сработал ли шаг" })
     const check = page.getByRole("button", { name: "Проверить состояние", exact: true })
     const retry = page.getByRole("button", { name: "Повторить шаг", exact: true })
     await expect(heading).toBeVisible()
@@ -5855,7 +5855,7 @@ for (const outcome of ["applied", "not_applied", "unknown", "different-operation
       await expect(page.getByRole("img", { name: "Шаг Loginom требует внимания" })).toHaveCount(0)
       await page.screenshot({ path: test.info().outputPath(`step-${outcome}.png`), animations: "disabled" })
     } else {
-      await expect(page.getByText("Проверка не подтвердила исход. Пока не повторяйте шаг.")).toBeVisible()
+      await expect(page.getByText("Узнать, сработал ли шаг, не удалось. Напишите «продолжай»: агент посмотрит на схему и доделает недостающее.")).toBeVisible()
       await expect(retry).toBeDisabled()
     }
 
@@ -6168,7 +6168,7 @@ test("Loginom: refreshed history updates the save on the mounted failure", async
   const timeline = await setupTimeline(page, { locale: "ru", pageMessages: () => ({ items: history }) })
   const unconfirmed = page.getByText("Сохранение этого шага не подтверждено.")
   await expect(unconfirmed).toBeVisible()
-  const heading = page.getByRole("heading", { name: "Нужно проверить состояние" })
+  const heading = page.getByRole("heading", { name: "Неизвестно, сработал ли шаг" })
   const original = await heading.elementHandle()
 
   history[1] = assistantMessage([failed(true)])

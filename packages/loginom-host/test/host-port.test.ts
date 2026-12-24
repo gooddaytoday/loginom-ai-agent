@@ -730,17 +730,20 @@ test("a verified continuation settles the original desktop write record", async 
     })
     const original = host.writes!.pending(chat)[0]
     expect(original?.receipt.operationID).toBe("original")
-    await expect(call("dock_node_apply", "replacement")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
+    // Another step reaches the runtime, which alone knows whether its window is free, and leaves this record alone.
+    await call("dock_node_apply", "replacement")
+    const [, replacement] = host.writes!.pending(chat)
+    expect(replacement.receipt.operationID).toBe("replacement")
     await expect(call("dock_node_resume", "original")).resolves.toMatchObject({
       _meta: { loginomFields: { step: { outcome: "check_required" } } },
     })
-    expect(host.writes!.pending(chat).map((entry) => entry.id)).toEqual([original.id])
+    expect(host.writes!.pending(chat).map((entry) => entry.id)).toEqual([original.id, replacement.id])
     await expect(client.request("checkStepState", { sessionID: "chat", operationId: "original" }))
       .resolves.toMatchObject({ resumeAvailable: true, retryAvailable: false, window: { nodeCount: null, linkCount: null } })
     await expect(call("dock_node_resume", "original")).resolves.toMatchObject({
       _meta: { loginomFields: { operationId: "original", step: { outcome: "completed" } } },
     })
-    expect(host.writes!.pending(chat)).toEqual([])
+    expect(host.writes!.pending(chat).map((entry) => entry.id)).toEqual([replacement.id])
     expect(host.writes!.find(chat, original.id)?.status).toBe("applied")
   } finally {
     client.close()
@@ -752,7 +755,7 @@ test("a verified continuation settles the original desktop write record", async 
 
 // cr1: an AMBIGUOUS delivery names dock_artifact_delivery_resume with its original operation_id.
 test.each(["verified", "refused", "ambiguous", "cleanup-unconfirmed", "repeat-deliver", "other-operation", "other-owner"])(
-  "a delivery resume continues only its own unknown delivery write: %s",
+  "a delivery resume settles only its own unknown delivery write: %s",
   async (scenario) => {
     const node = process.env.LOGINOM_AI_AGENT_TEST_NODE
     if (!node) throw Error("Set LOGINOM_AI_AGENT_TEST_NODE to the pinned Node binary")
@@ -836,22 +839,20 @@ test.each(["verified", "refused", "ambiguous", "cleanup-unconfirmed", "repeat-de
       const attempt = attempts[scenario]
       if (attempt === "cleanup") await expect(resume("delivery", attempt)).rejects.toThrow("LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED")
       else if (attempt) await expect(resume("delivery", attempt)).resolves.toMatchObject({ isError: true })
-      // A new upload, another job or another runtime still meets the unknown write before dispatch.
-      if (scenario === "repeat-deliver") {
-        await expect(deliver("delivery")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
-        await expect(deliver("replacement")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
-      }
-      if (scenario === "other-operation") await expect(resume("other", "other")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
-      if (scenario === "other-owner") await expect(resume("delivery", "foreign")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
-      expect(host.writes!.pending(chat).map((entry) => entry.id)).toEqual([original.id])
+      // A new upload, another job or another runtime goes on and proves nothing about this record.
+      if (scenario === "repeat-deliver") await deliver("replacement")
+      if (scenario === "other-operation") await resume("other", "other")
+      if (scenario === "other-owner") await resume("delivery", "foreign")
+      expect(host.writes!.find(chat, original.id)?.status).toBe("unknown")
       // Verified bytes of the same job close the original write and free the chat.
       await expect(resume("delivery", "verified")).resolves.not.toHaveProperty("isError")
-      expect(host.writes!.pending(chat)).toEqual([])
       expect(host.writes!.find(chat, original.id)?.status).toBe("applied")
       await expect(deliver("next")).resolves.not.toHaveProperty("isError")
       expect((await readFile(calls, "utf8")).trim().split("\n")).toEqual([
         "dock_artifact_deliver delivery",
         ...(attempt ? [`dock_artifact_delivery_resume delivery ${attempt}`] : []),
+        ...({ "repeat-deliver": ["dock_artifact_deliver replacement"], "other-operation": ["dock_artifact_delivery_resume other other"],
+          "other-owner": ["dock_artifact_delivery_resume delivery foreign"] } as Record<string, string[]>)[scenario] ?? [],
         "dock_artifact_delivery_resume delivery verified",
         "dock_artifact_deliver next",
       ])
@@ -917,7 +918,7 @@ test.each(["ready", "failed", "cancelled", "uncertain", "other-operation", "othe
           ? {operation_id,state:'settled',outcome:{status:'SUCCEEDED',cleanup_complete:true}} : job(operation_id, settled);
         const result = {content:[{type:'text',text:JSON.stringify(compactNodeResult(reply))}]};
         send({result,recoveryPending:settled ? scenario === 'uncertain' : reply.state === 'running',activeWork:!settled,
-          ...(input.observeOnly ? {writeOwner:scenario === 'other-owner' ? foreign : owner} : {}),
+          ...(input.reportOwner ? {writeOwner:scenario === 'other-owner' ? foreign : owner} : {}),
           ...(input.writeReceipt ? {writeVerdict:writeReplyVerdict(result,input.name,input.arguments)} : {})});
       });
     `)
@@ -952,24 +953,18 @@ test.each(["ready", "failed", "cancelled", "uncertain", "other-operation", "othe
       await deliver("delivery")
       const original = host.writes!.pending(chat)[0]
       expect(original).toMatchObject({ operation: "dock_artifact_deliver", status: "unknown", receipt: { operationID: "delivery" } })
-      // A running transfer keeps its write and still refuses the next one.
+      // A running transfer keeps its write; the runtime decides whether the next one can start.
       await status("delivery")
-      expect(host.writes!.pending(chat)).toHaveLength(1)
-      await expect(deliver("next")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
-      // Cancellation controls the same job, so its own unknown write must not refuse it.
+      await expect(deliver("next")).resolves.not.toHaveProperty("isError")
+      expect(host.writes!.pending(chat).map((entry) => entry.id)).toEqual([original.id])
       if (scenario === "cancelled") {
-        await expect(call("dock_artifact_delivery_cancel", { operation_id: "other" })).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
         await call("dock_artifact_delivery_cancel", { operation_id: "delivery" })
         expect(host.writes!.pending(chat)).toHaveLength(1)
       }
       await status(scenario === "other-operation" ? "other" : "delivery")
       const verdict = ({ ready: "applied", failed: "not_applied", cancelled: "not_applied" } as Record<string, string>)[scenario]
       expect(host.writes!.find(chat, original.id)?.status).toBe((verdict ?? "unknown") as typeof original.status)
-      if (!verdict) await expect(deliver("next")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
-      else await expect(deliver("next")).resolves.not.toHaveProperty("isError")
-      expect((await readFile(calls, "utf8")).trim().split("\n").includes("dock_artifact_deliver next")).toBe(!!verdict)
-      // The lost upload changed no package, so another conversation copies and edits the one that was open.
-      if (verdict) return
+      // Whatever became of the upload, another conversation copies and edits the package that was open.
       await client.request("acquire", { run: "two", session: "another-chat" })
       await prepareRun(client, "two")
       const another = (name: string, args: object) =>
@@ -977,7 +972,7 @@ test.each(["ready", "failed", "cancelled", "uncertain", "other-operation", "othe
       await expect(another("dock_prepare", { intent: "open_package", package_path: "/user/report.lgp", copy_for_edit: true,
         operation_id: "copy" })).resolves.toEqual({})
       await expect(another("dock_node_apply", { operation_id: "edit" })).resolves.not.toHaveProperty("isError")
-      expect(host.writes!.find(chat, original.id)?.status).toBe("unknown")
+      expect(host.writes!.find(chat, original.id)?.status).toBe((verdict ?? "unknown") as typeof original.status)
     } finally {
       client.close()
       await port.close()
@@ -1054,8 +1049,6 @@ test.each(["verified", "missing-proof", "wrong-operation", "lost-reply", "still-
     await call("dock_browser_recovery", { action: "start", operation_id: "read-1" })
     const original = host.writes!.pending(chat)[0]
     expect(original?.operation).toBe("dock_browser_recovery")
-    await expect(call("dock_browser_recovery", { action: "finish", operation_id: "other" })).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
-    await expect(call("dock_node_apply", { operation_id: "read-1" })).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
     const click = call("browser_click", { target: "e1" })
     if (ending === "lost-reply") {
       await expect(click).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
@@ -1077,7 +1070,7 @@ test.each(["verified", "missing-proof", "wrong-operation", "lost-reply", "still-
 }, 15000)
 
 // An executed node read is a write without step facts; its own settled receipt must release the chat for the next write.
-test.each(["wait-succeeded", "wait-failed", "inspect"])("a settled executed node read releases the next write: %s", async (scenario) => {
+test.each(["wait-succeeded", "wait-failed", "inspect"])("a settled executed node read settles its own write: %s", async (scenario) => {
   const node = process.env.LOGINOM_AI_AGENT_TEST_NODE
   if (!node) throw Error("Set LOGINOM_AI_AGENT_TEST_NODE to the pinned Node binary")
   const directory = await mkdtemp(join(tmpdir(), "loginom-executed-read-"))
@@ -1106,7 +1099,7 @@ test.each(["wait-succeeded", "wait-failed", "inspect"])("a settled executed node
         baseline:{document:'doc',workflow:'wf',packagePath:path,savedDigest:null,draft:false},
       } : {effect:'read'});
       if (operation !== 'call') return;
-      const observed = input.observeOnly ? {writeOwner:owner} : {};
+      const observed = input.reportOwner ? {writeOwner:owner} : {};
       if (input.name === 'dock_prepare') return send({result:{},recoveryPending:false,activeWork:false});
       if (input.name === 'dock_node_read')
         return send({result:text({operation_id:'verify',state:'running'}),recoveryPending:false,activeWork:false});
@@ -1152,11 +1145,14 @@ test.each(["wait-succeeded", "wait-failed", "inspect"])("a settled executed node
     await client.request("acquire", { run: "one", session: "chat" })
     await prepareRun(client, "one")
     await call("dock_node_read", { operation_id: "verify", execution: "execute" })
-    await expect(call("dock_node_apply", { operation_id: "blocked" })).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
+    const read = host.writes!.pending(chat)[0]
+    // The running read holds no other step of the chat.
+    await call("dock_node_apply", { operation_id: "meanwhile" })
+    expect(host.writes!.pending(chat)).toEqual([read])
     await call("dock_node_wait", { operation_id: "verify" })
     if (scenario === "inspect") {
       await call("dock_operation_inspect", { operation_id: "verify", unresolved: true })
-      await expect(call("dock_node_apply", { operation_id: "still-blocked" })).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
+      expect(host.writes!.pending(chat)).toEqual([read])
       await call("dock_operation_inspect", { operation_id: "verify" })
     }
     expect(host.writes!.pending(chat)).toEqual([])
@@ -1170,6 +1166,148 @@ test.each(["wait-succeeded", "wait-failed", "inspect"])("a settled executed node
     await rm(directory, { recursive: true, force: true })
   }
 }, 15000)
+
+// Owner decision look-and-continue (2026-12-23): real write intents, a runtime that loses replies on demand.
+async function lostReplies(run: (input: {
+  host: Awaited<ReturnType<typeof createLoginomHost>>
+  chat: string
+  call: (name: string, args: object, extra?: object) => Promise<unknown>
+  prepare: () => Promise<void>
+  calls: () => Promise<string[]>
+}) => Promise<void>) {
+  const node = process.env.LOGINOM_AI_AGENT_TEST_NODE
+  if (!node) throw Error("Set LOGINOM_AI_AGENT_TEST_NODE to the pinned Node binary")
+  const directory = await mkdtemp(join(tmpdir(), "loginom-lost-replies-"))
+  const resources = join(directory, "resources")
+  const log = join(directory, "calls.txt")
+  await mkdir(join(resources, "runtime/src"), { recursive: true })
+  await stageKnowledgeFixture(resources)
+  await mkdir(join(resources, "bin"))
+  await symlink(node, join(resources, "bin/node"))
+  await Bun.write(join(resources, "resource-manifest.json"), JSON.stringify({ endpoint: "http://example.test" }))
+  await Bun.write(log, "")
+  await Bun.write(join(resources, "runtime/src/managed-entry.mjs"), `
+    import { appendFileSync } from 'node:fs';
+    import { writeIntent } from ${JSON.stringify(new URL("../../loginom-runtime/client/lib/write-outcome.mjs", import.meta.url).href)};
+    const owner = crypto.randomUUID();
+    const workspace = {document_id:'doc',workflow_ref:{workflow_id:'wf'},package_ref:{path:'/user/report.lgp',persisted:true}};
+    process.on('message', ({id,operation,input}) => {
+      const send = result => process.send({id,result});
+      if (operation === 'start') return send({protocol:1,generation:input.generation,chat:input.chat,ready:true});
+      if (operation === 'close') return process.send({id,result:{closed:true}}, () => process.disconnect());
+      if (operation === 'list') return send({prepared:true,tools:['dock_node_apply','dock_action_run','dock_operation_inspect']
+        .map(name=>({name,inputSchema:{type:'object'}}))});
+      if (operation === 'write-outcome.prepare') return send(input.name === 'dock_prepare' ? {effect:'read'} :
+        writeIntent(input, workspace, {owner,knownOperation:()=>false}));
+      if (operation !== 'call') return;
+      if (input.name === 'dock_prepare') return send({result:{},recoveryPending:false,activeWork:false});
+      const operationId = input.arguments.operation_id;
+      appendFileSync(${JSON.stringify(log)}, operationId + '\\n');
+      if (operationId === 'runs') { send({result:{operation_id:operationId,state:'running'},recoveryPending:false,activeWork:true}); return process.disconnect(); }
+      if (operationId.startsWith('lost')) return process.exit(1);
+      const stuck = operationId.startsWith('stuck') && input.name !== 'dock_operation_inspect';
+      const step = {outcome:stuck ? 'check_required' : 'completed',retryAvailable:false,persistence:'unknown',save:null};
+      send({result:{_meta:{loginomFields:{operationId,state:'settled',step}}},recoveryPending:stuck,activeWork:false,
+        ...(input.reportOwner ? {writeOwner:owner} : {})});
+    });
+  `)
+  const root = join(directory, "profile")
+  const codec = credentials("linux")
+  const store = connectionStore(join(root, "connection"), codec)
+  await store.stage({ generation: 1, revision: 1, url: "http://example.test", username: "user", apiKey: "fixture", password: "" })
+  await store.activate(1)
+  const host = await createLoginomHost({ root, resources, codec, environment: {}, desktopWriteOutcomes: true })
+  const requests = new EventEmitter()
+  const replies = new EventEmitter()
+  const port = loginomHostPort({
+    postMessage: (value) => replies.emit("message", { data: value }), on: requests.on.bind(requests), start() {},
+  }, host)
+  const client = transport({
+    postMessage: (value) => requests.emit("message", { data: value }), on: replies.on.bind(replies), start() {},
+  })
+  try {
+    await waitForKnowledge(host)
+    await client.request("acquire", { run: "one", session: "chat" })
+    await prepareRun(client, "one")
+    await run({
+      host,
+      chat: createHash("sha256").update("chat").digest("hex"),
+      call: (name, args, extra) => client.request("call", { run: "one", name, args, userMessage: "msg_original", ...extra }),
+      async prepare() {
+        // The reply is lost before the Host sees the runtime exit.
+        const deadline = AbortSignal.timeout(5_000)
+        while (host.hasRuntime(1, createHash("sha256").update("chat").digest("hex"))) {
+          deadline.throwIfAborted()
+          await Bun.sleep(10)
+        }
+        await prepareRun(client, "one")
+      },
+      calls: async () => (await readFile(log, "utf8")).trim().split("\n"),
+    })
+  } finally {
+    client.close()
+    await port.close()
+    // A killed runtime cannot confirm its cleanup.
+    await host.close().catch((error: Error) => {
+      if (error.message !== "LOGINOM_RUNTIME_CLEANUP_FAILED") throw error
+    })
+    await rm(directory, { recursive: true, force: true })
+  }
+}
+
+test("after a lost reply the model is told to look, and its next step in the same package runs", () =>
+  lostReplies(async ({ host, chat, call, prepare, calls }) => {
+    await expect(call("dock_node_apply", { operation_id: "lost-node" })).rejects.toMatchObject({
+      message: "LOGINOM_CALL_UNCERTAIN",
+      details: { lookAgain: true, operationId: "lost-node", reason: expect.stringMatching(/dock_prepare.*чего в ней не хватает/) },
+    })
+    expect(host.writes!.pending(chat)).toHaveLength(1)
+    await prepare()
+    await expect(call("dock_node_apply", { operation_id: "next-node" })).resolves.toMatchObject({
+      _meta: { loginomFields: { operationId: "next-node", step: { outcome: "completed" } } },
+    })
+    await expect(call("dock_action_run", { operation_id: "save", action_key: "package.save_checkpoint",
+      parameters: { path: "/user/report.lgp" } })).resolves.toHaveProperty("_meta")
+    expect(await calls()).toEqual(["lost-node", "next-node", "save"])
+  }), 15000)
+
+test("a window that died while a step ran sends the model to look, not to an empty error", () =>
+  lostReplies(async ({ call }) => {
+    await call("dock_node_apply", { operation_id: "runs" })
+    await expect(call("dock_operation_inspect", { operation_id: "runs" })).rejects.toMatchObject({
+      message: "LOGINOM_CALL_UNCERTAIN", details: { lookAgain: true, operationId: "runs" },
+    })
+  }), 15000)
+
+test("an inspection settles the record of its step and keeps the window for the next message", () =>
+  lostReplies(async ({ host, chat, call }) => {
+    await call("dock_action_run", { operation_id: "stuck-save", action_key: "package.save_checkpoint", parameters: { path: "/user/report.lgp" } })
+    expect(host.writes!.pending(chat)).toHaveLength(1)
+    await call("dock_operation_inspect", { operation_id: "stuck-save" })
+    expect(host.writes!.pending(chat)).toEqual([])
+    const [generation, before] = [1, await host.runtime(1, chat)]
+    await host.retireRuntime(chat)
+    expect(host.hasRuntime(generation, chat)).toBe(true)
+    expect(await host.runtime(1, chat)).toBe(before)
+  }), 15000)
+
+test("only the user's answer sends data outside again after a lost reply", () =>
+  lostReplies(async ({ host, chat, call, prepare, calls }) => {
+    const rest = (operation_id: string, method?: string, extra?: object) => call("dock_node_apply", { operation_id, finish: "execute",
+      target: { kind: "new", type: "integration.rest_request" }, parameters: { connection: method ? { method } : {} } }, extra)
+    await expect(rest("lost-post", "POST")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
+    const [sent] = host.writes!.pending(chat)
+    await prepare()
+    await expect(rest("again", "POST")).rejects.toThrow("LOGINOM_REPEAT_OUTSIDE")
+    // A read and a step inside Loginom need no answer.
+    await rest("read", "GET")
+    await rest("read-by-default")
+    await call("dock_node_apply", { operation_id: "calculator", finish: "execute", target: { kind: "new", type: "transform.calculator" } })
+    await rest("agreed", "POST", { repeatOutside: true })
+    expect(host.writes!.find(chat, sent.id)).toMatchObject({ status: "resolved_by_user" })
+    await rest("later", "POST")
+    expect(await calls()).toEqual(["lost-post", "read", "read-by-default", "calculator", "agreed", "later"])
+  }), 15000)
 
 test.each(["after-call", "during-admission", "disconnect-before-exit", "strict-before-dispatch", "desktop-before-dispatch",
   "strict-sample-cleanup", "desktop-sample-cleanup", "desktop-sample-drain"])(

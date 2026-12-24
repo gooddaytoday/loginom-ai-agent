@@ -3675,7 +3675,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
   };
   const markEditedDraft=(id,check='step_window_check')=>{
     const operation=operations.get(id);
-    if(operation)operation.retainedDraftChanged??=check;
+    if(operation&&!operation.agentDraft)operation.retainedDraftChanged??=check;
   };
   const draftReceiptKey=reference=>receiptNamespace+'/'+reference.id;
   const readRetainedDraft=(key,signal,state,actionKey)=>{
@@ -3698,7 +3698,14 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     }`;
     return execute(code,{timeout:6000,signal}).catch(()=>null);
   };
+  // The snapshot of a wizard also changes when Loginom redraws it. Once nobody touched the window since the step began,
+  // the half-done draft is the agent's own and its release may close it.
+  const disownDraft=id=>{
+    const operation=operations.get(id);
+    if(operation){operation.agentDraft=true;delete operation.retainedDraftChanged;}
+  };
   const checkDraftBeforeRelease=async(operation,signal)=>{
+    if(operation.agentDraft)return;
     const reference=operation.inputOpeningRelease?.reference??operation.lastReceipt;
     const actionKey=reference?.action_key;
     if(!operation.retainedDraftChanged&&retainedWorkspace&&['ui.act','node.input_port.open.internal','node.output_port.open.internal'].includes(actionKey)){
@@ -3742,6 +3749,39 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       settlePending(operation);
       nodeJobs.settle(id,operation.outcome);
       return result.node===null?'node_removed':'partial_effect';
+    }finally{running=false;}
+  };
+  // The agent goes on past a stopped operation whose outcome nothing can prove any more (owner decision
+  // look-and-continue, 2026-12-23). A quiet graph has no wizard or dialog of that operation left, so releasing it loses
+  // nothing; what it changed stays reported as unconfirmed.
+  // A background upload, a download or a read still works for its operation: nothing has stopped then.
+  const stoppedOperation=()=>pending&&!(running||leased||nodeJobs.busy||delivery.busy||sourceReads.busy||storageNavigating
+    ||serverDownloads?.unsettled)?pending.id:undefined;
+  const settleQuietStep=async(id,graph,signal,verifyWindow)=>{
+    const operation=pending,state=operation?.nodeApply,node=state?.node;
+    if(stoppedOperation()!==id||operation.retainedDraftChanged||operation.releaseRefused?.identityChanged)return false;
+    const file=isSaveAction(operation.action.action_key)||operation.action.capability==='artifact.upload';
+    const known=node&&state.pending&&!state.result&&graph.nodes.some(n=>n.ref.document_id===node.document_id
+      &&n.ref.workflow_id===node.workflow_id&&n.ref.node_id===node.node_id);
+    if(!file&&!known)return false;
+    running=true;
+    try{
+      // A browser call that may still run keeps the page.
+      const browser=operation.lastReceipt?await readReceipt(operation,undefined,signal):null;
+      if(browser&&browser.state!=='completed'||!await verifyWindow()||signal.aborted)return false;
+      const failure={code:'STEP_OUTCOME_UNCONFIRMED',message:'The step stopped and its window is closed, but its result is not confirmed. '
+        +'Observe the current scenario and do only what is missing, with a NEW operation_id.'};
+      if(known)operation.outcome=nodeApplyOutcome(operation,await releaseNodeApply({operation,handlers:nodeApplyHandlers,record:onRecord,signal,
+        editedDraft:true,failure,drivers:{releasePending:()=>({verified:true,cleanup_complete:true,node_context:node,cleanup:{}})}}));
+      else{
+        const outcome={...operation.outcome,status:'FAILED',effect_possible:true,cleanup_complete:true,error:failure};
+        await remember(operation,'released_unconfirmed',outcome);
+        operation.outcome=outcome;
+      }
+      operation.transportUncertain=false;operation.cleanupConfirmed=true;
+      settlePending(operation);
+      if(nodeJobs.has(id))nodeJobs.settle(id,operation.outcome);
+      return true;
     }finally{running=false;}
   };
   const releaseApply=async(operation,{strategy,recoveryOperationId,signature,signal})=>{
@@ -5739,7 +5779,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           // Private attestation of the existing session gate, including cleanup.
           operation.exclusiveNodeExecution=()=>running===true&&pending===operation;
           if(retainedWorkspace)operation.requireReleaseDraft=()=>{
-            if(operation.releaseDraftKey&&!operation.retainedDraftChanged)return;
+            if(operation.agentDraft||operation.releaseDraftKey&&!operation.retainedDraftChanged)return;
             markEditedDraft(operation.id,'release_wizard_snapshot');
             throw Error(editedDraftAdvice);
           };
@@ -6147,7 +6187,9 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     // node/recovery gate still blocks package cleanup; it cannot block draining
     // the owned worker or removing its private local download cache.
     closeNodeOperations:()=>nodeJobs.close(),
-    markEditedDraft,settleEditedDraft,isEditedDraft:id=>!!operations.get(id)?.retainedDraftChanged,
+    // An operation that stopped without an outcome and holds the window.
+    stoppedOperation,settleQuietStep,
+    disownDraft,markEditedDraft,settleEditedDraft,isEditedDraft:id=>!!operations.get(id)?.retainedDraftChanged,
     manualGraphEditObserved:id=>operations.get(id)?.targetPhase?.manualEditObserved===true,
     stepReceipt:id=>operations.get(id)?.outcome,
     stepReboundScope:id=>operations.get(id)?.reboundScope,
