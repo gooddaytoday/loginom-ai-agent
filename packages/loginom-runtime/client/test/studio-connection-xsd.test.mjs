@@ -33,7 +33,7 @@ function xsdFixture({ cards = [], saved = false, foreign, scenarioNodes = [], su
   mismatchAfterDone = false, skipDeactivatePrompt = false, hidePicker = false,
   delayedPath = 0, deferredToolbar = false,
   addLock = 0, pickerOpenDelay = 0, pickerCloseDelay = 0, wizardOverlay,
-  removeFault, offscreenFiles = false, offscreenCardId, loseDoneReply = false, updating,
+  removeFault, offscreenFiles = false, offscreenCardId, firstCardScrollMisses = false, loseDoneReply = false, updating,
   pickerDirectory = '/fixture', pickerController = { FFilePath: pickerDirectory },
   wrongSubmittedPath, duplicateAfterHide = false,
   activationDelay = 0, activationLock = false, wrongPressed = false, foreignError = false, deactivateMasks = 0,
@@ -217,10 +217,30 @@ function xsdFixture({ cards = [], saved = false, foreign, scenarioNodes = [], su
   };
   view.Store = storeFor(() => records, 'list');
   let offscreenCard = records.find(record => record.data.Data.Guid === offscreenCardId);
+  let recycledRow;
+  const cardScrolls = [];
   view.ListView = {
-    getNode: record => record === offscreenCard ? null : rowNodes[records.indexOf(record)],
+    getNode: record => record === offscreenCard ? recycledRow ?? null : rowNodes[records.indexOf(record)],
     getRecord: node => records[rowNodes.indexOf(node)],
-    ensureVisible: record => { if (record === offscreenCard) offscreenCard = undefined; },
+    ensureVisible: (record, { callback } = {}) => {
+      cardScrolls.push(record.data.Data.Guid);
+      const requestNumber = cardScrolls.length;
+      defer(() => { recycledRow = rowNodes[0]; }, 80);
+      defer(() => {
+        // A newer scroll request can supersede the deferred layout.
+        if (requestNumber !== cardScrolls.length) return;
+        if (firstCardScrollMisses && requestNumber === 1) {
+          recycledRow = rowNodes[records.indexOf(record)];
+          recycledRow.style.display = 'none';
+          callback?.(false);
+          return;
+        }
+        updateRows();
+        offscreenCard = undefined;
+        callback?.(true, record, rowNodes[records.indexOf(record)]);
+      }, 240);
+      return null;
+    },
   };
   control(listRoot, listTid + ';pnlConnectionsTree;headercontainer;text_Источники_данных>Хранилища_данных>Набор_XSD-схем;TreeText',
     defaultTitle, () => { child({}); updateRows(); });
@@ -513,7 +533,8 @@ function xsdFixture({ cards = [], saved = false, foreign, scenarioNodes = [], su
     state: workspaceContext.studioWorkspace.metadata.workspacePreparation.state,
     execute: code => runInNewContext(code, { Date: globals.Date })(f.page),
   });
-  return { run, runReceipt, runSmoke, journal, records, gestures, workspaceContext, wizardOpen: () => Boolean(wizard) };
+  return { run, runReceipt, runSmoke, journal, records, gestures, cardScrolls, workspaceContext,
+    wizardOpen: () => Boolean(wizard) };
 }
 
 test('create, read and cancel confirm persisted settings and restore the scenario', async () => {
@@ -534,17 +555,30 @@ test('create, read and cancel confirm persisted settings and restore the scenari
   assert.equal(records.length, 1);
 });
 
-test('read by GUID opens an offscreen XSD connection from the list', async () => {
-  const targetId = id(2);
-  const { run } = xsdFixture({ offscreenCardId: targetId, cards: [
-    { title: 'Visible XSD', auto: false, files: ['visible.xsd'] },
-    { title: 'Target XSD', auto: false, files: ['target.xsd'] },
-  ] });
-  const result = await run('read', { connection_id: targetId });
-  assert.equal(result.connection_id, targetId);
-  assert.equal(result.settings.title, 'Target XSD');
-  assert.deepEqual(result.settings.files, ['target.xsd']);
-});
+for (const [firstCardScrollMisses, description, expectedScrolls] of [
+  [false, 'waits through a DOM replacement', 1],
+  [true, 'retries after the callback leaves the row hidden', 2],
+]) {
+  test('read by GUID ' + description + ' for a buffered XSD row', async () => {
+    const targetId = id(2);
+    const { runReceipt, gestures, cardScrolls } = xsdFixture({ offscreenCardId: targetId, firstCardScrollMisses, cards: [
+      { title: 'Visible XSD', auto: false, files: ['visible.xsd'] },
+      { title: 'Target XSD', auto: false, files: ['target.xsd'] },
+    ] });
+    const receipt = await runReceipt('read', { connection_id: targetId });
+    assert.equal(cardScrolls.length, expectedScrolls, 'one scroll request per attempt');
+    assert.ok(cardScrolls.every(cardId => cardId === targetId));
+    assert.equal(receipt.status, 'SUCCEEDED');
+    assert.equal(receipt.cleanup_complete, true);
+    const result = receipt.output;
+    assert.equal(result.connection_id, targetId);
+    assert.equal(result.settings.title, 'Target XSD');
+    assert.deepEqual(result.settings.files, ['target.xsd']);
+    assert.equal(result.package_saved, false);
+    assert.ok(gestures.includes('Target XSD'));
+    assert.ok(!gestures.includes('Visible XSD'));
+  });
+}
 
 test('empty custom title is confirmed against the list and reopened wizard', async () => {
   const { run } = xsdFixture({ cards: [{}] });

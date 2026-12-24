@@ -20,7 +20,23 @@ export function xsdSurface(task, runtime, guid, statuses) {
   const selected = grid => ext.GetSelectedGridRecords?.(grid) ?? grid?.getSelectionModel?.()?.getSelection?.() ?? [];
   const ownedRow = (render, record, root) => {
     const node = record && render?.getNode?.(record);
-    return node && root?.contains(node) && render.getRecord?.(node) === record ? node : null;
+    return node && root?.contains(node) && render.getRecord?.(node) === record && ui.visible(node) ? node : null;
+  };
+  let pendingScroll;
+  const revealRow = (grid, render, record, root) => {
+    if (pendingScroll && (pendingScroll.grid !== grid || pendingScroll.record !== record)) pendingScroll = null;
+    let row = ownedRow(render, record, root);
+    if (!row && record && !pendingScroll && grid?.ensureVisible) {
+      // Reissuing ensureVisible during layout can supersede the buffered scroll.
+      const request = pendingScroll = { grid, record };
+      grid.ensureVisible(record, {
+        animate: false, select: false, focus: false,
+        callback: () => { if (pendingScroll === request) pendingScroll = null; },
+      });
+      row = ownedRow(render, record, root);
+    }
+    if (row) pendingScroll = null;
+    return row;
   };
   const lockQueueIdle = scopes => scopes.every(scope => !scope ||
     Object.getOwnPropertySymbols(scope).every(sym => sym.description !== 'LockQueue' || scope[sym]?.IsEmpty !== false));
@@ -305,11 +321,8 @@ export function xsdSurface(task, runtime, guid, statuses) {
       if (phase === 'prepareRemove') {
         const [index, path] = value, record = records[index];
         if (!record || record.data.FileName !== path || !col) return null;
-        if (removal?.record !== record) {
-          removal = { record, index, path };
-          grid?.ensureVisible?.(record, { animate: false });
-        }
-        const row = ownedRow(render, record, gridRoot);
+        if (removal?.record !== record) removal = { record, index, path };
+        const row = revealRow(grid, render, record, gridRoot);
         if (!row) return null;
         row.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
         const current = ownedRow(render, record, gridRoot);
@@ -349,9 +362,8 @@ export function xsdSurface(task, runtime, guid, statuses) {
       if (command === 'button' && [...Object.values(tools), 'btnClose'].includes(name)) return selector(within(wizard, name));
       if (command === 'fileRow') {
         const record = records[name];
-        if (!record) return null;
-        if (!ownedRow(render, record, gridRoot)) grid?.ensureVisible?.(record, { animate: false });
-        ownedRow(render, record, gridRoot)?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+        const row = revealRow(grid, render, record, gridRoot);
+        row?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
         return selector(ownedRow(render, record, gridRoot));
       }
       if (command === 'removeRow' || command === 'remove') {
@@ -439,9 +451,7 @@ export function xsdSurface(task, runtime, guid, statuses) {
       ';pnlConnectionsTree;headercontainer;text_Источники_данных>Хранилища_данных>Набор_XSD-схем;TreeText'));
     if (command === 'row' && targets.includes(name)) {
       const index = rows.findIndex(row => row.xsd && row.connection_id === name);
-      if (records[index] && !ownedRow(render, records[index], root))
-        list?.ensureVisible?.(records[index], { animate: false, select: false, focus: false });
-      return selector(ownedRow(render, records[index], root));
+      return selector(revealRow(list, render, records[index], root));
     }
     if (command === 'toolbar' && toolbar.includes(name) && selectionMatches) {
       if (name === 'btnConfigConnection' && !task.parameters.allow_deactivate &&
