@@ -132,17 +132,20 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
     if (!records.has(data)) records.set(data,{data});
     return records.get(data);
   });
-  const render = () => document.querySelector('#grid').replaceChildren(...rows.map(row=>{
+  const render = (orderedRows=rows) => document.querySelector('#grid').replaceChildren(...orderedRows.map(row=>{
     const item = document.createElement('div');
     item.textContent = row.Name;
     return item;
   }));
-  function openEditor(form, manual = false, existing) {
+  function openEditor(form, manual = false, existing, group, clone) {
     if (!existing) actions.add++;
     else window.packageVariableEdits = (window.packageVariableEdits ?? 0)+1;
     dialogs.innerHTML = `<div id="editor" role="dialog" data-tid="PackageVariableEditForm">
       <label id="name" data-tid="PackageVariableEditForm;edtName">Имя<input></label>
       <label id="label" data-tid="PackageVariableEditForm;edtDisplayName">Метка<input></label>
+      <label id="description" data-tid="PackageVariableEditForm;edtDescription">Описание<textarea></textarea></label>
+      <label id="hidden" data-tid="PackageVariableEditForm;cnt;chb">Скрытая<input type="checkbox"></label>
+      <label id="readonly" data-tid="PackageVariableEditForm;cnt;chb-1">Только чтение<input type="checkbox"></label>
       <div id="kind" data-tid="PackageVariableEditForm;cbxDataType">
         <button id="choose" data-tid="${prefix};PackageVariableEditForm;cbxDataType;trg_picker">Тип</button>
       </div>
@@ -151,8 +154,9 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
       </label>
       <label id="value" data-tid="PackageVariableEditForm;pgcValue;txt">Значение<input></label>
       <button id="apply" data-tid="PackageVariableEditForm;btnApply">OK</button>
+      <button id="cancel" data-tid="PackageVariableEditForm;btnCancel">Отмена</button>
     </div>`;
-    const pending = existing?.data ?? {Name:'Variable1',DisplayName:'Variable1',DataType:4,DataValue:null,Hidden:false};
+    const pending = clone ?? existing?.data ?? {Name:'Variable1',DisplayName:'Variable1',DataType:4,DataValue:null,Hidden:false};
     if (!existing) {
       rows.push(pending);
       records.set(pending,{data:pending});
@@ -162,6 +166,10 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
       }
     }
     let kind = pending.DataType, subtype = getValueType(pending.DataValue) ?? 5, current;
+    const multiline = typeof pending.DataValue==='string' && /[\r\n]/.test(pending.DataValue);
+    let valueEdited = false;
+    let pendingEditor = false;
+    const transition = phase => { pendingEditor = window.packageVariableEditorTransition===phase; };
     const field = id => document.querySelector('#'+id+' input');
     const labels = ['Логический','Дата/Время','Вещественный','Целый','Строковый','Переменный'];
     const choiceList = (choices,select) => {
@@ -180,21 +188,41 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
         getRecord:node=>choices[nodes.indexOf(node)]};
     };
     const types = labels.map((DisplayText,i)=>({data:{Value:i+1,DisplayText}}));
-    const picker = choiceList(types,type=>{kind=type; renderValue();});
+    const picker = choiceList(types,type=>{kind=type; renderValue(); transition('type');});
     window.packageVariablePicker = picker;
     const scalar = () => kind===6 ? subtype : kind;
     const raw = () => {
+      if (multiline && window.preserveMultilineDraft && !valueEdited) return pending.DataValue;
       const text = field('value').value;
+      if (scalar()===2 && window.nativeRussianDate) {
+        const parts = /^(\d{2})\.(\d{2})\.(\d{4}) (\d{2}:\d{2}:\d{2})$/.exec(text);
+        return new Date(parts ? parts[3]+'-'+parts[2]+'-'+parts[1]+'T'+parts[4] : NaN);
+      }
       return [null,()=>text==='true',()=>new Date(text),()=>Number(text),()=>BigInt(text),()=>text][scalar()]();
     };
-    const variant = {get CurrentEditor(){return current;},get Value(){return raw();}};
+    const variant = {
+      get CurrentEditor() {
+        if (!pendingEditor) return current;
+        pendingEditor = false;
+        return undefined;
+      },
+      get Value(){return raw();},
+    };
     const container = bind('value');
     function renderValue() {
       const type = scalar();
       container.innerHTML = '<div id="scalar"><input><button id="value-pick">▼</button></div>';
       field('value').value = ({1:'false',2:'2000-01-01T00:00:00',3:'0',4:'0',5:''})[type];
+      if (multiline) field('value').oninput = () => {
+        valueEdited = true;
+        window.multilineValueEdits = (window.multilineValueEdits ?? 0)+1;
+      };
       bind('scalar',{inputEl:{dom:field('value')},getActiveErrors:()=>[],getTrigger:()=>({el:{dom:document.querySelector('#value-pick')}})});
       current = components.get('scalar');
+      if (type===2 && window.nativeRussianDate) {
+        current.format = 'd.m.Y H:i';
+        current.altFormats = 'd.m.Y H:i:s';
+      }
       if (kind===6 && type===1) {
         current.isXType = xtype=>xtype==='combobox';
         current.picker = choiceList([false,true].map(Value=>({data:{Value,DisplayText:String(Value)}})),value=>{
@@ -216,20 +244,35 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
         trigger.textContent = 'Подтип';
         current.el.dom.append(trigger);
         inner.GetDataTypeTrigger = () => ({el:{dom:trigger}});
-        inner.FDataTypeList = choiceList(types.slice(0,5),value=>{subtype=value; renderValue();});
+        inner.FDataTypeList = choiceList(types.slice(0,5),value=>{subtype=value; renderValue(); transition('subtype');});
         inner.FDataTypeList.pickerField = current;
         trigger.onclick = () => { inner.FDataTypeList.el.dom.hidden = false; };
       }
     }
-    const editorElement = bind('editor');
+    const editorElement = bind('editor',{getTitle:()=>group?'Групповое редактирование':''});
+    const description = document.querySelector('#description textarea');
+    description.value = pending.Description ?? '';
+    const flag = id => {
+      const key = id==='hidden'?'Hidden':'Readonly';
+      const flags = new Set(group?.map(row=>row.data[key] ?? false));
+      let mixed = flags.size>1;
+      field(id).onchange = () => { mixed = false; };
+      bind(id,{getValue:()=>mixed?null:field(id).checked,displayEl:{dom:field(id)}});
+
+      return components.get(id);
+    };
+    field('hidden').checked = pending.Hidden ?? false;
+    field('readonly').checked = pending.Readonly ?? false;
     const editor = Object.assign(new PackageVariableEditForm(),{
       FView:components.get('editor'),FOwner:form,AddMode:!existing,
       GetNewRecord:()=>existing ? null : records.get(pending),GetEditedRecord:()=>existing,
-      FVariantEditor:variant,Items:{edtDescription:{getValue:()=>pending.Description ?? ''}},
-      FHiddenEditor:{getValue:()=>pending.Hidden},FReadonlyEditor:{getValue:()=>pending.Readonly},
+      FVariantEditor:variant,Items:{edtDescription:{getValue:()=>description.value}},
+      FHiddenEditor:flag('hidden'),FReadonlyEditor:flag('readonly'),
     });
     components.get('editor').Controller = editor;
-    for (const id of ['name','label']) bind(id,{getValue:()=>field(id).value});
+    for (const id of ['name','label']) bind(id,{getValue:()=>field(id).value,isDisabled:()=>Boolean(group)});
+    bind('description',{isDisabled:()=>Boolean(group)});
+    field('null').onchange = () => transition('null');
     bind('null',{getValue:()=>field('null').checked,displayEl:{dom:field('null')}});
     bind('kind',{getValue:()=>kind,getStore:picker.getStore,picker});
     bind('choose').onclick = () => {
@@ -256,9 +299,12 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
     }
     if (window.mismatchTypePicker) picker.getNode(types[4]).textContent = 'Другой тип';
     renderValue();
-    if (existing) {
-      field('name').value = pending.Name;
-      field('label').value = pending.DisplayName;
+    field('name').value = pending.Name;
+    field('label').value = pending.DisplayName;
+    if (existing || clone) {
+      let linked = pending.DisplayName===pending.Name;
+      field('label').onchange = () => { linked = field('label').value===field('name').value; };
+      field('name').onchange = () => { if (linked) field('label').value = field('name').value; };
       field('null').checked = pending.DataValue===null;
       if (pending.DataValue!==null) field('value').value = String(pending.DataValue);
     }
@@ -270,9 +316,22 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
       actions.apply++;
       gridLoading = delayGridAfterApply;
       delayGridAfterApply = false;
+      if (group) {
+        for (const row of group) {
+          Object.assign(row.data,{DataType:kind,DataValue:field('null').checked ? null : raw()});
+          for (const [component,key] of [[editor.FHiddenEditor,'Hidden'],[editor.FReadonlyEditor,'Readonly']])
+            if (component.getValue()!==null) row.data[key] = component.getValue();
+        }
+        dialogs.replaceChildren();
+        render();
+        return;
+      }
       const record = editor.GetEditedRecord() ?? editor.GetNewRecord();
       Object.assign(record.data,{Name:field('name').value,DisplayName:field('label').value,DataType:kind,
         DataValue:field('null').checked ? null : raw()});
+      if (description.value || Object.hasOwn(record.data,'Description')) record.data.Description = description.value;
+      if (field('hidden').checked || Object.hasOwn(record.data,'Hidden')) record.data.Hidden = field('hidden').checked;
+      if (field('readonly').checked || Object.hasOwn(record.data,'Readonly')) record.data.Readonly = field('readonly').checked;
       if (kind===6 && typeof record.data.DataValue==='bigint' && Number.isSafeInteger(Number(record.data.DataValue)))
         record.data.DataValue = Number(record.data.DataValue);
       if (Object.hasOwn(window,'packageVariableAppliedValue'))
@@ -280,6 +339,11 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
       if (window.changeOtherRow) rows[0].DataValue = 99;
       if (window.replaceKeepNegativeZero) rows[0].DataValue = 0;
       if (window.replaceKeepDateWithString) rows[0].DataValue = rows[0].DataValue.toISOString();
+      dialogs.replaceChildren();
+      render();
+    };
+    bind('cancel').onclick = () => {
+      if (!existing) rows.splice(rows.indexOf(pending),1);
       dialogs.replaceChildren();
       render();
     };
@@ -317,37 +381,47 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
     </section>`;
     controller.FController = Object.assign(new PackageListForm(),{FView:{el:{dom:document.querySelector('#package')}}});
     document.querySelector('#variables').ondblclick = () => {
+      if (window.packageVariableSeparateMoveOrder) rows.sort((a,b)=>a.Index-b.Index);
       controller.Node = treeRecords.get(variables);
       document.title = 'Черновик > Переменные';
       surface.innerHTML = `<section id="vars">
         <button id="add" data-tid="${prefix};PackageVariablesForm;btnAdd">Добавить</button>
+        <button id="clone" data-tid="${prefix};PackageVariablesForm;btnClone">Клонировать</button>
+        <button id="up" data-tid="${prefix};PackageVariablesForm;btnMoveUp">Вверх</button>
+        <button id="down" data-tid="${prefix};PackageVariablesForm;btnMoveDown">Вниз</button>
         <button id="save">Сохранить</button>
         <button id="save-as">Сохранить как</button>
+        <label id="package-search" data-tid="PackageVariablesForm;edtFilter">
+          Поиск<input><button id="clear-package-search" data-tid="PackageVariablesForm;edtFilter;trg_ClearFilterTrigger">×</button>
+        </label>
         <div id="grid" data-tid="${prefix};PackageVariablesForm;grdPackageVariables"></div>
       </section>`;
       const form = controller.FController = Object.assign(new PackageVariablesForm(),{
         FView:{el:{dom:document.querySelector('#vars')}},FRestricted:false,Items:{},
-        StartVariableEdit([record],addMode) {
+        StartVariableEdit(records,addMode) {
           if (addMode) throw Error('Expected to edit an existing record');
-          openEditor(this,false,record);
+          openEditor(this,false,records[0],records.length>1 ? records : undefined);
         },
         async DoDeleteVariables(targets) {
-          if (targets.length!==1) throw Error('Expected one package variable');
+          if (!targets.length) throw Error('Expected a package variable selection');
           window.packageVariableDeletePrompts = (window.packageVariableDeletePrompts ?? 0)+1;
+          const scope = window.packageVariableFilters.length ? ' все' : '';
+          const label = scope ? 'Да' : 'Удалить';
           dialogs.innerHTML = `<div id="delete-dialog" class="x-message-box" role="dialog">
-            <p id="delete-message">Вы действительно хотите удалить переменные?</p>
-            <button id="delete-yes">Удалить</button><button id="delete-no">Нет</button>
+            <p id="delete-message">Вы действительно хотите удалить${scope} переменные?</p>
+            <button id="delete-yes">${label}</button><button id="delete-no">Нет</button>
           </div>`;
-          const confirm = bind('delete-yes',{getText:()=> 'Удалить'});
+          const confirm = bind('delete-yes',{getText:()=>label});
+          const decline = bind('delete-no',{getText:()=> 'Нет'});
           const choice = new Promise(resolve=>{
             window.Ext.Msg = {el:{dom:document.querySelector('#delete-dialog')},msg:{el:{dom:document.querySelector('#delete-message')}},
-              cfg:{title:'Удаление переменных',fn:resolve},msgButtons:{yes:components.get('delete-yes')}};
+              cfg:{title:'Удаление переменных',fn:resolve},msgButtons:{yes:components.get('delete-yes'),no:components.get('delete-no')}};
             confirm.onclick = () => resolve('yes');
-            document.querySelector('#delete-no').onclick = () => resolve('no');
+            decline.onclick = () => resolve('no');
           });
           if (await choice==='yes') {
             window.packageVariableDeletes = (window.packageVariableDeletes ?? 0)+1;
-            rows.splice(rows.indexOf(targets[0].data),1);
+            for (const target of targets) rows.splice(rows.indexOf(target.data),1);
             if (window.changeOtherRow) rows[0].DataValue = 99;
           }
           dialogs.replaceChildren();
@@ -355,8 +429,25 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
         },
       });
       const proxy = new CollectionProxy();
+      const search = document.querySelector('#package-search input');
+      bind('package-search',{getValue:()=>search.value});
+      search.oninput = () => {
+        setTimeout(() => {
+          window.packageVariableFilters = search.value ? [{getDisabled:()=>false}] : [];
+        },120);
+      };
+      document.querySelector('#clear-package-search').onclick = () => {
+        search.value = '';
+        window.packageVariableFilters = [];
+      };
+      let advanceMove;
+      let temporarilyRemoved;
       const visibleRecords = () => {
-        const visible = allRecords().slice(0,window.packageVariableVisibleCount);
+        const visible = allRecords()
+          .filter(row=>row.data!==temporarilyRemoved)
+          .filter(row=>!window.packageVariableFilters.length || row.data.DisplayName.toLowerCase().includes(search.value.toLowerCase()))
+          .slice(0,window.packageVariableVisibleCount);
+        if (window.packageVariableSeparateMoveOrder && !advanceMove) visible.sort((a,b)=>a.data.Index-b.data.Index);
         return window.packageVariableReverseGrid ? visible.reverse() : visible;
       };
       const full = {
@@ -377,6 +468,7 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
         getFilters:()=>({items:window.packageVariableFilters}),
         getData:()=>{
           window.packageVariableTableReads++;
+          advanceMove?.();
           return {
             ...full,
             items:visibleRecords(),
@@ -388,13 +480,50 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
         },
         getCount:()=>visibleRecords().length,getTotalCount:()=>2,
       };
-      bind('grid',{getStore:()=>store});
+      let selected=window.packageVariableStaleSelection ? allRecords().slice(0,3) : [];
+      const selection={select:record=>{selected=[record];},getSelection:()=>selected};
+      bind('grid',{getStore:()=>store,getSelectionModel:()=>selection});
       form.Items.grdPackageVariables = components.get('grid');
       bind('add',{isDisabled:()=>window.disableAdd===true}).onclick = () => {
         const pending = openEditor(form);
         if (window.packageVariableReplacement==='early-editor') queueMicrotask(()=>replaceEditor(form,pending));
       };
       form.Items.btnAdd = components.get('add');
+      bind('clone',{isDisabled:()=>selected.length!==1}).onclick = () => {
+        const original=selected[0].data;
+        const proposed = window.packageVariableCloneProposal ?? {Name:original.Name+'2',DisplayName:original.DisplayName+'2'};
+        openEditor(form,false,null,null,{...original,...proposed,Index:rows.length});
+      };
+      form.Items.btnClone=components.get('clone');
+      for (const [direction,command,delta] of [['up','btnMoveUp',-1],['down','btnMoveDown',1]]) {
+        const adjacent=()=>{
+          const visible = visibleRecords();
+          return visible[visible.indexOf(selected[0])+delta]?.data;
+        };
+        bind(direction,{isDisabled:()=>selected.length!==1 || !adjacent()}).onclick = () => {
+          const row=selected[0].data, other=adjacent();
+          if (window.packageVariableMoveTransitions) {
+            const index = other.Index;
+            other.Index = row.Index;
+            // Expose one observed ExtJS phase per store read.
+            const phases = [
+              () => {},
+              () => { row.Index = index; },
+              () => { temporarilyRemoved = row; },
+              () => { temporarilyRemoved = undefined; advanceMove = undefined; },
+            ];
+            advanceMove = () => {
+              phases.shift()();
+              render(visibleRecords().map(record=>record.data));
+            };
+            return;
+          }
+          [row.Index,other.Index]=[other.Index,row.Index];
+          if (!window.packageVariableSeparateMoveOrder) rows.sort((a,b)=>a.Index-b.Index);
+          render(visibleRecords().map(record=>record.data));
+        };
+        form.Items[command]=components.get(direction);
+      }
       document.querySelector('#save').onclick = () => { actions.save++; };
       document.querySelector('#save-as').onclick = () => { window.packageVariableSaveAs++; };
       render();
@@ -423,7 +552,9 @@ async function openDraft(t,{path=null,readOnly=false,delayGridAfterApply=false,n
   t.after(() => browser.close());
   browser.setRequestHandler(ListToolsRequestSchema,async()=>({tools:[{name:'browser_run_code_unsafe',inputSchema:{type:'object'}}]}));
   let droppedApplyReply = false;
+  let browserCalls = 0;
   browser.setRequestHandler(CallToolRequestSchema,async ({params})=>{
+    browserCalls++;
     const value = await Function('return ('+params.arguments.code+')')()(page);
     if (!droppedApplyReply && value?.action_key==='package.variable.create'
       && value.operation_id==='lost-after-apply' && value.status==='SUCCEEDED') {
@@ -457,7 +588,7 @@ async function openDraft(t,{path=null,readOnly=false,delayGridAfterApply=false,n
   const [agentTransport,bridgeTransport] = InMemoryTransport.createLinkedPair();
   await Promise.all([bridge.server.connect(bridgeTransport),client.connect(agentTransport)]);
 
-  return {page,client,bridge,reset,directory,
+  return {page,client,bridge,reset,directory,browserCalls:()=>browserCalls,
     readRows:()=>page.evaluate(()=>window.packageRows.map(row=>({...row,DataValue:typeof row.DataValue==='bigint'
       ? Number.isSafeInteger(Number(row.DataValue)) ? Number(row.DataValue) : String(row.DataValue) : row.DataValue}))),
     readActions:()=>page.evaluate(()=>window.packageVariableActions)};
@@ -696,8 +827,23 @@ test('VAR-06 exposes optional type and value properties and refuses an update wi
   const {inputSchema} = tools.find(tool=>tool.name===name);
   assert.ok(inputSchema.properties.type);
   assert.ok(inputSchema.properties.value);
-  assert.deepEqual(inputSchema.required,['operation_id','document_id','name']);
+  assert.ok(inputSchema.properties.name);
+  assert.ok(inputSchema.properties.names);
+  assert.deepEqual(inputSchema.required,['operation_id','document_id']);
   assert.equal(Object.hasOwn(inputSchema,'anyOf'),false);
+});
+
+test('VARS-37/38/57 rename a linked label and edit description and flags while preserving values', browserTest, async t => {
+  const {client,readRows,readActions} = await openDraft(t);
+  const before = await readRows();
+  const reply = await client.callTool({name:'dock_package_variable_update',arguments:{
+    operation_id:'edit-definition',document_id:'doc',name:'Another',new_name:'Renamed',
+    description:'First line\nSecond line',hidden:true,readonly:true,
+  }});
+  assert.equal(reply.structuredContent?.status,'SUCCEEDED',JSON.stringify(reply.content));
+  assert.deepEqual(await readRows(),[before[0],{...before[1],Name:'Renamed',DisplayName:'Renamed',
+    Description:'First line\nSecond line',Hidden:true,Readonly:true}]);
+  assert.deepEqual(await readActions(),{add:0,apply:1,save:0,filteredReads:0});
 });
 
 test('VAR-07 confirms deletion of one case-insensitive package Name and returns from Variables to its graph', browserTest, async t => {
@@ -721,6 +867,549 @@ test('VAR-07 confirms deletion of one case-insensitive package Name and returns 
   assert.equal(await page.evaluate(()=>window.packageVariableDeletes),1);
   assert.deepEqual(await readActions(),{add:0,apply:0,save:0,filteredReads:0});
   assert.equal(await page.evaluate(()=>window.packageVariableSaveAs),0);
+});
+
+test('VARS-28/31 opens and cancels an owned Add, returning the proposed name without any provisional row', browserTest, async t => {
+  const {client,readRows,readActions} = await openDraft(t);
+  const before = await readRows();
+  const reply = await client.callTool({name:tool,arguments:{...request.arguments,cancel:true}});
+  assert.equal(reply.structuredContent?.status,'SUCCEEDED',JSON.stringify(reply.content));
+  assert.deepEqual(reply.structuredContent.output,{document_id:'doc',cancelled:true,suggested_name:'Variable1',is_null:true});
+  assert.equal(reply.structuredContent.effect_possible,false);
+  assert.deepEqual(await readRows(),before);
+  assert.deepEqual(await readActions(),{add:1,apply:0,save:0,filteredReads:0});
+});
+
+test('VARS-31 cancels an owned edit after entering a new description', browserTest, async t => {
+  const {client,readRows,readActions} = await openDraft(t);
+  const before = await readRows();
+  const reply = await client.callTool({name:'dock_package_variable_update',arguments:{
+    operation_id:'decline-edit',document_id:'doc',name:'Another',description:'Unapplied description',cancel:true,
+  }});
+  assert.equal(reply.structuredContent?.status,'SUCCEEDED',JSON.stringify(reply.content));
+  assert.deepEqual(reply.structuredContent.output,{document_id:'doc',cancelled:true});
+  assert.deepEqual(await readRows(),before);
+  assert.deepEqual(await readActions(),{add:0,apply:0,save:0,filteredReads:0});
+});
+
+test('VARS-40 applies only the requested flag while preserving mixed values, NULL and Readonly', browserTest, async t => {
+  const {page,client,readRows,readActions} = await openDraft(t);
+  await page.evaluate(()=>{
+    Object.assign(window.packageRows[0],{DataType:5,DataValue:'different'});
+    window.packageRows.push({Index:2,Name:'Unset',DisplayName:'Unset',DataType:5,DataValue:null,Hidden:true,Readonly:false});
+    window.packageRows.push({Index:3,Name:'Outside',DisplayName:'Outside',DataType:4,DataValue:99,Hidden:false,Readonly:true});
+  });
+  const before = await readRows();
+  const names = ['Keep','Another','Unset'];
+  const name = 'dock_package_variable_update';
+  const grouped = await client.callTool({name,arguments:{
+    operation_id:'flags-only-group',document_id:'doc',names,hidden:true,
+  }});
+  const refused = grouped.structuredContent ?? JSON.parse(grouped.content[0].text);
+  assert.equal(refused.error?.code,'REQUEST_REJECTED');
+  assert.equal(refused.effect_possible,false);
+  assert.deepEqual(await readRows(),before);
+  for (const target of names) {
+    const reply = await client.callTool({name,arguments:{
+      operation_id:'hide-'+target,document_id:'doc',name:target,hidden:true,
+    }});
+    assert.equal(reply.structuredContent?.status,'SUCCEEDED',JSON.stringify(reply.content));
+  }
+  assert.deepEqual(await readRows(),before.map(row=>names.includes(row.Name)?{...row,Hidden:true}:row));
+  assert.deepEqual(await readActions(),{add:0,apply:3,save:0,filteredReads:0});
+});
+
+test('VARS-02/45 keeps a cancelled clone label in the receipt and omits it from diagnostics', browserTest, async t => {
+  const {client,page,readRows,directory} = await openDraft(t);
+  const label='Synthetic label for the cancelled clone';
+  await page.evaluate(label=>{
+    Object.assign(window.packageRows[0],{DataType:5,DataValue:'different'});
+    window.packageRows.find(row=>row.Name==='Another').DisplayName=label;
+  },label);
+  const before = await readRows();
+  const clone = (operation_id,clone_from,cancel) => client.callTool({
+    name:tool,arguments:{operation_id,document_id:'doc',clone_from,cancel},
+  });
+  const cancelled=await clone('cancel-clone','Another',true);
+  assert.equal(cancelled.structuredContent?.status,'SUCCEEDED',JSON.stringify(cancelled.content));
+  assert.equal(cancelled.structuredContent.output.suggested_name,'Another2');
+  assert.equal(cancelled.structuredContent.output.suggested_display_name,label+'2');
+  assert.deepEqual(await readRows(),before);
+  const diagnosticId=createHash('sha256').update('dock:session').digest('hex');
+  const diagnostics=await readFile(join(directory,'diagnostics',diagnosticId,'events.jsonl'),'utf8');
+  const entry=diagnostics.trimEnd().split('\n').map(line=>JSON.parse(line))
+    .find(event=>event.tool_name===tool && event.result?.operation_id==='cancel-clone');
+  assert.equal(entry?.result.output.suggested_name,'Another2');
+  assert.equal(Object.hasOwn(entry.result.output,'suggested_display_name'),false);
+  assert.equal(diagnostics.includes(label),false);
+  const execution=await readFile(join(directory,'execution-events.jsonl'),'utf8');
+  assert.equal(execution.includes(label),false);
+  const applied=await clone('apply-clone','Keep',false);
+  assert.equal(applied.structuredContent?.status,'SUCCEEDED',JSON.stringify(applied.content));
+  assert.deepEqual(applied.structuredContent.output,{document_id:'doc',name:'Keep2',display_name:'Existing2'});
+  assert.deepEqual(await readRows(),[...before,{...before[0],Name:'Keep2',DisplayName:'Existing2',Index:2}]);
+  assert.equal(await page.locator('#graph').count(),1);
+});
+
+for (const [source,label,expectedName,expectedLabel,occupied=[]] of [
+  ['Rate1','Rate1','Rate2','Rate2'],
+  ['Var_001','Var_001','Var_2','Var_2'],
+  ['Var_001','Var_001','Var_3','Var_3',['vAR_2','Var_002','Var_003']],
+  ['Rate','Ставка','Rate2','Ставка2'],
+  ['Rate1','Ставка 01','Rate2','Ставка 2'],
+  ['Rate1','Ставка','Rate2','Ставка'],
+  ['Rate','Ставка 1','Rate2','Ставка 1'],
+  ['Rate1','Ставка 5','Rate2','Ставка 5'],
+]) {
+  test(`VARS-02 clones ${source} / ${label} as ${expectedName} / ${expectedLabel}`, browserTest, async t => {
+    const {client,page,readRows,readActions} = await openDraft(t);
+    await page.evaluate(({source,label,expectedName,expectedLabel,occupied})=>{
+      const rows = window.packageRows;
+      Object.assign(rows[0],{Name:source,DisplayName:label,DataType:5,DataValue:'source value'});
+      for (const Name of occupied) rows.push({...rows[1],Name,DisplayName:Name,Index:rows.length});
+      window.packageVariableCloneProposal = {Name:expectedName,DisplayName:expectedLabel};
+    },{source,label,expectedName,expectedLabel,occupied});
+    const before = await readRows();
+    const reply = (await client.callTool({name:tool,arguments:{
+      operation_id:'clone-defaults',document_id:'doc',clone_from:source,
+    }})).structuredContent;
+    assert.equal(reply?.status,'SUCCEEDED',JSON.stringify(reply));
+    assert.deepEqual(reply.output,{document_id:'doc',name:expectedName,display_name:expectedLabel});
+    assert.deepEqual(await readRows(),[...before,{
+      ...before[0],Name:expectedName,DisplayName:expectedLabel,Index:before.length,
+    }]);
+    assert.deepEqual(await readActions(),{add:1,apply:1,save:0,filteredReads:0});
+    assert.equal(await page.locator('#graph').isVisible(),true);
+  });
+}
+
+for (const [condition,sourceLabel,proposal,failedCleanup] of [
+  ['wrong name','Rate1',{Name:'Rate12',DisplayName:'Rate12'},false],
+  ['wrong label','Ставка',{Name:'Rate2',DisplayName:'Ставка2'},false],
+  ['unverified Cancel','Rate1',{Name:'Rate12',DisplayName:'Rate12'},true],
+]) {
+  test(`VARS-02 rejects a clone before Apply and verifies Cancel (${condition})`, browserTest, async t => {
+    const {client,page,bridge,readRows,readActions} = await openDraft(t);
+    await page.evaluate(({sourceLabel,proposal,failedCleanup})=>{
+      Object.assign(window.packageRows[0],{Name:'Rate1',DisplayName:sourceLabel,DataType:5,DataValue:'source value'});
+      window.packageVariableCloneProposal = proposal;
+      window.cancelClicks = 0;
+      document.querySelector('#dialogs').addEventListener('click',event=>{
+        if (event.target.id!=='cancel') return;
+        window.cancelClicks++;
+        if (failedCleanup) window.packageRows[1].DataValue = 'changed during Cancel';
+      });
+    },{sourceLabel,proposal,failedCleanup});
+    const before = await readRows();
+    const reply = (await client.callTool({name:tool,arguments:{
+      operation_id:'reject-clone-defaults',document_id:'doc',clone_from:'Rate1',
+    }})).structuredContent;
+    assert.equal(reply?.status,failedCleanup?'AMBIGUOUS':'NOT_APPLIED',JSON.stringify(reply));
+    assert.equal(reply.effect_possible,failedCleanup);
+    assert.equal(reply.cleanup_complete,!failedCleanup);
+    assert.equal(bridge.hasUnsettledWork(),failedCleanup);
+    assert.equal(await page.evaluate(()=>window.cancelClicks),1);
+    assert.deepEqual(await readActions(),{add:1,apply:0,save:0,filteredReads:0});
+    assert.deepEqual(await readRows(),failedCleanup
+      ? [before[0],{...before[1],DataValue:'changed during Cancel'}] : before);
+    assert.equal(await page.locator('#editor').count(),0);
+    assert.equal(await page.locator('#graph').isVisible(),!failedCleanup);
+  });
+}
+
+test('VARS-02 leaves an unverified clone pending after Apply without clicking Cancel', browserTest, async t => {
+  const {client,page,bridge,readRows,readActions} = await openDraft(t);
+  await page.evaluate(()=>{
+    Object.assign(window.packageRows[0],{DataType:5,DataValue:'source value'});
+    window.changeOtherRow = true;
+    window.cancelClicks = 0;
+    document.addEventListener('click',event=>{
+      if (event.target.id==='cancel') window.cancelClicks++;
+    },true);
+  });
+  const reply = (await client.callTool({name:tool,arguments:{
+    operation_id:'unverified-clone-apply',document_id:'doc',clone_from:'Keep',
+  }})).structuredContent;
+  assert.equal(reply?.status,'AMBIGUOUS',JSON.stringify(reply));
+  assert.equal(reply.effect_possible,true);
+  assert.equal(reply.cleanup_complete,false);
+  assert.equal(bridge.hasUnsettledWork(),true);
+  assert.equal(await page.evaluate(()=>window.cancelClicks),0);
+  assert.deepEqual(await readActions(),{add:1,apply:1,save:0,filteredReads:0});
+  assert.equal((await readRows()).at(-1).Name,'Keep2');
+});
+
+async function openMoveDraft(t) {
+  const {client,page,readRows,readActions} = await openDraft(t);
+  await page.evaluate(()=>{
+    const rows = window.packageRows;
+    rows.splice(0,rows.length,...['Anchor','Rate','Tax','Neighbor'].map((Name,Index)=>({
+      Index,Name,DisplayName:Name+' label',Description:Name+' description',
+      DataType:4,DataValue:Index*10,Hidden:Index===0,Readonly:Index===3,
+    })));
+    window.packageVariableSeparateMoveOrder = true;
+    window.packageVariableFilters = [{getDisabled:()=>true}];
+    window.packageVariableMoveClicks = 0;
+    document.addEventListener('click',event=>{
+      if (['up','down'].includes(event.target.id)) window.packageVariableMoveClicks++;
+    });
+  });
+  const move = (operation_id,move,name='Tax') => client.callTool({
+    name:'dock_package_variable_update',arguments:{operation_id,document_id:'doc',name,move},
+  });
+  const list = operation_id => client.callTool({
+    name:'dock_package_variable_list',arguments:{operation_id,document_id:'doc'},
+  });
+  return {page,readRows,readActions,move,list};
+}
+
+test('VARS-43 exchanges adjacent indices, re-reads both orders and refuses invalid moves', browserTest, async t => {
+  const {page,readRows,readActions,move,list} = await openMoveDraft(t);
+  const before = await readRows();
+  const first = await move('move-up','up');
+  assert.equal(first.structuredContent?.status,'SUCCEEDED',JSON.stringify(first.content));
+  assert.deepEqual(first.structuredContent.output,{document_id:'doc',name:'Tax',index:1});
+  const shifted = [before[0],{...before[2],Index:1},{...before[1],Index:2},before[3]];
+  assert.deepEqual(await readRows(),[shifted[0],shifted[2],shifted[1],shifted[3]]);
+  const readShifted = await list('read-shifted');
+  assert.equal(readShifted.structuredContent?.status,'SUCCEEDED',JSON.stringify(readShifted.content));
+  assert.deepEqual(readShifted.structuredContent.output.rows.map(row=>[row.name,row.index]),
+    shifted.map(row=>[row.Name,row.Index]));
+  const boundary = await move('move-blocked','up','Anchor');
+  assert.equal(boundary.structuredContent?.status,'NOT_APPLIED',JSON.stringify(boundary.content));
+  assert.equal(boundary.structuredContent.effect_possible,false);
+  assert.deepEqual(await readRows(),shifted);
+  const last = await move('move-back','down');
+  assert.equal(last.structuredContent?.status,'SUCCEEDED',JSON.stringify(last.content));
+  assert.deepEqual(last.structuredContent.output,{document_id:'doc',name:'Tax',index:2});
+  assert.deepEqual(await readRows(),[before[0],before[2],before[1],before[3]]);
+  const readRestored = await list('read-restored');
+  assert.equal(readRestored.structuredContent?.status,'SUCCEEDED',JSON.stringify(readRestored.content));
+  assert.deepEqual(readRestored.structuredContent.output.rows.map(row=>[row.name,row.index]),
+    before.map(row=>[row.Name,row.Index]));
+  await page.evaluate(()=>{
+    window.packageVariableReverseGrid=true;
+    window.packageVariableFilters=[];
+  });
+  const sorted = await list('read-sorted');
+  assert.equal(sorted.structuredContent?.status,'SUCCEEDED',JSON.stringify(sorted.content));
+  assert.deepEqual(sorted.structuredContent.output.rows.map(row=>[row.name,row.index]),
+    before.toReversed().map(row=>[row.Name,row.Index]));
+  await page.evaluate(()=>{window.packageVariableFilters=[{getDisabled:()=>true}];});
+  const refused = await move('move-foreign-sort','up');
+  assert.equal(refused.structuredContent?.status,'NOT_APPLIED',JSON.stringify(refused.content));
+  assert.equal(refused.structuredContent.effect_possible,false);
+  assert.deepEqual(await readRows(),before);
+  assert.equal(await page.locator('#graph').count(),1);
+  const {add,apply,save} = await readActions();
+  assert.deepEqual([add,apply,save],[0,0,0]);
+  assert.deepEqual(await page.evaluate(()=>[window.packageVariableMoveClicks,window.packageVariableSaveAs]),[2,0]);
+});
+
+test('VARS-43 verifies the move after the current collection restores the target row', browserTest, async t => {
+  const {page,readRows,move} = await openMoveDraft(t);
+  const before = await readRows();
+  await page.evaluate(()=>{window.packageVariableMoveTransitions=true;});
+  const reply = (await move('move-during-grid-refresh','up')).structuredContent;
+  assert.equal(reply?.status,'SUCCEEDED',JSON.stringify(reply));
+  assert.equal(reply.cleanup_complete,true);
+  assert.deepEqual(reply.output,{document_id:'doc',name:'Tax',index:1});
+  assert.deepEqual(await readRows(),[before[0],{...before[1],Index:2},{...before[2],Index:1},before[3]]);
+  assert.equal(await page.locator('#graph').count(),1);
+  assert.equal(await page.evaluate(()=>window.packageVariableMoveClicks),1);
+});
+
+test('VARS-43 leaves an adjacent exchange unconfirmed when an untouched neighbour changes', browserTest, async t => {
+  const {page,readRows,move} = await openMoveDraft(t);
+  const before = await readRows();
+  await page.evaluate(()=>{
+    document.addEventListener('click',event=>{
+      if (event.target.id==='up') window.packageRows.find(row=>row.Name==='Neighbor').DataValue = 99;
+    });
+  });
+  const reply = (await move('move-with-changed-neighbour','up')).structuredContent;
+  assert.equal(reply?.status,'AMBIGUOUS',JSON.stringify(reply));
+  assert.equal(reply.error.code,'PACKAGE_VARIABLE_UNCONFIRMED');
+  assert.match(reply.error.message,/stage=verify reason=inventory_changed/);
+  assert.equal(reply.effect_possible,true);
+  assert.equal(reply.cleanup_complete,false);
+  assert.deepEqual(await readRows(),[before[0],{...before[1],Index:2},{...before[2],Index:1},{...before[3],DataValue:99}]);
+  assert.equal(await page.evaluate(()=>window.packageVariableMoveClicks),1);
+});
+
+test('VARS-39 applies and cancels edits for an exact group without changing the neighbour', browserTest, async t => {
+  const {client,page,readRows} = await openDraft(t);
+  await page.evaluate(()=>{
+    Object.assign(window.packageRows[0],{DataType:5,DataValue:'alpha'});
+    window.packageRows.push({Name:'Control',DisplayName:'Control',DataType:5,DataValue:'gamma'});
+  });
+  const before = await readRows();
+  const update = (operation_id,value,cancel=false) => client.callTool({
+    name:'dock_package_variable_update',arguments:{
+      operation_id,document_id:'doc',names:['keep','Another'],type:'string',value,cancel,
+    },
+  });
+  const cancelled = await update('group-cancel','cancelled',true);
+  assert.equal(cancelled.structuredContent?.status,'SUCCEEDED',JSON.stringify(cancelled.content));
+  assert.deepEqual(await readRows(),before);
+  const applied = await update('group-apply','common');
+  assert.equal(applied.structuredContent?.status,'SUCCEEDED',JSON.stringify(applied.content));
+  assert.deepEqual(applied.structuredContent.output.updated_names,['Keep','Another']);
+  assert.deepEqual(await readRows(),before.map((row,index)=>index<2?{...row,DataValue:'common'}:row));
+
+  const cleared = await update('group-null',null);
+  assert.equal(cleared.structuredContent?.status,'SUCCEEDED',JSON.stringify(cleared.content));
+  assert.deepEqual((await readRows()).map(row=>row.DataValue),[null,null,'gamma']);
+});
+
+test('VARS-51 enters an exact local date through the Studio Russian seconds format', browserTest, async t => {
+  const {client,page,readRows} = await openDraft(t);
+  await page.evaluate(()=>{window.nativeRussianDate=true;});
+  const value = '2026-03-04T05:06:07';
+  const reply = await client.callTool({name:tool,arguments:{...request.arguments,type:'datetime',value}});
+  assert.equal(reply.structuredContent?.status,'SUCCEEDED',JSON.stringify(reply.content));
+  assert.equal(+((await readRows()).at(-1).DataValue),+new Date(value));
+});
+
+test('VARS-51 rejects an unrepresentable date and releases its editor before the next operation', browserTest, async t => {
+  const {client,page,readRows,readActions} = await openDraft(t);
+  await page.evaluate(()=>{
+    window.nativeRussianDate = true;
+    Object.assign(window.packageRows[0],{DataType:2,DataValue:new Date(2026,1,1)});
+    Object.assign(window.packageRows[1],{DataType:6,DataValue:new Date(2026,1,1)});
+  });
+  const before = await readRows();
+  const date = '2026-03-04T05:06:07.123';
+  const impossible = '2026-02-31T05:06:07';
+  for (const [index,[name,value]] of [
+    ['Keep',date],['Another',{type:'datetime',value:date}],
+    ['Keep',impossible],['Another',{type:'datetime',value:impossible}],
+  ].entries()) {
+    const reply = await client.callTool({name:'dock_package_variable_update',arguments:{
+      operation_id:'decline-date-'+index,document_id:'doc',name,value,
+    }});
+    assert.equal(reply.structuredContent?.status,'NOT_APPLIED',JSON.stringify(reply.content));
+    assert.equal(reply.structuredContent.effect_possible,false);
+    assert.equal(reply.structuredContent.cleanup_complete,true);
+    assert.equal(await page.locator('#graph').count(),1);
+    assert.deepEqual(await readRows(),before);
+  }
+  const created = await client.callTool({name:tool,arguments:{...request.arguments,type:'datetime',value:date}});
+  assert.equal(created.structuredContent?.status,'NOT_APPLIED',JSON.stringify(created.content));
+  assert.equal(created.structuredContent.cleanup_complete,true);
+  assert.deepEqual(await readRows(),before);
+  const next = await client.callTool({name:'dock_package_variable_update',arguments:{
+    operation_id:'next-date',document_id:'doc',name:'Keep',value:'2026-03-04T05:06:07',
+  }});
+  assert.equal(next.structuredContent?.status,'SUCCEEDED',JSON.stringify(next.content));
+  assert.equal((await readActions()).apply,1);
+});
+
+test('VARS-01/26/27 lists owned package definitions, order, and command availability without writing', browserTest, async t => {
+  const {client,page,readRows,readActions} = await openDraft(t);
+  const before = await readRows();
+  const reply = await client.callTool({name:'dock_package_variable_list',arguments:{
+    operation_id:'list-definitions',document_id:'doc',
+  }});
+  assert.equal(reply.structuredContent?.status,'SUCCEEDED',JSON.stringify(reply.content));
+  assert.deepEqual(reply.structuredContent.output.rows,[
+    {index:0,name:'Keep',display_name:'Existing',description:'First',type:'integer',is_null:false,hidden:false,readonly:true},
+    {index:1,name:'Another',display_name:'Another',description:'Second',type:'string',is_null:false,hidden:false,readonly:false},
+  ]);
+  assert.equal(reply.structuredContent.output.commands.add,true);
+  assert.equal(await page.locator('#graph').count(),1);
+  assert.deepEqual(await readRows(),before);
+  assert.deepEqual(await readActions(),{add:0,apply:0,save:0,filteredReads:0});
+});
+
+test('VARS-47 preserves both Int64 boundaries across grid reloads and definition edits', browserTest, async t => {
+  const {client,page,readRows,readActions} = await openDraft(t);
+  const neighbours = await readRows();
+  await page.evaluate(()=>{
+    class Int64 {
+      constructor(value) {
+        const bits = BigInt.asUintN(64,value);
+        this.hi = Number(bits>>32n);
+        this.lo = Number(bits&0xFFFFFFFFn);
+      }
+
+      toString() {
+        return String(BigInt.asIntN(64,(BigInt(this.hi)<<32n)|BigInt(this.lo)));
+      }
+    }
+
+    const reloadIntegers = () => {
+      for (const row of window.packageRows) {
+        if (row.DataType===4 && typeof row.DataValue==='bigint') row.DataValue = new Int64(row.DataValue);
+      }
+    };
+    document.getElementById('surface').addEventListener('dblclick',event=>{
+      if (event.target.id==='variables') reloadIntegers();
+    },true);
+    document.getElementById('dialogs').addEventListener('click',event=>{
+      if (event.target.id==='apply' && window.packageRows.some(row=>row.Description?.endsWith(' bound')))
+        reloadIntegers();
+    });
+  });
+  const bounds = [['IntMin','-9223372036854775808'],['IntMax','9223372036854775807']];
+  const call = async (operation,operation_id,fields={}) => {
+    const reply = (await client.callTool({name:'dock_package_variable_'+operation,arguments:{
+      operation_id,document_id:'doc',...fields,
+    }})).structuredContent;
+    assert.equal(reply?.status,'SUCCEEDED',JSON.stringify(reply));
+    assert.equal(await page.locator('#graph').count(),1);
+    return reply.output;
+  };
+  for (const [name,value] of bounds) {
+    const output = await call('create','create-'+name,{name,type:'integer',value});
+    assert.equal(output.value,value);
+    assert.equal(await page.evaluate(()=>typeof window.packageRows.at(-1).DataValue),'bigint');
+    const list = await call('list','list-'+name);
+    assert.ok(list.rows.some(row=>row.name===name && row.type==='integer' && !row.is_null));
+  }
+  const readBounds = () => page.evaluate(()=>window.packageRows.slice(-2).map(row=>[row.Name,String(row.DataValue)]));
+  assert.deepEqual(await readBounds(),bounds);
+  for (const [name,value] of bounds) {
+    const output = await call('update','describe-'+name,{name,description:name+' bound'});
+    assert.equal(output.value,value);
+  }
+  assert.deepEqual(await readBounds(),bounds);
+  const list = await call('list','list-edited');
+  for (const [name] of bounds)
+    assert.equal(list.rows.find(row=>row.name===name).description,name+' bound');
+  assert.deepEqual((await readRows()).slice(0,neighbours.length),neighbours);
+  assert.deepEqual(await readActions(),{add:2,apply:4,save:0,filteredReads:0});
+  assert.equal(await page.evaluate(()=>window.packageVariableSaveAs),0);
+});
+
+test('VARS-47 lists a Variant containing the native Int64 object without losing either bound', browserTest, async t => {
+  const {client,page,readActions} = await openDraft(t);
+  await page.evaluate(()=>{
+    class Int64 {
+      constructor(hi,lo) {
+        this.hi = hi;
+        this.lo = lo;
+      }
+
+      valueOf() { throw Error('Int64 must not be coerced to Number'); }
+    }
+    const rows = window.packageRows;
+    Object.assign(rows[0],{DataType:6,DataValue:new Int64(0x80000000,0)});
+    Object.assign(rows[1],{DataType:6,DataValue:new Int64(0x7FFFFFFF,0xFFFFFFFF)});
+  });
+  const reply = (await client.callTool({name:'dock_package_variable_list',arguments:{
+    operation_id:'list-int64-variants',document_id:'doc',
+  }})).structuredContent;
+  assert.equal(reply?.status,'SUCCEEDED',JSON.stringify(reply));
+  assert.deepEqual(reply.output.rows.map(row=>[row.name,row.type,row.variant_type,row.is_null]),[
+    ['Keep','variant','integer',false],['Another','variant','integer',false],
+  ]);
+  assert.deepEqual(await page.evaluate(()=>window.packageRows.map(row=>[row.DataValue.hi,row.DataValue.lo])),
+    [[0x80000000,0],[0x7FFFFFFF,0xFFFFFFFF]]);
+  assert.deepEqual(await readActions(),{add:0,apply:0,save:0,filteredReads:0});
+  assert.equal(await page.locator('#graph').count(),1);
+});
+
+test('VARS-49 reads definitions alongside both native float infinities', browserTest, async t => {
+  const {client,page,readRows} = await openDraft(t);
+  await page.evaluate(()=>{
+    window.packageRows.push(
+      {Name:'Positive',DisplayName:'Positive',DataType:3,DataValue:Infinity},
+      {Name:'Negative',DisplayName:'Negative',DataType:3,DataValue:-Infinity},
+    );
+  });
+  const result = await client.callTool({name:'dock_package_variable_list',arguments:{
+    operation_id:'list-infinite',document_id:'doc',
+  }});
+  assert.equal(result.structuredContent?.status,'SUCCEEDED',JSON.stringify(result.content));
+  assert.deepEqual(result.structuredContent.output.rows.slice(-2).map(({name,type,is_null})=>[name,type,is_null]),
+    [['Positive','float',false],['Negative','float',false]]);
+  assert.deepEqual((await readRows()).slice(-2).map(row=>row.DataValue),[Infinity,-Infinity]);
+});
+
+test('VARS-64/65 cancels the scoped deletion of two non-adjacent definitions', browserTest, async t => {
+  const {client,page,readRows,readActions} = await openDraft(t);
+  await page.evaluate(()=>window.packageRows.push({Name:'Hidden',DisplayName:'Hidden',Hidden:true,DataType:4,DataValue:1}));
+  const before = await readRows();
+  const reply = await client.callTool({name:'dock_package_variable_delete',arguments:{
+    operation_id:'decline-deletion',document_id:'doc',names:['keep','hidden'],cancel:true,
+  }});
+  assert.equal(reply.structuredContent?.status,'SUCCEEDED',JSON.stringify(reply.content));
+  assert.deepEqual(reply.structuredContent.output,{document_id:'doc',cancelled:true});
+  assert.deepEqual(await readRows(),before);
+  assert.deepEqual(await page.evaluate(()=>[window.packageVariableDeletePrompts,window.packageVariableDeletes??0]),[1,0]);
+  assert.equal((await readActions()).save,0);
+});
+
+test('VARS-66 filtered delete clears the search and retains all four out-of-scope rows', browserTest, async t => {
+  const {client,page,readRows,readActions} = await openDraft(t);
+  await page.evaluate(()=>{
+    window.packageVariableStaleSelection = true;
+    window.packageRows.push(
+      {Name:'Beta',DisplayName:'Beta',DataType:4,DataValue:1},
+      {Name:'GammaHidden',DisplayName:'Gamma',Hidden:true,DataType:4,DataValue:2},
+      {Name:'OnlyMatch',DisplayName:'Alpha',DataType:4,DataValue:3},
+    );
+  });
+  const before = await readRows();
+  const declined = await client.callTool({name:'dock_package_variable_delete',arguments:{
+    operation_id:'decline-filtered',document_id:'doc',scope:'filtered',filter:'Alpha',cancel:true,
+  }});
+  assert.equal(declined.structuredContent?.status,'SUCCEEDED',JSON.stringify(declined.content));
+  assert.deepEqual(await readRows(),before);
+  assert.equal(await page.locator('#graph').count(),1);
+  const reply = await client.callTool({name:'dock_package_variable_delete',arguments:{
+    operation_id:'delete-filtered',document_id:'doc',scope:'filtered',filter:'Alpha',
+  }});
+  assert.equal(reply.structuredContent?.status,'SUCCEEDED',JSON.stringify(reply.content));
+  assert.deepEqual(reply.structuredContent.output,{document_id:'doc',deleted_names:['OnlyMatch']});
+  assert.deepEqual(await readRows(),before.slice(0,4));
+  assert.equal(await page.evaluate(()=>window.packageVariableFilters.length),0);
+  assert.equal((await readActions()).save,0);
+});
+
+test('VARS-66 refuses empty matches and a conflicting user search before confirmation', browserTest, async t => {
+  const {client,page,readRows} = await openDraft(t);
+  const before = await readRows();
+  const remove = (operation_id,filter) => client.callTool({name:'dock_package_variable_delete',arguments:{
+    operation_id,document_id:'doc',scope:'filtered',filter,
+  }});
+  const empty = await remove('empty-filter','Missing');
+  assert.equal(empty.structuredContent?.status,'NOT_APPLIED',JSON.stringify(empty.content));
+  assert.equal(await page.locator('#graph').count(),1);
+  await page.locator('#crumb2').click();
+  await page.locator('#variables').dblclick();
+  await page.locator('#package-search input').fill('Existing');
+  await page.waitForFunction(()=>window.packageVariableFilters.length===1);
+  const mismatch = await remove('foreign-filter','Another');
+  assert.equal(mismatch.structuredContent?.status,'NOT_APPLIED',JSON.stringify(mismatch.content));
+  assert.equal(await page.evaluate(()=>window.packageVariableDeletePrompts??0),0);
+  assert.deepEqual(await readRows(),before);
+});
+
+test('VARS-53 waits for the current field after type, subtype and NULL changes', browserTest, async t => {
+  const {client,page,reset,readRows,readActions} = await openDraft(t);
+  for (const [phase,fields,expected] of [
+    ['type',{type:'integer',value:42},42],
+    ['null',{value:'after NULL'},'after NULL'],
+    ['subtype',{type:'variant',value:{type:'string',value:'after subtype'}},'after subtype'],
+  ]) {
+    await reset();
+    await page.evaluate(phase=>{
+      window.packageVariableEditorTransition = phase;
+      if (phase==='null') window.packageRows[1].DataValue = null;
+    },phase);
+    const before = await readRows();
+    const reply = (await client.callTool({name:'dock_package_variable_update',arguments:{
+      operation_id:'editor-transition-'+phase,document_id:'doc',name:'Another',...fields,
+    }})).structuredContent;
+    assert.equal(reply?.status,'SUCCEEDED',JSON.stringify(reply));
+    assert.deepEqual(await readRows(),[before[0],{...before[1],
+      DataType:phase==='type' ? 4 : phase==='subtype' ? 6 : 5, DataValue:expected,
+    }]);
+    assert.deepEqual(await readActions(),{add:0,apply:1,save:0,filteredReads:0});
+    assert.equal(await page.locator('#graph').count(),1);
+  }
 });
 
 test('VAR-06 re-reads all six types, a value-only NULL and a compatible type-only change', browserTest, async t => {
@@ -1024,7 +1713,7 @@ for (const [label,kind,original,replacement,status] of [
 
 test('VAR-05 refuses an unknown field or value before Add', browserTest, async t => {
   const {page,client,bridge,reset,readActions} = await openDraft(t);
-  for (const condition of ['unknown-field','unknown-value','unsafe-integer','unsafe-variant-integer']) {
+  for (const condition of ['unknown-field','unknown-value','untyped-int64','invalid-int64-word','unsafe-integer','unsafe-variant-integer']) {
     await reset();
     await page.evaluate(condition=>{
       const row = window.packageRows[0];
@@ -1036,6 +1725,8 @@ test('VAR-05 refuses an unknown field or value before Add', browserTest, async t
         }});
       }
       if (condition==='unknown-value') row.DataValue = {decimal:'7'};
+      if (condition==='untyped-int64') row.DataValue = {hi:0,lo:7};
+      if (condition==='invalid-int64-word') row.DataValue = Object.assign(new (class Int64 {})(),{hi:0,lo:2**32});
       if (condition==='unsafe-integer') row.DataValue = Number.MAX_SAFE_INTEGER+1;
       if (condition==='unsafe-variant-integer') Object.assign(row,{DataType:6,DataValue:Number.MAX_SAFE_INTEGER+1});
     },condition);
@@ -1065,6 +1756,53 @@ test('VAR-05 reports the failed stage without including native error text', brow
   assert.equal(reply.cleanup_complete,true);
   assert.equal(await page.locator('#graph').isVisible(),true);
   assert.deepEqual(await readActions(),{add:0,apply:0,save:0,filteredReads:0});
+});
+
+test('VARS-28/50 cancels an owned draft after the value changes before Apply', browserTest, async t => {
+  const {page,client,bridge,readRows,readActions} = await openDraft(t);
+  const before = await readRows();
+  await page.evaluate(()=>{
+    document.addEventListener('change',event=>{
+      if (event.target.closest('#value')) event.target.value = 'changed during fill';
+    });
+    document.addEventListener('click',event=>{
+      if (event.target.id==='cancel') window.cancelClicks = (window.cancelClicks ?? 0)+1;
+    },true);
+  });
+  const reply = (await client.callTool({name:tool,arguments:{...request.arguments,value:'exact'}})).structuredContent;
+  assert.equal(reply?.status,'NOT_APPLIED',JSON.stringify(reply));
+  assert.equal(reply.effect_possible,false);
+  assert.equal(reply.cleanup_complete,true);
+  assert.equal(bridge.hasUnsettledWork(),false);
+  assert.equal(await page.evaluate(()=>window.cancelClicks),1);
+  assert.deepEqual(await readRows(),before);
+  assert.deepEqual(await readActions(),{add:1,apply:0,save:0,filteredReads:0});
+  assert.equal(await page.locator('#editor').count(),0);
+  assert.equal(await page.locator('#graph').count(),1);
+});
+
+test('VARS-28/50 keeps cleanup pending if an owned Cancel changes a neighbour', browserTest, async t => {
+  const {page,client,bridge,readRows,readActions} = await openDraft(t);
+  const before = await readRows();
+  await page.evaluate(()=>{
+    document.addEventListener('change',event=>{
+      if (event.target.closest('#value')) event.target.value = 'changed during fill';
+    });
+    document.querySelector('#dialogs').addEventListener('click',event=>{
+      if (event.target.id!=='cancel') return;
+      window.cancelClicks = (window.cancelClicks ?? 0)+1;
+      window.packageRows[0].DataValue = 99;
+    });
+  });
+  const reply = (await client.callTool({name:tool,arguments:{...request.arguments,value:'exact'}})).structuredContent;
+  assert.equal(reply?.status,'AMBIGUOUS',JSON.stringify(reply));
+  assert.equal(reply.effect_possible,true);
+  assert.equal(reply.cleanup_complete,false);
+  assert.equal(bridge.hasUnsettledWork(),true);
+  assert.equal(await page.evaluate(()=>window.cancelClicks),1);
+  assert.deepEqual(await readRows(),[{...before[0],DataValue:99},before[1]]);
+  assert.deepEqual(await readActions(),{add:1,apply:0,save:0,filteredReads:0});
+  assert.equal(await page.locator('#graph').count(),0);
 });
 
 test('VAR-05 leaves an unknown value after Apply pending', browserTest, async t => {
@@ -1590,6 +2328,92 @@ test('VAR-05 refuses active and foreign dialogs before Add even when offscreen',
   }
 });
 
+const vars101Warning={color:'warning',tid:'toast-3',modal:null,autoClose:true,autoCloseDelay:16_510};
+for (const [kind,notice] of [
+  ['copy-toasts',{}],
+  ['VARS-101 warning at start',vars101Warning],
+  ['VARS-101 warning on return',{...vars101Warning,onReturn:true}],
+  ['transient-warning-with-error',{...vars101Warning,withError:true}],
+  ['warning-choice',{...vars101Warning,withButtons:true}],
+  ['warning-without-buttons',{color:'warning'}],
+  ['warning with autoClose disabled',{...vars101Warning,autoClose:false}],
+  ['warning with zero autoCloseDelay',{...vars101Warning,autoCloseDelay:0}],
+  ['warning with infinite autoCloseDelay',{...vars101Warning,autoCloseDelay:Infinity}],
+  ['error-toast',{color:'error'}],
+  ['foreign-alert',{role:'alertdialog',className:'',componentClass:null}],
+  ['alertdialog-toast',{role:'alertdialog'}],
+  ['aria-modal-toast',{ariaModal:true}],
+  ['modal-toast',{modal:true}],
+  ['message-box-toast',{className:'x-window x-message-box'}],
+  ['bg-dialog-toast',{className:'x-window bg-dialog'}],
+  ['foreign-window',{componentClass:'Ext.window.Window'}],
+  ['unrelated-toast-tid',{tid:'toast-popup'}],
+]) {
+  test('package variable list handles '+kind,browserTest,async t=>{
+    const {page,client,readRows,readActions}=await openDraft(t);
+    const before=await readRows();
+    await page.evaluate(({copyNotices,tid='toast',color='info',className='x-window',
+      componentClass='Ext.window.Toast',role,ariaModal,modal,withButtons,onReturn,withError,autoClose,autoCloseDelay})=>{
+      const lookup=Ext.getCmp;
+      const notices=new Map();
+      Ext.getCmp=id=>notices.get(id)??lookup(id);
+      const entries=copyNotices?[['toast','info'],['toast-1','success'],['toast-2','success']]:[[tid,color]];
+      if (withError) entries.push(['toast-2','error']);
+      for (const [noticeTid,noticeColor] of entries) {
+        const element=document.createElement('div');
+        element.id='notice-'+noticeTid;
+        element.dataset.tid=noticeTid;
+        if (className) {
+          element.className=className+' bg-notify-msg-color-'+noticeColor+
+            ' x-layer x-window-default x-closable x-window-closable x-window-default-closable x-border-box';
+        }
+        if (componentClass) notices.set(element.id,{$className:componentClass,modal,autoClose,autoCloseDelay,el:{dom:element}});
+        if (role) element.setAttribute('role',role);
+        if (ariaModal) element.setAttribute('aria-modal','true');
+        element.textContent=copyNotices?'Скопировано 2 записи':'Другое окно';
+        if (withButtons) {
+          for (const label of ['Да','Нет']) element.appendChild(document.createElement('button')).textContent=label;
+        }
+        if (onReturn) {
+          const workspace=bg.app.Application.FInstance.FMainForm.Items.Workspace;
+          const controller=workspace.getActiveTab().Controller;
+          const showNode=controller.DoShowNode.bind(controller);
+          controller.DoShowNode=async record=>{
+            await showNode(record);
+            if (document.querySelector('#graph')) document.body.append(element);
+          };
+        } else {
+          document.body.append(element);
+        }
+      }
+    },{...notice,copyNotices:kind==='copy-toasts'});
+    const {structuredContent:result}=await client.callTool({name:'dock_package_variable_list',arguments:{
+      operation_id:'list-after-copy',document_id:'doc',
+    }});
+    if (kind.startsWith('VARS-101')) {
+      assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+      assert.deepEqual(result.output.rows,[
+        {index:0,name:'Keep',display_name:'Existing',description:'First',type:'integer',is_null:false,hidden:false,readonly:true},
+        {index:1,name:'Another',display_name:'Another',description:'Second',type:'string',is_null:false,hidden:false,readonly:false},
+      ]);
+      assert.equal(result.cleanup_complete,true);
+      assert.equal(await page.locator('#graph').count(),1);
+      assert.equal(await page.locator('#notice-toast-3').count(),1);
+    } else if (kind==='copy-toasts') {
+      assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+      assert.deepEqual(result.output.rows.map(row=>row.name),before.map(row=>row.Name));
+    } else {
+      assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+      assert.equal(result.error.code,'PACKAGE_VARIABLE_UNAVAILABLE');
+      assert.match(result.error.message,/stage=start reason=unexpected_dialog/);
+      assert.equal(result.effect_possible,false);
+    }
+    if (notice.withError) assert.equal(await page.locator('#notice-toast-3').count(),1);
+    assert.deepEqual(await readRows(),before);
+    assert.deepEqual(await readActions(),{add:0,apply:0,save:0,filteredReads:0});
+  });
+}
+
 test('VAR-05 independently reads typed values and typed NULL in a new draft', browserTest, async t => {
   const {client,readRows,readActions} = await openDraft(t);
   const expected = await readRows();
@@ -1621,6 +2445,51 @@ test('VAR-05 independently reads typed values and typed NULL in a new draft', br
   }
   assert.deepEqual(await readActions(),{add:cases.length,apply:cases.length,save:0,filteredReads:0});
 });
+
+test('VARS-50 refuses CR/LF in a string value before opening the package page', browserTest, async t => {
+  const {client,page,readRows,readActions,browserCalls} = await openDraft(t);
+  const before = await readRows();
+  const value = '  "строка"\nΩ  ';
+  const update = 'dock_package_variable_update';
+  for (const [index,[name,fields]] of [
+    [tool,{name:'Text',type:'string',value}],
+    [tool,{name:'Text',type:'variant',value:{type:'string',value}}],
+    [update,{name:'Another',value:'before\rafter'}],
+    [update,{name:'Another',value:{type:'string',value}}],
+    [update,{names:['Keep','Another'],type:'variant',value:{type:'string',value}}],
+  ].entries()) {
+    const reply = await client.callTool({name,arguments:{
+      operation_id:'multiline-'+index,document_id:'doc',...fields,
+    }});
+    const receipt = reply.structuredContent ?? JSON.parse(reply.content[0].text);
+    assert.equal(receipt.error?.code,'REQUEST_REJECTED',JSON.stringify(receipt));
+    assert.equal(receipt.effect_possible,false);
+  }
+  assert.equal(browserCalls(),0);
+  assert.deepEqual(await readActions(),{add:0,apply:0,save:0,filteredReads:0});
+  assert.deepEqual(await readRows(),before);
+  assert.equal(await page.locator('#graph').count(),1);
+});
+
+for (const [type,preserve] of [['string',true],['variant',true],['string',false]]) {
+  test('VARS-50 edits multiline metadata without filling the value field: '+type+' preserve='+preserve,browserTest,async t=>{
+    const {page,client,readRows,readActions}=await openDraft(t);
+    const value='  "строка"\nΩ  ';
+    await page.evaluate(({type,preserve,value})=>{
+      window.preserveMultilineDraft=preserve;
+      Object.assign(window.packageRows[1],{DataType:type==='string'?5:6,DataValue:value});
+    },{type,preserve,value});
+    const before=await readRows();
+    const {structuredContent:result}=await client.callTool({name:'dock_package_variable_update',arguments:{
+      operation_id:'edit-multiline-label',document_id:'doc',name:'Another',display_name:'Новая метка',
+    }});
+    assert.equal(result.status,preserve?'SUCCEEDED':'NOT_APPLIED',JSON.stringify(result));
+    assert.equal(result.cleanup_complete,true);
+    assert.equal(await page.evaluate(()=>window.multilineValueEdits??0),0);
+    assert.deepEqual(await readRows(),preserve?[before[0],{...before[1],DisplayName:'Новая метка'}]:before);
+    assert.deepEqual(await readActions(),{add:0,apply:preserve?1:0,save:0,filteredReads:0});
+  });
+}
 
 test('VAR-05 checks input, native write access and saved package path before Add', browserTest, async t => {
   const saved = '/user/Personal.lgp';
@@ -1660,11 +2529,15 @@ test('VAR-05 checks input, native write access and saved package path before Add
 });
 
 for (const [fault,clicks] of [['duplicateTypePicker',0],['mismatchTypePicker',1]]) {
-  test('VAR-05 stops before Apply on '+fault,browserTest,async t=>{
-    const {page,client,readActions} = await openDraft(t);
+  test('VAR-05 cancels the draft without Apply on '+fault,browserTest,async t=>{
+    const {page,client,readRows,readActions} = await openDraft(t);
+    const before = await readRows();
     await page.evaluate(key=>{window[key]=true;},fault);
     const refused = await client.callTool(request);
-    assert.equal(refused.structuredContent?.status,'AMBIGUOUS');
+    assert.equal(refused.structuredContent?.status,'NOT_APPLIED');
+    assert.equal(refused.structuredContent.cleanup_complete,true);
+    assert.deepEqual(await readRows(),before);
+    assert.equal(await page.locator('#graph').count(),1);
     assert.equal(await page.evaluate(()=>window.packageTypePickerClicks??0),clicks);
     assert.deepEqual(await readActions(),{add:1,apply:0,save:0,filteredReads:0});
   });

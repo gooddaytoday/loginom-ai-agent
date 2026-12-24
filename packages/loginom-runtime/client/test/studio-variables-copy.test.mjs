@@ -11,6 +11,8 @@ import {createArtifactStore} from '../lib/artifacts.mjs';
 import {createBridge} from '../lib/bridge.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
 import {createBundledSkillFixture} from './support/bundled-skill-fixture.mjs';
+import {createStudioFixture} from './support/studio-fixture.mjs';
+import {matchVariableClipboard,packageCopyInventory} from '../lib/studio-ops/variables-copy-package.mjs';
 
 const toolName = 'dock_variables_copy';
 const prefix='MF;TF-1';
@@ -44,13 +46,65 @@ test('clipboard tool admission requires both isolated CLI configuration and head
   assert.equal(op.prepare(input,{studioWorkspace:workspace('headless')}).browserTask.origin,'https://studio.example');
 });
 
-function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false,sourceStatus=1,targetStatus=1,
-  targetLocked=false,targetLockPollsAfterDone=0,
+test('VARS-89 verifies native TSV with doubled quotes, LF and tab through the package',()=>{
+  const text='  "строка"\nΩ\t  ';
+  const encoded='"  ""строка""\nΩ\t  "';
+  const row = (name,type,encoded,rawText,metadata=[])=>({name,type,encoded,rawText,metadata});
+  const rows=[
+    row('Text',5,encoded,text,[['Description','две\nстроки'],['Hidden',true]]),
+    row('IntMin',4,'-9223372036854775808'),
+    row('IntMax',4,'9223372036854775807'),
+    row('Dynamic',6,encoded,text),
+    row('Empty',5,''),
+    row('Unset',5,'?'),
+  ];
+  const tsv=[
+    'Name\tDataType\tValue\tDescription\tHidden',
+    'Text\tstring\t'+encoded+'\t"две\nстроки"\ttrue',
+    'IntMin\tinteger\t-9223372036854775808\t\tfalse',
+    'IntMax\tinteger\t9223372036854775807\t\tfalse',
+    'Dynamic\tvariant\t'+encoded+'\t\tfalse',
+    'Empty\tstring\t\t\tfalse',
+    'Unset\tstring\t?\t\tfalse',
+  ].join('\n');
+  const types=['','boolean','datetime','float','integer','string','variant'];
+  const match=value=>matchVariableClipboard(value,rows,types,true);
+  assert.deepEqual(match(tsv),rows.map(({name})=>name.toUpperCase()));
+  for (const [from,to] of [
+    ['""строка""','"строка"'], ['\nΩ',' Ω'], ['Ω\t','Ω '], ['9223372036854775807','9223372036854775808'],
+    ['Unset\tstring\t?','Unset\tstring\t'], ['DataType','Type'], ['\ttrue','\tfalse'],
+  ]) assert.equal(match(tsv.replace(from,to)),null);
+});
+
+test('package copy requires a complete owned local store',()=>{
+  const f=createStudioFixture();
+  class PackageVariablesForm {}
+  class CollectionProxy { enablePaging=false; }
+  const root=f.addElement(f.document.body,'div',{tid:'PackageVariablesForm'});
+  const element=f.addElement(root,'div',{tid:'PackageVariablesForm;grdPackageVariables'});
+  const record={data:{Name:'Item'}};
+  const store=f.makeStore([record]);
+  store.getProxy=()=>new CollectionProxy();
+  const grid={el:{dom:element},getStore:()=>store};
+  const model=Object.assign(new PackageVariablesForm(),{
+    FRestricted:false,FView:{el:{dom:root}},FVariablesStore:store,Items:{grdPackageVariables:grid},
+  });
+  const args={opening:{packagePage:true,side:'target'},pkg:f.pkg,active:{ParentNode:f.pkg},model,
+    app:{PackageVariablesForm},root,proxyClass:CollectionProxy};
+  assert.deepEqual(packageCopyInventory(args).items,[record]);
+  store.getRemoteFilter=()=>true;
+  assert.throws(()=>packageCopyInventory(args),/Complete package variable store/);
+});
+
+function fixture({deactivation=false,deactivationLineBreak=false,closeConfirmation=false,lazyPortIndex=false,sourceStatus=1,targetStatus=1,
+  targetLocked=false,targetLockPollsAfterDone=0,finalTargetClose,
   submodels=false,portValues,workflow,packagePath=null,loadingWizard=false,svgOverlay=false,separatePortSvg=false,sourceInput=false,targetInput=false,
+  sourceControl=false,targetControl=false,wrongControlGroup=false,
   staggeredGrid=false,filteredGrid=false,sourceSearch,targetSearch,wizardKind='VariablesEditValuesWizard',sourceWizardKind=wizardKind,
   nestedGrid=false,linksMode=false,staggeredNavigation=false,stalledEntry=null,stalledGrid=false,
   closeDelay=0,closeBodyMask=false,closeMessageMask=null,closeForeignMask=false,closeDialogText,
-  copyNotice,conflictForeignMask=false,conflictLookalike=false,multilineConflict=false,conflictMessageSuffix=''}) {
+  copyNotice,conflictForeignMask=false,conflictLookalike=false,multilineConflict=false,conflictMessageSuffix='',partialAbort=false,compactConflicts=false,
+  packageSearch,sortPackageLabels=false,loseControlLink,uniqueResults={}}) {
   const {prefix,tab_tid,navigation_path}=workflow, tab=document.createElement('button');
   tab.className='x-tab-active';
   tab.dataset.tid=tab_tid;
@@ -92,6 +146,9 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
   class PackageTreeNode {}
   class WorkFlowTreeNode {}
   class ModelForm {}
+  class PackageListForm {}
+  class PackageVariablesForm {}
+  class CollectionProxy { enablePaging=false; }
   class WizardTreeNode {}
   class WizardModelComponentForm {}
   const pkg=Object.assign(new PackageTreeNode(),{ReadOnly:false,PackageFileName:packagePath,DisplayName:'Draft',
@@ -106,7 +163,9 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
   const conn={Connected:true,UserName:'worker',Session:{}};
   const main={Items:{Workspace:{getActiveTab:()=>card}},FMapTree:{FServerConnection:conn}};
   window.bg={GetValueType:value=>typeof value==='string'?5:undefined,
-    app:{Version:'7.4.2',Application:{FInstance:{FMainForm:main}},PackageTreeNode,WorkFlowTreeNode,ModelForm,WizardTreeNode}};
+    ext:{CollectionProxy},
+    app:{Version:'7.4.2',Application:{FInstance:{FMainForm:main}},PackageTreeNode,WorkFlowTreeNode,ModelForm,
+      PackageListForm,PackageVariablesForm,WizardTreeNode}};
   window.__loginomDockPreparationV1={id:'doc',document,receipts:new Map([['prepare',{
     phase:'verified',workflowId:'flow',tab,packageNode:pkg,boundPackagePath:packagePath,nodeTargetWorkflowNode:scenario,
     packageInventoryBefore:0,crumbs:navigation_path,
@@ -120,6 +179,24 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
   } : {
     'source-port':[variable('AreaTag','synthetic-east'),variable('Limit',11,4),variable('Added','synthetic-new')],
     'target-port':[variable('areatag','synthetic-west'),variable('Limit','two'),variable('Keep','synthetic-neighbor')],
+  };
+  if (loseControlLink) values['target-port'].find(row=>row.Name==='Keep').ConnectedRecord={
+    isModel:true,data:{ID:7,Name:'InputKeep'},
+  };
+  values.package=[{...variable('PackageOnly','из пакета'),DataValue:'из пакета',DisplayName:'Своя метка',
+    Description:'Описание',Hidden:true,Readonly:true}];
+  const packageNode={ParentNode:pkg};
+  const treeRecords=new Map([pkg,scenario].map(node=>[node,{data:{node}}]));
+  controller.FMapStore={GetNodeByRef:node=>treeRecords.get(node)};
+  controller.DoShowNode=async record=>{
+    if (record.data.node===pkg) {
+      surface.replaceChildren();
+      controller.Node.data.node=pkg;
+      const root=make(surface,'section',prefix+';PackageListForm').el.dom;
+      controller.FController=Object.assign(new PackageListForm(),{FView:{el:{dom:root}}});
+      const tile=make(root,'button',prefix+';PackageListForm;cntTile;ListView;headercontainer;title_Переменные','Переменные').el.dom;
+      tile.ondblclick=()=>open(null);
+    } else if (record.data.node===scenario) showGraph();
   };
   const counters={copy:0,paste:0,done:0,save:0,saveAs:0,deactivate:0,dialogChoices:[]};
   const state=window.state={values,counters,tsv:null,refusals:0};
@@ -166,6 +243,7 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
   };
   const [from,to]=[node('from','source-port',sourceStatus),node('to','target-port',targetStatus)];
   let targetLockPolls=0;
+  let finalCloseHandled=false;
   Object.defineProperty(to,'FLocked',{get:()=>{
     if (targetLockPolls===0) return targetLocked;
     targetLockPolls--;
@@ -173,6 +251,8 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
   }});
   if (sourceInput) Object.assign(from.FPorts[0].FCollection[0],{FType:0,FPortIndex:1});
   if (targetInput) Object.assign(to.FPorts[0].FCollection[0],{FType:0,FPortIndex:1});
+  if (sourceControl) Object.assign(from.FPorts[0].FCollection[0],{FType:0,FSubType:4});
+  if (targetControl) Object.assign(to.FPorts[0].FCollection[0],{FType:0,FSubType:4});
   const scopes=new Map([[scenario,{model:new ModelForm(),nodes:[from,to]}]]);
   if (submodels) {
     const paths=sameIds?['sub-target']:['sub-source','sub-target'];
@@ -233,7 +313,7 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
         continue;
       }
       const port=n.FPorts[0].FCollection[0];
-      const portTid=tid+';'+(port.FType===0?'Input':'Output')+'_Var-'+port.FPortIndex;
+      const portTid=tid+';'+(port.FSubType===4?'Input_ControlVar':(port.FType===0?'Input':'Output')+'_Var-'+port.FPortIndex);
       let element,gestureTarget,shapeNode;
       const splitSvg=separatePortSvg&&graphWorkflow!==scenario;
       if (svgOverlay||splitSvg) {
@@ -267,8 +347,10 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
           model.FCurrentPortMenu=null;
           const dialog=messageBox();
           make(dialog,'header','msgbox;p.h;p.t','Loginom 7.4.2');
-          make(dialog,'div','msgbox;cnt;cnt;cmp',
-            'Настройка порта приведет к деактивации узла. Вы действительно хотите начать настраивать порт?');
+          const message=make(dialog,'div','msgbox;cnt;cnt;cmp').el.dom;
+          message.append('Настройка порта приведет к деактивации узла.',
+            deactivationLineBreak?document.createElement('br'):' ',
+            'Вы действительно хотите начать настраивать порт?');
           button(dialog,'msgbox;tlb;yes','Да',()=>counters.deactivate++);
           button(dialog,'msgbox;tlb;no','Да, больше не спрашивать',()=>counters.deactivate++);
           button(dialog,'msgbox;tlb;cancel','Нет',()=>{
@@ -299,23 +381,29 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
 
   function open(port) {
     surface.replaceChildren();
-    const base=prefix+';WizrdMCF';
-    const root=make(surface,'section',base,'',{$className:'bg.wizards.view.WizardForm'}).el.dom;
-    const key=port.parent===from?'source-port':'target-port';
-    const formTid=base+';'+(key==='source-port'?sourceWizardKind:wizardKind);
-    const form=make(root,'div',formTid).el.dom;
+    const packagePage=!port;
+    const base=prefix+(packagePage?';PackageVariablesForm':';WizrdMCF');
+    const root=make(surface,'section',base,'',{$className:packagePage?'bg.app.view.PackageVariablesForm':'bg.wizards.view.WizardForm'}).el.dom;
+    const key=packagePage?'package':port.parent===from?'source-port':'target-port';
+    const formTid=packagePage?base:base+';'+(key==='source-port'?sourceWizardKind:wizardKind);
+    const form=packagePage?root:make(root,'div',formTid).el.dom;
     const wiz=formTid+';';
-    const gridTid=wiz+(nestedGrid?'GridPanel;':'')+'grdTargetColumns';
+    const gridTid=packagePage?wiz+'grdPackageVariables':wiz+(nestedGrid?'GridPanel;':'')+'grdTargetColumns';
     const records=structuredClone(values[key])
-      .map((data,Index)=>({data:staggeredGrid?data:{...data,Index},isModel:true}));
-    const search=key==='source-port'?sourceSearch:targetSearch;
+      .map((data,Index)=>({data:staggeredGrid?data:{...data,Index:packagePage?data.Index??Index:Index},isModel:true}));
+    const search=packagePage?packageSearch:key==='source-port'?sourceSearch:targetSearch;
     const rows=search?.value?records.filter(({data})=>data.DisplayName.includes(search.value)):records;
+    const gridOrder=()=>packagePage&&sortPackageLabels
+      ? rows.toSorted((a,b)=>a.data.DisplayName.localeCompare(b.data.DisplayName)) : rows;
+    let gridRows=gridOrder();
     const inventory=filteredGrid?{items:[...records,{}]}:search||staggeredGrid?{items:records}:undefined;
-    let selected=[];
+    let selected=packagePage && search?.staleSelection ? records.slice() : [];
     const store={
-      getData:()=>({items:rows,getSource:()=>inventory}),
+      getData:()=>({items:gridRows,getSource:()=>inventory}),
       getCount:()=>rows.length,isLoading:()=>false,isFiltered:()=>!!search,
       getRemoteFilter:()=>search?.remote??false,
+      isLoaded:()=>true,getProxy:()=>new CollectionProxy(),
+      getFilters:()=>({items:search?[{getDisabled:()=>!search.value}]:[]}),
     };
     const selection={select:records=>{selected=records;},getSelection:()=>selected};
     const mountGrid=()=>make(form,'div',gridTid,'Variables',{getStore:()=>store,getSelectionModel:()=>selection});
@@ -335,26 +423,44 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
         enabled=true;
         mountGrid();
       });
-    } else if (!stalledGrid) mountGrid();
+    } else if (!stalledGrid && !packagePage) mountGrid();
     const deleteColumn=make(root,'div',wiz+'colTargetDelete','',{disabled:true,$className:'Ext.grid.column.Action'});
     const deleteMask=deleteColumn.el.dom.appendChild(document.createElement('div'));
     deleteMask.className='x-mask';
     deleteMask.style.height='1px';
     const loadingMask=loadingWizard?make(root,'div',wiz+'loading','Loading').el.dom:null;
     if (loadingMask) loadingMask.className='x-mask-msg';
-    const nodeTree={ParentNode:graphWorkflow,FGuid:port.parent.FGuid,FModelNode:port.parent.data};
-    const group={ParentNode:nodeTree};
-    const portTree={FModelNodePort:port.data,FIndex:lazyPortIndex?null:port.FPortIndex,ParentNode:group};
-    if (lazyPortIndex) group.FSubNodes={FItems:[{},{},{},{},portTree]};
-    if (port.FType===0) {
-      nodeTree.FInputPortsRootNode=group;
-      group.FSubNodes={FParentNode:group,FItems:[portTree]};
-      portTree.FCollection=group.FSubNodes;
-      portTree.FIndex=null;
+    if (packagePage) {
+      if (search?.value) make(root,'div',wiz+'edtFilter','Поиск',{getValue:()=>search.value});
+      controller.Node.data.node=packageNode;
+      controller.FController=Object.assign(new PackageVariablesForm(),{
+        FView:{el:{dom:root}},FRestricted:false,Items:{grdPackageVariables:mountGrid()},FVariablesStore:store,
+      });
+    } else {
+      const nodeTree={ParentNode:graphWorkflow,FGuid:port.parent.FGuid,FModelNode:port.parent.data};
+      const group={ParentNode:nodeTree};
+      const portTree={FModelNodePort:port.data,FIndex:lazyPortIndex?null:port.FPortIndex,ParentNode:group};
+      if (lazyPortIndex) group.FSubNodes={FItems:[{},{},{},{},portTree]};
+      if (port.FSubType===4) {
+        const otherGroup={ParentNode:nodeTree};
+        nodeTree.FInputPortsRootNode=wrongControlGroup?group:otherGroup;
+        nodeTree.FServiceInputPortsRootNode=wrongControlGroup?otherGroup:group;
+        group.FSubNodes={FParentNode:group,FItems:[{},portTree]};
+        portTree.FCollection=group.FSubNodes;
+        portTree.FIndex=1;
+      } else if (port.FType===0) {
+        nodeTree.FInputPortsRootNode=group;
+        group.FSubNodes={FParentNode:group,FItems:[portTree]};
+        portTree.FCollection=group.FSubNodes;
+        portTree.FIndex=null;
+      }
+      controller.Node.data.node=Object.assign(new WizardTreeNode(),{ParentNode:portTree});
+      controller.FController=Object.assign(new WizardModelComponentForm(),{FView:{el:{dom:root}},FModelSocket:{}});
+      window.replaceVariableWizard=()=>open(port);
     }
-    controller.Node.data.node=Object.assign(new WizardTreeNode(),{ParentNode:portTree});
-    controller.FController=Object.assign(new WizardModelComponentForm(),{FView:{el:{dom:root}},FModelSocket:{}});
-    window.replaceVariableWizard=()=>open(port);
+    const persistPackage=()=>{
+      if (packagePage) values[key]=rows.map(({data})=>({...data,DataValue:data.DisplayValue}));
+    };
     button(form,wiz+'btnCopy','Копировать',async()=>{
       counters.copy++;
       if (copyNotice==='modal-error') {
@@ -376,35 +482,64 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
         setTimeout(()=>root.classList.remove('bg-mask-message'),90);
         await new Promise(resolve=>setTimeout(resolve,130));
       }
-      state.tsv='Name\tDataType\tValue\n'+selected.map(({data})=>{
-        const {Name,DataType,DisplayValue,ValueIsNull}=data;
+      const extra=selected.some(({data})=>data.DisplayName!==data.Name || data.Description || data.Hidden || data.Readonly);
+      const header=extra?'Label\tName\tDataType\tValue\tDescription\tHidden\tReadonly':'Name\tDataType\tValue';
+      state.tsv=header+'\n'+selected.map(({data})=>{
+        const {Name,DisplayName,DataType,DisplayValue,ValueIsNull,Description,Hidden,Readonly}=data;
         const escaped=ValueIsNull?'?':DisplayValue && (DataType===5 || DataType===6)
           ? '"' + DisplayValue.replaceAll('"','""') + '"' : String(DisplayValue);
-        return [Name,clipboardTypes[DataType],escaped].join('\t');
+        const basic=[Name,clipboardTypes[DataType],escaped];
+        return (extra?[DisplayName,...basic,Description??'',Hidden??false,Readonly??false]:basic).join('\t');
       }).join('\n');
       await navigator.clipboard.writeText(state.tsv);
     });
     button(form,wiz+'btnPaste','Вставить',async()=>{
       counters.paste++;
-      const incoming=(await navigator.clipboard.readText()).split('\n').slice(1).map(line=>{
-        const [name,type,...field]=line.split('\t');
-        const value=field.join('\t');
+      const tsv=await navigator.clipboard.readText();
+      const fields=/("(?:[^"]|"")*"|[^\t\n]*)([\t\n]|$)/gy;
+      const records=[];
+      let record=[];
+      for (;;) {
+        const [,field,separator]=fields.exec(tsv);
+        record.push(field);
+        if (separator==='\t') continue;
+        records.push(record);
+        if (!separator) break;
+        record=[];
+      }
+      const [header,...lines]=records;
+      const extra=header[0]==='Label';
+      const unquote=value=>value.startsWith('"')?value.slice(1,-1).replaceAll('""','"'):value;
+      const incoming=lines.map(line=>{
+        const [name,type,field]=line;
+        const [label,extendedName,extendedType,extendedValue,description,hidden,readonly]=line;
+        const dataType=extra?extendedType:type;
+        const value=extra?extendedValue:field;
         const displayed=value==='?'?null
-          : type==='boolean'?value==='true'
-          : type==='float'||type==='integer'&&Number.isSafeInteger(Number(value))?Number(value)
-          : value.startsWith('"')?value.slice(1,-1).replaceAll('""','"'):value;
-        return variable(name,displayed,clipboardTypes.indexOf(type));
+          : dataType==='boolean'?value==='true'
+          : dataType==='float'||dataType==='integer'&&Number.isSafeInteger(Number(value))?Number(value)
+          : unquote(value);
+        const data=variable(extra?extendedName:name,displayed,clipboardTypes.indexOf(dataType));
+        if (extra) Object.assign(data,{DisplayName:unquote(label),Description:unquote(description),Hidden:hidden==='true',Readonly:readonly==='true'});
+        if (packagePage) data.DataValue=displayed;
+        return data;
       });
       const apply=(data,policy)=>{
         const old=rows.find(row=>row.data.Name.toUpperCase()===data.Name.toUpperCase());
         if (!old || policy==='unique') {
           if (old) {
-            let suffix=2;
-            while (rows.some(row=>row.data.Name.toUpperCase()===(data.Name+suffix).toUpperCase())) suffix++;
-            data={...data,Name:data.Name+suffix};
+            const [Name,DisplayName]=uniqueResults[data.Name];
+            data={...data,Name,DisplayName};
           }
           rows.push({data:{...data,Index:rows.length},isModel:true});
-        } else if (policy==='replace') Object.assign(old.data,data);
+        } else if (policy==='replace') {
+          Object.assign(old.data,data);
+          if (packagePage) window.afterPackageReplace?.(rows);
+        }
+        gridRows=gridOrder();
+        if (key==='target-port' && loseControlLink==='paste')
+          rows.find(({data})=>data.Name==='Keep').data.ConnectedRecord=null;
+        persistPackage();
       };
       const conflicts=incoming.filter(data=>rows.some(row=>row.data.Name.toUpperCase()===data.Name.toUpperCase()));
       const display=(index)=>{
@@ -424,11 +559,18 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
         }
         make(dialog,'header','msgbox;p.h;p.t','Конфликт переменных с одинаковыми именами');
         const conflictSeparator=multilineConflict?'\n':' ';
-        make(dialog,'div','msgbox;cnt;cnt;cmp',[
-          'Переменная с именем '+data.Name+' уже существует.',
-          'Всего конфликтов: '+conflicts.length+'.',
-          'Осталось решить: '+(conflicts.length-index)+'.'+conflictMessageSuffix,
-        ].join(conflictSeparator));
+        const summary = 'Переменная с именем '+data.Name+' уже существует.';
+        const conflictCounters = ['Всего конфликтов: '+conflicts.length+'.','Осталось решить: '+(conflicts.length-index)+'.'];
+        const details = compactConflicts && conflicts.length===1 ? [] : conflictCounters;
+        const message=make(dialog,'div','msgbox;cnt;cnt;cmp').el.dom;
+        if (compactConflicts) {
+          for (const [lineIndex,line] of [summary,...details].entries()) {
+            if (lineIndex) message.append(document.createElement('br'));
+            message.append(line);
+          }
+          if (!details.length) message.append(document.createElement('br'));
+          if (conflictMessageSuffix) message.append(conflictMessageSuffix);
+        } else message.textContent=[summary,...details].join(conflictSeparator)+conflictMessageSuffix;
         const base='msgbox;cnt;cnt;cnt;';
         let policy='unique',applyAll=false;
         for (const [i,[choice,label]] of Object.entries([
@@ -439,13 +581,26 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
           const radio=make(dialog,'button',base+'radiogroup;radiofield'+(i==='0'?'':'-'+i),label,{getValue:()=>choice===policy});
           radio.el.dom.onclick=()=>{policy=choice;};
         }
-        const check=make(dialog,'button',base+'chb','Применить ко всем конфликтам',{getValue:()=>applyAll});
-        check.el.dom.onclick=()=>{applyAll=!applyAll;};
+        if (!compactConflicts || conflicts.length-index>1) {
+          const check=make(dialog,'button',base+'chb','Применить ко всем конфликтам',{getValue:()=>applyAll});
+          check.el.dom.onclick=()=>{applyAll=!applyAll;};
+        }
         const closeConflict=()=>{
           root.classList.remove('bg-mask-message');
           overlay.replaceChildren();
         };
-        button(dialog,'msgbox;tlb;cancel','Прервать',closeConflict);
+        button(dialog,'msgbox;tlb;cancel','Прервать',()=>{
+          closeConflict();
+          if (partialAbort) {
+            const additions=incoming.filter(data=>!conflicts.includes(data));
+            apply(additions[0]);
+            setTimeout(()=>{
+              apply(additions[1]);
+              const notice=make(document.body,'aside','paste-warning','Добавлено 2 из 3').el.dom;
+              notice.className='x-window bg-notify-msg-color-warning';
+            },150);
+          }
+        });
         button(dialog,'msgbox;tlb;ok','Разрешить конфликт',()=>{
           counters.dialogChoices.push([policy,applyAll]);
           closeConflict();
@@ -458,7 +613,15 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
     });
     button(root,base+';btnClose','Закрыть',()=>{
       loadingMask?.remove();
-      if (!closeConfirmation) return showGraph();
+      const finishClose=()=>{
+        showGraph();
+        if (key!=='target-port' || !counters.done || finalCloseHandled || !finalTargetClose) return;
+        finalCloseHandled=true;
+        targetLockPolls=finalTargetClose==='locked'?Infinity:3;
+        if (finalTargetClose==='data') port.data={};
+        if (finalTargetClose==='workflow') controller.Node.data.node=new WorkFlowTreeNode();
+      };
+      if (!closeConfirmation) return finishClose();
       const confirm=()=>{
         const bodyMask=closeBodyMask?modalMask(document.body):null;
         const dialog=messageBox(closeBodyMask?root:overlay);
@@ -476,7 +639,7 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
         make(dialog,'div','msgbox;cnt;cnt;cmp',closeDialogText??'Вы действительно хотите закрыть мастер настройки?');
         button(dialog,'msgbox;tlb;yes','Да',()=>{
           bodyMask?.remove();
-          showGraph();
+          finishClose();
         });
         button(dialog,'msgbox;tlb;no','Нет',()=>overlay.replaceChildren());
       };
@@ -486,6 +649,8 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
     button(root,base+';btnDone','Готово',()=>{
       counters.done++;
       values[key]=rows.map(({data:{Index,...value}})=>value);
+      if (key==='target-port' && loseControlLink==='readback')
+        values[key].find(row=>row.Name==='Keep').ConnectedRecord=null;
       targetLockPolls=targetLockPollsAfterDone;
       showGraph();
     });
@@ -523,6 +688,282 @@ async function browserFixture(t,options={}) {
   }));
   return {page,context,grants,run,read};
 }
+
+test('VARS-94/99 compact conflict supports abort and keeps both nonconflicting inserts',async t=>{
+  const f=await browserFixture(t,{compactConflicts:true,partialAbort:true,portValues:{
+    source:[['First','one'],['Conflict','new'],['Last','three']],
+    target:[['Conflict','original'],...Array.from({length:125},(_,i)=>['Row'+i,'original'])],
+  }});
+  const result=await f.run({conflict_policy:'abort'});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.conflict_aborted,true);
+  assert.deepEqual(result.output.copied_names,['First','Last']);
+  const {values,counters}=await f.read();
+  assert.equal(values['target-port'].length,128);
+  assert.equal(values['target-port'][0].DisplayValue,'original');
+  assert.equal(counters.paste,1);
+});
+
+test('VARS-98 resolves the last conflict after Studio removes the apply-all checkbox',async t=>{
+  const f=await browserFixture(t,{compactConflicts:true});
+  const result=await f.run({conflict_decisions:[{name:'AreaTag',policy:'skip'},{name:'Limit',policy:'replace'}]});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual((await f.read()).counters.dialogChoices,[['skip',false],['replace',false]]);
+});
+
+for (const [Name,DisplayName,status] of [
+  ['Var_4','Var_4','SUCCEEDED'],
+  ['Var_0032','Var_0032','AMBIGUOUS'],
+  ['Var_4','Var_003','AMBIGUOUS'],
+  ['VAR_4','Var_4','AMBIGUOUS'],
+]) {
+  test(`VARS-94/98 mixed conflicts in a 127-row package [${Name}, ${DisplayName}] → ${status}`,async t=>{
+    const targetRows=Array.from({length:127},(_,i)=>['Var_'+String(i+1).padStart(3,'0'),'original']);
+    const f=await browserFixture(t,{compactConflicts:true,uniqueResults:{Var_003:[Name,DisplayName]},portValues:{
+      source:[['Var_001','replacement'],['Var_002','ignored'],['Var_003','new']],target:targetRows,
+    }});
+    await f.page.evaluate(()=>{
+      const {values}=window.state;
+      values.package=values['target-port'].map(row=>({...row,DataValue:row.DisplayValue}));
+    });
+    const result=await f.run({target:{package_variables:true},conflict_decisions:[
+      {name:'Var_001',policy:'replace'},{name:'Var_002',policy:'skip'},{name:'Var_003',policy:'unique'},
+    ]});
+    assert.equal(result.status,status,JSON.stringify(result));
+    assert.equal(result.cleanup_complete,true);
+    const {values,counters,dialog}=await f.read();
+    assert.deepEqual(counters.dialogChoices,[['replace',false],['skip',false],['unique',false]]);
+    assert.equal(counters.paste,1);
+    assert.equal(counters.save+counters.saveAs,0);
+    assert.equal(dialog,false);
+    if (status==='AMBIGUOUS') {
+      assert.equal(result.error.code,'VARIABLES_COPY_UNCONFIRMED');
+      return;
+    }
+    assert.deepEqual(result.output.copied_names,['Var_001','Var_4']);
+    assert.deepEqual(values.package.map(row=>[row.Name,row.DataValue]),[
+      ['Var_001','replacement'],...targetRows.slice(1),['Var_4','new'],
+    ]);
+    assert.equal(values.package.at(-1).DisplayName,'Var_4');
+  });
+}
+
+for (const [name,label,occupied,Name,DisplayName] of [
+  ['Rate1','Rate1','Rate2','Rate3','Rate3'],
+  ['Var_003','Var_003','VAR_4','Var_5','Var_5'],
+  ['Rate','Ставка',null,'Rate2','Ставка2'],
+  ['Rate1','Ставка',null,'Rate2','Ставка'],
+  ['Rate','Ставка 1',null,'Rate2','Ставка 1'],
+  ['Rate1','Ставка 5',null,'Rate2','Ставка 5'],
+  ['Rate1','Ставка 1',null,'Rate2','Ставка 2'],
+  ['Rate1','Ставка 01',null,'Rate2','Ставка 2'],
+]) {
+  test(`VARS-94 unique package transfer [${name}, ${label}] → [${Name}, ${DisplayName}]`,async t=>{
+    const f=await browserFixture(t,{uniqueResults:{[name]:[Name,DisplayName]},portValues:{
+      source:[],target:[[name,'original'],...(occupied?[[occupied,'occupied']]:[])],
+    }});
+    await f.page.evaluate(({name,label})=>{
+      Object.assign(window.state.values.package[0],{Name:name,DisplayName:label});
+    },{name,label});
+    const result=await f.run({source:{package_variables:true},conflict_policy:'unique'});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.deepEqual(result.output.copied_names,[Name]);
+    const {values,counters}=await f.read();
+    assert.equal(values['target-port'].at(-1).DisplayName,DisplayName);
+    assert.equal(counters.save+counters.saveAs,0);
+  });
+}
+
+test('VARS-76/83 transfers verified rows between the package page and a port in both directions',async t=>{
+  const f=await browserFixture(t,{});
+  const {client}=await startDock(t,f);
+  const packagePage={package_variables:true};
+  const copy=async (operation_id,parameters)=>(await client.callTool({name:toolName,arguments:{
+    ...input,...parameters,operation_id,
+  }})).structuredContent;
+  const fromPackage=await copy('copy-from-package',{source:packagePage,variable_names:['PackageOnly']});
+  assert.equal(fromPackage.status,'SUCCEEDED',JSON.stringify(fromPackage));
+  assert.deepEqual(fromPackage.output.copied_names,['PackageOnly']);
+  const intoPackage=await copy('copy-into-package',{target:packagePage,variable_names:['AreaTag']});
+  assert.equal(intoPackage.status,'SUCCEEDED',JSON.stringify(intoPackage));
+  assert.deepEqual(intoPackage.output.copied_names,['AreaTag']);
+  const {values,counters,wizard,dialog}=await f.read();
+  assert.equal(values['target-port'].at(-1).DisplayValue,'из пакета');
+  assert.equal(values['target-port'].at(-1).DisplayName,'Своя метка');
+  assert.equal(values['target-port'].at(-1).Description,'Описание');
+  assert.equal(values['package'].at(-1).DisplayValue,'synthetic-east');
+  assert.deepEqual([counters.copy,counters.paste,counters.done,counters.save,counters.saveAs],[2,2,1,0,0]);
+  assert.equal(wizard||dialog,false);
+});
+
+test('VARS-89 pastes both quoted multiline and tabbed strings from the package',async t=>{
+  const f=await browserFixture(t,{portValues:{source:[],target:[['BeforeText','already copied'],['Neighbor','unchanged']]}});
+  const text='  "строка"\nΩ  ', tabText='  "строка"\tΩ  ';
+  await f.page.evaluate(({text,tabText})=>{
+    const values=window.state.values;
+    values.package=[
+      ['BeforeText','already copied'],['PackageNeighbor','unchanged'],['Text',text],['TabText',tabText],
+    ].map(([Name,DataValue])=>({Name,DisplayName:Name,DataValue,DisplayValue:DataValue,DataType:5}));
+  },{text,tabText});
+  const before=(await f.read()).values;
+  const result=await f.run({source:{package_variables:true},variable_names:['Text','TabText']},12_000);
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.copied_names,['Text','TabText']);
+  const {values,tsv,counters}=await f.read();
+  assert.equal(tsv,'Name\tDataType\tValue\nText\tstring\t"  ""строка""\nΩ  "\nTabText\tstring\t"  ""строка""\tΩ  "');
+  assert.deepEqual(values.package,before.package);
+  assert.deepEqual(values['target-port'].slice(0,2),before['target-port']);
+  assert.deepEqual(values['target-port'].slice(2).map(row=>[row.Name,row.DataType,row.DisplayValue]),
+    [['Text',5,text],['TabText',5,tabText]]);
+  assert.deepEqual([counters.copy,counters.paste,counters.done,counters.save,counters.saveAs],[1,1,1,0,0]);
+});
+
+test('VARS-83/85 verifies exact Int64, NULL and string Variant through the package clipboard',async t=>{
+  const f=await browserFixture(t,{portValues:{source:[],target:[]}});
+  const source=[
+    ['IntMin','-9223372036854775808',4],['IntMax','9223372036854775807',4],
+    ['Unset',null,5],['Dynamic','  "строка"\tΩ  ',6],
+  ];
+  await f.page.evaluate(source=>{
+    window.state.values.package=source.map(([Name,DisplayValue,DataType])=>({
+      Name,DisplayName:Name,DataType,DisplayValue,ValueIsNull:DisplayValue===null,
+      DataValue:DataType===4?BigInt(DisplayValue):DisplayValue,
+    }));
+  },source);
+  const before=await f.read();
+  const result=await f.run({source:{package_variables:true}});
+  const after=await f.read();
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(after.values['target-port'].map(row=>[row.Name,row.DisplayValue,row.DataType]),source);
+  assert.deepEqual(after.values.package,before.values.package);
+  assert.deepEqual([after.counters.copy,after.counters.paste,after.counters.done,after.counters.save,after.counters.saveAs],
+    [1,1,1,0,0]);
+});
+
+test('VARS-82 copies only the visible package row despite a stale hidden selection',async t=>{
+  const f=await browserFixture(t,{packageSearch:{value:'Своя',staleSelection:true}});
+  await f.page.evaluate(()=>{
+    window.state.values.package.push({Name:'Hidden',DisplayName:'Hidden',DataType:5,DisplayValue:'hidden',DataValue:'hidden',Hidden:true});
+  });
+  const result=await f.run({source:{package_variables:true}});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.copied_names,['PackageOnly']);
+  assert.equal((await f.read()).values.package.length,2);
+});
+
+for (const destination of ['package','target-port']) {
+  for (const size of [127,128]) {
+    test(`VARS-100 copy to ${destination} with ${size} rows checks the destination limit before Paste`,async t=>{
+      const targetRows=Array.from({length:size},(_,i)=>['Row'+i,'original']);
+      const f=await browserFixture(t,{compactConflicts:true,portValues:{
+        source:[['Added','new'],['Row0','replacement'],['Last','new'],['Row1','ignored']],target:targetRows,
+      }});
+      if (destination==='package') await f.page.evaluate(()=>{
+        const {values}=window.state;
+        values.package=values['target-port'].map(row=>({...row,DataValue:row.DisplayValue}));
+      });
+      const {client}=await startDock(t,f);
+      const endpoint=destination==='package'?{package_variables:true}:target;
+      const copy=async (operation_id,variable_names,parameters={})=>(await client.callTool({
+        name:toolName,arguments:{...input,operation_id,target:endpoint,variable_names,...parameters},
+      })).structuredContent;
+      const before=(await f.read()).values[destination];
+      const refuse=async (...args)=>{
+        const result=await copy(...args);
+        const {values,counters,wizard,dialog,masked}=await f.read();
+        assert.equal(counters.paste,0,JSON.stringify(result));
+        assert.equal(counters.copy,0);
+        assert.deepEqual(values[destination],before);
+        assert.ok(!wizard && !dialog && !masked);
+        assert.equal(await f.page.locator('[data-tid$=";PackageVariablesForm"]').count(),0);
+        assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+        assert.equal(result.error.code,'VARIABLES_COPY_TARGET_LIMIT');
+        assert.equal(result.effect_possible,false);
+        assert.equal(result.cleanup_complete,true);
+      };
+      if (size===127) {
+        await refuse('abort-over-limit',['Added','Row0','Last'],{conflict_policy:'abort'});
+        const result=await copy('copy-at-limit',['Added']);
+        assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+        assert.deepEqual(result.output.copied_names,['Added']);
+        const {values,counters}=await f.read();
+        assert.equal(values[destination].length,128);
+        assert.equal(values[destination].at(-1).Name,'Added');
+        assert.equal(counters.paste,1);
+      } else {
+        await refuse('copy-over-limit',['Added']);
+        await refuse('unique-over-limit',['Row0'],{conflict_policy:'unique'});
+        await refuse('mixed-over-limit',['Row0','Row1'],{
+          conflict_decisions:[{name:'Row0',policy:'unique'},{name:'Row1',policy:'replace'}],
+        });
+        const next=await copy('mixed-at-limit',['Row0','Row1'],{
+          conflict_decisions:[{name:'row0',policy:'replace'},{name:'ROW1',policy:'skip'}],
+        });
+        assert.equal(next.status,'SUCCEEDED',JSON.stringify(next));
+        assert.deepEqual(next.output.copied_names,['Row0']);
+        const after=await f.read();
+        assert.equal(after.values[destination].length,128);
+        assert.equal(after.values[destination][0].DisplayValue,'replacement');
+        assert.equal(after.values[destination][1].DisplayValue,'original');
+        assert.deepEqual(after.counters.dialogChoices,[['replace',false],['skip',false]]);
+        assert.equal(after.counters.paste,1);
+      }
+      const {counters}=await f.read();
+      assert.equal(counters.save+counters.saveAs,0);
+    });
+  }
+}
+
+test('VARS-100 refuses a malformed native type before writing any package rows',async t=>{
+  const f=await browserFixture(t,{portValues:{
+    source:[['First','one'],['Invalid','bad'],['Last','three']],target:[],
+  }});
+  await f.page.evaluate(()=>{
+    const write=navigator.clipboard.writeText.bind(navigator.clipboard);
+    navigator.clipboard.writeText=value=>write(value.replace('Invalid\tstring\t','Invalid\tinvalid_type\t'));
+  });
+  const before=await f.read();
+  const result=await f.run({target:{package_variables:true}},12_000);
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.effect_possible,false);
+  const {values,counters}=await f.read();
+  assert.deepEqual(values.package,before.values.package);
+  assert.equal(counters.paste+counters.done+counters.save+counters.saveAs,0);
+});
+
+test('VARS-100 abort into the package verifies the two inserts and the unchanged conflict',async t=>{
+  const f=await browserFixture(t,{compactConflicts:true,partialAbort:true,portValues:{
+    source:[['First','one'],['PackageOnly','replacement'],['Last','three']],
+    target:[],
+  }});
+  await f.page.evaluate(()=>{
+    const {package:rows}=window.state.values;
+    for (let i=0;i<125;i++) rows.push({Name:'Row'+i,DisplayName:'Row'+i,DataType:5,DataValue:'keep',DisplayValue:'keep'});
+  });
+  const before=await f.read();
+  const result=await f.run({target:{package_variables:true},conflict_policy:'abort'});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.conflict_aborted,true);
+  assert.deepEqual(result.output.copied_names,['First','Last']);
+  const {values,counters,dialog}=await f.read();
+  assert.equal(values.package.length,128);
+  assert.equal(values.package[0].DataValue,before.values.package[0].DataValue);
+  assert.deepEqual(values.package.slice(1,126).map(row=>row.DataValue),before.values.package.slice(1).map(row=>row.DataValue));
+  assert.deepEqual(values.package.slice(-2).map(row=>row.DataValue),['one','three']);
+  assert.deepEqual([counters.paste,counters.done,counters.save,counters.saveAs],[1,0,0,0]);
+  assert.equal(dialog,false);
+});
+
+test('VARS-94 refuses a compact conflict lookalike with a foreign mask',async t=>{
+  const f=await browserFixture(t,{compactConflicts:true,conflictForeignMask:true,portValues:{
+    source:[['Conflict','new']],target:[['Conflict','old']],
+  }});
+  const result=await f.run({conflict_policy:'abort'});
+  assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+  const {values,counters,dialog}=await f.read();
+  assert.equal(values['target-port'][0].DisplayValue,'old');
+  assert.deepEqual([counters.paste,counters.done,dialog],[1,0,true]);
+});
 
 test('overlapping names without a policy refuse before clipboard access or writes',async t=>{
   const packagePath='/fixtures/Variables.lgp';
@@ -568,7 +1009,9 @@ for (const [policy,applyAll,choices,expected] of [
   for (const [format,multilineConflict] of [['single-line',false],['multiline',true]]) {
     test('native variable copy with '+policy+' and a '+format+' conflict message',async t=>{
       const packagePath='/fixtures/Variables.lgp';
-      const f=await browserFixture(t,{packagePath,...studioSearches,closeConfirmation:true,closeMessageMask:'root',multilineConflict});
+      const f=await browserFixture(t,{packagePath,...studioSearches,closeConfirmation:true,closeMessageMask:'root',
+        multilineConflict,compactConflicts:applyAll===false && multilineConflict,
+        uniqueResults:{AreaTag:['AreaTag2','AreaTag2'],Limit:['Limit2','Limit2']}});
       const {bridge,client}=await startDock(t,f,{packagePath});
       const before=await f.read();
       const {structuredContent:result}=await client.callTool({name:toolName,arguments:{
@@ -597,6 +1040,139 @@ for (const [policy,applyAll,choices,expected] of [
     });
   }
 }
+
+for (const [direction,options,request,destination,name,value,type] of [
+  ['package to Input_ControlVar',{targetControl:true,wizardKind:'TuneVariablesMappingWizard'},
+    {source:{package_variables:true}},'target-port','PackageOnly','из пакета',5],
+  ['Input_ControlVar to package',{sourceControl:true,sourceWizardKind:'TuneVariablesMappingWizard'},
+    {target:{package_variables:true}},'package','ControlValue',77,4],
+  ['Input_ControlVar to Output_Var-4',{sourceControl:true,sourceWizardKind:'TuneVariablesMappingWizard'},
+    {},'target-port','ControlValue',77,4],
+]) {
+  test('service control port copies '+direction,async t=>{
+    const f=await browserFixture(t,{...options,portValues:{
+      source:[['ControlValue',77,4]],target:[['Existing',77,4]],
+    }});
+    const result=await f.run(request);
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.equal(result.cleanup_complete,true);
+    assert.deepEqual(result.output.copied_names,[name]);
+    const {values,counters,wizard,dialog}=await f.read();
+    const row=values[destination].at(-1);
+    assert.deepEqual([row.Name,row.DisplayValue,row.DataType],[name,value,type]);
+    assert.deepEqual([counters.copy,counters.paste,counters.save,counters.saveAs],[1,1,0,0]);
+    assert.equal(wizard||dialog,false);
+  });
+}
+
+test('service control port refuses a wizard owned by the regular input group',async t=>{
+  const f=await browserFixture(t,{targetControl:true,wrongControlGroup:true,wizardKind:'TuneVariablesMappingWizard'});
+  const before=await f.read();
+  const result=await f.run({source:{package_variables:true}});
+  const {values,counters}=await f.read();
+  assert.equal(counters.paste,0,JSON.stringify(result));
+  assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+  assert.equal(result.error.code,'VARIABLES_COPY_UNCONFIRMED');
+  assert.match(result.error.message,/stage=opened reason=STAGE_FAILED/);
+  assert.equal(result.effect_possible,false);
+  assert.deepEqual(values,before.values);
+  assert.deepEqual([counters.done,counters.save,counters.saveAs],[0,0,0]);
+});
+
+test('VARS-77 copies to a visible native control-variable input without activating it',async t=>{
+  const f=await browserFixture(t,{...studioSearches,targetControl:true});
+  const result=await f.run({conflict_policy:'skip'});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.copied_names,['Added']);
+  const after=await f.read();
+  assert.equal(after.counters.done,1);
+  assert.equal(after.counters.deactivate+after.counters.save+after.counters.saveAs,0);
+});
+
+for (const stage of ['preserve','paste','readback']) {
+  test('VARS-77 verifies the control-input connection through '+stage,async t=>{
+    const f=await browserFixture(t,{...studioSearches,targetControl:true,loseControlLink:stage});
+    const result=await f.run({variable_names:['Added']},12_000);
+    assert.equal(result.status,stage==='preserve'?'SUCCEEDED':'AMBIGUOUS',JSON.stringify(result));
+    assert.equal(result.effect_possible,true);
+    const {values,counters}=await f.read();
+    const keep=values['target-port'].find(row=>row.Name==='Keep');
+    assert.equal(keep.DisplayValue,'synthetic-neighbor');
+    assert.equal(keep.ConnectedRecord?.data.ID,stage==='readback'?undefined:7);
+    assert.deepEqual([counters.copy,counters.paste,counters.done,counters.save,counters.saveAs],
+      [1,1,stage==='paste'?0:1,0,0]);
+  });
+}
+
+for (const damage of [null,'neighbor','extra','index']) {
+  test('package replace checks rows after a label reorder'+(damage?' with '+damage+' changed':''),async t=>{
+    const f=await browserFixture(t,{sortPackageLabels:true});
+    await f.page.evaluate(damage=>{
+      const {values}=window.state;
+      values['source-port'].find(row=>row.Name==='Added').DisplayName='Alpha';
+      const sample=values.package[0];
+      values.package=[
+        {...sample,Name:'Added',DisplayName:'Zulu',Index:4},
+        {...sample,Name:'Before',DisplayName:'Beta',Index:1},
+        {...sample,Name:'After',DisplayName:'Omega',Index:9},
+      ];
+      if (damage) window.afterPackageReplace=rows=>{
+        if (damage==='neighbor') rows[1].data.DisplayValue='changed';
+        if (damage==='extra') rows.push({isModel:true,data:{...sample,Name:'Extra',Index:10}});
+        if (damage==='index') rows[0].data.Index=8;
+      };
+    },damage);
+    const before=(await f.read()).values.package;
+    const result=await f.run({target:{package_variables:true},variable_names:['Added'],conflict_policy:'replace'},12_000);
+    assert.equal(result.status,damage?'AMBIGUOUS':'SUCCEEDED',JSON.stringify(result));
+    const {values,counters}=await f.read();
+    assert.deepEqual([counters.copy,counters.paste,counters.done,counters.save,counters.saveAs],[1,1,0,0,0]);
+    if (!damage) {
+      assert.deepEqual(result.output.copied_names,['Added']);
+      assert.deepEqual(values.package.slice(1),before.slice(1));
+      const {Index,DisplayName,DataValue}=values.package[0];
+      assert.deepEqual([Index,DisplayName,DataValue],[4,'Alpha','synthetic-new']);
+    }
+  });
+}
+
+test('VARS-94 skips one conflict and replaces another in the same transfer',async t=>{
+  const packagePath='/fixtures/Variables.lgp';
+  const f=await browserFixture(t,{packagePath});
+  const {client}=await startDock(t,f,{packagePath});
+  const before=await f.read();
+  const {structuredContent:result}=await client.callTool({name:toolName,arguments:{...input,conflict_decisions:[
+    {name:'AREATAG',policy:'skip'},{name:'limit',policy:'replace'},
+  ]}});
+  assert.equal(result?.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.copied_names,['Limit','Added']);
+  const after=await f.read();
+  assert.deepEqual(after.values['target-port'][0],before.values['target-port'][0]);
+  assert.equal(after.values['target-port'][1].DisplayValue,11);
+  assert.deepEqual(after.counters.dialogChoices,[['skip',false],['replace',false]]);
+  assert.equal(after.counters.paste,1);
+});
+
+test('VARS-99 aborts the owned conflict and verifies both nonconflicting rows after the port reopens',async t=>{
+  const packagePath='/fixtures/Variables.lgp';
+  const f=await browserFixture(t,{packagePath,partialAbort:true,portValues:{
+    source:[['First','one'],['Conflict','new'],['Last','two']],
+    target:[['Conflict','old']],
+  }});
+  const {client}=await startDock(t,f,{packagePath});
+  const before=await f.read();
+  const {structuredContent:result}=await client.callTool({name:toolName,arguments:{...input,conflict_policy:'abort'}});
+  assert.equal(result?.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.conflict_aborted,true);
+  assert.deepEqual(result.output.copied_names,['First','Last']);
+  const after=await f.read();
+  assert.deepEqual(after.values['target-port'].slice(0,before.values['target-port'].length),before.values['target-port']);
+  assert.deepEqual(after.values['target-port'].slice(-2).map(row=>row.Name),['First','Last']);
+  assert.equal(after.counters.paste,1);
+  assert.equal(after.counters.done,1);
+  assert.equal(after.counters.save+after.counters.saveAs,0);
+  assert.equal(await f.page.evaluate(()=>navigator.clipboard.readText()),'');
+});
 
 test('native skip with apply all copies through a rendering information toast and a transient mask',async t=>{
   const packagePath='/fixtures/Variables.lgp';
@@ -751,12 +1327,13 @@ test('a conflict lookalike without the wizard mask cannot be resolved or aborted
 
 test('unique verifies equal-valued conflicts with overlapping name prefixes',async t=>{
   const rows=[['X','same'],['X2','same']];
-  const f=await browserFixture(t,{portValues:{source:rows,target:rows}});
+  const f=await browserFixture(t,{portValues:{source:rows,target:rows},
+    uniqueResults:{X:['X3','X3'],X2:['X4','X4']}});
   const result=await f.run({conflict_policy:'unique'});
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
-  assert.deepEqual(result.output.copied_names,['X3','X22']);
+  assert.deepEqual(result.output.copied_names,['X3','X4']);
   const after=await f.read();
-  assert.deepEqual(after.values['target-port'].map(row=>[row.Name,row.DisplayValue]),[...rows,['X3','same'],['X22','same']]);
+  assert.deepEqual(after.values['target-port'].map(row=>[row.Name,row.DisplayValue]),[...rows,['X3','same'],['X4','same']]);
   assert.deepEqual(after.counters,{copy:1,paste:1,done:1,save:0,saveAs:0,deactivate:0,dialogChoices:[['unique',true]]});
   assert.equal(after.wizard||after.dialog,false);
 });
@@ -782,6 +1359,41 @@ test('copy waits for the target to unlock after Done before reading it back',asy
   const after=await f.read();
   assert.deepEqual(after.counters,{copy:1,paste:1,done:1,save:0,saveAs:0,deactivate:0,dialogChoices:[]});
 });
+
+test('VARS-84 waits for the final Close to unlock the target before the next copy',async t=>{
+  const f=await browserFixture(t,{finalTargetClose:'unlock',closeConfirmation:true});
+  await f.page.evaluate(()=>{
+    const sample=window.state.values.package[0];
+    window.state.values.package=[
+      {...sample,Name:'BeforeText',DisplayName:'BeforeText'},
+      {...sample,Name:'NextText',DisplayName:'NextText'},
+    ];
+  });
+  const request={source:{package_variables:true}};
+  const first=await f.run({...request,variable_names:['BeforeText']});
+  assert.equal(first.status,'SUCCEEDED',JSON.stringify(first));
+  assert.equal(first.cleanup_complete,true);
+  const next=await f.run({...request,variable_names:['NextText']});
+  assert.equal(next.status,'SUCCEEDED',JSON.stringify(next));
+  assert.deepEqual(next.output.copied_names,['NextText']);
+  const {counters,wizard}=await f.read();
+  assert.deepEqual([counters.copy,counters.paste,counters.done,counters.save,counters.saveAs],[2,2,2,0,0]);
+  assert.equal(wizard,false);
+});
+
+for (const finalTargetClose of ['data','workflow','locked']) {
+  test('VARS-84 reports the committed effect and incomplete cleanup after final Close: '+finalTargetClose,async t=>{
+    const f=await browserFixture(t,{finalTargetClose});
+    const result=await f.run({variable_names:['Added']},13_000);
+    assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+    assert.equal(result.effect_possible,true);
+    assert.equal(result.cleanup_complete,false);
+    const {values,counters,wizard}=await f.read();
+    assert.equal(values['target-port'].find(row=>row.Name==='Added')?.DisplayValue,'synthetic-new');
+    assert.deepEqual([counters.copy,counters.paste,counters.done,counters.save,counters.saveAs],[1,1,1,0,0]);
+    assert.equal(wizard,false);
+  });
+}
 
 test('refuses an initially locked target before any write',async t=>{
   const f=await browserFixture(t,{targetLocked:true});
@@ -1115,6 +1727,16 @@ async function startDock(t,f,{cli=true,mode='headless',packagePath=null}={}) {
   }
   return {bridge,client,directory};
 }
+
+test('VARS-84 refuses the port deactivation prompt with a line break',async t=>{
+  const f=await browserFixture(t,{deactivation:true,deactivationLineBreak:true});
+  const before=await f.read();
+  const result=await f.run();
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.error.code,'VARIABLES_COPY_PORT_UNAVAILABLE');
+  assert.equal(result.cleanup_complete,true);
+  assert.deepEqual(await f.read(),{...before,refusals:1});
+});
 
 test('refuses the masked deactivation prompt and CLI closes the saved package cleanly',async t=>{
   const packagePath='/fixtures/Variables.lgp';
