@@ -33,9 +33,8 @@ export function browserDownloadEnvironment(profile, platform = process.platform)
   return profile && platform === 'linux' ? { XDG_CONFIG_HOME: join(profile, 'xdg') } : {};
 }
 
+// Chromium takes the last `--disable-features` only, so everything it has to leave out goes into one flag.
 export async function chromiumFeatureOptions(args, platform = process.platform) {
-  if (platform !== 'darwin') return { args };
-
   // Read the installed Playwright's own defaults so a pin update keeps its full feature list.
   const { server } = require('playwright-core/lib/coreBundle');
   const defaults = await server.createPlaywright({ sdkLanguage: 'javascript' }).chromium.defaultArgs({}, false, '');
@@ -43,8 +42,10 @@ export async function chromiumFeatureOptions(args, platform = process.platform) 
   const defaultFlags = defaults.filter(arg => arg.startsWith(prefix));
   const features = new Set([...defaultFlags, ...args].flatMap(arg =>
     arg.startsWith(prefix) ? arg.slice(prefix.length).split(',').filter(Boolean) : []));
+  // Chromium asks www.google.com at start and again as it closes whether Google's AI mode is offered here.
+  features.add('AimEnabled').add('AimServerEligibilityEnabled');
   // macOS usernoted can keep the Alerts helper's resources mapped after Chromium exits.
-  features.add('SystemNotifications');
+  if (platform === 'darwin') features.add('SystemNotifications');
   const merged = prefix + [...features].join(',');
   const otherArgs = args.filter(arg => !arg.startsWith(prefix));
   if (defaultFlags.length === 1 && defaultFlags[0] === merged) return { args: otherArgs };

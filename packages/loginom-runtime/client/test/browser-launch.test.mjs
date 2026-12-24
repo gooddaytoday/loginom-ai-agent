@@ -6,13 +6,10 @@ import {join} from 'node:path';
 import {browserLaunch, chromiumFeatureOptions} from '../lib/browser-launch.mjs';
 import {chromiumSandbox} from './support/chromium-fixture.mjs';
 
-test('Linux and Windows use the original Chromium arguments', async () => {
-  const args = ['--no-proxy-server', '--disable-features=Example'];
-  for (const platform of ['linux', 'win32'])
-    assert.deepEqual(await chromiumFeatureOptions(args, platform), {args});
-});
+const aiMode = ['AimEnabled', 'AimServerEligibilityEnabled'];
 
-test('macOS Chromium receives one disabled-features flag with all Playwright defaults', {
+for (const platform of ['linux', 'win32', 'darwin'])
+ test(`Chromium on ${platform} receives one disabled-features flag with all Playwright defaults`, {
   skip: process.platform === 'win32',
 }, async () => {
   const {chromium} = await import('playwright-core');
@@ -38,12 +35,12 @@ test('macOS Chromium receives one disabled-features flag with all Playwright def
     assert.ok(defaultFeatures.includes('ThirdPartyStoragePartitioning'));
     const args = await launch(await chromiumFeatureOptions([
       '--no-proxy-server', '--disable-features=Example,OptimizationHints',
-    ], 'darwin'));
+    ], platform));
     assert.ok(args.includes('--no-proxy-server'));
     const merged = args.filter(arg => arg.startsWith(prefix));
     assert.equal(merged.length, 1);
     assert.deepEqual(new Set(merged[0].slice(prefix.length).split(',')),
-      new Set([...defaultFeatures, 'Example', 'SystemNotifications']));
+      new Set([...defaultFeatures, 'Example', ...aiMode, ...(platform === 'darwin' ? ['SystemNotifications'] : [])]));
   } finally {
     await rm(root, {recursive:true, force:true});
   }

@@ -7,7 +7,7 @@ import { createRequire } from 'node:module';
 import { executableExists, privateDirectory } from './platform.mjs';
 import {createArtifactStore} from './artifacts.mjs';
 import {browserDownloadScript,browserDownloadsPath} from './browser-downloads.mjs';
-import {browserLaunch, prepareBrowserProfile} from './browser-launch.mjs';
+import {browserLaunch, chromiumFeatureOptions, prepareBrowserProfile} from './browser-launch.mjs';
 import {browserNetworkArguments} from './browser-network.mjs';
 
 const require = createRequire(import.meta.url);
@@ -76,7 +76,7 @@ export async function createSession(config, { headless = false, managed = null, 
   await writeFile(browserConfig, JSON.stringify({
     browser: { browserName: 'chromium', userDataDir: profile, initScript: [downloadScript],
       launchOptions: { executablePath, headless, downloadsPath, ...(managed ? { chromiumSandbox: true } : {}),
-        args: [...browserNetworkArguments(network), ...launch.args] }, contextOptions: { viewport: browserViewport } },
+        ...await chromiumFeatureOptions([...browserNetworkArguments(network), ...launch.args]) }, contextOptions: { viewport: browserViewport } },
     // Keep the browser catalog independent of page-provided WebMCP tools.
     webmcp: false,
     capabilities: ['core', 'vision'], outputDir: artifacts,
