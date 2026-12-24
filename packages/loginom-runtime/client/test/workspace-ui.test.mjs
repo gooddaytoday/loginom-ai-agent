@@ -7416,6 +7416,18 @@ for(const box of ['msgbox','msgbox-1'])test('input-port Done confirms the exact 
     if(success)assert.ok(result.trace.some(e=>e.event==='input_port_finish_verified'));
   }
 }finally{lostBox='msgbox';}});
+// Live 2026-12-24: the question of a REST input came up before its buttons answered, and Done was reported as a changed workspace.
+for(const late of [3,Infinity])test('input-port Done waits for the buttons of its lost-links question: '+(late===3?'they come':'they never come'),async()=>{
+  const {page}=await inputPortFinishFixture('lost_links'),snapshot=await page.observe();
+  const done=snapshot.ui.elements.find(e=>e.wizard_finish?.mode==='input_port'),yes=()=>page.document.all().find(e=>e.attrs['data-tid']==='msgbox;tlb;yes');
+  const click=page.mouse.click,wait=page.waitForTimeout;let asked=false,reads=0;
+  page.mouse.click=async(...args)=>{await click(...args);if(!asked&&yes()){asked=true;yes().disabled=true;}};
+  page.waitForTimeout=async ms=>{await wait(ms);if(asked&&++reads===late)yes().disabled=false;};
+  const result=await page.act({verb:'finish_wizard',ref:done.ref},snapshot),waited=result.trace.filter(e=>e.event==='wizard_question_wait').length;
+  assert.equal(result.status,late===3?'SUCCEEDED':'AMBIGUOUS',JSON.stringify(result.error));
+  if(late===3){assert.equal(waited,3);assert.equal(result.trace.filter(e=>e.event==='wizard_lost_links_deleted').length,1);}
+  else{assert.equal(waited,30);assert.equal(result.error.code,'WIZARD_CONTEXT_CHANGED');}
+});
 test('ordinary input Done click never confirms a lost-links question',async()=>{
   const {page}=await inputPortFinishFixture('lost_links'),snapshot=await page.observe();
   const done=snapshot.ui.elements.find(e=>e.wizard_finish?.mode==='input_port');

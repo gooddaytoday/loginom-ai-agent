@@ -5477,13 +5477,12 @@ function readRenderedInputMapping(observation) {
                   await page.waitForTimeout(Math.min(100,timeout()));timeout();continue;
                 }
                 // The lost-links question of an input port can be there a moment before its text and buttons: read it again.
-                if(task.action.verb==='finish_wizard'&&finish?.mode==='input_port'&&!lostLinksDeleted&&questionReads<30
+                if(task.action.verb==='finish_wizard'&&current.ui.elements.find(e=>e.ref===task.action.ref)?.wizard_finish?.mode==='input_port'&&!lostLinksDeleted&&questionReads<30
                   &&lifecycleContextMatches({...fresh,ui:{...fresh.ui,dialogs:[],masks:[]}})){
                   questionReads++;record('wizard_question_wait',{attempt:questionReads});
                   await page.waitForTimeout(Math.min(100,timeout()));timeout();continue;
                 }
-                const shown=fresh.ui.dialogs.map(d=>d.text).filter(Boolean).join(' | ').slice(0,300);
-                fail('WIZARD_CONTEXT_CHANGED','The original document and workspace changed while reading the wizard region'+(shown?'. Loginom shows: «'+shown+'»':''));
+                fail('WIZARD_CONTEXT_CHANGED','The original document and workspace changed while reading the wizard region');
               }
               return fresh;
             } catch(error) {
