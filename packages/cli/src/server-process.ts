@@ -144,7 +144,7 @@ const processEffect = Effect.fnUntraced(function* (options: Options, platform: N
       )
       const { mode } = yield* Effect.promise(network.snapshot)
       yield* Effect.acquireRelease(
-        Effect.sync(() => NetworkGate.install(network)),
+        Effect.sync(() => NetworkGate.install(network, [global.data, global.bin])),
         (remove) => Effect.sync(remove),
       )
       TelemetryGate.follow(network.snapshot)

@@ -151,6 +151,13 @@ const layer = Layer.effect(
       yield* bus.publish(Pty.Event.Deleted, { id: session.info.id })
     })
 
+    yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        NetworkGate.onClosed(() => void runFork(Effect.forEach([...sessions.keys()], removeSession, { discard: true }))),
+      ),
+      (stop) => Effect.sync(stop),
+    )
+
     const remove = Effect.fn("Pty.remove")(function* (id: ID) {
       yield* requireSession(id)
       yield* removeSession(id)

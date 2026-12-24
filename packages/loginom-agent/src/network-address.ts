@@ -6,10 +6,10 @@ import { ServiceHost } from "./host"
 const locked = (network: NetworkMode.Snapshot | undefined) =>
   network?.managed && network.mode === "closed" ? network : undefined
 
-/** The administrator's list when it does not contain `address`. */
+/** The list of the closed network when a form may not use `address`. */
 export async function refusedAddress(address: string) {
-  const network = locked(await ServiceHost.network()?.snapshot())
-  return network && !NetworkMode.allows(network, address) ? network.allowed : undefined
+  const network = await ServiceHost.network()?.snapshot()
+  return network && !NetworkMode.accepts(network, address) ? network.allowed : undefined
 }
 
 export const administratorAddresses = () => locked(ServiceHost.network()?.current())?.allowed

@@ -13,6 +13,7 @@
     "./network-address": "./src/network-address.ts",
     "./network-gate": "./src/network-gate.ts",
     "./network-mode": "./src/network-mode.ts",
+    "./network-sockets": "./src/network-sockets.ts",
     "./permissions": "./src/permissions.ts",
     "./policy": "./src/policy.ts",
     "./policy-issues": "./src/policy-issues.ts",

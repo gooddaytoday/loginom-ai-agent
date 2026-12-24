@@ -219,16 +219,20 @@ const makeLayer = (options: Options = {}) =>
       // Controller activity selects a terminal; observer reads and pane visibility do not.
       const current = new Map<Session.ID, Pty.ID>()
 
-      const list = Effect.fn("PersistentPty.list")(function* (sessionID?: Session.ID) {
-        // The window hides its terminal when the service has none to offer.
-        const refused = NetworkGate.refusal("терминал")
-        if (refused) return yield* new UnavailableError({ message: refused.message })
+      const terminals = Effect.fnUntraced(function* (sessionID?: Session.ID) {
         const response = yield* optionalRequest(daemon, { op: "list", mode: "pty" })
         if (!response) return []
         if (response.type !== "processes") return yield* unexpected(response)
         return response.processes
           .map(toInfo)
           .filter((terminal) => sessionID === undefined || terminal.sessionID === sessionID)
+      })
+
+      const list = Effect.fn("PersistentPty.list")(function* (sessionID?: Session.ID) {
+        // The window hides its terminal when the service has none to offer.
+        const refused = NetworkGate.refusal("терминал")
+        if (refused) return yield* new UnavailableError({ message: refused.message })
+        return yield* terminals(sessionID)
       })
 
       const get = Effect.fn("PersistentPty.get")(function* (id: Pty.ID) {
@@ -406,10 +410,10 @@ const makeLayer = (options: Options = {}) =>
       }
 
       const removeSession = (sessionID: Session.ID) =>
-        list(sessionID).pipe(
-          Effect.flatMap((terminals) =>
+        terminals(sessionID).pipe(
+          Effect.flatMap((found) =>
             Effect.forEach(
-              terminals,
+              found,
               (terminal) =>
                 remove(terminal.id).pipe(
                   Effect.catchTags({
@@ -519,6 +523,19 @@ const makeLayer = (options: Options = {}) =>
         if (response.type !== "processes") return yield* unexpectedPipe(response)
         return response.processes.map(toPipeInfo)
       })
+
+      // Loginom AI Agent: the daemon outlives this server, so a contour that closes ends what runs there.
+      const endAll = Effect.all(
+        [
+          terminals().pipe(Effect.flatMap(Effect.forEach((terminal) => Effect.ignore(remove(terminal.id))))),
+          listPipes().pipe(Effect.flatMap(Effect.forEach((pipe) => Effect.ignore(terminatePipe(pipe.id))))),
+        ].map((effect) => Effect.ignore(effect as Effect.Effect<unknown, unknown>)),
+        { discard: true },
+      )
+      yield* Effect.acquireRelease(
+        Effect.sync(() => NetworkGate.onClosed(() => void runFork(endAll))),
+        (stop) => Effect.sync(stop),
+      )
 
       return Service.of({
         list,

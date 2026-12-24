@@ -194,6 +194,18 @@ describe("a running process", () => {
     expect((await network.admit("https://loginom.example/")).aborted).toBe(false)
   })
 
+  test("a settings file caught half-written closes nothing; the administrator's file still does", async () => {
+    const files = await profile()
+    using network = files.live()
+    const cloud = await network.admit("https://cloud.example/")
+    await files.write("loginom-ai-agent.jsonc", `{ "providers": {`)
+    expect((await network.snapshot()).mode).toBe("online")
+    expect(cloud.aborted).toBe(false)
+    files.administrator("syntax")
+    expect((await network.snapshot()).mode).toBe("closed")
+    expect(cloud.aborted).toBe(true)
+  })
+
   test("started in the contour, it stays there until a restart but takes new addresses", async () => {
     const files = await profile()
     await NetworkMode.save(files.config, "closed")

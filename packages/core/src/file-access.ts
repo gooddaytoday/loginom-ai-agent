@@ -1,5 +1,6 @@
 export * as FileAccess from "./file-access.js"
 
+import { NetworkGate } from "@opencode/util/network-gate"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
@@ -89,6 +90,9 @@ const layer = Layer.effect(
 
     const resolve = Effect.fn("FileAccess.resolve")(function* (input: ResolveInput) {
       const absolute = AbsolutePath.make(resolvePath(location.directory, input.path))
+      // Loginom AI Agent, closed contour: before anything looks at the path, which already connects to a share.
+      const share = NetworkGate.shareRefusal(absolute, location.directory)
+      if (share) return yield* new Environment.Failed({ path: absolute, cause: share })
       const worktree = path.resolve(location.project.directory)
       const internal =
         FSUtil.contains(location.directory, absolute) ||

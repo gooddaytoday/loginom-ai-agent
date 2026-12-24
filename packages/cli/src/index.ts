@@ -131,7 +131,7 @@ Effect.gen(function* () {
     local: LOGINOM_AI_AGENT_LOCAL,
   })
   // Telemetry waits for this decision (`telemetry-gate.ts`): the server takes it after its saved environment applies.
-  const { config, data } = yield* Global.Service
+  const { config, data, bin } = yield* Global.Service
   // Loginom AI Agent, closed contour: every command stands behind the gate, the TUI and `plugin add` too. The server
   // puts its own in place, after its saved environment applies.
   const network = yield* Effect.acquireRelease(
@@ -147,7 +147,7 @@ Effect.gen(function* () {
   )
   yield* Effect.promise(network.snapshot)
   yield* Effect.acquireRelease(
-    Effect.sync(() => NetworkGate.install(network)),
+    Effect.sync(() => NetworkGate.install(network, [data, bin])),
     (remove) => Effect.sync(remove),
   )
   const profileNetwork = network.snapshot

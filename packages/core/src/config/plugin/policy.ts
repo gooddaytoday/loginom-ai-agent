@@ -102,7 +102,8 @@ export const Plugin = define({
     yield* ctx.mcp.transform((servers) => {
       const statements = policies()
       for (const [name] of servers.list()) {
-        if (ManagedPolicy.decision(statements, "mcp.use", name) === "deny") servers.remove(name)
+        // Removing a server also ends its connection and its process.
+        if (NetworkGate.closed() || ManagedPolicy.decision(statements, "mcp.use", name) === "deny") servers.remove(name)
       }
     })
     yield* ctx.skill.transform((skills) => {

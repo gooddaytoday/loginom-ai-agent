@@ -550,7 +550,9 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
             )
           }
           // Loginom AI Agent, closed contour: a program with a destination of its own does not start.
-          const refused = NetworkGate.programRefusal(command.options.shell ? "shell" : command.command)
+          const program = command.options.shell ? "shell" : command.command
+          const words = command.args.map(String)
+          const refused = NetworkGate.programRefusal(program, words)
           if (refused)
             return yield* Effect.fail(
               PlatformError.badArgument({ module: "ChildProcess", method: "spawn", description: refused.message }),
@@ -602,6 +604,17 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
                 ),
             ),
           )
+
+          // One that runs when the contour closes ends with everything it started.
+          const release = NetworkGate.holdProgram(program, words, () =>
+            Effect.runFork(
+              killGroup(command, proc, "SIGKILL").pipe(
+                Effect.catch(() => killOne(command, proc, "SIGKILL")),
+                Effect.ignore,
+              ),
+            ),
+          )
+          proc.once("exit", release)
 
           const completion = Effect.raceFirst(
             Deferred.await(closed),

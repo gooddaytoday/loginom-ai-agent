@@ -2,6 +2,7 @@
 // Ported from 0.4 `packages/opencode/src/tool/loginom-local-file.ts` and the tool in
 // `packages/opencode/src/product/tool-contributor.ts`: the order of checks and the error texts are 0.4's. OpenCode 2
 // gives a plugin its tool context, `permission.assert` and the session's context messages instead of 0.4's services.
+import { NetworkGate } from "@loginom-ai-agent/product/network-gate"
 import { createHash, randomUUID } from "node:crypto"
 import { constants } from "node:fs"
 import { access, realpath, stat } from "node:fs/promises"
@@ -318,6 +319,8 @@ export async function localFiles(
   const authorize = async (path: string, call: ToolContext) => {
     call.signal.throwIfAborted()
     const sourcePath = resolve(directory, path)
+    const share = NetworkGate.shareRefusal(sourcePath, directory)
+    if (share) throw new Tool.Error({ message: share.message })
     const checkDeny = async (target: string) => {
       try {
         for (const request of fileReadChecks(target)) {

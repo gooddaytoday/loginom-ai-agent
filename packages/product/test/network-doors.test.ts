@@ -31,15 +31,16 @@ const door = new RegExp(
     String.raw`globalThis\.fetch\(`,
     String.raw`new (?:WebSocket|NodeWebSocket|EventSource|XMLHttpRequest)\(`,
     String.raw`sendBeacon\(`,
-    String.raw`(?:from|import\(|require\() ?"(?:node:)?(?:http|https|http2|net|tls|dgram|dns|dns/promises|child_process)"`,
-    String.raw`from "(?:undici|ws|bun-pty|@lydell/node-pty|@npmcli/arborist|@opentunnel/)`,
-    String.raw`import\("(?:@npmcli/arborist|@opentunnel/)`,
+    String.raw`(?:from|import\(|require\() ?["'](?:node:)?(?:http|https|http2|net|tls|dgram|dns|dns/promises|child_process)["']`,
+    String.raw`(?:from|import\() ?["'](?:undici|ws|open|bun-pty|google-auth-library)["'/]`,
+    String.raw`(?:from|import\() ?["'](?:@lydell/node-pty|@npmcli/arborist|@opentunnel/|@aws-sdk/|@anthropic-ai/claude-agent-sdk)`,
     String.raw`Bun\.(?:spawn|spawnSync|connect|listen|udpSocket)\(`,
     String.raw`session\.(?:defaultSession|fromPartition)`,
     String.raw`openExternal\(`,
     String.raw`net\.(?:request|fetch)\(`,
     String.raw`utilityProcess`,
-    String.raw`chromium\.launch`,
+    String.raw`\.launch(?:PersistentContext|Server)\(`,
+    String.raw`chromium\.launch\(`,
   ].join("|"),
 )
 
@@ -75,6 +76,9 @@ test.each([
   'const { spawn } = await import("node:child_process")',
   "void shell.openExternal(url)",
   'session.fromPartition("x")',
+  "import net from 'node:net'",
+  "const context = await browser.launchPersistentContext(profile, options)",
+  'const { fromNodeProviderChain } = await import("@aws-sdk/credential-providers")',
 ])("a file with `%s` is a door", (line) => {
   expect(hasDoor(line)).toBe(true)
 })

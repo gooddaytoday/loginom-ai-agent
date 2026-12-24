@@ -2,6 +2,7 @@ export * as ClaudeSession from "./session.js"
 
 import type { LanguageModelV3FunctionTool } from "@ai-sdk/provider"
 import type { Options, SDKMessage, SDKResultMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk"
+import { NetworkGate } from "@opencode/util/network-gate"
 import { ToolNames } from "../tools/names.js"
 import { ClaudeProbe } from "./probe.js"
 import { ClaudeSDK } from "./sdk.js"
@@ -24,6 +25,8 @@ export async function start(options: Options) {
     },
   })
   const session = query({ prompt, options })
+  // Loginom AI Agent: its requests are its own, so a contour that closes ends it.
+  const release = NetworkGate.onClosed(() => session.close())
   let turn: Turn | undefined
   let initialized = false
   let ended = false
@@ -60,6 +63,7 @@ export async function start(options: Options) {
       failure = error
     } finally {
       ended = true
+      release()
       finishTurn()
       turn?.wake?.()
     }

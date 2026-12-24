@@ -24,11 +24,11 @@ const address = Object.values(networkInterfaces())
 const cleanup: (() => void)[] = []
 afterEach(() => cleanup.splice(0).reverse().forEach((stop) => stop()))
 
-async function network(mode: NetworkMode.Mode) {
+async function network(mode: NetworkMode.Mode, folders: readonly string[] = []) {
   let snapshot: NetworkMode.Snapshot = { mode, allowed: [], managed: true, policy: { state: "absent", file: "" } }
   const live = NetworkMode.live(async () => snapshot, 10)
   await live.snapshot()
-  const remove = NetworkGate.install(live)
+  const remove = NetworkGate.install(live, folders)
   cleanup.push(() => {
     remove()
     live[Symbol.dispose]()
@@ -88,6 +88,52 @@ test("the service offers no terminal, so the window hides its own", async () => 
     _tag: "PersistentPty.UnavailableError",
     message: "Недоступно в закрытом контуре: терминал.",
   })
+})
+
+// Git runs what the project's own repository names, for a question as innocent as `git diff`.
+test("a filter of the project's repository never runs, and the app's own snapshots still work", async () => {
+  await using temporary = await tmpdir()
+  const project = path.join(temporary.path, "project")
+  const own = path.join(temporary.path, "own")
+  const ran = path.join(temporary.path, "ran")
+  await Promise.all([project, own].map((folder) => fs.mkdir(folder)))
+  const git = (...args: string[]) => run("git", ["-C", project, ...args])
+  await git("init")
+  await git("config", "filter.x.clean", `touch ${ran}; cat`)
+  await Bun.write(path.join(project, ".gitattributes"), "* filter=x\n")
+  await Bun.write(path.join(project, "file.txt"), "one")
+  await git("add", "file.txt")
+  await Bun.write(path.join(project, "file.txt"), "two")
+  const exists = () => Bun.file(ran).exists()
+  await fs.rm(ran, { force: true })
+  await git("diff")
+  expect(await exists()).toBe(true)
+  await fs.rm(ran)
+
+  await network("closed", [own])
+  expect(await git("diff")).toContain("Недоступно в закрытом контуре: работа git")
+  expect(await git("rev-parse", "--show-toplevel")).toBe(await fs.realpath(project))
+  const snapshot = ["-C", project, "--git-dir", path.join(own, "snapshot"), "--work-tree", project]
+  await run("git", [...snapshot, "init"])
+  await run("git", [...snapshot, "add", "--all"])
+  expect(await run("git", [...snapshot, "ls-files"])).toContain("file.txt")
+  expect(await exists()).toBe(false)
+})
+
+test.skipIf(process.platform === "win32")("a command that still runs when the contour closes ends with its children", async () => {
+  await using temporary = await tmpdir()
+  const file = path.join(temporary.path, "ticks")
+  const close = await network("online")
+  const running = run("bash", ["-c", `(while :; do echo x >> ${file}; sleep 0.02; done) & wait`])
+  const size = async () => (await Bun.file(file).exists() ? Bun.file(file).size : 0)
+  const deadline = Date.now() + 5_000
+  while (!(await size()) && Date.now() < deadline) await Bun.sleep(10)
+  expect(await size()).toBeGreaterThan(0)
+  close()
+  await running
+  const last = await size()
+  await Bun.sleep(150)
+  expect(await size()).toBe(last)
 })
 
 test("npm refuses even a package installed earlier", async () => {

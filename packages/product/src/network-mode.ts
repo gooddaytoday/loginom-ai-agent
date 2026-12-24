@@ -150,7 +150,10 @@ export function live(read: () => Promise<Snapshot>, interval = 1_000) {
   let reading: Promise<Snapshot> | undefined
 
   const refresh = async () => {
-    const saved = await read()
+    const found = await read()
+    // An employee's settings file that does not parse this second is half-written, not a decision. The administrator's
+    // file still counts at once, and the next start names the fault.
+    const saved = current && !current.issue && found.issue?.reason === "settings" ? current : found
     started ??= saved.mode
     // The addresses of the contour stay open, or Loginom would stop before the restart.
     const next: Snapshot =

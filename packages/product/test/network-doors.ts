@@ -23,6 +23,18 @@ export const doors = {
     "packages/util/src/cross-spawn-spawner.ts",
     "packages/util/src/npm.ts",
   ],
+  "the gate: every TCP connection of the process": [
+    "packages/plugin-browser/src/tunnel.ts",
+    "packages/product/src/network-sockets.ts",
+  ],
+  "the provider is closed in the contour, and its sockets stand behind the gate": [
+    "packages/ai/src/protocols/utils/bedrock-auth.ts",
+    "packages/ai/src/providers/google-vertex-shared.ts",
+  ],
+  "no such program in the contour, and a running one is closed": [
+    "packages/core/src/plugin/provider/claude-agent/claude/agent-sdk.ts",
+    "packages/core/src/plugin/provider/claude-agent/claude/agent-sdk.workerd.ts",
+  ],
   "no telemetry in the contour": ["packages/util/src/observability.ts"],
   "OAuth: listens on this computer, and its requests use the guarded fetch": [
     "packages/core/src/mcp/oauth.ts",
@@ -41,6 +53,7 @@ export const doors = {
     "packages/client/src/service-probe.ts",
     "packages/client/src/solid/pty.ts",
     "packages/loginom-host/src/browser-window.ts",
+    "packages/loginom-runtime/client/lib/clipboard.mjs",
     "packages/server/src/process.ts",
   ],
   "the product updater replaces it and has no network": ["packages/cli/src/services/updater.ts"],
@@ -75,7 +88,6 @@ export const doors = {
     "packages/gui-plugins/src/microsoft-office/word-images.ts",
     "packages/gui-plugins/src/update-request.ts",
     "packages/plugin-browser/src/proxy.ts",
-    "packages/plugin-browser/src/tunnel.ts",
   ],
   "Desktop's window: its session is guarded, links go through the link guard": [
     "packages/desktop/src/renderer/api-types.ts",
@@ -114,8 +126,13 @@ export const doors = {
     "packages/loginom-host/src/connection/cli-keychain.ts",
     "packages/loginom-host/src/connection/linux-secret-service.ts",
     "packages/loginom-host/src/system-proxy/readers.ts",
+    "packages/loginom-runtime/client/lib/agent-command.mjs",
+    "packages/loginom-runtime/client/lib/audit-file-writer.mjs",
+    "packages/loginom-runtime/client/lib/platform.mjs",
+    "packages/loginom-runtime/src/browser-window.mjs",
     "packages/product/src/policy.ts",
     "packages/tui/src/editor.ts",
+    "packages/util/src/open.ts",
   ],
   "Loginom: the Host checks the address, Chromium gets the resolver rule": [
     "packages/loginom-host/src/connection/connection-service.ts",
@@ -123,6 +140,7 @@ export const doors = {
     "packages/loginom-host/src/supervisor.ts",
     "packages/loginom-runtime/client/lib/collapse-native-output.mjs",
     "packages/loginom-runtime/src/browser-warmup-entry.mjs",
+    "packages/loginom-runtime/src/connection-check.mjs",
     "packages/loginom-runtime/src/managed-resources-close.mjs",
   ],
   "the contour connects directly, so no proxy is looked for": [
@@ -134,6 +152,8 @@ export const doors = {
     "packages/loginom-host/src/system-proxy/address.ts",
   ],
   "a developer's setup script, not in the build": [
+    "packages/loginom-runtime/client/bin/dispatch.mjs",
+    "packages/loginom-runtime/client/bin/hook.mjs",
     "packages/loginom-runtime/client/bin/install-browser.mjs",
     "packages/loginom-runtime/client/bin/setup.mjs",
   ],

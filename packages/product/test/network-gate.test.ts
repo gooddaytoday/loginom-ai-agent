@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test"
+import { get } from "node:http"
+import { connect } from "node:net"
 import { networkInterfaces } from "node:os"
+import path from "node:path"
 import { NetworkGate } from "../src/network-gate"
 import { NetworkMode } from "../src/network-mode"
 
@@ -29,11 +32,11 @@ function server(answer: (request: Request) => Response | Promise<Response>) {
   return { origin: `http://${address}:${http.port}`, seen }
 }
 
-async function gate(mode: NetworkMode.Mode, allowed: readonly string[] = []) {
+async function gate(mode: NetworkMode.Mode, allowed: readonly string[] = [], folders: readonly string[] = []) {
   let snapshot: NetworkMode.Snapshot = { mode, allowed, managed: true, policy: { state: "absent", file: "" } }
   const live = NetworkMode.live(async () => snapshot, 10)
   await live.snapshot()
-  const remove = NetworkGate.install(live)
+  const remove = NetworkGate.install(live, folders)
   cleanup.push(() => {
     remove()
     live[Symbol.dispose]()
@@ -99,6 +102,39 @@ describe.skipIf(!address)("requests of the process", () => {
     expect(cloud.seen).toHaveLength(1)
   })
 
+  test("an answer that came through a redirect ends with the server that sends it", async () => {
+    const cloud = server(
+      () => new Response(new ReadableStream({ start: (stream) => stream.enqueue(new TextEncoder().encode("first")) })),
+    )
+    const company = server(() => Response.redirect(cloud.origin))
+    const change = await gate("online")
+    const reader = (await fetch(company.origin)).body!.getReader()
+    await reader.read()
+    change({ mode: "closed", allowed: [company.origin] })
+    await expect(reader.read()).rejects.toBeInstanceOf(NetworkMode.ClosedError)
+  })
+
+  test("Node's own connections stand behind the same gate", async () => {
+    const company = server(() => new Response("company"))
+    const cloud = server(() => new Response("cloud"))
+    const change = await gate("online", [])
+    const status = (origin: string) =>
+      new Promise((resolve) => get(origin, (answer) => resolve(answer.statusCode)).once("error", resolve))
+    const port = Number(new URL(cloud.origin).port)
+    expect(await status(cloud.origin)).toBe(200)
+    const open = connect({ host: address, port })
+    await new Promise((resolve) => open.once("connect", resolve))
+    const ended = new Promise((resolve) => open.once("error", resolve))
+    change({ mode: "closed", allowed: [company.origin] })
+    expect(await ended).toBeInstanceOf(NetworkMode.ClosedError)
+    expect(await status(company.origin)).toBe(200)
+    expect(await status(cloud.origin)).toBeInstanceOf(NetworkMode.ClosedError)
+    expect(await new Promise((resolve) => connect(port, address).once("error", resolve))).toBeInstanceOf(
+      NetworkMode.ClosedError,
+    )
+    expect(cloud.seen).toHaveLength(1)
+  })
+
   test("the contour ignores a proxy from the environment", async () => {
     const proxy = server(() => new Response("proxy"))
     const company = server(() => new Response("company"))
@@ -128,13 +164,69 @@ test("a WebSocket is refused before it connects and gets a signal that ends it",
 })
 
 test("the contour starts only the local programs the service needs", async () => {
-  const change = await gate("closed")
-  for (const allowed of ["git", "/usr/bin/rg", "C:\\Tools\\git.exe", process.execPath])
+  await gate("closed", [], ["/app/data"])
+  const folder = (process.env.PATH ?? "").split(path.delimiter).find((entry) => path.isAbsolute(entry))!
+  for (const allowed of ["rg", path.join(folder, "rg"), "/app/data/bin/rg", process.execPath])
     expect(NetworkGate.programRefusal(allowed)).toBeUndefined()
-  for (const refused of ["bash", "/bin/sh", "powershell.exe", "curl", "npx", "az", "claude", "ssh"])
+  for (const refused of ["bash", "/bin/sh", "powershell.exe", "curl", "npx", "az", "claude", "ssh", "/project/rg"])
     expect(NetworkGate.programRefusal(refused)).toBeInstanceOf(NetworkGate.FeatureClosedError)
   expect(NetworkGate.refusal("npm")?.message).toBe("Недоступно в закрытом контуре: npm.")
-  change({})
+})
+
+// Reading or writing a project's files, git starts the filters and hooks the project names.
+test.each([
+  ["--version", true],
+  ["rev-parse --git-dir", true],
+  ["--no-optional-locks -c core.fsmonitor=false symbolic-ref HEAD", true],
+  ["remote get-url origin", true],
+  ["worktree list --porcelain", true],
+  ["--git-dir /app/data/snapshot/1 --work-tree /project add --all", true],
+  ["--git-dir /app/data/snapshot/1 --work-tree /project checkout -- file", true],
+  ["--git-dir /project/.git --work-tree /project check-ignore --no-index file", true],
+  ["--no-optional-locks -c core.fsmonitor=false diff --no-ext-diff HEAD", false],
+  ["status --porcelain=v1", false],
+  ["worktree add ../copy", false],
+  ["reset --hard HEAD", false],
+  ["--git-dir /project/.git --work-tree /project diff-files", false],
+  ["--git-dir /app/database/.git status", false],
+  ["--git-dir /app/data/snapshot/1 fetch --all", false],
+  ["remote update", false],
+  ["clone https://git.example/x", false],
+  ["lfs pull", false],
+])("git %s is allowed in the contour: %p", async (line, allowed) => {
+  await gate("closed", [], ["/app/data"])
+  expect(NetworkGate.programRefusal("git", line.split(" ")) === undefined).toBe(allowed)
+})
+
+test.each([
+  ["\\\\files.example\\share\\a.txt", "C:\\project", true],
+  ["//files.example/share/a.txt", "C:\\project", true],
+  ["\\\\?\\UNC\\files.example\\share\\a.txt", "C:\\project", true],
+  ["\\\\files.example@SSL\\DavWWWRoot\\a.txt", "C:\\project", true],
+  ["\\\\FILES.example\\Share\\a.txt", "\\\\files.example\\share\\project", false],
+  ["\\\\other.example\\share\\a.txt", "\\\\files.example\\share\\project", true],
+  ["C:\\project\\a.txt", "C:\\project", false],
+  ["\\\\?\\C:\\project\\a.txt", "C:\\project", false],
+])("a network folder %s of the project %s is refused: %p", async (target, project, refused) => {
+  await gate("closed")
+  expect(NetworkGate.shareRefusal(target, project, "win32") instanceof NetworkGate.FeatureClosedError).toBe(refused)
+  expect(NetworkGate.shareRefusal(target, project, "linux")).toBeUndefined()
+})
+
+test("back on the Internet, the process gets its proxy and its git back", async () => {
+  const names = ["NO_PROXY", "GIT_ALLOW_PROTOCOL", "GIT_CONFIG_GLOBAL"]
+  const values = () => names.map((name) => process.env[name])
+  const before = values()
+  const change = await gate("online")
+  const settled = async (expected: string) => {
+    const deadline = Date.now() + 2_000
+    while (JSON.stringify(values()) !== expected && Date.now() < deadline) await Bun.sleep(5)
+    expect(JSON.stringify(values())).toBe(expected)
+  }
+  change({ mode: "closed" })
+  await settled(JSON.stringify(["*", "file", "/dev/null"]))
+  change({ mode: "online" })
+  await settled(JSON.stringify(before))
 })
 
 test("only a provider with an allowed address stays", async () => {
@@ -146,6 +238,15 @@ test("only a provider with an allowed address stays", async () => {
   expect(provider("openai", "https://proxy.example/v1")).toBe(true)
   expect(provider("anthropic")).toBe(true)
   expect(provider("amazon-bedrock")).toBe(true)
+  // Their sign-in goes to other servers, even when the address itself is allowed.
+  expect(provider("amazon-bedrock", "http://model.example:8000")).toBe(true)
+  expect(
+    NetworkGate.providerClosed({
+      id: "own",
+      package: "@opencode/ai/providers/google-vertex",
+      settings: { baseURL: "http://model.example:8000" },
+    }),
+  ).toBe(true)
   expect(provider("azure", "https://${AZURE}.example/v1")).toBe(true)
 })
 
