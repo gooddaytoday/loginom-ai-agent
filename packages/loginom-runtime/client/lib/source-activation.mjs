@@ -11,7 +11,7 @@ const sideEffects=type=>!NODE_TYPES[type]||/^(integration|programming|exports)\.
 
 // The effective sources of the edited node: the present links, replaced by the links this request names.
 function inputSources(graph,request){
- const target=request.target.ref.node_id,inputs=new Map();
+ const target=request.target.ref?.node_id,inputs=new Map();
  const set=(kind,input,node_id,output)=>inputs.set(kind+':'+input,{kind,node_id,output});
  for(const e of graph.links??[])if(e.target===target)set('table',e.input,e.source,e.output);
  for(const e of graph.variable_links??[])if(e.target===target)set(e.kind,e.input,e.source,e.output);
@@ -68,10 +68,12 @@ export async function activateSources(options,ctx,config){
 }
 
 // One place for every node type: an edit of an existing node first brings its sources up. A read, an unchanged rerun
-// (it runs the whole chain itself), Close, a rename and graph-only edits do not need it.
+// (it runs the whole chain itself), Close, a rename and graph-only edits do not need it. Tree conversions need a readback
+// of their source and name that route themselves.
 export function withSourceActivation(drivers,options,config,{readOnly=false}={}){
  const request=options.operation.parameters;
- if(readOnly||request?.target?.kind!=='existing'||request.target.type?.startsWith('trees.')||request.finish==='close'||request.remove_inputs?.length||captionOnlyRename(request))return drivers;
+ // A new union of variables reads both active outputs before it exists.
+ if(readOnly||request?.target?.kind!=='existing'&&request?.target?.type!=='variables.column_union'||request.target.type?.startsWith('trees.')||request.finish==='close'||request.remove_inputs?.length||captionOnlyRename(request))return drivers;
  return {...drivers,async beforeTarget(ctx){
   await activateSources(options,ctx,config);
   return drivers.beforeTarget?await drivers.beforeTarget(ctx):{verified:true,cleanup_complete:true,effect_possible:false};

@@ -74,6 +74,7 @@ test('the step is wrapped only for an edit of an existing node',()=>{
  for(const request of [{target:{kind:'new',type:'transform.calculator'}},{finish:'close'},{remove_inputs:[0]},{finish:'done',parameters:{},target:{...existing,label:'Renamed'}}])
   assert.equal(wrapped(request),false,JSON.stringify(request));
  assert.equal(wrapped({},{readOnly:true}),false);
+ assert.equal(wrapped({target:{kind:'new',type:'variables.column_union'}}),true);
 });
 
 for(const type of ['transform.calculator','transform.date_time','transform.reform_columns','transform.group_data','transform.union_data','transform.replace_columns','preprocessing.smoothing','exports.text'])
@@ -98,4 +99,11 @@ test('a confirmed source run leaves a later refusal clean and counts as a run of
 test('tree conversions keep their own source route',()=>{
  const drivers={},operation={parameters:{target:{kind:'existing',type:'trees.to_table',ref:ref('edited')},inputs:[],mappings:[],parameters:{x:1},finish:'execute'}};
  assert.equal(withSourceActivation(drivers,{operation},config),drivers);
+});
+
+test('a new union of variables runs the sources whose output is idle',async()=>{
+ const f=fixture({nodes:[node('a','variables.from_table'),node('b','variables.calculator')],inactive:['a'],
+  request:{target:{kind:'new',type:'variables.column_union'},variable_inputs:[{source:ref('a'),output:0,input:0,kind:'variables'},{source:ref('b'),output:0,input:1,kind:'variables'}]}});
+ await f.run();
+ assert.deepEqual(f.runs,['a']);
 });
