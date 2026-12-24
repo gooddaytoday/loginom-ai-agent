@@ -1276,6 +1276,19 @@
   opacity: 1;
 }
 
+.settings-provider-server-actions {
+  display: flex;
+  align-items: center;
+}
+
+/* Two buttons beside a server's address leave nothing of the address. */
+@container settings-panel (max-width: 520px) {
+  .settings-provider-server-actions {
+    flex-basis: 100%;
+    justify-content: flex-end;
+  }
+}
+
 .settings-provider-account-actions {
   display: flex;
   min-width: 0;

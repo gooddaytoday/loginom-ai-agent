@@ -9,6 +9,7 @@ import {
   type StatusResult,
   type Validation,
 } from "@loginom-ai-agent/loginom-host/settings-rpc"
+import { Product } from "@loginom-ai-agent/product"
 import { Schema } from "effect"
 import type { PackageSelection } from "./contract"
 import type { Package } from "./package-model"
@@ -300,11 +301,41 @@ export const statusPollDelay = 1_000
 
 export const initial: State = { type: "unavailable", attempt: 0 }
 
+const blankDraft: Draft = { url: "", username: "", password: "", noPassword: false }
+
+const publicHost = new URL(Product.connection.url).hostname
+
+const isStand = (address: string) => URL.parse(address)?.hostname === publicHost
+
+/**
+ * The saved connection is the one the administrator named, or nobody named one. As for the service, a server may open
+ * Loginom deeper than its name says, and the stand answers with or without its path.
+ */
+export function namesSaved({ administratorAddress, url }: Pick<Status, "administratorAddress" | "url">) {
+  if (!administratorAddress) return true
+  const [named, saved] = [URL.parse(administratorAddress), URL.parse(url)]
+
+  if (!named || !saved || named.origin !== saved.origin) return false
+
+  return isStand(url) || `${saved.pathname}/`.startsWith(named.pathname.replace(/\/*$/u, "/"))
+}
+
+/** The address the form may not change. */
+const fixedAddress = (status: Status) =>
+  status.administratorAddress && (namesSaved(status) ? status.url : status.administratorAddress)
+
 function form(status: ConnectionStatus): Form {
+  const address = namesSaved(status) ? undefined : status.administratorAddress
+
+  // The stand of a client that nobody has connected yet is no answer where it is closed or the administrator named
+  // another Loginom.
+  if (isStand(status.url) && (address || status.publicStandDisabled))
+    return { status, draft: { ...blankDraft, url: address ?? "" } }
+
   return {
     status,
     draft: {
-      url: status.url,
+      url: address ?? status.url,
       username: status.username,
       password: "",
       noPassword: !status.hasPassword && !status.secretServiceKeyMissing && !status.keychainKeyMissing,
@@ -320,6 +351,8 @@ function preservesPassword({ status, draft }: Form) {
     new URL(draft.url.trim()).href === status.url
   )
 }
+
+const refused = (issue: Issue) => issue === "addressNotAllowed" || issue === "publicStandClosed"
 
 function waiting(status: Status) {
   return status.state === "starting" || (status.state === "pending" && !status.failed)
@@ -432,7 +465,7 @@ function advance(state: State, event: Event): Transition {
       }, event.retryProfile)
     case "reset": {
       if (!("draft" in state) || state.type === "saving") return keep
-      const draft = event.blank ? { url: "", username: "", password: "", noPassword: false } : form(state.status).draft
+      const draft = event.blank && !state.status.administratorAddress ? blankDraft : form(state.status).draft
 
       if (state.type === "applying" || state.type === "refreshing")
         return { state: { ...state, draft, edited: true, submitted: undefined }, effects: [] }
@@ -534,6 +567,9 @@ function advance(state: State, event: Event): Transition {
         }
       }
 
+      // The network, or the administrator's Loginom, may have changed under the open form.
+      if (refused(event.result.issue)) return refresh(state, attempt, { issue: event.result.issue })
+
       return failed(state, event.result.issue)
     case "recovered":
     case "saved":
@@ -574,6 +610,8 @@ function advance(state: State, event: Event): Transition {
         if (state.type === "saving" && result.issue === "saveFailed")
           return refresh(state, attempt, { issue: "saveFailed", submitted: state.submitted })
 
+        if (state.type === "saving" && refused(result.issue)) return refresh(state, attempt, { issue: result.issue })
+
         if (state.type === "loading") return { state: { type: "unavailable", attempt }, effects: [] }
 
         if (state.type === "applying")
@@ -608,7 +646,8 @@ function advance(state: State, event: Event): Transition {
         (state.type === "applying" && state.edited) ||
         (state.type === "refreshing" && (state.edited || (!state.background && !recovered)))
 
-      const draft = "draft" in state && edited ? state.draft : form(status).draft
+      const kept = "draft" in state && edited ? state.draft : form(status).draft
+      const draft = { ...kept, url: fixedAddress(status) ?? kept.url }
 
       if (waiting(status)) {
         const pendingDraft =
@@ -743,6 +782,7 @@ export function view(state: State) {
         issue === "invalidAddress" ||
         issue === "loginUnavailable" ||
         issue === "addressNotAllowed" ||
+        issue === "networkClosed" ||
         issue === "publicStandClosed"
           ? issue
           : undefined,

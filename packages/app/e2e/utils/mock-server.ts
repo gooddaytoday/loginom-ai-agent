@@ -89,7 +89,7 @@ export type ModelSeed = Pick<ModelInfo, "id" | "name"> &
 
 // Catalog seeds use the legacy provider format, with models keyed by ID.
 export type MockProviderCatalog = {
-  all?: readonly (Pick<ProviderInfo, "id" | "name" | "canonical" | "integrationID"> & {
+  all?: readonly (Pick<ProviderInfo, "id" | "name" | "canonical" | "integrationID" | "settings"> & {
     models: Readonly<Record<string, ModelSeed | undefined>>
   })[]
   connected?: readonly string[]
@@ -1919,6 +1919,7 @@ function currentProviders(catalog: MockProviderCatalog) {
         canonical: provider.canonical,
         integrationID: provider.integrationID,
         package: provider.id,
+        settings: provider.settings,
         activation: connected.has(provider.id) ? "enabled" : "auto",
       }) satisfies MockResponse<"provider">["data"][number],
   )

@@ -38,6 +38,56 @@ function check(state = form()) {
   return transition(state, { type: "submit", submit: "check", now: 1000 })
 }
 
+test("the form opens with the administrator's Loginom and asks only for the sign-in", () => {
+  const administratorAddress = "https://loginom.example/app/"
+  const first = form({ ...fresh, administratorAddress, publicStandDisabled: true })
+  expect(view(first).draft).toEqual({ url: administratorAddress, username: "", password: "", noPassword: false })
+  const signed = { ...fresh, administratorAddress, url: administratorAddress, username: "analyst", hasPassword: true }
+  expect(view(form(signed))).toMatchObject({ draft: { url: administratorAddress, username: "analyst" }, passwordSaved: true })
+  // A sign-in to another server says nothing about this one.
+  const moved = form({ ...signed, url: "https://old.example/app/" })
+  expect(view(moved)).toMatchObject({ draft: { url: administratorAddress, username: "analyst" }, passwordSaved: false })
+  // The administrator can connect everybody to the public stand, which has a sign-in of its own.
+  const stand = form({ ...fresh, administratorAddress: "https://app.loginom.ai/app/" })
+  expect(view(stand).draft).toMatchObject({ url: fresh.url, username: "user", noPassword: true })
+  // The server opened Loginom deeper than its name says, and the check saved that path.
+  const root = form({ ...signed, administratorAddress: "https://loginom.example/" })
+  expect(view(root)).toMatchObject({ draft: { url: signed.url }, passwordSaved: true })
+  const beside = form({ ...signed, administratorAddress: "https://loginom.example/application/" })
+  expect(view(beside).draft?.url).toBe("https://loginom.example/application/")
+})
+
+test("a refusal rereads the connection, so the form shows the address the administrator changed meanwhile", () => {
+  const signed = { ...fresh, administratorAddress: "https://loginom.example/app/", publicStandDisabled: true } as const
+  const typed = transition(form(signed), { type: "edit", patch: { username: "analyst", password: "secret" } }).state
+  const checking = transition(typed, { type: "submit", submit: "save", now: 1000 }).state
+  const refused = transition(checking, {
+    type: "checked",
+    attempt: checking.attempt,
+    result: { ok: false, issue: "addressNotAllowed" },
+  })
+  expect(refused.effects).toEqual([{ type: "status", attempt: refused.state.attempt }])
+  const next = "https://next.example/app/"
+
+  const shown = transition(refused.state, {
+    type: "status",
+    attempt: refused.state.attempt,
+    now: 1001,
+    result: { ok: true, value: { ...signed, administratorAddress: next } },
+  }).state
+
+  expect(view(shown)).toMatchObject({
+    draft: { url: next, username: "analyst", password: "secret" },
+    fieldErrors: { url: "addressNotAllowed" },
+    busy: false,
+  })
+})
+
+test("a closed public stand is not offered as the address", () => {
+  expect(view(form({ ...fresh, publicStandDisabled: true })).draft).toEqual({ url: "", username: "", password: "", noPassword: false })
+  expect(view(form()).draft).toMatchObject({ url: fresh.url, username: "user" })
+})
+
 test("the connection indicator follows Loginom reachability while the host stays ready", () => {
   const ready: Status = { ...fresh, state: "ready", generation: 1 }
   const outage = form({ ...ready, reachable: false })

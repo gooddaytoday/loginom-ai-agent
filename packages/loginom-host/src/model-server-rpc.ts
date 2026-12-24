@@ -27,6 +27,7 @@ const input = <S extends Schema.ConstraintDecoder<unknown>>(schema: S) =>
 export const Issue = Schema.Literals([
   "modelServerAddressInvalid",
   "modelServerDiscoveryFailed",
+  "modelServerUnreachable",
   "modelServerNoModels",
   "modelServerSaveFailed",
   "modelServerDenied",

@@ -18,13 +18,9 @@ const readNetwork = (sdk: Pick<ServerSDK, "api">, directory?: string) =>
     .then(({ output }) => Option.getOrUndefined(decode(output))?.network)
     .catch(() => undefined)
 
-/** Loginom's network mode; `undefined` for a server that does not answer or is not Loginom's. */
-export const networkMode = (sdk: Pick<ServerSDK, "api">, directory?: string) =>
-  readNetwork(sdk, directory).then((network) => network?.mode)
-
 /**
- * The network of one server for everything the window shows, `undefined` like `networkMode`. The service reloads its
- * providers when its network changes, so that event is the moment to ask again.
+ * The network of one server for everything the window shows; `undefined` for a server that does not answer or is not
+ * Loginom's. The service reloads its providers when its network changes, so that event is the moment to ask again.
  */
 export function createServerNetwork(
   sdk: Pick<ServerSDK, "api" | "connection" | "event">,
@@ -50,3 +46,28 @@ export function createServerNetwork(
 
   return network
 }
+
+const decodeModels = Schema.decodeUnknownOption(
+  Schema.Struct({
+    models: Schema.Array(
+      Schema.Struct({
+        providerID: Schema.String,
+        administrator: Schema.Boolean,
+        withoutKey: Schema.optionalKey(Schema.Boolean),
+      }),
+    ),
+  }),
+)
+
+/** Models the administrator of the computer connected for everybody, by provider; empty where nobody did. */
+export const administratorModels = (sdk: Pick<ServerSDK, "api">, directory?: string) =>
+  sdk.api.rpc
+    .call({
+      rpcID: "loginom.network-connections",
+      method: "status",
+      input: {},
+      location: directory ? { directory } : undefined,
+    })
+    .then(({ output }) => Option.getOrUndefined(decodeModels(output))?.models ?? [])
+    .catch(() => [])
+    .then((models) => new Map(models.filter((model) => model.administrator).map((model) => [model.providerID, model])))

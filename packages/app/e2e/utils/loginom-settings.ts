@@ -88,6 +88,14 @@ const proxyEnvironments = {
   bypassed: { HTTP_PROXY: "http://sample-user:sample-pass@proxy.example:8080", NO_PROXY: "*" },
 }
 
+/** The service's answer about what the agent works with: the page «Сеть» and the connection forms read the same one. */
+export function connectionsReply(connections: NetworkConnections | (() => NetworkConnections) | undefined) {
+  // A service that does not know the method refuses it.
+  if (!connections) return { unavailable: "rpc" as const }
+
+  return { output: typeof connections === "function" ? connections() : connections }
+}
+
 const AddressRequest = Schema.Struct({ input: Schema.Struct({ address: Schema.String }) })
 
 export async function openNetworkSettings(
@@ -140,13 +148,7 @@ export async function openNetworkSettings(
     async onRpc(request) {
       if (request.rpcID === "loginom.connection") return input.connections && loginom.onRpc?.(request)
 
-      if (request.rpcID === "loginom.network-connections") {
-        const { connections } = input
-        // A service that does not know the method refuses it.
-        if (!connections) return { unavailable: "rpc" }
-
-        return { output: typeof connections === "function" ? connections() : connections }
-      }
+      if (request.rpcID === "loginom.network-connections") return connectionsReply(input.connections)
 
       if (request.rpcID === "loginom.model-server" && request.method === "discover" && Schema.is(AddressRequest)(request.body)) {
         const { address } = request.body.input

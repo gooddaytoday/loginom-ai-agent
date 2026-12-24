@@ -1,10 +1,12 @@
 import type { Issue } from "@loginom-ai-agent/loginom-host/settings-rpc"
-import { usePlugin } from "@opencode/plugin/gui"
+import { createKeyed, usePlugin } from "@opencode/plugin/gui"
 import { Checkbox } from "@opencode/ui/checkbox"
 import { TextField } from "@opencode/ui/text-field"
 import { onCleanup, onMount, Show } from "solid-js"
 import type definition from "./index"
-import { allowedAddresses } from "./network/addresses"
+import { createNetworkAccess, joins } from "./network/access"
+import { failureText } from "./network/refusal"
+import { profileDirectory } from "./profile-service"
 import type { profileService } from "./target"
 
 export default function Page(props: {
@@ -20,8 +22,55 @@ export default function Page(props: {
   const ui = ctx.ui
   const { page, dispatch } = props.service
 
-  const errorText = (issue: Issue | undefined) =>
-    issue ? ctx.t(issue, { allowed: allowedAddresses(ctx, page().status?.allowedAddresses) }) : undefined
+  const network = createNetworkAccess(async (signal) => {
+    const server = props.service.server()
+    const directory = await profileDirectory(server, signal)
+
+    return server && directory ? { client: server.client, location: { directory } } : undefined
+  })
+
+  // The page can open before the service answers, and the network can close under it: the service then reloads its
+  // providers.
+  createKeyed(
+    () => {
+      const server = props.service.server()
+
+      return server?.connected ? server : undefined
+    },
+    (server) => {
+      onCleanup(server.data.on("provider.updated", () => void network.refresh()))
+      void network.refresh()
+    },
+  )
+
+  // The words of a refusal depend on the network, which may have closed since.
+  createKeyed(
+    () => page().fieldErrors.url,
+    () => void network.refresh(),
+  )
+
+  const administratorAddress = () => page().status?.administratorAddress
+
+  const errorText = (issue: Issue | undefined) => {
+    if (!issue) return
+
+    // Nobody types this address, so only the administrator can have changed it.
+    if (issue === "addressNotAllowed" && administratorAddress()) return ctx.t("administratorAddressChanged")
+
+    return failureText(ctx, issue, {
+      address: page().draft?.url ?? "",
+      network: network.access().network,
+      allowed: page().status?.allowedAddresses,
+    })
+  }
+
+  const submitLabel = () => {
+    if (page().saving) return "saving"
+
+    if (!administratorAddress()) return "save"
+
+    return page().checking ? "checking" : "signIn"
+  }
 
   onMount(() => props.onOpen())
   onCleanup(() => props.onClose())
@@ -46,7 +95,14 @@ export default function Page(props: {
                     value={draft().url}
                     inputMode="url"
                     placeholder="https://loginom.example.org"
-                    disabled={page().readOnly}
+                    description={
+                      administratorAddress()
+                        ? ctx.t("administratorAddress")
+                        : joins(network.access())
+                          ? ctx.t("network.joins")
+                          : undefined
+                    }
+                    disabled={page().readOnly || !!administratorAddress()}
                     validationState={page().fieldErrors.url ? "invalid" : "valid"}
                     error={errorText(page().fieldErrors.url)}
                     onChange={(url) => dispatch({ type: "edit", patch: { url } })}
@@ -111,14 +167,16 @@ export default function Page(props: {
           <Show when={page().draft || page().retry}>
             <div class="flex flex-wrap gap-2">
               <Show when={page().draft}>
-                <ui.Button
-                  disabled={page().busy || page().status?.recoveryPending}
-                  onClick={() => dispatch({ type: "submit", submit: "check", now: Date.now() })}
-                >
-                  {ctx.t(page().checking ? "checking" : "check")}
-                </ui.Button>
+                <Show when={!administratorAddress()}>
+                  <ui.Button
+                    disabled={page().busy || page().status?.recoveryPending}
+                    onClick={() => dispatch({ type: "submit", submit: "check", now: Date.now() })}
+                  >
+                    {ctx.t(page().checking ? "checking" : "check")}
+                  </ui.Button>
+                </Show>
                 <ui.Button type="submit" variant="contrast" disabled={page().busy || page().status?.recoveryPending}>
-                  {ctx.t(page().saving ? "saving" : "save")}
+                  {ctx.t(submitLabel())}
                 </ui.Button>
               </Show>
               <Show when={page().retry}>

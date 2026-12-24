@@ -20,7 +20,8 @@ import {
   type Accessor,
 } from "solid-js"
 import type definition from "./index"
-import { allowedAddresses } from "./network/addresses"
+import { namesSaved } from "./machine"
+import { failureText } from "./network/refusal"
 import { profileService } from "./target"
 
 const publicAddress = new URL(Product.connection.url)
@@ -44,13 +45,13 @@ export function createConnection(
   const publicStand = () => {
     const status = page().status
 
-    if (status && !status.publicStandDisabled && isPublicStand(status)) return status
+    if (status && !status.publicStandDisabled && isPublicStand(status) && namesSaved(status)) return status
   }
 
   const savedServer = () => {
     const status = page().status
 
-    if (!status || !status.generation || isPublicStand(status)) return
+    if (!status || !status.generation || isPublicStand(status) || !namesSaved(status)) return
 
     if (status.publicStandDisabled && URL.parse(status.url)?.hostname === publicAddress.hostname) return
 
@@ -392,7 +393,7 @@ export function createConnection(
               disabled={working() || !page().status}
               onClick={props.openOwn}
             >
-              {ctx.t(savedServer() ? "editConnection" : "ownServer")}
+              {ctx.t(savedServer() ? "editConnection" : page().status?.administratorAddress ? "signIn" : "ownServer")}
             </Button>
           </div>
         </Show>
@@ -412,7 +413,10 @@ export function createConnection(
         >
           {(message) => (
             <p role="status" class="text-12-regular text-text-base">
-              {ctx.t(message(), { allowed: allowedAddresses(ctx, page().status?.allowedAddresses) })}
+              {failureText(ctx, message(), {
+                address: page().draft?.url ?? "",
+                allowed: page().status?.allowedAddresses,
+              })}
             </p>
           )}
         </Show>

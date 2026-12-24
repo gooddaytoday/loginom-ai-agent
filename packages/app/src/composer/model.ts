@@ -20,6 +20,7 @@ import { usePlatform } from "@/runtime/platform/platform"
 import { useWorkspaceLocation } from "@/workspaces/location"
 import { useData, useServer } from "@/runtime/server/current"
 import { useServerSDK } from "@/runtime/server/client"
+import { useSettingsSurface, type SettingsPluginTab } from "@/settings/surface"
 import { readLocalImage } from "@/runtime/server/image"
 import { showToast } from "@/shell/notifications/toast"
 import { formatServerError } from "@/runtime/server/errors"
@@ -57,6 +58,10 @@ export type ComposerModel = ComposerEditorModel & {
   readonly slashDisabledReason?: string
 }
 
+// SAFETY: The id of the page the Loginom plugin contributes; the toast that opens it shows only where the plugin runs.
+// oxlint-disable-next-line typescript-eslint/no-unsafe-type-assertion
+const networkPage = "network" as SettingsPluginTab
+
 const sendFailedTitle = {
   shell: "prompt.toast.shellSendFailed.title",
   command: "prompt.toast.commandSendFailed.title",
@@ -90,6 +95,7 @@ export function createComposerModel(
   const platform = usePlatform()
   const serverSDK = useServerSDK()
   const tabs = useTabs()
+  const settings = useSettingsSurface()
   const managedConnection = useManagedNavigationConnection()
   const product = () => !!managedConnection()
   const prompt = adapter.state
@@ -380,11 +386,22 @@ export function createComposerModel(
     queueFirst: (inboxID) => options?.queue?.first(inboxID),
     recovery: options?.queue?.recovery,
     notify: {
+      // The closed network takes the models it blocks out of the catalog, so a conversation that used one has none.
       missingSelection: () =>
-        showToast({
-          title: language.t("prompt.toast.modelAgentRequired.title"),
-          description: language.t("prompt.toast.modelAgentRequired.description"),
-        }),
+        showToast(
+          server.ctx.network()?.mode === "closed"
+            ? {
+                title: language.t("prompt.toast.modelNetworkClosed.title"),
+                description: language.t("prompt.toast.modelNetworkClosed.description"),
+                actions: [
+                  { label: language.t("prompt.toast.modelNetworkClosed.open"), onClick: () => settings.open(networkPage) },
+                ],
+              }
+            : {
+                title: language.t("prompt.toast.modelAgentRequired.title"),
+                description: language.t("prompt.toast.modelAgentRequired.description"),
+              },
+        ),
       unqueueable: () => showToast({ title: language.t("prompt.toast.unqueueable.title") }),
       failed: (kind, error) =>
         showToast({

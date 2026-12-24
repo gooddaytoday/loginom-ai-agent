@@ -416,6 +416,10 @@ export const dict = {
   "prompt.toast.uploadFailed.title": "Upload failed",
   "prompt.toast.modelAgentRequired.title": "Select an agent and model",
   "prompt.toast.modelAgentRequired.description": "Choose an agent and model before sending a prompt.",
+  "prompt.toast.modelNetworkClosed.title": "Model unavailable in the closed network",
+  "prompt.toast.modelNetworkClosed.description":
+    "Choose another model. Settings → Network shows which ones are connected and why the others are closed.",
+  "prompt.toast.modelNetworkClosed.open": "Open Network",
   "prompt.toast.unqueueable.title": "This prompt cannot be queued",
   "prompt.toast.worktreeCreateFailed.title": "Failed to create worktree",
   "prompt.toast.sessionCreateFailed.title": "Failed to create session",
@@ -1347,6 +1351,9 @@ export const dict = {
   "settings.providers.networkClosed":
     "Cloud providers are unavailable in the closed network. Connect your own server, or ask your administrator to allow a provider's address.",
   "settings.providers.networkClosed.saved": "Unavailable in the closed network",
+  "settings.providers.tag.administrator": "Set by the administrator",
+  "settings.providers.key.enter": "Enter key",
+  "settings.providers.key.change": "Change key",
   "settings.providers.tag.environment": "Environment",
   "settings.providers.tag.config": "Config",
   "settings.providers.tag.custom": "Custom",

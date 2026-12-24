@@ -440,6 +440,10 @@ export const dict = {
   "prompt.toast.attachmentDuplicate.title": "Этот файл уже загружен",
   "prompt.toast.modelAgentRequired.title": "Выберите агента и модель",
   "prompt.toast.modelAgentRequired.description": "Выберите агента и модель перед отправкой запроса.",
+  "prompt.toast.modelNetworkClosed.title": "Модель недоступна в закрытом контуре",
+  "prompt.toast.modelNetworkClosed.description":
+    "Выберите другую модель. Какие подключены и почему закрыты остальные, видно в «Настройки → Сеть».",
+  "prompt.toast.modelNetworkClosed.open": "Открыть «Сеть»",
   "prompt.toast.unqueueable.title": "Этот запрос нельзя поставить в очередь",
   "prompt.toast.worktreeCreateFailed.title": "Не удалось создать рабочую копию",
   "prompt.toast.sessionCreateFailed.title": "Не удалось создать разговор",
@@ -929,6 +933,9 @@ export const dict = {
   "settings.providers.networkClosed":
     "В закрытом контуре облачные провайдеры недоступны. Подключите «Свой сервер» или попросите администратора разрешить адрес провайдера.",
   "settings.providers.networkClosed.saved": "Недоступен в закрытом контуре",
+  "settings.providers.tag.administrator": "Настроил администратор",
+  "settings.providers.key.enter": "Ввести ключ",
+  "settings.providers.key.change": "Сменить ключ",
   "settings.providers.tag.environment": "Среда",
   "settings.providers.tag.config": "Конфигурация",
   "settings.providers.tag.custom": "Пользовательский",

@@ -6,6 +6,7 @@ import { RadioGroup, RadioItem } from "@opencode/ui/radio"
 import { For, onCleanup, Show, type JSX } from "solid-js"
 import type definition from "../index"
 import { closing, loginomState, modelState, type Contour, type Live, type Model } from "./connections"
+import { brokenNetworkText } from "./refusal"
 
 const modes = ["online", "closed"] as const
 
@@ -30,12 +31,7 @@ export function ModeSection(props: {
             role="alert"
             class="rounded-md border border-v2-state-border-danger bg-v2-state-bg-danger px-4 py-3 text-13-regular text-v2-state-fg-danger [overflow-wrap:anywhere]"
           >
-            {t("network.policy.issue", {
-              reason: t(
-                issue().reason === "settings" ? "network.policy.settings" : `diagnostics.policyIssue.${issue().reason}`,
-              ),
-              file: issue().file,
-            })}
+            {brokenNetworkText(ctx, issue())}
           </p>
         )}
       </Show>

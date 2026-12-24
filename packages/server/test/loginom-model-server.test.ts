@@ -222,6 +222,13 @@ it.live(
         expect(yield* Effect.promise(() => rpc.discover({ address }, options))).toEqual(blocked)
         expect(yield* Effect.promise(() => rpc.save({ address, models: ["alpha"] }, options))).toEqual(blocked)
       }
+      const gone = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() })
+      const silent = gone.url.href
+      yield* Effect.promise(() => gone.stop(true))
+      expect(yield* Effect.promise(() => rpc.discover({ address: silent }, options))).toEqual({
+        ok: false,
+        issue: "modelServerUnreachable",
+      })
       const redirect = yield* Effect.promise(() =>
         rpc.discover({ address: new URL("/redirect", first.server.url).href, key: fixtureKey }, options),
       )

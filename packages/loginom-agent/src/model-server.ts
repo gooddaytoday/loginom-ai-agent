@@ -35,6 +35,13 @@ async function readModels(reply: Response) {
   return Schema.decodeUnknownSync(response)(JSON.parse(text + decoder.decode())).data
 }
 
+/** Nobody answered at the address, unlike a refused key, a certificate or a strange catalog. */
+const silent = (error: unknown) =>
+  error instanceof Error &&
+  (error.name === "TimeoutError" ||
+    ("code" in error &&
+      /^(?:ECONN|ENETUNREACH$|EHOSTUNREACH$|ETIMEDOUT$|ENOTFOUND$|EAI_)/.test(String(error.code))))
+
 const usable = Schema.is(ModelID)
 
 function withoutSecretIDs(ids: readonly string[], key?: string) {
@@ -83,8 +90,8 @@ export function modelServerHandlers(options: {
             const models = [...new Set(withoutSecretIDs(ids, input.key))].slice(0, 4096)
             if (models.length === 0) return { ok: false, issue: "modelServerNoModels" } as const
             return { ok: true, value: models } as const
-          } catch {
-            return { ok: false, issue: "modelServerDiscoveryFailed" } as const
+          } catch (error) {
+            return { ok: false, issue: silent(error) ? "modelServerUnreachable" : "modelServerDiscoveryFailed" } as const
           }
         })
       }),

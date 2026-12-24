@@ -10,6 +10,7 @@ import { OpenCodeLogo } from "@/providers/opencode-logo"
 import { showToast } from "@/shell/notifications/toast"
 import { useProviders } from "@/providers/catalog/providers"
 import { consoleProviderGroup } from "@/providers/catalog/console"
+import { LOCAL_PROGRAMS } from "@/providers/catalog/local-programs"
 import { useIntegrations } from "@/providers/catalog/integrations"
 import {
   createEffect,
@@ -27,7 +28,8 @@ import {
 import { useLanguage } from "@/runtime/i18n/language"
 import { useServerSDK } from "@/runtime/server/client"
 import { formatServerError } from "@/runtime/server/errors"
-import { networkMode } from "@/runtime/server/network-mode"
+import { useServer } from "@/runtime/server/current"
+import { administratorModels } from "@/runtime/server/network-mode"
 import { CONSOLE_INTEGRATION } from "@/providers/connect/dialog-machine"
 import { DialogConnectProvider, useProviderConnectController } from "@/providers/connect/dialog"
 import { useProviderSetups } from "@/providers/connect/setups"
@@ -51,9 +53,6 @@ import "@/settings/settings.css"
 type ProviderSource = "env" | "api" | "account" | "config" | "custom"
 
 type ProviderItem = ReturnType<ReturnType<typeof useProviders>["connected"]>[number]
-
-// Programs of this computer that serve models. In the closed network «Свой сервер» connects them by their address.
-const LOCAL_PROGRAMS = new Set(["atomic-chat", "lmstudio", "lynkr", "privatemode-ai", "qvac"])
 
 const POPULAR_SETTINGS_ORDER = [
   "opencode",
@@ -86,6 +85,7 @@ export const SettingsProviders: Component<{
   const { entries: setups, visible: availableSetups } = useProviderSetups(() => props.directory)
   const language = useLanguage()
   const serverSdk = useServerSDK()
+  const server = useServer()
   const providers = useProviders(() => props.directory)
   const integrations = useIntegrations(() => props.directory)
   const providerConnect = useProviderConnectController()
@@ -377,14 +377,22 @@ export const SettingsProviders: Component<{
 
   const note = (id: string) => PROVIDER_NOTES.find((item) => item.match(id))?.key
 
-  // Loginom's closed network leaves few offers. The question waits for the list, which arrives with the folder and
-  // changes with the network.
-  const [mode] = createResource(
-    () => integrations.ready() && { directory: props.directory, offered: integrations.list() },
-    ({ directory }) => networkMode(serverSdk, directory),
+  const networkClosed = () => server.ctx.network()?.mode === "closed"
+
+  // Asked again when the lists or the network change. The page never waits for the answer: reading a resource that has
+  // none yet would suspend it.
+  const [companyModels] = createResource(
+    () =>
+      integrations.ready() && {
+        directory: props.directory,
+        offered: integrations.list(),
+        shown: available(),
+        network: server.ctx.network(),
+      },
+    ({ directory }) => administratorModels(serverSdk, directory),
   )
-  // Reading a resource that has no answer yet would suspend the whole page.
-  const networkClosed = () => (mode.state === "ready" || mode.state === "refreshing") && mode.latest === "closed"
+  const companyKnown = () => companyModels.state === "ready" || companyModels.state === "refreshing"
+  const companyModel = (id: string) => (companyKnown() ? companyModels.latest?.get(id) : undefined)
 
   /** In the closed network, everything the administrator allowed; «Show more providers» has nothing to add there. */
   const offered = createMemo(() => {
@@ -414,6 +422,11 @@ export const SettingsProviders: Component<{
       integrationID: item.integrationID ?? item.id,
       providerName: name,
     })
+  }
+
+  const editConfigured = async (item: ProviderItem, action: NonNullable<ProviderSetup["edit"]>) => {
+    if (await action.run(serverSdk.api, { id: item.id, keyOnly: !!companyModel(item.id) }, props.directory))
+      await accountActions.refresh().catch(() => undefined)
   }
 
   const removeConfigured = async (item: ProviderItem, action: NonNullable<ProviderSetup["removal"]>) => {
@@ -600,7 +613,8 @@ export const SettingsProviders: Component<{
               <For each={displayedBySource()}>
                 {(item) => {
                   const managedGroup = () => (consoleGroup()?.root.id === item.id ? consoleGroup() : undefined)
-                  const removal = () => setups().find((entry) => entry.matchesProvider?.(item.id))?.removal
+                  const setup = () => setups().find((entry) => entry.matchesProvider?.(item.id))
+                  const company = () => companyModel(item.id)
 
                   return (
                     <Show
@@ -618,14 +632,14 @@ export const SettingsProviders: Component<{
 
                             <div class="settings-provider-main">
                               <span class="settings-provider-name truncate">{item.name}</span>
-                              <Badge>{type(item)}</Badge>
+                              <Badge>{company() ? language.t("settings.providers.tag.administrator") : type(item)}</Badge>
                             </div>
                           </div>
                           <Show
-                            when={!removal() && canManageAccounts(item)}
+                            when={!setup() && canManageAccounts(item)}
                             fallback={
                               <Show
-                                when={removal()}
+                                when={setup()}
                                 fallback={
                                   <Show
                                     when={canDisconnect(item)}
@@ -647,15 +661,39 @@ export const SettingsProviders: Component<{
                                   </Show>
                                 }
                               >
-                                {(action) => (
-                                  <Button
-                                    size="normal"
-                                    variant="ghost-muted"
-                                    disabled={!canRemove(removalState())}
-                                    onClick={() => void removeConfigured(item, action())}
-                                  >
-                                    {action().title}
-                                  </Button>
+                                {(owner) => (
+                                  <div class="settings-provider-server-actions">
+                                    {/* Whose server it is decides what a person may do with it. */}
+                                    <Show when={companyKnown() && owner().edit}>
+                                      {(edit) => (
+                                        <Button
+                                          size="normal"
+                                          variant={company()?.withoutKey ? "neutral" : "ghost-muted"}
+                                          onClick={() => void editConfigured(item, edit())}
+                                        >
+                                          {company()
+                                            ? language.t(
+                                                company()?.withoutKey
+                                                  ? "settings.providers.key.enter"
+                                                  : "settings.providers.key.change",
+                                              )
+                                            : edit().title}
+                                        </Button>
+                                      )}
+                                    </Show>
+                                    <Show when={companyKnown() && !company() && owner().removal}>
+                                      {(removal) => (
+                                        <Button
+                                          size="normal"
+                                          variant="ghost-muted"
+                                          disabled={!canRemove(removalState())}
+                                          onClick={() => void removeConfigured(item, removal())}
+                                        >
+                                          {removal().title}
+                                        </Button>
+                                      )}
+                                    </Show>
+                                  </div>
                                 )}
                               </Show>
                             }

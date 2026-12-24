@@ -23,15 +23,25 @@ export function openModelServer(ctx: Parameters<Plugin.Setup<typeof definition>>
     onCleanup(() => saved.resolve(false))
 
     return (
-      <Dialog fit containerClass="!max-w-[calc(100vw-32px)]" class="[&_[data-slot=dialog-header]]:!px-5">
+      <Dialog
+        fit
+        containerClass="!max-w-[calc(100vw-32px)]"
+        class="[&_[data-slot=dialog-header]]:!px-5"
+      >
         <DialogHeader>
-          <DialogTitle>{ctx.t("modelServerTitle")}</DialogTitle>
+          <DialogTitle>
+            {ctx.t(
+              input.keyOnly ? "modelServerKeyTitle" : input.provider ? "modelServerEditTitle" : "modelServerTitle",
+            )}
+          </DialogTitle>
         </DialogHeader>
         <DialogBody>
           <Suspense>
             <ModelServer
               client={input.client}
               location={input.directory ? { directory: input.directory } : undefined}
+              provider={input.provider}
+              keyOnly={input.keyOnly}
               onConnected={async () => {
                 saved.resolve(true)
                 dialog.close()

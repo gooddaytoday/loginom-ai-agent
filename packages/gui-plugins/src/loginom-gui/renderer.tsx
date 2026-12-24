@@ -44,6 +44,7 @@ import { registerFilesAndSteps } from "./files-and-steps"
 import type definition from "./index"
 import { restoreLocalPackage, savedLocalPackagePath, saveLocalPackagePath } from "./local-package"
 import { transitionUploadWarning, type UploadWarningEvent, type UploadWarnings } from "./machine"
+import { openModelServer } from "./model-server-dialog"
 import { modelServerSetupID } from "./model-server-setup"
 import { createNavigationActions } from "./navigation-actions"
 import { askNewProject, type NewProject } from "./new-project"
@@ -298,6 +299,13 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       return ctx.t("modelServerTitle")
     },
     matchesProvider: isModelServerID,
+    edit: {
+      get title() {
+        return ctx.t("modelServerEdit")
+      },
+      run: (client, provider, directory) =>
+        openModelServer(ctx, { client, directory, provider: provider.id, keyOnly: provider.keyOnly }),
+    },
     removal: {
       get title() {
         return ctx.t("modelServerRemove")

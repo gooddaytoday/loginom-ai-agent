@@ -80,6 +80,22 @@ export interface ProviderSetup {
   ) => Promise<void>
   /** Identifies configured providers to place alongside the action in Settings. */
   readonly matchesProvider?: (id: string) => boolean
+  /** Change action for providers that own a profile entry. */
+  readonly edit?: {
+    /** Localized label for the button. */
+    readonly title: string
+    /** Opens the form of a connected provider, returning true once a person saved it. */
+    readonly run: (
+      client: OpenCodeClient,
+      provider: {
+        /** ID of the connected provider. */
+        readonly id: string
+        /** An administrator set the provider up, so only its key can change. */
+        readonly keyOnly: boolean
+      },
+      directory: string | undefined,
+    ) => Promise<boolean>
+  }
   /** Removal action for providers that own a profile entry rather than just a credential. */
   readonly removal?: {
     /** Localized label for the removal button. */

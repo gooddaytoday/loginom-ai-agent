@@ -1782,7 +1782,7 @@ for (const width of [1440, 390]) {
     }
     const alert = panel.getByRole("alert")
     await expect(alert).toContainText(network.policyFile)
-    await expect(alert).toContainText("Из-за ошибки в файле приложение подключается только к этому компьютеру.")
+    await expect(alert).toContainText("Настройка администратора повреждена, сеть закрыта.")
     await expect(panel.getByText("Покажите это сообщение администратору: исправить файл может только он.", { exact: true })).toBeVisible()
     await expect(panel.getByText("Отключено закрытым контуром", { exact: true })).toHaveCount(3)
     expect(await alert.evaluate((element) => getComputedStyle(element).color)).not.toBe(
@@ -1923,7 +1923,7 @@ test("the Loginom form names the administrator's addresses when it refuses anoth
   await form.getByLabel("Password", { exact: true }).fill(loginomPassword)
   await form.getByRole("button", { name: "Save", exact: true }).click()
   await expect(form).toContainText(
-    "Your administrator does not allow this address. Allowed: https://loginom.example, http://model.example:8000.",
+    "The closed network does not let the app reach https://other.example. Allowed: https://loginom.example, http://model.example:8000. Only an administrator can change the list.",
   )
   expect(fixture.saves).toEqual([])
 })
@@ -5715,7 +5715,7 @@ test("providers: the Russian dialog lists other providers and warns when saving 
   await form.getByLabel("Адрес", { exact: true }).fill("http://other.example/v1")
   await form.getByRole("button", { name: "Найти модели", exact: true }).click()
   await expect(form.getByRole("alert")).toHaveText(
-    "Этого адреса нет в списке администратора. Разрешены: http://model.example:8000.",
+    "Закрытый контур не пускает к http://other.example. Разрешены: http://model.example:8000. Изменить список может администратор.",
   )
   await form.getByLabel("Адрес", { exact: true }).fill(address)
   const key = form.getByLabel("Ключ API (необязательно)", { exact: true })

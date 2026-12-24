@@ -82,7 +82,10 @@ test("the model picker without models offers only the company's own server in a 
     directory,
     provider: NO_PROVIDER,
     integrations: [],
-    onRpc: service.onRpc,
+    onRpc: (request) =>
+      request.rpcID === "loginom.model-server" && request.method === "catalogAvailable"
+        ? { output: { ok: true, value: false, connectAllowed: true } }
+        : service.onRpc(request),
   })
   await page.locator('[data-action="composer-model"]').click()
   const picker = page.getByRole("dialog")
@@ -96,6 +99,11 @@ test("the model picker without models offers only the company's own server in a 
   for (const text of ["Free models provided by OpenCode", "Add more models", "More providers"])
     await expect(picker.getByText(text, { exact: true })).toHaveCount(0)
   await expect(promise).toHaveCount(0)
+  await picker.getByRole("button", { name: "Connect your own server", exact: true }).click()
+  const form = page.getByRole("dialog", { name: "Custom server (OpenAI-compatible)", exact: true })
+  await expect(form.getByLabel("Address", { exact: true })).toHaveAccessibleDescription(
+    "In the closed network this address becomes allowed.",
+  )
 })
 
 test("the palette promises no subscription and no usage in a closed network", async ({ page }) => {
