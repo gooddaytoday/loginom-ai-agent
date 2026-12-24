@@ -156,6 +156,33 @@ const lifecycle = createDriver({
   exit: () => undefined,
 })
 
+if (scenario === "closed contour") {
+  const { DesktopNetwork } = await import("@opencode/gui-plugins/desktop-network")
+  const network = await DesktopNetwork.start(async () => ({
+    mode: "closed",
+    allowed: ["https://loginom.example"],
+    managed: true,
+    policy: { state: "absent", file: "" },
+  }))
+  DesktopNetwork.install(network)
+  process.env.HTTPS_PROXY = "http://proxy.invalid:3128"
+  getStore(SETTINGS_STORE).set("systemProxyEnabled", true)
+  const direct = await shutdownRuntime.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        // The default resolver: the stand-in session has no `resolveProxy`, so asking Chromium would fail.
+        const proxy = yield* startSystemProxy(lifecycle.state, desktopProxyPreference(state))
+
+        return { environment: yield* proxy.environment({ OWN: "1" }), setting: proxy.setting() }
+      }),
+    ),
+  )
+  expect(direct.setting).toEqual({ enabled: false, status: "none" })
+  expect(direct.environment).toMatchObject({ OWN: "1", LOGINOM_AI_AGENT_RUNTIME_PROXY_SOURCE: "disabled" })
+  expect(Object.keys(direct.environment).filter((name) => /^(http|https|all)_proxy$/i.test(name))).toEqual([])
+  process.exit(0)
+}
+
 const attempts: AbortSignal[] = []
 
 const awaitingDetection = Promise.withResolvers<void>()

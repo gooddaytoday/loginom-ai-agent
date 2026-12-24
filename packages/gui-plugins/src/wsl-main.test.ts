@@ -7,6 +7,7 @@ import { Product } from "@loginom-ai-agent/product"
 import type { Cleanup, MainContext } from "@opencode/plugin/gui/main"
 import { wslSetupCommand } from "./loginom-gui/wsl-path"
 import type { Wsl, WslServersState } from "./wsl/contract"
+import { DesktopNetwork } from "./desktop-network"
 import setup from "./wsl-main"
 
 const environment = { ...process.env }
@@ -90,6 +91,60 @@ test("main starts a server saved by the new client and keeps a migrated 0.4 serv
   expect(invoked.every((line) => line === "wsl -d Debian --exec")).toBe(true)
   expect(writes).toEqual([])
   expect(settings.get("wslServers")).toBe(saved)
+})
+
+test("the closed contour starts no WSL program for a saved or a new server", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "wsl-closed-"))
+  cleanups.push(() => rm(dir, { recursive: true, force: true }))
+  const calls = join(dir, "calls")
+  await Promise.all(
+    ["wsl", "wsl.exe", "powershell.exe"].map((name) =>
+      writeFile(join(dir, name), `#!/bin/sh\necho "${name}" >> "${calls}"\n`, { mode: 0o755 }),
+    ),
+  )
+  process.env.PATH = `${dir}${delimiter}${path}`
+
+  const network = await DesktopNetwork.start(async () => ({
+    mode: "closed",
+    allowed: [],
+    managed: true,
+    policy: { state: "absent", file: "" },
+  }))
+
+  DesktopNetwork.install(network)
+  cleanups.push(() => {
+    network.stop()
+    DesktopNetwork.install(undefined)
+  })
+  const teardown: Cleanup[] = []
+  const provided: { addServer(input: { distro: string }): Promise<unknown>; startServer(input: { id: string }): Promise<unknown> }[] = []
+
+  const ctx = {
+    cli: { version: "2.3.0" },
+    app: { packaged: true, version: "2.3.0" },
+    log: { write: () => undefined },
+    t: (key: string) => key,
+    storage: {
+      store: () => ({ value: { servers: [{ id: "wsl:Debian", distro: "Debian", autostart: true }] }, set: () => undefined }),
+    },
+    provide: (_token: typeof Wsl, impl: (typeof provided)[number]) => {
+      provided.push(impl)
+
+      return { changed: () => undefined }
+    },
+    onCleanup: (fn: Cleanup) => teardown.unshift(fn),
+  }
+
+  // SAFETY: the same members of the context as in the test above.
+  // oxlint-disable-next-line anti-slop/no-chained-type-assertions -- see SAFETY above
+  await setup(ctx as unknown as MainContext)
+  cleanups.push(async () => {
+    await Promise.all(teardown.map((cleanup) => cleanup()))
+  })
+  await expect(provided[0]!.startServer({ id: "wsl:Debian" })).rejects.toThrow("error.networkClosed")
+  await expect(provided[0]!.addServer({ distro: "Ubuntu" })).rejects.toThrow("error.networkClosed")
+  await Bun.sleep(100)
+  expect(await Bun.file(calls).exists()).toBe(false)
 })
 
 test.skipIf(process.platform !== "linux")(

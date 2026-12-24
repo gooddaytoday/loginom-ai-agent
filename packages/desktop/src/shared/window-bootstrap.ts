@@ -5,6 +5,8 @@ export type WindowBootstrap = {
   firstLaunchPending?: boolean
   /** The app runs packaged (`app.isPackaged`), as plugins' `App.packaged` reports in both processes. */
   packaged?: boolean
+  /** «Закрытый контур»: the window starts no error reports. */
+  closedNetwork?: boolean
 }
 
 const prefix = "--opencode-window="

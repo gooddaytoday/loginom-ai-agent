@@ -1,3 +1,4 @@
+import { guardRequests } from "../desktop-network"
 import { randomUUID } from "node:crypto"
 import { addAbortListener } from "node:events"
 import { rm } from "node:fs/promises"
@@ -44,13 +45,7 @@ async function fetchWslRelease(input: ReleaseInput, active: Set<DownloadWatch>, 
   const { signal } = watch
 
   // Chromium gates each redirect of a manually followed request before sending it.
-  if (!active.size)
-    transport.webRequest.onBeforeRequest((_details, callback) => {
-      void Promise.all(Array.from(active, (operation) => operation.check())).then(
-        () => callback({ cancel: false }),
-        () => callback({ cancel: true }),
-      )
-    })
+  const remove = guardRequests(transport, () => watch.check().then(() => true))
   active.add(watch)
 
   try {
@@ -80,20 +75,16 @@ async function fetchWslRelease(input: ReleaseInput, active: Set<DownloadWatch>, 
   } finally {
     active.delete(watch)
 
-    if (!active.size) transport.webRequest.onBeforeRequest(null)
+    remove()
   }
 }
 
 export function createWslPlatformTransport(readOnline: () => Promise<boolean>, systemProxyEnabled: () => boolean) {
   const transport = session.fromPartition("loginom-wsl-platform-" + randomUUID(), { cache: false })
-  transport.webRequest.onBeforeRequest((details, callback) => {
+  const remove = guardRequests(transport, (details) => {
     const target = URL.parse(details.url)
-    if (!target || target.protocol !== "https:" || target.username || target.password) return callback({ cancel: true })
 
-    void readOnline().then(
-      (allowed) => callback({ cancel: !allowed }),
-      () => callback({ cancel: true }),
-    )
+    return !!target && target.protocol === "https:" && !target.username && !target.password && readOnline()
   })
 
   return {
@@ -105,7 +96,7 @@ export function createWslPlatformTransport(readOnline: () => Promise<boolean>, s
       return requestWslResponse(url.href, transport, { kind: "generic", feed: url.href }, proxy.credentials, signal)
     },
     close() {
-      transport.webRequest.onBeforeRequest(null)
+      remove()
     },
   }
 }

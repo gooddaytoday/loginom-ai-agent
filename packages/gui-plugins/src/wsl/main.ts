@@ -5,6 +5,7 @@ import { Wsl } from "./contract"
 import { createWslRuntime, type WslRuntime } from "./runtime"
 import { createWslServersController, wslServerIdForDistro } from "./servers"
 import { spawnWslSidecar } from "./sidecar"
+import { contourClosed, onContourClosed } from "../desktop-network"
 import type { WslWindowsDownloads } from "./windows-downloads"
 
 // A record is kept when it names a distro; an id that is missing or not a non-empty string is derived from the distro.
@@ -88,23 +89,33 @@ export function setupWsl(ctx: MainContext, cli: WslCliAdapter) {
     },
   })
 
+  // A distribution is a computer of its own, and the contour's list does not reach into it.
+  const open = <A>(run: () => Promise<A>) =>
+    contourClosed() ? Promise.reject(new Error(t("error.networkClosed"))) : run()
+
   const provider = ctx.provide(Wsl, {
     state: () => controller.getState(),
     probeRuntime: () => controller.probeRuntime(),
     refreshDistros: () => controller.refreshDistros(),
-    installWsl: () => controller.installWsl(),
-    installDistro: (input) => controller.installDistro(input.name),
+    installWsl: () => open(() => controller.installWsl()),
+    installDistro: (input) => open(() => controller.installDistro(input.name)),
     probeAddable: (input) => controller.probeAddable(input.distros),
-    installOpencode: (input) => controller.installOpencode(input.name),
-    addServer: (input) => controller.addServer(input.distro),
+    installOpencode: (input) => open(() => controller.installOpencode(input.name)),
+    addServer: (input) => open(() => controller.addServer(input.distro)),
     removeServer: (input) => controller.removeServer(input.id),
-    startServer: (input) => controller.startServer(input.id),
+    startServer: (input) => open(() => controller.startServer(input.id)),
     stopServer: (input) => controller.stopServer(input.id),
   })
 
   ctx.onCleanup(controller.subscribe(() => provider.changed()))
   // Finalizers run in reverse: the servers stop before the state stops being published.
   ctx.onCleanup(() => controller.stopServers())
+
   // В-101: imported 0.4 entries have no autostart flag and stay stopped.
-  controller.startConfiguredServers()
+  if (!contourClosed()) controller.startConfiguredServers()
+  ctx.onCleanup(
+    onContourClosed(() => {
+      for (const { config } of controller.getState().servers) void controller.stopServer(config.id).catch(() => undefined)
+    }),
+  )
 }

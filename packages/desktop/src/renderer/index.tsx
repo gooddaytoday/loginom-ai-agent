@@ -22,4 +22,4 @@ const dispose = render(() => <DesktopApp api={api} version={version} />, root)
 // Release the app and plugin subscriptions before Chromium tears down the renderer's connections.
 window.addEventListener("pagehide", dispose, { once: true })
 
-void initializeSentry(version)
+if (!window.electron.bootstrap.closedNetwork) void initializeSentry(version)

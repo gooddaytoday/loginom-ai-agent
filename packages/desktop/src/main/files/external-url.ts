@@ -9,6 +9,11 @@ export function resolveExternalURL(value: string) {
   return undefined
 }
 
+/** A Windows network share, such as `\\server\folder`. Opening one connects to its server. */
+export function networkShare(target: string, platform = process.platform) {
+  return platform === "win32" && /^[\\/]{2}(?![?.][\\/](?!UNC[\\/]))/i.test(target)
+}
+
 export function resolveLocalFilePath(value: string) {
   if (!URL.canParse(value)) return undefined
   const url = new URL(value)

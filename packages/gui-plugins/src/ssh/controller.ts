@@ -39,6 +39,8 @@ export const createSshController = Effect.fn("Ssh.controller")(function* (input:
   command?: readonly string[]
   configs: readonly SshConfig[]
   save: (configs: readonly SshConfig[]) => Effect.Effect<void, SshFailure>
+  /** «Закрытый контур» keeps SSH out whole: nobody can check where a tunnel leads. */
+  contour?: { readonly closed: () => boolean; readonly onClosed: (listener: () => void) => () => void }
 }) {
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
@@ -124,6 +126,12 @@ export const createSshController = Effect.fn("Ssh.controller")(function* (input:
       .pipe(Effect.catch((error) => Effect.logError("Failed to save SSH servers", error)))
   }
 
+  const contourCloses = Effect.callback<never, SshFailure>((resume) => {
+    const stop = input.contour?.onClosed(() => resume(Effect.fail(new SshFailure("network"))))
+
+    return Effect.sync(() => stop?.())
+  })
+
   const startAttempt = Effect.fnUntraced(function* (effect: Extract<SshMainEffect, { type: "attempt.start" }>) {
     // The attempt this one replaces finishes stopping first.
     const previous = [...connections.values()].filter((connection) => connection.id === effect.id)
@@ -132,6 +140,7 @@ export const createSshController = Effect.fn("Ssh.controller")(function* (input:
       discard: true,
     }).pipe(
       Effect.andThen(connect(effect.config, effect.attempt, effect.replace)),
+      Effect.raceFirst(contourCloses),
       Effect.catchCause((cause) => {
         if (Cause.hasInterruptsOnly(cause)) return Effect.void
         const failure = SshFailure.from(Cause.squash(cause))
@@ -155,6 +164,7 @@ export const createSshController = Effect.fn("Ssh.controller")(function* (input:
     runSsh(options).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner))
 
   const connect = Effect.fn("Ssh.connect")(function* (config: SshConfig, attempt: number, replace: boolean) {
+    if (input.contour?.closed()) return yield* Effect.fail(new SshFailure("network"))
     const id = config.id
     const target = yield* Effect.try({ try: () => parseTarget(config.target), catch: SshFailure.from })
     const directory = yield* fs.makeTempDirectoryScoped({ prefix: "oc-ssh-" })

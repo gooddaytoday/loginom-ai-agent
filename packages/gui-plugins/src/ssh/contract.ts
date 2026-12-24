@@ -36,6 +36,7 @@ export const SshError = Schema.Literals([
   "host-key",
   "ssh-missing",
   "unpublished",
+  "network",
 ])
 
 export type SshError = typeof SshError.Type

@@ -38,5 +38,6 @@ export default {
   "form.namePlaceholder": "Этот компьютер",
   "form.add": "Добавить сервер",
   "menu.delete": "Удалить",
+  "error.network": "В закрытом контуре подключения по SSH выключены.",
   "error.unavailable": "SSH недоступен",
 }

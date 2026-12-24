@@ -7,9 +7,10 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { NsisUpdater } from "electron-updater/out/NsisUpdater.js"
 import { checkAutomaticUpdate, downloadSignedUpdate, loadSignedUpdate } from "./signed-feed"
+import { desktopNetwork } from "../desktop-network"
 import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
 import { MachinePolicy } from "@loginom-ai-agent/product/policy"
-import { desktopNetwork, readUpdateBytes, readUpdateSettings, updateAssetUrl, updateTargetAllowed, UpdateHttpError } from "../update-feed"
+import { readUpdateBytes, readUpdateSettings, updateAssetUrl, updateTargetAllowed, UpdateHttpError } from "../update-feed"
 
 const installedVersion = "0.4.4"
 

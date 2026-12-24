@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { app, BrowserWindow, screen, shell } from "electron"
+import { app, BrowserWindow, screen } from "electron"
 import { APP_NAME } from "../constants"
+import { openExternalLink } from "../files/external-link"
 import { resolveExternalURL } from "../files/external-url"
 import { windowArguments } from "./bootstrap"
 import { WINDOW_IDS_KEY } from "../storage/keys"
@@ -48,7 +49,7 @@ const perform = (command: EarlyWindowCommand<EarlyWindow>) => {
   if (command.type === "open-external-early") {
     const target = resolveExternalURL(command.url)
 
-    if (target) void shell.openExternal(target)
+    if (target) void openExternalLink(target)
 
     return
   }

@@ -43,6 +43,7 @@ export default {
   "onboarding.adding": "Добавление…",
   "error.unavailable": "WSL недоступна",
   "error.listInstalled": "Не удалось получить список установленных дистрибутивов WSL",
+  "error.networkClosed": "В закрытом контуре серверы WSL выключены.",
   "error.networkBlocked":
     "Сетевая политика запрещает загрузки WSL. Запустите разрешённый автономный установщик или импортируйте образ WSL либо архив tar в Windows. Затем повторите проверку.",
   "error.listOnline": "Не удалось загрузить каталог дистрибутивов WSL.",

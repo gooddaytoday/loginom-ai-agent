@@ -420,7 +420,7 @@ function failed(
   const retry =
     !!server.savedConfig &&
     failures < SSH_RETRY_LIMIT &&
-    !["input", "platform", "unpublished", "host-key", "ssh-missing"].includes(code) &&
+    !["input", "platform", "unpublished", "host-key", "ssh-missing", "network"].includes(code) &&
     !/Permission denied/.test(detail)
 
   if (!retry)

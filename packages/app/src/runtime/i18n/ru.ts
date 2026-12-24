@@ -117,6 +117,12 @@ export const dict = {
   "desktop.picker.error.notSelected": "В средстве выбора не выбран файл",
   "desktop.picker.error.sizeLimit": "Размер выбранных вложений превышает лимит {{limit}} МБ",
 
+  "desktop.network.linkClosed.title": "Закрытый контур не открывает этот адрес",
+  "desktop.network.linkClosed.detail":
+    "Адреса {{address}} нет в списке разрешённых. Скопируйте адрес, чтобы открыть его в другом месте.",
+  "desktop.network.linkClosed.copy": "Скопировать адрес",
+  "desktop.network.linkClosed.close": "Закрыть",
+  "desktop.network.shareClosed": "Закрытый контур не открывает сетевые папки",
   "desktop.contextMenu.spellcheck": "Проверка орфографии",
   "desktop.contextMenu.spellcheckLanguages": "Языки проверки орфографии",
   "command.category.suggested": "Предложено",

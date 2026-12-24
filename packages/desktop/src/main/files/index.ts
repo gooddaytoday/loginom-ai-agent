@@ -7,7 +7,9 @@ import type { DirectoryPickerOptions, FilePickerOptions, SaveFilePickerOptions }
 import { scoped } from "../native/logging"
 import { nativeT } from "../native/translations"
 import { assertAttachmentBudget, createPickedFileAuthorizations, readAttachment } from "./attachment-picker"
-import { resolveExternalURL, resolveLocalFilePath } from "./external-url"
+import { openExternalLink } from "./external-link"
+import { networkShare, resolveExternalURL, resolveLocalFilePath } from "./external-url"
+import { contourClosed } from "@opencode/gui-plugins/desktop-network"
 
 export type Interface = ReturnType<typeof make>
 
@@ -124,6 +126,9 @@ function make(
       return true
     }),
     openPath: Effect.fn("DesktopFiles.openPath")(function* (target: string, application?: string) {
+      if (contourClosed() && networkShare(target))
+        return yield* Effect.fail(new Error(nativeT("desktop.network.shareClosed")))
+
       if (!application) {
         const error = yield* Effect.promise(() => shell.openPath(target))
 
@@ -210,8 +215,7 @@ export const openExternalURL = Effect.fn("DesktopFiles.openExternalURL")(functio
     return false
   }
 
-  return yield* Effect.tryPromise(() => shell.openExternal(url)).pipe(
-    Effect.as(true),
+  return yield* Effect.tryPromise(() => openExternalLink(url)).pipe(
     Effect.catch((error) =>
       scoped("window", Effect.logError("failed to open external target", { url, error })).pipe(Effect.as(false)),
     ),

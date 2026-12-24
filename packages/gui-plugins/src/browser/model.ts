@@ -127,6 +127,8 @@ export function createModel(ctx: SetupContext<typeof definition>) {
 
     if (error === "browser.address.web") return ctx.t("refused.web")
 
+    if (error === "browser.address.network") return ctx.t("refused.network")
+
     return ctx.t("common.requestFailed")
   }
 

@@ -1,5 +1,6 @@
 import { app } from "electron"
 import { Predicate } from "effect"
+import { contourClosed } from "@opencode/gui-plugins/desktop-network"
 import { windowBootstrapArgument, type WindowBootstrap } from "../../shared/window-bootstrap"
 import { FIRST_LAUNCH_ONBOARDING_COMPLETE_KEY } from "../storage/keys"
 import { getStore } from "../storage/store"
@@ -14,6 +15,7 @@ export function windowBootstrap(id: string): WindowBootstrap {
     id,
     firstLaunchPending: Predicate.isBoolean(complete) ? !complete : undefined,
     packaged: app.isPackaged,
+    closedNetwork: contourClosed(),
   }
 }
 

@@ -59,7 +59,7 @@ class FakeSession {
   filter: Filter | null | undefined
 
   readonly webRequest = {
-    onBeforeRequest: (filter: Filter | null) => {
+    onBeforeRequest: (_urls: { urls: string[] } | null, filter: Filter | null = null) => {
       this.filter = filter
     },
   }

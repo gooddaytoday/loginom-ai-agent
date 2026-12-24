@@ -1,3 +1,4 @@
+import { guardRequests } from "../desktop-network"
 import { execFile } from "node:child_process"
 import { addAbortListener } from "node:events"
 import { rm } from "node:fs/promises"
@@ -94,14 +95,13 @@ export const make = Effect.fn("Updater.platform")(function* (
   // Chromium gates electron-updater's installer requests and each redirect before any bytes are sent.
   yield* Effect.acquireRelease(
     Effect.sync(() =>
-      updateClient.netSession.webRequest.onBeforeRequest((details, callback) => {
-        const denied = selectedSettings?.sources.some((source) => !updateTargetAllowed(details.url, source))
+      guardRequests(updateClient.netSession, (details) => {
+        if (selectedSettings?.sources.some((source) => !updateTargetAllowed(details.url, source))) return false
 
-        if (denied || !active) return callback({ cancel: denied ?? false })
-        void active.check().then(() => callback({ cancel: false }), () => callback({ cancel: true }))
+        return active ? active.check().then(() => true) : true
       }),
     ),
-    () => Effect.sync(() => updateClient.netSession.webRequest.onBeforeRequest(null)),
+    (remove) => Effect.sync(remove),
   )
 
   const withDownloads = async <A>(

@@ -12,6 +12,7 @@ export class SshFailure extends Schema.TaggedError<SshFailure>()("SshFailure", {
     "service",
     "unpublished",
     "ssh-missing",
+    "network",
   ]),
   detail: Schema.String,
 }) {

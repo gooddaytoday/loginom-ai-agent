@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { resolve } from "node:path"
 import { pathToFileURL } from "node:url"
-import { resolveExternalURL, resolveLocalFilePath } from "./external-url"
+import { networkShare, resolveExternalURL, resolveLocalFilePath } from "./external-url"
 
 describe("external URLs", () => {
   test("opens only web and mail URLs externally", () => {
@@ -11,6 +11,17 @@ describe("external URLs", () => {
 
     for (const url of ["file:///tmp/index.html", "javascript:alert(1)", "data:text/html,hello", "not a url"])
       expect(resolveExternalURL(url)).toBeUndefined()
+  })
+
+  test.each([
+    ["\\\\server\\share\\a.docx", true],
+    ["//server/share/a.docx", true],
+    ["\\\\?\\UNC\\server\\share", true],
+    ["\\\\?\\C:\\work\\a.docx", false],
+    ["C:\\work\\a.docx", false],
+  ])("a Windows path %s is a network share: %p", (target, expected) => {
+    expect(networkShare(target, "win32")).toBe(expected)
+    expect(networkShare(target, "linux")).toBe(false)
   })
 
   test("resolves only local file URLs", () => {

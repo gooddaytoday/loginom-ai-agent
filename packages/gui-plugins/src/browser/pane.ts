@@ -11,6 +11,7 @@ import { createBrowserPage, type BrowserPage, type Shared } from "./chromium"
 import { browserFailure } from "./errors"
 import { createBrowserNetwork, type BrowserNetwork } from "./network"
 import { destinationOrigin, fileURLWithin, refusal } from "./policy"
+import { contourAllows, guardRequests } from "../desktop-network"
 import { createRefs } from "./refs"
 import type { PaneEvent } from "./ipc"
 import {
@@ -100,11 +101,11 @@ export function createBrowserPane(input: {
 
       // Navigation guards cover documents; subresources (img, script, fetch) also must not read
       // file: URLs outside the roots. One listener per partition covers every page in this attachment.
-      electron.session
-        .fromPartition(partition)
-        .webRequest.onBeforeRequest({ urls: ["file://*/*"] }, (details, callback) =>
-          callback({ cancel: !fileURLWithin(details.url, selectFileRoots(machine.state, binding)) }),
-        )
+      guardRequests(
+        electron.session.fromPartition(partition),
+        (details) =>
+          !details.url.startsWith("file:") || fileURLWithin(details.url, selectFileRoots(machine.state, binding)),
+      )
 
       const closed = () => dispatchBinding(binding, { type: "owner.closed" })
 
@@ -335,7 +336,7 @@ export function createBrowserPane(input: {
 
       // The window explains a refused address by its code; the agent's commands get main's own message instead.
       const reason =
-        url === undefined ? undefined : refusal(url, { fileRoots: selectFileRoots(machine.state, binding) })
+        url === undefined ? undefined : refusal(url, { fileRoots: selectFileRoots(machine.state, binding), allows: contourAllows })
 
       if (reason) throw new Error(reason)
       // A navigation that the next one replaced, such as a second submit or a redirect, rejects with ERR_ABORTED while

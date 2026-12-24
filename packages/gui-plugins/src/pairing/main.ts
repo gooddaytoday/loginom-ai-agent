@@ -1,3 +1,4 @@
+import { contourClosed } from "../desktop-network"
 import { execFile } from "node:child_process"
 import { powerSaveBlocker } from "electron"
 import { Schema } from "effect"
@@ -120,6 +121,7 @@ const setup: Plugin.MainSetup = (ctx) => {
     // Changing the setting stops the service, and starting it again brings it back. A window that closes meanwhile
     // does not cancel the change.
     setRemote: async (enabled) => {
+      if (enabled && contourClosed()) throw new Error(ctx.t("error.networkClosed"))
       await service({ kind: "set-remote", enabled })
     },
     screenActive,

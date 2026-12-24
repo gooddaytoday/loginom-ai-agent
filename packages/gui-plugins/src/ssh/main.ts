@@ -6,6 +6,7 @@ import type { Plugin } from "@opencode/plugin/gui/main"
 import { SshFailure } from "./command"
 import { Ssh, SshConfig } from "./contract"
 import { createSshController } from "./controller"
+import { contourClosed, onContourClosed } from "../desktop-network"
 
 const setup: Plugin.MainSetup = async (ctx) => {
   const cli = ctx.cli
@@ -35,6 +36,7 @@ const setup: Plugin.MainSetup = async (ctx) => {
       command: cli.command,
       configs: saved.value,
       save: (configs) => Effect.try({ try: () => saved.set(configs), catch: SshFailure.from }),
+      contour: { closed: contourClosed, onClosed: onContourClosed },
     }).pipe(Scope.provide(scope)),
   )
 

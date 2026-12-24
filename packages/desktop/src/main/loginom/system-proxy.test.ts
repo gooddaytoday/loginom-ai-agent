@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url"
 
 test.each([
   "legacy off",
+  "closed contour",
   "unreachable",
   "socks-only",
   "timeout",

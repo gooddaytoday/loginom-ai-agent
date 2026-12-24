@@ -48,6 +48,7 @@ import {
   refusal,
   type Policy,
 } from "./policy"
+import { contourAllows } from "../desktop-network"
 import type { PaneElement } from "./ipc"
 
 type Element = { backendID: number; frameID: string; sessionID?: string }
@@ -209,6 +210,7 @@ export function createBrowserPage(
     get fileRoots() {
       return options.fileRoots?.() ?? []
     },
+    allows: contourAllows,
   }
 
   const view = new electron.WebContentsView({
@@ -446,7 +448,7 @@ export function createBrowserPage(
   contents.on("will-redirect", guard)
   // Links opened with Cmd or Ctrl arrive as background tabs, and stay behind the current one as in the system browser.
   contents.setWindowOpenHandler(({ url, disposition }) =>
-    url === "about:blank" || destinationOrigin(url)
+    url === "about:blank" || (destinationOrigin(url) && contourAllows(url))
       ? {
           action: "allow",
           outlivesOpener: true,

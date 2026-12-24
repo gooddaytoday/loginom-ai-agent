@@ -4,6 +4,8 @@ import type { Session } from "@opencode/schema/session"
 import { Browser } from "@opencode/plugin-browser/rpc"
 import { BrowserProxy } from "@opencode/plugin-browser/proxy"
 import { Effect } from "effect"
+import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
+import { contourAllowsHost, hostAddress } from "../desktop-network"
 import { Base64 } from "effect/encoding"
 
 export type BrowserNetwork = Effect.Success<ReturnType<typeof createBrowserNetwork>>
@@ -19,8 +21,11 @@ export const createBrowserNetwork = Effect.fn("BrowserNetwork.create")(function*
   const proxy = yield* Effect.acquireRelease(
     Effect.tryPromise(() =>
       BrowserProxy.make({
+        // Chromium asks this proxy for more than the pages `guardRequests` sees, such as connections it opens ahead.
         open: (target, signal) =>
-          Effect.runPromise(input.rpc["tunnel.open"]({ ...input.attachment, target }, options), { signal }),
+          contourAllowsHost(target.host, target.port)
+            ? Effect.runPromise(input.rpc["tunnel.open"]({ ...input.attachment, target }, options), { signal })
+            : Promise.reject(NetworkMode.closedError(hostAddress(target.host, target.port))),
         read: (tunnelID, signal) =>
           Effect.runPromise(input.rpc["tunnel.read"]({ ...input.attachment, tunnelID }, options), { signal }),
         write: (tunnelID, data, end, signal) =>

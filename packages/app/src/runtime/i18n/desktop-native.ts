@@ -306,6 +306,13 @@ export const DESKTOP_NATIVE_ENGLISH = {
   "desktop.picker.error.notSelected": "File was not selected by the picker",
   "desktop.picker.error.sizeLimit": "Selected attachments exceed the {{limit}} MB limit",
 
+  "desktop.network.linkClosed.title": "The closed network does not open this address",
+  "desktop.network.linkClosed.detail":
+    "{{address}} is not in the list of allowed addresses. Copy the address to open it in another place.",
+  "desktop.network.linkClosed.copy": "Copy Address",
+  "desktop.network.linkClosed.close": "Close",
+  "desktop.network.shareClosed": "The closed network does not open network folders",
+
   "desktop.contextMenu.spellcheck": "Spellcheck",
   "desktop.contextMenu.spellcheckLanguages": "Spellcheck Languages",
 } as const

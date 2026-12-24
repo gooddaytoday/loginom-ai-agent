@@ -80,6 +80,15 @@ test("the pane names why it refuses an address, so the window can explain it", (
   expect(() => normalizeURL("https://user:pass@example.com")).toThrow("user name or password")
 })
 
+test("in the closed contour the pane opens only this computer and the listed addresses", () => {
+  const policy = { fileRoots: ["/work/repo"], allows: (url: string) => /^https:\/\/loginom\.example\//.test(url) }
+  expect(refusal("https://loginom.example/app", policy)).toBeUndefined()
+  expect(refusal("file:///work/repo/x.html", policy)).toBeUndefined()
+  expect(refusal("example.com", policy)).toBe("browser.address.network")
+  expect(refusal("https://user:pass@example.com", policy)).toBe("browser.address.credentials")
+  expect(() => normalizeURL("https://example.com", policy)).toThrow("closed network")
+})
+
 test("windows workspace roots match drive-letter file URLs", () => {
   const roots = ["C:\\Users\\me\\repo"]
   const inside = process.platform === "win32"

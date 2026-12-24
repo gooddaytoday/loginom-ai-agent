@@ -6,6 +6,7 @@ import {
 } from "@loginom-ai-agent/loginom-host/system-proxy"
 import { Product } from "@loginom-ai-agent/product"
 import { SystemProxy, type SystemProxySetting } from "@opencode/gui-plugins/loginom-gui/contract"
+import { contourClosed } from "@opencode/gui-plugins/desktop-network"
 import { withWslProxy } from "@opencode/gui-plugins/main"
 import { systemProxyPreference } from "@opencode/gui-plugins/updater/proxy-preference"
 import type { Entry } from "@opencode/plugin/gui/host"
@@ -83,7 +84,7 @@ export const startSystemProxy = Effect.fn("Desktop.startSystemProxy")(function* 
   if (!isQuitting(appState())) start()
 
   const setting = (): SystemProxySetting => {
-    const enabled = preference.value
+    const enabled = preference.value && !contourClosed()
 
     if (!enabled || !result) return { enabled, status: "none" }
 
@@ -164,6 +165,9 @@ export function withSystemProxy(entries: readonly Entry[], proxy: Effect.Success
 }
 
 function resolveProxy(enabled: boolean, signal: AbortSignal) {
+  // The contour connects directly: no system proxy, no proxy script and no probe of either.
+  if (contourClosed()) return desktopServiceProxy({ enabled: false, environment: {}, signal })
+
   const urls = [...MODEL_PROXY_URLS]
   const catalog = process.env.LOGINOM_AI_AGENT_MODELS_URL || "https://models.opencode.ai"
 

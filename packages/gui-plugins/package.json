@@ -11,6 +11,7 @@
     "./main": "./src/main.ts",
     "./terminal": "./src/terminal/index.ts",
     "./debug/options": "./src/debug/options.ts",
+    "./desktop-network": "./src/desktop-network.ts",
     "./loginom-gui/contract": "./src/loginom-gui/contract.ts",
     "./updater/proxy-preference": "./src/updater/proxy-preference.ts"
   },

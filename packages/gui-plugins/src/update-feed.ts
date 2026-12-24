@@ -1,10 +1,7 @@
-import { Product, productSlug } from "@loginom-ai-agent/product"
+import { Product } from "@loginom-ai-agent/product"
 import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
 import { readFileSync } from "node:fs"
-import { readFile } from "node:fs/promises"
-import { homedir } from "node:os"
 import { join } from "node:path"
-import type { MachinePolicy } from "@loginom-ai-agent/product/policy"
 import {
   parseUpdateFeed,
   policyFeedTargetAllowed,
@@ -19,7 +16,8 @@ import {
 } from "@loginom-ai-agent/product/update-signature"
 import { addAbortListener, type EventEmitter } from "node:events"
 import { isDeepStrictEqual } from "node:util"
-import { Predicate, Schema } from "effect"
+import { Predicate } from "effect"
+import { desktopDirectories, desktopNetwork } from "./desktop-network"
 
 declare const LOGINOM_AI_AGENT_UPDATE_TEST_PUBLIC_KEY: string | null
 
@@ -27,40 +25,6 @@ export const updateKeys =
   typeof LOGINOM_AI_AGENT_UPDATE_TEST_PUBLIC_KEY !== "undefined" && LOGINOM_AI_AGENT_UPDATE_TEST_PUBLIC_KEY
     ? [LOGINOM_AI_AGENT_UPDATE_TEST_PUBLIC_KEY]
     : UPDATE_PUBLIC_KEYS
-
-const serviceConfig = Schema.decodeUnknownSync(
-  Schema.fromJsonString(Schema.Struct({ env: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)) })),
-)
-
-/** The snapshot of Desktop's own service, including a config folder saved for that service. */
-export async function desktopNetwork(
-  directories: { config: string; state: string; data: string },
-  readPolicy?: typeof MachinePolicy.read,
-) {
-  const saved = await readFile(join(directories.state, "service-desktop.json"), "utf8").then(
-    (text) => serviceConfig(text).env?.LOGINOM_AI_AGENT_CONFIG_DIR,
-    (error: unknown) => {
-      if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined
-      throw error
-    },
-  )
-
-  return NetworkMode.read(
-    { config: saved ?? directories.config, connection: NetworkMode.connectionDirectory(directories.data) },
-    readPolicy,
-  )
-}
-
-/** Where the service of one Desktop channel keeps its files, as the CLI resolves them (`packages/util/src/global.ts`). */
-export function desktopDirectories(channel: keyof typeof Product.channels) {
-  const slug = productSlug(channel)
-
-  return {
-    config: join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), slug),
-    state: join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), slug),
-    data: join(process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"), slug),
-  }
-}
 
 /** Resolve one channel-specific Desktop profile for updater checks and WSL installs. */
 export async function readDesktopUpdateSettings(input: {

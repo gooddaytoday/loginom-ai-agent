@@ -42,10 +42,16 @@ export function fileURLWithin(input: string, roots: ReadonlyArray<string>) {
   })
 }
 
-export type Policy = { readonly fileRoots?: ReadonlyArray<string> }
+export type Policy = {
+  readonly fileRoots?: ReadonlyArray<string>
+  /** «Закрытый контур»: whether a web address is in the list. */
+  readonly allows?: (url: string) => boolean
+}
 
 export function allowedDestination(input: string, policy?: Policy) {
-  return !!destinationOrigin(input) || fileURLWithin(input, policy?.fileRoots ?? [])
+  if (destinationOrigin(input)) return policy?.allows?.(input) ?? true
+
+  return fileURLWithin(input, policy?.fileRoots ?? [])
 }
 
 export function normalizeURL(input: string, policy?: Policy) {
@@ -54,6 +60,9 @@ export function normalizeURL(input: string, policy?: Policy) {
 
   if (reason === "browser.address.credentials")
     throw new Error("URLs with a user name or password are not supported. Remove them from the URL.")
+
+  if (reason === "browser.address.network")
+    throw new Error("The closed network does not allow this address. Only this computer and the listed addresses open.")
 
   if (reason)
     throw new Error(
@@ -68,6 +77,7 @@ export function normalizeURL(input: string, policy?: Policy) {
 /**
  * Why the pane does not open an address, as the code the window explains it with; undefined when it opens.
  * - `browser.address.credentials`: a web page address with a user name or password.
+ * - `browser.address.network`: a web page outside the closed contour's list.
  * - `browser.address.workspace`: anything but a web page or a file in the workspace.
  * - `browser.address.web`: anything but a web page, where no files open.
  */
@@ -76,7 +86,9 @@ export function refusal(input: string, policy?: Policy) {
 
   if (url === "about:blank" || allowedDestination(url, policy)) return
 
-  // A web page is refused only for its credentials.
+  if (destinationOrigin(url)) return "browser.address.network"
+
+  // Otherwise a web page is refused only for its credentials.
   if (URL.canParse(url) && /^https?:$/.test(new URL(url).protocol)) return "browser.address.credentials"
 
   return policy?.fileRoots?.length ? "browser.address.workspace" : "browser.address.web"

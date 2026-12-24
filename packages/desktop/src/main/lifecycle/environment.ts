@@ -8,6 +8,7 @@ import { getUserShell, loadShellEnv } from "../service/shell-env"
 import { registerRendererProtocol, setDockIcon, setProtocolReporter } from "../windows"
 import { scoped } from "../native/logging"
 import { applySpellcheck, spellcheckMenuItems } from "../native/spellcheck"
+import { contourClosed } from "@opencode/gui-plugins/desktop-network"
 import { nativeT } from "../native/translations"
 
 // electron-context-menu attaches to every existing and future window, so it can load once the first
@@ -37,6 +38,11 @@ export const installContextMenu = Effect.gen(function* () {
   })
 })
 
+const proxyVariables = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "WS_PROXY", "WSS_PROXY"].flatMap((name) => [
+  name,
+  name.toLowerCase(),
+])
+
 export const prepareApplicationEnvironment = Effect.gen(function* () {
   yield* loadSystemCertificates
   yield* loadProxyEnvironment
@@ -53,6 +59,8 @@ export const preferApplicationEnvironment = Effect.gen(function* () {
       LOGINOM_AI_AGENT_EXPERIMENTAL_FILEWATCHER: "true",
       LOGINOM_AI_AGENT_CLIENT: "desktop",
     })
+    // Loginom AI Agent: in the closed contour connections are direct, and the service inherits this environment.
+    if (contourClosed()) proxyVariables.forEach((name) => delete process.env[name])
   })
 })
 
@@ -74,6 +82,7 @@ export const prepareDesktop = Effect.gen(function* () {
 export const loadProxyEnvironment = Effect.gen(function* () {
   yield* Effect.try(() => {
     ensureLoopbackNoProxy()
+    if (contourClosed()) return
     // SAFETY: Electron 41.2 ships a Node with http.setGlobalProxyFromEnv, which the current @types/node lacks.
     const proxyAwareHttp = http as typeof http & { setGlobalProxyFromEnv(): void }
     proxyAwareHttp.setGlobalProxyFromEnv()
