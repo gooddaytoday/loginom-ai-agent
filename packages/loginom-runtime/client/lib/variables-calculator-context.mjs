@@ -28,10 +28,11 @@ export function readVariablesCalculatorBrowser(prefix) {
   if([...document.querySelectorAll('.x-mask,.x-mask-msg,.bg-mask-message')].some(e=>e.checkVisibility({checkVisibilityCSS:true})))return fail('variables_calculator_mask');
   const grids=exact(base+'grdExpressions'),grid=grids.length===1&&globalThis.Ext?.getCmp?.(grids[0].id);
   if(!grid||grid.el?.dom!==grids[0]||!root.contains(grids[0]))return fail('variables_calculator_grid');
-  const store=grid.getStore?.(),data=store?.getData?.(),records=data?.items,source=data?.getSource?.()?.items;
+  // The total counts the last load. An expression added in this wizard is not in it; a larger total means a hidden one.
+  const store=grid.getStore?.(),data=store?.getData?.(),records=data?.items,source=data?.getSource?.()?.items,total=store?.getTotalCount?.();
   if(store?.$className!=='Ext.data.Store'||store.isBufferedStore||store.isLoading?.()
     ||!Array.isArray(records)||records.length>32||store.getCount?.()!==records.length
-    ||![0,records.length].includes(store.getTotalCount?.())
+    ||!Number.isSafeInteger(total)||total<0||total>records.length
     ||source&&(!Array.isArray(source)||source.length!==records.length||new Set(source).size!==records.length||source.some(r=>!records.includes(r))))return fail('variables_calculator_filtered_store');
   const selection=grid.getSelectionModel?.()?.getSelection?.();
   if(!Array.isArray(selection)||selection.length!==1||!records.includes(selection[0]))return fail('variables_calculator_selection');

@@ -23,6 +23,12 @@ test('native configuration reads selected CodeMirror text and retains unselected
  assert.equal(r.settings_applied,false);assert.equal(r.syntax_validity,'unverified');
  assert.equal(r.expressions[0].type,'integer');assert.equal(r.expressions[1].index,1);
 });
+// Loginom keeps the total of the last load: an expression added in the open wizard is not in it yet.
+test('an expression added after the load is part of the inventory, one that is not shown is not',()=>{
+ const f=fixture();
+ for(const total of [0,1,2]){f.store.getTotalCount=()=>total;assert.equal(f.read().verified,true,String(total));}
+ for(const total of [3,-1,undefined]){f.store.getTotalCount=()=>total;assert.equal(f.read().reason,'variables_calculator_filtered_store',String(total));}
+});
 test('native datetime and intermediate are retained without admitting Variant',()=>{
  const f=fixture();f.records[1].data.DataType=2;f.records[0].data.Intermediate=true;
  const r=f.read();assert.equal(r.verified,true);assert.equal(r.expressions[1].type,'datetime');
