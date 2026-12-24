@@ -122,7 +122,9 @@ export function statisticsMatrix(ctx, indicators) {
   const render = (record, column) => {
     if (!record || !column) return null;
     const view = column.getView?.() ?? grid.getView?.();
-    const cell = view?.getCell?.(record, column, true) ?? grid.normalGrid?.getView?.()?.getCell?.(record, column, true);
+    const renderedCell = candidate => candidate?.getNode?.(record)
+      ? candidate.getCell?.(record, column, true) : null;
+    const cell = renderedCell(view) ?? renderedCell(grid.normalGrid?.getView?.());
     const el = cell?.dom ?? cell;
     if (!rt.visible(el) || !grid.el.dom.contains(el)) return null;
     const message = rt.all('.cell-msg-status,.cell-msg-too-many-values,.cell-widget-stub', el)[0];

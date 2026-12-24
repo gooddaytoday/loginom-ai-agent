@@ -72,21 +72,24 @@ export function statisticsSelector({rt, q, step, arg, find, overlays, form}) {
 
 export async function changeStatisticsSelection(q, wait, click, mouse, page, setDraftPending = () => {}) {
   const opener = q.selector === 'fields' ? 'btnShowTuneColumns' : 'btnShowTuneStatistics';
-  const open = () => click('control', opener);
-  const edit = point => {
-    if (q.decision === 'cancel') setDraftPending(true);
-    return mouse(point);
+  const open = () => {
+    setDraftPending(true);
+    return click('control', opener);
   };
   const close = async (id, effect = false) => {
     await click('selector_button', id, effect);
     await wait('snapshot');
   };
+  const refuse = async refusal => {
+    await close('btnCancel');
+    setDraftPending(false);
+    return {refusal};
+  };
   await open();
   const before = await wait('selector_state');
   const requested = [...(q.select ?? []), ...(q.deselect ?? [])];
   if (requested.some(key => !before.records.some(record => record.key === key))) {
-    await close('btnCancel');
-    return {refusal: 'STATISTICS_SELECTOR_KEY_UNAVAILABLE'};
+    return refuse('STATISTICS_SELECTOR_KEY_UNAVAILABLE');
   }
   let scope = before;
   if (q.search !== undefined) {
@@ -98,12 +101,10 @@ export async function changeStatisticsSelection(q, wait, click, mouse, page, set
   const visible = new Set(scope.visible_keys);
   const scopeSize = q.search !== undefined ? visible.size : before.records.length;
   if (q.selector_offset > scopeSize) {
-    await close('btnCancel');
-    return {refusal: 'STATISTICS_OFFSET_OUT_OF_RANGE'};
+    return refuse('STATISTICS_OFFSET_OUT_OF_RANGE');
   }
   if (requested.some(key => !visible.has(key))) {
-    await close('btnCancel');
-    return {refusal: 'STATISTICS_SELECTOR_KEY_FILTERED'};
+    return refuse('STATISTICS_SELECTOR_KEY_FILTERED');
   }
   if (q.select_all !== undefined && scope.records.some(record =>
     visible.has(record.key) && record.visible !== q.select_all)) {
@@ -112,7 +113,7 @@ export async function changeStatisticsSelection(q, wait, click, mouse, page, set
       .map(record => [record.key, record.visible]);
     const target = scope.records.some(record => visible.has(record.key) && record.visible === q.select_all)
       ? undefined : q.select_all;
-    await edit(await wait('selector_bulk'));
+    await mouse(await wait('selector_bulk'));
     const {checked} = await wait('selector_bulk_settled', {keys, hidden, target});
     if (checked !== q.select_all) {
       await click('selector_bulk');
@@ -122,7 +123,7 @@ export async function changeStatisticsSelection(q, wait, click, mouse, page, set
   const plan = [...(q.select ?? []).map(key => [key, true]), ...(q.deselect ?? []).map(key => [key, false])];
   for (const [key, visible] of plan) {
     const point = await wait('selector_toggle', {key, visible});
-    if (!point.done) await edit(point);
+    if (!point.done) await mouse(point);
     await wait('selector_matches', [[key, visible]]);
   }
   const draft = await wait('selector_state');
@@ -144,8 +145,8 @@ export async function changeStatisticsSelection(q, wait, click, mouse, page, set
     if (actual.search || JSON.stringify(actual.records) !== JSON.stringify(expected)) {
       throw Error('Statistics selector readback does not match');
     }
-    if (q.decision === 'cancel') setDraftPending(false);
   }
+  setDraftPending(false);
   const records = (q.decision === 'inspect' || q.search !== undefined
     ? expected.filter(record => visible.has(record.key)) : expected);
   const offset = q.selector_offset;

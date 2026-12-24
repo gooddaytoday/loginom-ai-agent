@@ -101,7 +101,9 @@ export async function statisticsManageSteps(rt, ctx, report) {
     return rt.hitPoint(rt.inside(ownedDialog(/Создание группы/i), 'msgbox;tlb;cancel'));
   }
   if (step === 'report_statistics_cut_outcome') {
-    const point = rt.hitPoint(rt.inside(ownedDialog(/Не найден исходный модуль/i), 'msgbox;tlb;ok'));
+    const dialog = ownedDialog(/Не найден исходный модуль/i);
+    const dialogTid = tag(dialog);
+    const point = /^msgbox(?:-\d+)?$/.test(dialogTid) ? rt.hitPoint(rt.inside(dialog, dialogTid + ';tlb;ok')) : null;
     if (point) return {refused: point};
     if (!clear || q.target_node_id !== q.node_id || typeof clipboard?.GetBuffer !== 'function'
       || typeof clipboard.SetBuffer !== 'function' || clipboard.IsPastable?.()) return null;

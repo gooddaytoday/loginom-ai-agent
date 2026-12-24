@@ -49,11 +49,11 @@ export async function statisticsSurface(rt, {task, step, arg, port, view}, opera
     }
     const diagram = model.FDiagram;
     const node = one(diagram.FNodes.FCollection.filter(node => node.FGuid === q.node_id), 'Statistics node');
-    if (!node) return refusal('VISUALIZER_PREFLIGHT');
+    if (!node) return null;
     const drawing = graph.view.getState(node.FCell)?.shape?.node;
     const nodeTid = tid(drawing);
     if (!nodeTid.startsWith(prefix + ';Graph;') || inside(graphRoot, nodeTid) !== drawing) {
-      return refusal('VISUALIZER_PREFLIGHT');
+      return null;
     }
     const outputTid = nodeTid + ';' + q.output_port;
     const outputEl = inside(graphRoot, outputTid);
@@ -61,7 +61,7 @@ export async function statisticsSurface(rt, {task, step, arg, port, view}, opera
       candidate.FType === 1 && candidate.parent === node && candidate.FCell?.parent === node.FCell
       && (diagram.TestIdentifier?.GetId(candidate.FCell) === outputTid
         || outputEl && graph.view.getState(candidate.FCell)?.shape?.node === outputEl)), 'Statistics output');
-    if (!output) return refusal('VISUALIZER_PREFLIGHT');
+    if (!output) return null;
     const next = {node, output, nodeTid, outputTid, socket: await output.data.Socket};
     if (!await activePort(next)) return refusal('VISUALIZER_INACTIVE');
     need(requireSession().model === model && clear(), 'Statistics source changed');

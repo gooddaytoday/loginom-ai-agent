@@ -11,7 +11,7 @@ const portGuid = '11111111-1111-1111-1111-111111111111';
 const viewGuid = '22222222-2222-2222-2222-222222222222';
 const tool = 'dock_visualizer_statistics';
 
-function statisticsFixture({incomplete = false, active = true} = {}) {
+function statisticsFixture({incomplete = false, active = true, width = 211} = {}) {
   const ui = createStudioFixture();
   const {document, controller, workflow, components} = ui;
   const prefix = 'MF;TF-1';
@@ -53,13 +53,13 @@ function statisticsFixture({incomplete = false, active = true} = {}) {
   const viewRoot = add(dom(root), viewsTid + ';StatView');
   const label = add(dom(viewRoot), viewsTid + ';StatView;tlbTopToolBar;lblRowCount');
   const rotate = add(dom(viewRoot), viewsTid + ';StatView;btnStatisticsInRows', {pressed: false});
-  const fields = Array.from({length: 211}, (_, i) => ({data: {
+  const fields = Array.from({length: width}, (_, i) => ({data: {
     Name: 'field' + i, DisplayName: 'Field ' + i, DataType: 4, DataKind: 1,
     Statuses: [3, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3],
     Strings: [null, null, '0', '9 007 199 254 740 993', ...Array(13).fill(null)],
     Min: 0, Max: 9007199254740993n,
   }}));
-  const store = ui.makeStore(fields, {totalCount: incomplete ? 212 : 0});
+  const store = ui.makeStore(fields, {totalCount: incomplete ? width + 1 : 0});
   const grid = add(dom(viewRoot), viewsTid + ';StatView;grdStatisticsInColumns', {
     getStore: () => store,
     getColumnManager: () => ({getColumns: () => [{dataIndex: 'svitMin'}, {dataIndex: 'svitMax'}]}),
@@ -117,6 +117,69 @@ function statisticsFixture({incomplete = false, active = true} = {}) {
 
 }
 
+test('waits for the Statistics source to redraw after execution', async t => {
+  for (const phase of ['node', 'drawing', 'output']) {
+    await t.test(phase, async () => {
+      const fixture = statisticsFixture();
+      const diagram = fixture.scenario.FDiagram;
+      const view = diagram.FmxGraph.view;
+      const getState = view.getState;
+      const getId = diagram.TestIdentifier.GetId;
+      let redrawn = false;
+      diagram.FNodes.FCollection = phase === 'node' ? [] : [fixture.node];
+      view.getState = cell => redrawn || phase !== 'drawing' ? getState(cell) : null;
+      const output = getState(fixture.port.FCell).shape.node;
+      if (phase === 'output') {
+        output.style.display = 'none';
+        diagram.TestIdentifier.GetId = cell => redrawn ? getId(cell) : null;
+      }
+      fixture.page.waitForTimeout = async () => {
+        redrawn = true;
+        diagram.FNodes.FCollection = [fixture.node];
+        output.style.display = '';
+      };
+
+      const result = await fixture.run({max_fields: 1});
+      assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+      assert.equal(result.output.port_guid, portGuid);
+    });
+  }
+});
+
+test('an absent Statistics source remains a clean target refusal', async () => {
+  const fixture = statisticsFixture();
+  fixture.scenario.FDiagram.FNodes.FCollection = [];
+  const result = await fixture.run({max_fields: 1});
+  assert.equal(result.status, 'NOT_APPLIED');
+  assert.equal(result.error.code, 'VISUALIZER_PREFLIGHT');
+  assert.equal(result.effect_possible, false);
+  assert.equal(result.cleanup_complete, true);
+  assert.deepEqual(fixture.gestures, []);
+});
+
+test('Statistics cards_list waits for the scenario canvas to return', async () => {
+  const fixture = statisticsFixture();
+  Object.assign(fixture.views.FViewDescList[viewGuid].ViewerCard, {FId: viewGuid, FDisplayName: 'Statistics'});
+  fixture.views.FLinksList = [];
+  const graph = fixture.dom(fixture.graph);
+  graph.style.display = 'none';
+  fixture.page.waitForTimeout = async () => { graph.style.display = ''; };
+
+  const result = await fixture.manage({action: 'cards_list', view_guid: undefined, return_to_scenario: false});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.equal(result.output.details.total, 1);
+});
+
+test('Statistics cards_list refuses cleanly if the scenario canvas stays unavailable', async () => {
+  const fixture = statisticsFixture();
+  fixture.dom(fixture.graph).style.display = 'none';
+  const result = await fixture.manage({action: 'cards_list', view_guid: undefined, return_to_scenario: false});
+  assert.equal(result.status, 'NOT_APPLIED');
+  assert.equal(result.error.code, 'VISUALIZER_SCENARIO_REQUIRED');
+  assert.equal(result.cleanup_complete, true);
+  assert.deepEqual(fixture.gestures, []);
+});
+
 test('reads the requested window of a wide matrix when ExtJS total is zero', async () => {
   const fixture = statisticsFixture();
   const result = await fixture.run({field_offset: 209});
@@ -130,6 +193,35 @@ test('reads the requested window of a wide matrix when ExtJS total is zero', asy
   assert.equal(matrix.fields[0].indicators[3].value, '9007199254740993');
   assert.equal(matrix.fields[0].indicators[16].state, 'unavailable');
   assert.equal(result.output.package_saved, false);
+});
+
+test('STAT-90 reads buffered Statistics pages beyond the rendered rows', async t => {
+  for (const offset of [50, 97]) {
+    await t.test(String(offset), async () => {
+      const fixture = statisticsFixture({width: 101});
+      const {ui, grid, fields, add, dom} = fixture;
+      const cell = dom(add(dom(grid), 'MF;TF-1;ViewsForm;StatView;colMin'));
+      ui.addElement(cell, 'div', {className: 'cell-msg-status', text: 'Rendered minimum'});
+      const makeView = getNode => ({
+        getNode,
+        getCell(record) {
+          if (!getNode(record)) throw Error('ExtJS has no rendered row for this record');
+          return cell;
+        },
+      });
+      grid.getView = () => makeView(record => record === fields[0] ? cell : null);
+      grid.normalGrid = {getView: () => makeView(record => record === fields[offset] ? cell : null)};
+
+      const result = await fixture.run({field_offset: offset, max_fields: 2});
+      assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+      const {matrix} = result.output;
+      assert.equal(matrix.total, 101);
+      assert.equal(matrix.next_offset, offset + 2);
+      assert.deepEqual(matrix.fields.map(field => [field.name, field.indicators[2].value]),
+        [[`field${offset}`, 0], [`field${offset + 1}`, 0]]);
+      assert.deepEqual(matrix.fields.map(field => field.indicators[2].message), ['Rendered minimum', undefined]);
+    });
+  }
 });
 
 const numericIndicators = [2, 3, 4, 5, 14, 16];
@@ -357,6 +449,24 @@ test('reports uncertainty if Cancel leaves the edited Statistics selector open',
       assert.match(result.error?.message, /stage=snapshot/);
       assert.equal(result.status, 'AMBIGUOUS');
       assert.equal(result.error?.code, 'STATISTICS_RESULT_UNCONFIRMED');
+      assert.equal(result.effect_possible, true);
+      assert.equal(result.cleanup_complete, false);
+    });
+  }
+});
+
+test('reports uncertainty when Cancel leaves an unedited Statistics selector open', async t => {
+  for (const [label, request] of [
+    ['inspect', {decision: 'inspect'}],
+    ['missing key', {decision: 'apply', deselect: ['missing']}],
+    ['offset out of range', {decision: 'inspect', selector_offset: 3}],
+  ]) {
+    await t.test(label, async () => {
+      const fixture = selectorFixture({onCancel: () => false});
+      const result = await fixture.run({action: 'configure', selector: 'fields', ...request});
+      assert.ok(fixture.gestures.includes('ModalWindow_RecordsSelector;btnCancel'));
+      assert.match(result.error?.message, /stage=snapshot/);
+      assert.equal(result.status, 'AMBIGUOUS');
       assert.equal(result.effect_possible, true);
       assert.equal(result.cleanup_complete, false);
     });
@@ -1243,7 +1353,9 @@ test('explicit node-wide deletion uses Studio Delete All across ports and checks
   assert.ok(ui.gestures.some(tid => tid.endsWith(';btnDeleteAll')));
 });
 
-function statisticsClipboardFixture({replaceOnRefusal = false, onPaste, rpcPorts = false, otherPort = false} = {}) {
+function statisticsClipboardFixture({
+  replaceOnRefusal = false, onPaste, rpcPorts = false, otherPort = false, refusalTid = 'msgbox',
+} = {}) {
   const fixture = statisticsFixture();
   const {ui, add, dom, views} = fixture;
   const {document, globals, workflow} = ui;
@@ -1281,9 +1393,9 @@ function statisticsClipboardFixture({replaceOnRefusal = false, onPaste, rpcPorts
       onPaste({views, targetPanel, empty: () => { buffer = {...buffer, Nodes: [], SourcePorts: []}; }});
       return;
     }
-    const dialog = ui.addElement(document.body, 'div', {tid: 'msgbox', className: 'x-window x-message-box',
+    const dialog = ui.addElement(document.body, 'div', {tid: refusalTid, className: 'x-window x-message-box x-message-box-error',
       text: 'Не найден исходный модуль'});
-    add(dialog, 'msgbox;tlb;ok', {}, () => {
+    add(dialog, refusalTid + ';tlb;ok', {}, () => {
       buffer = replaceOnRefusal ? foreign : {...buffer, Nodes: [], SourcePorts: []};
       dialog.remove();
     });
@@ -1356,6 +1468,23 @@ test('confirms the STAT-137/138 refusal with Paste still enabled and the Cut buf
   assert.deepEqual(fixture.buffer.Nodes, []);
   assert.deepEqual(fixture.buffer.SourcePorts, []);
   assert.equal(fixture.buffer.Cut, true);
+});
+
+test('confirms the owned cut-paste refusal on the second port when Studio numbers the message box', async () => {
+  const fixture = statisticsClipboardFixture({otherPort: true, refusalTid: 'msgbox-1'});
+  const cut = await fixture.command('card_cut');
+  assert.equal(cut.status, 'SUCCEEDED', JSON.stringify(cut.error));
+  const result = await fixture.command('card_paste', {target_output_port: 'Output_Data-1'});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.equal(result.output.details.outcome, 'studio_refused');
+  assert.equal(result.output.details.target_output_port, 'Output_Data-1');
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(result.output.returned_to_scenario, true);
+  assert.ok(fixture.gestures.includes('msgbox-1;tlb;ok'));
+  assert.deepEqual(Object.keys(fixture.views.FViewDescList), [viewGuid]);
+  assert.equal(fixture.views.FViewDescList[viewGuid].PortPanel, fixture.views.FPortList[portGuid].Panel);
+  assert.deepEqual(fixture.buffer.Nodes, []);
+  assert.deepEqual(fixture.buffer.SourcePorts, []);
 });
 
 test('observing a refused cut-paste leaves a replacement clipboard untouched', async () => {

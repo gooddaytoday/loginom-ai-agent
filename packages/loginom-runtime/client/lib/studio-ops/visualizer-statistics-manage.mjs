@@ -237,7 +237,7 @@ async function runStatisticsManage(page, task, runtime, poll, evaluate, surface,
   };
   if (task.refusal) return result('NOT_APPLIED', task.refusal);
   try {
-    if (!await read('graph')) return result('NOT_APPLIED', 'VISUALIZER_SCENARIO_REQUIRED');
+    await poll(page, Math.min(task.deadline - 5000, Date.now() + 4000), () => read('graph'), {label: 'graph'});
     const before = await openViews();
     if (before.refusal) return await finish(before);
     const {matches} = before;
@@ -448,6 +448,7 @@ async function runStatisticsManage(page, task, runtime, poll, evaluate, surface,
     const uncertain = changed || draftPending || checkingLinks || navigated && !returned && q.return_to_scenario
       || failedStage === 'report_statistics_confirm'
       || failedStage?.startsWith('report_stat_view_selector_');
-    return result(uncertain ? 'AMBIGUOUS' : 'NOT_APPLIED', uncertain ? task.uncertain : 'VISUALIZER_PREFLIGHT', {}, !uncertain);
+    const code = failedStage === 'graph' ? 'VISUALIZER_SCENARIO_REQUIRED' : 'VISUALIZER_PREFLIGHT';
+    return result(uncertain ? 'AMBIGUOUS' : 'NOT_APPLIED', uncertain ? task.uncertain : code, {}, !uncertain);
   }
 }
