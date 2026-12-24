@@ -33,10 +33,12 @@ function xsdFixture({ cards = [], saved = false, foreign, scenarioNodes = [], su
   mismatchAfterDone = false, skipDeactivatePrompt = false, hidePicker = false,
   delayedPath = 0, deferredToolbar = false,
   addLock = 0, pickerOpenDelay = 0, pickerCloseDelay = 0, wizardOverlay,
-  removeFault, offscreenFiles = false, offscreenCardId, firstCardScroll, loseDoneReply = false, updating,
+  removeFault, offscreenFiles = false, offscreenCardId, firstCardScroll, detachFirstCardTrial = false,
+  loseDoneReply = false, updating,
   pickerDirectory = '/fixture', pickerController = { FFilePath: pickerDirectory },
   wrongSubmittedPath, duplicateAfterHide = false,
   activationDelay = 0, activationLock = false, wrongPressed = false, foreignError = false, deactivateMasks = 0,
+  failConnectClick = false,
   wrongDeleteText = false, nativeSelectionOrder = false, resetMask = false, rollbackDrift = false,
   lifecycleResult, pickerInitialName } = {}) {
   const f = createStudioFixture({ packagePath: saved ? '/fixture/package.lgp' : null,
@@ -218,7 +220,7 @@ function xsdFixture({ cards = [], saved = false, foreign, scenarioNodes = [], su
   view.Store = storeFor(() => records, 'list');
   let offscreenCard = records.find(record => record.data.Data.Guid === offscreenCardId);
   let recycledRow;
-  const cardScrolls = [];
+  const cardScrolls = [], cardTrials = [];
   view.ListView = {
     getNode: record => record === offscreenCard ? recycledRow ?? null : rowNodes[records.indexOf(record)],
     getRecord: node => records[rowNodes.indexOf(node)],
@@ -499,10 +501,26 @@ function xsdFixture({ cards = [], saved = false, foreign, scenarioNodes = [], su
       const node = find();
       assert.ok(node?.checkVisibility() && node.rect.x < globals.innerWidth && node.rect.y < globals.innerHeight, selector);
       if (node.tagName === 'IMG' && node.style.opacity !== '1') throw Error('Remove icon was not revealed');
-      if (opts?.trial) return;
-      gestures.push(node.tagName === 'IMG' ? 'remove-icon' : node.getAttribute('data-tid') ?? node.textContent);
+      if (opts?.trial) {
+        const record = view.ListView.getRecord(node);
+        if (detachFirstCardTrial && record?.data.Data.Guid === offscreenCardId) {
+          cardTrials.push({ selector, timeout: opts.timeout });
+          if (cardTrials.length === 1) {
+            node.remove();
+            offscreenCard = record;
+            await f.page.waitForTimeout(opts.timeout);
+            throw Object.assign(Error('element was detached from the DOM'), { name: 'TimeoutError' });
+          }
+        }
+        return;
+      }
+      const tid = node.getAttribute('data-tid');
+      gestures.push(node.tagName === 'IMG' ? 'remove-icon' : tid ?? node.textContent);
+      if (failConnectClick && tid?.endsWith(';btnConnect')) {
+        throw Object.assign(Error('element was detached from the DOM'), { name: 'TimeoutError' });
+      }
       controls.get(node)?.(opts);
-      if (loseDoneReply && node.getAttribute('data-tid')?.endsWith(';btnDone')) throw Error('Lost Done reply');
+      if (loseDoneReply && tid?.endsWith(';btnDone')) throw Error('Lost Done reply');
     };
     return { click, dblclick: click, hover: async () => {
       const node = find();
@@ -534,7 +552,7 @@ function xsdFixture({ cards = [], saved = false, foreign, scenarioNodes = [], su
     state: workspaceContext.studioWorkspace.metadata.workspacePreparation.state,
     execute: code => runInNewContext(code, { Date: globals.Date })(f.page),
   });
-  return { run, runReceipt, runSmoke, journal, records, gestures, cardScrolls, workspaceContext,
+  return { run, runReceipt, runSmoke, journal, records, gestures, cardScrolls, cardTrials, workspaceContext,
     wizardOpen: () => Boolean(wizard) };
 }
 
@@ -582,6 +600,33 @@ for (const [firstCardScroll, description, expectedScrolls] of [
     assert.ok(!gestures.includes('Visible XSD'));
   });
 }
+
+test('read by GUID resolves a fresh buffered row after the first trial click detaches', async () => {
+  const targetId = id(2);
+  const { runReceipt, gestures, cardTrials } = xsdFixture({ offscreenCardId: targetId, detachFirstCardTrial: true,
+    cards: [{ title: 'Visible XSD', auto: false }, { title: 'Target XSD', auto: false, files: ['target.xsd'] }] });
+  const receipt = await runReceipt('read', { connection_id: targetId });
+  assert.equal(receipt.status, 'SUCCEEDED', JSON.stringify(receipt.error));
+  assert.equal(receipt.cleanup_complete, true);
+  assert.equal(receipt.output.package_saved, false);
+  assert.equal(receipt.output.connection_id, targetId);
+  assert.deepEqual(receipt.output.settings.files, ['target.xsd']);
+  assert.equal(cardTrials.length, 2);
+  assert.notEqual(cardTrials[0].selector, cardTrials[1].selector);
+  assert.ok(cardTrials.every(({ timeout }) => timeout > 0 && timeout <= 450));
+  assert.deepEqual(gestures.filter(tid => tid === 'Target XSD' || tid === 'Visible XSD'), ['Target XSD']);
+});
+
+test('disconnect reports an ambiguous outcome after one failed real click', async () => {
+  const { runReceipt, gestures } = xsdFixture({ cards: [{ status: 1 }], failConnectClick: true });
+  const receipt = await runReceipt('disconnect', { connection_id: id(1) });
+  assert.equal(receipt.status, 'AMBIGUOUS');
+  assert.equal(receipt.error?.code, 'XSD_UNCONFIRMED');
+  assert.equal(receipt.effect_possible, true);
+  assert.equal(receipt.cleanup_complete, true);
+  assert.equal(receipt.output.package_saved, false);
+  assert.equal(gestures.filter(tid => tid.endsWith(';btnConnect')).length, 1);
+});
 
 test('empty custom title is confirmed against the list and reopened wizard', async () => {
   const { run } = xsdFixture({ cards: [{}] });

@@ -172,13 +172,31 @@ async function runXsd(page, task, runtime, poll, _evaluate, surface, receipt, gu
   const gesture = async (command, { method = 'click', options, input, arm, changes = false, unavailable, beforeClick } = {}) => {
     const end = deadline();
     const label = String(command);
-    const selector = await poll(page, end, () => control(command), { label }).catch(error => {
-      if (unavailable && error.message === `Timed out waiting for ${label}`) refuse(unavailable);
-      throw error;
-    });
-    const locator = page.locator(selector);
-    if (method === 'click' || method === 'dblclick') await locator[method]({ ...options, trial: true, timeout: end - Date.now() });
-    if (await control(command) !== selector || Date.now() >= end) throw Error('Studio control changed');
+    const clickable = method === 'click' || method === 'dblclick';
+    let locator;
+    for (;;) {
+      const selector = await poll(page, end, () => control(command), { label }).catch(error => {
+        if (unavailable && error.message === `Timed out waiting for ${label}`) refuse(unavailable);
+        throw error;
+      });
+      locator = page.locator(selector);
+      if (clickable) {
+        const started = Date.now();
+        const remaining = end - started;
+        if (remaining <= 0) throw Error('Studio control changed');
+        try {
+          await locator[method]({ ...options, trial: true, timeout: Math.min(450, remaining) });
+        } catch (error) {
+          const now = Date.now();
+          const timedOut = error.name === 'TimeoutError';
+          if (now >= end || (!timedOut && !/\b(?:detached|not attached)\b/i.test(error.message))) throw error;
+          if (!timedOut && now - started < 40) await page.waitForTimeout(Math.min(40, end - now));
+          continue;
+        }
+      }
+      if (await control(command) === selector && Date.now() < end) break;
+      if (!clickable || Date.now() >= end) throw Error('Studio control changed');
+    }
     if (arm) await dispatch('arm', arm);
     if (changes) effect = true;
     beforeClick?.();
