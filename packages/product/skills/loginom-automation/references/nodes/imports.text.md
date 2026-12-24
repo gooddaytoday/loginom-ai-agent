@@ -6,14 +6,16 @@ Reads may add a visualizer. `NOT_APPLIED`/`effect_possible=false`: ask CSV, skip
 
 Missing CSV: `next_step`; SAME node, no XML.
 
+Profile-confirmed types/header/encoding/format: first Apply takes `settings.source`
+without profile `source_path`, full `settings.format` (`null_marker` even `""`),
+all `settings.columns` with `label`, if `status:"sampled"`/`scan.status:"exact"`,
+empty `anomalies`, no mismatches, all pages read.
 Known schema/format: Execute. Else preview and compare ORIGINAL text.
 Server download only by request or contradiction. User bans win.
 `dock_node_apply` `parameters:{source:{kind:"storage",server_source_ref:"…"},preview_only:true,settings:{source:{source_path:"…"}}}`,
 `finish:"close"`, `inputs:[]`, `mappings:[]`, `read:{ports:[]}`:
-`output.server_profile`: native format/types, no Execute. Reuse `node` as `target.ref` after Close.
+`output.server_profile`: native format/types, no Execute.
 If garbled, fresh `dock_storage_source` and `settings.source.encoding` CP1251.
-`columns_omitted>0`: do NOT ask names. `auto_detect_columns:"new"`, omit `columns`;
-Execute; ALL names/types/N from readback/port. Edits: SAME node.
 Report native types. Leave rare types unchecked. download/sampling: full sample settings.
 
 Rename/type: SAME Import's `settings.columns`, no Reform; type before nodes below use a field, else replace them.
@@ -53,11 +55,10 @@ dd.MM/dd/MM → `dd/mm/yyyy`, . or /; ISO → `yyyy/mm/dd`, -.
 Ambiguous dates: user convention/ask.
 Single-file spaced decimal amounts default real. Temporary Import string →
 Calculator `Val(Replace(Field," ","",True))`, same name; local decimal, NULL.
-Before Export/report read Calculator real/values/NULL; types/date format/seconds.
 
 Types: `settings.format.auto_detect_columns` (`none`/`new`/`all`),
 `settings.analysis`: `rows`, `refresh` (`all`=fields/types, `types`=types).
-`new`: omit `columns` unless correcting. Reuse: complete source/format.
+`new`: omit `columns` unless correcting.
 `all`: fields/types appear only after Execute; omit `columns`/output `mappings`.
 For manual fields use `new`/`none`. `new`: separate-call types on SAME node survive
 `source_path` changes. `refresh` erases manual types: only on request.
