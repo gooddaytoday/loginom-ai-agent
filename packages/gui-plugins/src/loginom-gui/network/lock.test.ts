@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink } from "node:fs/pr
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { MachinePolicy } from "@loginom-ai-agent/product/policy"
-import { applyPolicyLock, type PolicyLockHost, type PolicyLockInput, type PolicyLockResult } from "./lock"
+import { applyPolicyLock, savePolicyCopy, type PolicyLockHost, type PolicyLockInput, type PolicyLockResult } from "./lock"
 
 type Command = { file: string; args: readonly string[]; env?: Record<string, string> }
 
@@ -13,6 +13,20 @@ type Exit = { code: number; stderr?: string }
 const contour: PolicyLockInput = { mode: "closed", allowed: ["https://loginom.example", "http://model.example:8000"] }
 
 const closed = { network: "closed", allowed: ["https://loginom.example", "http://model.example:8000"] }
+
+const company = {
+  mode: "closed",
+  loginom: "https://loginom.example/app/",
+  models: [{ address: "http://model.example:8000/v1", ids: ["qwen3-32b"] }],
+  allowed: ["https://chatgpt.example"],
+} as const satisfies PolicyLockInput
+
+const connected = {
+  network: "closed",
+  loginom: "https://loginom.example/app/",
+  models: [{ address: "http://model.example:8000/v1", ids: ["qwen3-32b"] }],
+  allowed: ["https://chatgpt.example"],
+}
 
 /** A computer with one policy file. An accepted system prompt writes what the command carries; `exit` answers instead. */
 function computer(options: {
@@ -100,6 +114,34 @@ describe.each(systems)("the administrator's lock on %s", (platform) => {
     expect(JSON.parse(machine.text() ?? "")).toEqual(other)
   })
 
+  test("writes Loginom and the models with the list, and takes all of it back", async () => {
+    const other = { updates: "off" }
+    const machine = computer({ platform, text: JSON.stringify(other) })
+    expect(await applyPolicyLock(company, machine.host)).toEqual({ status: "done" })
+    expect(JSON.parse(machine.text() ?? "")).toEqual({ ...connected, ...other })
+    expect(await applyPolicyLock(company, machine.host)).toEqual({ status: "done" })
+    expect(machine.commands).toHaveLength(1)
+    expect(await applyPolicyLock({ unlock: true }, machine.host)).toEqual({ status: "done" })
+    expect(JSON.parse(machine.text() ?? "")).toEqual(other)
+  })
+
+  test("an empty list of more addresses says the same as none, so nobody is asked again", async () => {
+    const { allowed: _, ...file } = connected
+    const machine = computer({ platform, text: JSON.stringify(file) })
+    expect(await applyPolicyLock({ ...company, allowed: [] }, machine.host)).toEqual({ status: "done" })
+    expect(machine.commands).toEqual([])
+  })
+
+  test.each([
+    { loginom: "https://user:pass@loginom.example/app/" },
+    { models: [{ address: "http://model.example/v1", ids: [] }] },
+    { models: [{ address: "http://model.example/{env:KEY}", ids: ["m"] }] },
+  ])("connections the file would reject are not written: %j", async (wrong) => {
+    const machine = computer({ platform })
+    expect(await applyPolicyLock({ ...company, ...wrong }, machine.host)).toEqual({ status: "failed" })
+    expect(machine.commands).toEqual([])
+  })
+
   test("asks nobody when the file already says so", async () => {
     const machine = computer({ platform, text: JSON.stringify(closed) })
     expect(await applyPolicyLock(contour, machine.host)).toEqual({ status: "done" })
@@ -140,7 +182,11 @@ describe("a damaged file", () => {
   const platform = "linux"
 
   test("a fault in the network fields alone is repaired, the rest stays", async () => {
-    for (const text of ['{"network":"intranet","updates":"off"}', '{"network":"closed","allowed":["x"],"updates":"off"}']) {
+    for (const text of [
+      '{"network":"intranet","updates":"off"}',
+      '{"network":"closed","allowed":["x"],"updates":"off"}',
+      '{"network":"closed","loginom":"x","models":[{}],"updates":"off"}',
+    ]) {
       const machine = computer({ platform, text })
       expect(await applyPolicyLock({ unlock: true }, machine.host)).toEqual({ status: "done" })
       expect(JSON.parse(machine.text() ?? "")).toEqual({ updates: "off" })
@@ -243,6 +289,14 @@ describe("the system prompt", () => {
     expect(machine.commands).toEqual([])
   })
 
+  test("model names count towards the length of the Windows command too", async () => {
+    const machine = computer({ platform: "win32" })
+    const ids = Array.from({ length: 1_000 }, (_, index) => `model-number-${index}`)
+    const models = [{ address: "http://model.example:8000/v1", ids }]
+    expect(await applyPolicyLock({ ...company, models }, machine.host)).toMatchObject({ status: "manual" })
+    expect(machine.commands).toEqual([])
+  })
+
   test("macOS and Linux run a constant script; the data are arguments", async () => {
     const [mac, linux] = await Promise.all(
       (["darwin", "linux"] as const).map(async (platform) => {
@@ -267,6 +321,51 @@ describe("the system prompt", () => {
     expect(mac.args).toContain("Закрепить настройки сети")
     expect(linux.file).toBe("pkexec")
     expect(linux.args[0]).toBe("--disable-internal-agent")
+  })
+})
+
+describe("a copy for other computers", () => {
+  const copies = (answer: boolean | Error = true) => {
+    const texts: string[] = []
+
+    return {
+      texts,
+      save: async (text: string) => {
+        texts.push(text)
+
+        if (answer instanceof Error) throw answer
+
+        return answer
+      },
+    }
+  }
+
+  test("is the text the lock would write here, and nothing changes on this computer", async () => {
+    const before = '{"network":"online","updates":"off"}'
+    const machine = computer({ platform: "win32", text: before })
+    const copy = copies()
+    expect(await savePolicyCopy(company, copy.save, machine.host)).toEqual({ status: "done" })
+    expect(machine.commands).toEqual([])
+    expect(machine.text()).toBe(before)
+    await applyPolicyLock(company, machine.host)
+    expect(copy.texts).toEqual([machine.text() ?? ""])
+  })
+
+  test("carries nothing from a file an employee could write", async () => {
+    const text = '{"updates":"on","feedUrl":"https://planted.example/feed"}'
+    const machine = computer({ platform: "linux", text, untrusted: true })
+    const copy = copies()
+    expect(await savePolicyCopy(company, copy.save, machine.host)).toEqual({ status: "done" })
+    expect(JSON.parse(copy.texts[0] ?? "")).toEqual(connected)
+  })
+
+  test("a closed window is a refusal, a disk fault or a wrong address is a failure", async () => {
+    const { host } = computer({ platform: "linux" })
+    expect(await savePolicyCopy(company, copies(false).save, host)).toEqual({ status: "cancelled" })
+    expect(await savePolicyCopy(company, copies(Error("disk full")).save, host)).toEqual({ status: "failed" })
+    const copy = copies()
+    expect(await savePolicyCopy({ ...company, loginom: "x" }, copy.save, host)).toEqual({ status: "failed" })
+    expect(copy.texts).toEqual([])
   })
 })
 

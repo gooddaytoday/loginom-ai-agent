@@ -32,6 +32,9 @@ const bridge: Bridge = {
     calls.push(JSON.stringify(request.input))
     document.documentElement.dataset.lockCalls = calls.join("\n")
 
+    // The system window stays open.
+    if (lock === "waiting") return new Promise(() => undefined)
+
     if (lock !== "manual") return { status: lock }
 
     return {

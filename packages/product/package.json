@@ -18,6 +18,7 @@
     "./permissions": "./src/permissions.ts",
     "./policy": "./src/policy.ts",
     "./policy-issues": "./src/policy-issues.ts",
+    "./server-address": "./src/server-address.ts",
     "./skills": "./src/skills.ts",
     "./update-policy": "./src/update-policy.ts",
     "./update-signature": "./src/update-signature.ts",

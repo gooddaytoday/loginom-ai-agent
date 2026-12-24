@@ -2,6 +2,7 @@ import type { PluginInfo } from "@opencode/client/promise"
 import { expect, type Page } from "@playwright/test"
 import { Schema, type Types } from "effect"
 import { Mode, Port, type Network, type Status } from "../../../loginom-host/src/network-settings-rpc"
+import type { NetworkConnections } from "../../../loginom-host/src/network-connections-rpc"
 import type { Status as ConnectionStatus } from "../../../loginom-host/src/settings-rpc"
 import { serviceProxyStatus } from "../../../loginom-host/src/system-proxy/service-status"
 import { NO_PROVIDER } from "./app"
@@ -87,6 +88,8 @@ const proxyEnvironments = {
   bypassed: { HTTP_PROXY: "http://sample-user:sample-pass@proxy.example:8080", NO_PROXY: "*" },
 }
 
+const AddressRequest = Schema.Struct({ input: Schema.Struct({ address: Schema.String }) })
+
 export async function openNetworkSettings(
   page: Page,
   input: {
@@ -96,12 +99,17 @@ export async function openNetworkSettings(
     stallSave?: Promise<void>
     network?: Network
     /** What Desktop's writer of the administrator's file answers; without it this is a window that has none. */
-    lock?: "done" | "cancelled" | "failed" | "manual"
+    lock?: "done" | "cancelled" | "failed" | "manual" | "waiting"
     onStatus?: (network: Network | undefined) => Network | undefined
     locale?: "ru" | "en"
     activeSession?: boolean
     /** Status reads the service refuses first, as it does while the folder loads. */
     loading?: number
+    /** What the agent works with, for the administrator's window. */
+    connections?: NetworkConnections
+    /** The names a model server answers with; every question is recorded in `discovered`. */
+    discover?: (address: string) => readonly string[]
+    discovered?: string[]
   },
 ) {
   const directory = "/repo"
@@ -127,6 +135,16 @@ export async function openNetworkSettings(
     sessionStatus: input.activeSession ? { ses_running: { type: "running" } } : {},
     seed: { locale: input.locale ?? "ru" },
     async onRpc(request) {
+      if (request.rpcID === "loginom.network-connections" && input.connections) return { output: input.connections }
+
+      if (request.rpcID === "loginom.model-server" && request.method === "discover" && Schema.is(AddressRequest)(request.body)) {
+        const { address } = request.body.input
+        input.discovered?.push(address)
+        const value = input.discover?.(address) ?? []
+
+        return { output: value.length ? { ok: true, value } : { ok: false, issue: "modelServerDiscoveryFailed" } }
+      }
+
       if (request.rpcID !== "loginom.network") return
       expect(request.directory).toBe(directory)
 

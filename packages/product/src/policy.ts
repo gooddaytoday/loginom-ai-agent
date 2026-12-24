@@ -6,6 +6,7 @@ import { lstat, open, realpath, stat } from "node:fs/promises"
 import path from "node:path"
 import { promisify } from "node:util"
 import type { PolicyIssue } from "./policy-issues.js"
+import { isModelName, originOf, origins, serverAddress, type ModelServer } from "./server-address.js"
 import { parseUpdateFeed, type UpdateChannel } from "./update-policy.js"
 
 // The administrator's file (plan of the closed contour, section 3): one for the service, Desktop, the CLI and updates.
@@ -22,9 +23,8 @@ export type Fields = {
   readonly channel?: UpdateChannel
   readonly feedUrl?: string
 }
-/** A model server of the company. Keys never lie here: every user of the computer can read the file. */
-export type ModelServer = { readonly address: string; readonly ids: readonly string[] }
 export type Issue = PolicyIssue
+export { originOf, origins, serverAddress, type ModelServer }
 export type Result =
   | { readonly state: "absent"; readonly file: string }
   | { readonly state: "present"; readonly file: string; readonly fields: Fields }
@@ -41,31 +41,6 @@ export function filePath(platform: NodeJS.Platform = process.platform, env: Node
     return path.win32.join(env.ProgramData || "C:\\ProgramData", "Loginom AI Agent", "policy.json")
   if (platform === "darwin") return "/Library/Application Support/Loginom AI Agent/policy.json"
   return "/etc/loginom-ai-agent/policy.json"
-}
-
-// The URL parser lets a mask, quotes and shell characters through.
-const hostname = /^(?:[a-z0-9_-]+(?:\.[a-z0-9_-]+)*|\[[0-9a-f:.]+\])$/
-
-/** The address of a server the app connects to, with its path; credentials, a query or a mask make it unusable. */
-export function serverAddress(value: unknown) {
-  // `{env:…}` and `{file:…}` have a meaning in the settings of a provider.
-  if (typeof value !== "string" || value.length > 2_048 || /[{}]/.test(value)) return undefined
-  const url = URL.parse(value)
-  if (!url || (url.protocol !== "http:" && url.protocol !== "https:")) return undefined
-  if (url.username || url.password || url.search || url.hash || !hostname.test(url.hostname)) return undefined
-  return url
-}
-
-/** The origin of an address an administrator or a settings form may allow; a path is not one. */
-export function originOf(value: unknown) {
-  const url = serverAddress(value)
-  return url?.pathname === "/" ? url.origin : undefined
-}
-
-/** Every origin the fields open, each once. */
-export function origins(fields: Fields) {
-  const servers = [fields.loginom, ...(fields.models ?? []).map((model) => model.address)]
-  return [...new Set([...servers.flatMap((address) => serverAddress(address)?.origin ?? []), ...(fields.allowed ?? [])])]
 }
 
 const known = new Set(["network", "loginom", "models", "allowed", "updates", "channel", "feedUrl"])
@@ -126,9 +101,6 @@ function addresses(value: unknown) {
   return [...new Set(origins)]
 }
 
-const modelID = (value: unknown): value is string =>
-  typeof value === "string" && !!value.trim() && value.length <= 256 && !/[\x00-\x1f\x7f#{}]/.test(value)
-
 function modelServers(value: unknown): readonly ModelServer[] | undefined {
   if (value === undefined) return undefined
   if (!Array.isArray(value)) throw new PolicyError("models")
@@ -136,7 +108,7 @@ function modelServers(value: unknown): readonly ModelServer[] | undefined {
     const fields: Record<string, unknown> = typeof entry === "object" && entry !== null ? { ...entry } : {}
     const { address, ids, ...rest } = fields
     const url = serverAddress(address)
-    if (!url || !Array.isArray(ids) || !ids.length || !ids.every(modelID) || Object.keys(rest).length)
+    if (!url || !Array.isArray(ids) || !ids.length || !ids.every(isModelName) || Object.keys(rest).length)
       throw new PolicyError("models")
     return { address: url.href.replace(/\/+$/, ""), ids: [...new Set(ids)] }
   })

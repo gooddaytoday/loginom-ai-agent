@@ -263,8 +263,21 @@ const setup: Plugin.MainSetup = (ctx) => {
     },
   })
   ctx.provide(NetworkLock, {
-    async apply(input) {
-      const { applyPolicyLock } = await import("./network/lock")
+    async apply(input, { signal }) {
+      const { applyPolicyLock, savePolicyCopy } = await import("./network/lock")
+
+      if (!("unlock" in input) && input.export)
+        return savePolicyCopy(input, async (text) => {
+          const result = await dialog.showSaveDialog({
+            title: ctx.t("network.admin.export"),
+            defaultPath: "policy.json",
+          })
+
+          if (result.canceled || !result.filePath || signal.aborted) return false
+          await writeFile(result.filePath, text)
+
+          return true
+        })
 
       return applyPolicyLock(input, undefined, { prompt: ctx.t("network.lock.prompt") })
     },

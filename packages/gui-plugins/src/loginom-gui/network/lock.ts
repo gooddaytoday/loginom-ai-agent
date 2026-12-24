@@ -5,12 +5,21 @@ import { isDeepStrictEqual } from "node:util"
 import { MachinePolicy } from "@loginom-ai-agent/product/policy"
 import { Option, Schema } from "effect"
 
-// «Закрепить на этом компьютере» and «Снять закрепление» (closed contour, В-66): the only place where the app writes the
+// «Настройка для всех на этом компьютере» (closed contour, В-66): the only place where the app writes the
 // administrator's file. The app has no password of its own. Each system asks for its administrator in its own window and
 // then runs a constant script; the text of the file travels to it encoded. Runs in Desktop's main process.
 export type PolicyLockInput =
-  | { readonly mode: "online" | "closed"; readonly allowed: readonly string[] }
+  | {
+      readonly mode: "online" | "closed"
+      /** With "closed": what the app connects to by itself for every employee. */
+      readonly loginom?: string
+      readonly models?: readonly MachinePolicy.ModelServer[]
+      /** More origins; the servers above need no entry here. */
+      readonly allowed: readonly string[]
+    }
   | { readonly unlock: true }
+
+type Lock = Exclude<PolicyLockInput, { unlock: true }>
 
 export type PolicyLockResult =
   /** The file is in force. `cancelled`: the person refused in the system window. In both other cases nothing changed. */
@@ -46,14 +55,14 @@ export async function applyPolicyLock(
   if (!lock) return { status: "failed" }
 
   const kept = await foreignFields(host, current)
-  const text = JSON.stringify({ ...lock, ...kept.sound }, null, 2) + "\n"
+  const text = fileText({ ...lock, ...kept.sound })
   const manual = { status: "manual", file: current.file, text } as const
 
   if (!kept.complete) return manual
 
   const wanted = MachinePolicy.parse(text)
 
-  if (current.state === "present" && isDeepStrictEqual(current.fields, wanted)) return { status: "done" }
+  if (current.state === "present" && sameFields(current.fields, wanted)) return { status: "done" }
 
   const command = commandFor(host.platform, text, options.prompt)
 
@@ -67,18 +76,51 @@ export async function applyPolicyLock(
 
   const written = await host.read()
 
-  return { status: written.state === "present" && isDeepStrictEqual(written.fields, wanted) ? "done" : "failed" }
+  return { status: written.state === "present" && sameFields(written.fields, wanted) ? "done" : "failed" }
 }
 
-function fieldsOf(input: Exclude<PolicyLockInput, { unlock: true }>): MachinePolicy.Fields | undefined {
+/**
+ * The same text for other computers. `save` asks the person for a place and answers `false` when they refuse. Nothing
+ * changes on this computer, so nobody is asked for a password. A file an employee could write gives nothing to it:
+ * nobody would look through the copy before it reaches a hundred computers.
+ */
+export async function savePolicyCopy(
+  input: PolicyLockInput,
+  save: (text: string) => Promise<boolean>,
+  host: PolicyLockHost = native(),
+): Promise<PolicyLockResult> {
+  const lock = "unlock" in input ? undefined : fieldsOf(input)
+
+  if (!lock) return { status: "failed" }
+
+  const current = await host.read()
+  const kept = current.state === "present" ? await foreignFields(host, current) : { sound: {} }
+
+  return save(fileText({ ...lock, ...kept.sound })).then(
+    (saved) => ({ status: saved ? "done" : "cancelled" }),
+    () => ({ status: "failed" }),
+  )
+}
+
+const fileText = (fields: MachinePolicy.Fields) => JSON.stringify(fields, null, 2) + "\n"
+
+/** An empty list of more addresses says the same as none. */
+const sameFields = (left: MachinePolicy.Fields, right: MachinePolicy.Fields) =>
+  isDeepStrictEqual({ allowed: [], ...left }, { allowed: [], ...right })
+
+function fieldsOf(input: Lock): MachinePolicy.Fields | undefined {
+  const { mode, loginom, models, allowed } = input
+
   try {
     return MachinePolicy.parse(
-      JSON.stringify(input.mode === "closed" ? { network: "closed", allowed: input.allowed } : { network: "online" }),
+      JSON.stringify(mode === "closed" ? { network: mode, loginom, models, allowed } : { network: mode }),
     )
   } catch {
     return undefined
   }
 }
+
+const lockFields = new Set(["network", "loginom", "models", "allowed"])
 
 /**
  * Everything in the file besides the lock. `complete` is false when the app would lose or adopt something on its own: a
@@ -88,9 +130,10 @@ async function foreignFields(host: PolicyLockHost, current: MachinePolicy.Result
   if (current.state === "absent") return { sound: {}, complete: true }
 
   if (current.state === "present") {
-    const { network: _network, allowed: _allowed, ...sound } = current.fields
-
-    return { sound, complete: true }
+    return {
+      sound: Object.fromEntries(Object.entries(current.fields).filter(([name]) => !lockFields.has(name))),
+      complete: true,
+    }
   }
 
   const text = await host.text(current.file).catch(() => undefined)
@@ -98,7 +141,7 @@ async function foreignFields(host: PolicyLockHost, current: MachinePolicy.Result
 
   if (!document) return { sound: {}, complete: false }
 
-  const entries = Object.entries(document).filter(([name]) => name !== "network" && name !== "allowed")
+  const entries = Object.entries(document).filter(([name]) => !lockFields.has(name))
 
   const sound = entries.flatMap(([name, value]) => {
     try {
