@@ -119,7 +119,9 @@ const keepVariantReplacementRuleSchema=object({...booleanReplacementRuleSchema.p
 const keepVariantReplacementConfigurationReadback=object({...replacementConfigurationReadback.properties,rules:{type:'array',items:keepVariantReplacementRuleSchema,minItems:1,maxItems:128}});
 const mixedReplacementValueSchema=object({type:values('string'),value:{type:['string','null']}});
 const mixedReplacementRuleSchema=object({field:replacementRule.properties.field,type:values('string'),result_type:values('string'),pairs:array(object({from:mixedReplacementValueSchema,to:mixedReplacementValueSchema})),regex_pairs:array(object({from:regexReplacementValue,to:regexReplacementValue})),case_sensitive:bool,other:object({mode:values('keep','null')})},['field','type','pairs','regex_pairs','case_sensitive','other']);
-const mixedReplacementConfigurationReadback=object({...replacementConfigurationReadback.properties,mode:values('mixed'),rules:{type:'array',items:mixedReplacementRuleSchema,minItems:1,maxItems:128}});
+// Mixed mode also reports saved exact rules the request left alone (numbers, converted results), with no regex rows.
+const retainedExactRuleSchemas=[nearestReplacementRuleSchema,booleanReplacementRuleSchema,keepVariantReplacementRuleSchema].map(rule=>object({...rule.properties,regex_pairs:{type:'array',maxItems:0}},[...rule.required,'regex_pairs']));
+const mixedReplacementConfigurationReadback=object({...replacementConfigurationReadback.properties,mode:values('mixed'),rules:{type:'array',items:{anyOf:[mixedReplacementRuleSchema,...retainedExactRuleSchemas]},minItems:1,maxItems:128}});
 const collapseConfigurationReadback=object({kind:values('collapse'),scope:values('observed_before_verified_finish'),node:ref,
  receipt_ids:{...array(str),minItems:5,maxItems:5},values_are:values('observed_ui_values'),mode:values('unpivot'),
  information:{...array(object({name:str,label:str,type:str,order:integer})),maxItems:128},

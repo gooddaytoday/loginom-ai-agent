@@ -1,4 +1,4 @@
-import {resolveReplacementParameters,resolveEffectiveReplacementParameters,replacementValueKey,validateReplacementParameters} from './replacement-parameters.mjs';
+import {resolveReplacementParameters,resolveEffectiveReplacementParameters,replacementValueKey} from './replacement-parameters.mjs';
 import {observeReplacementOutputPolicy} from './replacement-output.mjs';
 import {closePreparedWizard} from './node-wizard-close.mjs';
 const canonical=v=>Array.isArray(v)?v.map(canonical):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])])):v;
@@ -58,7 +58,6 @@ export async function configureReplacement(channel,p,{newNode=false,mode='exact'
  const oldRules=[];
  for(const f of baseline.input_fields.filter(f=>f.mode==='manual'||mode==='external'&&f.mode==='external')){const r=await select(f.name);need(!r.editor_open,'Existing replacement row editor is active');need(mode==='external'||!r.mode||r.mode===mode||mode==='mixed','Existing replacement mode differs; use mode mixed for both tables');oldRules.push(normalized(r,mode==='external'?r.mode??'exact':mode));}
  if(newNode)need(oldRules.length===0,'New replacement has unexpected rules');
- if(oldRules.length&&mode!=='external')validateReplacementParameters({rules:oldRules},mode,{target:{kind:'existing'},inputs:[],read:{ports:[]},mappings:[],finish:'done'});
  let outputMode=p.output_mode,modeProof=null,inventoryRefresh=null;
  if(outputMode===undefined&&p.rules!==undefined){
   // Read the saved policy before touching any rule. All navigation stays in
