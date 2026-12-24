@@ -19,7 +19,7 @@ export const visualizerMlManageOp = mlOperation({
     card_rename:{name:mlText, cancel:mlBool}, card_clone:{}, card_copy:cards, card_cut:cards,
     card_paste:{target_port:port}, card_delete:cards, card_delete_all:{confirm_all:mlBool},
     report_add:{...report, create_groups:mlBool}, report_show:report, report_rename:{...report,name:mlText},
-    report_delete:report, report_reload:report,
+    report_delete:report,
   },
   fields:{port},
   defaults:q=>({
@@ -96,61 +96,7 @@ async function manage(page,task,ui,inventory,reportAction) {
   if (!q.view_guid && !q.view_guids && matches.length > 1) return {refusal:'VISUALIZER_CARD_REQUIRED'};
   const view = ids[0];
   ui.setView(view);
-  if (action.startsWith('report_')) {
-    if (action !== 'report_reload') return reportAction(page,task,ui,view);
-    if (!(await ui.wait('ml_node_execution_state')).executed) return {refusal:'ML_REPORT_RELOAD_REQUIRES_EXECUTION'};
-    const {mutate,wait} = ui;
-    let refused, reload, reportId;
-    const refuse = code => {
-      refused = code;
-      throw Error(code);
-    };
-    ui.wait = async (step,arg) => {
-      const value = await wait(step,arg);
-      if (step === 'report_command') {
-        if (value.refusal) refuse(value.refusal);
-        if (value.disabled) {
-          if (reportId != null || value.entryStatus !== 2) refuse('VISUALIZER_PREFLIGHT');
-          reportId = value.reportId;
-        }
-      }
-      if (step === 'report_inventory' && reportId != null && !value.refusal
-        && value.rows[value.guids.indexOf(view)]?.report_id !== reportId)
-        return {refusal:'VISUALIZER_PREFLIGHT'};
-      if (step === 'report_reloaded') reload = value;
-      return value;
-    };
-    ui.mutate = async (step,arg) => {
-      if (step !== 'reload_yes') return mutate(step,arg);
-      const decision = await ui.wait(step,arg);
-      if (decision.refusal) {
-        await ui.mouse(decision.cancel);
-        refuse(decision.refusal);
-      }
-      ui.markEffect();
-      await ui.mouse(decision);
-    };
-    try {
-      let result = await reportAction(page,task,ui,view);
-      if (reportId != null) {
-        await ui.click('report_enter');
-        const deadline = Date.now() + 10000;
-        const opened = await ui.waitFor('ml_report_opened',async probe =>
-          await probe('ml_report_opened')
-            || (Date.now() >= deadline ? {refusal:'VISUALIZER_PREFLIGHT'} : null));
-        if (opened.refusal) return opened;
-        await ui.graph();
-        const reopened = await ui.openViews();
-        if (reopened.refusal) return reopened;
-        if (!(await ui.wait('ml_node_execution_state')).executed) return {refusal:'ML_REPORT_RELOAD_REQUIRES_EXECUTION'};
-        result = await reportAction(page,task,ui,view);
-      }
-      return reload?.unchanged ? {...result,reloaded:false,unchanged:true} : result;
-    } catch (error) {
-      if (!refused) throw error;
-      return {refusal:refused};
-    }
-  }
+  if (action.startsWith('report_')) return reportAction(page,task,ui,view);
   if (action === 'card_open_check') {
     await ui.click('enter_chart',view);
     const status = await ui.wait('ml_status');

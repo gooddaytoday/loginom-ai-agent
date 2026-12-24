@@ -244,8 +244,6 @@ async function runMl(page, task, runtime, poll, evaluate, browserSurface, driver
     stage = failed;
     return settle(changed || !clean ? 'AMBIGUOUS' : 'NOT_APPLIED',
       changed || !clean ? task.uncertain : 'VISUALIZER_PREFLIGHT',{},clean);
-  } finally {
-    if (q.action === 'report_reload') await observe('ml_cancel_dialog').catch(()=>{});
   }
 }
 
