@@ -65,7 +65,7 @@ function observedMethodPage({connected=false,pointerEvents='none',requestLink,in
   components.set(grid.id,{el:{dom:grid},getHeaderByCell:()=>({dataIndex:'ColumnIndex'}),
    getRecord:()=>({data:{leaf:true,NodeType:3,ColumnIndex:indexColumn}})});
   indexCell.closest=selector=>selector==='[data-recordid]'?row:grid;
-  indexCell.textContent=indexColumn===-1?'не связано':'Номер строки';
+  Object.defineProperty(indexCell,'textContent',{get:()=>indexColumn===-1?'не связано':'Номер строки'});
   inputCells.unshift(indexCell);
  }
  if(requestLink){
@@ -164,7 +164,8 @@ function observedMethodPage({connected=false,pointerEvents='none',requestLink,in
    if(advancedClicks.has(tid)){advancedClicks.get(tid)();return;}
    if(tid===connect){connecting=true;return;}
    if(services.some(cell=>cell.id===tid)){assert.equal(connected,true);selected=tid;return;}
-   if(tid===clear){requestLink={text:'не связано',unbound:true};return;}
+   // btnLinksDel drops every saved link, the repeat index included.
+   if(tid===clear){requestLink={text:'не связано',unbound:true};if(indexColumn!==undefined)indexColumn=-1;return;}
    if(tid===trigger){expanded=!expanded;return;}
    if(tid===option.id){requestLink={text:source.data.DisplayName,unbound:false,nativeBinding:source.data.Name};editing=false;expanded=false;return;}
    if(tid===zone.id+';trg_picker'){zoneOpen=true;return;}
@@ -249,10 +250,11 @@ test('SOAP reads an omitted repeat index with native ColumnIndex -1 as unbound',
  assert.deepEqual(mouse,[operation,next,parameter,trigger,option,next]);
 });
 
-test('SOAP preserves the guard for an omitted repeat index with a saved link',async()=>{
- const {run}=observedMethodPage({
+test('SOAP deletes the saved links when a linked parameter is omitted and binds the requested ones again',async()=>{
+ const {run,mouse,operation,clear,next,parameter,trigger,option}=observedMethodPage({
   connected:true,requestLink:{text:'не связано',unbound:true},indexColumn:0,inputField:'OrderId'});
- assert.match((await run()).error,/clear the saved mapping before omitting .*Индекс_\(Item\)/);
+ assert.match((await run()).error,/reached response settings/);
+ assert.deepEqual(mouse,[operation,next,clear,parameter,trigger,option,next]);
 });
 
 test('SOAP selects the native field without toggling a picker opened by the cell editor',async()=>{

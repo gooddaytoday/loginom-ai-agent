@@ -448,18 +448,20 @@ export async function soapWizardCapability(page,task,readContext){
    const labels=fields.filter(f=>f.label===value||f.label===row.text);
    return exact?.name??(labels.length===1?labels[0].name:null);
   };
-  if(task.request.kind==='no_input'&&inputRows.some(bound)){
+  const mapping=requireLeaves(inputRows,task.input_mapping.map(m=>m.path));
+  const intended=new Map(mapping.map((row,i)=>[row.tid,task.input_mapping[i].field]));
+  // A link on a parameter the request no longer lists can only go with all of
+  // them; the requested ones are bound again below.
+  if(inputRows.some(row=>bound(row)&&!intended.has(row.tid))){
    await click(pageRoot(requestPage)+';btnLinksDel');
    inputRows=await wait('empty SOAP input mapping',async()=>{
     const rows=await readInputLinks();
     return rows.some(bound)?null:rows;
    });
   }
-  const mapping=requireLeaves(inputRows,task.input_mapping.map(m=>m.path));
-  const intended=new Map(mapping.map((row,i)=>[row.tid,task.input_mapping[i].field]));
   for(const row of inputRows.filter(row=>row.leaf)){
    const field=intended.get(row.tid);
-   if(!field){need(!bound(row),'clear the saved mapping before omitting '+parts(row.path).join('>'));continue;}
+   if(!field){need(!bound(row),'a saved link remains on '+parts(row.path).join('>')+'; replace this node');continue;}
    if(fieldOf(row)===field)continue;
    await click(row.tid,true);
    const editor=await wait('bound SOAP field editor',()=>find(pageRoot(requestPage)).evaluate(view=>{
