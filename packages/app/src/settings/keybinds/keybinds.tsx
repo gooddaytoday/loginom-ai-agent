@@ -15,7 +15,7 @@ import {
 } from "@/shell/commands/command"
 import { useLanguage } from "@/runtime/i18n/language"
 import { usePluginHost } from "@/runtime/plugin/host"
-import { useAppNetwork } from "@/runtime/server/app-network"
+import { useAppNetwork, useAppTerminal } from "@/runtime/server/app-network"
 import { useSettings } from "@/settings/model"
 import { SettingsList } from "@/settings/list"
 import { SettingsSearchEmpty } from "@/settings/search-empty"
@@ -271,6 +271,8 @@ export function createKeybindSettingsController(
     target?: Document
     notify?: (toast: { title: string; description: string }) => void
     networkClosed?: () => boolean
+    /** Whether the page lists the command; one it leaves out still works, so its shortcut stays taken. */
+    offers?: (id: string, group: KeybindGroup) => boolean
     /** Whether the Shortcuts page shows; hiding it ends a recording. */
     active?: () => boolean
   },
@@ -279,7 +281,7 @@ export function createKeybindSettingsController(
   const [captureState, setCaptureState] = createSignal(INITIAL_KEYBIND_CAPTURE_STATE)
   const overrides = createMemo(() => input.settings.current.keybinds ?? {})
 
-  const list = createMemo(() => {
+  const commands = createMemo(() => {
     language.locale()
 
     const listed = listFor(input.command, overrides(), language.t("command.palette"), input.plugins?.())
@@ -291,8 +293,12 @@ export function createKeybindSettingsController(
     return listed
   })
 
+  const list = createMemo(
+    () => new Map([...commands()].filter(([id, item]) => input.offers?.(id, item.group) ?? true)),
+  )
+
   const grouped = createMemo(() => groupedFor(list()))
-  const title = (id: string) => list().get(id)?.title ?? ""
+  const title = (id: string) => commands().get(id)?.title ?? ""
 
   const effective = (id: string) => {
     if (id === PALETTE_ID) return input.settings.keybinds.get(id) ?? DEFAULT_PALETTE_KEYBIND
@@ -311,7 +317,7 @@ export function createKeybindSettingsController(
   const used = createMemo(() => {
     const value = new Map<string, { id: string; title: string }[]>()
 
-    for (const id of list().keys()) {
+    for (const id of commands().keys()) {
       for (const signature of signatures(effective(id))) {
         const items = value.get(signature)
 
@@ -463,6 +469,7 @@ export function SettingsKeybinds(props: { active?: boolean }) {
   const settings = useSettings()
   const host = usePluginHost()
   const network = useAppNetwork()
+  const terminal = useAppTerminal()
   const plugins = createMemo(() => new Set(host.definitions().map((definition) => definition.id)))
 
   const controller = createKeybindSettingsController({
@@ -470,6 +477,7 @@ export function SettingsKeybinds(props: { active?: boolean }) {
     plugins,
     settings,
     networkClosed: () => network()?.mode === "closed",
+    offers: (id, group) => settings.offers(id) && (group !== "Terminal" || !settings.product() || terminal()),
     active: () => props.active ?? true,
   })
 

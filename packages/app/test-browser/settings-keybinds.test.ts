@@ -2,7 +2,12 @@ import { describe, expect, test } from "bun:test"
 import { createRoot, createSignal } from "solid-js"
 import { createKeybindSettingsController } from "../src/settings/keybinds/keybinds"
 
-function setup(overrides: Record<string, string> = {}, plugins?: ReadonlySet<string>, active?: () => boolean) {
+function setup(
+  overrides: Record<string, string> = {},
+  plugins?: ReadonlySet<string>,
+  active?: () => boolean,
+  offers?: (id: string) => boolean,
+) {
   const changes: [string, string][] = []
   const suppression: boolean[] = []
   const notifications: { title: string; description?: string }[] = []
@@ -41,6 +46,7 @@ function setup(overrides: Record<string, string> = {}, plugins?: ReadonlySet<str
         },
         notify: (toast) => notifications.push(toast),
         active,
+        offers,
       },
       {
         locale: () => "en",
@@ -164,5 +170,21 @@ describe("keybind settings controller", () => {
     expect(state.notifications[0]?.title).toBe("settings.shortcuts.reset.toast.title")
 
     state.dispose()
+  })
+
+  test("a command the page does not offer still keeps its shortcut to itself", () => {
+    const current = setup({}, undefined, undefined, (id) => id !== "session.beta")
+
+    try {
+      expect(current.controller.catalog.filtered("").get("Session")).toEqual(["session.alpha", "acme.open"])
+      expect(current.controller.catalog.filtered("beta").get("Session")).toEqual([])
+      current.controller.capture.toggle("session.alpha")
+      document.dispatchEvent(modKey("b"))
+      expect(current.changes).toEqual([])
+      expect(current.notifications).toHaveLength(1)
+      expect(current.notifications[0].description).toContain("Beta")
+    } finally {
+      current.dispose()
+    }
   })
 })

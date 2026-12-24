@@ -53,7 +53,7 @@ export function SettingsSearch() {
   command.register("settings.search", () => [
     {
       id: "settings.search.focus",
-      title: language.t("settings.search.placeholder"),
+      title: language.t("command.settings.search"),
       keybind: "mod+f",
       hidden: true,
       onSelect: () => {

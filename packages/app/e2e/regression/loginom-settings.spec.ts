@@ -178,6 +178,82 @@ test.describe("settings of the product", () => {
   }
 })
 
+test.describe("shortcuts of the product", () => {
+  /** Settings opened after a conversation and a draft, whose commands the shortcuts page remembers. */
+  async function openShortcuts(page: Page, terminal?: "ask" | "deny") {
+    await openLoginomProjects(page, {
+      projects: [project(sales)],
+      ...(terminal && {
+        configEntries: [
+          { type: "document", info: { permissions: [{ action: "shell", resource: "*", effect: terminal }] } },
+        ],
+      }),
+    })
+    await expect(page.getByRole("heading", { name: conversations.sales.title, exact: true })).toBeVisible()
+    await page.keyboard.press("Control+n")
+    await expect(page.locator('[data-component="new-session"]')).toBeVisible()
+    await page.keyboard.press("Control+,")
+    const settings = page.getByTestId("settings-screen")
+    await settings.getByRole("tab", { name: "Горячие клавиши", exact: true }).click()
+    const panel = settings.getByRole("tabpanel", { name: "Горячие клавиши", exact: true })
+    await expect(panel.locator('[data-keybind-id="tab.close"]')).toBeVisible()
+
+    return panel
+  }
+
+  const gone = [
+    "config.reload",
+    "debug.toggle",
+    "prompt.mode.normal",
+    "prompt.mode.shell",
+    "prompt.mode.toggle",
+    "session.branch.choose",
+    "session.location.cycle",
+    "session.location.select",
+    "tab.closeSession",
+    "usage.view",
+  ]
+
+  test("developer commands are not offered, and each search says what it searches", async ({ page }) => {
+    const panel = await openShortcuts(page)
+
+    for (const id of gone) await expect.soft(panel.locator(`[data-keybind-id="${id}"]`)).toHaveCount(0)
+    // Still offered: the agent's keys, and everything people use in a conversation.
+    for (const id of ["agent.cycle", "agent.cycle.reverse", "model.choose", "sessions.search", "settings.open"])
+      await expect(panel.locator(`[data-keybind-id="${id}"]`)).toHaveCount(1)
+
+    await expect(panel.getByText("Поиск", { exact: true })).toHaveCount(0)
+    await expect(panel.getByText("Поиск по разговорам", { exact: true })).toHaveCount(1)
+    await expect(panel.getByText("Поиск по настройкам", { exact: true })).toHaveCount(1)
+  })
+
+  for (const [name, terminal, shown] of [
+    ["by default", undefined, 0],
+    ["when it is off", "deny", 0],
+    ["when it is on", "ask", 1],
+  ] as const) {
+    test(`the terminal's keys ${name}: ${shown ? "shown" : "hidden"}`, async ({ page }) => {
+      const panel = await openShortcuts(page, terminal)
+      await expect(panel.locator('[data-keybind-id="terminal.toggle"]')).toHaveCount(shown)
+      await expect(panel.locator('[data-keybind-id="terminal.new"]')).toHaveCount(shown)
+      await expect(panel.getByRole("heading", { name: "Терминал", exact: true })).toHaveCount(shown)
+    })
+  }
+
+  test("«Настройки» and Ctrl+, open the same page", async ({ page }) => {
+    await openLoginomProjects(page)
+    const settings = page.getByTestId("settings-screen")
+    const loginom = settings.getByRole("tab", { name: "Loginom", exact: true })
+    await expect(page.getByRole("heading", { name: conversations.sales.title, exact: true })).toBeVisible()
+    await page.keyboard.press("Control+,")
+    await expect(loginom).toHaveAttribute("aria-selected", "true")
+    await page.keyboard.press("Control+[")
+    await expect(settings).toHaveCount(0)
+    await page.getByRole("button", { name: "Настройки", exact: true }).click()
+    await expect(loginom).toHaveAttribute("aria-selected", "true")
+  })
+})
+
 test.describe("the system proxy on «Сеть»", () => {
   for (const service of ["answers", "is down"] as const) {
     test(`switches while the service ${service}`, async ({ page }) => {
@@ -187,7 +263,8 @@ test.describe("the system proxy on «Сеть»", () => {
       })
 
       await panel.getByRole("button", { name: "Прокси, порт и обновления", exact: true }).press("Enter")
-      const row = panel.locator('[data-action="settings-system-proxy"]')
+      // While a search result is open the menu is not there to name the page.
+      const row = settings.locator('[data-action="settings-system-proxy"]')
       const proxy = row.getByRole("switch", { name: "Системный прокси", exact: true })
       await expect(proxy).toBeChecked()
       await proxy.press("Space")
@@ -199,6 +276,7 @@ test.describe("the system proxy on «Сеть»", () => {
       await settings.getByRole("combobox", { name: "Поиск", exact: true }).fill("Системный прокси")
       await settings.locator('[data-setting-target="settings-system-proxy"]').click()
       await expect(proxy).toBeVisible()
+      await expect(proxy).not.toBeChecked()
     })
   }
 })

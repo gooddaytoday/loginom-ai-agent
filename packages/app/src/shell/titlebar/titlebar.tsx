@@ -45,8 +45,6 @@ import { ActivityRing } from "@opencode/ui/activity-ring"
 import { RecentlyClosedTabsMenu } from "./recently-closed-tabs-menu"
 import { useSettingsDialog } from "@/settings/command"
 import { useSettingsSurface } from "@/settings/surface"
-import { isPluginTab } from "@/settings/route"
-import { createSettingsPages } from "@/runtime/plugin/settings-pages"
 import { TitlebarItems, useTitlebarItems } from "@/runtime/plugin/titlebar-items"
 import { PluginPageNav, useActivePluginPage } from "@/runtime/plugin/pages"
 import { createRouteTabSync } from "./route-sync"
@@ -94,17 +92,6 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement; width: n
 
   const openSettings = useSettingsDialog()
   const settingsSurface = useSettingsSurface()
-  const settingsPages = createSettingsPages()
-
-  // The product's settings open on its first own page, the connection it cannot work without.
-  const productSettings = () => {
-    const first = settingsPages
-      .pages()
-      .filter((item) => item.value.group === "work")
-      .toSorted((a, b) => (a.value.order ?? 0) - (b.value.order ?? 0))[0]?.value.id
-
-    return first && isPluginTab(first, settingsPages.tabs()) ? first : undefined
-  }
 
   const dialog = useDialog()
   const location = useLocation()
@@ -483,7 +470,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement; width: n
               },
               {
                 id: "sessions.search",
-                title: language.t("sidebar.search"),
+                title: language.t("command.session.search"),
                 category: language.t("command.category.session"),
                 keybind: "mod+k,mod+shift+f",
                 onSelect: async () => {
@@ -952,7 +939,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement; width: n
                                 data-action="sidebar-settings"
                                 aria-current={settingsSurface.active() ? "page" : undefined}
                                 class="mt-2 flex h-7 w-full shrink-0 items-center gap-2 rounded-md px-2 text-start text-sm hover:bg-v2-overlay-simple-overlay-hover"
-                                onClick={() => settingsSurface.open(productSettings())}
+                                onClick={() => settingsSurface.open()}
                               >
                                 <Icon name="settings-gear" />
                                 {language.t("sidebar.settings")}

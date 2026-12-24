@@ -96,6 +96,7 @@ export const dict = {
   "command.provider.connect.description": "Connect a model with a subscription, an API key, or your own server.",
   "command.provider.connect.networkClosed": "Connect your own server.",
   "command.settings.open": "Open settings",
+  "command.settings.search": "Search settings",
   "command.config.reload": "Reload configuration",
   "command.config.reload.description": "Reload agents, commands, skills, MCP servers and plugins from your config",
   "command.config.reload.pending": "Reloading configuration…",

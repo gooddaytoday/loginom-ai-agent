@@ -150,6 +150,7 @@ export const dict = {
   "command.provider.connect.description": "Подключите модель по подписке, по ключу API или через свой сервер.",
   "command.provider.connect.networkClosed": "Подключите свой сервер.",
   "command.settings.open": "Открыть настройки",
+  "command.settings.search": "Поиск по настройкам",
 
   "command.config.reload": "Обновить конфигурацию",
   "command.config.reload.description": "Заново загрузить агентов, команды, навыки, подключения и расширения из конфигурации",

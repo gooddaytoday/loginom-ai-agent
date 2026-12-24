@@ -577,7 +577,7 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
         },
       },
       keybinds: {
-        get: (action: string) => store.keybinds?.[action],
+        get: (action: string) => (offers(action) ? store.keybinds?.[action] : undefined),
         set(action: string, keybind: string) {
           setStore("keybinds", action, keybind)
         },
