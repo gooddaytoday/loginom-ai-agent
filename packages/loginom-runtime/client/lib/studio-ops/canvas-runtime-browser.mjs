@@ -157,10 +157,19 @@ async function revalidateCached(ui, initial, key, p, previous, observation, read
   if (status !== 'SUCCEEDED') return false;
 
   if (preview) {
-    return visible === out.visible && (visible
-      ? pm.FPreviewPosition === out.position_code
-        && (out.active_node_id === null || pm.FPreviewForm?.FCurrentPreviewNode?.FGuid === out.active_node_id)
-      : !windowVisible);
+    if (visible !== out.visible) return false;
+    if (!visible) return p.mode !== 'select_tab' && !windowVisible;
+    const form = pm.FPreviewForm;
+    if (pm.FPreviewPosition !== out.position_code
+      || (out.active_node_id !== null && form.FCurrentPreviewNode?.FGuid !== out.active_node_id)) return false;
+    if (p.mode !== 'select_tab') return true;
+
+    const tab = form.FView.getActiveTab?.();
+    const tabId = tab?.getId?.() ?? tab?.id;
+    const buttonId = tab?.tab?.getId?.() ?? tab?.tab?.id;
+    const port = form.FTabIdToPort?.[tabId] ?? form.FTabIdToPort?.[buttonId];
+    return Boolean(tabId && tabId === out.active_tab_id && port?.FGuid && port.FGuid === out.active_port_id
+      && form.FCurrentPreviewPort === port);
   }
 
   if (key === 'canvas_runtime.processes') {
@@ -235,6 +244,18 @@ async function revalidateCached(ui, initial, key, p, previous, observation, read
   if (key === 'canvas_runtime.targets') {
     if (p.mode === 'palette_navigate') return p.action === 'inspect';
     const node = ui.node(out.node_id);
+    if (p.mode === 'loop_threads') {
+      const data = node.data;
+      const type = bg.IBGLoopComponent;
+      const component = type && await data?.get_Component?.();
+      const loop = component && await globalThis.safeCast?.(component, type);
+      if (!loop) return false;
+      const [parallel, threads] = await Promise.all([loop.get_ParallelProcessing?.(), loop.get_MaxThreadCount?.()]);
+      const autodetect = bg.BG_LoopComponentIntf?.LoopMaxThreadCountAutodetect ?? -1;
+      return typeof parallel === 'boolean' && parallel === out.parallel_processing && Number.isInteger(threads)
+        && (threads === autodetect ? 'autodetect' : threads) === out.max_threads
+        && ui.idle() && ui.node(out.node_id) === node && node.data === data && graphMatches();
+    }
     if (['configure_target', 'set_save_own_configuration'].includes(p.mode)) {
       const own = await node.data.SaveOwnConfiguration;
       if ((own !== undefined && own !== out.save_own_configuration)

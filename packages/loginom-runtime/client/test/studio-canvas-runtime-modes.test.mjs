@@ -750,6 +750,14 @@ function loopFixture({validateAfterEdit = false, empty = false} = {}) {
   const f = fixture();
   f.node.data.Status = 1;
   const native = {parallel: false, threads: -1};
+  const component = {
+    get_ParallelProcessing: async () => native.parallel,
+    get_MaxThreadCount: async () => native.threads,
+  };
+  f.node.data.get_Component = async () => component;
+  const loopType = {};
+  f.globals.bg.IBGLoopComponent = loopType;
+  f.globals.safeCast = async (value, type) => value === component && type === loopType ? value : null;
   const setup = wizardFixture(f, (root, controller) => {
     const nodePage = new (class LoopNodeWizard {})();
     const params = new (class LoopParamsWizard {})();
@@ -780,7 +788,7 @@ function loopFixture({validateAfterEdit = false, empty = false} = {}) {
       },
     };
   });
-  return {...f, setup, settings: native};
+  return {...f, setup, settings: native, component};
 }
 
 test('L6 applies target and configuration changes across all Loop pages', async () => {
@@ -836,9 +844,11 @@ test('L6 refuses unconfigured Loop threads after cleanup and rechecks native sta
 test('SCNC-198 reads Loop parameters and reopens them after apply or cancel', async () => {
   const f = loopFixture();
   const native = f.settings;
-  const result = await f.call('targets', 'loop_threads', {node_id: 'own', action: 'read'});
+  const props = {operation_id: 'loop-autodetect', node_id: 'own', action: 'read'};
+  const result = await f.call('targets', 'loop_threads', props);
   assert.equal(result.status, 'SUCCEEDED');
   assert.equal(result.output.max_threads, 'autodetect');
+  assert.deepEqual(await f.verify('targets', 'loop_threads', props), result);
   for (const action of ['cancel', 'apply']) {
     const result = await f.call('targets', 'loop_threads', {node_id: 'own', action, parallel_processing: true, max_threads: 4});
     assert.equal(result.status, 'SUCCEEDED', action);
@@ -1785,7 +1795,7 @@ function previewFixture(useStorageFacade, {delayedTab = null, totalRows = 999999
   };
   f.model.FPreviewManager = manager;
   const panels = [0, 1].map(i => f.dom(root, 'PreviewForm;pnl-' + i));
-  const ports = [{}, {}];
+  const ports = ['out-0', 'out-1'].map(FGuid => ({FGuid}));
   const previewForm = manager.FPreviewForm;
   previewForm.FView.getActiveTab = () => f.native(panels[activeTab]);
   previewForm.FTabIdToPort = Object.fromEntries(panels.map((panel, i) => [panel.id, ports[i]]));
@@ -1875,7 +1885,7 @@ function previewFixture(useStorageFacade, {delayedTab = null, totalRows = 999999
   const select = f.diagram.SelectItems;
   f.diagram.SelectItems = nodes => { select(nodes); refresh(nodes[0]); };
   close();
-  return {...f, previewForm, ports, facadeReads: () => facadeReads};
+  return {...f, previewForm, ports, tabs, facadeReads: () => facadeReads};
 }
 
 test('L5 operates the modal preview and uses the close and placement controls for its position', async () => {
@@ -2042,6 +2052,28 @@ test('C11 P2: verify rechecks preview position', async () => {
   assert.equal((await preview.verify('preview', 'open', target)).status, 'AMBIGUOUS');
 });
 
+for (const [label, change] of [
+  ['different tab', f => f.tabs[0].click()],
+  ['different bound port', f => {
+    f.previewForm.FTabIdToPort[f.native(f.tabs[1]).card.getId()] = f.ports[0];
+    f.previewForm.FCurrentPreviewPort = f.ports[0];
+  }],
+  ['unreadable port', f => { delete f.previewForm.FCurrentPreviewPort; }],
+]) {
+  test(`R12: verify rejects a preview tab receipt after ${label}`, async () => {
+    const f = previewFixture(false);
+    const props = {operation_id: 'preview-tab', tab_index: 1};
+    assert.equal((await f.call('preview', 'open', {node_id: 'own'})).status, 'SUCCEEDED');
+    const selected = await f.call('preview', 'select_tab', props);
+    assert.equal(selected.status, 'SUCCEEDED');
+    assert.deepEqual(await f.verify('preview', 'select_tab', props), selected);
+    change(f);
+    const currentPort = f.previewForm.FCurrentPreviewPort;
+    assert.equal((await f.verify('preview', 'select_tab', props)).status, 'AMBIGUOUS');
+    assert.equal(f.previewForm.FCurrentPreviewPort, currentPort);
+  });
+}
+
 test('C11 P2: verify rechecks native batch bits', async () => {
   const activation = batchFixture(false);
   const batch = {operation_id: 'batch', node_id: 'own', action: 'apply', run_batch_mode: false};
@@ -2071,6 +2103,25 @@ test('C11 P2: verify rechecks configured target label', async () => {
   targets.node.FLabel.FRawValue = 'A';
   assert.equal((await targets.verify('targets', 'configure_target', target)).status, 'AMBIGUOUS');
 });
+
+for (const [label, change] of [
+  ['maximum changes from 4 to 8', f => { f.settings.threads = 8; }],
+  ['parallel processing is disabled', f => { f.settings.parallel = false; }],
+  ['native maximum becomes unreadable', f => { delete f.component.get_MaxThreadCount; }],
+]) {
+  test(`R12: verify rejects Loop settings when ${label}`, async t => {
+    const f = loopFixture();
+    const props = {operation_id: 'loop-threads', node_id: 'own', action: 'apply', parallel_processing: true, max_threads: 4};
+    const applied = await f.call('targets', 'loop_threads', props);
+    assert.equal(applied.status, 'SUCCEEDED');
+    assert.equal(applied.output.max_threads, 4);
+    const setup = t.mock.method(f.setup, 'click');
+    assert.deepEqual(await f.verify('targets', 'loop_threads', props), applied);
+    change(f);
+    assert.equal((await f.verify('targets', 'loop_threads', props)).status, 'AMBIGUOUS');
+    assert.equal(setup.mock.callCount(), 0);
+  });
+}
 
 test('C11 P2: verify refuses to reuse NOT_APPLIED with a foreign dialog', async () => {
   const f = targetsFixture();

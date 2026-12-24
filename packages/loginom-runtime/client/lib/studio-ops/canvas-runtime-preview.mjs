@@ -29,6 +29,7 @@ export const canvasRuntimePreviewOp = canvasRuntimeOp('preview', modes, {
   output: {
     visible: canvasBool, position, position_code: canvasEnum(0, 1, 2), stored_enabled: canvasBool, stored_position: canvasEnum(0, 1, 2),
     active_node_id: nullable(STUDIO_ID_SCHEMA), status_message: canvasText, tabs: {type: 'array', items: studioObjectSchema({index: limit, title: canvasText, active: canvasBool})},
+    active_tab_id: canvasText, active_port_id: STUDIO_ID_SCHEMA,
     window_controls: studioObjectSchema({has_dock_bottom: canvasBool, has_dock_right: {const: false}, maximized: canvasBool, can_close: canvasBool}), view_mode: nullable(canvasEnum('table', 'form')),
     column_count: nullable(limit), total_rows: nullable(rowsLimit), selected_row_index: nullable(rowsLimit),
     form_fields: {type: 'array', items: studioObjectSchema({name: {type: 'string'}, value: {type: 'string'}})}, focused_inside: canvasBool,
@@ -178,11 +179,11 @@ async function preview(ui, p, api, readStorage) {
       if (!activeTab || !button || (selectedCard ? activeTab !== selectedCard : activeTab.tab !== button)
         || !ui.visible(scope) || !root()?.contains(scope)) return null;
 
+      const tabId = activeTab.getId?.() ?? activeTab.id;
+      const buttonId = button.getId?.() ?? button.id;
       const ports = previewForm.FTabIdToPort;
+      const port = ports?.[tabId] ?? ports?.[buttonId];
       if (ports) {
-        const tabId = activeTab.getId?.() ?? activeTab.id;
-        const buttonId = button.getId?.() ?? button.id;
-        const port = ports[tabId] ?? ports[buttonId];
         if (!port || previewForm.FCurrentPreviewPort !== port) return null;
       }
 
@@ -196,7 +197,8 @@ async function preview(ui, p, api, readStorage) {
         if (!store || store.isLoading?.() || store.updating > 0) return null;
       }
       const result = reading(scope);
-      return result?.tabs[selected.index]?.active ? result : null;
+      if (!result?.tabs[selected.index]?.active) return null;
+      return tabId && port?.FGuid ? {...result, active_tab_id: tabId, active_port_id: port.FGuid} : result;
     });
   }
   if (p.mode === 'set_view_mode') {
