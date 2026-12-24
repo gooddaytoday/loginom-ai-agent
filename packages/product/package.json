@@ -10,6 +10,7 @@
     "./dashboard-link": "./src/dashboard-link.ts",
     "./dashboard-root": "./src/dashboard-root.ts",
     "./model-server-id": "./src/model-server-id.ts",
+    "./network-gate": "./src/network-gate.ts",
     "./network-mode": "./src/network-mode.ts",
     "./permissions": "./src/permissions.ts",
     "./policy": "./src/policy.ts",

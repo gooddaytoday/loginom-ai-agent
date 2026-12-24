@@ -18,6 +18,7 @@ import { SessionEvent } from "@opencode/schema/session-event"
 import { Bus } from "../bus.js"
 import { Pty } from "@opencode/schema/pty"
 import { Global } from "@opencode/util/global"
+import { NetworkGate } from "@opencode/util/network-gate"
 import { ShellSelect } from "../shell/select.js"
 import {
   makeDaemonTransport,
@@ -240,6 +241,9 @@ const makeLayer = (options: Options = {}) =>
         sessionID: Session.ID,
         input: Parameters<Interface["create"]>[1],
       ) {
+        // Loginom AI Agent, closed contour: the daemon would start the program behind the gate's back.
+        const refused = NetworkGate.refusal("терминал")
+        if (refused) return yield* new UnavailableError({ message: refused.message })
         const cwd = path.resolve(input.cwd ?? "/")
         // opencode-pty's PTY library silently falls back to $HOME when the cwd is not a directory.
         const directory = yield* Effect.promise(() =>
@@ -457,6 +461,8 @@ const makeLayer = (options: Options = {}) =>
       })
 
       const createPipe = Effect.fn("PersistentPty.createPipe")(function* (input: CreatePipeInput) {
+        const refused = NetworkGate.refusal("терминал")
+        if (refused) return yield* new UnavailableError({ message: refused.message })
         const response = yield* daemon
           .request(
             {

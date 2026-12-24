@@ -866,7 +866,7 @@ export default (
       Object.keys(event.tools)
         .filter((name) => !permits(current, name))
         .forEach((name) => delete event.tools[name])
-      if (options.networkClosed()) delete event.tools.shell
+      if (options.networkClosed()) for (const name of ["shell", "webfetch", "websearch"]) delete event.tools[name]
       dock.hide(event)
     }
     await ctx.session.hook("context", async (event) => {

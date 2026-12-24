@@ -4,6 +4,7 @@ import type { AuthProvider } from "@modelcontextprotocol/client"
 import type { Mcp } from "@opencode/schema/mcp"
 import { Cause, Effect, Exit, Scope } from "effect"
 import { FetchHttpClient } from "effect/http"
+import { NetworkGate } from "@opencode/util/network-gate"
 import { Environment } from "../environment/index.js"
 import { KeyedMutex } from "../effect/keyed-mutex.js"
 import type { McpClient } from "./client.js"
@@ -164,6 +165,9 @@ export function make(input: Input): Connection {
   const start: Effect.Effect<void> = Effect.suspend(() =>
     Effect.gen(function* () {
       yield* input.events.connecting
+      // Loginom AI Agent, closed contour: nobody knows where an external server sends what it is told.
+      const refused = NetworkGate.refusal("внешние серверы MCP")
+      if (refused) return yield* input.events.failed({ status: "failed", error: refused.message }, false)
       // Checked before the OAuth provider is built, which parses the URL too.
       if (input.config.type === "remote" && !URL.canParse(input.config.url))
         return yield* input.events.failed(

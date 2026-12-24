@@ -1,4 +1,5 @@
 import { modelServerSecretMinLength } from "@loginom-ai-agent/loginom-host/model-server-key"
+import { NetworkGate } from "@loginom-ai-agent/product/network-gate"
 import { Buffer } from "node:buffer"
 import { lookup } from "node:dns/promises"
 import { request as httpRequest, type IncomingMessage } from "node:http"
@@ -34,6 +35,8 @@ function responseBody(incoming: IncomingMessage) {
 }
 
 function proxyFor(url: URL) {
+  // The closed contour connects directly.
+  if (NetworkGate.closed()) return
   const env = (name: string) => process.env[name.toLowerCase()] || process.env[name]
   const unbracket = (host: string) => host.replace(/^\[|\]$/gu, "")
   const hostname = unbracket(url.hostname.toLowerCase())
@@ -225,7 +228,10 @@ function redactBody(body: ReadableStream<Uint8Array>, key: string) {
 
 export const modelServerFetch = Object.assign(
   async (input: Request | string | URL, init?: RequestInit) => {
-    const request = input instanceof Request ? new Request(input, init) : new Request(input.toString(), init)
+    const asked = input instanceof Request ? new Request(input, init) : new Request(input.toString(), init)
+    // This transport does not use the guarded fetch, so it asks the gate before it even resolves the name.
+    const contour = NetworkGate.admitNow(asked.url)
+    const request = contour ? new Request(asked, { signal: AbortSignal.any([contour, asked.signal]) }) : asked
     const target = await resolveModelServer(request.url, request.signal)
     if (!target.ok) throw new Error("Model server address is not allowed")
     const reply = await target.request(request)

@@ -1,11 +1,11 @@
-export * as NetworkMode from "./network-mode"
+export * as NetworkMode from "./network-mode.js"
 
 import fs from "node:fs/promises"
 import path from "node:path"
 import { parse, type ParseError } from "jsonc-parser"
-import { Product } from "./index"
-import { isModelServerID } from "./model-server-id"
-import { MachinePolicy } from "./policy"
+import { Product } from "./index.js"
+import { isModelServerID } from "./model-server-id.js"
+import { MachinePolicy } from "./policy.js"
 
 // Loginom AI Agent: one snapshot of the network for the service, Desktop, the CLI and updates (plan of the closed
 // contour, section 3). "online" is «Интернет», the default (В-32). "closed" is «Закрытый контур»: the app connects to
@@ -176,6 +176,17 @@ export function live(read: () => Promise<Snapshot>, interval = 1_000) {
     return next
   }
   const snapshot = () => (reading ??= refresh().finally(() => (reading = undefined)))
+  const admitNow = (target: string | URL) => {
+    const url = new URL(target)
+    if (!current || !allows(current, url)) throw closedError(url)
+    // `origin` of blob: and data: is opaque or borrowed; they stay on this computer.
+    const key = `${url.protocol}//${url.host}`
+    const known = url.host ? origins.get(key) : undefined
+    if (known) return known.controller.signal
+    const controller = new AbortController()
+    if (url.host) origins.set(key, { url, controller })
+    return controller.signal
+  }
   const timer = setInterval(() => void snapshot().catch(() => undefined), interval)
   timer.unref?.()
 
@@ -189,15 +200,11 @@ export function live(read: () => Promise<Snapshot>, interval = 1_000) {
     },
     /** Rejects a target outside the contour; otherwise the signal that ends the request once the contour excludes it. */
     async admit(target: string | URL) {
-      const url = new URL(target)
-      if (!allows(await snapshot(), url)) throw closedError(url)
-      const known = origins.get(url.origin)
-      if (known) return known.controller.signal
-      const controller = new AbortController()
-      // An opaque origin ("null") stays on this computer.
-      if (url.origin !== "null" || url.protocol.startsWith("ws")) origins.set(url.origin, { url, controller })
-      return controller.signal
+      await snapshot()
+      return admitNow(target)
     },
+    /** `admit` by the last snapshot, for a constructor that cannot wait. */
+    admitNow,
     [Symbol.dispose]() {
       clearInterval(timer)
       listeners.clear()

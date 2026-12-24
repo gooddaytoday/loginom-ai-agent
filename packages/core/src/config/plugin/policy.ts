@@ -1,6 +1,7 @@
 export * as ConfigPolicyPlugin from "./policy.js"
 
 import { define } from "@opencode/plugin/effect/plugin"
+import { NetworkGate } from "@opencode/util/network-gate"
 import { Effect, Stream } from "effect"
 import { Bus } from "../../bus.js"
 import { Config } from "../../config.js"
@@ -27,6 +28,12 @@ export const Plugin = define({
       }),
     )
     const loaded = yield* ConfigEntryObserver.observe(config, ctx.event, reload)
+    // Loginom AI Agent, closed contour: its addresses decide which model providers are left, and they change live.
+    const run = Effect.runForkWith(yield* Effect.context())
+    yield* Effect.acquireRelease(
+      Effect.sync(() => NetworkGate.onChange(() => void run(reload))),
+      (stop) => Effect.sync(stop),
+    )
     // Documents reverse so earlier-loaded policy wins: managed policy, then a Console config document, then user
     // and project files.
     const policies = () => ManagedPolicy.statements(loaded.entries)
@@ -73,7 +80,8 @@ export const Plugin = define({
             integrationID,
             denied:
               ManagedPolicy.decision(statements, "provider.use", provider.id) === "deny" ||
-              supplierDenied(integrationID),
+              supplierDenied(integrationID) ||
+              NetworkGate.providerClosed(provider),
           }
         },
       })
@@ -84,6 +92,7 @@ export const Plugin = define({
       const statements = policies()
       for (const provider of editor.list()) {
         if (
+          NetworkGate.closed() ||
           ManagedPolicy.decision(statements, "websearch.use", provider.id) === "deny" ||
           integrationDenied(statements, provider.id)
         )

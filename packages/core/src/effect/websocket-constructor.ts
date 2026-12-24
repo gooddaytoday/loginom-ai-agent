@@ -4,6 +4,7 @@ import { HttpProxyAgent } from "http-proxy-agent"
 import { HttpsProxyAgent } from "https-proxy-agent"
 import { Layer } from "effect"
 import { Socket } from "effect/socket"
+import { NetworkGate } from "@opencode/util/network-gate"
 
 interface WebSocketOptions extends Socket.WebSocketClientOptions {
   readonly protocols?: string | Array<string>
@@ -56,6 +57,15 @@ const proxyAgent = (url: string, selectedProxy: string | undefined) => {
 }
 
 const layer = Layer.succeed(Socket.WebSocketConstructor, (url, input) => {
+  // Loginom AI Agent, closed contour: refused before the connection, and closed when the contour excludes it later.
+  const release = NetworkGate.hold(url, () => socket.close())
+  const socket = connect(url, input)
+  if ("terminate" in socket && "once" in socket) socket.once("close", release)
+  else socket.addEventListener("close", release, { once: true })
+  return socket
+})
+
+const connect = (url: string, input: Socket.WebSocketConstructorOptions | undefined) => {
   const config = constructorOptions(input)
   const selectedProxy = proxy(url)
   // Keep trust on the runtime store so NODE_EXTRA_CA_CERTS remains additive.
@@ -76,6 +86,6 @@ const layer = Layer.succeed(Socket.WebSocketConstructor, (url, input) => {
     followRedirects: false,
   }
   return config.protocols ? new NodeWebSocket(url, config.protocols, native) : new NodeWebSocket(url, native)
-})
+}
 
 export const WebSocketConstructor = { layer, proxy } as const

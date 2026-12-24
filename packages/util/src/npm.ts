@@ -8,6 +8,7 @@ import { Global } from "./global.js"
 import { EffectFlock } from "./effect-flock.js"
 import { makeGlobalNode } from "./effect/app-node.js"
 import { filesystem } from "./effect/app-node-platform.js"
+import { NetworkGate } from "./network-gate.js"
 import { NpmConfig } from "./npm-config.js"
 
 export class InstallFailedError extends Schema.TaggedError<InstallFailedError>()("NpmInstallFailedError", {
@@ -349,9 +350,16 @@ const layer = Layer.effect(
       )
     })
 
+    // Loginom AI Agent, closed contour (В-89): only what the build carries, not even a package installed earlier.
+    const contour = (pkg: string, dir: string) => {
+      const cause = NetworkGate.refusal(`пакет npm «${pkg}»`)
+      return cause ? Effect.fail(new InstallFailedError({ add: [pkg], dir, cause })) : Effect.void
+    }
+
     const add = Effect.fn("Npm.add")(function* (pkg: string) {
       const target = yield* Effect.promise(() => parse(pkg))
       const dir = directory(pkg, target)
+      yield* contour(pkg, dir)
       return yield* install(pkg, target, dir, false)
     }, Effect.scoped)
 
@@ -368,6 +376,7 @@ const layer = Layer.effect(
     const check = Effect.fn("Npm.check")(function* (pkg: string) {
       const target = yield* Effect.promise(() => parse(pkg))
       const root = directory(pkg, target)
+      yield* contour(pkg, root)
       if (!target)
         return yield* new InstallFailedError({
           dir: root,
@@ -401,6 +410,7 @@ const layer = Layer.effect(
     const update = Effect.fn("Npm.update")(function* (pkg: string) {
       const target = yield* Effect.promise(() => parse(pkg))
       const dir = directory(pkg, target)
+      yield* contour(pkg, dir)
       if (!target)
         return yield* new InstallFailedError({
           dir,
@@ -413,6 +423,7 @@ const layer = Layer.effect(
     }, Effect.scoped)
 
     const which = Effect.fn("Npm.which")(function* (pkg: string, bin?: string) {
+      if (NetworkGate.closed()) return undefined
       const target = yield* Effect.promise(() => parse(pkg))
       const root = directory(pkg, target)
 

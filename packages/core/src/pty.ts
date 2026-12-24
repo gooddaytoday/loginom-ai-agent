@@ -1,6 +1,7 @@
 export * as Pty from "./pty.js"
 
 import { makeLocationNode } from "@opencode/util/effect/app-node"
+import { NetworkGate } from "@opencode/util/network-gate"
 import type { Disp, Proc } from "#pty"
 import { Context, Effect, Layer, Schema, Types } from "effect"
 import { Pty } from "@opencode/schema/pty"
@@ -164,6 +165,9 @@ const layer = Layer.effect(
     })
 
     const create = Effect.fn("Pty.create")(function* (input: CreateInput) {
+      // Loginom AI Agent: the closed contour has no terminal, and the settings do not offer one there.
+      const refused = NetworkGate.refusal("терминал")
+      if (refused) return yield* Effect.die(refused)
       const id = ID.ascending()
       const command = input.command || (yield* shell.resolve({ priority: "config" }))
       const args = ShellSelect.login(command) ? [...(input.args ?? []), "-l"] : [...(input.args ?? [])]

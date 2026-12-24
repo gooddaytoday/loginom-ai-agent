@@ -30,6 +30,7 @@ import { PassThrough } from "node:stream"
 import launch from "cross-spawn"
 import { makeGlobalNode } from "./effect/app-node.js"
 import { filesystem, path } from "./effect/app-node-platform.js"
+import { NetworkGate } from "./network-gate.js"
 import { Teardown } from "./teardown.js"
 
 /** Closing a child's scope escalates to SIGKILL after this, unless the command sets its own `forceKillAfter`. */
@@ -548,6 +549,12 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
               PlatformError.badArgument({ module: "ChildProcess", method: "spawn", description: nul }),
             )
           }
+          // Loginom AI Agent, closed contour: a program with a destination of its own does not start.
+          const refused = NetworkGate.programRefusal(command.options.shell ? "shell" : command.command)
+          if (refused)
+            return yield* Effect.fail(
+              PlatformError.badArgument({ module: "ChildProcess", method: "spawn", description: refused.message }),
+            )
           const sin = stdin(command.options)
           const sout = stdio(command.options, "stdout")
           const serr = stdio(command.options, "stderr")

@@ -1,4 +1,5 @@
 // The deep path keeps Vite, which runs under Bun where "undici" is a built-in, from leaving the import external.
+import { NetworkGate } from "@opencode/util/network-gate"
 import { Agent, fetch } from "undici/index.js"
 import type { Sender, Tls } from "./client-tls.js"
 
@@ -11,7 +12,10 @@ export function sender(tls: Tls): Sender | undefined {
   const agent = agents.get(id) ?? new Agent({ connect: { cert: tls.cert, key: tls.key, passphrase: tls.passphrase } })
   agents.set(id, agent)
   // SAFETY: undici's fetch implements the WHATWG fetch contract that FetchHttpClient and the AI SDK call.
-  return { fetch: fetch as unknown as typeof globalThis.fetch, init: { dispatcher: agent } }
+  return {
+    fetch: NetworkGate.guard(fetch as unknown as typeof globalThis.fetch) as typeof globalThis.fetch,
+    init: { dispatcher: agent },
+  }
 }
 
 export * as ClientTls from "./client-tls.node.js"

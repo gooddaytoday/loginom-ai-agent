@@ -6,6 +6,7 @@ import { Cause, Context, Deferred, Effect, Exit, Layer, Option, Schedule, Schema
 import { ChildProcess } from "effect/process"
 import { AbsolutePath, RelativePath } from "./schema.js"
 import { FSUtil } from "@opencode/util/fs-util"
+import { NetworkGate } from "@opencode/util/network-gate"
 import { AppProcess } from "@opencode/util/process"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { FileDiff } from "@opencode/schema/file-diff"
@@ -329,6 +330,9 @@ const layer = Layer.effect(
       directory: AbsolutePath,
       args: string[],
     ) {
+      // Loginom AI Agent, closed contour. The gate also limits git itself to local transports.
+      const refused = operation === "clone" || operation === "fetch" ? NetworkGate.refusal("удалённые репозитории git") : undefined
+      if (refused) return yield* new OperationError({ operation, directory, message: refused.message })
       const result = yield* execute(directory, proc, args).pipe(Effect.mapError(spawnFailure(operation, directory)))
       if (result.exitCode === 0) return
       return yield* commandFailure(operation, directory, result)

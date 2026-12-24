@@ -1,11 +1,11 @@
-export * as MachinePolicy from "./policy"
+export * as MachinePolicy from "./policy.js"
 
 import { execFile } from "node:child_process"
 import { constants, type Stats } from "node:fs"
 import { lstat, open, stat } from "node:fs/promises"
 import path from "node:path"
 import { promisify } from "node:util"
-import { parseUpdateFeed, type UpdateChannel } from "./update-policy"
+import { parseUpdateFeed, type UpdateChannel } from "./update-policy.js"
 
 // The administrator's file (plan of the closed contour, section 3): one for the service, Desktop, the CLI and updates.
 // `network` is the lock: with it the employee cannot change the mode or the addresses. The old value "device" stays

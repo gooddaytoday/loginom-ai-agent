@@ -25,6 +25,7 @@ import { databasePath } from "./database-path"
 import { announceMigrationWait } from "./migration-wait"
 import { CliProfile } from "./profile"
 import { CliResources } from "./resources"
+import { NetworkGate } from "@loginom-ai-agent/product/network-gate"
 import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
 import { ServiceOwner } from "./service-owner"
 import { ShutdownDeadline } from "./shutdown-deadline"
@@ -144,6 +145,10 @@ const processEffect = Effect.fnUntraced(function* (options: Options, platform: N
         (live) => Effect.sync(() => live[Symbol.dispose]()),
       )
       const { mode } = yield* Effect.promise(network.snapshot)
+      yield* Effect.acquireRelease(
+        Effect.sync(() => NetworkGate.install(network)),
+        (remove) => Effect.sync(remove),
+      )
       const settings = yield* networkSettings({
         editable: options.mode === "service" && options.port === undefined,
         hostname,
@@ -222,6 +227,8 @@ const processEffect = Effect.fnUntraced(function* (options: Options, platform: N
             windows: {
               gitbash: process.env.LOGINOM_AI_AGENT_GIT_BASH_PATH,
             },
+            // The gate guards the global fetch; OpenCode's own HTTP client takes the same one.
+            fetch: (input, init) => globalThis.fetch(input, init),
             // Loginom AI Agent loads built-in server plugins only (В-80); there is no switch.
             pluginPackages: false,
             // Loginom AI Agent (В-100, В-104): as in 0.4, nothing calls the model at start before the user: a turn or a
@@ -297,13 +304,19 @@ const processEffect = Effect.fnUntraced(function* (options: Options, platform: N
         : launchManaged(port))
       if (server === undefined) return
       if (serviceOptions === undefined && NetAddress.isInetAddress(server.address)) settings.listening(server.address.port)
-      if (serviceOptions !== undefined && config.remote !== undefined && NetAddress.isInetAddress(server.address)) {
+      if (mode === "online" && serviceOptions !== undefined && config.remote !== undefined && NetAddress.isInetAddress(server.address)) {
         const bound = NetAddress.formatIp(server.address.address)
         // A wildcard bind also listens on loopback, which is all the tunnel needs to reach.
         const target =
           bound === "0.0.0.0" || bound === "::"
             ? `127.0.0.1:${server.address.port}`
             : NetAddress.formatInet(server.address)
+        // The tunnel opens its own connection to an outside service, so the closed contour never has one.
+        const contourCloses = Effect.callback<void>((resume) => {
+          const closed = NetworkGate.untilClosed()
+          if (closed.aborted) return resume(Effect.void)
+          closed.addEventListener("abort", () => resume(Effect.void), { once: true })
+        })
         yield* Effect.forkScoped(
           RemoteTunnel.run({
             route: config.remote.route,
@@ -311,7 +324,7 @@ const processEffect = Effect.fnUntraced(function* (options: Options, platform: N
             onURL: (url) => {
               remote.urls = url === undefined ? [] : [url]
             },
-          }),
+          }).pipe(Effect.raceFirst(contourCloses)),
         )
       }
       const url = HttpServer.formatAddress(server.address)

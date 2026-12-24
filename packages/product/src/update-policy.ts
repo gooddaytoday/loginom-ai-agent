@@ -1,5 +1,5 @@
-import type { Mode } from "./network-mode"
-import type { Fields } from "./policy"
+import type { Mode } from "./network-mode.js"
+import type { Fields } from "./policy.js"
 
 export type UpdateChannel = "stable" | "unstable"
 
