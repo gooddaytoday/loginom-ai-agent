@@ -57,6 +57,11 @@ function validateFreshVariableInputs(request,capabilities,mappings) {
   }
 }
 
+// Owner decision node-rename-graph: the caption of an existing node is typed on the graph and nothing is configured.
+export const captionOnlyRename=request=>request.target?.kind==='existing'&&request.target.label!==undefined&&request.finish==='done'
+  &&request.mode!==NODE_READ_MODE&&request.parameters&&Object.keys(request.parameters).length===0&&!request.inputs.length&&!request.mappings?.length
+  &&!request.bindings?.length&&!request.variable_inputs?.length&&!request.read?.ports?.length&&!request.read?.variable_ports?.length;
+
 /** This shell is private until every required live driver and audit is admitted.
  * It does not interpret recipes and never invokes another executor or a model.
  */
@@ -158,6 +163,8 @@ export function validateNodeApplyRequest(request, handlers, {fresh=false}={}) {
   requireValue(request.finish==='execute'||request.mode===NODE_READ_MODE||request.read.ports.length===0, 'Invalid parameters.read.ports: Done and Close require an empty list; choose finish=execute to read fresh output');
   // A graph-only link removal configures nothing, so type parameter rules do not apply.
   if(request.remove_inputs?.length)return {graph,handler};
+  // A caption typed on the graph needs no type parameters either. A new position is a change beyond the caption.
+  if(captionOnlyRename(request)&&request.target.position===undefined)return {graph,handler};
   const legacyRequest=hasVariableMappings?{...request,mappings:request.mappings.filter(m=>m.kind===undefined)}:request;
   const capabilities=variableInputCapabilities(handler,request.mode);
   if(fresh)validateFreshVariableInputs(request,capabilities,request.mappings.filter(m=>m.kind!==undefined));
@@ -236,7 +243,7 @@ export async function applyNode({request, operation, handlers, drivers, record,
     &&request.finish==='execute'&&typeof drivers.materializeOutput==='function',
   'JavaScript materialization requires separate output and explicit Execute');
   // A graph-only link removal (1a) never opens a wizard, so it needs no finish driver.
-  requireValue(!separateOutput||request.finish==='close'||request.remove_inputs?.length>0||typeof drivers.finishGraph==='function','Separate output wizard requires a graph finish driver');
+  requireValue(!separateOutput||request.finish==='close'||request.remove_inputs?.length>0||captionOnlyRename(request)||typeof drivers.finishGraph==='function','Separate output wizard requires a graph finish driver');
   const signature=hash({request,handler_revision:handler.revision,...(separateOutput?{output_wizard:'separate'}:{}),...(materialize?{materialize_output:true}:{})});
   const acknowledge=async entry=>{
     const event={operation_id:operation.id,action_key:'node.apply',action_revision:NODE_CONTRACT_REVISION,...entry};
@@ -625,12 +632,9 @@ export async function applyNode({request, operation, handlers, drivers, record,
         &&value.target.executed===false&&value.target.unconnected_verified===true,
         'Creation without configuration was not verified');
     }});state.node=target.node;
-    // Owner decision node-rename-graph: the target phase renamed an existing node on the graph. Without a
-    // configuration change its wizard would only re-validate inputs that an unexecuted copy may lack.
-    const captionOnly=request.target.kind==='existing'&&request.target.label!==undefined&&request.finish==='done'
-      &&Object.keys(request.parameters).length===0&&!request.inputs.length&&!request.mappings?.length
-      &&!request.bindings?.length&&!request.variable_inputs?.length&&!request.read?.ports?.length&&!request.read?.variable_ports?.length;
-    if(request.mode===NODE_ADD_ONLY_MODE||captionOnly||request.remove_inputs?.length){
+    // The target phase has already renamed the node. Its wizard would only re-validate inputs that an unexecuted
+    // copy may lack.
+    if(request.mode===NODE_ADD_ONLY_MODE||captionOnlyRename(request)||request.remove_inputs?.length){
       const result={operation_id:operation.id,status:'SUCCEEDED',effect_possible:state.effect_possible,
         phases:state.phases.map(({value,...p})=>p),node:state.node,...removedLinks(target),execution:state.execution,output:state.output,
         package_saved:false,cleanup_complete:true,warnings:[],configuration:{status:'not_requested'},

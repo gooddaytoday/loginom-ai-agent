@@ -34,7 +34,7 @@ import {nodeOutputReadBudget,nodeOutputCleanupAllowance} from '../../src/call-ti
 import {readQualityPortOutput} from './quality-moda.mjs';
 import {linkedInputReceipt} from './user-results.mjs';
 import {confirmedTablePort,sampleFromReceipt} from './node-output-view.mjs';
-import { applyNode, validateNodeApplyRequest, reconcileNodeWorkflow, releaseNodeApply, NodeVariableInputError } from './node-apply.mjs';
+import { applyNode, validateNodeApplyRequest, reconcileNodeWorkflow, releaseNodeApply, NodeVariableInputError, captionOnlyRename } from './node-apply.mjs';
 import {reconcileOutputMappingPhase} from './node-output-mapping-recovery.mjs';
 import {reconcileInputMappingPhase} from './node-input-mapping-recovery.mjs';
 import { createNodeOperationRunner } from './node-operation-runner.mjs';
@@ -5662,9 +5662,9 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       let operation=operations.get(operationId);
       const {handler}=validateNodeApplyRequest(request,nodeApplyHandlers,{fresh:!operation&&!resume});
       const addOnly=request.mode===NODE_ADD_ONLY_MODE;
-      // beta-stabilize 1a: a link removal is graph-only like add_only. Type drivers,
+      // beta-stabilize 1a: a link removal is graph-only like add_only, and so is a caption-only rename. Type drivers,
       // their source preflights and the node wizard are never involved.
-      const graphOnly=addOnly||request.remove_inputs?.length>0;
+      const graphOnly=addOnly||request.remove_inputs?.length>0||captionOnlyRename(request);
       if(!graphOnly&&typeof nodeApplyDriverFactory!=='function')throw new Error('Local node drivers are not installed');
       if(running)throw new Error('Another Dock action is still running');
       const signature=fingerprint('node.apply',{request,handler_revision:handler.revision,...(handler.output_wizard==='separate'?{output_wizard:'separate'}:{})});
