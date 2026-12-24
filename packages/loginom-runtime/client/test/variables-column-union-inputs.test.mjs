@@ -182,7 +182,8 @@ async function manualPreflight(history){
  const channels=[];
  const io={structuredClone,variablesColumnUnionSourceExecution,resolveVariablesColumnUnionInputs,validateVariablesColumnUnionInventory,
   validateVariablesColumnUnionFields:()=>{},
-  createNodeTargetBrowserAdapter:()=>({observe:async()=>structuredClone(g)}),
+  // Executing a source redraws the graph: its epoch moves, its domain does not.
+  createNodeTargetBrowserAdapter:()=>({observe:async()=>({...structuredClone(g),dom_epoch:events.some(e=>e.startsWith('execute'))?2:1})}),
   createNodeProcedure:options=>{const channel=channelFor(options);channels.push(channel);return channel;},
   createNodeExecutionProcedure:channel=>({async prepare({keepConsoleOpen=false}={}){if(keepConsoleOpen)channel.open();events.push('prepare '+channel.source.node_id);},
    async waitCompleted(){return {status:'completed',execution_id:'fresh-'+channel.source.node_id};}}),

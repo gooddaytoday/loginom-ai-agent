@@ -454,9 +454,11 @@ export async function soapWizardCapability(page,task,readContext){
   // them; the requested ones are bound again below.
   if(inputRows.some(row=>bound(row)&&!intended.has(row.tid))){
    await click(pageRoot(requestPage)+';btnLinksDel');
-   inputRows=await wait('empty SOAP input mapping',async()=>{
-    const rows=await readInputLinks();
-    return rows.some(bound)?null:rows;
+   // Settled once empty, or unchanged twice: a link the button keeps is refused below.
+   let seen;
+   inputRows=await wait('deleted SOAP input links',async()=>{
+    const rows=await readInputLinks(),links=JSON.stringify(rows.filter(bound).map(row=>row.tid)),settled=links==='[]'||links===seen;
+    seen=links;return settled?rows:null;
    });
   }
   for(const row of inputRows.filter(row=>row.leaf)){

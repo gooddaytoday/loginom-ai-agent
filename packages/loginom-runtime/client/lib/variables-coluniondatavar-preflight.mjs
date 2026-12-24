@@ -73,7 +73,7 @@ export async function preflightVariablesColumnUnion(options,ctx,config){
  validateVariablesColumnUnionInventory(outputs);
  if(manual){
   const after=await createNodeTargetBrowserAdapter({execute,origin:config.targetOrigin,build:config.targetBuild}).observe(request,ctx.deadline);
-  const domain=g=>({...g,nodes:g.nodes.map(({dom_epoch,...n})=>n)});
+  const domain=({dom_epoch,...g})=>({...g,nodes:g.nodes.map(({dom_epoch,...n})=>n)});
   if(JSON.stringify(domain(graph))!==JSON.stringify(domain(after)))throw Error('Variables union source graph changed during read-only preflight');
   await onRecord({phase:'node_variables_union_preflight',operation_id:operation.id,graph_before:graph,graph_after:after,outputs,settings_changed:false});
   try{validateVariablesColumnUnionFields(request.parameters,outputs);}catch(error){error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;}

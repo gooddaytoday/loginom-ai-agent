@@ -61,7 +61,7 @@ function fixture(foreign=null,manual=false,duplicate=null,options={}){
  const query=document.querySelectorAll;document.querySelectorAll=s=>Object.entries(variableElements).filter(([tid])=>s==='[data-tid='+JSON.stringify(tid)+']').map(([,e])=>e).concat(query(s));
  const evaluate=(fn,arg)=>structuredClone(vm.runInContext('('+fn.toString()+')',scope)(arg));
  const captions=['Настройка запроса',...(options.skipHeaders?[]:['Настройка пользовательских заголовков']),'Дополнительные параметры','Описание узла'];
- let body='',bodyPickerOpen=false;
+ let body=options.savedBody??'',bodyPickerOpen=false;
  const page={evaluate,waitForTimeout:async ms=>options.tick?.(ms),locator:selector=>({
   locator:()=>({inputValue:async()=>body,fill:async value=>{
    const row=headerRows.find(r=>['name','value'].some(k=>selector==='[data-tid='+JSON.stringify(r[k+'Element'].id)+']'));
@@ -99,7 +99,7 @@ function fixture(foreign=null,manual=false,duplicate=null,options={}){
  }}};
  return {values,writes,saved,drags:()=>drags,counts:()=>({autoLinks,nextClicks}),run:(headers=options.headers,produceErrorDescriptions)=>{stage=options.inputPage?-1:0;return restRequestCapability(page,{deadline:Date.now()+600000,document_id:'doc',origin:'http://loginom.test',build:'7.4.2',workflow_ref:{prefix:'MF;TF-1'},node,...(headers!==undefined?{headers}:{}),
   header_variables:{kind:'variables',port:0,fields:[{name:'Cycle',index:7,id:17,type:5,source:{id:27,type:5}}]},
-  ...(produceErrorDescriptions!==undefined?{produce_error_descriptions:produceErrorDescriptions}:{}),new_node:options.new_node===true,...(options.simulation?{simulation:options.simulation}:{}),...(options.method?{connection:{method:options.method},...(['POST','PUT','PATCH'].includes(options.method)?{body_field:'Body'}:{})}:{}),query_parameters:options.query??names.map((field,i)=>({name:parameterRows[i].data.Name,field}))},async()=>({...node,verified:true,surface:'wizard'}));}};
+  ...(produceErrorDescriptions!==undefined?{produce_error_descriptions:produceErrorDescriptions}:{}),new_node:options.new_node===true,...(options.simulation?{simulation:options.simulation}:{}),...(options.method?{connection:{method:options.method},...(['POST','PUT','PATCH'].includes(options.method)?{body_field:'Body'}:{})}:{}),...(options.encoded?{encoded_input:true}:{}),query_parameters:options.query??names.map((field,i)=>({name:parameterRows[i].data.Name,field}))},async()=>({...node,verified:true,surface:'wizard'}));}};
 }
 
 test('C10 disables, preserves and reenables native error descriptions on the same wizard',async()=>{
@@ -298,4 +298,11 @@ test('C8 omission preserves an existing simulation and explicit false disables o
  const result=await disabled.run();assert.equal(result.verified,true,result.error);
  assert.deepEqual(result.configuration.simulation,{...savedSimulation,enabled:false});
  assert.deepEqual(disabled.writes,[['pedUseResponseStub',false]]);
+});
+
+test('behind the generated encoder only the saved body field is accepted',async()=>{
+ const changed=await fixture(null,false,null,{method:'POST',empty:true,encoded:true,savedBody:'Key'}).run();
+ assert.match(changed.error,/prepared for the saved body_field/);
+ const kept=await fixture(null,false,null,{method:'POST',empty:true,encoded:true,savedBody:'Body'}).run();
+ assert.equal(kept.verified,true,kept.error);
 });

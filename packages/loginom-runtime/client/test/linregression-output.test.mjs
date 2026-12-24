@@ -4,6 +4,8 @@ import {linRegressionOutputColumns,configureLinRegressionOutputs,readLinRegressi
 import {createCandidateNodeSupport} from '../lib/node-support.mjs';
 import {describeNodeTypes} from '../lib/node-contracts.mjs';
 import {releaseNodeApply,validateNodeApplyRequest} from '../lib/node-apply.mjs';
+import {createLinRegressionNodeSupport} from '../lib/linregression-node.mjs';
+import vm from 'node:vm';
 const configuration={fields:[{name:'RowID',label:'RowID',type:'integer',usage_type:0},{name:'Factor',label:'Фактор',type:'real',usage_type:3},{name:'Response',label:'Цель',type:'real',usage_type:4}]};
 
 test('saved-model application defers intrinsic output schemas until execution without opening a wizard',async()=>{
@@ -249,4 +251,21 @@ test('full statistics on a node reduced to coefficients is refused before its se
  assert.deepEqual(await run(full),{events:['open 1','close']});
  for(const other of [{...request,target:{kind:'new'}},{...request,finish:'close'},{...request,parameters:{}},{...request,mode:'apply'}])
   assert.deepEqual(await run(configuredCoefficients(),other),{events:[]});
+});
+
+// Why the refusal has to come first: the full output path touches no port, so a
+// reduced node passes configuration and the two columns show up only when read.
+test('full statistics configure a reduced node without gestures and fail only on reading port 1',async()=>{
+ const full={...configuration,statistics:'full'},untouched={openOutputPort:()=>assert.fail('no port'),observe:()=>assert.fail('no wizard'),perform:()=>assert.fail('no gestures')};
+ const mapped=await configureLinRegressionOutputs(untouched,full,{},[],()=>assert.fail('no commit'));
+ const output={port:1,port_guid:'p1',sample_complete:true,schema:linRegressionOutputColumns(configuration,1).map((f,index)=>({...f,index}))};
+ await assert.rejects(readLinRegressionOutputs({readOutputPort:async()=>({output})},{ports:[1],sample_rows:10,require_exact_numbers:true},
+  {portExecution:{},execution:{execution_id:'x'},receipt_id:'r'},mapped),/statistics:"full" needs all nine/);
+});
+test('the linear regression handler runs that check before it opens the settings',()=>{
+ let implementation;
+ vm.runInNewContext('('+createLinRegressionNodeSupport.toString()+')',{refuseReducedCoefficients,
+  createTabularTransformNodeSupport:(_,value)=>{implementation=value;return {};},linRegressionParametersSchema:{},validateLinRegressionParameters:null,
+  linRegressionConfigurationReadback:null,configureLinRegressionOutputs:null,readLinRegressionOutputs:null})({});
+ assert.equal(implementation.beforeOpen,refuseReducedCoefficients);
 });

@@ -33,7 +33,8 @@ function fixture(initial=[5,5],kind='existing',parameters={},fieldOverrides=[],n
   if(a.ref==='W;btnClose'){cancelActions.push(a);stage='closed';return;}
   actions.push(a);
   if(roles.perform(a))return;
-  if(a.verb==='wizard_step'){stage=a.expected_stage;return;}
+  // Loginom rematerializes the role records when the wizard returns to them.
+  if(a.verb==='wizard_step'){if(a.ref==='W;btnPrev'&&a.expected_stage==='input_mapping')for(const f of fields)f.record_id+='-again';stage=a.expected_stage;return;}
   if(a.verb==='set_checked')params.auto=a.checked;
   if(a.verb==='fill'){const key=Object.keys(keys).find(k=>a.ref==='W;ClusterizationWizard;'+keys[k]+';ValueControl');params[key]=Number(a.text);}
   if(a.ref.includes('colDisplayName_'))selected=[norms.find(f=>a.ref.endsWith('_'+f.name)).record_id];
@@ -155,17 +156,17 @@ test('apply beforeGraphExecute skips graph inspection and native training',async
 
 test('a feature added to a saved clustering takes the saved method, not its own default',async()=>{
  for(const [saved,method] of [[0,0],[3,3]]){
-  const f=fixture([saved],'existing',{},[{},{usage_type:0}]),r=await f.run({features:[{name:'X'},{name:'Y'}]});
+  const f=fixture([saved],'existing',{},[{},{usage_type:0}]),r=await f.run({features:[{kind:'input_field',name:'X'},{kind:'input_field',name:'Y'}]});
   assert.deepEqual(r.configuration.normalization.map(n=>[n.name,n.norm_type]),[['X',method],['Y',method]]);
  }
 });
 test('a feature that replaces every saved one still takes the saved method',async()=>{
- const f=fixture([0],'existing',{},[{},{usage_type:0}]),r=await f.run({features:[{name:'Y'}]});
+ const f=fixture([0],'existing',{},[{},{usage_type:0}]),r=await f.run({features:[{kind:'input_field',name:'Y'}]});
  assert.deepEqual(r.configuration.normalization.map(n=>[n.name,n.norm_type]),[['Y',0]]);
 });
 test('mixed saved features refuse an added feature before any role edit and close the wizard',async()=>{
  const f=fixture([2,3],'existing',{},[{},{},{usage_type:0}],['X','Y','Z']);
- await assert.rejects(f.run({features:[{name:'X'},{name:'Y'},{name:'Z'}]}),/explicit supported normalization.*nothing was changed/);
+ await assert.rejects(f.run({features:[{kind:'input_field',name:'X'},{kind:'input_field',name:'Y'},{kind:'input_field',name:'Z'}]}),/explicit supported normalization.*nothing was changed/);
  assert.deepEqual(f.fields.map(f=>f.usage_type),[3,3,0]);
  assert.ok(f.actions.every(a=>a.verb==='wizard_step'));
  assert.deepEqual(f.cancelActions,[{verb:'click',ref:'W;btnClose'}]);

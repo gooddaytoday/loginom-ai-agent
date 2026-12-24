@@ -10,13 +10,18 @@ export async function configureClusteringRoles(channel,p,inputMapping,beforeEdit
  const ready=s=>s.wizard?.stage==='input_mapping'&&(s.node_clustering?.verified===true||s.node_clustering?.reason==='clustering_record');
  const observe=condition=>channel.observe({condition,readClustering:true,ready});
  const bind=s=>{need(s.node_clustering?.verified===true,'native role record rejected: '+JSON.stringify(s.node_clustering?.invalid_field));return bindReformInput(s.node_clustering,inputMapping);};
- const baseline=bind(await observe('complete clustering roles'));
+ let baseline=bind(await observe('complete clustering roles'));
  need(baseline.fields.every((f,i)=>['name','label','type','data_kind'].every(k=>f[k]===inputMapping.target_fields[i][k])),'role schema differs from incoming fields');
  resolveClusteringFeatures(p,baseline.fields);
- const expected=p.features?baseline.fields.map(f=>({...f,usage_type:p.features.some(w=>w.name===f.name)?3:0})):baseline.fields;
+ const expectedRoles=()=>p.features?baseline.fields.map(f=>({...f,usage_type:p.features.some(w=>w.name===f.name)?3:0})):baseline.fields;
+ let expected=expectedRoles();
  need(expected.some(f=>f.usage_type===3),'at least one numeric feature is required');
- need(expected.filter(f=>f.usage_type===3).every(f=>['integer','real'].includes(f.type)&&f.data_kind==='Непрерывный'),'continuous numeric features are required');let current=baseline.fields,edits=0;
- if(beforeEdits&&expected.some((f,i)=>f.usage_type!==baseline.fields[i].usage_type))await beforeEdits(baseline.fields,expected);
+ need(expected.filter(f=>f.usage_type===3).every(f=>['integer','real'].includes(f.type)&&f.data_kind==='Непрерывный'),'continuous numeric features are required');
+ if(beforeEdits&&expected.some((f,i)=>f.usage_type!==baseline.fields[i].usage_type)&&await beforeEdits(baseline.fields,expected)){
+  // Returning to the roles page rematerializes its records.
+  baseline=bind(await observe('clustering roles after saved settings inspection'));expected=expectedRoles();
+ }
+ let current=baseline.fields,edits=0;
  for(const wanted of expected){
   const original=current.find(f=>f.record_id===wanted.record_id);if(original.usage_type===wanted.usage_type)continue;
   const check=bind(await observe('roles before edit'));need(same(semantic(check.fields),semantic(current)),'roles changed before editor');
@@ -83,6 +88,7 @@ export async function configureClustering(channel,p,{request,inputMapping}){
   }
   await channel.perform({condition:'return from saved normalization inspection',ready:s=>s.wizard?.stage==='normalization',identity:s=>s.prepared_node_context,
    resolve:s=>({verb:'wizard_step',ref:one(s,e=>e.tid===s.wizard.root_tid+';btnPrev'&&e.allowed_actions.includes('wizard_step'),'Previous unavailable').ref,expected_stage:'input_mapping'})});
+  return true;
  };
  const roles=await configureClusteringRoles(channel,p,inputMapping,request.target.kind==='existing'&&p.normalization===undefined?readSaved:undefined);
  await next('input_mapping','normalization');

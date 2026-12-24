@@ -11,10 +11,14 @@ export async function configureLogRegressionRoles(channel,p,inputMapping,beforeE
  const ready=s=>s.wizard?.stage==='input_mapping'&&s.node_logregression?.verified===true;
  const observe=condition=>channel.observe({condition,readLogRegression:true,ready});
  const bind=s=>bindReformInput(s.node_logregression,inputMapping);
- const baseline=bind(await observe('complete regression roles'));
+ let baseline=bind(await observe('complete regression roles'));
  need(baseline.fields.every((f,i)=>['name','label','type','data_kind'].every(k=>f[k]===inputMapping.target_fields[i][k])),'role schema differs from incoming fields');
- const expected=resolveLogRegressionRoles({logistic:p},baseline.fields);let current=baseline.fields,edits=0;
- if(beforeEdits)await beforeEdits(baseline.fields,expected);
+ let expected=resolveLogRegressionRoles({logistic:p},baseline.fields);
+ if(beforeEdits&&await beforeEdits(baseline.fields,expected)){
+  // Returning to the roles page rematerializes its records.
+  baseline=bind(await observe('regression roles after saved settings inspection'));expected=resolveLogRegressionRoles({logistic:p},baseline.fields);
+ }
+ let current=baseline.fields,edits=0;
  for(const wanted of expected){
   const original=current.find(f=>f.record_id===wanted.record_id);if(original.usage_type===wanted.usage_type)continue;
   const check=bind(await observe('roles before edit'));need(same(semantic(check.fields),semantic(current)),'roles changed before editor');
@@ -71,13 +75,15 @@ export async function configureLogRegression(channel,parameters,{inputMapping,re
    if(![0,5].includes(kept))await refuse('existing mixed normalization requires explicit none or standardize');
   }
   await next('normalization','learn_partition');
-  const saved=(await observe('partition','saved partition before role edits')).node_logregression.values;
+  const page=(await observe('partition','saved partition before role edits')).node_logregression,saved=page.values;
   // Omitting them asks to turn them off, which this wizard route cannot do.
   if(!p.validation&&saved.validation===1)await refuse('saved model uses K-fold validation; keep it with validation:{method:"kfold",folds:'+saved.folds+',sampling:"sequential"} or create a new node');
   if(!p.partition&&(saved.sampling===2||saved.train!==100||saved.test!==0))await refuse('saved model uses a train/test partition; keep it with partition:'
    +JSON.stringify(saved.sampling===2?{method:'column',field:saved.field}:{method:'sequential',train_percent:saved.train,test_percent:saved.test})+' or create a new node');
+  if(!(p.validation?[0,1]:[0]).includes(saved.validation)||!Object.values(page.switches).every(v=>v===false))await refuse('saved partition uses an unsupported validation or variable bindings; create a new node');
   await step('btnPrev','learn_partition','normalization');
   await step('btnPrev','normalization','input_mapping');
+  return true;
  };
  const roles=await configureLogRegressionRoles(channel,p,inputMapping,request?.target.kind==='existing'?readSaved:undefined);
  await next('input_mapping','normalization');

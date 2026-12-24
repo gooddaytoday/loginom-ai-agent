@@ -91,7 +91,8 @@ function fixture({classes=[{index:7,label:'no'},{index:2,label:'yes'}],optionLab
  const channel={async observe({ready,condition}){const s=state();assert.ok(ready(s),condition);return s;},async perform({ready,resolve,initialObservation}){
   const s=initialObservation??state();assert.ok(ready(s));const a=resolve(s);actions.push(a);
   if(a.ref==='close'){stage='closed';return;}
-  if(a.verb==='wizard_step'){validateUiAction(a,s);stage=a.expected_stage;return;}
+  // Loginom rematerializes the role records when the wizard returns to them.
+  if(a.verb==='wizard_step'){validateUiAction(a,s);if(a.ref==='ui-prev'&&a.expected_stage==='input_mapping')for(const f of fields)f.record_id+='-again';stage=a.expected_stage;return;}
   if(stage==='input_mapping'&&editor.perform(a))return;
   if(a.ref==='norm-activate'){inputActive=true;return;}
   if(a.ref==='partition-activate'){partitionActive=true;inputActive=true;return;}
@@ -496,10 +497,11 @@ for(const [name,initialPartition,changes] of [
  ['K-fold validation',{validation:1},{}],
  ['a sequential partition',{sampling:1,train:70,test:30},{}],
  ['a column partition',{sampling:2,field:'Split'},{}],
+ ['an unsupported validation method',{validation:2},{}],
 ])test('turning off '+name+' of a saved regression refuses before any edit and closes the wizard',async()=>{
  const f=fixture({existing:true,spare:true,inputs:['X','Y'],initialPartition,...changes});
  const before=f.fields.map(f=>f.usage_type);
- await assert.rejects(f.run(),/saved model uses.*nothing was changed/);
+ await assert.rejects(f.run(),/saved (model|partition) uses.*nothing was changed/);
  assert.deepEqual(f.fields.map(f=>f.usage_type),before);
  assert.equal(f.actions.at(-1).ref,'close');
  assert.ok(f.actions.every(a=>a.verb==='wizard_step'||a.ref==='close'));

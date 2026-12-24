@@ -21,7 +21,7 @@ const call=()=>({operation_id:'soap-test',contract_revision:'1.0.0',document_id:
 const admit=request=>validateNodeApplyRequest(request,createCandidateNodeSupport({targetOrigin:'https://app.loginom.ai',targetBuild:'7.4.2',
  storageDirectories:{packages:'/test/packages',inputs:'/test/inputs',exports:'/shared'}}).nodeApplyHandlers);
 
-function observedMethodPage({connected=false,pointerEvents='none',requestLink,indexColumn,inputField,pickerInitiallyOpen=false,settings,advanced={},bindings}={}){
+function observedMethodPage({connected=false,pointerEvents='none',requestLink,indexColumn,inputField,pickerInitiallyOpen=false,settings,advanced={},bindings,inputSchema,stickyIndex=false}={}){
  const root='MF;TF-1;WizrdMCF',method=root+';RequestMethodWizard',request=root+';WSDLRequestWizard',mouse=[];
  const connect=method+';btnConnect',operation=method+';colChecker_0>Countries>CountriesSoap>CountriesSoap>ListCountries(inputoutput)';
  const clear=request+';btnLinksDel',parameter=request+';colRequestLink_0>Сообщение:_input>Часть:_parameters>ListCountries';
@@ -165,7 +165,7 @@ function observedMethodPage({connected=false,pointerEvents='none',requestLink,in
    if(tid===connect){connecting=true;return;}
    if(services.some(cell=>cell.id===tid)){assert.equal(connected,true);selected=tid;return;}
    // btnLinksDel drops every saved link, the repeat index included.
-   if(tid===clear){requestLink={text:'не связано',unbound:true};if(indexColumn!==undefined)indexColumn=-1;return;}
+   if(tid===clear){requestLink={text:'не связано',unbound:true};if(indexColumn!==undefined&&!stickyIndex)indexColumn=-1;return;}
    if(tid===trigger){expanded=!expanded;return;}
    if(tid===option.id){requestLink={text:source.data.DisplayName,unbound:false,nativeBinding:source.data.Name};editing=false;expanded=false;return;}
    if(tid===zone.id+';trg_picker'){zoneOpen=true;return;}
@@ -187,7 +187,7 @@ function observedMethodPage({connected=false,pointerEvents='none',requestLink,in
  const binding={document_id:'document',workflow_ref:{prefix:'MF;TF-1',workflow_id:'flow'},node:{node_id:'soap'}};
  const task={...binding,deadline:560,operation:{service:'Countries',port:'CountriesSoap',binding:'CountriesSoap',name:'ListCountries'},request:{kind:'no_input'},input_mapping:[]};
  if(inputField){task.request={kind:'per_row'};task.input_mapping=[{path:'ListCountries',field:inputField}];}
- Object.assign(task,settings);
+ Object.assign(task,settings);if(inputSchema)task.input_schema=inputSchema;
  const readContext=async()=>({verified:true,surface:'wizard',document_id:'document',workflow_id:'flow',node_id:'soap'});
  const run=vm.runInNewContext('('+soapWizardCapability.toString()+')',{Date:{now:()=>now}});
  return {run:()=>run(page,task,readContext),mouse,connect,operation,clear,parameter,trigger,option:option.id,next:root+';btnNext'};
@@ -255,6 +255,19 @@ test('SOAP deletes the saved links when a linked parameter is omitted and binds 
   connected:true,requestLink:{text:'не связано',unbound:true},indexColumn:0,inputField:'OrderId'});
  assert.match((await run()).error,/reached response settings/);
  assert.deepEqual(mouse,[operation,next,clear,parameter,trigger,option,next]);
+});
+
+test('SOAP leaves an unchanged saved mapping alone',async()=>{
+ const {run,mouse,operation,next}=observedMethodPage({connected:true,requestLink:{text:'Код заказа',unbound:false,nativeBinding:'OrderId'},
+  indexColumn:-1,inputField:'OrderId',inputSchema:[{name:'OrderId',label:'Код заказа'}]});
+ assert.match((await run()).error,/reached response settings/);
+ assert.deepEqual(mouse,[operation,next,next]);
+});
+
+test('SOAP refuses with advice when the delete button leaves a repeat index link',async()=>{
+ const {run,mouse,clear}=observedMethodPage({connected:true,requestLink:{text:'не связано',unbound:true},indexColumn:0,inputField:'OrderId',stickyIndex:true});
+ assert.match((await run()).error,/a saved link remains on .*Индекс_\(Item\).*replace this node/);
+ assert.equal(mouse.filter(tid=>tid===clear).length,1);
 });
 
 test('SOAP selects the native field without toggling a picker opened by the cell editor',async()=>{
