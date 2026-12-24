@@ -704,7 +704,7 @@ export default {
   "diagnostics.policyIssue.channel": "Укажите в channel значение stable или unstable.",
   "diagnostics.policyIssue.feedUrl": "Укажите в feedUrl адрес HTTPS без данных для входа, параметров после ? и фрагмента после #.",
   "diagnostics.policyIssue.permissions": "Файл может изменить не только администратор компьютера.",
-  "diagnostics.policyIssue.unchecked": "Не удалось проверить, кто может изменить файл. На Windows для этого нужен PowerShell.",
+  "diagnostics.policyIssue.unchecked": "Не удалось проверить, кто может изменить файл. Откройте файл и его папку для чтения всем пользователям. На Windows для проверки нужен PowerShell.",
   "diagnostics.policyIssue.unknown": "В файле есть неизвестное поле.",
   "diagnostics.policyIssue.allowed": "Укажите в allowed список адресов вида https://loginom.example:8080, без пути и параметров.",
   "diagnostics.policyIssue.network":

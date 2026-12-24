@@ -805,6 +805,9 @@ export async function createLoginomHost(options: {
           }
           signal?.throwIfAborted()
           const child = await launch(connection, chat, "validation", signal, undefined, httpCache, settings).catch((error: unknown) => {
+            // A server that keeps silent until the deadline is as unavailable as one that refuses.
+            if (error instanceof Error && error.message === "LOGINOM_RUNTIME_TIMEOUT")
+              return { state: "failed" as const, failure: "LOGINOM_LOGIN_UNAVAILABLE" as const }
             if (error instanceof Error && Schema.is(Loginom.BrowserFailure)(error.message))
               return { state: "failed" as const, failure: error.message }
             throw error

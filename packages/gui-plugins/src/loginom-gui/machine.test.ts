@@ -44,9 +44,14 @@ test("the form opens with the administrator's Loginom and asks only for the sign
   expect(view(first).draft).toEqual({ url: administratorAddress, username: "", password: "", noPassword: false })
   const signed = { ...fresh, administratorAddress, url: administratorAddress, username: "analyst", hasPassword: true }
   expect(view(form(signed))).toMatchObject({ draft: { url: administratorAddress, username: "analyst" }, passwordSaved: true })
+  // The service already names the address, and nobody has signed in there: a password is not ruled out.
+  const named = form({ ...fresh, administratorAddress, url: administratorAddress, username: "" })
+  expect(view(named).draft).toEqual({ url: administratorAddress, username: "", password: "", noPassword: false })
   // A sign-in to another server says nothing about this one.
   const moved = form({ ...signed, url: "https://old.example/app/" })
   expect(view(moved)).toMatchObject({ draft: { url: administratorAddress, username: "analyst" }, passwordSaved: false })
+  const open = form({ ...signed, url: "https://old.example/app/", hasPassword: false })
+  expect(view(open).draft).toMatchObject({ url: administratorAddress, noPassword: false })
   // The administrator can connect everybody to the public stand, which has a sign-in of its own.
   const stand = form({ ...fresh, administratorAddress: "https://app.loginom.ai/app/" })
   expect(view(stand).draft).toMatchObject({ url: fresh.url, username: "user", noPassword: true })

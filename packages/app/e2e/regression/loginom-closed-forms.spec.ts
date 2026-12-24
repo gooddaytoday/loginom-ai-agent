@@ -59,7 +59,7 @@ type Rpc = NonNullable<MockServerConfig["onRpc"]>
 async function openPage(
   page: Page,
   tab: string,
-  input: Pick<Partial<MockServerConfig>, "provider" | "onRpc"> & {
+  input: Pick<Partial<MockServerConfig>, "provider" | "integrations" | "onRpc"> & {
     network: () => Network
     connections?: () => NetworkConnections
   },
@@ -68,6 +68,7 @@ async function openPage(
     name: "Закрытый контур",
     directory: "/repo",
     provider: input.provider ?? NO_PROVIDER,
+    integrations: input.integrations,
     plugins: [loginomProductPlugin],
     seed: { locale: "ru" },
     onRpc: (request) => {
@@ -179,6 +180,10 @@ for (const width of [1440, 390]) {
 
     const settings = await openPage(page, "providers", {
       provider: server,
+      // Until the key is there, the service lists the server as something to connect too.
+      integrations: [
+        { id: providerID, name: "model.example:8000/v1", methods: [{ type: "key" }], connections: [] },
+      ],
       network: () => administrator,
       connections: () => ({
         ...connections({ administrator: true, ...(!saves.length && { withoutKey: true }) }),

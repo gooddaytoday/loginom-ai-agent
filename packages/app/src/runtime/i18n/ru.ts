@@ -162,7 +162,7 @@ export const dict = {
   "command.project.open": "Открыть проект",
   "command.provider.connect": "Подключить модель…",
   "command.provider.connect.description": "Подключите модель по подписке, по ключу API или через свой сервер.",
-  "command.provider.connect.networkClosed": "Подключите свой сервер.",
+  "command.provider.connect.networkClosed": "Подключите модель компании.",
   "command.settings.open": "Открыть настройки",
   "command.settings.search": "Поиск по настройкам",
 

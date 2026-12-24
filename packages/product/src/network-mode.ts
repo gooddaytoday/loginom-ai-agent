@@ -157,9 +157,20 @@ export function closedError(target: string | URL) {
 export function live(read: () => Promise<Snapshot>, interval = 1_000) {
   const origins = new Map<string, { url: URL; controller: AbortController }>()
   const listeners = new Set<(snapshot: Snapshot) => void>()
+  const attempts = new Set<{ readonly origin: string }>()
   let started: Mode | undefined
   let current: Snapshot | undefined
   let reading: Promise<Snapshot> | undefined
+
+  const open = (network: Snapshot, url: URL) =>
+    allows(network, url) || (accepts(network, url) && [...attempts].some(({ origin }) => origin === url.origin))
+  const endClosed = (network: Snapshot) => {
+    for (const [origin, { url, controller }] of origins) {
+      if (open(network, url)) continue
+      origins.delete(origin)
+      controller.abort(closedError(url))
+    }
+  }
 
   const refresh = async () => {
     const found = await read()
@@ -174,18 +185,14 @@ export function live(read: () => Promise<Snapshot>, interval = 1_000) {
         : saved
     const changed = current && JSON.stringify(next) !== JSON.stringify(current)
     current = next
-    for (const [origin, { url, controller }] of origins) {
-      if (allows(next, url)) continue
-      origins.delete(origin)
-      controller.abort(closedError(url))
-    }
+    endClosed(next)
     if (changed) for (const listener of listeners) listener(next)
     return next
   }
   const snapshot = () => (reading ??= refresh().finally(() => (reading = undefined)))
   const admitNow = (target: string | URL) => {
     const url = new URL(target)
-    if (!current || !allows(current, url)) throw closedError(url)
+    if (!current || !open(current, url)) throw closedError(url)
     // `origin` of blob: and data: is opaque or borrowed; they stay on this computer.
     const key = `${url.protocol}//${url.host}`
     const known = url.host ? origins.get(key) : undefined
@@ -212,6 +219,22 @@ export function live(read: () => Promise<Snapshot>, interval = 1_000) {
     },
     /** `admit` by the last snapshot, for a constructor that cannot wait. */
     admitNow,
+    /** Whether the last snapshot lets this process connect to `target`. */
+    allows: (target: string | URL) => !!current && open(current, new URL(target)),
+    /**
+     * Opens the address a person entered in a form until the result is disposed, so the form can ask that server
+     * before it is saved. Only an address that saving would add to the list; the administrator's list stays as it is.
+     */
+    attempt(target: string | URL): Disposable {
+      const attempt = { origin: new URL(target).origin }
+      attempts.add(attempt)
+      return {
+        [Symbol.dispose]() {
+          attempts.delete(attempt)
+          if (current) endClosed(current)
+        },
+      }
+    },
     [Symbol.dispose]() {
       clearInterval(timer)
       listeners.clear()

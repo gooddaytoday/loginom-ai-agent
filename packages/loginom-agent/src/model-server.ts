@@ -1,5 +1,6 @@
 import { modelServerSecretMinLength } from "@loginom-ai-agent/loginom-host/model-server-key"
 import { ModelID, ModelServerRpc } from "@loginom-ai-agent/loginom-host/model-server-rpc"
+import { NetworkGate } from "@loginom-ai-agent/product/network-gate"
 import type { RpcHandlers } from "@opencode/plugin/effect/rpc"
 import type { ConfigProvider } from "@opencode/schema/config/provider"
 import { Effect, Schema } from "effect"
@@ -38,7 +39,8 @@ async function readModels(reply: Response) {
 /** Nobody answered at the address, unlike a refused key, a certificate or a strange catalog. */
 const silent = (error: unknown) =>
   error instanceof Error &&
-  (error.name === "TimeoutError" ||
+  // `node:http` ends a request at its deadline with an AbortError caused by the TimeoutError.
+  ([error, error.cause].some((reason) => reason instanceof Error && reason.name === "TimeoutError") ||
     ("code" in error &&
       /^(?:ECONN|ENETUNREACH$|EHOSTUNREACH$|ETIMEDOUT$|ENOTFOUND$|EAI_)/.test(String(error.code))))
 
@@ -78,6 +80,7 @@ export function modelServerHandlers(options: {
         if (allowed) return { ok: false, issue: "modelServerAddressNotAllowed", allowed }
         return yield* Effect.promise(async (signal) => {
           try {
+            using _attempt = NetworkGate.attempt(baseURL)
             const deadline = AbortSignal.any([signal, AbortSignal.timeout(10_000)])
             const target = await resolveModelServer(`${baseURL}/models`, deadline)
             if (!target.ok) return target
