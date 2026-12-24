@@ -138,7 +138,8 @@ async function dispatchCanvas(rt, task, requireCanvas, context, readGraph, readP
     if (mode === 'palette_navigate' && value.base_node_id) {
       entry.navigation = {initial, sourceOperation: task.sourceOperation, sessionId: task.sessionId};
     }
-    if (initial.main.Items.Workspace.getActiveTab() === initial.card && entry.result.status === 'SUCCEEDED') {
+    if (mode !== 'loop_threads' && initial.main.Items.Workspace.getActiveTab() === initial.card
+      && entry.result.status === 'SUCCEEDED') {
       try {
         entry.graphStamp = readGraph(rt, initial.diagram).stamp;
       } catch {
@@ -147,6 +148,11 @@ async function dispatchCanvas(rt, task, requireCanvas, context, readGraph, readP
     }
     return entry.result;
   } catch (error) {
+    try {
+      await ui?.cleanupWizard();
+    } catch {
+      // Keep the original diagnostic and an ambiguous receipt if cleanup cannot be confirmed.
+    }
     const message = diagnostics.get(error) ?? 'Canvas runtime error';
     return ui?.effect() || task.verifyOnly
       ? reply('AMBIGUOUS', {}, uncertain, message)
@@ -264,7 +270,7 @@ async function revalidateCached(ui, initial, key, p, previous, observation, read
       const autodetect = bg.BG_LoopComponentIntf?.LoopMaxThreadCountAutodetect ?? -1;
       return typeof parallel === 'boolean' && parallel === out.parallel_processing && Number.isInteger(threads)
         && (threads === autodetect ? 'autodetect' : threads) === out.max_threads
-        && ui.idle() && ui.node(out.node_id) === node && node.data === data && graphMatches();
+        && ui.idle() && ui.node(out.node_id) === node && node.data === data;
     }
     if (['configure_target', 'set_save_own_configuration'].includes(p.mode)) {
       const own = await node.data.SaveOwnConfiguration;
@@ -378,8 +384,15 @@ export function canvasContext(rt, task, initial, writable) {
   const console = initial.main.FConsolePanel;
   if (console && console.Controller?.View === console) allowedWindows.add(console.el?.dom);
   let effect = false;
+  let pendingWizard;
+  let advancedWizard;
+  let closingWizard;
+  let cleaningWizard = false;
+  // Keep the end of the original deadline available for discarding an owned draft.
+  const cleanupReserve = Math.min(1500, Math.max(0, (task.deadline - Date.now()) / 4));
+  const gestureDeadline = () => task.deadline - (pendingWizard && !cleaningWizard ? cleanupReserve : 0);
   const mutate = fn => {
-    rt.need(Date.now() < task.deadline, 'Canvas operation deadline elapsed');
+    rt.need(Date.now() < gestureDeadline(), 'Canvas operation deadline elapsed');
     effect = true;
     return fn();
   };
@@ -408,16 +421,22 @@ export function canvasContext(rt, task, initial, writable) {
         && mask.parentElement?.matches('.x-column-header,.x-item-disabled,[aria-disabled="true"]')));
   };
   const poll = async (read, deadline = task.deadline) => {
-    while (Date.now() < Math.min(deadline, task.deadline)) {
+    while (Date.now() < Math.min(deadline, gestureDeadline())) {
       const value = await read();
       if (value !== null && value !== undefined && value !== false) return value;
-      await new Promise(resolve => setTimeout(resolve, 55));
+      const remaining = Math.min(deadline, gestureDeadline()) - Date.now();
+      if (remaining > 0) await new Promise(resolve => setTimeout(resolve, Math.min(55, remaining)));
     }
     rt.need(false, 'Canvas operation deadline elapsed');
   };
   const click = (el, options) => {
     rt.need(idle(options) && usable(el) && typeof el.click === 'function', 'Studio control unavailable');
-    mutate(() => el.click());
+    mutate(() => {
+      if (options?.wizard && /(?:^|;)btn(?:Next|Done)$/.test(el.getAttribute('data-tid'))) {
+        advancedWizard = options.wizard;
+      }
+      el.click();
+    });
   };
   const setField = (field, value, options) => {
     rt.need(idle(options) && usable(field?.el?.dom) && typeof field.setValue === 'function',
@@ -516,7 +535,9 @@ export function canvasContext(rt, task, initial, writable) {
       if (!idle(options) || grid.getStore().updating > 0 || record?.isExpandingOrCollapsing) return null;
       if (!record) return view.el?.dom;
       const row = view.getNode(record);
-      return row && view.getRecord(row) === record ? row.querySelector('td') ?? row : null;
+      if (!row || view.getRecord(row) !== record) return null;
+      const cell = row.querySelector('td') ?? row;
+      return rt.hitPoint(cell) ? cell : null;
     });
     if (record) {
       const point = rt.hitPoint(target);
@@ -550,8 +571,8 @@ export function canvasContext(rt, task, initial, writable) {
     const setup = await poll(() => idle() && diagram.GetSelectedNodes().length === 1
       && diagram.GetSelectedNodes()[0] === entry && usable(tid('ModelForm;btnSetup', form))
       ? tid('ModelForm;btnSetup', form) : null);
-    click(setup);
-    return poll(() => {
+    let owned;
+    const findOwned = () => {
       const active = bound(true);
       const wizard = active.model?.FView?.el?.dom;
       if (!wizard || wizard === form || !rt.visible(wizard)
@@ -559,22 +580,67 @@ export function canvasContext(rt, task, initial, writable) {
       rt.need(active.active instanceof active.app.WizardTreeNode && active.active.ParentNode?.FModelNode
         && (active.model.FModelNode === entry.data || bg.ObjectEqualsCached?.(active.model.FModelNode, entry.data) === true),
       'Wrong node wizard');
-      const pages = active.model.FWizardItems?.FItems?.map(item => item.FWizard) ?? [];
+      rt.need(!owned || owned.wizard === wizard && owned.controller === active.model, 'The node wizard was replaced');
+      return owned ??= {wizard, controller: active.model};
+    };
+    pendingWizard = findOwned;
+    click(setup);
+    return poll(() => {
+      const owned = findOwned();
+      if (!owned) return null;
+      const {wizard, controller} = owned;
+      const pages = controller.FWizardItems?.FItems?.map(item => item.FWizard) ?? [];
       const page = rt.one(pages.filter(item => pageName(item?.constructor?.name)), 'wizard page');
-      return page && idle({wizard}) ? {wizard, controller: active.model, page} : null;
+      return page && idle({wizard}) ? {...owned, page} : null;
     });
   };
-  const wizardClosed = wizard => !rt.visible(wizard) && bound(true).model === model && idle();
+  const wizardClosed = wizard => {
+    if (rt.visible(wizard) || bound(true).model !== model || !idle()) return false;
+    pendingWizard = undefined;
+    advancedWizard = undefined;
+    closingWizard = undefined;
+    return true;
+  };
   const closeWizard = async wizard => {
-    click(tid('btnClose', wizard), {wizard});
+    if (closingWizard !== wizard) {
+      const close = await poll(() => {
+        const button = tid('btnClose', wizard);
+        return idle({wizard}) && usable(button) ? button : null;
+      });
+      click(close, {wizard});
+      closingWizard = wizard;
+    }
     const result = await poll(() => wizardClosed(wizard) ? 'closed'
       : message(/Вы действительно хотите закрыть мастер настройки\?/u) ? 'confirm' : null);
     if (result === 'confirm') await confirm(/Вы действительно хотите закрыть мастер настройки\?/u, 'yes', {wizard});
     await poll(() => wizardClosed(wizard));
   };
+  const cleanupWizard = async () => {
+    if (!pendingWizard) return;
+    cleaningWizard = true;
+    const {wizard} = await poll(pendingWizard);
+    if (advancedWizard === wizard) {
+      const errorBox = bg.ext?.errormessage?.ErrorMsg?.FInstance?.FMessageBox;
+      const nativeDialog = errorBox?.el?.dom;
+      const {dialogs} = rt.classifyOverlays({prep, ownedWizard: wizard});
+      const modal = rt.one(dialogs.filter(dialog => {
+        const title = tid('p.h;p.t', dialog);
+        const text = rt.text(title) || (dialog === nativeDialog ? errorBox.cfg?.title ?? errorBox.title : '');
+        return /^Переход запрещ[её]н$/iu.test(text);
+      }), 'wizard transition refusal');
+      if (modal) {
+        const ok = tid('tlb;ok', modal) ?? (modal === nativeDialog ? errorBox.getButton?.('ok')?.el?.dom : null);
+        rt.need(modal.contains(ok), 'Wizard refusal control unavailable');
+        click(ok, {wizard, modal});
+        await poll(() => !rt.visible(modal));
+      }
+    }
+    await closeWizard(wizard);
+  };
   return {
     ...initial, ...rt, tid, cmp, bound, idle, usable, mutate, poll, click, setField, node, select,
     menuFor, nodeMenu, rowMenu, selectionCheckpoint, closeMenu, message, confirm, openWizard, closeWizard, wizardClosed,
+    cleanupWizard,
     allowWindow: window => allowedWindows.add(window),
     effect: () => effect, restored: () => { effect = false; },
   };

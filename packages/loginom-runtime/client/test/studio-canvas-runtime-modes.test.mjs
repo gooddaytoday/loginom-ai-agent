@@ -576,12 +576,20 @@ function wizardFixture(f, makePage) {
 }
 
 function loopPages(f, root, controller, validateTarget, showParams = () => {}, {
-  intermediate, sharedCard, blocked, extraSteps = 0,
+  intermediate, sharedCard, blocked, unmarkedKind, extraSteps = 0,
 } = {}) {
   const names = ['LoopNodeWizard', 'LoopParamsWizard', 'LoopMappingWizard', 'DoneWizard'];
   if (intermediate) names.splice(1, 0, 'LoopKindWizard');
   names.splice(-1, 0, ...Array.from({length: extraSteps}, (_, i) => 'ExtraWizard-' + i));
   const pages = names.map(name => f.dom(root, name));
+  if (unmarkedKind) {
+    // The active Ext card may be reused while the controls within it change.
+    pages[0].setAttribute('data-tid', 'target-page');
+    const kind = pages[names.indexOf('LoopKindWizard')];
+    kind.setAttribute('data-tid', 'kind-page');
+    f.dom(pages[0], 'LoopNodeWizard;pnlNodesTree');
+    f.dom(kind, 'LoopParamsWizard;pedLoopKind;ValueControl');
+  }
   pages.slice(1).forEach(f.hide);
   let current = 0;
   controller.FCardLayout = {getActiveItem: () => sharedCard ? root : pages[current]};
@@ -600,11 +608,17 @@ function loopPages(f, root, controller, validateTarget, showParams = () => {}, {
 
 function targetsFixture(reference = false, lazy = false, {
   loop = false, empty = false, forceWarning = false, warningInDom = false, navigation, submodelTarget = false,
+  nativeBaseMatch, validationDialog = false,
 } = {}) {
   const f = fixture();
   const first = {}, second = {};
   const submodel = {Component: {}};
   if (submodelTarget) second.BaseComponent = submodel.Component;
+  if (nativeBaseMatch !== undefined) {
+    second.BaseComponent = {};
+    f.globals.bg.ObjectEquals = async (left, right) =>
+      nativeBaseMatch && left === second.BaseComponent && right === submodel.Component;
+  }
   f.node.FLabel.FRawValue = empty ? 'No target' : 'A';
   f.node.data.Status = 1;
   const native = {ReferencedVendor: empty ? null : first, ReferencedNode: first, SaveOwnConfiguration: false};
@@ -657,6 +671,11 @@ function targetsFixture(reference = false, lazy = false, {
     tree.getView = () => ({getNode: row => elements.get(row), getRecord: el => [...elements].find(([, v]) => v === el)?.[0]});
     page.Items = {pnlNodesTree: tree};
     const validateTarget = button => {
+      if (validationDialog) {
+        const dialog = f.dialog('Выполнение компонента Подмодель не разрешено.', {ok() {}});
+        f.dom(dialog, 'msgbox;p.h;p.t', {text: 'Переход запрещен'});
+        return false;
+      }
       if (!forceWarning && rows.some(row => row.data.checked)) return true;
       if (controller.IgnoreAbortExceptions) {
         warningAcknowledgments++;
@@ -690,6 +709,17 @@ function targetsFixture(reference = false, lazy = false, {
   });
   return {...f, native, first, second, setup, warningAcknowledgments: () => warningAcknowledgments};
 }
+
+test('C15 SCNC-178 closes Setup after a native transition refusal', async () => {
+  const f = targetsFixture(false, false, {submodelTarget: true, validationDialog: true});
+  const result = await f.call('targets', 'configure_target', {
+    node_id: 'own', action: 'apply', target_path: ['Подмодель'],
+  });
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.ok(f.controller.FController === f.model);
+  assert.equal(f.native.ReferencedVendor, f.first);
+  assert.ok(f.document.body.querySelectorAll('.x-message-box').every(dialog => !dialog.checkVisibility()));
+});
 
 test('SCNC-179, 185–189, 249 reads filters, refuses hidden flags, and verifies target and configuration apply/cancel', async () => {
   const observer = targetsFixture(true);
@@ -880,6 +910,26 @@ test('SCNC-178 applies the submodel target across steps within the same active c
   assert.equal(f.controller.FController, f.model);
 });
 
+for (const loop of [false, true]) {
+  for (const nativeBaseMatch of [true, false]) {
+    const outcome = nativeBaseMatch ? 'confirms the saved base' : 'rejects a different saved base';
+    test(`C15 SCNC-178/179 ${loop ? 'Loop' : 'Execute'} ${outcome} for Подмодель and closes Setup`, async () => {
+      const f = targetsFixture(false, false, {
+        loop, submodelTarget: true, nativeBaseMatch,
+        navigation: {intermediate: true, sharedCard: true, unmarkedKind: true},
+      });
+      const result = await f.call('targets', 'configure_target', {
+        node_id: 'own', action: 'apply', target_path: ['Подмодель'],
+      });
+      assert.equal(result.status, nativeBaseMatch ? 'SUCCEEDED' : 'AMBIGUOUS', result.error?.message);
+      if (nativeBaseMatch) assert.deepEqual(result.output.target_path, ['Подмодель']);
+      else assert.equal(result.error.message, 'Saved target differs from the requested state');
+      assert.equal(f.native.ReferencedVendor, f.second);
+      assert.ok(f.controller.FController === f.model);
+    });
+  }
+}
+
 for (const [label, options, reason] of [
   ['an unexpected warning', {forceWarning: true}, 'Unexpected wizard warning'],
   ['a disabled Next', {navigation: {intermediate: true, blocked: true}}, 'Studio control unavailable'],
@@ -971,6 +1021,18 @@ test('SCNC-198 confirms existing autodetect when the serial Loop disables the th
   assert.equal(result.status, 'SUCCEEDED', result.error?.message);
   assert.equal(result.output.max_threads, 'autodetect');
   assert.equal(result.output.parallel_processing, false);
+  assert.equal(f.controller.FController, f.model);
+});
+
+test('C15 SCNC-198 cancels a maximum change on a serial Loop with a disabled field', async () => {
+  const f = loopFixture({disableSerialThreads: true});
+  const result = await f.call('targets', 'loop_threads', {
+    node_id: 'own', action: 'cancel', max_threads: 4,
+  });
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.equal(result.output.applied, false);
+  assert.equal(result.output.max_threads, 'autodetect');
+  assert.deepEqual(f.settings, {parallel: false, threads: -1});
   assert.equal(f.controller.FController, f.model);
 });
 
@@ -1078,29 +1140,30 @@ function paletteFixture(navigate, stuck = false) {
   return {...f, tree, store, root};
 }
 
-test('SCNC-164 waits for the collapsed but visible palette and its rebuilt store', async () => {
-  const f = paletteFixture(() => {});
-  const section = f.model.Items.pnlDerivedVendorsContainer = {
-    collapsed: true,
-    expand() {
-      section.collapsed = false;
-      setTimeout(() => { f.tree.rect.height = 100; }, 25);
-      setTimeout(() => { loading = false; }, 115);
-    },
-  };
-  let loading = true;
-  f.tree.rect.height = 10;
-  f.tree.offsetParent = f.mainRoot;
-  f.store.isLoading = () => loading;
-  const cascade = f.root.cascadeBy;
-  f.root.cascadeBy = callback => {
-    assert.ok(!section.collapsed && f.tree.rect.height > 20 && !loading);
-    cascade(callback);
-  };
-  const result = await f.call('targets', 'palette_navigate', {action: 'inspect', vendor_id: 'vendor-1'});
-  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
-  assert.equal(result.output.commands[0].enabled, true);
-});
+for (const action of ['inspect', 'go_to_base']) {
+  test(`C15 SCNC-164 ${action} waits for a 30 px collapsed palette and its rebuilt row`, async () => {
+    const f = paletteFixture(f => f.diagram.SelectItems([f.node]));
+    const section = f.model.Items.pnlDerivedVendorsContainer = {
+      collapsed: 'top',
+      expand() {
+        section.collapsed = false;
+        setTimeout(() => { f.tree.rect.height = 100; }, 25);
+        setTimeout(() => { loading = false; }, 75);
+        setTimeout(() => f.hide(cover), 130);
+      },
+    };
+    let loading = true;
+    f.tree.rect.height = 30;
+    const cover = f.dom(f.mainRoot, 'collapsed-palette-cover');
+    cover.rect = {...f.tree.querySelector('[data-tid="vendor-1"]').rect};
+    f.store.isLoading = () => loading;
+    const result = await f.call('targets', 'palette_navigate', {action, vendor_id: 'vendor-1'});
+    assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+    assert.equal(section.collapsed, false);
+    assert.equal(result.output.commands[0].enabled, true);
+    if (action === 'go_to_base') assert.equal(result.output.base_node_id, f.node.FGuid);
+  });
+}
 
 test('SCNC-164 inspects palette commands, navigates to the native base and reports a stuck menu', async () => {
   for (const action of ['inspect', 'go_to_base', 'stuck']) {
@@ -1663,6 +1726,7 @@ test('teach_node verification waits for an active group without a baseline', asy
 
 function portsFixture(readOnly = false, {
   editOutcome = 'commit', misleadingDeleteTid = false, checkOnMouseDown = false, autoEditAppend = false,
+  delayEditor = false,
 } = {}) {
   const f = fixture(readOnly);
   f.node.data.Status = 1;
@@ -1685,6 +1749,7 @@ function portsFixture(readOnly = false, {
     const page = new (class GenericModelComponentWizard {})();
     const gridHost = f.dom(root, 'GenericModelComponentWizard;grdModelPorts');
     const active = persisted.map(data => ({data: {...data}}));
+    if (!active.some(row => row.data.SocketType === 0)) active.unshift({fake: true, data: {SocketType: 0}});
     if (!active.some(row => row.data.SocketType === 1)) active.push({fake: true, data: {SocketType: 1}});
     const grid = f.native(gridHost);
     let selected;
@@ -1766,7 +1831,10 @@ function portsFixture(readOnly = false, {
           else active.splice(index, 0, record);
           render(record);
           if (autoEditAppend && name === 'mniAdd' && selected.data.Optional) {
-            grid.findPlugin('rowediting').startEdit(record);
+            if (delayEditor) {
+              f.native(next).disabled = true;
+              setTimeout(() => grid.findPlugin('rowediting').startEdit(record), 75);
+            } else grid.findPlugin('rowediting').startEdit(record);
           }
         }});
       };
@@ -1892,6 +1960,21 @@ test('SCNC-148/151 appends an auto-named required table input after an optional 
   assert.deepEqual(f.gestures, ['mniAdd', 'start edit', 'next']);
   assert.equal(f.controller.FController, f.model);
 });
+
+for (const [editOutcome, name] of [['commit'], ['commit', 'required'], ['stuck', 'required']]) {
+  test(`C15 SCNC-148/151 handles a delayed second port editor on ${editOutcome} for ${name ?? 'an automatic name'}`, async () => {
+    const f = portsFixture(false, {autoEditAppend: true, delayEditor: true, editOutcome});
+    f.persisted.splice(0, 3);
+    const props = {node_id: 'own', action: 'apply', port_direction: 'input', port_kind: 'table'};
+    const first = await f.call('submodel', 'insert_port', {...props, optional: true});
+    assert.equal(first.status, 'SUCCEEDED', first.error?.message);
+    const second = await f.call('submodel', 'insert_port', {...props, ...(name && {name})}, 450);
+    assert.ok(f.controller.FController === f.model, second.error?.message);
+    assert.equal(second.status, editOutcome === 'commit' ? 'SUCCEEDED' : 'AMBIGUOUS', second.error?.message);
+    assert.deepEqual(f.persisted.filter(port => port.SocketType === 0).map(port => [port.Name, port.Optional]),
+      editOutcome === 'commit' ? [['Unique', true], [name ?? 'Unique', false]] : [['Unique', true]]);
+  });
+}
 
 test('L2 edits and checks the inserted port and refuses to finish an unconfirmed edit', async () => {
   for (const editOutcome of ['commit', 'stuck', 'discard']) {
@@ -2270,8 +2353,9 @@ for (const [label, change] of [
   ['parallel processing is disabled', f => { f.settings.parallel = false; }],
   ['native maximum becomes unreadable', f => { delete f.component.get_MaxThreadCount; }],
 ]) {
-  test(`R12: verify rejects Loop settings when ${label}`, async t => {
+  test(`C15 SCNC-198 verifies Loop settings with a missing link endpoint and rejects when ${label}`, async t => {
     const f = loopFixture();
+    f.diagram.FLinks.FCollection.push({FGuid: 'unrelated-link'});
     const props = {operation_id: 'loop-threads', node_id: 'own', action: 'apply', parallel_processing: true, max_threads: 4};
     const applied = await f.call('targets', 'loop_threads', props);
     assert.equal(applied.status, 'SUCCEEDED');

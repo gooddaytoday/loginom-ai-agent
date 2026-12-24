@@ -296,24 +296,38 @@ async function runPorts(ui, p, api) {
     const readInserted = () => read(opened)?.groups[p.port_direction].find(row => row.record === inserted.record);
     ui.need(readInserted() && inserted.value.port_kind === p.port_kind
       && inserted.value.index === (append ? rows.length : index), 'Inserted port differs from request');
-    let edited = inserted;
-    let editor = ui.tid('grdModelPorts;roweditor', wizard);
+    const plugin = state.grid.findPlugin?.('rowediting');
+    const rowEditor = () => ui.tid('grdModelPorts;roweditor', wizard);
+    let {editor} = await ui.poll(() => {
+      if (!ui.idle(options)) return null;
+      const editor = rowEditor();
+      if (editor) return {editor};
+      return !plugin?.editing && (ui.usable(ui.tid('btnNext', wizard)) || ui.usable(ui.tid('btnDone', wizard)))
+        ? {editor: null} : null;
+    });
     if (!editor && (p.name !== undefined || p.display_name !== undefined)) {
-      const plugin = state.grid.findPlugin?.('rowediting');
       ui.need(typeof plugin?.startEdit === 'function' && ui.idle(options), 'Row editor unavailable');
-      ui.mutate(() => plugin.startEdit(inserted.record, 0));
-      editor = await ui.poll(() => ui.idle(options) && ui.tid('grdModelPorts;roweditor', wizard));
+      const nameColumn = state.grid.getColumnManager?.()?.getHeaderByDataIndex?.('Name');
+      ui.mutate(() => plugin.startEdit(inserted.record, nameColumn ?? 0));
+      editor = await ui.poll(() => ui.idle(options) && rowEditor());
     }
+    const optional = inserted.value.optional_editable ? p.optional ?? false : undefined;
     if (editor) {
       if (p.name !== undefined) ui.setField(ui.cmp('colName_cbx', editor), p.name, options);
       if (p.display_name !== undefined) ui.setField(ui.cmp('colDisplayName_txt', editor), p.display_name, options);
-      ui.click(ui.tid('roweditorbuttons;update', wizard), options);
-      await ui.poll(() => !ui.visible(editor) && ui.idle(options));
-      edited = readInserted();
-      ui.need(edited && (!p.name || edited.value.name === p.name)
-        && (p.display_name === undefined || edited.value.display_name === p.display_name), 'Edited port differs from request');
+      const checkbox = ui.cmp('colOptional_chb', editor);
+      if (optional !== undefined && ui.usable(checkbox?.el?.dom)) ui.setField(checkbox, optional, options);
+      const update = await ui.poll(() => {
+        const button = ui.tid('roweditorbuttons;update', wizard);
+        return ui.idle(options) && ui.usable(button) ? button : null;
+      });
+      ui.click(update, options);
+      await ui.poll(() => !rowEditor() && !plugin?.editing && ui.idle(options));
     }
-    if (p.optional !== undefined && edited.value.optional !== p.optional) {
+    let edited = await ui.poll(() => ui.idle(options) && readInserted());
+    ui.need((!p.name || edited.value.name === p.name)
+      && (p.display_name === undefined || edited.value.display_name === p.display_name), 'Edited port differs from request');
+    if (optional !== undefined && edited.value.optional !== optional) {
       const view = state.grid.getView();
       const row = view.getNode(inserted.record);
       ui.need(row && view.getRecord(row) === inserted.record, 'Inserted port row unavailable');
@@ -327,10 +341,10 @@ async function runPorts(ui, p, api) {
         target.dispatchEvent(new MouseEvent('mousedown', {...event, buttons: 1}));
         target.dispatchEvent(new MouseEvent('mouseup', {...event, buttons: 0}));
       });
-      if (readInserted()?.value.optional !== p.optional) ui.click(target, options);
+      if (readInserted()?.value.optional !== optional) ui.click(target, options);
       edited = await ui.poll(() => {
         const current = ui.idle(options) && readInserted();
-        return current?.value.optional === p.optional ? current : null;
+        return current?.value.optional === optional ? current : null;
       });
     }
     insertedIndex = inserted.value.index;
@@ -346,13 +360,17 @@ async function runPorts(ui, p, api) {
   const apply = p.action === 'apply';
   if (!apply) await ui.closeWizard(wizard);
   else {
-    const next = ui.tid('btnNext', wizard);
-    if (ui.usable(next)) ui.click(next, options);
-    const done = await ui.poll(() => {
-      const button = ui.tid('btnDone', wizard);
-      return ui.idle(options) && ui.usable(button) ? button : null;
-    });
-    ui.click(done, options);
+    const ready = name => {
+      const button = ui.tid(name, wizard);
+      return ui.usable(button) ? button : null;
+    };
+    const first = await ui.poll(() => ui.idle(options) && (ready('btnNext') ?? ready('btnDone')));
+    const advances = first === ui.tid('btnNext', wizard);
+    ui.click(first, options);
+    if (advances) {
+      const done = await ui.poll(() => ui.idle(options) && ready('btnDone'));
+      ui.click(done, options);
+    }
     await ui.poll(() => ui.wizardClosed(wizard));
   }
   const reopened = await open();
