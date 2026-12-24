@@ -273,6 +273,7 @@ export const SettingsGeneral: Component = () => {
         </Show>
 
         <SettingsRow
+          id="settings-show-custom-agents"
           title={language.t("settings.general.row.showCustomAgents.title")}
           description={language.t("settings.general.row.showCustomAgents.description")}
         >

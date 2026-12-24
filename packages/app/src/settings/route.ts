@@ -86,6 +86,8 @@ export function isVisibleSettingsTab(tab: string) {
 const hiddenSettings = new Set<string>([
   // General
   "settings-workspace-destination",
+  // «Сначала план» beside the composer is the product's choice of an agent.
+  "settings-show-custom-agents",
   "settings-follow-up-behavior",
   "settings-pinch-zoom",
   "settings-spellcheck",

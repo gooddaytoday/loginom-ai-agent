@@ -400,7 +400,8 @@ export const {
       ? ["list", "projects", "customize", "recent"]
       : ["list", "projects", "customize"]
 
-    const showCustomAgents = withFallback(
+    const showCustomAgents = offered(
+      "settings-show-custom-agents",
       () => store.general?.showCustomAgents,
       defaultSettings.general.showCustomAgents,
     )

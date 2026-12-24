@@ -76,7 +76,6 @@ const pages = {
   Общие: [
     "Вид интерфейса",
     "Язык",
-    "Выбор агента",
     "Ширина истории разговора",
     "Текущая версия",
     "Проверить обновления",
@@ -88,6 +87,7 @@ const pages = {
 /** The hidden rows: OpenCode's page and section of each, its title, and its id in the settings search. */
 const hidden = [
   ["Общие", "Основные", "Среда по умолчанию", "settings-workspace-destination"],
+  ["Общие", "Основные", "Выбор агента", "settings-show-custom-agents"],
   ["Общие", "Основные", "Сообщения во время ответа", "settings-follow-up-behavior"],
   ["Общие", "Основные", "Масштабирование сведением пальцев", "settings-pinch-zoom"],
   ["Общие", "Основные", "Проверка орфографии", "settings-spellcheck"],
@@ -203,6 +203,7 @@ test.describe("shortcuts of the product", () => {
   }
 
   const gone = [
+    "agent.cycle.reverse",
     "config.reload",
     "debug.toggle",
     "prompt.mode.normal",
@@ -219,8 +220,8 @@ test.describe("shortcuts of the product", () => {
     const panel = await openShortcuts(page)
 
     for (const id of gone) await expect.soft(panel.locator(`[data-keybind-id="${id}"]`)).toHaveCount(0)
-    // Still offered: the agent's keys, and everything people use in a conversation.
-    for (const id of ["agent.cycle", "agent.cycle.reverse", "model.choose", "sessions.search", "settings.open"])
+    // Still offered: the key of «Сначала план», and everything people use in a conversation.
+    for (const id of ["agent.cycle", "model.choose", "sessions.search", "settings.open"])
       await expect(panel.locator(`[data-keybind-id="${id}"]`)).toHaveCount(1)
 
     await expect(panel.getByText("Поиск", { exact: true })).toHaveCount(0)
