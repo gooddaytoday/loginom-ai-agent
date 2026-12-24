@@ -7075,6 +7075,37 @@ for(const box of ['msgbox','msgbox-1'])test('saved Join Next preserves links onl
   assert.equal(result.trace.filter(e=>e.event==='saved_join_mapping_preserved').length,['none','delayed','repeat'].includes(fault)?1:0,fault);
  }
 }finally{lostBox='msgbox';}});
+test('Next on the output page drops lost outputs only for an edit that removed them, once and for the exact question',async()=>{
+ for(const fault of ['none','no-policy','other-question']){
+  const clock=fixtureClock(),page=new Page({clock:clock.Date}),c=wizardStepFixture(page);
+  c.form.box={x:48,y:71,width:1232,height:729};c.button.box={x:1208,y:380,width:64,height:64};
+  page.app.Version='7.4.2';page.context.innerWidth=1280;page.context.innerHeight=800;page.viewportSize=()=>({width:1280,height:800});
+  c.marker.attrs['data-tid']=c.base+';DerivedDataSourceOutputSocketWizard;btnAddMappingColumn';
+  const panel=page.add('div','MF;TF-1;NavigationBar;NavigationPanel','',{x:48,y:35,width:1232,height:36});let path='';
+  for(const [label,icon] of [['Сервер',''],['Пакеты',''],['Package1',''],['Модуль1',''],['Сценарий','maptree-icon-workflow'],['Window','bg-vendor-icon-slidingwindow'],['Настройка','maptree-icon-wizard']]){
+   path+=(path?'>':'')+label;const crumb=page.add('a','MF;TF-1;cnrNaviMode;b.s_'+path,label,{x:50+panel.children.length*100,y:40,width:90,height:22},panel);
+   if(icon)page.add('span',null,'',undefined,crumb).attrs.class=icon;
+  }
+  let prompt,clicks=0;
+  const native=async()=>({verified:true,document_id:'doc',workflow_id:'wf',node_id:'node',surface:'wizard',tid:c.base});
+  const execute=async options=>clone(await vm.runInContext('('+workspaceUiCapability.toString()+')',page.context)(page,
+   {expected_build:'7.4.2',expected_origin:origin,prepared_node_context:{node:{node_id:'node'},workflow_ref:{prefix:'MF;TF-1',navigation_path:[]}},...options},native));
+  const snapshot=(await execute({mode:'observe'})).output,next=snapshot.ui.elements.find(e=>e.wizard_step);
+  assert.equal(snapshot.wizard.stage,'output_mapping');assert.equal(snapshot.wizard.owner_context.status,'observed');
+  const click=page.mouse.click;page.mouse.click=async(...args)=>{
+   await click(...args);
+   if(++clicks===1){prompt=lostLinksPrompt(page,fault==='other-question'?'lost_links_text':'lost_links');prompt.children[0].ownText='Loginom 7.4.2';c.form.attrs.class='bg-mask-message';return;}
+   const yes=page.document.querySelectorAll('[data-tid="'+lostBox+';tlb;yes"]')[0];
+   assert.ok(args[0]>=yes.box.x&&args[0]<=yes.box.x+yes.box.width,'answers Delete and continue');
+   prompt.remove();c.form.attrs.class='';c.marker.remove();page.add('div',c.base+';AddInfoWizard;edtName','',undefined,c.form);
+  };
+  page.waitForTimeout=async ms=>clock.advance(ms);
+  const result=await execute({mode:'act',operation_id:'window-next',snapshot,action:{verb:'wizard_step',ref:next.ref,expected_stage:'done'},...(fault==='no-policy'?{}:{drop_lost_outputs:true})});
+  assert.equal(clicks,fault==='none'?2:1,fault);
+  assert.equal(result.trace.filter(e=>e.event==='wizard_lost_links_deleted').length,fault==='none'?1:0,fault);
+  if(fault!=='none')assert.equal(result.status,'AMBIGUOUS',fault);
+ }
+});
 for(const box of ['msgbox','msgbox-1'])test('LAB-2775 union Next answers only the exact owned lost-links question, with a new budget for Yes'+(box==='msgbox'?'':' [numbered '+box+', D48b]'),async()=>{lostBox=box;try{
  for(const fault of ['none','delayed','no-policy','other-question','foreign-node','foreign-owner','port','busy','lost-reply','repeat','epoch','own-budget','operation-deadline','yes-deadline']){
   const timed=['own-budget','operation-deadline','yes-deadline'].includes(fault);

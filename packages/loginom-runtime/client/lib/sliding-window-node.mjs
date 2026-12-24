@@ -16,7 +16,9 @@ export function createSlidingWindowNodeSupport(config){return createTabularTrans
    return {verified:true,cleanup_complete:true,effect_possible:false,configuration:s.node_sliding_window,draft_edits_skipped:true};
   }
   const changed=await configureSlidingWindow(channel,p,{inputMapping});
-  const advance=stage=>channel.perform({condition:'validate sliding window '+stage,ready:s=>s.wizard?.stage===stage,identity:()=>changed.configuration.node_context,
+  // A shorter window leaves its renamed outputs without a column: this request removed them.
+  const advance=stage=>channel.perform({condition:'validate sliding window '+stage,
+   dropLostOutputs:stage==='output_mapping'&&request.target.kind==='existing'&&p.windows!==undefined,ready:s=>s.wizard?.stage===stage,identity:()=>changed.configuration.node_context,
    resolve:s=>{const es=s.ui.elements.filter(e=>e.tid===s.wizard.root_tid+';btnNext'&&e.allowed_actions.includes('wizard_step'));if(es.length!==1)throw Error('Sliding window Next unavailable');return {verb:'wizard_step',ref:es[0].ref,expected_stage:stage==='sliding_window'?['output_mapping','done']:'done'};}});
   await advance('sliding_window');
   const destination=await channel.observe({condition:'validated sliding window destination',ready:s=>['output_mapping','done'].includes(s.wizard?.stage)});

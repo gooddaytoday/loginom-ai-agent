@@ -24,7 +24,7 @@ test('D48 '+type+' release cancels its own numbered msgbox-1 deactivation questi
  if(fault){await assert.rejects(f.run());assert.equal(f.gestures.length,0);}
  else{const proof=await f.run();assert.equal(proof.cleanup_complete,true);assert.deepEqual(f.gestures,[{verb:'click',ref:'ui-cancel'}]);assert.equal(proof.node_context.surface,'graph');}
 });
-function fixture(kind,fault,nodeWizard=false,box='msgbox'){
+function fixture(kind,fault,nodeWizard=false,box='msgbox',stage='input_mapping'){
  let mode=kind,lastAction;const gestures=[],events=[];
  const operation={id:'apply',action:{action_key:'node.apply',revision:'1'},deadline:10000,lastReceipt:{id:'apply:opening'},
   nodeApply:{node,pending:{phase:'input_mapping'},request:{document_id:'doc',workflow_ref:workflow}},
@@ -36,7 +36,7 @@ function fixture(kind,fault,nodeWizard=false,box='msgbox'){
   return {origin:'http://example.test',loginom_build:'7.4.2',workflow_ref:workflow,dom_epoch:{document:'browser',revision:1},scan:{complete:true},
    prepared_node_context:{...node,node_id:fault==='foreign-node'?'other':'node',verified:true,surface:graph?'graph':'wizard',locked:false,
     ...(!graph&&!nodeWizard?{input_port:{direction:'input',port:2,native_index:2,port_guid:'input2',opening_operation_id:fault==='foreign-opening'?'other:n45':'apply:n45'}}:{})},
-   wizard:graph?{status:'absent'}:{status:'observed',root_ref:'ui-wizard',root_tid:'W',stage:'input_mapping',owner_context:nodeWizard?{status:'observed',node:{tid:fault==='foreign-owner'&&dialog?'other':'saved-node'},path:['package','workflow','node','settings']}:{status:'unobserved'}},
+   wizard:graph?{status:'absent'}:{status:'observed',root_ref:'ui-wizard',root_tid:'W',stage,owner_context:nodeWizard?{status:'observed',node:{tid:fault==='foreign-owner'&&dialog?'other':'saved-node'},path:['package','workflow','node','settings']}:{status:'unobserved'}},
    ui:{truncated:{elements:false,dialogs:false,masks:false},
     dialogs:dialog?[{ref:'ui-dialog',title:portal?(conflict?'Loginom 7.4.2':'Подтвердить'):'',text:portal?(fault==='other-question'?'Удалить пакет?':text):'[outside selected root]'}]:[],
     masks:dialog?[{kind:fault==='busy'?'busy':'modal_background',ref:'ui-wizard'}]:[],
@@ -112,4 +112,15 @@ for(const nodeWizard of [false,true]){
 test('D48b release finishes an already-open numbered msgbox-1 Close confirmation',async()=>{
  const f=fixture('confirmation',null,false,'msgbox-1'),proof=await f.run();assert.equal(proof.verified,true);
  assert.deepEqual(f.gestures,[{verb:'confirm_wizard_close',ref:'ui-yes'}]);
+});
+
+// Live 2026-12-23: Next on the output page of a shortened sliding window asked the same question. The release was refused
+// under it, and every later step of the conversation with it.
+test('release cancels the lost-links question over the output page of its own node',async()=>{
+ const f=fixture('conflict',null,true,'msgbox','output_mapping'),proof=await f.run();
+ assert.equal(proof.cleanup.wizard_closed,true);
+ assert.deepEqual(f.gestures,[{verb:'click',ref:'ui-cancel'},{verb:'click',ref:'ui-close'},{verb:'confirm_wizard_close',ref:'ui-yes'}]);
+});
+for(const fault of ['foreign-node','other-question','foreign-control','busy'])test('the output page release keeps a foreign or uncertain dialog: '+fault,async()=>{
+ const f=fixture('conflict',fault,true,'msgbox','output_mapping');await assert.rejects(f.run());assert.deepEqual(f.gestures,[]);
 });

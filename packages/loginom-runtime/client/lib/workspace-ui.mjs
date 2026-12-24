@@ -5350,14 +5350,19 @@ function readRenderedInputMapping(observation) {
           &&task.action.expected_stage==='done'&&current.wizard.stage==='variables_column_union'
           &&current.ui.elements.find(e=>e.ref===task.action.ref)?.tid===current.wizard.root_tid+';btnNext'
           &&current.prepared_node_context?.verified===true&&!current.prepared_node_context.input_port&&!current.prepared_node_context.output_port;
+        // A shorter window or fewer measures leave a renamed output without its column; the request itself removed it.
+        const lostOutputs=task.drop_lost_outputs===true&&task.action.verb==='wizard_step'&&current.wizard.stage==='output_mapping'
+          &&current.ui.elements.find(e=>e.ref===task.action.ref)?.tid===current.wizard.root_tid+';btnNext'
+          &&current.prepared_node_context?.verified===true&&!current.prepared_node_context.input_port&&!current.prepared_node_context.output_port;
         const deleteLostLinks=async fresh=>{
           const finish=current.ui.elements.find(e=>e.ref===task.action.ref)?.wizard_finish,dialog=fresh.ui.dialogs.length===1?fresh.ui.dialogs[0]:null;
           const owned=s=>lifecycleContextMatches({...s,ui:{...s.ui,dialogs:[]}})
             &&s.wizard.root_ref===current.wizard.root_ref&&same(s.wizard.input_port_context,current.wizard.input_port_context)
             &&s.ui.masks.every(m=>m.kind==='modal_background'&&m.dialog_ref===null&&m.target_tid===current.wizard.root_tid)
+            &&(!lostOutputs||s.wizard.stage==='output_mapping'&&same(s.wizard.owner_context,current.wizard.owner_context)&&same(s.prepared_node_context,current.prepared_node_context))
             &&(!unionInputChange||s.wizard.stage==='variables_column_union'&&s.wizard.owner_context?.status==='observed'
               &&same(s.wizard.owner_context,current.wizard.owner_context)&&same(s.prepared_node_context,current.prepared_node_context));
-          if(!(task.action.verb==='finish_wizard'&&finish?.mode==='input_port'||unionInputChange)||lostLinksDeleted||!dialog
+          if(!(task.action.verb==='finish_wizard'&&finish?.mode==='input_port'||unionInputChange||lostOutputs)||lostLinksDeleted||!dialog
             ||!owned(fresh))return false;
           const wizardRoot=postActionRoot;postActionRoot=dialog.ref;
           try{
@@ -6231,6 +6236,10 @@ export function makeWorkspaceUiCode(options, { snapshotArgument = false, downloa
     ||options.snapshot?.wizard?.stage!=='variables_column_union'||options.snapshot?.wizard?.owner_context?.status!=='observed'
     ||options.snapshot?.prepared_node_context?.input_port||options.snapshot?.prepared_node_context?.output_port))
     throw Error('Union lost-links answer requires a bound input-change Next');
+  if(options.drop_lost_outputs!==undefined&&(options.drop_lost_outputs!==true||!options.prepared_node_context
+    ||options.mode!=='act'||options.action?.verb!=='wizard_step'||options.snapshot?.wizard?.stage!=='output_mapping'
+    ||options.snapshot?.prepared_node_context?.input_port||options.snapshot?.prepared_node_context?.output_port))
+    throw Error('Dropping lost outputs requires a bound output-page Next');
   if(options.settlement_timeout_ms!==undefined&&(!options.prepared_node_context||options.mode!=='act'
     ||options.snapshot?.wizard?.status!=='observed'&&!['finish_wizard','execute_wizard','apply_output_column','cancel_output_column','apply_reform_column','cancel_reform_column'].includes(options.action?.verb)
     ||options.opening_timeout_ms!==undefined||!Number.isInteger(options.settlement_timeout_ms)

@@ -1,4 +1,4 @@
-import {closePreparedWizard} from './node-wizard-close.mjs';
+import {closePreparedWizard,wizardCloseBinding} from './node-wizard-close.mjs';
 import {returnFromNodeViews} from './node-output-procedure.mjs';
 import {boundWizardDeactivationConfirmation} from './node-wizard-open.mjs';
 import {NODE_TYPES} from './node-contracts.mjs';
@@ -216,7 +216,7 @@ export async function releasePendingNode({operation,channel,readReceipt,restoreR
  requireValue(state?.pending&&node&&!state.result,'Release requires an unresolved phase of a known node');
  requireValue(Number.isFinite(deadline),'Release requires an explicit finite deadline');
  requireValue(!operation.transportUncertain,'The last browser call has not confirmed completion; inspect the operation again later');
- let settleWizard,beforeSettlement,openingConfirmation,portOpening;
+ let settleWizard,beforeSettlement,openingConfirmation,portOpening,ownQuestion;
  let draftReceipt=false,variableDraft=false,inputOpeningRefused=false,consoleMenu=false;
  const bindInputOpening=async(ref,expected)=>{
   const opening=await channel.reconcileInputPortOpening(ref,expected);
@@ -285,6 +285,10 @@ export async function releasePendingNode({operation,channel,readReceipt,restoreR
   if(unionWizardOpeningRefusal(operation,r))settleWizard={node:n,graph_only:true,union_opening:true,
    opening_label:n.pending_wizard_node?.label,deadline};
   openingConfirmation=deactivationOpeningBinding(operation,r)??undefined;
+  // Loginom's own question about lost links stays open over the wizard that this step moved forward. Only that exact
+  // question is admitted, and closing the wizard answers it with Cancel.
+  if(!openingConfirmation&&r.action_key==='ui.act'&&n?.surface==='wizard'&&sameNode(n,node)&&r.output?.ui?.dialogs?.length===1)
+   try{ownQuestion=wizardCloseBinding(r.output);}catch{ /* Another wizard state keeps the ordinary refusal. */ }
   if(draft){
    requireValue(typeof operation.lastReceipt.operation_id==='string'&&r.operation_id===operation.lastReceipt.operation_id,
     'The completed draft receipt identity changed');
@@ -328,7 +332,7 @@ export async function releasePendingNode({operation,channel,readReceipt,restoreR
  // A heavy wizard can exceed the observation budget; only the user can then
  // cancel it. Its unsaved settings are lost, which the agent must say first.
  const observeSurface=()=>channel.observe({condition:'stopped node release surface',releaseWizard:true,
-  ...(openingConfirmation?{wizardConfirmation:openingConfirmation}:{}),...(settleWizard?{settleWizard}:{}),
+  ...(openingConfirmation??ownQuestion?{wizardConfirmation:openingConfirmation??ownQuestion}:{}),...(settleWizard?{settleWizard}:{}),
   ready:s=>['absent','observed'].includes(s.wizard?.status)}).catch(error=>{
    const message='The Loginom workspace could not be observed for release: '+String(error.message).slice(0,300);
    throw inputRelease?.opening.surface==='wizard'?inputWizardBlocked(message):new NodeReleaseBlocked(message,
