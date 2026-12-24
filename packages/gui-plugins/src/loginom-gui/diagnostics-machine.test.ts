@@ -14,22 +14,15 @@ const operational: DiagnosticsStatus = {
   network: "online",
 }
 
-test("diagnostics reports all eight rows and points to settings or administrator action", () => {
+test("diagnostics reports only what it checks and points to the settings that help", () => {
   expect(diagnosticsRows(operational)).toEqual([
     { id: "loginom", ok: true, tab: "loginom" },
     { id: "model", ok: true, tab: "models" },
     { id: "help", ok: true, tab: "about" },
-    { id: "catalog", ok: false, tab: "catalog" },
     { id: "policy", ok: true, tab: undefined },
     { id: "network", ok: true, tab: "network" },
     { id: "service", ok: true, tab: "servers" },
-    { id: "journal", ok: null, tab: undefined },
   ])
-
-  // No outside catalog exists for the closed network, so the bundled one is all there is to check.
-  const closed = { ...operational, network: "closed" } as const
-  expect(diagnosticsRows(closed).find((row) => row.id === "catalog")?.ok).toBe(true)
-  expect(diagnosticsRows({ ...closed, catalog: { ...closed.catalog, bundled: false } })[3].ok).toBe(false)
 
   const issues = diagnosticsRows({
     ...operational,
@@ -43,7 +36,6 @@ test("diagnostics reports all eight rows and points to settings or administrator
     "loginom",
     "model",
     "help",
-    "catalog",
     "policy",
     "network",
   ])
@@ -54,8 +46,8 @@ test("an unavailable agent service never reports stale healthy rows", () => {
   const checking = transition(available, { type: "check" }).state
   const failed = transition(checking, { type: "status", attempt: checking.attempt, status: undefined }).state
   const result = view(failed, true)
-  expect(result.rows).toHaveLength(8)
-  expect(result.problems).toHaveLength(7)
+  expect(result.rows).toHaveLength(6)
+  expect(result.problems).toHaveLength(6)
   expect(result.problems).toContainEqual({ id: "service", ok: false, tab: "servers" })
   expect(result.canSave).toBe(false)
   expect(result.canCheck).toBe(true)
@@ -67,13 +59,13 @@ function open() {
   return transition(loading, { type: "status", attempt: loading.attempt, status: operational }).state
 }
 
-test("a completed check includes the disconnected catalog in the summary", () => {
+test("a completed check of a working app finds no problem", () => {
   const checking = transition(open(), { type: "check" }).state
   expect(view(checking, true)).toMatchObject({ problems: undefined, canCheck: false, canSave: false })
 
   const checked = transition(checking, { type: "status", attempt: checking.attempt, status: operational }).state
   expect(view(checked, true)).toMatchObject({
-    problems: [{ id: "catalog", ok: false, tab: "catalog" }],
+    problems: [],
     canCheck: true,
     canSave: true,
   })

@@ -13,6 +13,7 @@ import { Select } from "@opencode/ui/select"
 import { Switch } from "@opencode/ui/switch"
 import { TextInput } from "@opencode/ui/text-input"
 import { Tooltip } from "@opencode/ui/tooltip"
+import { useSettings } from "@/settings/model"
 
 const loaderSize = { small: 14, normal: 16, large: 20 }
 
@@ -251,19 +252,22 @@ export const ui: Ui = {
     </section>
   ),
   SettingsRow: (props) => {
+    const settings = useSettings()
     const description = children(() => props.description)
 
     // Settings search reveals the row whose `data-action` is the entry it picked.
     return (
-      <div data-component="settings-row" data-action={props.id}>
-        <div data-slot="settings-row-copy">
-          <div data-slot="settings-row-title">{props.title}</div>
-          <Show when={description()}>
-            <div data-slot="settings-row-description">{description()}</div>
-          </Show>
+      <Show when={!props.id || settings.offers(props.id)}>
+        <div data-component="settings-row" data-action={props.id}>
+          <div data-slot="settings-row-copy">
+            <div data-slot="settings-row-title">{props.title}</div>
+            <Show when={description()}>
+              <div data-slot="settings-row-description">{description()}</div>
+            </Show>
+          </div>
+          <div data-slot="settings-row-control">{props.children}</div>
         </div>
-        <div data-slot="settings-row-control">{props.children}</div>
-      </div>
+      </Show>
     )
   },
 }

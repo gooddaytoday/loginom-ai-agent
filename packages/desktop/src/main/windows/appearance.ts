@@ -95,8 +95,11 @@ export function setPinchZoomEnabled(enabled: boolean) {
   })
 }
 
+/** The settings no longer offer pinch zoom, so a choice an earlier version saved does not count. */
+const pinchZoomOffered = false
+
 export function getPinchZoomEnabled() {
-  return getStore().get(PINCH_ZOOM_ENABLED_KEY) === true
+  return pinchZoomOffered && getStore().get(PINCH_ZOOM_ENABLED_KEY) === true
 }
 
 // Saves the level and applies it to every window. A pinch zooms one window without saving.

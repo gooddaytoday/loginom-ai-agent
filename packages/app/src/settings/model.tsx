@@ -10,6 +10,7 @@ import { Persistence } from "@/runtime/persistence/schema"
 import { usePlatform } from "@/runtime/platform/platform"
 import { ScopedKey, type ServerScope } from "@/runtime/server/scope"
 import { permissionAutoApproveEnabled } from "./pages"
+import { isHiddenSetting } from "./route"
 
 export type Settings = typeof settingsSchema.Type
 
@@ -356,6 +357,11 @@ export const defaultSettings: Settings = {
   },
 }
 
+/** The switches of the sounds that tell about the agent, and the one of the app's own effects. */
+const messageSounds = ["agentEnabled", "permissionsEnabled", "questionsEnabled", "errorsEnabled"] as const
+
+const soundSwitches = [...messageSounds, "interfaceEnabled"] as const
+
 function withFallback<T>(read: () => T | undefined, fallback: T) {
   return createMemo(() => read() ?? fallback)
 }
@@ -370,6 +376,15 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
   gate: false,
   init: () => {
     const [store, setStore, , ready] = persisted({ key: "settings.v3" }, settingsPersistence, defaultSettings)
+
+    const [product, setProduct] = createSignal(false)
+
+    // Whether this window shows the setting; the product hides some of OpenCode's.
+    const offers = (id: string) => !product() || !isHiddenSetting(id)
+
+    // A value saved for a setting this window hides is not used: nobody could change it back.
+    const offered = <T,>(id: string, read: () => T | undefined, fallback: T) =>
+      withFallback(() => (offers(id) ? read() : undefined), fallback)
 
     const [sidebarRoom, setRoom] = createSignal(true)
     const [sidebarNarrow, setSidebarNarrow] = createSignal(false)
@@ -386,10 +401,12 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
       defaultSettings.general.showCustomAgents,
     )
 
+    const font = offered("settings-code-font", () => store.appearance?.mono, defaultSettings.appearance.mono)
+
     createEffect(() => {
       if (typeof document === "undefined") return
       const root = document.documentElement
-      const mono = monoFontFamily(store.appearance?.mono)
+      const mono = monoFontFamily(font())
       root.style.setProperty("--font-family-mono", mono)
       root.style.setProperty("--font-family-sans", sansFontFamily(store.appearance?.sans))
       // Inline code can first appear during history backfill. Load its selected
@@ -418,6 +435,15 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
       document.documentElement.dataset.timelineWidth = timelineWidth()
     })
 
+    const turnFinished = withFallback(
+      () => store.notifications?.turnFinished,
+      defaultSettings.notifications.turnFinished,
+    )
+
+    const soundEnabled = createMemo(() =>
+      messageSounds.some((key) => store.sounds?.[key] ?? defaultSettings.sounds[key]),
+    )
+
     const autoApproveDefault = withFallback(
       () => store.permissions?.autoApprove,
       defaultSettings.permissions.autoApprove,
@@ -432,6 +458,10 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
       get current() {
         return store
       },
+      /** Whether this is the product's window, which has its own navigation and fewer settings. */
+      product,
+      setProduct,
+      offers,
       general: {
         timelineDetail: withFallback(() => store.general?.timelineDetail, defaultSettings.general.timelineDetail),
         setTimelineDetail(value: TimelineDetail) {
@@ -441,11 +471,16 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
         setShowCustomAgents(value: boolean) {
           setStore("general", "showCustomAgents", value)
         },
-        showTurnDiffs: withFallback(() => store.general?.showTurnDiffs, defaultSettings.general.showTurnDiffs),
+        showTurnDiffs: offered(
+          "settings-show-turn-diffs",
+          () => store.general?.showTurnDiffs,
+          defaultSettings.general.showTurnDiffs,
+        ),
         setShowTurnDiffs(value: boolean) {
           setStore("general", "showTurnDiffs", value)
         },
-        backgroundActivity: withFallback(
+        backgroundActivity: offered(
+          "settings-background-activity",
           () => store.general?.backgroundActivity,
           defaultSettings.general.backgroundActivity,
         ),
@@ -488,7 +523,11 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
         setMobileTitlebarPosition(value: "top" | "bottom") {
           setStore("general", "mobileTitlebarPosition", value)
         },
-        followUpBehavior: withFallback(() => store.general?.followUpBehavior, defaultSettings.general.followUpBehavior),
+        followUpBehavior: offered(
+          "settings-follow-up-behavior",
+          () => store.general?.followUpBehavior,
+          defaultSettings.general.followUpBehavior,
+        ),
         setFollowUpBehavior(value: FollowUpBehavior) {
           setStore("general", "followUpBehavior", value)
         },
@@ -501,7 +540,7 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
         setFontSize(value: number) {
           setStore("appearance", "fontSize", value)
         },
-        font: withFallback(() => store.appearance?.mono, defaultSettings.appearance.mono),
+        font,
         setFont(value: string) {
           setStore("appearance", "mono", value.trim() ? value : "")
         },
@@ -509,7 +548,11 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
         setUIFont(value: string) {
           setStore("appearance", "sans", value.trim() ? value : "")
         },
-        terminalFont: withFallback(() => store.appearance?.terminal, defaultSettings.appearance.terminal),
+        terminalFont: offered(
+          "settings-terminal-font",
+          () => store.appearance?.terminal,
+          defaultSettings.appearance.terminal,
+        ),
         setTerminalFont(value: string) {
           setStore("appearance", "terminal", value.trim() ? value : "")
         },
@@ -580,9 +623,11 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
         },
       },
       workspaces: {
-        defaultDestination: withFallback(
-          () => store.workspaces?.defaultDestination,
-          defaultSettings.workspaces.defaultDestination,
+        // Without the setting a conversation starts in its folder: "last used" would follow a choice nobody sees.
+        defaultDestination: createMemo((): WorkspaceDefaultDestination =>
+          offers("settings-workspace-destination")
+            ? (store.workspaces?.defaultDestination ?? defaultSettings.workspaces.defaultDestination)
+            : "local",
         ),
         setDefaultDestination(value: WorkspaceDefaultDestination) {
           setStore("workspaces", (current) => ({
@@ -603,7 +648,7 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
         },
       },
       notifications: {
-        turnFinished: withFallback(() => store.notifications?.turnFinished, defaultSettings.notifications.turnFinished),
+        turnFinished,
         setTurnFinished(value: boolean) {
           setStore("notifications", "turnFinished", value)
         },
@@ -611,12 +656,26 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
         setDecision(value: boolean) {
           setStore("notifications", "decision", value)
         },
-        errors: withFallback(() => store.notifications?.errors, defaultSettings.notifications.errors),
+        // The product has one switch for how a turn ends, so a failed one is told unless that switch is off.
+        errors: createMemo(() =>
+          offers("settings-notifications-errors")
+            ? (store.notifications?.errors ?? defaultSettings.notifications.errors)
+            : turnFinished(),
+        ),
         setErrors(value: boolean) {
           setStore("notifications", "errors", value)
         },
       },
       sounds: {
+        // The product's one switch. Until it is touched, the sounds a person turned off one by one stay off.
+        enabled: soundEnabled,
+        setEnabled(value: boolean) {
+          setStore("sounds", (current) => ({
+            ...defaultSettings.sounds,
+            ...current,
+            ...Object.fromEntries(soundSwitches.map((key) => [key, value])),
+          }))
+        },
         agentEnabled: withFallback(() => store.sounds?.agentEnabled, defaultSettings.sounds.agentEnabled),
         setAgentEnabled(value: boolean) {
           setStore("sounds", "agentEnabled", value)
@@ -652,9 +711,9 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
         setErrors(value: string) {
           setStore("sounds", "errors", value)
         },
-        interfaceEnabled: withFallback(
-          () => store.sounds?.interfaceEnabled,
-          defaultSettings.sounds.interfaceEnabled ?? true,
+        interfaceEnabled: createMemo(
+          () =>
+            (store.sounds?.interfaceEnabled ?? true) && (offers("settings-sounds-interface") || soundEnabled()),
         ),
         setInterfaceEnabled(value: boolean) {
           setStore("sounds", "interfaceEnabled", value)

@@ -48,7 +48,11 @@ const FontSetting: Component<{
   const config = () => fontSettings[props.kind]
 
   return (
-    <SettingsRow title={language.t(config().title)} description={language.t(config().description)}>
+    <SettingsRow
+      id={config().action}
+      title={language.t(config().title)}
+      description={language.t(config().description)}
+    >
       <div class="w-full sm:w-[220px]">
         <TextInput
           data-action={config().action}

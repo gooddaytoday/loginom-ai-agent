@@ -103,11 +103,13 @@ export function mount(input: {
       available: boolean
       state: WslServersState
       ssh: SshState
+      proxy: { enabled: boolean; status: "none" }
     }>({
       calls: [],
       connects: 0,
       passphraseAnswered: false,
       available: true,
+      proxy: { enabled: true, status: "none" },
       ssh: {
         revision: 0,
         servers: input.ssh
@@ -182,7 +184,12 @@ export function mount(input: {
 
     // The main-process WSL and SSH plugins, as the plugin bridge sees them.
     const listeners = new Set<(message: BridgeMessage) => void>()
-    const snapshot = (ipc: string) => structuredClone(unwrap(ipc === "ssh" ? store.ssh : store.state))
+    const native: Record<string, () => unknown> = {
+      ssh: () => store.ssh,
+      wsl: () => store.state,
+      "loginom-gui.system-proxy": () => store.proxy,
+    }
+    const snapshot = (ipc: string) => structuredClone(unwrap(native[ipc]()))
 
     const publish = (ipc: string) =>
       listeners.forEach((listener) => listener({ type: "state", ipc, state: snapshot(ipc) }))
@@ -347,6 +354,14 @@ export function mount(input: {
           }
         }
 
+        if (request.ipc === "loginom-gui.system-proxy" && loginomNavigation) {
+          if (request.method !== "set") return { ...store.proxy }
+          setStore("calls", (calls) => [...calls, `system-proxy:${request.input}`])
+          setStore("proxy", "enabled", request.input === true)
+
+          return publish(request.ipc)
+        }
+
         if (request.ipc === "loginom-gui.window" && input.loginomWindow) {
           if (request.method === "track") return
 
@@ -393,6 +408,8 @@ export function mount(input: {
       async subscribe(ipc) {
         if (ipc === "loginom-gui.folders" && loginomNavigation) return { available: true }
 
+        if (ipc === "loginom-gui.system-proxy" && loginomNavigation) return { available: true, state: snapshot(ipc) }
+
         if (ipc === "loginom-gui.window" && input.loginomWindow) return { available: true }
 
         if (ipc === "updater" && input.updater != null) return { available: true, state: { status: "idle" } }
@@ -435,7 +452,13 @@ export function mount(input: {
       },
       openDirectoryPickerDialog: async () => null,
       getPathForFile: (file) => `/data/${file.name}`,
-      notify: async () => undefined,
+      // As a system notification does; `recordNotifications` reads them.
+      notify: async (title, description) => void new Notification(title, { body: description }),
+      exportDebugLogs: async () => {
+        setStore("calls", (calls) => [...calls, "logs.export"])
+
+        return "logs.zip"
+      },
       restart: unused,
       plugins: bridge,
     }

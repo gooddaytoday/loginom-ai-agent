@@ -156,7 +156,7 @@ for (const width of [1440, 390]) {
   })
 }
 
-test("diagnostics flags a disconnected catalog but treats a starting Loginom Host as neutral", async ({ page }, testInfo) => {
+test("diagnostics finds no problem in a working app and treats a starting Loginom Host as neutral", async ({ page }, testInfo) => {
   const checks: unknown[] = []
   await mockWorkspace(page, {
     name: "Starting Loginom Host",
@@ -197,41 +197,42 @@ test("diagnostics flags a disconnected catalog but treats a starting Loginom Hos
     has: page.getByText("Loginom", { exact: true }),
   })
 
-  const catalog = settings.locator('[data-component="settings-row"]').filter({
-    has: page.getByText("Каталог", { exact: true }),
-  })
-
   const check = settings.getByRole("button", { name: "Проверить всё", exact: true })
   const starting = loginom.getByText("Служба запускается", { exact: true })
   const attention = loginom.getByText("Нужно внимание", { exact: true })
   const hint = loginom.getByText("Проверьте адрес и данные для входа.", { exact: true })
   const openLoginom = loginom.getByRole("button", { name: "Открыть «Loginom»" })
-  const openCatalog = catalog.getByRole("button", { name: "Открыть «Каталог»" })
 
   await expect(starting).toBeVisible()
   await expect(attention).toHaveCount(0)
   await expect(hint).toHaveCount(0)
   await expect(openLoginom).toHaveCount(0)
-  await expect(catalog.getByText("Встроенный каталог доступен. Внешний источник не подключён.", { exact: true })).toBeVisible()
-  await expect(catalog.getByText("Нужно внимание", { exact: true })).toBeVisible()
-  await expect(openCatalog).toBeVisible()
+  await expect(settings.locator('[data-slot="settings-row-title"]')).toHaveText([
+    "Loginom",
+    "Модель",
+    "Справка Loginom",
+    "Политика администратора",
+    "Сеть",
+    "Служба агента",
+  ])
+  await expect(settings.getByText("Нужно внимание", { exact: true })).toHaveCount(0)
+  // A browser has no logs of the app to export.
+  await expect(settings.getByRole("button", { name: "Экспортировать журналы", exact: true })).toHaveCount(0)
   expect(checks).toEqual([{ input: { check: false } }])
 
   await check.click()
-  await expect(settings.getByText("Нужно внимание: Каталог. Рядом с каждой строкой указано, что делать.")).toBeVisible()
+  await expect(settings.getByText("В выполненных проверках проблем нет.", { exact: true })).toBeVisible()
   await expect(check).toBeEnabled()
   await expect(starting).toBeVisible()
   await expect(attention).toHaveCount(0)
   await expect(hint).toHaveCount(0)
   await expect(openLoginom).toHaveCount(0)
   expect(checks).toEqual([{ input: { check: false } }, { input: { check: true } }])
-  await page.screenshot({ path: testInfo.outputPath("diagnostics-catalog-desktop.png") })
+  await page.screenshot({ path: testInfo.outputPath("diagnostics-desktop.png") })
   await page.setViewportSize({ width: 390, height: 844 })
-  await expect(openCatalog).toBeVisible()
-  await openCatalog.scrollIntoViewIfNeeded()
-  await page.screenshot({ path: testInfo.outputPath("diagnostics-catalog-narrow.png") })
-  await openCatalog.click()
-  await expect(page.getByRole("heading", { name: "Каталог", exact: true })).toBeVisible()
+  await check.scrollIntoViewIfNeeded()
+  await expect(check).toBeInViewport()
+  await page.screenshot({ path: testInfo.outputPath("diagnostics-narrow.png") })
 })
 
 test("diagnostics keeps the unsent composer model for status and download and explains the policy error", async ({ page }, testInfo) => {
@@ -4411,15 +4412,14 @@ test.describe("pages open before slow data", () => {
     await openSettingsSection(settings, "Help")
     const about = settings.locator(".settings-about-content")
     await expect(about.getByText("Loginom AI Agent", { exact: true })).toBeVisible()
-    await expect(about.getByText("Loginom AI Agent — desktop assistant for Loginom workflows")).toBeVisible()
+    await expect(about.getByText("Loginom AI Agent — desktop assistant for Loginom workflows")).toHaveCount(0)
     await expect(about.getByRole("link")).toHaveCount(1)
     await expect(about.getByRole("link", { name: "loginom.ru", exact: true })).toHaveAttribute(
       "href",
       "https://loginom.ru/",
     )
     await expect(about).not.toContainText(/opencode|anomaly|missouri|london|without you/i)
-    // Only the license badge is left; the Anomaly logo is gone.
-    await expect(about.locator("img")).toHaveCount(1)
+    await expect(about.locator("img")).toHaveCount(0)
     expect(await github).toBe(false)
 
     await about.getByRole("button", { name: "Third-party notices", exact: true }).click()

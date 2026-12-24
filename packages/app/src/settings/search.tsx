@@ -13,6 +13,7 @@ import { useAppNetwork } from "@/runtime/server/app-network"
 import { useGlobal } from "@/runtime/server/runtime"
 import { ProjectIcon } from "@/shell/layout/project-icon"
 import { useCommand } from "@/shell/commands/command"
+import { useSettings } from "./model"
 import { useSettingsServers } from "./servers/inventory"
 import { canIndexServerSettings } from "./servers/machine"
 import { useSettingsSurface } from "./surface"
@@ -252,6 +253,7 @@ export function SettingsSearch() {
 /** The settings search index for the current platform, servers, and plugins. */
 export function createSettingsSearchCatalog() {
   const language = useLanguage()
+  const settings = useSettings()
   const platform = usePlatform()
   const managedConnection = useManagedNavigationConnection()
   const global = useGlobal()
@@ -281,6 +283,7 @@ export function createSettingsSearchCatalog() {
       browser: platform.platform === "desktop",
       timelineDetail: !managedConnection(),
       mobile: mobile(),
+      product: settings.product(),
       networkClosed: network()?.mode === "closed",
       translate: language.t,
       plugins: surface.plugins.items(),

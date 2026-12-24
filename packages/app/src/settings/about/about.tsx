@@ -7,7 +7,6 @@ import { useLanguage } from "@/runtime/i18n/language"
 import { usePlatform } from "@/runtime/platform/platform"
 import { ExternalLink } from "@/runtime/platform/external-link"
 import { showToast } from "@/shell/notifications/toast"
-import legal from "./legal.svg"
 import {
   INITIAL_ABOUT_COPY_STATE,
   selectAboutCopyView,
@@ -114,16 +113,12 @@ export function SettingsAbout(props: { active: boolean }) {
       </p>
 
       <div class="settings-about-details">
-        <p>{language.t("settings.about.description")}</p>
-        <p>{language.t("settings.about.typeset")}</p>
         <p>
           <button type="button" class="settings-about-link" onClick={() => void showNotices()}>
             {language.t("settings.about.notices.title")}
           </button>
         </p>
       </div>
-
-      <img class="settings-about-legal" src={legal} alt="" />
     </div>
   )
 }

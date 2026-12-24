@@ -1,4 +1,4 @@
-import { Component } from "solid-js"
+import { Show, type Component } from "solid-js"
 import { Select } from "@opencode/ui/select"
 import { Switch } from "@opencode/ui/switch"
 import { useLanguage } from "@/runtime/i18n/language"
@@ -59,6 +59,59 @@ const SoundSetting: Component<{
   )
 }
 
+/** The product's page: how a turn ends, when the agent waits for the person, and the sound of both. */
+const ProductNotifications: Component = () => {
+  const language = useLanguage()
+  const settings = useSettings()
+
+  return (
+    <div class="settings-tab-body">
+      <div class="settings-section">
+        <SettingsList>
+          <SettingsRow
+            title={language.t("settings.notifications.finished.title")}
+            description={language.t("settings.notifications.finished.description")}
+          >
+            <div data-action="settings-notifications-finished">
+              <Switch
+                hideLabel
+                checked={settings.notifications.turnFinished()}
+                onChange={settings.notifications.setTurnFinished}
+              >
+                {language.t("settings.notifications.finished.title")}
+              </Switch>
+            </div>
+          </SettingsRow>
+          <SettingsRow
+            title={language.t("settings.general.notifications.decision.title")}
+            description={language.t("settings.general.notifications.decision.description")}
+          >
+            <div data-action="settings-notifications-decisions">
+              <Switch
+                hideLabel
+                checked={settings.notifications.decision()}
+                onChange={settings.notifications.setDecision}
+              >
+                {language.t("settings.general.notifications.decision.title")}
+              </Switch>
+            </div>
+          </SettingsRow>
+          <SettingsRow
+            title={language.t("settings.notifications.sound.title")}
+            description={language.t("settings.notifications.sound.description")}
+          >
+            <div data-action="settings-notifications-sound">
+              <Switch hideLabel checked={settings.sounds.enabled()} onChange={settings.sounds.setEnabled}>
+                {language.t("settings.notifications.sound.title")}
+              </Switch>
+            </div>
+          </SettingsRow>
+        </SettingsList>
+      </div>
+    </div>
+  )
+}
+
 export const SettingsNotifications: Component = () => {
   const language = useLanguage()
   const settings = useSettings()
@@ -77,45 +130,47 @@ export const SettingsNotifications: Component = () => {
         </div>
       </div>
 
-      <div class="settings-tab-body settings-tab-body--sectioned">
-        <div class="settings-section">
-          <h3 class="settings-section-title">{language.t("settings.general.section.notifications")}</h3>
-          <SettingsList>
-            <SettingsRow
-              title={language.t("settings.general.notifications.errors.title")}
-              description={language.t("settings.general.notifications.errors.description")}
-            >
-              <div data-action="settings-notifications-errors">
-                <Switch
-                  checked={settings.notifications.errors()}
-                  onChange={(checked) => settings.notifications.setErrors(checked)}
-                />
-              </div>
-            </SettingsRow>
-          </SettingsList>
-        </div>
+      <Show when={!settings.product()} fallback={<ProductNotifications />}>
+        <div class="settings-tab-body settings-tab-body--sectioned">
+          <div class="settings-section">
+            <h3 class="settings-section-title">{language.t("settings.general.section.notifications")}</h3>
+            <SettingsList>
+              <SettingsRow
+                title={language.t("settings.general.notifications.errors.title")}
+                description={language.t("settings.general.notifications.errors.description")}
+              >
+                <div data-action="settings-notifications-errors">
+                  <Switch
+                    checked={settings.notifications.errors()}
+                    onChange={(checked) => settings.notifications.setErrors(checked)}
+                  />
+                </div>
+              </SettingsRow>
+            </SettingsList>
+          </div>
 
-        <div class="settings-section">
-          <h3 class="settings-section-title">{language.t("settings.general.section.sounds")}</h3>
-          <SettingsList>
-            <SoundSetting kind="agent" channel={sounds.agent} />
-            <SoundSetting kind="permissions" channel={sounds.permissions} />
-            <SoundSetting kind="questions" channel={sounds.questions} />
-            <SoundSetting kind="errors" channel={sounds.errors} />
-            <SettingsRow
-              title={language.t("settings.general.sounds.interface.title")}
-              description={language.t("settings.general.sounds.interface.description")}
-            >
-              <div data-action="settings-sounds-interface">
-                <Switch
-                  checked={settings.sounds.interfaceEnabled()}
-                  onChange={(checked) => settings.sounds.setInterfaceEnabled(checked)}
-                />
-              </div>
-            </SettingsRow>
-          </SettingsList>
+          <div class="settings-section">
+            <h3 class="settings-section-title">{language.t("settings.general.section.sounds")}</h3>
+            <SettingsList>
+              <SoundSetting kind="agent" channel={sounds.agent} />
+              <SoundSetting kind="permissions" channel={sounds.permissions} />
+              <SoundSetting kind="questions" channel={sounds.questions} />
+              <SoundSetting kind="errors" channel={sounds.errors} />
+              <SettingsRow
+                title={language.t("settings.general.sounds.interface.title")}
+                description={language.t("settings.general.sounds.interface.description")}
+              >
+                <div data-action="settings-sounds-interface">
+                  <Switch
+                    checked={settings.sounds.interfaceEnabled()}
+                    onChange={(checked) => settings.sounds.setInterfaceEnabled(checked)}
+                  />
+                </div>
+              </SettingsRow>
+            </SettingsList>
+          </div>
         </div>
-      </div>
+      </Show>
     </>
   )
 }
