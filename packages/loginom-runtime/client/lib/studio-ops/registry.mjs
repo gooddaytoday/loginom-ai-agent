@@ -55,6 +55,7 @@ import {accessManageOp} from './access-manage.mjs';
 import {visualizerDataQualityOp} from './visualizer-data-quality.mjs';
 import {visualizerDataQualityManageOp} from './visualizer-data-quality-manage.mjs';
 import {visualizerMlManageOp} from './visualizer-ml-manage.mjs';
+import {visualizerCoarseClassesOp} from './visualizer-coarse-classes.mjs';
 import {visualizerClusterProfilesOp} from './visualizer-cluster-profiles.mjs';
 import {visualizerDuplicatesOp} from './visualizer-duplicates.mjs';
 import {schedulerJobsOp} from './scheduler-jobs.mjs';
@@ -116,6 +117,7 @@ export const STUDIO_OPS = Object.freeze([
   visualizerDataQualityManageOp,
   visualizerTableWizardPreviewOp,
   visualizerMlManageOp,
+  visualizerCoarseClassesOp,
   visualizerClusterProfilesOp,
   visualizerDuplicatesOp,
 ]);

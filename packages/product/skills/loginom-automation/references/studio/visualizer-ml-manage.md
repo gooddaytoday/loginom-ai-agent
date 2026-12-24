@@ -12,4 +12,4 @@ Use `dock_visualizer_ml_manage` in a writable Studio 7.4.2 scenario prepared by 
 - `report_add`, `report_show`, `report_rename` and `report_delete` target a source `view_guid` and an optional `group_path` array (default root). `report_add` requires `create_groups: true` for new groups in `group_path`, otherwise it returns `CHART_REPORT_GROUP_NOT_FOUND`. Pass `name` to `report_rename`. Verify `source_card_retained` after removing a report placement.
 - `report_reload` is deferred to a separate PR because `entry.FStatus` can lag behind `model.FStatus` in Studio 7.4.2 `ReportsView`.
 
-The operations leave changes in the open package. Check `package_saved: false`, `save: 0`, `save_as: 0` and `wizard: 0`. Use [Duplicates](visualizer-duplicates-coarse.md) or [Cluster Profiles](visualizer-cluster-profiles.md) to read the corresponding visualizer.
+The operations leave changes in the open package. Check `package_saved: false`, `save: 0`, `save_as: 0` and `wizard: 0`. Use [Duplicates and Coarse Classes](visualizer-duplicates-coarse.md) or [Cluster Profiles](visualizer-cluster-profiles.md) to read the corresponding visualizer.
