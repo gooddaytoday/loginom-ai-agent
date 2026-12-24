@@ -371,7 +371,11 @@ export function recentSessionsAvailable(platform: "web" | "desktop", channel: Im
   return platform === "desktop" && (channel === "local" || channel === "dev")
 }
 
-export const { use: useSettings, provider: SettingsProvider } = createSimpleContext({
+export const {
+  use: useSettings,
+  provider: SettingsProvider,
+  context: SettingsModelContext,
+} = createSimpleContext({
   name: "Settings",
   gate: false,
   init: () => {
