@@ -1561,7 +1561,10 @@ test("the closed contour says that the configured proxy is not used", async ({ p
   await screen.getByRole("tab", { name: "Сеть", exact: true }).press("Enter")
   const panel = screen.getByRole("tabpanel")
   await openNetworkDetails(panel)
-  await expect(panel.getByText("Не используется в закрытом контуре", { exact: true })).toBeVisible()
+  await expect(panel.locator('[data-action="network-proxy"]')).toContainText("Не используется в закрытом контуре")
+  const system = panel.locator('[data-action="settings-system-proxy"]')
+  await expect(system).toContainText("Не используется в закрытом контуре")
+  await expect(system.getByRole("switch")).toBeDisabled()
   await expect(panel.getByText("proxy.example:8080", { exact: true })).toHaveCount(0)
 })
 
