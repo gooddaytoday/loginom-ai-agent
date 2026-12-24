@@ -43,6 +43,7 @@ export async function networkConnections(
       local,
       contour: NetworkGate.outside(contour, { id, ...provider }) ? ("leaves" as const) : ("stays" as const),
       administrator: servers.has(id),
+      ...(id === "opencode" && !key ? { free: true as const } : {}),
       ...(servers.has(id) && !key ? { withoutKey: true as const } : {}),
     }
   })

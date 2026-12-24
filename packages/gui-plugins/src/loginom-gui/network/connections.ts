@@ -14,7 +14,7 @@ export type Live = { readonly connected: boolean; readonly loading: boolean }
 
 /** OpenCode's free catalog is there without anybody connecting it, so it counts only when there is nothing else. */
 export function shownModels(models: readonly Model[]) {
-  const connected = models.filter((model) => model.providerID !== "opencode")
+  const connected = models.filter((model) => !model.free)
 
   return connected.length ? connected : models
 }

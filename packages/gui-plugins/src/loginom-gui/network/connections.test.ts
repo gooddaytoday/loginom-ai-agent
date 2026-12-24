@@ -35,7 +35,7 @@ test.each<[string, NetworkConnections, ReturnType<typeof closing>]>([
 })
 
 test("OpenCode's free catalog is a row only while it is the only model", () => {
-  const free = { providerID: "opencode", name: "OpenCode", local: false, contour: "leaves", administrator: false } as const
+  const free = { providerID: "opencode", name: "OpenCode", local: false, contour: "leaves", administrator: false, free: true } as const
   expect(shownModels([free])).toEqual([free])
   expect(shownModels([free, own.models[1]])).toEqual([own.models[1]])
 })

@@ -67,7 +67,12 @@ export async function openLoginomWindowFixture(
   let lastSave: { path: string; confirmedAt: number } | null = null
   let modifiedDetectedAt: number | null = T0
 
-  let windows = [
+  type Shown = Omit<typeof currentWindow, "package"> & {
+    package: { name: string | null; path: string | null } | null
+    leaving?: boolean
+  }
+
+  let windows: Shown[] = [
     options.untitled ? { ...selectedWindow, package: { name: null, path: null } } : selectedWindow,
     options.peerPackage ? { ...otherWindow, package: { name: "Импорт.lgp", path: peerPath } } : otherWindow,
   ]

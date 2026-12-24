@@ -4961,15 +4961,15 @@ test("providers: the closed network offers nothing it blocks and keeps a saved c
     // What the service lists in the closed network: a program of this computer, a connection it blocks and that can
     // still be removed, and what the administrator allowed.
     integrations: () => [
-      { id: "lmstudio", name: "LMStudio", methods: [{ type: "key" }], connections: [] },
-      ...(allowed ? [{ id: "mistral", name: "Mistral", methods: [{ type: "key" }], connections: [] }] : []),
+      { id: "lmstudio", name: "LMStudio", methods: [{ type: "key" as const }], connections: [] },
+      ...(allowed ? [{ id: "mistral", name: "Mistral", methods: [{ type: "key" as const }], connections: [] }] : []),
       ...(saved
         ? [
             {
               id: "anthropic",
               name: "Anthropic",
-              methods: [{ type: "key" }],
-              connections: [{ type: "credential", id: "crd_closed", label: "Work", method: "key" }],
+              methods: [{ type: "key" as const }],
+              connections: [{ type: "credential" as const, id: "crd_closed", label: "Work", method: "key" as const }],
               metadata: { modelUseDenied: true, networkClosed: true },
             },
           ]

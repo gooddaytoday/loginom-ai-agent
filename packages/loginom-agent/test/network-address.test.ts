@@ -8,6 +8,7 @@ import { Effect } from "effect"
 import { connectionSettings } from "../src/connection-settings"
 import { ServiceHost } from "../src/host"
 import { modelServerHandlers } from "../src/model-server"
+import { networkConnections } from "../src/network-connections"
 
 const cleanup: (() => Promise<unknown>)[] = []
 afterEach(async () => {
@@ -127,4 +128,13 @@ test("the administrator's «Интернет» accepts any address", async () =>
   const form = await forms({ network: "online" })
   expect(await form.check("https://app.loginom.ai/")).toMatchObject({ ok: true })
   expect(await form.save("http://192.0.2.1:8000/v1")).toMatchObject({ ok: true })
+})
+
+test("OpenCode's free catalog is told apart from an account of the same provider", async () => {
+  const network = NetworkMode.live(async () => ({ mode: "online", allowed: [], managed: false, policy: { state: "absent", file: "" } }))
+  const catalog = { id: "opencode", name: "OpenCode Zen", cloud: true }
+  const shown = async (key: boolean) => (await networkConnections(network, { config: "/nowhere" }, [{ ...catalog, key }])).models
+  expect(await shown(false)).toMatchObject([{ providerID: "opencode", free: true }])
+  expect((await shown(true))[0]).not.toHaveProperty("free")
+  network[Symbol.dispose]()
 })

@@ -39,6 +39,8 @@ const Status = Schema.Struct({
       local: Schema.Boolean,
       contour: Contour,
       administrator: Schema.Boolean,
+      /** Offered to everybody without a connection: OpenCode's free catalog. */
+      free: Schema.optionalKey(Schema.Literal(true)),
       /** An administrator's server that has no saved key; it may need none. */
       withoutKey: Schema.optionalKey(Schema.Literal(true)),
     }),
