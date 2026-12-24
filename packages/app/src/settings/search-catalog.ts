@@ -14,6 +14,8 @@ type Entry<Tab> = {
   subtab?: "mcps" | "plugins" | "skills" | "lsps"
   /** `timelineDetail` is a window whose shell leaves the conversation view to the user. */
   available?: "desktop" | "browser" | "mobile" | "timelineDetail"
+  /** Hidden with the terminal in Loginom's closed network. */
+  terminal?: true
 }
 
 export const clientSettings: Entry<SettingsRootTab>[] = [
@@ -165,6 +167,7 @@ export const clientSettings: Entry<SettingsRootTab>[] = [
     label: "settings.general.row.terminalFont.title",
     target: "settings-terminal-font",
     keywords: "terminal typeface",
+    terminal: true,
   },
   {
     tab: "appearance",
@@ -271,6 +274,7 @@ export const serverSettings: Entry<SettingsServerTab | "servers">[] = [
     target: "settings-shell",
     description: "settings.general.row.shell.description",
     keywords: "bash zsh powershell",
+    terminal: true,
   },
 ]
 

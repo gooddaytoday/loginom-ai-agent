@@ -3,6 +3,7 @@ import { showToast } from "@opencode/ui/toast"
 import { createSignal } from "solid-js"
 import { SystemProxy } from "./contract"
 import type definition from "./index"
+import { createNetworkClosed } from "./network/closed"
 
 export const registerSystemProxy: Plugin.Setup<typeof definition> = (ctx) => {
   const ui = ctx.ui
@@ -44,7 +45,10 @@ export const registerSystemProxy: Plugin.Setup<typeof definition> = (ctx) => {
       return [{ id: "settings-system-proxy", title: ctx.t("proxy.title") }]
     },
     render: () => {
+      const networkClosed = createNetworkClosed(ctx)
+
       const description = () => {
+        if (networkClosed()) return ctx.t("network.proxy.closed")
         const current = setting()
 
         if (!current) return ctx.t("proxy.unavailable")
@@ -59,7 +63,7 @@ export const registerSystemProxy: Plugin.Setup<typeof definition> = (ctx) => {
           <ui.Switch
             label={ctx.t("proxy.title")}
             hideLabel
-            disabled={!setting() || saving()}
+            disabled={!setting() || saving() || networkClosed()}
             checked={setting()?.enabled ?? true}
             onChange={write}
           />

@@ -49,12 +49,15 @@ export type DesktopMenuItem = {
   action?: DesktopMenuAction
   role?: DesktopMenuRole
   href?: string
+  /** Leads to the Internet, so Loginom's closed network has no such item. */
+  online?: true
   accelerator?: Partial<Record<DesktopMenuPlatform, string>>
   platforms?: DesktopMenuPlatform[]
 }
 
 export type DesktopMenuSeparator = {
   type: "separator"
+  online?: true
   platforms?: DesktopMenuPlatform[]
 }
 
@@ -273,26 +276,32 @@ export const DESKTOP_MENU: DesktopMenu[] = [
     id: "help",
     labelKey: "desktop.menu.help",
     items: [
-      { type: "item", labelKey: "desktop.menu.documentation", href: Product.documentation },
-      { type: "item", labelKey: "desktop.menu.supportForum", href: Product.support },
+      { type: "item", labelKey: "desktop.menu.documentation", href: Product.documentation, online: true },
+      { type: "item", labelKey: "desktop.menu.supportForum", href: Product.support, online: true },
       { type: "item", labelKey: "desktop.menu.exportLogs", command: "logs.export" },
-      { type: "separator" },
+      { type: "separator", online: true },
       {
         type: "item",
         labelKey: "desktop.menu.shareFeedback",
         href: Product.support,
+        online: true,
       },
       {
         type: "item",
         labelKey: "desktop.menu.reportBug",
         href: Product.support,
+        online: true,
       },
     ],
   },
 ]
 
-export function desktopMenuVisible(item: { platforms?: DesktopMenuPlatform[] }, platform: DesktopMenuPlatform) {
-  return !item.platforms || item.platforms.includes(platform)
+export function desktopMenuVisible(
+  item: { platforms?: DesktopMenuPlatform[]; online?: true },
+  platform: DesktopMenuPlatform,
+  networkClosed = false,
+) {
+  return (!item.platforms || item.platforms.includes(platform)) && !(item.online && networkClosed)
 }
 
 /** What a GUI plugin's menubar item names in `after`: a built-in item's command, action, or role. */

@@ -30,6 +30,8 @@ import { usePlatform } from "@/runtime/platform/platform"
 import { useServerSDK } from "@/runtime/server/client"
 import { consoleProviderName } from "@/providers/catalog/console"
 import { useIntegrations } from "@/providers/catalog/integrations"
+import { LOCAL_PROGRAMS } from "@/providers/catalog/local-programs"
+import { useServer } from "@/runtime/server/current"
 import { ProviderModelGroup, ProviderModelIcon } from "@/providers/models/provider-group"
 import type { ModelSelection } from "@/providers/models/selection"
 import { decode64 } from "@/runtime/persistence/base64"
@@ -314,6 +316,7 @@ function ProviderPicker(props: {
 }) {
   const integrations = useIntegrations(() => props.directory)
   const language = useLanguage()
+  const server = useServer()
 
   const [store, setStore] = createStore<{
     filter: string
@@ -360,13 +363,21 @@ function ProviderPicker(props: {
       .map((entry) => ({ id: entry.id, name: entry.title, connections: undefined }))
   })
 
+  const networkClosed = () => server.ctx.network()?.mode === "closed"
+  // The company's server comes first in the closed network: it is what a person connects there.
+  const first = (id: string) => networkClosed() || props.preferFirst(id)
+
   const groups = () => [
-    { title: "", items: () => actions().filter((row) => props.preferFirst(row.id)) },
+    { title: "", items: () => actions().filter((row) => first(row.id)) },
     { title: language.t("dialog.provider.connected"), items: connected },
     { title: language.t("dialog.provider.group.popular"), items: popular },
     {
-      title: language.t("dialog.provider.group.services"),
-      items: () => [...actions().filter((row) => !props.preferFirst(row.id)), ...services()],
+      title: language.t(
+        networkClosed() && services().every((row) => LOCAL_PROGRAMS.has(row.id))
+          ? "dialog.provider.group.localPrograms"
+          : "dialog.provider.group.services",
+      ),
+      items: () => [...actions().filter((row) => !first(row.id)), ...services()],
     },
   ]
 

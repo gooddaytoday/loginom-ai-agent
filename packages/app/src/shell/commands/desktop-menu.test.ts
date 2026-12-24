@@ -5,7 +5,7 @@ import { sidebarToggleCommand } from "@/shell/shell"
 import { previousSessionCommand, nextSessionCommand } from "@/shell/titlebar/tab-strip"
 import { goBackCommand, goForwardCommand, newTabCommand } from "@/shell/titlebar/titlebar"
 import { exportLogsCommand } from "./desktop"
-import { DESKTOP_MENU, nextDesktopZoomLevel } from "./desktop-menu"
+import { DESKTOP_MENU, desktopMenuVisible, nextDesktopZoomLevel } from "./desktop-menu"
 
 test("every desktop menu command is one its owner registers", () => {
   const registered = new Set([
@@ -30,6 +30,14 @@ test("every desktop menu command is one its owner registers", () => {
 
 // Contract (B4.7b): the macOS app menu is 0.4's. Its update check now comes from the updater plugin
 // (`gui-plugins/src/updater/main.ts`). Install CLI would put Desktop's bundled CLI on PATH, working in Desktop's data.
+test("the closed network leaves the Help menu without pages of the Internet", () => {
+  const help = DESKTOP_MENU.find((menu) => menu.id === "help")?.items ?? []
+  expect(help.filter((entry) => desktopMenuVisible(entry, "windows")).length).toBe(help.length)
+  expect(help.filter((entry) => desktopMenuVisible(entry, "windows", true))).toEqual([
+    { type: "item", labelKey: "desktop.menu.exportLogs", command: "logs.export" },
+  ])
+})
+
 test("the macOS app menu holds the 0.4 items", () => {
   const app = DESKTOP_MENU.find((menu) => menu.id === "app")?.items ?? []
 

@@ -10,8 +10,10 @@ import { createMemo, onCleanup, onMount, type Accessor, type Component, For, Sho
 import { useLocal, type ModelSelection } from "@/providers/models/selection"
 import { isFreeModel } from "@/providers/models/models"
 import { useIntegrations } from "@/providers/catalog/integrations"
+import { useProviderSetups } from "@/providers/connect/setups"
 import { decode64 } from "@/runtime/persistence/base64"
 import { useLanguage } from "@/runtime/i18n/language"
+import { useServer } from "@/runtime/server/current"
 import { ModelTooltip } from "./tooltip"
 
 type ModelState = ModelSelection
@@ -35,13 +37,14 @@ export const DialogSelectModelUnpaid: Component<{ model?: ModelState }> = (props
   })
 
   const freeModels = createMemo(() => model.list().filter(isFreeModel))
+  const networkClosed = useNetworkClosed()
 
-  const openProviders = (provider?: string) => {
+  const openProviders = (provider?: string, setup?: string) => {
     void import("@/providers/connect/dialog").then((x) => {
       const controller = x.useProviderConnectController()
       controller.select(provider)
       void dialog.show(() => (
-        <x.DialogConnectProvider controller={controller} directory={directory()} selection={model} />
+        <x.DialogConnectProvider controller={controller} directory={directory()} selection={model} setup={setup} />
       ))
     })
   }
@@ -87,47 +90,50 @@ export const DialogSelectModelUnpaid: Component<{ model?: ModelState }> = (props
       <DialogBody class="max-h-[calc(100vh_-_68px)] min-h-0 flex-none gap-0">
         <MenuScroll viewportClass="px-2 pb-2">
           <div ref={listEl} class="flex min-h-0 flex-col">
-            <div data-section="free-models" class="flex w-full flex-col items-start pb-3">
-              <div class="flex h-8 w-full flex-none select-none flex-row items-center px-3 pb-2">
-                <div class="flex h-5 items-center text-[13px] font-[440] leading-5 tracking-[-0.04px] text-v2-text-text-muted [font-family:var(--v2-font-family-sans)] [font-variant-numeric:tabular-nums] [font-variation-settings:'slnt'_0]">
-                  {language.t("dialog.model.unpaid.freeModels.title")}
+            {/* A closed network leaves none of them; their heading would stand alone. */}
+            <Show when={!networkClosed() || freeModels().length > 0}>
+              <div data-section="free-models" class="flex w-full flex-col items-start pb-3">
+                <div class="flex h-8 w-full flex-none select-none flex-row items-center px-3 pb-2">
+                  <div class="flex h-5 items-center text-[13px] font-[440] leading-5 tracking-[-0.04px] text-v2-text-text-muted [font-family:var(--v2-font-family-sans)] [font-variant-numeric:tabular-nums] [font-variation-settings:'slnt'_0]">
+                    {language.t("dialog.model.unpaid.freeModels.title")}
+                  </div>
                 </div>
-              </div>
-              <For each={freeModels()}>
-                {(item) => (
-                  <Tooltip
-                    class="w-full"
-                    placement="right-start"
-                    gutter={6}
-                    openDelay={0}
-                    contentStyle={{ "font-family": "var(--v2-font-family-sans)" }}
-                    value={
-                      <ModelTooltip
-                        model={{ ...item, name: displayModelName(item.name) }}
-                        latest={item.latest}
-                        free={isFreeModel(item)}
-                        v2
-                      />
-                    }
-                  >
-                    <button
-                      type="button"
-                      class="flex w-full scroll-my-3.5 flex-row items-center gap-1.5 rounded-md px-3 py-2 text-left text-[13px] font-[530] leading-5 tracking-[-0.04px] text-v2-text-text-base [font-family:var(--v2-font-family-sans)] [font-variation-settings:'slnt'_0] hover:bg-v2-overlay-simple-overlay-hover focus:bg-v2-overlay-simple-overlay-hover focus:outline-none"
-                      onClick={() => selectModel(item)}
+                <For each={freeModels()}>
+                  {(item) => (
+                    <Tooltip
+                      class="w-full"
+                      placement="right-start"
+                      gutter={6}
+                      openDelay={0}
+                      contentStyle={{ "font-family": "var(--v2-font-family-sans)" }}
+                      value={
+                        <ModelTooltip
+                          model={{ ...item, name: displayModelName(item.name) }}
+                          latest={item.latest}
+                          free={isFreeModel(item)}
+                          v2
+                        />
+                      }
                     >
-                      <span class="min-w-0 truncate">{displayModelName(item.name)}</span>
-                      <Badge class="shrink-0">{language.t("model.tag.free")}</Badge>
-                      <Show when={item.latest}>
-                        <Badge class="shrink-0">{language.t("model.tag.latest")}</Badge>
-                      </Show>
-                      <Show when={currentKey() === modelKey(item)}>
-                        <Icon name="check" class="ml-auto size-4 shrink-0 text-v2-icon-icon-base" />
-                      </Show>
-                    </button>
-                  </Tooltip>
-                )}
-              </For>
-            </div>
+                      <button
+                        type="button"
+                        class="flex w-full scroll-my-3.5 flex-row items-center gap-1.5 rounded-md px-3 py-2 text-left text-[13px] font-[530] leading-5 tracking-[-0.04px] text-v2-text-text-base [font-family:var(--v2-font-family-sans)] [font-variation-settings:'slnt'_0] hover:bg-v2-overlay-simple-overlay-hover focus:bg-v2-overlay-simple-overlay-hover focus:outline-none"
+                        onClick={() => selectModel(item)}
+                      >
+                        <span class="min-w-0 truncate">{displayModelName(item.name)}</span>
+                        <Badge class="shrink-0">{language.t("model.tag.free")}</Badge>
+                        <Show when={item.latest}>
+                          <Badge class="shrink-0">{language.t("model.tag.latest")}</Badge>
+                        </Show>
+                        <Show when={currentKey() === modelKey(item)}>
+                          <Icon name="check" class="ml-auto size-4 shrink-0 text-v2-icon-icon-base" />
+                        </Show>
+                      </button>
+                    </Tooltip>
+                  )}
+                </For>
+              </div>
+            </Show>
 
             <FeaturedModelProviders directory={directory} onConnect={openProviders} showMore />
           </div>
@@ -137,14 +143,22 @@ export const DialogSelectModelUnpaid: Component<{ model?: ModelState }> = (props
   )
 }
 
+function useNetworkClosed() {
+  const server = useServer()
+
+  return () => server.ctx.network()?.mode === "closed"
+}
+
 export function FeaturedModelProviders(props: {
   directory: Accessor<string | undefined>
-  onConnect: (provider?: string) => void
+  onConnect: (provider?: string, setup?: string) => void
   showMore?: boolean
 }) {
   const theme = useTheme()
   const language = useLanguage()
   const integrations = useIntegrations(props.directory)
+  const setups = useProviderSetups(props.directory)
+  const networkClosed = useNetworkClosed()
   const providers = createMemo(() =>
     integrations
       .modelProviders()
@@ -159,11 +173,13 @@ export function FeaturedModelProviders(props: {
     <Show when={providers().length > 0 || props.showMore}>
       <div class="flex w-full flex-col">
         <div class="flex w-full flex-col items-start rounded-lg border-[0.5px] border-v2-border-border-muted bg-v2-background-bg-layer-02 p-2.5 pt-2">
-          <div class="flex h-8 w-full select-none items-center px-0.5 pb-2">
-            <div class="flex h-5 items-center text-[13px] font-[440] leading-5 tracking-[-0.04px] text-v2-text-text-muted [font-family:var(--v2-font-family-sans)] [font-variant-numeric:tabular-nums] [font-variation-settings:'slnt'_0]">
-              {language.t("dialog.model.unpaid.connect.title")}
+          <Show when={!networkClosed() || providers().length > 0}>
+            <div class="flex h-8 w-full select-none items-center px-0.5 pb-2">
+              <div class="flex h-5 items-center text-[13px] font-[440] leading-5 tracking-[-0.04px] text-v2-text-text-muted [font-family:var(--v2-font-family-sans)] [font-variant-numeric:tabular-nums] [font-variation-settings:'slnt'_0]">
+                {language.t("dialog.model.unpaid.connect.title")}
+              </div>
             </div>
-          </div>
+          </Show>
           <div class="grid w-full grid-cols-1 gap-y-1.5 gap-x-2 sm:grid-cols-2">
             <For each={providers()}>
               {(provider) => (
@@ -197,9 +213,10 @@ export function FeaturedModelProviders(props: {
               <button
                 type="button"
                 class="col-span-full flex h-8 w-full scroll-my-3.5 items-center justify-start rounded-md px-3 text-left text-[13px] font-[440] leading-5 tracking-[-0.04px] text-v2-text-text-muted [font-family:var(--v2-font-family-sans)] [font-variation-settings:'slnt'_0] hover:bg-v2-overlay-simple-overlay-hover focus:bg-v2-overlay-simple-overlay-hover focus:outline-none"
-                onClick={() => props.onConnect()}
+                // In the closed network the own server is the only thing left to connect, so its form opens at once.
+                onClick={() => props.onConnect(undefined, networkClosed() ? setups.visible().at(0)?.id : undefined)}
               >
-                {language.t("dialog.model.unpaid.moreProviders")}
+                {language.t(networkClosed() ? "dialog.model.unpaid.ownServer" : "dialog.model.unpaid.moreProviders")}
               </button>
             </Show>
           </div>

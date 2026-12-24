@@ -40,7 +40,7 @@ export default function PermissionsPage(props: Pick<Parameters<SettingsPage["ren
       { location, signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]) },
     )
 
-    return { disabled: result.disabled, owns: () => policySource() === request }
+    return { disabled: result.disabled, owns: () => policySource()?.target === target }
   })
 
   const terminalMode = () => {
@@ -101,6 +101,8 @@ export default function PermissionsPage(props: Pick<Parameters<SettingsPage["ren
       const refresh = () => setPolicyAttempt((attempt) => attempt + 1)
 
       onCleanup(target.data.on("server.connected", refresh))
+      // The service reloads its providers when the network closes or opens.
+      onCleanup(target.data.on("provider.updated", refresh))
       onCleanup(target.data.on("plugin.updated", (event) => {
         const directory = target.directory || target.data.location.default().directory
 
@@ -124,6 +126,9 @@ export default function PermissionsPage(props: Pick<Parameters<SettingsPage["ren
       : ctx.t("permissionsChanged", {
           effect: kind === "terminal" ? ctx.t("permissionTerminalOff") : label(permissionDefaults[kind]),
         })
+
+  /** Its rules apply again on the Internet, so the row stays. */
+  const outOfReach = (kind: Kind) => kind === "web" && terminalMode() === "closed"
 
   const terminalDescription = () => {
     switch (terminalMode()) {
@@ -203,7 +208,7 @@ export default function PermissionsPage(props: Pick<Parameters<SettingsPage["ren
                     class="max-w-full cursor-pointer rounded-md border border-border-base bg-surface-raised-base px-2 py-1 text-text-strong"
                     aria-label={ctx.t(`permission_${kind}`)}
                     aria-describedby={`${descriptionPrefix}-${kind}`}
-                    disabled={disabled()}
+                    disabled={disabled() || outOfReach(kind)}
                     onChange={(event) => {
                       const effect = effects.find((value) => value === event.currentTarget.value)
 
@@ -224,7 +229,7 @@ export default function PermissionsPage(props: Pick<Parameters<SettingsPage["ren
                     </For>
                   </select>
                   <span id={`${descriptionPrefix}-${kind}`} class="text-12-regular text-text-base">
-                    {description(kind)}
+                    {outOfReach(kind) ? ctx.t("permissionWebClosedNetwork") : description(kind)}
                   </span>
                   <Override kind={kind} />
                 </div>

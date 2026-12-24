@@ -11,7 +11,7 @@ const operational: DiagnosticsStatus = {
   catalog: { bundled: true, source: "notConnected" },
   policy: { state: "absent" },
   policyFile: "policy.json",
-  network: "closed",
+  network: "online",
 }
 
 test("diagnostics reports all eight rows and points to settings or administrator action", () => {
@@ -25,6 +25,11 @@ test("diagnostics reports all eight rows and points to settings or administrator
     { id: "service", ok: true, tab: "servers" },
     { id: "journal", ok: null, tab: undefined },
   ])
+
+  // No outside catalog exists for the closed network, so the bundled one is all there is to check.
+  const closed = { ...operational, network: "closed" } as const
+  expect(diagnosticsRows(closed).find((row) => row.id === "catalog")?.ok).toBe(true)
+  expect(diagnosticsRows({ ...closed, catalog: { ...closed.catalog, bundled: false } })[3].ok).toBe(false)
 
   const issues = diagnosticsRows({
     ...operational,

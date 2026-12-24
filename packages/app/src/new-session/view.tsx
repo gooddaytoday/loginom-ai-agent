@@ -259,6 +259,7 @@ function NewSessionTips(props: { selection: ComposerModel["model"]["selection"];
   const language = useLanguage()
   const dialog = useDialog()
   const sdk = useWorkspaceLocation()
+  const server = useServer()
   const providers = useProviders(() => sdk().directory)
 
   const [providerState, setProviderState, , providerReady] = persisted(
@@ -270,6 +271,8 @@ function NewSessionTips(props: { selection: ComposerModel["model"]["selection"];
   const providerVisible = createMemo(
     () =>
       providerReady() &&
+      // It promises cloud models.
+      server.ctx.network()?.mode !== "closed" &&
       providers.anyConnection() === false &&
       Date.now() - providerState.dismissedAt >= providerTipDismissalDuration,
   )

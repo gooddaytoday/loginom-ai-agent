@@ -29,6 +29,7 @@ import { pathKey } from "@/workspaces/path-key"
 import { useServerHealth } from "@/runtime/server/health"
 import { selectServerHostname } from "@/runtime/server/health-machine"
 import { createServerSdkContext } from "./client"
+import { createServerNetwork } from "./network-mode"
 import { createServerSyncContext } from "./sync"
 import { createData, createSessionRetention } from "@opencode/client/solid"
 import type { ServerScope } from "@/runtime/server/scope"
@@ -245,6 +246,12 @@ function createServerController(
   const data = createDesktopData({
     data: source,
     remove: (sessionID) => sdk.api.session.remove({ sessionID }),
+  })
+
+  const network = createServerNetwork(sdk, async () => {
+    await data.location.syncInfo().catch(() => undefined)
+
+    return data.location.default().directory
   })
 
   const freeModelLimits = createFreeModelLimits(scope)
@@ -574,6 +581,7 @@ function createServerController(
     },
     data,
     freeModelLimits,
+    network,
     sdk,
     sync,
     get isLocal() {

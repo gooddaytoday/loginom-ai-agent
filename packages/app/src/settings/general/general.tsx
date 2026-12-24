@@ -5,6 +5,7 @@ import { Switch } from "@opencode/ui/switch"
 import { TimelineDetailControl } from "@/settings/timeline-detail"
 import { useLanguage } from "@/runtime/i18n/language"
 import { usePlatform } from "@/runtime/platform/platform"
+import { useAppNetwork } from "@/runtime/server/app-network"
 import { PluginSettingsSections } from "@/runtime/plugin/settings-page-view"
 import { useManagedNavigationConnection } from "@/runtime/plugin/navigation"
 import {
@@ -229,6 +230,7 @@ const LanguageSetting = () => {
 export const SettingsGeneral: Component = () => {
   const language = useLanguage()
   const platform = usePlatform()
+  const network = useAppNetwork()
   const settings = useSettings()
   const managedConnection = useManagedNavigationConnection()
   const mobile = createMediaQuery("(max-width: 639px)")
@@ -287,7 +289,12 @@ export const SettingsGeneral: Component = () => {
           </SettingsRow>
           <SettingsRow
             title={language.t("settings.general.row.spellcheck.title")}
-            description={language.t("settings.general.row.spellcheck.description")}
+            description={language.t(
+              // macOS checks with its own dictionaries.
+              network()?.mode === "closed" && platform.os !== "macos"
+                ? "settings.general.row.spellcheck.networkClosed"
+                : "settings.general.row.spellcheck.description",
+            )}
           >
             <div data-action="settings-spellcheck">
               <Switch checked={spellcheck.value()} onChange={spellcheck.select} />

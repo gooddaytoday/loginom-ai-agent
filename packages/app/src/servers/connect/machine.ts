@@ -1,3 +1,5 @@
+import { allows } from "@loginom-ai-agent/product/network-address"
+import type { ServerNetwork } from "@/runtime/server/network-mode"
 import type { ServerConnection } from "@/runtime/server/registry"
 import { isMixedContent } from "./browser"
 import type { ConnectMethod } from "./method"
@@ -221,6 +223,7 @@ export type ServerConnectErrorKey =
   | "server.connect.link.legacy"
   | "server.connect.address.invalid"
   | "server.connect.mixedContent"
+  | "server.connect.networkClosed"
   | "server.connect.failed"
   | "dialog.server.add.error"
 
@@ -233,6 +236,8 @@ export type ServerConnectErrorContext = {
   readonly surface: "screen" | "dialog"
   /** Set on the web app, where an HTTPS page cannot reach a plain-HTTP address. */
   readonly pageHref: string | undefined
+  /** The network of the app, which may be the reason. */
+  readonly network?: ServerNetwork
   readonly t: (key: ServerConnectViewKey) => string
 }
 
@@ -246,6 +251,9 @@ export function formatServerConnectError(error: ServerConnectError, context: Ser
   if (error.type === "address-invalid") return context.t("server.connect.address.invalid")
 
   if (context.pageHref && isMixedContent(context.pageHref, error.url)) return context.t("server.connect.mixedContent")
+
+  if (context.network && !allows({ allowed: [], ...context.network }, error.url))
+    return context.t("server.connect.networkClosed")
 
   return context.t(context.surface === "screen" ? "server.connect.failed" : "dialog.server.add.error")
 }

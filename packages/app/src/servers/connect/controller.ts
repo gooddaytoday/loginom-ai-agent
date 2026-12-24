@@ -1,7 +1,9 @@
 import { type Accessor, createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js"
 import { useLanguage } from "@/runtime/i18n/language"
 import { usePlatform } from "@/runtime/platform/platform"
+import { useAppNetwork } from "@/runtime/server/app-network"
 import { useCheckServerHealth } from "@/runtime/server/health"
+import type { ServerNetwork } from "@/runtime/server/network-mode"
 import { ServerConnection, useServers } from "@/runtime/server/registry"
 import { replaceServerConnection } from "@/servers/registry/management"
 import {
@@ -38,6 +40,7 @@ type ServerConnectIO = {
   check: ReturnType<typeof useCheckServerHealth>
   exchange: typeof redeemPairingLink
   servers: Pick<ReturnType<typeof useServers>, "list" | "add" | "remove">
+  network?: Accessor<ServerNetwork | undefined>
 }
 
 function useServerConnectIO(): ServerConnectIO {
@@ -50,6 +53,7 @@ function useServerConnectIO(): ServerConnectIO {
     check: useCheckServerHealth(),
     exchange: redeemPairingLink,
     servers: useServers(),
+    network: useAppNetwork(),
   }
 }
 
@@ -202,6 +206,7 @@ export function createServerConnectController(options: ServerConnectControllerOp
     selectServerConnectView(machine(), {
       surface: options.surface,
       pageHref: io.pageHref,
+      network: io.network?.(),
       t: (key) => language.t(key),
     }),
   )

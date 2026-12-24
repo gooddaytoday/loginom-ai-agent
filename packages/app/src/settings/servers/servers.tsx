@@ -6,6 +6,7 @@ import { ServerHealthIndicator } from "@/servers/registry/row"
 import { PluginServerRow } from "@/servers/registry/plugin-row"
 import { AddServerMenu } from "@/servers/registry/add-menu"
 import { useLanguage } from "@/runtime/i18n/language"
+import { useAppNetwork } from "@/runtime/server/app-network"
 import { ServerConnection } from "@/runtime/server/registry"
 import { useServerCollectionController } from "@/servers/registry/controller"
 import { DialogServer } from "@/servers/connect/dialog"
@@ -19,6 +20,7 @@ import "@/settings/settings.css"
 /** The only server's connection and preferences. */
 export const SettingsServerGeneral: Component<{ entry: SettingsServer; onAddServer: () => void }> = (props) => {
   const language = useLanguage()
+  const network = useAppNetwork()
 
   return (
     <>
@@ -32,7 +34,8 @@ export const SettingsServerGeneral: Component<{ entry: SettingsServer; onAddServ
           </SettingsList>
         </section>
 
-        <Show when={serverPagesConnection(props.entry.availability)} keyed>
+        {/* The shell of a terminal that the closed network switches off. */}
+        <Show when={network()?.mode === "closed" ? undefined : serverPagesConnection(props.entry.availability)} keyed>
           {(server) => (
             <section class="settings-section">
               <h3 class="settings-section-title">{language.t("settings.tab.preferences")}</h3>
@@ -113,6 +116,7 @@ function ServerConnectionRow(props: {
   const dialog = useDialog()
   const language = useLanguage()
   const controller = useServerCollectionController()
+  const network = useAppNetwork()
   const health = createMemo(() => controller.collection.health()[props.entry.key])
 
   const edit = (server: ServerConnection.Http) =>
@@ -146,7 +150,9 @@ function ServerConnectionRow(props: {
                   )}
                 </Show>
                 <Show
-                  when={props.shellMenu && serverPagesConnection(props.entry.availability)}
+                  when={
+                    props.shellMenu && network()?.mode !== "closed" && serverPagesConnection(props.entry.availability)
+                  }
                   keyed
                   fallback={<ServerRowMenu server={server()} domain={controller} onEdit={edit} />}
                 >

@@ -5,7 +5,7 @@ import { useLocal, type ModelSelection } from "@/providers/models/selection"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { useSessionLayout } from "@/session/session-layout"
 import { useWorkspaceLocation } from "@/workspaces/location"
-import { useData } from "@/runtime/server/current"
+import { useData, useServer } from "@/runtime/server/current"
 import { useServerSDK } from "@/runtime/server/client"
 import { formatServerError } from "@/runtime/server/errors"
 import { showToast } from "@/shell/notifications/toast"
@@ -28,6 +28,8 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
   const { params } = useSessionLayout()
   const data = useData()
   const sdk = useServerSDK()
+  const server = useServer()
+  const networkClosed = () => server.ctx.network()?.mode === "closed"
   const model = input.model ?? local.model
   const modelCommand = withCategory(language.t("command.category.model"))
   const agentCommand = withCategory(language.t("command.category.agent"))
@@ -122,16 +124,23 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
       keybind: "shift+mod+d",
       onSelect: () => model.variant.cycle(),
     }),
-    viewCommand({
-      id: "usage.view",
-      title: language.t("command.usage.view"),
-      description: language.t("command.usage.view.description"),
-      onSelect: () => void viewUsage(),
-    }),
+    // The usage is kept by an account on the Internet.
+    ...(networkClosed()
+      ? []
+      : [
+          viewCommand({
+            id: "usage.view",
+            title: language.t("command.usage.view"),
+            description: language.t("command.usage.view.description"),
+            onSelect: () => void viewUsage(),
+          }),
+        ]),
     providerCommand({
       id: "provider.connect",
       title: language.t("command.provider.connect"),
-      description: language.t("command.provider.connect.description"),
+      description: language.t(
+        networkClosed() ? "command.provider.connect.networkClosed" : "command.provider.connect.description",
+      ),
       slash: "connect",
       onSelect: connectProvider,
     }),

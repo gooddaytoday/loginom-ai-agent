@@ -148,6 +148,7 @@ export const dict = {
   "command.project.open": "Открыть проект",
   "command.provider.connect": "Подключить модель…",
   "command.provider.connect.description": "Подключите модель по подписке, по ключу API или через свой сервер.",
+  "command.provider.connect.networkClosed": "Подключите свой сервер.",
   "command.settings.open": "Открыть настройки",
 
   "command.config.reload": "Обновить конфигурацию",
@@ -230,6 +231,7 @@ export const dict = {
   "dialog.provider.empty": "Провайдеры не найдены",
   "dialog.provider.group.popular": "Популярные",
   "dialog.provider.group.services": "Остальные",
+  "dialog.provider.group.localPrograms": "Программы на этом компьютере",
   "provider.connect.setup.modelUnavailable": "Провайдер сохранён, но выбранная модель ещё недоступна.",
   "dialog.provider.environmentOnly": "Только через переменные окружения",
   "dialog.provider.signInRequired": "Требуется вход →",
@@ -267,6 +269,7 @@ export const dict = {
   "dialog.model.unpaid.freeModels.title": "Бесплатные модели OpenCode",
   "dialog.model.unpaid.connect.title": "Добавьте больше моделей",
   "dialog.model.unpaid.moreProviders": "Ещё провайдеры",
+  "dialog.model.unpaid.ownServer": "Подключить свой сервер",
 
   "session.freeLimit.stopped": "Модель остановила ход",
   "session.freeLimit.resetTime": "Бесплатные запросы снова доступны с {{time}}.",
@@ -822,6 +825,8 @@ export const dict = {
 
   "settings.general.row.spellcheck.title": "Проверка орфографии",
   "settings.general.row.spellcheck.description": "Подчёркивать ошибки при вводе",
+  "settings.general.row.spellcheck.networkClosed":
+    "Подчёркивать ошибки при вводе. Новые словари скачиваются только в режиме «Интернет».",
   "sound.option.none": "Нет",
   "sound.option.alert01": "Alert 01",
   "sound.option.alert02": "Alert 02",
@@ -1417,6 +1422,8 @@ export const dict = {
   "server.connect.button": "Подключиться",
   "server.connect.address.invalid": "Введите действительный адрес сервера HTTP или HTTPS.",
   "server.connect.failed": "Не удалось подключиться. Проверьте адрес сервера и пароль, затем попробуйте снова.",
+  "server.connect.networkClosed":
+    "Закрытый контур не пускает к этому адресу. Подключите сервер на этом компьютере или попросите администратора разрешить адрес.",
   "server.connect.pair.link": "Выполните эту команду на компьютере сервера, чтобы получить ссылку и QR-код.",
   "server.connect.scan": "Сканировать QR-код",
   "server.connect.scan.description": "Наведите камеру на QR-код из вывода команды opencode pair.",

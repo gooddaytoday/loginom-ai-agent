@@ -94,6 +94,7 @@ export const dict = {
   "command.project.copyID": "Copy Project ID",
   "command.provider.connect": "Connect model…",
   "command.provider.connect.description": "Connect a model with a subscription, an API key, or your own server.",
+  "command.provider.connect.networkClosed": "Connect your own server.",
   "command.settings.open": "Open settings",
   "command.config.reload": "Reload configuration",
   "command.config.reload.description": "Reload agents, commands, skills, MCP servers and plugins from your config",
@@ -181,6 +182,7 @@ export const dict = {
   "dialog.provider.empty": "No providers found",
   "dialog.provider.group.popular": "Popular",
   "dialog.provider.group.services": "Services",
+  "dialog.provider.group.localPrograms": "Programs on this computer",
   "provider.connect.setup.modelUnavailable": "The provider was saved, but the selected model is not available yet.",
   "dialog.provider.environmentOnly": "Environment only",
   "dialog.provider.signInRequired": "Sign in required →",
@@ -218,6 +220,7 @@ export const dict = {
   "dialog.model.unpaid.freeModels.title": "Free models provided by OpenCode",
   "dialog.model.unpaid.connect.title": "Add more models",
   "dialog.model.unpaid.moreProviders": "More providers",
+  "dialog.model.unpaid.ownServer": "Connect your own server",
 
   "dialog.provider.viewAll": "Show more providers",
   "dialog.provider.accounts.add": "Add account",
@@ -497,6 +500,8 @@ export const dict = {
   "server.connect.button": "Connect",
   "server.connect.address.invalid": "Enter a valid HTTP or HTTPS server address.",
   "server.connect.failed": "Could not connect. Check the server address and password, then try again.",
+  "server.connect.networkClosed":
+    "The closed network does not allow this address. Connect a server on this computer, or ask your administrator to allow the address.",
   "server.connect.pair.link": "Run this command on the server's computer to get a pairing link and QR code.",
   "server.connect.scan": "Scan QR code",
   "server.connect.scan.description": "Point your camera at the QR code shown by opencode pair.",
@@ -1226,6 +1231,8 @@ export const dict = {
   "settings.general.row.pinchZoom.description": "Allow trackpad pinch and Ctrl-scroll gestures to zoom",
   "settings.general.row.spellcheck.title": "Spellcheck",
   "settings.general.row.spellcheck.description": "Underline misspelled words while typing",
+  "settings.general.row.spellcheck.networkClosed":
+    "Underline misspelled words while typing. New dictionaries download only on the Internet.",
 
   "sound.option.none": "None",
   "sound.option.alert01": "Alert 01",

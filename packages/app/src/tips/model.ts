@@ -5,7 +5,6 @@ import { useLanguage } from "@/runtime/i18n/language"
 import { Persistence } from "@/runtime/persistence/schema"
 import { Persist, persisted } from "@/runtime/persistence/storage"
 import { usePlatform } from "@/runtime/platform/platform"
-import { networkMode } from "@/runtime/server/network-mode"
 import { ServerConnection, useServers } from "@/runtime/server/registry"
 import { useGlobal } from "@/runtime/server/runtime"
 import { selectTip, TIP_INTERVAL_MS, type Tip } from "./queue"
@@ -34,7 +33,7 @@ export function createTipToasts() {
   const location = () => server()?.data.location
   const [awake, setAwake] = createSignal(false)
   // Every tip leads to the Internet, so Loginom's closed network has none; a service that does not answer has none either.
-  const [online, setOnline] = createSignal(false)
+  const online = () => server()?.network()?.mode === "online"
   const startup = setTimeout(() => setAwake(true), STARTUP_DELAY)
   onCleanup(() => clearTimeout(startup))
   createEffect(() => {
@@ -42,7 +41,6 @@ export function createTipToasts() {
 
     if (!awake() || ctx?.sdk.connection.status() !== "connected") return
     const location = ctx.data.location
-    void networkMode(ctx.sdk).then((mode) => setOnline(mode === "online"))
     void location
       .syncInfo()
       .then(() => location.mcp.server.sync())

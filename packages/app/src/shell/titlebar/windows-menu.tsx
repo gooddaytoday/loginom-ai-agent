@@ -16,6 +16,7 @@ import {
 } from "@/shell/commands/desktop-menu"
 import { usePlatform } from "@/runtime/platform/platform"
 import { useLanguage } from "@/runtime/i18n/language"
+import { useAppNetwork } from "@/runtime/server/app-network"
 import { DESKTOP_NATIVE_ENGLISH } from "@/runtime/i18n/desktop-native"
 import { useMenubarItems } from "@/runtime/plugin/menubar-items"
 
@@ -39,11 +40,12 @@ export function WindowsAppMenu(props: {
   let lastFocused: HTMLElement | undefined
   const language = useLanguage()
   const menubar = useMenubarItems()
+  const network = useAppNetwork()
 
   const entries = (menu: DesktopMenu) =>
     desktopMenuWithPlugins(
       (menu.items ?? [])
-        .filter((entry) => desktopMenuVisible(entry, "windows"))
+        .filter((entry) => desktopMenuVisible(entry, "windows", network()?.mode === "closed"))
         .map((entry) => ({ key: desktopMenuKey(entry), entry })),
       menubar?.items().filter((item) => item.menu === menu.id) ?? [],
     )

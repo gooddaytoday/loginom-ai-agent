@@ -2,6 +2,7 @@ import { Component, Show } from "solid-js"
 import { Select } from "@opencode/ui/select"
 import { TextInput } from "@opencode/ui/text-input"
 import { useLanguage } from "@/runtime/i18n/language"
+import { useAppNetwork } from "@/runtime/server/app-network"
 import { SettingsList } from "@/settings/list"
 import { SettingsRow } from "@/settings/row"
 import { createAppearanceSettingsController, type AppearanceSettingsController } from "@/settings/general/controllers"
@@ -71,6 +72,7 @@ const FontSetting: Component<{
 export const SettingsAppearance: Component = () => {
   const language = useLanguage()
   const appearance = createAppearanceSettingsController()
+  const network = useAppNetwork()
 
   return (
     <>
@@ -125,7 +127,9 @@ export const SettingsAppearance: Component = () => {
 
             <FontSetting kind="ui" fonts={appearance.fonts} />
             <FontSetting kind="code" fonts={appearance.fonts} />
-            <FontSetting kind="terminal" fonts={appearance.fonts} />
+            <Show when={network()?.mode !== "closed"}>
+              <FontSetting kind="terminal" fonts={appearance.fonts} />
+            </Show>
 
             <Show when={appearance.zoom.available()}>
               <SettingsRow

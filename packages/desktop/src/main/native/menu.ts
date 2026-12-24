@@ -12,6 +12,7 @@ import {
 import { MenuCommandTriggered } from "../../shared/ipc-rpc/events"
 import { emitIpcEvent } from "../ipc-events"
 
+import { contourClosed, onContourSwitched } from "@opencode/gui-plugins/desktop-network"
 import { runDesktopMenuAction } from "./menu-actions"
 import {
   createMenuState,
@@ -60,7 +61,12 @@ export function refreshMenu() {
   dispatch({ type: "refreshed" })
 }
 
+let followsNetwork = false
+
 export function createMenu(deps: Deps) {
+  // The menu stays for the whole life of the app, and so does the listener.
+  if (!followsNetwork) onContourSwitched(refreshMenu)
+  followsNetwork = true
   dispatch({ type: "installed", deps })
 }
 
@@ -105,7 +111,7 @@ function nativeMenu(menu: DesktopMenu, extra: readonly MenubarEntry[], deps: Dep
 
   const items = desktopMenuWithPlugins(
     (menu.items ?? [])
-      .filter((entry) => desktopMenuVisible(entry, "macos"))
+      .filter((entry) => desktopMenuVisible(entry, "macos", contourClosed()))
       .map((entry) => ({ key: desktopMenuKey(entry), entry })),
     extra,
   )

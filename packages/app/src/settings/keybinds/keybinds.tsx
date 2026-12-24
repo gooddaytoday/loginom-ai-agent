@@ -15,6 +15,7 @@ import {
 } from "@/shell/commands/command"
 import { useLanguage } from "@/runtime/i18n/language"
 import { usePluginHost } from "@/runtime/plugin/host"
+import { useAppNetwork } from "@/runtime/server/app-network"
 import { useSettings } from "@/settings/model"
 import { SettingsList } from "@/settings/list"
 import { SettingsSearchEmpty } from "@/settings/search-empty"
@@ -269,6 +270,7 @@ export function createKeybindSettingsController(
     }
     target?: Document
     notify?: (toast: { title: string; description: string }) => void
+    networkClosed?: () => boolean
     /** Whether the Shortcuts page shows; hiding it ends a recording. */
     active?: () => boolean
   },
@@ -280,7 +282,13 @@ export function createKeybindSettingsController(
   const list = createMemo(() => {
     language.locale()
 
-    return listFor(input.command, overrides(), language.t("command.palette"), input.plugins?.())
+    const listed = listFor(input.command, overrides(), language.t("command.palette"), input.plugins?.())
+
+    // The catalog remembers commands that the closed network took away.
+    if (input.networkClosed?.())
+      for (const [id, item] of listed) if (item.group === "Terminal" || id === "usage.view") listed.delete(id)
+
+    return listed
   })
 
   const grouped = createMemo(() => groupedFor(list()))
@@ -454,12 +462,14 @@ export function SettingsKeybinds(props: { active?: boolean }) {
   const command = useCommand()
   const settings = useSettings()
   const host = usePluginHost()
+  const network = useAppNetwork()
   const plugins = createMemo(() => new Set(host.definitions().map((definition) => definition.id)))
 
   const controller = createKeybindSettingsController({
     command,
     plugins,
     settings,
+    networkClosed: () => network()?.mode === "closed",
     active: () => props.active ?? true,
   })
 

@@ -27,6 +27,7 @@ export function settingsSearchIndex(input: {
   /** False where the shell fixes the conversation view and its setting is absent. */
   timelineDetail?: boolean
   mobile: boolean
+  networkClosed?: boolean
   translate: ReturnType<typeof useLanguage>["t"]
   plugins?: readonly SettingsSearchPlugin[]
 }) {
@@ -101,7 +102,9 @@ export function settingsSearchIndex(input: {
       view,
     })
 
-  clientSettings.forEach((entry) => {
+  const open = <T extends { terminal?: true }>(entry: T) => !(entry.terminal && input.networkClosed)
+
+  clientSettings.filter(open).forEach((entry) => {
     if (entry.available === "desktop" && !input.desktop) return
 
     if (entry.available === "browser" && !input.browser) return
@@ -159,7 +162,7 @@ export function settingsSearchIndex(input: {
     })
 
     if (!server.connected || server.key !== input.selected) return
-    serverSettings.forEach((entry) => add(entry, view(entry.tab, entry.target, entry.subtab), server.name, server.key))
+    serverSettings.filter(open).forEach((entry) => add(entry, view(entry.tab, entry.target, entry.subtab), server.name, server.key))
     // Sections on the servers page render with each server's connection.
     plugins.forEach((item) => {
       if (item.value.page !== "servers") return

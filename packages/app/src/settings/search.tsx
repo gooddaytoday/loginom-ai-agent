@@ -9,6 +9,7 @@ import { TextInput } from "@opencode/ui/text-input"
 import { useLanguage } from "@/runtime/i18n/language"
 import { usePlatform } from "@/runtime/platform/platform"
 import { useManagedNavigationConnection } from "@/runtime/plugin/navigation"
+import { useAppNetwork } from "@/runtime/server/app-network"
 import { useGlobal } from "@/runtime/server/runtime"
 import { ProjectIcon } from "@/shell/layout/project-icon"
 import { useCommand } from "@/shell/commands/command"
@@ -256,6 +257,7 @@ export function createSettingsSearchCatalog() {
   const global = useGlobal()
   const servers = useSettingsServers()
   const surface = useSettingsSurface()
+  const network = useAppNetwork()
   const mobile = createMediaQuery("(max-width: 639px)")
 
   const inventory = createMemo(() =>
@@ -279,6 +281,7 @@ export function createSettingsSearchCatalog() {
       browser: platform.platform === "desktop",
       timelineDetail: !managedConnection(),
       mobile: mobile(),
+      networkClosed: network()?.mode === "closed",
       translate: language.t,
       plugins: surface.plugins.items(),
     }),

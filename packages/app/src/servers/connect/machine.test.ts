@@ -463,6 +463,18 @@ describe("server connect form", () => {
     ).toBe(input.key)
   })
 
+  test.each([
+    ["an address the closed network keeps out", "http://server.example:4096", "server.connect.networkClosed"],
+    ["an address it allows", "https://allowed.example/", "dialog.server.add.error"],
+    ["this computer", "http://127.0.0.1:4096", "dialog.server.add.error"],
+  ])("a failed connection to %s names the network only where it is the cause", (_name, url, key) => {
+    const network = { mode: "closed", allowed: ["https://allowed.example"] } as const
+    expect(formatServerConnectError({ type: "connection-failed", url }, { ...context, network })).toBe(key)
+    expect(
+      formatServerConnectError({ type: "connection-failed", url }, { ...context, network: { ...network, mode: "online" } }),
+    ).toBe("dialog.server.add.error")
+  })
+
   test("a failed connection off the web never blames mixed content", () => {
     expect(formatServerConnectError({ type: "connection-failed", url: "http://192.168.1.2:4096" }, context)).toBe(
       "dialog.server.add.error",
