@@ -5,7 +5,7 @@ import { Option, Schema } from "effect"
 import type { HostNetwork } from "./host"
 import { Loginom } from "./loginom"
 import { shortLoginShutdownTimeout } from "../../loginom-runtime/src/short-login-timeouts.mjs"
-import { runtimeEnvironment } from "./supervisor"
+import { runtimeEnvironment, withoutConsole } from "./supervisor"
 import { transport, type Port } from "./transport"
 import { hostError } from "./errors"
 
@@ -65,6 +65,7 @@ export async function launchNodeHost(
         execArgv: ["--use-system-ca"],
         env: environment,
         stdio: ["ignore", "ignore", "ignore", "ipc"],
+        ...withoutConsole,
       })
     } catch (error) {
       throw new NodeHostStartupError(error, true)

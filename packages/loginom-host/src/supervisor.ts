@@ -92,6 +92,12 @@ function closeAuditError(value: unknown) {
   return undefined
 }
 
+/**
+ * Windows gives a program of the service a console window of its own, and closing that window ends the program. `fork`
+ * passes the option on to `spawn`, but its types leave it out.
+ */
+export const withoutConsole = { windowsHide: true }
+
 export function runtimeEnvironment(environment: NodeJS.ProcessEnv, platform = process.platform) {
   const env: NodeJS.ProcessEnv = {}
   const keys = [
@@ -290,6 +296,7 @@ async function superviseProcess(
     cwd: input.stateDir,
     env: runtimeEnvironment(input.environment ?? process.env),
     stdio: ["ignore", "ignore", "ignore", "ipc"],
+    ...withoutConsole,
   })
   const pending = new Map<
     string,
