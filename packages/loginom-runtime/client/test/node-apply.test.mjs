@@ -40,6 +40,13 @@ for(const [phase,arrange] of [['configure',(f,stop)=>{f.handlers.get('imports.te
   assert.equal(result.next_step.tool,'dock_node_apply');assert.match(result.next_step.instruction,/NEW operation_id/);
   assert.equal(f.calls.filter(c=>c==='released').length,1);assert.ok(!f.calls.includes('execute'));
  });
+test('an input committed earlier in the same phase is not reported as discarded',async()=>{
+ for(const committed of [false,true]){
+  const f=fixture();released(f);
+  f.drivers.mapPorts=async()=>{if(committed)f.operation.wizardCommitted=true;throw Error('Union input changed after validation');};
+  assert.equal((await f.run()).configuration.status,committed?'unknown':'discarded');
+ }
+});
 test('a page refused by Loginom itself closes the draft at once with the reason Loginom gave',async()=>{
  const f=fixture();released(f);
  f.handlers.get('imports.text').configure=async()=>{throw new NodeProcedureStepError({status:'AMBIGUOUS',error:{code:'WIZARD_PAGE_REFUSED',message:'Loginom refused to leave this wizard page: Не задан источник'}});};

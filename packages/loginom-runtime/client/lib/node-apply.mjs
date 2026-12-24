@@ -316,6 +316,7 @@ export async function applyNode({request, operation, handlers, drivers, record,
     if(!oldConfigure&&!oldOpen&&!oldFinish)await acknowledge({phase:'node_phase_prepared',signature,receipt:pending});
     check();
     state.pending=pending;state.cleanup_complete=false;
+    if(!oldConfigure&&!oldOpen&&!oldFinish)operation.wizardCommitted=false;
     // Preserve uncertainty until the driver and journal both confirm completion.
     const previousEffect=state.effect_possible;
     state.effect_possible ||= mutation;
@@ -970,7 +971,8 @@ export async function releaseNodeApply({operation,handlers,drivers,record,signal
     &&(pending.boundary_settled===true||['input_mapping','open','configure','node_finish'].includes(pending.phase));
   const configuration=readingOnly?{status:'not_requested'}:nodeRemoved||exportRelease||javascriptDraft?{status:'unknown'}:committed?{status:'applied',...(verified('finish')&&handler.configurationReadback
     ?{readback:handler.configurationReadback({node:state.node,phases:state.phases,operation_id:operation.id})}:{})}
-    :{status:proof.cleanup.wizard_closed&&!verified('node_finish')?'discarded':'unknown'};
+    // Another input's wizard may already have been committed inside the same phase.
+    :{status:proof.cleanup.wizard_closed&&!verified('node_finish')&&!operation.wizardCommitted?'discarded':'unknown'};
   const execution=exportRelease||javascriptDraft?{status:'unknown',execution_id:state.execution.execution_id??null}
     :['completed','failed','cancelled'].includes(state.execution.status)||!launch?state.execution
     :{status:'unknown',execution_id:state.execution.execution_id??null};

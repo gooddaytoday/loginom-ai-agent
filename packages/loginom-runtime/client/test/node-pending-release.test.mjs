@@ -631,7 +631,7 @@ for(const touched of [false,true,undefined])test('a running step closes the wiza
  assert.equal(since.length,1);assert.ok(since[0]>=before&&since[0]<=Date.now());
  assert.deepEqual(ui.gestures,touched===false?[{verb:'click',ref:'ui-close'}]:[]);
  assert.equal(outcome.status,touched===false?'FAILED':'AMBIGUOUS');assert.equal(f.runtime.hasUnsettledWork(),touched!==false);
- assert.equal(f.runtime.isEditedDraft('apply'),touched!==false);
+ assert.equal(f.runtime.isEditedDraft('apply'),false,'nothing compared the draft yet, so it is not called a person\'s edit');
 });
 
 for(const [type,stage,port,nativeIndex] of [

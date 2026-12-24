@@ -6,7 +6,8 @@ import {captionOnlyRename} from './node-read-contract.mjs';
 const need=(v,m)=>{if(!v)throw Error(m);};
 
 // Running these sends data or runs user code, so finish "done" never starts them unasked. An unknown type counts too.
-const sideEffects=type=>!NODE_TYPES[type]||/^(integration|programming|exports)\.|^imports\.database$/.test(type);
+// A submodel or a loop may hold any of them inside.
+const sideEffects=type=>!NODE_TYPES[type]||/^(integration|programming|exports)\.|^imports\.database$|^control\.(supernode|loop)$/.test(type);
 
 // The effective sources of the edited node: the present links, replaced by the links this request names.
 function inputSources(graph,request){
@@ -33,7 +34,6 @@ export async function activateSources(options,ctx,config){
  for(const source of inputSources(graph,request)){
   const found=graph.nodes.find(n=>n.ref.node_id===source.node_id);
   if(!found||found.locked||found.boundary_role!==undefined||found.type==='variables.user')continue;
-  if(request.finish==='done'&&chainTypes(graph,source.node_id).some(sideEffects))continue;
   const channel=createNodeProcedure({operation,execute,record:onRecord,now,maxSteps:4096,...config,signal:ctx.signal,
    preparedNodeContext:{document_id:request.document_id,workflow_ref:request.workflow_ref,node:found.ref},
    wrapMutation:(code,r)=>withBrowserReceipt('('+code+')(page)',{...receiptOptions(r.id,r.action_key,r.signature),operation_id:r.id})});
@@ -42,6 +42,8 @@ export async function activateSources(options,ctx,config){
    ready:s=>s.prepared_node_context?.surface==='graph'&&s.wizard?.status==='absent'&&s.node_outputs?.verified===true});
   const ports=source.kind==='table'?state.node_outputs.ports:state.node_outputs.variable_ports??[];
   if(ports.find(p=>p.index===source.output)?.active!==false)continue;
+  if(request.finish==='done'&&chainTypes(graph,source.node_id).some(sideEffects)){(operation.idleSources??=[]).push(found);continue;}
+  const priorEffect=operation.nodeApply?.target_preflight_effect_possible;
   const driver=(config.createDriver??createNodeExecutionProcedure)(channel,found.ref);
   await driver.prepare();
   await (config.finishGraph??finishConfiguredGraph)(channel,driver,'execute',found.ref);
@@ -59,6 +61,9 @@ export async function activateSources(options,ctx,config){
   need(execution?.verified===true&&execution.owner_verified===true&&execution.status==='completed',
    'Source execution unconfirmed (status '+String(execution?.status)+')');
   await onRecord({operation_id:operation.id,action_key:'node.apply',phase:'node_source_activated',node:found.ref,execution_id:execution.execution_id});
+  // The run is confirmed and recorded, so it no longer casts doubt on a later refusal that itself changed nothing.
+  if(operation.nodeApply)operation.nodeApply.target_preflight_effect_possible=priorEffect;
+  (operation.activatedSources??=new Set()).add(found.ref.node_id);
  }
 }
 
@@ -66,7 +71,7 @@ export async function activateSources(options,ctx,config){
 // (it runs the whole chain itself), Close, a rename and graph-only edits do not need it.
 export function withSourceActivation(drivers,options,config,{readOnly=false}={}){
  const request=options.operation.parameters;
- if(readOnly||request?.target?.kind!=='existing'||request.finish==='close'||request.remove_inputs?.length||captionOnlyRename(request))return drivers;
+ if(readOnly||request?.target?.kind!=='existing'||request.target.type?.startsWith('trees.')||request.finish==='close'||request.remove_inputs?.length||captionOnlyRename(request))return drivers;
  return {...drivers,async beforeTarget(ctx){
   await activateSources(options,ctx,config);
   return drivers.beforeTarget?await drivers.beforeTarget(ctx):{verified:true,cleanup_complete:true,effect_possible:false};

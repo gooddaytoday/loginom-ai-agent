@@ -1446,6 +1446,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
       if(result.effect_possible===true
         &&['confirm_wizard_deactivation','finish_wizard','execute_wizard','deactivate_graph_node','execute_graph_node'].includes(action.verb))
         noteTargetPreflightEffect();
+      if(result.effect_possible===true&&['finish_wizard','execute_wizard'].includes(action.verb))operation.wizardCommitted=true;
       const completed=await entry('node_step_completed', { step, internal_operation_id: id, outcome: structuredClone(result) });
       if (result.status !== 'SUCCEEDED' || !operation.cleanupConfirmed) {
         throw new NodeProcedureStepError(result);

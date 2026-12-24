@@ -5792,15 +5792,21 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           operation.exclusiveNodeExecution=()=>running===true&&pending===operation;
           // While the step still runs, the wizard it opened holds only its own draft unless a person reached the window
           // since the step began. An unknown answer leaves an open wizard to the person, as before.
-          const startedAt=Date.now();
+          operation.startedAt??=Date.now();
           if(retainedWorkspace)operation.releaseOwnDraft=async release=>{
-            if(operation.agentDraft||await personTouched?.(startedAt)!==false)return release();
+            if(operation.agentDraft)return release();
+            if(await personTouched?.(operation.startedAt)!==false){
+              operation.draftNotOwned=true;
+              try{return await release();}finally{delete operation.draftNotOwned;}
+            }
             operation.agentDraft=true;
             try{return await release();}
             catch(error){delete operation.agentDraft;throw error;}
           };
           if(retainedWorkspace)operation.requireReleaseDraft=()=>{
             if(operation.agentDraft||operation.releaseDraftKey&&!operation.retainedDraftChanged)return;
+            // Nothing shows that a person edited it either: the later inspection compares the draft and decides.
+            if(operation.draftNotOwned)throw Error(editedDraftAdvice);
             markEditedDraft(operation.id,'release_wizard_snapshot');
             throw Error(editedDraftAdvice);
           };

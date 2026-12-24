@@ -6039,7 +6039,8 @@ function readRenderedInputMapping(observation) {
           // deadline would only hide that reason, so a settled refusal ends the step with it.
           let refusedReads=0,refusedText=null;
           const pageRefusal=async fresh=>{
-            const ended=fresh.wizard.stage===current.wizard.stage && fresh.wizard.stage!=='variables_column_union' && !fresh.ui.masks.length
+            // An error that already stood on the page before the click says nothing about this click.
+            const ended=current.wizard.controls?.btnError?.status!=='observed' && fresh.wizard.stage===current.wizard.stage && fresh.wizard.stage!=='variables_column_union' && !fresh.ui.masks.length
               && !fresh.ui.dialogs.length && fresh.wizard.controls?.btnError?.status==='observed';
             const text=ended?await page.evaluate(tid=>{
               const buttons=[...document.querySelectorAll('[data-tid='+JSON.stringify(tid)+']')];

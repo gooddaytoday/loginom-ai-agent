@@ -32,7 +32,7 @@ export async function preflightVariablesToTable({operation,nodeHistory},ctx){
  // runs; the output mapping then timed out. Nothing was read or changed: refuse before the target with the run route.
  // Scenario variables are static and need no run.
  const ran=(nodeHistory?.()??[]).filter(h=>['document_id','workflow_id','node_id'].every(k=>h.outcome?.output?.node?.[k]===input.source[k])).at(-1);
- if(source?.type!=='variables.user'&&!(ran?.cleanup_confirmed===true&&ran.outcome.status==='SUCCEEDED'&&ran.outcome.cleanup_complete===true
+ if(source?.type!=='variables.user'&&!operation.activatedSources?.has(input.source.node_id)&&!(ran?.cleanup_confirmed===true&&ran.outcome.status==='SUCCEEDED'&&ran.outcome.cleanup_complete===true
    &&ran.outcome.output.cleanup_complete===true&&ran.outcome.output.execution?.status==='completed'))
   throw refused('источник переменных на входе 0 «'+(source?.label??input.source.node_id)+'» не выполнен в этой сессии, а выход узла пуст до его выполнения. '
    +'Узел не изменён. Сначала выполни этот источник без изменений: dock_node_apply с target:{kind:"existing",ref:'+JSON.stringify(input.source)

@@ -8650,16 +8650,18 @@ for(const mode of ['owned','hidden','foreign','duplicate','transient']) {
 }
 
 // Live 2026-12-23: a sliding window page refused by Loginom was waited out for 20 seconds and reported as an elapsed deadline.
-for(const mode of ['refused','passing','silent'])test('a wizard page refused by Loginom ends the step with its reason: '+mode,async()=>{
- const page=new Page(),c=wizardStepFixture(page),snapshot=await page.observe(),button=snapshot.ui.elements.find(e=>e.wizard_step);
- let error,waits=0;
- const click=page.mouse.click;page.mouse.click=async(...args)=>{await click(...args);
-  error=page.add('button',c.base+';btnError','',{x:100,y:100,width:10,height:10},c.form);
+for(const mode of ['refused','passing','silent','stale'])test('a wizard page refused by Loginom ends the step with its reason: '+mode,async()=>{
+ const page=new Page(),c=wizardStepFixture(page);let error,waits=0;
+ const show=()=>{error=page.add('button',c.base+';btnError','',{x:100,y:100,width:10,height:10},c.form);
   if(mode!=='silent')error.attrs['data-qtip']='Не задан источник: <b>Prev</b>';};
- page.waitForTimeout=async ms=>{page.clock.advance(ms);if(++waits===2&&mode==='passing'){error.remove();c.advance();}};
+ // An error left from before the click is still being rechecked by Loginom.
+ if(mode==='stale')show();
+ const snapshot=await page.observe(),button=snapshot.ui.elements.find(e=>e.wizard_step);
+ const click=page.mouse.click;page.mouse.click=async(...args)=>{await click(...args);if(mode!=='stale')show();};
+ page.waitForTimeout=async ms=>{page.clock.advance(ms);if(++waits===(mode==='stale'?9:2)&&['passing','stale'].includes(mode)){error.remove();c.advance();}};
  const result=await page.act({verb:'wizard_step',ref:button.ref,expected_stage:'input_mapping'},snapshot);
  assert.equal(page.events.filter(e=>e==='click').length,1);
- if(mode==='passing')assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+ if(['passing','stale'].includes(mode))assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
  else assert.equal(result.status,'AMBIGUOUS');
  if(mode==='refused'){
   assert.equal(result.error.code,'WIZARD_PAGE_REFUSED');assert.match(result.error.message,/Не задан источник: Prev$/);assert.ok(waits<=5);

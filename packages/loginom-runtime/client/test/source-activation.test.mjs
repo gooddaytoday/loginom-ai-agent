@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {activateSources,withSourceActivation} from '../lib/source-activation.mjs';
 import {createCandidateNodeSupport} from '../lib/node-support.mjs';
+import {preflightVariablesToTable} from '../lib/variables-vartodata-preflight.mjs';
 
 const workflow={workflow_id:'wf',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',navigation_path:[{tid:'path',label:'Scenario'}]};
 const config={targetOrigin:'http://localhost',targetBuild:'7.4.2'};
@@ -55,13 +56,14 @@ test('scenario variables, boundary and locked nodes are left as they are',async(
  assert.deepEqual(f.runs,[]);
 });
 
-for(const type of ['integration.rest_request','integration.soap_request','programming.javascript','programming.python','exports.text','imports.database','bg-vendor-icon-unknown'])
+for(const type of ['integration.rest_request','integration.soap_request','programming.javascript','programming.python','exports.text','imports.database','control.supernode','control.loop','bg-vendor-icon-unknown'])
 for(const [finish,expected] of [['done',[]],['execute',['middle']]])
 test('a source behind '+type+' is run only when the request executes: finish '+finish,async()=>{
  const f=fixture({nodes:[node('origin',type),node('middle'),node('edited')],links:[link('origin','middle'),link('middle','edited')],
   inactive:['middle'],request:{finish}});
  await f.run();
  assert.deepEqual(f.runs,expected);
+ assert.deepEqual((f.options.operation.idleSources??[]).map(n=>n.ref.node_id),finish==='done'?['middle']:[]);
 });
 
 test('the step is wrapped only for an edit of an existing node',()=>{
@@ -79,4 +81,21 @@ test('every node type goes through the one activation place: '+type,()=>{
  const operation={parameters:{target:{kind:'existing',type,ref:ref('edited')},inputs:[],mappings:[],parameters:{x:1},finish:'execute',mode:'x'}};
  const drivers=createCandidateNodeSupport(config).nodeApplyDriverFactory({operation,execute:async()=>{},onRecord:async e=>e,now:Date.now,receiptOptions:()=>({})});
  assert.match(drivers.beforeTarget.toString(),/activateSources/);
+});
+
+test('a confirmed source run leaves a later refusal clean and counts as a run of that source',async()=>{
+ const f=fixture({nodes:[node('vars','variables.from_table'),node('edited','variables.to_table')],variable_links:[{...link('vars','edited'),kind:'variables'}],
+  inactive:['vars'],request:{target:{kind:'existing',type:'variables.to_table',ref:ref('edited')},mode:'columns',parameters:{}}});
+ const {operation}=f.options;
+ Object.assign(operation,{nodeApply:{pending:{phase:'target'}}});
+ operation.nodeTargetAdapter.observe=(observe=>async()=>({...await observe(),complete:true,document_id:'doc',workflow_ref:workflow}))(operation.nodeTargetAdapter.observe);
+ await assert.rejects(preflightVariablesToTable({operation},{deadline:Date.now()+1000}),/не выполнен в этой сессии/);
+ await f.run();
+ assert.deepEqual(f.runs,['vars']);assert.notEqual(operation.nodeApply.target_preflight_effect_possible,true);
+ assert.equal((await preflightVariablesToTable({operation},{deadline:Date.now()+1000})).verified,true);
+});
+
+test('tree conversions keep their own source route',()=>{
+ const drivers={},operation={parameters:{target:{kind:'existing',type:'trees.to_table',ref:ref('edited')},inputs:[],mappings:[],parameters:{x:1},finish:'execute'}};
+ assert.equal(withSourceActivation(drivers,{operation},config),drivers);
 });

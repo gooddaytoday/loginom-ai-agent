@@ -14,6 +14,14 @@ import {verifyJoinOutputSync} from './join-output-sync.mjs';
 const need=(v,m)=>{if(!v)throw Error('Ungroup: '+m);};
 export async function preflightUngroup(options,ctx,config){
  const request=options.operation.parameters;
+ // D32: a source that has not run in this session exposes only part of its fields, and this one may not be run unasked.
+ const idle=request.finish==='close'?[]:options.operation.idleSources??[];
+ if(idle.length){
+  const error=Error('Ungroup needs its sources run in this session before it reads their fields. No node was changed. '+idle.map(n=>'«'+n.label+'»').join(', ')
+   +' would run a chain that may send data, so finish:"done" does not start it. Execute the source first via dock_node_apply with target:'+JSON.stringify({kind:'existing',type:idle[0].type,ref:idle[0].ref})
+   +', inputs:[] and finish:"execute", or repeat this request with finish:"execute" and a NEW operation_id.');
+  error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;
+ }
  if(request.finish==='close'||!request.parameters.ungroup)return {verified:true,not_applicable:true};
  const schemas=[],proofs=[],saved=[];
  for(const inputPort of [0,1]){
