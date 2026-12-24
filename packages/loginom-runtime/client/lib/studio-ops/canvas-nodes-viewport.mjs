@@ -24,8 +24,7 @@ async function runViewport(page, task, runtime, poll, _evaluate, surface, receip
   const finish = (status, rest) => receipt(task, {actionKey:task.key, status, ...rest});
   let effect = false;
   try {
-    let state = await read();
-    if (!state) throw Error('The active graph viewport is unavailable');
+    let state = await poll(page, task.deadline, read, {label:'active graph viewport'});
     if (action === 'pan') {
       if (!state.atDestination) {
         effect = true;

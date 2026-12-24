@@ -484,6 +484,46 @@ test('SCNC-07 changes the scale by one native outline step and reads back both s
   assert.equal(result.output.slider, 50);
 });
 
+test('SCNC-07 waits for the graph viewport before zooming out', async t => {
+  for (const available of [true, false]) {
+    await t.test(available ? 'viewport reappears' : 'viewport stays unavailable', async () => {
+      const {run, graph, canvas, base, form, addElement, handlers, clicks, page,
+        expireBrowserDeadline} = graphFixture();
+      const owner = addElement(form, 'div', {tid:base + ';cntDiagram'});
+      const outline = addElement(owner, 'div', {className:'bg-workflow-outline-toolbar'});
+      let slider = 55;
+      graph.view = {scale:1.1};
+      addElement(outline, 'div', {tid:'cnt;tlb;slider', ext:{getValue:() => slider}});
+      const button = addElement(outline, 'div', {
+        tid:'cnt;tlb;b', ext:{disabled:false}, attrs:{'data-qtip':'Уменьшить масштаб'},
+      });
+      button.rect = {x:700, y:210, width:140, height:20};
+      handlers.set(button, () => { slider = 50; graph.view.scale = 1; });
+
+      canvas.style.display = 'none';
+      page.waitForTimeout = async () => {
+        assert.deepEqual(clicks, []);
+        if (available) canvas.style.display = '';
+        else await expireBrowserDeadline();
+      };
+
+      const result = await run('viewport', {action:'zoom_out'});
+      if (available) {
+        assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+        assert.deepEqual([result.output.slider, result.output.scale], [50, 1]);
+        assert.deepEqual(clicks, ['cnt;tlb;b']);
+      } else {
+        assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+        assert.equal(result.error.code, 'CANVAS_NODES_PREFLIGHT');
+        assert.match(result.error.message, /Timed out waiting for active graph viewport/);
+        assert.equal(result.effect_possible, false);
+        assert.equal(result.cleanup_complete, true);
+        assert.deepEqual(clicks, []);
+      }
+    });
+  }
+});
+
 test('SCNC-07 respects outline limits and verifies the initial zoom synchronization', async t => {
   const cases = [
     {action:'zoom_out', slider:0, scale:1, status:'NOT_APPLIED'},
