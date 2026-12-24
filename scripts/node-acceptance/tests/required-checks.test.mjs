@@ -370,6 +370,7 @@ test('warehouse handlers and acceptance harness scripts require owner approval',
   'scripts/node-acceptance/run-check.py',
   'scripts/node-acceptance/cold-check.mjs',
   'scripts/node-acceptance/expected-outputs.mjs',
+  'scripts/node-acceptance/dw-firebird-audit.mjs',
  ];
  for(const path of paths) r.commit(path);
  const text=r.list();

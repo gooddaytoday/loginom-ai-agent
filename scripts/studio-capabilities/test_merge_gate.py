@@ -1391,65 +1391,80 @@ class MergeGateTest(unittest.TestCase):
 
     def write_node_evidence(self, sha=SHA, *, build_sha256="1" * 64, external_write=False,
                             worker_overrides=None, reviewer_overrides=None, same_file=False,
-                            worker_runs=None, reviewer_runs=None, evidence_overrides=None):
+                            copy_bytes=False, worker_runs=None, reviewer_runs=None,
+                            worker_multi=None, reviewer_multi=None, evidence_overrides=None,
+                            relative_paths=False):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         root = Path(directory.name)
 
-        def make_runs(overrides=None):
-            runs = []
-            for idx in range(3):
-                run = {
-                    "scenario": f"dw-case-{idx + 1}",
-                    "status": "PASS",
-                    "model": "openai/gpt-6.1-terra/high",
-                    "cold": "PASS",
-                    "cleanup": "both PASS",
-                }
-                if external_write:
-                    run["external_write_audit"] = "PASS"
-                    run["cold_exports_executed"] = 0
-                if overrides:
-                    run.update(overrides)
-                runs.append(run)
-            return runs
+        def make_run(scenario="dw-case-1", status="PASS", overrides=None):
+            run = {
+                "scenario": scenario,
+                "status": status,
+                "model": "openai/gpt-6.1-terra/high",
+                "save": "PASS",
+                "cold": "PASS",
+                "cleanup": "both PASS",
+            }
+            if status == "FAIL":
+                run["failure_class"] = "UI_TIMEOUT"
+            if external_write and status == "PASS":
+                run["external_write_audit"] = "PASS"
+                run["cold_exports_executed"] = 0
+            if overrides:
+                run.update(overrides)
+            return run
 
-        worker_report = {
-            "head": sha,
-            "metadata": {"sourceCommit": sha, "sourceDirty": False},
-            "build_sha256": build_sha256,
-            "role": "worker",
-            "account": "worker-acc",
-            "runs": worker_runs if worker_runs is not None else make_runs(),
-        }
-        if worker_overrides:
-            worker_report.update(worker_overrides)
+        def make_report(role, account, runs, overrides=None):
+            report = {
+                "head": sha,
+                "phase": "complete",
+                "finished": 1700000000.0,
+                "metadata": {"sourceCommit": sha, "sourceDirty": False},
+                "build_sha256": build_sha256,
+                "role": role,
+                "account": account,
+                "runs": runs,
+            }
+            if overrides:
+                report.update(overrides)
+            return report
 
-        reviewer_report = {
-            "head": sha,
-            "metadata": {"sourceCommit": sha, "sourceDirty": False},
-            "build_sha256": build_sha256,
-            "role": "reviewer",
-            "account": "reviewer-acc",
-            "runs": reviewer_runs if reviewer_runs is not None else make_runs(),
-        }
-        if reviewer_overrides:
-            reviewer_report.update(reviewer_overrides)
+        def write_role(role, account, default_runs, multi, overrides):
+            if multi is not None:
+                paths = []
+                for idx, item in enumerate(multi):
+                    p = root / f"{role}-attempt-{idx + 1}.json"
+                    p.write_text(json.dumps(make_report(role, account, item, overrides)), encoding="utf-8")
+                    paths.append(p)
+                return paths
+            runs = default_runs if default_runs is not None else [make_run() for _ in range(3)]
+            p = root / f"{role}-results.json"
+            p.write_text(json.dumps(make_report(role, account, runs, overrides)), encoding="utf-8")
+            return [p]
 
-        worker_path = root / "worker-results.json"
-        worker_path.write_text(json.dumps(worker_report), encoding="utf-8")
+        worker_paths = write_role("worker", "worker-acc", worker_runs, worker_multi, worker_overrides)
         if same_file:
-            reviewer_path = worker_path
+            reviewer_paths = list(worker_paths)
+        elif copy_bytes:
+            rev_p = root / "reviewer-copy.json"
+            rev_p.write_bytes(worker_paths[0].read_bytes())
+            reviewer_paths = [rev_p]
         else:
-            reviewer_path = root / "reviewer-results.json"
-            reviewer_path.write_text(json.dumps(reviewer_report), encoding="utf-8")
+            reviewer_paths = write_role("reviewer", "reviewer-acc", reviewer_runs, reviewer_multi, reviewer_overrides)
+
+        def encode(paths):
+            if relative_paths:
+                return [p.name for p in paths]
+            return [str(p) for p in paths]
 
         evidence = {
             "reviewed_sha": sha,
             "cli_build_sha256": build_sha256,
             "external_write": external_write,
-            "worker_results": str(worker_path),
-            "reviewer_results": str(reviewer_path),
+            "worker_results": encode(worker_paths),
+            "reviewer_results": encode(reviewer_paths),
         }
         if evidence_overrides:
             evidence.update(evidence_overrides)
@@ -1462,7 +1477,7 @@ class MergeGateTest(unittest.TestCase):
             "packages/loginom-runtime/client/lib/imports-warehouse-node.mjs",
             "packages/product/skills/loginom-automation/references/nodes/imports.warehouse.md",
         ]
-        node_ev = self.write_node_evidence(SHA)
+        node_ev = self.write_node_evidence(SHA, relative_paths=True)
         qa_ev = self.write_qa_evidence(SHA)
 
         with self.subTest(case="node_only_passes_with_node_evidence_only"):
@@ -1478,6 +1493,27 @@ class MergeGateTest(unittest.TestCase):
             self.assertEqual(code, 1, message)
             self.assertIn("NODE_QA_REQUIRED", message)
             self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
+
+        with self.subTest(case="studio_support_and_test_files_route_to_studio_only"):
+            studio_paths = [
+                "packages/loginom-runtime/client/test/support/studio-live-sqlite-manage.mjs",
+                "packages/loginom-runtime/client/test/support/package-cleanup-bridge.mjs",
+                "packages/loginom-runtime/client/test/scheduler-jobs.test.mjs",
+                "packages/loginom-runtime/client/test/scenario-preview.test.mjs",
+                "packages/loginom-runtime/client/test/no-package-autosave.test.mjs",
+            ]
+            command, _ = self.services(new_files=studio_paths)
+            code, message = self.check_pr(command, "--qa-evidence-file", str(qa_ev), "--merge")
+            self.assertEqual(code, 0, message)
+
+        with self.subTest(case="exports_warehouse_docs_and_test_do_not_trigger_external_write"):
+            for non_handler_files in (
+                ["packages/loginom-runtime/client/test/exports-warehouse-guards.test.mjs"],
+                ["scripts/node-acceptance/dw-firebird-audit.mjs"],
+            ):
+                command, _ = self.services(new_files=non_handler_files)
+                code, message = self.check_pr(command, "--node-evidence-file", str(node_ev), "--merge")
+                self.assertEqual(code, 0, f"{non_handler_files}: {message}")
 
         with self.subTest(case="mixed_pr_requires_both_studio_and_node_evidence"):
             mixed_files = [STUDIO_OPS + "connection-dw.mjs", node_files[0]]
@@ -1521,41 +1557,64 @@ class MergeGateTest(unittest.TestCase):
     def test_node_evidence_rejects_bad_roles_builds_models_thresholds_and_corruption(self):
         import_files = ["packages/loginom-runtime/client/lib/imports-warehouse-node.mjs"]
         export_files = ["packages/loginom-runtime/client/lib/exports-warehouse-node.mjs"]
+        export_db_files = ["packages/loginom-runtime/client/lib/exports-database-node.mjs"]
+
+        def pass_row(scenario="dw-case-1", **extra):
+            row = {
+                "scenario": scenario, "status": "PASS", "model": "openai/gpt-6.1-terra/high",
+                "save": "PASS", "cold": "PASS", "cleanup": "both PASS",
+            }
+            row.update(extra)
+            return row
 
         bad_cases = (
             ("same_results_file", import_files, {"same_file": True}, "NODE_QA_REQUIRED"),
-            ("same_account", import_files, {"reviewer_overrides": {"account": "worker-acc"}}, "NODE_QA_REQUIRED"),
+            ("copied_bytes", import_files, {"copy_bytes": True}, "NODE_QA_REQUIRED"),
+            ("same_account_case_insensitive", import_files, {"reviewer_overrides": {"account": "Worker-Acc"}}, "NODE_QA_REQUIRED"),
+            ("unfinished_report", import_files, {"worker_overrides": {"phase": "running", "finished": None}}, "NODE_QA_REQUIRED"),
             ("mismatched_build_sha256", import_files, {"reviewer_overrides": {"build_sha256": "2" * 64}}, "NODE_QA_REQUIRED"),
             ("dirty_build", import_files, {"worker_overrides": {"metadata": {"sourceCommit": SHA, "sourceDirty": True}}}, "NODE_QA_REQUIRED"),
-            ("wrong_model", import_files, {"worker_runs": [
-                {"scenario": f"c{i}", "status": "PASS", "model": "openai/gpt-6.1-sol/medium", "cold": "PASS", "cleanup": "both PASS"}
-                for i in range(3)
+            ("wrong_model", import_files, {"worker_runs": [pass_row(model="openai/gpt-6.1-sol/medium") for _ in range(3)]}, "NODE_QA_REQUIRED"),
+            ("missing_save_pass", import_files, {"worker_runs": [pass_row(save="—") for _ in range(3)]}, "NODE_QA_REQUIRED"),
+            ("three_distinct_scenarios_rejected", import_files, {"worker_runs": [pass_row(f"s-{i}") for i in range(3)], "reviewer_runs": [pass_row(f"s-{i}") for i in range(3)]}, "NODE_QA_REQUIRED"),
+            ("mismatched_scenario_sets", import_files, {"reviewer_runs": [pass_row("other-case") for _ in range(3)]}, "NODE_QA_REQUIRED"),
+            ("required_scenario_missing", import_files, {"evidence_overrides": {"required_scenarios": ["dw-missing"]}}, "NODE_QA_REQUIRED"),
+            ("non_final_status_pending", import_files, {"worker_runs": [pass_row(), pass_row(), {"scenario": "dw-case-1", "status": "PENDING"}]}, "NODE_QA_REQUIRED"),
+            ("two_of_ten_ratio_rejected", import_files, {"worker_runs": [
+                pass_row(), pass_row(),
+                *[{"scenario": "dw-case-1", "status": "FAIL", "failure_class": "TRANSIENT_UI"} for _ in range(8)],
             ]}, "NODE_QA_REQUIRED"),
             ("import_one_of_three", import_files, {"worker_runs": [
-                {"scenario": "c1", "status": "PASS", "model": "openai/gpt-6.1-terra/high", "cold": "PASS", "cleanup": "both PASS"},
-                {"scenario": "c2", "status": "FAIL", "failure_class": "UI_TIMEOUT", "model": "openai/gpt-6.1-terra/high"},
-                {"scenario": "c3", "status": "FAIL", "failure_class": "UI_TIMEOUT", "model": "openai/gpt-6.1-terra/high"},
+                pass_row(),
+                {"scenario": "dw-case-1", "status": "FAIL", "failure_class": "UI_TIMEOUT"},
+                {"scenario": "dw-case-1", "status": "FAIL", "failure_class": "UI_TIMEOUT"},
             ]}, "NODE_QA_REQUIRED"),
             ("export_two_of_three_rejected", export_files, {"external_write": False, "worker_runs": [
-                {"scenario": "c1", "status": "PASS", "model": "openai/gpt-6.1-terra/high", "cold": "PASS", "cleanup": "both PASS", "external_write_audit": "PASS", "cold_exports_executed": 0},
-                {"scenario": "c2", "status": "PASS", "model": "openai/gpt-6.1-terra/high", "cold": "PASS", "cleanup": "both PASS", "external_write_audit": "PASS", "cold_exports_executed": 0},
-                {"scenario": "c3", "status": "FAIL", "failure_class": "UI_TIMEOUT", "model": "openai/gpt-6.1-terra/high"},
-            ], "reviewer_runs": [
-                {"scenario": f"c{i}", "status": "PASS", "model": "openai/gpt-6.1-terra/high", "cold": "PASS", "cleanup": "both PASS", "external_write_audit": "PASS", "cold_exports_executed": 0}
-                for i in range(3)
+                pass_row(external_write_audit="PASS", cold_exports_executed=0),
+                pass_row(external_write_audit="PASS", cold_exports_executed=0),
+                {"scenario": "dw-case-1", "status": "FAIL", "failure_class": "UI_TIMEOUT"},
+            ], "reviewer_runs": [pass_row(external_write_audit="PASS", cold_exports_executed=0) for _ in range(3)]}, "NODE_QA_REQUIRED"),
+            ("export_database_handler_requires_3_of_3", export_db_files, {"external_write": False, "worker_runs": [
+                pass_row(), pass_row(),
+                {"scenario": "dw-case-1", "status": "FAIL", "failure_class": "UI_TIMEOUT"},
             ]}, "NODE_QA_REQUIRED"),
             ("export_missing_audit_pass", export_files, {"external_write": True, "worker_runs": [
-                {"scenario": f"c{i}", "status": "PASS", "model": "openai/gpt-6.1-terra/high", "cold": "PASS", "cleanup": "both PASS", "external_write_audit": "FAIL", "cold_exports_executed": 0}
-                for i in range(3)
+                pass_row(external_write_audit="FAIL", cold_exports_executed=0) for _ in range(3)
             ]}, "NODE_QA_REQUIRED"),
             ("export_cold_reexecuted", export_files, {"external_write": True, "reviewer_runs": [
-                {"scenario": f"c{i}", "status": "PASS", "model": "openai/gpt-6.1-terra/high", "cold": "PASS", "cleanup": "both PASS", "external_write_audit": "PASS", "cold_exports_executed": 1}
-                for i in range(3)
+                pass_row(external_write_audit="PASS", cold_exports_executed=1) for _ in range(3)
             ]}, "NODE_QA_REQUIRED"),
             ("data_corruption_stops_immediately", import_files, {"worker_runs": [
-                {"scenario": "c1", "status": "PASS", "model": "openai/gpt-6.1-terra/high", "cold": "PASS", "cleanup": "both PASS"},
-                {"scenario": "c2", "status": "PASS", "model": "openai/gpt-6.1-terra/high", "cold": "PASS", "cleanup": "both PASS"},
-                {"scenario": "c3", "status": "FAIL", "failure_class": "EXTERNAL_WRITE_COUNT_MISMATCH", "model": "openai/gpt-6.1-terra/high"},
+                pass_row(), pass_row(),
+                {"scenario": "dw-case-1", "status": "FAIL", "failure_class": "EXTERNAL_WRITE_COUNT_MISMATCH"},
+            ]}, "NODE_QA_FAILED"),
+            ("csv_values_defect_stops_immediately", import_files, {"worker_runs": [
+                pass_row(), pass_row(),
+                {"scenario": "dw-case-1", "status": "FAIL", "failure_class": "CSV_VALUES_OR_ORDER"},
+            ]}, "NODE_QA_FAILED"),
+            ("cold_reexecution_forbidden_stops_immediately", import_files, {"worker_runs": [
+                pass_row(), pass_row(),
+                {"scenario": "dw-case-1", "status": "FAIL", "failure_class": "COLD_EXPORT_REEXECUTION_FORBIDDEN"},
             ]}, "NODE_QA_FAILED"),
         )
         for label, files, kwargs, err in bad_cases:
@@ -1563,16 +1622,17 @@ class MergeGateTest(unittest.TestCase):
                 ev = self.write_node_evidence(SHA, **kwargs)
                 command, calls = self.services(new_files=files)
                 code, message = self.check_pr(command, "--node-evidence-file", str(ev), "--merge")
-                self.assertEqual(code, 1, message)
+                self.assertEqual(code, 1, f"{label}: {message}")
                 self.assertIn(err, message)
                 self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
 
-        with self.subTest(case="import_two_of_three_passes_with_zero_corruption"):
-            ev = self.write_node_evidence(SHA, worker_runs=[
-                {"scenario": "c1", "status": "PASS", "model": "openai/gpt-6.1-terra/high", "cold": "PASS", "cleanup": "both PASS"},
-                {"scenario": "c2", "status": "PASS", "model": "openai/gpt-6.1-terra/high", "cold": "PASS", "cleanup": "both PASS"},
-                {"scenario": "c3", "status": "FAIL", "failure_class": "TRANSIENT_UI", "model": "openai/gpt-6.1-terra/high"},
-            ])
+        with self.subTest(case="import_multi_report_three_attempts_passes"):
+            ev = self.write_node_evidence(
+                SHA,
+                worker_multi=[[pass_row()], [pass_row()], [{"scenario": "dw-case-1", "status": "FAIL", "failure_class": "TRANSIENT_UI"}]],
+                reviewer_multi=[[pass_row()], [pass_row()], [pass_row()]],
+                evidence_overrides={"required_scenarios": ["dw-case-1"]},
+            )
             command, _ = self.services(new_files=import_files)
             code, message = self.check_pr(command, "--node-evidence-file", str(ev), "--merge")
             self.assertEqual(code, 0, message)
