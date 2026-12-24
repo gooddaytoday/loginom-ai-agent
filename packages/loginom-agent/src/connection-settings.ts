@@ -32,8 +32,11 @@ const pendingOutcomes = new Map<string, NonNullable<Status["pendingOutcome"]>>([
 
 export function connectionSettings(
   request: Request = ServiceHost.connectionSettings.request,
-  { publicStandDisabled = (): boolean => false } = {},
+  { publicStandDisabled: contour = (): boolean => false } = {},
 ) {
+  // The administrator opens the public stand by listing its address.
+  const publicStandDisabled = () =>
+    contour() && !administratorAddresses()?.includes(new URL(Product.connection.url).origin)
   const readStatus = (reply: unknown): Status => {
     const view = Schema.decodeUnknownSync(Loginom.View)(reply)
     if (view.failure === "LOGINOM_CREDENTIAL_PROTECTION_UNAVAILABLE") throw Error(view.failure)

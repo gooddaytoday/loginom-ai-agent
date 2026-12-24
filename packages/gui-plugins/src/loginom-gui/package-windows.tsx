@@ -37,6 +37,8 @@ const pollDelay = 2_000
 
 const accessRetryDelays = [0, 2_000, 4_000]
 
+const freshRetryDelays = [0, 500, 1_500]
+
 function observe(session: MountedSession, busy: () => boolean, locale: () => string) {
   const lifetime = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -99,6 +101,19 @@ function observe(session: MountedSession, busy: () => boolean, locale: () => str
       .snapshot({ sessionID }, options)
       .then(decodeSnapshot)
       .catch(() => undefined)
+  }
+
+  // While another read of the same window runs, Host repeats its previous answer. That answer decides nothing, so ask again.
+  async function readFresh(sessionID: string, options: ReturnType<typeof request>) {
+    for (const delay of freshRetryDelays) {
+      if (delay) await Effect.runPromise(Effect.sleep(delay), { signal: options.signal }).catch(() => undefined)
+
+      if (options.signal.aborted) return
+
+      const state = await readSnapshot(sessionID, options)
+
+      if (!state || state.staleForSeconds === null) return state
+    }
   }
 
   function list(signal: AbortSignal) {
@@ -247,11 +262,10 @@ function observe(session: MountedSession, busy: () => boolean, locale: () => str
 
       if (!location || readSignal.aborted || client !== session.server.client) return
 
-      const state = await readSnapshot(sessionID, request(readSignal, sessionID, location))
+      const state = await readFresh(sessionID, request(readSignal, sessionID, location))
 
       if (
         !state ||
-        state.staleForSeconds !== null ||
         state.open !== (window.package !== null) ||
         state.path !== (window.package?.path ?? null)
       ) return

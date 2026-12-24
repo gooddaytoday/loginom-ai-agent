@@ -1101,6 +1101,7 @@ export default {
   "network.proxy.none": "Без прокси · прямое подключение",
   "network.proxy.bypassed": "Прямое подключение · заданный прокси обходится (NO_PROXY=*)",
   "network.proxy.disabled": "Без прокси · использование системного прокси выключено",
+  "network.proxy.closed": "Не используется в закрытом контуре",
   "network.proxy.unavailable": "Нет данных о прокси службы.",
   "network.port": "Порт службы",
   "network.port.current": "Текущий порт — {{port}}",

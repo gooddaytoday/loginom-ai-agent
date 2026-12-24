@@ -1547,6 +1547,15 @@ test("network settings use the canonical service connection in the web app", asy
   await expect(screen.getByText("Текущий порт — 28288")).toBeVisible()
 })
 
+test("the closed contour says that the configured proxy is not used", async ({ page }) => {
+  const network: Network = { ...closedNetwork, mode: "closed", saved: "closed" }
+  const screen = await openNetworkSettings(page, { proxy: "explicit", network })
+  await screen.getByRole("tab", { name: "Сеть", exact: true }).press("Enter")
+  const panel = screen.getByRole("tabpanel")
+  await expect(panel.getByText("Не используется в закрытом контуре", { exact: true })).toBeVisible()
+  await expect(panel.getByText("proxy.example:8080", { exact: true })).toHaveCount(0)
+})
+
 test("network settings show the configured proxy address and report a full bypass", async ({ page }) => {
   const screen = await openNetworkSettings(page, { proxy: "bypassed" })
   await openSettingsSection(screen, "Сеть", "Enter")

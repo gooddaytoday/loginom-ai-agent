@@ -46,7 +46,8 @@ export default function NetworkPage() {
     return current === undefined ? ctx.t("network.port.unavailable") : ctx.t("network.port.current", { port: current })
   }
 
-  const proxy = () => form()?.status.proxy
+  // The contour connects to its own addresses directly, whatever proxy the computer names.
+  const proxy = () => (network()?.mode === "closed" ? { source: "closed" as const, hosts: [] } : form()?.status.proxy)
 
   const issue = () => {
     const value = state()

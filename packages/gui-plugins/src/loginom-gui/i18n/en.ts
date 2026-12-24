@@ -1091,6 +1091,7 @@ export default {
   "network.proxy.none": "No proxy · direct connection",
   "network.proxy.bypassed": "Direct connection · configured proxy bypassed (NO_PROXY=*)",
   "network.proxy.disabled": "No proxy · system proxy is turned off",
+  "network.proxy.closed": "Not used in the closed network",
   "network.proxy.unavailable": "Proxy status unavailable.",
   "network.port": "Service port",
   "network.port.current": "Current port: {{port}}",

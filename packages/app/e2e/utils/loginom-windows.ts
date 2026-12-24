@@ -77,6 +77,8 @@ export async function openLoginomWindowFixture(
   let unavailable = false
   let peerModified = false
   let peerStale = false
+  let leaving = false
+  let cachedReads = 0
   let sequence = 0
   const snapshotRequests: { directory: string | null; body: unknown }[] = []
   const peerSnapshotRequests: typeof snapshotRequests = []
@@ -144,7 +146,16 @@ export async function openLoginomWindowFixture(
           }
         }
 
-        const output = { open, path: open ? packagePath : null, modified, modifiedDetectedAt, lastSave, staleForSeconds: null }
+        const output = {
+          open,
+          path: open ? packagePath : null,
+          modified,
+          modifiedDetectedAt,
+          lastSave,
+          staleForSeconds: cachedReads > 0 ? 0 : null,
+          ...(leaving && { targetId: "package-target" }),
+        }
+        cachedReads = Math.max(0, cachedReads - 1)
 
         if (!options.canCopy || !packagePath || busy || (!open && !lastSave)) return { output }
 
@@ -278,6 +289,13 @@ export async function openLoginomWindowFixture(
     },
     setBusy() {
       busy = true
+    },
+    /** The network closed: the window has to go, and the next `reads` of its package repeat an earlier answer. */
+    async leave(reads: number) {
+      leaving = true
+      cachedReads = reads
+      windows = [{ ...selectedWindow, leaving: true }, ...windows.slice(1)]
+      await notify()
     },
     setBusyUnavailable(value: boolean) {
       busyUnavailable = value

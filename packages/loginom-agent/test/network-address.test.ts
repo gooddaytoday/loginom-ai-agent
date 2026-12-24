@@ -79,6 +79,12 @@ test("the administrator's list holds both address forms and is named in the refu
   expect(await form.save("http://127.0.0.2:1/v1")).toMatchObject({ ok: true })
 })
 
+test("the public stand is open in the contour once the administrator lists it", async () => {
+  const form = await forms({ network: "closed", allowed: ["https://app.loginom.ai"] })
+  expect(await form.check("https://app.loginom.ai/")).toMatchObject({ ok: true })
+  expect(form.checked).toHaveLength(1)
+})
+
 test("without the administrator's file the contour takes a new address, but not the public stand", async () => {
   const form = await forms(undefined, "closed")
   expect(await form.check("https://other.example/app/")).toMatchObject({ ok: true })
