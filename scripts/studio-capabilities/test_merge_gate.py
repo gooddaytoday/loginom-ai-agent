@@ -615,11 +615,17 @@ class MergeGateTest(unittest.TestCase):
 
     def test_owner_only_paths_require_an_explicit_pr_decision_even_for_additions(self):
         qa_file = self.write_qa_evidence(SHA)
+        node_file = self.write_node_evidence(SHA)
         for path in (STUDIO_OPS + "connection-card.mjs", "scripts/node-acceptance/required-checks.py",
                      "scripts/studio-capabilities/merge-gate.py"):
             with self.subTest(path=path):
                 obligation = {"main-chat-approval": [path], "owner-approval-always": [path]}
-                qa_args = () if path.startswith(gate.NON_PRODUCT_PREFIXES) else ("--qa-evidence-file", str(qa_file))
+                if path.startswith(gate.NON_PRODUCT_PREFIXES):
+                    qa_args = ()
+                elif path.startswith(gate.NODE_ONLY_PREFIXES):
+                    qa_args = ("--node-evidence-file", str(node_file))
+                else:
+                    qa_args = ("--qa-evidence-file", str(qa_file))
                 for content, expected in (("", 1), ("Одобряю пакет волны.", 1),
                                           ("APPROVED; решение PR #43", 1), ("APPROVED; решение PR #42", 0)):
                     command, _ = self.services(paths=obligation, new_files=[path], content=content)
@@ -1382,3 +1388,219 @@ class MergeGateTest(unittest.TestCase):
             self.assertNotEqual(push_rejected.returncode, 0, "diverged remote push must be rejected without --force")
             remote_after_reject = git_in(bare, "rev-parse", "refs/heads/studio-capabilities").stdout.strip()
             self.assertEqual(remote_after_reject, concurrent_sha)
+
+    def write_node_evidence(self, sha=SHA, *, build_sha256="1" * 64, external_write=False,
+                            worker_overrides=None, reviewer_overrides=None, same_file=False,
+                            worker_runs=None, reviewer_runs=None, evidence_overrides=None):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+
+        def make_runs(overrides=None):
+            runs = []
+            for idx in range(3):
+                run = {
+                    "scenario": f"dw-case-{idx + 1}",
+                    "status": "PASS",
+                    "model": "openai/gpt-6.1-terra/high",
+                    "cold": "PASS",
+                    "cleanup": "both PASS",
+                }
+                if external_write:
+                    run["external_write_audit"] = "PASS"
+                    run["cold_exports_executed"] = 0
+                if overrides:
+                    run.update(overrides)
+                runs.append(run)
+            return runs
+
+        worker_report = {
+            "head": sha,
+            "metadata": {"sourceCommit": sha, "sourceDirty": False},
+            "build_sha256": build_sha256,
+            "role": "worker",
+            "account": "worker-acc",
+            "runs": worker_runs if worker_runs is not None else make_runs(),
+        }
+        if worker_overrides:
+            worker_report.update(worker_overrides)
+
+        reviewer_report = {
+            "head": sha,
+            "metadata": {"sourceCommit": sha, "sourceDirty": False},
+            "build_sha256": build_sha256,
+            "role": "reviewer",
+            "account": "reviewer-acc",
+            "runs": reviewer_runs if reviewer_runs is not None else make_runs(),
+        }
+        if reviewer_overrides:
+            reviewer_report.update(reviewer_overrides)
+
+        worker_path = root / "worker-results.json"
+        worker_path.write_text(json.dumps(worker_report), encoding="utf-8")
+        if same_file:
+            reviewer_path = worker_path
+        else:
+            reviewer_path = root / "reviewer-results.json"
+            reviewer_path.write_text(json.dumps(reviewer_report), encoding="utf-8")
+
+        evidence = {
+            "reviewed_sha": sha,
+            "cli_build_sha256": build_sha256,
+            "external_write": external_write,
+            "worker_results": str(worker_path),
+            "reviewer_results": str(reviewer_path),
+        }
+        if evidence_overrides:
+            evidence.update(evidence_overrides)
+        evidence_path = root / "node-evidence.json"
+        evidence_path.write_text(json.dumps(evidence), encoding="utf-8")
+        return evidence_path
+
+    def test_diff_path_qa_routing_for_studio_node_mixed_and_skill_md(self):
+        node_files = [
+            "packages/loginom-runtime/client/lib/imports-warehouse-node.mjs",
+            "packages/product/skills/loginom-automation/references/nodes/imports.warehouse.md",
+        ]
+        node_ev = self.write_node_evidence(SHA)
+        qa_ev = self.write_qa_evidence(SHA)
+
+        with self.subTest(case="node_only_passes_with_node_evidence_only"):
+            command, calls = self.services(new_files=node_files)
+            code, message = self.check_pr(command, "--node-evidence-file", str(node_ev), "--merge")
+            self.assertEqual(code, 0, message)
+            self.assertIn("MERGE_SHA=" + MERGE_SHA, message)
+            self.assertEqual(calls[-3], ("gh", "pr", "merge", "42", "--merge", "--match-head-commit", SHA))
+
+        with self.subTest(case="node_only_fails_without_node_evidence"):
+            command, calls = self.services(new_files=node_files)
+            code, message = self.check_pr(command, "--merge")
+            self.assertEqual(code, 1, message)
+            self.assertIn("NODE_QA_REQUIRED", message)
+            self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
+
+        with self.subTest(case="mixed_pr_requires_both_studio_and_node_evidence"):
+            mixed_files = [STUDIO_OPS + "connection-dw.mjs", node_files[0]]
+            for label, args, expected_err in (
+                ("missing_studio", ("--node-evidence-file", str(node_ev)), "QA_REQUIRED"),
+                ("missing_node", ("--qa-evidence-file", str(qa_ev)), "NODE_QA_REQUIRED"),
+            ):
+                command, calls = self.services(new_files=mixed_files)
+                code, message = self.check_pr(command, *args, "--merge")
+                self.assertEqual(code, 1, f"{label}: {message}")
+                self.assertIn(expected_err, message)
+                self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
+
+            command, _ = self.services(new_files=mixed_files)
+            code, message = self.check_pr(
+                command, "--qa-evidence-file", str(qa_ev), "--node-evidence-file", str(node_ev), "--merge",
+            )
+            self.assertEqual(code, 0, message)
+
+        with self.subTest(case="unknown_product_path_and_skill_alone_require_studio_qa"):
+            for files in (["packages/app/index.ts"], [SKILL]):
+                command, _ = self.services(new_files=files)
+                code, message = self.check_pr(command, "--node-evidence-file", str(node_ev), "--merge")
+                self.assertEqual(code, 1, message)
+                self.assertIn("QA_REQUIRED", message)
+
+        with self.subTest(case="skill_inherits_sibling_contour"):
+            command, _ = self.services(new_files=[SKILL, node_files[0]])
+            code, message = self.check_pr(command, "--node-evidence-file", str(node_ev), "--merge")
+            self.assertEqual(code, 0, message)
+
+            command, _ = self.services(new_files=[SKILL, STUDIO_OPS + "feature.mjs"])
+            code, message = self.check_pr(command, "--qa-evidence-file", str(qa_ev), "--merge")
+            self.assertEqual(code, 0, message)
+
+            command, _ = self.services(new_files=[SKILL, STUDIO_OPS + "feature.mjs"])
+            code, message = self.check_pr(command, "--node-evidence-file", str(node_ev), "--merge")
+            self.assertEqual(code, 1, message)
+            self.assertIn("QA_REQUIRED", message)
+
+    def test_node_evidence_rejects_bad_roles_builds_models_thresholds_and_corruption(self):
+        import_files = ["packages/loginom-runtime/client/lib/imports-warehouse-node.mjs"]
+        export_files = ["packages/loginom-runtime/client/lib/exports-warehouse-node.mjs"]
+
+        bad_cases = (
+            ("same_results_file", import_files, {"same_file": True}, "NODE_QA_REQUIRED"),
+            ("same_account", import_files, {"reviewer_overrides": {"account": "worker-acc"}}, "NODE_QA_REQUIRED"),
+            ("mismatched_build_sha256", import_files, {"reviewer_overrides": {"build_sha256": "2" * 64}}, "NODE_QA_REQUIRED"),
+            ("dirty_build", import_files, {"worker_overrides": {"metadata": {"sourceCommit": SHA, "sourceDirty": True}}}, "NODE_QA_REQUIRED"),
+            ("wrong_model", import_files, {"worker_runs": [
+                {"scenario": f"c{i}", "status": "PASS", "model": "openai/gpt-6.1-sol/medium", "cold": "PASS", "cleanup": "both PASS"}
+                for i in range(3)
+            ]}, "NODE_QA_REQUIRED"),
+            ("import_one_of_three", import_files, {"worker_runs": [
+                {"scenario": "c1", "status": "PASS", "model": "openai/gpt-6.1-terra/high", "cold": "PASS", "cleanup": "both PASS"},
+                {"scenario": "c2", "status": "FAIL", "failure_class": "UI_TIMEOUT", "model": "openai/gpt-6.1-terra/high"},
+                {"scenario": "c3", "status": "FAIL", "failure_class": "UI_TIMEOUT", "model": "openai/gpt-6.1-terra/high"},
+            ]}, "NODE_QA_REQUIRED"),
+            ("export_two_of_three_rejected", export_files, {"external_write": False, "worker_runs": [
+                {"scenario": "c1", "status": "PASS", "model": "openai/gpt-6.1-terra/high", "cold": "PASS", "cleanup": "both PASS", "external_write_audit": "PASS", "cold_exports_executed": 0},
+                {"scenario": "c2", "status": "PASS", "model": "openai/gpt-6.1-terra/high", "cold": "PASS", "cleanup": "both PASS", "external_write_audit": "PASS", "cold_exports_executed": 0},
+                {"scenario": "c3", "status": "FAIL", "failure_class": "UI_TIMEOUT", "model": "openai/gpt-6.1-terra/high"},
+            ], "reviewer_runs": [
+                {"scenario": f"c{i}", "status": "PASS", "model": "openai/gpt-6.1-terra/high", "cold": "PASS", "cleanup": "both PASS", "external_write_audit": "PASS", "cold_exports_executed": 0}
+                for i in range(3)
+            ]}, "NODE_QA_REQUIRED"),
+            ("export_missing_audit_pass", export_files, {"external_write": True, "worker_runs": [
+                {"scenario": f"c{i}", "status": "PASS", "model": "openai/gpt-6.1-terra/high", "cold": "PASS", "cleanup": "both PASS", "external_write_audit": "FAIL", "cold_exports_executed": 0}
+                for i in range(3)
+            ]}, "NODE_QA_REQUIRED"),
+            ("export_cold_reexecuted", export_files, {"external_write": True, "reviewer_runs": [
+                {"scenario": f"c{i}", "status": "PASS", "model": "openai/gpt-6.1-terra/high", "cold": "PASS", "cleanup": "both PASS", "external_write_audit": "PASS", "cold_exports_executed": 1}
+                for i in range(3)
+            ]}, "NODE_QA_REQUIRED"),
+            ("data_corruption_stops_immediately", import_files, {"worker_runs": [
+                {"scenario": "c1", "status": "PASS", "model": "openai/gpt-6.1-terra/high", "cold": "PASS", "cleanup": "both PASS"},
+                {"scenario": "c2", "status": "PASS", "model": "openai/gpt-6.1-terra/high", "cold": "PASS", "cleanup": "both PASS"},
+                {"scenario": "c3", "status": "FAIL", "failure_class": "EXTERNAL_WRITE_COUNT_MISMATCH", "model": "openai/gpt-6.1-terra/high"},
+            ]}, "NODE_QA_FAILED"),
+        )
+        for label, files, kwargs, err in bad_cases:
+            with self.subTest(case=label):
+                ev = self.write_node_evidence(SHA, **kwargs)
+                command, calls = self.services(new_files=files)
+                code, message = self.check_pr(command, "--node-evidence-file", str(ev), "--merge")
+                self.assertEqual(code, 1, message)
+                self.assertIn(err, message)
+                self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
+
+        with self.subTest(case="import_two_of_three_passes_with_zero_corruption"):
+            ev = self.write_node_evidence(SHA, worker_runs=[
+                {"scenario": "c1", "status": "PASS", "model": "openai/gpt-6.1-terra/high", "cold": "PASS", "cleanup": "both PASS"},
+                {"scenario": "c2", "status": "PASS", "model": "openai/gpt-6.1-terra/high", "cold": "PASS", "cleanup": "both PASS"},
+                {"scenario": "c3", "status": "FAIL", "failure_class": "TRANSIENT_UI", "model": "openai/gpt-6.1-terra/high"},
+            ])
+            command, _ = self.services(new_files=import_files)
+            code, message = self.check_pr(command, "--node-evidence-file", str(ev), "--merge")
+            self.assertEqual(code, 0, message)
+
+        with self.subTest(case="export_three_of_three_passes"):
+            ev = self.write_node_evidence(SHA, external_write=True)
+            command, _ = self.services(new_files=export_files)
+            code, message = self.check_pr(command, "--node-evidence-file", str(ev), "--merge")
+            self.assertEqual(code, 0, message)
+
+        with self.subTest(case="trivial_rebase_never_transfers_node_evidence"):
+            _, git, commit = self.git_fixture()
+            original_base = commit({REGISTRY: SAMPLE_REGISTRY, STUDIO_OPS + "foo.mjs": "export const fooOp = {};"})
+            previous = commit({"packages/loginom-runtime/client/lib/imports-warehouse-node.mjs": "export {};"})
+            git("checkout", "-q", "--detach", original_base)
+            base = commit({REGISTRY: self.append_studio_op(SAMPLE_REGISTRY)})
+            head = commit({"packages/loginom-runtime/client/lib/imports-warehouse-node.mjs": "export {};", SKILL: "Updated"})
+            with TemporaryDirectory() as directory:
+                review_file = Path(directory) / "reviews.txt"
+                review_file.write_text(
+                    f"CURSOR_REVIEW=PASS:{previous}\nCODEX_REVIEW=PASS:{previous}\n", encoding="utf-8",
+                )
+                old_node_ev = self.write_node_evidence(previous)
+                command, _ = self.services(git=git, head=head, base=base)
+                code, message = self.check_pr(
+                    command, "--require-code-review", "--review-evidence-file", str(review_file),
+                    "--allow-trivial-rebase-from", previous, "--node-evidence-file", str(old_node_ev),
+                    "--merge", head=head,
+                )
+                self.assertEqual(code, 1, message)
+                self.assertIn("NODE_QA_REQUIRED", message)

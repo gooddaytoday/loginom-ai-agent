@@ -361,3 +361,20 @@ test('a new key cannot execute a mutation of existing contracts',t=>{
  r.commit(path,"export const EFFECT_CONTRACTS=Object.freeze({inspect:{ownership:'none'},new_node:(existingSchema.changed=true)});\n");
  assert.ok(ids(r.list()).includes('main-chat-approval'));
 });
+
+test('warehouse handlers and acceptance harness scripts require owner approval',t=>{
+ const r=repo(t);
+ const paths=[
+  'packages/loginom-runtime/client/lib/exports-warehouse-node.mjs',
+  'packages/loginom-runtime/client/lib/imports-warehouse-connection.mjs',
+  'scripts/node-acceptance/run-check.py',
+  'scripts/node-acceptance/cold-check.mjs',
+  'scripts/node-acceptance/expected-outputs.mjs',
+ ];
+ for(const path of paths) r.commit(path);
+ const text=r.list();
+ const row=rows(text).find(x=>x.startsWith('| `owner-approval-always` |'));
+ assert.ok(row);
+ assert.equal(row.split('|')[2].trim(),'—');
+ assert.deepEqual(JSON.parse(r.list('--json')).paths['owner-approval-always'],paths.sort());
+});

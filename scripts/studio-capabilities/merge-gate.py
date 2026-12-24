@@ -57,6 +57,23 @@ STUDIO_SCOPED_PREFIXES = (
 )
 NON_PRODUCT_PREFIXES = ("docs/", ".agents/skills/", "scripts/studio-capabilities/")
 NON_PRODUCT_FILES = ("AGENTS.md", "README.md")
+SHARED_QA_FILES = frozenset({SKILL + "SKILL.md"})
+STUDIO_ONLY_PREFIXES = (STUDIO_OPS, SKILL + "references/studio/")
+STUDIO_ONLY_TEST_RE = re.compile(r"^packages/loginom-runtime/client/test/studio-[^/]+\.test\.mjs$")
+NODE_ONLY_PREFIXES = (SKILL + "references/nodes/", "scripts/node-acceptance/")
+NODE_RUNTIME_LIB_PREFIX = "packages/loginom-runtime/client/lib/"
+NODE_RUNTIME_TEST_PREFIX = "packages/loginom-runtime/client/test/"
+STUDIO_SHARED_CLIENT_FILES = frozenset({
+    "bridge.mjs", "executor.mjs", "workspace.mjs", "package-cleanup.mjs",
+    "managed-entry.mjs", "storage-policy.mjs", "observation-pages.mjs",
+})
+DATA_CORRUPTION_CLASSES = frozenset({
+    "DATA_CORRUPTION", "DEFECT_DATA_LOSS", "EXTERNAL_WRITE_MISMATCH",
+    "EXTERNAL_BEFORE_MISMATCH", "EXTERNAL_AFTER_MISMATCH",
+    "EXTERNAL_WRITE_COUNT_MISMATCH", "COLD_EXPORT_REEXECUTED", "SECRET_IN_RESULT",
+})
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+NODE_MODEL_ID = "openai/gpt-6.1-terra/high"
 QA_KEYS = ("CLI_BUILD", "QA_CONTOUR_A", "QA_CONTOUR_B", "LGP_UNCHANGED")
 TYPECHECK_JOBS = ("typecheck", "generated-fork")
 PR_CHECKS = {
@@ -400,14 +417,109 @@ def verify_code_review(evidence_file, reviewed_sha, previous_sha):
     )
 
 
-def classify_pr_requires_qa(obligations, reviewed_sha):
+def classify_pr_qa_modes(obligations, reviewed_sha):
     pr_changed = set(file_changes(obligations["merge_base"], reviewed_sha).keys())
     if not pr_changed:
         raise RuntimeError("QA_REQUIRED: empty PR diff")
-    return not all(
-        path.startswith(NON_PRODUCT_PREFIXES) or path in NON_PRODUCT_FILES
-        for path in pr_changed
+    product = [
+        path for path in pr_changed
+        if not (path.startswith(NON_PRODUCT_PREFIXES) or path in NON_PRODUCT_FILES)
+    ]
+    if not product:
+        return frozenset()
+    modes = set()
+    has_shared = False
+    for path in product:
+        if path in SHARED_QA_FILES:
+            has_shared = True
+        elif path.startswith(STUDIO_ONLY_PREFIXES) or STUDIO_ONLY_TEST_RE.fullmatch(path):
+            modes.add("studio")
+        elif path.startswith(NODE_ONLY_PREFIXES) or path.startswith(NODE_RUNTIME_TEST_PREFIX):
+            modes.add("node")
+        elif path.startswith(NODE_RUNTIME_LIB_PREFIX):
+            name = path.removeprefix(NODE_RUNTIME_LIB_PREFIX)
+            modes.add("studio" if name in STUDIO_SHARED_CLIENT_FILES else "node")
+        else:
+            modes.add("studio")
+    if has_shared and not modes:
+        modes.add("studio")
+    return frozenset(modes)
+
+
+def classify_pr_requires_qa(obligations, reviewed_sha):
+    return bool(classify_pr_qa_modes(obligations, reviewed_sha))
+
+
+def load_json_object(path, error_code):
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError) as error:
+        raise RuntimeError(f"{error_code}: unreadable JSON at {path}") from error
+    if not isinstance(data, dict):
+        raise RuntimeError(f"{error_code}: expected JSON object at {path}")
+    return data
+
+
+def verify_node_evidence(evidence_file, reviewed_sha, pr_changed):
+    if evidence_file is None:
+        raise RuntimeError("NODE_QA_REQUIRED: provide --node-evidence-file")
+    evidence = load_json_object(evidence_file, "NODE_QA_REQUIRED")
+    if evidence.get("reviewed_sha") != reviewed_sha:
+        raise RuntimeError(f"NODE_QA_REQUIRED: reviewed_sha does not match {reviewed_sha}")
+    build_sha256 = evidence.get("cli_build_sha256")
+    if not isinstance(build_sha256, str) or not SHA256_RE.fullmatch(build_sha256):
+        raise RuntimeError("NODE_QA_REQUIRED: missing valid 64-char cli_build_sha256")
+    worker_raw = evidence.get("worker_results")
+    reviewer_raw = evidence.get("reviewer_results")
+    if not isinstance(worker_raw, str) or not worker_raw or not isinstance(reviewer_raw, str) or not reviewer_raw:
+        raise RuntimeError("NODE_QA_REQUIRED: provide worker_results and reviewer_results paths")
+    worker_path = Path(worker_raw).resolve()
+    reviewer_path = Path(reviewer_raw).resolve()
+    if worker_path == reviewer_path:
+        raise RuntimeError("NODE_QA_REQUIRED: worker_results and reviewer_results must be distinct files")
+    worker = load_json_object(worker_path, "NODE_QA_REQUIRED")
+    reviewer = load_json_object(reviewer_path, "NODE_QA_REQUIRED")
+    external_write = bool(evidence.get("external_write")) or any(
+        "exports-warehouse" in path or "exports_warehouse" in path for path in pr_changed
     )
+    accounts = {}
+    for expected_role, report in (("worker", worker), ("reviewer", reviewer)):
+        if report.get("head") != reviewed_sha:
+            raise RuntimeError(f"NODE_QA_REQUIRED: {expected_role} head does not match {reviewed_sha}")
+        meta = report.get("metadata")
+        if not isinstance(meta, dict) or meta.get("sourceCommit") != reviewed_sha or meta.get("sourceDirty") is not False:
+            raise RuntimeError(f"NODE_QA_REQUIRED: {expected_role} build metadata must be clean at {reviewed_sha}")
+        if report.get("build_sha256") != build_sha256:
+            raise RuntimeError(f"NODE_QA_REQUIRED: {expected_role} build_sha256 mismatch")
+        if report.get("role") != expected_role:
+            raise RuntimeError(f"NODE_QA_REQUIRED: {expected_role} role mismatch")
+        account = report.get("account")
+        if not isinstance(account, str) or not account.strip():
+            raise RuntimeError(f"NODE_QA_REQUIRED: {expected_role} account is missing")
+        accounts[expected_role] = account.strip()
+        runs = report.get("runs")
+        if not isinstance(runs, list) or len(runs) < 3 or any(not isinstance(row, dict) for row in runs):
+            raise RuntimeError(f"NODE_QA_REQUIRED: {expected_role} requires at least 3 runs")
+        for row in runs:
+            failure_class = row.get("failure_class")
+            if isinstance(failure_class, str) and failure_class in DATA_CORRUPTION_CLASSES:
+                raise RuntimeError(f"NODE_QA_FAILED: data corruption ({failure_class}) in {expected_role} run")
+        passes = [row for row in runs if row.get("status") == "PASS"]
+        for row in passes:
+            if row.get("model") != NODE_MODEL_ID:
+                raise RuntimeError(f"NODE_QA_REQUIRED: {expected_role} PASS run must use {NODE_MODEL_ID}")
+            if row.get("cold") != "PASS" or row.get("cleanup") != "both PASS":
+                raise RuntimeError(f"NODE_QA_REQUIRED: {expected_role} PASS run requires cold PASS and both PASS cleanup")
+            if external_write and (row.get("external_write_audit") != "PASS" or row.get("cold_exports_executed") != 0):
+                raise RuntimeError(
+                    f"NODE_QA_REQUIRED: {expected_role} export PASS run requires external_write_audit=PASS and cold_exports_executed=0"
+                )
+        if external_write and len(passes) != len(runs):
+            raise RuntimeError(f"NODE_QA_REQUIRED: {expected_role} external write node requires 3/3 PASS")
+        if len(passes) < 2:
+            raise RuntimeError(f"NODE_QA_REQUIRED: {expected_role} requires at least 2/3 PASS")
+    if accounts["worker"] == accounts["reviewer"]:
+        raise RuntimeError("NODE_QA_REQUIRED: worker and reviewer must use distinct Studio accounts")
 
 
 def verify_qa_evidence(evidence_file, reviewed_sha):
@@ -474,8 +586,12 @@ def check_pr(args):
         verify_trivial_rebase(previous_sha, args.reviewed_sha, obligations["merge_base"])
     verify_approval(obligations, args)
     verify_pr_reviews(args.pr, args.reviewed_sha, allow_bot_review_skip=args.allow_bot_review_skip)
-    if classify_pr_requires_qa(obligations, args.reviewed_sha) or args.qa_evidence_file is not None:
+    qa_modes = classify_pr_qa_modes(obligations, args.reviewed_sha)
+    pr_changed = set(file_changes(obligations["merge_base"], args.reviewed_sha).keys())
+    if "studio" in qa_modes or args.qa_evidence_file is not None:
         verify_qa_evidence(args.qa_evidence_file, args.reviewed_sha)
+    if "node" in qa_modes or args.node_evidence_file is not None:
+        verify_node_evidence(args.node_evidence_file, args.reviewed_sha, pr_changed)
     if verify_pr_state(args.pr, args.reviewed_sha) != pr_base_sha:
         raise RuntimeError("BASE_CHANGED: the PR base changed during checks")
     if live_branch_head(BASE) != target_base:
@@ -564,6 +680,7 @@ def main(argv=None):
     pr.add_argument("--require-code-review", action="store_true", help="require both reviewers to pass the reviewed SHA")
     pr.add_argument("--review-evidence-file", type=Path, help="UTF-8 file with exact review verdict lines")
     pr.add_argument("--qa-evidence-file", type=Path, default=None, help="UTF-8 file with exact live QA verdict lines")
+    pr.add_argument("--node-evidence-file", type=Path, default=None, help="UTF-8 JSON file with worker/reviewer node acceptance results")
     pr.add_argument("--allow-trivial-rebase-from", metavar="SHA", help="reuse both PASS verdicts for a verified rebase delta")
     pr.add_argument("--allow-bot-review-skip", action="store_true",
                     help="skip GitHub Codex bot review check (open review threads still block)")
