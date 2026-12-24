@@ -128,7 +128,7 @@ export async function configureBinning(channel,parameters,{request,inputMapping,
  };
  const act=async(key,action)=>{
   const owner=s.node_binning.frame.controls[key];need(owner,'bound binning control missing: '+key);
-  const match=e=>(e.tid===owner+(action.verb==='set_checked'?';DisplayEl':'')||action.verb!=='set_checked'&&e.tid===null&&e.identity?.anchor_tid===owner&&e.signature?.tag==='input')&&e.allowed_actions.includes(action.verb);
+  const match=e=>(e.tid===owner+(action.verb==='set_checked'?';DisplayEl':'')||action.verb!=='set_checked'&&e.tid===null&&(e.identity?.anchor_tid===owner||e.binning_input===owner)&&e.signature?.tag==='input')&&e.allowed_actions.includes(action.verb);
   await show(action.verb==='set_checked'?e=>match(e)&&e.interaction?.state!=='point_not_observed':match);
   await channel.perform({condition:'set binning '+key,initialObservation:s,ready:binningReady,identity:s=>({node:s.prepared_node_context,field:s.node_binning.selected.record_id}),
    resolve:s=>({...action,ref:one(s,match,'exact binning control required: '+key).ref})});

@@ -3675,8 +3675,9 @@ function readRenderedInputMapping(observation) {
       // x-form-cb-checked are Loginom's Ext checkbox state, not input.value.
       const tid=getTid(element),ownerTid=tid?.replace(/;(?:Display|Input)El$/,'');
       if (ownerTid!==tid && element.matches('.x-form-checkbox,.x-form-radio')) {
-        const owners=tids.get(ownerTid)??[];
-        if (owners.length===1 && owners[0].contains(element)) return {kind:element.matches('.x-form-radio')?'radio':'checkbox',
+        // A hidden twin of the panel can carry the same tid: the owner is the one around this element.
+        const owners=(tids.get(ownerTid)??[]).filter(owner=>owner.contains(element));
+        if (owners.length===1) return {kind:element.matches('.x-form-radio')?'radio':'checkbox',
           checked:owners[0].classList.contains('x-form-cb-checked'),indeterminate:false,source:'loginom_ext',owner_ref:refOf(owners[0])};
       }
       const value=element.getAttribute('aria-checked');
@@ -3864,6 +3865,10 @@ function readRenderedInputMapping(observation) {
       const combo=comboPart(element);
       const filterCell=filterCells.get(state.ids.get(element)),outputColumn=outputColumnCells.get(state.ids.get(element)),reformColumnField=reformColumnCells.get(state.ids.get(element)),importDefinitionCell=importDefinitionCells.get(state.ids.get(element));
       const smoothingCell=smoothingCells.get(state.ids.get(element));
+      // A binning wizard keeps the settings panel of the field it showed before: the same tids exist twice, so an input is
+      // no longer anchored to its own control. Name that control: only the panel in sight has visible inputs.
+      const binningOwner=wizard.stage==='binning'&&tid===null&&element.tagName.toLowerCase()==='input'?getTid(element.parentElement?.closest('[data-tid]')):null;
+      const binningInput=binningOwner?.startsWith('MethodSettingFrame;')?binningOwner:null;
       const elimOutlierCell=elimOutlierCells.get(state.ids.get(element));
       const dateTimeCell=dateTimeCells.get(state.ids.get(element));
       const crossTableField=crossTableCells.get(state.ids.get(element));
@@ -3998,7 +4003,7 @@ function readRenderedInputMapping(observation) {
         ? 'Открыть список: '+(combo.field.name==='type'?'Тип данных':'Вид данных'):''), scope: scopeOf(element), ...fieldValue,
         ...(viewToggle?{view_toggle:viewToggle}:{}),...(viewerVendor?{viewer_vendor:viewerVendor}:{}),...(viewerControl?{viewer_card:viewerControl}:{}),...(tableScroller?{table_scroller:tableScroller}:{}),...(processGrid?{process_grid:processGrid}:{}),...(processExpander?{process_expander:processExpander}:{}),...(processRow?{process_row:processRow}:{}),...(processMenu?{process_menu:processMenu}:{}),
         ...(outputColumn?{output_column:outputColumn}:{}),...(reformColumnField?{reform_column:reformColumnField}:{}),...(importDefinitionCell?{import_definition_cell:importDefinitionCell}:{}),
-        ...(collapseField?{collapse_field:collapseField}:{}),...(missingValuesField?{missing_values_field:missingValuesField}:{}),...(dateTimeCell?{date_time_cell:dateTimeCell}:{}),...(smoothingCell?{smoothing_cell:smoothingCell}:{}),...(elimOutlierCell?{elim_outlier_cell:elimOutlierCell}:{}),...(replacementField?{replacement_field:replacementField}:{}), ...(crossTableField?{crosstable_field:crossTableField}:{}), ...(groupingField ? {grouping_field:groupingField} : {}), ...(datatovarField?{datatovar_field:datatovarField}:{}), ...(sortingField?{sorting_field:sortingField}:{}),
+        ...(collapseField?{collapse_field:collapseField}:{}),...(missingValuesField?{missing_values_field:missingValuesField}:{}),...(dateTimeCell?{date_time_cell:dateTimeCell}:{}),...(smoothingCell?{smoothing_cell:smoothingCell}:{}),...(binningInput?{binning_input:binningInput}:{}),...(elimOutlierCell?{elim_outlier_cell:elimOutlierCell}:{}),...(replacementField?{replacement_field:replacementField}:{}), ...(crossTableField?{crosstable_field:crossTableField}:{}), ...(groupingField ? {grouping_field:groupingField} : {}), ...(datatovarField?{datatovar_field:datatovarField}:{}), ...(sortingField?{sorting_field:sortingField}:{}),
         ...(storageEntry ? {storage_entry:storageEntry} : {}),
         ...(graphNodeOf(element) ? {graph_node:graphNodeOf(element)} : {}),
         ...(scroll ? { scroll } : {}),

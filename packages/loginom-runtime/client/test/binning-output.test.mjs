@@ -65,3 +65,12 @@ test('derived output inspection refuses foreign owners/ports and incomplete, reo
   const f=fixture(change);await assert.rejects(f.run(),/Binning output:/);assert.deepEqual(f.calls,['open:0']);
  }
 });
+// Live 2026-12-24: after the field was changed the retained outputs stay in place and the new ones follow at the end.
+test('the outputs of a changed field may follow the input columns, each block in its own order',async()=>{
+ const reorder=pick=>s=>{const m=s.node_mapping,all=m.target_fields;if(all[1]?.name!=='X')return;m.target_fields=pick(all).map((f,index)=>({...f,index}));};
+ const own=f=>f.name.startsWith('X_');
+ const moved=await fixture(reorder(all=>[...all.filter(f=>!own(f)),...all.filter(own)])).run();
+ assert.deepEqual(moved.ports[0].schema.map(f=>f.name).slice(0,4),['RowID','X','Note','X_BinsID']);
+ for(const pick of [all=>[...all.filter(f=>!own(f)),...all.filter(own).reverse()],all=>[all.at(-1),...all.slice(0,-1)],all=>all.filter(f=>f.name!=='X_Label'),all=>all.map(f=>f.name==='X_Label'?{...f,name:'X_Number'}:f)])
+  await assert.rejects(fixture(reorder(pick)).run(),/schema.order differs/);
+});

@@ -1169,6 +1169,26 @@ test('Loginom Ext DisplayEl state is read from its exact checked owner and radio
   assert.equal((await page.act({verb:'set_checked',ref:target.ref,checked:true},s)).status,'SUCCEEDED');
 });
 
+// Live 2026-12-24: after its field is changed a binning wizard keeps the settings panel of the earlier field, hidden, with the same tids.
+test('a control of the binning panel in sight is read past its hidden twin',async()=>{
+  const page=new Page();page.waitForTimeout=async ms=>{page.clock.advance(ms);};
+  const root=page.add('div','MF;TF-1;WizrdMCF','',{x:0,y:0,width:1000,height:700}),wizard=page.add('div','MF;TF-1;WizrdMCF;MethodSettingsWizard-1','',{x:0,y:0,width:1000,height:700},root);
+  page.add('div','MF;TF-1;WizrdMCF;MethodSettingsWizard-1;grdColumns','',{x:10,y:520,width:400,height:100},wizard);
+  const panel=(shown,y)=>{
+    const frame=page.add('div','MethodSettingFrame','',{x:10,y,width:400,height:200},wizard);if(!shown)frame.style.display='none';
+    const flag=page.add('div','MethodSettingFrame;chkRoundingLevel','',{x:20,y:y+10,width:200,height:30},frame);flag.attrs.class=shown?'x-form-cb-checked':'';flag.classList.contains=name=>flag.attrs.class.split(' ').includes(name);
+    const display=page.add('span','MethodSettingFrame;chkRoundingLevel;DisplayEl','',{x:20,y:y+10,width:20,height:20},flag);display.attrs.class='x-form-checkbox';display.classList.contains=name=>display.attrs.class.split(' ').includes(name);
+    const box=page.add('div','MethodSettingFrame;cbbCountBins;ValueControl','',{x:20,y:y+50,width:200,height:30},frame);
+    return page.add('input',null,'',{x:22,y:y+52,width:150,height:24},box);
+  };
+  panel(false,300);panel(true,60);
+  const s=await page.observe(),flags=s.ui.elements.filter(e=>e.tid==='MethodSettingFrame;chkRoundingLevel;DisplayEl'),inputs=s.ui.elements.filter(e=>e.binning_input);
+  assert.equal(s.wizard.stage,'binning');
+  assert.equal(flags.length,1);assert.equal(flags[0].check_state?.checked,true);assert.ok(flags[0].allowed_actions.includes('set_checked'));
+  assert.deepEqual(inputs.map(e=>[e.binning_input,e.tid]),[['MethodSettingFrame;cbbCountBins;ValueControl',null]]);
+  assert.notEqual(inputs[0].identity.anchor_tid,'MethodSettingFrame;cbbCountBins;ValueControl');
+});
+
 test('file storage directory uses active complete breadcrumbs and never proves file absence', async () => {
   const page=new Page();
   page.add('div','MF;TF-1;FileStorageForm;pnlFileStorage;tbl');
