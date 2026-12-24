@@ -473,6 +473,7 @@ async function handle(message) {
       const session = await createSession(config, {
         headless: input.headless === true,
         desktopWindow: input.desktopWindow,
+        windowBounds: login.windowBounds,
         managed: { directory, browserPath: resources.browserPath, browserRoot: resources.browserRoot },
       })
       state.session = session

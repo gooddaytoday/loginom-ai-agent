@@ -90,6 +90,12 @@ test('Desktop launches a normal window in physical bounds and retains device sca
   assert.deepEqual(browserLaunch(true, 'win32', {}, true), browserLaunch(true, 'win32', {}));
 });
 
+test('a Mac Desktop window without placement (package view, a chat the app gave no bounds) starts maximized', () => {
+  assert.deepEqual(browserLaunch(false, 'darwin', {}, true), {
+    args:['--start-maximized','--force-device-scale-factor=1'], viewport:null, windowMode:'maximized',
+  });
+});
+
 test('headed launch keeps the Files refresh control visible without a window manager', {
   skip: !process.env.LOGINOM_DOCK_TEST_BROWSER || process.env.LOGINOM_DOCK_TEST_HEADED !== '1',
   timeout: 30000,

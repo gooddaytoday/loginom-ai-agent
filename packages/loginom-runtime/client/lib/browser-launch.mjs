@@ -71,7 +71,9 @@ export function browserLaunch(headless, platform = process.platform, env = proce
   // stands), where nothing maximizes it and the native Files toolbar would
   // otherwise fall off the edge.
   const fixedSize = platform === 'linux' && !env.XDG_CURRENT_DESKTOP && !env.DESKTOP_SESSION && !env.WAYLAND_DISPLAY;
-  if (!headless && desktopWindow) return {
+  // A package view, and a chat the Desktop app gave no bounds, have nothing to
+  // place the window by. On macOS such a normal window stays small.
+  if (!headless && desktopWindow && (bounds || platform !== 'darwin')) return {
     args: ['--force-device-scale-factor=1',
       ...(bounds ? [`--window-position=${bounds.x},${bounds.y}`, `--window-size=${bounds.width},${bounds.height}`]
         : fixedSize ? ['--window-size=1280,800'] : [])],
