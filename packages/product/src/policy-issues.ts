@@ -3,6 +3,7 @@ export const policyIssues = [
   "syntax",
   "unreadable",
   "permissions",
+  "unchecked",
   "document",
   "unknown",
   "network",

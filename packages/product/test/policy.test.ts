@@ -131,7 +131,7 @@ describe("the check of access rights on Windows", () => {
     const trusted = MachinePolicy.remember(check, 150)
     const read = () => MachinePolicy.read({ file, trusted })
     for (let index = 0; index < 5; index++)
-      expect(await read()).toEqual({ state: "invalid", file, issue: "unreadable" })
+      expect(await read()).toEqual({ state: "invalid", file, issue: "unchecked" })
     expect(calls).toHaveLength(1)
     await writeFile(file, '{"updates":"off"}')
     await read()
@@ -171,4 +171,15 @@ test.each([
     expected,
   )
   expect(MachinePolicy.registryProgramData("", "C:")).toBeUndefined()
+})
+
+test("a check whose own program is missing closes the network instead of hiding the file", async () => {
+  const file = path.join(await temporary(), "policy.json")
+  await writeFile(file, '{"network":"closed"}')
+  const error = Object.assign(new Error("spawn powershell.exe ENOENT"), { code: "ENOENT" })
+  expect(await MachinePolicy.read({ file, trusted: () => Promise.reject(error) })).toEqual({
+    state: "invalid",
+    file,
+    issue: "unchecked",
+  })
 })

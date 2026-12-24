@@ -696,6 +696,7 @@ export default {
   "diagnostics.policyIssue.channel": "Set channel to stable or unstable.",
   "diagnostics.policyIssue.feedUrl": "Set feedUrl to an HTTPS address without credentials, a query, or a fragment.",
   "diagnostics.policyIssue.permissions": "Someone other than the computer administrator can change the file.",
+  "diagnostics.policyIssue.unchecked": "Could not check who can change the file. On Windows this needs PowerShell.",
   "diagnostics.policyIssue.unknown": "The file has an unknown field.",
   "diagnostics.policyIssue.allowed": "Set allowed to a list of addresses such as https://loginom.example:8080, without a path or a query.",
   "diagnostics.policyIssue.network": "Set network to online or closed. The allowed list needs it.",

@@ -114,8 +114,10 @@ export async function read(options: ReadOptions = {}): Promise<Result> {
   const before = await signature(file).catch((error: unknown) => (missing(error) ? undefined : "unreadable"))
   if (before === undefined) return { state: "absent", file }
   try {
-    if (!(await (options.trusted ?? administratorFile)(file, options.signal)))
-      return { state: "invalid", file, issue: "permissions" }
+    // The file is there. A check that cannot run, even because its program is missing, says nothing good about it.
+    const trusted = await (options.trusted ?? administratorFile)(file, options.signal).catch(() => undefined)
+    options.signal?.throwIfAborted()
+    if (!trusted) return { state: "invalid", file, issue: trusted === false ? "permissions" : "unchecked" }
     // O_NOFOLLOW does not exist on Windows, where the access check rejects reparse points.
     const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
     try {
