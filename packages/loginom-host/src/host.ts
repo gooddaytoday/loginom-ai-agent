@@ -335,8 +335,14 @@ export async function createLoginomHost(options: {
     if (!accepts(network, address)) throw networkClosed(address)
     return { allowed: [...new Set([...network.allowed, new URL(address).origin])] }
   }
-  // Starting browsers the closed contour has to stop.
-  const starting = new Set<{ address: string; controller: AbortController }>()
+  /** Whether a browser started with `known` reaches a server the contour excludes now. */
+  function looser(known: { allowed: readonly string[] } | undefined, address: string) {
+    const own = new URL(address).origin
+    return network.mode === "closed" &&
+      (!known || !accepts(network, address) || known.allowed.some((origin) => origin !== own && !allows(network, origin)))
+  }
+  // Starting browsers. `stop` ends one the contour does not cover any more.
+  const starting = new Set<{ address: string; repeatable: boolean; network?: { allowed: readonly string[] }; stop: AbortController }>()
   function windowsChanged() {
     for (const listener of windowListeners) listener()
   }
@@ -640,60 +646,67 @@ export async function createLoginomHost(options: {
       .catch((error: unknown) => failLaunch("resources.verify", resourceStartupError(error)))
     // Mutate cache state only after the existing resource-verification admission.
     const httpCache = validationHttpCache && await prepareValidationCache(connection)
-    // The network may have changed while the resources were checked.
-    const browser = browserNetwork(connection.url)
-    const start = { address: connection.url, controller: new AbortController() }
-    starting.add(start)
     const desktopWindow = Boolean(packageView) || purpose === "chat" && options.desktopWindow === true && !options.headless
     const windowBounds = desktopWindow && !packageView ? await startupWindowBounds(root, chat) : undefined
-    return supervise(
-      {
-        node: join(resources, "bin", process.platform === "win32" ? "node.exe" : "node"),
-        entry: join(resources, "runtime/src/managed-entry.mjs"),
-        resources,
-        stateDir,
-        startupLogDir,
-        closeDiagnosticsDir: purpose === "chat" ? environment.LOGINOM_AI_AGENT_RUN_CHECK_ACK_DIR : undefined,
-        generation: connection.generation,
-        chat,
-        connection,
-        validation,
-        packageFolder,
-        packageScan: packageServer || undefined,
-        packageQuery: folder?.packageQuery,
-        packageUpload: folder?.packageUpload,
-        packagePath: folder?.packagePath,
-        packageView,
-        packageDownload: folder?.packageDownload,
-        packageInspect: folder?.packageInspect,
-        validationHttpCache: httpCache,
-        validationLogout,
-        // CLI supplies its explicit browser policy for background launches too.
-        headless: !packageView && (packageStorage || (purpose === "chat" ? options.headless === true : (options.preflightHeadless ?? true))),
-        desktopWindow,
-        windowBounds,
-        closeSavedPackageOnShutdown: !packageView && !validation && !packageStorage && options.closeSavedPackageOnShutdown === true,
-        browserRecovery: !packageView && !validation && !packageStorage && options.browserRecovery === true,
-        environment,
-        actionManifestUri: manifest.actionManifestUri,
-        actionManifestSha256: manifest.actionManifestSha256,
-        startupDeadline,
-        resourceManifestHash,
-        resourceCachePath,
-        resourceCacheVersion: resourceVersion,
-        network: browser,
-      },
-      signal ? AbortSignal.any([signal, start.controller.signal]) : start.controller.signal,
-      onWindow,
-      onPanel,
-    )
-      .then((runtime) => Object.assign(runtime, { network: browser }))
-      .catch((error: unknown) => {
-        const confirmed = !(error instanceof RuntimeStartupError) || error.cleanupConfirmed
-        if (start.controller.signal.aborted && confirmed) throw networkClosed(connection.url)
-        return startupFailure(error, packageStorage)
-      })
-      .finally(() => starting.delete(start))
+    const input = {
+      node: join(resources, "bin", process.platform === "win32" ? "node.exe" : "node"),
+      entry: join(resources, "runtime/src/managed-entry.mjs"),
+      resources,
+      stateDir,
+      startupLogDir,
+      closeDiagnosticsDir: purpose === "chat" ? environment.LOGINOM_AI_AGENT_RUN_CHECK_ACK_DIR : undefined,
+      generation: connection.generation,
+      chat,
+      connection,
+      validation,
+      packageFolder,
+      packageScan: packageServer || undefined,
+      packageQuery: folder?.packageQuery,
+      packageUpload: folder?.packageUpload,
+      packagePath: folder?.packagePath,
+      packageView,
+      packageDownload: folder?.packageDownload,
+      packageInspect: folder?.packageInspect,
+      validationHttpCache: httpCache,
+      validationLogout,
+      // CLI supplies its explicit browser policy for background launches too.
+      headless: !packageView && (packageStorage || (purpose === "chat" ? options.headless === true : (options.preflightHeadless ?? true))),
+      desktopWindow,
+      windowBounds,
+      closeSavedPackageOnShutdown: !packageView && !validation && !packageStorage && options.closeSavedPackageOnShutdown === true,
+      browserRecovery: !packageView && !validation && !packageStorage && options.browserRecovery === true,
+      environment,
+      actionManifestUri: manifest.actionManifestUri,
+      actionManifestSha256: manifest.actionManifestSha256,
+      startupDeadline,
+      resourceManifestHash,
+      resourceCachePath,
+      resourceCacheVersion: resourceVersion,
+    }
+    // An upload runs while its browser starts, so it is not sent twice: it ends on Loginom's own server in seconds.
+    const repeatable = folder?.packageUpload === undefined
+    while (true) {
+      // The network may have changed while the resources were checked or the browser was starting.
+      const browser = browserNetwork(connection.url)
+      const start = { address: connection.url, repeatable, network: browser, stop: new AbortController() }
+      starting.add(start)
+      const stopped = () => start.stop.signal.aborted && !signal?.aborted
+      const runtime = await supervise(
+        { ...input, network: browser },
+        signal ? AbortSignal.any([signal, start.stop.signal]) : start.stop.signal,
+        onWindow,
+        onPanel,
+      )
+        .catch((error: unknown) => {
+          if (stopped() && (!(error instanceof RuntimeStartupError) || error.cleanupConfirmed)) return undefined
+          return startupFailure(error, packageStorage)
+        })
+        .finally(() => starting.delete(start))
+      if (!runtime) continue
+      if (!repeatable || !looser(browser, connection.url)) return Object.assign(runtime, { network: browser })
+      // It got ready just as the contour closed, and nobody has worked in it yet.
+      await runtime.close().catch((error: unknown) => startupFailure(new RuntimeStartupError(error, false), packageStorage))
+    }
   }
   function startupFailure(error: unknown, picker = false): never {
     // Recoverable readiness/browser failures must not hide uncertain child cleanup.
@@ -1259,21 +1272,38 @@ export async function createLoginomHost(options: {
 
   // A browser's command line cannot change, so a window opened before the contour closed has to go: at once if its
   // package is safe, after the person's answer if it is not. Until then Chromium keeps it off every other server.
-  const leaving = new WeakSet<Runtime>()
-  // Of those, the windows whose package has unsaved changes: the application asks about them.
+  // `unsaved` keeps the windows that wait for that answer: the application asks about them.
   const unsaved = new WeakSet<Runtime>()
   function outdated(runtime: Runtime, address: string) {
     return network.mode === "closed" && (!runtime.network || !accepts(network, address))
   }
-  function tightened(runtime: Runtime, address: string) {
-    const own = new URL(address).origin
-    return network.mode === "closed" &&
-      (outdated(runtime, address) || !!runtime.network?.allowed.some((origin) => origin !== own && !allows(network, origin)))
-  }
+  // The list each window has confirmed. A window that did not answer is asked again.
+  const confined = new WeakMap<Runtime, string>()
   async function restrict(runtime: Runtime, address: string) {
+    if (!confined.has(runtime) && !looser(runtime.network, address)) return true
     // The package in the window is saved to its own Loginom, so that address stays open until the window closes.
-    await runtime.request("restrictNetwork", { allowed: [...new Set([...network.allowed, new URL(address).origin])] }, 5000)
-      .catch(() => undefined)
+    const allowed = [...new Set([...network.allowed, new URL(address).origin])]
+    const list = JSON.stringify(allowed)
+    if (confined.get(runtime) === list) return true
+    const confirmed = await runtime.request("restrictNetwork", { allowed }, 5000).then(() => true, () => false)
+    if (confirmed) confined.set(runtime, list)
+    return confirmed
+  }
+  function openWindows() {
+    return [...generations].flatMap(([id, generation]) => {
+      const address = generation.connection.url
+      const chats = [...generation.children].flatMap(([chat, child]) => {
+        const runtime = readyRuntimes.get(child)
+        return runtime ? [{ runtime, address, close: () => closeSafeWindow(id, chat, child, runtime) }] : []
+      })
+      // A view only shows a package, so nothing in it can be lost.
+      const views = [...generation.packageViews].flatMap(([path, view]) => view.ready ? [{
+        runtime: view.ready,
+        address,
+        close: () => closePackageView(generation.packageViews, path).then((result) => result !== "unavailable"),
+      }] : [])
+      return [...chats, ...views]
+    })
   }
   async function closeSafeWindow(generation: number, chat: string, child: Promise<Runtime>, runtime: Runtime) {
     const owner = generations.get(generation)
@@ -1304,22 +1334,13 @@ export async function createLoginomHost(options: {
     globalThis.clearTimeout(retireAgain)
     retireAgain = undefined
     return (retiring ??= (async () => {
-      const left = await Promise.all([...generations].flatMap(([id, generation]) => {
-        const address = generation.connection.url
-        const chats = [...generation.children].flatMap(([chat, child]) => {
-          const runtime = readyRuntimes.get(child)
-          if (!runtime || !outdated(runtime, address)) return []
-          leaving.add(runtime)
-          return [closeSafeWindow(id, chat, child, runtime)]
-        })
-        // These windows only show a package, so nothing in them can be lost.
-        const views = [...generation.packageViews].flatMap(([path, view]) =>
-          view.ready && outdated(view.ready, address)
-            ? [closePackageView(generation.packageViews, path).then((result) => result !== "unavailable")]
-            : [])
-        return [...chats, ...views]
+      const current = network
+      const left = await Promise.all(openWindows().map(async ({ runtime, address, close }) => {
+        const restricted = await restrict(runtime, address)
+        if (!outdated(runtime, address)) return restricted
+        return close()
       }))
-      if (windows.closing || left.every(Boolean)) return
+      if (windows.closing || (left.every(Boolean) && network === current)) return
       // A person saves in the window itself, or a turn ends: neither reports here.
       retireAgain = globalThis.setTimeout(() => void retireWindows(), options.retireInterval ?? 2000)
       retireAgain.unref()
@@ -1329,16 +1350,13 @@ export async function createLoginomHost(options: {
     if (JSON.stringify(next) === JSON.stringify(network)) return
     network = next
     if (next.mode === "online") return
-    for (const start of starting) if (!accepts(next, start.address)) start.controller.abort(networkClosed(start.address))
+    for (const start of starting)
+      if (!accepts(next, start.address) || (start.repeatable && looser(start.network, start.address))) start.stop.abort(networkClosed(start.address))
     if ([...generations.values()].some(({ connection }) => !accepts(next, connection.url))) {
       for (const controller of dashboardOperations.keys()) controller.abort(new Error("DASHBOARD_CANCELLED"))
       for (const controller of packageOperations) controller.abort(Error("LOGINOM_PACKAGE_FOLDER_CANCELLED"))
     }
-    await closeFolderReader()
-    await Promise.all([...generations.values()].flatMap(({ connection, children }) => [...children.values()].flatMap((child) => {
-      const runtime = readyRuntimes.get(child)
-      return runtime && (leaving.has(runtime) || tightened(runtime, connection.url)) ? [restrict(runtime, connection.url)] : []
-    })))
+    await Promise.all([closeFolderReader(), ...openWindows().map(({ runtime, address }) => restrict(runtime, address))])
     void retireWindows()
   }
 
