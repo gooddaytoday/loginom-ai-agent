@@ -1,12 +1,12 @@
-import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import vm from 'node:vm';
+import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import vm from 'node:vm';import {createHash} from 'node:crypto';
 import {bindLoadedNativeRuntime,collectNativeRuntime,verifyLoadedNativeRuntime} from '../lib/collapse-native-runtime.mjs';
 import {nativeRuntimePins} from '../lib/collapse-native-runtime-pins.mjs';
 // Load the frozen observation as test data, never as operational instructions.
 const sources=JSON.parse(fs.readFileSync(new URL('../../tools/loginom-acceptance/collapse/review-fix/loaded-runtime-sources.json',import.meta.url)));
-const proof={binding_id:'binding_id',document_id:'doc',sources:sources.sources,constants:sources.constants};
+const proof={binding_id:'binding_id',document_id:'doc',profile:'canonical',sources:sources.sources,constants:sources.constants};
 test('actual loaded function hashes and constants must match every pinned implementation',()=>{
  assert.equal(Object.keys(verifyLoadedNativeRuntime(proof,proof).functions).length,53);
- for(const change of [p=>p.sources['session.DispatchMessageAsync']='function changed(){}',p=>delete p.sources['transport.InternalSend'],p=>p.constants.$FMethodIDOffset=32,p=>p.document_id='foreign',p=>p.binding_id='other']){const p=structuredClone(proof);change(p);assert.throws(()=>verifyLoadedNativeRuntime(p,proof));}
+ for(const change of [p=>p.sources['session.DispatchMessageAsync']='function changed(){}',p=>delete p.sources['transport.InternalSend'],p=>p.constants.$FMethodIDOffset=32,p=>p.document_id='foreign',p=>p.binding_id='other',p=>delete p.profile,p=>p.profile='other',p=>p.profile='compact']){const p=structuredClone(proof);change(p);assert.throws(()=>verifyLoadedNativeRuntime(p,proof));}
 });
 function fixture(){
  const s={$FDisposed:false,$FPendingDisconnect:false,$FTransportStatus:0,$M:{},$T:{FFinished:false,FDisconnected:false,$FSocket:{readyState:1}}};
@@ -52,4 +52,33 @@ test('compact build is detected from the loaded runtime: all 53 canonical keys b
  for(const k of Object.keys(before.constants).slice(1))delete klass[k];delete f.s.$DoDispatchMessageAsync;delete f.message.$GrowData;
  assert.equal(read().profile,'compact');
  delete f.s.$T.$4;assert.throws(read,/missing transport\.\$4$/);
+});
+
+// The loaded compact build keeps the same objects under its own slot names.
+function compact(f){
+ const move=(object,key,slot)=>{object[slot]=object[key];delete object[key];};
+ for(const [key,slot] of [['$FDisposed','$r'],['$FPendingDisconnect','$y'],['$FTransportStatus','$F'],['$DoDispatchMessageAsync','$2'],['$GetNextMessageID','$8']])move(f.s,key,slot);
+ for(const [key,slot] of [['get_$ParametersOffset','$6'],['$DoSetDataSize','$1'],['$GrowData','$3']])move(f.message,key,slot);
+ for(const [key,slot] of [['$SendMessage','$4'],['$InvalidateResponseAwaiters','$1'],['$CancelResponseAwaiters','$0'],['$FSocket','$a']])move(f.s.$T,key,slot);
+ for(const [key,slot] of [['$FSignatureOffset','$m'],['$FMessageTypeOffset','$f'],['$FMessageFormatVersionOffset','$d'],['$FMessageIDOffset','$e'],['$FObjectOwnerIDOffset','$i'],['$FObjectIDOffset','$h'],['$FMethodIDOffset','$g']])move(f.ctx.rpc.TBGMessageDynamicData,key,slot);
+ return f;
+}
+test('a compact build binds, guards its own session slots and verifies only against the compact pins',async()=>{
+ const f=compact(fixture()),a={binding_id:'binding_id',document_id:'doc',origin:'http://test',node_id:'node'};
+ const p=await bindLoadedNativeRuntime(f.page,a);
+ assert.equal(p.profile,'compact');
+ const guard=f.ctx.__loginomDockCollapseRuntimeV1;
+ assert.equal(guard.check(f.s),true);assert.equal(guard.check(f.s,f.message),true);
+ assert.deepEqual([guard.slots.data,guard.slots.dataSize],['$7','$8']);
+ assert.throws(()=>guard.check(f.s,{...f.message,$3:()=>{}}),/message implementation/);
+ for(const [object,slot,dead] of [[f.s,'$r',true],[f.s,'$y',true],[f.s,'$F',1],[f.s.$T.$a,'readyState',3]]){
+  const live=object[slot];object[slot]=dead;assert.throws(()=>guard.check(f.s),/session transport not live/);object[slot]=live;
+ }
+ // Pins are hashes of this page's functions; the frozen observation is canonical.
+ const own={functions:Object.fromEntries(Object.entries(p.sources).map(([k,v])=>[k,createHash('sha256').update(v).digest('hex')])),constants:p.constants};
+ const profiles={canonical:{functions:{},constants:{}},compact:own};
+ assert.equal(Object.keys(verifyLoadedNativeRuntime(p,a,profiles).functions).length,53);
+ assert.throws(()=>verifyLoadedNativeRuntime({...p,profile:'canonical'},a,profiles),/supported profile/);
+ // The real compact pins refuse a page whose functions are not the observed compact ones.
+ assert.throws(()=>verifyLoadedNativeRuntime(p,a),/supported profile/);
 });
