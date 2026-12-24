@@ -114,10 +114,24 @@ export async function configureBinning(channel,parameters,{request,inputMapping,
   }
   need(s.node_binning.intervals.every((b,i)=>Object.entries(wanted.intervals[i]).every(([k,v])=>b[k]===v)),'manual intervals differ from request');
  }
+ // The settings panel of a field scrolls in a short window, and its lower controls are out of sight until then.
+ const show=async match=>{
+  for(let step=0,down=true;!s.ui.elements.some(match)&&step<20;step++){
+   const anchor=s.ui.elements.find(e=>e.tid?.includes(';MethodSettingFrame;')&&e.scroll&&e.allowed_actions.includes('scroll'));
+   if(!anchor)return;
+   const {ref,top,max_top}=anchor.scroll;if(down&&top>=max_top)down=false;
+   if(!down&&top<=0)return;
+   await channel.perform({condition:'scroll binning settings panel',initialObservation:s,ready:binningReady,identity:s=>({node:s.prepared_node_context,scroll:ref,top}),
+    resolve:()=>({verb:'scroll',ref:anchor.ref,delta_y:down?Math.min(120,max_top-top):-Math.min(120,top)})});
+   s=await observeBinning(channel,'binning settings panel scrolled');
+  }
+ };
  const act=async(key,action)=>{
   const owner=s.node_binning.frame.controls[key];need(owner,'bound binning control missing: '+key);
+  const match=e=>(e.tid===owner+(action.verb==='set_checked'?';DisplayEl':'')||action.verb!=='set_checked'&&e.tid===null&&e.identity?.anchor_tid===owner&&e.signature?.tag==='input')&&e.allowed_actions.includes(action.verb);
+  await show(action.verb==='set_checked'?e=>match(e)&&e.interaction?.state!=='point_not_observed':match);
   await channel.perform({condition:'set binning '+key,initialObservation:s,ready:binningReady,identity:s=>({node:s.prepared_node_context,field:s.node_binning.selected.record_id}),
-   resolve:s=>({...action,ref:one(s,e=>(e.tid===owner+(action.verb==='set_checked'?';DisplayEl':'')||action.verb!=='set_checked'&&e.tid===null&&e.identity?.anchor_tid===owner&&e.signature?.tag==='input')&&e.allowed_actions.includes(action.verb),'exact binning control required: '+key).ref})});
+   resolve:s=>({...action,ref:one(s,match,'exact binning control required: '+key).ref})});
   s=await observeBinning(channel,'binning '+key+' readback',s=>s.node_binning.frame?.record_id===baseline.fields.find(f=>f.index===index).record_id);
  };
  if(!applying&&!manual){
@@ -130,6 +144,7 @@ export async function configureBinning(channel,parameters,{request,inputMapping,
   }
   if(wanted.method==='sd'&&s.node_binning.settings.sd_coefficient!==wanted.sd_coefficient){
    const key='cbbSDBinsMode;ValueControl',owner=s.node_binning.frame.controls[key],label='+/- '+wanted.sd_coefficient+' СКО';
+   await show(e=>e.tid===owner+';trg_picker'&&e.allowed_actions.includes('click'));
    await channel.perform({condition:'open owned SD coefficient picker',initialObservation:s,ready:binningReady,identity:()=>field,
     resolve:s=>({verb:'click',ref:one(s,e=>e.tid===owner+';trg_picker'&&e.allowed_actions.includes('click'),'owned SD picker trigger required').ref})});
    s=await observeBinning(channel,'native SD coefficient option',s=>s.ui.elements.some(e=>e.tid?.startsWith(owner+';boundlist;')&&e.label===label&&e.allowed_actions.includes('click')));
@@ -140,6 +155,7 @@ export async function configureBinning(channel,parameters,{request,inputMapping,
   if(wanted.method==='frequency'&&s.node_binning.settings.ties!==(wanted.ties??'next')){
    const label=wanted.ties==='current'?'Сохранять в текущем':'Добавлять в следующий';
    const owner=s.node_binning.frame.controls['cbbMatchingObservationsMode;ValueControl'];
+   await show(e=>e.tid===owner+';trg_picker'&&e.allowed_actions.includes('click'));
    await channel.perform({condition:'open owned binning tie policy picker',initialObservation:s,ready:binningReady,identity:()=>field,
     resolve:s=>({verb:'click',ref:one(s,e=>e.tid===owner+';trg_picker'&&e.allowed_actions.includes('click'),'owned tie policy picker trigger required').ref})});
    s=await observeBinning(channel,'native tie policy option',s=>s.ui.elements.some(e=>e.tid?.startsWith(owner+';boundlist;')&&e.label===label&&e.allowed_actions.includes('click')));

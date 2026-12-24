@@ -3,10 +3,13 @@ import assert from 'node:assert/strict';
 import {configureBinning} from '../lib/binning-procedure.mjs';
 import {validateBinningParameters} from '../lib/binning-parameters.mjs';
 
-async function methodSelection({method='count',replaceEditor=false,closeEditor=false}={}){
+async function methodSelection({method='count',replaceEditor=false,closeEditor=false,below=false}={}){
  const base='W;MethodSettingsWizard-1',editor=base+';grdColumns;tbl;celleditor',calls=[];
  const code={width:2,count:3,sd:5}[method],label={width:'Ширина',count:'Количество',sd:'Коэффициенты СКО'}[method],sizeKey=method==='width'?'edtBinWidth;ValueControl':'cbbCountBins;ValueControl';
- let replacementTicks=0,replacementPending=false;
+ let replacementTicks=0,replacementPending=false,top=0;
+ // The panel of a short window: the number of bins is out of sight until it is scrolled to its end.
+ const panel=base+';MethodSettingFrame;',settle=()=>{s.ui.elements=[cell('W;btnNext','next',['wizard_step']),{...cell(panel+'chkStrictLowerLimit;DisplayEl','limit',['set_checked','scroll']),scroll:{ref:'panel',top,max_top:86}},
+  ...(top>=86?[{tid:null,ref:'size',identity:{anchor_tid:panel+sizeKey},signature:{tag:'input'},allowed_actions:['fill','press']}]:[])];};
  const field={index:0,record_id:'record-X',label:'X',type:'real',method_code:0,bins_count:0,automatic:false};
  const c={verified:true,binding_ready:true,fields:[field],selected:field,method_editor:null,frame:null,settings:null,intervals:[],state:'settings'};
  const cell=(tid,ref,actions)=>({tid,ref,allowed_actions:actions});
@@ -40,10 +43,14 @@ async function methodSelection({method='count',replaceEditor=false,closeEditor=f
      Object.assign(c.settings,{size:null,limits:null,sd_coefficient:1,lower_open:true,upper_open:true});
      Object.assign(c.frame.values,{'chkLowerLimitOpen;ValueControl':true,'chkUpperLimitOpen;ValueControl':true});
     }
+    if(below){c.frame.controls[sizeKey]=panel+sizeKey;c.frame.values[sizeKey]=c.settings.size=5;}
     if(replaceEditor){s.ui.elements=[];replacementPending=true;}
-   }else if(a.verb==='press'){
+   }else if(a.verb==='scroll'){top+=a.delta_y;settle();
+   }else if(a.verb==='fill'){assert.equal(a.ref,'size');c.frame.values[sizeKey]=c.settings.size=Number(a.text);
+   }else if(a.verb==='press'&&a.key==='Tab')assert.equal(a.ref,'size');
+   else if(a.verb==='press'){
     assert.equal(a.ref,replaceEditor?'new-owned-input':'owned-input');assert.equal(a.key,'Enter');c.method_editor=null;
-    s.ui.elements=[cell('W;btnNext','next',['wizard_step'])];
+    s.ui.elements=[cell('W;btnNext','next',['wizard_step'])];if(below)settle();
    }else if(a.verb==='wizard_step'){assert.equal(c.method_editor,null);s.wizard.stage=a.expected_stage;}
    else assert.fail('Unexpected action '+JSON.stringify(a));
   },
@@ -55,6 +62,12 @@ test('native method selection commits its still-open owned CellEditor before adv
  const {result,calls}=await methodSelection();
  assert.equal(result.verified,true);assert.deepEqual(calls.filter(a=>a.verb==='press'),[{verb:'press',ref:'owned-input',key:'Enter'}]);
  assert.deepEqual(calls.filter(a=>a.verb==='wizard_step').map(a=>a.expected_stage),['output_mapping','binning_ranges_mapping','done']);
+});
+// Live 2026-12-23: another field of a saved binning needed its number of bins, hidden below the visible part of the panel.
+test('a control below the visible settings panel is scrolled into view before it is set',async()=>{
+ const {result,calls}=await methodSelection({below:true});
+ assert.equal(result.verified,true);
+ assert.deepEqual(calls.filter(a=>['scroll','fill'].includes(a.verb)),[{verb:'scroll',ref:'limit',delta_y:86},{verb:'fill',ref:'size',text:'2'}]);
 });
 test('SD chooses its native method and returns its observed coefficient and both open tails',async()=>{
  const {result}=await methodSelection({method:'sd'});
