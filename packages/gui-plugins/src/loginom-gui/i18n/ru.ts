@@ -1162,7 +1162,6 @@ export default {
   "catalog.own.reading": "Загружаю…",
   "catalog.own.invalidFile": "Не удалось прочитать навык. Проверьте SKILL.md, справочные файлы и их размер.",
   "catalog.own.importNotice": "Loginom этот навык не проверял. Прочитайте его перед использованием.",
-  "catalog.own.importBlocked": "В закрытом контуре импортировать навыки можно с разрешения администратора.",
   "catalog.own.unverified": "Не проверен Loginom",
   "catalog.own.consent":
     "Понимаю: Loginom этот навык не проверял, а агент будет следовать его указаниям. Результат проверю сам",

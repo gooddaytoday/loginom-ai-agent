@@ -1134,7 +1134,6 @@ export default {
   "catalog.own.reading": "Loading…",
   "catalog.own.invalidFile": "Could not read the skill. Check SKILL.md, the reference files, and their size.",
   "catalog.own.importNotice": "Loginom has not verified this skill. Read it before use.",
-  "catalog.own.importBlocked": "In a closed network, importing skills requires administrator approval.",
   "catalog.own.unverified": "Not verified by Loginom",
   "catalog.own.consent": "Loginom has not verified this skill. The agent will follow its instructions, and I will check the result.",
   "catalog.own.accept": "I understand, continue",

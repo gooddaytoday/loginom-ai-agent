@@ -1079,6 +1079,9 @@ describe("loginom.product permissions (B2.6a)", () => {
         const at = `location[directory]=${encodeURIComponent(test.dir)}`
         const policy = yield* test.call(`/api/rpc/loginom.permission/terminalPolicy?${at}`, { input: {} })
         expect(policy).toEqual({ status: 200, body: { output: { disabled: true } } })
+        // A skill from a file needs only the usual consent there, not the administrator.
+        const own = yield* test.call(`/api/rpc/loginom.own-skills/list?${at}`, { input: {} })
+        expect(own).toMatchObject({ status: 200, body: { output: { importAvailable: true, scratchAvailable: true } } })
         yield* test.prompt(id, script({ tool: "shell", input: { command } }, { text: "end" }))
         expect(names((yield* test.requests(id))[0])).not.toContain("shell")
         expect(yield* test.open(id)).toEqual([])
@@ -1678,6 +1681,15 @@ describe("loginom.product the administrator's deny (B2.6c, В-69)", () => {
         const listed: Record<string, string[]> = {}
         for (const [name, policies] of [
           ["policy", [{ action: "skill.use", resource: "*", effect: "deny" }]],
+          // A name still counts, before the general rule and after it.
+          ["named", [{ action: "skill.use", resource: "workflow-refactor", effect: "deny" }]],
+          [
+            "both",
+            [
+              { action: "skill.use", resource: "workflow-refactor", effect: "deny" },
+              { action: "skill.use", resource: "*", effect: "deny" },
+            ],
+          ],
           ["none", undefined],
         ] as const) {
           const test = yield* boot({ skills: [path.join(outside, "own")] }, undefined, policies)
@@ -1694,6 +1706,13 @@ describe("loginom.product the administrator's deny (B2.6c, В-69)", () => {
         expect(listed.policy).not.toContain("own-notes")
         for (const name of bundled)
           expect([name, listed.none.includes(name), listed.policy.includes(name)]).toEqual([name, true, true])
+        for (const rules of ["named", "both"])
+          expect([rules, ...bundled.filter((name) => listed[rules].includes(name))]).toEqual([
+            rules,
+            ...bundled.filter((name) => name !== "workflow-refactor"),
+          ])
+        expect(listed.named).toContain("own-notes")
+        expect(listed.both).not.toContain("own-notes")
       }).pipe(Effect.scoped, Effect.provideService(Flag.Overrides, undefined)),
     timeout,
   )

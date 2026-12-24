@@ -29,7 +29,6 @@ import { Global } from "@opencode/util/global"
 import { Context, Effect, Layer, Option, Schema, Scope, Stream } from "effect"
 import { Config } from "../config.js"
 import { ConfigEntryObserver } from "../config/plugin/entry-observer.js"
-import { ConfigManaged } from "../config/managed.js"
 import { Credential } from "../credential.js"
 import { Formatter } from "../formatter.js"
 import { Instructions } from "../instructions/index.js"
@@ -123,11 +122,12 @@ export const plugins: readonly InternalPlugin[] = [
         const skills = yield* Skill.Service
         const run = Effect.runPromiseWith(yield* Effect.context<Scope.Scope>())
         const loaded = yield* ConfigEntryObserver.observe(config, ctx.event, ctx.skill.reload())
-        const skillPolicy = (id: string, managedOnly: boolean) => {
-          const entries = managedOnly
-            ? loaded.entries.filter((entry) => entry instanceof ConfigManaged.Document)
-            : loaded.entries
-          return ManagedPolicy.match(ManagedPolicy.statements(entries), "skill.use", id)?.effect
+        const skillPolicy = (id: string) => {
+          const statements = ManagedPolicy.statements(loaded.entries)
+          if (ManagedPolicy.decision(statements, "skill.use", id) === "allow") return undefined
+          // A general denial does not lift the denial of one skill it follows.
+          const narrower = statements.filter((statement) => statement.resource !== "*" || statement.effect !== "deny")
+          return ManagedPolicy.decision(narrower, "skill.use", id) === "deny" ? "name" : "all"
         }
         async function* storedAssistants(sessionID: Session.ID, before?: SessionMessage.ID) {
           const limit = 64

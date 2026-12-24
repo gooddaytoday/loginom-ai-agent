@@ -191,7 +191,7 @@ export default function NewSkillPage(props: { fromConversation?: ConversationSki
         <div class="grid items-start gap-4 md:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
           <div class="flex min-w-0 flex-col gap-4 rounded-lg border border-v2-border-border-muted bg-v2-background-bg-layer-01 p-4 sm:p-5">
             <Show when={form().source === "file"}>
-              <Show when={!blocked()} fallback={<p role="status">{t("catalog.own.importBlocked")}</p>}>
+              <Show when={!blocked()} fallback={<p role="status">{t("catalog.own.status.blocked")}</p>}>
                 <p class="text-sm text-v2-text-text-muted">{t("catalog.own.onlyText")}</p>
                 <div class="flex flex-col gap-3 text-sm">
                   <label class="flex flex-col gap-1">

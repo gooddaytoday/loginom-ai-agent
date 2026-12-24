@@ -225,7 +225,8 @@ export default (
     readMessage: ReadNodeOutputMessage
     bindOwnSkills: ReturnType<typeof ownSkillsProfile>
     registerSkills: (apply: (editor: OwnSkillEditor) => void) => Promise<void>
-    skillPolicy: (id: string, managedOnly: boolean) => "allow" | "deny" | undefined
+    /** What the policy denies this skill with: its own rule or the general `skill.use *`. */
+    skillPolicy: (id: string) => "name" | "all" | undefined
   },
   storedAssistants: (sessionID: Session.ID, before?: SessionMessage.ID) => AsyncIterable<readonly SessionMessage.MediaInfo[]>,
 ) => Plugin.define({
@@ -260,12 +261,12 @@ export default (
     // Skill sources (G6): the bundled catalog owns the product's skill IDs and names, so only it grants access.
     const resources = process.env.LOGINOM_AI_AGENT_RESOURCES
     const catalog = await bundled(resources)
-    const skillAllowed = (id: string) => options.skillPolicy(id, false) !== "deny"
-    const ownSkills = await options.bindOwnSkills(ctx, (id) => {
-      if (!skillAllowed(id)) return false
-      if (!id.startsWith("file.")) return true
-      return !options.networkClosed() || options.skillPolicy(id, true) === "allow"
-    })
+    // «Свои навыки: выключены» (В-76) is the general rule: the bundled skills stay. A rule by name counts for any skill.
+    const skillAllowed = (id: string) => {
+      const denied = options.skillPolicy(id)
+      return denied === undefined || (denied === "all" && catalog.some((entry) => entry.id === id))
+    }
+    const ownSkills = await options.bindOwnSkills(ctx, skillAllowed)
     await options.registerSkills((editor) => {
       ownSkills.apply(editor)
       apply(editor, catalog.filter((entry) => skillAllowed(entry.id)), hub)
