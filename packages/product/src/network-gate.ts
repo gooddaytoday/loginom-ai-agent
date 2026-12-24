@@ -33,6 +33,9 @@ export const refusalIn = (error: unknown) =>
 /** The signal that ends a connection once the contour excludes it. Throws for a target outside the contour. */
 export const admitNow = (target: string | URL) => live?.admitNow(target)
 
+/** Opens the address a form asks before it is saved; dispose the result when the answer is there. */
+export const attempt = (target: string | URL) => live?.attempt(target)
+
 /** `admitNow` for a long connection: `end` runs once the contour excludes it. Call the result when it closes itself. */
 export function hold(target: string | URL, end: () => void) {
   const signal = admitNow(target)
@@ -281,10 +284,7 @@ export function install(network: Live, folders: readonly string[] = []) {
   globalThis.fetch = guarded
   const releaseSockets = guardSockets((host, port, end) => {
     // A bare connection has no scheme: the address is open when either scheme of that host and port is.
-    const url = ["http", "https"].map((scheme) => hostAddress(host, port, scheme)).find((address) => {
-      const current = network.current()
-      return !!current && allows(current, address)
-    })
+    const url = ["http", "https"].map((scheme) => hostAddress(host, port, scheme)).find((address) => network.allows(address))
     if (!url) return closedError(hostAddress(host, port))
     return hold(url, () => end(closedError(url)))
   })

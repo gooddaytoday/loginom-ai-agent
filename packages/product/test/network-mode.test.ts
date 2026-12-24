@@ -223,6 +223,30 @@ describe("a running process", () => {
     expect(cloud.aborted).toBe(true)
   })
 
+  test("an address a form tries is open meanwhile, unless the administrator's list decides", async () => {
+    const files = await profile()
+    await NetworkMode.save(files.config, "closed")
+    using network = files.live()
+    await network.snapshot()
+    const model = "http://model.example:8000/v1/models"
+    let tried: AbortSignal
+    {
+      using _attempt = network.attempt(model)
+      tried = await network.admit(model)
+      expect(network.allows(model)).toBe(true)
+      expect((await network.snapshot()).allowed).toEqual([])
+      expect(tried.aborted).toBe(false)
+      await expect(network.admit("http://model.example:8001/")).rejects.toBeInstanceOf(NetworkMode.ClosedError)
+    }
+    expect(tried.reason).toBeInstanceOf(NetworkMode.ClosedError)
+    await expect(network.admit(model)).rejects.toBeInstanceOf(NetworkMode.ClosedError)
+    using _stand = network.attempt("https://app.loginom.ai/")
+    await expect(network.admit("https://app.loginom.ai/")).rejects.toBeInstanceOf(NetworkMode.ClosedError)
+    using _late = network.attempt(model)
+    files.administrator({ network: "closed", allowed: ["https://loginom.example"] })
+    await expect(network.admit(model)).rejects.toBeInstanceOf(NetworkMode.ClosedError)
+  })
+
   test("started in the contour, it stays there until a restart but takes new addresses", async () => {
     const files = await profile()
     await NetworkMode.save(files.config, "closed")

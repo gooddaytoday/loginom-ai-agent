@@ -397,7 +397,8 @@ export const SettingsProviders: Component<{
   /** In the closed network, everything the administrator allowed; «Show more providers» has nothing to add there. */
   const offered = createMemo(() => {
     if (!networkClosed()) return popular()
-    const listed = new Set(popular().map((item) => item.id))
+    // A model the administrator connected is listed above even while it waits for its key.
+    const listed = new Set([...connected(), ...popular()].map((item) => item.id))
 
     return [
       ...popular(),

@@ -113,7 +113,7 @@ test("the palette promises no subscription and no usage in a closed network", as
   await page.keyboard.press("ControlOrMeta+Shift+P")
   const palette = page.getByRole("dialog")
   await palette.getByRole("combobox").fill("connect model")
-  await expect(palette.getByText("Connect your own server.", { exact: true })).toBeVisible()
+  await expect(palette.getByText("Connect a company model.", { exact: true })).toBeVisible()
   await palette.getByRole("combobox").fill("view usage")
   await expect(palette.getByRole("option", { name: /^View usage/ })).toHaveCount(0)
 })

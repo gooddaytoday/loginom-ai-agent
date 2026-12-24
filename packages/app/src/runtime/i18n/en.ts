@@ -94,7 +94,7 @@ export const dict = {
   "command.project.copyID": "Copy Project ID",
   "command.provider.connect": "Connect model…",
   "command.provider.connect.description": "Connect a model with a subscription, an API key, or your own server.",
-  "command.provider.connect.networkClosed": "Connect your own server.",
+  "command.provider.connect.networkClosed": "Connect a company model.",
   "command.settings.open": "Open settings",
   "command.config.reload": "Reload configuration",
   "command.config.reload.description": "Reload agents, commands, skills, MCP servers and plugins from your config",

@@ -338,7 +338,13 @@ function form(status: ConnectionStatus): Form {
       url: address ?? status.url,
       username: status.username,
       password: "",
-      noPassword: !status.hasPassword && !status.secretServiceKeyMissing && !status.keychainKeyMissing,
+      // Nobody has signed in to that server yet, so nothing says it asks for no password.
+      noPassword:
+        !address &&
+        !!status.username &&
+        !status.hasPassword &&
+        !status.secretServiceKeyMissing &&
+        !status.keychainKeyMissing,
     },
   }
 }

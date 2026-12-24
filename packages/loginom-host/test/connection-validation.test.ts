@@ -289,6 +289,17 @@ test.each([
   15_000,
 )
 
+test("a server silent until the deadline is reported as unavailable", async () => {
+  const f = await fixture("LOGINOM_RUNTIME_TIMEOUT")
+  try {
+    expect(await f.host.api.check(f.candidate)).toMatchObject({
+      browser: { state: "failed", failure: "LOGINOM_LOGIN_UNAVAILABLE" },
+    })
+  } finally {
+    await f.close()
+  }
+}, 15_000)
+
 test.each(["", "LOGINOM_LOGIN_REJECTED"])(
   "chat runtime updates browser status after restore (%s)",
   async (failure) => {
