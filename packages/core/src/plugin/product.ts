@@ -10,6 +10,8 @@ import createLoginomAgent, {
   modelServerIDFamily,
   modelServerFetch,
   modelServerHandlers,
+  networkConnections,
+  NetworkConnectionsRpc,
   pluginID,
   ModelServerRpc,
   ownSkillsProfile,
@@ -34,8 +36,10 @@ import { ConfigEntryObserver } from "../config/plugin/entry-observer.js"
 import { Credential } from "../credential.js"
 import { Formatter } from "../formatter.js"
 import { Instructions } from "../instructions/index.js"
+import { Integration as Integrations } from "../integration.js"
 import type { KV } from "../kv.js"
 import { ManagedPolicy } from "../managed-policy.js"
+import { Model } from "../model.js"
 import { ModelResolver } from "../model-resolver.js"
 import { ModelsDev } from "../models-dev.js"
 import { Provider } from "../provider.js"
@@ -247,6 +251,62 @@ export const plugins: readonly InternalPlugin[] = [
             }),
           )
           .pipe(Effect.orDie)
+        const network = ServiceHost.network()
+        const profile = ServiceHost.networkProfile()
+        if (network && profile) {
+          const providers = yield* Provider.Service
+          const chats = yield* Model.Service
+          const integrations = yield* Integrations.Service
+          // What the pages «Провайдеры» and «Модели» show. OpenCode's free catalog has no connection, so it counts while
+          // it offers a model.
+          const connected = Effect.fnUntraced(function* () {
+            const [available, offered, connections, catalog, denied] = yield* Effect.all([
+              providers.available(),
+              chats.available(),
+              integrations.list(),
+              models.get(),
+              providers.modelUseDenied(),
+            ])
+            const known = new Set<string>(catalog.map(({ info }) => info.id))
+            // A sign-in can move a cloud to another address of its own; only the settings make it somebody's server.
+            const placed = new Set(
+              loaded.entries.flatMap((entry) =>
+                entry.type === "document"
+                  ? Object.entries(entry.info.providers ?? {}).flatMap(([id, item]) => (item.settings?.baseURL ? id : []))
+                  : [],
+              ),
+            )
+            const saved = new Set<string>(connections.flatMap((entry) => (entry.connections.length ? entry.id : [])))
+            const active = available
+              .filter(({ id }) => id !== "opencode" || offered.some((model) => model.providerID === id))
+              .map((provider) => ({
+                id: provider.id,
+                name: provider.name,
+                package: provider.package,
+                settings: provider.settings,
+                cloud: known.has(provider.id) && !placed.has(provider.id),
+                key: saved.has(provider.integrationID ?? provider.id),
+              }))
+            if (!NetworkGate.closed()) return active
+            // The contour takes a provider away, and only its saved connection remains.
+            const cut = connections.flatMap(({ id, name, connections }) =>
+              (known.has(id) || isModelServerID(id)) &&
+              denied(id) &&
+              connections.some((connection) => connection.type === "credential")
+                ? { id, name, cloud: true, key: true }
+                : [],
+            )
+            return [...active, ...cut]
+          })
+          yield* ctx.rpc
+            .register(NetworkConnectionsRpc, {
+              status: () =>
+                connected().pipe(
+                  Effect.flatMap((providers) => Effect.promise(() => networkConnections(network, profile, providers))),
+                ),
+            })
+            .pipe(Effect.orDie)
+        }
         if (models.remoteAvailabilityChanges)
           yield* models.remoteAvailabilityChanges.pipe(
             Stream.runForEach((available) =>

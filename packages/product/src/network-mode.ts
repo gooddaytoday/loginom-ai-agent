@@ -83,9 +83,15 @@ async function choice(config: string): Promise<{ mode: Mode; addresses?: boolean
   return { mode: "online" }
 }
 
+/** The address of the saved Loginom connection. */
+export async function savedLoginom(profile: Profile) {
+  const { url } = record(profile.connection && (await object(path.join(profile.connection, "connection.json"))))
+  return typeof url === "string" && URL.canParse(url) ? url : undefined
+}
+
 /** What a person entered in the forms «Loginom» and «Свой сервер». The public stand is the Internet, not the contour. */
 export async function savedAddresses(profile: Profile) {
-  const connection = profile.connection ? await object(path.join(profile.connection, "connection.json")) : "absent"
+  const loginom = await savedLoginom(profile)
   const configs = await Promise.all(configFiles.map((name) => object(path.join(profile.config, name))))
   const servers = configs.flatMap((config) =>
     Object.entries(record(record(config).providers)).flatMap(([id, provider]) =>
@@ -95,7 +101,7 @@ export async function savedAddresses(profile: Profile) {
   const publicStand = new URL(Product.connection.url).hostname
   return [
     ...new Set(
-      [record(connection).url, ...servers].flatMap((value) => {
+      [loginom, ...servers].flatMap((value) => {
         const url = typeof value === "string" ? URL.parse(value) : null
         if (!url || (url.protocol !== "http:" && url.protocol !== "https:") || url.hostname === publicStand) return []
         return [url.origin]

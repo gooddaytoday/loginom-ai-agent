@@ -20,9 +20,10 @@ async function forms(fields?: MachinePolicy.Fields, choice?: NetworkMode.Mode) {
   cleanup.push(() => rm(data, { recursive: true, force: true }))
   if (choice) await NetworkMode.save(data, choice)
   const file = "policy.json"
+  let current = fields
   const network = NetworkMode.live(() =>
     NetworkMode.read({ config: data }, async () =>
-      fields ? { state: "present", file, fields } : { state: "absent", file },
+      current ? { state: "present", file, fields: current } : { state: "absent", file },
     ),
   )
   await network.snapshot()
@@ -36,7 +37,16 @@ async function forms(fields?: MachinePolicy.Fields, choice?: NetworkMode.Mode) {
       close: async () => {},
       request: async (method, input) => {
         if (method === "connection.settings.check") checked.push(input)
-        return { validationId: "validation", expiresAt: 1, revision: 1, generation: 1 }
+        if (method === "connection.settings.check") return { validationId: "validation", expiresAt: 1 }
+        return {
+          revision: 1,
+          generation: 1,
+          url: "https://loginom.example/app/",
+          username: "analyst",
+          folder: "/analyst",
+          hasPassword: false,
+          state: "ready",
+        }
       },
     }),
   })
@@ -59,6 +69,12 @@ async function forms(fields?: MachinePolicy.Fields, choice?: NetworkMode.Mode) {
   return {
     checked,
     saved,
+    status: () => settings.status({}),
+    use: () => settings.save({ validationId: "validation", revision: 1 }),
+    change: (next: MachinePolicy.Fields) => {
+      current = next
+      return network.snapshot()
+    },
     check: (url: string) =>
       settings.check({ revision: 1, url, username: "analyst", password: { operation: "empty" } }, { signal }),
     discover: (address: string) => Effect.runPromise(servers.discover({ address })),
@@ -77,6 +93,21 @@ test("the administrator's list holds both address forms and is named in the refu
   expect(await form.save("http://192.0.2.1:8000/v1")).toEqual(refusal)
   expect(form.saved).toEqual([])
   expect(await form.save("http://127.0.0.2:1/v1")).toMatchObject({ ok: true })
+})
+
+test("the form takes only Loginom the administrator named, however deep the server opens it", async () => {
+  const fields = { network: "closed", loginom: "https://loginom.example/", allowed: ["https://other.example"] } as const
+  const form = await forms(fields)
+  expect(await form.status()).toMatchObject({ ok: true, value: { administratorAddress: fields.loginom } })
+  expect(await form.check("https://other.example/app/")).toEqual({ ok: false, issue: "addressNotAllowed" })
+  expect(form.checked).toEqual([])
+  expect(await form.check("https://loginom.example/app/")).toMatchObject({ ok: true })
+
+  // The file changes between the check and the save.
+  await form.change({ ...fields, loginom: "https://loginom.example/second/" })
+  expect(await form.use()).toEqual({ ok: false, issue: "addressNotAllowed" })
+  await form.change(fields)
+  expect(await form.use()).toMatchObject({ ok: true })
 })
 
 test("the public stand is open in the contour once the administrator lists it", async () => {

@@ -43,6 +43,7 @@ type Started = {
   readonly root: string
   readonly resources?: string
   readonly network?: NetworkMode.Live
+  readonly networkProfile?: NetworkMode.Profile
   readonly networkSettings?: RpcHandlers<typeof NetworkSettingsRpc>
   ready: Promise<Connection | undefined>
   startup?: "starting" | "ready" | { reason: string }
@@ -92,6 +93,8 @@ export async function start(input: {
   resources?: string
   browserRecovery?: boolean
   network?: NetworkMode.Live
+  /** The folders `network` reads, for the page that names the connections. */
+  networkProfile?: NetworkMode.Profile
   connect?: () => Promise<Connection>
 }) {
   if (state.current && !state.current.closing) throw Error("LOGINOM_HOST_ALREADY_STARTED")
@@ -118,6 +121,7 @@ export async function start(input: {
     root,
     resources: input.resources,
     network: input.network,
+    networkProfile: input.networkProfile,
     networkSettings: input.networkSettings,
     ready: Promise.resolve(undefined),
     startup: connect ? "starting" : undefined,
@@ -167,6 +171,8 @@ export function network() {
   const current = state.current
   if (current && !current.closing) return current.network
 }
+
+export const networkProfile = () => state.current?.networkProfile
 
 /** Read the conversation's existing runtime without taking a run lease. */
 export async function packageSchema(sessionID: string, target?: typeof PackageWorkflow.Type, signal?: AbortSignal) {

@@ -107,6 +107,8 @@ export { registerPackageReferencesRpc } from "./package-references"
 export { modelServerHandlers } from "./model-server"
 export { modelServerFetch } from "./model-server-network"
 export { isModelServerID, modelServerIDFamily } from "@loginom-ai-agent/loginom-host/model-server-id"
+export { Definition as NetworkConnectionsRpc } from "@loginom-ai-agent/loginom-host/network-connections-rpc"
+export { networkConnections } from "./network-connections"
 export { ModelServerRpc } from "@loginom-ai-agent/loginom-host/model-server-rpc"
 
 export const instructionsKey = "profile-instructions"

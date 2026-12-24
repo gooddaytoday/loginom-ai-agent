@@ -167,6 +167,7 @@ const processEffect = Effect.fnUntraced(function* (options: Options, platform: N
             resources: process.env.LOGINOM_AI_AGENT_RESOURCES,
             browserRecovery,
             network,
+            networkProfile,
             networkSettings: settings.handlers,
           }),
         ),

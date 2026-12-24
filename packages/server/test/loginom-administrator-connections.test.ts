@@ -1,12 +1,15 @@
 import { afterEach, expect } from "bun:test"
 import { createHash } from "node:crypto"
+import { mkdir } from "node:fs/promises"
 import { join } from "node:path"
 import { OpenCode } from "@opencode/client/promise"
 import { NetworkGate, NetworkMode } from "@opencode/util/network-gate"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Effect, Layer, PlatformError, Schedule } from "effect"
+import { ServiceHost } from "../../loginom-agent/src/host"
 import { ModelServerRpc } from "../../loginom-host/src/model-server-rpc"
+import { Definition as NetworkConnectionsRpc } from "../../loginom-host/src/network-connections-rpc"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { serveRoutes } from "./fixture/routes"
@@ -209,5 +212,163 @@ it.live("a model server moves to its new address in one edit, with its key", () 
     expect(yield* save({ address: moved.address, models: ["llama"], replaces: movedID })).toMatchObject({ ok: true })
     expect(yield* models((ids) => ids.includes(`${movedID}/llama`))).toEqual([`${movedID}/llama`])
     expect(yield* keys).toEqual([movedID])
+  }),
+)
+
+type Fields = Extract<NetworkMode.Snapshot["policy"], { state: "present" }>["fields"]
+
+/** A service of the profile that saved `loginom`, on the network its files and `fields` describe. */
+const profile = Effect.fnUntraced(function* (input: { loginom?: string; content: object; fields?: Fields }) {
+  const { path } = yield* tmpdirScoped("loginom-connections-")
+  const files = { config: path, connection: NetworkMode.connectionDirectory(path) }
+  yield* Effect.promise(async () => {
+    await Bun.write(join(path, "loginom-ai-agent.json"), JSON.stringify(input.content))
+    if (!input.loginom) return
+    await mkdir(files.connection, { recursive: true })
+    await Bun.write(join(files.connection, "connection.json"), JSON.stringify({ url: input.loginom, generation: 1 }))
+  })
+  const { fields } = input
+  const live = NetworkMode.live(
+    () =>
+      NetworkMode.read(files, async () =>
+        fields ? { state: "present", file: "policy.json", fields } : { state: "absent", file: "policy.json" },
+      ),
+    10,
+  )
+  yield* Effect.promise(() => live.snapshot())
+  const remove = NetworkGate.install(live)
+  cleanup.push(() => {
+    remove()
+    live[Symbol.dispose]()
+  })
+  yield* Effect.acquireRelease(
+    Effect.promise(() => ServiceHost.start({ data: path, network: live, networkProfile: files })),
+    () => Effect.promise(() => ServiceHost.close()),
+  )
+  const routes = yield* serveRoutes({
+    database: { path: ":memory:" },
+    config: { directory: path, project: false, claude: false },
+    fs: { filewatcher: false },
+    models: { fetch: false },
+  })
+  yield* routes.pluginsLoaded(path)
+  const client = OpenCode.make({
+    baseUrl: "http://opencode.local",
+    fetch: Object.assign((input: RequestInfo | URL, init?: RequestInit) => routes.handler(new Request(input, init)), {
+      preconnect: fetch.preconnect,
+    }),
+  })
+  const location = { directory: path }
+  return {
+    path,
+    connections: Effect.promise(() => client.rpc(NetworkConnectionsRpc).status({}, { location })),
+    key: (integrationID: string, key: string) =>
+      Effect.promise(() => client.integration.connect.key({ integrationID, key, location })),
+  }
+})
+
+const model = { address: "http://model.example:8000/v1", ids: ["qwen"] }
+const server = { package: "@opencode/ai/providers/openai-compatible", models: { qwen: { name: "qwen" } } }
+
+it.live("on the Internet the page learns what the employee's contour would leave", () =>
+  Effect.gen(function* () {
+    const local = "http://127.0.0.1:1234/v1"
+    const { connections, key } = yield* profile({
+      loginom: "https://app.loginom.ai/?token=1",
+      content: {
+        providers: {
+          [providerID(model.address)]: { ...server, name: "model.example:8000/v1", settings: { baseURL: model.address } },
+          [providerID(local)]: { ...server, name: "127.0.0.1:1234/v1", settings: { baseURL: local } },
+          relay: { ...server, name: "Relay", settings: { baseURL: "https://relay.example/v1" } },
+          // The employee sent a cloud of the catalog to another address.
+          groq: { name: "Groq", settings: { baseURL: "https://groq.example/v1" } },
+        },
+      },
+    })
+    yield* key("openai", "sk-fixture-key")
+    const found = yield* connections
+    expect(found.administrator).toBeUndefined()
+    expect(found.loginom).toEqual({
+      address: "https://app.loginom.ai/",
+      stand: true,
+      contour: "leaves",
+      administrator: false,
+      signedIn: true,
+    })
+    const rows = found.models.map(({ providerID: _, ...row }) => row).filter((row) => !row.name.startsWith("OpenCode"))
+    expect(rows[0]).toEqual({ name: "OpenAI", local: false, contour: "leaves", administrator: false })
+    expect(rows.slice(1).toSorted((left, right) => left.name.localeCompare(right.name))).toEqual([
+      { name: "127.0.0.1:1234/v1", address: local, local: true, contour: "stays", administrator: false },
+      { name: "Groq", address: "https://groq.example/v1", local: false, contour: "leaves", administrator: false },
+      { name: "model.example:8000/v1", address: model.address, local: false, contour: "stays", administrator: false },
+      { name: "Relay", address: "https://relay.example/v1", local: false, contour: "leaves", administrator: false },
+    ])
+    expect(JSON.stringify(found)).not.toContain("sk-fixture-key")
+  }),
+)
+
+it.live("in the employee's contour a saved cloud is named as cut off", () =>
+  Effect.gen(function* () {
+    const { path, connections, key } = yield* profile({
+      loginom: "https://loginom.example/app/",
+      content: {
+        providers: { [providerID(model.address)]: { ...server, name: "Company", settings: { baseURL: model.address } } },
+      },
+    })
+    yield* key("openai", "sk-fixture-key")
+    yield* key("exa", "exa-fixture-key")
+    yield* Effect.promise(() => NetworkMode.save(path, "closed"))
+    const found = yield* connections.pipe(
+      Effect.repeat({
+        until: (status) => status.models.length === 2 && status.models[0]?.contour === "leaves",
+        times: 100,
+        schedule: Schedule.spaced(20),
+      }),
+    )
+    expect(found).toEqual({
+      loginom: {
+        address: "https://loginom.example/app/",
+        stand: false,
+        contour: "stays",
+        administrator: false,
+        signedIn: true,
+      },
+      models: [
+        { providerID: "openai", name: "OpenAI", local: false, contour: "leaves", administrator: false },
+        {
+          providerID: providerID(model.address),
+          name: "Company",
+          address: model.address,
+          local: false,
+          contour: "stays",
+          administrator: false,
+        },
+      ],
+    })
+  }),
+)
+
+it.live("the administrator's connections are named before the employee signs in", () =>
+  Effect.gen(function* () {
+    const fields = {
+      network: "closed",
+      loginom: "https://loginom.example/",
+      models: [model],
+      allowed: ["https://app.loginom.ai"],
+    } as const
+    const { connections, key } = yield* profile({ loginom: "https://app.loginom.ai/", content: {}, fields })
+    const row = {
+      providerID: providerID(model.address),
+      name: "model.example:8000/v1",
+      address: model.address,
+      local: false,
+      contour: "stays",
+      administrator: true,
+    } as const
+    const loginom = { address: fields.loginom, stand: false, contour: "stays", administrator: true, signedIn: false } as const
+    const administrator = { loginom: fields.loginom, models: [model], allowed: fields.allowed }
+    expect(yield* connections).toEqual({ loginom, models: [{ ...row, withoutKey: true }], administrator })
+    yield* key(row.providerID, "fixture-key")
+    expect((yield* connections).models).toEqual([row])
   }),
 )

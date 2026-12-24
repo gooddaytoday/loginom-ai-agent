@@ -15,7 +15,7 @@ import type { RpcHandlers } from "@opencode/plugin/promise/rpc"
 import { Schema } from "effect"
 import { Product } from "@loginom-ai-agent/product"
 import { ServiceHost } from "./host"
-import { administratorAddresses, refusedAddress } from "./network-address"
+import { administratorAddresses, administratorLoginom, opensAt, refusedAddress } from "./network-address"
 
 type Request = typeof ServiceHost.connectionSettings.request
 
@@ -37,6 +37,12 @@ export function connectionSettings(
   // The administrator opens the public stand by listing its address.
   const publicStandDisabled = () =>
     contour() && !administratorAddresses()?.includes(new URL(Product.connection.url).origin)
+  // The administrator's file may change between a check and its save.
+  const checked = new Map<string, string>()
+  const foreign = (address: string) => {
+    const administrator = administratorLoginom()
+    return administrator !== undefined && !opensAt(administrator, address)
+  }
   const readStatus = (reply: unknown): Status => {
     const view = Schema.decodeUnknownSync(Loginom.View)(reply)
     if (view.failure === "LOGINOM_CREDENTIAL_PROTECTION_UNAVAILABLE") throw Error(view.failure)
@@ -59,6 +65,7 @@ export function connectionSettings(
         : {}),
       ...(publicStandDisabled() ? { publicStandDisabled: true } : {}),
       ...(administratorAddresses() ? { allowedAddresses: administratorAddresses() } : {}),
+      ...(administratorLoginom() ? { administratorAddress: administratorLoginom() } : {}),
       ...(view.browser?.state === "failed" ? { browserFailed: true } : {}),
       recoveryPending: !!view.recoveries?.length,
       ...(view.recoveries?.length ? { recoveryToken: recoveryToken(view.recoveries) } : {}),
@@ -101,16 +108,23 @@ export function connectionSettings(
         if (!Schema.is(Address)(candidate.url)) return { ok: false, issue: "invalidAddress" }
         if (publicStandDisabled() && new URL(candidate.url).hostname === new URL(Product.connection.url).hostname)
           return { ok: false, issue: "publicStandClosed" }
-        if (await refusedAddress(candidate.url)) return { ok: false, issue: "addressNotAllowed" }
+        if ((await refusedAddress(candidate.url)) || foreign(candidate.url))
+          return { ok: false, issue: "addressNotAllowed" }
         const { validationId, expiresAt } = Schema.decodeUnknownSync(Loginom.Validation)(
           await request("connection.settings.check", candidate, 240_000, context.signal),
         )
+        checked.clear()
+        checked.set(validationId, candidate.url)
         return { ok: true, value: { validationId, expiresAt } }
       } catch (error) {
         return { ok: false, issue: issue(error, "checkFailed") }
       }
     },
-    save: (input: typeof Loginom.Save.Type) => status("connection.settings.save", input, "saveFailed"),
+    async save(input: typeof Loginom.Save.Type) {
+      const address = checked.get(input.validationId)
+      if (address !== undefined && foreign(address)) return { ok: false, issue: "addressNotAllowed" }
+      return status("connection.settings.save", input, "saveFailed")
+    },
     acknowledgePendingNotice: (input: typeof Loginom.AcknowledgePendingNotice.Type) =>
       status("connection.acknowledge-pending-notice", input, "acknowledgeFailed"),
     async recover(input: Recovery, { signal }: { signal: AbortSignal }) {

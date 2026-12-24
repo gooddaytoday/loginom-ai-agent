@@ -217,19 +217,26 @@ const providerOrigins: Record<string, readonly string[]> = {
   "github-copilot": ["https://api.githubcopilot.com"],
 }
 
-/** Whether the contour leaves a model provider without any address to answer from. */
-export function providerClosed(provider: {
+type ModelProvider = {
   readonly id: string
   readonly package?: string
   readonly settings?: Readonly<Record<string, unknown>>
-}) {
-  const network = live?.current()
-  if (network?.mode !== "closed") return false
+}
+
+/** Whether `network` leaves a model provider without any address to answer from. */
+export function outside(network: Pick<Snapshot, "mode" | "allowed">, provider: ModelProvider) {
+  if (network.mode !== "closed") return false
   // These sign in through other servers of their cloud, or through a program, whatever address answers the questions.
   if (/bedrock|vertex|claude-agent/.test(`${provider.id} ${provider.package ?? ""}`)) return true
   const address = provider.settings?.baseURL
   if (typeof address === "string" && address) return !allows(network, address)
   return !providerOrigins[provider.id]?.some((origin) => allows(network, origin))
+}
+
+/** The same for the contour of this process. */
+export function providerClosed(provider: ModelProvider) {
+  const network = live?.current()
+  return !!network && outside(network, provider)
 }
 
 /** The same for a connection no model provider belongs to, such as a search service or a source named by its address. */

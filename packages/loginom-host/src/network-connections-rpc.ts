@@ -25,7 +25,7 @@ const Status = Schema.Struct({
       contour: Contour,
       /** The administrator named this address, so the employee only signs in. */
       administrator: Schema.Boolean,
-      /** A person has signed in to exactly this address. */
+      /** A person has signed in there; the server may open Loginom deeper than the administrator's address. */
       signedIn: Schema.Boolean,
     }),
   ),

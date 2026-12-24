@@ -4,6 +4,7 @@ import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 import { Definition } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
+import { Definition as Connections } from "@loginom-ai-agent/loginom-host/network-connections-rpc"
 import { serviceProcessStart, withRegistrationLock } from "@opencode/client/effect/service"
 import { Effect } from "effect"
 import { OpenCode } from "@opencode/client/promise"
@@ -104,19 +105,26 @@ test("the chosen closed contour starts at once, and «Интернет» returns
   await fs.mkdir(loginom, { recursive: true })
   await Bun.write(path.join(loginom, "connection.json"), JSON.stringify({ url: "https://loginom.example/app/" }))
   const env = { LOGINOM_AI_AGENT_DISABLE_MODELS_FETCH: "true" }
-  const visit = <A>(run: (settings: ReturnType<typeof rpc>) => Promise<A>) =>
+  const visit = <A>(run: (settings: ReturnType<typeof rpc>, client: ReturnType<typeof OpenCode.make>) => Promise<A>) =>
     serve(
       root,
       async (call, client) => {
         await active(call, root)
-        return run(rpc(client))
+        return run(rpc(client), client)
       },
       env,
     )
   const rpc = (client: ReturnType<typeof OpenCode.make>) => client.rpc(Definition)
-  await visit(async (settings) => {
+  await visit(async (settings, client) => {
     const allowed = ["https://loginom.example"]
     expect((await settings.status({}, location)).network).toMatchObject({ mode: "online", allowed })
+    expect((await client.rpc(Connections).status({}, location)).loginom).toEqual({
+      address: "https://loginom.example/app/",
+      stand: false,
+      contour: "stays",
+      administrator: false,
+      signedIn: true,
+    })
     expect(await settings.saveMode({ mode: "closed" }, location)).toBe("saved")
     expect((await settings.status({}, location)).network).toMatchObject({ mode: "closed", saved: "closed", allowed })
   })
