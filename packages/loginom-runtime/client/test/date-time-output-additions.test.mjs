@@ -14,6 +14,9 @@ test('only requested new source is planned and exclusions are already accounted 
  const f=fixture();assert.deepEqual(planDateTimeOutputAdditions(f.before,{},f.p,f.resolve),[f.source]);
  assert.deepEqual(planDateTimeOutputAdditions(f.after,{},f.p,f.resolve),[]);
  assert.equal(verifyDateTimeOutputAddition(f.before,f.after,f.source).autosync_preserved,true);
+ // Loginom chooses the data kind of a generated column: «Год» came out continuous (live 2026-12-23).
+ f.after.target_fields.find(t=>t.record_id==='new').data_kind='Непрерывный';
+ assert.equal(verifyDateTimeOutputAddition(f.before,f.after,f.source).autosync_preserved,true);
 });
 for(const [name,change] of Object.entries({autosync:f=>f.after.autosync=true,owner:f=>f.after.node_context.node_id='other',renamed:f=>f.after.target_fields[0].name='lost',
  exclusion:f=>f.after.target_fields[2].excluded=false,link:f=>f.after.target_fields[0].source.record_id='other',source:f=>f.after.source_fields[1].name='other',

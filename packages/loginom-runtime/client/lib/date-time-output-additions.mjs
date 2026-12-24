@@ -22,7 +22,7 @@ export function verifyDateTimeOutputAddition(before,after,source){
  const n=added[0],active=before.target_fields.filter(f=>!f.excluded).length;
  need(n.source&&same(n.source,source)&&n.name===source.name&&n.label===source.label&&n.type===source.type
   &&n.excluded===false&&n.exclusion_source===null&&n.inherited===false&&n.required===false
-  &&n.index===active&&n.group_index===active&&n.data_kind==='Дискретный','new output is not the exact requested source copy');
+  &&n.index===active&&n.group_index===active,'new output is not the exact requested source copy');
  need(after.target_fields.every((f,i)=>f.index===i),'output order incomplete');
  return {source:structuredClone(source),target:structuredClone(n),retained_output_verified:true,autosync_preserved:true};
 }
