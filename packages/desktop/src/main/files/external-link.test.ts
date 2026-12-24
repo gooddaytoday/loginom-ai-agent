@@ -1,5 +1,6 @@
-import { expect, mock, test } from "bun:test"
+import { expect, test } from "bun:test"
 import { DesktopNetwork } from "@opencode/gui-plugins/desktop-network"
+import { openExternalLink } from "./external-link"
 
 const opened: string[] = []
 
@@ -9,21 +10,15 @@ const copied: string[] = []
 
 const answer = { response: 0 }
 
-const electron = {
-  shell: { openExternal: async (url: string) => void opened.push(url) },
-  clipboard: { writeText: async (text: string) => void copied.push(text) },
-  dialog: {
-    showMessageBox: async (options: { detail?: string }) => {
-      asked.push(options)
+const system = {
+  open: async (url: string) => void opened.push(url),
+  copy: async (text: string) => void copied.push(text),
+  ask: async (options: { detail?: string }) => {
+    asked.push(options)
 
-      return answer
-    },
+    return answer
   },
 }
-
-mock.module("electron", () => ({ ...electron, default: electron }))
-
-const { openExternalLink } = await import("./external-link")
 
 test("the closed contour names a refused address without its path, copies it on request and opens listed ones", async () => {
   const network = await DesktopNetwork.start(async () => ({
@@ -36,11 +31,11 @@ test("the closed contour names a refused address without its path, copies it on 
   DesktopNetwork.install(network)
 
   try {
-    expect(await openExternalLink("https://loginom.example/app/")).toBe(true)
-    expect(await openExternalLink("mailto:admin@loginom.example")).toBe(true)
-    expect(await openExternalLink("https://cloud.example/login?code=secret")).toBe(false)
+    expect(await openExternalLink("https://loginom.example/app/", system)).toBe(true)
+    expect(await openExternalLink("mailto:admin@loginom.example", system)).toBe(true)
+    expect(await openExternalLink("https://cloud.example/login?code=secret", system)).toBe(false)
     answer.response = 1
-    expect(await openExternalLink("https://cloud.example/login?code=secret")).toBe(false)
+    expect(await openExternalLink("https://cloud.example/login?code=secret", system)).toBe(false)
     expect(opened).toEqual(["https://loginom.example/app/", "mailto:admin@loginom.example"])
     expect(asked.map((options) => options.detail?.includes("https://cloud.example"))).toEqual([true, true])
     expect(asked.some((options) => options.detail?.includes("secret"))).toBe(false)

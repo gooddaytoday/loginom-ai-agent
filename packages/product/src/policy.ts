@@ -221,7 +221,8 @@ function Test-Protection($entry, $rights) {
   $raw = [Security.AccessControl.RawSecurityDescriptor]::new($security.GetSecurityDescriptorBinaryForm(), 0)
   if ($null -eq $raw.DiscretionaryAcl) { return $false }
   foreach ($ace in $raw.DiscretionaryAcl) {
-    if (($ace.AceFlags -band [Security.AccessControl.AceFlags]::InheritOnly) -ne 0) { continue }
+    # PowerShell 5.1 cannot -band this one-byte enumeration itself.
+    if (([int]$ace.AceFlags -band [int][Security.AccessControl.AceFlags]::InheritOnly) -ne 0) { continue }
     if ($ace -isnot [Security.AccessControl.QualifiedAce]) { return $false }
     if ($ace.AceQualifier -eq [Security.AccessControl.AceQualifier]::AccessDenied) { continue }
     if ($ace.AceQualifier -ne [Security.AccessControl.AceQualifier]::AccessAllowed) { return $false }

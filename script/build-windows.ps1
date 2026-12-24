@@ -114,13 +114,7 @@ try {
 
     # Desktop bundles the CLI from packages/cli/dist and fails without it, so the CLI is built first. Its directory
     # name is the baseline target (cli-windows-x64-baseline), which clients without AVX2 need.
-    # BUN_COMPILE_RELEASE makes the build fetch and checksum that runtime itself; it unpacks it with `unzip`, which
-    # the hosted runner has only in Git's usr/bin.
-    if (-not (Get-Command unzip -ErrorAction SilentlyContinue)) {
-      $gitTools = Join-Path $env:ProgramFiles "Git\usr\bin"
-      if (Test-Path -LiteralPath (Join-Path $gitTools "unzip.exe")) { $env:PATH = "$gitTools;$env:PATH" }
-      else { throw "unzip is required to unpack the Bun compile runtime" }
-    }
+    # BUN_COMPILE_RELEASE makes the build fetch, checksum and unpack that runtime itself.
     $env:LOGINOM_AI_AGENT_TARGET = "windows-x64-baseline"
     $env:BUN_COMPILE_RELEASE = "bun-v$expectedBunVersion"
     Invoke-Bun -WorkingDirectory $cli -Arguments @("script/build.ts", "--skip-install", "--skip-web-ui")
