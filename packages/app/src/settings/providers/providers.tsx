@@ -52,6 +52,9 @@ type ProviderSource = "env" | "api" | "account" | "config" | "custom"
 
 type ProviderItem = ReturnType<ReturnType<typeof useProviders>["connected"]>[number]
 
+// Programs of this computer that serve models. In the closed network «Свой сервер» connects them by their address.
+const LOCAL_PROGRAMS = new Set(["atomic-chat", "lmstudio", "lynkr", "privatemode-ai", "qvac"])
+
 const POPULAR_SETTINGS_ORDER = [
   "opencode",
   "opencode-go",
@@ -374,11 +377,34 @@ export const SettingsProviders: Component<{
 
   const note = (id: string) => PROVIDER_NOTES.find((item) => item.match(id))?.key
 
-  // Loginom's closed network can leave nothing to offer. The question waits for the list, which arrives with the folder.
+  // Loginom's closed network leaves few offers. The question waits for the list, which arrives with the folder and
+  // changes with the network.
   const [mode] = createResource(
-    () => integrations.ready() && popular().length === 0 && { directory: props.directory },
+    () => integrations.ready() && { directory: props.directory, offered: integrations.list() },
     ({ directory }) => networkMode(serverSdk, directory),
   )
+  // Reading a resource that has no answer yet would suspend the whole page.
+  const networkClosed = () => (mode.state === "ready" || mode.state === "refreshing") && mode.latest === "closed"
+
+  /** In the closed network, everything the administrator allowed; «Show more providers» has nothing to add there. */
+  const offered = createMemo(() => {
+    if (!networkClosed()) return popular()
+    const listed = new Set(popular().map((item) => item.id))
+
+    return [
+      ...popular(),
+      ...integrations
+        .modelProviders()
+        .filter(
+          (item) =>
+            !listed.has(item.id) &&
+            item.connections.length === 0 &&
+            item.metadata?.source !== "mcp" &&
+            !LOCAL_PROGRAMS.has(item.id),
+        )
+        .map((item) => ({ id: item.id, name: item.name })),
+    ]
+  })
 
   const disconnect = (item: Pick<ProviderItem, "id" | "integrationID">, name: string) => {
     const group = consoleGroup()
@@ -785,10 +811,10 @@ export const SettingsProviders: Component<{
         <div class="settings-section">
           <h3 class="settings-section-title">{language.t("settings.providers.section.popular")}</h3>
           <SettingsList variant="catalog">
-            <Show when={popular().length === 0 && mode.state === "ready" && mode() === "closed"}>
+            <Show when={networkClosed() && offered().length === 0}>
               <div class="settings-provider-empty">{language.t("settings.providers.networkClosed")}</div>
             </Show>
-            <Key each={popular()} by="id">
+            <Key each={offered()} by="id">
               {(item) => (
                 <div class="settings-provider-row">
                   <div class="settings-provider-lead">
@@ -814,9 +840,11 @@ export const SettingsProviders: Component<{
             </Key>
           </SettingsList>
 
-          <button type="button" class="settings-providers-view-all" onClick={() => connect()}>
-            {language.t("dialog.provider.viewAll")}
-          </button>
+          <Show when={!networkClosed()}>
+            <button type="button" class="settings-providers-view-all" onClick={() => connect()}>
+              {language.t("dialog.provider.viewAll")}
+            </button>
+          </Show>
         </div>
       </div>
     </>

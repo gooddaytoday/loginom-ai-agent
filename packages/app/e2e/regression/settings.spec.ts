@@ -4769,11 +4769,15 @@ test("providers: a device code names the page that asks for it", async ({ page, 
 
 test("providers: the closed network offers nothing it blocks and keeps a saved connection removable", async ({ page }) => {
   let saved = true
+  let allowed = false
 
   const { settings, push } = await open(page, {
-    // What the service lists in the closed network: only a connection it blocks and that can still be removed.
-    integrations: () =>
-      saved
+    // What the service lists in the closed network: a program of this computer, a connection it blocks and that can
+    // still be removed, and what the administrator allowed.
+    integrations: () => [
+      { id: "lmstudio", name: "LMStudio", methods: [{ type: "key" }], connections: [] },
+      ...(allowed ? [{ id: "mistral", name: "Mistral", methods: [{ type: "key" }], connections: [] }] : []),
+      ...(saved
         ? [
             {
               id: "anthropic",
@@ -4783,7 +4787,8 @@ test("providers: the closed network offers nothing it blocks and keeps a saved c
               metadata: { modelUseDenied: true, networkClosed: true },
             },
           ]
-        : [],
+        : []),
+    ],
     onRpc: (request) =>
       request.rpcID === "loginom.network" ? { output: { network: { mode: "closed" } } } : undefined,
     onCredentialRemove: () => void (saved = false),
@@ -4802,12 +4807,19 @@ test("providers: the closed network offers nothing it blocks and keeps a saved c
   // The only offer left is the company's own server.
   await expect(settings.getByRole("button", { name: "Connect", exact: true })).toHaveCount(1)
   await expect(settings.locator('[data-component="connected-providers-section"]')).toContainText("Custom server")
+  // Nothing more stands behind the list.
+  await expect(settings.getByRole("button", { name: "Show more providers", exact: true })).toHaveCount(0)
+  allowed = true
   await blocked.getByRole("button", { name: "Disconnect", exact: true }).click()
   await expect.poll(() => saved).toBe(false)
   await push([
     { id: "evt_integration", created: 1_700_000_001_000, location: { directory }, type: "integration.updated", data: {} },
   ])
   await expect(blocked).toHaveCount(0)
+  // A provider the administrator allowed is offered in the list itself, popular or not.
+  await expect(settings.locator(".settings-provider-row", { hasText: "Mistral" })).toBeVisible()
+  await expect(settings.getByText("LMStudio", { exact: true })).toHaveCount(0)
+  await expect(settings.getByRole("button", { name: "Show more providers", exact: true })).toHaveCount(0)
 })
 
 for (const outcome of ["cancelled", "denied", "pending"] as const) {
