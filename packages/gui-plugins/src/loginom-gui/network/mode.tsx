@@ -22,8 +22,8 @@ export function NetworkModeSection(props: {
 }) {
   const ctx = usePlugin<typeof definition>()
   const { ui, t } = ctx
-  const choosable = () => props.network.selectable && !props.network.managed
-  const pinnable = () => props.lockable && props.network.selectable && !props.network.issue
+  const choosable = () => !props.network.managed
+  const pinnable = () => props.lockable && !props.network.issue
 
   return (
     <ui.SettingsSection

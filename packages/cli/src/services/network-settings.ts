@@ -16,8 +16,6 @@ export const networkSettings = Effect.fnUntraced(function* (input: {
   const run = Effect.runPromiseWith(yield* Effect.context<Effect.Services<typeof readService>>())
   const gate = yield* Semaphore.make(1)
   const { maximum } = input
-  // Until the closed contour is accepted on installed apps, nobody is offered it (plan of the closed contour, task 11).
-  const selectable = process.env.LOGINOM_AI_AGENT_CLOSED_CONTOUR === "1"
   let listening: { current: number; fallback?: number } | undefined
 
   async function readNetwork(): Promise<Network> {
@@ -27,7 +25,6 @@ export const networkSettings = Effect.fnUntraced(function* (input: {
       saved: restart ? "online" : mode,
       allowed: mode === "online" && !managed ? await NetworkMode.savedAddresses(input.network.profile) : allowed,
       managed,
-      selectable,
       policyFile: policy.file,
       ...(issue && { issue }),
     }
@@ -48,7 +45,6 @@ export const networkSettings = Effect.fnUntraced(function* (input: {
       run(
         gate.withPermit(
           Effect.gen(function* () {
-            if (!selectable) return "unavailable"
             if ((yield* Effect.promise(input.network.live.snapshot)).managed) return "managed"
             const saved = yield* Effect.tryPromise(() => NetworkMode.save(input.network.profile.config, mode)).pipe(
               Effect.uninterruptible,

@@ -1595,7 +1595,6 @@ const closedNetwork = {
   saved: "online",
   allowed: ["https://loginom.example", "http://model.example:8000"],
   managed: false,
-  selectable: true,
   policyFile: "/etc/loginom-ai-agent/policy.json",
 } satisfies Network
 
@@ -1633,7 +1632,7 @@ for (const width of [1440, 390]) {
 
   test(`the administrator's network shows a lock, and its broken file names the path (${width}px)`, async ({ page }, info) => {
     await page.setViewportSize({ width, height: 1100 })
-    let network: Network = { ...closedNetwork, mode: "closed", saved: "closed", managed: true, selectable: false }
+    let network: Network = { ...closedNetwork, mode: "closed", saved: "closed", managed: true }
     const screen = await openNetworkSettings(page, { proxy: "direct", network, onStatus: () => network })
     await openSettingsSection(screen, "Сеть", "Enter")
     const panel = screen.getByRole("tabpanel")
@@ -1657,13 +1656,10 @@ for (const width of [1440, 390]) {
   })
 }
 
-test("without the choice and without an administrator the network page stays as it was", async ({ page }) => {
-  const screen = await openNetworkSettings(page, { proxy: "direct", network: { ...closedNetwork, selectable: false }, lock: "done" })
-  await openSettingsSection(screen, "Сеть", "Enter")
-  const panel = screen.getByRole("tabpanel")
-  await expect(panel.getByText("Без прокси · прямое подключение")).toBeVisible()
-  await expect(panel.getByText("Режим сети", { exact: true })).toHaveCount(0)
-  await expect(panel.getByRole("button", { name: "Закрепить", exact: true })).toHaveCount(0)
+test("settings search finds the network mode by the name of the closed contour", async ({ page }) => {
+  const screen = await openNetworkSettings(page, { proxy: "direct", network: closedNetwork })
+  await screen.locator(".settings-search input").fill("закрытый контур")
+  await expect(screen.getByText("Режим сети", { exact: true })).toBeVisible()
 })
 
 test("the network page waits for a service that is still loading its folder", async ({ page }) => {

@@ -72,13 +72,6 @@ export default function NetworkPage() {
   const busy = () => form()?.type !== "ready"
   const network = () => form()?.status.network
 
-  // «Интернет» without the choice and without an administrator is what the app always was; there is nothing to show.
-  const visibleNetwork = () => {
-    const value = network()
-
-    return value && (value.selectable || value.managed || value.issue || value.mode === "closed") ? value : undefined
-  }
-
   const nativeLock = ctx.use(NetworkLock)
   const [lock, setLock] = createSignal<LockState>("idle")
   let controller: AbortController | undefined
@@ -214,7 +207,7 @@ export default function NetworkPage() {
           </div>
         }
       >
-        <Show when={visibleNetwork()}>
+        <Show when={network()}>
           {(value) => (
             <NetworkModeSection
               network={value()}

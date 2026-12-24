@@ -51,7 +51,6 @@ const network = {
   saved: "online",
   allowed: ["https://loginom.example"],
   managed: false,
-  selectable: true,
   policyFile: "/etc/loginom-ai-agent/policy.json",
 } satisfies Network
 
@@ -93,11 +92,8 @@ test.each([
   expect(result.state).toMatchObject({ type: "ready", modeIssue, draft: "28290" })
 })
 
-test.each([
-  { ...network, selectable: false },
-  { ...network, managed: true },
-])("neither a hidden nor an administrator's mode can be changed", (offered) => {
-  const { ready, state, command } = choosing(offered)
+test("the administrator's mode cannot be changed", () => {
+  const { ready, state, command } = choosing({ ...network, managed: true })
   expect(state).toBe(ready)
   expect(command).toBeUndefined()
 })

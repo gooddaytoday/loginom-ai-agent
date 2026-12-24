@@ -106,7 +106,7 @@ export function transition(state: State, event: Event): Transition {
     case "choose": {
       const network = state.type === "ready" ? state.status.network : undefined
 
-      if (state.type !== "ready" || !network?.selectable || network.managed || network.saved === event.mode)
+      if (state.type !== "ready" || !network || network.managed || network.saved === event.mode)
         return { state }
 
       const { status, draft } = state

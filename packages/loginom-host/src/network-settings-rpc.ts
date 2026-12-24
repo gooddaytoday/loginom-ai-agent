@@ -32,8 +32,6 @@ const Network = Schema.Struct({
   /** Addresses of the closed contour; in «Интернет», those it would have. */
   allowed: Schema.Array(Schema.String),
   managed: Schema.Boolean,
-  /** The choice stays hidden until the closed contour is accepted on installed apps (LOGINOM_AI_AGENT_CLOSED_CONTOUR). */
-  selectable: Schema.Boolean,
   policyFile: Schema.String,
   issue: Schema.optionalKey(
     Schema.Struct({ file: Schema.String, reason: Schema.Literals([...policyIssues, "settings"]) }),

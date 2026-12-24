@@ -814,6 +814,11 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     },
     get entries() {
       return [
+        {
+          id: "network-mode",
+          title: ctx.t("network.mode"),
+          keywords: `${ctx.t("network.mode.closed")} ${ctx.t("network.mode.online")}`,
+        },
         { id: "network-proxy", title: ctx.t("network.proxy") },
         { id: "network-port", title: ctx.t("network.port") },
         ...(ctx.desktop ? [{ id: "network-updates", title: ctx.t("network.updates") }] : []),

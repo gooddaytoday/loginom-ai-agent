@@ -59,7 +59,6 @@ test("settings RPC strips proxy credentials and keeps the active port until rest
             saved: "online",
             allowed: [],
             managed: false,
-            selectable: false,
             policyFile: expect.stringContaining("policy.json"),
           },
           port: { current, saved: current, editable: true, maximum },
@@ -98,31 +97,29 @@ test("settings RPC strips proxy credentials and keeps the active port until rest
   }
 }, 60_000)
 
-test("the closed contour can be chosen only where it is offered, and «Интернет» returns after a restart", async () => {
+test("the chosen closed contour starts at once, and «Интернет» returns after a restart", async () => {
   const root = await temporary("cli-network-choice-")
   const location = { location: { directory: root } }
   const loginom = path.join(root, "data", "loginom-ai-agent-dev", "loginom", "connection")
   await fs.mkdir(loginom, { recursive: true })
   await Bun.write(path.join(loginom, "connection.json"), JSON.stringify({ url: "https://loginom.example/app/" }))
   const env = { LOGINOM_AI_AGENT_DISABLE_MODELS_FETCH: "true" }
-  const visit = <A>(run: (settings: ReturnType<typeof rpc>) => Promise<A>, overrides = {}) =>
+  const visit = <A>(run: (settings: ReturnType<typeof rpc>) => Promise<A>) =>
     serve(
       root,
       async (call, client) => {
         await active(call, root)
         return run(rpc(client))
       },
-      { ...env, ...overrides },
+      env,
     )
   const rpc = (client: ReturnType<typeof OpenCode.make>) => client.rpc(Definition)
-  await visit(async (settings) => expect(await settings.saveMode({ mode: "closed" }, location)).toBe("unavailable"))
-  const offered = { LOGINOM_AI_AGENT_CLOSED_CONTOUR: "1" }
   await visit(async (settings) => {
     const allowed = ["https://loginom.example"]
-    expect((await settings.status({}, location)).network).toMatchObject({ mode: "online", selectable: true, allowed })
+    expect((await settings.status({}, location)).network).toMatchObject({ mode: "online", allowed })
     expect(await settings.saveMode({ mode: "closed" }, location)).toBe("saved")
     expect((await settings.status({}, location)).network).toMatchObject({ mode: "closed", saved: "closed", allowed })
-  }, offered)
+  })
   await visit(async (settings) => {
     expect(await settings.saveMode({ mode: "online" }, location)).toBe("saved")
     expect((await settings.status({}, location)).network).toMatchObject({
@@ -130,7 +127,7 @@ test("the closed contour can be chosen only where it is offered, and «Инте�
       saved: "online",
       allowed: ["https://loginom.example"],
     })
-  }, offered)
+  })
 }, 60_000)
 
 test("starting the same managed service after saving a different port keeps the registered owner", async () => {
