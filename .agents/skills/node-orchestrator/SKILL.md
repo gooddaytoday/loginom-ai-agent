@@ -21,26 +21,28 @@ description: "Orchestrates Loginom node handler deliveries (1 node stage = 1 PR)
 2. **Этап 1 (реализация и бюджеты):** обработчик, тесты, справочник `packages/product/skills/loginom-automation/references/nodes/<type>.md`, адресный `required-checks.py list`. Проверь бюджеты:
    - `packages/loginom-runtime/client/test/model-schema-budget.test.mjs` (`dock_node_apply <= 20 000 Б`, карточка узла `<= 12 000 Б`, исключения для JavaScript нет).
    - `cd packages/product && bun test` (справочник узла `<= 6 000 Б`).
-3. **Два независимых код-ревью, CI и одобрения:** `Ревьюер кода Codex` + `Ревьюер кода Cursor` (либо `Ревьюер кода Gemini` при подтверждённом исчерпании квоты Cursor), полный CI, `pr-reviews.py inspect --pr <N> --head <SHA> == 0`, чистый `bun run secrets staged`. Для путей `owner-approval-always` (`imports-database-*`, `rest-connection*`, `studio-ops/connection-*`, `*warehouse*`, `required-checks.py`, `merge-gate.py`, `run-check.py`, `cold-check.mjs`, `expected-outputs.mjs`) обязательно отдельное одобрение владельца.
+3. **Два независимых код-ревью, CI и одобрения:** `Ревьюер кода Codex` + `Ревьюер кода Cursor` (либо `Ревьюер кода Gemini` при подтверждённом исчерпании квоты Cursor), полный CI, `pr-reviews.py inspect --pr <N> --head <SHA> == 0`, чистый `bun run secrets staged`. Для путей `owner-approval-always` (`imports-database-*`, `rest-connection*`, `studio-ops/connection-*`, `*warehouse*`, `required-checks.py`, `merge-gate.py`, `run-check.py`, `cold-check.mjs`, `expected-outputs.mjs`, `dw-firebird-audit.mjs`) обязательно отдельное одобрение владельца (`--approval-url <URL>`).
 4. **Чистая сборка CLI на `runner-3`:** одна сборка на точный 40-символьный `HEAD` (`--build`, проверка `cli-manifest.json` с `sourceCommit === HEAD` и `sourceDirty === false`, фиксация общего `build_sha256`).
 5. **Окно заморозки `SKILL.md`:** перед финальной живой приёмкой на свежей базе запроси у CTO короткое окно заморозки слияний PR, меняющих `packages/product/skills/loginom-automation/SKILL.md`.
 6. **Двойная живая приёмка (`openai/gpt-6.1-terra`, `high`):**
-   - обе роли запускают `scripts/node-acceptance/run-check.py start` из чистого checkout `origin/studio-capabilities` с `--model openai/gpt-6.1-terra --variant high --cold --build <path> --build-sha256 <sha256>` и `--role worker` / `--role reviewer` на разных аккаунтах.
+   - обе роли запускают `scripts/node-acceptance/run-check.py start` из чистого checkout `origin/studio-capabilities` с `--head <HEAD> --scenarios <scenario> --pair <pair-dir> --model openai/gpt-6.1-terra --variant high --cold --build <path> --build-sha256 <sha256> --expected-url <stand_url>` и `--role worker` / `--role reviewer` на разных аккаунтах. Повторы одного сценария делаются тремя отдельными запусками (`3` отдельных `results.json` на роль).
    - модель получает только `task.md` и входы (без `oracle.py`, `expected.json` и истории дефектов). Ошибки модели исправляются в схеме, описаниях или навыке, а не в `task.md`.
-   - для `exports-warehouse` и любых узлов внешней записи перед каждой попыткой БД сбрасывается через `gbak -c -rep`, внешний аудит идёт через `isql` (`cold_exports_executed == 0`, `external_write_audit == "PASS"`), порог — строго **`3/3` PASS** у каждой роли. Любая порча данных останавливает пилот.
-   - для `imports-warehouse` и прочих узлов чтения/преобразования порог — **`>= 2/3` PASS** у каждой роли при 0 дефектах данных.
+   - для `exports-warehouse` и любых узлов внешней записи перед каждой попыткой БД сбрасывается через `gbak -c -rep`, внешний аудит идёт через `isql` (`cold_exports_executed == 0`, `external_write_audit == "PASS"`), порог — строго **`3/3` PASS** у каждой роли по каждому сценарию. Любая порча данных останавливает пилот.
+   - для `imports-warehouse` и прочих узлов чтения/преобразования порог — **`>= 2/3` PASS** у каждой роли по каждому сценарию при 0 дефектах данных.
 7. **Ворота и `Merge Marshal`:** собери временный `node-evidence.json` (вне Git):
    ```json
    {
      "reviewed_sha": "<40-char HEAD>",
      "cli_build_sha256": "<64-char SHA-256>",
      "external_write": false,
-     "worker_results": "<abs path to worker results.json>",
-     "reviewer_results": "<abs path to reviewer results.json>"
+     "required_scenarios": ["<scenario>"],
+     "worker_results": ["<worker run 1 results.json>", "<worker run 2 results.json>", "<worker run 3 results.json>"],
+     "reviewer_results": ["<reviewer run 1 results.json>", "<reviewer run 2 results.json>", "<reviewer run 3 results.json>"]
    }
    ```
    Запроси слот `Merge Marshal` у CTO. После выдачи слота запускай из свежего detached scratch-worktree:
-   `python3 scripts/studio-capabilities/merge-gate.py check-pr --pr <N> --reviewed-sha <HEAD> --require-code-review --review-evidence-file <reviews.txt> --node-evidence-file <node-evidence.json> --merge` (для смешанного PR добавь `--qa-evidence-file <qa-evidence.txt>`).
+   `python3 scripts/studio-capabilities/merge-gate.py check-pr --pr <N> --reviewed-sha <HEAD> --require-code-review --review-evidence-file <reviews.txt> --node-evidence-file <node-evidence.json> --approval-url <owner-approval-url> --merge` (для смешанного PR добавь `--qa-evidence-file <qa-evidence.txt>`, если пути `owner-approval-always` не затронуты — опусти `--approval-url`).
+   **Порядок активации Этапа 1b:** подготовительный PR `nodes-v2-prep` вливается **первым и одним PR** по старым воротам из базовой ветки (с 4 строками Studio QA, `--approval-url` и регистрацией в `LAB-<N>`/`CTO-notes` или `foreign_open_prs`), и только затем вливается `agent-git:studio-nodes-v2`.
 8. **Пост-merge обновление реестра:** после слияния узла открой отдельный PR, обновляющий `docs/node-development/registry.json`.
 9. **Пост-merge регрессия (не блокирует merge):** изолированные кейсы `evals/` в bubblewrap по навыку `/loginom-node-eval-case`.
 
