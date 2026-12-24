@@ -77,7 +77,8 @@ function scenarioFixture(readOnly = false, twoCards = false, {
   unrelatedOrphan = false, deleteWithoutDialog = false, derivedDependencies = false, deletedInputLink,
   dragFailure, reopenedGraph,
   openDelay = 0, setupPending = false, setupPendingAfterOpen = false, doneDelay = 0, lockAfterDone = 0, resetMode, guidInReferenceTree = false,
-  blockNodeIdle, nodeIdleReply, missingDerivedBase = false, initialView,
+  blockNodeIdle, nodeIdleReply, missingDerivedBase = false, initialView, evaluateHandleError,
+  updateQueueAfterClose, updateQueueDelay = Infinity,
   foreignClose = false, closeConfirmDelay = 0, retainBindingAfterCancel = false, vendorResetOnClose = false,
   refreshExample = false,
   derivedPassword, passwordAfterReset = derivedPassword, passwordAfterCancel, passwordAfterDone,
@@ -348,7 +349,10 @@ function scenarioFixture(readOnly = false, twoCards = false, {
   let clearOpeningMask, finishDone;
   let refreshAt, exampleURL = derivedUrl;
   const modelQueue = { IsEmpty: true };
-  model.FView[Symbol('LockQueues')] = { [Symbol('ModelFormQueue')]: modelQueue };
+  const queues = model.FView[Symbol('LockQueues')] = { [Symbol('ModelFormQueue')]: modelQueue };
+  const updateQueue = updateQueueAfterClose && { IsEmpty: true };
+  let releaseUpdateQueue = Infinity;
+  if (updateQueue) queues[Symbol('UpdateManagerQueue')] = updateQueue;
   class TBGWizardItem {}
   function openDerived() {
     const base = prefix + ';WizrdMCF', form = base + ';ConnectionWizard';
@@ -364,6 +368,10 @@ function scenarioFixture(readOnly = false, twoCards = false, {
     const draft = { ...savedBinding };
     const leave = () => {
       if (vendorResetOnClose) data.VendorModified = false;
+      if (updateQueue) {
+        Object.assign(updateQueue, updateQueueAfterClose);
+        releaseUpdateQueue = clock + updateQueueDelay;
+      }
       root.remove();
       switchTo(workflow, model);
     };
@@ -614,6 +622,7 @@ function scenarioFixture(readOnly = false, twoCards = false, {
   }
   const page = {
     async evaluateHandle(code) {
+      if (evaluateHandleError) throw evaluateHandleError;
       const dispatch = runInNewContext(code, globals);
       return {
         async evaluate(fn, args) {
@@ -664,6 +673,11 @@ function scenarioFixture(readOnly = false, twoCards = false, {
         modelQueue.IsEmpty = true;
         releaseLocks = undefined;
       } else if (modelQueue.FLast) modelQueue.FLast = null;
+      if (clock >= releaseUpdateQueue) {
+        updateQueue.IsEmpty = true;
+        updateQueue.FLast = null;
+        releaseUpdateQueue = Infinity;
+      }
       if (lateDialog && clock >= lateDialog) {
         lateDialog = undefined;
         const text = resetMode === 'foreign' ? 'Постороннее сообщение' : 'Восстановить исходную конфигурацию узла?';
@@ -1008,12 +1022,54 @@ test('waits briefly for the prepared root scenario to return before opening a wi
     });
 });
 
+test('refuses to open a wizard when Playwright reports a changed workflow or missing session', async t => {
+  for (const message of ['The active Studio workflow changed', 'The original Studio session is unavailable']) {
+    await t.test(message, async () => {
+      const evaluateHandleError = new Error('page.evaluateHandle: Error: ' + message);
+      const f = scenarioFixture(false, false, { evaluateHandleError });
+      const result = await f.runtime.runStudioOp(op(), { ...scope, node_id: 'derived', action: 'read_derived' });
+      assert.partialDeepStrictEqual(result, {
+        status: 'NOT_APPLIED', effect_possible: false, cleanup_complete: true,
+        error: { code: 'REST_ROOT_SCENARIO_REQUIRED' },
+      });
+      assert.equal(f.setupCalls(), 0);
+    });
+  }
+});
+
 test('waits for node and ModelFormQueue locks before reopening a submitted wizard', async () => {
   const f = scenarioFixture(false, false, { lockAfterDone: 250 });
   const result = await f.runtime.runStudioOp(op(), { ...scope, action: 'update_derived', node_id: 'derived',
     variable_bindings: { timeout_ms: { mode: 'variable', variable: 'RestTimeout' } } });
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
   assert.equal(f.setupCalls(), 2);
+});
+
+test('waits for UpdateManagerQueue after closing the derived wizard', async t => {
+  const params = { ...scope, node_id: 'derived', action: 'read_derived' };
+  for (const [flag, updateQueueAfterClose] of [['IsEmpty', { IsEmpty: false }], ['FLast', { FLast: Promise.resolve() }]]) {
+    await t.test(flag + ' stays busy', async () => {
+      const f = scenarioFixture(false, false, { updateQueueAfterClose });
+      const result = await f.runtime.runStudioOp(op(), params);
+      const code = 'REST_TIMEOUT_WIZ_NODE_IDLE_UPDATE_MANAGER_QUEUE';
+      assert.partialDeepStrictEqual(result, {
+        status: 'NOT_APPLIED', effect_possible: false, cleanup_complete: true, error: { code, message: code },
+      });
+    });
+    await t.test(flag + ' clears', async () => {
+      const updateQueueDelay = 250;
+      const f = scenarioFixture(false, false, { updateQueueAfterClose, updateQueueDelay });
+      const started = f.now();
+      const result = await f.runtime.runStudioOp(op(), params);
+      assert.partialDeepStrictEqual(result, { status: 'SUCCEEDED', cleanup_complete: true });
+      assert.ok(f.now() - started >= updateQueueDelay);
+    });
+  }
+  await t.test('queue symbol absent', async () => {
+    const f = scenarioFixture();
+    const result = await f.runtime.runStudioOp(op(), params);
+    assert.partialDeepStrictEqual(result, { status: 'SUCCEEDED', cleanup_complete: true });
+  });
 });
 
 test('waits for the owned close dialog to hide before reopening the wizard with setup still pending', async () => {
@@ -1347,7 +1403,8 @@ test('live harness masks complete paths in Save As diagnostics', async t => {
       const runtime = { run: async () => ({ status: 'NOT_APPLIED', error }) };
       await assert.rejects(saveRestScenarioCopy(runtime, '/qa-fixture/result.lgp', async () => false), error => {
         assert.equal(error.generatedMessage, false);
-        assert.deepEqual([error.message, formatRestScenarioError(error)], [code, 'AssertionError']);
+        assert.deepEqual([error.message, formatRestScenarioError(error)],
+          [code, code === 'NODE_TARGET_INCOMPLETE' ? code : 'AssertionError']);
         return true;
       });
     });
@@ -1369,6 +1426,26 @@ test('live harness masks complete paths in Save As diagnostics', async t => {
     assert.equal(error.generatedMessage, true);
     assert.equal(formatRestScenarioError(error), 'AssertionError');
   });
+});
+
+test('live harness extracts only the operation code from an assertion diagnostic', () => {
+  const code = 'REST_TIMEOUT_WIZ_NODE_IDLE_OVERLAY_DIALOG';
+  const message = 'cancel-derived ' + code;
+  assert.equal(formatRestScenarioError(new assert.AssertionError({ message })), code);
+  assert.equal(formatRestScenarioError(new assert.AssertionError({
+    message: 'secret /tmp/path https://x.invalid',
+  })), 'AssertionError');
+  assert.throws(() => assert.equal('NOT_APPLIED', 'SUCCEEDED', message), error => {
+    assert.equal(formatRestScenarioError(error), code);
+    return true;
+  });
+  assert.throws(() => assert.equal(code, 'SUCCEEDED', 'unexpected value'), error => {
+    assert.equal(formatRestScenarioError(error), 'AssertionError');
+    return true;
+  });
+  assert.equal(formatRestScenarioError(new assert.AssertionError({
+    message: 'cannot open https://example.invalid/' + code,
+  })), 'AssertionError');
 });
 
 test('save and reopen diagnostics expose only an allowed step code', () => {

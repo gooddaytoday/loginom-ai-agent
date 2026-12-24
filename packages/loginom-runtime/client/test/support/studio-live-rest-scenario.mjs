@@ -42,7 +42,12 @@ export function formatRestScenarioError(error, stage) {
   if (error instanceof StudioConfigError) return 'STUDIO_CONFIG_ERROR';
   if (error instanceof SaveReopenError) stage = error.stage;
   if (stage !== undefined) return saveReopenCodes.get(stage) ?? 'SAVE_REOPEN_SETUP_FAILED';
-  if (error instanceof assert.AssertionError) return 'AssertionError';
+  if (error instanceof assert.AssertionError) {
+    if (error.generatedMessage) return 'AssertionError';
+    // Node appends comparison output after the explicit assertion message.
+    const code = error.message.match(/^(?:[a-z][a-z0-9-]* )?((?:REST|NODE|LINK|LOGINOM)_[A-Z0-9_]{1,56})(?:\r?\n|$)/)?.[1];
+    return code ?? 'AssertionError';
+  }
   return diagnostic(error);
 }
 

@@ -30,6 +30,7 @@ export async function runRestScenario(page, task, runtime, poll, _evaluate, surf
     'REST_TIMEOUT_WIZ_NODE_IDLE_DATA_LOCKED',
     'REST_TIMEOUT_WIZ_NODE_IDLE_NODE_LOCKED',
     'REST_TIMEOUT_WIZ_NODE_IDLE_MODEL_FORM_QUEUE',
+    'REST_TIMEOUT_WIZ_NODE_IDLE_UPDATE_MANAGER_QUEUE',
     'REST_TIMEOUT_WIZ_NODE_IDLE_COMMAND_PENDING',
   ]);
   // Only convert a timeout for the phase selected by this operation.
@@ -369,7 +370,7 @@ export async function runRestScenario(page, task, runtime, poll, _evaluate, surf
     clean = true;
   } catch (failure) {
     const outsideRoot = !rootReady && ['The active Studio workflow changed', 'The original Studio session is unavailable']
-      .includes(failure?.message);
+      .some(text => String(failure?.message).includes(text));
     error = String(failure?.message).match(/\bREST_[A-Z_]+\b/)?.[0] ??
       (outsideRoot ? 'REST_ROOT_SCENARIO_REQUIRED' : 'REST_SCENARIO_UNCONFIRMED');
     recovering = true;
@@ -673,17 +674,19 @@ export function openRestScenario(task, runtime, guid, createRedactor, urlCredent
       overlay.blockingMasks.every(mask => mask.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)') &&
         (mask === listRoot || mask === card.el?.dom || mask === listRoot?.closest('.bg-mask-message')));
   };
-  const modelFormQueueBusy = () => {
-    const scope = typeof model.GetUserFormView === 'function' ? model.GetUserFormView() : (model.View ?? model.FView);
-    const ownSymbol = (object, name) => object && Object.getOwnPropertySymbols(object).find(key => key.description === name);
-    const queues = scope?.[ownSymbol(scope, 'LockQueues')];
-    const queue = queues?.[ownSymbol(queues, 'ModelFormQueue')];
-    return queue?.IsEmpty === false || Boolean(queue?.FLast);
-  };
   const nodeIdleBlocker = async (node, data) => {
     if (await data?.Locked !== false) return 'REST_TIMEOUT_WIZ_NODE_IDLE_DATA_LOCKED';
     if (node.FLocked === true) return 'REST_TIMEOUT_WIZ_NODE_IDLE_NODE_LOCKED';
-    return modelFormQueueBusy() ? 'REST_TIMEOUT_WIZ_NODE_IDLE_MODEL_FORM_QUEUE' : null;
+    const scope = typeof model.GetUserFormView === 'function' ? model.GetUserFormView() : (model.View ?? model.FView);
+    const ownSymbol = (object, name) => object && Object.getOwnPropertySymbols(object).find(key => key.description === name);
+    const queues = scope?.[ownSymbol(scope, 'LockQueues')];
+    const queueBusy = name => {
+      const queue = queues?.[ownSymbol(queues, name)];
+      return queue?.IsEmpty === false || Boolean(queue?.FLast);
+    };
+    if (queueBusy('ModelFormQueue')) return 'REST_TIMEOUT_WIZ_NODE_IDLE_MODEL_FORM_QUEUE';
+    if (queueBusy('UpdateManagerQueue')) return 'REST_TIMEOUT_WIZ_NODE_IDLE_UPDATE_MANAGER_QUEUE';
+    return null;
   };
 
   function hideOpenedMenu(menus) {
