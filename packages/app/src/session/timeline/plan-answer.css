@@ -26,6 +26,11 @@
     margin-top: 0;
   }
 
+  /* The new timeline hangs the copy button in the gap below an answer; inside the frame it needs that room itself. */
+  [data-timeline="next"] & [data-component="text-part"]:has(> [data-slot="text-part-copy-wrapper"]) {
+    margin-bottom: 28px;
+  }
+
   & [data-component="markdown"] h2:first-of-type {
     display: flex;
     align-items: baseline;

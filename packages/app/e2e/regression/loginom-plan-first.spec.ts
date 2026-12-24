@@ -1,7 +1,7 @@
 import type { SessionMessageInfo } from "@opencode/client/promise"
 import { expect, test, type Page } from "@playwright/test"
 import { Schema } from "effect"
-import { pageMessagesFrom, T0 } from "../utils/app"
+import { pageMessagesFrom, provider, T0 } from "../utils/app"
 import { conversations, openLoginomProjects, restoredDraft, sales } from "../utils/loginom-projects"
 
 // The product's own locale, without the English preference the shared config seeds.
@@ -11,6 +11,18 @@ const created = Schema.decodeUnknownSync(
   Schema.Struct({
     agent: Schema.String,
     model: Schema.Struct({ id: Schema.String, variant: Schema.optional(Schema.String) }),
+  }),
+)
+
+const sentModel = Schema.decodeUnknownSync(
+  Schema.Struct({
+    metadata: Schema.Struct({
+      model: Schema.Struct({
+        providerID: Schema.String,
+        modelID: Schema.String,
+        variant: Schema.optional(Schema.String),
+      }),
+    }),
   }),
 )
 
@@ -145,11 +157,18 @@ test.describe("«Сначала план» in an open conversation", () => {
 
   test("switches this conversation only, from the button and from Ctrl+.", async ({ page }) => {
     const switches: unknown[] = []
-    const prompts: string[] = []
+    const prompts: unknown[] = []
+    const model = { providerID: "opencode", modelID: "sol", variant: "high" }
     const view = await open(page, {
+      // A new choice of agent falls back to the first model, so only the conversation's own one proves itself kept.
+      provider: provider({ id: "terra", name: "Terra" }, { id: "sol", name: "Sol", variants: { low: {}, high: {} } }),
+      sessions: [
+        { ...conversations.sales, model: { id: model.modelID, providerID: model.providerID, variant: model.variant } },
+        conversations.stock,
+      ],
       pageMessages: history(),
       onSwitchAgent: (input) => void switches.push(input),
-      onPrompt: (input) => void prompts.push(input.sessionID),
+      onPrompt: ({ sessionID, body }) => void prompts.push({ sessionID, model: sentModel(body).metadata.model }),
     })
 
     await expect(view.editor).toBeEditable()
@@ -180,7 +199,7 @@ test.describe("«Сначала план» in an open conversation", () => {
     await expect(view.editor).toBeEditable()
     await view.editor.fill("Посчитай продажи")
     await view.editor.press("Enter")
-    await expect.poll(() => prompts).toEqual([conversations.sales.id])
+    await expect.poll(() => prompts).toEqual([{ sessionID: conversations.sales.id, model }])
     expect(switches).toEqual([{ sessionID: conversations.sales.id, agent: "plan" }])
   })
 
@@ -270,7 +289,8 @@ test.describe("«Сначала план» in an open conversation", () => {
   }
 })
 
-test.describe("a finished plan", () => {
+for (const timeline of ["original", "new"] as const)
+test.describe(`a finished plan, ${timeline} timeline`, () => {
   const text = [
     "## План: продажи по магазинам",
     "### На входе",
@@ -293,6 +313,10 @@ test.describe("a finished plan", () => {
       pageMessages: pageMessagesFrom({ [conversations.sales.id]: messages.flatMap(settled) }),
       onPrompt: ({ sessionID, body }) => void sent.push({ sessionID, text: body.text }),
       onSwitchAgent: ({ agent }) => void switches.push(agent),
+      seed: {
+        theme: { id: "loginom", scheme: timeline === "original" ? "dark" : "light" },
+        settings: { general: { newTimeline: timeline === "new" } },
+      },
       ...input,
     })
     await expect(view.editor).toBeEditable()
@@ -314,6 +338,11 @@ test.describe("a finished plan", () => {
 
     await expect(view.card).toContainText("Шаги сценария")
     await expect(view.composer).toContainText("Напишите, что изменить в плане")
+    await expect(view.build).toBeEnabled()
+    const copy = view.card.locator('[data-slot="text-part-copy-wrapper"]')
+    const [above, below] = await Promise.all([copy, view.build].map(async (target) => (await target.boundingBox())!))
+    expect(above!.y + above!.height).toBeLessThanOrEqual(below!.y)
+    await page.screenshot({ path: test.info().outputPath("card.png") })
     await view.editor.fill("«Склад» не считать.")
     await view.build.dblclick()
     await expect.poll(() => view.sent).toEqual([{ sessionID: conversations.sales.id, text: "Строй по плану. «Склад» не считать." }])
@@ -478,5 +507,19 @@ test.describe("a finished plan", () => {
     await expect(steps.getByRole("listitem")).toHaveText([/Загрузить файл.*готово/, /Убрать возвраты.*готово/, /Сложить продажи.*сейчас/, /Сохранить пакет/])
     await expect(view.build).toHaveCount(0)
     await expect(view.plan).toHaveAttribute("aria-pressed", "false")
+    await page.screenshot({ path: test.info().outputPath("steps.png") })
+  })
+
+  test("is built in a closed network as well", async ({ page }) => {
+    const view = await openPlan(page, [message("msg_1", task, 0), answer("msg_2", text, 1, "plan")], {
+      onRpc: ({ rpcID, method }) =>
+        rpcID === "loginom.network" && method === "status"
+          ? { output: { network: { mode: "closed", allowed: ["https://loginom.example"] } } }
+          : undefined,
+    })
+
+    await view.build.click()
+    await expect.poll(() => view.sent).toEqual([{ sessionID: conversations.sales.id, text: "Строй по плану." }])
+    expect(view.switches).toEqual(["build"])
   })
 })

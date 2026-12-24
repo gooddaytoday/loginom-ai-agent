@@ -41,5 +41,12 @@ test("«Сначала план» · план, построение и отме�
     await expect(plan).toHaveAttribute("aria-pressed", "false")
     await expect(build).toHaveCount(0)
     await gateScreenshot(page, info, "03-done")
+
+    // The list leaves the conversation with the turn; the panel keeps the plan and its marks.
+    if (info.project.name === "390") return
+    await page.getByRole("button", { name: "Файлы и шаги", exact: true }).click()
+    const kept = page.getByRole("list", { name: "План", exact: true }).getByRole("listitem")
+    await expect(kept).toContainText(gatePlan.steps)
+    await expect(kept).toContainText(gatePlan.steps.map(() => "Выполнено"))
   })
 })
