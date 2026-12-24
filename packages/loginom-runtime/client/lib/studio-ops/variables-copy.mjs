@@ -520,7 +520,8 @@ async function variableSurface({task,stage,side,handle,recover,guid,emergency,of
   }
   const configureDialog=dialog && opening?.configure && !root && graphReady && opening.model===model
     && opening.workflow===active && (model.FCurrentPortMenu==null||model.FCurrentPortMenu===opening.port)
-    && text(dialog).includes('Настройка порта приведет к деактивации узла. Вы действительно хотите начать настраивать порт?');
+    && dialog.innerText?.replace(/\s+/g,' ').trim()
+      .includes('Настройка порта приведет к деактивации узла. Вы действительно хотите начать настраивать порт?');
   const closeDialog=dialog && sameWizard && opening.closing && text(dialog).includes('Вы действительно хотите закрыть мастер настройки?');
   const conflictComponent=native(dialog);
   // Ext renders the conflict counts with BR elements, which textContent joins without spaces.

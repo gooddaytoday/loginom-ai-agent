@@ -96,7 +96,7 @@ test('package copy requires a complete owned local store',()=>{
   assert.throws(()=>packageCopyInventory(args),/Complete package variable store/);
 });
 
-function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false,sourceStatus=1,targetStatus=1,
+function fixture({deactivation=false,deactivationLineBreak=false,closeConfirmation=false,lazyPortIndex=false,sourceStatus=1,targetStatus=1,
   targetLocked=false,targetLockPollsAfterDone=0,finalTargetClose,
   submodels=false,portValues,workflow,packagePath=null,loadingWizard=false,svgOverlay=false,separatePortSvg=false,sourceInput=false,targetInput=false,
   sourceControl=false,targetControl=false,wrongControlGroup=false,
@@ -347,8 +347,10 @@ function fixture({deactivation=false,closeConfirmation=false,lazyPortIndex=false
           model.FCurrentPortMenu=null;
           const dialog=messageBox();
           make(dialog,'header','msgbox;p.h;p.t','Loginom 7.4.2');
-          make(dialog,'div','msgbox;cnt;cnt;cmp',
-            'Настройка порта приведет к деактивации узла. Вы действительно хотите начать настраивать порт?');
+          const message=make(dialog,'div','msgbox;cnt;cnt;cmp').el.dom;
+          message.append('Настройка порта приведет к деактивации узла.',
+            deactivationLineBreak?document.createElement('br'):' ',
+            'Вы действительно хотите начать настраивать порт?');
           button(dialog,'msgbox;tlb;yes','Да',()=>counters.deactivate++);
           button(dialog,'msgbox;tlb;no','Да, больше не спрашивать',()=>counters.deactivate++);
           button(dialog,'msgbox;tlb;cancel','Нет',()=>{
@@ -1725,6 +1727,16 @@ async function startDock(t,f,{cli=true,mode='headless',packagePath=null}={}) {
   }
   return {bridge,client,directory};
 }
+
+test('VARS-84 refuses the port deactivation prompt with a line break',async t=>{
+  const f=await browserFixture(t,{deactivation:true,deactivationLineBreak:true});
+  const before=await f.read();
+  const result=await f.run();
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.error.code,'VARIABLES_COPY_PORT_UNAVAILABLE');
+  assert.equal(result.cleanup_complete,true);
+  assert.deepEqual(await f.read(),{...before,refusals:1});
+});
 
 test('refuses the masked deactivation prompt and CLI closes the saved package cleanly',async t=>{
   const packagePath='/fixtures/Variables.lgp';
