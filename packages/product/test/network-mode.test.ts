@@ -54,6 +54,23 @@ describe("the snapshot", () => {
     expect(await files.read()).toEqual(online)
   })
 
+  test("the administrator's connections open their servers and reach the service whole", async () => {
+    const files = await profile()
+    const fields = {
+      network: "closed",
+      loginom: "https://loginom.example/app/",
+      models: [{ address: "http://model.example:8000/v1", ids: ["qwen3-32b"] }],
+      allowed: ["https://chatgpt.example"],
+    } as const
+    const snapshot = await NetworkMode.read(files, async () => ({ state: "present", file: "policy.json", fields }))
+    expect(snapshot).toMatchObject({
+      mode: "closed",
+      managed: true,
+      allowed: ["https://loginom.example", "http://model.example:8000", "https://chatgpt.example"],
+      connections: { loginom: fields.loginom, models: fields.models },
+    })
+  })
+
   test("the employee's contour lists the saved Loginom and own servers, not the public stand or the cloud", async () => {
     const files = await profile()
     await files.loginom("https://loginom.example/app/?x=1")

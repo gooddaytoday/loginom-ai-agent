@@ -699,7 +699,12 @@ export default {
   "diagnostics.policyIssue.unchecked": "Could not check who can change the file. On Windows this needs PowerShell.",
   "diagnostics.policyIssue.unknown": "The file has an unknown field.",
   "diagnostics.policyIssue.allowed": "Set allowed to a list of addresses such as https://loginom.example:8080, without a path or a query.",
-  "diagnostics.policyIssue.network": "Set network to online or closed. The allowed list needs it.",
+  "diagnostics.policyIssue.network":
+    "Set network to online or closed. The allowed list needs it; loginom and models work only with closed.",
+  "diagnostics.policyIssue.loginom":
+    "Set loginom to a full address such as https://loginom.example/app/, without credentials or a query.",
+  "diagnostics.policyIssue.models":
+    "Set models to a list of servers: address such as http://model.example:8000/v1, and ids with model names. Never put keys in the file.",
   "diagnostics.policyPresent": "The policy file is available.",
   "diagnostics.policyAbsent": "No policy file. You manage your settings.",
   "diagnostics.unknown": "No data. Check whether the agent service is running.",

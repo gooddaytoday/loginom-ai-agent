@@ -13,12 +13,17 @@ import { parseUpdateFeed, type UpdateChannel } from "./update-policy.js"
 // valid and means the closed contour without addresses. A file nobody can trust or read closes the network (В-33).
 export type Fields = {
   readonly network?: "online" | "closed" | "device"
-  /** Origins: scheme, host and port. */
+  /** Loginom of the company: the app connects to it by itself, the employee only signs in. */
+  readonly loginom?: string
+  readonly models?: readonly ModelServer[]
+  /** More origins: scheme, host and port. The servers of `loginom` and `models` need no entry here. */
   readonly allowed?: readonly string[]
   readonly updates?: "on" | "off"
   readonly channel?: UpdateChannel
   readonly feedUrl?: string
 }
+/** A model server of the company. Keys never lie here: every user of the computer can read the file. */
+export type ModelServer = { readonly address: string; readonly ids: readonly string[] }
 export type Issue = PolicyIssue
 export type Result =
   | { readonly state: "absent"; readonly file: string }
@@ -41,17 +46,29 @@ export function filePath(platform: NodeJS.Platform = process.platform, env: Node
 // The URL parser lets a mask, quotes and shell characters through.
 const hostname = /^(?:[a-z0-9_-]+(?:\.[a-z0-9_-]+)*|\[[0-9a-f:.]+\])$/
 
-/** The origin of an address an administrator or a settings form may allow; a path, a query or a mask is not one. */
-export function originOf(value: unknown) {
-  if (typeof value !== "string") return undefined
+/** The address of a server the app connects to, with its path; credentials, a query or a mask make it unusable. */
+export function serverAddress(value: unknown) {
+  // `{env:…}` and `{file:…}` have a meaning in the settings of a provider.
+  if (typeof value !== "string" || value.length > 2_048 || /[{}]/.test(value)) return undefined
   const url = URL.parse(value)
   if (!url || (url.protocol !== "http:" && url.protocol !== "https:")) return undefined
-  if (url.username || url.password || url.search || url.hash || url.pathname !== "/" || !hostname.test(url.hostname))
-    return undefined
-  return url.origin
+  if (url.username || url.password || url.search || url.hash || !hostname.test(url.hostname)) return undefined
+  return url
 }
 
-const known = new Set(["network", "allowed", "updates", "channel", "feedUrl"])
+/** The origin of an address an administrator or a settings form may allow; a path is not one. */
+export function originOf(value: unknown) {
+  const url = serverAddress(value)
+  return url?.pathname === "/" ? url.origin : undefined
+}
+
+/** Every origin the fields open, each once. */
+export function origins(fields: Fields) {
+  const servers = [fields.loginom, ...(fields.models ?? []).map((model) => model.address)]
+  return [...new Set([...servers.flatMap((address) => serverAddress(address)?.origin ?? []), ...(fields.allowed ?? [])])]
+}
+
+const known = new Set(["network", "loginom", "models", "allowed", "updates", "channel", "feedUrl"])
 
 export function parse(text: string): Fields {
   const value = json(text)
@@ -67,8 +84,15 @@ export function parse(text: string): Fields {
   const allowed = addresses(input.allowed)
   // Addresses without a mode would look like a contour that is not there.
   if (allowed && network === undefined) throw new PolicyError("network")
+  if ((input.loginom !== undefined || input.models !== undefined) && network !== "closed")
+    throw new PolicyError("network")
+  const loginom = serverAddress(input.loginom)?.href
+  if (input.loginom !== undefined && !loginom) throw new PolicyError("loginom")
+  const models = modelServers(input.models)
   return {
     ...(network && { network }),
+    ...(loginom && { loginom }),
+    ...(models && { models }),
     ...(allowed && { allowed }),
     ...(updates && { updates }),
     ...(channel && { channel }),
@@ -100,6 +124,22 @@ function addresses(value: unknown) {
   const origins = value.map(originOf).filter((origin) => origin !== undefined)
   if (origins.length !== value.length) throw new PolicyError("allowed")
   return [...new Set(origins)]
+}
+
+const modelID = (value: unknown): value is string =>
+  typeof value === "string" && !!value.trim() && value.length <= 256 && !/[\x00-\x1f\x7f#{}]/.test(value)
+
+function modelServers(value: unknown): readonly ModelServer[] | undefined {
+  if (value === undefined) return undefined
+  if (!Array.isArray(value)) throw new PolicyError("models")
+  return value.map((entry: unknown) => {
+    const fields: Record<string, unknown> = typeof entry === "object" && entry !== null ? { ...entry } : {}
+    const { address, ids, ...rest } = fields
+    const url = serverAddress(address)
+    if (!url || !Array.isArray(ids) || !ids.length || !ids.every(modelID) || Object.keys(rest).length)
+      throw new PolicyError("models")
+    return { address: url.href.replace(/\/+$/, ""), ids: [...new Set(ids)] }
+  })
 }
 
 export type ReadOptions = {

@@ -1,6 +1,7 @@
 export * as NetworkGate from "./network-gate.js"
 
 import path from "node:path"
+import { cloudModels } from "./cloud-models.js"
 import { allows, ClosedError, closedError, type Live, type Snapshot } from "./network-mode.js"
 import { guardSockets, hostAddress } from "./network-sockets.js"
 
@@ -209,11 +210,8 @@ function shareOf(target: string) {
 
 // Where the built-in providers send requests when their settings name no address.
 const providerOrigins: Record<string, readonly string[]> = {
-  anthropic: ["https://api.anthropic.com"],
+  ...Object.fromEntries(Object.entries(cloudModels).map(([id, cloud]) => [id, cloud.addresses])),
   "github-copilot": ["https://api.githubcopilot.com"],
-  google: ["https://generativelanguage.googleapis.com"],
-  openai: ["https://api.openai.com", "https://chatgpt.com"],
-  xai: ["https://api.x.ai"],
 }
 
 /** Whether the contour leaves a model provider without any address to answer from. */

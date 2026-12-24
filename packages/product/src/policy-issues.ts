@@ -8,6 +8,8 @@ export const policyIssues = [
   "unknown",
   "network",
   "allowed",
+  "loginom",
+  "models",
   "updates",
   "channel",
   "feedUrl",

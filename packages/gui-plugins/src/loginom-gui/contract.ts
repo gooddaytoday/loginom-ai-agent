@@ -87,7 +87,18 @@ export const LoginomWindow = Ipc.define({
 })
 
 const NetworkLockInput = Schema.Union([
-  Schema.Struct({ mode: Schema.Literals(["online", "closed"]), allowed: Schema.Array(Schema.String) }),
+  Schema.Struct({
+    mode: Schema.Literals(["online", "closed"]),
+    /** With "closed": what the app connects to by itself for every employee of the computer. */
+    loginom: Schema.optionalKey(Schema.String),
+    models: Schema.optionalKey(
+      Schema.Array(Schema.Struct({ address: Schema.String, ids: Schema.Array(Schema.String) })),
+    ),
+    /** More origins; the servers above need no entry here. */
+    allowed: Schema.Array(Schema.String),
+    /** Saves the same file where the person chooses, for other computers, and changes nothing on this one. */
+    export: Schema.optionalKey(Schema.Literal(true)),
+  }),
   Schema.Struct({ unlock: Schema.Literal(true) }),
 ])
 

@@ -27,6 +27,8 @@ export interface Snapshot {
   readonly issue?: { readonly file: string; readonly reason: MachinePolicy.Issue | "settings" }
   /** The saved choice is «Интернет», but this process stays in the contour until it restarts. */
   readonly restart?: true
+  /** What the administrator's file connects for everybody; its servers are in `allowed` already. */
+  readonly connections?: { readonly loginom?: string; readonly models: readonly MachinePolicy.ModelServer[] }
   readonly policy: MachinePolicy.Result
 }
 
@@ -49,7 +51,11 @@ export async function read(profile: Profile, readPolicy = MachinePolicy.read): P
     return { ...closed, managed: true, issue: { file: policy.file, reason: policy.issue }, policy }
   const fields = policy.state === "present" ? policy.fields : {}
   if (fields.network === "online") return { ...online, managed: true, policy }
-  if (fields.network === "closed") return { ...closed, allowed: fields.allowed ?? [], managed: true, policy }
+  if (fields.network === "closed") {
+    const { loginom, models = [] } = fields
+    const connections = loginom || models.length ? { ...(loginom && { loginom }), models } : undefined
+    return { ...closed, allowed: MachinePolicy.origins(fields), managed: true, ...(connections && { connections }), policy }
+  }
   if (fields.network === "device") return { ...closed, managed: true, policy }
 
   const chosen = await choice(profile.config)

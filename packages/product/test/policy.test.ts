@@ -44,6 +44,28 @@ test("the closed contour, its addresses and the update fields are read together"
   expect(MachinePolicy.parse("{}")).toEqual({})
 })
 
+test("the administrator's Loginom and models keep their paths, and their servers are allowed without a second entry", () => {
+  const fields = MachinePolicy.parse(
+    JSON.stringify({
+      network: "closed",
+      loginom: "https://Loginom.example/app/",
+      models: [{ address: "http://model.example:8000/v1/", ids: ["qwen3-32b", "qwen3-32b"] }],
+      allowed: ["https://chatgpt.example"],
+    }),
+  )
+  expect(fields).toEqual({
+    network: "closed",
+    loginom: "https://loginom.example/app/",
+    models: [{ address: "http://model.example:8000/v1", ids: ["qwen3-32b"] }],
+    allowed: ["https://chatgpt.example"],
+  })
+  expect(MachinePolicy.origins(fields)).toEqual([
+    "https://loginom.example",
+    "http://model.example:8000",
+    "https://chatgpt.example",
+  ])
+})
+
 test.each<[string, MachinePolicy.Issue]>([
   ["{", "syntax"],
   ["null", "document"],
@@ -58,6 +80,16 @@ test.each<[string, MachinePolicy.Issue]>([
   ['{"network":"closed","allowed":["https://*.example"]}', "allowed"],
   ['{"network":"closed","allowed":["ftp://loginom.example"]}', "allowed"],
   ['{"network":"closed","allowed":["https://x.example$(id)"]}', "allowed"],
+  ['{"network":"online","loginom":"https://loginom.example"}', "network"],
+  ['{"models":[]}', "network"],
+  ['{"network":"closed","loginom":"https://user:pass@loginom.example/app/"}', "loginom"],
+  ['{"network":"closed","loginom":"https://loginom.example/app/?token=1"}', "loginom"],
+  ['{"network":"closed","models":[{"address":"http://model.example/v1"}]}', "models"],
+  ['{"network":"closed","models":[{"address":"http://model.example/v1","ids":[]}]}', "models"],
+  ['{"network":"closed","models":[{"address":"http://model.example/{env:KEY}","ids":["m"]}]}', "models"],
+  ['{"network":"closed","models":[{"address":"http://model.example/v1","ids":["{env:KEY}"]}]}', "models"],
+  ['{"network":"closed","models":[{"address":"http://model.example/v1","ids":["m"],"key":"secret"}]}', "models"],
+  ['{"network":"closed","models":{"address":"http://model.example/v1"}}', "models"],
   ['{"updates":false}', "updates"],
   ['{"channel":"beta"}', "channel"],
   ['{"feedUrl":"http://updates.example"}', "feedUrl"],

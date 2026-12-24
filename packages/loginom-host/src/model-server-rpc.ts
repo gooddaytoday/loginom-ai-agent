@@ -61,7 +61,14 @@ export const ModelServerRpc = Rpc.define({
     },
     discover: { input: input(Schema.Struct(fields)), output: output(Models) },
     save: {
-      input: input(Schema.Struct({ ...fields, models: Models })),
+      input: input(
+        Schema.Struct({
+          ...fields,
+          models: Models,
+          /** The server this one takes the place of, with its key unless `key` is given. */
+          replaces: Schema.optional(Schema.String.check(Schema.makeFilter(isModelServerID))),
+        }),
+      ),
       output: output(Schema.Struct({ providerID: Schema.String })),
     },
     remove: {

@@ -709,7 +709,12 @@ export default {
   "diagnostics.policyIssue.unchecked": "Не удалось проверить, кто может изменить файл. На Windows для этого нужен PowerShell.",
   "diagnostics.policyIssue.unknown": "В файле есть неизвестное поле.",
   "diagnostics.policyIssue.allowed": "Укажите в allowed список адресов вида https://loginom.example:8080, без пути и параметров.",
-  "diagnostics.policyIssue.network": "Укажите в network значение online («Интернет») или closed («Закрытый контур»). Без него нельзя задать allowed.",
+  "diagnostics.policyIssue.network":
+    "Укажите в network значение online («Интернет») или closed («Закрытый контур»). Без него нельзя задать allowed, а loginom и models работают только с closed.",
+  "diagnostics.policyIssue.loginom":
+    "Укажите в loginom полный адрес вида https://loginom.example/app/, без данных для входа и параметров.",
+  "diagnostics.policyIssue.models":
+    "Укажите в models список серверов: address вида http://model.example:8000/v1 и ids с именами моделей. Ключи в файл не пишут.",
   "diagnostics.policyPresent": "Файл политики доступен.",
   "diagnostics.policyAbsent": "Файла политики нет — настройки задаёте вы.",
   "diagnostics.unknown": "Нет данных. Проверьте, работает ли служба агента.",

@@ -13,6 +13,8 @@ export const Status = Loginom.View.mapFields((fields) => ({
   publicStandDisabled: Schema.optionalKey(Schema.Literal(true)),
   /** The administrator's addresses; the form accepts no other while they are set. */
   allowedAddresses: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** Loginom the administrator connected for everybody: the form shows it and asks only for the sign-in. */
+  administratorAddress: Schema.optionalKey(Schema.String),
   recoveryPending: Schema.optionalKey(Schema.Boolean),
   recoveryToken: Schema.optionalKey(Schema.String),
   secretServiceKeyMissing: Schema.optionalKey(Schema.Literal(true)),
