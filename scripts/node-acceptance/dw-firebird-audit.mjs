@@ -1,17 +1,25 @@
 import { execFileSync } from 'node:child_process';
 
-export function parseIsqlKeyValueRows(stdout) {
-  const entries = String(stdout ?? '')
+export function parseIsqlKeyValueRows(stdout, { allowEmpty = false } = {}) {
+  const lines = String(stdout ?? '')
     .split(/\r?\n/)
     .map(line => line.trim())
-    .filter(line => line.includes('|'))
-    .map(line => {
-      const idx = line.indexOf('|');
-      return [line.slice(0, idx).trim(), line.slice(idx + 1).trim()];
-    })
-    .filter(([key]) => key.length > 0)
-    .sort(([a], [b]) => a.localeCompare(b));
-  return Object.fromEntries(entries);
+    .filter(line => line.length > 0);
+  if (lines.length === 0) {
+    if (allowEmpty) return {};
+    throw Error('ISQL_EMPTY_OUTPUT');
+  }
+  const result = {};
+  for (const line of lines) {
+    const idx = line.indexOf('|');
+    if (idx <= 0) throw Error(`ISQL_UNEXPECTED_LINE:${line}`);
+    const key = line.slice(0, idx).trim();
+    const value = line.slice(idx + 1).trim();
+    if (!key) throw Error(`ISQL_UNEXPECTED_LINE:${line}`);
+    if (Object.hasOwn(result, key)) throw Error(`ISQL_DUPLICATE_KEY:${key}`);
+    result[key] = value;
+  }
+  return Object.fromEntries(Object.entries(result).sort(([a], [b]) => a.localeCompare(b)));
 }
 
 export function buildExternalAuditReport({ before, after, writeCount, coldExportsExecuted = 0 }) {

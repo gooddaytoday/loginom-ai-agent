@@ -31,7 +31,7 @@ def compute_rows(seed):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true")
-    parser.add_argument("--seed", type=Path, default=HERE / "data/sales-seed.json")
+    parser.add_argument("--seed", type=Path, default=HERE / "seed/sales-seed.json")
     parser.add_argument("--expected", type=Path, default=HERE / "expected.json")
     args = parser.parse_args()
 

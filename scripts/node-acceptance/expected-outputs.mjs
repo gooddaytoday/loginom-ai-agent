@@ -406,7 +406,7 @@ export function parseExpectedExternalEffects(expected){
 }
 export function verifyExternalWriteAudit(audit,contract){
  need(isPlainObject(audit),'EXTERNAL_AUDIT_INVALID');
- need(contract.cold_execute_forbidden===true&&audit.cold_exports_executed===0,'COLD_EXPORT_REEXECUTED');
+ need(contract.cold_execute_forbidden===true&&audit.cold_exports_executed===0,'COLD_EXPORT_REEXECUTION_FORBIDDEN');
  need(Number.isSafeInteger(audit.write_count)&&audit.write_count===contract.expected_write_count,'EXTERNAL_WRITE_COUNT_MISMATCH');
  need(isDeepStrictEqual(audit.before,contract.before),'EXTERNAL_BEFORE_MISMATCH');
  need(isDeepStrictEqual(audit.after,contract.after),'EXTERNAL_AFTER_MISMATCH');

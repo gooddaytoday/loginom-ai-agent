@@ -66,7 +66,7 @@ test('verifyExternalWriteAudit accepts exact match and catches double-write or c
   assert.throws(() => verifyExternalWriteAudit(null, contract), /EXTERNAL_AUDIT_INVALID/);
   assert.throws(
     () => verifyExternalWriteAudit({ ...pass, cold_exports_executed: 1 }, contract),
-    /COLD_EXPORT_REEXECUTED/,
+    /COLD_EXPORT_REEXECUTION_FORBIDDEN/,
   );
   assert.throws(
     () => verifyExternalWriteAudit({ ...pass, write_count: 2 }, contract),
@@ -118,4 +118,35 @@ test('dw-firebird-audit parses isql rows and passes passwords strictly via env',
   assert.equal(calls[1].options.input, 'SELECT k, v FROM t;\n');
   assert.equal(calls[1].options.env.ISC_PASSWORD, 'secret-test-password');
   assert.ok(!calls[1].argv.join(' ').includes('secret-test-password'));
+});
+
+test('parseIsqlKeyValueRows rejects duplicate keys, non-delimited lines, and empty output', () => {
+  assert.throws(() => parseIsqlKeyValueRows('A|15\nA|5\n'), /ISQL_DUPLICATE_KEY:A/);
+  assert.throws(() => parseIsqlKeyValueRows('KEY VALUE\n---\nA|5\n'), /ISQL_UNEXPECTED_LINE/);
+  assert.throws(() => parseIsqlKeyValueRows('  \n\t\n'), /ISQL_EMPTY_OUTPUT/);
+  assert.deepEqual(parseIsqlKeyValueRows('', { allowEmpty: true }), {});
+});
+
+test('cold-check handles empty outputs with externalEffects without TypeError and preserves nonzero cold_exports_executed', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const source = await readFile(new URL('../cold-check.mjs', import.meta.url), 'utf8');
+  assert.match(source, /Boolean\(variableInventory&&state\.variableInventory&&/);
+  assert.match(source, /auditPayload\?\.cold_exports_executed/);
+  assert.match(source, /forbiddenColdTypes\.has\(nodeType\)/);
+
+  const body = source.slice(source.indexOf('  const reads='), source.indexOf('  if(expected.tree_outputs)'));
+  const computeReads = new Function('f', `const {expectedOutputs,expected,state,variableInventory,externalEffects,selectColdOutputReads,graph,exportInput,multiple,saved}=f;\n${body}\nreturn reads;`);
+  const reads = computeReads({
+    expectedOutputs: [],
+    expected: {},
+    state: {},
+    variableInventory: null,
+    externalEffects: parseExpectedExternalEffects(sampleExpected()),
+    selectColdOutputReads: () => { throw Error('should not be called'); },
+    graph: { nodes: [] },
+    exportInput: null,
+    multiple: true,
+    saved: { path: '/own/dw.lgp' },
+  });
+  assert.deepEqual(reads, []);
 });

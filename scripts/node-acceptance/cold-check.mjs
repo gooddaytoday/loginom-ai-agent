@@ -130,9 +130,18 @@ const record = createExecutionJournal({
   metadata,
   knownSecrets,
 })
-const state = { prepared: undefined, closed: false, cleanupAttempted: false }
+const state = { prepared: undefined, closed: false, cleanupAttempted: false, currentGraph: null }
+const forbiddenColdTypes = new Set(['exports.warehouse', ...(externalEffects ? [externalEffects.target_node_type] : [])])
 // Any dispatched cold Execute dirties the owned package; a failed check then discards it.
-const runColdExecution=options=>{state.executionDispatched=true;return runOwnedColdExecution(options)}
+const runColdExecution = options => {
+  const nodeType = state.currentGraph?.nodes?.find(n => n.ref?.node_id === options?.node?.node_id)?.type
+  if (nodeType && forbiddenColdTypes.has(nodeType)) {
+    coldExportsExecuted++
+    throw Error('COLD_EXPORT_REEXECUTION_FORBIDDEN')
+  }
+  state.executionDispatched = true
+  return runOwnedColdExecution(options)
+}
 let context, page
 const rawExecute = (code) => new Function("page", `return (${code})(page)`)(page)
 const execute = (code) => {
@@ -210,6 +219,7 @@ page = context.pages()[0]
     { document_id: prepared.document_id, workflow_ref: prepared.workflow_ref },
     Date.now() + 30_000,
   )
+  state.currentGraph = graph
   const loopFor=expected.outputs.some(o=>o.output_node_type==='control.loop'&&o.columns?.some(c=>c.name==='IterationId'));
   if(expected.nodes.some(n=>n.type==='control.supernode')&&expected.outputs.some(o=>o.output_node_type==='control.supernode'||o.output_node_type==='control.loop'&&o.columns?.some(c=>c.name==='IterationId')))graph=await observeSupernodeSaved({execute,adapter,prepared,origin,session,
    platform:compatibilityPlatform,makeWorkspacePrepareCode,record,loopFor,expected:loopFor?{...expected,supernode_variables:[{name:'Page',type:'integer',value:99},{name:'Limit',type:'integer',value:2}]}:expected});
@@ -333,7 +343,7 @@ page = context.pages()[0]
   for(const type of expected.absent_node_types??[])if(graph.nodes.some(node=>node.type===type))throw Error(`COLD_NODE_TYPE_PRESENT:${type}`)
 
   const reads=expectedOutputs.length===0&&(Array.isArray(expected.tree_outputs)&&expected.tree_outputs.length>0
-   ||state.variableInventory?.outputs.length===variableInventory?.outputs.length&&state.variableInventory.outputs.length>0
+   ||Boolean(variableInventory&&state.variableInventory&&state.variableInventory.outputs.length===variableInventory.outputs.length&&state.variableInventory.outputs.length>0)
    ||externalEffects!==null)
    ?[]:selectColdOutputReads(graph,expectedOutputs,{exportInput,savedNode:multiple?undefined:saved.node});
   if(expected.tree_outputs){
@@ -634,7 +644,10 @@ page = context.pages()[0]
   if(externalEffects){
    if(!args['external-audit'])throw Error('EXTERNAL_AUDIT_REQUIRED');
    const auditPayload=JSON.parse(await readFile(resolve(args['external-audit']),'utf8'));
-   state.externalWriteAudit=verifyExternalWriteAudit({...auditPayload,cold_exports_executed:coldExportsExecuted},externalEffects);
+   const observedColdExports=(typeof auditPayload?.cold_exports_executed==='number'&&auditPayload.cold_exports_executed!==0)
+    ?auditPayload.cold_exports_executed
+    :coldExportsExecuted;
+   state.externalWriteAudit=verifyExternalWriteAudit({...auditPayload,cold_exports_executed:observedColdExports},externalEffects);
    await record({phase:'external_write_audit',...state.externalWriteAudit,settings_applied:false});
   }
 
