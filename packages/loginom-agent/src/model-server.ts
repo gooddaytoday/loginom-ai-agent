@@ -1,12 +1,10 @@
-import { providerPrefix } from "@loginom-ai-agent/loginom-host/model-server-id"
 import { modelServerSecretMinLength } from "@loginom-ai-agent/loginom-host/model-server-key"
 import { ModelID, ModelServerRpc } from "@loginom-ai-agent/loginom-host/model-server-rpc"
 import type { RpcHandlers } from "@opencode/plugin/effect/rpc"
 import type { ConfigProvider } from "@opencode/schema/config/provider"
-import { Model } from "@opencode/schema/model"
 import { Effect, Schema } from "effect"
-import { createHash } from "node:crypto"
 import { resolveModelServer } from "./model-server-network"
+import { modelServerID, modelServerProvider } from "./model-server-provider"
 import { refusedAddress } from "./network-address"
 
 const response = Schema.Struct({ data: Schema.Array(Schema.Struct({ id: Schema.String })) })
@@ -38,7 +36,6 @@ async function readModels(reply: Response) {
 }
 
 const usable = Schema.is(ModelID)
-const providerIDFor = (address: string) => `${providerPrefix}${createHash("sha256").update(address).digest("hex")}`
 
 function withoutSecretIDs(ids: readonly string[], key?: string) {
   const secret = key?.trim()
@@ -55,8 +52,10 @@ export function modelServerHandlers(options: {
     id: string,
     provider: ConfigProvider.Info,
     key: string | undefined,
+    /** The server that leaves in the same edit; without `key` its key moves here. */
+    replaces: string | undefined,
   ) => Effect.Effect<string | undefined, unknown>
-  remove: (id: string) => Effect.Effect<"modelServerRemoveProfileFailed" | undefined, unknown>
+  remove: (id: string) => Effect.Effect<"modelServerRemoveProfileFailed" | "modelServerDenied" | undefined, unknown>
 }) {
   return {
     catalogAvailable: () =>
@@ -67,7 +66,7 @@ export function modelServerHandlers(options: {
       Effect.gen(function* () {
         const baseURL = addressOf(input.address)
         if (!baseURL) return { ok: false, issue: "modelServerAddressInvalid" }
-        if (!(yield* options.allowed(providerIDFor(baseURL)))) return { ok: false, issue: "modelServerDenied" }
+        if (!(yield* options.allowed(modelServerID(baseURL)))) return { ok: false, issue: "modelServerDenied" }
         const allowed = yield* Effect.promise(() => refusedAddress(baseURL))
         if (allowed) return { ok: false, issue: "modelServerAddressNotAllowed", allowed }
         return yield* Effect.promise(async (signal) => {
@@ -104,20 +103,8 @@ export function modelServerHandlers(options: {
           catch: () => ({ ok: false, issue: "modelServerAddressInvalid" }) as const,
         }).pipe(Effect.catch(Effect.succeed))
         if (!verdict.ok) return verdict
-        const url = new URL(baseURL)
         return yield* options
-          .save(
-            providerIDFor(baseURL),
-            {
-              name: `${url.host}${url.pathname === "/" ? "" : url.pathname}`,
-              package: "@opencode/ai/providers/openai-compatible",
-              settings: { baseURL },
-              models: Object.fromEntries(
-                models.map((id) => [id, { modelID: Model.ID.make(id), name: id, type: "chat" }]),
-              ),
-            },
-            input.key || undefined,
-          )
+          .save(modelServerID(baseURL), modelServerProvider(baseURL, models), input.key || undefined, input.replaces)
           .pipe(
             Effect.map((providerID) =>
               providerID

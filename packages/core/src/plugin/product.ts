@@ -21,11 +21,13 @@ import createLoginomAgent, {
   usesSessionRpcLocation as productUsesSessionRpcLocation,
 } from "@loginom-ai-agent/loginom-agent"
 import { ServiceHost } from "@loginom-ai-agent/loginom-agent/host"
+import { modelServerID } from "@loginom-ai-agent/loginom-agent/model-server-provider"
 import { Integration } from "@opencode/schema/integration"
 import type { ConfigPolicy } from "@opencode/schema/config/policy"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Global } from "@opencode/util/global"
+import { NetworkGate } from "@opencode/util/network-gate"
 import { Context, Effect, Layer, Option, Schema, Scope, Stream } from "effect"
 import { Config } from "../config.js"
 import { ConfigEntryObserver } from "../config/plugin/entry-observer.js"
@@ -156,10 +158,18 @@ export const plugins: readonly InternalPlugin[] = [
         yield* PluginPromise.fromPromise(product).effect(ctx)
         const credential = yield* Credential.Service
         const models = yield* ModelsDev.Service
+        const administrator = (id: string) =>
+          NetworkGate.modelServers().some((server) => modelServerID(server.address) === id)
         const allowed = (id?: string) =>
           config
             .entries()
-            .pipe(Effect.map((entries) => modelServerConnectAllowed(ManagedPolicy.statements(entries), id)))
+            .pipe(
+              Effect.map(
+                (entries) =>
+                  (id !== undefined && administrator(id)) ||
+                  modelServerConnectAllowed(ManagedPolicy.statements(entries), id),
+              ),
+            )
         const mutate = <A, E>(edit: (profile: Config.ProfileEditor) => Effect.Effect<A, E>) =>
           config.withProfileUpdate
             ? config.withProfileUpdate((profile) => Effect.uninterruptible(edit(profile)))
@@ -170,7 +180,7 @@ export const plugins: readonly InternalPlugin[] = [
             modelServerHandlers({
               catalogAvailable: models.remoteAvailable ?? Effect.succeed(false),
               allowed,
-              save: (id, provider, key) =>
+              save: (id, provider, key, replaces) =>
                 mutate((editor) =>
                   Effect.gen(function* () {
                     const profile = yield* editor.read()
@@ -179,11 +189,14 @@ export const plugins: readonly InternalPlugin[] = [
                         ([existing, value]) =>
                           isModelServerID(existing) && value.settings?.baseURL === provider.settings?.baseURL,
                       )?.[0] ?? id
-                    if (!(yield* allowed(providerID))) return
+                    if (!(yield* allowed(providerID)) || (replaces && administrator(replaces))) return
                     const integrationID = Integration.ID.make(providerID)
                     const previous = yield* credential.list(integrationID)
-                    const active = key ? previous.find((entry) => entry.value.type === "key") : undefined
-                    const value = key ? Credential.Key.make({ type: "key", key }) : undefined
+                    const replaced = replaces ? yield* credential.list(Integration.ID.make(replaces)) : []
+                    const value = key
+                      ? Credential.Key.make({ type: "key", key })
+                      : replaced.find((entry) => entry.value.type === "key")?.value
+                    const active = value ? previous.find((entry) => entry.value.type === "key") : undefined
                     const stored =
                       value && !active
                         ? yield* credential.create({
@@ -191,8 +204,16 @@ export const plugins: readonly InternalPlugin[] = [
                             value,
                           })
                         : undefined
+                    const moved = replaces !== undefined && replaces !== providerID
+                    // One edit, so a failure leaves the old server with its key.
                     yield* editor
-                      .update({ providers: { [providerID]: provider } })
+                      .update({
+                        providers: {
+                          // The administrator's file holds the rest; the employee adds only a key.
+                          ...(administrator(providerID) ? {} : { [providerID]: provider }),
+                          ...(moved ? { [replaces]: undefined } : {}),
+                        },
+                      })
                       .pipe(Effect.onError(() => (stored ? credential.remove(stored.id) : Effect.void)))
                     if (active && value) {
                       yield* credential.update(active.id, { value })
@@ -202,11 +223,12 @@ export const plugins: readonly InternalPlugin[] = [
                       previous.filter((entry) => entry.id !== active?.id),
                       (entry) => credential.remove(entry.id),
                     )
+                    if (moved) yield* Effect.forEach(replaced, (entry) => credential.remove(entry.id))
                     return providerID
                   }),
                 ),
               remove: (id) =>
-                mutate((editor) =>
+                administrator(id) ? Effect.succeed("modelServerDenied" as const) : mutate((editor) =>
                   Effect.gen(function* () {
                     const profile = yield* editor.read()
                     const stored = yield* credential.list(Integration.ID.make(id))

@@ -1,11 +1,13 @@
 export * as ConfigProviderPlugin from "./provider.js"
 
+import { modelServerID, modelServerProvider } from "@loginom-ai-agent/loginom-agent/model-server-provider"
 import type { ModelEditor } from "@opencode/plugin/effect/model"
 import type { ProviderEditor } from "@opencode/plugin/effect/provider"
 import { define } from "@opencode/plugin/effect/plugin"
 import { Document, type Entry } from "@opencode/schema/config"
 import { ConfigProvider } from "@opencode/schema/config/provider"
 import { Money } from "@opencode/schema/money"
+import { NetworkGate } from "@opencode/util/network-gate"
 import { Effect } from "effect"
 import { Config } from "../../config.js"
 import { Model } from "../../model.js"
@@ -18,10 +20,13 @@ export const Plugin = define({
   id: "opencode.config.provider",
   effect: Effect.fn(function* (ctx) {
     const config = yield* Config.Service
-    const loaded = yield* ConfigEntryObserver.observe(
-      config,
-      ctx.event,
-      ctx.integration.reload().pipe(Effect.andThen(ctx.provider.reload())),
+    const reload = ctx.integration.reload().pipe(Effect.andThen(ctx.provider.reload()))
+    const loaded = yield* ConfigEntryObserver.observe(config, ctx.event, reload)
+    // Loginom AI Agent, closed contour: the administrator's file names model servers, and it changes live.
+    const run = Effect.runForkWith(yield* Effect.context())
+    yield* Effect.acquireRelease(
+      Effect.sync(() => NetworkGate.onChange(() => void run(reload))),
+      (stop) => Effect.sync(stop),
     )
     yield* ctx.integration.transform((integrations) => {
       for (const [id, provider] of configuredProviders(loaded.entries)) {
@@ -144,9 +149,16 @@ export const Plugin = define({
 // Integration documents are left out: their providers authenticate with the integration's connection, so they add no
 // integration or method, and the integration's own plugin applies them earlier in the provider chain (`integrate`).
 function configuredProviders(entries: readonly Entry[]) {
+  // Loginom AI Agent, closed contour: no settings of the employee or the project touch the administrator's servers.
+  const administrator = NetworkGate.modelServers().map(
+    ({ address, ids }) => [modelServerID(address), modelServerProvider(address, ids)] as const,
+  )
+  const fixed = new Set(administrator.map(([id]) => id))
   return entries
     .filter((entry): entry is Document => entry.type === "document" && !(entry instanceof ConfigIntegration.Document))
     .flatMap((file) => Object.entries(file.info.providers ?? {}))
+    .filter(([id]) => !fixed.has(id))
+    .concat(administrator.map(([id, provider]) => [id, provider]))
 }
 
 /**

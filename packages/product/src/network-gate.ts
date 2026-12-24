@@ -40,6 +40,9 @@ export function hold(target: string | URL, end: () => void) {
   return () => signal?.removeEventListener("abort", end)
 }
 
+/** The company's model servers the administrator's file connects; they never lie in the employee's settings. */
+export const modelServers = () => live?.current()?.connections?.models ?? []
+
 export function onChange(listener: () => void) {
   return live?.onChange(listener) ?? (() => undefined)
 }

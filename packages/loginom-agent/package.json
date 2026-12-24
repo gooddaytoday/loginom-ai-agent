@@ -12,6 +12,7 @@
     "./ru": "./src/ru.ts",
     "./app-verified-contract": "./src/app-verified-contract.ts",
     "./host": "./src/host.ts",
+    "./model-server-provider": "./src/model-server-provider.ts",
     "./package-access": "./src/package-access.ts",
     "./package-references": "./src/package-references-contract.ts",
     "./package-review": "./src/package-review-contract.ts",
