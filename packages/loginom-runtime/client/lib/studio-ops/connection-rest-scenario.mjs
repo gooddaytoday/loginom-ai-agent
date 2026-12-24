@@ -39,9 +39,14 @@ const bindings = shape(Object.fromEntries(names.map(name => [name, { oneOf: [
 ] }])), []);
 const card = connectionRestWizardOp;
 const cardArgs = card.tool.inputSchema.properties;
-const cardOutput = card.action.output_schema.properties;
+const cardOutput = card.action.output_schema.oneOf
+  .find(branch => branch.properties?.settings && branch.properties?.auth).properties;
 const settingsKeys = [...Object.keys(fields), 'url_parameters', 'extract_url_params', 'refresh_example'];
-const settings = shape({ ...Object.fromEntries(settingsKeys.map(name => [name, cardArgs.settings.properties[name]])), accept_empty: bool }, []);
+const settings = shape({
+  ...Object.fromEntries(settingsKeys.map(name => [name, cardArgs.settings.properties[name]])),
+  url_parameters: { ...cardArgs.settings.properties.url_parameters, items: cardOutput.settings.properties.url_parameters.items },
+  accept_empty: bool,
+}, []);
 const edits = { settings, auth: cardArgs.auth, variable_bindings: bindings, accept_empty: bool };
 const deletion = { confirm_force_delete: { const: true }, cleanup_orphans: bool };
 const sources = [byGuid, sourceNode];

@@ -22,6 +22,15 @@ test('REST scenario is registered and only observation is admitted in read-only 
     /writable prepared Studio scenario/);
 });
 
+test('derived REST edits reject URL parameter renames', () => {
+  const { workspaceContext } = createStudioFixture();
+  for (const action of ['update_derived', 'cancel_derived']) {
+    assert.throws(() => op().prepare({ ...scope, action, node_id: 'derived',
+      settings: { url_parameters: [{ name: 'new', rename_from: 'old' }] },
+    }, workspaceContext), /Invalid REST scenario arguments/, action);
+  }
+});
+
 test('rejects ambiguous targets, unsafe authentication and force-delete without explicit consent', () => {
   const { workspaceContext } = createStudioFixture();
   const invalid = [
