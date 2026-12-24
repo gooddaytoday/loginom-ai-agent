@@ -1,5 +1,12 @@
 # Экспорт — Deductor Warehouse: подплан для Multica
 
+> **Согласование с конвейером узлов v2 (`studio-capabilities`):**
+> - Контракт аудита внешних записей носит имя **`DW-WRITE-AUDIT`** и сливается **отдельным PR до `exports-warehouse`** (`owner-approval-always`).
+> - `cold-check.mjs` не выполняет `exports.warehouse` повторно при cold-open (`cold_execute_forbidden: true`, `cold_exports_executed == 0`). Аудит сверяет `before`, `after` и точный счётчик записей `expected_write_count` через `isql`. Перед каждой попыткой БД сбрасывается через `gbak -c -rep`.
+> - Политика дубликатов для `A,15; A,5` фиксируется на этапе 0 в `oracle.py` и `expected.json` до кода обработчика. Задания «только настрой узел» и «загрузи данные» разделяются.
+> - Модель живой приёмки: `openai/gpt-6.1-terra` (`high`), порог — строго **`3/3` PASS** у каждой роли при 0 дефектах данных. Любая порча БД немедленно останавливает пилот.
+> - В `user-workflow.mjs:168` и `node-apply.mjs:837` добавлен `'exports.warehouse'` (нет выходного порта `0`, запрет повтора после `releasePending`). `docs/node-development/registry.json` обновляется отдельным PR после слияния.
+
 Статус: `discovery_required`. Редакция 1 от 2026-10-05, автор — переработка подпланов в ветке `node-coverage-plans`.
 Component ID: `component.exports.Warehouse`, slug `exports-warehouse`. Runtime type и режим: `exports.warehouse` / `dimension` — предложение до конца этапа 0.
 База назначения: ветка задания из карточки; исследованы исходники `loginom@dada8010e`. Loginom: ожидается 7.4.2, фактические версию/редакцию и ОС сервера записать на этапе 0; платформа исполнителя — Linux x64.

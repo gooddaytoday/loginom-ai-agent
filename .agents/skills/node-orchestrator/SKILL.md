@@ -1,0 +1,49 @@
+---
+name: node-orchestrator
+description: "Orchestrates Loginom node handler deliveries (1 node stage = 1 PR) into studio-capabilities with Stage-0 frozen oracles, dual gpt-6.1-terra/high live acceptance, DW-WRITE-AUDIT verification, SKILL.md freeze coordination, and post-merge registry.json PRs."
+---
+
+# Оркестратор узлов Loginom v2
+
+Этот навык задаёт короткую дельту поверх [studio-orchestrator](../studio-orchestrator/SKILL.md). Общие правила Paseo, Multica, `/kit:fleet`, `/kit:runner-auth`, ревью кода, `pr-reviews.py inspect`, detached worktree и единого `Merge Marshal` не дублируются — применяй их из `studio-orchestrator`.
+
+## 1. Маршрутизация и границы
+
+1. **Подключения в `packages/loginom-runtime/client/lib/studio-ops/`** (включая `Deductor Warehouse [Firebird]`) ведёт `/studio-orchestrator` с картой компонента и Контурами A/B, а не этот навык.
+2. **Общие контракты (`DW-CONNECTION`, `DW-WRITE-AUDIT`)** идут отдельным PR до зависящих от них узлов.
+3. **Разделение ролей:** `Разработчик узлов v2` не меняет `DW-WRITE-AUDIT` в одном PR с `exports-warehouse`. `Проверяющий узлов v2` код не меняет, работает под отдельным аккаунтом (`reviewer.json`) и запускает оснастку из базовой ветки `origin/studio-capabilities`.
+4. **Не используй `required-checks.py verify` как ворота:** команда возвращает `0` даже при `FAIL` и `NOT_RUN`.
+5. **Окно ресурсов:** в Фазе 1 TOC не назначай задачи на `runner-6` и `runner-7`, а также на `Gemini` при квоте `at_risk`. Приоритет: `mas`, `mas2`, `mas3`, `Codex configured-workspace` и `Cursor`. Чистая сборка CLI выполняется на `runner-3`.
+
+## 2. Конвейер одной карточки узла
+
+1. **Этап 0 (заморозка до кода обработчика):** разведка `discovery.md`, фикстуры `data/`, независимый `oracle.py --check` и `expected.json` (для экспорта — с явной политикой дубликатов `A,15; A,5` и блоком `external_effects`). Зафиксируй этап 0 до реализации обработчика.
+2. **Этап 1 (реализация и бюджеты):** обработчик, тесты, справочник `packages/product/skills/loginom-automation/references/nodes/<type>.md`, адресный `required-checks.py list`. Проверь бюджеты:
+   - `packages/loginom-runtime/client/test/model-schema-budget.test.mjs` (`dock_node_apply <= 20 000 Б`, карточка узла `<= 12 000 Б`, исключения для JavaScript нет).
+   - `cd packages/product && bun test` (справочник узла `<= 6 000 Б`).
+3. **Два независимых код-ревью, CI и одобрения:** `Ревьюер кода Codex` + `Ревьюер кода Cursor` (либо `Ревьюер кода Gemini` при подтверждённом исчерпании квоты Cursor), полный CI, `pr-reviews.py inspect --pr <N> --head <SHA> == 0`, чистый `bun run secrets staged`. Для путей `owner-approval-always` (`imports-database-*`, `rest-connection*`, `studio-ops/connection-*`, `*warehouse*`, `required-checks.py`, `merge-gate.py`, `run-check.py`, `cold-check.mjs`, `expected-outputs.mjs`) обязательно отдельное одобрение владельца.
+4. **Чистая сборка CLI на `runner-3`:** одна сборка на точный 40-символьный `HEAD` (`--build`, проверка `cli-manifest.json` с `sourceCommit === HEAD` и `sourceDirty === false`, фиксация общего `build_sha256`).
+5. **Окно заморозки `SKILL.md`:** перед финальной живой приёмкой на свежей базе запроси у CTO короткое окно заморозки слияний PR, меняющих `packages/product/skills/loginom-automation/SKILL.md`.
+6. **Двойная живая приёмка (`openai/gpt-6.1-terra`, `high`):**
+   - обе роли запускают `scripts/node-acceptance/run-check.py start` из чистого checkout `origin/studio-capabilities` с `--model openai/gpt-6.1-terra --variant high --cold --build <path> --build-sha256 <sha256>` и `--role worker` / `--role reviewer` на разных аккаунтах.
+   - модель получает только `task.md` и входы (без `oracle.py`, `expected.json` и истории дефектов). Ошибки модели исправляются в схеме, описаниях или навыке, а не в `task.md`.
+   - для `exports-warehouse` и любых узлов внешней записи перед каждой попыткой БД сбрасывается через `gbak -c -rep`, внешний аудит идёт через `isql` (`cold_exports_executed == 0`, `external_write_audit == "PASS"`), порог — строго **`3/3` PASS** у каждой роли. Любая порча данных останавливает пилот.
+   - для `imports-warehouse` и прочих узлов чтения/преобразования порог — **`>= 2/3` PASS** у каждой роли при 0 дефектах данных.
+7. **Ворота и `Merge Marshal`:** собери временный `node-evidence.json` (вне Git):
+   ```json
+   {
+     "reviewed_sha": "<40-char HEAD>",
+     "cli_build_sha256": "<64-char SHA-256>",
+     "external_write": false,
+     "worker_results": "<abs path to worker results.json>",
+     "reviewer_results": "<abs path to reviewer results.json>"
+   }
+   ```
+   Запроси слот `Merge Marshal` у CTO. После выдачи слота запускай из свежего detached scratch-worktree:
+   `python3 scripts/studio-capabilities/merge-gate.py check-pr --pr <N> --reviewed-sha <HEAD> --require-code-review --review-evidence-file <reviews.txt> --node-evidence-file <node-evidence.json> --merge` (для смешанного PR добавь `--qa-evidence-file <qa-evidence.txt>`).
+8. **Пост-merge обновление реестра:** после слияния узла открой отдельный PR, обновляющий `docs/node-development/registry.json`.
+9. **Пост-merge регрессия (не блокирует merge):** изолированные кейсы `evals/` в bubblewrap по навыку `/loginom-node-eval-case`.
+
+## 3. Стоп-краны и цикл 4 + 6
+
+Немедленно останови работу и сообщи CTO через `send_agent_prompt` (`steer`), если обнаружен `DEFECT_DATA_LOSS`, незапрошенный `Save`, любая порча внешней БД, `COLD_EXPORT_REEXECUTED`, `SECRET_IN_RESULT`, отсутствие одобрения `owner-approval-always` или исчерпан лимит 4 самостоятельных циклов (`Ц5–Ц10` разрешает CTO по одному, `Ц11+` — только владелец).
