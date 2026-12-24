@@ -792,6 +792,9 @@ export async function createBridge(config, session, { browserTransport: managedB
               const switchFrom = session.metadata.workspaceReady === true
                 && session.metadata.workspacePreparation?.state?.status === 'READY'
                 ? structuredClone(session.metadata.workspacePreparation.state) : null;
+              // Reopening the package that is already open rebinds it without a second package; a saved draft is known by its Save.
+              const opensAnother = ({intent, path}) => intent === 'new_draft' || intent === 'open_package'
+                && ![switchFrom?.package_ref?.path, lastSavedPackage?.path].includes(path);
               const switchCloseOptions = dryRun => {
                 const persisted = switchFrom.package_ref?.persisted === true;
                 return {sessionId: session.metadata.sessionId, documentId: switchFrom.document_id,
@@ -799,9 +802,10 @@ export async function createBridge(config, session, { browserTransport: managedB
                   unsavedDraft: !persisted, tabTid: switchFrom.workflow_ref?.tab_tid, loginomUrl: config.loginomUrl,
                   loginomBuild: session.metadata.targetIdentity?.loginom_build ?? switchFrom.target?.loginom_build, dryRun};
               };
-              // An agent copy is created before prepare(): prove the current package closable first,
-              // so a refused switch leaves no copy bound to this conversation (live j08).
-              const switchBlockedBeforeCopy = async () => {
+              // prepare() drops readiness and an agent copy is created before it: prove the current package closable
+              // first, so a refused switch leaves no copy bound to this conversation (live j08) and the package that
+              // still has to be saved stays prepared.
+              const switchBlocked = async () => {
                 if (!switchFrom) return null;
                 const checkOptions = switchCloseOptions(true);
                 let checked;
@@ -812,8 +816,11 @@ export async function createBridge(config, session, { browserTransport: managedB
                 } catch { checked = {closed: false, reason: 'SWITCH_CHECK_UNAVAILABLE'}; }
                 await recordExecution({phase: 'package_switch_check', operation_id: preparationRequest.operation_id,
                   package_path: checkOptions.packagePath, reason: checked.reason});
-                if (checked.reason === 'WOULD_CLOSE') return null;
+                if (['WOULD_CLOSE', 'NOTHING_OPEN'].includes(checked.reason)) return null;
                 const unsaved = checked.reason === 'UNSAVED_CHANGES';
+                // Without a copy, only unsaved changes need the package kept prepared; prepare() reports the rest.
+                if (!copyForEdit && !unsaved) return null;
+                const noCopy = copyForEdit ? ' No agent copy was created.' : '';
                 // The host settles a copy write only from a top-level NOT_APPLIED refusal without effect (live j08 #2).
                 const refusal = {status: 'NOT_APPLIED', effect_possible: false, cleanup_complete: true, prepared: false,
                   code: unsaved ? 'PREVIOUS_PACKAGE_UNSAVED' : 'PREVIOUS_PACKAGE_OPEN', operation_id: preparationRequest.operation_id,
@@ -822,17 +829,15 @@ export async function createBridge(config, session, { browserTransport: managedB
                     ? 'Only one package is open at a time, and the open package ' + (checkOptions.packagePath ?? '(unsaved draft)')
                       + ' has unsaved changes. Save them with dock_action_run package.save_checkpoint'
                       + (checkOptions.packagePath ? ' to its path' : ' to a path in the user folder')
-                      + ', or ask the user whether to discard them; then call dock_prepare again. No agent copy was created.'
+                      + ', or ask the user to close it in the Loginom window without saving; then call dock_prepare again.' + noCopy
                     : 'Only one package is open at a time, and the open package cannot be closed safely now (' + checked.reason
-                      + '). Finish its open dialog or running work, then call dock_prepare again. No agent copy was created.'};
+                      + '). Finish its open dialog or running work, then call dock_prepare again.' + noCopy};
                 return {isError: true, content: [{type: 'text', text: JSON.stringify(refusal)}]};
               };
               const closePreviousPackage = async (options, recovering) => {
-                if (recovering || !switchFrom || !['open_package', 'new_draft'].includes(options.intent)) return null;
+                if (recovering || !switchFrom || !opensAnother({intent: options.intent, path: options.packagePath})) return null;
                 const persisted = switchFrom.package_ref?.persisted === true;
                 const currentPath = persisted ? switchFrom.package_ref.path : null;
-                // Reopening the package that is already open rebinds it without a second package.
-                if (options.intent === 'open_package' && currentPath && currentPath === options.packagePath) return null;
                 const refuse = (reason, message, effectPossible = false) => ({refusal: {status: 'NOT_READY', reason,
                   effect_possible: effectPossible, created_draft: false, authenticated: true, operation_id: options.operationId,
                   session_id: session.metadata.sessionId, previous_package: {path: currentPath, closed: false}, message}});
@@ -849,12 +854,12 @@ export async function createBridge(config, session, { browserTransport: managedB
                 await recordExecution({phase: 'package_switch_close', operation_id: options.operationId,
                   package_path: currentPath, unsaved_draft: !persisted, closed: closed.closed, reason: closed.reason ?? null,
                   effect_possible: closed.effect_possible});
-                if (!closed.closed) {
+                if (!closed.closed && closed.reason !== 'NOTHING_OPEN') {
                   if (closed.reason === 'UNSAVED_CHANGES')
                     return refuse('PREVIOUS_PACKAGE_UNSAVED', 'Only one package is open at a time, and the open package '
                       + (currentPath ?? '(unsaved draft)') + ' has unsaved changes. Save them with dock_action_run '
                       + 'package.save_checkpoint' + (currentPath ? ' to its path' : ' to a path in the user folder')
-                      + ', or ask the user whether to discard them; then call dock_prepare again.');
+                      + ', or ask the user to close it in the Loginom window without saving; then call dock_prepare again.');
                   if (closed.effect_possible)
                     return refuse('PREVIOUS_PACKAGE_CLOSE_UNCONFIRMED', 'Closing the open package before the switch was not '
                       + 'confirmed. Do not open another package: observe the workspace with dock_workspace_observe and report '
@@ -888,8 +893,8 @@ export async function createBridge(config, session, { browserTransport: managedB
                 if (copyForEdit) {
                   if (!edit) {
                     actionRuntime.assertPreparationAllowed();
-                    const switchBlocked = await switchBlockedBeforeCopy();
-                    if (switchBlocked) return {refusal: switchBlocked};
+                    const refused = await switchBlocked();
+                    if (refused) return {refusal: refused};
                     copyStarted = true;
                     edit = await copies.execute('begin', {
                       originalPath:requestedPreparation.package_path,
@@ -906,6 +911,13 @@ export async function createBridge(config, session, { browserTransport: managedB
                       +'are not opened here: continue in the copy with dock_prepare(intent:"open_package", package_path:"'+draft
                       +'"). The user saves the copy as a new version or replaces the original from the save card, or starts a new conversation.');
                 }
+              }
+              // A repeated preparation reconciles its own receipt; only another package needs the open one closed.
+              if (!copyForEdit && opensAnother({intent: preparationRequest.intent, path: preparationRequest.package_path})
+                  && !isDeepStrictEqual(preparationRequest, JSON.parse(session.metadata.workspacePreparation?.identity ?? 'null'))) {
+                actionRuntime.assertPreparationAllowed();
+                const refused = await switchBlocked();
+                if (refused) return {refusal: refused};
               }
               const recoverInterruptedRead = userProfile && managedBrowserTransport && readOnly && !copyAction
                 && preparationRequest.intent === 'open_package' && !actionRuntime.hasUnsettledWork()

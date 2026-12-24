@@ -15,6 +15,7 @@ import {createActionCatalogFixture} from './action-catalog-fixture.mjs';
 import {build,linkPage} from './executor-fixture.mjs';
 import { packagePublication } from '../../../src/package-copy-source.mjs';
 import { runtimeCallTimeout } from '../../../src/call-timeout.mjs';
+import {packageSwitchAnswer} from './package-switch-answer.mjs';
 
 // T4 for saves: the action executor and external services are fixtures; the
 // bridge owns the save-state reread, the lease and the recovery receipt.
@@ -33,8 +34,9 @@ class ExternalClient {
     if(!this.browser)return {content:[{type:'text',text:f.catalog.files.get(request.arguments.uris[0])}]};
     if(f.copyBlock)f.copyBlock.browserCalls++;
     const code=request.arguments.code;
-    let value;
-    if(code.includes('"recoveryAccount":"test-2"')){
+    let value=packageSwitchAnswer(code,{modified:f.switchModified===true});
+    if(value){(f.switches??=[]).push([value.reason,value.closed]);}
+    else if(code.includes('"recoveryAccount":"test-2"')){
       const {operationId,packagePath}=JSON.parse(code.slice(code.lastIndexOf('(page, {')+7,-1));
       assert.equal(packagePath,path);
       value={status:'READY',authenticated:true,target_verified:true,target,loginom_account:'test-2',
@@ -109,7 +111,7 @@ mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports
   reopenSavedPackage=options.reopenNodePackage;
   return {
     tools:[...executor.executorTools,...nodeApiTools],describe:()=>({actions:[],node_types:[],available_node_types:[]}),assertPreparationAllowed(){},hasUnsettledWork:()=>false,hasActiveWork:()=>false,async cleanupServerCache(){},closeArtifactDeliveries:async()=>{},
-    nodeFeedFacts:()=>undefined,
+    nodeFeedFacts:()=>undefined,stoppedOperation:()=>undefined,
     stepCheckBusy:()=>false,stepReceipt:()=>undefined,stepContinuationWindow:()=>undefined,
     requestFailure:error=>({status:'FAILED',action_key:'request.validate',action_revision:'1',phase:'request_rejected',
       operation_id:null,effect_possible:false,request_rejected:true,output:{},
@@ -199,6 +201,43 @@ test('a confirmed Save with an unreadable package state is recovered by a runtim
     const again=await client.callTool({name:'dock_browser_recovery',arguments:{action:'start',operation_id:'own-save'}});
     assert.equal(again.isError,true);
   }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
+});
+
+// Live 24.12: the refusal used to drop readiness, so the advised Save was refused too, and the repeated
+// preparation then opened a second package beside the unsaved one.
+test('a switch refused for unsaved changes keeps the package prepared until its Save',async t=>{
+  f.stateReads=1;f.modified=false;f.lost=false;f.saveCalls=0;f.switches=[];f.switchModified=true;
+  const directory=await mkdtemp(join(tmpdir(),'switch-unsaved-'));
+  t.after(async()=>{delete f.switches;delete f.switchModified;await rm(directory,{recursive:true,force:true});});
+  const resources=await createBundledSkillFixture(t);f.catalog=await createActionCatalogFixture(target);
+  const session={directory,browserCli:'/test/browser',browserRoot:'/test',browserConfig:'/test/config',
+    metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},
+    artifactStore:{list:()=>[],async releaseUploads(){}}};
+  const bridge=await createBridge({resources:resources.resources,actionManifestUri:f.catalog.manifestUri,actionManifestSha256:f.catalog.manifestSha256,
+    mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',endpoint:'https://dock.invalid/mcp',stateDir:directory,
+    loginomUrl:'http://loginom.invalid/app',replayBootstrap:false,replayLoginUser:null},session,{browserTransport:new ExternalTransport()});
+  const client=new AgentClient({name:'switch-unsaved',version:'1'});
+  try{
+    const [a,b]=InMemoryTransport.createLinkedPair();await bridge.server.connect(b);await client.connect(a);
+    const prepare=arguments_=>client.callTool({name:'dock_prepare',arguments:arguments_});
+    await prepare({});
+    const next={intent:'open_package',package_path:'/test-2/packages/Next.lgp',operation_id:'next'};
+    for(const request of [next,{intent:'new_draft',operation_id:'another-draft'}]){
+      const refused=await prepare(request),reply=JSON.parse(refused.content[0].text);
+      assert.equal(refused.isError,true);
+      assert.deepEqual([reply.status,reply.code,reply.effect_possible],['NOT_APPLIED','PREVIOUS_PACKAGE_UNSAVED',false]);
+      assert.match(reply.message,/Save them with dock_action_run package\.save_checkpoint/);
+      assert.equal(session.metadata.workspaceReady,true);
+    }
+    const saved=await client.callTool({name:'dock_action_run',arguments:{action_key:'package.save_checkpoint',
+      parameters:{path,conflict_policy:'replace'},operation_id:'advised-save'}});
+    assert.equal(JSON.parse(saved.content[0].text).status,'SUCCEEDED',JSON.stringify(saved));
+    f.switchModified=false;
+    const opened=JSON.parse((await prepare(next)).content[0].text);
+    assert.equal(opened.prepared,true,JSON.stringify(opened));
+    assert.equal(opened.workspace.previous_package.status,'closed');
+    assert.deepEqual(f.switches,[['UNSAVED_CHANGES',false],['UNSAVED_CHANGES',false],['WOULD_CLOSE',false],[null,true]]);
+  }finally{await client.close();await bridge.close();}
 });
 
 for (const actionKey of ['package.save_as','package.save_checkpoint'])
@@ -1061,13 +1100,14 @@ test(`the bridge replaces from a ${source} and restores the previous package`,{t
   }finally{await client.close();await bridge.close();}
 });
 
-test('a Save of an agent copy under a new name points to the in-place checkpoint of that copy',{timeout:6000},async t=>{
+test('an agent copy with unsaved changes is saved in place before it gets a new name',{timeout:6000},async t=>{
   f.lost=false;
   f.stateReads=1;
   const shared='/common/Team/Shared.lgp';
   const renamed='/test-2/packages/Shared result.lgp';
   const files=new Map([[shared,'shared original']]);
   f.copy={files,opened:[],active:null,opening:null};
+  let modified=true;
   const directory=await mkdtemp(join(tmpdir(),'package-copy-rename-bridge-'));
   t.after(async()=>{delete f.copy;await rm(directory,{recursive:true,force:true});});
   const resources=await createBundledSkillFixture(t);
@@ -1078,7 +1118,7 @@ test('a Save of an agent copy under a new name points to the in-place checkpoint
   const storage={
     digest,
     read:async candidate=>files.has(candidate)?{hash:await digest(candidate),data:Buffer.from(files.get(candidate)).toString('base64')}:null,
-    workspace:async candidate=>f.copy.active===candidate?{modified:false}:null,
+    workspace:async candidate=>f.copy.active===candidate?{modified}:null,
     busy:async candidate=>f.copy.active===candidate,
     close:async candidate=>{if(f.copy.active===candidate)f.copy.active=null;},
     ensureDirectory:async()=>{},
@@ -1086,6 +1126,10 @@ test('a Save of an agent copy under a new name points to the in-place checkpoint
       .map(candidate=>candidate.slice(folder.length+1)).filter(name=>!name.includes('/')),
     copy:async(source,destination)=>{files.set(destination,files.get(source));},
     remove:async candidate=>{files.delete(candidate);},
+    preparePublication:async source=>{
+      const data=files.get(source);
+      return {hash:await digest(source),publish:async target=>{files.set(target,data);},close(){}};
+    },
   };
   const bridge=await createBridge({resources:resources.resources,actionManifestUri:f.catalog.manifestUri,
     actionManifestSha256:f.catalog.manifestSha256,mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',
@@ -1113,17 +1157,25 @@ test('a Save of an agent copy under a new name points to the in-place checkpoint
     assert.equal(f.saved,previousSave);
     assert.equal(files.has(renamed),false);
     const refusal=JSON.parse(refused.content[0].text);
-    assert.equal(refusal.effect_possible,false,JSON.stringify(refusal));
+    assert.equal(refusal.error.code,'SAVE_REQUIRED',JSON.stringify(refusal));
+    assert.equal(refusal.effect_possible,false);
     // Save As with conflict_policy fail onto the existing copy is a certain conflict; the copy is saved in place.
     assert.deepEqual(refusal.next_step.arguments,
       {action_key:'package.save_checkpoint',parameters:{path:ownPath,conflict_policy:'replace'}});
-    assert.match(refusal.next_step.instruction,/card/);
+    assert.match(refusal.next_step.instruction,/then repeat this package\.save_as/);
     const next={...refusal.next_step.arguments,operation_id:'shared-copy-save'};
     const saved=await run(next);
     assert.equal(JSON.parse(saved.content[0].text).status,'SUCCEEDED',JSON.stringify(saved));
     assert.equal(saved._meta.loginomFields.step.save.path,ownPath);
-    assert.equal(files.get(shared),'shared original');
     assert.equal(files.has(renamed),false);
+    modified=false;
+    const named=JSON.parse((await run({action_key:'package.save_as',operation_id:'shared-new-name-again',
+      parameters:{path:renamed,conflict_policy:'fail'}})).content[0].text);
+    assert.equal(named.status,'SUCCEEDED',JSON.stringify(named));
+    assert.equal(named.output.saved_copy.path,renamed);
+    assert.equal(files.get(renamed),files.get(ownPath));
+    assert.equal(files.get(shared),'shared original');
+    assert.equal(f.copy.active,ownPath);
   }finally{await client.close();await bridge.close();}
 });
 

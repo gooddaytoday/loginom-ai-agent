@@ -33,6 +33,7 @@ function fixture(overrides = {}) {
     ownedNode: node, ownedTab: tab, receiptSession: state.foreignReceipt ? 'foreign-session' : 'owned-session'});
   vm.runInContext(`globalThis.__loginomDockPreparationV1={document,id:'owned-document',receipts:new Map([['prepare',
     {request:JSON.stringify({session:receiptSession}),packageNode:ownedNode,tab:ownedTab,phase:'verified'}]])};`, context);
+  if (state.reloaded) vm.runInContext('delete globalThis.__loginomDockPreparationV1;delete bg.app.Application;', context);
   const page = {
     evaluate: async (fn, arg) => vm.runInContext(`(${fn.toString()})(${arg === undefined ? '' : JSON.stringify(arg)})`, context),
     waitForTimeout: async () => {},
@@ -86,6 +87,17 @@ for (const [label, overrides, reason] of [
     const f = fixture(overrides);
     const value = await f.run();
     assert.equal(value.closed, false); assert.equal(value.reason, reason); assert.equal(value.effect_possible, true);
+  });
+
+// Live 24.12: a reload ends the native session, so the package is gone with its page.
+for (const [label, overrides] of [['the user closed the package', {count: 0}], ['a reload shows the login page', {reloaded: true}]])
+  test('a switch has nothing to close when ' + label, async () => {
+    const f = fixture(overrides);
+    for (const dryRun of [true, false]) {
+      const value = await f.run({dryRun});
+      assert.deepEqual([value.closed, value.reason, value.effect_possible], [false, 'NOTHING_OPEN', false]);
+    }
+    assert.deepEqual(f.events, []);
   });
 
 test('switch close code refuses an inexact identity', () => {

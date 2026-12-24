@@ -79,7 +79,7 @@ test('managed user preparation returns local pins and dynamic knowledge without 
         if(identityFault==='created_draft')state.created_draft=true;
         return {content:[{type:'text',text:JSON.stringify(state)}]};
       }
-      if(reloadedPage&&code.includes('async function prepareWorkspace('))
+      if(reloadedPage&&/async function (?:prepareWorkspace|closePackageForSwitch)\(/.test(code))
         return {content:[{type:'text',text:JSON.stringify(await runInNewContext(code)(reloadedPage))}]};
       if(expectedPackage&&code.includes('async function prepareWorkspace(')&&!code.includes('"identityOnly":true'))
         assert.equal(session.metadata.workspaceReady,false,'open must not reuse the prior READY');
@@ -168,7 +168,7 @@ test('managed user preparation returns local pins and dynamic knowledge without 
     let restores=0,deliveryReads=0;
     connectionPage={viewportSize:()=>({width:1280,height:800}),
       evaluate:async(fn,input)=>runInNewContext('('+fn.toString()+')(input)',{...native,input}),
-      locator:selector=>({waitFor:async()=>{},count:async()=>1,isVisible:async()=>true,
+      locator:selector=>({waitFor:async()=>{},count:async()=>1,isVisible:async()=>true,getAttribute:async()=>'msgbox;p.h;p.t',
         innerText:async()=>selector.includes('p.h;p.t')?'Восстановление сессии':selector.includes('tlb;yes')?'Восстановить':'Обнаружен разрыв связи. Восстановить сессию?',
         click:async()=>{restores++;connection.Connected=true;form.FReconnecting=false;}}),
       waitForFunction:async fn=>assert.equal(await connectionPage.evaluate(fn),true),
@@ -441,7 +441,8 @@ test('managed user preparation returns local pins and dynamic knowledge without 
     class PackageTreeNode {constructor(path){this.PackageFileName=path;}}
     let openedPackage=null,openedPath=null,openDialog=null;
     reloadedPage.app.PackageTreeNode=PackageTreeNode;
-    reloadedPage.app.Application={FInstance:{FMainForm:{Items:{Workspace:{getActiveTab:()=>({Controller:{Node:{data:{node:openedPackage}}}})}},FMapTree:{FServerConnection:{UserName:'user'}}}}};
+    reloadedPage.app.Application={FInstance:{FMainForm:{Items:{Workspace:{getActiveTab:()=>({Controller:{Node:{data:{node:openedPackage}}}})}},
+      FMapTree:{FServerConnection:{UserName:'user',Connected:true},PackageNodes:{Count:0}}}}};
     reloadedPage.add('button','MF;TF-1;HomePage;btnCreateUnsavedPackage');
     reloadedPage.url=()=>config.loginomUrl;
     reloadedPage.evaluate=async(fn,args)=>{reloadedPage.context.args=args;return runInContext(`(${fn.toString()})(args)`,reloadedPage.context);};

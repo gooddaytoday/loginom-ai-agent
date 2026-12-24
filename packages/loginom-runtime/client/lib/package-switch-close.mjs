@@ -25,8 +25,11 @@ async function closePackageForSwitch(page, o) {
     document_id: o.documentId, package_path: o.packagePath, closed, reason, effect_possible: effectPossible});
   const started = await page.evaluate(async o => {
     const app = globalThis.bg?.app, m = app?.Application?.FInstance?.FMainForm?.FMapTree, prep = globalThis.__loginomDockPreparationV1;
-    if (location.origin !== o.origin || app?.Version !== o.loginomBuild || prep?.document !== document || prep.id !== o.documentId)
-      return {reason: 'DOCUMENT_IDENTITY_CHANGED'};
+    if (location.origin !== o.origin || app?.Version !== o.loginomBuild) return {reason: 'DOCUMENT_IDENTITY_CHANGED'};
+    // Nothing to close: the user closed the package, or a reload replaced the page and its session (Loginom shows the login page).
+    if (m ? m.PackageNodes?.Count === 0 && m.FServerConnection?.Connected === true && m.FServerConnection.UserName === o.account
+      : prep?.document !== document) return {reason: 'NOTHING_OPEN'};
+    if (prep?.document !== document || prep.id !== o.documentId) return {reason: 'DOCUMENT_IDENTITY_CHANGED'};
     if (m?.FServerConnection?.UserName !== o.account || m.FServerConnection.Connected !== true) return {reason: 'ACCOUNT_CHANGED'};
     if (m.PackageNodes?.Count !== 1) return {reason: 'PACKAGE_INVENTORY_CHANGED'};
     const node = m.PackageNodes.Items(0);

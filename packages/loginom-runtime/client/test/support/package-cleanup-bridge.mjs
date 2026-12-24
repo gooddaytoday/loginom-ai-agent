@@ -25,6 +25,7 @@ import {chromium} from 'playwright-core';
 import {TextReader, Uint8ArrayWriter, ZipWriter} from '@zip.js/zip.js';
 import {chromiumSandbox} from './chromium-fixture.mjs';
 import {stoppedImportOpen} from './stopped-import-open.mjs';
+import {packageSwitchAnswer} from './package-switch-answer.mjs';
 
 // Bridge lifecycle test: external services and the action executor are fixtures.
 // The serialized Loginom close body is exercised separately in package-cleanup.test.
@@ -47,8 +48,9 @@ class ExternalClient {
       return {content:[{type:'text',text}]};
     }
     const code=request.arguments.code;
-    let value;
-    if(this.f.connectionTimeline && code.includes('__loginomConnectionTimelineV1')){
+    let value=packageSwitchAnswer(code);
+    if(value);
+    else if(this.f.connectionTimeline && code.includes('__loginomConnectionTimelineV1')){
       this.f.events.push('connection-timeline');
       const read=vm.runInNewContext('('+code+')');
       value=await read({evaluate:fn=>vm.runInNewContext('('+fn.toString()+')()',{
@@ -232,7 +234,7 @@ mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports
     return f.runtime;
   }
   return {tools:[...executor.executorTools,...(f.confirmation||f.restartConfirmation?nodeApiTools:[]),...(f.storageReturn?serverDownloadTools:[])],
-    nodeApplyWorkflow:()=>undefined,
+    nodeApplyWorkflow:()=>undefined,stoppedOperation:()=>undefined,
     startNodeApply:({operation_id,document_id,workflow_ref})=>{
       const node={document_id,workflow_id:workflow_ref.workflow_id,node_id:'added-node'};
       return {operation_id,attempt:1,state:'settled',outcome:{status:'SUCCEEDED',action_key:'node.apply',
@@ -520,12 +522,11 @@ test('LAB-666 stopped Import opening releases before package close/logout and ma
    finish:'done',read:{ports:[],sample_rows:0,require_exact_numbers:false},budgets:{configure_ms:10000,execute_ms:10000,total_ms:30000}});
   const stopped=await f.runtime.waitNodeApply('import-update',{timeoutMs:10000});
   assert.ok(stopped.outcome,JSON.stringify(stopped));
-  assert.equal(stopped.outcome.error.code,'NODE_APPLY_STOPPED');assert.equal(stopped.outcome.output.pending_phase,'open');
-  assert.equal(f.runtime.hasUnsettledWork(),true);
-  const released=await f.runtime.recover('import-update',{strategy:'abandon_operation',recoveryOperationId:'release-import-update'});
+  assert.equal(stopped.outcome.error.code,'NODE_APPLY_STOPPED');// The step gives its unanswered question back on its own; nothing is left to abandon before the close.
+  assert.equal(stopped.outcome.output.pending_phase,null);assert.equal(stopped.outcome.output.released_phase,'open');
+  assert.equal(stopped.outcome.cleanup_complete,true);assert.equal(f.runtime.hasUnsettledWork(),false);
   const closed=await closeManagedResources({bridge,session},[]).then(()=>({ok:true}),error=>({ok:false,error:error.message}));
-  assert.equal(closed.ok,true,JSON.stringify({released,closed}));
-  assert.equal(released.status,'SUCCEEDED',JSON.stringify(released));assert.equal(f.runtime.hasUnsettledWork(),false);
+  assert.equal(closed.ok,true,JSON.stringify(closed));
   const cleanup=JSON.parse(await readFile(join(directory,'saved-package-cleanup.json'),'utf8'));
   assert.equal(cleanup.status,'SUCCEEDED');assert.equal(cleanup.package_closed,true);assert.equal(cleanup.logged_out,true);
   const stages=(await readFile(join(directory,'resource-close.jsonl'),'utf8')).trim().split('\n').map(line=>JSON.parse(line));
