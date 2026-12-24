@@ -135,6 +135,18 @@ test('Coarse Classes refuses a collapsed fine picker before recording any effect
   assert.equal(result.error.code,'COARSE_FIELD_PICKER_UNAVAILABLE');
 });
 
+test('Coarse Classes reports no selected field when the expanded picker has no selection', async ()=>{
+  const {f,viewer,nested,run} = await coarseFixture();
+  const {grdUsedColumns,btnClassParamsViewMode} = viewer.Items;
+  btnClassParamsViewMode.activeItem.itemId = 'mniTrained';
+  grdUsedColumns.getSelectionModel().getSelection()[0].data.DisplayName = 'Z';
+  grdUsedColumns.el.dom.style.display = 'none';
+  f.addElement(nested,'div',{tid:'cbbUsedColumns',ext:{getSelection:()=>null,getRawValue:()=>''}});
+  const result = await run({action:'read'});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.data.selected_field,null);
+});
+
 for (const [valueField,plot,staleField] of [
   ['DisplayName','layers'],['text','text'],['DisplayName','empty'],['text','unchanged labels'],
   ['text','unchanged labels',true],
@@ -245,8 +257,25 @@ for (const [valueField,plot,staleField] of [
     ...(label ? ['W'] : []),...(hasExtraAxes ? ['Начальный класс'] : []),
   ]);
   assert.equal(waits,label ? 5 : 4);
+  if (unchanged) {
+    for (const request of [{action:'read'},{action:'statistics',sample:'trained'}]) {
+      const followup = await run(request,clock);
+      assert.equal(followup.status,'SUCCEEDED',JSON.stringify(followup));
+      assert.deepEqual(followup.output.data.intervals.rows,[{Index:1,Mark:'W range'}]);
+      assert.equal(followup.output.data.selected_field,'W',request.action);
+    }
+    combo.style.display = 'none';
+    option = options[0];
+    const pickerUnavailable = await run({action:'read'},clock);
+    assert.equal(pickerUnavailable.status,'SUCCEEDED',JSON.stringify(pickerUnavailable));
+    assert.equal(pickerUnavailable.output.data.selected_field,'W');
+    assert.deepEqual(pickerUnavailable.output.data.intervals.rows,[{Index:1,Mark:'W range'}]);
+    combo.style.display = '';
+    option = options[1];
+  }
   const collapsed = await layout(false);
   assert.equal(collapsed.status,'SUCCEEDED',JSON.stringify(collapsed));
   assert.equal(collapsed.output.data.selected_field,'W');
+  assert.deepEqual(collapsed.output.data.intervals.rows,[{Index:1,Mark:'W range'}]);
   assert.equal(selected,w);
 });

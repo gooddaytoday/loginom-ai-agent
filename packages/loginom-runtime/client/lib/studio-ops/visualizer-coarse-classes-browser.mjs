@@ -159,7 +159,14 @@ export async function coarseClassesSurface(rt,state,controls,window) {
   if (transition?.operationId === task.operationId) delete binding.coarseField;
   if (arg?.fieldSource === 'fine_chart') binding.coarseFine = {viewer,field:arg.field};
   else if (arg?.field || arg?.sidebarField) delete binding.coarseFine;
-  return {viewer_ready:true, selected_field:arg?.field ?? sidebarField ?? fineField ?? null,
+  const finePickerVisible = rt.visible(ui.dom(combo));
+  const coarseFine = binding.coarseFine?.viewer === viewer ? binding.coarseFine : null;
+  const finePickerField = finePickerVisible && fineField !== '' ? fineField : null;
+  // The sidebar selection catches up only after the fine chart collapses.
+  const selectedField = finePickerVisible || coarseFine
+    ? finePickerField ?? coarseFine?.field ?? null
+    : arg?.field ?? sidebarField ?? fineField ?? null;
+  return {viewer_ready:true, selected_field:selectedField,
     fields:used, intervals, visible_columns:columns, sample:source, actual_stat_loaded:actual === true,
     sidebar:Boolean(ui.cmp('btnShowSideBar')?.pressed), counts:Boolean(ui.cmp('btnShowEventRate')?.pressed),
     summary:summary().slice(0,500),
