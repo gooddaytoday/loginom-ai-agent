@@ -1,3 +1,4 @@
+import { canvasNodeBody } from './canvas-nodes-browser.mjs';
 import {
   STUDIO_ID_SCHEMA,
   studioObjectSchema,
@@ -30,7 +31,7 @@ export const canvasPortsSelectOp = {
   enabled: ({ userProfile }) => userProfile,
   connectionGuard: 'in-receipt',
   prepare: (request, context) => prepareStudioScenario(request, context, { writable: false }),
-  browserCode: task => makeStudioBrowserCode(runSelection, task, selectionSurface, makeStudioReceipt, actionKey),
+  browserCode: task => makeStudioBrowserCode(runSelection, task, selectionSurface, makeStudioReceipt, actionKey, canvasNodeBody),
   validateReceipt({ parameters }, outcome) {
     if (outcome.status !== 'SUCCEEDED') return;
     const { selection } = outcome.output;
@@ -42,10 +43,12 @@ export const canvasPortsSelectOp = {
   inspectInstruction: 'Check the active canvas selection before using an editing command.',
 };
 
-async function runSelection(page, task, runtime, poll, evaluate, surface, receipt, actionKey) {
+async function runSelection(page, task, runtime, poll, _evaluate, surface, receipt, actionKey, nodeBody) {
   const { parameters, operationId } = task;
   const order = parameters.order.split('_then_');
-  const observe = phase => evaluate(page, task, runtime, surface, { parameters, operationId, phase, order });
+  const observe = phase => page.evaluate(
+    `(${surface})((${runtime})(${JSON.stringify(task)}),${JSON.stringify({ parameters, operationId, phase, order })},${nodeBody})`,
+  );
   const wait = (phase, predicate = Boolean) => poll(page, Math.min(task.deadline, Date.now() + 1500), async () => {
     const state = await observe(phase);
     return predicate(state) ? state : null;
@@ -74,7 +77,7 @@ async function runSelection(page, task, runtime, poll, evaluate, surface, receip
   }
 }
 
-function selectionSurface(rt, { parameters, operationId, phase, order }) {
+function selectionSurface(rt, { parameters, operationId, phase, order }, nodeBody) {
   const { prep, prefix, model, app } = rt.requireSession({ writable: false });
   const records = prep.canvasPortSelection ??= new Map();
   if (phase === 'release') return records.delete(operationId);
@@ -100,8 +103,10 @@ function selectionSurface(rt, { parameters, operationId, phase, order }) {
   }
   const points = order.map(kind => {
     const shape = graph.view.getState(cells[kind])?.shape?.node;
-    return root.contains(shape ?? null) && shape?.getAttribute('data-tid')?.startsWith(prefix + ';Graph;')
-      ? rt.hitPoint(shape) : null;
+    if (!root.contains(shape ?? null) || !shape?.getAttribute('data-tid')?.startsWith(prefix + ';Graph;')) return null;
+    if (kind === 'port') return rt.hitPoint(shape);
+    const body = nodeBody(rt, { graph, canvas: root }, node, shape);
+    return body?.points.find(body.hits) ?? null;
   });
   const selection = graph.getSelectionCells().map(cell => cell === cells.port ? 'port' : cell === cells.node ? 'node' : 'other');
   return { points, selection };

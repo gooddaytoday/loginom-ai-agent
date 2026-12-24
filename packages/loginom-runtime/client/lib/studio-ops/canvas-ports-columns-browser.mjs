@@ -77,10 +77,10 @@ export async function columnsSurface(rt, { operationId, parameters, step, detail
       need(originalPort() && (!onGraph || saved.model === model && saved.graph === graph),
         'The original graph or port changed');
     }
-    const graphForm = one(exact(prefix + ';ModelForm'));
-    const ownedMask = mask => onGraph && graph?.container === canvas && busyRoot(graphForm)
-      && graphForm.contains(canvas) && (mask === graphForm || graphForm.contains(mask)
-        && mask.matches('.x-mask-msg') && !mask.getAttribute('data-tid'));
+    const graphRoots = [one(exact(prefix + ';ModelForm')), one(exact(prefix))];
+    const ownedMask = mask => onGraph && graph?.container === canvas && graphRoots.some(root =>
+      busyRoot(root) && root.contains(canvas) && (mask === root || root.contains(mask)
+        && mask.matches('.x-mask-msg') && !mask.getAttribute('data-tid')));
     need(!overlay.foreignDialogs.length && !overlay.menus.length
       && overlay.blockingMasks.every(ownedMask), 'The graph is covered by a foreign overlay');
     if (!onGraph || !canvas || graph?.container !== canvas || wizard || overlay.hasBlockingOverlay) return null;

@@ -591,6 +591,27 @@ test('Owned wizard and graph masks can settle after four seconds within the orig
   }
 });
 
+test('Columns and tree wait for the active tab frame mask and refuse a foreign modal', async t => {
+  t.mock.timers.enable({ apis: ['Date'] });
+  for (const tree of [false, true]) {
+    const ui = mappingFixture({ tree, delays: { tabFrame: 500 } });
+    ui.page.waitForTimeout = async ms => t.mock.timers.tick(ms);
+    const tool = tree ? 'dock_canvas_ports_tree' : 'dock_canvas_ports_columns';
+    const args = { node_id: 'sort', port_id: 'input', mode: tree ? 'inspect_tree' : 'inspect' };
+    const dialog = ui.addElement(ui.document.body, 'div', { className: 'x-window' });
+    const refused = await ui.run(tool, { ...args, operation_id: 'foreign-modal' });
+    assert.equal(refused.status, 'NOT_APPLIED', JSON.stringify(refused));
+    assert.deepEqual(ui.gestures, []);
+    dialog.remove();
+
+    const started = Date.now();
+    const result = await ui.run(tool, args);
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.ok(Date.now() - started >= 500);
+    assert.deepEqual(ui.gestures, ['open', 'close']);
+  }
+});
+
 test('Done can settle after the draft deadline and still verify the reopened mapping', async t => {
   t.mock.timers.enable({ apis: ['Date'] });
   const ui = mappingFixture({ delays: { open: 20_000, edit: 5_000, finish: 6_000 } });
@@ -984,8 +1005,10 @@ function mappingFixture({ autosync = true, linked = true, hasSource = true, tree
   const socket = graphModel.FDiagram.FmxGraph.view.getState(port.FCell).shape.node;
   const prefix = ui.workspaceContext.studioWorkspace.metadata.workflowRef.prefix;
   const wizardTid = prefix + ';WizrdMCF';
-  const graphForm = ui.addElement(ui.document.body, 'div', { tid: prefix + ';ModelForm' });
+  const tabFrame = ui.addElement(ui.document.body, 'div', { tid: prefix });
+  const graphForm = ui.addElement(tabFrame, 'div', { tid: prefix + ';ModelForm' });
   graphForm.appendChild(root);
+  maskFor(tabFrame, delays.tabFrame);
   const foreignMask = ui.addElement(ui.document.body, 'div');
   foreignMask.rect = { x: 700, y: 300, width: 120, height: 28 };
   const base = wizardTid + (tree ? treeMapping ? ';TuneDataTreeMappingWizard' : ';TuneDataTreeInputPortWizard'
@@ -1554,6 +1577,28 @@ test('SCNC-80 clicks Output_Add once and confirms one new native table output', 
   assert.equal(ui.clicks(), 1);
 });
 
+test('SCNC-80 allows selection but refuses an active output owner before clicking', async t => {
+  for (const [label, status] of [['inactive', 2], ['active', 4]]) {
+    await t.test(label, async () => {
+      const ui = addOutputFixture();
+      const { FmxGraph: graph, FNodes } = ui.controller.FController.FDiagram;
+      const [owner] = FNodes.FCollection;
+      owner.data.Status = status;
+      graph.getSelectionCells = () => [owner.FCell];
+      const result = await ui.addOutput();
+      if (status === 2) {
+        assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+        assert.equal(ui.clicks(), 1);
+      } else {
+        assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+        assert.equal(result.error.code, 'CANVAS_ADD_OUTPUT_UNAVAILABLE');
+        assert.equal(result.effect_possible, false);
+        assert.equal(ui.clicks(), 0);
+      }
+    });
+  }
+});
+
 test('SCNC-80 adds an output only when the port inventory has room', async t => {
   for (const count of [799, 800]) await t.test(`with ${count} ports including Output_Add`, async () => {
     const ui = addOutputFixture();
@@ -1800,16 +1845,30 @@ for (const scenario of ['redrawn Output_Add', 'own hit', 'foreign hit', 'ambiguo
   });
 }
 
-test('SCNC-75 verifies ordered Ctrl selection of a normal port and its node', async () => {
+test('SCNC-75 verifies ordered Ctrl selection when NodesControls covers the node center', async t => {
+  t.mock.timers.enable({ apis: ['Date'] });
   const ui = fixture();
+  ui.page.waitForTimeout = async ms => t.mock.timers.tick(ms);
   const port = ui.addPort('script', 'table', 'Output_Data-0', 1, 1);
   const { FmxGraph: graph } = ui.controller.FController.FDiagram;
   const root = graph.container;
-  const nodeShape = ui.addElement(root, 'div', { tid: 'MF;TF-1;Graph;script' });
-  nodeShape.rect.x += 130;
+  root.rect = { x: 10, y: 10, width: 350, height: 150 };
+  root.scrollLeft = 8;
+  root.scrollTop = 4;
+  const nodeShape = ui.addElement(root, 'g', { tid: 'MF;TF-1;Graph;script' });
+  nodeShape.rect = { x: 150, y: 20, width: 56, height: 56 };
   const portShape = graph.view.getState(port.FCell).shape.node;
+  const controls = ui.addElement(root, 'g', { tid: 'MF;TF-1;Graph;script;NodesControls' });
+  controls.rect = { x: 163, y: 33, width: 30, height: 30 };
+  controls.style.display = 'none';
   const getState = graph.view.getState;
   graph.view.getState = cell => cell === port.parent.FCell ? { shape: { node: nodeShape } } : getState(cell);
+  graph.getCellAt = (x, y) => {
+    const drawing = ui.document.elementFromPoint(x + root.rect.x - root.scrollLeft, y + root.rect.y - root.scrollTop);
+    if (drawing === portShape) return port.FCell;
+    if (drawing === nodeShape || drawing === controls) return port.parent.FCell;
+    return null;
+  };
   let modifier, selection = [];
   graph.getSelectionCells = () => selection;
   ui.page.keyboard = {
@@ -1821,6 +1880,7 @@ test('SCNC-75 verifies ordered Ctrl selection of a normal port and its node', as
     const cell = drawing === portShape ? port.FCell : port.parent.FCell;
     assert.ok([nodeShape, portShape].includes(drawing));
     selection = modifier === 'Control' ? [...selection, cell] : [cell];
+    if (selection.length === 1 && cell === port.FCell) controls.style.display = '';
   } };
   const args = { node_id: 'script', port_id: 'table', modifier: 'Control' };
   const first = await ui.run('dock_canvas_ports_select', { ...args, order: 'port_then_node' });
