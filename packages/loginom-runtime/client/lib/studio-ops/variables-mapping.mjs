@@ -231,16 +231,18 @@ async function runVariablesMapping(page,task,inspect,checkOutput) {
   const inventory = async () => {
     lastStep = 'inventory';
     const end = Math.min(deadline,Date.now()+4000);
-    let previous, since;
+    let previous, since, valueRefusal;
     while (Date.now()<end) {
-      const next = await observe('inventory');
+      const observation = await observe('inventory');
+      if (observation) valueRefusal = observation.valueRefusal;
+      const next = valueRefusal ? null : observation;
       if (!next || !same(next,previous)) {
         previous = next;
         since = Date.now();
       } else if (Date.now()-since>=(synchronization || derivedOutput?200:0)) return next;
       await page.waitForTimeout(60);
     }
-    throw new Refusal('The variable inventory did not settle');
+    throw new Refusal(valueRefusal ?? 'The variable inventory did not settle');
   };
   const open = async () => {
     const target = await wait('target');
@@ -1281,6 +1283,7 @@ function inspectVariablesMapping({task,step,detail},studio,observeFilter,Refusal
     owned(native(refresh),'The button has no owned Studio component');
     return point(refresh);
   }
+  class ImpreciseValue extends Refusal {}
   const encode = (raw,type) => {
     if (type===6) {
       const scalar = bg.GetValueType(raw);
@@ -1301,7 +1304,7 @@ function inspectVariablesMapping({task,step,detail},studio,observeFilter,Refusal
       return raw.length===19?raw+'.000':raw;
     if (type===1 && typeof raw==='boolean' || type===5 && typeof raw==='string') return raw;
     if (type===3 && typeof raw==='number') return Object.is(raw,-0)?'-0':Number.isFinite(raw)?raw:String(raw);
-    throw new Refusal('A variable value cannot be verified without losing precision');
+    throw new ImpreciseValue('A variable value cannot be verified without losing precision');
   };
   const target = record => {
     const data = record.data;
@@ -1346,7 +1349,15 @@ function inspectVariablesMapping({task,step,detail},studio,observeFilter,Refusal
   if (step==='inventory') {
     if ((hasLinksMode || derivedOutput) && typeof auto?.pressed!=='boolean' ||
       hasLinksMode && radio?.getValue()!==true) return null;
-    return {rows:rows.map(target),sources:sources.map(({data})=>({name:data.Name,type:data.DataType,
+    let targets;
+    try {
+      targets = rows.map(target);
+    } catch (error) {
+      // PrepareRelations can populate ConnectedRecord after the target store loads.
+      if (hasLinksMode && error instanceof ImpreciseValue) return {valueRefusal:error.message};
+      throw error;
+    }
+    return {rows:targets,sources:sources.map(({data})=>({name:data.Name,type:data.DataType,
       ...(change==='auto_link'?{label:data.DisplayName}:{})})),
       autosync:auto?.pressed??false,...(change==='inspect'?{linksAvailable:hasLinksMode || derivedOutput,autosyncAvailable:typeof auto?.pressed==='boolean'}:{})};
   }

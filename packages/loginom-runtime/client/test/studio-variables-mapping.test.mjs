@@ -507,6 +507,33 @@ test('hiding an unconnected control port preserves its defaults when it is shown
     ['show','hide','show','open','close wizard']);
 });
 
+for (const settles of [true,false]) test(
+  settles?'VARS-151 waits for the control mapping relation before linking'
+    :'VARS-151 refuses a control mapping with a persistently imprecise unlinked Int64',
+  {skip:!existsSync(browserPath)}, async t => {
+    const page = await openNativeVariablesPage(t);
+    assert.equal((await runBrowser({kind:'control',change:'show'},page)).status,'SUCCEEDED');
+    await page.evaluate(settles=>{
+      globalThis.testConnectedSource = true;
+      globalThis.testExtraSource = true;
+      globalThis.testUnsafeMappingValue = settles?'SrcC':'ToC';
+    },settles);
+    const result = await runBrowser({kind:'mapping',port:'control',change:'link',name:'ToC',source:'Keep'},page,5000);
+    const gestures = await page.evaluate(()=>globalThis.testGestures);
+    if (settles) {
+      assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+      assert.deepEqual(result.output.links,[{name:'SrcC',source:'SrcC'},{name:'ToC',source:'Keep'}]);
+      assert.deepEqual(gestures,['show','open','drag link','done','open','close wizard']);
+    } else {
+      assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+      assert.equal(result.effect_possible,false);
+      assert.equal(result.cleanup_complete,true);
+      assert.equal(result.error.message,'A variable value cannot be verified without losing precision [stage=inventory cleanup=ok]');
+      assert.deepEqual(gestures,['show','open','close wizard']);
+    }
+  },
+);
+
 test('one-shot synchronization reads back native pairs without enabling autosync', {
   skip:!existsSync(browserPath),
 }, async t => {
@@ -2031,7 +2058,19 @@ function nativeVariablesFixture(scope) {
     for (const data of stored) {
       const restored = globalThis.testAutoRelink && sources.find(record=>record.data.Name===data.Name
         && !stored.some(row=>row.ConnectedRecord===record));
-      renderRow({...data,ConnectedRecord:sourcesStale?null:data.ConnectedRecord??(restored || null)});
+      const target = {...data,ConnectedRecord:sourcesStale?null:data.ConnectedRecord??(restored || null)};
+      if (data.Name===globalThis.testUnsafeMappingValue) {
+        target.ConnectedRecord = null;
+        Object.defineProperty(target,'DisplayValue',{
+          get() {
+            if (target.ConnectedRecord) return data.DisplayValue;
+            // PrepareRelations finishes after the first synchronous inventory read.
+            if (data.ConnectedRecord) queueMicrotask(()=>{target.ConnectedRecord = data.ConnectedRecord;});
+            return Number.MAX_SAFE_INTEGER+1;
+          },
+        });
+      }
+      renderRow(target);
     }
     if (refreshSource) {
       const refresh = button(form,formTid+';btnGetSourceColumns','Получить исходные переменные',()=>{
