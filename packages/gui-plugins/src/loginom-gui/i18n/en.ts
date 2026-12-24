@@ -678,7 +678,7 @@ export default {
   "diagnostics.go.models": "Models",
   "diagnostics.go.about": "Help",
   "diagnostics.go.catalog": "Catalog",
-  "diagnostics.go.general": "Preferences",
+  "diagnostics.go.network": "Network",
   "diagnostics.go.servers": "Servers",
   "diagnostics.loginomHint": "Check the address and sign-in details.",
   "diagnostics.modelHint": "Choose an available model.",

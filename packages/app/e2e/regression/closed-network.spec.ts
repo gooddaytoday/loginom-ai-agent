@@ -152,3 +152,19 @@ for (const { mode, proxy, spelling } of [
     await expect(settings.getByText("Не используется в закрытом контуре", { exact: true })).toHaveCount(proxy)
   })
 }
+
+test("a tip that leads to a website goes away when the network closes", async ({ page }) => {
+  const service = network()
+  await page.clock.install()
+  const { push } = await mockWorkspace(page, { name: "Closed network", directory, onRpc: service.onRpc })
+  await page.goto("/")
+  const tip = page.getByText("Control your browser", { exact: true })
+  await expect(async () => {
+    await page.clock.runFor(30_000)
+    await expect(tip).toBeVisible({ timeout: 500 })
+  }).toPass({ timeout: 30_000 })
+
+  await service.close(push)
+  await page.clock.runFor(5_000)
+  await expect(tip).toHaveCount(0)
+})

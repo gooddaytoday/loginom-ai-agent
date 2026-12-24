@@ -688,7 +688,7 @@ export default {
   "diagnostics.go.models": "Модели",
   "diagnostics.go.about": "Справка",
   "diagnostics.go.catalog": "Каталог",
-  "diagnostics.go.general": "Предпочтения",
+  "diagnostics.go.network": "Сеть",
   "diagnostics.go.servers": "Серверы",
   "diagnostics.loginomHint": "Проверьте адрес и данные для входа.",
   "diagnostics.modelHint": "Выберите доступную модель.",

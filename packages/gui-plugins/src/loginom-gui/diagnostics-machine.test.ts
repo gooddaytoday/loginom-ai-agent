@@ -21,7 +21,7 @@ test("diagnostics reports all eight rows and points to settings or administrator
     { id: "help", ok: true, tab: "about" },
     { id: "catalog", ok: false, tab: "catalog" },
     { id: "policy", ok: true, tab: undefined },
-    { id: "network", ok: true, tab: "general" },
+    { id: "network", ok: true, tab: "network" },
     { id: "service", ok: true, tab: "servers" },
     { id: "journal", ok: null, tab: undefined },
   ])
