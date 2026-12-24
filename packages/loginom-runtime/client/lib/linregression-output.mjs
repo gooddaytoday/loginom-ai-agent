@@ -1,4 +1,5 @@
 import {readOutputDefinitionPages,observeOutputDefinitionPage} from './import-definition-pages.mjs';
+import {closePreparedWizard} from './node-wizard-close.mjs';
 import {alignReadSchema} from './node-read-contract.mjs';
 const need=(v,m)=>{if(!v)throw Error('Linear regression output: '+m);};
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
@@ -10,6 +11,16 @@ export function linRegressionOutputColumns(configuration,port){
   ...['coefficients','stdError','TStat','PValue','lowerBound','upperBound'].map(suffix=>({name:target.name+'_'+suffix,type:'real'}))];
  return port===0?[{name:target.name+'_rergession',label:target.label+'|Регрессия',type:'real'},...configuration.fields.map(({name,label,type,data_kind})=>({name,label,type,data_kind}))]
   :[{name:'Name',label:'Имена входных полей',type:'string'},{name:target.name+'_coefficients',label:target.label+'|Коэффициенты',type:'real'}];
+}
+// An excluded coefficient column cannot be returned to the table here, so a
+// reduced node is refused from its port, before its settings open.
+export async function refuseReducedCoefficients(channel,request){
+ if(!(request.target.kind==='existing'&&request.mode==='enter'&&request.finish!=='close'&&request.parameters.linear_regression?.statistics==='full'))return;
+ await channel.openOutputPort(1);
+ const {node_mapping}=await channel.observe({condition:'saved coefficient selection before full statistics',readMappings:true,
+  ready:s=>s.node_mapping?.verified===true&&s.node_mapping.inventory_complete===true&&s.node_mapping.mapping_wizard==='DerivedDataSourceOutputSocketWizard'});
+ await closePreparedWizard(channel);
+ need(!node_mapping.target_fields.some(f=>f.excluded),'statistics:"full" needs all nine coefficient columns, but an earlier setup of this node excluded seven and they cannot be restored here; omit statistics to keep name and coefficient, or create a new node; nothing was changed');
 }
 export async function configureLinRegressionOutputs(channel,configuration,p,mappings,finishWizard){
  need(mappings.length===0,'mapping overrides are outside stage 1');

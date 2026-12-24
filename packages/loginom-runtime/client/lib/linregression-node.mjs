@@ -3,7 +3,7 @@ import {validateLinRegressionParameters,resolveLinRegressionRoles,requireRealLin
 import {preflightTabularSource} from './sorting-preflight.mjs';
 import {configureLinRegression} from './linregression-procedure.mjs';
 import {linRegressionConfigurationReadback} from './linregression-readback.mjs';
-import {readLinRegressionOutputs,configureLinRegressionOutputs} from './linregression-output.mjs';
+import {readLinRegressionOutputs,configureLinRegressionOutputs,refuseReducedCoefficients} from './linregression-output.mjs';
 import {linRegressionParametersSchema} from './node-api.mjs';
 import {trainConfiguredNode} from './node-execution-procedure.mjs';
 const need=(value,message)=>{if(!value)throw Error('LinRegression: '+message);};
@@ -15,6 +15,7 @@ export function createLinRegressionNodeSupport(config){const support=createTabul
  preflight:(options,ctx,config)=>{const r=options.operation.parameters;
   return preflightTabularSource(options,ctx,config,{required:r.mode!=='apply'&&r.finish!=='close',label:'linregression',resolve:requireRealLinRegressionTarget});},
  configurationObservation:{condition:'linregression feature roles',readLinRegression:true,ready:s=>s.wizard?.stage==='input_mapping'&&s.node_linregression?.verified===true},
+ beforeOpen:refuseReducedCoefficients,
  async configure(channel,p,context){
   if(context.request.finish==='close'){
    const state=await channel.observe({condition:'linregression draft for disposal',readLinRegression:true,ready:s=>s.node_linregression?.verified===true});

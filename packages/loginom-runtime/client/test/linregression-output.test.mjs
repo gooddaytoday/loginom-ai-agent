@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {linRegressionOutputColumns,configureLinRegressionOutputs,readLinRegressionOutputs} from '../lib/linregression-output.mjs';
+import {linRegressionOutputColumns,configureLinRegressionOutputs,readLinRegressionOutputs,refuseReducedCoefficients} from '../lib/linregression-output.mjs';
 import {createCandidateNodeSupport} from '../lib/node-support.mjs';
 import {describeNodeTypes} from '../lib/node-contracts.mjs';
 import {releaseNodeApply,validateNodeApplyRequest} from '../lib/node-apply.mjs';
@@ -226,4 +226,27 @@ test('apply reads a saved full coefficient table or the two-column table without
  const two={port:1,port_guid:'p1',sample_complete:true,schema:linRegressionOutputColumns(configuration,1).map((f,index)=>({...f,index}))};
  assert.deepEqual((await read(two)).ports[0].schema.map(f=>f.name),['Name','Response_coefficients']);
  const eight=fullOutput();eight.schema.pop();await assert.rejects(read(eight),/unexpected coefficient/);
+});
+
+test('full statistics on a node reduced to coefficients is refused before its settings open',async()=>{
+ const request={mode:'enter',finish:'execute',target:{kind:'existing'},parameters:{linear_regression:{statistics:'full'}}};
+ const state=stage=>({prepared_node_context:{verified:true,document_id:'doc',workflow_id:'wf',node_id:'n',surface:stage?'wizard':'graph',locked:false,
+   ...(stage?{output_port:{direction:'output',port:1,native_index:1,port_guid:'p1',opening_operation_id:'o'}}:{})},
+  wizard:stage?{status:'observed',stage:'output_mapping',root_ref:'w',root_tid:'W',port_context:{status:'observed',kind:'output_data',node:{ref:'n'},port:{ref:'p'}}}:{status:'absent'},
+  ui:{dialogs:[],masks:[],elements:stage?[{tid:'W;btnClose',ref:'close',allowed_actions:['click']}]:[]}});
+ const run=async(mapping,r=request)=>{
+  let open=false;const events=[];
+  const channel={async openOutputPort(port){events.push('open '+port);open=true;},
+   async observe({ready}){const s={...state(open),node_mapping:mapping};assert.equal(ready(s),true);return s;},
+   async perform({ready,resolve}){const s=state(open);assert.equal(ready(s),true);events.push(resolve(s).ref);open=false;}};
+  try{await refuseReducedCoefficients(channel,r);}catch(error){return {events,error};}
+  return {events};
+ };
+ const reduced=await run(configuredCoefficients());
+ assert.match(reduced.error.message,/statistics:"full".*nothing was changed/);
+ assert.deepEqual(reduced.events,['open 1','close']);
+ const full=configuredCoefficients();full.target_fields=full.target_fields.map(f=>({...f,excluded:false}));
+ assert.deepEqual(await run(full),{events:['open 1','close']});
+ for(const other of [{...request,target:{kind:'new'}},{...request,finish:'close'},{...request,parameters:{}},{...request,mode:'apply'}])
+  assert.deepEqual(await run(configuredCoefficients(),other),{events:[]});
 });
