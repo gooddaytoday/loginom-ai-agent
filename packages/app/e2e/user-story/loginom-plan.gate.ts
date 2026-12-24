@@ -13,11 +13,21 @@ test("«Сначала план» · план, построение и отме�
     await plan.click()
     await expect(plan).toHaveAttribute("aria-pressed", "true")
     await gate.editor.fill(gatePlan.task)
-    await gate.submitTurn()
+    // The turn lasts through the interview, so nothing waits for its end here.
+    await gate.submit.click()
+
+    for (const [index, { question, options }] of gatePlan.questions.entries()) {
+      await expect(page.getByText(question, { exact: true })).toBeVisible()
+      await expect(build).toHaveCount(0)
+      for (const option of options) await expect(page.getByText(option.label, { exact: true })).toBeVisible()
+      await gateScreenshot(page, info, `00-question-${index + 1}`)
+      await page.getByText(options[0].label, { exact: true }).click()
+      await page.getByRole("button", { name: "Отправить", exact: true }).click()
+    }
 
     await expect(build).toBeEnabled()
     await expect(page.locator('[data-component="plan-answer"][data-card]')).toHaveCount(1)
-    await expect(page.getByText("Считать ли магазин «Склад», у которого нет продаж?")).toBeVisible()
+    await expect(page.getByText("Магазин «Склад» без продаж не считаю.")).toBeVisible()
     await expect(page.locator('[data-kind="tool-error-card"]')).toHaveCount(0)
     expect((await gate.status()).calls).toEqual([])
     await gateScreenshot(page, info, "01-plan")
@@ -48,5 +58,27 @@ test("«Сначала план» · план, построение и отме�
     const kept = page.getByRole("list", { name: "План", exact: true }).getByRole("listitem")
     await expect(kept).toContainText(gatePlan.steps)
     await expect(kept).toContainText(gatePlan.steps.map(() => "Выполнено"))
+  })
+})
+
+test("«Сначала план» · закрытый вопрос ничего не строит", async ({ page, baseURL }, info) => {
+  if (!baseURL) throw new Error("Missing Playwright app URL")
+  await withLoginomGate({ page, baseURL, scenario: "plan", info }, async (gate) => {
+    const plan = page.getByRole("button", { name: "Сначала план", exact: true })
+
+    await expect(plan).toHaveAttribute("aria-disabled", "false")
+    await plan.click()
+    await gate.editor.fill(gatePlan.task)
+    await gate.submit.click()
+    await expect(page.getByText(gatePlan.questions[0].question, { exact: true })).toBeVisible()
+    await page.getByRole("button", { name: "Закрыть", exact: true }).click()
+
+    // Nothing was agreed on, so there is nothing to build; the person can say it in their own words.
+    await expect(gate.editor).toBeEditable()
+    await expect(plan).toHaveAttribute("aria-disabled", "false")
+    await expect(plan).toHaveAttribute("aria-pressed", "true")
+    await expect(page.getByRole("button", { name: "Построить по плану", exact: true })).toHaveCount(0)
+    expect((await gate.status()).calls).toEqual([])
+    await gateScreenshot(page, info, "04-closed")
   })
 })

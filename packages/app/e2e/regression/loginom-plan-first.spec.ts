@@ -35,7 +35,7 @@ const open = (page: Page, input: Parameters<typeof openLoginomProjects>[1] = {})
   }))
 
 const atOnce = "Агент сразу возьмётся за работу. Нажмите «Сначала план», чтобы обсудить её до начала."
-const first = "Агент изучит данные и предложит план. Пакет и файлы не изменятся, пока вы не нажмёте «Построить по плану»."
+const first = "Агент уточнит задачу и предложит план. Пакет и файлы не изменятся, пока вы не нажмёте «Построить по плану»."
 
 const message = (id: string, text: string, at: number): SessionMessageInfo => ({
   id,
@@ -293,15 +293,19 @@ for (const timeline of ["original", "new"] as const)
 test.describe(`a finished plan, ${timeline} timeline`, () => {
   const text = [
     "## План: продажи по магазинам",
-    "### На входе",
-    "- Продажи.csv, 1 240 строк. Даты записаны текстом, их нужно преобразовать.",
-    "### Шаги сценария",
-    "1. Загрузить файл и исправить тип даты.",
-    "2. Убрать возвраты: строки с отрицательной суммой.",
-    "3. Сложить продажи по магазину и месяцу.",
-    "4. Сохранить пакет «Продажи по магазинам».",
-    "### Нужно решить",
-    "- Считать ли магазин «Склад», у которого нет продаж?",
+    "### Что получится",
+    "Таблица продаж по магазинам и месяцам для еженедельной встречи. Возвраты не входят.",
+    "### Шаги",
+    "1. **Загрузить файл продаж**",
+    "   Готово, когда все 1 240 строк на месте, а даты распознаны.",
+    "2. **Убрать возвраты**",
+    "   Готово, когда не осталось строк с отрицательной суммой.",
+    "3. **Сложить продажи по магазинам и месяцам**",
+    "   Готово, когда общая сумма совпадает с файлом без возвратов.",
+    "### Решил за вас",
+    "- Магазин «Склад» без продаж не считаю.",
+    "### Не делаем",
+    "- Прогноз и сравнение с прошлым годом.",
   ].join("\n")
   const task = "Посчитай продажи по магазинам и месяцам из файла Продажи.csv"
 
@@ -336,7 +340,19 @@ test.describe(`a finished plan, ${timeline} timeline`, () => {
   test("is a card whose button builds once, with what the person wrote", async ({ page }) => {
     const view = await openPlan(page, [message("msg_1", task, 0), answer("msg_2", text, 1, "plan")])
 
-    await expect(view.card).toContainText("Шаги сценария")
+    await expect(view.card).toContainText("Решил за вас")
+    // What proves a step stands under its name, not beside it.
+    const name = (await view.card.getByText("Убрать возвраты", { exact: true }).boundingBox())!
+    const proof = await view.card
+      .getByRole("listitem")
+      .filter({ hasText: "Убрать возвраты" })
+      .evaluate((item) => {
+        const range = document.createRange()
+        range.selectNodeContents(item)
+        range.setStartAfter(item.querySelector("strong")!)
+        return [...range.getClientRects()].findLast((rect) => rect.width > 1)!.top
+      })
+    expect(proof).toBeGreaterThanOrEqual(name.y + name.height - 1)
     await expect(view.composer).toContainText("Напишите, что изменить в плане")
     await expect(view.build).toBeEnabled()
     const copy = view.card.locator('[data-slot="text-part-copy-wrapper"]')

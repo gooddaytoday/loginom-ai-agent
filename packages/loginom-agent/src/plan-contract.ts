@@ -2,12 +2,13 @@
 // a card, in an export and in an older client:
 //
 //   ## План: продажи по магазинам        («Plan:» when the answer is in another language)
-//   ### На входе
-//   - Продажи.csv, 1 240 строк.
-//   ### Шаги сценария
-//   1. Загрузить файл и исправить тип даты.
-//   ### Нужно решить
-//   - Считать ли магазин «Склад»?
+//   ### Что получится
+//   Таблица продаж по магазинам и месяцам.
+//   ### Шаги
+//   1. **Загрузить файл продаж**
+//      Готово, когда все 1 240 строк на месте.
+//   ### Решил за вас
+//   - Магазин «Склад» без продаж не считаю.
 //
 // The title and one section with a numbered list make a plan. The names, the number and the order of the sections are
 // free, so a client shows each as it came. Any other answer is not a plan and stays a text.

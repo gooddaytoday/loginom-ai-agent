@@ -389,13 +389,15 @@ await Effect.runPromise(
             .flatMap((message) => (message.role === "tool" ? message.content : []))
           const todos = (current: number) => ({
             todos: gatePlan.steps.map((content, index) => ({
-              content,
+              content: index < current ? `${content} — ${gatePlan.proofs[index]}` : content,
               status: index < current ? "completed" : index === current ? "in_progress" : "pending",
             })),
           })
           const calls = [
             { tool: "skill", input: { id: automationSkill } },
-            ...(building ? [{ tool: "todowrite", input: todos(2) }] : []),
+            ...(building
+              ? [{ tool: "todowrite", input: todos(2) }]
+              : gatePlan.questions.map((question) => ({ tool: "question", input: { questions: [question] } }))),
             { tool: "loginom_dock_prepare", input: { ...newDraft, operation_id: "gate-plan" } },
             ...(building ? [{ tool: "todowrite", input: todos(gatePlan.steps.length) }] : []),
           ]

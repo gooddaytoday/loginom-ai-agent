@@ -25,7 +25,7 @@ export const dict = {
   "composer.loginom.plan.hint": "Discuss a plan before the work starts",
   "composer.loginom.plan.off": "The agent will start working at once. Press “Plan first” to discuss the work before it starts.",
   "composer.loginom.plan.on":
-    "The agent will study the data and propose a plan. The package and files stay unchanged until you press “Build from the plan”.",
+    "The agent will clarify the task and propose a plan. The package and files stay unchanged until you press “Build from the plan”.",
   "composer.loginom.plan.placeholder": "Describe the task: a workflow, a report or a change to a package",
   "composer.loginom.plan.revise": "Say what to change in the plan",
   "composer.loginom.plan.blocked": "You can change the mode when the agent finishes",
