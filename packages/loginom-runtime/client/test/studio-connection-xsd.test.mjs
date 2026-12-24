@@ -33,7 +33,7 @@ function xsdFixture({ cards = [], saved = false, foreign, scenarioNodes = [], su
   mismatchAfterDone = false, skipDeactivatePrompt = false, hidePicker = false,
   delayedPath = 0, deferredToolbar = false,
   addLock = 0, pickerOpenDelay = 0, pickerCloseDelay = 0, wizardOverlay,
-  removeFault, offscreenFiles = false, offscreenCardId, firstCardScrollMisses = false, loseDoneReply = false, updating,
+  removeFault, offscreenFiles = false, offscreenCardId, firstCardScroll, loseDoneReply = false, updating,
   pickerDirectory = '/fixture', pickerController = { FFilePath: pickerDirectory },
   wrongSubmittedPath, duplicateAfterHide = false,
   activationDelay = 0, activationLock = false, wrongPressed = false, foreignError = false, deactivateMasks = 0,
@@ -223,13 +223,14 @@ function xsdFixture({ cards = [], saved = false, foreign, scenarioNodes = [], su
     getNode: record => record === offscreenCard ? recycledRow ?? null : rowNodes[records.indexOf(record)],
     getRecord: node => records[rowNodes.indexOf(node)],
     ensureVisible: (record, { callback } = {}) => {
-      cardScrolls.push(record.data.Data.Guid);
+      cardScrolls.push({ id: record.data.Data.Guid, at: clock });
       const requestNumber = cardScrolls.length;
       defer(() => { recycledRow = rowNodes[0]; }, 80);
       defer(() => {
         // A newer scroll request can supersede the deferred layout.
         if (requestNumber !== cardScrolls.length) return;
-        if (firstCardScrollMisses && requestNumber === 1) {
+        if (firstCardScroll === 'no-callback' && requestNumber === 1) return;
+        if (firstCardScroll === 'hidden' && requestNumber === 1) {
           recycledRow = rowNodes[records.indexOf(record)];
           recycledRow.style.display = 'none';
           callback?.(false);
@@ -555,20 +556,22 @@ test('create, read and cancel confirm persisted settings and restore the scenari
   assert.equal(records.length, 1);
 });
 
-for (const [firstCardScrollMisses, description, expectedScrolls] of [
-  [false, 'waits through a DOM replacement', 1],
-  [true, 'retries after the callback leaves the row hidden', 2],
+for (const [firstCardScroll, description, expectedScrolls] of [
+  [undefined, 'waits through a DOM replacement', 1],
+  ['hidden', 'retries after the callback leaves the row hidden', 2],
+  ['no-callback', 'retries when the scroll leaves the row hidden without a callback', 2],
 ]) {
   test('read by GUID ' + description + ' for a buffered XSD row', async () => {
     const targetId = id(2);
-    const { runReceipt, gestures, cardScrolls } = xsdFixture({ offscreenCardId: targetId, firstCardScrollMisses, cards: [
+    const { runReceipt, gestures, cardScrolls } = xsdFixture({ offscreenCardId: targetId, firstCardScroll, cards: [
       { title: 'Visible XSD', auto: false, files: ['visible.xsd'] },
       { title: 'Target XSD', auto: false, files: ['target.xsd'] },
     ] });
     const receipt = await runReceipt('read', { connection_id: targetId });
+    assert.equal(receipt.status, 'SUCCEEDED', JSON.stringify(receipt.error));
     assert.equal(cardScrolls.length, expectedScrolls, 'one scroll request per attempt');
-    assert.ok(cardScrolls.every(cardId => cardId === targetId));
-    assert.equal(receipt.status, 'SUCCEEDED');
+    assert.ok(cardScrolls.every(scroll => scroll.id === targetId));
+    if (firstCardScroll === 'no-callback') assert.ok(cardScrolls[1].at - cardScrolls[0].at >= 1000);
     assert.equal(receipt.cleanup_complete, true);
     const result = receipt.output;
     assert.equal(result.connection_id, targetId);

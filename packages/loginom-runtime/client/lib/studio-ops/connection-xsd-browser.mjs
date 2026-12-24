@@ -24,15 +24,22 @@ export function xsdSurface(task, runtime, guid, statuses) {
   };
   let pendingScroll;
   const revealRow = (grid, render, record, root) => {
-    if (pendingScroll && (pendingScroll.grid !== grid || pendingScroll.record !== record)) pendingScroll = null;
+    const now = Date.now();
+    if (pendingScroll && (pendingScroll.grid !== grid || pendingScroll.record !== record ||
+        now - pendingScroll.at >= 1000)) pendingScroll = null;
     let row = ownedRow(render, record, root);
     if (!row && record && !pendingScroll && grid?.ensureVisible) {
       // Reissuing ensureVisible during layout can supersede the buffered scroll.
-      const request = pendingScroll = { grid, record };
-      grid.ensureVisible(record, {
-        animate: false, select: false, focus: false,
-        callback: () => { if (pendingScroll === request) pendingScroll = null; },
-      });
+      const request = pendingScroll = { grid, record, at: now };
+      try {
+        grid.ensureVisible(record, {
+          animate: false, select: false, focus: false,
+          callback: () => { if (pendingScroll === request) pendingScroll = null; },
+        });
+      } catch (error) {
+        if (pendingScroll === request) pendingScroll = null;
+        throw error;
+      }
       row = ownedRow(render, record, root);
     }
     if (row) pendingScroll = null;
