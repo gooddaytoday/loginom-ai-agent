@@ -326,6 +326,8 @@ test('another question over the bindings is declined, never confirmed, and named
 test('a binding of a removed parameter gives way to the requested list, and without a list it still stops the wizard',async()=>{
  const f=fixture(null,false,null,{lost:true}),result=await f.run();assert.equal(result.verified,true,result.error);
  assert.equal(f.answered.length,1);assert.deepEqual(result.configuration.query_parameters,[{name:'RequestId',field:'RequestId'},{name:'Key',field:'Key'}]);
- const none=fixture(null,false,null,{lost:true,empty:true}),plain=await none.run();assert.equal(plain.verified,true,plain.error);
- assert.deepEqual(none.answered,[],'a hidden list has nothing to press');assert.deepEqual(none.counts(),{autoLinks:0,nextClicks:3});assert.deepEqual(plain.configuration.query_parameters,[]);
+ for(const hiddenQuery of [true,false]){
+  const none=fixture(null,false,null,{lost:true,empty:true,hiddenQuery}),plain=await none.run();assert.equal(plain.verified,true,plain.error);
+  assert.equal(none.answered.length,hiddenQuery?0:1,'a hidden list has nothing to press');assert.deepEqual(none.counts(),{autoLinks:0,nextClicks:3});assert.deepEqual(plain.configuration.query_parameters,[]);
+ }
 });

@@ -161,8 +161,8 @@ export async function restRequestCapability(page,t,readContext){
   let body_field;
   const sameLinks=(a,b)=>JSON.stringify([...a].sort((a,b)=>String(a.name).localeCompare(String(b.name))))===JSON.stringify([...b].sort((a,b)=>String(a.name).localeCompare(String(b.name))));
   if(t.query_parameters){
-   // Without parameters Loginom hides the bindings: those of the earlier list go away with it.
-   if(!t.query_parameters.length&&current.links.every(l=>l.lost))current={...current,links:[]};
+   // Without parameters Loginom can hide the bindings: then those of the earlier list go away with it.
+   if(!t.query_parameters.length&&current.links.every(l=>l.lost)&&!await find(base+'btnLinksDel').isVisible())current={...current,links:[]};
    // The old bindings go first: Loginom does not offer a bound column as the request body.
    if(current.links.length&&!sameLinks(current.links,t.query_parameters)){await dropLinks(base);current=await read();}
   }
