@@ -640,7 +640,7 @@ export function registerPackageWindows(
       () => (canShow() && !closing() ? nextLeavingWindow(current()?.windows(), asked) : undefined),
       (window) => {
         asked.add(windowOpening(window))
-        ctx.toast.show({ title: ctx.t("windows.leaving") })
+        ctx.toast.show({ title: ctx.t("windows.leaving"), description: ctx.t("windows.leaving.description") })
         void close(window, input.session.server.data.session.get(window.sessionID)?.title || window.sessionID)
       },
     )

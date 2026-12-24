@@ -1636,15 +1636,18 @@ test("the saved project conversation survives five reloads at 390px", async ({ p
   }
 })
 
-// Every way into a project opens the built-in navigation's project page, not Home filtered by the project.
 test("a window that has to go asks about its unsaved package while another read of it is still running", async ({ page }) => {
   const loginom = await openLoginomWindowFixture(page)
   await expect(page.getByText("Соберём отчёт по продажам.", { exact: true })).toBeVisible({ timeout: 30_000 })
   await loginom.leave(2)
+  const notice = page.getByText("Окно Loginom нужно открыть заново: сохраните пакет или откажитесь от изменений.")
+  await expect(notice).toBeVisible()
+  expect(await notice.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
   await expect(page.getByRole("button", { name: "Сохранить в Loginom", exact: true })).toBeVisible()
   await expect(page.getByText("Не удалось проверить состояние пакета в Loginom.", { exact: true })).toHaveCount(0)
 })
 
+// Every way into a project opens the built-in navigation's project page, not Home filtered by the project.
 for (const entry of ["header", "sidebar name"] as const) {
   test(`the Loginom ${entry} opens the project page`, async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 })
