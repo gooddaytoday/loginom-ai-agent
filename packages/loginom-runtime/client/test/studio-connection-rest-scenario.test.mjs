@@ -77,8 +77,8 @@ function scenarioFixture(readOnly = false, twoCards = false, {
   unrelatedOrphan = false, deleteWithoutDialog = false, derivedDependencies = false, deletedInputLink,
   dragFailure, reopenedGraph,
   openDelay = 0, setupPending = false, setupPendingAfterOpen = false, doneDelay = 0, lockAfterDone = 0, resetMode, guidInReferenceTree = false,
-  blockNodeIdle, nodeIdleReply,
-  foreignClose = false, retainBindingAfterCancel = false, vendorResetOnClose = false,
+  blockNodeIdle, nodeIdleReply, missingDerivedBase = false, initialView,
+  foreignClose = false, closeConfirmDelay = 0, retainBindingAfterCancel = false, vendorResetOnClose = false,
   refreshExample = false,
   derivedPassword, passwordAfterReset = derivedPassword, passwordAfterCancel, passwordAfterDone,
   urlParameters = [],
@@ -299,7 +299,8 @@ function scenarioFixture(readOnly = false, twoCards = false, {
   add(prefix + ';ListView;headercontainer;title_Connections', 'Подключения', () => switchTo(module.FConnectionsNode, listView), null, moduleRoot);
   add(prefix + ';ListView;headercontainer;title_Scenario', 'Scenario', () => switchTo(workflow, model), null, moduleRoot);
 
-  const dialog = (title, message, yesCaption, confirm, masked = null) => {
+  let finishCloseConfirm;
+  const dialog = (title, message, yesCaption, confirm, masked = null, hideDelay = 0) => {
     masked?.classList.add('bg-mask-message');
     const root = addElement(document.body, 'div', { className: 'x-window' });
     root.rect = { x: 0, y: 0, width: 1280, height: 800 };
@@ -308,7 +309,12 @@ function scenarioFixture(readOnly = false, twoCards = false, {
       masked?.classList.remove('bg-mask-message');
     };
     globals.Ext.Msg = { el: { dom: root }, cfg: { title, message } };
-    add('msgbox;tlb;yes', yesCaption, () => { confirmations++; confirm(); close(); }, {}, root);
+    add('msgbox;tlb;yes', yesCaption, () => {
+      confirmations++;
+      confirm();
+      if (hideDelay) finishCloseConfirm = { at: clock + hideDelay, run: close };
+      else close();
+    }, {}, root);
     add('msgbox;tlb;no', 'Нет', close, {}, root);
   };
   add(prefix + ';ConnectionsViewWizard;tbrActions;btnDeleteConnection', '', () => {
@@ -417,7 +423,7 @@ function scenarioFixture(readOnly = false, twoCards = false, {
         if (retainBindingAfterCancel) savedBinding = draft;
         savedPassword = passwordAfterCancel ?? savedPassword;
         leave();
-      }, root);
+      }, root, closeConfirmDelay);
     }, {}, root);
     add(base + ';btnDone', 'Готово', () => {
       savedBinding = draft;
@@ -512,6 +518,16 @@ function scenarioFixture(readOnly = false, twoCards = false, {
       if (name === 'mniSetupNode') {
         if (setupPending) return new Promise(() => {});
         if (derivedData.Locked || derived.FLocked || !modelQueue.IsEmpty) return;
+        if (missingDerivedBase) {
+          const root = addElement(document.body, 'div', { className: 'x-window x-message-box',
+            text: 'У узла "Diag A" не задан компонент' });
+          root.rect = { x: 0, y: 0, width: 1280, height: 800 };
+          globals.bg.ext.errormessage = { ErrorMsg: { FInstance: { FMessageBox: {
+            el: { dom: root }, cfg: { message: 'При переходе на &quot;↶Diag A.Настройка&quot; возникла ошибка.' },
+          } } } };
+          add('msgbox;tlb;ok', 'OK', () => { confirmations++; root.remove(); }, {}, root);
+          return;
+        }
         if (model.GetOneSelectedNode(false) === reference) openReference();
         else openDerived();
         if (setupPendingAfterOpen) return new Promise(() => {});
@@ -525,6 +541,18 @@ function scenarioFixture(readOnly = false, twoCards = false, {
     },
   }) };
   switchTo(workflow, model);
+  const settleInitialView = clock + 160;
+  if (initialView === 'wizard') {
+    class WizardModelComponentForm {}
+    switchTo({ ParentNode: { ParentNode: workflow } }, new WizardModelComponentForm());
+  }
+  if (initialView === 'null' || initialView === 'stuck') switchTo(workflow, null);
+  if (initialView === 'submodel') model.FDiagram.FIsSubmodel = true;
+  if (initialView === 'foreignCanvas') model.FDiagram.FmxGraph.container = modelRoot;
+  if (initialView === 'foreignTab') {
+    const workspace = globals.bg.app.Application.FInstance.FMainForm.Items.Workspace;
+    workspace.getActiveTab = () => ({ Controller: controller, tab: { el: { dom: moduleRoot } } });
+  }
   Object.assign(globals, { Date: { now: () => clock }, URL, URLSearchParams });
   let finishValidation, targetMoved = false, releases = 0, refreshButton;
   const dragMouse = {};
@@ -594,8 +622,11 @@ function scenarioFixture(readOnly = false, twoCards = false, {
             if (blockNodeIdle === 'data' || blockNodeIdle === 'data-then-node') derivedData.Locked = true;
             if (blockNodeIdle === 'data-then-node') derived.FLocked = true;
             if (blockNodeIdle === 'queue') modelQueue.IsEmpty = false;
-            if (blockNodeIdle === 'overlay') modelRoot.classList.add('x-mask-msg');
             if (blockNodeIdle === 'where') switchTo(module, moduleView);
+          }
+          if (args[0] === 'wizAfterClose' && value === 'closed') {
+            const className = { dialog: 'x-window', menu: 'x-menu', mask: 'x-mask-msg' }[blockNodeIdle];
+            if (className) addElement(document.body, 'div', { className, text: 'fixture overlay detail' });
           }
           if (args[0] === 'wizNodeIdle' && blockNodeIdle === 'data-then-node') derivedData.Locked = false;
           if (args[0] === 'wizNodeIdle' && nodeIdleReply !== undefined) return nodeIdleReply;
@@ -606,6 +637,10 @@ function scenarioFixture(readOnly = false, twoCards = false, {
     },
     waitForTimeout(ms) {
       clock += ms;
+      if (['wizard', 'null'].includes(initialView) && clock >= settleInitialView) {
+        switchTo(workflow, model);
+        initialView = undefined;
+      }
       if (clearOpeningMask && clock >= clearOpeningMask.at) {
         clearOpeningMask.run();
         clearOpeningMask = undefined;
@@ -613,6 +648,10 @@ function scenarioFixture(readOnly = false, twoCards = false, {
       if (finishDone && clock >= finishDone.at) {
         finishDone.run();
         finishDone = undefined;
+      }
+      if (finishCloseConfirm && clock >= finishCloseConfirm.at) {
+        finishCloseConfirm.run();
+        finishCloseConfirm = undefined;
       }
       if (refreshAt && clock >= refreshAt) {
         exampleURL += '?refreshed=true';
@@ -940,6 +979,35 @@ test('rolls back a derived draft while the wizard LockQueue is busy', async () =
   assert.equal(f.confirmations(), 1);
 });
 
+test('dismisses the missing REST base error when the detail is only in the dialog DOM', async () => {
+  const f = scenarioFixture(false, false, { missingDerivedBase: true });
+  const result = await f.runtime.runStudioOp(op(), { ...scope, node_id: 'derived', action: 'read_derived' });
+  assert.partialDeepStrictEqual(result, {
+    status: 'NOT_APPLIED', cleanup_complete: true, error: { code: 'REST_DERIVED_BASE_MISSING' },
+  });
+  assert.equal(f.confirmations(), 1);
+});
+
+test('waits briefly for the prepared root scenario to return before opening a wizard', async t => {
+  for (const initialView of ['wizard', 'null', 'stuck', 'submodel', 'foreignCanvas', 'foreignTab'])
+    await t.test(initialView, async () => {
+      const f = scenarioFixture(false, false, { initialView });
+      const started = f.now();
+      const result = await f.runtime.runStudioOp(op(), { ...scope, node_id: 'derived', action: 'read_derived' });
+      if (initialView === 'wizard' || initialView === 'null') {
+        assert.partialDeepStrictEqual(result, { status: 'SUCCEEDED', cleanup_complete: true });
+        assert.equal(f.setupCalls(), 1);
+        assert.ok(f.now() - started >= 160);
+        return;
+      }
+      assert.partialDeepStrictEqual(result, {
+        status: 'NOT_APPLIED', cleanup_complete: true, error: { code: 'REST_ROOT_SCENARIO_REQUIRED' },
+      });
+      assert.equal(f.setupCalls(), 0);
+      assert.ok(f.now() - started <= 1000);
+    });
+});
+
 test('waits for node and ModelFormQueue locks before reopening a submitted wizard', async () => {
   const f = scenarioFixture(false, false, { lockAfterDone: 250 });
   const result = await f.runtime.runStudioOp(op(), { ...scope, action: 'update_derived', node_id: 'derived',
@@ -948,8 +1016,9 @@ test('waits for node and ModelFormQueue locks before reopening a submitted wizar
   assert.equal(f.setupCalls(), 2);
 });
 
-test('closes and reopens an owned derived wizard while the native setup promise is pending', async () => {
-  const f = scenarioFixture(false, false, { setupPendingAfterOpen: true });
+test('waits for the owned close dialog to hide before reopening the wizard with setup still pending', async () => {
+  const f = scenarioFixture(false, false, { setupPendingAfterOpen: true, closeConfirmDelay: 250 });
+  const started = f.now();
   const result = await f.runtime.runStudioOp(op(), { ...scope, action: 'cancel_derived', node_id: 'derived',
     variable_bindings: { timeout_ms: { mode: 'variable', variable: 'RestTimeout' } } });
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
@@ -958,6 +1027,7 @@ test('closes and reopens an owned derived wizard while the native setup promise 
   assert.equal(f.setupCalls(), 2);
   assert.equal(f.confirmations(), 1);
   assert.equal(f.onScenario(), true);
+  assert.ok(f.now() - started >= 250);
 });
 
 test('allows more than 4.5s for the owned wizard to open and settle after Done', async t => {
@@ -1015,7 +1085,6 @@ test('reports only static wizard node idle blockers after submission', async t =
     ['data', 'REST_TIMEOUT_WIZ_NODE_IDLE_DATA_LOCKED'],
     ['data-then-node', 'REST_TIMEOUT_WIZ_NODE_IDLE_NODE_LOCKED'],
     ['queue', 'REST_TIMEOUT_WIZ_NODE_IDLE_MODEL_FORM_QUEUE'],
-    ['overlay', 'REST_TIMEOUT_WIZ_NODE_IDLE_OVERLAY'],
     ['where', 'REST_TIMEOUT_WIZ_NODE_IDLE_WHERE'],
   ]) await t.test(blocker, async () => {
     const f = scenarioFixture(false, false, { blockNodeIdle: blocker });
@@ -1035,6 +1104,28 @@ test('reports only static wizard node idle blockers after submission', async t =
       assert.doesNotMatch(JSON.stringify({ result, journal: f.journal }), /fixture detail/);
     });
   }
+});
+
+test('reports the blocking overlay type after the wizard closes without exposing its text', async t => {
+  for (const kind of ['dialog', 'menu', 'mask']) await t.test(kind, async () => {
+    const f = scenarioFixture(false, false, { blockNodeIdle: kind });
+    const result = await f.runtime.runStudioOp(op(), { ...scope, action: 'read_derived', node_id: 'derived' });
+    assert.doesNotMatch(JSON.stringify({ result, journal: f.journal }), /fixture overlay detail/);
+    const code = 'REST_TIMEOUT_WIZ_NODE_IDLE_OVERLAY_' + kind.toUpperCase();
+    assert.match(result.error?.code ?? '', /^REST_[A-Z_]+$/);
+    assert.ok(result.error.code.length <= 64);
+    assert.partialDeepStrictEqual(result, {
+      status: 'AMBIGUOUS', cleanup_complete: false, error: { code, message: code },
+    });
+  });
+  await t.test('generic fallback with no classified elements', async () => {
+    const surface = runInNewContext(`(${wizardSurface})`, { bg: {} });
+    const blocker = await surface({
+      phase: 'wizNodeIdle', where: 'scenario', wizardNode: {},
+      ui: { classifyOverlays: () => ({ hasBlockingOverlay: true, foreignDialogs: [], menus: [], blockingMasks: [] }) },
+    });
+    assert.equal(blocker, 'REST_TIMEOUT_WIZ_NODE_IDLE_OVERLAY');
+  });
 });
 
 test('distinguishes a pending wizard command on an idle scenario', async () => {
@@ -1278,6 +1369,16 @@ test('live harness masks complete paths in Save As diagnostics', async t => {
     assert.equal(error.generatedMessage, true);
     assert.equal(formatRestScenarioError(error), 'AssertionError');
   });
+});
+
+test('save and reopen diagnostics expose only an allowed step code', () => {
+  const detail = 'playwright: https://example.invalid/studio?item=fixture /qa-fixture/Studio QA Runs/rest.lgp';
+  const error = Object.assign(new Error(detail), { code: 'ARBITRARY_FIXTURE_VALUE' });
+  assert.equal(formatRestScenarioError(error, 'derived'), 'SAVE_REOPEN_DERIVED_FAILED');
+  assert.equal(formatRestScenarioError(new Error(detail), 'cleanup'), 'SAVE_REOPEN_CLEANUP_FAILED');
+  assert.equal(formatRestScenarioError(new assert.AssertionError({ message: detail }), 'inventory'), 'SAVE_REOPEN_INVENTORY_FAILED');
+  assert.equal(formatRestScenarioError(error, detail), 'SAVE_REOPEN_SETUP_FAILED');
+  assert.equal(formatRestScenarioError(error, 'constructor'), 'SAVE_REOPEN_SETUP_FAILED');
 });
 
 test('masks credential query values and fragments in derived URL receipts', async () => {

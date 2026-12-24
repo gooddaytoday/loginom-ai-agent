@@ -17,14 +17,31 @@ const compatibility = { loginom_build: '7.4.2', profile_id: 'loginom-7.4.2-linux
 const scenarioTool = 'dock_connection_rest_scenario', restTool = 'dock_connection_rest', cardTool = 'dock_connection_card';
 const baseURL = 'https://example.invalid/items';
 const variableURL = 'https://example.invalid/variable/:id';
+const saveReopenCodes = new Map([
+  ['setup', 'SAVE_REOPEN_SETUP_FAILED'],
+  ['save', 'SAVE_REOPEN_SAVE_FAILED'],
+  ['open', 'SAVE_REOPEN_OPEN_FAILED'],
+  ['inventory', 'SAVE_REOPEN_INVENTORY_FAILED'],
+  ['derived', 'SAVE_REOPEN_DERIVED_FAILED'],
+  ['cleanup', 'SAVE_REOPEN_CLEANUP_FAILED'],
+]);
+
+class SaveReopenError extends Error {
+  constructor(stage) {
+    super(saveReopenCodes.get(stage));
+    this.stage = stage;
+  }
+}
 
 function diagnostic(error) {
   const code = error?.code;
   return typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(code) ? code : 'UNEXPECTED_ERROR';
 }
 
-export function formatRestScenarioError(error) {
+export function formatRestScenarioError(error, stage) {
   if (error instanceof StudioConfigError) return 'STUDIO_CONFIG_ERROR';
+  if (error instanceof SaveReopenError) stage = error.stage;
+  if (stage !== undefined) return saveReopenCodes.get(stage) ?? 'SAVE_REOPEN_SETUP_FAILED';
   if (error instanceof assert.AssertionError) return 'AssertionError';
   return diagnostic(error);
 }
@@ -213,8 +230,7 @@ export async function restScenarioSaveReopen() {
   const [pinned, { chromium }] = await Promise.all([pins(directory), import('playwright-core')]);
   url.searchParams.set('testable', 'true');
   const browser = await chromium.launch({ executablePath: LOGINOM_DOCK_TEST_BROWSER, args: ['--no-proxy-server'] });
-  const page = await browser.newPage({ viewport: { width: 1700, height: 1100 } });
-  let state, attemptedSave = false, closed = false;
+  let page, state, stage = 'setup', attemptedSave = false, closed = false;
   const execute = code => runInNewContext(code)(page);
   const prepare = async (operationId, open) => {
     const result = await execute(makeWorkspacePrepareCode({ loginomUrl: url.href, compatibility, sessionId: 'live', operationId,
@@ -237,6 +253,7 @@ export async function restScenarioSaveReopen() {
     await page.locator('[data-tid="LoginForm;Login;edtUsername"]').waitFor();
   };
   try {
+    page = await browser.newPage({ viewport: { width: 1700, height: 1100 } });
     await page.goto(url.href, { waitUntil: 'domcontentloaded' });
     await safeStudioLogin(page, credentials);
     await page.route('**/*', route => new URL(route.request().url()).origin === url.origin ? route.continue() : route.abort());
@@ -251,13 +268,16 @@ export async function restScenarioSaveReopen() {
     const retained = await draft.api('inspect-before-save', 'inspect_scenario');
     const expected = await draft.api('edit-before-save', 'update_derived', { node_id: draft.d, settings: { timeout_ms: 73 } },
       { settings: { timeout_ms: 73 } });
+    stage = 'save';
     await saveRestScenarioCopy(draft.runtime, packagePath, async () => {
       const exists = await storage(false, true);
       attemptedSave = exists === false;
       return exists;
     });
+    stage = 'open';
     state = await prepare('rest-copy-open', true);
     const reopened = harness({ page, state, execute }, pinned, 'rest-copy-open');
+    stage = 'inventory';
     const actual = await reopened.api('inspect-after-save', 'inspect_scenario');
     assert.deepEqual(actual.connections, retained.connections);
     for (const [key, id] of [['references', draft.r], ['derived_nodes', draft.d]]) {
@@ -268,9 +288,12 @@ export async function restScenarioSaveReopen() {
     }
     assert.deepEqual(actual.consumers.map(({ node_id, source_node_id }) => [node_id, source_node_id]),
       retained.consumers.map(({ node_id, source_node_id }) => [node_id, source_node_id]));
+    stage = 'derived';
     await reopened.api('derived-after-save', 'read_derived', { node_id: draft.d },
       { settings: expected.settings, variable_bindings: expected.variable_bindings });
     return [...draft.passed, 'save+reopen', ...reopened.passed];
+  } catch {
+    throw new SaveReopenError(stage);
   } finally {
     try {
       let fileDeleted = false;
@@ -308,7 +331,11 @@ export async function restScenarioSaveReopen() {
         assert.equal(await storage(true), false, 'Disposable QA file cleanup failed');
         await logout();
       }
-    } finally { await browser.close(); }
+    } catch {
+      throw new SaveReopenError('cleanup');
+    } finally {
+      await browser.close().catch(() => { throw new SaveReopenError('cleanup'); });
+    }
   }
 }
 
@@ -321,7 +348,7 @@ if (import.meta.main) {
   } else {
     try { console.log(JSON.stringify(await (persist ? restScenarioSaveReopen() : smokeRestScenario()))); }
     catch (error) {
-      console.error('Studio REST scenario failed', formatRestScenarioError(error));
+      console.error('Studio REST scenario failed', formatRestScenarioError(error, persist ? 'setup' : undefined));
       process.exitCode = 1;
     }
   }

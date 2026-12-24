@@ -14,7 +14,7 @@ export function restUrlCredentials(secretField) {
 export async function runRestScenario(page, task, runtime, poll, _evaluate, surface, wizardAction, wizardSurface, receipt, guid, createRedactor, urlCredentials, spec, secrets) {
   const p = task.parameters;
   const { action, document_id, workflow_id } = p;
-  let browser, effect = false, output, error, clean = false, recovering = false, paletteRestored = true;
+  let browser, rootReady = false, effect = false, output, error, clean = false, recovering = false, paletteRestored = true;
   const cleanupReserve = 7000;
   const deadline = (waitForWizard = false) => {
     const cutoff = task.deadline - (recovering ? 0 : cleanupReserve);
@@ -24,6 +24,9 @@ export async function runRestScenario(page, task, runtime, poll, _evaluate, surf
   const nodeIdleBlockers = new Set([
     'REST_TIMEOUT_WIZ_NODE_IDLE_WHERE',
     'REST_TIMEOUT_WIZ_NODE_IDLE_OVERLAY',
+    'REST_TIMEOUT_WIZ_NODE_IDLE_OVERLAY_DIALOG',
+    'REST_TIMEOUT_WIZ_NODE_IDLE_OVERLAY_MENU',
+    'REST_TIMEOUT_WIZ_NODE_IDLE_OVERLAY_MASK',
     'REST_TIMEOUT_WIZ_NODE_IDLE_DATA_LOCKED',
     'REST_TIMEOUT_WIZ_NODE_IDLE_NODE_LOCKED',
     'REST_TIMEOUT_WIZ_NODE_IDLE_MODEL_FORM_QUEUE',
@@ -358,13 +361,19 @@ export async function runRestScenario(page, task, runtime, poll, _evaluate, surf
 
   try {
     browser = await page.evaluateHandle(`(${surface})(${JSON.stringify(task)},${runtime},${guid},${createRedactor},${urlCredentials},${JSON.stringify(spec)},${JSON.stringify(Object.values(secrets))},${wizardSurface})`);
+    await poll(page, Math.min(Date.now() + 750, deadline()), () => read('rootScenario'), { label: 'rootScenario' })
+      .catch(failure => { throw phaseError(failure, 'rootScenario', 'REST_ROOT_SCENARIO_REQUIRED'); });
+    rootReady = true;
     await wait('quiet');
     output = await execute();
     clean = true;
   } catch (failure) {
-    error = String(failure?.message).match(/\bREST_[A-Z_]+\b/)?.[0] ?? 'REST_SCENARIO_UNCONFIRMED';
+    const outsideRoot = !rootReady && ['The active Studio workflow changed', 'The original Studio session is unavailable']
+      .includes(failure?.message);
+    error = String(failure?.message).match(/\bREST_[A-Z_]+\b/)?.[0] ??
+      (outsideRoot ? 'REST_ROOT_SCENARIO_REQUIRED' : 'REST_SCENARIO_UNCONFIRMED');
     recovering = true;
-    if (browser) {
+    if (browser && rootReady) {
       try {
         for (let attempt = 0; attempt < 4; attempt++) {
           const close = await poll(page, deadline(), async () => await read('quiet') || read('dismiss'));
@@ -388,9 +397,9 @@ export async function runRestScenario(page, task, runtime, poll, _evaluate, surf
 export function openRestScenario(task, runtime, guid, createRedactor, urlCredentials, spec, known, wizardSurface) {
   const ui = runtime(task), p = task.parameters;
   const writable = p.action !== 'inspect_scenario';
-  const session = ui.requireSession({ writable });
+  const session = ui.requireSession({ writable, allowNested: true });
   const { workflow, pkg, prep, prepare, main, conn, card, prefix, app, owner, tab } = session;
-  let model = session.model, diagram, graph, canvas, drag;
+  let model, diagram, graph, canvas, drag;
   const module = workflow?.ParentNode, connectionTree = module?.FConnectionsNode, packageFile = pkg.PackageFileName;
   const exact = (tid, root = document) => ui.one(ui.exact(tid, root));
   function bindCanvas(view) {
@@ -403,7 +412,6 @@ export function openRestScenario(task, runtime, guid, createRedactor, urlCredent
     graph = next.FmxGraph;
     canvas = element;
   }
-  bindCanvas(model);
   const vendor = 'bg-vendor-icon-restclientconnection', input = 'Input_Connection-0';
   const ext = globalThis.bg.ext;
   const { text, secretField } = createRedactor(new Set(known));
@@ -699,6 +707,13 @@ export function openRestScenario(task, runtime, guid, createRedactor, urlCredent
     }
     if (phase === 'restorePalette' && !paletteState) return true;
     const { view, active, where } = guard(), root = view?.FView?.el?.dom;
+    if (phase === 'rootScenario') {
+      if (where === 'scenario') return true;
+      const closingWizard = view?.constructor?.name === 'WizardModelComponentForm' &&
+        (active === workflow || active?.ParentNode?.ParentNode === workflow);
+      ui.need(closingWizard || (view == null && active === workflow), 'REST_ROOT_SCENARIO_REQUIRED');
+      return false;
+    }
     const normal = globalThis.Ext.Msg;
     const overlays = ui.classifyOverlays();
     if (phase === 'at') return where === value;
@@ -1284,19 +1299,29 @@ export async function wizardSurface(env) {
   const locked = (...scopes) => scopes.some(scope => scope && Object.getOwnPropertySymbols(scope)
     .some(symbol => symbol.description === 'LockQueue' && scope[symbol]?.IsEmpty === false));
   const errorBox = ext?.errormessage?.ErrorMsg?.FInstance?.FMessageBox;
+  const missingComponent = /компонент[^.!?]{0,80}не задан|не задан[^.!?]{0,80}компонент/i;
   const missing = () => nodeCommand?.name === 'mniSetupNode' && where === 'scenario' && [errorBox, normal].find((box, index) =>
     box?.cfg && box.cfg !== setupBox?.[index === 0 ? 1 : 0] && modalClear(null, box) &&
-    /компонент[^.!?]{0,80}не задан|не задан[^.!?]{0,80}компонент/i.test(String(message(box))));
+    (missingComponent.test(String(message(box))) || missingComponent.test(ui.text(box.el?.dom))));
   const confirmation = nodeCommand?.name === 'mniResetConfiguration' && where === 'scenario' &&
     normal?.cfg && normal.cfg !== setupBox?.[0] && modalClear(null, normal) &&
     /^Восстановить исходную конфигурацию (?:выделенного )?узла\?$/i.test(String(message(normal)));
+  const overlayBlocker = () => {
+    const overlay = ui.classifyOverlays();
+    if (!overlay.hasBlockingOverlay) return null;
+    if (overlay.foreignDialogs.length) return 'REST_TIMEOUT_WIZ_NODE_IDLE_OVERLAY_DIALOG';
+    if (overlay.menus.length) return 'REST_TIMEOUT_WIZ_NODE_IDLE_OVERLAY_MENU';
+    if (overlay.blockingMasks.length) return 'REST_TIMEOUT_WIZ_NODE_IDLE_OVERLAY_MASK';
+    return 'REST_TIMEOUT_WIZ_NODE_IDLE_OVERLAY';
+  };
   const idleBlocker = async () => {
     if (where !== 'scenario') return 'REST_TIMEOUT_WIZ_NODE_IDLE_WHERE';
-    if (ui.classifyOverlays().hasBlockingOverlay) return 'REST_TIMEOUT_WIZ_NODE_IDLE_OVERLAY';
+    const overlay = overlayBlocker();
+    if (overlay) return overlay;
     const blocker = await nodeIdleBlocker(wizardNode, await wizardNode.GetData());
     if (blocker) return blocker;
     if (guard().where !== 'scenario') return 'REST_TIMEOUT_WIZ_NODE_IDLE_WHERE';
-    return ui.classifyOverlays().hasBlockingOverlay ? 'REST_TIMEOUT_WIZ_NODE_IDLE_OVERLAY' : null;
+    return overlayBlocker();
   };
   const vendorReset = async () => (await (await wizardNode.GetData())?.VendorModified) === false;
   if (phase === 'wizAfterReset' || phase === 'commandSettled') {
