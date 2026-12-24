@@ -20,6 +20,7 @@ import {connectionXsdWizardOp} from './connection-xsd-wizard.mjs';
 import {scenarioPortsOrderOp} from './scenario-ports-order.mjs';
 import {scenarioVariableReadOp} from './scenario-variable-read.mjs';
 import {variablesMappingOp} from './variables-mapping.mjs';
+import {variablesScenarioLinkOp} from './variables-scenario-link.mjs';
 import {variablesCopyOp} from './variables-copy.mjs';
 import {packageOpenUrlOp} from './package-open-url.mjs';
 import {collaborationShareOp} from './collaboration-share.mjs';
@@ -75,6 +76,7 @@ export const STUDIO_OPS = Object.freeze([
   scenarioPortsOrderOp,
   scenarioVariableReadOp,
   variablesMappingOp,
+  variablesScenarioLinkOp,
   variablesCopyOp,
   packageOpenUrlOp,
   collaborationShareOp,

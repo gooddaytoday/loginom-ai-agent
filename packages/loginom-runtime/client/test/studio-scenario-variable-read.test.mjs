@@ -114,7 +114,7 @@ test('addressed scenario reads preserve scope and exclude sensitive values from 
  },onRecord:async event=>journal.push(event)});
  let sequence=0;
  const runtime=makeRuntime();
- const run=(port,names,executor=runtime)=>executor.runStudioOp(op,{operation_id:'read-'+(++sequence),document_id:'doc',workflow_id:'wf',port,...(names?{names}:{})});
+ const run=(port,names,executor=runtime,include_metadata=false)=>executor.runStudioOp(op,{operation_id:'read-'+(++sequence),document_id:'doc',workflow_id:'wf',port,include_metadata,...(names?{names}:{})});
  const read=async(port,names)=>{const result=await run(port,names);assert.equal(result.status,'SUCCEEDED',JSON.stringify({result,raw:receipts.at(-1)}));return result.output.variables;};
 
  const values=async(port,names)=>(await read(port,names)).map(v=>[v.name,v.source_port,v.cell.value]);
@@ -133,6 +133,15 @@ test('addressed scenario reads preserve scope and exclude sensitive values from 
  assert.equal(first.dirty,true);
  assert.equal(first.openPreviews,0);
  assert.equal(first.valueReads.includes('Unrequested'),false);
+ const annotated=await runtime.runStudioOp(op,{
+  operation_id:'read-metadata',document_id:'doc',workflow_id:'wf',port:0,names:['Shared','PkgOnly'],include_metadata:true,
+ });
+ assert.equal(annotated.status,'SUCCEEDED',JSON.stringify(annotated.error));
+ assert.deepEqual(annotated.output.variables.map(({source_port,metadata})=>[source_port,metadata]),[
+  [4,{display_name:'Shared',description:'FixtureLocalDescription'}],
+  [3,{display_name:'PkgOnly'}],
+ ]);
+ assert.doesNotMatch(JSON.stringify(journal),/FixtureLocalDescription/);
  packageRef.read_only=true;
  await page.evaluate(fixture,{ref,second:true,overlay:true});
  assert.deepEqual(await values(0,['Shared','PkgOnly']),[['Shared',3,'pkg'],['PkgOnly',3,'Example']]);
@@ -388,6 +397,66 @@ test('addressed scenario reads preserve scope and exclude sensitive values from 
   }
  });
 
+ await t.test('VARS-18 reads the local integer NULL after the edited node unlocks',async t=>{
+  packageRef.read_only=false;
+  t.after(()=>{packageRef.read_only=true;});
+  await page.evaluate(fixture,{ref,rate:true,readOnly:false,unselectable:true});
+  assert.deepEqual(await values(0,['Rate']),[['Rate',4,'12']]);
+  assert.deepEqual(await values(3,['Rate']),[['Rate',3,'10']]);
+  assert.deepEqual(await values(4,['Rate']),[['Rate',4,'12']]);
+  await page.evaluate(()=>globalThis.setLocalRateNull());
+  t.mock.method(page,'waitForTimeout',async()=>{
+   await page.evaluate(()=>globalThis.unlockVariables());
+  },{times:1});
+
+  const outcome=await run(0,['Rate'],shortRuntime,true);
+  assert.equal(outcome.status,'SUCCEEDED',JSON.stringify({outcome,raw:receipts.at(-1)}));
+  assert.deepEqual(outcome.output.variables,[{
+   name:'Rate',source_port:4,cell:{type:'integer',is_null:true,value:null,precision:'exact_null'},
+   metadata:{display_name:'Rate'},
+  }]);
+  assert.deepEqual(await values(3,['Rate']),[['Rate',3,'10']]);
+  const audit=await readAudit();
+  assert.equal(audit.activations,1);
+  assert.equal(audit.saves,0);
+  assert.equal(audit.openPreviews,0);
+ });
+
+ await t.test('VARS-18 refuses a persistent lock before using the activation menu',async t=>{
+  await page.evaluate(fixture,{ref,rate:true});
+  await page.evaluate(()=>globalThis.setLocalRateNull());
+  const click=t.mock.method(page.mouse,'click');
+  const poll=t.mock.method(page,'waitForTimeout');
+
+  const outcome=await run(0,['Rate'],shortRuntime);
+  assert.equal(outcome.status,'NOT_APPLIED',JSON.stringify(outcome));
+  assert.match(outcome.error.message,/stage=native_available, reason=node_locked/);
+  assert.equal(outcome.effect_possible,false);
+  assert.equal(outcome.cleanup_complete,true);
+  assert.ok(poll.mock.callCount()>0);
+  assert.equal(click.mock.callCount(),0);
+  assert.equal((await readAudit()).activations,0);
+ });
+
+ await t.test('VARS-18 refuses activation if the workflow owner changes while waiting for unlock',async t=>{
+  await page.evaluate(fixture,{ref,rate:true,unselectable:true});
+  await page.evaluate(()=>globalThis.setLocalRateNull());
+  const click=t.mock.method(page.mouse,'click');
+  t.mock.method(page,'waitForTimeout',async()=>{
+   await page.evaluate(tabTid=>{
+    globalThis.unlockVariables();
+    document.getElementById(tabTid).classList.remove('x-tab-active');
+   },ref.tab_tid);
+  },{times:1});
+
+  const outcome=await run(0,['Rate'],makeRuntime(shortDeadline));
+  assert.equal(outcome.status,'AMBIGUOUS',JSON.stringify(outcome));
+  assert.match(outcome.error.message,/stage=native_available, reason=workflow_owner/);
+  assert.deepEqual(outcome.output,{});
+  assert.equal(click.mock.callCount(),0);
+  assert.equal((await readAudit()).activations,0);
+ });
+
  await t.test('refuses before reading rows if activation changes the server package state',async()=>{
   await page.evaluate(fixture,{ref,second:true,unselectable:true,dirtyAfterActivation:true});
   const outcome=await run(0,['Shared'],makeRuntime());
@@ -396,6 +465,45 @@ test('addressed scenario reads preserve scope and exclude sensitive values from 
   assert.deepEqual(outcome.output,{});
   assert.deepEqual(await readAudit(),{
    activations:1,saves:0,previews:[],openPreviews:0,valueReads:[],readOnly:true,dirty:true,
+  });
+ });
+
+ await t.test('reads a writable package without saving when activation marks it modified',async t=>{
+  packageRef.read_only=false;
+  t.after(()=>{packageRef.read_only=true;});
+  await page.evaluate(fixture,{ref,second:true,unselectable:true,readOnly:false,dirtyAfterActivation:true});
+  const outcome=await run(3,['Shared'],makeRuntime());
+  assert.equal(outcome.status,'SUCCEEDED',JSON.stringify(outcome));
+  assert.equal(outcome.output.package_saved,false);
+  assert.equal(outcome.output.variables[0].cell.value,'pkg');
+  assert.deepEqual(await readAudit(),{
+   activations:1,saves:0,previews:[3],openPreviews:0,valueReads:['Shared'],readOnly:false,dirty:true,
+  });
+ });
+
+ await t.test('refuses if activation clears the modified flag of a writable package',async t=>{
+  packageRef.read_only=false;
+  t.after(()=>{packageRef.read_only=true;});
+  await page.evaluate(fixture,{ref,second:true,unselectable:true,readOnly:false,dirtyAfterActivation:false});
+  const outcome=await run(3,['Shared'],makeRuntime());
+  assert.equal(outcome.status,'AMBIGUOUS',JSON.stringify(outcome));
+  assert.match(outcome.error.message,/stage=package, reason=package_changed/);
+  assert.deepEqual(outcome.output,{});
+  assert.deepEqual(await readAudit(),{
+   activations:1,saves:0,previews:[],openPreviews:0,valueReads:[],readOnly:false,dirty:false,
+  });
+ });
+
+ await t.test('refuses if reading a preview marks a writable package modified',async t=>{
+  packageRef.read_only=false;
+  t.after(()=>{packageRef.read_only=true;});
+  await page.evaluate(fixture,{ref,readOnly:false,alreadyActive:true,dirty:false,dirtyDuringPreview:true});
+  const outcome=await run(3,['Shared'],makeRuntime());
+  assert.equal(outcome.status,'AMBIGUOUS',JSON.stringify(outcome));
+  assert.match(outcome.error.message,/stage=package, reason=package_changed/);
+  assert.deepEqual(outcome.output,{});
+  assert.deepEqual(await readAudit(),{
+   activations:0,saves:0,previews:[3],openPreviews:0,valueReads:['Shared'],readOnly:false,dirty:true,
   });
  });
 
@@ -443,8 +551,9 @@ test('addressed scenario reads preserve scope and exclude sensitive values from 
 
 function fixture({ref,second=false,packageValue='pkg',stalePreview=false,shadowed=false,overlay=false,wrongCell=false,readOnly=true,
  brokenValue=false,unselectable=false,hiddenForm=false,stagedPreview=false,wrongPreviewPort=false,proxyModel=false,
- replaceRowsWithoutLoad=false,previousPreviewPending=false,dirtyAfterActivation=false,dirtyFailure,reuseSamePortRows=false,
- alreadyActive=!second,boundCache=false,fault}){
+ replaceRowsWithoutLoad=false,previousPreviewPending=false,dirtyAfterActivation,dirty=dirtyAfterActivation!==true,
+ dirtyDuringPreview=false,dirtyFailure,reuseSamePortRows=false,
+ alreadyActive=!second,boundCache=false,fault,rate=false}){
  document.body.replaceChildren();
  const make=(tid,parent=document.body,tag='div')=>{
   const el=document.createElement(tag);el.dataset.tid=tid;el.id=tid;parent.append(el);return el;
@@ -463,7 +572,7 @@ function fixture({ref,second=false,packageValue='pkg',stalePreview=false,shadowe
  };
  const body=rect(100,80,180,40);
  const node={FGuid:'variables',FIconCls:'bg-vendor-icon-modelvariables',FRunning:false,FCell:{},data:{}};
- const audit=globalThis.audit={activations:0,saves:0,previews:[],openPreviews:0,valueReads:[],readOnly,dirty:!dirtyAfterActivation};
+ const audit=globalThis.audit={activations:0,saves:0,previews:[],openPreviews:0,valueReads:[],readOnly,dirty};
  for(const key of ['btnSave','btnSaveAs'])make(key,document.body,'button').onclick=()=>audit.saves++;
  class Int64{toString(){return '42';}}
  const records=[
@@ -485,6 +594,22 @@ function fixture({ref,second=false,packageValue='pkg',stalePreview=false,shadowe
   cells.set(p.FCell,el);return p;
  });
  node.FPorts=[{FCollection:ports}];
+ if(rate){
+  records[3].push(['Rate',10,4]);
+  records[4].push(['Rate',12,4]);
+  globalThis.setLocalRateNull=()=>{
+   records[4].at(-1)[1]=null;
+   node.FLocked=true;
+   for(const port of ports){
+    port.FStatus=0;
+    port.FLocked=true;
+   }
+  };
+  globalThis.unlockVariables=()=>{
+   node.FLocked=false;
+   for(const port of ports)port.FLocked=false;
+  };
+ }
  let selection=[],menu,preview;
  const cmps=new Map();
  globalThis.Ext={getCmp:id=>cmps.get(id)};
@@ -515,9 +640,11 @@ function fixture({ref,second=false,packageValue='pkg',stalePreview=false,shadowe
   stepSession:{connection:conn,nativeSession:session,account:conn.UserName}};
  globalThis.__loginomDockPreparationV1={id:'doc',document,receipts:new Map([['prepare',receipt]])};
  const rows=index=>records[index].map(([name,value,type=5],i)=>({isModel:true,data:{ID:100+i,Index:i,Name:name,DisplayName:name,DataType:type,
+  ...(index===4&&name==='Shared'?{Description:'FixtureLocalDescription'}:{}),
   ValueIsNull:value===null,
   get ValueVariant(){
    audit.valueReads.push(name);
+   if(dirtyDuringPreview)audit.dirty=true;
    if(brokenValue&&name==='Unrequested')throw Error(value);
    return value===null?undefined:value;
   },
@@ -565,8 +692,9 @@ function fixture({ref,second=false,packageValue='pkg',stalePreview=false,shadowe
  };
  const activate=()=>{
   audit.activations++;
+  if(node.FLocked||ports.some(port=>port.FLocked))throw Error('Activation attempted under lock');
   for(const port of ports)port.FStatus=1;
-  if(dirtyAfterActivation)audit.dirty=true;
+  if(dirtyAfterActivation!==undefined)audit.dirty=dirtyAfterActivation;
  };
  if(unselectable){
   node.data.$S=session.$S;

@@ -10,7 +10,9 @@ const cell=object({
  value:{oneOf:[{type:'boolean'},{type:'number'},{type:'string'},{const:null}]},precision:{type:'string'},
  cell_type:{type:'string'},representation:{type:'string'},decimal:{type:'string'},timezone:{type:'string'},non_finite:{type:'string'},
 },['type','is_null','value','precision']);
-const variable=object({name,source_port:{enum:[3,4]},cell});
+const variable=object({name,source_port:{enum:[3,4]},cell,metadata:object({
+ display_name:{type:'string',maxLength:5000},description:{type:'string',maxLength:5000},
+},[])},['name','source_port','cell']);
 const output=object({
  document_id:id,workflow_id:id,port:{enum:[0,3,4]},package_saved:{const:false},
  variables:{type:'array',minItems:1,maxItems:16,items:variable},
@@ -19,10 +21,11 @@ const output=object({
 export const scenarioVariableReadOp={
  tool:{
   name:'dock_scenario_variable_read',
-  description:'Read exact variable names in the prepared module scenario. Port 0 resolves local first and package second. Port 3 is package variables and package metadata. Port 4 is local variables. Pass document_id, workflow_id, port and 1–16 names. System and session variables are unavailable. May activate the built-in scenario variables node. Never saves.',
+  description:'Read exact variable names in the prepared module scenario. Port 0 resolves local first and package second. Port 3 is package variables and package metadata. Port 4 is local variables. Pass document_id, workflow_id, port and 1–16 names. Use include_metadata for available row labels and descriptions. System and session variables are unavailable. May activate the built-in scenario variables node. Never saves.',
   inputSchema:object({
    operation_id:{type:'string',pattern:'^[A-Za-z0-9_.:-]{1,128}$'},document_id:id,workflow_id:id,
    port:{type:'integer',minimum:0,maximum:4},names:{type:'array',maxItems:16,items:name},
+   include_metadata:{type:'boolean'},
   },['operation_id','document_id','workflow_id','port']),
   annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false},
  },
@@ -39,8 +42,8 @@ export const scenarioVariableReadOp={
   const url=new URL(loginomUrl);
   const checkpoint={sourceOperation:source.operation_id,documentId:state.document_id,workflowRef,sessionId:metadata.sessionId,
    account:state.loginom_account,readOnly:state.package_ref.read_only,origin:url.origin,pathname:url.pathname};
-  const {port,names}=request,plan=scenarioVariableReadPlan(port,names);
-  return {parameters:{port,plan},checkpoint,browserTask:{...checkpoint,port,plan,actionKey}};
+  const {port,names,include_metadata=false}=request,plan=scenarioVariableReadPlan(port,names);
+  return {parameters:{port,plan,include_metadata},checkpoint,browserTask:{...checkpoint,port,plan,include_metadata,actionKey}};
  },
  browserCode:task=>`(${readScenarioVariables.toString()})(page,${JSON.stringify(task)},${bindScenarioVariables.toString()},${JSON.stringify({decode:decodePortCell.toString(),variant:variantCapability})})`,
  validateReceipt({parameters,checkpoint},outcome){
@@ -48,7 +51,8 @@ export const scenarioVariableReadOp={
   const {port,plan}=parameters,actual=outcome.output;
   if(!plan||actual.port!==port||actual.document_id!==checkpoint.documentId||actual.workflow_id!==checkpoint.workflowRef.workflow_id
    ||actual.variables.length!==plan.names.length
-   ||actual.variables.some((row,i)=>row.name.toLowerCase()!==plan.names[i]||!plan.ports.includes(row.source_port)))
+   ||actual.variables.some((row,i)=>row.name.toLowerCase()!==plan.names[i]||!plan.ports.includes(row.source_port)
+    ||(!parameters.include_metadata && row.metadata!==undefined)))
    throw Error('Scenario variable receipt differs from the admitted read');
  },
  redactForLog(outcome){
@@ -108,15 +112,15 @@ async function readScenarioVariables(page,task,bind,codecs){
    const names=task.plan.names.filter(name=>!found.has(name));
    if(!names.length)break;
    if(!await ready(port)){
-    if(await inspect('native_available',{port})){
+    if(await wait('native_available',{port},readDeadline)){
      activationPending=true;
      await inspect('native_activate',{port});
     }else{
-     let body=await inspect('node');
+     let body=await inspect('node',{port});
      if(!body.selected){
       stage='node_select';
       await page.mouse.click(body.x,body.y);
-      body=await inspect('node');
+      body=await inspect('node',{port});
       if(!body.selected)fail('node_selection');
      }
      surface='node_menu';
@@ -130,7 +134,13 @@ async function readScenarioVariables(page,task,bind,codecs){
     }
     await wait('ready',{port});
     activationPending=false;
-    if(await inspect('package')!==baseline)fail('package_changed');
+    const afterActivation=await inspect('package');
+    if(afterActivation!==baseline){
+     if(!task.readOnly&&baseline===false&&afterActivation===true){
+      // Studio 7.4.2 marks a saved writable package modified when its built-in variables node activates.
+      baseline=true;
+     }else fail('package_changed');
+    }
    }
    const point=await inspect('port',{port});
    activePort=port;surface='port_menu';
@@ -241,6 +251,7 @@ function bindScenarioVariables(task){
   return port;
  };
  const idle=allowed=>pack.HasRunningNodes()===false&&!node.FRunning&&!blocked(allowed);
+ const locked=port=>node.FLocked===true||port.FLocked===true;
  const visibleIn=(tid,root)=>exact(tid).filter(el=>root.contains(el)&&visible(el));
  const cachedForms=pf=>{
   const cache=pf?.FFormCache;
@@ -370,8 +381,13 @@ function bindScenarioVariables(task){
   // model node through the same asynchronous call as the Dashboard adapter.
   if(mode==='native_available'||mode==='native_activate'){
    if(!idle()||previews().length||menu().length)fail('surface_busy');
-   if(node.FLocked===true)fail('node_locked');
-   const port=bindPort(i),bg=globalThis.bg,{Out,ReleaseObject}=globalThis;
+   const port=bindPort(i);
+   if(locked(port)){
+    // Closing the Variables wizard can leave the inactive node locked.
+    if(mode==='native_available')return {pendingReason:'node_locked'};
+    fail('node_locked');
+   }
+   const bg=globalThis.bg,{Out,ReleaseObject}=globalThis;
    const execute=bg.TBGProcessingMode?.pmExecute,asynchronous=bg.TBGNodeActivateMode?.namAsynchronous;
    const available=!!conn.Session.$S&&nodeData.$S===conn.Session.$S&&execute!=null&&asynchronous!=null
     &&[bg.AsyncInvoker,nodeData.ActivateCancellable,Out,ReleaseObject].every(fn=>typeof fn==='function');
@@ -387,15 +403,19 @@ function bindScenarioVariables(task){
   if(!graph.container.contains(nodeDom))fail('node_drawing');
   if(mode==='node'||mode==='port'){
    if(!idle()||previews().length||menu().length)fail('surface_busy');
-   if(mode==='node')return {...point(nodeDom,'node_hit_test',nodeCell),selected:nodeMenuOwned()};
-   const port=bindPort(i),el=graph.view.getState(port.FCell)?.shape?.node;
+   const port=bindPort(i);
+   if(mode==='node'){
+    if(locked(port))fail('node_locked');
+    return {...point(nodeDom,'node_hit_test',nodeCell),selected:nodeMenuOwned()};
+   }
+   const el=graph.view.getState(port.FCell)?.shape?.node;
    if(port.FStatus!==1||!graph.container.contains(el))fail('port_drawing');
    portBindings.set(i,port.data);
    return point(el,'port_hit_test',port.FCell);
   }
   if(mode==='activate'){
    if(!idle()||previews().length)fail('surface_busy');
-   bindPort(i);
+   if(locked(bindPort(i)))fail('node_locked');
    return command('mniActivateNode',model.FNodeContextMenu,nodeMenuOwned(),'menu_activate_missing');
   }
   if(mode==='preview'){
@@ -503,7 +523,15 @@ function bindScenarioVariables(task){
    catch{fail('value_decode');}
    if(!decoded.cell||decoded.limitations.length)fail('value_decode');
    const {native, ...cell}=decoded.cell;
-   return {name:row.name,source_port:i,cell};
+   const variable={name:row.name,source_port:i,cell};
+   if(task.include_metadata){
+    const metadata={};
+    for(const [key,value] of [['display_name',data.DisplayName],['description',data.Description]]){
+     if(typeof value==='string' && value.length<=5000)metadata[key]=value;
+    }
+    if(Object.keys(metadata).length)variable.metadata=metadata;
+   }
+   return variable;
   })};
  };
  return {inspect:async args=>{
