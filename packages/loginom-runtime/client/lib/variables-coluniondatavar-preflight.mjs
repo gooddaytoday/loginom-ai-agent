@@ -58,11 +58,15 @@ export async function preflightVariablesColumnUnion(options,ctx,config){
   if(manual){
    await driver.prepare({keepConsoleOpen:true});
    const snapshot=await channel.observe({condition:'existing source execution for manual type preflight',readProcesses:true,ready:s=>s.node_processes?.verified===true});
-   execution=variablesColumnUnionSourceExecution(snapshot.node_processes,input.source);
+   const ran=snapshot.node_processes.processes.some(p=>p.owner?.verified===true&&p.owner.node_id===input.source.node_id);
    const close=s=>s.ui.elements.filter(e=>['ConsoleForm;btnClose','MF;ConsoleForm;btnClose'].includes(e.tid)&&e.allowed_actions.includes('click'));
-   await channel.perform({condition:'close read-only source history',initialObservation:snapshot,ready:s=>close(s).length===1,identity:()=>input.source,resolve:s=>({verb:'click',ref:close(s)[0].ref})});
-  }else{
-   await driver.prepare();await finishConfiguredGraph(channel,driver,'execute',input.source);execution=await driver.waitCompleted();
+   try{if(ran)execution=variablesColumnUnionSourceExecution(snapshot.node_processes,input.source);}
+   finally{await channel.perform({condition:'close read-only source history',initialObservation:snapshot,ready:s=>close(s).length===1,identity:()=>input.source,resolve:s=>({verb:'click',ref:close(s)[0].ref})});}
+  }
+  // A source that never ran is executed once, as automatic mapping always does.
+  if(!execution){
+   const run=manual?createNodeExecutionProcedure(channel,input.source,{allowDeactivate:true}):driver;
+   await run.prepare();await finishConfiguredGraph(channel,run,'execute',input.source);execution=await run.waitCompleted();
   }
   const read=await channel.readVariablePort({port:input.output,execution});outputs.push(read.output);
  }

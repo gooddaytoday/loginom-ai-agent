@@ -9,7 +9,7 @@ import {AjvJsonSchemaValidator} from '@modelcontextprotocol/sdk/validation/ajv';
 import vm from 'node:vm';
 import {createVariablesColumnUnionNodeSupport} from '../lib/variables-coluniondatavar-node.mjs';
 import {createTabularTransformNodeSupport} from '../lib/calculator-node.mjs';
-import {preflightVariablesColumnUnion} from '../lib/variables-coluniondatavar-preflight.mjs';
+import {preflightVariablesColumnUnion,variablesColumnUnionSourceExecution} from '../lib/variables-coluniondatavar-preflight.mjs';
 import {applyNode} from '../lib/node-apply.mjs';
 const workflow={workflow_id:'wf',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',prefix:'MF;TF-1',navigation_path:[{tid:'path',label:'Scenario'}]};
 const ref=node_id=>({document_id:'doc',workflow_id:'wf',node_id});
@@ -161,4 +161,46 @@ test('production target adds only the third port, connects it and later removes 
  r.variable_inputs=[];r.parameters={column_union:{mapping:'automatic',disconnect_input:2}};
  assert.equal((await run(r,'disconnect')).status,'SUCCEEDED');assert.equal(calls.at(-1).kind,'remove_link');
  assert.deepEqual(g.variable_links,before);assert.equal(g.nodes.at(-1).variable_inputs.length,3);
+});
+
+// Manual mapping reads both source outputs before the union changes. A source
+// with no execution in the process history used to leave the console open and
+// end with an unknown outcome.
+async function manualPreflight(history){
+ const g=graph(),r=request(),node=ref('u'),events=[];
+ g.variable_links=g.variable_links.slice(0,2);r.variable_inputs=[];r.parameters={column_union:{mapping:'manual',fields:[]}};
+ const channelFor=({preparedNodeContext:{node:source}})=>{
+  let console=false;
+  const state=()=>({prepared_node_context:{...source,verified:true,surface:'graph'},
+   node_processes:{verified:true,inventory_complete:true,show_completed:true,root_id:'root',node_context:{...source,verified:true},processes:history(source.node_id)},
+   ui:{elements:console?[{ref:'close',tid:'ConsoleForm;btnClose',allowed_actions:['click']}]:[]}});
+  return {source,open(){console=true;},async observe({ready}){const s=state();assert.equal(ready(s),true);return s;},
+   async perform({ready,resolve}){const s=state();assert.equal(ready(s),true);assert.equal(resolve(s).ref,'close');console=false;events.push('close '+source.node_id);},
+   async readVariablePort({execution}){events.push('read '+source.node_id+' '+execution.execution_id);return {output:{complete:true,count:0,variables:[]}};},
+   isOpen:()=>console};
+ };
+ const channels=[];
+ const io={structuredClone,variablesColumnUnionSourceExecution,resolveVariablesColumnUnionInputs,validateVariablesColumnUnionInventory,
+  validateVariablesColumnUnionFields:()=>{},
+  createNodeTargetBrowserAdapter:()=>({observe:async()=>structuredClone(g)}),
+  createNodeProcedure:options=>{const channel=channelFor(options);channels.push(channel);return channel;},
+  createNodeExecutionProcedure:channel=>({async prepare({keepConsoleOpen=false}={}){if(keepConsoleOpen)channel.open();events.push('prepare '+channel.source.node_id);},
+   async waitCompleted(){return {status:'completed',execution_id:'fresh-'+channel.source.node_id};}}),
+  finishConfiguredGraph:async(channel,driver,mode,source)=>{assert.equal(channel.isOpen(),false);events.push(mode+' '+source.node_id);}};
+ const preflight=vm.runInNewContext('('+preflightVariablesColumnUnion.toString()+')',io);
+ let result,error;
+ try{result=await preflight({operation:{parameters:r},onRecord:async e=>e},{deadline:1},{});}catch(e){error=e;}
+ return {result,error,events,open:channels.filter(c=>c.isOpen()).length};
+}
+const completed=id=>[{owner:{verified:true,node_id:id,source:'native_process_model_identity'},process_id:'3.1',parent_id:'3',record_id:'c',state:'completed',error:false},
+ {process_id:'3',parent_id:null,record_id:'g',state:'completed',error:false,children_loaded:true}];
+test('manual union mapping executes once a source that has no execution in the history',async()=>{
+ const run=await manualPreflight(id=>id==='s0'?completed(id):[]);
+ assert.equal(run.error,undefined);assert.equal(run.open,0);
+ assert.deepEqual(run.events,['prepare s0','close s0','read s0 doc:root:3','prepare s1','close s1','prepare s1','execute s1','read s1 fresh-s1']);
+});
+test('manual union mapping closes the console when the latest source execution did not complete',async()=>{
+ const run=await manualPreflight(id=>completed(id).map(p=>({...p,state:'failed',error:true})));
+ assert.match(run.error.message,/latest source execution must be completed/);
+ assert.equal(run.open,0);assert.deepEqual(run.events,['prepare s0','close s0']);
 });
