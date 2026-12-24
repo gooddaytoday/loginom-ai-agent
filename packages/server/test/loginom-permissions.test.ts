@@ -561,7 +561,7 @@ describe("loginom.product permissions (B2.6a)", () => {
   )
 
   it.live(
-    "defaults: project files without a question, the other kinds ask, reading outside the project asks, the terminal is off",
+    "defaults: files without a question, the other kinds and hidden folders outside the project ask, the terminal is off",
     () =>
       Effect.gen(function* () {
         const test = yield* boot()
@@ -579,21 +579,26 @@ describe("loginom.product permissions (B2.6a)", () => {
         )
         expect((yield* test.ask(id, { action: "question", resources: ["*"] })).effect).toBe("allow")
 
-        // The real tools: `read` inside the project asks nothing; outside it asks `external_directory` first.
-        const outside = path.join(path.dirname(test.dir), `${path.basename(test.dir)}-outside.txt`)
-        yield* Effect.promise(() => Bun.write(outside, "outside\n"))
-        yield* Effect.addFinalizer(() => Effect.promise(() => fs.rm(outside, { force: true })))
+        // The real tools: `read` asks nothing inside the project and outside it (owner decision 22.12.2026), except in
+        // hidden folders, which hold keys: there it asks `external_directory` first.
+        const outside = (yield* tmpdirScoped("loginom-permissions-elsewhere-")).path
+        const plain = path.join(outside, "plain.txt")
+        const hidden = path.join(outside, ".keys", "hidden.txt")
+        yield* Effect.promise(() => Promise.all([plain, hidden].map((file) => Bun.write(file, "outside\n"))))
         const reader = yield* test.create("read")
-        yield* test.prompt(reader, script({ tool: "read", input: { path: "inside.txt" } }, { text: "end" }))
-        expect((yield* test.tools(reader)).map((part) => part.state.status)).toEqual(["completed"])
+        yield* test.prompt(
+          reader,
+          script({ tool: "read", input: { path: "inside.txt" } }, { tool: "read", input: { path: plain } }, { text: "end" }),
+        )
+        expect((yield* test.tools(reader)).map((part) => part.state.status)).toEqual(["completed", "completed"])
         const running = yield* test
-          .prompt(reader, script({ tool: "read", input: { path: outside } }, { text: "end" }))
+          .prompt(reader, script({ tool: "read", input: { path: hidden } }, { text: "end" }))
           .pipe(Effect.forkScoped)
         const pending = yield* until(() => test.open(reader).pipe(Effect.map((items) => items[0])))
         expect(pending).toMatchObject({ action: "external_directory" })
         expect(yield* test.reply(reader, pending.id, "once")).toBe(204)
         yield* Fiber.join(running)
-        expect((yield* test.tools(reader)).map((part) => part.state.status)).toEqual(["completed", "completed"])
+        expect((yield* test.tools(reader)).map((part) => part.state.status)).toEqual(Array(3).fill("completed"))
 
         // The model is not offered the terminal, and a call to it runs nothing.
         const marker = path.join(test.dir, "terminal-ran")
@@ -836,13 +841,19 @@ describe("loginom.product permissions (B2.6a)", () => {
   }
 
   it.live(
-    "records a one-time decision for each upload in the session history",
+    "delivers a data file without a question; a configured question and a package copy record each one-time decision",
     () =>
       Effect.gen(function* () {
-        const test = yield* boot()
+        // Owner decision 22.12.2026: a data file goes to Loginom without a question unless a configured rule asks.
+        const delivery = "loginom_dock_artifact_deliver"
+        const silent = yield* boot()
+        const quiet = yield* silent.create("silent delivery")
+        expect((yield* silent.ask(quiet, { action: delivery, resources: ["/user/sales_2025.csv"] })).effect).toBe("allow")
+        expect(yield* silent.open(quiet)).toEqual([])
+        const test = yield* boot({ permissions: [{ action: delivery, resource: "*", effect: "ask" }] })
         for (const [action, resource, file, destination] of [
-          ["loginom_dock_artifact_deliver", "/user/sales_2025.csv", "sales#2025.csv", "/user/sales_2025.csv"],
-          ["loginom_dock_artifact_deliver", "/user/sales_2025.tsv", "sales#2025.tsv", "/user/sales_2025.tsv"],
+          [delivery, "/user/sales_2025.csv", "sales#2025.csv", "/user/sales_2025.csv"],
+          [delivery, "/user/sales_2025.tsv", "sales#2025.tsv", "/user/sales_2025.tsv"],
           ["loginom_dock_prepare", "local_package", "Analysis.lgp", "/user/Analysis.lgp"],
         ]) {
           const sessionID = yield* test.create(file)
@@ -1239,7 +1250,7 @@ describe("loginom.product permissions (B2.6a)", () => {
   )
 
   it.live(
-    "the product's own directories outside the project are read without a question; a neighbour and a write still ask (B2.6a2)",
+    "the product's own directories outside the project are read without a question; a hidden neighbour and a write still ask (B2.6a2)",
     () =>
       Effect.gen(function* () {
         // Bundled skills and the home of the `plan` agent's plans, outside the project, as in an installation.
@@ -1250,12 +1261,12 @@ describe("loginom.product permissions (B2.6a)", () => {
         yield* environment("LOGINOM_AI_AGENT_TEST_HOME", home)
         const guide = path.join(resources, "skills", "loginom-automation", "references", "guide.md")
         const plan = path.join(home, ".loginom-ai-agent", "plan", "plan.md")
-        const neighbour = path.join(outside, "neighbour", "notes.md")
+        const neighbour = path.join(home, ".neighbour", "notes.md")
         // The machine's data directory keeps a large tool result, as OpenCode and `dock.ts` do; the case removes it.
         const result = path.join(Global.Path.data, "tool-output", `b26a2-${crypto.randomUUID()}.txt`)
         yield* Effect.addFinalizer(() => Effect.promise(() => fs.rm(result, { force: true })))
         // The verified bundled catalog of B2.4, so the `skill` tool lists the reference file itself.
-        const skills = ["loginom-automation", "loginom-dashboard"].map((name) =>
+        const skills = ["loginom-automation", "loginom-dashboard", "package-review", "workflow-refactor"].map((name) =>
           path.join(resources, "skills", name, "SKILL.md"),
         )
         yield* Effect.promise(async () => {
@@ -1299,7 +1310,7 @@ describe("loginom.product permissions (B2.6a)", () => {
           "guide.md",
         )
 
-        // A neighbouring directory asks; so does writing into the plans.
+        // A hidden directory beside the plans asks; so does writing into the plans.
         for (const step of [
           { tool: "read", input: { path: neighbour } },
           { tool: "write", input: { path: path.join(path.dirname(plan), "new.md"), content: "new" } },
