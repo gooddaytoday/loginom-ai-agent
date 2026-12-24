@@ -1,3 +1,4 @@
+import {continuousFieldHint} from './continuous-field.mjs';
 const need=(v,m)=>{if(!v)throw Error(m);};
 const object=(v,keys)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).every(k=>keys.includes(k));
 const numeric=['integer','real'];
@@ -51,7 +52,8 @@ export function resolveMissingValuesParameters(p,fields,ordered=p.ordered){
   const matches=fields.filter(s=>s.name===f.field.name);need(matches.length===1,'Missing values input field is missing: '+f.field.name);
   const source=matches[0];
   need(ORDERED_METHODS.includes(f.method)===(ordered===true),'Missing values method is incompatible with ordered input: '+f.field.name);
-  need(compatible(f.method,source),'Missing values method is incompatible with type/data kind: '+source.name);
+  need(compatible(f.method,source),'Missing values method is incompatible with type/data kind: '+source.name
+   +(['mean','median','previous','delete','random','linear'].includes(f.method)?continuousFieldHint([source.name],[source]):''));
   return {...source,method:f.method,...(f.method==='constant'?{value:f.value}:{})};
  });
 }

@@ -1,3 +1,4 @@
+import {continuousFieldHint} from './continuous-field.mjs';
 const need=(v,m)=>{if(!v)throw Error('Smoothing: '+m);};
 export function validateSmoothingParameters(p,mode,request){
  need(['hodrick_prescott','wavelet'].includes(mode),'use mode hodrick_prescott or wavelet');
@@ -27,7 +28,7 @@ export function validateSmoothingPreview(p,inputs){
 }
 export function resolveSmoothingParameters(p,inputs){
  validateSmoothingPreview(p,inputs);
- for(const rule of p.smoothing??[])need(inputs.find(f=>f.name===rule.field).data_kind==='Непрерывный','continuous integer/real field required: '+rule.field);
+ for(const rule of p.smoothing??[])need(inputs.find(f=>f.name===rule.field).data_kind==='Непрерывный','continuous integer/real field required: '+rule.field+continuousFieldHint([rule.field],inputs));
  return inputs.map(f=>{
   if(p.smoothing===undefined)return {...f};
   const rule=p.smoothing.find(r=>r.field===f.name);

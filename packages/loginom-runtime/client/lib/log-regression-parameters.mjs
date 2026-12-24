@@ -1,3 +1,4 @@
+import {continuousFieldHint} from './continuous-field.mjs';
 const need=(value,message)=>{if(!value)throw Error('Logistic regression: '+message);};
 export function validateLogRegressionParameters(parameters,mode,r){
  need(['enter','forward','backward','stepwise','ridge','apply','lasso','elastic_net'].includes(mode),'use enter, forward, backward, stepwise, ridge, lasso, elastic_net or apply');
@@ -55,7 +56,7 @@ export function validateLogRegressionParameters(parameters,mode,r){
 export function resolveLogRegressionRoles(parameters,fields){
  const {selection,regularization,...common}=parameters.logistic;validateLogRegressionParameters({logistic:common},'enter');const p=parameters.logistic;
  need(Array.isArray(fields)&&fields.length>0&&new Set(fields.map(f=>f.name?.toLowerCase())).size===fields.length,'complete unique input schema required');
- for(const name of p.input_fields){const f=fields.find(f=>f.name===name);need(f&&['integer','real'].includes(f.type)&&f.data_kind==='Непрерывный','predictor must be an observed continuous numeric field: '+name);}
+ for(const name of p.input_fields){const f=fields.find(f=>f.name===name);need(f&&['integer','real'].includes(f.type)&&f.data_kind==='Непрерывный','predictor must be an observed continuous numeric field: '+name+continuousFieldHint([name],fields));}
  const target=fields.find(f=>f.name===p.target_field);need(target&&target.type==='string'&&target.data_kind==='Дискретный','target must be an observed discrete string field');
  if(p.weight_field!==undefined){const weight=fields.find(f=>f.name===p.weight_field);need(weight&&weight.type==='real','weight_field requires an observed Real field; Loginom 7.4.2 has no Integer Weight role');}
  if(p.partition?.method==='column')need(fields.some(f=>f.name===p.partition.field&&f.type==='boolean'),'partition field requires an observed Boolean test flag: false trains, true tests');

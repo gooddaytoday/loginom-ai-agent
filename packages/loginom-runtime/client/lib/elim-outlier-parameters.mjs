@@ -1,3 +1,4 @@
+import {continuousFieldHint} from './continuous-field.mjs';
 const need=(v,m)=>{if(!v)throw Error('Outlier: '+m);};
 const keys=['fields','method','outlier_factor','extreme_factor','ordered'];
 const policies=['keep','mean','median','most_probable','limit','delete','constant'];
@@ -37,7 +38,7 @@ export function resolveElimOutlierParameters(p,fields,old={}){
   if(o[kind+'_policy']==='constant')need(Number.isFinite(o[constant]),constant+' is required and must be finite');
   else{need(!Object.hasOwn(p.outlier??{},constant),constant+' requires its own constant policy');delete o[constant];}
  }
- need(Array.isArray(o.fields)&&o.fields.length>0&&o.fields.every(name=>fields.some(f=>f.name===name&&['integer','real'].includes(f.type)&&f.data_kind==='Непрерывный')),'fields must name continuous numeric input fields');
+ need(Array.isArray(o.fields)&&o.fields.length>0&&o.fields.every(name=>fields.some(f=>f.name===name&&['integer','real'].includes(f.type)&&f.data_kind==='Непрерывный')),'fields must name continuous numeric input fields'+continuousFieldHint(o.fields??[],fields));
  if(o.extreme_factor!==undefined&&o.outlier_factor!==undefined)need(o.extreme_factor>=o.outlier_factor,'extreme_factor must be at least outlier_factor');
  return o;
 }

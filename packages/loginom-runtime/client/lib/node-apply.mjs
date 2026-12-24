@@ -818,6 +818,16 @@ export async function applyNode({request, operation, handlers, drivers, record,
       try{return await releaseNodeApply({operation,handlers,drivers,record,signal,failure:error.restConfigureFailure??jsonTreeConfigureFailure});}
       catch(cleanupError){error.message+='; owned wizard cancellation unconfirmed: '+String(cleanupError.message).slice(0,240);}
     }
+    // A handler's own check stopped the step inside its wizard (a field of another kind, a missing key): every browser
+    // gesture before it is confirmed. Cancel that draft at once, so the answer is the reason and the next request.
+    // A stopped gesture, a lost reply, an expired or cancelled step keep their phase for the inspection.
+    if(['input_mapping','open','configure','output_mapping'].includes(state.pending?.phase)&&!operation.transportUncertain
+      &&operation.cleanupConfirmed!==false&&!error.receipt&&error.name==='Error'&&!signal?.aborted&&now()<draftDeadline
+      &&!state.output_mapping_refusal){
+      try{return await releaseNodeApply({operation,handlers,drivers,record,signal,
+        failure:{code:'NODE_APPLY_STOPPED',message:String(error.message).slice(0,1000)}});}
+      catch { /* Without the proof of a quiet node the phase stays pending. */ }
+    }
     // A cancelled output reread has no unresolved launch. Release only after
     // its driver proves settled browser cleanup and the same quiet graph.
     if(readingOnly&&request.mode===NODE_READ_MODE&&request.target.type==='programming.javascript'

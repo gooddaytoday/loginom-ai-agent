@@ -1,3 +1,4 @@
+import {continuousFieldHint} from './continuous-field.mjs';
 const need=(value,message)=>{if(!value)throw Error('Linear regression: '+message);};
 export function validateLinRegressionParameters(p,mode,r){
  need(['enter','apply','forward','backward','stepwise','ridge','lasso','elastic'].includes(mode),'only Enter (enter), Forward (forward), Backward (backward), Stepwise (stepwise), manual Ridge (ridge), LASSO (lasso), Elastic Net (elastic) and apply with an intercept and no normalization are supported');
@@ -55,7 +56,7 @@ export function resolveLinRegressionRoles(p,fields){
  for(const name of [...p.input_fields,p.target_field]){
   const field=fields.find(f=>f.name===name);
   const indicator=linear_regression?.normalization?.some(n=>n.field===name);
-  need(field&&(indicator?p.input_fields.includes(name)&&field.type==='string'&&field.data_kind==='Дискретный':['integer','real'].includes(field.type)&&field.data_kind==='Непрерывный'),'predictor and target must be observed continuous numeric fields, or explicitly declared discrete string indicators: '+name);
+  need(field&&(indicator?p.input_fields.includes(name)&&field.type==='string'&&field.data_kind==='Дискретный':['integer','real'].includes(field.type)&&field.data_kind==='Непрерывный'),'predictor and target must be observed continuous numeric fields, or explicitly declared discrete string indicators: '+name+(indicator?'':continuousFieldHint([name],fields)));
  }
  requireRealLinRegressionTarget(p,fields);
  return fields.map(f=>({...f,usage_type:p.input_fields.includes(f.name)?3:f.name===p.target_field?4:0}));

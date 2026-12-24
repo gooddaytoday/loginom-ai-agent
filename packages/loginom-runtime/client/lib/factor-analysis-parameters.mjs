@@ -1,3 +1,4 @@
+import {continuousFieldHint} from './continuous-field.mjs';
 const need=(v,m)=>{if(!v)throw Error('Factor analysis: '+m);};
 export function validateFactorAnalysisParameters(p,mode,r){
  if(mode==='apply'){
@@ -24,6 +25,6 @@ export function validateFactorAnalysisParameters(p,mode,r){
 }
 export function resolveFactorAnalysisFeatures(p,fields){
  const names=p.factor_analysis?.features;if(!names)return;
- need(names.every(name=>fields.some(f=>f.name===name&&['integer','real'].includes(f.type)&&f.data_kind==='Непрерывный')),'continuous numeric input features required');
+ need(names.every(name=>fields.some(f=>f.name===name&&['integer','real'].includes(f.type)&&f.data_kind==='Непрерывный')),'continuous numeric input features required'+continuousFieldHint(names,fields));
  need(JSON.stringify(fields.filter(f=>names.includes(f.name)).map(f=>f.name))===JSON.stringify(names),'features must follow input field order');
 }

@@ -28,6 +28,28 @@ for(const cleanup of [true,false])test('proved native error uses NODE_EXECUTION_
  assert.equal(result.cleanup_complete,cleanup);assert.equal(result.status,cleanup?'FAILED':'AMBIGUOUS');
  assert.ok(!f.calls.includes('execute')&&!f.calls.includes('read'));
 });
+// Live 2026-12-23: smoothing, outliers, clustering and logistic regression on a discrete number left an unknown outcome.
+const released=f=>{f.drivers.releasePending=async()=>{f.calls.push('released');
+ return {verified:true,cleanup_complete:true,node_context:{document_id:'doc',workflow_id:'workflow',node_id:'node1'},cleanup:{wizard_closed:true}};};};
+for(const [phase,arrange] of [['configure',(f,stop)=>{f.handlers.get('imports.text').configure=stop;}],['input_mapping',(f,stop)=>{f.drivers.mapPorts=stop;}]])
+ test('a handler check refused in '+phase+' closes its own draft and names the reason at once',async()=>{
+  const f=fixture();released(f);arrange(f,async()=>{throw Error('Smoothing: continuous field required: Amount');});
+  const result=await f.run();
+  assert.equal(result.status,'FAILED');assert.equal(result.error.message,'Smoothing: continuous field required: Amount');
+  assert.equal(result.cleanup_complete,true);assert.equal(result.pending_phase,null);assert.equal(result.node.node_id,'node1');
+  assert.equal(result.next_step.tool,'dock_node_apply');assert.match(result.next_step.instruction,/NEW operation_id/);
+  assert.equal(f.calls.filter(c=>c==='released').length,1);assert.ok(!f.calls.includes('execute'));
+ });
+test('an unconfirmed gesture or an unproved cleanup keeps the phase for the inspection',async()=>{
+ const gesture=fixture();released(gesture);
+ gesture.handlers.get('imports.text').configure=async()=>{throw new NodeProcedureStepError({status:'AMBIGUOUS',error:{message:'Selected cell lost'}});};
+ const stopped=await gesture.run();assert.equal(stopped.status,'AMBIGUOUS');assert.equal(stopped.pending_phase,'configure');
+ assert.ok(!gesture.calls.includes('released'));
+ const unproved=fixture();unproved.drivers.releasePending=async()=>{throw Error('node still locked');};
+ unproved.handlers.get('imports.text').configure=async()=>{throw Error('Smoothing: continuous field required: Amount');};
+ const kept=await unproved.run();assert.equal(kept.status,'AMBIGUOUS');assert.equal(kept.pending_phase,'configure');
+ assert.equal(kept.error.message,'Smoothing: continuous field required: Amount');
+});
 const request=()=>({operation_id:'apply1',contract_revision:'1.0.0',document_id:'doc',
   workflow_ref:{workflow_id:'workflow',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',navigation_path:[{tid:'MF;TF-1;cnrNaviMode;b.s_Сервер',label:''}]},
   target:{kind:'new',type:'imports.text',label:'Import',position:{x:96,y:80}},inputs:[],mode:'delimited',parameters:{},mappings:[],finish:'execute',

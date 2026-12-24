@@ -1,3 +1,4 @@
+import {continuousFieldHint} from './continuous-field.mjs';
 export const clusteringNormalizations={none:{type:0,label:'Нет'},scale_minus_one_one:{type:2,label:'Масштабирование [-1;1]'},scale_zero_one:{type:3,label:'Масштабирование [0;1]'},absolute_scale:{type:4,label:'Абсолютное масштабирование'},standardize:{type:5,label:'Стандартизация'}};
 const need=(value,message)=>{if(!value)throw Error('Clustering: '+message);};
 export function validateClusteringParameters(p,mode,request){
@@ -24,5 +25,5 @@ export function validateClusteringParameters(p,mode,request){
 export function resolveClusteringFeatures(p,fields){
  const names=p.features?.map(f=>f.name);
  if(!names)return;
- need(names.every(name=>fields.some(f=>f.name===name&&['integer','real'].includes(f.type)&&f.data_kind==='Непрерывный')),'each feature must name a continuous numeric input field');
+ need(names.every(name=>fields.some(f=>f.name===name&&['integer','real'].includes(f.type)&&f.data_kind==='Непрерывный')),'each feature must name a continuous numeric input field'+continuousFieldHint(names,fields));
 }
