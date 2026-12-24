@@ -1055,6 +1055,7 @@ export default {
   "network.policy.managed": "Set by your administrator",
   "network.policy.issue": "Because of an error in the file, the app connects to this computer only. {{reason}} File: {{file}}",
   "network.policy.settings": "The settings file is damaged.",
+  "network.lock.prompt": "Loginom AI Agent locks the network mode and the address list on this computer.",
   "network.lock": "Lock",
   "network.lock.title": "Lock on this computer",
   "network.lock.description": "Employees cannot change the mode or the addresses. The system asks for the computer administrator's password.",

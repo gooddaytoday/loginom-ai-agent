@@ -1065,6 +1065,7 @@ export default {
   "network.policy.managed": "Задано администратором",
   "network.policy.issue": "Из-за ошибки в файле приложение подключается только к этому компьютеру. {{reason}} Файл: {{file}}",
   "network.policy.settings": "Файл настроек повреждён.",
+  "network.lock.prompt": "Loginom AI Agent закрепит режим сети и список адресов на этом компьютере.",
   "network.lock": "Закрепить",
   "network.lock.title": "Закрепить на этом компьютере",
   "network.lock.description": "Сотрудники не смогут менять режим и адреса. Система спросит пароль администратора компьютера.",

@@ -266,7 +266,7 @@ const setup: Plugin.MainSetup = (ctx) => {
     async apply(input) {
       const { applyPolicyLock } = await import("./network/lock")
 
-      return applyPolicyLock(input)
+      return applyPolicyLock(input, undefined, { prompt: ctx.t("network.lock.prompt") })
     },
   })
   const folders = managedFolders(app.getPath("documents"), app.getPath("userData"))

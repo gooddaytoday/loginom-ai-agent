@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test"
-import { readFileSync } from "node:fs"
+import { execFileSync } from "node:child_process"
+import { existsSync, readFileSync } from "node:fs"
 import path from "node:path"
 import { doors } from "./network-doors"
-import { tracked } from "./tracked"
 
 // Loginom AI Agent, closed contour: every file that can open a connection or start a program by itself is listed in
 // `network-doors.ts` with what guards it. A new file fails here until somebody decides how the contour closes it.
@@ -47,13 +47,20 @@ export function hasDoor(source: string) {
   return source.split("\n").some((line) => door.test(line) && !/^\s*(?:\/\/|\*|\/\*)/.test(line) && !/^import type /.test(line))
 }
 
-const files = tracked().filter(
+const root = path.join(import.meta.dir, "../../..")
+// Files not added to git yet count too: the test has to fail before the commit.
+const listing = execFileSync("git", ["ls-files", "-co", "--exclude-standard", "packages"], {
+  cwd: root,
+  encoding: "utf8",
+  maxBuffer: 1 << 29,
+})
+const files = listing.split("\n").filter(
   (file) =>
+    existsSync(path.join(root, file)) &&
     packages.some((name) => file.startsWith(`packages/${name}/src/`) || file.startsWith(`packages/${name}/client/`)) &&
     /\.(?:ts|tsx|mjs|js)$/.test(file) &&
     !/\.(?:test|spec|fixture|stories)\.|\/(?:test|fixtures?|generated)\//.test(file),
 )
-const root = path.join(import.meta.dir, "../../..")
 
 test("every direct way out is known, and the list names nothing that is gone", () => {
   const found = files.filter((file) => hasDoor(readFileSync(path.join(root, file), "utf8")))
