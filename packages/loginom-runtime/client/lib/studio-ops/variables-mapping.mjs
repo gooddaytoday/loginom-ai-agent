@@ -267,6 +267,7 @@ async function runVariablesMapping(page,task,inspect,checkOutput) {
         await page.keyboard.press('Escape');
         await untilSurface(['graph'],{end});
       }
+      await page.waitForTimeout(Math.min(250,Math.max(0,end-Date.now())));
       await click('port_menu',null,rightClick,end);
       await click('open',null,{},end);
       surface = await untilSurface(openingSurfaces,{end,opening:true});
@@ -985,7 +986,8 @@ function inspectVariablesMapping({task,step,detail},studio,observeFilter,Refusal
   if (step==='surface' && detail && owner.openToasts && !dialog) {
     const newToasts = windows.filter(el=>isInfoToast(el) && !owner.openToasts.includes(el));
     const lockMessage = 'Информация Узел временно недоступен для редактирования. Попробуйте повторить это действие позже.';
-    owned(newToasts.every(el=>el.matches('.x-window[data-tid="toast"].bg-notify-msg-color-info')
+    owned(newToasts.every(el=>el.matches('.x-window.bg-notify-msg-color-info')
+      && /^toast(?:-\d+)?$/.test(el.getAttribute('data-tid') ?? '')
       && el.innerText.replace(/\s+/g,' ').trim()===lockMessage),'Studio displayed an unexpected notification while opening the variable port');
     if (newToasts.length && graph && !wrapper && unmasked()) return 'port_locked';
   }
