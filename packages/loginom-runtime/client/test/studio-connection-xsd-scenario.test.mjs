@@ -1357,6 +1357,56 @@ for (const [action,state] of [
     error:{code:'XSD_SCENARIO_UNAVAILABLE'}});
 });
 
+test('read_node waits for a transient NodeMapping mask before opening the wizard once',async t=>{
+  t.mock.timers.enable({apis:['Date']});
+  const ui = scenario();
+  wizard(ui,false);
+  const map = ui.controller.NodeMapping, setNode = ui.controller.SetNode;
+  let mask, polls = 0, openings = 0;
+  ui.controller.NodeMapping = data=>{
+    if (!mask) mask = ui.addElement(ui.document.body,'div',{className:'x-mask'});
+    return map(data);
+  };
+  ui.page.waitForTimeout = async wait=>{
+    if (++polls===2) mask.remove();
+    t.mock.timers.tick(wait);
+  };
+  ui.controller.SetNode = (...args)=>{
+    assert.equal(mask.isConnected,false);
+    openings++;
+    return setNode(...args);
+  };
+
+  const result = await run(ui,'read_node',{node_id:'derived'});
+  assert.equal(result.status,'SUCCEEDED');
+  assert.equal(result.output.package_saved,false);
+  assert.equal(openings,1);
+});
+
+test('read_node times out before SetNode when the NodeMapping mask persists',{timeout:1000},async t=>{
+  t.mock.timers.enable({apis:['Date']});
+  const ui = scenario();
+  wizard(ui,false);
+  const map = ui.controller.NodeMapping;
+  let mask, polls = 0, openings = 0;
+  ui.controller.NodeMapping = data=>{
+    mask ??= ui.addElement(ui.document.body,'div',{className:'x-mask'});
+    return map(data);
+  };
+  ui.page.waitForTimeout = async wait=>{
+    polls++;
+    t.mock.timers.tick(wait);
+  };
+  ui.controller.SetNode = ()=>{openings++;};
+
+  const result = await run(ui,'read_node',{node_id:'derived'});
+  assert.ok(polls>1);
+  assert.equal(openings,0);
+  assert.equal(mask.isConnected,true);
+  assert.partialDeepStrictEqual(result,{status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,
+    error:{code:'XSD_SCENARIO_UNAVAILABLE'}});
+});
+
 test('WizrdMCF ignores hidden file pickers when adding and editing again',async ()=>{
   const ui = scenario(), {settings} = wizard(ui,false,undefined,{hidePicker:true});
   const result = await run(ui,'update_node',{node_id:'derived',file_ops:[

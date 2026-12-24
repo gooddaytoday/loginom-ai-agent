@@ -135,8 +135,14 @@ async function runXsdScenario(page,task,runtime,poll,evaluate,surface,receipt,pl
     if (transient?.menu) await page.keyboard.press('Escape');
     return wait('settle',{},usesPalette?200:0);
   };
+  const wizardOpenTimeout = Error('XSD_SCENARIO_UNAVAILABLE');
   const open = async ()=>{
-    await call('wizard_open');
+    try {
+      await wait('wizard_open');
+    } catch (error) {
+      if (error?.message==='Timed out waiting for wizard_open') throw wizardOpenTimeout;
+      throw error;
+    }
     return wait('wizard_read');
   };
   const close = async ()=>{
@@ -276,6 +282,9 @@ async function runXsdScenario(page,task,runtime,poll,evaluate,surface,receipt,pl
     if (!data) throw Error('XSD_SCENARIO_UNAVAILABLE');
     return finish('SUCCEEDED',await settle(),data);
   } catch (error) {
+    // At this timeout read_node has only looked up the binding and has no wizard to clean up.
+    if (action==='read_node' && error===wizardOpenTimeout)
+      return finish('NOT_APPLIED',{effect:false,clean:true},{},wizardOpenTimeout.message);
     let state = {effect:false,clean:false};
     try {
       state = await settle();

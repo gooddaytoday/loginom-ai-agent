@@ -738,8 +738,9 @@ export async function xsdScenarioSurface(rt,args) {
       && nodeStatus!==mnsActive && nodeStatus!==mnsVendorMalfunction
       && await data.VendorModified!==true && await data.Locked!==true,'XSD_SCENARIO_UNAVAILABLE');
     const binding = await controller.NodeMapping(data);
+    if (!clear()) return null;
     const ownerTree = binding?.MapNode, record = binding?.Node, type = app.MapTreeNodeType?.Wizard;
-    need(requireSession({writable:task.writable,allowNested:true}).model===model && clear()
+    need(requireSession({writable:task.writable,allowNested:true}).model===model
       && graphState().nodes.includes(node) && !node.FLocked && ownerTree?.ParentNode===active
       && record?.data?.node===ownerTree && ownerTree.FModelNode===data
       && ownerTree.FGuid===request.node_id && type!==undefined,'XSD_SCENARIO_UNAVAILABLE');
