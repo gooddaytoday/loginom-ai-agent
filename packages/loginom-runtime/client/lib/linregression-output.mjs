@@ -56,7 +56,7 @@ export async function configureLinRegressionOutputs(channel,configuration,p,mapp
   &&initial.target_fields.every((f,i)=>bindings[i]?.name===f.name&&bindings[i]?.type===f.type
    &&initial.source_fields.some(s=>same(s,bindings[i])));
  need((initial.source_fields.length===0||configured)&&initial.target_fields.every(f=>f.required===false&&f.inherited===false),'only optional native coefficient fields can be selected');
- need(keep.every(name=>initial.target_fields.some(f=>f.name===name&&!f.excluded)),'coefficient names differ from the configured target');
+ need(keep.every(name=>initial.target_fields.some(f=>f.name===name&&!f.excluded)),'coefficient names differ from the configured target: the saved coefficient table still belongs to the previous target_field. Build a new regression node for the new target and remove or keep this one as the user asked');
  const semantic=fs=>fs.map(({index,group_index,...f})=>f);
  for(const name of initial.target_fields.filter(f=>!keep.includes(f.name)&&!f.excluded).map(f=>f.name)){
   state=await observe('coefficient field before exclusion');const baseline=state.node_mapping,field=baseline.target_fields.find(f=>f.name===name&&!f.excluded);

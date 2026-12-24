@@ -1,5 +1,6 @@
 import {configureSortingOutput} from './sorting-output.mjs';
 import {ensureGroupingOutputSources} from './grouping-output-sources.mjs';
+import {createMissingOutputs,missingRequiredOutputs} from './date-time-output-additions.mjs';
 const need=(v,m)=>{if(!v)throw Error('Sliding window output: '+m);};
 export function slidingWindowOutputOrigins(configuration,sources){
  const fields=configuration.fields;
@@ -23,6 +24,9 @@ export async function configureSlidingWindowOutput(channel,c,p,mapping={},reques
  s=await ensureGroupingOutputSources(channel,s);
  need(s.node_mapping.source_identity_verified===true,'verified native source identity required');
  const origins=slidingWindowOutputOrigins(c,s.node_mapping.source_fields);
+ // A renamed output turns autosync off, and a longer window then has columns without an output.
+ const {receipts}=s.node_mapping.autosync===false?await createMissingOutputs(channel,s,missingRequiredOutputs(s.node_mapping)):{receipts:[]};
  // The native output inventory owns column order, including existing nodes.
- return configureSortingOutput(channel,{input_fields:origins},p,mapping,request);
+ const result=await configureSortingOutput(channel,{input_fields:origins},p,mapping,request);
+ return receipts.length?{...result,effect_possible:true,added_outputs:receipts.map(r=>r.source.name)}:result;
 }

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {planDateTimeOutputAdditions,verifyDateTimeOutputAddition} from '../lib/date-time-output-additions.mjs';
+import {missingRequiredOutputs,planDateTimeOutputAdditions,verifyDateTimeOutputAddition} from '../lib/date-time-output-additions.mjs';
 function fixture(){
  const sources=[{record_id:'s0',name:'Old',label:'Old',type:'integer',required:false},{record_id:'s1',name:'DateB_Q_1',label:'Дата (Квартал)',type:'integer',required:true},{record_id:'s2',name:'Excluded',label:'Excluded',type:'integer',required:false}];
  const targets=[{record_id:'t0',field_id:'0',index:0,group_index:0,name:'Renamed',label:'Сохранить',type:'integer',data_kind:'Непрерывный',source:sources[0],exclusion_source:null,excluded:false,required:false,inherited:false},
@@ -44,4 +44,11 @@ test('source creation selects the exact native field, preserves exclusion, and n
  native=f.before;links=false;selection=[];lost=true;actions.length=0;
  await assert.rejects(ensureDateTimeRequestedOutputs(channel,snapshot(),{},f.p,f.resolve),/reply lost/);
  assert.equal(actions.filter(x=>x==='btnCreateMapping').length,1);assert.equal(native,f.after);
+});
+// Live 2026-12-23: a sliding window with one renamed lag could not be made longer: Loginom refused the page.
+test('required columns without an output are the ones to create, and a taken name refuses',()=>{
+ const source=(name,required)=>({record_id:'s-'+name,name,required}),target=(name,from)=>({name,source:{record_id:'s-'+from}});
+ const native={source_fields:[source('Amount_H_2',true),source('Amount_H_1',true),source('Amount',true),source('City',false)],target_fields:[target('Prev','Amount_H_1'),target('Amount','Amount')]};
+ assert.deepEqual(missingRequiredOutputs(native).map(f=>f.name),['Amount_H_2']);
+ assert.throws(()=>missingRequiredOutputs({...native,target_fields:[...native.target_fields,{name:'amount_h_2',source:null}]}),/collides/);
 });
