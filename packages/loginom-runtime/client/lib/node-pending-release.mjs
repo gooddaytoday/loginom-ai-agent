@@ -299,11 +299,15 @@ export async function releasePendingNode({operation,channel,readReceipt,restoreR
     &&r.status==='AMBIGUOUS'&&r.effect_possible===true&&n?.verified===true&&sameNode(n,node)
     &&(n.surface==='wizard'&&w?.status==='observed'&&w.root_ref||graphReturn)
     &&Number.isFinite(state.deadline)&&Number.isFinite(state.pending.deadline)
-    &&['WIZARD_OPEN_NOT_CONFIRMED','WIZARD_STEP_NOT_CONFIRMED','WIZARD_CANCEL_NOT_CONFIRMED','WIZARD_FINISH_NOT_CONFIRMED','WIZARD_FIELD_NOT_CONFIRMED'].includes(r.error?.code)
+    &&['WIZARD_OPEN_NOT_CONFIRMED','WIZARD_STEP_NOT_CONFIRMED','WIZARD_PAGE_REFUSED','WIZARD_CANCEL_NOT_CONFIRMED','WIZARD_FINISH_NOT_CONFIRMED','WIZARD_FIELD_NOT_CONFIRMED'].includes(r.error?.code)
     &&gestures.length===1
     &&['open_wizard','begin_wizard','confirm_wizard_deactivation','wizard_step','finish_wizard','execute_wizard','confirm_wizard_close','set_wizard_field'].includes(gestures[0].verb)) {
    settleWizard={root_ref:w.root_ref,graph_only:graphReturn,node:n,deadline:Math.min(deadline,state.deadline,state.pending.deadline)};
-   beforeSettlement=await readReleaseGraph(operation,node,settleWizard.deadline,now);
+   // The canvas is hidden while the wizard is still on the screen, so there is no graph to compare yet.
+   beforeSettlement=await readReleaseGraph(operation,node,settleWizard.deadline,now).catch(error=>{
+    if(n.surface==='wizard'&&/Workflow navigation changed|Graph model\/DOM binding unavailable/.test(String(error?.message)))return undefined;
+    throw error;
+   });
   }
   // A settled browser call can return to its graph before Preview's own
   // loading mask disappears. The existing observer admits only that node's

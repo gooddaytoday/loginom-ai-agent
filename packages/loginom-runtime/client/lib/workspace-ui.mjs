@@ -6035,6 +6035,23 @@ function readRenderedInputMapping(observation) {
             && same(fresh.workflow_ref,current.workflow_ref) && same(fresh.package_identity,current.package_identity)
             && same(fresh.active_identity,current.active_identity) && fresh.wizard.status==='observed'
             && fresh.wizard.root_ref===current.wizard.root_ref && same(fresh.ui.dialogs,current.ui.dialogs);
+          // Loginom keeps a refused page open and puts the reason on its error button. Waiting out the
+          // deadline would only hide that reason, so a settled refusal ends the step with it.
+          let refusedReads=0,refusedText=null;
+          const pageRefusal=async fresh=>{
+            const ended=fresh.wizard.stage===current.wizard.stage && fresh.wizard.stage!=='variables_column_union' && !fresh.ui.masks.length
+              && !fresh.ui.dialogs.length && fresh.wizard.controls?.btnError?.status==='observed';
+            const text=ended?await page.evaluate(tid=>{
+              const buttons=[...document.querySelectorAll('[data-tid='+JSON.stringify(tid)+']')];
+              const tip=buttons.length===1&&buttons[0].getBoundingClientRect().width>0?buttons[0].getAttribute('data-qtip'):null;
+              return typeof tip==='string'?tip.replace(/<[^>]*>/g,' ').replace(/\s+/g,' ').trim().slice(0,600):null;
+            },current.wizard.root_tid+';btnError'):null;
+            refusedReads=text&&text===refusedText?refusedReads+1:0;refusedText=text;
+            if(refusedReads>=4){
+              record('wizard_page_refused',{stage:fresh.wizard.stage,root_ref:fresh.wizard.root_ref});
+              fail('WIZARD_PAGE_REFUSED','Loginom refused to leave this wizard page: '+text);
+            }
+          };
           // Other steps wait only for their one click. The private union path
           // above permits one fresh Next after its exact question and warning;
           // a timeout never grants another gesture or an applied claim.
@@ -6053,7 +6070,10 @@ function readRenderedInputMapping(observation) {
                 fail('WIZARD_'+kind.toUpperCase()+'_VALIDATION_FAILED',validation.message);
               }
               observed=fresh;
-            } else { timeout();await page.waitForTimeout(Math.min(200,timeout()));observed=await settleDestination(await readStepUi(await readUi())); }
+            } else {
+              await pageRefusal(observed);
+              timeout();await page.waitForTimeout(Math.min(200,timeout()));observed=await settleDestination(await readStepUi(await readUi()));
+            }
           }
           if(!unchangedContext(observed) || observed.ui.masks.length || !destination(observed.wizard.stage))
             fail('WIZARD_STEP_NOT_CONFIRMED','The requested destination stage was not confirmed after one click; inspect before retry');

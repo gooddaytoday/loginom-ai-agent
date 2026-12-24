@@ -1450,7 +1450,7 @@ for(const action of ['resume','release'])test('inspect and '+action+' a retained
  let opens=0;
  const f=fixture({wrapDrivers:(_context,drivers)=>({...drivers,
   async openWizard(){
-   if(++opens===1)throw Error('original opening reply lost');
+   if(++opens===1)throw Object.assign(Error('original opening reply lost'),{receipt:{status:'AMBIGUOUS'}});
    return {verified:true,cleanup_complete:true};
   },
   async verifyPendingOpen(){

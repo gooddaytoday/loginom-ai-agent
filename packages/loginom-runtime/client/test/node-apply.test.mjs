@@ -40,6 +40,12 @@ for(const [phase,arrange] of [['configure',(f,stop)=>{f.handlers.get('imports.te
   assert.equal(result.next_step.tool,'dock_node_apply');assert.match(result.next_step.instruction,/NEW operation_id/);
   assert.equal(f.calls.filter(c=>c==='released').length,1);assert.ok(!f.calls.includes('execute'));
  });
+test('a page refused by Loginom itself closes the draft at once with the reason Loginom gave',async()=>{
+ const f=fixture();released(f);
+ f.handlers.get('imports.text').configure=async()=>{throw new NodeProcedureStepError({status:'AMBIGUOUS',error:{code:'WIZARD_PAGE_REFUSED',message:'Loginom refused to leave this wizard page: Не задан источник'}});};
+ const result=await f.run();assert.equal(result.status,'FAILED');assert.equal(result.cleanup_complete,true);
+ assert.equal(result.error.message,'Loginom refused to leave this wizard page: Не задан источник');
+});
 test('an unconfirmed gesture or an unproved cleanup keeps the phase for the inspection',async()=>{
  const gesture=fixture();released(gesture);
  gesture.handlers.get('imports.text').configure=async()=>{throw new NodeProcedureStepError({status:'AMBIGUOUS',error:{message:'Selected cell lost'}});};

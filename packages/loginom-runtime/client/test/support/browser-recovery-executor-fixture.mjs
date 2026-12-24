@@ -51,7 +51,7 @@ function fixture({ browserRecovery = true, release = blocked, releasePendingPhas
   const handler = { revision: '1', modes: [mode], validate: () => {}, configure: async () => {
     const result = await ok('configure')();
     if (stopPhase === 'configure' && state.receipt) state.receiptOptions('apply:configure', 'node.excel.configure.internal', 'signature');
-    if (stopPhase === 'configure') throw Error('Managed source configuration stopped');
+    if (stopPhase === 'configure') throw Object.assign(Error('Managed source configuration stopped'), { receipt: { status: 'AMBIGUOUS' } });
     return result;
   } };
   const runtime = createActionRuntime({ pinned: { actions, selectors: new Map(), pins: {} }, allowCandidate: true, browserRecovery, probePreparedPage, reopenNodePackage, now,

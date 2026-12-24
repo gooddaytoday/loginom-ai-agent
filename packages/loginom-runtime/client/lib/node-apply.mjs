@@ -818,12 +818,14 @@ export async function applyNode({request, operation, handlers, drivers, record,
       try{return await releaseNodeApply({operation,handlers,drivers,record,signal,failure:error.restConfigureFailure??jsonTreeConfigureFailure});}
       catch(cleanupError){error.message+='; owned wizard cancellation unconfirmed: '+String(cleanupError.message).slice(0,240);}
     }
-    // A handler's own check stopped the step inside its wizard (a field of another kind, a missing key): every browser
-    // gesture before it is confirmed. Cancel that draft at once, so the answer is the reason and the next request.
-    // A stopped gesture, a lost reply, an expired or cancelled step keep their phase for the inspection.
+    // A handler's own check stopped the step inside its wizard (a field of another kind, a missing key), or Loginom itself
+    // refused the page and named the reason: every browser gesture before it is confirmed. Cancel that draft at once, so the answer is the reason and the next request.
+    // A stopped gesture, a lost reply, an expired or cancelled step keep their phase for the inspection, and so does an
+    // export, whose release cannot tell whether a file was written.
     if(['input_mapping','open','configure','output_mapping'].includes(state.pending?.phase)&&!operation.transportUncertain
-      &&operation.cleanupConfirmed!==false&&!error.receipt&&error.name==='Error'&&!signal?.aborted&&now()<draftDeadline
-      &&!state.output_mapping_refusal){
+      &&operation.cleanupConfirmed!==false&&(!error.receipt&&error.name==='Error'||error.receipt?.error?.code==='WIZARD_PAGE_REFUSED')
+      &&!signal?.aborted&&now()<draftDeadline
+      &&!state.output_mapping_refusal&&!['exports.text','exports.excel','exports.lgd'].includes(request.target.type)){
       try{return await releaseNodeApply({operation,handlers,drivers,record,signal,
         failure:{code:'NODE_APPLY_STOPPED',message:String(error.message).slice(0,1000)}});}
       catch { /* Without the proof of a quiet node the phase stays pending. */ }

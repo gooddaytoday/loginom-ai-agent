@@ -273,7 +273,7 @@ test('release graph reads retain the explicitly supplied deadline and clock',asy
 });
 test('D74 release settles only its exact ambiguous wizard receipt within the original deadline',async t=>{
  let clock=1;t.mock.method(Date,'now',()=>clock);
- for(const fault of [null,'field','cancel_graph','missing_identity','receipt','graph','expired','late_graph_before','late_graph_after']) {
+ for(const fault of [null,'field','page','refused_page','cancel_graph','missing_identity','receipt','graph','expired','late_graph_before','late_graph_after']) {
   clock=1;
   const s=surface({wizard:fault!=='cancel_graph'}),operation=stopped();let reads=0,settled=false;
   operation.nodeApply.deadline=Date.now()+(fault==='expired'?-1:5000);
@@ -281,12 +281,14 @@ test('D74 release settles only its exact ambiguous wizard receipt within the ori
   operation.lastReceipt={id:'apply:n7',operation_id:'apply:n7'};
   operation.receipt={state:'completed',receipt:{action_key:'ui.act',operation_id:fault==='receipt'?'other':'apply:n7',
    cleanup_complete:true,status:'AMBIGUOUS',effect_possible:true,
-   error:{code:fault==='field'?'WIZARD_FIELD_NOT_CONFIRMED':fault==='cancel_graph'?'WIZARD_CANCEL_NOT_CONFIRMED':'WIZARD_STEP_NOT_CONFIRMED'},
+   error:{code:fault==='field'?'WIZARD_FIELD_NOT_CONFIRMED':fault==='cancel_graph'?'WIZARD_CANCEL_NOT_CONFIRMED':fault==='refused_page'?'WIZARD_PAGE_REFUSED':'WIZARD_STEP_NOT_CONFIRMED'},
    trace:[{event:'ui_gesture_applied',verb:fault==='field'?'set_wizard_field':fault==='cancel_graph'?'confirm_wizard_close':'wizard_step'}],
    output:{prepared_node_context:{...node,verified:true,surface:fault==='cancel_graph'?'graph':'wizard'},wizard:fault==='cancel_graph'?{status:'absent'}:{status:'observed',root_ref:'ui-w'}}}};
   if(fault==='missing_identity'){delete operation.lastReceipt.operation_id;delete operation.receipt.receipt.operation_id;}
   operation.nodeTargetAdapter.observe=async(_context,deadline)=>{
-   reads++;if(fault!=='missing_identity'&&reads<=2)assert.equal(deadline,operation.nodeApply.deadline);
+   reads++;if(fault!=='missing_identity'&&reads<=(['page','refused_page'].includes(fault)?1:2))assert.equal(deadline,operation.nodeApply.deadline);
+   // Live 2026-12-23: a settings page adds two breadcrumbs, and its open wizard hides the canvas.
+   if(['page','refused_page'].includes(fault)&&reads===1)throw Error('page.evaluate: Error: Workflow navigation changed');
    const g=graphOf();if(fault==='graph'&&reads>1)g.links.push({source:'foreign'});
    if(fault==='late_graph_before'&&reads===1||fault==='late_graph_after'&&reads===2)clock=operation.nodeApply.deadline;
    return g;};
@@ -295,9 +297,9 @@ test('D74 release settles only its exact ambiguous wizard receipt within the ori
     else{assert.ok(options.settleWizard);assert.equal(options.settleWizard.deadline,operation.nodeApply.deadline);}settled=true;}
    return observe(options);
   };
-  if(fault&&!['field','cancel_graph','missing_identity'].includes(fault))await assert.rejects(release(operation,s.channel));
+  if(fault&&!['field','page','refused_page','cancel_graph','missing_identity'].includes(fault))await assert.rejects(release(operation,s.channel));
   else assert.equal((await release(operation,s.channel)).verified,true);
-  if(fault&&!['field','missing_identity'].includes(fault))assert.equal(s.gestures.length,0);
+  if(fault&&!['field','page','refused_page','missing_identity'].includes(fault))assert.equal(s.gestures.length,0);
   if(fault==='expired')assert.equal(reads,0);
  }
 });
@@ -1003,7 +1005,7 @@ for(const fault of [
   if(delivered){
    f.context().operation.cleanupConfirmed=receipt.cleanup_complete===true;
    if(receipt.status!=='SUCCEEDED')throw new NodeProcedureStepError(receipt);
-   throw Error('Read-only readiness stopped after input opening');
+   throw Object.assign(Error('Read-only readiness stopped after input opening'),{receipt:{status:'AMBIGUOUS'}});
   }
   throw Error('MCP error -32001: Request timed out');
  };
@@ -1169,7 +1171,7 @@ test('a released stopped read keeps its completed execution and applied configur
 });
 test('a released configure that cancelled its own draft reports discarded settings',async()=>{
  const f=fixture({release:proved({wizard_closed:true})});
- f.handler.configure=async()=>{f.calls.push('configure');throw Error('UI_EPOCH_CHANGED');};
+ f.handler.configure=async()=>{f.calls.push('configure');throw Object.assign(Error('UI_EPOCH_CHANGED'),{receipt:{status:'AMBIGUOUS'}});};
  f.runtime.startNodeApply(request());await f.runtime.waitNodeApply('apply',{timeoutMs:1000});
  const outcome=(await f.runtime.recover('apply',{strategy:'abandon_operation',recoveryOperationId:'release-c'})).output.original_outcome.output;
  assert.equal(outcome.released_phase,'configure');assert.deepEqual(outcome.configuration,{status:'discarded'});
@@ -1282,7 +1284,7 @@ test('a refused finish proof keeps the operation and leaves only release',async(
 
 // #281 reached final readback with no pending phase and could not release.
 // The retained input must instead stop before input Done, using normal release.
-test('Sorting with the retained unbound OrderPosition stops in input_mapping and can release its own draft',async()=>{
+test('Sorting with the retained unbound OrderPosition stops in input_mapping and releases its own draft at once',async()=>{
  const ui=surface({wizard:true}),op={...stopped(),id:'sort-retained'};delete op.nodeApply;
  const native={source_fields:[{record_id:'s',name:'Debt',type:'real'}],
   target_fields:[{name:'OrderPosition',type:'integer',source:null},{name:'Debt',type:'real',source:{record_id:'s',name:'Debt',type:'real'}}]};
@@ -1298,10 +1300,9 @@ test('Sorting with the retained unbound OrderPosition stops in input_mapping and
   target:{kind:'existing',type:'transform.sorting',ref:node},inputs:[],mode:'keys',parameters:{},mappings:[],finish:'execute',
   read:{ports:[0],sample_rows:10,require_exact_numbers:true},budgets:{configure_ms:10000,execute_ms:10000,total_ms:30000}};
  const record=async e=>structuredClone(e);
- const stoppedResult=await applyNode({request,operation:op,handlers,drivers,record});
- assert.equal(stoppedResult.pending_phase,'input_mapping');assert.match(stoppedResult.error.message,/Sorting input source is missing or changed: OrderPosition/);
+ const released=await applyNode({request,operation:op,handlers,drivers,record});
+ assert.equal(released.status,'FAILED');assert.match(released.error.message,/Sorting input source is missing or changed: OrderPosition/);
  assert.deepEqual(calls,['input_mapping']);assert.ok(!op.nodeApply.phases.some(p=>['configure','finish','read'].includes(p.phase)));
- const released=await releaseNodeApply({operation:op,handlers,drivers,record});
  assert.equal(released.released_phase,'input_mapping');assert.equal(released.pending_phase,null);
  assert.equal(released.cleanup_complete,true);assert.equal(released.execution.status,'not_requested');
  assert.equal(released.configuration.status,'discarded');assert.deepEqual(ui.gestures,[{verb:'click',ref:'ui-close'}]);
