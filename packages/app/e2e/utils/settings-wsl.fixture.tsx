@@ -184,12 +184,11 @@ export function mount(input: {
 
     // The main-process WSL and SSH plugins, as the plugin bridge sees them.
     const listeners = new Set<(message: BridgeMessage) => void>()
-    const native: Record<string, () => unknown> = {
-      ssh: () => store.ssh,
-      wsl: () => store.state,
-      "loginom-gui.system-proxy": () => store.proxy,
-    }
-    const snapshot = (ipc: string) => structuredClone(unwrap(native[ipc]()))
+
+    const snapshot = (ipc: string) =>
+      structuredClone(
+        unwrap(ipc === "ssh" ? store.ssh : ipc === "loginom-gui.system-proxy" ? store.proxy : store.state),
+      )
 
     const publish = (ipc: string) =>
       listeners.forEach((listener) => listener({ type: "state", ipc, state: snapshot(ipc) }))

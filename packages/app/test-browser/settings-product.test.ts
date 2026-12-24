@@ -36,7 +36,7 @@ const platform: Platform = {
   notify: async () => {},
 }
 
-function withSettings(saved: unknown, run: (settings: ReturnType<typeof Use>) => void) {
+function withSettings(saved: Record<string, Record<string, unknown>>, run: (settings: ReturnType<typeof Use>) => void) {
   localStorage.setItem("settings.v3", JSON.stringify(saved))
 
   const mounted = createRoot((dispose) => {

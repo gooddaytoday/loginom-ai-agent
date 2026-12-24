@@ -141,23 +141,22 @@ test("the connect window calls what is left programs on this computer", async ({
   expect(order.indexOf("Custom server")).toBeLessThan(order.indexOf("Programs on this computer"))
 })
 
-for (const { mode, proxy, spelling } of [
-  { mode: "online", proxy: 0, spelling: "Подчёркивать ошибки при вводе" },
+for (const { mode, spelling } of [
+  { mode: "online", spelling: "Подчёркивать ошибки при вводе" },
   {
     mode: "closed",
-    proxy: 1,
     spelling: "Подчёркивать ошибки при вводе. Новые словари скачиваются только в режиме «Интернет».",
   },
 ] as const) {
-  test(`general settings explain the proxy and the spelling dictionaries (${mode})`, async ({ page }) => {
+  test(`general settings explain the spelling dictionaries (${mode})`, async ({ page }) => {
     const settings = await openNetworkSettings(page, {
       proxy: "direct",
       network: { mode, saved: mode, allowed: [], managed: false, policyFile: "/etc/loginom-ai-agent/policy.json" },
     })
     await settings.getByRole("tab", { name: "Общие", exact: true }).click()
     await expect(settings.getByText(spelling, { exact: true })).toBeVisible()
-    await expect(settings.getByRole("switch", { name: "Системный прокси" })).toBeVisible()
-    await expect(settings.getByText("Не используется в закрытом контуре", { exact: true })).toHaveCount(proxy)
+    // The system proxy is on the page «Сеть».
+    await expect(settings.getByRole("switch", { name: "Системный прокси" })).toHaveCount(0)
   })
 }
 
