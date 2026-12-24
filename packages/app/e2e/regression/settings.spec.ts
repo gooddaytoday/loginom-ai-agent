@@ -2,6 +2,7 @@ import { expectTargetSize, expectTextToFit, narrowViewports } from "../utils/nar
 import { readFile } from "node:fs/promises"
 import { expect, test, type Locator, type Page } from "@playwright/test"
 import type { UpdaterState } from "@opencode/plugin/gui/updater"
+import type { NetworkConnections } from "../../../loginom-host/src/network-connections-rpc"
 import type { Network } from "../../../loginom-host/src/network-settings-rpc"
 import { Schema } from "effect"
 import type {
@@ -52,6 +53,9 @@ function settingsMenuTrigger(settings: Locator) {
 function settingsMenu(settings: Locator) {
   return settings.page().getByRole("menu").and(settings.page().locator(".settings-mobile-menu"))
 }
+
+/** Proxy, port and updates are folded: few people need them. */
+const openNetworkDetails = (panel: Locator) => panel.getByRole("button", { name: /^Прокси/ }).press("Enter")
 
 async function openSettingsSection(settings: Locator, name: string, key?: "Enter") {
   const tab = settings.getByRole("tab", { name, exact: true })
@@ -1486,6 +1490,7 @@ test("network settings show sanitized proxy details and save only an available p
   await screen.getByRole("tab", { name: "Сеть", exact: true }).press("Enter")
   const panel = screen.getByRole("tabpanel")
   await expect(panel.getByRole("radio")).toHaveCount(0)
+  await openNetworkDetails(panel)
   await expect(panel.getByText("Обновления", { exact: true })).toBeVisible()
   await expect(panel.getByText("Проверка обновлений недоступна.", { exact: true })).toBeVisible()
   await expect(panel.getByText("Каталог", { exact: true })).toHaveCount(0)
@@ -1511,6 +1516,7 @@ test("network settings show sanitized proxy details and save only an available p
 
   await screen.getByRole("tab", { name: /^(Предпочтения|Общие)$/ }).press("Enter")
   await screen.getByRole("tab", { name: "Сеть", exact: true }).press("Enter")
+  await openNetworkDetails(panel)
   await expect(port).toHaveValue("28291")
   await page.screenshot({ path: info.outputPath("network-1280.png"), animations: "disabled" })
 })
@@ -1543,6 +1549,7 @@ test("network settings fit a 390 px window and show the default port fallback", 
 test("network settings use the canonical service connection in the web app", async ({ page }) => {
   const screen = await openNetworkSettings(page, { proxy: "direct", web: true })
   await openSettingsSection(screen, "Сеть", "Enter")
+  await openNetworkDetails(screen.getByRole("tabpanel"))
   await expect(screen.getByText("Без прокси · прямое подключение")).toBeVisible()
   await expect(screen.getByText("Текущий порт — 28288")).toBeVisible()
 })
@@ -1552,6 +1559,7 @@ test("the closed contour says that the configured proxy is not used", async ({ p
   const screen = await openNetworkSettings(page, { proxy: "explicit", network })
   await screen.getByRole("tab", { name: "Сеть", exact: true }).press("Enter")
   const panel = screen.getByRole("tabpanel")
+  await openNetworkDetails(panel)
   await expect(panel.getByText("Не используется в закрытом контуре", { exact: true })).toBeVisible()
   await expect(panel.getByText("proxy.example:8080", { exact: true })).toHaveCount(0)
 })
@@ -1560,6 +1568,7 @@ test("network settings show the configured proxy address and report a full bypas
   const screen = await openNetworkSettings(page, { proxy: "bypassed" })
   await openSettingsSection(screen, "Сеть", "Enter")
   const panel = screen.getByRole("tabpanel")
+  await openNetworkDetails(panel)
   await expect(panel.getByText("Прямое подключение · заданный прокси обходится (NO_PROXY=*)")).toBeVisible()
   await expect(panel.getByText("proxy.example:8080", { exact: true })).toBeVisible()
   await expect(panel.getByText(/sample-user|sample-pass|@proxy\.example/)).toHaveCount(0)
@@ -1571,6 +1580,7 @@ test("network settings confirm a saved port using status after the save request 
   try {
     const screen = await openNetworkSettings(page, { proxy: "direct", stallSave: stall.promise })
     await openSettingsSection(screen, "Сеть", "Enter")
+    await openNetworkDetails(screen.getByRole("tabpanel"))
     const port = screen.getByRole("textbox", { name: "Новый порт" })
     const save = screen.getByRole("button", { name: "Сохранить", exact: true })
     await port.fill("28290")
@@ -1598,91 +1608,298 @@ const closedNetwork = {
   policyFile: "/etc/loginom-ai-agent/policy.json",
 } satisfies Network
 
+const companyConnections = {
+  loginom: {
+    address: "http://loginom.example/app/",
+    stand: false,
+    contour: "stays",
+    administrator: false,
+    signedIn: true,
+  },
+  models: [
+    {
+      providerID: "own",
+      name: "qwen3-32b",
+      address: "http://model.example:8000/v1",
+      local: false,
+      contour: "stays",
+      administrator: false,
+    },
+    {
+      providerID: "local",
+      name: "llama-4",
+      address: "http://127.0.0.1:1234/v1",
+      local: true,
+      contour: "stays",
+      administrator: false,
+    },
+    { providerID: "openai", name: "OpenAI", local: false, contour: "leaves", administrator: false },
+  ],
+} satisfies NetworkConnections
+
+const internetConnections = {
+  loginom: { ...companyConnections.loginom, address: "https://app.loginom.ai/", stand: true, contour: "leaves" },
+  models: companyConnections.models.slice(2),
+} satisfies NetworkConnections
+
+const noSideways = (panel: Locator) =>
+  expect
+    .poll(() =>
+      panel.evaluate((element) =>
+        Math.max(element.scrollWidth - element.clientWidth, document.documentElement.scrollWidth - window.innerWidth),
+      ),
+    )
+    .toBe(0)
+
 for (const width of [1440, 390]) {
-  test(`the closed network lists its addresses, starts at once and ends after a restart (${width}px)`, async ({ page }, info) => {
+  test(`the network page names what the agent works with, closes at once and opens at once (${width}px)`, async ({ page }, info) => {
     await page.setViewportSize({ width, height: 1100 })
-    const screen = await openNetworkSettings(page, { proxy: "direct", network: closedNetwork, lock: "done" })
+    const screen = await openNetworkSettings(page, {
+      proxy: "direct",
+      network: closedNetwork,
+      connections: companyConnections,
+      lock: "done",
+    })
     await openSettingsSection(screen, "Сеть", "Enter")
     const panel = screen.getByRole("tabpanel")
     const online = panel.getByRole("radio", { name: /^Интернет/ })
     const closed = panel.getByRole("radio", { name: /^Закрытый контур/ })
     await expect(online).toBeChecked()
-    await expect(panel.getByRole("listitem")).toHaveText(closedNetwork.allowed)
-    await expect(panel.getByText("Выключится в закрытом контуре", { exact: true })).toBeVisible()
-    await page.screenshot({ path: info.outputPath(`network-mode-online-${width}.png`), animations: "disabled" })
+    await expect(panel.getByText("Работает", { exact: true })).toHaveCount(1)
+    // A saved model has not been asked, so the page does not claim that it works.
+    await expect(panel.getByText("Подключена", { exact: true })).toHaveCount(2)
+    await expect(panel.getByText("В контуре отключится", { exact: true })).toHaveCount(1)
+    await expect(panel.getByText("http://model.example:8000/v1", { exact: true })).toBeVisible()
+    await expect(panel.getByText("Этот компьютер", { exact: true })).toBeVisible()
+    await noSideways(panel)
+    await page.screenshot({ path: info.outputPath(`network-page-online-${width}.png`), animations: "disabled" })
 
+    // Loginom and two models stay, so there is nothing to warn about.
     await panel.getByText("Закрытый контур", { exact: true }).click()
     await expect(closed).toBeChecked()
-    await expect(panel.getByText("Выключено в закрытом контуре", { exact: true })).toBeVisible()
-    await expect(panel.getByRole("status").filter({ hasText: "перезапуска" })).toHaveCount(1)
+    await expect(page.getByRole("dialog")).toHaveCount(0)
+    await expect(panel.getByText("Отключено закрытым контуром", { exact: true })).toHaveCount(1)
+    await expect(panel.getByText("Выключено всё остальное: облачные модели, сайты, терминал, обновления.", { exact: true })).toBeVisible()
+    await page.screenshot({ path: info.outputPath(`network-page-closed-${width}.png`), animations: "disabled" })
 
+    // The app started on the Internet, so it goes back there without a restart.
     await panel.getByText("Интернет", { exact: true }).click()
     await expect(online).toBeChecked()
-    await expect(panel.getByText("«Интернет» вступит в силу после перезапуска приложения.", { exact: true })).toBeVisible()
-    await expect(panel.getByRole("listitem")).toHaveText(closedNetwork.allowed)
-    await expect
-      .poll(() =>
-        panel.evaluate((element) =>
-          Math.max(element.scrollWidth - element.clientWidth, document.documentElement.scrollWidth - window.innerWidth),
-        ),
-      )
-      .toBe(0)
-    await page.screenshot({ path: info.outputPath(`network-mode-restart-${width}.png`), animations: "disabled" })
+    await expect(panel.getByText("В контуре отключится", { exact: true })).toHaveCount(1)
+    await expect(panel.getByText(/Сеть пока закрыта/)).toHaveCount(0)
   })
 
-  test(`the administrator's network shows a lock, and its broken file names the path (${width}px)`, async ({ page }, info) => {
+  test(`an app that started in the closed network opens it after a restart (${width}px)`, async ({ page }, info) => {
     await page.setViewportSize({ width, height: 1100 })
-    let network: Network = { ...closedNetwork, mode: "closed", saved: "closed", managed: true }
-    const screen = await openNetworkSettings(page, { proxy: "direct", network, onStatus: () => network })
+    const screen = await openNetworkSettings(page, {
+      proxy: "direct",
+      network: { ...closedNetwork, mode: "closed", saved: "closed" },
+      connections: companyConnections,
+      lock: "done",
+    })
     await openSettingsSection(screen, "Сеть", "Enter")
     const panel = screen.getByRole("tabpanel")
-    await expect(panel.getByText("Задано администратором", { exact: true })).toBeVisible()
-    await expect(panel.getByText("Список задал администратор.", { exact: true })).toBeVisible()
-    await expect(panel.getByRole("listitem")).toHaveText(network.allowed)
+    await expect(panel.getByRole("radio", { name: /^Закрытый контур/ })).toBeChecked()
+    await expect(panel.getByRole("button", { name: "Перезапустить", exact: true })).toHaveCount(0)
+    await panel.getByText("Интернет", { exact: true }).click()
+    await expect(panel.getByRole("radio", { name: /^Интернет/ })).toBeChecked()
+    await expect(panel.getByText("Сеть пока закрыта. «Интернет» включится после перезапуска приложения.")).toBeVisible()
+    await expect(panel.getByText("Отключено закрытым контуром", { exact: true })).toHaveCount(1)
+    await noSideways(panel)
+    await page.screenshot({ path: info.outputPath(`network-page-restart-${width}.png`), animations: "disabled" })
+    await panel.getByRole("button", { name: "Перезапустить", exact: true }).click()
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.restarted)).toBe("true")
+  })
+
+  test(`closing the network says first what the agent loses (${width}px)`, async ({ page }, info) => {
+    await page.setViewportSize({ width, height: 1100 })
+    const screen = await openNetworkSettings(page, {
+      proxy: "direct",
+      network: closedNetwork,
+      connections: internetConnections,
+      activeSession: true,
+    })
+    await openSettingsSection(screen, "Сеть", "Enter")
+    const panel = screen.getByRole("tabpanel")
+    const online = panel.getByRole("radio", { name: /^Интернет/ })
+    await expect(panel.getByText("В контуре отключится", { exact: true })).toHaveCount(2)
+    await online.focus()
+    await page.keyboard.press("ArrowDown")
+    const warning = page.getByRole("dialog", { name: "В закрытом контуре агент не сможет работать", exact: true })
+    await expect(warning.getByRole("listitem")).toHaveText([/Loginom.*app\.loginom\.ai.*Отключится/, /OpenAI.*Облачная модель.*Отключится/])
+    // One window tells both: the running conversation is in it, too.
+    await expect(warning).toContainText("Агент сейчас работает.")
+    await expect(warning).toContainText("Вернуть «Интернет» можно на этой же странице.")
+    await expect(warning.getByRole("button", { name: "Указать адреса", exact: true })).toBeFocused()
+    await page.screenshot({ path: info.outputPath(`network-page-warning-${width}.png`), animations: "disabled" })
+    await page.keyboard.press("Escape")
+    await expect(warning).toHaveCount(0)
+    await expect(online).toBeChecked()
+
+    await panel.getByText("Закрытый контур", { exact: true }).click()
+    await warning.getByRole("button", { name: "Всё равно включить", exact: true }).click()
+    await expect(page.getByRole("dialog")).toHaveCount(0)
+    await expect(panel.getByRole("radio", { name: /^Закрытый контур/ })).toBeChecked()
+    await expect(panel.getByText("Отключено закрытым контуром", { exact: true })).toHaveCount(2)
+  })
+
+  test(`the administrator's network leaves the employee only the sign-in, and its broken file names the path (${width}px)`, async ({ page }, info) => {
+    await page.setViewportSize({ width, height: 1100 })
+    let network: Network = { ...closedNetwork, mode: "closed", saved: "closed", managed: true }
+    let connections: NetworkConnections = {
+      loginom: { ...companyConnections.loginom, administrator: true, signedIn: false },
+      models: [{ ...companyConnections.models[0], administrator: true, withoutKey: true }],
+      administrator: {
+        loginom: "http://loginom.example/app/",
+        models: [{ address: "http://model.example:8000/v1", ids: ["qwen3-32b"] }],
+        allowed: ["https://extra.example"],
+      },
+    }
+    const screen = await openNetworkSettings(page, {
+      proxy: "direct",
+      network,
+      onStatus: () => network,
+      connections: () => connections,
+      lock: "done",
+    })
+    await openSettingsSection(screen, "Сеть", "Enter")
+    const panel = screen.getByRole("tabpanel")
+    await expect(panel.getByText("Закрытый контур настроил администратор этого компьютера. Менять режим и адреса нельзя.")).toBeVisible()
     await expect(panel.getByRole("radio")).toHaveCount(0)
-    await expect(panel.getByRole("button", { name: "Снять закрепление", exact: true })).toHaveCount(0)
-    await page.screenshot({ path: info.outputPath(`network-mode-managed-${width}.png`), animations: "disabled" })
+    await expect(panel.getByText("Осталось войти", { exact: true })).toBeVisible()
+    await expect(panel.getByRole("button", { name: "Войти", exact: true })).toBeVisible()
+    await expect(panel.getByRole("button", { name: "Ввести ключ", exact: true })).toBeVisible()
+    await expect(panel.getByRole("button", { name: /Подключить/ })).toHaveCount(0)
+    await expect(panel.getByText("Администратор разрешил ещё: https://extra.example.", { exact: true })).toBeVisible()
+    await expect(panel.getByText("Нужен другой адрес? Обратитесь к администратору.", { exact: true })).toBeVisible()
+    await noSideways(panel)
+    await page.screenshot({ path: info.outputPath(`network-page-managed-${width}.png`), animations: "disabled" })
 
     network = { ...network, allowed: [], issue: { file: network.policyFile, reason: "allowed" } }
-    await openSettingsSection(screen, "Диагностика", "Enter")
-    await openSettingsSection(screen, "Сеть", "Enter")
-    await expect(panel.getByRole("alert")).toContainText(network.policyFile)
-    await expect(panel.getByRole("alert")).toContainText("Из-за ошибки в файле приложение подключается только к этому компьютеру.")
-    await expect(panel.getByRole("listitem")).toHaveText(["только этот компьютер"])
-    expect(await panel.getByRole("alert").evaluate((element) => getComputedStyle(element).color)).not.toBe(
-      await panel.getByText("Список задал администратор.", { exact: true }).evaluate((element) => getComputedStyle(element).color),
+    connections = {
+      loginom: { ...companyConnections.loginom, contour: "leaves" },
+      models: companyConnections.models.map((model) => ({ ...model, contour: model.local ? "stays" : "leaves" })),
+    }
+    const alert = panel.getByRole("alert")
+    await expect(alert).toContainText(network.policyFile)
+    await expect(alert).toContainText("Из-за ошибки в файле приложение подключается только к этому компьютеру.")
+    await expect(panel.getByText("Покажите это сообщение администратору: исправить файл может только он.", { exact: true })).toBeVisible()
+    await expect(panel.getByText("Отключено закрытым контуром", { exact: true })).toHaveCount(3)
+    expect(await alert.evaluate((element) => getComputedStyle(element).color)).not.toBe(
+      await panel.getByText("llama-4", { exact: true }).evaluate((element) => getComputedStyle(element).color),
     )
-    await page.screenshot({ path: info.outputPath(`network-mode-broken-${width}.png`), animations: "disabled" })
+    await page.screenshot({ path: info.outputPath(`network-page-broken-${width}.png`), animations: "disabled" })
   })
 }
 
-test("settings search finds the network mode by the name of the closed contour", async ({ page }) => {
-  const screen = await openNetworkSettings(page, { proxy: "direct", network: closedNetwork })
-  await screen.locator(".settings-search input").fill("закрытый контур")
-  await expect(screen.getByText("Режим сети", { exact: true })).toBeVisible()
-})
-
-test("the network page waits for a service that is still loading its folder", async ({ page }) => {
-  const screen = await openNetworkSettings(page, { proxy: "direct", network: closedNetwork, loading: 3 })
+test("the administrator can keep the computer on the Internet, and then nothing says that it will turn off", async ({ page }) => {
+  const screen = await openNetworkSettings(page, {
+    proxy: "direct",
+    network: { ...closedNetwork, managed: true },
+    connections: internetConnections,
+  })
   await openSettingsSection(screen, "Сеть", "Enter")
   const panel = screen.getByRole("tabpanel")
-  await expect(panel.getByText("Режим сети", { exact: true })).toBeVisible()
+  await expect(panel.getByText("Режим «Интернет» закрепил администратор этого компьютера. Менять режим и адреса нельзя.")).toBeVisible()
+  await expect(panel.getByRole("radio")).toHaveCount(0)
+  await expect(panel.getByText("Работает", { exact: true })).toBeVisible()
+  await expect(panel.getByText("В контуре отключится", { exact: true })).toHaveCount(0)
+})
+
+test("the closing window leads to the form that is missing", async ({ page }) => {
+  let connections: NetworkConnections = internetConnections
+  const screen = await openNetworkSettings(page, {
+    proxy: "direct",
+    network: closedNetwork,
+    connections: () => connections,
+  })
+  const panel = screen.getByRole("tabpanel")
+  const connect = page.getByRole("dialog").getByRole("button", { name: "Указать адреса", exact: true })
+  await openSettingsSection(screen, "Сеть", "Enter")
+  await panel.getByText("Закрытый контур", { exact: true }).click()
+  await connect.click()
+  await expect(screen.getByRole("tab", { name: "Loginom", exact: true })).toHaveAttribute("aria-selected", "true")
+
+  connections = { ...companyConnections, models: internetConnections.models }
+  await openSettingsSection(screen, "Сеть", "Enter")
+  await expect(panel.getByText("В контуре отключится", { exact: true })).toHaveCount(1)
+  await panel.getByText("Закрытый контур", { exact: true }).click()
+  await expect(page.getByRole("dialog").getByRole("listitem")).toHaveText([/OpenAI/])
+  await connect.click()
+  const address = page.getByRole("dialog").getByRole("textbox", { name: "Адрес", exact: true })
+  await expect(address).toBeVisible()
+  await page.keyboard.press("Escape")
+  await expect(address).toHaveCount(0)
+
+  // Each row opens the place where that connection is changed.
+  const edit = (name: string) =>
+    panel.locator('[data-component="settings-row"]', { hasText: name }).getByRole("button", { name: "Изменить", exact: true })
+  connections = companyConnections
+  await edit("qwen3-32b").click()
+  await expect(address).toBeVisible()
+  await page.keyboard.press("Escape")
+  await edit("OpenAI").click()
+  await expect(screen.getByRole("tab", { name: "Провайдеры", exact: true })).toHaveAttribute("aria-selected", "true")
+})
+
+for (const query of ["закрытый контур", "адреса", "разрешённые адреса", "интернет"]) {
+  test(`settings search finds the network page by «${query}»`, async ({ page }) => {
+    const screen = await openNetworkSettings(page, { proxy: "direct", network: closedNetwork })
+    await screen.locator(".settings-search input").fill(query)
+    await expect(screen.getByText("С чем работает агент", { exact: true })).toBeVisible()
+  })
+}
+
+test("the network page waits for a service that is still loading its folder", async ({ page }) => {
+  const screen = await openNetworkSettings(page, {
+    proxy: "direct",
+    network: closedNetwork,
+    connections: companyConnections,
+    loading: 3,
+  })
+  await openSettingsSection(screen, "Сеть", "Enter")
+  const panel = screen.getByRole("tabpanel")
+  await expect(panel.getByRole("radio", { name: /^Интернет/ })).toBeVisible()
+  await expect(panel.getByText("qwen3-32b", { exact: true })).toBeVisible()
   await expect(panel.getByRole("button", { name: "Повторить", exact: true })).toHaveCount(0)
 })
 
-test("an open network page follows the administrator's file", async ({ page }) => {
-  let network: Network = closedNetwork
-  const screen = await openNetworkSettings(page, { proxy: "direct", network, onStatus: () => network })
+test("a service that does not name its connections leaves the mode usable and says so", async ({ page }) => {
+  const screen = await openNetworkSettings(page, { proxy: "direct", network: closedNetwork })
   await openSettingsSection(screen, "Сеть", "Enter")
   const panel = screen.getByRole("tabpanel")
+  await expect(panel.getByText("Не удалось узнать, к чему подключён агент. Проверяем снова…", { exact: true })).toBeVisible()
+  await panel.getByText("Закрытый контур", { exact: true }).click()
+  await expect(panel.getByRole("radio", { name: /^Закрытый контур/ })).toBeChecked()
+})
+
+test("an open network page follows the administrator's file and the connections", async ({ page }) => {
+  let network: Network = closedNetwork
+  let connections: NetworkConnections = companyConnections
+  const screen = await openNetworkSettings(page, {
+    proxy: "direct",
+    network,
+    onStatus: () => network,
+    connections: () => connections,
+  })
+  await openSettingsSection(screen, "Сеть", "Enter")
+  const panel = screen.getByRole("tabpanel")
+  await openNetworkDetails(panel)
   await panel.getByRole("textbox").fill("28290")
+  connections = { ...companyConnections, models: companyConnections.models.slice(0, 1) }
+  await expect(panel.getByText("llama-4", { exact: true })).toHaveCount(0)
   network = { ...closedNetwork, mode: "closed", saved: "closed", managed: true }
-  await expect(panel.getByText("Задано администратором", { exact: true })).toBeVisible()
+  await expect(panel.getByText(/^Закрытый контур настроил администратор/)).toBeVisible()
   await expect(panel.getByRole("textbox")).toHaveValue("28290")
 })
 
 test("closing the network under a running agent asks first", async ({ page }) => {
-  const screen = await openNetworkSettings(page, { proxy: "direct", network: closedNetwork, activeSession: true })
+  const screen = await openNetworkSettings(page, {
+    proxy: "direct",
+    network: closedNetwork,
+    connections: companyConnections,
+    activeSession: true,
+  })
   await openSettingsSection(screen, "Сеть", "Enter")
   const panel = screen.getByRole("tabpanel")
   const online = panel.getByRole("radio", { name: /^Интернет/ })
@@ -1693,40 +1910,9 @@ test("closing the network under a running agent asks first", async ({ page }) =>
   await page.keyboard.press("Escape")
   await expect(question).toHaveCount(0)
   await expect(online).toBeChecked()
-  await expect(panel.getByText("Выключится в закрытом контуре", { exact: true })).toBeVisible()
   await panel.getByText("Закрытый контур", { exact: true }).click()
   await question.getByRole("button", { name: "Включить", exact: true }).click()
   await expect(closed).toBeChecked()
-})
-
-test("Desktop locks the current choice, removes the lock, and shows the file where the system cannot ask", async ({ page }, info) => {
-  let network: Network = { ...closedNetwork, mode: "closed", saved: "closed" }
-  const screen = await openNetworkSettings(page, { proxy: "direct", network, lock: "manual", onStatus: () => network })
-  await openSettingsSection(screen, "Сеть", "Enter")
-  const panel = screen.getByRole("tabpanel")
-  const calls = () => page.evaluate(() => document.documentElement.dataset.lockCalls?.split("\n").map((call) => JSON.parse(call)))
-  await panel.getByRole("button", { name: "Закрепить", exact: true }).click()
-  const manual = page.getByRole("dialog", { name: "Сохраните файл вручную", exact: true })
-  await expect(manual.getByText(network.policyFile, { exact: true })).toBeVisible()
-  await expect(manual.locator("pre")).toContainText('"network": "closed"')
-  await page.screenshot({ path: info.outputPath("network-lock-manual.png"), animations: "disabled" })
-  expect(await calls()).toEqual([{ mode: "closed", allowed: network.allowed }])
-  network = { ...network, managed: true }
-  await manual.getByRole("button", { name: "Закрыть", exact: true }).last().click()
-  await openSettingsSection(screen, "Диагностика", "Enter")
-  await openSettingsSection(screen, "Сеть", "Enter")
-  await expect(panel.getByText("Закреплено на этом компьютере", { exact: true })).toBeVisible()
-  await panel.getByRole("button", { name: "Снять закрепление", exact: true }).click()
-  await expect.poll(calls).toEqual([{ mode: "closed", allowed: network.allowed }, { unlock: true }])
-})
-
-test("a refused system window changes nothing, and a failed write is reported", async ({ page }) => {
-  const screen = await openNetworkSettings(page, { proxy: "direct", network: closedNetwork, lock: "failed" })
-  await openSettingsSection(screen, "Сеть", "Enter")
-  const panel = screen.getByRole("tabpanel")
-  await panel.getByRole("button", { name: "Закрепить", exact: true }).click()
-  await expect(panel.getByRole("alert")).toHaveText("Не удалось изменить файл администратора.")
-  await expect(panel.getByRole("radio", { name: /^Интернет/ })).toBeChecked()
 })
 
 test("the Loginom form names the administrator's addresses when it refuses another", async ({ page }) => {
@@ -6671,6 +6857,7 @@ for (const width of [1440, 390]) {
       test(`explains ${name} updates in Network`, async ({ page }, info) => {
         await page.goto(url("network", state))
         const row = page.getByText(description, { exact: true })
+        await openNetworkDetails(page.getByRole("tabpanel"))
         await expect(page.getByText("Прокси", { exact: true })).toBeVisible()
         await expect(row).toBeVisible()
         await expect(page.getByText("Сеть организации", { exact: false })).toHaveCount(0)

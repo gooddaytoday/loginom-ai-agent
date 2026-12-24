@@ -5,10 +5,20 @@ import { createServer } from "node:http"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { productChannel, productSlug } from "@loginom-ai-agent/product"
+import { builtinMainContext } from "@opencode/plugin/gui/builtin"
 import type { Embed, Plugin } from "@opencode/plugin/gui/main"
 import { Schema } from "effect"
 import { app, dialog, screen, session, shell, WebContentsView, type BrowserWindow, type Rectangle } from "electron"
-import { DashboardPreview, Focus, LoginomWindow, NetworkLock, ReportSave, reportName, type WindowFeedback } from "./contract"
+import {
+  AppRestart,
+  DashboardPreview,
+  Focus,
+  LoginomWindow,
+  NetworkLock,
+  ReportSave,
+  reportName,
+  type WindowFeedback,
+} from "./contract"
 import { ManagedFolders } from "./folders"
 import { managedFolders } from "./folders-main"
 import {
@@ -282,6 +292,7 @@ const setup: Plugin.MainSetup = (ctx) => {
       return applyPolicyLock(input, undefined, { prompt: ctx.t("network.lock.prompt") })
     },
   })
+  ctx.provide(AppRestart, { restart: () => builtinMainContext(ctx).lifecycle.restart() })
   const folders = managedFolders(app.getPath("documents"), app.getPath("userData"))
   const bin = (file: string) => shell.trashItem(file)
   ctx.provide(ManagedFolders, {

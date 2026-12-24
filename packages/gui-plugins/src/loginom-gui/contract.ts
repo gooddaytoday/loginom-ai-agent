@@ -117,6 +117,9 @@ export const NetworkLock = Ipc.define({
   methods: { apply: { input: NetworkLockInput, output: NetworkLockResult } },
 })
 
+/** Desktop only: closes the app as quitting does, with its question about unsaved packages, and starts it again. */
+export const AppRestart = Ipc.define({ id: "loginom-gui.app-restart", methods: { restart: {} } })
+
 const ProxyStatus = Schema.Literals(["none", "timeout", "failed", "unreachable", "socks-only"])
 
 const ProxySetting = Schema.Struct({ enabled: Schema.Boolean, status: ProxyStatus })

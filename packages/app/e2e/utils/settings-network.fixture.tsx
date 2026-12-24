@@ -28,6 +28,8 @@ const calls: string[] = []
 const bridge: Bridge = {
   packaged: false,
   async call(request) {
+    if (request.ipc === "loginom-gui.app-restart") return void (document.documentElement.dataset.restarted = "true")
+
     if (request.ipc !== "loginom-gui.network-lock") throw new Error("Unexpected fixture action")
     calls.push(JSON.stringify(request.input))
     document.documentElement.dataset.lockCalls = calls.join("\n")
@@ -43,7 +45,7 @@ const bridge: Bridge = {
       text: JSON.stringify({ network: "closed", allowed: ["https://loginom.example"] }, null, 2),
     }
   },
-  subscribe: async (ipc) => ({ available: ipc === "loginom-gui.network-lock" }),
+  subscribe: async (ipc) => ({ available: ipc === "loginom-gui.network-lock" || ipc === "loginom-gui.app-restart" }),
   on: () => () => undefined,
   embed: () => undefined,
   capture: async () => undefined,

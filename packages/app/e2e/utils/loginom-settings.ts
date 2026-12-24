@@ -1,8 +1,8 @@
 import type { PluginInfo } from "@opencode/client/promise"
 import { expect, type Page } from "@playwright/test"
 import { Schema, type Types } from "effect"
-import { Mode, Port, type Network, type Status } from "../../../loginom-host/src/network-settings-rpc"
 import type { NetworkConnections } from "../../../loginom-host/src/network-connections-rpc"
+import { Mode, Port, type Network, type Status } from "../../../loginom-host/src/network-settings-rpc"
 import type { Status as ConnectionStatus } from "../../../loginom-host/src/settings-rpc"
 import { serviceProxyStatus } from "../../../loginom-host/src/system-proxy/service-status"
 import { NO_PROVIDER } from "./app"
@@ -105,8 +105,8 @@ export async function openNetworkSettings(
     activeSession?: boolean
     /** Status reads the service refuses first, as it does while the folder loads. */
     loading?: number
-    /** What the agent works with, for the administrator's window. */
-    connections?: NetworkConnections
+    /** What the agent works with; with it, Loginom itself answers as signed in. */
+    connections?: NetworkConnections | (() => NetworkConnections)
     /** The names a model server answers with; every question is recorded in `discovered`. */
     discover?: (address: string) => readonly string[]
     discovered?: string[]
@@ -123,6 +123,8 @@ export async function openNetworkSettings(
   }
 
   let network = input.network
+  const startedClosed = network?.mode === "closed"
+  const loginom = loginomSettingsFixture()
 
   if (input.fallback) port = { ...port, fallback: port.saved }
 
@@ -134,8 +136,17 @@ export async function openNetworkSettings(
     sessions: [],
     sessionStatus: input.activeSession ? { ses_running: { type: "running" } } : {},
     seed: { locale: input.locale ?? "ru" },
+    ...(input.connections && { plugins: [loginomProductPlugin] }),
     async onRpc(request) {
-      if (request.rpcID === "loginom.network-connections" && input.connections) return { output: input.connections }
+      if (request.rpcID === "loginom.connection") return input.connections && loginom.onRpc?.(request)
+
+      if (request.rpcID === "loginom.network-connections") {
+        const { connections } = input
+        // A service that does not know the method refuses it.
+        if (!connections) return { unavailable: "rpc" }
+
+        return { output: typeof connections === "function" ? connections() : connections }
+      }
 
       if (request.rpcID === "loginom.model-server" && request.method === "discover" && Schema.is(AddressRequest)(request.body)) {
         const { address } = request.body.input
@@ -163,8 +174,8 @@ export async function openNetworkSettings(
 
       if (request.method === "saveMode" && network && Schema.is(ModeRequest)(request.body)) {
         const saved = request.body.input.mode
-        // As the service does: the contour closes at once and opens when the app restarts.
-        network = { ...network, saved, mode: saved === "closed" ? "closed" : network.mode }
+        // As the service does: the contour closes at once, and only one that was there at the start needs a restart.
+        network = { ...network, saved, mode: startedClosed ? "closed" : saved }
 
         return { output: "saved" }
       }

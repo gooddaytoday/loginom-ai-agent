@@ -573,6 +573,8 @@ export function createConnection(
 
   return {
     version: connectionVersion,
+    /** The sign-in of the form, for the page «Сеть». */
+    live: () => ({ connected: !!page().connected, loading: page().loading || page().checking || page().awaitingActivation }),
     watchDiagramConnection() {
       visibleDiagrams += 1
       refresh()

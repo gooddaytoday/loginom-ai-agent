@@ -814,19 +814,19 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     },
     get entries() {
       return [
-        {
-          id: "network-mode",
-          title: ctx.t("network.mode"),
-          keywords: `${ctx.t("network.mode.closed")} ${ctx.t("network.mode.online")}`,
-        },
+        { id: "network-mode", title: ctx.t("network.mode"), keywords: ctx.t("network.keywords") },
+        { id: "network-connections", title: ctx.t("network.connections"), keywords: ctx.t("network.keywords") },
         { id: "network-proxy", title: ctx.t("network.proxy") },
         { id: "network-port", title: ctx.t("network.port") },
         ...(ctx.desktop ? [{ id: "network-updates", title: ctx.t("network.updates") }] : []),
       ]
     },
-    render: () => (
+    render: (input) => (
       <Suspense>
-        <Network />
+        <Network
+          connection={{ live: connection.live, watch: connection.watchDiagramConnection }}
+          target={input.target}
+        />
       </Suspense>
     ),
   })

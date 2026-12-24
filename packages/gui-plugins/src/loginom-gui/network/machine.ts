@@ -6,9 +6,6 @@ type ModeIssue = Exclude<SaveModeResult, "saved">
 
 type Form = { status: Status; draft: string; modeIssue?: ModeIssue }
 
-/** Writing the administrator's file waits for the system's window. */
-export type LockState = "idle" | "waiting" | "failed"
-
 export type State = { attempt: number } & (
   | { type: "loading" | "unavailable" | "disposed" }
   | ({ type: "ready"; issue?: Issue } & Form)
