@@ -220,6 +220,9 @@ const makeLayer = (options: Options = {}) =>
       const current = new Map<Session.ID, Pty.ID>()
 
       const list = Effect.fn("PersistentPty.list")(function* (sessionID?: Session.ID) {
+        // The window hides its terminal when the service has none to offer.
+        const refused = NetworkGate.refusal("терминал")
+        if (refused) return yield* new UnavailableError({ message: refused.message })
         const response = yield* optionalRequest(daemon, { op: "list", mode: "pty" })
         if (!response) return []
         if (response.type !== "processes") return yield* unexpected(response)

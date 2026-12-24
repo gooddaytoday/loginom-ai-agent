@@ -5,6 +5,7 @@ import path from "node:path"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { WebSocketConstructor } from "@opencode/core/effect/websocket-constructor"
 import { Git } from "@opencode/core/git"
+import { PersistentPty } from "@opencode/core/persistent-pty"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Global } from "@opencode/util/global"
 import { NetworkGate, NetworkMode } from "@opencode/util/network-gate"
@@ -74,6 +75,19 @@ test("a shell or a tool with its own network does not start; git and rg do", asy
   await network("closed")
   expect(await run("bash", ["-c", "echo ran"])).toContain("Недоступно в закрытом контуре: запуск программы «bash»")
   expect(await run("git", ["--version"])).toStartWith("git version")
+})
+
+test("the service offers no terminal, so the window hides its own", async () => {
+  await using state = await tmpdir()
+  const layer = AppNodeBuilder.build(PersistentPty.node, [
+    Global.node.replace(Global.layerWith({ state: state.path, data: state.path })),
+  ])
+  const list = PersistentPty.Service.use((pty) => pty.list()).pipe(Effect.flip, Effect.provide(layer))
+  await network("closed")
+  expect(await Effect.runPromise(list)).toMatchObject({
+    _tag: "PersistentPty.UnavailableError",
+    message: "Недоступно в закрытом контуре: терминал.",
+  })
 })
 
 test("npm refuses even a package installed earlier", async () => {
