@@ -297,13 +297,14 @@ async function runPorts(ui, p, api) {
     ui.need(readInserted() && inserted.value.port_kind === p.port_kind
       && inserted.value.index === (append ? rows.length : index), 'Inserted port differs from request');
     let edited = inserted;
-    if (p.name !== undefined || p.display_name !== undefined) {
-      if (!ui.tid('grdModelPorts;roweditor', wizard)) {
-        const plugin = state.grid.findPlugin?.('rowediting');
-        ui.need(typeof plugin?.startEdit === 'function' && ui.idle(options), 'Row editor unavailable');
-        ui.mutate(() => plugin.startEdit(inserted.record, 0));
-      }
-      const editor = await ui.poll(() => ui.idle(options) && ui.tid('grdModelPorts;roweditor', wizard));
+    let editor = ui.tid('grdModelPorts;roweditor', wizard);
+    if (!editor && (p.name !== undefined || p.display_name !== undefined)) {
+      const plugin = state.grid.findPlugin?.('rowediting');
+      ui.need(typeof plugin?.startEdit === 'function' && ui.idle(options), 'Row editor unavailable');
+      ui.mutate(() => plugin.startEdit(inserted.record, 0));
+      editor = await ui.poll(() => ui.idle(options) && ui.tid('grdModelPorts;roweditor', wizard));
+    }
+    if (editor) {
       if (p.name !== undefined) ui.setField(ui.cmp('colName_cbx', editor), p.name, options);
       if (p.display_name !== undefined) ui.setField(ui.cmp('colDisplayName_txt', editor), p.display_name, options);
       ui.click(ui.tid('roweditorbuttons;update', wizard), options);
@@ -364,8 +365,8 @@ async function runPorts(ui, p, api) {
     const inserted = expectedGroup[insertedIndex];
     if (!inserted.name) inserted.name = result[p.port_direction][insertedIndex]?.name;
   }
-  ui.need(comparable(result) === comparable(wanted), 'Reopened port inventory differs');
   await ui.closeWizard(reopened.wizard);
+  ui.need(comparable(result) === comparable(wanted), 'Reopened port inventory differs');
   const afterLinks = links();
   const intended = apply ? beforeLinks.filter(edge => !removed.includes(edge)) : beforeLinks;
   const edgeStamp = list => list.map(edge => JSON.stringify(edge)).sort().join('\n');

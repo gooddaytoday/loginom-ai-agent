@@ -64,8 +64,8 @@ async function dispatchCanvas(rt, task, requireCanvas, context, readGraph, readP
   receipt, redactor, redactDiagnostic, driver, key, uncertain, ...helpers) {
   const {document_id, workflow_id, mode} = task.parameters;
   let ui;
-  const reply = (status, data, code) => receipt(task, {
-    actionKey: key, status, code, output: {document_id, workflow_id, mode, package_saved: false, ...data},
+  const reply = (status, data, code, message) => receipt(task, {
+    actionKey: key, status, code, message, output: {document_id, workflow_id, mode, package_saved: false, ...data},
     effectPossible: ui?.effect() || status === 'AMBIGUOUS', cleanupComplete: status !== 'AMBIGUOUS',
   });
   const refuse = (reason, data) => {
@@ -138,9 +138,13 @@ async function dispatchCanvas(rt, task, requireCanvas, context, readGraph, readP
       }
     }
     return entry.result;
-  } catch {
+  } catch (error) {
+    const raw = typeof error?.message === 'string' ? error.message : '';
+    const message = redactDiagnostic(raw.replace(/\b[a-z][a-z\d+.-]*:\/\/[^\s<>"']+|\?[^\s<>"']+/gi, '[redacted]'), redactor().text)
+      .replace(/\s+/g, ' ').trim().slice(0, 240) || undefined;
     return ui?.effect() || task.verifyOnly
-      ? reply('AMBIGUOUS', {}, uncertain) : reply('NOT_APPLIED', {reason: 'CANVAS_RUNTIME_REFUSED'}, 'CANVAS_RUNTIME_REFUSED');
+      ? reply('AMBIGUOUS', {}, uncertain, message)
+      : reply('NOT_APPLIED', {reason: 'CANVAS_RUNTIME_REFUSED'}, 'CANVAS_RUNTIME_REFUSED', message);
   }
 }
 

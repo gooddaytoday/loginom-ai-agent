@@ -41,7 +41,7 @@ export const canvasRuntimeTargetsOp = canvasRuntimeOp('targets', modes, {
     parallel_processing: canvasBool, max_threads: maxThreads, min_threads: canvasInt(0, 2147483647),
     vendor_id: STUDIO_ID_SCHEMA, commands: {type: 'array', items: studioObjectSchema({name: canvasEnum(...paletteCommands), enabled: canvasBool})}, base_node_id: STUDIO_ID_SCHEMA, target_tab_tid: canvasText,
   },
-  helpers: [walkTargetTree, configureLoopThreads, paletteNavigate, finishWizard, NODE_LOAD_LIMIT, paletteCommands],
+  helpers: [walkTargetTree, configureLoopThreads, paletteNavigate, finishWizard, wizardNavigation, NODE_LOAD_LIMIT, paletteCommands],
 });
 
 async function walkTargetTree(tree, targetFor, limit, expand) {
@@ -67,7 +67,7 @@ async function walkTargetTree(tree, targetFor, limit, expand) {
   return leaves;
 }
 
-async function targets(ui, p, api, walk, loop, palette, finish, loadLimit, commands) {
+async function targets(ui, p, api, walk, loop, palette, finish, navigation, loadLimit, commands) {
   if (p.mode === 'palette_navigate') return palette(ui, p, api, commands);
   if (p.mode === 'loop_threads' && p.max_threads === 0) return api.refuse('CANVAS_RUNTIME_INVALID_LOOP_THREADS');
   const entry = ui.node(p.node_id);
@@ -108,7 +108,7 @@ async function targets(ui, p, api, walk, loop, palette, finish, loadLimit, comma
     return api.refuse(reason);
   };
   const setup = await open();
-  if (p.mode === 'loop_threads') return loop(ui, p, refuseAfterWizard, setup, restoreChecked, open, finish);
+  if (p.mode === 'loop_threads') return loop(ui, p, refuseAfterWizard, setup, restoreChecked, open, finish, navigation);
   const {wizard, page, controller} = setup;
   const options = {wizard};
   const reference = page.constructor.name === 'ReferenceNodeComponentWizard';
@@ -218,7 +218,7 @@ async function targets(ui, p, api, walk, loop, palette, finish, loadLimit, comma
   let warning;
   if (!apply) await ui.closeWizard(wizard);
   else {
-    const reason = await finish(ui, wizard, controller, {
+    const reason = await finish(ui, wizard, navigation(ui, wizard, controller), {
       allowEmptyWarning: p.allow_empty === true || p.mode === 'set_save_own_configuration' && original === null,
     });
     if (reason) warning = api.diagnostic(reason).slice(0, 400);
@@ -248,30 +248,44 @@ async function targets(ui, p, api, walk, loop, palette, finish, loadLimit, comma
     label, save_own_configuration_visible, save_own_configuration: expectedFlag, applied: apply, ...(warning && {warning})};
 }
 
-async function finishWizard(ui, wizard, controller, {allowEmptyWarning}) {
+function wizardNavigation(ui, wizard, controller) {
   const options = {wizard};
-  const activeCard = () => controller.FCardLayout?.getActiveItem?.()
-    ?? controller.Items?.cardWizardPanel?.getLayout?.()?.getActiveItem?.()
-    ?? ui.all('[data-tid]', wizard).map(el => el.getAttribute('data-tid')).filter(tid => /Wizard$/.test(tid)).join('|');
+  const activeCard = () => {
+    const card = controller.FCardLayout?.getActiveItem?.()
+      ?? controller.Items?.cardWizardPanel?.getLayout?.()?.getActiveItem?.();
+    return card?.el?.dom ?? card;
+  };
+  const visibleStep = () => ui.all('[data-tid]', wizard).map(el => el.getAttribute('data-tid'))
+    .filter(tid => /Wizard(?:-\d+)?$/.test(tid)).join('|') + ui.text(ui.tid('cardWizardPanel;p.h;p.t', wizard));
   const done = () => ui.tid('btnDone', wizard);
   const next = () => ui.tid('btnNext', wizard);
   const warningVisible = () => controller.IgnoreAbortExceptions === true && ui.usable(ui.tid('btnError', wizard));
+  const advance = async (button, {acknowledging = false, ready = () => false} = {}) => {
+    const movingNext = button === next();
+    const beforeCard = activeCard();
+    const beforeStep = visibleStep();
+    const beforeDone = ui.usable(done());
+    ui.click(button, options);
+    return ui.poll(() => {
+      if (ui.wizardClosed(wizard)) return 'closed';
+      if (!ui.idle(options)) return null;
+      if (warningVisible()) return acknowledging ? null : 'warning';
+      return movingNext && (ready() || activeCard() !== beforeCard || visibleStep() !== beforeStep
+        || ui.usable(done()) && (!beforeDone || !ui.usable(next()))) ? 'advanced' : null;
+    });
+  };
+  return {next, done, warningVisible, advance, controller};
+}
+
+async function finishWizard(ui, wizard, {next, done, warningVisible, advance, controller}, {allowEmptyWarning}) {
   const continueAnyway = button => /^Всё равно (?:далее|продолжить)$/iu.test(ui.text(button));
   let warning;
   for (let step = 0; step < 6; step++) {
     if (ui.wizardClosed(wizard)) return warning;
-    const beforeCard = activeCard();
-    const beforeDone = ui.usable(done());
-    const advanced = () => !beforeDone && (activeCard() !== beforeCard || ui.usable(done()));
-    const button = beforeDone ? done() : next();
+    const movingNext = ui.usable(next());
+    const button = movingNext ? next() : done();
     ui.need(!warningVisible(), 'Wizard already shows a warning');
-    ui.click(button, options);
-    const outcome = await ui.poll(() => {
-      if (ui.wizardClosed(wizard)) return 'closed';
-      if (!ui.idle(options)) return null;
-      if (warningVisible()) return 'warning';
-      return advanced() ? 'advanced' : null;
-    });
+    const outcome = await advance(button);
     if (outcome === 'closed') return warning;
     if (outcome === 'warning') {
       ui.need(allowEmptyWarning, 'Unexpected wizard warning');
@@ -281,45 +295,42 @@ async function finishWizard(ui, wizard, controller, {allowEmptyWarning}) {
       const reason = (typeof tip === 'string' ? tip : tip?.text)
         ?? errorEl?.getAttribute('data-qtip') ?? errorEl?.getAttribute('title')
         ?? controller.FException?.Message ?? globalThis.bg?.GetExceptionMsg?.(controller.FException);
-      const confirmation = beforeDone ? done() : next();
+      const confirmation = movingNext ? next() : done();
       ui.need(/Не выбран целевой (?:компонент|узел)/iu.test(reason)
         && continueAnyway(confirmation), 'Unexpected wizard warning');
       warning = reason;
-      ui.click(confirmation, options);
-      await ui.poll(() => ui.wizardClosed(wizard) || ui.idle(options) && advanced());
+      await advance(confirmation, {acknowledging: true});
     }
   }
   ui.need(ui.wizardClosed(wizard), 'Wizard did not close');
   return warning;
 }
 
-async function configureLoopThreads(ui, p, refuseAfterWizard, setup, restoreChecked, open, finish) {
+async function configureLoopThreads(ui, p, refuseAfterWizard, setup, restoreChecked, open, finish, navigation) {
   const {wizard, page, controller} = setup;
   ui.need(page.constructor.name === 'LoopNodeWizard', 'Loop wizard required');
   const options = {wizard};
-  const reach = async ({wizard, controller}, allowRefuse = false) => {
+  const reach = async ({wizard, controller}) => {
     const options = {wizard};
-    const loop = () => controller.FWizardItems.FItems.map(item => item.FWizard)
-      .find(item => item?.constructor?.name === 'LoopParamsWizard');
-    const warningVisible = () => controller.IgnoreAbortExceptions === true && ui.usable(ui.tid('btnError', wizard));
-    if (!warningVisible() && !ui.tid('LoopParamsWizard;pedParallelProcessing;ValueControl', wizard)) {
-      ui.click(ui.tid('btnNext', wizard), options);
-    }
-    const result = await ui.poll(() => {
-      if (!ui.idle(options)) return null;
-      if (warningVisible()) {
-        ui.need(allowRefuse, 'Unexpected Loop target warning');
-        return {refused: 'LOOP_TARGET_UNCONFIGURED'};
+    const {next, warningVisible, advance} = navigation(ui, wizard, controller);
+    const ready = () => ui.tid('LoopParamsWizard;pedParallelProcessing;ValueControl', wizard);
+    for (let step = 0; step <= 6; step++) {
+      await ui.poll(() => ui.idle(options));
+      if (warningVisible()) return {refused: 'LOOP_TARGET_UNCONFIGURED'};
+      if (ready()) {
+        const page = await ui.poll(() => ui.idle(options) && ready() && controller.FWizardItems.FItems
+          .map(item => item.FWizard).find(item => item?.constructor?.name === 'LoopParamsWizard'));
+        const field = name => page.FItems?.[name]?.Controller?.Items?.ValueControl
+          ?? ui.cmp('LoopParamsWizard;' + name + ';ValueControl', wizard);
+        return {parallel: field('pedParallelProcessing'), threads: field('pedMaxThreadCount')};
       }
-      const page = loop();
-      return page && ui.tid('LoopParamsWizard;pedParallelProcessing;ValueControl', wizard) ? {page} : null;
-    });
-    if (result.refused) return result;
-    const field = name => result.page.FItems?.[name]?.Controller?.Items?.ValueControl
-      ?? ui.cmp('LoopParamsWizard;' + name + ';ValueControl', wizard);
-    return {parallel: field('pedParallelProcessing'), threads: field('pedMaxThreadCount')};
+      if (step === 6 || !ui.usable(next())) break;
+      const outcome = await advance(next(), {ready});
+      ui.need(outcome !== 'closed', 'Loop wizard closed before its parameters were available');
+    }
+    return {refused: 'LOOP_PARAMS_UNAVAILABLE'};
   };
-  const fields = await reach(setup, true);
+  const fields = await reach(setup);
   if (fields.refused) return refuseAfterWizard(wizard, fields.refused);
   const {parallel, threads} = fields;
   const loopInterface = globalThis.bg?.BG_LoopComponentIntf;
@@ -341,8 +352,11 @@ async function configureLoopThreads(ui, p, refuseAfterWizard, setup, restoreChec
   if (want !== undefined && ((!automatic && want < before.min_threads) || threads.getErrors?.(want)?.length)) {
     return rejectThreads();
   }
-  if (p.parallel_processing !== undefined) ui.setField(parallel, p.parallel_processing, options);
-  if (want !== undefined) {
+  if (p.parallel_processing !== undefined && p.parallel_processing !== before.parallel_processing) {
+    ui.setField(parallel, p.parallel_processing, options);
+  }
+  if (want !== undefined && read(fields).max_threads !== p.max_threads) {
+    if (!ui.usable(threads?.el?.dom)) return refuseAfterWizard(wizard, 'LOOP_THREAD_CONTROL_UNAVAILABLE');
     ui.setField(threads, want, options);
     if (threads.isValid?.() === false) return rejectThreads();
   }
@@ -350,11 +364,16 @@ async function configureLoopThreads(ui, p, refuseAfterWizard, setup, restoreChec
   ui.need(draft.parallel_processing === (p.parallel_processing ?? before.parallel_processing)
     && draft.max_threads === (p.max_threads ?? before.max_threads), 'Loop thread draft differs');
   const apply = p.action === 'apply';
-  if (apply) await finish(ui, wizard, controller, {allowEmptyWarning: false});
+  if (apply) await finish(ui, wizard, navigation(ui, wizard, controller), {allowEmptyWarning: false});
   else await ui.closeWizard(wizard);
   if (p.action !== 'read') {
     const reopened = await open();
-    const after = read(await reach(reopened));
+    const fields = await reach(reopened);
+    if (fields.refused) {
+      if (!ui.wizardClosed(reopened.wizard)) await ui.closeWizard(reopened.wizard);
+      ui.need(false, fields.refused);
+    }
+    const after = read(fields);
     ui.need(JSON.stringify(after) === JSON.stringify(apply ? draft : before), 'Reopened Loop thread settings differ');
     await ui.closeWizard(reopened.wizard);
   }
@@ -365,13 +384,21 @@ async function configureLoopThreads(ui, p, refuseAfterWizard, setup, restoreChec
 async function paletteNavigate(ui, p, api, names) {
   const tree = ui.model.Items?.pnlDerivedVendors;
   if (!tree?.getStore) return api.refuse('DERIVED_PALETTE_UNAVAILABLE');
-  if (!ui.visible(tree.el?.dom)) {
-    const section = ui.model.Items.pnlDerivedVendorsContainer;
-    ui.need(section?.collapsed && typeof section.expand === 'function' && ui.idle(), 'Derived palette is hidden');
+  const section = ui.model.Items.pnlDerivedVendorsContainer;
+  const expanded = () => !section?.collapsed && ui.visible(tree.el?.dom)
+    && (tree.el?.dom?.getBoundingClientRect?.()?.height ?? 0) > 20;
+  if (!expanded()) {
+    ui.need(typeof section?.expand === 'function' && ui.idle(), 'Derived palette is hidden');
     ui.mutate(() => section.expand());
   }
+  const root = await ui.poll(() => {
+    if (!expanded() || !ui.idle()) return null;
+    const store = tree.getStore();
+    const root = store?.getRoot();
+    return root && !store.isLoading?.() && !(store.updating > 0) && !root.data?.loading ? root : null;
+  });
   const matches = [];
-  tree.getStore().getRoot().cascadeBy(row => {
+  root.cascadeBy(row => {
     if (ui.model.IsDerivedVendorTreeNode(row) && String(row.data.vendorGuid).toLowerCase() === p.vendor_id.toLowerCase()) {
       matches.push(row);
     }
