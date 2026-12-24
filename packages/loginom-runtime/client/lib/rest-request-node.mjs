@@ -105,14 +105,19 @@ async function readRestOutputs(channel,read,ctx){
  return {verified:true,cleanup_complete:true,effect_possible:true,status:ports.every(p=>p.sample_complete)?'complete':'partial',execution_id:ctx.execution.execution_id,evidence_ref:ctx.receipt_id,ports};
 }
 
+// The URL encoder this runtime generated for one REST, recognized from the graph.
+function generatedEncoder(graph,nodeId){
+ const encoder=graph.nodes.find(n=>n.ref.node_id===nodeId);
+ return encoder?.type==='programming.javascript'&&/^URL[ _]query[ _]encoding[ _][0-9a-f]{32}$/.test(encoder.label??'')
+  &&graph.links.filter(e=>e.source===nodeId).length===1&&!(graph.variable_links??[]).some(e=>e.source===nodeId||e.target===nodeId)?encoder:null;
+}
+
 // LAB-1904 r5/model.stdout:65→80: "create a NEW REST" alone left the old REST,
 // union, Calculator and Export as a second chain. Name the replacement steps
 // with the observed refs: the old REST, its generated encoder and consumers.
 export function restReplacementStep(graph,restId,input){
  const node=id=>graph.nodes.find(n=>n.ref.node_id===id);
- const encoder=input&&node(input.source);
- const generated=!!encoder&&encoder.type==='programming.javascript'&&/^URL[ _]query[ _]encoding[ _][0-9a-f]{32}$/.test(encoder.label??'')
-  &&graph.links.filter(e=>e.source===input.source).length===1&&!(graph.variable_links??[]).some(e=>e.source===input.source||e.target===input.source);
+ const generated=!!input&&!!generatedEncoder(graph,input.source);
  // The saved connection's graph reference is removed only when this REST alone uses it.
  const services=graph.rest_connection_links??[],own=services.filter(e=>e.target===restId&&e.input==='connection:0');
  const reference=own.length===1&&services.filter(e=>e.source===own[0].source).length===1&&node(own[0].source)?own[0].source:null;
@@ -142,7 +147,7 @@ export function createRestRequestNodeSupport(config){
   const drivers=createTabularTransformNodeSupport(config,{...implementation,
    preflight:async(options,ctx)=>{
     if(!request.parameters.connection)return {verified:true,cleanup_complete:true,effect_possible:false,not_applicable:true};
-    let existingInput=null;
+    let existingInput=null,encoded=null;
     if(request.target.kind==='existing'&&request.inputs.length){
      const graph=await options.operation.nodeTargetAdapter.observe({document_id:request.document_id,workflow_ref:request.workflow_ref},ctx.deadline,ctx.signal);
      need(graph.complete===true&&graph.document_id===request.document_id&&JSON.stringify(graph.workflow_ref)===JSON.stringify(request.workflow_ref),'complete owned graph is required before query encoding');
@@ -151,7 +156,13 @@ export function createRestRequestNodeSupport(config){
      const links=graph.links.filter(link=>link.target===request.target.ref.node_id&&link.input===0);
      need(links.length<=1,'input 0 is ambiguous');
      existingInput=links[0]??null;
-     if(existingInput&&(existingInput.source!==request.inputs[0].source.node_id||existingInput.output!==request.inputs[0].output)){
+     const carries=link=>link.source===request.inputs[0].source.node_id&&link.output===request.inputs[0].output;
+     // Behind its own encoder the REST still reads the caller's table: keep the encoder link.
+     const encoder=existingInput&&generatedEncoder(graph,existingInput.source);
+     if(encoder&&graph.links.filter(link=>link.target===existingInput.source).every(carries)&&graph.links.some(link=>link.target===existingInput.source&&link.input===0))
+      encoded={source:encoder.ref,output:existingInput.output,input:0};
+     options.operation.restEncodedInput=!!encoded;
+     if(existingInput&&!encoded&&!carries(existingInput)){
       const error=Error('REST request: input 0 is connected to a different raw source or output; no encoder or connection was created. '+restReplacementStep(graph,request.target.ref.node_id,existingInput));
       error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};
       throw error;
@@ -179,7 +190,7 @@ export function createRestRequestNodeSupport(config){
     // generated encoder exists, so that refusal leaves the graph unchanged and release can settle.
     const encode=request.inputs.length>0&&!existingInput&&request.parameters.query_parameters.length>0;
     const checked=encode&&request.target.kind==='existing'?await connect():null;
-    const target_inputs=request.inputs.length?(existingInput||!request.parameters.query_parameters.length?request.inputs:[await prepareQueryEncoder(options,ctx,config)]):null;
+    const target_inputs=encoded?[encoded]:request.inputs.length?(existingInput||!request.parameters.query_parameters.length?request.inputs:[await prepareQueryEncoder(options,ctx,config)]):null;
     const result=checked??await connect();
     connection=result.connection;return {...result,...(target_inputs?{target_inputs}:{})};
    },
@@ -194,7 +205,7 @@ export function createRestRequestNodeSupport(config){
    },
    configure:async(channel,p,{request})=>{
     const ctx={document_id:request.document_id,workflow_ref:request.workflow_ref,node:options.operation.nodeApply.node,deadline:options.operation.deadline};
-    const result=await runRestStep(options,ctx,'configure',makeRestRequestCode,{...p,new_node:request.target.kind==='new',...(options.operation.restHeaderVariables?{header_variables:options.operation.restHeaderVariables}:{})},config);
+    const result=await runRestStep(options,ctx,'configure',makeRestRequestCode,{...p,new_node:request.target.kind==='new',...(options.operation.restEncodedInput?{encoded_input:true}:{}),...(options.operation.restHeaderVariables?{header_variables:options.operation.restHeaderVariables}:{})},config);
     return {...result,configuration:{...result.configuration,connection}};
    },
   }).nodeApplyDriverFactory(options);

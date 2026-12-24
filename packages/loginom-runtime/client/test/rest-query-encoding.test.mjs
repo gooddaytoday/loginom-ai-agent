@@ -189,7 +189,8 @@ test('LAB-1904 refusal names the replaced REST, its generated encoder and each c
   {ref:id('rest'),type:'integration.rest_request'},{ref:id('import'),type:'imports.text'},
   {ref:id('old'),type:'programming.javascript',label:'URL query encoding '+'d'.repeat(32)},
   {ref:id('union'),type:'transform.col_union_data'},{ref:id('calc'),type:'transform.calculator'}],
-  links:[{source:'import',output:0,target:'old',input:0},{source:'old',output:0,target:'rest',input:0},
+  // The old encoder reads another table than the request names.
+  links:[{source:'sheet',output:0,target:'old',input:0},{source:'old',output:0,target:'rest',input:0},
    {source:'rest',output:1,target:'union',input:1},{source:'rest',output:0,target:'union',input:0},
    {source:'import',output:0,target:'union',input:2},{source:'union',output:0,target:'calc',input:0}],
   rest_connection_links:[{tid:'t',source:'conn',target:'rest',output:'connection:0',input:'connection:0'}]},before=structuredClone(graph);
@@ -277,4 +278,32 @@ test('#1408 existing REST checks its saved connection before creating a query en
  assert.equal(operation.restQueryEncoder,undefined);
  assert.equal(events.some(e=>e.operation_id?.startsWith('rest-url-')),false);
  assert.deepEqual(graph,before);
+});
+
+// A REST edit (headers, for one) repeats the raw table, while input 0 holds the
+// encoder this runtime generated from it: that is the same source.
+test('an existing REST behind its own query encoder accepts the raw source and keeps the encoder link',async()=>{
+ const id=node_id=>({document_id:'doc',workflow_id:'flow',node_id});
+ const run=async(change=()=>{})=>{
+  const r={...request(),target:{kind:'existing',type:'integration.rest_request',ref:id('rest')},mode:'request',finish:'execute',mappings:[],read:{ports:[],sample_rows:0,require_exact_numbers:false}};
+  r.parameters.connection={name:'Echo'};r.parameters.headers=[{name:'X-Trace',value:'2'}];
+  const graph={complete:true,document_id:'doc',workflow_ref:r.workflow_ref,
+   nodes:[{ref:id('rest'),type:'integration.rest_request'},{ref:id('import'),type:'imports.text'},{ref:id('enc'),type:'programming.javascript',label:'URL query encoding '+'d'.repeat(32)}],
+   links:[{source:'import',output:0,target:'enc',input:0},{source:'enc',output:0,target:'rest',input:0}]};
+  change(graph);
+  const operation={id:r.operation_id,parameters:r,nodeTargetAdapter:{observe:async()=>structuredClone(graph)}};
+  const drivers=createRestRequestNodeSupport({targetOrigin:'https://app.loginom.ai',targetBuild:'7.4.2'}).nodeApplyDriverFactory({operation,now:Date.now,onRecord:async e=>e,receiptOptions:()=>({}),
+   execute:async code=>{assert.match(code,/rest_connection/);return {status:'SUCCEEDED',action_key:'node.rest.connection.internal',action_revision:'1',operation_id:operation.id+':n'+operation.nodeStepSequence,
+    phase:'connection',effect_possible:false,cleanup_complete:true,output:{verified:true,effect_possible:false,cleanup_complete:true,connection:{name:'Echo'}},error:null,trace:[]};}});
+  const result=await drivers.beforeTarget({deadline:Date.now()+60000}).catch(error=>error);
+  return {result,operation};
+ };
+ const {result,operation}=await run();
+ assert.deepEqual(result.target_inputs,[{source:id('enc'),output:0,input:0}]);
+ assert.equal(operation.restQueryEncoder,undefined);
+ // Not this runtime's encoder, or an encoder of another table: still refused.
+ for(const change of [g=>g.nodes[2].label='Parse',g=>g.links[0].source='other',g=>g.links[0].output=1,g=>g.links.push({source:'enc',output:0,target:'else',input:0})]){
+  const refused=await run(change);
+  assert.match(refused.result.message,/different raw source or output/);
+ }
 });

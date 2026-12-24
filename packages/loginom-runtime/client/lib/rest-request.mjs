@@ -145,6 +145,8 @@ export async function restRequestCapability(page,t,readContext){
    need(t.body_field===undefined||current.columns.some(c=>c.name===t.body_field&&c.type===5),'body_field requires an observed string input field');
    await quiet();await guard();await point(tid);
    const value=()=>find(tid).locator('input').inputValue();
+   // The encoder leaves only the saved body raw: another column would be sent unencoded, or the body encoded.
+   need(!t.encoded_input||t.body_field===undefined||await value()===t.body_field,'the generated query encoder was prepared for the saved body_field; keep it or create a new REST node');
    if(t.body_field!==undefined&&await value()!==t.body_field){
     await click(tid+';trg_picker');
     await wait('request body options',async()=>await find(tid+';boundlist;'+t.body_field).count()===1);
