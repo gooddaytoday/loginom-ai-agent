@@ -1,0 +1,15 @@
+{
+  "package_path": "/own/exports-warehouse-draft.lgp",
+  "nodes": [
+    {"type": "exports.warehouse"}
+  ],
+  "outputs": [],
+  "external_effects": {
+    "kind": "dw_write",
+    "target_node_type": "exports.warehouse",
+    "cold_execute_forbidden": true,
+    "expected_write_count": 1,
+    "before": {"A": "10", "B": "20"},
+    "after": {"A": "5", "B": "20", "C": "7"}
+  }
+}

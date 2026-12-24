@@ -1,0 +1,12 @@
+{
+  "note": "Stage-0 synthetic draft seed for imports-warehouse (Firebird 2.5.9). Freeze after live discovery.",
+  "product_order": ["Alpha", "Beta", "Gamma"],
+  "sales": [
+    {"product": "Alpha", "amount": 10.0},
+    {"product": "Alpha", "amount": 20.0},
+    {"product": "Beta", "amount": 15.0},
+    {"product": "Gamma", "amount": 5.0},
+    {"product": "Gamma", "amount": 10.0},
+    {"product": "Gamma", "amount": 15.0}
+  ]
+}
