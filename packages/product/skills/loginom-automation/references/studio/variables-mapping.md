@@ -45,6 +45,7 @@ For VAR-13, target the node that owns `Input_ControlVar`. If needed, reveal
 it first with `show`. Use `default` for an existing unlinked variable and
 supply its current type. A linked variable or locked type/value editor
 produces a refusal before any value is written.
+For control input operations and adding rows, see [Control input mappings](variables-mapping-controls.md).
 Use `hide` on a disconnected control port. To verify a retained default after
 showing it again, issue `default` with that exact type and value and check
 `changed: false`.

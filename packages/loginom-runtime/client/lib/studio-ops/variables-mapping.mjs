@@ -194,10 +194,10 @@ async function runVariablesMapping(page,task,inspect,checkOutput) {
     if (typeof observed?.refusal==='string') throw new Refusal(observed.refusal);
     return observed;
   };
-  const wait = async (step,detail) => {
+  const wait = async (step,detail,until=deadline) => {
     const stage = stepAliases[step]??step;
     lastStep = safeSteps.has(stage)?stage:'unknown';
-    const end = step==='closed_wizard'?deadline:Math.min(deadline,Date.now()+4000);
+    const end = step==='closed_wizard'?until:Math.min(until,Date.now()+4000);
     while (Date.now()<end) {
       const result = await observe(step,detail);
       if (step==='port_menu' && result?.dismiss_tooltip) {
@@ -209,8 +209,9 @@ async function runVariablesMapping(page,task,inspect,checkOutput) {
     throw new Refusal('Timed out waiting for '+step+(buttons ? ' (visible button TID suffixes: '+buttons+')' : ''));
   };
   const require = (condition,message) => {if (!condition) throw new Refusal(message);};
-  const click = async (step,detail,options={}) => {
-    const point = await wait(step,detail);
+  const click = async (step,detail,options={},end) => {
+    const point = await wait(step,detail,end);
+    if (end!==undefined) require(Date.now()<end,'Timed out waiting for '+step);
     if (step==='show' || step==='hide' || step==='done') {
       captureProof(true);
       effect = true;
@@ -218,13 +219,14 @@ async function runVariablesMapping(page,task,inspect,checkOutput) {
     if (step==='done') donePending = true;
     await page.mouse.click(point.x,point.y,options);
   };
-  const untilSurface = async (expected,limit=4000) => {
+  const untilSurface = async (expected,{end=Date.now()+4000,opening=false}={}) => {
     lastStep = 'surface';
-    const end = Math.min(deadline,Date.now()+limit);
-    while (Date.now()<end) {
-      const surface = await observe('surface');
+    const limit = Math.min(deadline,end);
+    while (Date.now()<limit) {
+      const surface = await observe('surface',opening);
       if (expected.includes(surface)) return surface;
-      await page.waitForTimeout(60);
+      const remaining = limit-Date.now();
+      if (remaining>0) await page.waitForTimeout(Math.min(60,remaining));
     }
     throw new Refusal('The expected Studio surface did not appear');
   };
@@ -252,9 +254,24 @@ async function runVariablesMapping(page,task,inspect,checkOutput) {
       originalEdges ??= target.edges;
       require(same(originalEdges,target.edges),'The original graph edges changed');
     }
-    await click('port_menu',null,{button:'right'});
+    const rightClick = {button:'right'};
+    await click('port_menu',null,rightClick);
     await click('open');
-    require(await untilSurface(['wizard','deactivate'])==='wizard','Studio requires deactivating the node before editing this port');
+    const end = Math.min(deadline,Date.now()+4000);
+    const openingSurfaces = ['wizard','deactivate','port_locked'];
+    let surface = await untilSurface(openingSurfaces,{end,opening:true});
+    while (surface==='port_locked') {
+      if (await untilSurface(['graph','port'],{end})==='port') {
+        await wait('escape_menu',null,end);
+        require(Date.now()<end,'Timed out waiting for escape_menu');
+        await page.keyboard.press('Escape');
+        await untilSurface(['graph'],{end});
+      }
+      await click('port_menu',null,rightClick,end);
+      await click('open',null,{},end);
+      surface = await untilSurface(openingSurfaces,{end,opening:true});
+    }
+    require(surface==='wizard','Studio requires deactivating the node before editing this port');
     if (kind==='mapping') {
       const linksMode = await wait('links_mode_active');
       if (linksMode==='unavailable') {
@@ -773,7 +790,7 @@ async function runVariablesMapping(page,task,inspect,checkOutput) {
     if (started && cleanup) {
       try {
         deadline = task.deadline;
-        if (donePending) await untilSurface(['graph'],1000).catch(()=>{});
+        if (donePending) await untilSurface(['graph'],{end:Date.now()+1000}).catch(()=>{});
         await close();
         cleanupStage = 'ok';
       } catch {
@@ -923,8 +940,8 @@ function inspectVariablesMapping({task,step,detail},studio,observeFilter,Refusal
   const engineForm = wizardRoot+';DerivedVariablesMappingEngineOutputPortWizard';
   const formTids = derivedOutput ? [wizardRoot+';DerivedVariablesOutputSocketWizard',engineForm]
     : [wizardRoot+';'+(local?'VariablesEditValuesWizard':'TuneVariablesMappingWizard')];
-  const dialog = unique(all('[role="dialog"],[role="alertdialog"],.x-window,.bg-dialog,.x-message-box')
-    .filter(el=>!isInfoToast(el)));
+  const windows = all('[role="dialog"],[role="alertdialog"],.x-window,.bg-dialog,.x-message-box');
+  const dialog = unique(windows.filter(el=>!isInfoToast(el)));
   const menu = unique(exact('mn'));
   const wrapper = unique(exact(wizardRoot));
   const owner = receipts?.get(task.operationId);
@@ -965,6 +982,13 @@ function inspectVariablesMapping({task,step,detail},studio,observeFilter,Refusal
     if (wrapper && owner.closing && text==='Подтвердить Вы действительно хотите закрыть мастер настройки? Да Нет') return 'cancel_wizard';
     return null;
   };
+  if (step==='surface' && detail && owner.openToasts && !dialog) {
+    const newToasts = windows.filter(el=>isInfoToast(el) && !owner.openToasts.includes(el));
+    const lockMessage = 'Информация Узел временно недоступен для редактирования. Попробуйте повторить это действие позже.';
+    owned(newToasts.every(el=>el.matches('.x-window[data-tid="toast"].bg-notify-msg-color-info')
+      && el.innerText.replace(/\s+/g,' ').trim()===lockMessage),'Studio displayed an unexpected notification while opening the variable port');
+    if (newToasts.length && graph && !wrapper && unmasked()) return 'port_locked';
+  }
   if (graph) {
     if (step==='surface') {
       if (dialog) return messageKind();
@@ -1069,7 +1093,10 @@ function inspectVariablesMapping({task,step,detail},studio,observeFilter,Refusal
     const actual = menuKind();
     if (step==='open' && actual==='port') {
       const p = point(inside(menu,'mn;mniConfigurePort'));
-      if (p) owner.open = true;
+      if (p) {
+        owner.open = true;
+        owner.openToasts = windows.filter(isInfoToast);
+      }
       return p;
     }
     if ((step==='show' || step==='hide') && actual==='node') {

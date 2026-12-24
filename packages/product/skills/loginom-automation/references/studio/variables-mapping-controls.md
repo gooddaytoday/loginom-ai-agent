@@ -4,6 +4,12 @@ Use the prepared writable workflow, exact node ID, and a fresh operation ID
 with [`dock_variables_mapping`](variables-mapping.md). For an input port use
 `kind: "mapping"` and the observed `port` index or `"control"`.
 
+On the control input, use `kind: "mapping", port: "control"` for `inspect`,
+`find`, `add`, `remove`, `link`, `sync`, `auto_link` and `set_autosync`.
+`kind: "control"` accepts only `show`, `hide` and `default`. The `default`
+change edits an existing unlinked row. Create a missing row first with
+`kind: "mapping", port: "control", change: "add"`.
+
 | Change | Additional arguments | What to check |
 | --- | --- | --- |
 | `inspect` | Optional exact `name` | `source_count`, `target_count`, `links_available`, `link_count`, and the first 12 pairs. With `name`, compare available native target properties, including label, type, description and link flags. If Studio hides the autosync control, its state is omitted. |
@@ -22,6 +28,8 @@ For an active node, port editing can produce a deactivation prompt. Dock
 declines it. If deactivation is requested, run
 [`dock_scenario_execution`](scenario-execution.md) with
 `mode: "deactivate_node"` for that node first, then open the editor.
+If a read activates the node, run `deactivate_node` before removing a local
+variable in the `scenario` or `submodel` scope.
 
 These commands address normal variable inputs and the visible control input.
 Check the source node for a reference node's output configuration. The

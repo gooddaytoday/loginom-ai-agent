@@ -1286,6 +1286,38 @@ test('disabling autosync preserves the pairs and a second call is a no-op', asyn
   assert.equal(ui.gestures.filter(action=>action==='done').length,1);
 });
 
+test('VARS-188 reopens the submodel port after the transient lock toast', {
+  skip:!existsSync(browserPath),
+}, async t => {
+  const page = await openNativeVariablesPage(t,true);
+  await page.evaluate(()=>{
+    globalThis.testOpenToast = 'Узел временно недоступен для редактирования. Попробуйте повторить это действие позже.';
+  });
+  const result = await runBrowser({kind:'submodel',change:'upsert',name:'SubOnly',type:'string',value:'sub-ok'},page,8000);
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.cleanup_complete,true);
+  assert.deepEqual(await page.evaluate(()=>globalThis.testGestures),
+    ['open','dismiss menu','open','add','apply','done','open','close wizard']);
+  assert.deepEqual(await page.evaluate(()=>globalThis.testLocalRows),[['SubOnly',5,'sub-ok']]);
+  assert.deepEqual(await page.evaluate(()=>globalThis.testParentRows),[['ParentOnly',5,'parent']]);
+  assert.equal(await page.locator('[data-tid="MF;TF-1;WizrdMCF"]').count(),0);
+});
+
+test('VARS-188 refuses a different info toast and closes the port menu', {
+  skip:!existsSync(browserPath),
+}, async t => {
+  const page = await openNativeVariablesPage(t,true);
+  await page.evaluate(()=>{globalThis.testOpenToast = 'Редактирование порта недоступно.';});
+  const result = await runBrowser({kind:'submodel',change:'upsert',name:'SubOnly',type:'string',value:'sub-ok'},page,8000);
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.error.code,'VARIABLE_MAPPING_REFUSED');
+  assert.match(result.error.message,/unexpected notification.*\[stage=surface cleanup=ok\]$/);
+  assert.equal(result.effect_possible,false);
+  assert.equal(result.cleanup_complete,true);
+  assert.deepEqual(await page.evaluate(()=>globalThis.testLocalRows),[]);
+  assert.deepEqual(await page.evaluate(()=>globalThis.testGestures),['open','dismiss menu']);
+});
+
 test('the native browser guard rejects parent scope and cancels an x-item-disabled control editor', {
   skip:!existsSync(browserPath),
 }, async t => {
@@ -1827,7 +1859,7 @@ function nativeVariablesFixture(scope) {
     const menu = make(document.body,'mn');
     model.FPortContextMenu = native(menu,{});
     model.FCurrentPortMenu = endpoint;
-    if (globalThis.testHidePortInMenu || globalThis.testForeignPortHit) {
+    if (globalThis.testHidePortInMenu || globalThis.testForeignPortHit || globalThis.testOpenToast) {
       if (globalThis.testHidePortInMenu) port.style.visibility = 'hidden';
       document.addEventListener('keydown',event=>{
         if (event.key!=='Escape') return;
@@ -1839,6 +1871,13 @@ function nativeVariablesFixture(scope) {
     }
     button(menu,'mn;mniConfigurePort','Настроить порт',()=>{
       gestures.push('open');
+      if (globalThis.testOpenToast) {
+        const toast = make(document.body,'toast','Информация '+globalThis.testOpenToast);
+        toast.className = 'x-window bg-notify-msg-color-info';
+        native(toast,{$className:'Ext.window.Toast',modal:false});
+        globalThis.testOpenToast = null;
+        return;
+      }
       menu.remove();
       openWizard();
     });
