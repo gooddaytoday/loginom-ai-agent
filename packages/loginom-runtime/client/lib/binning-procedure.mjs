@@ -117,7 +117,7 @@ export async function configureBinning(channel,parameters,{request,inputMapping,
  // The settings panel of a field scrolls in a short window, and its lower controls are out of sight until then.
  const show=async match=>{
   for(let step=0,down=true;!s.ui.elements.some(match)&&step<20;step++){
-   const anchor=s.ui.elements.find(e=>e.tid?.includes(';MethodSettingFrame;')&&e.scroll&&e.allowed_actions.includes('scroll'));
+   const anchor=s.ui.elements.find(e=>e.tid?.startsWith('MethodSettingFrame;')&&e.scroll&&e.allowed_actions.includes('scroll'));
    if(!anchor)return;
    const {ref,top,max_top}=anchor.scroll;if(down&&top>=max_top)down=false;
    if(!down&&top<=0)return;

@@ -8,7 +8,7 @@ async function methodSelection({method='count',replaceEditor=false,closeEditor=f
  const code={width:2,count:3,sd:5}[method],label={width:'Ширина',count:'Количество',sd:'Коэффициенты СКО'}[method],sizeKey=method==='width'?'edtBinWidth;ValueControl':'cbbCountBins;ValueControl';
  let replacementTicks=0,replacementPending=false,top=0;
  // The panel of a short window: the number of bins is out of sight until it is scrolled to its end.
- const panel=base+';MethodSettingFrame;',settle=()=>{s.ui.elements=[cell('W;btnNext','next',['wizard_step']),{...cell(panel+'chkStrictLowerLimit;DisplayEl','limit',['set_checked','scroll']),scroll:{ref:'panel',top,max_top:86}},
+ const panel='MethodSettingFrame;',settle=()=>{s.ui.elements=[cell('W;btnNext','next',['wizard_step']),{...cell(panel+'chkStrictLowerLimit;DisplayEl','limit',['set_checked','scroll']),scroll:{ref:'panel',top,max_top:86}},
   ...(top>=86?[{tid:null,ref:'size',identity:{anchor_tid:panel+sizeKey},signature:{tag:'input'},allowed_actions:['fill','press']}]:[])];};
  const field={index:0,record_id:'record-X',label:'X',type:'real',method_code:0,bins_count:0,automatic:false};
  const c={verified:true,binding_ready:true,fields:[field],selected:field,method_editor:null,frame:null,settings:null,intervals:[],state:'settings'};
