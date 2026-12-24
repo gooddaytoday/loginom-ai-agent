@@ -365,19 +365,34 @@ export async function xsdScenarioSurface(rt,args) {
     const filterValue = filter?.getValue();
     const view = tree.getView?.();
     const accordionLayout = accordion.getLayout?.();
+    const accordionClosed = collapsed(accordion), sectionClosed = collapsed(section);
+    const sectionExpandRequested = !accordionClosed && sectionClosed;
     state.palette = {tree,view,animate:view?.animate,accordion,section,activeSection,filter,filterValue,
       accordionLayout,accordionAnimate:accordionLayout?.animate,expanded:new Set(),
-      sectionClosed:collapsed(section),accordionClosed:collapsed(accordion)};
+      sectionClosed,accordionClosed,sectionExpandRequested};
     if (view) view.animate = false;
     if (accordionLayout) accordionLayout.animate = false;
     if (filterValue) filter.setValue('');
-    if (collapsed(accordion)) accordion.expand(false);
-    if (collapsed(section)) section.expand(false);
+    if (accordionClosed) accordion.expand(false);
+    else if (sectionExpandRequested) section.expand(false);
     return true;
   }
   if (step==='palette_list') {
-    const {palette} = state, store = palette.tree.getStore(), root = store?.getRoot?.();
-    if (!clear() || !visible(palette.tree.el?.dom) || !root?.data?.loaded || store.isLoading?.()) return null;
+    const {palette} = state, {accordion,section,activeSection,tree} = palette;
+    if (!clear()) return {blocked:'clear'};
+    if (accordion.collapsed!==false) return {blocked:'accordion_collapsed'};
+    if ([accordion,section,activeSection].some(panel=>panel?.el?.getActiveAnimation?.())) return {blocked:'animation'};
+    if (section.collapsed!==false) {
+      // ExtJS ignores a section expand until the accordion finishes opening.
+      if (!palette.sectionExpandRequested && section.expand) {
+        palette.sectionExpandRequested = true;
+        section.expand(false);
+      }
+      return {blocked:'section_collapsed'};
+    }
+    if (!visible(tree.el?.dom)) return {blocked:'palette_tree'};
+    const store = tree.getStore(), root = store?.getRoot?.();
+    if (!root?.data?.loaded || store.isLoading?.()) return {blocked:'palette_store'};
     const stack = [[root,[]]], rows = [];
     let visited = 0;
     while (stack.length) {
@@ -431,8 +446,10 @@ export async function xsdScenarioSurface(rt,args) {
   if (step==='palette_point') {
     const {palette} = state, {tree,record,accordion,section,activeSection,lastPoint} = palette;
     palette.lastPoint = null;
-    if (!clear() || section.collapsed!==false || accordion.collapsed!==false
-      || [accordion,section,activeSection].some(panel=>panel?.el?.getActiveAnimation?.())) return null;
+    if (!clear()) return {blocked:'clear'};
+    if (accordion.collapsed!==false) return {blocked:'accordion_collapsed'};
+    if (section.collapsed!==false) return {blocked:'section_collapsed'};
+    if ([accordion,section,activeSection].some(panel=>panel?.el?.getActiveAnimation?.())) return {blocked:'animation'};
     const view = tree.getView(), viewport = view.el?.dom;
     let row = view.getNode(record);
     if (!row || !viewport?.contains(row) || view.getRecord(row)!==record) return {blocked:'palette_row'};
@@ -450,7 +467,7 @@ export async function xsdScenarioSurface(rt,args) {
     if (!point) return {blocked:'hit_point'};
     if (point.x!==lastPoint?.x || point.y!==lastPoint?.y) {
       palette.lastPoint = point;
-      return null;
+      return {blocked:'point_unstable'};
     }
     state.menuOpened = true;
     return point;

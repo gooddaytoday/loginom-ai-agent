@@ -17,7 +17,9 @@ async function run(fixture, action, args = {}) {
   fixture.globals.Date = Date;
   const page = {...fixture.page,evaluate:async expression=>{
     fixture.evaluations = (fixture.evaluations ?? 0) + 1;
-    return structuredClone(await runInNewContext(expression,fixture.globals));
+    const result = await runInNewContext(expression,fixture.globals);
+    if (result?.blocked) fixture.paletteBlocks?.push(result.blocked);
+    return structuredClone(result);
   }};
   const runtime = createActionRuntime({...fixture.workspaceContext,pinned:{actions:new Map(),selectors:new Map()},
     now:()=>Date.now()-57_000,execute:code=>runInNewContext(code,{Date})(page)});
@@ -283,19 +285,64 @@ test('palette restores animation even when a branch collapse throws',async ()=>{
   assert.equal(layout.animate,true);
 });
 
-test('palette lists and adds a reference by label from a collapsed pane with a clipped tree',async ()=>{
-  const ui = scenario(), {local,restored} = palette(ui);
+test('palette lists and adds a reference after ExtJS opens the accordion and then the section',async ()=>{
+  const ui = scenario(), {local,accordion,section,other,rows} = palette(ui);
   const {pnlConnections:tree} = ui.model.Items;
   const viewport = tree.getView().el.dom;
   viewport.rect.height = ui.globals.innerHeight - viewport.rect.y + 1;
   const label = local.data.text = 'QA XSD first';
   const connection_id = local.data.connection_id;
+  const row = rows.get(local), expandedY = {viewport:viewport.rect.y,row:row.rect.y};
+  let openingAccordion = 0, openingSection = 0;
+  let mask;
+  ui.paletteBlocks = [];
+  const sectionExpandCalls = [];
+  function collapseSection() {
+    section.collapsed = 'top';
+    viewport.rect.y = 1134;
+    row.rect.y = 1157;
+  }
+  collapseSection();
+  accordion.expand = ()=>{
+    openingAccordion = 3;
+    mask = ui.addElement(ui.document.body,'div',{className:'x-mask'});
+  };
+  accordion.collapse = ()=>{accordion.collapsed = 'left';};
+  accordion.el = {getActiveAnimation:()=>openingAccordion || null};
+  section.expand = animate=>{
+    sectionExpandCalls.push([accordion.collapsed,openingAccordion,animate]);
+    // ExtJS ignores a child expand while the parent is collapsed.
+    if (accordion.collapsed===false) openingSection = 2;
+  };
+  other.expand = ()=>{
+    other.collapsed = false;
+    collapseSection();
+  };
+  ui.page.waitForTimeout = async ()=>{
+    mask.remove();
+    if (openingAccordion && --openingAccordion===1) accordion.collapsed = false;
+    if (openingSection && --openingSection===0) {
+      section.collapsed = false;
+      other.collapsed = 'top';
+      viewport.rect.y = expandedY.viewport;
+      row.rect.y = expandedY.row;
+    }
+  };
+  function assertRestored() {
+    assert.equal(accordion.collapsed,'left');
+    assert.equal(section.collapsed,'top');
+    assert.equal(other.collapsed,false);
+    assert.equal(viewport.rect.y,1134);
+  }
 
   const listed = await run(ui,'list_palette');
-  assert.equal(listed.status,'SUCCEEDED');
+  assert.partialDeepStrictEqual(listed,{
+    status:'SUCCEEDED',effect_possible:false,cleanup_complete:true,output:{package_saved:false},
+  });
   assert.deepEqual(listed.output.connections.find(row=>row.label===label),
     {label,scope:'current_module',connection_id});
-  restored();
+  assert.deepEqual(ui.paletteBlocks,['clear','accordion_collapsed','animation','section_collapsed','section_collapsed']);
+  assertRestored();
 
   const reference = await run(ui,'add_reference',{label});
   assert.equal(reference.status,'SUCCEEDED',JSON.stringify(reference.error));
@@ -304,6 +351,20 @@ test('palette lists and adds a reference by label from a collapsed pane with a c
   }});
   const port = ui.nodes[0].GetReferenceInputPort().GetData();
   assert.equal(port.InputLink.SourcePort.Parent.ParentNode.Guid,connection_id);
+  assertRestored();
+  assert.deepEqual(sectionExpandCalls,[[false,0,false],[false,0,false]]);
+});
+
+for (const stage of ['palette_tree','palette_store']) test(`palette listing reports a timeout at ${stage}`,async ()=>{
+  const ui = scenario(), {restored} = palette(ui);
+  const tree = ui.model.Items.pnlConnections;
+  if (stage==='palette_tree') tree.el.dom.style.display = 'none';
+  if (stage==='palette_store') tree.getStore().getRoot().data.loaded = false;
+
+  const result = await run(ui,'list_palette');
+  assert.partialDeepStrictEqual(result,{status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,
+    output:{package_saved:false},error:{code:'XSD_SCENARIO_UNCONFIRMED',
+      message:`XSD_SCENARIO_UNCONFIRMED (${stage})`}});
   restored();
 });
 
@@ -335,23 +396,44 @@ for (const stage of ['palette_row','viewport','hit_point','palette_menu'])
   });
 
 test('palette waits for animation, a visible hit, and two stable coordinates before clicking',async ()=>{
-  const ui = scenario(), {local,accordion,rows} = palette(ui);
+  const ui = scenario(), {local,accordion,section,rows} = palette(ui);
   const row = rows.get(local);
   const obstruction = ui.addElement(ui.document.body,'div');
   row.rect.y = 420;
+  accordion.collapsed = false;
+  let mask, animating = false;
   let polls = 0, scrolls = 0;
-  accordion.el = {getActiveAnimation:()=>polls===0?{}:null};
+  ui.paletteBlocks = [];
+  ui.model.Items.pnlConnections.ensureVisible = ()=>{
+    mask = ui.addElement(ui.document.body,'div',{className:'x-mask'});
+    accordion.collapsed = 'left';
+    section.collapsed = 'top';
+  };
+  accordion.el = {getActiveAnimation:()=>animating?{}:null};
   row.scrollIntoView = ({block})=>{assert.equal(block,'nearest');scrolls++;};
   ui.page.waitForTimeout = async ()=>{
     switch (++polls) {
+      case 1:
+        mask.remove();
+        break;
       case 2:
+        accordion.collapsed = false;
+        break;
+      case 3:
+        section.collapsed = false;
+        animating = true;
+        break;
+      case 4:
+        animating = false;
+        break;
+      case 5:
         row.rect.y = 330;
         obstruction.rect = {...row.rect};
         break;
-      case 3:
+      case 6:
         obstruction.remove();
         break;
-      case 4:
+      case 7:
         row.rect.y = 352;
         break;
     }
@@ -363,9 +445,13 @@ test('palette waits for animation, a visible hit, and two stable coordinates bef
     await click(x,y,options);
   };
   const result = await run(ui,'add_reference',{connection_id:local.data.connection_id});
-  assert.equal(result.status,'SUCCEEDED');
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
   assert.ok(scrolls>0);
-  assert.deepEqual(clicks,[{x:70,y:362,polls:5,button:undefined},{x:70,y:362,polls:6,button:'right'}]);
+  assert.deepEqual(ui.paletteBlocks,[
+    'clear','accordion_collapsed','section_collapsed','animation','viewport','hit_point',
+    'point_unstable','point_unstable','point_unstable',
+  ]);
+  assert.deepEqual(clicks,[{x:70,y:362,polls:8,button:undefined},{x:70,y:362,polls:9,button:'right'}]);
 });
 
 for (const action of ['add_reference','add_derived']) test(`palette confirms the source card for ${action}`,async ()=>{

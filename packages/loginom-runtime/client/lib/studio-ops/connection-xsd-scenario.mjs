@@ -149,7 +149,7 @@ async function runXsdScenario(page,task,runtime,poll,evaluate,surface,receipt,pl
     if (action==='inspect_nodes') data = await wait('inspect');
     if (usesPalette) {
       await call('palette_open');
-      data = await wait('palette_list');
+      data = await waitForPalette('palette_list');
       if (action!=='list_palette') {
         const point = await waitForPalette('palette_point');
         await page.mouse.click(point.x,point.y);
