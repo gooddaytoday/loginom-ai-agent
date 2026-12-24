@@ -8,15 +8,15 @@ import {nativeCellSchema} from '../lib/variant-native-schema.mjs';
 import {QUALITY_SUMMARY} from '../lib/quality-output.mjs';
 import {AjvJsonSchemaValidator} from '@modelcontextprotocol/sdk/validation/ajv';
 
-function fixture(){
+function fixture(slots={data:'$FData',dataSize:'$FDataSize'}){
  const document={},source={$:{$I:116,$OW:0,$O:10}},node={FIconCls:'bg-vendor-icon-quality'};
  const ports=[0,1,2,3,4].map(()=>({parent:node,FSubType:1}));node.FPorts=[{}, {FCollection:ports}];
  let id=0,requests=0,released=0,checks=0;
  const frame=new Uint8Array(60),view=new DataView(frame.buffer);view.setInt16(12,5,true);view.setFloat64(14,2.5,true);
  source.$S={$M:{GetDynamicData:()=>{const messageId=++id;return {set_StaticDataSize(){},InitializeMethodCallMessage(owner,object,method){assert.deepEqual([owner,object,method],[0,10,321]);},WriteParameter(offset,row){assert.equal(offset,0);assert.ok(row<50);},WriteParameter$a(offset,column){assert.deepEqual([offset,column],[8,8]);},get_MessageID:()=>messageId,Release(){released++;}};}},
-  DispatchMessageAsync(request,exceptions){requests++;assert.equal(exceptions,false);return {continueWith:callback=>callback({getAwaitedResult:()=>({$FData:frame,$FDataSize:frame.length,set_StaticDataSize(){},get_MessageType:()=>1,get_MessageID:()=>request.get_MessageID(),Release(){released++;}})})};}};
+  DispatchMessageAsync(request,exceptions){requests++;assert.equal(exceptions,false);return {continueWith:callback=>callback({getAwaitedResult:()=>({[slots.data]:frame,[slots.dataSize]:frame.length,set_StaticDataSize(){},get_MessageType:()=>1,get_MessageID:()=>request.get_MessageID(),Release(){released++;}})})};}};
  const context=vm.createContext({document,Uint8Array,DataView,TextEncoder,TextDecoder,setTimeout,clearTimeout,
-  __loginomDockCollapseRuntimeV1:{document,binding_id:'quality-test',check:s=>{assert.equal(s,source.$S);checks++;}}});
+  __loginomDockCollapseRuntimeV1:{document,binding_id:'quality-test',slots,check:s=>{assert.equal(s,source.$S);checks++;}}});
  const args={source,node,port:ports[4],portIndex:4,rowCount:2,rows:2,schema:QUALITY_SUMMARY.map((f,index)=>({...f,index})),bindingId:'quality-test',deadline:Date.now()+10000,stable:()=>{}};
  return {args,frame,context,stats:()=>({requests,released,checks}),run:()=>vm.runInContext('('+readQualityModa.toString()+')',context)(args,decodeVariantFrame)};
 }
@@ -27,6 +27,11 @@ test('native Quality reads only Moda with fixed321 and emits schema-valid exact 
  assert.equal(f.stats().requests,2);assert.equal(f.stats().released,4);
  const state=f.context.__loginomDockCollapseNativeV1;
  assert.equal(state.last.published,true);assert.equal(state.last.pending,0);assert.equal(state.poisoned,false);
+});
+test('Moda is read from the response slots of the loaded compact build',async()=>{
+ const f=fixture({data:'$7',dataSize:'$8'}),cells=await f.run();
+ assert.deepEqual(Array.from(cells,c=>c.value),['2.5','2.5']);
+ assert.equal(f.stats().released,4);assert.equal(f.context.__loginomDockCollapseNativeV1.poisoned,false);
 });
 test('Quality native capability refuses other nodes, ports, schemas and bounds before dispatch',async()=>{
  for(const fault of ['node','port','schema','rows','binding']){

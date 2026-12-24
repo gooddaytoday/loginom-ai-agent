@@ -46,7 +46,17 @@ export function refuseJavascriptPortFullRead(read,result,ctx,portGuid) {
   :'Full JavaScript output exceeds bounded read coverage (cell or byte limit). Port cleanup confirmed; read a sample or verify the downloaded CSV Export.');
  error.nodePhaseRefusal=refusal;throw error;
 }
+// A build without verified read fingerprints: nothing was opened or dispatched.
+function verifiedNativeBuildRefusal(refusal,node,execution) {
+ const b=refusal.proof?.binding;
+ return refusal.phase==='read'&&refusal.status==='FAILED'&&refusal.effect_possible===true
+  &&refusal.cleanup_complete===true&&refusal.settings_unchanged===true
+  &&b?.refusal?.code==='NATIVE_FULL_BUILD_UNSUPPORTED'
+  &&['document_id','workflow_id','node_id'].every(k=>b[k]===node?.[k])
+  &&execution?.status==='completed'&&same(b.execution,execution)&&owner(refusal.proof.node_context,node);
+}
 export function verifiedNativeReadRefusal(refusal,node,execution,read) {
+ if(read?.coverage==='full'&&refusal?.verification==='native_full_build_refused')return verifiedNativeBuildRefusal(refusal,node,execution);
  const p=refusal?.proof,b=p?.binding;
  return read?.coverage==='full'&&refusal?.phase==='read'&&refusal.status==='FAILED'
   &&refusal.verification==='native_full_bound_refused'&&refusal.effect_possible===true

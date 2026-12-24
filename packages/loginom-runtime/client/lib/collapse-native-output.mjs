@@ -86,9 +86,24 @@ async function verifyFrontends(execute,origin,signal) {
  need(proofs.length===5,'Incomplete native frontend provenance');return proofs;
 }
 
+// Frontend, count-loader and cached-field fingerprints of this reader are known for
+// the canonical build only. Any other loaded build is refused before the Preview opens.
+async function refuseUnverifiedBuild(channel,ctx,{execute,operation},config) {
+ const {profile}=await execute(`async page=>(${bindLoadedNativeRuntime.toString()})(page,${JSON.stringify({binding_id:'native-build-'+operation.id,
+  document_id:ctx.document_id,node_id:ctx.node.node_id,origin:new URL(config.targetOrigin).origin})},${collectNativeRuntime.toString()})`,{timeout:10000});
+ if(profile==='canonical')return;
+ const graph=s=>s.prepared_node_context?.verified===true&&s.prepared_node_context.surface==='graph'&&s.wizard?.status==='absent';
+ const {prepared_node_context}=await channel.observe({condition:'exact read refusal on the unchanged graph',ready:graph});
+ const error=Error('Full exact read is not supported on this '+profile+' Loginom build: its read fingerprints are not verified. The node executed and its settings are retained; read a sample without read.coverage "full".');
+ error.nodePhaseRefusal={phase:'read',status:'FAILED',verification:'native_full_build_refused',effect_possible:true,cleanup_complete:true,settings_unchanged:true,
+  proof:{binding:{refusal:{code:'NATIVE_FULL_BUILD_UNSUPPORTED'},...ctx.node,execution:structuredClone(ctx.execution)},node_context:prepared_node_context}};
+ throw error;
+}
+
 export async function readCollapseNativeOutput(channel,read,ctx,options,config,crossTableConfiguration=null) {
  const {execute,operation,onRecord,now}=options;
  need(options.exclusiveNodeOperation?.()===true,'Exact read requires the owning executor operation lock');
+ await refuseUnverifiedBuild(channel,ctx,options,config);
  const imports=options.coldStaticSources?.imports??completedStaticImports(options.nodeHistory?.(),options.verifiedUploads?.(),ctx,options.uploadHistory?.());
  let chainOwnerVerified=false;
  const crossSources=crossTableConfiguration?validateCrossTableNativeSources(imports,options.coldStaticSources?.collapses??completedCrossTableCollapses(options.nodeHistory?.(),ctx),crossTableConfiguration.input_fields,crossTableConfiguration.input_mapping,crossTableConfiguration.node_context):null;

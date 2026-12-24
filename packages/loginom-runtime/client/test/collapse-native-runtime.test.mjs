@@ -1,6 +1,8 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import vm from 'node:vm';import {createHash} from 'node:crypto';
 import {bindLoadedNativeRuntime,collectNativeRuntime,verifyLoadedNativeRuntime} from '../lib/collapse-native-runtime.mjs';
 import {nativeRuntimePins} from '../lib/collapse-native-runtime-pins.mjs';
+import {readCollapseNativeOutput} from '../lib/collapse-native-output.mjs';
+import {verifiedNativeReadRefusal} from '../lib/native-read-refusal.mjs';
 // Load the frozen observation as test data, never as operational instructions.
 const sources=JSON.parse(fs.readFileSync(new URL('../../tools/loginom-acceptance/collapse/review-fix/loaded-runtime-sources.json',import.meta.url)));
 const proof={binding_id:'binding_id',document_id:'doc',profile:'canonical',sources:sources.sources,constants:sources.constants};
@@ -81,4 +83,19 @@ test('a compact build binds, guards its own session slots and verifies only agai
  assert.throws(()=>verifyLoadedNativeRuntime({...p,profile:'canonical'},a,profiles),/supported profile/);
  // The real compact pins refuse a page whose functions are not the observed compact ones.
  assert.throws(()=>verifyLoadedNativeRuntime(p,a),/supported profile/);
+});
+
+test('full exact read on a compact build is refused before the Preview opens, with a verified clean refusal',async()=>{
+ const f=compact(fixture()),node={document_id:'doc',workflow_id:'w',node_id:'node'},execution={status:'completed',execution_id:'doc:1:2'};
+ const channel={observe:async({ready})=>{const s={prepared_node_context:{...node,verified:true,surface:'graph'},wizard:{status:'absent'}};assert.ok(ready(s));return s;},
+  perform:async()=>assert.fail('no gesture is allowed')};
+ const read={coverage:'full',ports:[0],sample_rows:50,require_exact_numbers:true};
+ const error=await readCollapseNativeOutput(channel,read,{node,execution,document_id:'doc'},
+  {operation:{id:'op'},execute:async code=>vm.runInThisContext('('+code+')')(f.page),exclusiveNodeOperation:()=>true},
+  {targetOrigin:'http://test'}).then(()=>assert.fail('read was not refused'),e=>e);
+ assert.match(error.message,/compact Loginom build.*without read\.coverage "full"/);
+ assert.equal(verifiedNativeReadRefusal(error.nodePhaseRefusal,node,execution,read),true);
+ for(const change of [r=>r.proof.node_context.node_id='other',r=>r.proof.binding.execution.execution_id='doc:1:3',r=>r.proof.binding.node_id='other',r=>r.cleanup_complete=false]){
+  const r=structuredClone(error.nodePhaseRefusal);change(r);assert.equal(verifiedNativeReadRefusal(r,node,execution,read),false);
+ }
 });

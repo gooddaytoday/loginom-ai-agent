@@ -59,7 +59,7 @@ export async function readQualityModa({source,node,port,portIndex,rowCount,rows,
     live();runtime.check(session,response);
     need(response.get_MessageType()===1&&response.get_MessageID()===request.get_MessageID()&&!messages.has(response.get_MessageID()),'value response identity');
     messages.add(response.get_MessageID());response.set_StaticDataSize(12);
-    const bytes=response.$FData,size=response.$FDataSize;
+    const bytes=response[runtime.slots.data],size=response[runtime.slots.dataSize];
     need(bytes instanceof Uint8Array&&Number.isInteger(size)&&size>=60&&size<=65536&&size<=bytes.length&&size<=1048576-op.receivedBytes,'frame bounds');op.receivedBytes+=size;
     const payload=Array.from(bytes.subarray(12,size)),d=decode(payload,size);
     need([1,5,8,11,20].includes(d.tag),'unsupported Moda subtype');

@@ -2697,7 +2697,7 @@ for(const fault of [null,'cleanup','foreign','table','execution','inbound','tran
  }
 });
 
-for(const fault of [null,'cleanup','foreign','execution','inbound','transport','journal'])test('native full refusal frees the runtime gate only with owned cleanup: '+fault,async()=>{
+for(const fault of [null,'build','cleanup','foreign','execution','inbound','transport','journal'])test('native full refusal frees the runtime gate only with owned cleanup: '+fault,async()=>{
  const f=fixture({wrapDrivers:(context,drivers)=>({...drivers,
   finish:async mode=>({verified:true,cleanup_complete:true,mode,execution_started:mode==='execute',execution_id:mode==='execute'?'exec':null}),
   waitExecution:async()=>({verified:true,cleanup_complete:true,status:'completed',execution_id:'exec'}),
@@ -2707,6 +2707,8 @@ for(const fault of [null,'cleanup','foreign','execution','inbound','transport','
     port_guid:'port',execution:structuredClone(ctx.execution),row_count:2,schema:Array.from({length:10},(_,i)=>({name:'C'+i}))};
    const refusal={phase:'read',status:'FAILED',verification:'native_full_bound_refused',effect_possible:true,cleanup_complete:true,settings_unchanged:true,
     proof:{binding,closed:{verified:true,cleanup_complete:true,preview_closed:true,port_guid:'port',node_context:{...ctx.node,verified:true,surface:'graph'}}}};
+   if(fault==='build'){refusal.verification='native_full_build_refused';binding.refusal.code='NATIVE_FULL_BUILD_UNSUPPORTED';
+    refusal.proof={binding,node_context:{...ctx.node,verified:true,surface:'graph'}};}
    if(fault==='cleanup')refusal.proof.closed.preview_closed=false;
    if(fault==='foreign')refusal.proof.closed.node_context.node_id='other';
    if(fault==='execution')binding.execution.execution_id='other';
@@ -2718,13 +2720,14 @@ for(const fault of [null,'cleanup','foreign','execution','inbound','transport','
  const p=request();p.target.type='transform.cross_table';p.mode='pivot';p.finish='execute';p.read={ports:[0],sample_rows:50,require_exact_numbers:true,coverage:'full'};
  if(fault==='journal')f.failRecord('node_phase_refused');
  const r=await f.runtime.runNodeApply(p);
- assert.equal(r.status,fault?'AMBIGUOUS':'FAILED');assert.equal(r.cleanup_complete,!fault);
- if(fault){assert.throws(()=>f.runtime.assertPreparationAllowed());await assert.rejects(f.runtime.runNodeApply({...request(),operation_id:'next'}),/pending/);}
+ const clean=!fault||fault==='build';
+ assert.equal(r.status,clean?'FAILED':'AMBIGUOUS');assert.equal(r.cleanup_complete,clean);
+ if(!clean){assert.throws(()=>f.runtime.assertPreparationAllowed());await assert.rejects(f.runtime.runNodeApply({...request(),operation_id:'next'}),/pending/);}
  else{
   assert.match(r.output.next_step.instruction,/saving or another action is allowed/);
   assert.equal(r.output.pending_phase,null);assert.equal((await f.runtime.inspect({operationId:'apply'})).output.state,'resolved');
   f.runtime.assertPreparationAllowed();const next=await f.runtime.runNodeApply({...p,operation_id:'next',target:{kind:'existing',type:'transform.cross_table',ref:r.output.node},finish:'done',read:{ports:[],sample_rows:0,require_exact_numbers:false}});assert.equal(next.status,'SUCCEEDED');
-  assert.ok(f.events.some(e=>e.phase==='node_phase_refused'&&e.receipt.verification==='native_full_bound_refused'));
+  assert.ok(f.events.some(e=>e.phase==='node_phase_refused'&&e.receipt.verification===(fault==='build'?'native_full_build_refused':'native_full_bound_refused')));
  }
 });
 
