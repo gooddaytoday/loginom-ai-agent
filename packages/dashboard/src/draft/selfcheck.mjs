@@ -13,7 +13,7 @@ process.on("SIGTERM", () => {
 })
 // Model-written code runs in a fresh profile with the Chromium sandbox enabled. The draft is served on this computer, and
 // its policy forbids other servers, so the resolver knows none in any network mode.
-const local = "--host-resolver-rules=MAP localhost localhost , MAP 127.0.0.1 127.0.0.1 , MAP ::1 [::1] , MAP * ~NOTFOUND"
+const local = "--host-resolver-rules=MAP localhost localhost , MAP *.localhost 127.0.0.1 , MAP 127.0.0.1 127.0.0.1 , MAP ::1 [::1] , MAP * ~NOTFOUND"
 browser = await chromium.launch({ executablePath, headless: true, chromiumSandbox: true, handleSIGTERM: false, timeout: 30_000, args: ["--no-proxy-server", local] })
 try {
   if (stopped) throw Error("Self-check cancelled")
