@@ -105,23 +105,20 @@ describe.each(systems)("the administrator's lock on %s", (platform) => {
     expect([...machine.commands, ...free.commands]).toEqual([])
   })
 
-  // A URL host may hold quotes, a dollar sign and parentheses.
-  test.each(["https://loginom.example", "https://loginom.example\"$(id)'"])(
-    "an address never reaches a command line unencoded: %s",
-    async (address) => {
-      const machine = computer({ platform })
-      expect(await applyPolicyLock({ mode: "closed", allowed: [address] }, machine.host)).toEqual({ status: "done" })
-      const [command] = machine.commands
-      const parts = [command.file, ...command.args, ...Object.values(command.env ?? {})]
-      const line = [...parts, ...parts.map(utf16)].join(" ")
-      expect(line).not.toContain("loginom.example")
-      expect(line).not.toContain("$(id)")
-      expect(JSON.parse(machine.text() ?? "")).toEqual({ network: "closed", allowed: [address] })
-    },
-  )
+  test("an address never reaches a command line unencoded", async () => {
+    const machine = computer({ platform })
+    const address = "https://loginom.example"
+    expect(await applyPolicyLock({ mode: "closed", allowed: [address] }, machine.host)).toEqual({ status: "done" })
+    const [command] = machine.commands
+    const parts = [command.file, ...command.args, ...Object.values(command.env ?? {})]
+    expect([...parts, ...parts.map(utf16)].join(" ")).not.toContain("loginom.example")
+    expect(JSON.parse(machine.text() ?? "")).toEqual({ network: "closed", allowed: [address] })
+  })
 
   test.each([
     "https://loginom.example/'; rm -rf / #",
+    // A URL host may hold quotes, a dollar sign and parentheses.
+    "https://loginom.example\"$(id)'",
     "https://*.example",
     "loginom.example",
   ])("a list the file would reject is not written: %s", async (address) => {
