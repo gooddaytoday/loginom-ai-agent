@@ -284,7 +284,8 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
      const empty=request.target.kind==='existing'&&!unconnected
       &&!s.node_mapping.source_fields.length&&!s.node_mapping.target_fields.length
       &&(implementation?.type!=='programming.python'||inputGraph?.links?.filter(l=>l.target===ctx.node.node_id&&l.input===0).length===1);
-     if(request.target.kind==='existing'&&(unconnected>0||empty)){
+     // A REST whose URL encoder was just replaced lost these columns for good: the saved run would only fail on them.
+     if(request.target.kind==='existing'&&(unconnected>0||empty)&&!operation.restQueryInput){
       const closed=await closePreparedWizard(channel);
       requireValue(closed?.verified===true&&closed.settings_applied===false&&closed.draft_discarded===true,
        'Input materialization: the untouched input draft was not discarded');

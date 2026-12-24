@@ -330,16 +330,25 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
   };
   const commit = async () => save('node_target_checkpoint', { target_state: state });
   // Private REST preflight authorizes only inserting its generated encoder
-  // between the caller-confirmed raw source and the same existing REST node.
+  // between the caller-confirmed raw source and the same existing REST node,
+  // in place of the direct link or of the encoder it generated there before.
+  const retiredRestEncoder = (graph,p,raw) => {
+    const own=graph.nodes.filter(n=>n.ref.node_id===p.retired.node_id),into=graph.links.filter(e=>e.target===p.retired.node_id);
+    return own.length===1&&own[0].type==='programming.javascript'&&/^URL[ _]query[ _]encoding[ _][0-9a-f]{32}$/.test(own[0].label??'')
+      &&own[0].ref.document_id===request.document_id&&own[0].ref.workflow_id===request.workflow_ref.workflow_id
+      &&into.length===1&&into[0].source===raw.source.node_id&&into[0].output===raw.output&&into[0].input===0
+      &&graph.links.every(e=>e.source!==p.retired.node_id||same(e,p.edge))
+      &&!(graph.variable_links??[]).some(e=>e.source===p.retired.node_id||e.target===p.retired.node_id);
+  };
   const restInputReplacement = graph => {
     const p=operation.restQueryInput,r=operation.parameters;
-    if(!p||r?.finish!=='execute'||r.mode!=='request'||!r.parameters?.connection||!r.parameters.query_parameters?.length
+    if(!p||r?.finish!=='execute'||r.mode!=='request'||!r.parameters?.connection||!(r.parameters.query_parameters?.length||r.parameters.body_field)
       ||r.target.kind!=='existing'||r.target.type!=='integration.rest_request'
       ||!same(r.target,request.target)||r.document_id!==request.document_id||!same(r.workflow_ref,request.workflow_ref)
       ||r.inputs.length!==1||request.inputs.length!==1)return false;
     const raw=r.inputs[0],encoded=request.inputs[0];
     return p.edge.target===request.target.ref.node_id&&p.edge.input===0&&raw.input===0&&encoded.input===0&&encoded.output===0
-      &&p.edge.source===raw.source.node_id&&p.edge.output===raw.output&&same(encoded.source,p.encoder)
+      &&(p.retired?p.edge.source===p.retired.node_id&&p.edge.output===0&&retiredRestEncoder(graph,p,raw):p.edge.source===raw.source.node_id&&p.edge.output===raw.output)&&same(encoded.source,p.encoder)
       &&p.encoder.document_id===request.document_id&&p.encoder.workflow_id===request.workflow_ref.workflow_id
       &&node(graph,p.encoder.node_id).type==='programming.javascript'
       &&graph.links.filter(e=>e.target===p.encoder.node_id&&e.input===0).length===1
@@ -781,6 +790,13 @@ let capacity=request.target.kind==='new'?NODE_TYPES[request.target.type].tabular
       if(!quiet.interaction_ready||!sameDomainGraph(graph,quiet)||!linksUnchanged)
         throw Error('Complete quiet graph without new connections required');
       graph=quiet;
+    }
+    // The replaced encoder feeds nothing now. One made in this session goes away; an older one, which the user could have
+    // edited, and one whose deletion was refused before any gesture stay and are named in the reply.
+    if(operation.restQueryInput?.retired&&operation.restQueryInput.delete_retired&&!graph.links.some(e=>e.source===operation.restQueryInput.retired.node_id)&&retiredRestEncoder(graph,operation.restQueryInput,operation.parameters.inputs[0])){
+      const ref=operation.restQueryInput.retired;
+      try{graph=await change('delete_node',{ref},(before,after)=>!!verifyNodeTargetEffect({kind:'delete_node',parameters:{ref},before},after,adapter.positionMatches));operation.restQueryInput.deleted=true;}
+      catch(error){if(state.pending||!String(error.message).startsWith('Graph gesture refused before effect'))throw error;}
     }
     if((state.removals??[]).some(r=>graph.links.some(e=>edgeKey(e)===edgeKey(r))))throw Error('Graph effect needs reconciliation: a removed link is still present');
     state.completed=true;state.final_graph=structuredClone(graph);

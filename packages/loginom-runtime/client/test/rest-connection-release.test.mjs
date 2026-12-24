@@ -93,20 +93,21 @@ test('D33 parent runtime retains settled cleanup through delivery and permits re
  assert.equal(calls,1);
 });
 
-// An existing REST keeps its saved connection. The refusal comes after the unchanged settings were closed, so it is a
-// known failure with the replacement route, not an unknown effect.
-for(const difference of ['method','URL','query parameters'])
-test('an existing REST with another saved '+difference+' is refused as FAILED with the replace route',async()=>{
+// A connection another REST shares, another connection name and a discarded draft leave the saved connection as it was, so each
+// is a known failure with the next request, not an unknown effect.
+for(const difference of ['method','URL','query parameters','name','draft'])
+test('an existing REST whose saved '+difference+' stays is refused as FAILED with the next request',async()=>{
  const node=id=>({document_id:'doc',workflow_id:'flow',node_id:id});
  const graph={complete:true,interaction_ready:true,document_id:'doc',workflow_ref:workflow,dom_epoch:1,
   nodes:[{ref:node('raw'),type:'imports.text',label:'Raw',inputs:[],outputs:[0],position:{x:64,y:64},locked:false},
    {ref:node('rest'),type:'integration.rest_request',label:'Countries',inputs:[0],outputs:[0],position:{x:320,y:64},locked:false}],
   links:[{source:'raw',output:0,target:'rest',input:0}],foreign_links:[]};
  const r={...request,target:{kind:'existing',type:'integration.rest_request',ref:node('rest')},inputs:[{source:node('raw'),output:0,input:0}],finish:'execute'};
- const message='REST connection: saved '+(difference==='query parameters'?difference+' differ':'connection '+difference+' differs')+'; use a NEW connection name';
+ const message='REST connection: '+(difference==='name'?'this REST uses the saved connection «Own», not «Countries»':difference==='draft'?'obsolete URL parameter removed did not settle; the saved connection was left unchanged'
+  :'saved '+(difference==='query parameters'?difference+' differ':'connection '+difference+' differs')+'; use a NEW connection name');
  const outcome={status:'AMBIGUOUS',action_key:'node.rest.connection.internal',action_revision:'1',operation_id:'countries-rest:n1',
   phase:'connection',effect_possible:true,cleanup_complete:true,
-  output:{verified:false,effect_possible:true,cleanup_complete:true,pre_target_checkpoint:{graph,connection:{name:r.parameters.connection.name}}},
+  output:{verified:false,effect_possible:true,cleanup_complete:true,pre_target_checkpoint:{graph,connection:{name:difference==='name'?'Own':r.parameters.connection.name},...(difference==='name'?{own_connection:true}:{})}},
   error:{code:'REST_STEP_UNCONFIRMED',message},trace:[]};
  const ok={verified:true,cleanup_complete:true,effect_possible:false};
  const support=createRestRequestNodeSupport({});
@@ -120,8 +121,9 @@ test('an existing REST with another saved '+difference+' is refused as FAILED wi
  const {outcome:result}=await runtime.waitNodeApply(r.operation_id,{timeoutMs:1000});
  assert.equal(result.status,'FAILED',JSON.stringify(result));
  assert.equal(result.cleanup_complete,true);assert.equal(result.output.pending_phase,null);assert.equal(result.output.node,null);
- assert.match(result.error.message,/saved .* differ/);
- assert.match(result.output.next_step.instruction,/were not changed.*replace it/);
+ assert.match(result.error.message,difference==='name'?/uses the saved connection «Own»/:difference==='draft'?/left unchanged/:/saved .* differ.*next_step: 1\)/);
+ if(['name','draft'].includes(difference))assert.doesNotMatch(result.error.message,/replacement REST/);
+ assert.match(result.output.next_step.instruction,/were not changed/);
  assert.equal(result.output.next_step.original_operation_id,r.operation_id);
  assert.equal(runtime.hasUnsettledWork(),false);runtime.assertPreparationAllowed();
 });

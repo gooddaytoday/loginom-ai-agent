@@ -18,7 +18,10 @@ Object.assign(cases,{
 });
 Object.assign(cases,{placement_native:'serialized REST capability reveals real free space using bounded native outline zoom',placement_crowded:'REST reveals bounded model space on a crowded canvas before its sole connection drag',placement_changed:'REST refuses a changed graph after connection placement navigation',placement_unknown:'REST retains uncertainty after an unconfirmed viewport gesture',placement_still_full:'REST bounds settled viewport passes and never drags onto a still crowded canvas',placement_late_changed:'REST rechecks the graph after waiting for its connection palette item',placement_hidden:'REST refuses a connection drop when navigation cannot reveal model space'});
 Object.assign(cases,{placement_reselect:'D28 J2 reselects a free visible connection point after zoom with overflow y843 and zero native scroll'});
-Object.assign(cases,{reuse_params:'#1408 refuses a changed query list on the saved connection before any edit with a settled workflow checkpoint'});
+// Owner, 2026-12-24: the URL, method and query list of a ready REST change on its own connection, as a person changes them.
+Object.assign(cases,{reuse_params:'a changed query list of a saved connection is edited in place and read back',reuse_url:'a changed URL of a saved connection is edited in place and keeps its label',
+ reuse_method:'a changed method of a saved connection is edited in place',reuse_shared:'a saved connection of another REST is refused before any edit with a settled workflow checkpoint',
+ reuse_name:'another connection name on a saved REST names its own connection and opens nothing',reuse_broken:'a draft whose control does not answer is discarded and the connection stays as it was'});
 Object.assign(cases,{placement_dense:'D28 connection searches a narrow visible gap before unreachable overflow'});
 Object.assign(cases,{placement_before_drag:'REST checkpoints its unchanged graph when free space disappears before drag'});
 Object.assign(cases,{plain_label:'plain GET waits for buffered native URL and label changes before saving without parameter edits'});
@@ -50,14 +53,14 @@ for(const [scenario,title]of Object.entries(cases))test(title,async()=>{
  const placementGraph={complete:true,interaction_ready:true,document_id:'doc',workflow_ref:workflow,
   nodes:[{ref:{document_id:'doc',workflow_id:'flow',node_id:'existing'},type:'programming.javascript',locked:false,position:{x:64,y:1500},dom_epoch:1}],links:[]};
  const serviceModel={__ObjectId:{Module:'native-module',Instance:17}},connectionsTree={};
- const sourceTree={constructor:{name:'ConnectionTreeNode'},ParentNode:stage==='reuse_module'?{}:connectionsTree,FConnectionNode:serviceModel};
+ const sourceTree={constructor:{name:'ConnectionTreeNode'},...(soap?{}:{FDisplayName:'Echo'}),ParentNode:stage==='reuse_module'?{}:connectionsTree,FConnectionNode:serviceModel};
  const sourceDiagram={FNodes:{FCollection:[{FGuid:'saved-reference',FIconCls:referenceIcon,FCell:{}}]},FmxGraph:{view:{getState:()=>({shape:{node:{getAttribute:()=>prefix+';Graph;↶Echo'}}})}}};
  const sourceController={FController:{constructor:{name:'ModelForm'},FDiagram:sourceDiagram},Node:{data:{node:sourceTree}}};
  const sourceScope=vm.createContext({bg:{app:{Application:{FInstance:{FMainForm:{Items:{Workspace:{getActiveTab:()=>({Controller:sourceController})}}}}}}}});
  const sourceRead=(fn,arg)=>vm.runInContext('('+fn.toString()+')',sourceScope)(arg);
  const serviceEdge={tid:prefix+';Graph;↶Echo|Output_Connection-0|REST|Input_Connection-0',source:'saved-reference',target:'rest',output:'connection:0',input:'connection:0'};
- let serviceGraphReads=0,referenceMoves=0;
- if(reusing){placementGraph.nodes=[{ref:{document_id:'doc',workflow_id:'flow',node_id:'rest'},type:soap?'integration.soap_request':'integration.rest_request'},{ref:{document_id:'doc',workflow_id:'flow',node_id:'saved-reference'},type:referenceIcon}];placementGraph.rest_connection_links=[serviceEdge,...(stage==='reuse_ambiguous'?[{...serviceEdge,source:'other'}]:[])];if(stage==='reuse_incomplete')placementGraph.complete=false;}
+ let serviceGraphReads=0,referenceMoves=0;const gestures=[];
+ if(reusing){placementGraph.nodes=[{ref:{document_id:'doc',workflow_id:'flow',node_id:'rest'},type:soap?'integration.soap_request':'integration.rest_request'},{ref:{document_id:'doc',workflow_id:'flow',node_id:'saved-reference'},type:referenceIcon}];placementGraph.rest_connection_links=[serviceEdge,...(stage==='reuse_ambiguous'?[{...serviceEdge,source:'other'}]:stage==='reuse_shared'?[{...serviceEdge,target:'second'}]:[])];if(stage==='reuse_incomplete')placementGraph.complete=false;}
  const recoveryWorkflow={},recoveryTree={id:'palette',isConnected:true,getBoundingClientRect:()=>({width:270,height:597}),querySelector:()=>stage==='refresh_populated'?{}:null};
  const recoveryForm={contains:e=>e===recoveryTree};
  const recoveryDocument={querySelectorAll:selector=>selector==='[data-tid='+JSON.stringify(prefix+';ModelForm')+']'?[recoveryForm]:selector==='[data-tid='+JSON.stringify(prefix+';ModelForm;pnlConnections;tree')+']'?[recoveryTree]:[]};
@@ -109,6 +112,7 @@ for(const [scenario,title]of Object.entries(cases))test(title,async()=>{
     assert.ok(selector.includes('grdParams;tbl'));
     return ++parameterReads===1?[{name:'1',tid:fields+'colName_1',type:'not materialized'}]:[{name:paramName,tid:fields+'colName_'+paramName,type:'Строковый'}];
    }
+   if(selector==='.x-window:visible')return stage==='reuse_broken'&&gestures.at(-1)==='btnClose'?[{text:'Подтвердить Вы действительно хотите закрыть мастер настройки? Да Нет',yes:[box+';tlb;yes']}]:[];
    throw Error('Unexpected inventory');
   },
   evaluate:async(fn,arg)=>{
@@ -144,13 +148,13 @@ for(const [scenario,title]of Object.entries(cases))test(title,async()=>{
   fill:async value=>{
    if(selector.includes('pedRequestContentType')){requestType=value;return;}
    if(selector.includes('pedResponseContentType')){responseFills++;responseType=value;return;}
-   if(selector.includes('pedURL')){assert.equal(urlPoints,4);url=value;pendingUrl=stage==='plain_label';fills++;if(stage==='input')throw Error('fixture stopped after the sole reachable fill');return;}
+   if(selector.includes('pedURL')){if(!reusing)assert.equal(urlPoints,4);url=value;if(stage==='reuse_url')label='REST: '+value;pendingUrl=stage==='plain_label';fills++;if(stage==='input')throw Error('fixture stopped after the sole reachable fill');return;}
    if(selector.includes('fldLabel')){label=value;pendingLabel=stage==='plain_label';return;}
    assert.ok(selector.includes('celleditor'));queryFills++;if(stage==='parameter')throw Error('fixture stopped after the typed parameter editor');paramName=value;
   },
   press:async()=>{},
  });
- const page={locator,mouse:{click:async()=>{if(lastSelector.includes('pedVerb;ValueControl;boundlist;'))method=stage.startsWith('c5_request_')?'POST':stage.slice(3);if(lastSelector.includes(';ReferenceInfo'))sourceController.FController.constructor.name='ConnectionsViewWizard';if(lastSelector.includes('pnlVendorsContainer;p.h;p.t'))vendorRestores++;if(lastSelector.includes(';WizardModelConnectionForm;btnDone')){if(stage==='plain_label')settleFields();wizardCloses++;}if(lastSelector.includes('btnAdd'))added=true;if(lastSelector.includes('btnConfigConnection')&&['confirm','foreign'].includes(stage))opening=true;if(lastSelector.includes(box+';tlb;yes')){confirmations++;assert.equal(confirmations,1);}},dblclick:async()=>{if(soap&&lastSelector.includes('SOAP-сервис')){soapCreations++;throw Error('fixture saw an unexpected SOAP connection creation');}},
+ const page={locator,mouse:{click:async()=>{if(lastSelector.includes('pedVerb;ValueControl;boundlist;'))method=stage.startsWith('c5_request_')||stage==='reuse_method'?'POST':stage.slice(3);if(lastSelector.includes(';ReferenceInfo'))sourceController.FController.constructor.name='ConnectionsViewWizard';if(lastSelector.includes('pnlVendorsContainer;p.h;p.t'))vendorRestores++;if(lastSelector.includes(';WizardModelConnectionForm;btnDone')){if(stage==='plain_label')settleFields();wizardCloses++;}if(lastSelector.includes('btnAdd')){added=true;if(reusing)paramName='param0';}if(lastSelector.includes('colDelete_')&&stage!=='reuse_broken')added=false;if(reusing)gestures.push(JSON.parse(lastSelector.slice(10,-1)).split(';').pop());if(lastSelector.includes('btnConfigConnection')&&['confirm','foreign'].includes(stage))opening=true;if(lastSelector.includes(box+';tlb;yes')){confirmations++;assert.equal(confirmations,1);}},dblclick:async()=>{if(soap&&lastSelector.includes('SOAP-сервис')){soapCreations++;throw Error('fixture saw an unexpected SOAP connection creation');}},
   move:async(x,y)=>{pointer={x,y};if(!held&&reusing)referenceMoves++;if(held){dragMoves++;}},
   // Two equal hit-tested reads after the zero-size one, plus the check just before the press.
   down:async()=>{assert.equal(pointer.y,112,'press at the settled row centre');assert.equal(palettePoints,stage==='slide'?7:4);if(stage==='palette')throw Error('fixture stopped before the sole palette drag');held=true;downCount++;},
@@ -174,9 +178,9 @@ for(const [scenario,title]of Object.entries(cases))test(title,async()=>{
    return Object.assign(nativeRead(fn,arg),{dispose:async()=>{}});
   }};
  try{
-  const task={deadline:Date.now()+10000,document_id:'doc',origin:'http://example.test',build:'7.4.2',
+  const task={deadline:Date.now()+10000,edit_step_ms:150,document_id:'doc',origin:'http://example.test',build:'7.4.2',
    workflow_ref:workflow,...(reusing?{existing_target:{document_id:'doc',workflow_id:'flow',node_id:'rest'}}:{}),
-   connection:soap?{name:'SumService',wsdl_url:url,label:{mode:'custom',text:stage==='reuse_soap_alias_missing'?'Missing':'Echo'}}:{...(stage.startsWith('c5_request_')?{method:'POST',request_content_type:stage.slice(11)}:{}),...(stage.startsWith('c5_response_')?{response_content_type:stage.slice(12)}:{}),name:'Echo',base_url:'https://httpbin.org/anything',...(c1?{method:stage.slice(3),...(stage==='c1_DELETE'?{}:{request_content_type:'application/json'})}:{}),...(['mime','mime_stale'].includes(stage)?{response_content_type:'text/html'}:{})},query_parameters:stage==='plain_label'?[]:stage==='reuse_params'?[{name:'limit',field:'limit'}]:[{name:'Key',field:'Key'}]};
+   connection:soap?{name:'SumService',wsdl_url:url,label:{mode:'custom',text:stage==='reuse_soap_alias_missing'?'Missing':'Echo'}}:{...(stage.startsWith('c5_request_')?{method:'POST',request_content_type:stage.slice(11)}:{}),...(stage.startsWith('c5_response_')?{response_content_type:stage.slice(12)}:{}),name:stage==='reuse_name'?'Other':'Echo',base_url:stage==='reuse_url'?'https://httpbin.org/get':'https://httpbin.org/anything',...(stage==='reuse_method'?{method:'POST',request_content_type:'text/plain'}:{}),...(c1?{method:stage.slice(3),...(stage==='c1_DELETE'?{}:{request_content_type:'application/json'})}:{}),...(['mime','mime_stale'].includes(stage)?{response_content_type:'text/html'}:{})},query_parameters:stage==='plain_label'?[]:['reuse_params','reuse_shared','reuse_broken'].includes(stage)?[{name:'limit',field:'limit'}]:[{name:'Key',field:'Key'}]};
   const result=['placement_native','placement_reselect'].includes(stage)?await vm.runInNewContext('('+makeRestConnectionCode(task)+')',{get document(){return globalThis.document;},innerWidth:1280,innerHeight:800})(page):await restConnectionCapability(page,task,async()=>{
    const graph=structuredClone(placementGraph);
    if(reusing&&++serviceGraphReads===2&&stage==='reuse_changed')graph.rest_connection_links=[];
@@ -217,12 +221,20 @@ for(const [scenario,title]of Object.entries(cases))test(title,async()=>{
   }
   if(stage.startsWith('c5_')){assert.equal(result.verified,true,result.error);assert.equal(wizardCloses,2);if(stage.startsWith('c5_request_'))assert.equal(result.connection.request_content_type,stage.slice(11));else assert.equal(result.connection.response_content_type,stage.slice(12));return;}
   if(c1){assert.equal(result.verified,true,result.error);assert.equal(result.connection.method,stage.slice(3));if(stage!=='c1_DELETE')assert.equal(result.connection.request_content_type,'application/json');return;}
-  if(stage==='reuse_params'){
-   assert.equal(result.verified,false);assert.match(result.error,/saved query parameters differ; use a NEW connection name/);
-   assert.equal(result.cleanup_complete,true);assert.equal(result.effect_possible,true);
+  if(['reuse_params','reuse_url','reuse_method'].includes(stage)){
+   assert.equal(result.verified,true,result.error);assert.equal(result.cleanup_complete,true);assert.equal(result.connection.name,'Echo');
+   assert.equal(result.connection.reference_node_id,'saved-reference');assert.equal(downCount,0);assert.equal(wizardCloses,2,'committed once and reread');
+   assert.deepEqual(result.connection_edited,{before:{method:'GET',base_url:'https://httpbin.org/anything',query_parameters:['Key']}});
+   assert.deepEqual([result.connection.method,result.connection.base_url,result.connection.query_parameters],
+    [stage==='reuse_method'?'POST':'GET',stage==='reuse_url'?'https://httpbin.org/get':'https://httpbin.org/anything',[stage==='reuse_params'?'limit':'Key']]);
+   assert.equal(gestures.includes('colDelete_Key'),stage==='reuse_params');assert.equal(label,'Echo');return;
+  }
+  if(['reuse_shared','reuse_name','reuse_broken'].includes(stage)){
+   assert.equal(result.verified,false);assert.equal(result.cleanup_complete,true,result.error);assert.equal(result.effect_possible,true);
+   assert.match(result.error,{reuse_shared:/saved query parameters differ.*REST second works through «Echo» too/,reuse_name:/uses the saved connection «Echo», not «Other».*connection\.name «Echo»/,reuse_broken:/the saved connection was left unchanged/}[stage]);
    assert.deepEqual(result.pre_target_checkpoint.graph,placementGraph);assert.equal(result.pre_target_checkpoint.connection.name,'Echo');
-   assert.equal(fills,0);assert.equal(queryFills,0);assert.equal(responseFills,0);assert.equal(wizardCloses,1);
-   assert.equal(downCount,0);assert.equal(upCount,0);return;
+   assert.equal(fills,0);assert.equal(queryFills,0);assert.equal(downCount,0);assert.equal(wizardCloses,stage==='reuse_shared'?1:0);
+   assert.equal(gestures.includes('btnConfigConnection'),stage!=='reuse_name');assert.equal(gestures.includes('btnClose'),stage==='reuse_broken');return;
   }
   if(reusing){assert.equal(downCount,0);assert.equal(upCount,0);assert.equal(queryFills,0);if(['reuse','reuse_hidden_controls'].includes(stage)){assert.equal(result.verified,true,result.error);assert.equal(result.connection.reference_node_id,'saved-reference');assert.equal(serviceGraphReads,2);}else{assert.equal(result.verified,false);assert.match(result.error,/requested connection differs|source owner differs|connection changed|connection is ambiguous|complete owned graph/);}return;}
   if(stage==='placement_dense'){assert.equal(result.verified,true,result.error);assert.equal(navigationCalls,0);assert.equal(downCount,1);assert.equal(upCount,1);return;}

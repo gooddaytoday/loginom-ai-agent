@@ -21,7 +21,7 @@ export function restRequestReadback({node,phases,operation_id}){
  need(configured?.status==='verified'&&c?.verified&&['document_id','workflow_id','node_id'].every(k=>c.node_context?.[k]===node[k]),'configuration readback owner differs');
  need(saved?.status==='verified'&&saved.value?.settings_applied===true&&saved.value.mode==='done'&&['document_id','workflow_id','node_id'].every(k=>saved.value.node_context?.[k]===node[k]),'node settings were not committed to this node');
  return {kind:'rest_request',scope:'observed_before_verified_finish',node,values_are:'observed_ui_values',method:c.method??'GET',
-  ...(c.produce_error_descriptions!==undefined?{produce_error_descriptions:c.produce_error_descriptions}:{}),
+  ...(c.notes?{notes:c.notes}:{}),...(c.produce_error_descriptions!==undefined?{produce_error_descriptions:c.produce_error_descriptions}:{}),
   ...(c.body_field!==undefined?{body_field:c.body_field}:{}),...(c.headers!==undefined?{headers:c.headers}:{}),...(c.simulation!==undefined?{simulation:c.simulation}:{}),connection:c.connection??null,query_parameters:c.query_parameters,receipt_ids:[configured,saved].map(p=>{need(p.receipt_id===operation_id+':'+p.phase,'readback phase differs');return p.receipt_id;}),package_persistence_verified:false};
 }
 
@@ -105,6 +105,9 @@ async function readRestOutputs(channel,read,ctx){
  return {verified:true,cleanup_complete:true,effect_possible:true,status:ports.every(p=>p.sample_complete)?'complete':'partial',execution_id:ctx.execution.execution_id,evidence_ref:ctx.receipt_id,ports};
 }
 
+// What an encoder carries: every bound column encoded, the body raw.
+const encoderBindings=p=>({fields:[...new Set([...(p.query_parameters??[]).map(q=>q.field),...(p.body_field?[p.body_field]:[])])],body:p.body_field??null});
+const sameBindings=(a,b)=>a.body===b.body&&a.fields.length===b.fields.length&&a.fields.every(name=>b.fields.includes(name));
 // The URL encoder this runtime generated for one REST, recognized from the graph.
 function generatedEncoder(graph,nodeId){
  const encoder=graph.nodes.find(n=>n.ref.node_id===nodeId);
@@ -123,7 +126,7 @@ export function restReplacementStep(graph,restId,input){
  const reference=own.length===1&&services.filter(e=>e.source===own[0].source).length===1&&node(own[0].source)?own[0].source:null;
  const consumers=[...new Set(graph.links.filter(e=>e.source===restId).map(e=>e.target))].map(id=>node(id)?.type+' '+id+' inputs:['
   +graph.links.filter(e=>e.source===restId&&e.target===id).sort((a,b)=>a.input-b.input).map(e=>'{output:'+e.output+',input:'+e.input+'}').join(',')+']');
- return 'This REST keeps its saved connection: a new URL or query list needs a replacement REST, not a second chain. next_step: '
+ return 'This REST keeps its saved connection and its input: this change needs a replacement REST, not a second chain. next_step: '
   +'1) dock_node_apply with a NEW operation_id and a NEW integration.rest_request target with a NEW unique target.label, the requested raw inputs and query_parameters and finish:"execute". '
   +'If the URL or ordered query parameter names changed, supply a NEW unique connection name and base_url; reuse the saved connection name only when both are unchanged. '
   +'2) After it succeeds, dock_node_delete the replaced REST '+restId+(generated?' and then its generated URL encoder '+input.source:'')
@@ -132,6 +135,9 @@ export function restReplacementStep(graph,restId,input){
    +'Keep the existing parsing and Export; change only what the task asks. Do not duplicate the union, Calculator or Export.':'');
 }
 export function createRestRequestNodeSupport(config){
+ // This session's memory: what each encoder carries, which ones were made here, and a REST whose connection got its first query
+ // list while the encoder for it is still missing.
+ const encoders=new Map(),made=new Set(),unencoded=new Set();
  const implementation={type:'integration.rest_request',mode:'request',revision:'rest-request-methods-v1',parameterSchema:restRequestParametersSchema,validate:validateRestRequestParameters,readback:restRequestReadback,keepExecutionConsoleOpen:true,
   configurationObservation:{condition:'owned REST wizard',ready:s=>s.wizard?.status==='observed'&&s.prepared_node_context?.surface==='wizard'},
   configureAllOutputs:async()=>({verified:true,cleanup_complete:true,effect_possible:false,not_applicable:true,native_output_definitions_preserved:true}),readOutputs:readRestOutputs};
@@ -161,7 +167,7 @@ export function createRestRequestNodeSupport(config){
      const encoder=existingInput&&generatedEncoder(graph,existingInput.source);
      if(encoder&&graph.links.filter(link=>link.target===existingInput.source).every(carries)&&graph.links.some(link=>link.target===existingInput.source&&link.input===0))
       encoded={source:encoder.ref,output:existingInput.output,input:0};
-     options.operation.restEncodedInput=!!encoded;
+     options.operation.restEncodedInput=!!encoded;options.operation.restKeptEncoder=encoded?.source.node_id;
      if(existingInput&&!encoded&&!carries(existingInput)){
       const error=Error('REST request: input 0 is connected to a different raw source or output; no encoder or connection was created. '+restReplacementStep(graph,request.target.ref.node_id,existingInput));
       error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};
@@ -172,31 +178,59 @@ export function createRestRequestNodeSupport(config){
     // Prepare values through the existing JS lifecycle, rather than requiring
     // the model to author a codec or changing the caller's source table.
     // Preserve the already confirmed data edge on reconfiguration.
+    // The step returned from the unchanged saved connection to a quiet graph: a known refusal, nothing to release.
+    const unchanged=error=>{
+     const operation=options.operation;
+     if(operation.preTargetGraph&&!operation.restQueryEncoder&&!operation.transportUncertain)
+      error.nodePhaseRefusal={phase:'target',status:'FAILED',effect_possible:true,cleanup_complete:true,settings_unchanged:true,
+       verification:'rest_saved_connection_refused'};
+     return error;
+    };
     const connect=async()=>{
      try{return await runRestStep(options,{...ctx,document_id:request.document_id,workflow_ref:request.workflow_ref},'connection',makeRestConnectionCode,{...request.parameters,...(request.target.kind==='existing'?{existing_target:request.target.ref}:{})},config);}
      catch(error){
       // LAB-1904: an existing REST keeps its saved connection (rest-connection.mjs:148).
       // Name the same replacement steps from a read-only graph, never a bare new REST.
-      if(request.target.kind!=='existing'||!/requested connection differs from the existing REST reference|saved connection (method|URL) differs|saved query parameters differ/.test(error?.message??''))throw error;
+      const inPlace=/this REST uses the saved connection|the saved connection was left unchanged/.test(error?.message??'');
+      if(request.target.kind!=='existing'||!inPlace&&!/requested connection differs from the existing REST reference|saved connection (method|URL) differs|saved query parameters differ/.test(error?.message??''))throw error;
+      if(inPlace)throw unchanged(error);
       let graph=null;
       try{graph=await options.operation.nodeTargetAdapter.observe({document_id:request.document_id,workflow_ref:request.workflow_ref},ctx.deadline,ctx.signal);}catch{throw error;}
       if(graph?.complete!==true||graph.document_id!==request.document_id||JSON.stringify(graph.workflow_ref)!==JSON.stringify(request.workflow_ref))throw error;
       const input=graph.links.filter(link=>link.target===request.target.ref.node_id&&link.input===0);
       error.message=error.message+'. '+restReplacementStep(graph,request.target.ref.node_id,input.length===1?input[0]:null);
-      // The step returned from the unchanged saved connection to a quiet graph: a known refusal, nothing to release.
-      const operation=options.operation;
-      if(operation.preTargetGraph&&!operation.restQueryEncoder&&!operation.transportUncertain)
-       error.nodePhaseRefusal={phase:'target',status:'FAILED',effect_possible:true,cleanup_complete:true,settings_unchanged:true,
-        verification:'rest_saved_connection_refused'};
-      throw error;
+      throw unchanged(error);
      }
     };
     // #1408: the saved connection of an existing REST may refuse a new query list. Check it before the
     // generated encoder exists, so that refusal leaves the graph unchanged and release can settle.
-    const encode=request.inputs.length>0&&!existingInput&&request.parameters.query_parameters.length>0;
-    const checked=encode&&request.target.kind==='existing'?await connect():null;
-    const target_inputs=encoded?[encoded]:request.inputs.length?(existingInput||!request.parameters.query_parameters.length?request.inputs:[await prepareQueryEncoder(options,ctx,config)]):null;
+    const encoder=async(...args)=>{
+     const input=await (config.prepareRestQueryEncoder??prepareQueryEncoder)(...args);
+     encoders.set(input.source.node_id,encoderBindings(request.parameters));made.add(input.source.node_id);return input;
+    };
+    const bindings=request.parameters.query_parameters,encode=request.inputs.length>0&&!existingInput&&bindings.length>0;
+    const checked=(encode||existingInput)&&request.target.kind==='existing'?await connect():null;
+    options.operation.restConnectionEdited=!!checked?.connection_edited;
+    let target_inputs=encoded?[encoded]:request.inputs.length?(existingInput||!bindings.length?request.inputs:[await encoder(options,ctx,config)]):null;
+    if(encoded&&(bindings.length||request.parameters.body_field)){
+     // Another binding gets an encoder of its own in the same place, and the one it replaces goes away in the same step. An
+     // encoder of an earlier session is known only by the saved connection: it stays while the method and the query list do.
+     const known=encoders.get(encoded.source.node_id),before=checked.connection_edited?.before,names=bindings.map(q=>q.name);
+     if(known?!sameBindings(known,encoderBindings(request.parameters)):before&&(before.method!==checked.connection.method||JSON.stringify(before.query_parameters)!==JSON.stringify(names))){
+      // If a later step fails, the connection is already changed: the repeated request still sees that this encoder does not fit.
+      encoders.set(encoded.source.node_id,{fields:[],body:null});
+      const input=await encoder(options,ctx,config);
+      options.operation.restQueryInput={edge:existingInput,encoder:input.source,retired:encoded.source,delete_retired:made.has(encoded.source.node_id)};
+      options.operation.restEncodedInput=false;target_inputs=[input];
+     }
+    }else if(existingInput&&!encoded&&bindings.length&&(checked.connection_edited?.before.query_parameters.length===0||unencoded.has(request.target.ref.node_id))){
+     unencoded.add(request.target.ref.node_id);
+     // The first query list of a REST fed by its raw table: the encoder goes in between, in place of that one link.
+     const input=await encoder(options,ctx,config);
+     options.operation.restQueryInput={edge:existingInput,encoder:input.source};target_inputs=[input];
+    }
     const result=checked??await connect();
+    options.operation.restConnectionEdited=!!result.connection_edited;
     connection=result.connection;return {...result,...(target_inputs?{target_inputs}:{})};
    },
    beforeInput:async(_,ctx,{channel})=>{
@@ -210,8 +244,19 @@ export function createRestRequestNodeSupport(config){
    },
    configure:async(channel,p,{request})=>{
     const ctx={document_id:request.document_id,workflow_ref:request.workflow_ref,node:options.operation.nodeApply.node,deadline:options.operation.deadline};
-    const result=await runRestStep(options,ctx,'configure',makeRestRequestCode,{...p,new_node:request.target.kind==='new',...(options.operation.restEncodedInput?{encoded_input:true}:{}),...(options.operation.restHeaderVariables?{header_variables:options.operation.restHeaderVariables}:{})},config);
-    return {...result,configuration:{...result.configuration,connection}};
+    const result=await runRestStep(options,ctx,'configure',makeRestRequestCode,{...p,new_node:request.target.kind==='new',...(options.operation.restEncodedInput?{encoded_input:true}:{}),...(options.operation.restHeaderVariables?{header_variables:options.operation.restHeaderVariables}:{})},config).catch(error=>{
+     // The kept encoder turned out to be made for other columns: the next request makes one for these.
+     const kept=options.operation.restEncodedInput&&options.operation.nodeApply?.request?.inputs?.length?options.operation.restKeptEncoder:null;
+     if(kept&&/each query parameter requires an existing string input field|body_field requires an observed string input field|was prepared for the saved body_field/.test(error?.message??'')){
+      encoders.set(kept,{fields:[],body:null});error.message+='. next_step: repeat the same request with a NEW operation_id: the URL encoder will be made again for these fields';
+     }
+     throw error;
+    });
+    unencoded.delete(ctx.node.node_id);
+    const retired=options.operation.restQueryInput?.retired,notes=[
+     ...(options.operation.restConnectionEdited?['The saved connection «'+connection.name+'» was changed in place. It belongs to the module: a REST of another workflow or supernode that uses it now sends the changed request too. Tell the user.']:[]),
+     ...(retired&&!options.operation.restQueryInput.deleted?['The URL encoder '+retired.node_id+' of the earlier query list is no longer linked. Delete it with dock_node_delete, unless the user edited its code.']:[])];
+    return {...result,configuration:{...result.configuration,connection,...(notes.length?{notes}:{})}};
    },
   }).nodeApplyDriverFactory(options);
   return {...drivers,async mapPorts(mappings,ctx){
@@ -259,6 +304,7 @@ export function createRestRequestNodeSupport(config){
    options.operation.preTargetGraph=structuredClone(graph);
    options.operation.preTargetWarnings=result.node?['The incomplete URL query encoder '+JSON.stringify(result.node)
     +' remains in the graph. Its settings and execution are unverified; release did not delete or execute it.']:[];
+   if(options.operation.restConnectionEdited)options.operation.preTargetWarnings.push('The saved connection of this REST is already changed. Repeat the same request with a NEW operation_id to finish the change.');
    options.operation.cleanupConfirmed=true;
   }};
  }};

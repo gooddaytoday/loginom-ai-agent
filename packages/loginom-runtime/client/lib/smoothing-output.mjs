@@ -33,6 +33,10 @@ export function verifySmoothingSourceFetch(c,before,after){
 export async function configureSmoothingOutput(channel,c,p,mapping={},request){
  let s=await channel.observe({condition:'smoothing output inventory',readMappings:true,ready:s=>s.wizard?.stage==='output_mapping'&&s.node_mapping?.verified===true});
  s=await ensureGroupingOutputSources(channel,s,{verify:(before,after)=>verifySmoothingSourceFetch(c,before,after)});
+ // The column of a new field can be listed a moment after the page opens.
+ const wanted=c.input_fields.length+c.fields.filter(f=>f.used).length;
+ if(s.node_mapping.source_fields.length!==wanted)s=await channel.observe({condition:'smoothing output columns of the saved rules',readMappings:true,
+  ready:s=>s.wizard?.stage==='output_mapping'&&s.node_mapping?.verified===true&&s.node_mapping.source_fields.length===wanted}).catch(()=>s);
  need(s.node_mapping.source_identity_verified===true,'verified native source identity required');
  const origins=smoothingOutputOrigins(c,s.node_mapping.source_fields),native=s.node_mapping;
  // A renamed output turns autosync off: the output of a removed field goes away here and a new column gets its own.

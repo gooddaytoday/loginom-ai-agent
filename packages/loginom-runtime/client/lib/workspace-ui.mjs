@@ -5347,7 +5347,7 @@ function readRenderedInputMapping(observation) {
           && !!current.dom_epoch?.document && fresh.dom_epoch?.document===current.dom_epoch.document
           && (fresh.ui.dialogs.length===0 || task.action.verb==='begin_wizard' && exactDeactivation(fresh)
             || allowToasts && fresh.ui.dialogs.every(d=>d.identity?.anchor_tid==='toast'));
-        let staleOpeningRoots=0,transientToastReads=0,lostLinksDeleted=false;
+        let staleOpeningRoots=0,transientToastReads=0,questionReads=0,lostLinksDeleted=false;
         // Loginom asks this after an input-port Done whose mapping still links
         // fields that no longer exist upstream. Deleting only those lost links
         // completes the same Done; the caller still verifies the mapping.
@@ -5476,7 +5476,14 @@ function readRenderedInputMapping(observation) {
                   transientToastReads++;record('wizard_toast_wait',{attempt:transientToastReads});
                   await page.waitForTimeout(Math.min(100,timeout()));timeout();continue;
                 }
-                fail('WIZARD_CONTEXT_CHANGED','The original document and workspace changed while reading the wizard region');
+                // The lost-links question of an input port can be there a moment before its text and buttons: read it again.
+                if(task.action.verb==='finish_wizard'&&finish?.mode==='input_port'&&!lostLinksDeleted&&questionReads<30
+                  &&lifecycleContextMatches({...fresh,ui:{...fresh.ui,dialogs:[],masks:[]}})){
+                  questionReads++;record('wizard_question_wait',{attempt:questionReads});
+                  await page.waitForTimeout(Math.min(100,timeout()));timeout();continue;
+                }
+                const shown=fresh.ui.dialogs.map(d=>d.text).filter(Boolean).join(' | ').slice(0,300);
+                fail('WIZARD_CONTEXT_CHANGED','The original document and workspace changed while reading the wizard region'+(shown?'. Loginom shows: «'+shown+'»':''));
               }
               return fresh;
             } catch(error) {

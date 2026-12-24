@@ -27,7 +27,7 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
   if(p?.document!==document||p.id!==t.document_id||!r)throw Error('Prepared workflow is unavailable');
   return {p,r,workflow:r.nodeTargetWorkflowNode,module:r.nodeTargetWorkflowNode.ParentNode,packageNode:r.packageNode,tab:r.tab};
  },t);
- let effect=false,placementNavigation,reusedReference,sourceConnectionId;
+ let effect=false,placementNavigation,reusedReference,sourceConnectionId,edited=null,abandon=null,patience=Infinity;
  try{
   const guard=async()=>{
    remaining();need(await page.evaluate(({b,t})=>{
@@ -41,9 +41,9 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
    },{b:owner,t}),'package, module or active tab changed');
   };
   const wait=async(label,read)=>{
-   const outer=waiting;waiting=label;
+   const outer=waiting,end=Date.now()+patience;waiting=label;
    try{
-    while(remaining()>0){await guard();const v=await read();if(v)return v;await page.waitForTimeout(Math.min(80,remaining()));}
+    while(remaining()>0&&Date.now()<end){await guard();const v=await read();if(v)return v;await page.waitForTimeout(Math.min(80,remaining()));}
     throw Error(protocol+' connection: '+label+' did not settle');
    }finally{waiting=outer;}
   };
@@ -132,18 +132,35 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
     need(sources.length===1&&sources[0].type===referenceIcon,'existing '+protocol+' connection reference differs');
     const tid=await page.evaluate(value=>{const id=typeof value==='string'?value:value.id,icon=typeof value==='string'?'bg-vendor-icon-restclientconnection':value.icon;const d=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.FController.FDiagram;const ns=d.FNodes.FCollection.filter(n=>n.FGuid===id);if(ns.length!==1||ns[0].FIconCls!==icon)throw Error(typeof value==='string'?'REST connection reference changed':'SOAP connection reference changed');return d.FmxGraph.view.getState(ns[0].FCell)?.shape?.node?.getAttribute('data-tid');},soapSettings?{id:edge.source,icon:referenceIcon}:edge.source);
     need(tid?.startsWith(t.workflow_ref.prefix+';Graph;'),'existing '+protocol+' reference is not rendered');
-    await guard();need(await find(tid).count()===1,'existing '+protocol+' reference is ambiguous');
-    const body=await find(tid).evaluate(e=>{const r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2,hit=document.elementFromPoint(x,y),tid=e.getAttribute('data-tid'),part=hit?.closest('[data-tid]')?.getAttribute('data-tid');
+    await guard();
+    // Two REST nodes of one connection have two references with one caption: take the element the graph draws for this one.
+    const twins=await find(tid).count(),own=twins===1?0:await find(tid).evaluateAll((es,id)=>{
+     const d=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.FController.FDiagram,node=d.FNodes.FCollection.filter(n=>n.FGuid===id);
+     return node.length===1?es.indexOf(d.FmxGraph.view.getState(node[0].FCell)?.shape?.node):-1;
+    },edge.source);
+    need(own>=0,'existing '+protocol+' reference is ambiguous');
+    const body=await (twins===1?find(tid):find(tid).nth(own)).evaluate(e=>{const r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2,hit=document.elementFromPoint(x,y),tid=e.getAttribute('data-tid'),part=hit?.closest('[data-tid]')?.getAttribute('data-tid');
      if(r.width<=0||r.height<=0||x<0||y<0||x>=innerWidth||y>=innerHeight||!(part===tid||part?.startsWith(tid+';')))throw Error('REST reference body is not reachable');return {x,y};});
-    await page.mouse.move(body.x,body.y);await click(tid+';ReferenceInfo');
-    sourceConnectionId=await wait('existing reference source connection',()=>page.evaluate(b=>{
+    await page.mouse.move(body.x,body.y);
+    if(twins===1)await click(tid+';ReferenceInfo');
+    else{
+     // Its controls appear around the hovered body: the nearest one belongs to it.
+     const p=await wait('controls of the hovered reference',()=>find(tid+';ReferenceInfo').evaluateAll((es,body)=>es.map(e=>{const r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2,hit=r.width>0&&r.height>0?document.elementFromPoint(x,y):null;
+      return hit&&(hit===e||e.contains(hit)||hit.closest('[data-tid]')?.getAttribute('data-tid')===e.getAttribute('data-tid'))?{x,y,far:Math.hypot(x-body.x,y-body.y)}:null;}).filter(p=>p&&p.far<120).sort((a,b)=>a.far-b.far)[0]??null,body));
+     await guard();effect=true;await page.mouse.click(p.x,p.y);
+    }
+    const connected=await wait('existing reference source connection',()=>page.evaluate(b=>{
      const c=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller,n=c.Node.data.node;
      if(c.FController.constructor.name!=='ConnectionsViewWizard'||n.constructor.name!=='ConnectionTreeNode')return null;
      const id=n.FConnectionNode?.__ObjectId;
      if(n.ParentNode!==b.module.FConnectionsNode||typeof id?.Module!=='string'||!Number.isSafeInteger(id.Instance))throw Error('REST reference source owner differs');
-     return {Module:id.Module,Instance:id.Instance};
-    },owner));
-    reusedReference={node_id:edge.source,edge};
+     return {Module:id.Module,Instance:id.Instance,...(typeof n.FDisplayName==='string'?{name:n.FDisplayName}:{})};
+    },owner)),{name:connectedName=null,...connectedId}=connected;
+    sourceConnectionId=connectedId;
+    // Another reference to the same connection carries the same caption.
+    const caption=n=>(n?.label??'').trim(),shared=soapSettings?[]:(graph.rest_connection_links??[]).filter(e=>e.input==='connection:0'&&e.target!==t.existing_target.node_id
+     &&(e.source===edge.source||caption(sources[0])&&caption(graph.nodes.find(n=>n.ref.node_id===e.source))===caption(sources[0]))).map(e=>e.target);
+    reusedReference={node_id:edge.source,edge,shared,name:connectedName};
    }
   }
   await click(moduleTid);
@@ -160,8 +177,30 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
   need(existing.length<=1,'connection name is ambiguous');
   const differentReference='requested connection differs from the existing '+protocol+' reference; use a new '+protocol+' target and operation_id';
   let tile=existing[0];
+  const returnToWorkflow=async()=>{
+   await click(moduleTid);
+   const workflow=await wait('original workflow entry',async()=>{
+    const es=await page.locator('[data-tid^='+JSON.stringify(t.workflow_ref.prefix+';ListViewForm;cntTile;ListView;headercontainer;title_')+']').evaluateAll((es,label)=>es.filter(e=>e.textContent.trim()===label).map(e=>e.getAttribute('data-tid')),t.workflow_ref.navigation_path.at(-1).label);return es.length===1?es[0]:null;
+   });
+   await click(workflow,true);const graphTid=t.workflow_ref.prefix+';ModelForm;cmpDiagram';await wait('original workflow graph',()=>find(graphTid).isVisible());await quiet();
+   return graphTid;
+  };
+  // LAB-1904: a saved connection keeps its method, URL and query list. Refuse before any edit, close the
+  // unchanged wizard and return to the workflow, so release settles from this checkpoint (#1408).
+  const savedConnectionRefusal=async(saved,message,opened=true)=>{
+   if(opened){await click(wizard+';btnDone');await wait('unchanged connection wizard closed',()=>find(form+';cntTile;ListView;tbl').isVisible());await quiet();}
+   await returnToWorkflow();
+   const graph=await readPlacementGraph(page,{request:{document_id:t.document_id,workflow_ref:t.workflow_ref},origin:t.origin,build:t.build,types});
+   need(graph.complete===true&&graph.interaction_ready===true&&graph.document_id===t.document_id&&JSON.stringify(graph.workflow_ref)===JSON.stringify(t.workflow_ref),
+    'complete idle workflow graph required for connection checkpoint');
+   return {verified:false,cleanup_complete:true,effect_possible:true,pre_target_checkpoint:{graph,connection:{name:saved.name,base_url:saved.base_url},...(opened?{}:{own_connection:true})},
+    error:protocol+' connection: '+message};
+  };
   const customLabel=soapSettings&&t.connection.label?.mode==='custom'?t.connection.label.text.trim():null;
   if(customLabel)need(!before.some(other=>other.tid!==tile?.tid&&other.name===customLabel),'saved SOAP connection label would be ambiguous');
+  // This REST works through one saved connection: another name asks for another connection, and nothing is opened or created for it.
+  if(!soapSettings&&reusedReference?.name&&t.connection.name!==reusedReference.name)
+   return await savedConnectionRefusal({name:reusedReference.name},'this REST uses the saved connection «'+reusedReference.name+'», not «'+t.connection.name+'». To change its method, URL or query list in place, repeat the request with a NEW operation_id and connection.name «'+reusedReference.name+'»',false);
   if(!tile){
    need(!soapSettings||!sourceConnectionId,differentReference);
    need(soapSettings?t.connection.wsdl??t.connection.wsdl_url:t.connection.base_url,soapSettings?'new connection requires wsdl or wsdl_url':'new connection requires base_url');
@@ -185,39 +224,54 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
     ...(t.connection.response_content_type!==undefined?{response_content_type:await value('pedResponseContentType;ValueControl')}:{}),
     parameters:await find(fields+'grdParams;tbl').locator('[data-tid^='+JSON.stringify(fields+'colName_')+']').evaluateAll(es=>es.filter(e=>e.getBoundingClientRect().width>0).map(e=>({name:e.textContent.trim(),tid:e.getAttribute('data-tid'),type:e.parentElement.querySelector('[data-columnid="colDataType"]')?.textContent.trim()})))};
   };
-  const returnToWorkflow=async()=>{
-   await click(moduleTid);
-   const workflow=await wait('original workflow entry',async()=>{
-    const es=await page.locator('[data-tid^='+JSON.stringify(t.workflow_ref.prefix+';ListViewForm;cntTile;ListView;headercontainer;title_')+']').evaluateAll((es,label)=>es.filter(e=>e.textContent.trim()===label).map(e=>e.getAttribute('data-tid')),t.workflow_ref.navigation_path.at(-1).label);return es.length===1?es[0]:null;
-   });
-   await click(workflow,true);const graphTid=t.workflow_ref.prefix+';ModelForm;cmpDiagram';await wait('original workflow graph',()=>find(graphTid).isVisible());await quiet();
-   return graphTid;
-  };
-  // LAB-1904: a saved connection keeps its method, URL and query list. Refuse before any edit, close the
-  // unchanged wizard and return to the workflow, so release settles from this checkpoint (#1408).
-  const savedConnectionRefusal=async(saved,message)=>{
-   await click(wizard+';btnDone');await wait('unchanged connection wizard closed',()=>find(form+';cntTile;ListView;tbl').isVisible());await quiet();
-   await returnToWorkflow();
-   const graph=await readPlacementGraph(page,{request:{document_id:t.document_id,workflow_ref:t.workflow_ref},origin:t.origin,build:t.build,types});
-   need(graph.complete===true&&graph.interaction_ready===true&&graph.document_id===t.document_id&&JSON.stringify(graph.workflow_ref)===JSON.stringify(t.workflow_ref),
-    'complete idle workflow graph required for connection checkpoint');
-   return {verified:false,cleanup_complete:true,effect_possible:true,pre_target_checkpoint:{graph,connection:{name:saved.name,base_url:saved.base_url}},
-    error:protocol+' connection: '+message};
-  };
   let observed,persisted;
   if(soapSettings)observed=await soapSettings({...soapUi,guard:verifyConnectionOwner});
   else{
   observed=await read();
   need(['GET','POST','PUT','PATCH','DELETE'].includes(observed.method)&&observed.url_mode==='Строка запроса'&&observed.authentication==='Не требуется'&&!observed.ignore_certificate,'only HTTP/query without authentication and with certificate verification is supported');
   const method=t.connection.method??(existing.length?observed.method:'GET');
+  let keep=0;
   if(existing.length){
    // Reread once: the first read can still show an unmaterialized parameter row.
    const saved=await read(),names=list=>JSON.stringify(list.map(p=>p.name));
+   const typed=saved.parameters.every(p=>p.type==='Строковый');
    const differs=saved.method!==method?'saved connection method differs; use a NEW connection name for another method'
     :t.connection.base_url&&saved.base_url!==t.connection.base_url?'saved connection URL differs; use a NEW connection name for another URL'
-    :names(saved.parameters)!==names(t.query_parameters)||!saved.parameters.every(p=>p.type==='Строковый')
+    :names(saved.parameters)!==names(t.query_parameters)||!typed
      ?'saved query parameters differ; use a NEW connection name for another query list':null;
-   if(differs)return await savedConnectionRefusal(saved,differs);
+   if(differs){
+    // The settings of the REST being edited change in place, as a person changes them. A connection that another REST
+    // works through stays as it is.
+    if(!reusedReference||!typed)return await savedConnectionRefusal(saved,differs);
+    if(reusedReference.shared.length)return await savedConnectionRefusal(saved,differs+': REST '+reusedReference.shared.join(', ')+' works through «'+saved.name+'» too');
+    edited={method:saved.method,base_url:saved.base_url,query_parameters:saved.parameters.map(p=>p.name)};
+    // Until Done the edit is a draft: a control that does not answer discards it, and the REST keeps what it had.
+    patience=t.edit_step_ms??20000;
+    abandon=async error=>{
+     await click(wizard+';btnClose');
+     // An unchanged draft closes without a question; only the question about closing the wizard is confirmed.
+     const closed=()=>find(form+';cntTile;ListView;tbl').isVisible();
+     const yes=await wait('discard question',async()=>{
+      const asked=await page.locator('.x-window:visible').evaluateAll(es=>es.map(e=>({text:String(e.innerText??'').replace(/\s+/g,' ').trim(),yes:[...e.querySelectorAll('[data-tid^="msgbox"][data-tid$=";tlb;yes"]')].map(e=>e.getAttribute('data-tid'))})));
+      if(!asked.length)return await closed()?'closed':null;
+      need(asked.length===1&&asked[0].text==='Подтвердить Вы действительно хотите закрыть мастер настройки? Да Нет'&&asked[0].yes.length===1,'another question is open over the connection settings');
+      return asked[0].yes[0];
+     });
+     if(yes!=='closed'){const p=await point(find(yes));await guard();await page.mouse.click(p.x,p.y);}
+     await wait('discarded connection wizard closed',()=>find(form+';cntTile;ListView;tbl').isVisible());await quiet();
+     return savedConnectionRefusal(saved,String(error.message).replace(/^REST connection: /,'').slice(0,600)+'; the saved connection was left unchanged',false);
+    };
+    while(keep<saved.parameters.length&&saved.parameters[keep].name===t.query_parameters[keep]?.name)keep++;
+    for(const name of edited.query_parameters.slice(keep).reverse()){
+     await click(fields+'colDelete_'+name);
+     await wait('obsolete URL parameter removed',async()=>!(await read()).parameters.some(p=>p.name===name));
+    }
+    if(t.connection.base_url&&saved.base_url!==t.connection.base_url){
+     await fill(fields+'pedURL;ValueControl',t.connection.base_url);await committed(fields+'pedURL;ValueControl',t.connection.base_url);
+     // An automatic label follows the URL: the connection keeps its name.
+     if((await read()).name!==saved.name){await fill(fields+'fldLabel',saved.name);await committed(fields+'fldLabel',saved.name);}
+    }
+   }
   }
   if(observed.method!==method){
    await click(fields+'pedVerb;ValueControl');
@@ -228,13 +282,15 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
    await fill(fields+'pedRequestContentType;ValueControl',t.connection.request_content_type);
   if(t.connection.response_content_type!==undefined&&observed.response_content_type!==t.connection.response_content_type)
    await fill(fields+'pedResponseContentType;ValueControl',t.connection.response_content_type);
-  if(!existing.length){
+  if(!existing.length||edited){
+   if(!existing.length){
    need(observed.parameters.length===0,'new connection unexpectedly has parameters');
    // Ext buffers change events. Commit URL before its generated label, then
    // commit the requested label even when no parameter edits follow it.
    await fill(fields+'pedURL;ValueControl',t.connection.base_url);await committed(fields+'pedURL;ValueControl',t.connection.base_url);
    await fill(fields+'fldLabel',t.connection.name);await committed(fields+'fldLabel',t.connection.name);
-   for(const q of t.query_parameters){
+   }
+   for(const q of t.query_parameters.slice(keep)){
     const before=(await read()).parameters;await click(fields+'btnAdd');
     const added=await wait('new string URL parameter',async()=>{const next=(await read()).parameters.filter(q=>!before.some(b=>b.name===q.name));return next.length===1&&next[0].type==='Строковый'?next[0]:null;});
     need(added.type==='Строковый','new URL parameter must be string');
@@ -252,6 +308,7 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
   }
   const savedName=soapSettings?observed.name.trim():t.connection.name;
   if(soapSettings)need(savedName&&!before.some(other=>other.tid!==tile.tid&&other.name===savedName),'saved SOAP connection label would be ambiguous');
+  abandon=null;patience=Infinity;
   await click(wizard+';btnDone');await wait('connection wizard committed',()=>find(form+';cntTile;ListView;tbl').isVisible());await quiet();
   // Reopen the saved object and independently reread the visible settings.
   const saved=(await tiles()).filter(c=>c.name===savedName);need(saved.length===1,'saved connection is not unique');
@@ -275,7 +332,7 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
    need(graph.complete===true&&graph.interaction_ready===true&&graph.document_id===t.document_id&&JSON.stringify(graph.workflow_ref)===JSON.stringify(t.workflow_ref)
     &&(graph.rest_connection_links??[]).filter(e=>e.target===t.existing_target.node_id&&e.input==='connection:0').length===1
     &&graph.rest_connection_links.some(e=>JSON.stringify(e)===JSON.stringify(reusedReference.edge)),'existing '+protocol+' connection changed during readback');
-   return {verified:true,cleanup_complete:true,effect_possible:effect,connection:{...connection,reference_node_id:reusedReference.node_id},document_id:t.document_id,workflow_id:t.workflow_ref.workflow_id};
+   return {verified:true,cleanup_complete:true,effect_possible:effect,connection:{...connection,reference_node_id:reusedReference.node_id},...(edited?{connection_edited:{before:edited}}:{}),document_id:t.document_id,workflow_id:t.workflow_ref.workflow_id};
   }
   const header=t.workflow_ref.prefix+';ModelForm;pnlConnectionsContainer;p.h;p.t';
   const itemPrefix=t.workflow_ref.prefix+';ModelForm;pnlConnections;headercontainer;text_Root>Текущий_модуль';
@@ -397,6 +454,8 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
   need(!reference.missing,'connection reference did not appear after the drag');
   await click(t.workflow_ref.prefix+';ModelForm;pnlVendorsContainer;p.h;p.t');await quiet();
   return {verified:true,cleanup_complete:true,effect_possible:true,...(placementNavigation?{placement_navigation:placementNavigation}:{}),connection:{...connection,reference_node_id:reference.node_id},document_id:t.document_id,workflow_id:t.workflow_ref.workflow_id};
- }catch(error){return {verified:false,cleanup_complete:!effect,effect_possible:effect,...(placementNavigation?{placement_navigation:placementNavigation}:{}),error:String(error.message).slice(0,1000)};}
+ }catch(error){
+  if(abandon)try{return await abandon(error);}catch{}
+  return {verified:false,cleanup_complete:!effect,effect_possible:effect,...(placementNavigation?{placement_navigation:placementNavigation}:{}),error:String(error.message).slice(0,1000)};}
  finally{await owner.dispose();}
 }

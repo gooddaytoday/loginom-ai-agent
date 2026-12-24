@@ -102,8 +102,8 @@ export async function restRequestCapability(page,t,readContext){
    need(inputPages++<3,'input wizard page bound exceeded');
    need((await title()).trim()==='Настройка входных столбцов','unexpected page before request');await advance();
   }
-  const read=async()=>{
-   await guard();return page.evaluate(({root,base})=>{
+  const read=async(replacing=false)=>{
+   await guard();return page.evaluate(({root,base,replacing})=>{
     const c=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.FController,w=c.FWizardItems.map(w=>w.FWizard).find(w=>w.constructor.name==='RESTRequestWizard');
     // POST/PUT/PATCH owns MessageBody. Bind its ParamLinks child through that
     // native controller and the unique DOM of its own view.
@@ -126,27 +126,53 @@ export async function restRequestCapability(page,t,readContext){
     const pairs=Object.values(draw.FLinks);
     if(pairs.length>32)throw Error('REST binding inventory exceeds bound');
     const links=pairs.map(pair=>{
-     if(!Array.isArray(pair)||pair.length!==2||!columnRows.includes(pair[0])||!parameterRows.includes(pair[1]))throw Error('REST draft link records differ from the bound inventories');
+     if(!Array.isArray(pair)||pair.length!==2)throw Error('REST draft link records differ from the bound inventories');
+     // A binding of a parameter or a column that is gone: only a request with its own list may take it away.
+     if(!columnRows.includes(pair[0])||!parameterRows.includes(pair[1])){
+      if(!replacing)throw Error('REST draft link records differ from the bound inventories');
+      return {name:pair[1]?.data?.Name??null,field:pair[0]?.data?.Name??null,lost:true};
+     }
      return {name:pair[1].data.Name,field:pair[0].data.Name};
     });
     if(columns.length>1000||parameters.length>32||links.length>32)throw Error('REST binding inventory exceeds bound');
     return {method,columns,parameters,links,binding_tid:tid};
-   },{root,base:defaultBase});
+   },{root,base:defaultBase,replacing});
   };
-  let current=await read();
+  // «Удалить все связи» asks first. Only that exact question is answered, and only for the bindings about to be drawn again.
+  const dropLinks=async base=>{
+   await click(base+'btnLinksDel');
+   const asked=await wait('old query bindings question',async()=>{
+    const texts=await page.locator('.x-window:visible').evaluateAll(es=>es.map(e=>String(e.innerText??'').replace(/\s+/g,' ').trim()));
+    if(texts.length){need(texts.length===1&&texts[0]==='Удаление Удалить все связи? Удалить Нет','unexpected question over the request page: '+texts.join(' | ').slice(0,200));return 'question';}
+    return (await read(true)).links.length===0?'removed':null;
+   });
+   if(asked!=='question')return;
+   const yes=await page.locator('[data-tid^="msgbox"][data-tid$=";tlb;yes"]').evaluateAll(es=>es.filter(e=>e.getBoundingClientRect().width>0).map(e=>e.getAttribute('data-tid')));
+   need(yes.length===1,'the delete button of the bindings question is ambiguous');
+   await guard();const p=await point(yes[0]);await page.mouse.click(p.x,p.y);
+   await wait('old query bindings removed',async()=>await page.locator('.x-window:visible').count()===0&&(await read(true)).links.length===0);
+  };
+  let current=await read(Array.isArray(t.query_parameters));
   const base=current.binding_tid+';';
   const method=current.method;
   need(method,'unsupported native HTTP method');
   need(!t.connection?.method||method===t.connection.method,'native method differs from requested connection');
   const bodyMethod=['POST','PUT','PATCH'].includes(method);
   let body_field;
+  const sameLinks=(a,b)=>JSON.stringify([...a].sort((a,b)=>String(a.name).localeCompare(String(b.name))))===JSON.stringify([...b].sort((a,b)=>String(a.name).localeCompare(String(b.name))));
+  if(t.query_parameters){
+   // Without parameters Loginom hides the bindings: those of the earlier list go away with it.
+   if(!t.query_parameters.length&&current.links.every(l=>l.lost))current={...current,links:[]};
+   // The old bindings go first: Loginom does not offer a bound column as the request body.
+   if(current.links.length&&!sameLinks(current.links,t.query_parameters)){await dropLinks(base);current=await read();}
+  }
   if(bodyMethod){
    const tid=root+';RESTRequestWizard;MessageBody;edtMessageBodyColumn';
    need(t.body_field===undefined||current.columns.some(c=>c.name===t.body_field&&c.type===5),'body_field requires an observed string input field');
    await quiet();await guard();await point(tid);
    const value=()=>find(tid).locator('input').inputValue();
    // The encoder leaves only the saved body raw: another column would be sent unencoded, or the body encoded.
-   need(!t.encoded_input||t.body_field===undefined||await value()===t.body_field,'the generated query encoder was prepared for the saved body_field; keep it or create a new REST node');
+   need(!t.encoded_input||t.body_field===undefined||await value()===t.body_field,'the generated query encoder was prepared for the saved body_field');
    if(t.body_field!==undefined&&await value()!==t.body_field){
     await click(tid+';trg_picker');
     await wait('request body options',async()=>await find(tid+';boundlist;'+t.body_field).count()===1);
@@ -159,9 +185,7 @@ export async function restRequestCapability(page,t,readContext){
   if(t.query_parameters){
    need(JSON.stringify(current.parameters.map(p=>p.name))===JSON.stringify(t.query_parameters.map(p=>p.name))&&current.parameters.every(p=>p.type===5),'query parameter definitions differ');
    need(t.query_parameters.every(q=>current.columns.some(c=>c.name===q.field&&c.type===5)),'each query parameter requires an existing string input field');
-   const same=(a,b)=>JSON.stringify([...a].sort((a,b)=>a.name.localeCompare(b.name)))===JSON.stringify([...b].sort((a,b)=>a.name.localeCompare(b.name)));
-   if(!same(current.links,t.query_parameters)){
-    if(current.links.length)await click(base+'btnLinksDel');
+   if(!sameLinks(current.links,t.query_parameters)){
     if(t.query_parameters.every(q=>q.name===q.field))await click(base+'btnAutoLink');
     else for(const q of t.query_parameters){
      const columns=current.columns.filter(c=>c.name===q.field);
@@ -170,7 +194,7 @@ export async function restRequestCapability(page,t,readContext){
      await quiet();await guard();const source=await point(base+'colColumnName_'+columns[0].index),target=await point(base+'colParam_'+q.name);effect=true;
      await page.mouse.move(source.x,source.y);await page.mouse.down();try{await page.mouse.move(target.x,target.y,{steps:12});}finally{await page.mouse.up();}
     }
-    control=base+'pnlLinkGrid';current=await wait('requested query bindings',async()=>{const r=await read();return same(r.links,t.query_parameters)?r:null;});
+    control=base+'pnlLinkGrid';current=await wait('requested query bindings',async()=>{const r=await read();return sameLinks(r.links,t.query_parameters)?r:null;});
    }
   }
   const configuration={verified:true,node_context:{...t.node,verified:true},method,...(body_field!==undefined?{body_field}:{}),query_parameters:current.links,input_fields:current.columns.map(c=>({name:c.name,type:c.type===5?'string':'unsupported'}))};
@@ -355,6 +379,18 @@ export async function restRequestCapability(page,t,readContext){
     masks:[...document.querySelectorAll('.x-mask,.x-mask-msg,.bg-mask-message')].filter(visible).length,
     dialogs:[...document.querySelectorAll('.x-window')].filter(visible).length};
   },root);}catch{failure.wizard={unavailable:true};}
+  // An open list hides the Close button of the wizard: put it away without a choice.
+  if(await page.locator('[data-tid$=";boundlist"]:visible').count().catch(()=>0)&&control.endsWith(';trg_picker'))
+   await find(control.slice(0,-';trg_picker'.length)).locator('input').press('Escape',{timeout:3000}).catch(()=>{});
+  // A question left over the page would keep the wizard from being closed: it is declined, never confirmed.
+  try{
+   const {question,decline}=await page.locator('.x-window:visible').evaluateAll(es=>{
+    const buttons=es.length===1?[...es[0].querySelectorAll('[data-tid^="msgbox"]')].map(e=>e.getAttribute('data-tid')):[];
+    return {question:es.length===1?String(es[0].innerText??'').replace(/\s+/g,' ').trim().slice(0,300):null,decline:['cancel','no','ok'].map(key=>buttons.filter(tid=>tid.endsWith(';tlb;'+key))).find(found=>found.length===1)?.[0]??null};
+   });
+   if(question)failure.question=question;
+   if(decline){const p=await find(decline).evaluate(e=>{const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};});await page.mouse.click(p.x,p.y);failure.question_declined=true;}
+  }catch{}
   return {verified:false,cleanup_complete:!effect,effect_possible:effect,failure,error:(String(error.message)+'; '+JSON.stringify(failure)).slice(0,1000)};
  }
 }

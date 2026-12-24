@@ -37,7 +37,8 @@ export async function runRestStep(options,ctx,kind,makeCode,parameters,config,pr
    &&result.cleanup_complete===true&&checkpoint.graph?.complete===true
    &&checkpoint.graph.interaction_ready===true&&checkpoint.graph.document_id===ctx.document_id
    &&JSON.stringify(checkpoint.graph.workflow_ref)===JSON.stringify(ctx.workflow_ref)
-   &&(checkpoint.connection?.name===parameters.connection?.name
+   // The refusal of another connection name reports the connection this REST has.
+   &&(checkpoint.connection?.name===parameters.connection?.name||parameters.existing_target&&checkpoint.own_connection===true
     ||protocol==='soap'&&parameters.connection?.label?.mode==='custom'
       &&checkpoint.connection?.name?.trim()===parameters.connection.label.text.trim())){
   operation.preTargetGraph=structuredClone(checkpoint.graph);

@@ -268,9 +268,9 @@ Prevent avoidable retries:
 именно этот узел либо подтверждена конкретная операция, недоступная стандартной
 композиции. До выбора JS прочитай границы допуска в [файле узла](references/nodes/programming.javascript.md).
 Существующие JS-узлы не удаляй автоматически.
-REST continuation, new URL/query: the request authorizes replacement, don't ask.
-New REST, unique label; delete old REST, its URL encoder, unused connection ref (no label); reconnect consumers
-(existing target, parameters:{}). No duplicate union/Calculator/Export.
+REST, new URL/method/query: SAME node and connection.name; don't ask. Refused (connection shared): follow
+next_step: new REST, unique label; delete old REST, its URL encoder, unused ref (no label); reconnect consumers
+(parameters:{}). No duplicate union/Calculator/Export.
 Узел удаляй только по явной просьбе пользователя или по next_step замены узла от Dock
 (сообщи о замене); свой узел «Проверка: …» удали сам: `loginom_dock_node_delete` с NodeRef из квитанции. Отказ (узел выполняется, заблокирован или служебный) не обходи и не повторяй;
 сообщи пользователю. Связи переподключай только по задаче.

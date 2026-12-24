@@ -1038,8 +1038,8 @@ const PRE_TARGET_REFUSALS=['reform_mapped_preflight_completed','missing_values_p
 function preTargetRefusalInstruction(request,kind) {
   const target=JSON.stringify(request.target);
   if(kind==='rest_saved_connection_refused')return 'The existing REST and its saved connection were not changed; opening its settings may have left it inactive. '
-    +'No phase is pending, so no inspection or release is needed. This node cannot take another method, URL or query list: replace it as the error describes, each step with a NEW operation_id. '
-    +'To keep it, repeat with its saved connection values on target:'+target+'.';
+    +'No phase is pending, so no inspection or release is needed. Do what the error names, each step with a NEW operation_id: repeat on target:'+target+' with its own connection.name, or, when another REST shares that connection, replace this node. '
+    +'To keep everything as it is, repeat with its saved connection values.';
   if(kind==='crosstable_fields')return (request.target.kind==='new'?'No CrossTable node was created':'The existing CrossTable was not changed')
     +': the request failed the upstream field check, whose output editor was cancelled unchanged and whose activity was restored (re-executing it if needed). No phase is pending, so no inspection or release is needed. Correct the request as the error describes (a non-discrete column needs the transform.reform_columns step it names, then the CrossTable input from that node) and submit it with a NEW operation_id and target:'
     +target+'.';

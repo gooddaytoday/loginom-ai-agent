@@ -18,7 +18,11 @@ enabled:false выключает. Пропуск сохраняет. Readback и
 ## Метод и тело
 
 `dock_node_apply`, mode request, finish execute.
-connection: name/base_url/method. Разные методы — разные имена.
+connection: name/base_url/method. Новое подключение — новое имя.
+Готовый узел, другой адрес, метод или query: тот же узел, прежнее
+connection.name, новые base_url/method, весь query_parameters, body_field,
+inputs — та же таблица. Подключение и URL-кодировщик меняются сами.
+Выполни readback.notes. Отказ (подключение общее) — следуй next_step.
 base_url — адрес метода целиком, с путём: `https://host/v2/orders`.
 Отдельного поля для пути нет.
 POST/PUT/PATCH: request_content_type application/json, text/plain или application/xml;

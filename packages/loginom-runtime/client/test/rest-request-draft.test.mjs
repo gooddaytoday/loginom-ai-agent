@@ -35,7 +35,7 @@ function fixture(foreign=null,manual=false,duplicate=null,options={}){
  const advancedElement={contains:e=>Object.values(inputs).includes(e)};
  const fields=Object.fromEntries(Object.keys(values).map(k=>[k,{el:{dom:inputs[k]},inputEl:{dom:inputs[k]},getXType:()=>options.fieldTypes?.[k]??(['pedUseResponseStub','pedProduceErrorDescs'].includes(k)?'checkbox':k==='pedResponseStub'?'pickerfield':'numberfield'),getValue:()=>values[k]}]));
  const names=options.empty?[]:['RequestId','Key'],columnRows=[...names,...(options.method?['Body']:[])].map((Name,i)=>({id:Name,data:{Index:[17,0,3][i],Name,DataType:options.bodyType??5}})),parameterRows=names.map(Name=>({data:{Name:manual?Name.toLowerCase():Name,DataType:5}}));
- let stage=options.inputPage?-1:0,lastSelector='',autoLinks=0,nextClicks=0,drags=0;
+ let stage=options.inputPage?-1:0,lastSelector='',autoLinks=0,nextClicks=0,drags=0,question=null;const answered=[];
  const points=[];
  const store=rows=>({loading:false,getRange:()=>rows});
  const columns=store(columnRows),parameters=store(parameterRows),saved=store([]);
@@ -46,7 +46,7 @@ function fixture(foreign=null,manual=false,duplicate=null,options={}){
  const loading={matches:()=>false};
  const rootElement={contains:e=>e===owner||Object.values(variableElements).includes(e)},paramElement={getAttribute:()=>base},card={contains:e=>e===headerTable||e===paramElement||(stage===-1&&e===owner&&options.mask!=='foreign-card')};
  const component={disabled:options.mask!=='enabled',getXType:()=>options.mask==='wrong-type'?'gridcolumn':'actioncolumn',el:{dom:options.mask==='foreign-dom'?{}:owner}};
- const grid={},draw={FOwner:grid,FLinks:{}};grid.FLinkDrawContainer=draw;
+ const grid={},draw={FOwner:grid,FLinks:options.crossed?Object.fromEntries(columnRows.map((c,i)=>[i,[c,parameterRows[parameterRows.length-1-i]]])):options.lost?{old:[{data:{Name:'Gone',DataType:5}},{data:{Name:'gone',DataType:5}}]}:{}};grid.FLinkDrawContainer=draw;
  const p={FView:{el:{dom:paramElement}},FColumnsStore:columns,FParamStore:parameters,FGrdParamStore:parameters,FRequestParamLinks:saved,
   FItems:{grdFields:{getStore:()=>columns},grdParams:{getStore:()=>parameters},pnlLinkGrid:grid}};
  const sourceColumns={Store:columns};
@@ -69,6 +69,7 @@ function fixture(foreign=null,manual=false,duplicate=null,options={}){
    const k=Object.keys(values).find(k=>selector.includes(k));assert.ok(k);values[k]=k==='pedResponseStub'?value:Number(value);inputs[k].value=value;writes.push([k,values[k]]);
   },press:async()=>{}}),
   count:async()=>{
+   if(selector==='.x-window:visible')return question?1:0;
    if(selector.includes(';edtMessageBodyColumn;boundlist;Body'))return bodyPickerOpen?1:0;
    if(selector.startsWith('.x-mask'))return options.stall==='loading'||stage===-1?1:0;
    if(selector.includes(';btnError'))return 0;
@@ -76,12 +77,15 @@ function fixture(foreign=null,manual=false,duplicate=null,options={}){
    if(selector.includes(';colParam_'))return parameterRows.some(r=>selector==='[data-tid='+JSON.stringify(base+';colParam_'+r.data.Name)+']')?(duplicate==='parameter'?2:1):0;
    return 1;
   },
-  evaluateAll:async(fn,arg)=>vm.runInContext('('+fn.toString()+')',scope)(options.stall==='loading'?[loading]:stage===-1?(options.mask==='real-loading'?[mask,loading]:[mask]):[],arg),
+  evaluateAll:async(fn,arg)=>selector==='.x-window:visible'?fn(question?[{innerText:question,querySelectorAll:()=>['yes','no'].map(key=>({getAttribute:()=>'msgbox;tlb;'+key}))}]:[]):selector.includes(';tlb;yes')?fn([{getBoundingClientRect:()=>({width:question?80:0}),getAttribute:()=>'msgbox;tlb;yes'}]):vm.runInContext('('+fn.toString()+')',scope)(options.stall==='loading'?[loading]:stage===-1?(options.mask==='real-loading'?[mask,loading]:[mask]):[],arg),
   isVisible:async()=>stage>=0&&!(options.hiddenQuery&&selector.includes(';ParamLinks')),innerText:async()=>stage===-1?'Настройка входных столбцов':captions[stage],
   evaluate:async(fn,arg)=>{lastSelector=selector;points.push(selector);const variable=Object.entries(variableElements).find(([tid])=>selector==='[data-tid='+JSON.stringify(tid)+']')?.[1];return arg&&(selector.includes(';grdCustomHeaders;tbl')||variable)?structuredClone(vm.runInContext('('+fn.toString()+')',scope)(variable??headerTable,arg)):evaluate(fn,element);},
  }),mouse:{click:async()=>{
   if(lastSelector.includes(';pedProduceErrorDescs;ValueControl;DisplayEl')){values.pedProduceErrorDescs=!values.pedProduceErrorDescs;writes.push(['pedProduceErrorDescs',values.pedProduceErrorDescs]);}
   else if(lastSelector.includes(';pedUseResponseStub;ValueControl;DisplayEl')){values.pedUseResponseStub=!values.pedUseResponseStub;writes.push(['pedUseResponseStub',values.pedUseResponseStub]);}
+  else if(lastSelector.includes(';btnLinksDel'))question=options.question??'Удаление Удалить все связи? Удалить Нет';
+  else if(lastSelector.includes('msgbox;tlb;no')){answered.push('declined: '+question);question=null;}
+  else if(lastSelector.includes('msgbox;tlb;yes')){answered.push(question);question=null;draw.FLinks={};}
   else if(lastSelector.includes(';btnAutoLink')){
    autoLinks++;if(options.stall!=='bindings')draw.FLinks=Object.fromEntries(columnRows.map((c,i)=>[i,[foreign==='column'?{data:{...c.data}}:c,foreign==='parameter'?{data:{...parameterRows[i].data}}:parameterRows[i]]]));
   }else if(lastSelector.includes(';SwitchButton')){const row=headerRows.find(r=>lastSelector==='[data-tid='+JSON.stringify(r.base+';SwitchButton')+']');row.variableMode=!row.variableMode;}
@@ -97,7 +101,7 @@ function fixture(foreign=null,manual=false,duplicate=null,options={}){
   assert.ok(column&&parameter,'the drag must use the owned native records');
   draw.FLinks[parameter.data.Name]=[column,parameter];
  }}};
- return {values,writes,saved,drags:()=>drags,counts:()=>({autoLinks,nextClicks}),run:(headers=options.headers,produceErrorDescriptions)=>{stage=options.inputPage?-1:0;return restRequestCapability(page,{deadline:Date.now()+600000,document_id:'doc',origin:'http://loginom.test',build:'7.4.2',workflow_ref:{prefix:'MF;TF-1'},node,...(headers!==undefined?{headers}:{}),
+ return {values,writes,saved,answered,drags:()=>drags,counts:()=>({autoLinks,nextClicks}),run:(headers=options.headers,produceErrorDescriptions)=>{stage=options.inputPage?-1:0;return restRequestCapability(page,{deadline:Date.now()+600000,document_id:'doc',origin:'http://loginom.test',build:'7.4.2',workflow_ref:{prefix:'MF;TF-1'},node,...(headers!==undefined?{headers}:{}),
   header_variables:{kind:'variables',port:0,fields:[{name:'Cycle',index:7,id:17,type:5,source:{id:27,type:5}}]},
   ...(produceErrorDescriptions!==undefined?{produce_error_descriptions:produceErrorDescriptions}:{}),new_node:options.new_node===true,...(options.simulation?{simulation:options.simulation}:{}),...(options.method?{connection:{method:options.method},...(['POST','PUT','PATCH'].includes(options.method)?{body_field:'Body'}:{})}:{}),...(options.encoded?{encoded_input:true}:{}),query_parameters:options.query??names.map((field,i)=>({name:parameterRows[i].data.Name,field}))},async()=>({...node,verified:true,surface:'wizard'}));}};
 }
@@ -305,4 +309,23 @@ test('behind the generated encoder only the saved body field is accepted',async(
  assert.match(changed.error,/prepared for the saved body_field/);
  const kept=await fixture(null,false,null,{method:'POST',empty:true,encoded:true,savedBody:'Body'}).run();
  assert.equal(kept.verified,true,kept.error);
+});
+
+// Live 2026-12-24: «Удалить все связи» asks «Удалить все связи?» and the wizard waited behind the question to its limit.
+test('bindings of an earlier query list are removed through the exact question and drawn again',async()=>{
+ const f=fixture(null,false,null,{crossed:true}),result=await f.run();assert.equal(result.verified,true,result.error);
+ assert.deepEqual(f.answered,['Удаление Удалить все связи? Удалить Нет']);assert.deepEqual(f.counts(),{autoLinks:1,nextClicks:3});
+ assert.deepEqual(result.configuration.query_parameters,[{name:'RequestId',field:'RequestId'},{name:'Key',field:'Key'}]);
+});
+test('another question over the bindings is declined, never confirmed, and named in the reply',async()=>{
+ const f=fixture(null,false,null,{crossed:true,question:'Удаление Удалить узел? Удалить Нет'}),result=await f.run();
+ assert.equal(result.verified,false);assert.match(result.error,/unexpected question over the request page: Удаление Удалить узел\?/);
+ assert.deepEqual(f.answered,['declined: Удаление Удалить узел? Удалить Нет']);assert.equal(result.failure.question_declined,true);
+});
+// Live 2026-12-24: GET ?city → POST ?product: the binding of the removed parameter stopped the wizard at its first read.
+test('a binding of a removed parameter gives way to the requested list, and without a list it still stops the wizard',async()=>{
+ const f=fixture(null,false,null,{lost:true}),result=await f.run();assert.equal(result.verified,true,result.error);
+ assert.equal(f.answered.length,1);assert.deepEqual(result.configuration.query_parameters,[{name:'RequestId',field:'RequestId'},{name:'Key',field:'Key'}]);
+ const none=fixture(null,false,null,{lost:true,empty:true}),plain=await none.run();assert.equal(plain.verified,true,plain.error);
+ assert.deepEqual(none.answered,[],'a hidden list has nothing to press');assert.deepEqual(none.counts(),{autoLinks:0,nextClicks:3});assert.deepEqual(plain.configuration.query_parameters,[]);
 });

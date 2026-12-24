@@ -693,6 +693,36 @@ test('D19 lost disconnect reply remains uncertain and is never repeated',async()
  assert.deepEqual(f.calls,['remove_link']);assert.ok(f.operation.targetPhase.pending);
 });
 
+// Owner, 2026-12-24: another query list of a ready REST. The encoder made for the new list takes the place of the old one.
+const oldLabel='URL query encoding '+'d'.repeat(32);
+function retiredEncoderFixture(change=()=>{}){
+ const {f,r}=restReplacementFixture();
+ f.graph.nodes.push({ref:ref('old'),type:'programming.javascript',label:oldLabel,position:{x:320,y:8},inputs:[0],outputs:[0]});
+ f.graph.foreign_links=[];f.graph.links=[{source:'source',output:0,target:'old',input:0},{source:'old',output:0,target:'rest',input:0},{source:'source',output:0,target:'encoder',input:0}];
+ f.operation.restQueryInput={edge:{source:'old',output:0,target:'rest',input:0},encoder:ref('encoder'),retired:ref('old'),delete_retired:true};
+ const mutate=f.adapter.mutate;
+ f.adapter.mutate=async effect=>{if(effect.kind!=='delete_node')return mutate(effect);
+  f.calls.push('delete '+effect.parameters.ref.node_id);const id=effect.parameters.ref.node_id;
+  f.graph.nodes=f.graph.nodes.filter(n=>n.ref.node_id!==id);f.graph.links=f.graph.links.filter(e=>e.source!==id&&e.target!==id);return {status:'SUCCEEDED',effect_possible:true,cleanup_complete:true};};
+ change(f);return {f,r};
+}
+test('the encoder of a new query list replaces the one it generated before and removes it',async()=>{
+ const {f,r}=retiredEncoderFixture(),result=await f.run(r);assert.equal(result.status,'SUCCEEDED',result.error);
+ assert.deepEqual(f.calls,['remove_link','connect','delete old']);
+ assert.deepEqual(f.graph.links,[{source:'source',output:0,target:'encoder',input:0},{source:'encoder',output:0,target:'rest',input:0}]);
+ assert.equal(f.graph.nodes.some(n=>n.ref.node_id==='old'),false);assert.equal(f.operation.restQueryInput.deleted,true);
+});
+test('an encoder of an earlier session is unlinked but stays: the user could have edited its code',async()=>{
+ const {f,r}=retiredEncoderFixture(f=>{f.operation.restQueryInput.delete_retired=false;}),result=await f.run(r);assert.equal(result.status,'SUCCEEDED',result.error);
+ assert.deepEqual(f.calls,['remove_link','connect']);assert.ok(f.graph.nodes.some(n=>n.ref.node_id==='old'));assert.equal(f.operation.restQueryInput.deleted,undefined);
+});
+for(const [name,change] of Object.entries({'a node of the user':f=>{f.graph.nodes.find(n=>n.ref.node_id==='old').label='Parse';},'an encoder of another table':f=>{f.graph.links[0].source='rest';},
+ 'an encoder that feeds another node':f=>{f.graph.links.push({source:'old',output:0,target:'encoder',input:1});}}))
+test('nothing is unlinked or deleted when the retired encoder is '+name,async()=>{
+ const {f,r}=retiredEncoderFixture(change),before=structuredClone(f.graph),result=await f.run(r);
+ assert.equal(result.status,'NOT_APPLIED');assert.deepEqual(f.calls,[]);assert.deepEqual(f.graph,before);
+});
+
 // LAB-1904 c-r5/model.stdout:82→87: the union was rewired to the new REST before
 // the replaced REST was deleted; the bare occupied-input refusal stopped the model.
 for(const occupant of ['integration.rest_request','imports.text'])test('LAB-1904 occupied union input names the replaced REST deletion first: '+occupant,async()=>{
