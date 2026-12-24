@@ -74,8 +74,8 @@ function scenarioFixture(readOnly = false, twoCards = false, {
   accordionCollapsed = 'left', paletteGroupCollapsed = false, missingPaletteCommand = false, restorePaletteBlocked = false,
   addedSource = connectionId, blockedPlacement = false, palettePosition, placementObstacle, immovablePlacement = false,
   unrelatedOrphan = false, deleteWithoutDialog = false, derivedDependencies = false, deletedInputLink,
-  dragFailure,
-  openDelay = 0, setupPending = false, doneDelay = 0, lockAfterDone = 0, resetMode, guidInReferenceTree = false,
+  dragFailure, reopenedGraph,
+  openDelay = 0, setupPending = false, setupPendingAfterOpen = false, doneDelay = 0, lockAfterDone = 0, resetMode, guidInReferenceTree = false,
   foreignClose = false,
   refreshExample = false,
   derivedPassword, passwordAfterReset = derivedPassword, passwordAfterCancel, passwordAfterDone,
@@ -149,6 +149,14 @@ function scenarioFixture(readOnly = false, twoCards = false, {
   const link = { FGuid: 'link', FSourcePort: out, FTargetPort: input, FCell: { source: out.FCell, target: input.FCell } };
   const nodes = [reference, derived, target, free], links = [link, new InheritanceLink()];
   const [variableInput, derivedOutput] = derived.FPorts[0].FCollection;
+  if (reopenedGraph) {
+    for (const node of nodes) for (const group of node.FPorts) for (const port of group.FCollection) delete port.FPortIndex;
+    if (reopenedGraph === 'orphaned') {
+      reference.FPorts[0].FCollection.pop();
+      derived.FPorts[0].FCollection.pop();
+      links.shift();
+    }
+  }
   model.FDiagram = {
     FNodes: { FCollection: nodes }, FLinks: { FCollection: links },
     FmxGraph: { container: canvas, getSelectionCells: () => selectedCells, isCellMovable: () => !immovablePlacement,
@@ -326,7 +334,7 @@ function scenarioFixture(readOnly = false, twoCards = false, {
       links.splice(links.indexOf(link), 1);
     }, modelRoot);
   }, {});
-  let savedBinding = { mode: 'direct', variable: null }, releaseLocks, lateDialog, setupCalls = 0;
+  let savedBinding = { mode: 'direct', variable: null }, releaseLocks, lateDialog, lateUpdate, setupCalls = 0;
   let savedPassword = derivedPassword;
   let clearOpeningMask, finishDone;
   let refreshAt, exampleURL = derivedUrl;
@@ -498,8 +506,14 @@ function scenarioFixture(readOnly = false, twoCards = false, {
         if (derivedData.Locked || derived.FLocked || !modelQueue.IsEmpty) return;
         if (model.GetOneSelectedNode(false) === reference) openReference();
         else openDerived();
+        if (setupPendingAfterOpen) return new Promise(() => {});
       }
       if (name === 'mniResetConfiguration' && ['late', 'foreign'].includes(resetMode)) lateDialog = clock + 250;
+      if (name === 'mniUpdateConfiguration' && resetMode === 'pending-update') {
+        lateUpdate = clock + 250;
+        return new Promise(() => {});
+      }
+      if (name === 'mniUpdateConfiguration' && resetMode === 'stalled-update') return new Promise(() => {});
     },
   }) };
   switchTo(workflow, model);
@@ -595,6 +609,10 @@ function scenarioFixture(readOnly = false, twoCards = false, {
           derivedData.VendorModified = false;
           savedPassword = passwordAfterReset;
         });
+      }
+      if (lateUpdate && clock >= lateUpdate) {
+        lateUpdate = undefined;
+        derivedData.VendorModified = false;
       }
       finishValidation?.();
       finishValidation = null;
@@ -754,6 +772,32 @@ test('reads REST consumers alongside a native inheritance line on a read-only sc
   assert.doesNotMatch(JSON.stringify(f.journal), /demo-value|example\.invalid\/private|"canvas_label"|"label"/);
 });
 
+test('reads persisted REST port and link identities after reopening, including a truly orphaned graph', async t => {
+  await t.test('connected ports and links with no native port index', async () => {
+    const f = scenarioFixture(true, false, { reopenedGraph: 'connected' });
+    const result = await f.runtime.runStudioOp(op(), { ...scope, action: 'inspect_scenario' });
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.partialDeepStrictEqual(result.output.references, [{ node_id: 'ref', orphaned: false,
+      output_port: 'Output_Connection-0',
+      consumers: [{ target_node_id: 'target', target_port_id: 'Input_Connection-0', link_id: 'link' }] }]);
+    assert.partialDeepStrictEqual(result.output.derived_nodes, [{ node_id: 'derived', orphaned: false,
+      output_port: 'Output_Connection-0', has_control_variables_port: true }]);
+    assert.deepEqual(result.output.consumers.map(c => [c.node_id, c.status, c.source_node_id]),
+      [['free', 'free', null], ['target', 'occupied', 'ref']]);
+  });
+  await t.test('absent output ports and link', async () => {
+    const f = scenarioFixture(true, false, { reopenedGraph: 'orphaned' });
+    const result = await f.runtime.runStudioOp(op(), { ...scope, action: 'inspect_scenario' });
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.partialDeepStrictEqual(result.output.references, [{ node_id: 'ref', orphaned: true,
+      output_port: null, consumers: [] }]);
+    assert.partialDeepStrictEqual(result.output.derived_nodes, [{ node_id: 'derived', orphaned: true,
+      output_port: null, has_control_variables_port: true }]);
+    assert.deepEqual(result.output.consumers.map(c => [c.node_id, c.status, c.source_node_id]),
+      [['free', 'free', null], ['target', 'free', null]]);
+  });
+});
+
 test('links REST consumers after asynchronous validation moves the target port', async t => {
   for (const [action, target_node_id] of [['link_consumer', 'free'], ['replace_consumer_link', 'target']]) {
     await t.test(action, async () => {
@@ -869,6 +913,18 @@ test('waits for node and ModelFormQueue locks before reopening a submitted wizar
   assert.equal(f.setupCalls(), 2);
 });
 
+test('closes and reopens an owned derived wizard while the native setup promise is pending', async () => {
+  const f = scenarioFixture(false, false, { setupPendingAfterOpen: true });
+  const result = await f.runtime.runStudioOp(op(), { ...scope, action: 'cancel_derived', node_id: 'derived',
+    variable_bindings: { timeout_ms: { mode: 'variable', variable: 'RestTimeout' } } });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(result.output.variable_bindings.timeout_ms.mode, 'direct');
+  assert.equal(f.setupCalls(), 2);
+  assert.equal(f.confirmations(), 1);
+  assert.equal(f.onScenario(), true);
+});
+
 test('allows more than 4.5s for the owned wizard to open and settle after Done', async t => {
   for (const [phase, options] of [
     ['wizard opening mask', { openDelay: 5200 }],
@@ -891,7 +947,21 @@ test('reports incomplete cleanup when wizard setup is still pending after the op
   const result = await f.runtime.runStudioOp(op(), { ...scope, action: 'read_derived', node_id: 'derived' });
   assert.equal(f.setupCalls(), 1);
   assert.equal(f.onScenario(), true);
-  assert.partialDeepStrictEqual(result, { status: 'AMBIGUOUS', cleanup_complete: false });
+  assert.partialDeepStrictEqual(result, {
+    status: 'AMBIGUOUS', cleanup_complete: false, error: { code: 'REST_TIMEOUT_WIZARD', message: 'REST_TIMEOUT_WIZARD' },
+  });
+});
+
+test('dismisses the owned wizard once its mask clears during recovery while setup is still pending', async () => {
+  const f = scenarioFixture(false, false, {
+    setupPendingAfterOpen: true, openDelay: op().action.timeout_ms - 6500,
+  });
+  const result = await f.runtime.runStudioOp(op(), { ...scope, action: 'read_derived', node_id: 'derived' });
+  assert.equal(f.onScenario(), true);
+  assert.equal(f.setupCalls(), 1);
+  assert.partialDeepStrictEqual(result, {
+    status: 'AMBIGUOUS', cleanup_complete: false, error: { code: 'REST_TIMEOUT_WIZARD' },
+  });
 });
 
 test('preserves the cleanup reserve when a submitted wizard remains locked', async () => {
@@ -915,6 +985,24 @@ test('requires a verified reset or update and waits for delayed reset confirmati
     if (!success) assert.equal(result.error.code, 'REST_DERIVED_CONFIGURATION_UNVERIFIED');
     assert.equal(f.confirmations(), Number(success));
   }
+});
+
+test('reopens the wizard after a base update is confirmed by Studio while its command promise is pending', async () => {
+  const f = scenarioFixture(false, false, { setupPendingAfterOpen: true, resetMode: 'pending-update' });
+  const result = await f.runtime.runStudioOp(op(), { ...scope, action: 'update_derived_from_base', node_id: 'derived' });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(f.setupCalls(), 2);
+  assert.equal(f.onScenario(), true);
+});
+
+test('preserves the command timeout when the pending base update has no effect to verify', async () => {
+  const f = scenarioFixture(false, false, { resetMode: 'stalled-update' });
+  const result = await f.runtime.runStudioOp(op(), { ...scope, action: 'update_derived_from_base', node_id: 'derived' });
+  assert.partialDeepStrictEqual(result, {
+    status: 'AMBIGUOUS', cleanup_complete: false, error: { code: 'REST_TIMEOUT_COMMAND_SETTLED' },
+  });
+  assert.equal(f.setupCalls(), 1);
 });
 
 test('verifies persisted secret-only changes in derived restore and cancel', async t => {
@@ -989,6 +1077,7 @@ test('identifies reference records by guid and leaves foreign close messages unt
   const f = scenarioFixture(false, false, { foreignClose: true });
   const result = await f.runtime.runStudioOp(op(), { ...scope, action: 'read_derived', node_id: 'derived' });
   assert.equal(result.cleanup_complete, false, JSON.stringify(result));
+  assert.deepEqual(result.error, { code: 'REST_TIMEOUT_WIZ_AFTER_CLOSE', message: 'REST_TIMEOUT_WIZ_AFTER_CLOSE' });
   assert.equal(f.confirmations(), 0);
   const restore = scenarioFixture(false, false, { resetMode: 'foreign' });
   const ignored = await restore.runtime.runStudioOp(op(), { ...scope, action: 'restore_derived', node_id: 'derived' });

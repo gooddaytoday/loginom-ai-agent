@@ -21,8 +21,11 @@ export async function runRestScenario(page, task, runtime, poll, _evaluate, surf
     return waitForWizard && !recovering ? cutoff : Math.min(Date.now() + 4500, cutoff);
   };
   const read = (phase, value) => browser.evaluate((dispatch, args) => dispatch(...args), [phase, value]);
+  // Only convert a timeout for the phase selected by this operation.
+  const phaseError = (failure, phase) => failure?.message === 'Timed out waiting for ' + phase
+    ? Error('REST_TIMEOUT_' + phase.replace(/[A-Z]/g, letter => '_' + letter).toUpperCase()) : failure;
   const wait = (phase, value) => poll(page, deadline(['wizard', 'wizSubmitted', 'wizNodeIdle'].includes(phase)),
-    () => read(phase, value), { label: phase });
+    () => read(phase, value), { label: phase }).catch(failure => { throw phaseError(failure, phase); });
   const point = async (phase, value, options = {}) => {
     const pos = await wait(phase, value);
     return page.mouse.click(pos.x, pos.y, options);
@@ -72,8 +75,9 @@ export async function runRestScenario(page, task, runtime, poll, _evaluate, surf
         previous = current;
         return stable && current;
       }, { label: 'paletteRow' }).catch(failure => {
-        if (missing && failure.message === 'Timed out waiting for paletteRow') throw Error('REST_CONNECTION_NOT_FOUND');
-        throw failure;
+        const error = phaseError(failure, 'paletteRow');
+        if (missing && error.message === 'REST_TIMEOUT_PALETTE_ROW') throw Error('REST_CONNECTION_NOT_FOUND');
+        throw error;
       });
     }
     let added = false;
@@ -341,16 +345,13 @@ export async function runRestScenario(page, task, runtime, poll, _evaluate, surf
     output = await execute();
     clean = true;
   } catch (failure) {
-    const message = String(failure?.message);
-    const timeoutPhase = /^Timed out waiting for (expandPalette|paletteVisible|paletteRow|paletteMenu|added|placeAdded)$/.exec(message)?.[1];
-    error = message.match(/\bREST_[A-Z_]+\b/)?.[0] ??
-      (timeoutPhase ? 'REST_TIMEOUT_' + timeoutPhase.replace(/[A-Z]/g, letter => '_' + letter).toUpperCase() : 'REST_SCENARIO_UNCONFIRMED');
+    error = String(failure?.message).match(/\bREST_[A-Z_]+\b/)?.[0] ?? 'REST_SCENARIO_UNCONFIRMED';
     recovering = true;
     if (browser) {
       try {
-        for (let attempt = 0; attempt < 4 && !await read('quiet'); attempt++) {
-          const close = await read('dismiss');
-          if (!close) break;
+        for (let attempt = 0; attempt < 4; attempt++) {
+          const close = await poll(page, deadline(), async () => await read('quiet') || read('dismiss'));
+          if (close === true) break;
           await page.mouse.click(close.x, close.y);
         }
         await toScenario();
@@ -430,8 +431,14 @@ export function openRestScenario(task, runtime, guid, createRedactor, urlCredent
   const bindingId = async value => guid(value) ?? guid(await value?.Guid) ?? guid(await value?.FConnectionNode?.Guid);
   const nodeKind = node => node?.FIconCls !== vendor ? null : { ConnectionReference: 'reference', InheritedNode: 'derived' }[node.constructor.name];
   const ports = node => node.FPorts.flatMap(group => group.FCollection);
-  const port = (node, type, sub) => node && ui.one(ports(node).filter(port =>
-    port.FType === type && port.FSubType === sub && port.FPortIndex === 0), 'REST port');
+  const port = (node, type, sub) => {
+    if (!node) return null;
+    const matches = ports(node).filter(port => port.FType === type && port.FSubType === sub &&
+      port.parent === node && port.FCell?.parent === node.FCell);
+    // Persisted ports can omit FPortIndex. Each REST socket is unique within its direction and subtype.
+    const indexed = matches.some(port => port.FPortIndex !== undefined);
+    return ui.one(indexed ? matches.filter(port => port.FPortIndex === 0) : matches, 'REST port');
+  };
   const draw = cell => graph.view.getState(cell)?.shape?.node;
   const at = async (element, cell) => {
     if (!element || !canvas.contains(element)) return null;
@@ -520,17 +527,13 @@ export function openRestScenario(task, runtime, guid, createRedactor, urlCredent
     const { nodes, links } = graphState();
     const inventory = [...nodes];
     const result = { references: [], derived_nodes: [], consumers: [] };
-    const uses = (node, direction) => links.filter(link => {
-      const endpoint = direction === 'out' ? link.FSourcePort : link.FTargetPort;
-      return endpoint.parent === node && endpoint.FPortIndex === 0;
-    });
     const byId = (a, b) => a.node_id.localeCompare(b.node_id);
     for (const node of inventory) {
       const kind = nodeKind(node);
       if (node.FIconCls === 'bg-vendor-icon-restclient') {
         const inputPort = port(node, 0, 6);
         if (!inputPort) continue;
-        const link = ui.one(uses(node, 'in').filter(link => link.FTargetPort === inputPort), 'REST input link');
+        const link = ui.one(links.filter(link => link.FTargetPort === inputPort), 'REST input link');
         result.consumers.push({ node_id: node.FGuid, input_port: input, status: link ? 'occupied' : 'free',
           source_node_id: link?.FSourcePort.parent.FGuid ?? null, link_id: link?.FGuid ?? null });
       }
@@ -540,9 +543,10 @@ export function openRestScenario(task, runtime, guid, createRedactor, urlCredent
       const connection = inherited ? null : await sourceId(node);
       const label = String(node.FLabel?.FRawValue ?? '');
       const out = { node_id: node.FGuid, node_kind: kind, canvas_label: privateLabel(label) ? '[redacted]' : redact(label),
-        orphaned: inherited ? !connected : !connection, output_port: connected ? 'Output_Connection-0'
+        orphaned: !connected || (!inherited && !connection), output_port: connected ? 'Output_Connection-0'
           : undefinedPort ? 'Output_Undefined-0' : null,
-        consumers: uses(node, 'out').filter(link => link.FTargetPort.parent.FIconCls === 'bg-vendor-icon-restclient'
+        consumers: links.filter(link => (link.FSourcePort === connected || link.FSourcePort === undefinedPort)
+          && link.FTargetPort.parent.FIconCls === 'bg-vendor-icon-restclient'
           && link.FTargetPort === port(link.FTargetPort.parent, 0, 6)).map(link => ({
           target_node_id: link.FTargetPort.parent.FGuid, target_port_id: input, link_id: link.FGuid,
         })).sort((a, b) => a.link_id.localeCompare(b.link_id)) };
@@ -592,7 +596,7 @@ export function openRestScenario(task, runtime, guid, createRedactor, urlCredent
   const versions = new Map();
   let paletteRecord, refreshedPaletteRecord, paletteState, paletteAnimation;
   let wizardNode, wizardData, pendingDelete, openedMenu, closeArmed, setupBox, listed;
-  let commandPending = false, commandFailed = false, invokedCommand;
+  let nodeCommand;
   const palette = () => model.Items?.pnlConnections;
   const isCollapsed = value => value === true || (typeof value === 'string' && value.length > 0);
   const validCollapsed = value => value === false || isCollapsed(value);
@@ -677,7 +681,7 @@ export function openRestScenario(task, runtime, guid, createRedactor, urlCredent
     const normal = globalThis.Ext.Msg;
     const overlays = ui.classifyOverlays();
     if (phase === 'at') return where === value;
-    if (phase === 'quiet') return !commandPending && !overlays.hasBlockingOverlay && Boolean(where);
+    if (phase === 'quiet') return !nodeCommand?.pending && !overlays.hasBlockingOverlay && Boolean(where);
     if (phase === 'restorePalette') {
       if (value && hideOpenedMenu(overlays.menus)) return null;
       const { accordion, section, activeKey, activeSection, accordionCollapsed, sectionCollapsed, parents } = paletteState;
@@ -753,11 +757,12 @@ export function openRestScenario(task, runtime, guid, createRedactor, urlCredent
       return hit(within(menu, value));
     }
 
-    if (phase === 'wizard' || phase.startsWith('wiz') || phase === 'dismiss') {
+    if (phase === 'wizard' || phase.startsWith('wiz') || phase === 'commandSettled' || phase === 'dismiss') {
       const outcome = await wizardSurface({ phase, value, ui, guard, view, active, root, model, where, prefix,
         workflow, wizardNode, wizardData, p, spec, redact, guid, bindingId, exact, within, hit, tid, completeRows,
-        normal, choice, message, modalClear, closeArmed, setupBox, versions, commandPending, commandFailed, invokedCommand, nodeIdle,
+        normal, choice, message, modalClear, closeArmed, setupBox, versions, nodeCommand, nodeIdle,
         armClose: () => { closeArmed = { cfg: normal?.cfg }; } });
+      if (phase === 'wizard' && (outcome === 'reference' || outcome === 'derived')) nodeCommand.wizardObserved = true;
       if (outcome || phase !== 'dismiss') return outcome;
     }
 
@@ -808,10 +813,6 @@ export function openRestScenario(task, runtime, guid, createRedactor, urlCredent
       return null;
     }
     if (where !== 'scenario') return null;
-    if (phase === 'commandSettled') {
-      if (commandFailed) fail('REST_NODE_COMMAND_UNCONFIRMED');
-      return !commandPending;
-    }
     if (phase === 'graph') return snapshot(value);
     if (phase === 'inspectGraph') return inspectGraph();
     if (phase === 'connectionBindings') {
@@ -953,7 +954,7 @@ export function openRestScenario(task, runtime, guid, createRedactor, urlCredent
         fail('REST_NODE_NOT_FOUND');
       const menu = model.FNodeContextMenu, command = menu?.getComponent?.(value.name);
       const data = await node.GetData();
-      if (commandPending || !await nodeIdle(node, data) || guard().where !== 'scenario') return null;
+      if (nodeCommand?.pending || !await nodeIdle(node, data) || guard().where !== 'scenario') return null;
       if (phase === 'nodeMenu') {
         diagram.SelectItems([node], []);
         if (!onlyCell(node.FCell) || model.GetOneSelectedNode(false) !== node || !command) return null;
@@ -968,11 +969,9 @@ export function openRestScenario(task, runtime, guid, createRedactor, urlCredent
       ui.need(guard().where === 'scenario' && onlyCell(node.FCell) && wizardData, 'REST_NODE_COMMAND_UNAVAILABLE');
       setupBox = [normal?.cfg, ext?.errormessage?.ErrorMsg?.FInstance?.FMessageBox?.cfg];
       closeArmed = undefined;
-      invokedCommand = value.name;
-      commandFailed = false;
-      commandPending = true;
+      const state = nodeCommand = { name: value.name, pending: true, failed: false, wizardObserved: false };
       Promise.resolve().then(() => command.handler.call(model, command))
-        .catch(() => { commandFailed = true; }).finally(() => { commandPending = false; });
+        .catch(() => { state.failed = true; }).finally(() => { state.pending = false; });
       return true;
     }
     return null;
@@ -990,7 +989,7 @@ export async function wizardAction({ p, alternatives, wait, read, point, page, n
     await control('btnClose');
     const stage = await wait('wizAfterClose');
     if (stage === 'confirm') await control('closeYes');
-    await wait('quiet');
+    await wait('wizNodeIdle');
   };
   const open = async () => {
     require(await nodeMenu(node_id, 'mniSetupNode'), 'REST_NODE_COMMAND_UNAVAILABLE');
@@ -1179,12 +1178,11 @@ export async function wizardAction({ p, alternatives, wait, read, point, page, n
     require(await nodeMenu(node_id, update ? 'mniUpdateConfiguration' : 'mniResetConfiguration', true),
       update ? 'REST_DERIVED_UPDATE_UNAVAILABLE' : 'REST_NODE_COMMAND_UNAVAILABLE');
     const settled = await wait('wizAfterReset', node.update_available).catch(failure => {
-      if (failure.message === 'Timed out waiting for wizAfterReset') return 'unverified';
+      if (failure.message === 'REST_TIMEOUT_WIZ_AFTER_RESET') return 'unverified';
       throw failure;
     });
     if (settled === 'confirm') await control('resetYes');
-    await wait('commandSettled');
-    await wait('quiet');
+    await wait('commandSettled', node.update_available);
     await wait('wizNodeIdle');
     const changed = node.update_available && await read('wizVendorReset');
     await open();
@@ -1251,7 +1249,7 @@ export async function wizardAction({ p, alternatives, wait, read, point, page, n
 export async function wizardSurface(env) {
   const { phase, value, ui, guard, view, active, root, where, prefix, workflow, wizardNode, wizardData, spec, redact,
     guid, bindingId, exact, within, hit, tid, completeRows, normal, choice, message, modalClear, closeArmed,
-    setupBox, versions, armClose, commandPending, commandFailed, invokedCommand, nodeIdle } = env;
+    setupBox, versions, armClose, nodeCommand, nodeIdle } = env;
   if (!wizardNode) return null;
   const wizardTid = prefix + ';WizrdMCF', formTid = wizardTid + ';ConnectionWizard';
   const authTid = wizardTid + ';AuthModalWindow';
@@ -1259,21 +1257,36 @@ export async function wizardSurface(env) {
   const locked = (...scopes) => scopes.some(scope => scope && Object.getOwnPropertySymbols(scope)
     .some(symbol => symbol.description === 'LockQueue' && scope[symbol]?.IsEmpty === false));
   const errorBox = ext?.errormessage?.ErrorMsg?.FInstance?.FMessageBox;
-  const missing = () => invokedCommand === 'mniSetupNode' && where === 'scenario' && [errorBox, normal].find((box, index) =>
+  const missing = () => nodeCommand?.name === 'mniSetupNode' && where === 'scenario' && [errorBox, normal].find((box, index) =>
     box?.cfg && box.cfg !== setupBox?.[index === 0 ? 1 : 0] && modalClear(null, box) &&
     /компонент[^.!?]{0,80}не задан|не задан[^.!?]{0,80}компонент/i.test(String(message(box))));
-  const confirmation = invokedCommand === 'mniResetConfiguration' && where === 'scenario' &&
+  const confirmation = nodeCommand?.name === 'mniResetConfiguration' && where === 'scenario' &&
     normal?.cfg && normal.cfg !== setupBox?.[0] && modalClear(null, normal) &&
     /^Восстановить исходную конфигурацию (?:выделенного )?узла\?$/i.test(String(message(normal)));
-  const idle = async () => where === 'scenario' && !commandPending && !ui.classifyOverlays().hasBlockingOverlay &&
-    await nodeIdle(wizardNode, await wizardNode.GetData());
+  const idle = async () => where === 'scenario' && !ui.classifyOverlays().hasBlockingOverlay &&
+    await nodeIdle(wizardNode, await wizardNode.GetData()) &&
+    guard().where === 'scenario' && !ui.classifyOverlays().hasBlockingOverlay;
   const vendorReset = async () => (await (await wizardNode.GetData())?.VendorModified) === false;
-  if (phase === 'wizAfterReset') {
-    if (commandFailed) throw Error('REST_NODE_COMMAND_UNCONFIRMED');
-    if (confirmation) return 'confirm';
-    return value && await idle() && await vendorReset() ? 'closed' : null;
+  if (phase === 'wizAfterReset' || phase === 'commandSettled') {
+    if (nodeCommand.failed) throw Error('REST_NODE_COMMAND_UNCONFIRMED');
+    if (phase === 'wizAfterReset' && confirmation) return 'confirm';
+    if (phase === 'commandSettled' && !nodeCommand.pending)
+      return where === 'scenario' && !ui.classifyOverlays().hasBlockingOverlay;
+    // VendorModified was true before the command. Its reset on the idle canvas confirms the update.
+    if (value && where === 'scenario' && await vendorReset() && await idle()) {
+      if (nodeCommand.failed) throw Error('REST_NODE_COMMAND_UNCONFIRMED');
+      nodeCommand.pending = false;
+      return phase === 'wizAfterReset' ? 'closed' : true;
+    }
+    return null;
   }
-  if (phase === 'wizNodeIdle') return idle();
+  if (phase === 'wizNodeIdle') {
+    if (!await idle()) return false;
+    if (nodeCommand.failed) throw Error('REST_NODE_COMMAND_UNCONFIRMED');
+    // Setup can outlive its wizard. The owned wizard and idle scenario prove the UI transition.
+    if (nodeCommand.wizardObserved) nodeCommand.pending = false;
+    return !nodeCommand.pending;
+  }
   if (phase === 'wizVendorReset') return vendorReset();
   if (phase === 'wizControl' && value === 'resetYes') return confirmation && choice(normal, 'yes', 'Да');
   if (phase === 'wizControl' && value === 'missingOK') return choice(missing(), 'ok', 'OK');

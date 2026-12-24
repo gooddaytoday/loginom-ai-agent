@@ -260,6 +260,12 @@ export async function restScenarioSaveReopen() {
     const reopened = harness({ page, state, execute }, pinned, 'rest-copy-open');
     const actual = await reopened.api('inspect-after-save', 'inspect_scenario');
     assert.deepEqual(actual.connections, retained.connections);
+    for (const [key, id] of [['references', draft.r], ['derived_nodes', draft.d]]) {
+      const before = retained[key].find(node => node.node_id === id);
+      const after = actual[key].find(node => node.node_id === id);
+      assert.ok(before && after && after.orphaned === before.orphaned && after.output_port === before.output_port &&
+        after.has_control_variables_port === before.has_control_variables_port, key + ' ports changed after reopen');
+    }
     assert.deepEqual(actual.consumers.map(({ node_id, source_node_id }) => [node_id, source_node_id]),
       retained.consumers.map(({ node_id, source_node_id }) => [node_id, source_node_id]));
     await reopened.api('derived-after-save', 'read_derived', { node_id: draft.d },
