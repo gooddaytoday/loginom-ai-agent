@@ -568,21 +568,32 @@ function nodeHost(root: string, resources: string, browserRecovery?: boolean, ne
       environment: process.env,
     })
     if (!network) return host
-    // The Host has no snapshot of its own. Send every change, the one made during its handshake too.
-    let sent = JSON.stringify(start && hostNetwork(start))
-    const send = (snapshot: NetworkMode.Snapshot) => {
-      const next = hostNetwork(snapshot)
-      if (JSON.stringify(next) === sent) return
-      sent = JSON.stringify(next)
-      void host.request("network.set", next).catch(() => undefined)
+    // The Host has no snapshot of its own. Send every change, the one made during its handshake too, until the Host
+    // confirms it: a window it does not hear about would stay on the Internet.
+    let wanted = start && hostNetwork(start)
+    let confirmed = JSON.stringify(wanted)
+    let sending = false
+    const send = async (snapshot: NetworkMode.Snapshot) => {
+      wanted = hostNetwork(snapshot)
+      if (sending) return
+      sending = true
+      while (host.alive && JSON.stringify(wanted) !== confirmed) {
+        const next = wanted
+        const heard = await host.request("network.set", next, 10_000).then(() => true, () => false)
+        if (heard) confirmed = JSON.stringify(next)
+        else await new Promise((resolve) => setTimeout(resolve, networkRetry).unref())
+      }
+      sending = false
     }
-    const stop = network.onChange(send)
-    send(await network.snapshot())
+    const stop = network.onChange((snapshot) => void send(snapshot))
+    void send(await network.snapshot())
     const close = host.close
     host.close = () => close().finally(stop)
     return host
   }
 }
+
+const networkRetry = 250
 
 function hostNetwork({ mode, allowed, collects }: NetworkMode.Snapshot) {
   return { mode, allowed, ...(collects && { collects }) }
