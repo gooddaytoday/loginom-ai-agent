@@ -608,7 +608,8 @@ jobs:
         working-directory: scripts/studio-capabilities
         run: |
           python3 -B -m unittest -v
-          "$LOGINOM_AI_AGENT_TEST_NODE" --test ../node-acceptance/tests/required-checks.test.mjs
+          python3 -B -m unittest discover -s ../node-acceptance/tests -p "test_run_check_*.py" -v
+          "$LOGINOM_AI_AGENT_TEST_NODE" --test ../node-acceptance/tests/required-checks.test.mjs ../node-acceptance/tests/expected-outputs.test.mjs ../node-acceptance/tests/export-input.test.mjs ../node-acceptance/tests/dw-write-audit.test.mjs
 
       - name: Run focused Studio runtime and product tests
         if: needs.changes.outputs.studio_scoped == 'true'

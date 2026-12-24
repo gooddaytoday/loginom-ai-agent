@@ -32,7 +32,8 @@ export function parseExpectedOutputs(expected){
  const fields=['output_node_type','output_node_label','columns','rows','ordered','output_port','column_order','export_destination','header'];
  const outputs=multiple?expected.outputs:[Object.fromEntries(fields.filter(k=>Object.hasOwn(expected,k)).map(k=>[k,expected[k]]))];
  need(Array.isArray(outputs)&&outputs.length<=32&&(outputs.length>0||multiple&&(parseExpectedVariableInventory(expected)?.outputs.length>0
-  ||Array.isArray(expected.tree_outputs)&&expected.tree_outputs.length>0)),'EXPECTED_OUTPUTS_INVALID');
+  ||Array.isArray(expected.tree_outputs)&&expected.tree_outputs.length>0
+  ||parseExpectedExternalEffects(expected)!==null)),'EXPECTED_OUTPUTS_INVALID');
  for(const output of outputs){
   need(output&&Object.keys(output).every(k=>fields.includes(k))
    &&(!Object.hasOwn(output,'ordered')||typeof output.ordered==='boolean')
@@ -387,6 +388,29 @@ if(process.argv[1]&&import.meta.url===new URL('file://'+process.argv[1]).href&&p
  const aligned=alignFactorSigns(actual,outputs,expected.factor_signs);
  matchExpectedOutputs(actual,aligned);
  writeFileSync(process.argv[5],JSON.stringify({...expected,outputs:aligned}));
+}
+
+// Optional DW external-write verification contract.
+const isPlainObject=value=>Boolean(value)&&typeof value==='object'&&!Array.isArray(value);
+export function parseExpectedExternalEffects(expected){
+ if(!expected||expected.external_effects===undefined)return null;
+ const effect=expected.external_effects;
+ need(isPlainObject(effect)
+  &&effect.kind==='dw_write'
+  &&effect.target_node_type==='exports.warehouse'
+  &&effect.cold_execute_forbidden===true
+  &&Number.isSafeInteger(effect.expected_write_count)&&effect.expected_write_count>0
+  &&isPlainObject(effect.before)
+  &&isPlainObject(effect.after),'EXPECTED_EXTERNAL_EFFECTS_INVALID');
+ return effect;
+}
+export function verifyExternalWriteAudit(audit,contract){
+ need(isPlainObject(audit),'EXTERNAL_AUDIT_INVALID');
+ need(contract.cold_execute_forbidden===true&&audit.cold_exports_executed===0,'COLD_EXPORT_REEXECUTED');
+ need(Number.isSafeInteger(audit.write_count)&&audit.write_count===contract.expected_write_count,'EXTERNAL_WRITE_COUNT_MISMATCH');
+ need(isDeepStrictEqual(audit.before,contract.before),'EXTERNAL_BEFORE_MISMATCH');
+ need(isDeepStrictEqual(audit.after,contract.after),'EXTERNAL_AFTER_MISMATCH');
+ return {status:'PASS',cold_exports_executed:0,write_count:audit.write_count};
 }
 
 // Optional variable evidence is independent of the legacy table matcher.

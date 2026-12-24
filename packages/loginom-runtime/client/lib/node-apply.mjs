@@ -834,7 +834,7 @@ export async function releaseNodeApply({operation,handlers,drivers,record,signal
   const readingOnly=request.mode===NODE_READ_MODE||isUnchangedTextImportExecution(request)||handler?.unchangedExecution?.(request)===true||isUnchangedTransformExecution(request,handler);
   // Export release proves only workspace cleanup. An unconfirmed launch may
   // already have written a file; never infer its settings or offer a replay.
-  const exportRelease=['exports.text','exports.excel','exports.lgd'].includes(request.target.type);
+  const exportRelease=['exports.text','exports.excel','exports.lgd','exports.warehouse'].includes(request.target.type);
   // Closing a stopped script wizard proves release, not the retained source,
   // settings or any internal JavaScript materialization effects.
   const javascriptDraft=request.target.type==='programming.javascript'&&request.mode==='script'
@@ -858,10 +858,15 @@ export async function releaseNodeApply({operation,handlers,drivers,record,signal
     error:failure??(cancelledRead?{code:'NODE_READ_CANCELLED',message:'The local output read was cancelled after confirmed cleanup on the same quiet graph; the completed execution is retained.'}
       :{code:'NODE_OPERATION_RELEASED',message:'Phase '+pending.phase+' stopped without a verified receipt. The operation was released after Dock proved the node rests unlocked on an unchanged quiet graph; nothing of the stopped phase was repeated.'}),
     next_step:exportRelease?{tool:'dock_action_run',original_operation_id:operation.id,
-      instruction:'The stopped text export was released, but its settings, execution and file output remain unverified. '
-        +'Do not resume this operation, repeat the export or recreate the node: a file may already have been written. '
-        +'Report export and download as unconfirmed. Work on other nodes can continue. '
-        +'Save the package only if the user explicitly asked to save it.'}
+      instruction:request.target.type==='exports.warehouse'
+        ?'The stopped warehouse export was released, but its settings, execution and external write remain unverified. '
+          +'Do not resume this operation, repeat the export or recreate the node: data may already have been written. '
+          +'Report the export as unconfirmed. Work on other nodes can continue. '
+          +'Save the package only if the user explicitly asked to save it.'
+        :'The stopped text export was released, but its settings, execution and file output remain unverified. '
+          +'Do not resume this operation, repeat the export or recreate the node: a file may already have been written. '
+          +'Report export and download as unconfirmed. Work on other nodes can continue. '
+          +'Save the package only if the user explicitly asked to save it.'}
       :readSource?{tool:'dock_node_read',original_operation_id:operation.id,
       instruction:(readingOnly?'This output read was released. ':'The node is configured and executed; only reading its output stopped. ')
         +'To read the output, call dock_node_read with a NEW operation_id and source_operation_id:"'+readSource+'". Saving the package and work on other nodes are allowed now.'}

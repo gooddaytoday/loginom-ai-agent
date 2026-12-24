@@ -19,7 +19,7 @@ import {excelColdExpected,verifyExcelColdSettings,verifyExcelColdBindings} from 
 import {execFileSync} from 'node:child_process'
 import {observeSamplingSavedSettings,parseSamplingExpected,checkSamplingCold,checkSamplingGraph,observeSamplingColdMapping} from './sampling-modes.mjs'
 import {checkClusteringRound,observeClusteringSavedSettings} from './clustering-normalized.mjs'
-import {parseExpectedVariableInventory,selectVariableInventoryNode,matchVariableInventoryOutput,matchVariableInventoryLinks,parseExpectedOutputs,matchExpectedOutputs,resolveExportInput,parseExportCsvHeader,selectColdOutputReads} from "./expected-outputs.mjs"
+import {parseExpectedVariableInventory,parseExpectedExternalEffects,verifyExternalWriteAudit,selectVariableInventoryNode,matchVariableInventoryOutput,matchVariableInventoryLinks,parseExpectedOutputs,matchExpectedOutputs,resolveExportInput,parseExportCsvHeader,selectColdOutputReads} from "./expected-outputs.mjs"
 import { parseArgs } from "node:util"
 import { readFile, mkdir, writeFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
@@ -49,6 +49,7 @@ const args = parseArgs({
     'text-export-case': { type: 'string' },
     'exact-port-windows': { type: 'boolean', default: false },
     'sampling-baseline': { type: 'string' },
+    'external-audit': { type: 'string' },
   },
   strict: true,
 }).values
@@ -100,6 +101,8 @@ if(excelExpected&&rawExpected.excel_books){
 }
 const expected = excelExpected??(rawExpected.clustering_apply?applyColdExpected(rawExpected):rawExpected.clustering_gmeans?gmeansColdExpected(rawExpected):rawExpected)
 const variableInventory=parseExpectedVariableInventory(expected);
+const externalEffects=parseExpectedExternalEffects(rawExpected);
+let coldExportsExecuted=0;
 const sampling=expected.sampling_modes===undefined?null:parseSamplingExpected(expected)
 if(sampling&&!args['sampling-baseline'])throw Error('SAMPLING_BASELINE_REQUIRED')
 if(!sampling&&args['sampling-baseline'])throw Error('SAMPLING_BASELINE_UNEXPECTED')
@@ -121,10 +124,11 @@ const metadata = {
   clientRevision: resources.manifestHash,
   actionManifestDigest: resources.manifest.actionManifestSha256,
 }
+const knownSecrets = [config.api_key, loginPassword, ...(Array.isArray(config.external_secrets) ? config.external_secrets : [])].filter(Boolean)
 const record = createExecutionJournal({
   directory: args.output,
   metadata,
-  knownSecrets: [config.api_key, loginPassword].filter(Boolean),
+  knownSecrets,
 })
 const state = { prepared: undefined, closed: false, cleanupAttempted: false }
 // Any dispatched cold Execute dirties the owned package; a failed check then discards it.
@@ -329,7 +333,8 @@ page = context.pages()[0]
   for(const type of expected.absent_node_types??[])if(graph.nodes.some(node=>node.type===type))throw Error(`COLD_NODE_TYPE_PRESENT:${type}`)
 
   const reads=expectedOutputs.length===0&&(Array.isArray(expected.tree_outputs)&&expected.tree_outputs.length>0
-   ||state.variableInventory?.outputs.length===variableInventory?.outputs.length&&state.variableInventory.outputs.length>0)
+   ||state.variableInventory?.outputs.length===variableInventory?.outputs.length&&state.variableInventory.outputs.length>0
+   ||externalEffects!==null)
    ?[]:selectColdOutputReads(graph,expectedOutputs,{exportInput,savedNode:multiple?undefined:saved.node});
   if(expected.tree_outputs){
    for(const contract of expected.tree_outputs){
@@ -385,6 +390,7 @@ page = context.pages()[0]
   const readPlans=sampling?[...reads,...reads]:expected.clustering_gmeans?[...reads,...reads.filter(r=>r.node.type==='datamining.clustering')]:reads;
   const gmeansRounds=[];
   for(const [outputIndex,{node:target,ports,treeContract}] of readPlans.entries()){
+  if(target.type==='exports.warehouse'){coldExportsExecuted++;throw Error('COLD_EXPORT_REEXECUTION_FORBIDDEN');}
   const node=target.ref;
 
   const operation = {
@@ -596,7 +602,7 @@ page = context.pages()[0]
   // Preserve independently read values before correspondence can refuse. A
   // failed match is still FAIL; this private checkpoint makes it diagnosable.
   const checkpoint=JSON.stringify({phase:'independent_cold_read_checkpoint',path:saved.path,outputs:actual});
-  if([config.api_key,loginPassword].filter(Boolean).some(secret=>checkpoint.includes(secret)))throw Error('SECRET_IN_RESULT');
+  if([config.api_key,loginPassword,...(Array.isArray(config.external_secrets)?config.external_secrets:[])].filter(Boolean).some(secret=>checkpoint.includes(secret)))throw Error('SECRET_IN_RESULT');
   await writeFile(join(args.output,'actual-readback.json'),checkpoint+'\n');
   }
   }
@@ -623,8 +629,14 @@ page = context.pages()[0]
    checkGmeansRound(expected,actual.filter(r=>r.type==='datamining.clustering'));
   }
   if(expected.clustering_normalized)checkClusteringRound(expected,actual.filter(r=>r.type==='datamining.clustering'));
-  const correspondence=samplingResult?.correspondence??matchExpectedOutputs(actual,expectedOutputs,{allowExtraPortReads:true,exportInput,exportCsv,factorSigns:expected.factor_signs});
+  const correspondence=externalEffects&&expectedOutputs.length===0?[]:(samplingResult?.correspondence??matchExpectedOutputs(actual,expectedOutputs,{allowExtraPortReads:true,exportInput,exportCsv,factorSigns:expected.factor_signs}));
   const matched=correspondence.map(m=>actual.find(a=>a.node.node_id===m.node.node_id&&a.output_port===m.output_port));
+  if(externalEffects){
+   if(!args['external-audit'])throw Error('EXTERNAL_AUDIT_REQUIRED');
+   const auditPayload=JSON.parse(await readFile(resolve(args['external-audit']),'utf8'));
+   state.externalWriteAudit=verifyExternalWriteAudit({...auditPayload,cold_exports_executed:coldExportsExecuted},externalEffects);
+   await record({phase:'external_write_audit',...state.externalWriteAudit,settings_applied:false});
+  }
 
   if(variableInventory?.outputs.length===0){
    const returned=await adapter.activateWorkflow({document_id:prepared.document_id,workflow_ref:prepared.workflow_ref},{deadline:Date.now()+30000,receipt_id:'cold-return-for-variable-links'});
@@ -665,9 +677,10 @@ page = context.pages()[0]
     phase: "independent_cold_reopen_readback",
     path: saved.path,
     ...(state.exportObservation?{export_observation:state.exportObservation}:{}),
-    ...(multiple?{outputs:matched.map(a=>({node:a.node,execution:a.execution,output:{ports:[{...a.data,port:a.output_port}]}})),correspondence}
+    ...(multiple||matched.length===0?{outputs:matched.map(a=>({node:a.node,execution:a.execution,output:{ports:[{...a.data,port:a.output_port}]}})),correspondence}
       :{node:matched[0].node,execution:matched[0].execution,output:{ports:[{...matched[0].data,port:matched[0].output_port}]}}),
     settingsReapplied: false,
+    ...(state.externalWriteAudit?{external_write_audit:state.externalWriteAudit}:{}),
     ...(graph.loop_for?{loop_for:graph.loop_for}:{}),
     ...(graph.supernode_variable_boundary?{supernode_variable_boundary:graph.supernode_variable_boundary}:{}),
     ...(state.assnrulesExclusion?{assnrules_exclusion:state.assnrulesExclusion}:{}),
@@ -682,7 +695,7 @@ page = context.pages()[0]
   }
   const body = JSON.stringify(result, null, 2)
   // run-check no longer writes api_key; an absent key must not match the text "undefined".
-  if ([config.api_key, loginPassword].filter(Boolean).some((secret) => body.includes(secret))) throw Error("SECRET_IN_RESULT")
+  if (knownSecrets.some((secret) => body.includes(secret))) throw Error("SECRET_IN_RESULT")
   await writeFile(join(args.output, "result.json"), body + "\n")
   console.log(
     JSON.stringify({
@@ -698,7 +711,7 @@ page = context.pages()[0]
   state.failure=state.cancelled?"COLD_CANCELLED":String(error?.message??error)
   if(state.openAttempted&&state.prepared?.status!=='READY'&&!state.openFailure)
     state.openFailure={status:state.prepared?.status??'UNCONFIRMED',reason:state.prepared?.reason??state.failure}
-  for(const secret of [config.api_key,loginPassword].filter(Boolean)){
+  for(const secret of knownSecrets){
     state.failure=state.failure.split(secret).join('[REDACTED]')
     if(state.openFailure)state.openFailure.reason=String(state.openFailure.reason).split(secret).join('[REDACTED]')
   }
