@@ -575,9 +575,12 @@ function wizardFixture(f, makePage) {
   return button;
 }
 
-function loopPages(f, root, controller, validateTarget, showParams = () => {}, {intermediate, sharedCard, blocked} = {}) {
+function loopPages(f, root, controller, validateTarget, showParams = () => {}, {
+  intermediate, sharedCard, blocked, extraSteps = 0,
+} = {}) {
   const names = ['LoopNodeWizard', 'LoopParamsWizard', 'LoopMappingWizard', 'DoneWizard'];
   if (intermediate) names.splice(1, 0, 'LoopKindWizard');
+  names.splice(-1, 0, ...Array.from({length: extraSteps}, (_, i) => 'ExtraWizard-' + i));
   const pages = names.map(name => f.dom(root, name));
   pages.slice(1).forEach(f.hide);
   let current = 0;
@@ -614,6 +617,7 @@ function targetsFixture(reference = false, lazy = false, {
     const data = (name, proxy) => ({DisplayName: name, modelNode: proxy, vendor: proxy,
       checked: native[reference ? 'ReferencedNode' : 'ReferencedVendor'] === proxy});
     const rows = ['A', 'B'].map((name, i) => ({data: data(name, [first, second][i]), childNodes: []}));
+    const initialSelection = rows.find(row => row.data.checked);
     if (submodelTarget) {
       rows[1].data.DisplayName = 'Подмодель';
       rows[1].data.target = submodel;
@@ -669,15 +673,20 @@ function targetsFixture(reference = false, lazy = false, {
       return false;
     };
     if (loop) loopPages(f, root, controller, validateTarget, undefined, navigation);
-    return {pages: [page], hideDone: loop, apply(close) {
-      if (!loop && !validateTarget(root.querySelector('[data-tid="btnDone"]'))) return;
-      const selected = rows.find(row => row.data.checked)?.data;
-      native[reference ? 'ReferencedNode' : 'ReferencedVendor'] =
-        selected?.vendor ?? (selected?.target === submodel ? second : null);
-      native.SaveOwnConfiguration = check.getValue();
-      f.node.FLabel.FRawValue = selected?.DisplayName ?? 'No target';
-      close();
-    }};
+    return {
+      pages: [page], hideDone: loop,
+      changed: () => rows.find(row => row.data.checked) !== initialSelection
+        || check.getValue() !== native.SaveOwnConfiguration,
+      apply(close) {
+        if (!loop && !validateTarget(root.querySelector('[data-tid="btnDone"]'))) return;
+        const selected = rows.find(row => row.data.checked)?.data;
+        native[reference ? 'ReferencedNode' : 'ReferencedVendor'] =
+          selected?.vendor ?? (selected?.target === submodel ? second : null);
+        native.SaveOwnConfiguration = check.getValue();
+        f.node.FLabel.FRawValue = selected?.DisplayName ?? 'No target';
+        close();
+      },
+    };
   });
   return {...f, native, first, second, setup, warningAcknowledgments: () => warningAcknowledgments};
 }
@@ -738,24 +747,34 @@ test('target wizard loads collapsed branches before reading or choosing a nested
   assert.equal(f.native.ReferencedVendor, f.second);
 });
 
-test('canvas exceptions preserve a bounded diagnostic without credentials or paths', async () => {
+for (const [label, nativeMessage] of [
+  ['ODBC', 'ODBC connection failed: Pwd={example password};'],
+  ['quoted URL query', 'Lookup failed for "?token=\'example-token\'"'],
+  ['network path', 'Cannot open //host/share/example.lgp'],
+  ['text matching a canvas diagnostic', 'Canvas node unavailable'],
+]) {
+  for (const effect of [false, true]) {
+    const status = effect ? 'AMBIGUOUS' : 'NOT_APPLIED';
+    test(`canvas ${status} receipt uses a generic diagnostic for a native error with ${label}`, async () => {
+      const f = targetsFixture();
+      const fail = () => { throw Error(nativeMessage); };
+      if (effect) f.setup.click = fail;
+      else Object.defineProperty(f.node.data, 'Status', {get: fail});
+      const result = assertActionOutcome(await f.call('targets', 'read_target_config', {node_id: 'own'}));
+      assert.equal(result.status, status);
+      assert.equal(result.effect_possible, effect);
+      assert.equal(result.cleanup_complete, !effect);
+      assert.equal(result.error.code, effect ? 'CANVAS_RUNTIME_TARGETS_UNCONFIRMED' : 'CANVAS_RUNTIME_REFUSED');
+      assert.equal(result.error.message, 'Canvas runtime error');
+    });
+  }
+}
+
+test('canvas receipts preserve static diagnostics from canvas checks', async () => {
   const f = targetsFixture();
-  Object.defineProperty(f.node.data, 'Status', {get() {
-    const unixPath = ['', 'home', 'example', 'private.lgp'].join('/');
-    const windowsPath = ['C:', 'Users', 'Example', 'private.lgp'].join('\\');
-    throw Error('Target lookup failed at "' + unixPath + '" for '
-      + 'https://example.test/lookup?owner=synthetic-owner&mode=private-value '
-      + 'Bearer demo-bearer password=demo-pass token=demo-token '
-      + windowsPath + '\n' + '.'.repeat(300));
-  }});
-  const result = assertActionOutcome(await f.call('targets', 'read_target_config', {node_id: 'own'}));
+  const result = assertActionOutcome(await f.call('targets', 'read_target_config', {node_id: 'missing'}));
   assert.equal(result.status, 'NOT_APPLIED');
-  assert.equal(result.effect_possible, false);
-  assert.equal(result.cleanup_complete, true);
-  assert.equal(result.error.code, 'CANVAS_RUNTIME_REFUSED');
-  assert.match(result.error.message, /^Target lookup failed/);
-  assert.doesNotMatch(result.error.message, /demo-|private\.lgp|synthetic-owner|private-value/);
-  assert.equal(result.error.message.length, 240);
+  assert.equal(result.error.message, 'Canvas node unavailable');
 });
 
 test('target and Loop reads refuse unsafe native node states before opening Setup', async () => {
@@ -861,16 +880,33 @@ test('SCNC-178 applies the submodel target across steps within the same active c
   assert.equal(f.controller.FController, f.model);
 });
 
-test('L6 leaves an unexpected empty-target warning unacknowledged', async () => {
-  const f = targetsFixture(false, false, {loop: true, forceWarning: true});
-  const result = await f.call('targets', 'configure_target', {node_id: 'own', action: 'apply', target_path: ['B']}, 250);
-  assert.equal(result.status, 'AMBIGUOUS');
-  assert.equal(result.effect_possible, true);
-  assert.equal(result.cleanup_complete, false);
-  assert.equal(result.error.message, 'Unexpected wizard warning');
-  assert.equal(f.warningAcknowledgments(), 0);
-  assert.equal(f.native.ReferencedVendor, f.first);
-});
+for (const [label, options, reason] of [
+  ['an unexpected warning', {forceWarning: true}, 'Unexpected wizard warning'],
+  ['a disabled Next', {navigation: {intermediate: true, blocked: true}}, 'Studio control unavailable'],
+  ['the step limit', {navigation: {extraSteps: 4}}, 'Wizard did not close'],
+]) {
+  test(`configure_target apply closes the wizard after ${label}`, async () => {
+    const f = targetsFixture(false, false, {loop: true, ...options});
+    const open = f.setup.click;
+    let wizard;
+    f.setup.click = () => {
+      open();
+      wizard = f.controller.FController.FView.el.dom;
+    };
+    const result = await f.call('targets', 'configure_target', {node_id: 'own', action: 'apply', target_path: ['B']});
+    assert.equal(result.status, 'AMBIGUOUS');
+    assert.equal(result.effect_possible, true);
+    assert.equal(result.cleanup_complete, false);
+    assert.equal(result.error.message, reason);
+    assert.equal(f.warningAcknowledgments(), 0);
+    assert.equal(f.native.ReferencedVendor, f.first);
+    const wizardClosed = !wizard.checkVisibility() && f.controller.FController === f.model;
+    assert.equal(wizardClosed, true);
+    const dialogs = f.document.body.querySelectorAll('.x-message-box');
+    assert.equal(dialogs.length, 1, 'Closing a changed target prompts for confirmation');
+    assert.equal(dialogs[0].checkVisibility(), false);
+  });
+}
 
 test('L6 refuses unconfigured Loop threads after cleanup and rechecks native status', async () => {
   for (const deactivated of [false, true]) {

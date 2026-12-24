@@ -63,6 +63,14 @@ async function runCanvas(page, task, runtime, _poll, _evaluate, dispatch, ...arg
 async function dispatchCanvas(rt, task, requireCanvas, context, readGraph, readProgress, revalidate, readDestination,
   receipt, redactor, redactDiagnostic, driver, key, uncertain, ...helpers) {
   const {document_id, workflow_id, mode} = task.parameters;
+  const diagnostics = new WeakMap();
+  // Canvas checks pass static diagnostics here. Studio exceptions never supply receipt messages.
+  rt = {...rt, need(condition, diagnostic) {
+    if (condition) return;
+    const error = Error(diagnostic);
+    diagnostics.set(error, diagnostic);
+    throw error;
+  }};
   let ui;
   const reply = (status, data, code, message) => receipt(task, {
     actionKey: key, status, code, message, output: {document_id, workflow_id, mode, package_saved: false, ...data},
@@ -139,9 +147,7 @@ async function dispatchCanvas(rt, task, requireCanvas, context, readGraph, readP
     }
     return entry.result;
   } catch (error) {
-    const raw = typeof error?.message === 'string' ? error.message : '';
-    const message = redactDiagnostic(raw.replace(/\b[a-z][a-z\d+.-]*:\/\/[^\s<>"']+|\?[^\s<>"']+/gi, '[redacted]'), redactor().text)
-      .replace(/\s+/g, ' ').trim().slice(0, 240) || undefined;
+    const message = diagnostics.get(error) ?? 'Canvas runtime error';
     return ui?.effect() || task.verifyOnly
       ? reply('AMBIGUOUS', {}, uncertain, message)
       : reply('NOT_APPLIED', {reason: 'CANVAS_RUNTIME_REFUSED'}, 'CANVAS_RUNTIME_REFUSED', message);
@@ -407,7 +413,7 @@ export function canvasContext(rt, task, initial, writable) {
       if (value !== null && value !== undefined && value !== false) return value;
       await new Promise(resolve => setTimeout(resolve, 55));
     }
-    throw Error('Canvas operation deadline elapsed');
+    rt.need(false, 'Canvas operation deadline elapsed');
   };
   const click = (el, options) => {
     rt.need(idle(options) && usable(el) && typeof el.click === 'function', 'Studio control unavailable');

@@ -280,30 +280,35 @@ function wizardNavigation(ui, wizard, controller) {
 async function finishWizard(ui, wizard, {next, done, warningVisible, advance, controller}, {allowEmptyWarning}) {
   const continueAnyway = button => /^Всё равно (?:далее|продолжить)$/iu.test(ui.text(button));
   let warning;
-  for (let step = 0; step < 6; step++) {
-    if (ui.wizardClosed(wizard)) return warning;
-    const movingNext = ui.usable(next());
-    const button = movingNext ? next() : done();
-    ui.need(!warningVisible(), 'Wizard already shows a warning');
-    const outcome = await advance(button);
-    if (outcome === 'closed') return warning;
-    if (outcome === 'warning') {
-      ui.need(allowEmptyWarning, 'Unexpected wizard warning');
-      const errorEl = ui.tid('btnError', wizard);
-      const error = ui.native(errorEl);
-      const tip = error?.getTooltip?.() ?? error?.tooltip;
-      const reason = (typeof tip === 'string' ? tip : tip?.text)
-        ?? errorEl?.getAttribute('data-qtip') ?? errorEl?.getAttribute('title')
-        ?? controller.FException?.Message ?? globalThis.bg?.GetExceptionMsg?.(controller.FException);
-      const confirmation = movingNext ? next() : done();
-      ui.need(/Не выбран целевой (?:компонент|узел)/iu.test(reason)
-        && continueAnyway(confirmation), 'Unexpected wizard warning');
-      warning = reason;
-      await advance(confirmation, {acknowledging: true});
+  try {
+    for (let step = 0; step < 6; step++) {
+      if (ui.wizardClosed(wizard)) return warning;
+      const movingNext = ui.usable(next());
+      const button = movingNext ? next() : done();
+      ui.need(!warningVisible(), 'Wizard already shows a warning');
+      const outcome = await advance(button);
+      if (outcome === 'closed') return warning;
+      if (outcome === 'warning') {
+        ui.need(allowEmptyWarning, 'Unexpected wizard warning');
+        const errorEl = ui.tid('btnError', wizard);
+        const error = ui.native(errorEl);
+        const tip = error?.getTooltip?.() ?? error?.tooltip;
+        const reason = (typeof tip === 'string' ? tip : tip?.text)
+          ?? errorEl?.getAttribute('data-qtip') ?? errorEl?.getAttribute('title')
+          ?? controller.FException?.Message ?? globalThis.bg?.GetExceptionMsg?.(controller.FException);
+        const confirmation = movingNext ? next() : done();
+        ui.need(/Не выбран целевой (?:компонент|узел)/iu.test(reason)
+          && continueAnyway(confirmation), 'Unexpected wizard warning');
+        warning = reason;
+        await advance(confirmation, {acknowledging: true});
+      }
     }
+    ui.need(ui.wizardClosed(wizard), 'Wizard did not close');
+    return warning;
+  } catch (error) {
+    if (ui.visible(wizard)) await ui.closeWizard(wizard);
+    throw error;
   }
-  ui.need(ui.wizardClosed(wizard), 'Wizard did not close');
-  return warning;
 }
 
 async function configureLoopThreads(ui, p, refuseAfterWizard, setup, restoreChecked, open, finish, navigation) {
