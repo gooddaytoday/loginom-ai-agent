@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import type { NetworkConnections } from "@loginom-ai-agent/loginom-host/network-connections-rpc"
-import { closing, loginomState, modelState, shownModels } from "./connections"
+import { closing, loginomState, shownModels } from "./connections"
 
 const own = {
   loginom: {
@@ -42,20 +42,10 @@ test("OpenCode's free catalog is a row only while it is the only model", () => {
 
 test("Loginom works only when the live connection says so", () => {
   const live = { connected: true, loading: false }
-  expect(loginomState(own.loginom, "possible", live)).toBe("works")
-  expect(loginomState(own.loginom, "possible", { connected: false, loading: true })).toBe("checking")
-  expect(loginomState(own.loginom, "now", { connected: false, loading: false })).toBe("disconnected")
-  expect(loginomState({ ...own.loginom, administrator: true, signedIn: false }, "now", live)).toBe("signIn")
-  expect(loginomState(undefined, "now", live)).toBe("absent")
-  expect(loginomState(internet.loginom, "possible", live)).toBe("leaves")
-  expect(loginomState(internet.loginom, "now", live)).toBe("cut")
-  // The administrator keeps this computer on the Internet, so nothing will leave.
-  expect(loginomState(internet.loginom, "never", live)).toBe("works")
-})
-
-test("a saved model is connected, not checked, and the contour takes the cloud away", () => {
-  expect(modelState(own.models[0], "now")).toBe("connected")
-  expect(modelState(own.models[1], "possible")).toBe("leaves")
-  expect(modelState(own.models[1], "now")).toBe("cut")
-  expect(modelState(own.models[1], "never")).toBe("connected")
+  expect(loginomState(own.loginom, live)).toBe("works")
+  expect(loginomState(own.loginom, { connected: false, loading: true })).toBe("checking")
+  expect(loginomState(own.loginom, { connected: false, loading: false })).toBe("disconnected")
+  expect(loginomState({ ...own.loginom, administrator: true, signedIn: false }, live)).toBe("signIn")
+  expect(loginomState(undefined, live)).toBe("absent")
+  expect(loginomState(internet.loginom, live)).toBe("cut")
 })

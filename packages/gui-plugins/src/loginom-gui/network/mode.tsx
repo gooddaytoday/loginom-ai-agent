@@ -5,7 +5,7 @@ import { usePlugin } from "@opencode/plugin/gui"
 import { RadioGroup, RadioItem } from "@opencode/ui/radio"
 import { For, onCleanup, Show, type JSX } from "solid-js"
 import type definition from "../index"
-import { closing, loginomState, modelState, type Contour, type Live, type Model } from "./connections"
+import { closing, loginomState, type Live, type Model } from "./connections"
 import { brokenNetworkText } from "./refusal"
 
 const modes = ["online", "closed"] as const
@@ -32,6 +32,7 @@ export function ModeSection(props: {
             class="rounded-md border border-v2-state-border-danger bg-v2-state-bg-danger px-4 py-3 text-13-regular text-v2-state-fg-danger [overflow-wrap:anywhere]"
           >
             {brokenNetworkText(ctx, issue())}
+            <Show when={props.network.managed}> {t("network.connections.broken")}</Show>
           </p>
         )}
       </Show>
@@ -141,13 +142,22 @@ function State(props: { state: keyof typeof tones; label: string }) {
 export type ConnectionActions = {
   /** Opens the form «Loginom». */
   loginom: () => void
-  /** Opens «Свой сервер»: for `model`, or for one more. */
+  /** Opens «Свой сервер»: for `model`, or for a new one. */
   server: (model?: Model) => void
-  /** Opens «Провайдеры», where a cloud connection lives. */
-  providers: () => void
 }
 
-export function ConnectionsSection(props: {
+const loginomActions = {
+  absent: "network.connect",
+  cut: "network.address",
+  signIn: "network.signIn",
+  disconnected: "network.open",
+} as const
+
+/**
+ * What the closed network leaves open. On the Internet nothing is limited, so there is no such list. A row has a button
+ * only while something is missing: a working connection is changed in «Loginom» and «Провайдеры».
+ */
+export function AllowedSection(props: {
   connections?: NetworkConnections
   /** The first answer has not come; without it an absent list is a failure. */
   loading: boolean
@@ -156,34 +166,30 @@ export function ConnectionsSection(props: {
   actions: ConnectionActions
 }) {
   const { ui, t } = usePlugin<typeof definition>()
-  const contour = (): Contour => (props.network.mode === "closed" ? "now" : props.network.managed ? "never" : "possible")
-  const locked = () => props.network.managed && props.network.mode === "closed"
-
-  // The contour hides the address of a server it cut off.
-  const place = (model: Model) =>
-    model.local
-      ? t("network.model.local")
-      : (model.address ?? t(isModelServerID(model.providerID) ? "network.model.server" : "network.model.cloud"))
-
+  const locked = () => props.network.managed
   const extra = () => props.connections?.administrator?.allowed ?? []
+  const cut = () => props.connections?.models.filter((model) => model.contour === "leaves") ?? []
 
   return (
     <ui.SettingsSection
       title={t("network.connections")}
       footer={
-        <Show when={contour() === "now"}>
-          <div class="flex flex-col gap-1 text-12-regular text-v2-text-text-muted">
-            <Show when={extra().length}>
-              <p class="[overflow-wrap:anywhere]">
-                {t("network.connections.extra", { addresses: extra().join(", ") })}
-              </p>
-            </Show>
-            <p>{t("network.connections.off")}</p>
-            <Show when={locked()}>
-              <p>{t(props.network.issue ? "network.connections.broken" : "network.connections.ask")}</p>
-            </Show>
-          </div>
-        </Show>
+        <div class="flex flex-col gap-1 text-12-regular text-v2-text-text-muted">
+          <Show when={extra().length}>
+            <p class="[overflow-wrap:anywhere]">{t("network.connections.extra", { addresses: extra().join(", ") })}</p>
+          </Show>
+          <Show when={cut().length}>
+            <p class="[overflow-wrap:anywhere]">
+              {t("network.connections.cut", {
+                names: cut()
+                  .map((model) => model.name)
+                  .join(", "),
+              })}
+            </p>
+          </Show>
+          <p>{t("network.connections.off")}</p>
+          <p>{t(locked() ? "network.connections.ask" : "network.connections.where")}</p>
+        </div>
       }
     >
       <Show
@@ -195,12 +201,18 @@ export function ConnectionsSection(props: {
         }
       >
         {(connections) => {
-          const loginom = () => loginomState(connections().loginom, contour(), props.live)
+          const loginom = () => loginomState(connections().loginom, props.live)
+          const models = () => connections().models.filter((model) => model.contour === "stays")
+
+          const action = () => {
+            const state = loginom()
+
+            return state in loginomActions ? loginomActions[state as keyof typeof loginomActions] : undefined
+          }
 
           return (
             <>
               <ui.SettingsRow
-                id="network-connections"
                 title="Loginom"
                 description={
                   <span class="[overflow-wrap:anywhere]">
@@ -212,64 +224,49 @@ export function ConnectionsSection(props: {
               >
                 <Controls>
                   <State state={loginom()} label={t(`network.state.${loginom()}`)} />
-                  <ui.Button
-                    variant={loginom() === "signIn" ? "contrast" : "neutral"}
-                    onClick={props.actions.loginom}
-                  >
-                    {t(
-                      loginom() === "signIn"
-                        ? "network.signIn"
-                        : loginom() === "absent"
-                          ? "network.connect"
-                          : connections().loginom?.administrator
-                            ? "network.open"
-                            : "network.edit",
+                  <Show when={action()}>
+                    {(label) => (
+                      <ui.Button
+                        variant={loginom() === "disconnected" ? "neutral" : "contrast"}
+                        onClick={props.actions.loginom}
+                      >
+                        {t(label())}
+                      </ui.Button>
                     )}
-                  </ui.Button>
+                  </Show>
                 </Controls>
               </ui.SettingsRow>
-              <For each={connections().models}>
+              <For
+                each={models()}
+                fallback={
+                  <ui.SettingsRow title={t("network.model")} description={t("network.model.absent")}>
+                    <Controls>
+                      <State state="absent" label={t("network.state.absent")} />
+                      <ui.Button variant="contrast" onClick={() => props.actions.server()}>
+                        {t("network.connect")}
+                      </ui.Button>
+                    </Controls>
+                  </ui.SettingsRow>
+                }
+              >
                 {(model) => (
                   <ui.SettingsRow
                     title={model.name}
                     description={
                       <span class="[overflow-wrap:anywhere]">
-                        {place(model)}
+                        {model.local ? t("network.model.local") : (model.address ?? t("network.model.cloud"))}
                       </span>
                     }
                   >
                     <Controls>
-                      <State
-                        state={modelState(model, contour())}
-                        label={t(`network.state.${modelState(model, contour())}`)}
-                      />
-                      <ui.Button
-                        onClick={() => (model.address ? props.actions.server(model) : props.actions.providers())}
-                      >
-                        {t(
-                          !model.administrator
-                            ? "network.edit"
-                            : model.withoutKey
-                              ? "network.key.enter"
-                              : "network.key.change",
-                        )}
-                      </ui.Button>
+                      <State state="connected" label={t("network.state.connected")} />
+                      <Show when={model.withoutKey}>
+                        <ui.Button onClick={() => props.actions.server(model)}>{t("network.key.enter")}</ui.Button>
+                      </Show>
                     </Controls>
                   </ui.SettingsRow>
                 )}
               </For>
-              <Show when={!connections().models.length}>
-                <ui.SettingsRow title={t("network.model")} description={t("network.model.absent")}>
-                  <State state="absent" label={t("network.state.absent")} />
-                </ui.SettingsRow>
-              </Show>
-              <Show when={!locked()}>
-                <div class="py-3">
-                  <ui.Button class="-ms-3" variant="ghost" icon="plus" onClick={() => props.actions.server()}>
-                    {t(connections().models.length ? "network.model.more" : "network.model.connect")}
-                  </ui.Button>
-                </div>
-              </Show>
             </>
           )
         }}

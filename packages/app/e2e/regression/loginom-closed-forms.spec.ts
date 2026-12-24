@@ -265,8 +265,8 @@ for (const width of [1440, 390]) {
   })
 }
 
-test("the page «Сеть» opens the form of the very server, of a key, and of a new one", async ({ page }) => {
-  let known = connections()
+test("the page «Сеть» opens the form of a missing model and of a missing key", async ({ page }) => {
+  let known: NetworkConnections = { models: [] }
   let network = employee
 
   const screen = await openNetworkSettings(page, {
@@ -278,17 +278,12 @@ test("the page «Сеть» opens the form of the very server, of a key, and of 
 
   await screen.getByRole("tab", { name: "Сеть", exact: true }).press("Enter")
   const panel = screen.getByRole("tabpanel")
-  await panel.getByRole("button", { name: "Подключить ещё модель", exact: true }).click()
+  await panel
+    .locator('[data-component="settings-row"]', { hasText: "Агент не ответит, пока нет модели." })
+    .getByRole("button", { name: "Подключить", exact: true })
+    .click()
   const added = page.getByRole("dialog", { name: "Свой сервер (OpenAI-совместимый)", exact: true })
   await expect(added.getByLabel("Адрес", { exact: true })).toHaveValue("")
-  await page.keyboard.press("Escape")
-
-  await panel
-    .locator('[data-component="settings-row"]', { hasText: "model.example:8000/v1" })
-    .getByRole("button", { name: "Изменить", exact: true })
-    .click()
-  const changed = page.getByRole("dialog", { name: "Свой сервер моделей", exact: true })
-  await expect(changed.getByLabel("Адрес", { exact: true })).toHaveValue("http://model.example:8000/v1")
   await page.keyboard.press("Escape")
 
   network = administrator

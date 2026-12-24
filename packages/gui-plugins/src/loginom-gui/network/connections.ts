@@ -1,13 +1,10 @@
 import type { NetworkConnections } from "@loginom-ai-agent/loginom-host/network-connections-rpc"
 
-// The page «Сеть» says one thing: what is connected is what is allowed. These are its words about each connection.
+// In the closed network the page «Сеть» lists what is allowed: what is connected and stays within reach.
 
 export type Loginom = NonNullable<NetworkConnections["loginom"]>
 
 export type Model = NetworkConnections["models"][number]
-
-/** Whether the contour is on, can be turned on here, or the administrator keeps this computer on the Internet. */
-export type Contour = "now" | "possible" | "never"
 
 /** The live connection of the form «Loginom». */
 export type Live = { readonly connected: boolean; readonly loading: boolean }
@@ -31,19 +28,13 @@ export function closing(connections: NetworkConnections) {
   }
 }
 
-const outside = (contour: "stays" | "leaves", network: Contour) =>
-  contour === "stays" || network === "never" ? undefined : network === "now" ? ("cut" as const) : ("leaves" as const)
-
-export function loginomState(loginom: Loginom | undefined, network: Contour, live: Live) {
+/** Loginom in the closed network. */
+export function loginomState(loginom: Loginom | undefined, live: Live) {
   if (!loginom) return "absent"
-  const left = outside(loginom.contour, network)
 
-  if (left) return left
+  if (loginom.contour === "leaves") return "cut"
 
   if (!loginom.signedIn) return "signIn"
 
   return live.connected ? "works" : live.loading ? "checking" : "disconnected"
 }
-
-/** Nobody has asked a saved model yet, so it is «Подключена», never «Работает». */
-export const modelState = (model: Model, network: Contour) => outside(model.contour, network) ?? "connected"

@@ -15,7 +15,7 @@ import { openModelServer } from "./model-server-dialog"
 import { AdministratorWindow } from "./network/administrator"
 import { closing, shownModels, type Live, type Model } from "./network/connections"
 import { initial, transition, type Command, type State } from "./network/machine"
-import { ClosingWindow, ConnectionsSection, ModeSection, type ConnectionActions } from "./network/mode"
+import { AllowedSection, ClosingWindow, ModeSection, type ConnectionActions } from "./network/mode"
 import { profileDirectory, profileService } from "./profile-service"
 import { DesktopUpdateStatus } from "../updater/contract"
 
@@ -231,7 +231,6 @@ export default function NetworkPage(props: {
 
   const actions: ConnectionActions = {
     loginom: () => ctx.layout.settings("loginom"),
-    providers: () => ctx.layout.settings("providers"),
     server: (model) => void openServer(model),
   }
 
@@ -333,13 +332,15 @@ export default function NetworkPage(props: {
                 choose={(mode) => void choose(mode)}
                 restart={restart()}
               />
-              <ConnectionsSection
-                connections={connections()}
-                loading={!connectionsRead()}
-                network={value()}
-                live={props.connection.live()}
-                actions={actions}
-              />
+              <Show when={value().mode === "closed" && !value().issue}>
+                <AllowedSection
+                  connections={connections()}
+                  loading={!connectionsRead()}
+                  network={value()}
+                  live={props.connection.live()}
+                  actions={actions}
+                />
+              </Show>
               <Show when={ctx.desktop && nativeLock().status === "active"}>
                 <ui.SettingsSection>
                   <ui.SettingsRow
