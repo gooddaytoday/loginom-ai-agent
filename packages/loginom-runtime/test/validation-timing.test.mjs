@@ -12,7 +12,7 @@ import { readStoredPackage } from "../src/package-folder.mjs"
 const browserPath = process.env.LOGINOM_DOCK_TEST_BROWSER
 const storedDownload = "stored package download with hidden duplicate logout controls"
 
-for (const mode of ["deferred script", "hidden avatar", "remounted logout form", storedDownload, "refused logout"]) {
+for (const mode of ["deferred script", "hidden avatar", "remounted logout form", storedDownload, "refused logout", "redirected root"]) {
   test("validation with " + mode, { skip: !browserPath, timeout: 60_000 }, async (t) => {
     const directory = await mkdtemp(join(tmpdir(), "validation-timing-"))
     const paths = []
@@ -33,6 +33,7 @@ for (const mode of ["deferred script", "hidden avatar", "remounted logout form",
         return response.writeHead(204).end()
       }
       if (path === "/deferred.js") return
+      if (path === "/" && mode === "redirected root") return response.writeHead(302, { Location: "/app/" }).end()
       if (path !== "/app/") return response.writeHead(404).end()
       if (mode === "deferred script" || mode === "hidden avatar") {
         clearTimeout(closeTimer)
@@ -102,7 +103,7 @@ for (const mode of ["deferred script", "hidden avatar", "remounted logout form",
     const check = loginBrowser({
       browserPath: await productBrowserExecutable(browserPath, directory),
       profile: join(directory, "browser"),
-      candidate: { url: `http://127.0.0.1:${server.address().port}/app/`, username: "fixture-user", password: "" },
+      candidate: { url: `http://127.0.0.1:${server.address().port}/${mode === "redirected root" ? "" : "app/"}`, username: "fixture-user", password: "" },
       headless: true,
       validationLogout: true,
       ...(download ? { readAuthenticated: (page, deadline) => readStoredPackage(page, {
@@ -118,7 +119,8 @@ for (const mode of ["deferred script", "hidden avatar", "remounted logout form",
       await assert.rejects(check, { message: "LOGINOM_LOGOUT_UNCONFIRMED" })
       assert.equal(session, true)
     } else {
-      assert.deepEqual(await check, download ? "UEsDBAD/" : { authenticated: true })
+      assert.deepEqual(await check, download ? "UEsDBAD/" : { authenticated: true,
+        ...(mode === "redirected root" ? { address: `http://127.0.0.1:${server.address().port}/app/` } : {}) })
       assert.equal(session, false)
     }
     assert.equal(paths.filter((path) => path === "/logout").length, 1)

@@ -387,7 +387,7 @@ function ask(
           />
         </DialogHeader>
         <DialogBody>
-          <div class="flex flex-wrap items-center gap-2 px-4 pb-4">
+          <div class="flex flex-wrap items-center gap-2 px-4 pb-4 pt-1">
             <Button variant="contrast" disabled={busy()} onClick={() => dispatch({ type: "choose", decision: "save" })}>
               {ctx.t("close.save")}
             </Button>

@@ -346,14 +346,15 @@ async function handle(message) {
       }
       if (input.validation === true) {
         const journal = validationPhasesPath(state.startupStateDir, input.chat)
+        let address
         try {
-          await loginBrowser({ ...login, validationLogout, onPhase: event => startupPhase(event, journal) })
+          ;({ address } = await loginBrowser({ ...login, validationLogout, onPhase: event => startupPhase(event, journal) }))
         } catch (error) {
           if (!input.validationJournalByHost) await publishValidationPhases(state.startupStateDir, input.chat)
           throw error
         }
         if (!input.validationJournalByHost) await publishValidationPhases(state.startupStateDir, input.chat, true)
-        send({ id: message.id, result: { checked: true, protocol: 1, generation: input.generation } })
+        send({ id: message.id, result: { checked: true, protocol: 1, generation: input.generation, ...(address ? { address } : {}) } })
         return
       }
       if (packageReader) {

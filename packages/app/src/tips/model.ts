@@ -18,6 +18,8 @@ const History = Persistence.struct({
   dismissedAt: Schema.Finite,
 })
 
+const isOnline = Schema.is(Schema.Struct({ network: Schema.Struct({ mode: Schema.Literal("online") }) }))
+
 export function createTipToasts() {
   const global = useGlobal()
   const servers = useServers()
@@ -32,6 +34,8 @@ export function createTipToasts() {
 
   const location = () => server()?.data.location
   const [awake, setAwake] = createSignal(false)
+  // Every tip leads to the Internet, so Loginom's closed network has none; a service that does not answer has none either.
+  const [online, setOnline] = createSignal(false)
   const startup = setTimeout(() => setAwake(true), STARTUP_DELAY)
   onCleanup(() => clearTimeout(startup))
   createEffect(() => {
@@ -39,6 +43,10 @@ export function createTipToasts() {
 
     if (!awake() || ctx?.sdk.connection.status() !== "connected") return
     const location = ctx.data.location
+    void ctx.sdk.api.rpc
+      .call({ rpcID: "loginom.network", method: "status", input: {} })
+      .then(({ output }) => setOnline(isOnline(output)))
+      .catch(() => setOnline(false))
     void location
       .syncInfo()
       .then(() => location.mcp.server.sync())
@@ -84,7 +92,7 @@ export function createTipToasts() {
   const [tick, setTick] = createSignal(0)
 
   const selected = createMemo(() => {
-    if (!awake() || !loaded() || !location()?.mcp.server.list()) return
+    if (!awake() || !online() || !loaded() || !location()?.mcp.server.list()) return
     tick()
     const now = Date.now()
 

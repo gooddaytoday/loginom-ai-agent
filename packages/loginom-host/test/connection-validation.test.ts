@@ -66,11 +66,14 @@ async function fixture(
     const marker = ${JSON.stringify(marker)};
     const stagingMarker = marker + '.' + process.pid + '.tmp';
     let starting;
+    // Like a server whose root redirects: the page opens on /app/, or, for the hostile name, on another server.
+    const openedAt = url => ({'http://redirecting.example/':{address:'http://redirecting.example/app/'},
+      'http://hostile.example/':{address:'http://other.example/app/'}})[url];
     function ready() {
       process.send(${JSON.stringify(error)} ? {id:starting.id,error:${JSON.stringify(error)},startupDiagnostics:[{
         error:{message:'Fixture rejected ' + starting.input.connection.password + ' apiKey=' + ${JSON.stringify(diagnosticKey)}}
       }]}
-        : {id:starting.id,result:{protocol:1,generation:starting.input.generation,checked:true,ready:true,chat:starting.input.chat}});
+        : {id:starting.id,result:{protocol:1,generation:starting.input.generation,checked:true,ready:true,chat:starting.input.chat,...openedAt(starting.input.connection.url)}});
     }
     process.on('SIGUSR1', ready);
     process.on('disconnect', () => process.exit(0));
@@ -456,6 +459,22 @@ test("browser reports from an old generation cannot replace the saved connection
     const view = await f.host.api.status()
     if (view.browser) Object.assign(view.browser, { state: "unknown" })
     expect((await f.host.api.status()).browser).toEqual({ state: "verified" })
+  } finally {
+    await f.close()
+  }
+}, 15_000)
+
+test.each([
+  ["http://redirecting.example/", "http://redirecting.example/app/"],
+  ["http://hostile.example/", "http://hostile.example/"],
+])("settings save the page %s opened on its own server", async (url, saved) => {
+  const f = await fixture("")
+  try {
+    const checked = await f.host.api.check({ ...f.candidate, url }, true)
+    expect(checked.browser).toEqual({ state: "verified" })
+    await f.host.api.save({ revision: 0, validationId: checked.validationId }, true)
+    await f.host.settled()
+    expect(await f.host.api.status()).toMatchObject({ generation: 1, url: saved })
   } finally {
     await f.close()
   }

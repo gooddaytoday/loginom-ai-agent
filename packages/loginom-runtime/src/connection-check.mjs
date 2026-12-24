@@ -569,6 +569,12 @@ export async function loginBrowser({ browserPath, profile, candidate, httpCacheP
       }
       signal?.throwIfAborted()
       if (readAuthenticated) result = await readAuthenticated(page, loginDeadline)
+      else if (validationLogout) {
+        // A server can send its root to another path, usually /app/. Work looks for this exact page, so the check names it.
+        const opened = new URL(page.url())
+        if (opened.pathname !== new URL(loginomAddress(candidate.url)).pathname)
+          result = { ...result, address: opened.origin + opened.pathname }
+      }
       retained = keepOpen
     } finally {
       if (submitted && !rejected && (validationLogout || cleanupAbandonedLogin && !retained))

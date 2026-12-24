@@ -22,7 +22,12 @@ export class FeatureClosedError extends Error {
 
 export const refusal = (feature: string) => (closed() ? new FeatureClosedError(feature) : undefined)
 
-export const isRefusal = (error: unknown) => error instanceof ClosedError || error instanceof FeatureClosedError
+export const isRefusal = (error: unknown): error is ClosedError | FeatureClosedError =>
+  error instanceof ClosedError || error instanceof FeatureClosedError
+
+/** The refusal an error is or was caused by. */
+export const refusalIn = (error: unknown) =>
+  [error, error instanceof Error ? error.cause : undefined].find((item) => isRefusal(item))
 
 /** The signal that ends a connection once the contour excludes it. Throws for a target outside the contour. */
 export const admitNow = (target: string | URL) => live?.admitNow(target)

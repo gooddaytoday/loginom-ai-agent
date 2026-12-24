@@ -1,6 +1,8 @@
-import { Definition, type Mode } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
+import { Definition, type Mode, type Status } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
 import { createKeyed, usePlugin } from "@opencode/plugin/gui"
 import { TextField } from "@opencode/ui/text-field"
+import { retry } from "@opencode/util/retry"
+import { Schema } from "effect"
 import { createMemo, createSignal, onCleanup, Show, untrack } from "solid-js"
 import type definition from "./index"
 import { NetworkLock, type NetworkLockResult } from "./contract"
@@ -9,6 +11,17 @@ import { initial, transition, type Command, type LockState, type State } from ".
 import { ManualLock, NetworkModeSection } from "./network/mode"
 import { profileDirectory, profileService } from "./profile-service"
 import { DesktopUpdateStatus } from "../updater/contract"
+
+const isUnavailable = Schema.is(Schema.Struct({ type: Schema.Literal("rpc.unavailable") }))
+
+/** The service refuses its methods while the folder of a window without conversations still loads. */
+const readStatus = (read: () => Promise<Status>, signal: AbortSignal) =>
+  retry(read, {
+    attempts: 20,
+    delay: 100,
+    maxDelay: 1_000,
+    retryIf: (error) => !signal.aborted && isUnavailable(error),
+  }).catch(() => undefined)
 
 export default function NetworkPage() {
   const ctx = usePlugin<typeof definition>()
@@ -77,22 +90,27 @@ export default function NetworkPage() {
     if (next.command) void run(next.command)
   }
 
+  async function connect(signal: AbortSignal) {
+    const selected = untrack(target)
+    const directory = await profileDirectory(selected?.server, signal)
+
+    return {
+      rpc: selected?.client.rpc(Definition),
+      options: directory ? { location: { directory }, signal } : undefined,
+    }
+  }
+
   async function run(command: Command) {
     controller?.abort()
 
     if (command.type === "cancel") return
     controller = new AbortController()
     const signal = AbortSignal.any([controller.signal, ctx.signal, AbortSignal.timeout(12_000)])
-    const selected = untrack(target)
-
-    const directory = await profileDirectory(selected?.server, signal)
-
-    const options = directory ? { location: { directory }, signal } : undefined
-    const rpc = selected?.client.rpc(Definition)
+    const { rpc, options } = await connect(signal)
 
     switch (command.type) {
       case "status": {
-        const status = options && (await rpc?.status({}, options).catch(() => undefined))
+        const status = options && rpc && (await readStatus(() => rpc.status({}, options), signal))
         dispatch({ type: "loaded", attempt: command.attempt, status })
         break
       }
@@ -163,6 +181,21 @@ export default function NetworkPage() {
       ))
     dispatch({ type: "refresh" })
   }
+
+  /** The administrator's file counts whatever page is open. The form reloads only when the network has changed. */
+  async function follow() {
+    const before = untrack(state)
+
+    if (before.type !== "ready" || document.hidden) return
+    const { rpc, options } = await connect(AbortSignal.any([ctx.signal, AbortSignal.timeout(2_500)]))
+    const status = options && (await rpc?.status({}, options).catch(() => undefined))
+
+    if (status && untrack(state) === before && JSON.stringify(status.network) !== JSON.stringify(before.status.network))
+      dispatch({ type: "refresh" })
+  }
+
+  const following = setInterval(() => void follow(), 3_000)
+  onCleanup(() => clearInterval(following))
 
   const reload = () => dispatch({ type: "target", available: !!target() })
   createKeyed(target, reload, { otherwise: reload })

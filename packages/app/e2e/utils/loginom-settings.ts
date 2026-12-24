@@ -100,9 +100,12 @@ export async function openNetworkSettings(
     onStatus?: (network: Network | undefined) => Network | undefined
     locale?: "ru" | "en"
     activeSession?: boolean
+    /** Status reads the service refuses first, as it does while the folder loads. */
+    loading?: number
   },
 ) {
   const directory = "/repo"
+  let loading = input.loading ?? 0
 
   let port: NonNullable<Status["port"]> = {
     current: 28288,
@@ -128,6 +131,7 @@ export async function openNetworkSettings(
       expect(request.directory).toBe(directory)
 
       if (request.method === "status") {
+        if (loading-- > 0) return { unavailable: "rpc" }
         network = input.onStatus?.(network) ?? network
 
         return {

@@ -1666,6 +1666,25 @@ test("without the choice and without an administrator the network page stays as 
   await expect(panel.getByRole("button", { name: "Закрепить", exact: true })).toHaveCount(0)
 })
 
+test("the network page waits for a service that is still loading its folder", async ({ page }) => {
+  const screen = await openNetworkSettings(page, { proxy: "direct", network: closedNetwork, loading: 3 })
+  await openSettingsSection(screen, "Сеть", "Enter")
+  const panel = screen.getByRole("tabpanel")
+  await expect(panel.getByText("Режим сети", { exact: true })).toBeVisible()
+  await expect(panel.getByRole("button", { name: "Повторить", exact: true })).toHaveCount(0)
+})
+
+test("an open network page follows the administrator's file", async ({ page }) => {
+  let network: Network = closedNetwork
+  const screen = await openNetworkSettings(page, { proxy: "direct", network, onStatus: () => network })
+  await openSettingsSection(screen, "Сеть", "Enter")
+  const panel = screen.getByRole("tabpanel")
+  await panel.getByRole("textbox").fill("28290")
+  network = { ...closedNetwork, mode: "closed", saved: "closed", managed: true }
+  await expect(panel.getByText("Задано администратором", { exact: true })).toBeVisible()
+  await expect(panel.getByRole("textbox")).toHaveValue("28290")
+})
+
 test("closing the network under a running agent asks first", async ({ page }) => {
   const screen = await openNetworkSettings(page, { proxy: "direct", network: closedNetwork, activeSession: true })
   await openSettingsSection(screen, "Сеть", "Enter")

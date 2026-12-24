@@ -815,7 +815,8 @@ export async function createLoginomHost(options: {
             throw error
           })
           signal?.throwIfAborted()
-          return { state: "verified" as const }
+          const address = "address" in child.ready ? child.ready.address : undefined
+          return { state: "verified" as const, ...(typeof address === "string" ? { address } : {}) }
         } finally {
           if (httpCache) validationCache.inUse = false
           await Promise.all([

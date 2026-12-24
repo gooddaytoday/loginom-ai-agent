@@ -17,7 +17,12 @@ export type RuntimeHandle = {
   beforeActivate?(): void
 }
 export type ConnectionRuntime = {
-  check(candidate: ActiveConnection, signal?: AbortSignal, settings?: boolean): Promise<void | Loginom.BrowserStatus>
+  /** `address` is the page a successful check ended on, when it is not the candidate's own. */
+  check(
+    candidate: ActiveConnection,
+    signal?: AbortSignal,
+    settings?: boolean,
+  ): Promise<void | (Loginom.BrowserStatus & { readonly address?: string })>
   prepare(candidate: ActiveConnection, switchSignal?: AbortSignal): Promise<RuntimeHandle>
   /** Whether the closed contour lets this process open the address. */
   permits?(address: string): boolean
@@ -483,7 +488,7 @@ export async function connectionService(
       const checkSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal
       const checking = Promise.resolve().then(() => runtime.check(record, checkSignal, settings))
       checks.set(controller, checking)
-      const browser = (await checking
+      const { address, ...browser } = (await checking
         .catch((error: unknown) => {
           if (error instanceof Error && error.message === "LOGINOM_RUNTIME_CLEANUP_FAILED")
             state.checkCleanupFailed = true
@@ -504,7 +509,7 @@ export async function connectionService(
               : "LOGINOM_CONNECTION_CHECK_FAILED"
           throw new Error(code, { cause: error })
         })
-        .finally(() => checks.delete(controller))) ?? { state: "unknown" as const }
+        .finally(() => checks.delete(controller))) ?? { state: "unknown" as const, address: undefined }
       checkSignal.throwIfAborted()
       if (state.closing) throw new Error("LOGINOM_HOST_CLOSED")
       if (candidate.revision !== state.revision || state.applying || state.writing)
@@ -517,6 +522,8 @@ export async function connectionService(
         state.browser = { ...browser }
       if (settings && browser.state !== "verified")
         throw new Error(browser.state === "failed" ? browser.failure : "LOGINOM_CONNECTION_CHECK_FAILED")
+      // Only a path of the same server: the person approved no other.
+      if (settings && Schema.is(Address)(address) && new URL(address).origin === new URL(url).origin) record.url = address
       const validationId = randomUUID()
       const expiresAt = Date.now() + 5 * 60_000
       validations.forEach((entry, key) => {

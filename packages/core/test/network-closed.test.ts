@@ -2,11 +2,14 @@ import { afterEach, expect, test } from "bun:test"
 import fs from "node:fs/promises"
 import { networkInterfaces } from "node:os"
 import path from "node:path"
+import { ToolFailure } from "@opencode/ai/effect"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { WebSocketConstructor } from "@opencode/core/effect/websocket-constructor"
+import { Environment } from "@opencode/core/environment/index"
 import { Git } from "@opencode/core/git"
 import { PersistentPty } from "@opencode/core/persistent-pty"
 import { AbsolutePath } from "@opencode/core/schema"
+import { toSessionError } from "@opencode/core/session/to-session-error"
 import { Global } from "@opencode/util/global"
 import { NetworkGate, NetworkMode } from "@opencode/util/network-gate"
 import { Npm } from "@opencode/util/npm"
@@ -153,6 +156,16 @@ test("npm refuses even a package installed earlier", async () => {
   expect(
     await Effect.runPromise(Npm.Service.use((npm) => npm.which("fixture")).pipe(Effect.provide(layer))),
   ).toBeUndefined()
+})
+
+test("a file tool tells the model that the contour refused the path", async () => {
+  await network("closed")
+  const cause = NetworkGate.refusal("сетевая папка \\\\files\\share")
+  const failure = new ToolFailure({
+    message: "Unable to read",
+    error: new Environment.Failed({ path: "\\\\files\\share\\report.csv", cause }),
+  })
+  expect(toSessionError(failure)).toEqual({ type: "tool.execution", message: cause?.message ?? "" })
 })
 
 test("git clones nothing, and git itself is held to local transports", async () => {
