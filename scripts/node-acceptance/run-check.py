@@ -19,6 +19,7 @@ import socket
 import subprocess
 import sys
 import time
+from urllib.parse import urlsplit
 from zipfile import ZipFile
 
 REPO = Path(__file__).resolve().parents[2]
@@ -48,12 +49,89 @@ D87 = {
 }
 
 
-def pair_login(config, source):
+SUPPORTED_MODELS = {
+    'openai/gpt-6.1-sol': ('gpt-6.1-sol', 'GPT-6.1 Sol', 'medium'),
+    'openai/gpt-6.1-terra': ('gpt-6.1-terra', 'GPT-6.1 Terra', 'high'),
+}
+
+
+def model_profile_config(model, variant=''):
+    spec = SUPPORTED_MODELS.get(model)
+    if spec is None:
+        raise ValueError(f'UNSUPPORTED_MODEL: {model}')
+    model_key, label, default_variant = spec
+    chosen = variant or default_variant
+    return {
+        'provider': {
+            'openai': {
+                'models': {
+                    model_key: {
+                        'name': label,
+                        'reasoning': True,
+                        'tool_call': True,
+                        'limit': {'context': 400000, 'output': 128000},
+                        'variants': {chosen: {'reasoningEffort': chosen}},
+                    }
+                }
+            }
+        }
+    }
+
+
+def validate_stand_url(url, expected_url=None):
+    if not isinstance(url, str) or not url.strip():
+        raise ValueError('LOGINOM_URL_INVALID')
+    parsed = urlsplit(url)
+    if parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username or parsed.password:
+        raise ValueError('LOGINOM_URL_INVALID')
+    if parsed.hostname != 'app.loginom.ai' and not (parsed.path == '/app/' or parsed.path.startswith('/app/')):
+        raise ValueError(f'LOGINOM_STAND_URL_PATH_REQUIRED: {url}')
+    if expected_url is not None and url != expected_url:
+        raise ValueError(f'LOGINOM_STAND_URL_MISMATCH: expected {expected_url}, got {url}')
+    return url
+
+
+def compute_build_sha256(build):
+    build = Path(build)
+    manifest = build / 'cli-manifest.json'
+    digest = hashlib.sha256()
+    digest.update(manifest.read_bytes())
+    binary = build / 'bin/loginom-ai-agent-cli'
+    if binary.is_file():
+        digest.update(b'\0')
+        digest.update(binary.read_bytes())
+    return digest.hexdigest()
+
+
+def should_skip_csv_export(spec, expected):
+    return bool(spec.get('no_csv') or (isinstance(expected, dict) and expected.get('external_effects')))
+
+
+def check_result_secrets(payload, secrets):
+    active = [s for s in secrets if isinstance(s, str) and s]
+    if not active:
+        return
+    serialized = json.dumps(payload, ensure_ascii=False)
+    for secret in active:
+        assert secret not in serialized, 'SECRET_IN_RESULT'
+
+
+def pair_login(config, source, expected_url=None):
     directory = config.get('package_directory') or config.get('personal_folder')
     login = config.get('loginom', config)
     if not isinstance(directory, str) or not directory.startswith('/') or not isinstance(login, dict) or not login.get('username'):
         raise ValueError(f'{source}: expected loginom.username and package_directory or personal_folder; keys: ' + ', '.join(sorted(config)))
-    return dict(login, package_directory=directory)
+    if expected_url is not None:
+        validate_stand_url(login.get('url', ''), expected_url=expected_url)
+    external_secrets = []
+    if isinstance(config.get('dw_password'), str) and config['dw_password']:
+        external_secrets.append(config['dw_password'])
+    if isinstance(config.get('external_secrets'), list):
+        external_secrets.extend(s for s in config['external_secrets'] if isinstance(s, str) and s)
+    result = dict(login, package_directory=directory)
+    if external_secrets:
+        result['external_secrets'] = list(dict.fromkeys(external_secrets))
+    return result
 
 
 def scenario_names(value, case_root=None):
@@ -1609,6 +1687,17 @@ def save_confirmed(case, receipt, package):
         return False
     output = receipt.get('output', {})
     if output.get('save_completed') is True:
+        package_ref = output.get('package_ref')
+        if isinstance(package_ref, dict):
+            if package_ref.get('path') != package:
+                return False
+            if 'active_identity' in package_ref and package_ref.get('active_identity') != package:
+                return False
+            return True
+        if 'path' in output:
+            return output.get('path') == package
+        if receipt.get('action_key') == 'package.save_as':
+            return False
         return True
     # The verified save_as v2 receipt has no save_completed field (LAB-1298).
     # Require the complete reopened path identity in every scenario.
@@ -1633,6 +1722,14 @@ def arguments(argv=None):
     start.add_argument('--case-root', type=Path, help='Private external task.md/expected.json/case.json fixtures; oracle is never sent')
     start.add_argument('--host-load-max', type=float, default=10)
     start.add_argument('--spacing', type=float, default=60)
+    start.add_argument('--role', choices=['worker', 'reviewer'], default='worker')
+    start.add_argument('--model', default=MODEL)
+    start.add_argument('--variant', default='')
+    start.add_argument('--build-sha256', default=None)
+    start.add_argument('--expected-url', default=None)
+    start.add_argument('--batch-budget-seconds', type=int, default=85 * 60)
+    start.add_argument('--model-timeout', type=int, default=None)
+    start.add_argument('--external-audit', type=Path, default=None)
     start.add_argument('--out', type=Path)
     wait = commands.add_parser('wait')
     wait.add_argument('directory', type=Path)
@@ -1644,6 +1741,13 @@ def arguments(argv=None):
         value = getattr(args, key, 0)
         if not math.isfinite(value) or value < 0:
             parser.error(key.replace('_', '-') + ' must be finite and nonnegative')
+    if getattr(args, 'command', None) == 'start':
+        if not (60 <= args.batch_budget_seconds <= 28800):
+            parser.error('batch-budget-seconds must be between 60 and 28800')
+        if args.model_timeout is not None and not (60 <= args.model_timeout <= 7200):
+            parser.error('model-timeout must be between 60 and 7200')
+        if not args.variant:
+            args.variant = SUPPORTED_MODELS[args.model][2] if args.model in SUPPORTED_MODELS else VARIANT
     return args
 
 
@@ -2220,7 +2324,15 @@ class Runner:
         self.out = directory
         self.report = read(directory / 'results.json')
         self.options = read(directory / 'request.json')
-        self.deadline = self.report['started'] + 85 * 60
+        requested_budget = int(self.options.get('batch_budget_seconds') or 85 * 60)
+        requested_model_timeout = int(self.options.get('model_timeout') or 0)
+        effective_budget = max(requested_budget, requested_model_timeout + 900) if requested_model_timeout else requested_budget
+        self.deadline = self.report['started'] + effective_budget
+        self.model_id = self.options.get('model') or MODEL
+        self.model_variant = self.options.get('variant') if 'variant' in self.options else (
+            SUPPORTED_MODELS[self.model_id][2] if self.model_id in SUPPORTED_MODELS else VARIANT
+        )
+        self.external_secrets = []
         self.last_model_start = 0
         self.current = None
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(('MULTICA_', 'CODEX_'))}
@@ -2257,6 +2369,7 @@ class Runner:
         return totals
 
     def save(self):
+        check_result_secrets(self.report, getattr(self, 'external_secrets', ()))
         write(self.out / 'results.json', self.report)
         (self.out / 'summary.md').write_text(summary(self.report))
 
@@ -2361,7 +2474,11 @@ class Runner:
             meta = read(build / 'cli-manifest.json')['metadata']
         assert meta['sourceCommit'] == self.report['head'] and meta['sourceDirty'] is False, 'Build SHA/cleanliness mismatch'
         assert (build / 'resources/loginom/help/help-manifest.json').is_file(), 'Build has no shipped Loginom Help'
-        self.report.update(build=str(build), metadata=meta)
+        build_sha256 = compute_build_sha256(build)
+        expected_sha256 = self.options.get('build_sha256')
+        if expected_sha256:
+            assert build_sha256 == expected_sha256, 'BUILD_SHA256_MISMATCH'
+        self.report.update(build=str(build), build_sha256=build_sha256, metadata=meta)
         self.save()
         return build
 
@@ -2605,8 +2722,9 @@ class Runner:
             assert all(re.fullmatch(r'[\w-]+\.csv', name) for name in exports), 'Invalid CSV export filename'
             if exports and not any(name in prompt for name in exports):
                 prompt += '\nВыгрузи и скачай итоговые таблицы в файлы ' + ', '.join(exports) + '.'
-        if spec.get('variable_only') or spec.get('tree_only') or spec.get('text_folder_masks') or spec.get('upload_only') or rejection or refusal or execution_error or lgd_corrupt: exports = []
-        if not exports and not spec.get('variable_only') and not spec.get('tree_only') and not spec.get('text_folder_masks') and not spec.get('upload_only') and not rejection and not refusal and not execution_error and not lgd_corrupt:
+        skip_csv = should_skip_csv_export(spec, expected)
+        if spec.get('variable_only') or spec.get('tree_only') or spec.get('text_folder_masks') or spec.get('upload_only') or rejection or refusal or execution_error or lgd_corrupt or skip_csv: exports = []
+        if not exports and not spec.get('variable_only') and not spec.get('tree_only') and not spec.get('text_folder_masks') and not spec.get('upload_only') and not rejection and not refusal and not execution_error and not lgd_corrupt and not skip_csv:
             count = spec.get('export_count', 2 if src.parent.name == 'datamining-clustering' else 1)
             exports = [f'{src.parent.name}-{i + 1}.csv' for i in range(count)]
             prompt += '\nВыгрузи и скачай таблицы в файлы ' + ', '.join(exports) + '.'
@@ -2691,7 +2809,9 @@ class Runner:
                 parameter='/sort_result' if grouping else '/compare_with_locale', mode='variable',
                 variable=dict(kind='control', input=0, name='Flag', type='boolean', is_null=False), source=dict(type='variables.user', output=4))]
         write(folder / 'expected.json', expected)
-        command = [build / 'bin/loginom-ai-agent-cli', 'run', '--headless', '--format', 'json', '--dir', workspace, '--model', MODEL, *(['--variant', VARIANT] if VARIANT else []), '--dangerously-skip-permissions']
+        model_id = getattr(self, 'model_id', MODEL)
+        model_variant = getattr(self, 'model_variant', VARIANT)
+        command = [build / 'bin/loginom-ai-agent-cli', 'run', '--headless', '--format', 'json', '--dir', workspace, '--model', model_id, *(['--variant', model_variant] if model_variant else []), '--dangerously-skip-permissions']
         if session: command += ['--session', session]
         # Initial requests need their inputs even when the prose omits names.
         # Continuations only admit new, explicitly requested files (r3/r4).
@@ -2767,7 +2887,7 @@ class Runner:
         env = dict(self.env, LOGINOM_AI_AGENT_CLI_PROFILE=str(profile), LOGINOM_AI_AGENT_DISABLE_PROJECT_CONFIG='1', LOGINOM_AI_AGENT_DISABLE_CLAUDE_CODE='1', LOGINOM_AI_AGENT_PURE='1')
         if spec.get('two_turn'):
             assert session is None, 'TWO_TURN_REQUIRES_FRESH_CHAT'
-            assert MODEL == 'openai/gpt-6.1-sol', 'TWO_TURN_REQUIRES_DEFAULT_MODEL'
+            assert model_id == 'openai/gpt-6.1-sol', 'TWO_TURN_REQUIRES_DEFAULT_MODEL'
             # Unique physical name prevents collisions with prior attempts (#1157).
             source = workspace / 'rows.csv'
             unique = workspace / (self.out.name + '-' + folder.parent.name + '-rows.csv')
@@ -2787,7 +2907,9 @@ class Runner:
             self.phase('model', [sys.executable, '-B', REPO / 'scripts/node-acceptance/run-check-two-turn.py',
                        folder / 'two-turn.json'], folder, timeout=1800, env=env, cwd=workspace)
         else:
-            self.phase('model', command + ['--', prompt], folder, timeout=spec.get('model_timeout', 1800), env=env, cwd=workspace)
+            options = getattr(self, 'options', {})
+            run_timeout = options.get('model_timeout') or spec.get('model_timeout', 1800)
+            self.phase('model', command + ['--', prompt], folder, timeout=run_timeout, env=env, cwd=workspace)
         events = list(records(folder / 'model.stdout'))
         session = next(e['sessionID'] for _, e in events if e.get('sessionID'))
         replies = model_replies(events)
@@ -3539,8 +3661,12 @@ class Runner:
                 for result in self.report['runs']:
                     result.update(status='NOT_RUN', reason='PREPARE_ONLY', preparation_only=True)
                 return
-            account = read(Path(self.options['pair']) / 'worker.json')
-            login = pair_login(account, 'worker.json')
+            role = self.options.get('role', 'worker')
+            account_file = role + '.json'
+            account = read(Path(self.options['pair']) / account_file)
+            login = pair_login(account, account_file, expected_url=self.options.get('expected_url'))
+            self.external_secrets = list(login.get('external_secrets', []))
+            self.report.update(role=role, account=login['username'])
             for r in self.report['runs']:
                 self.current = r
                 if time.time() >= self.deadline:
@@ -3551,7 +3677,7 @@ class Runner:
                 folder.mkdir()
                 profile, workspace = folder / 'profile', folder / 'workspace'
                 workspace.mkdir()
-                r.update(profile=str(profile), package=login['package_directory'].rstrip('/') + '/' + self.out.name + '-' + r['scenario'] + '.lgp', model=MODEL + ('/' + VARIANT if VARIANT else ''))
+                r.update(profile=str(profile), package=login['package_directory'].rstrip('/') + '/' + self.out.name + '-' + r['scenario'] + '.lgp', model=self.model_id + ('/' + self.model_variant if self.model_variant else ''))
                 env = dict(self.env, LOGINOM_AI_AGENT_CLI_PROFILE=str(profile))
                 try:
                     if r['scenario'] in D87 and not self.options.get('case_root'):
@@ -3559,7 +3685,7 @@ class Runner:
                     self.phase('setup', [build / 'bin/loginom-ai-agent-cli', 'loginom', 'setup', '--headless', '--stdin-json', '--format', 'json'], folder, timeout=180, env=env, stdin=json.dumps(dict(url=login['url'], username=login['username'], password=login['password'])))
                     assert read(folder / 'setup.stdout').get('browser', {}).get('state') == 'verified', 'SETUP_NOT_VERIFIED'
                     (profile / 'data/auth.json').symlink_to(AUTH)
-                    write(profile / 'config/loginom-ai-agent.json', {'provider': {'openai': {'models': {'gpt-6.1-sol': {'name': 'GPT-6.1 Sol', 'reasoning': True, 'tool_call': True, 'limit': {'context': 400000, 'output': 128000}, 'variants': {'medium': {'reasoningEffort': 'medium'}}}}}}})
+                    write(profile / 'config/loginom-ai-agent.json', model_profile_config(self.model_id, self.model_variant) if self.model_id in SUPPORTED_MODELS else {'provider': {'openai': {'models': {'gpt-6.1-sol': {'name': 'GPT-6.1 Sol', 'reasoning': True, 'tool_call': True, 'limit': {'context': 400000, 'output': 128000}, 'variants': {'medium': {'reasoningEffort': 'medium'}}}}}}})
                     case = r['scenario']
                     spec = scenario(case, self.options.get('case_root'), cases=self.options.get('cases'))
                     if spec.get('fs_case') == 'paths':
@@ -3593,9 +3719,17 @@ class Runner:
                         if case in COLD_COLUMNS_BY_NAME_SCENARIOS:
                             cold_expected = stage / 'expected-cold.json'
                             write(cold_expected, cold_columns_by_name(expected, case))
-                        write(folder / 'cold-config.json', {'loginom_url': login['url'], 'workflow_profile': {'loginom_user': login['username'], 'password': login['password'], 'passwordless_login': login.get('passwordless_login', False)}})
-                        self.phase('cold', [build / 'resources/loginom/bin/node', REPO / 'scripts/node-acceptance/cold-check.mjs', '--config', folder / 'cold-config.json', '--resources', build / 'resources/loginom', '--saved', r['package'], '--expected', cold_expected, '--output', folder / 'cold', *(['--xlsx', actual, '--xlsx-expected', stage / 'xlsx-expected.json'] if spec.get('xlsx') else ['--excel-books', actual] if spec.get('excel_mode') else [] if spec.get('variable_only') or spec.get('tree_only') or spec.get('text_folder_masks') else ['--csv', actual, '--csv-delimiter', delimiter, '--csv-header', spec.get('csv_header', 'names')]), *(['--csv-encoding', spec['csv_encoding'], '--text-export-case', spec['text_export_cases'][-1]] if spec.get('text_export_cases') else []), *(['--exact-port-windows'] if case == 'types300' else []), *(['--sampling-baseline', stage / 'sampling-baseline.json'] if expected.get('sampling_modes') else [])], folder)
+                        cold_config = {'loginom_url': login['url'], 'workflow_profile': {'loginom_user': login['username'], 'password': login['password'], 'passwordless_login': login.get('passwordless_login', False)}}
+                        if self.external_secrets:
+                            cold_config['external_secrets'] = list(self.external_secrets)
+                        write(folder / 'cold-config.json', cold_config)
+                        external_audit = self.options.get('external_audit')
+                        skip_csv = should_skip_csv_export(spec, expected)
+                        self.phase('cold', [build / 'resources/loginom/bin/node', REPO / 'scripts/node-acceptance/cold-check.mjs', '--config', folder / 'cold-config.json', '--resources', build / 'resources/loginom', '--saved', r['package'], '--expected', cold_expected, '--output', folder / 'cold', *(['--xlsx', actual, '--xlsx-expected', stage / 'xlsx-expected.json'] if spec.get('xlsx') else ['--excel-books', actual] if spec.get('excel_mode') else [] if spec.get('variable_only') or spec.get('tree_only') or spec.get('text_folder_masks') or skip_csv else ['--csv', actual, '--csv-delimiter', delimiter, '--csv-header', spec.get('csv_header', 'names')]), *(['--csv-encoding', spec['csv_encoding'], '--text-export-case', spec['text_export_cases'][-1]] if spec.get('text_export_cases') else []), *(['--exact-port-windows'] if case == 'types300' else []), *(['--sampling-baseline', stage / 'sampling-baseline.json'] if expected.get('sampling_modes') else []), *(['--external-audit', external_audit] if external_audit else [])], folder)
                         cold = read(folder / 'cold/result.json')
+                        if isinstance(cold.get('external_write_audit'), dict):
+                            r['external_write_audit'] = cold['external_write_audit'].get('status')
+                            r['cold_exports_executed'] = cold['external_write_audit'].get('cold_exports_executed')
                         assert cold['status'] == 'PASS' and cold.get('settingsReapplied') is False, 'COLD_FAILED'
                         assert all(cold['cleanup'].get(k) is True for k in ['package_closed', 'logged_out']), 'COLD_CLEANUP_UNCONFIRMED'
                         if spec.get('variable_audit') == 'variables-union-inputs':
@@ -3675,11 +3809,13 @@ def main():
         expected_for(spec, '/preflight/package.lgp')
     pair = args.pair.expanduser().resolve()
     for role in ['worker', 'reviewer']:
-        pair_login(read(pair / (role + '.json')), role + '.json')
+        pair_login(read(pair / (role + '.json')), role + '.json', expected_url=args.expected_url)
     build = args.build.expanduser().resolve() if args.build else None
     if build:
         meta = read(build / 'cli-manifest.json')['metadata']
         assert meta['sourceCommit'] == head and meta['sourceDirty'] is False, 'Build SHA/cleanliness mismatch'
+        if args.build_sha256:
+            assert compute_build_sha256(build) == args.build_sha256, 'BUILD_SHA256_MISMATCH'
     # Chromium also puts its Unix singleton socket under TMPDIR. Keep the
     # default short enough even when the checkout is in a deep task directory.
     out = (args.out or Path.home() / '.cache/loginom-runs' / str(time.time_ns())).expanduser().resolve()
@@ -3700,6 +3836,7 @@ def main():
     env = {k: v for k, v in os.environ.items() if not k.startswith('CODEX_')}
     env.update(TMPDIR=str(temporary), TMP=str(temporary), TEMP=str(temporary))
     request = vars(args) | {'pair': str(pair), 'build': str(build) if build else None, 'out': str(out),
+                            'external_audit': str(args.external_audit.expanduser().resolve()) if args.external_audit else None,
                             'cases': str(args.cases.expanduser().resolve()) if args.cases else None,
                             'case_root': str(args.case_root.expanduser().resolve()) if args.case_root else None}
     write(out / 'request.json', request)

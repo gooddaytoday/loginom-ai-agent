@@ -788,7 +788,8 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
                 (profile / Path(destination).name).write_text('Value\n1\n')
             events = [dict(type='tool_use', sessionID='session', part=dict(tool='loginom_dock_action_run',
                 state=dict(status='completed', input=dict(action_key='package.save_as'), output=json.dumps(dict(
-                    status='SUCCEEDED', action_key='package.save_as', output=dict(save_completed=True))))))]
+                    status='SUCCEEDED', action_key='package.save_as',
+                    output=dict(save_completed=True, package_ref=dict(kind='package', path=instance.current['package'], active_identity=instance.current['package'])))))))]
             if variant == 'save': events.clear()
             if variant in ['result node', 'export node', 'failed result node', 'import node']:
                 tool = 'loginom_dock_node_apply'
@@ -2175,7 +2176,7 @@ signal.pause()
                     expected = runner.read(folder / 'expected.json')['outputs'][0]
                     events = [{'type': 'tool_use', 'sessionID': 'session', 'part': {'state': {
                         'status': 'completed', 'output': json.dumps(reply)}}} for reply in [
-                        {'status': 'SUCCEEDED', 'action_key': 'package.save_as', 'output': {'save_completed': True}},
+                        {'status': 'SUCCEEDED', 'action_key': 'package.save_as', 'output': {'save_completed': True, 'package_ref': {'kind': 'package', 'path': instance.current['package'], 'active_identity': instance.current['package']}}},
                         {'cleanup_complete': True, 'output': {'ports': [{'port': 0, 'schema': [],
                             'sample': [], 'freshness_basis': 'completed_execution_port_source'}]}}]]
                     (folder / 'model.stdout').write_text('\n'.join(map(json.dumps, events)))
@@ -2233,7 +2234,7 @@ matchExpectedOutputs([{node,type:'transform.reform_columns',output_port:0,data}]
                     expected = runner.read(folder / 'expected.json')['outputs'][0]
                     events = [{'type': 'tool_use', 'sessionID': 'session', 'part': {'state': {
                         'status': 'completed', 'output': json.dumps(reply)}}} for reply in [
-                        {'status': 'SUCCEEDED', 'action_key': 'package.save_as', 'output': {'save_completed': True}},
+                        {'status': 'SUCCEEDED', 'action_key': 'package.save_as', 'output': {'save_completed': True, 'package_ref': {'kind': 'package', 'path': instance.current['package'], 'active_identity': instance.current['package']}}},
                         {'cleanup_complete': True, 'output': {'ports': [{'port': 0, 'schema': [],
                             'sample': [], 'freshness_basis': 'completed_execution_port_source'}]}}]]
                     (folder / 'model.stdout').write_text('\n'.join(map(json.dumps, events)))
@@ -3061,7 +3062,7 @@ matchExpectedOutputs([{node,type:'transform.reform_columns',output_port:0,data}]
                         # and validates every downloaded CSV itself.
                         events = [{'type': 'tool_use', 'sessionID': 'session', 'part': {'state': {
                             'status': 'completed', 'output': json.dumps(reply)}}} for reply in [
-                            {'status': 'SUCCEEDED', 'action_key': 'package.save_as', 'output': {'save_completed': True}},
+                            {'status': 'SUCCEEDED', 'action_key': 'package.save_as', 'output': {'save_completed': True, 'package_ref': {'kind': 'package', 'path': instance.current['package'], 'active_identity': instance.current['package']}}},
                             {'cleanup_complete': True, 'output': {'ports': [{'port': 0, 'schema': [],
                                 'sample': [], 'freshness_basis': 'completed_execution_port_source'}]}}]]
                         (folder / 'model.stdout').write_text('\n'.join(map(json.dumps, events)))
@@ -3130,7 +3131,7 @@ matchExpectedOutputs([{node,type:'transform.reform_columns',output_port:0,data}]
                         # and validates every downloaded CSV itself.
                         events = [{'type': 'tool_use', 'sessionID': 'session', 'part': {'state': {
                             'status': 'completed', 'output': json.dumps(reply)}}} for reply in [
-                            {'status': 'SUCCEEDED', 'action_key': 'package.save_as', 'output': {'save_completed': True}},
+                            {'status': 'SUCCEEDED', 'action_key': 'package.save_as', 'output': {'save_completed': True, 'package_ref': {'kind': 'package', 'path': instance.current['package'], 'active_identity': instance.current['package']}}},
                             {'cleanup_complete': True, 'output': {'ports': [{'port': 0, 'schema': [],
                                 'sample': [], 'freshness_basis': 'completed_execution_port_source'}]}}]]
                         (folder / 'model.stdout').write_text('\n'.join(map(json.dumps, events)))
