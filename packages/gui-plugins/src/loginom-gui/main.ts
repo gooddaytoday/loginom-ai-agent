@@ -8,7 +8,17 @@ import { productChannel, productSlug } from "@loginom-ai-agent/product"
 import { builtinMainContext } from "@opencode/plugin/gui/builtin"
 import type { Embed, Plugin } from "@opencode/plugin/gui/main"
 import { Schema } from "effect"
-import { app, dialog, screen, session, shell, WebContentsView, type BrowserWindow, type Rectangle } from "electron"
+import {
+  app,
+  dialog,
+  screen,
+  session,
+  shell,
+  WebContentsView,
+  type BrowserWindow,
+  type Rectangle,
+  type SaveDialogOptions,
+} from "electron"
 import {
   AppRestart,
   DashboardPreview,
@@ -262,29 +272,40 @@ const setupWindow: Plugin.MainSetup = (ctx) => {
 
 const setup: Plugin.MainSetup = (ctx) => {
   setupWindow(ctx)
+  /** The system's save window, over the window that asked: on its own it can end up behind the application. */
+  const saveFile = async (caller: { window: number; signal: AbortSignal }, options: SaveDialogOptions) => {
+    const window = ctx.windows.get(caller.window)
+
+    if (!window) return
+    const { canceled, filePath } = await dialog.showSaveDialog(window, options)
+
+    return canceled || caller.signal.aborted ? undefined : filePath
+  }
+
   ctx.provide(ReportSave, {
-    async write({ title, content }, { signal }) {
-      const result = await dialog.showSaveDialog({ title, defaultPath: reportName })
+    async write({ title, content }, caller) {
+      const filePath = await saveFile(caller, { title, defaultPath: reportName })
 
-      if (result.canceled || !result.filePath || signal.aborted) return null
-      await writeFile(result.filePath, content, { mode: 0o600 })
+      if (!filePath) return null
+      await writeFile(filePath, content, { mode: 0o600 })
 
-      return result.filePath
+      return filePath
     },
   })
   ctx.provide(NetworkLock, {
-    async apply(input, { signal }) {
+    async apply(input, caller) {
       const { applyPolicyLock, savePolicyCopy } = await import("./network/lock")
 
       if (!("unlock" in input) && input.export)
         return savePolicyCopy(input, async (text) => {
-          const result = await dialog.showSaveDialog({
+          const filePath = await saveFile(caller, {
             title: ctx.t("network.admin.export"),
             defaultPath: "policy.json",
+            filters: [{ name: "JSON", extensions: ["json"] }],
           })
 
-          if (result.canceled || !result.filePath || signal.aborted) return false
-          await writeFile(result.filePath, text)
+          if (!filePath) return false
+          await writeFile(filePath, text)
 
           return true
         })

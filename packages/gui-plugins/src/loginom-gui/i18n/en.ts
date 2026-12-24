@@ -693,7 +693,7 @@ export default {
   "diagnostics.policyIssue.updates": "Set updates to on or off.",
   "diagnostics.policyIssue.channel": "Set channel to stable or unstable.",
   "diagnostics.policyIssue.feedUrl": "Set feedUrl to an HTTPS address without credentials, a query, or a fragment.",
-  "diagnostics.policyIssue.permissions": "Someone other than the computer administrator can change the file.",
+  "diagnostics.policyIssue.permissions": "The file or its folder does not belong to the computer's administrators, or others can change it. Put the file there again with the commands from the administrator's guide.",
   "diagnostics.policyIssue.unchecked": "Could not check who can change the file. Let every user read the file and its folder. On Windows the check needs PowerShell.",
   "diagnostics.policyIssue.unknown": "The file has an unknown field.",
   "diagnostics.policyIssue.allowed": "Set allowed to a list of addresses such as https://loginom.example:8080, without a path or a query.",
