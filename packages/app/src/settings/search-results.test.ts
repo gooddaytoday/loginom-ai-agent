@@ -48,6 +48,13 @@ describe("settings search index", () => {
     expect(rankSettings("font", items)).toHaveLength(3)
   })
 
+  test("the product offers the layout only when it has a server besides its own", () => {
+    const targets = (input: Parameters<typeof index>[0]) => index(input).map((item) => item.view.target)
+    expect(targets({ product: true })).toContain("settings-tab-layout")
+    expect(targets({ product: true, servers: servers.slice(0, 1) })).not.toContain("settings-tab-layout")
+    expect(targets({ servers: servers.slice(0, 1) })).toContain("settings-tab-layout")
+  })
+
   test("only advertises settings supported by this platform", () => {
     const targets = (input: Parameters<typeof index>[0]) => index(input).map((item) => item.view.target)
     expect(targets({})).not.toContain("settings-pinch-zoom")

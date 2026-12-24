@@ -21,6 +21,7 @@ import { SettingsRow } from "@/settings/row"
 import { permissionAutoApproveEnabled } from "../pages"
 import { createShellOptions } from "./behavior"
 import { createOptimisticSetting, type ShellSettingsController } from "./controllers"
+import { useSettingsServers } from "../servers/inventory"
 import { InterfaceModeSetting } from "./interface-mode"
 import "@/settings/settings.css"
 
@@ -235,6 +236,7 @@ export const SettingsGeneral: Component = () => {
   const platform = usePlatform()
   const network = useAppNetwork()
   const settings = useSettings()
+  const servers = useSettingsServers()
   const managedConnection = useManagedNavigationConnection()
   const mobile = createMediaQuery("(max-width: 639px)")
   const desktop = createMemo(() => platform.platform === "desktop")
@@ -259,7 +261,10 @@ export const SettingsGeneral: Component = () => {
     <div class="settings-section">
       <h3 class="settings-section-title">{language.t("settings.general.section.general")}</h3>
       <SettingsList>
-        <InterfaceModeSetting />
+        {/* The product draws its own window for its own server; the choice acts on another one. */}
+        <Show when={!settings.product() || servers().length > 1}>
+          <InterfaceModeSetting />
+        </Show>
         <LanguageSetting />
 
         <WorkspaceDestinationSetting />

@@ -72,6 +72,7 @@ test.describe("a conversation starts in its folder", () => {
 
 /** What the product's settings show, page by page; everything else OpenCode offers there stays hidden. */
 const pages = {
+  // This window has a second server, so «Вид интерфейса» has something to act on.
   Общие: [
     "Вид интерфейса",
     "Язык",

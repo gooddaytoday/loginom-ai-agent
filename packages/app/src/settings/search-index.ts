@@ -35,7 +35,8 @@ export function settingsSearchIndex(input: {
 }) {
   const items: SettingsSearchResult[] = []
   const multiple = input.servers.length > 1
-  const hidden = (target: string | undefined) => !!input.product && !!target && isHiddenSetting(target)
+  const hidden = (target: string | undefined) =>
+    !!input.product && !!target && (isHiddenSetting(target) || (target === "settings-tab-layout" && !multiple))
 
   const add = (
     entry: (typeof clientSettings)[number],
