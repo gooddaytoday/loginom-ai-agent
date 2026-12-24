@@ -140,18 +140,24 @@ test('a window opened on the Internet stops reaching foreign servers without los
     assert.deepEqual(hits, []);
     assert.equal(await page.evaluate(() => fetch('/fetch').then(response => response.status)), 200);
     assert.equal(await page.evaluate(() => globalThis.unsaved), 'work');
-    // This computer stays open, over IPv6 too, and a page opened later is closed as well.
-    const local = createServer((_, response) => response.writeHead(200, {'content-type': 'text/html'}).end('local'));
+    // This computer stays open, over IPv6 too. Nobody opens another page: the person only needs the one with the work.
+    const local = createServer((_, response) =>
+      response.writeHead(200, {'content-type': 'text/html', 'access-control-allow-origin': '*'}).end('local'));
     await new Promise(resolve => local.listen(0, '::1', resolve));
     local.unref();
-    const later = await context.newPage();
-    assert.equal((await later.goto(`http://[::1]:${local.address().port}/`)).status(), 200);
-    await assert.rejects(later.goto(foreign.origin + '/later'), /ERR_INTERNET_DISCONNECTED/);
+    const loopback = {allowed: [own.origin]};
+    assert.equal(allowsAddress(loopback, `http://[::1]:${local.address().port}/`), true);
+    await assert.rejects(context.newPage());
+    assert.equal(context.pages().length, 1);
+    assert.equal((await page.goto(`http://[::1]:${local.address().port}/`)).status(), 200);
+    assert.equal((await page.goto(own.origin + '/page')).status(), 200);
     assert.deepEqual(hits.filter(hit => hit.startsWith('foreign')), []);
     local.close(); local.closeAllConnections();
     // The administrator adds the server later.
     await restrictBrowser(context, {allowed: [own.origin, foreign.origin]});
     assert.equal(await page.evaluate(url => fetch(url).then(response => response.status), foreign.origin + '/fetch'), 200);
+    await restrictBrowser(context, {allowed: [own.origin]});
+    await assert.rejects(page.goto(foreign.origin + '/later'), /ERR_INTERNET_DISCONNECTED/);
   } finally { await context.close(); await rm(profile, {recursive: true, force: true}); await close(); }
 });
 
@@ -211,14 +217,27 @@ test('no worker, new window, hint, datagram or open socket of a restricted windo
       for (const opened of sockets) if (opened.readyState === WebSocket.OPEN) opened.send('work');
       document.head.append(Object.assign(document.createElement('link'), {rel: 'preconnect', href: origin}));
       for (let index = 0; index < 6; index++) open(origin + '/popup', '_blank', index % 2 ? 'noopener' : '');
+      open('about:blank')?.location.replace(origin + '/popup-later');
+      document.body.insertAdjacentHTML('beforeend', `<a id="link" href="${origin}/popup-link" target="_blank">link</a>
+        <a id="plain" href="${origin}/popup-ctrl">plain</a><form action="${origin}/popup-form" target="_blank"><button>send</button></form>`);
       if (globalThis.RTCPeerConnection) {
         const peer = new RTCPeerConnection({iceServers: [{urls: stun}]});
         peer.createDataChannel('x');
         void peer.createOffer().then(offer => peer.setLocalDescription(offer));
       }
     }, [foreign.origin, `stun:${address}:${datagrams.address().port}`]);
+    await page.click('#link');
+    for (const way of [{modifiers: ['ControlOrMeta']}, {modifiers: ['Shift']}, {button: 'middle'}]) await page.click('#plain', way);
+    await page.click('button');
+    // The page still hears the keys and its own menu; only the browser's action is gone.
+    await page.evaluate(() => { for (const type of ['click', 'contextmenu']) addEventListener(type, event => {
+      (globalThis.heard ??= []).push(type + (event.ctrlKey || event.metaKey ? '+key' : '') + ':' + event.defaultPrevented); }); });
+    await page.click('body', {modifiers: ['ControlOrMeta'], position: {x: 1, y: 1}});
+    await page.click('body', {button: 'right', position: {x: 1, y: 1}});
+    assert.deepEqual(await page.evaluate(() => heard), ['click+key:false', 'contextmenu:true']);
     await new Promise(resolve => setTimeout(resolve, 1500));
     assert.deepEqual(hits.filter(hit => hit.startsWith('foreign')), []);
+    assert.equal(context.pages().length, 1);
     // Loginom's own socket goes on.
     assert.ok(hits.includes('own:message'));
     assert.deepEqual(await page.evaluate(() => sockets.map(opened => opened.readyState === WebSocket.OPEN)), [true, false]);
@@ -240,7 +259,7 @@ test('a page that did not take the rules fails the restriction, and the next att
   const {send} = rootSession.constructor.prototype;
   let refuse = true;
   try {
-    const page = context.pages()[0];
+    const page = context.pages()[0], other = await context.newPage();
     await page.goto(own.origin + '/page');
     rootSession.constructor.prototype.send = function (method, params) {
       if (refuse && method === 'Network.emulateNetworkConditionsByRule') return Promise.reject(Error('refused'));
@@ -253,7 +272,6 @@ test('a page that did not take the rules fails the restriction, and the next att
     assert.equal(await reach(page, foreign.origin), 'refused');
     assert.deepEqual(hits, []);
     // A closed page does not fail a later change of the list.
-    const other = await context.newPage();
     await other.close();
     await restrictBrowser(context, {allowed: [own.origin, foreign.origin]});
     assert.equal(await reach(page, foreign.origin), 200);
