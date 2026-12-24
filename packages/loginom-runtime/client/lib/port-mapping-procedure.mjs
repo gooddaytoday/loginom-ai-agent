@@ -199,6 +199,13 @@ export function resolveConfiguredOutputMapping(mapping,configured,native) {
   return {autosync:mapping.autosync??native.autosync,fields:resolved};
 }
 
+// Final readback of an edited layout: a step may not report success while a requested name, label or exclusion is absent.
+export function requireAppliedOutputMapping(mapping,configured,native) {
+  for(const f of resolveConfiguredOutputMapping(mapping,configured,native).fields??[])
+    if(f.name!==f.current.name||f.label!==f.current.label||f.excluded!==(f.current.excluded===true))
+      throw Error('Requested output field was not applied: '+f.source.name);
+}
+
 export async function configureOutputField(channel,field) {
   const initial=await channel.observe({condition:'native output field before edit',readMappings:true,ready:nativeMappingReady});
   return (await editOutputField(channel,field,initial)).receipt;

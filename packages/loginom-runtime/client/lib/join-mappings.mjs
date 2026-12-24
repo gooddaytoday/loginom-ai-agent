@@ -1,5 +1,5 @@
 import {ensureJoinOutputComplete} from './join-output-sync.mjs';
-import {resolveConfiguredOutputMapping,configureOutputFields,reorderOutputFields,configureOutputAutosync,configureRequestedOutputAutosync} from './port-mapping-procedure.mjs';
+import {resolveConfiguredOutputMapping,configureOutputFields,reorderOutputFields,configureOutputAutosync,configureRequestedOutputAutosync,requireAppliedOutputMapping} from './port-mapping-procedure.mjs';
 import {readOutputDefinitionPages} from './import-definition-pages.mjs';
 import {closePreparedWizard} from './node-wizard-close.mjs';
 import {resolveJoinKeys,joinOutputFields} from './join-parameters.mjs';
@@ -85,7 +85,7 @@ export async function configureJoinOutput(channel,configuration,parameters,mappi
  s=await ensureGroupingOutputSources(channel,s);
  s=await ensureJoinOutputComplete(channel,s);
  resolveConfiguredOutputMapping(requested,sources,s.node_mapping);
- if(requested.fields){
+ if(requested.fields||requested.changes){
   changes.push(await configureOutputFields(channel,requested,sources));
   s=await channel.observe({condition:'join output fields configured',readMappings:true,ready});
   const resolved=resolveConfiguredOutputMapping(requested,sources,s.node_mapping);
@@ -93,6 +93,6 @@ export async function configureJoinOutput(channel,configuration,parameters,mappi
  }
  await configureRequestedOutputAutosync(channel,requested,changes);
  s=await channel.observe({condition:'join output mapping readback',readMappings:true,ready});
- resolveConfiguredOutputMapping(requested,sources,s.node_mapping);
+ requireAppliedOutputMapping(requested,sources,s.node_mapping);
  return {verified:true,cleanup_complete:true,effect_possible:changes.length>0,source_identity_verified:true,native_mapping:s.node_mapping,changes};
 }
