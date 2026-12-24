@@ -1,11 +1,12 @@
 import {closePreparedWizard} from './node-wizard-close.mjs';
 import {resolveClusteringFeatures,clusteringNormalizations} from './clustering-parameters.mjs';
+import {keptNormType} from './saved-normalization.mjs';
 import {bindReformInput} from './reform-input.mjs';
 import {readOutputDefinitionPages,observeOutputDefinitionPage} from './import-definition-pages.mjs';
 const need=(v,m)=>{if(!v)throw Error('Clustering: '+m);};
 const semantic=fs=>fs.map(({selected,origin_type,...f})=>f);
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
-export async function configureClusteringRoles(channel,p,inputMapping){
+export async function configureClusteringRoles(channel,p,inputMapping,beforeEdits){
  const ready=s=>s.wizard?.stage==='input_mapping'&&(s.node_clustering?.verified===true||s.node_clustering?.reason==='clustering_record');
  const observe=condition=>channel.observe({condition,readClustering:true,ready});
  const bind=s=>{need(s.node_clustering?.verified===true,'native role record rejected: '+JSON.stringify(s.node_clustering?.invalid_field));return bindReformInput(s.node_clustering,inputMapping);};
@@ -15,6 +16,7 @@ export async function configureClusteringRoles(channel,p,inputMapping){
  const expected=p.features?baseline.fields.map(f=>({...f,usage_type:p.features.some(w=>w.name===f.name)?3:0})):baseline.fields;
  need(expected.some(f=>f.usage_type===3),'at least one numeric feature is required');
  need(expected.filter(f=>f.usage_type===3).every(f=>['integer','real'].includes(f.type)&&f.data_kind==='Непрерывный'),'continuous numeric features are required');let current=baseline.fields,edits=0;
+ if(beforeEdits&&expected.some((f,i)=>f.usage_type!==baseline.fields[i].usage_type))await beforeEdits(baseline.fields,expected);
  for(const wanted of expected){
   const original=current.find(f=>f.record_id===wanted.record_id);if(original.usage_type===wanted.usage_type)continue;
   const check=bind(await observe('roles before edit'));need(same(semantic(check.fields),semantic(current)),'roles changed before editor');
@@ -65,15 +67,30 @@ export async function configureClustering(channel,p,{request,inputMapping}){
    await channel.perform({condition:'return from saved clustering inspection',ready:s=>s.wizard?.stage===stage,identity:s=>s.prepared_node_context,
     resolve:s=>({verb:'wizard_step',ref:one(s,e=>e.tid===s.wizard.root_tid+';btnPrev'&&e.allowed_actions.includes('wizard_step'),'Previous unavailable').ref,expected_stage:destination})});
  }
- const roles=await configureClusteringRoles(channel,p,inputMapping);
- await next('input_mapping','normalization');
  const normReady=s=>s.wizard?.stage==='normalization'&&s.node_clustering?.verified===true&&s.node_clustering.kind==='normalization';
  const norm=condition=>channel.observe({condition,readClustering:true,ready:normReady});
+ // A saved method must be read before role edits: they change which fields
+ // the normalization page lists.
+ let kept;
+ const readSaved=async(before,after)=>{
+  const used=fields=>fields.filter(f=>f.usage_type===3).map(f=>f.name);
+  if(!used(before).length)return;
+  await next('input_mapping','normalization');
+  kept=keptNormType((await norm('saved normalizers before role edits')).node_clustering.fields,used(before),used(after));
+  if(!Object.values(clusteringNormalizations).some(n=>n.type===kept)){
+   await closePreparedWizard(channel);
+   need(false,'existing mixed or unsupported normalization requires an explicit supported normalization choice; nothing was changed');
+  }
+  await channel.perform({condition:'return from saved normalization inspection',ready:s=>s.wizard?.stage==='normalization',identity:s=>s.prepared_node_context,
+   resolve:s=>({verb:'wizard_step',ref:one(s,e=>e.tid===s.wizard.root_tid+';btnPrev'&&e.allowed_actions.includes('wizard_step'),'Previous unavailable').ref,expected_stage:'input_mapping'})});
+ };
+ const roles=await configureClusteringRoles(channel,p,inputMapping,request.target.kind==='existing'&&p.normalization===undefined?readSaved:undefined);
+ await next('input_mapping','normalization');
  let state=await norm('complete clustering normalizers');const baseline=state.node_clustering;
  const features=roles.configuration.fields.filter(f=>f.usage_type===3);
  need(same(baseline.fields.map(f=>f.name),features.map(f=>f.name)),'normalizer fields differ from the selected numeric features');
- const wantedNorm=p.normalization===undefined&&request.target.kind==='existing'?baseline.fields[0]?.norm_type:clusteringNormalizations[p.normalization??'none'].type;
- need(Object.values(clusteringNormalizations).some(n=>n.type===wantedNorm)&&(p.normalization!==undefined||request.target.kind==='new'||baseline.fields.every(f=>f.norm_type===wantedNorm)),
+ const wantedNorm=p.normalization===undefined&&request.target.kind==='existing'?kept??baseline.fields[0]?.norm_type:clusteringNormalizations[p.normalization??'none'].type;
+ need(Object.values(clusteringNormalizations).some(n=>n.type===wantedNorm)&&(p.normalization!==undefined||request.target.kind==='new'||kept!==undefined||baseline.fields.every(f=>f.norm_type===wantedNorm)),
   'existing mixed or unsupported normalization requires an explicit supported normalization choice');
  const normLabel=Object.values(clusteringNormalizations).find(n=>n.type===wantedNorm).label;
  for(const field of baseline.fields){

@@ -2,24 +2,28 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {configureClustering} from '../lib/clustering-procedure.mjs';
 import {createClusteringNodeSupport} from '../lib/clustering-node.mjs';
+import {roleEditor} from './role-editor.fixture.mjs';
 
 // Native selector observed at lab717-integrated-norm-1/main journal:475.
 // The browser transport alone is replaced; production configuration and its
 // ownership/readback guards decide every gesture and stage transition.
-function fixture(initial=[5,5],kind='existing',parameters={},fieldOverrides=[]){
+function fixture(initial=[5,5],kind='existing',parameters={},fieldOverrides=[],names=['X','Y']){
  const node={verified:true,document_id:'doc',workflow_id:'wf',node_id:'cluster'};
- const fields=['X','Y'].map((name,index)=>({name,label:name,type:'real',data_kind:'Непрерывный',index,field_id:String(index),record_id:'role-'+index,usage_type:3,...fieldOverrides[index]}));
+ const fields=names.map((name,index)=>({name,label:name,type:'real',data_kind:'Непрерывный',index,field_id:String(index),record_id:'role-'+index,usage_type:3,...fieldOverrides[index]}));
  const source_fields=fields.map(f=>({record_id:'src-'+f.index,field_id:f.field_id,name:f.name,label:f.label,type:f.type}));
  const inputMapping={verified:true,inventory_complete:true,source_identity_verified:true,mapping_wizard:'TuneDataSourceMappingWizard',node_context:{...node,input_port:{port:0}},source_fields,target_fields:fields.map((f,i)=>({...f,source:source_fields[i]}))};
- const norms=fields.map((f,i)=>({...f,norm_type:initial[i],importance:1,irremovable:false})),actions=[],cancelActions=[];
+ const norms=fields.map((f,i)=>({...f,norm_type:f.usage_type===3?initial[i]:5,importance:1,irremovable:false})),actions=[],cancelActions=[];
  const labels={'Нет':0,'Масштабирование [-1;1]':2,'Масштабирование [0;1]':3,'Абсолютное масштабирование':4,'Стандартизация':5};
  let stage='input_mapping',selected=[],editor=null,picker=false;
+ const roles=roleEditor(fields,{0:'Не задано',3:'Используемое'});
+ // Loginom lists only the used features; a newly used one gets Standardize.
+ const rows=()=>structuredClone(norms.filter((n,i)=>fields[i].usage_type===3));
  const params={auto:false,clusters:3,min_clusters:1,max_clusters:10,threshold:1,seed:42,...parameters};
  const keys={clusters:'pedClusters',min_clusters:'pedClustersMin',max_clusters:'pedClustersMax',threshold:'pedThreshold',seed:'RandSeedEdit;edtRandSeed'};
  const element=(tid,verb='click',label)=>({tid,ref:tid,allowed_actions:[verb],label});
- const state=()=>({prepared_node_context:{...node,surface:stage==='closed'?'graph':'wizard',locked:false},wizard:stage==='closed'?{status:'absent'}:{status:'observed',stage,root_tid:'W',root_ref:'wizard',owner_context:{status:'observed'}},
-  node_clustering:{verified:true,node_context:node,inventory_complete:true,...(stage==='input_mapping'?{fields}:stage==='normalization'?{kind:'normalization',fields:structuredClone(norms),selected,editor,source_status:'Вход активирован'}:{kind:'parameters',...params,switches:{},values:{pedClustersMin:params.min_clusters,pedClustersMax:params.max_clusters,pedThreshold:params.threshold}})},
-  ui:{dialogs:[],masks:[],elements:[element('W;btnClose'),element('W;btnNext','wizard_step'),element('W;btnPrev','wizard_step'),element('W;ClusterizationWizard;pedAutoClusters;ValueControl;DisplayEl','set_checked'),...Object.values(keys).flatMap(key=>['fill','press'].map(verb=>element('W;ClusterizationWizard;'+key+';ValueControl',verb))),...fields.map(f=>element('W;NormTuneWizard;colDisplayName_'+f.name)),element('W;NormTuneWizard;btnEdit'),
+ const state=()=>({prepared_node_context:{...node,surface:stage==='closed'?'graph':'wizard',locked:false},wizard:stage==='closed'?{status:'absent'}:{status:'observed',stage,root_tid:'W',root_ref:'wizard',owner_context:{status:'observed'},...roles.wizard()},
+  node_clustering:{verified:true,node_context:node,inventory_complete:true,...(stage==='input_mapping'?{fields}:stage==='normalization'?{kind:'normalization',fields:rows(),selected,editor,source_status:'Вход активирован'}:{kind:'parameters',...params,switches:{},values:{pedClustersMin:params.min_clusters,pedClustersMax:params.max_clusters,pedThreshold:params.threshold}})},
+  ui:{dialogs:[],masks:[],elements:[...(stage==='input_mapping'?roles.elements():[]),element('W;btnClose'),element('W;btnNext','wizard_step'),element('W;btnPrev','wizard_step'),element('W;ClusterizationWizard;pedAutoClusters;ValueControl;DisplayEl','set_checked'),...Object.values(keys).flatMap(key=>['fill','press'].map(verb=>element('W;ClusterizationWizard;'+key+';ValueControl',verb))),...fields.map(f=>element('W;NormTuneWizard;colDisplayName_'+f.name)),element('W;NormTuneWizard;btnEdit'),
    ...(editor?[element('W;ColumnsEditForm;cbxNormType;trg_picker'),element('W;ColumnsEditForm;btnApply')]:[]),
    ...(picker?Object.keys(labels).map(label=>element('W;ColumnsEditForm;cbxNormType;boundlist;'+label,'click',label)):[])]}});
  const channel={async observe({ready}){const s=state();assert.equal(ready(s),true);return s;},async perform({ready,resolve}){
@@ -28,6 +32,7 @@ function fixture(initial=[5,5],kind='existing',parameters={},fieldOverrides=[]){
   // procedure and require its same-node graph proof in refusal tests below.
   if(a.ref==='W;btnClose'){cancelActions.push(a);stage='closed';return;}
   actions.push(a);
+  if(roles.perform(a))return;
   if(a.verb==='wizard_step'){stage=a.expected_stage;return;}
   if(a.verb==='set_checked')params.auto=a.checked;
   if(a.verb==='fill'){const key=Object.keys(keys).find(k=>a.ref==='W;ClusterizationWizard;'+keys[k]+';ValueControl');params[key]=Number(a.text);}
@@ -37,7 +42,7 @@ function fixture(initial=[5,5],kind='existing',parameters={},fieldOverrides=[]){
   if(a.ref.includes(';boundlist;')){editor.norm_type=labels[a.ref.split(';boundlist;')[1]];picker=false;}
   if(a.ref.endsWith(';btnApply')){norms.find(f=>selected.includes(f.record_id)).norm_type=editor.norm_type;editor=null;}
  }};
- return {actions,cancelActions,norms,run:(p,mode='k_means')=>configureClustering(channel,p,{request:{target:{kind},mode},inputMapping})};
+ return {actions,cancelActions,norms,fields,run:(p,mode='k_means')=>configureClustering(channel,p,{request:{target:{kind},mode},inputMapping})};
 }
 
 for(const [method,id,label] of [['scale_minus_one_one',2,'Масштабирование [-1;1]'],['scale_zero_one',3,'Масштабирование [0;1]'],['absolute_scale',4,'Абсолютное масштабирование']]){
@@ -146,4 +151,22 @@ test('apply beforeGraphExecute skips graph inspection and native training',async
    return structuredClone(row);
   }});
  await assert.rejects(driver.finishGraph('execute',{document_id:node.document_id,workflow_ref:workflow,node,deadline}),error=>error===continued);
+});
+
+test('a feature added to a saved clustering takes the saved method, not its own default',async()=>{
+ for(const [saved,method] of [[0,0],[3,3]]){
+  const f=fixture([saved],'existing',{},[{},{usage_type:0}]),r=await f.run({features:[{name:'X'},{name:'Y'}]});
+  assert.deepEqual(r.configuration.normalization.map(n=>[n.name,n.norm_type]),[['X',method],['Y',method]]);
+ }
+});
+test('a feature that replaces every saved one still takes the saved method',async()=>{
+ const f=fixture([0],'existing',{},[{},{usage_type:0}]),r=await f.run({features:[{name:'Y'}]});
+ assert.deepEqual(r.configuration.normalization.map(n=>[n.name,n.norm_type]),[['Y',0]]);
+});
+test('mixed saved features refuse an added feature before any role edit and close the wizard',async()=>{
+ const f=fixture([2,3],'existing',{},[{},{},{usage_type:0}],['X','Y','Z']);
+ await assert.rejects(f.run({features:[{name:'X'},{name:'Y'},{name:'Z'}]}),/explicit supported normalization.*nothing was changed/);
+ assert.deepEqual(f.fields.map(f=>f.usage_type),[3,3,0]);
+ assert.ok(f.actions.every(a=>a.verb==='wizard_step'));
+ assert.deepEqual(f.cancelActions,[{verb:'click',ref:'W;btnClose'}]);
 });
