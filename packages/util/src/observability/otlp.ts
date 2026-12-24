@@ -8,6 +8,9 @@ export interface Options {
   readonly headers?: string
 }
 
+/** Whether an export may leave now. */
+export type Admit = () => Promise<boolean>
+
 export interface App {
   readonly client: string
   readonly version: string
@@ -72,7 +75,7 @@ export function loggers(options: Options | undefined, app: App) {
   ]
 }
 
-export const tracingLayer = Effect.fnUntraced(function* (options: Options | undefined, app: App) {
+export const tracingLayer = Effect.fnUntraced(function* (options: Options | undefined, app: App, admit?: Admit) {
   if (!options?.endpoint) return Layer.empty
   const [{ layer }, { OTLPTraceExporter }, { BatchSpanProcessor }, { AsyncLocalStorageContextManager }, { context }] =
     yield* Effect.all(
@@ -91,15 +94,25 @@ export const tracingLayer = Effect.fnUntraced(function* (options: Options | unde
   manager.enable()
   context.setGlobalContextManager(manager)
 
-  const tracing = layer(() => ({
-    resource: resource(app),
-    spanProcessor: new BatchSpanProcessor(
-      new OTLPTraceExporter({
-        url: `${options.endpoint}/v1/traces`,
-        headers: parseHeaders(options.headers),
-      }),
-    ),
-  }))
+  const tracing = layer(() => {
+    const exporter = new OTLPTraceExporter({
+      url: `${options.endpoint}/v1/traces`,
+      headers: parseHeaders(options.headers),
+    })
+    return {
+      resource: resource(app),
+      spanProcessor: new BatchSpanProcessor(
+        admit
+          ? {
+              export: (spans, done) =>
+                void admit().then((allowed) => (allowed ? exporter.export(spans, done) : done({ code: 0 }))),
+              forceFlush: () => exporter.forceFlush(),
+              shutdown: () => exporter.shutdown(),
+            }
+          : exporter,
+      ),
+    }
+  })
   return Layer.effectContext(
     Effect.acquireRelease(Scope.make(), (scope, exit) => Scope.close(scope, exit).pipe(Effect.ignoreCause)).pipe(
       Effect.flatMap((scope) => Layer.buildWithScope(tracing, scope)),

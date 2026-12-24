@@ -1,6 +1,7 @@
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
 import { run } from "@opencode/tui"
+import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
 import { Commands } from "../commands"
 import { Runtime } from "../../framework/runtime"
 import { Config } from "../../config"
@@ -93,6 +94,12 @@ export default Runtime.handler(Commands, (input) =>
     const runFork = Effect.runForkWith(context)
     const runPromise = Effect.runPromiseWith(context)
     const service = server.service
+    const global = yield* Global.Service
+    const network = yield* Effect.acquireRelease(
+      Effect.sync(() => NetworkMode.live(() => NetworkMode.read({ config: global.config }))),
+      (live) => Effect.sync(() => live[Symbol.dispose]()),
+    )
+    yield* Effect.promise(network.snapshot)
     yield* run({
       app: {
         name: process.env.LOGINOM_AI_AGENT_CLIENT ?? LOGINOM_AI_AGENT_ARTIFACT,
@@ -143,6 +150,10 @@ export default Runtime.handler(Commands, (input) =>
         prepare: (spec, install = true) => runPromise(install ? npm.add(spec) : npm.resolve(spec)),
       },
       environment: requestedServer === undefined ? Env.session() : undefined,
+      contour: {
+        closed: () => network.current()?.mode !== "online",
+        onClose: (listener) => network.onChange((snapshot) => snapshot.mode === "closed" && listener()),
+      },
       terminalHandoff: () => preflight.finish(),
       log: (level, message, tags) => {
         const effect =

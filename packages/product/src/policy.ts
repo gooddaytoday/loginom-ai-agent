@@ -49,12 +49,15 @@ export function filePath(platform: NodeJS.Platform = process.platform, env: Node
   return "/etc/loginom-ai-agent/policy.json"
 }
 
+// The URL parser lets a mask, quotes and shell characters through.
+const hostname = /^(?:[a-z0-9_-]+(?:\.[a-z0-9_-]+)*|\[[0-9a-f:.]+\])$/
+
 /** The origin of an address an administrator or a settings form may allow; a path, a query or a mask is not one. */
 export function originOf(value: unknown) {
   if (typeof value !== "string") return undefined
   const url = URL.parse(value)
   if (!url || (url.protocol !== "http:" && url.protocol !== "https:")) return undefined
-  if (url.username || url.password || url.search || url.hash || url.pathname !== "/" || url.hostname.includes("*"))
+  if (url.username || url.password || url.search || url.hash || url.pathname !== "/" || !hostname.test(url.hostname))
     return undefined
   return url.origin
 }

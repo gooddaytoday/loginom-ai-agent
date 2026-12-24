@@ -7,6 +7,7 @@ import { allows, ClosedError, type Live, type Snapshot } from "./network-mode.js
 // own (HTTP, WebSocket, npm, git, programs, model providers); what the answer means lives here. Without `install`, as
 // in an embedded server or a test, everything is open.
 let live: Live | undefined
+let installed: (() => void) | undefined
 
 export const closed = () => live?.current()?.mode === "closed"
 
@@ -126,8 +127,12 @@ export function providerClosed(provider: { readonly id: string; readonly setting
 
 const direct = { NO_PROXY: "*", no_proxy: "*", GIT_ALLOW_PROTOCOL: "file" }
 
-/** Puts the process behind `network`, which has read its first snapshot. The returned function takes the gate away. */
+/**
+ * Puts the process behind `network`, which has read its first snapshot, in place of an earlier gate. The returned
+ * function takes the gate away.
+ */
 export function install(network: Live) {
+  installed?.()
   const send = globalThis.fetch
   live = network
   const guarded = Object.assign(guard(send), {
@@ -145,12 +150,16 @@ export function install(network: Live) {
   }
   apply(network.current())
   const stop = network.onChange(apply)
-  return () => {
+  const remove = () => {
+    if (installed !== remove) return
+    installed = undefined
+    live = undefined
     stop()
-    if (live === network) live = undefined
     if (globalThis.fetch === guarded) globalThis.fetch = send
     for (const [name, value] of Object.entries(saved))
       if (value === undefined) delete process.env[name]
       else process.env[name] = value
   }
+  installed = remove
+  return remove
 }

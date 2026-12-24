@@ -149,6 +149,18 @@ test("only a provider with an allowed address stays", async () => {
   expect(provider("azure", "https://${AZURE}.example/v1")).toBe(true)
 })
 
+test("a later gate takes the place of the first, whose environment does not stay", async () => {
+  const before = process.env.NO_PROXY
+  await gate("closed")
+  expect(process.env.NO_PROXY).toBe("*")
+  await gate("online")
+  expect(process.env.NO_PROXY).toBe(before)
+  expect(NetworkGate.closed()).toBe(false)
+  cleanup.shift()!()
+  // The first owner leaves after it was replaced: the second gate stays.
+  expect(NetworkGate.admitNow("https://api.example")).toBeInstanceOf(AbortSignal)
+})
+
 test("without a gate nothing changes", () => {
   expect(NetworkGate.closed()).toBe(false)
   expect(NetworkGate.refusal("npm")).toBeUndefined()

@@ -19,8 +19,12 @@ import { Npm } from "@opencode/util/npm"
 import { EffectFlock } from "@opencode/util/effect-flock"
 import { Heap } from "./heap"
 import { CpuProfile } from "./cpu-profile"
+import { CliProfile } from "./profile"
 import { desktopServiceLogger } from "./desktop-service-logging"
 import { ShutdownDeadline } from "./shutdown-deadline"
+import { TelemetryGate } from "./telemetry-gate"
+import { NetworkGate } from "@loginom-ai-agent/product/network-gate"
+import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
 
 const noProxy = serviceNoProxy(process.env)
 
@@ -126,7 +130,37 @@ Effect.gen(function* () {
     channel: LOGINOM_AI_AGENT_CHANNEL,
     local: LOGINOM_AI_AGENT_LOCAL,
   })
-  return yield* Runtime.run(Commands, Handlers, { version: LOGINOM_AI_AGENT_VERSION })
+  // Telemetry waits for this decision (`telemetry-gate.ts`): the server takes it after its saved environment applies.
+  const { config, data } = yield* Global.Service
+  // Loginom AI Agent, closed contour: every command stands behind the gate, the TUI and `plugin add` too. The server
+  // puts its own in place, after its saved environment applies.
+  const network = yield* Effect.acquireRelease(
+    Effect.sync(() =>
+      NetworkMode.live(() =>
+        NetworkMode.read({
+          config,
+          connection: NetworkMode.connectionDirectory(CliProfile.current()?.root ?? data),
+        }),
+      ),
+    ),
+    (live) => Effect.sync(() => live[Symbol.dispose]()),
+  )
+  yield* Effect.promise(network.snapshot)
+  yield* Effect.acquireRelease(
+    Effect.sync(() => NetworkGate.install(network)),
+    (remove) => Effect.sync(remove),
+  )
+  const profileNetwork = network.snapshot
+  let serving = false
+  return yield* Runtime.run(Commands, Handlers, {
+    version: LOGINOM_AI_AGENT_VERSION,
+    before: (command) => {
+      serving = command === Commands.commands.serve
+      if (!serving) TelemetryGate.follow(profileNetwork)
+    },
+  }).pipe(
+    Effect.ensuring(Effect.sync(() => (serving ? TelemetryGate.drop() : TelemetryGate.follow(profileNetwork)))),
+  )
 }).pipe(
   Effect.catchCause((cause) =>
     Effect.logError("cli process failed", { cause }).pipe(Effect.andThen(Effect.failCause(cause))),
@@ -153,6 +187,7 @@ Effect.gen(function* () {
         channel: LOGINOM_AI_AGENT_CHANNEL,
       },
       serviceLogs?.logger,
+      TelemetryGate.admit,
     ),
   ),
   Effect.provide(NodeServices.layer),

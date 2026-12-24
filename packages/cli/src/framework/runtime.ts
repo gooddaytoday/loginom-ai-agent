@@ -81,20 +81,28 @@ export function handlers<const Root extends Spec.Any>(root: Root, handlers: Hand
   return result
 }
 
-export function run(commands: Spec.Any, handlers: ReadonlyArray<LazyHandler>, options: { readonly version: string }) {
-  return Command.run(provide(commands, handlers).pipe(Command.withGlobalFlags([PrintLogs])), options) as Effect.Effect<
+type BeforeHandler = (command: Spec.Any) => void
+
+export function run(
+  commands: Spec.Any,
+  handlers: ReadonlyArray<LazyHandler>,
+  // `before` runs once the command line is parsed, with the command it names.
+  options: { readonly version: string; readonly before?: BeforeHandler },
+) {
+  return Command.run(provide(commands, handlers, options.before).pipe(Command.withGlobalFlags([PrintLogs])), options) as Effect.Effect<
     void,
     unknown,
     Command.Environment
   >
 }
 
-function provide(node: Spec.Any, handlers: ReadonlyArray<LazyHandler>): ProvidedCommand {
+function provide(node: Spec.Any, handlers: ReadonlyArray<LazyHandler>, before?: BeforeHandler): ProvidedCommand {
   const handler = handlers.find((handler) => handler.spec === node.spec)
   const spec = handler
     ? node.spec.pipe(
         Command.withHandler((input) =>
           Effect.gen(function* () {
+            before?.(node)
             if (yield* PrintLogs) process.env.LOGINOM_AI_AGENT_PRINT_LOGS = "1"
             const module = yield* Effect.promise(handler.load)
             return yield* module.default(input)
@@ -106,8 +114,8 @@ function provide(node: Spec.Any, handlers: ReadonlyArray<LazyHandler>): Provided
   const children = Object.values(node.commands)
   return spec.pipe(
     Command.withSubcommands([
-      ...children.map((child) => provide(child, handlers)),
-      ...children.flatMap((child) => child.aliases.map((alias) => provide(alias, handlers))),
+      ...children.map((child) => provide(child, handlers, before)),
+      ...children.flatMap((child) => child.aliases.map((alias) => provide(alias, handlers, before))),
     ]),
   ) as ProvidedCommand
 }

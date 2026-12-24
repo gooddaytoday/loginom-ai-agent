@@ -114,6 +114,7 @@ import { ClientMcp } from "./context/client-mcp"
 import { PanelProvider, usePanel } from "./context/panel"
 import { SessionFrame } from "./component/session-frame"
 import { createTuiClipboard } from "./clipboard"
+import { registerNetworkParsers, type ContourSource } from "./network-parsers"
 
 const appGlobalBindingCommands = ["session.list", "session.new", "open.menu", "terminal.suspend"] as const
 
@@ -209,10 +210,13 @@ export type TuiInput = {
     | undefined
   >
   log?: LogSink
+  /** Without one the TUI is online. */
+  contour?: ContourSource
 }
 
 export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
   const log = input.log ?? (() => {})
+  registerNetworkParsers(input.contour)
   const global = yield* Global.Service
   const config = Config.resolve(yield* Effect.tryPromise(() => input.config.get()), {
     terminalSuspend: process.platform !== "win32",

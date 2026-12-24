@@ -57,6 +57,7 @@ test.each<[string, MachinePolicy.Issue]>([
   ['{"network":"closed","allowed":["https://user:pass@loginom.example"]}', "allowed"],
   ['{"network":"closed","allowed":["https://*.example"]}', "allowed"],
   ['{"network":"closed","allowed":["ftp://loginom.example"]}', "allowed"],
+  ['{"network":"closed","allowed":["https://x.example$(id)"]}', "allowed"],
   ['{"updates":false}', "updates"],
   ['{"channel":"beta"}', "channel"],
   ['{"feedUrl":"http://updates.example"}', "feedUrl"],

@@ -29,6 +29,7 @@ import { NetworkGate } from "@loginom-ai-agent/product/network-gate"
 import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
 import { ServiceOwner } from "./service-owner"
 import { ShutdownDeadline } from "./shutdown-deadline"
+import { TelemetryGate } from "./telemetry-gate"
 
 export type Mode = "default" | "service" | "stdio"
 
@@ -149,6 +150,7 @@ const processEffect = Effect.fnUntraced(function* (options: Options, platform: N
         Effect.sync(() => NetworkGate.install(network)),
         (remove) => Effect.sync(remove),
       )
+      TelemetryGate.follow(network.snapshot)
       const settings = yield* networkSettings({
         editable: options.mode === "service" && options.port === undefined,
         hostname,

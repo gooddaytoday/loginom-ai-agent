@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { Effect } from "effect"
+import { Observability } from "../src/observability.js"
 import { Otlp } from "../src/observability/otlp.js"
 
 test("exports a span through the configured OTLP trace endpoint", async () => {
@@ -39,6 +40,28 @@ test("exports a span through the configured OTLP trace endpoint", async () => {
         },
       ],
     })
+  } finally {
+    server.stop(true)
+  }
+})
+
+test("a refused export connects nowhere", async () => {
+  let requests = 0
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => (requests++, Response.json({})) })
+  const span = (admit: () => Promise<boolean>) =>
+    Effect.gen(function* () {
+      const options = { endpoint: server.url.origin, channel: "test" }
+      yield* Effect.logInfo("otlp-smoke").pipe(
+        Effect.withSpan("otlp-smoke"),
+        Effect.provide(Observability.layer(options, undefined, admit)),
+      )
+    }).pipe(Effect.runPromise)
+
+  try {
+    await span(async () => false)
+    expect(requests).toBe(0)
+    await span(async () => true)
+    expect(requests).toBe(2)
   } finally {
     server.stop(true)
   }

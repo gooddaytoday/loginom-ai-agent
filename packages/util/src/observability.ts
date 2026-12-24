@@ -4,7 +4,7 @@ import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem"
 import { Product } from "@loginom-ai-agent/product"
 import { LayerNode } from "./effect/layer-node.js"
 import { Effect, Layer, Logger, References, Schema } from "effect"
-import { FetchHttpClient } from "effect/http"
+import { FetchHttpClient, HttpClient } from "effect/http"
 import { OtlpExporter, OtlpSerialization } from "effect/observability"
 import { Logging } from "./observability/logging.js"
 import { Otlp } from "./observability/otlp.js"
@@ -24,6 +24,8 @@ export function layer(
     headers: process.env.OTEL_EXPORTER_OTLP_HEADERS,
   },
   fileLogger?: Logger.Logger<unknown, void>,
+  // Loginom AI Agent (closed contour): asked before every export; without its consent nothing connects to the endpoint.
+  admit?: Otlp.Admit,
 ) {
   const app = {
     client: options.client ?? Product.slug,
@@ -44,15 +46,28 @@ export function layer(
       ).pipe(
         Layer.provide(NodeFileSystem.layer),
         Layer.provide(OtlpSerialization.layerJson),
-        Layer.provide(FetchHttpClient.layer),
+        Layer.provide(admit ? admitted(admit) : FetchHttpClient.layer),
         Layer.provide(OtlpExporter.layerFlusher),
         Layer.orDie,
         Layer.merge(Layer.succeed(References.MinimumLogLevel, Logging.minimumLogLevel())),
       )
-      return Layer.merge(logs, yield* Otlp.tracingLayer(options, app))
+      return Layer.merge(logs, yield* Otlp.tracingLayer(options, app, admit))
     }),
   ).pipe(Layer.catchCause(() => local))
 }
+
+// A refused export counts as delivered, so the exporter neither retries nor keeps it.
+const admitted = (admit: Otlp.Admit) =>
+  Layer.effect(
+    HttpClient.HttpClient,
+    Effect.map(HttpClient.HttpClient, (client) =>
+      HttpClient.transformResponse(
+        client,
+        Effect.provideService(FetchHttpClient.Fetch, (async (input: string | URL | Request, init?: RequestInit) =>
+          (await admit()) ? fetch(input, init) : new Response("{}")) as typeof fetch),
+      ),
+    ),
+  ).pipe(Layer.provide(FetchHttpClient.layer))
 
 // Layer.suspend: constructing the loggers eagerly at module scope performs
 // I/O (file logger, run id) that workerd forbids in global scope.
