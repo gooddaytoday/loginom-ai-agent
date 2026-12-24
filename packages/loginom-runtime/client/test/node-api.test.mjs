@@ -26,9 +26,9 @@ test('model schema inventory pins W1 variable inputs and excludes private cold w
  // beta-stabilize D45 admits datetime variables and manual fields in the variables column union (+22 full, 0 compact).
  // beta-stabilize D74 tells the model to leave the place of a new node to the program (+76 full, +38 compact).
  // An existing Excel import keeps its saved worksheet when sheet_name is omitted (-16 full, 0 compact).
- // An existing REST changes its URL, method and query list in place (+240 full, 0 compact).
+ // An existing REST changes its URL, method and query list in place; its repeated guidance is shortened to keep the type card within 12000 bytes (-364 full, 0 compact).
  for(const [tools,bytes,hash] of [
-  [nodeApiTools,223511,'fc8f1735e3a734f714b59eaa824e76fa38de53bf7d2860d6f7e4bf279122cca6'],
+  [nodeApiTools,222907,'741d1fe84bdc89b8cae4ae2709a2b9600dc863bd726c6e75c97b993bfb3f9379'],
   [nodeApiTools.map(userNodeTool),15442,'3d3afa12ffdaf66c8d0eebb1424a926e289576177e6a909fec940541a7e75e2e'],
  ]){
   const json=JSON.stringify(tools.map(t=>t.inputSchema));
