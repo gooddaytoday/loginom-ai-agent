@@ -87,25 +87,75 @@ for (const reloadMenu of ['enabled','disabled','hidden']) {
   });
 }
 
-for (const reloadMenu of ['loading','loading-with-missing-entry','enabled-with-missing-entry']) {
-  test('Report reload waits for the command and card on an executed node with '+reloadMenu, async ()=>{
+for (const reloadMenu of ['disabled','loading','enabled-with-missing-entry']) {
+  test('Report reload refuses '+reloadMenu+' without opening the report or polling the menu', async ()=>{
     const ui = managementFixture({withReport:true,reloadMenu});
     const result = await ui.run('report_reload',{view_guid:ui.cardId});
-    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
-    assert.equal(result.output.data.reloaded,true);
-    assert.equal(ui.reloadConfirmed(),true);
-    assert.equal(ui.waits(),1);
+    assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+    assert.equal(result.error.message,'VISUALIZER_PREFLIGHT (stage=report_command)');
+    assert.equal(result.cleanup_complete,true);
+    assert.equal(result.effect_possible,false);
+    assert.deepEqual(ui.reportSteps,['menu']);
+    assert.equal(ui.waits(),0);
   });
 }
 
-test('Report reload times out at the command if it stays disabled on an executed node', async ()=>{
-  const ui = managementFixture({withReport:true,reloadMenu:'disabled'});
+for (const group_path of [[],['G']]) {
+  test('Report reload opens an unready report once and reloads in '+JSON.stringify(group_path), async ()=>{
+    const ui = managementFixture({withReport:true,unopenedReport:true,groupPath:group_path});
+    const result = await ui.run('report_reload',{view_guid:ui.cardId,group_path});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.equal(result.output.data.reloaded,true);
+    assert.deepEqual(result.output.data.group_path,group_path);
+    assert.deepEqual(ui.reportSteps,['menu','hide','enter','ready','menu','reload']);
+  });
+}
+
+test('Report reload refuses a command still disabled after one report opening', async ()=>{
+  const ui = managementFixture({withReport:true,unopenedReport:true,reloadMenu:'disabled'});
   const result = await ui.run('report_reload',{view_guid:ui.cardId});
   assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
   assert.equal(result.error.message,'VISUALIZER_PREFLIGHT (stage=report_command)');
+  assert.equal(result.effect_possible,false);
   assert.equal(result.cleanup_complete,true);
-  assert.equal(ui.reloadConfirmed(),false);
-  assert.ok(ui.waits() > 0);
+  assert.deepEqual(ui.reportSteps,['menu','hide','enter','ready','menu','hide']);
+  assert.equal(ui.waits(),1);
+});
+
+for (const reportOnReturn of ['removed','replaced','inactive']) {
+  test('Report reload refuses after reopening the group with the report '+reportOnReturn, async ()=>{
+    const ui = managementFixture({withReport:true,unopenedReport:true,groupPath:['G'],reportOnReturn});
+    const result = await ui.run('report_reload',{view_guid:ui.cardId,group_path:['G']});
+    assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+    assert.equal(result.error.code,{
+      removed:'CHART_REPORT_NOT_FOUND',replaced:'VISUALIZER_PREFLIGHT',inactive:'ML_REPORT_RELOAD_REQUIRES_EXECUTION',
+    }[reportOnReturn]);
+    assert.equal(result.effect_possible,false);
+    assert.equal(result.cleanup_complete,true);
+    assert.deepEqual(ui.reportSteps,['menu','hide','enter','ready']);
+  });
+}
+
+test('Report reload refuses when the node becomes inactive while opening the report', async ()=>{
+  const ui = managementFixture({withReport:true,unopenedReport:true,deactivateOnOpen:true});
+  const result = await ui.run('report_reload',{view_guid:ui.cardId});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.error.message,'ML_REPORT_RELOAD_REQUIRES_EXECUTION (stage=ml_report_opened)');
+  assert.equal(result.effect_possible,false);
+  assert.equal(result.cleanup_complete,true);
+  assert.deepEqual(ui.reportSteps,['menu','hide','enter']);
+  assert.equal(ui.waits(),0);
+});
+
+test('Report reload bounds the wait for an opened report to become ready', async ()=>{
+  const ui = managementFixture({withReport:true,unopenedReport:true,reportNeverReady:true});
+  const result = await ui.run('report_reload',{view_guid:ui.cardId});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.error.message,'VISUALIZER_PREFLIGHT (stage=ml_report_opened)');
+  assert.equal(result.effect_possible,false);
+  assert.equal(result.cleanup_complete,true);
+  assert.deepEqual(ui.reportSteps,['menu','hide','enter']);
+  assert.equal(ui.waits(),125);
 });
 
 test('Report reload cancels the confirmation after the node becomes inactive', async () => {
@@ -210,7 +260,8 @@ test('Duplicates adds and opens a card in a 1280 × 800 viewport after vendor se
 
 function managementFixture({emptyComponent=false,withReport=false,withPaste=false,partialPaste=false,
   transientReady=false,nodeStatus=4,reloadMenu='enabled',deactivateOnConfirm=false,skipReload=false,reload,
-  refreshOnce=false,compactViewport=false}={}) {
+  refreshOnce=false,compactViewport=false,unopenedReport=false,groupPath=[],reportOnReturn,
+  deactivateOnOpen=false,reportNeverReady=false}={}) {
   const f = createStudioFixture();
   const prefix = 'MF;TF-1';
   const base = prefix+';ViewsForm';
@@ -226,7 +277,7 @@ function managementFixture({emptyComponent=false,withReport=false,withPaste=fals
   const warmed = [];
   const pasted = ['55555555-5555-4555-8555-555555555555','66666666-6666-4666-8666-666666666666'];
   let pendingPaste = [], pendingReady, pendingReload, pendingVendor, reloadConfirmed = false, reportsOpened = 0;
-  let skipEntryRead = false;
+  const reportSteps = [];
   let reportEntry, reportModel, viewDescriptor, nativePromise, nativeResult, settleNative;
   const listeners = new Map(), resources = [];
   if (reload) {
@@ -350,22 +401,16 @@ function managementFixture({emptyComponent=false,withReport=false,withPaste=fals
   }
   if (withReport) {
     class ReportsForm {}
+    class ReportsView {}
     const reportsNode = {activeNodeCls:'ReportsTreeNode',ParentNode:f.pkg};
+    const groupNode = {activeNodeCls:'ReportsGroupTreeNode',ParentNode:reportsNode,FDisplayName:groupPath[0]};
     const reportTid = prefix+';ReportsForm';
     const root = element(body,reportTid);
     const card = element(root,reportTid+';ReportAnalyticCard');
-    const entry = {FId:'report-1',FStatus:4,FDisplayName:'Дубликаты',FView:dom(card),view_guid:cardId};
+    const entry = {FId:'report-1',FStatus:unopenedReport ? 2 : 4,FDisplayName:'Дубликаты',FView:dom(card),view_guid:cardId};
     reportEntry = entry;
     viewDescriptor = Object.getOwnPropertyDescriptor(entry,'FView');
     const report = Object.assign(new ReportsForm(),{FView:dom(root),FReportCards:{'report-1':entry}});
-    if (reloadMenu.endsWith('missing-entry')) {
-      const cards = report.FReportCards;
-      Object.defineProperty(report,'FReportCards',{get() {
-        if (!skipEntryRead) return cards;
-        skipEntryRead = false;
-        return {};
-      }});
-    }
     reportModel = report;
     const other = {FId:'report-2',view_guid:tableId};
     if (['foreign-card','native-other'].includes(reload)) {
@@ -388,7 +433,10 @@ function managementFixture({emptyComponent=false,withReport=false,withPaste=fals
     const showMenu = (id,action,visibility='enabled')=>{
       const menu = element(body,prefix+';mn');
       menu.className = 'x-menu';
-      f.globals.Ext.menu = {Manager:{hideAll:()=>menu.remove()}};
+      f.globals.Ext.menu = {Manager:{hideAll:()=>{
+        if (unopenedReport && id === 'btnReloadViewData' && menu.parentElement) reportSteps.push('hide');
+        menu.remove();
+      }}};
       if (visibility === 'hidden') return;
       const item = element(menu,prefix+';mn;'+id,()=>{menu.remove(); action();},'',{disabled:visibility !== 'enabled'});
       if (visibility === 'loading') {
@@ -399,16 +447,60 @@ function managementFixture({emptyComponent=false,withReport=false,withPaste=fals
         };
       }
     };
+    const returnToGraph = surface=>{
+      surface.remove();
+      body.appendChild(graph);
+      f.controller.Node.data.node = f.workflow;
+      f.controller.FController = scenario;
+    };
+    const enterGroup = ()=>{
+      groupCard.remove();
+      root.appendChild(card);
+      f.controller.Node.data.node = groupNode;
+      report.FReportCards = {[entry.FId]:entry};
+      if (reportsOpened > 1) {
+        if (reportOnReturn === 'removed') {
+          card.remove();
+          report.FReportCards = {};
+        }
+        if (reportOnReturn === 'replaced')
+          report.FReportCards = {'replacement':{...entry,FId:'replacement'}};
+        if (reportOnReturn === 'inactive') node.data.Status = 2;
+      }
+    };
+    const groupCard = groupPath.length && element(root,reportTid+';ReportGroupCard',enterGroup);
+    if (groupCard) report.FGroupCards = {g:{FDisplayName:groupPath[0],FView:dom(groupCard)}};
     sourceName.click = ()=>showMenu('ShowInReportsItemId',()=>{
       reportsOpened++;
       viewsRoot.remove();
       body.appendChild(root);
       f.controller.Node.data.node = reportsNode;
       f.controller.FController = report;
+      if (groupCard) {
+        card.remove();
+        root.appendChild(groupCard);
+        report.FReportCards = {};
+      }
     });
+    card.click = ()=>{
+      reportSteps.push('enter');
+      root.remove();
+      const reportView = element(body,prefix+';ReportsView');
+      f.controller.Node.data.node = {activeNodeCls:'ReportViewTreeNode',
+        ParentNode:f.controller.Node.data.node};
+      f.controller.FController = Object.assign(new ReportsView(),{FView:dom(reportView)});
+      element(reportView,viewsCrumb,()=>returnToGraph(reportView),'Сценарий',{_node:{data:{node:f.workflow}}});
+      if (deactivateOnOpen) node.data.Status = Promise.resolve(2);
+      if (!reportNeverReady) pendingReload = ()=>{
+        entry.FStatus = 4;
+        reportSteps.push('ready');
+      };
+    };
     element(card,reportTid+';ReportAnalyticCard;dspViewerDisplayName',()=>{
-      skipEntryRead = reloadMenu.endsWith('missing-entry');
+      reportSteps.push('menu');
+      if (reloadMenu === 'enabled-with-missing-entry') delete report.FReportCards[entry.FId];
       showMenu('btnReloadViewData',()=>{
+        reportSteps.push('reload');
         if (!skipReload && !reload && (!refreshOnce || !reloadConfirmed)) entry.FStatus = 3;
         if (deactivateOnConfirm) node.data.Status = 2;
         confirm('yes',nodeStatus === 4 ? 'Для обновления отчёта перевыполнить узел?' : 'Обновить отчёт?',()=>{
@@ -441,14 +533,9 @@ function managementFixture({emptyComponent=false,withReport=false,withPaste=fals
             resources.push({name:f.globals.location.origin+'/heartbeat',startTime:101,initiatorType:'xmlhttprequest',responseStatus:200});
           if (reload === 'notification') f.addElement(body,'div',{className:'bg-notify-msg-color-error'});
         });
-      },reloadMenu.replace('-with-missing-entry',''));
+      },unopenedReport && entry.FStatus === 2 ? 'disabled' : reloadMenu.replace('-with-missing-entry',''));
     },'Дубликаты');
-    element(root,viewsCrumb,()=>{
-      root.remove();
-      body.appendChild(graph);
-      f.controller.Node.data.node = f.workflow;
-      f.controller.FController = scenario;
-    },'Сценарий',{_node:{data:{node:f.workflow}}});
+    element(root,viewsCrumb,()=>returnToGraph(root),'Сценарий',{_node:{data:{node:f.workflow}}});
     root.remove();
   }
   element(tabular,base+';ViewerAddCard-8',()=>confirm('ok','Выбран несовместимый с портом визуализатор'));
@@ -491,7 +578,7 @@ function managementFixture({emptyComponent=false,withReport=false,withPaste=fals
   };
   return {
     component,table,cardId,views,f,pasted,waits:()=>waits,warmed:()=>warmed,buffer:()=>buffer,reloadConfirmed:()=>reloadConfirmed,reportsOpened:()=>reportsOpened,
-    reportEntry:()=>reportEntry,viewDescriptor:()=>viewDescriptor,ajaxListeners:()=>listeners.size,
+    reportEntry:()=>reportEntry,reportSteps,viewDescriptor:()=>viewDescriptor,ajaxListeners:()=>listeners.size,
     reportModel:()=>reportModel,nativeResult:()=>nativeResult,nativePromise:()=>nativePromise,
     async run(action,patch,tool='dock_visualizer_ml_manage') {
       const op = findStudioOp(tool);
@@ -502,7 +589,7 @@ function managementFixture({emptyComponent=false,withReport=false,withPaste=fals
         static now() { return start + 80*waits; }
       } : Date;
       if (withReport) f.globals.Date = clock;
-      const task = {...prepared.browserTask,operationId:'op-1',deadline:clock.now()+(reloadMenu === 'disabled' ? 5400 : 8500)};
+      const task = {...prepared.browserTask,operationId:'op-1',deadline:clock.now()+(reportNeverReady ? 20000 : 8500)};
       const result = structuredClone(await runInNewContext(op.browserCode(task),{page:f.page,Date:clock}));
       op.validateReceipt(prepared,result);
       return result;

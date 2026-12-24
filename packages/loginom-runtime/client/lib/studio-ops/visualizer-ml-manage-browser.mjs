@@ -16,24 +16,34 @@ export async function mlViewsSurface(rt,state,chartSurface,reportSurface,vendors
   if (q.action === 'report_reload') {
     const b = binding;
     const owned = b?.id === task.operationId && b.node.FGuid === q.node_id;
+    const readEntry = ()=>Object.values(b.session.controller.FController?.FReportCards ?? {})
+      .find(card=>card.FId === b.reportTarget?.id);
     if (owned && ['ml_cancel_dialog','report_hide_menus','scenario_crumb'].includes(step))
       b.mlReload?.cleanup?.();
-    if (['report_command','reload_yes','report_reloaded'].includes(step)) {
+    if (step === 'ml_report_opened') {
+      if (!owned || !await chartSurface(rt,{...state,step:'reports_navigation'},reportSurface)) return null;
+      if ((await b.node.data?.Status) !== 4) return {refusal:'ML_REPORT_RELOAD_REQUIRES_EXECUTION'};
+      const model = b.session.controller.FController;
+      return model?.constructor?.name === 'ReportsView' && !rt.classifyOverlays().hasBlockingOverlay
+        && b.mlReload?.entry.FStatus === 4;
+    }
+    if (step === 'report_inventory' || step === 'report_command') {
+      if (!owned) return null;
+      const nodeStatus = await b.node.data?.Status;
+      const result = await chartSurface(rt,state,reportSurface);
+      if (nodeStatus !== 4) return {refusal:'ML_REPORT_RELOAD_REQUIRES_EXECUTION'};
+      if (step === 'report_inventory') return result;
+      const entry = b.reportTarget?.id != null ? readEntry() : null;
+      if (!entry) return {refusal:'VISUALIZER_PREFLIGHT'};
+      if (result) b.mlReload = {entry,view:entry.FView,wasReady:entry.FStatus === 4};
+      if (result?.disabled) return {...result,entryStatus:entry.FStatus,reportId:entry.FId};
+      return result;
+    }
+    if (step === 'reload_yes' || step === 'report_reloaded') {
       if (!owned) return null;
       const model = b.session.controller.FController;
-      const readEntry = ()=>Object.values(b.session.controller.FController?.FReportCards ?? {})
-        .find(card=>card.FId === b.reportTarget?.id);
       const entry = readEntry();
       const result = await chartSurface(rt,state,reportSurface);
-      if (step === 'report_command') {
-        // The freshly opened report can enable Reload after its card reaches FStatus 4.
-        if (result?.disabled && (await b.node.data.Status) === 4) return null;
-        if (result && !result.disabled) {
-          if (!entry) return null;
-          b.mlReload = {entry,view:entry.FView,wasReady:entry.FStatus === 4};
-        }
-        return result;
-      }
       const proof = b.mlReload;
       if (step === 'reload_yes') {
         const overlay = rt.classifyOverlays();
