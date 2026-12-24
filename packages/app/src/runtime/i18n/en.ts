@@ -1350,6 +1350,7 @@ export const dict = {
   "settings.providers.section.allowed": "Allowed by your administrator",
   "settings.providers.networkClosed":
     "Cloud providers are unavailable in the closed network. Connect your own server, or ask your administrator to allow a provider's address.",
+  "settings.providers.networkClosed.managed": "Your administrator chose the models. Ask them if you need another one.",
   "settings.providers.networkClosed.saved": "Unavailable in the closed network",
   "settings.providers.tag.administrator": "Set by the administrator",
   "settings.providers.key.enter": "Enter key",

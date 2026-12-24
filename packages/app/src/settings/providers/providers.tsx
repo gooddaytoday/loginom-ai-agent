@@ -848,7 +848,13 @@ export const SettingsProviders: Component<{
 
         <Show
           when={!networkClosed() || offered().length > 0}
-          fallback={<p class="settings-provider-empty">{language.t("settings.providers.networkClosed")}</p>}
+          fallback={
+            <p class="settings-provider-empty">
+              {language.t(
+                availableSetups().length ? "settings.providers.networkClosed" : "settings.providers.networkClosed.managed",
+              )}
+            </p>
+          }
         >
           <div class="settings-section">
             <h3 class="settings-section-title">

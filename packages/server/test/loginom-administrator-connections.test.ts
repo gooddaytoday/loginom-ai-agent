@@ -165,6 +165,8 @@ it.live("the employee changes only the key of the company's model server", () =>
     expect(yield* models(() => true)).toEqual([`${id}/qwen`])
     expect(yield* Effect.promise(() => Bun.file(config).text())).toBe(before)
 
+    // The administrator chose the models, so no screen offers to connect another server.
+    expect(yield* Effect.promise(() => rpc.catalogAvailable({}, options))).toMatchObject({ connectAllowed: false })
     const refused = { ok: false, issue: "modelServerDenied" } as const
     expect(yield* Effect.promise(() => rpc.remove({ providerID: id }, options))).toEqual(refused)
     const other = company("other")

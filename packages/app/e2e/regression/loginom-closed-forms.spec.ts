@@ -72,7 +72,8 @@ async function openPage(
     seed: { locale: "ru" },
     onRpc: (request) => {
       if (request.rpcID === "loginom.model-server" && request.method === "catalogAvailable")
-        return { output: { ok: true, value: false, connectAllowed: true } }
+        // As the service does: with the administrator's models nothing offers to connect another server.
+        return { output: { ok: true, value: false, connectAllowed: !input.connections?.().administrator?.models.length } }
 
       if (request.rpcID === "loginom.network")
         return { output: { proxy: { source: "none", hosts: [] }, network: input.network() } }
@@ -179,7 +180,10 @@ for (const width of [1440, 390]) {
     const settings = await openPage(page, "providers", {
       provider: server,
       network: () => administrator,
-      connections: () => connections({ administrator: true, ...(!saves.length && { withoutKey: true }) }),
+      connections: () => ({
+        ...connections({ administrator: true, ...(!saves.length && { withoutKey: true }) }),
+        administrator: { models: [{ address: "http://model.example:8000/v1", ids: [model.id] }], allowed: [] },
+      }),
       onRpc: ({ rpcID, method, body }) => {
         if (rpcID !== "loginom.model-server" || method !== "save") return
         saves.push(body)
@@ -191,6 +195,10 @@ for (const width of [1440, 390]) {
     const row = settings.getByRole("group", { name: "model.example:8000/v1", exact: true })
     await expect(row).toContainText("Настроил администратор")
     await expect(row.getByRole("button")).toHaveText(["Ввести ключ"])
+    await expect(settings.getByRole("button", { name: "Подключить", exact: true })).toHaveCount(0)
+    await expect(
+      settings.getByText("Модели указал администратор. Нужна другая? Обратитесь к нему.", { exact: true }),
+    ).toBeVisible()
     await page.screenshot({ path: info.outputPath(`providers-administrator-${width}.png`), animations: "disabled" })
     await row.getByRole("button", { name: "Ввести ключ", exact: true }).click()
     const form = page.getByRole("dialog", { name: "Ключ модели компании", exact: true })

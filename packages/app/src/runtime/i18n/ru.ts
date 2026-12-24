@@ -932,6 +932,7 @@ export const dict = {
   "settings.providers.section.allowed": "Разрешены администратором",
   "settings.providers.networkClosed":
     "В закрытом контуре облачные провайдеры недоступны. Подключите «Свой сервер» или попросите администратора разрешить адрес провайдера.",
+  "settings.providers.networkClosed.managed": "Модели указал администратор. Нужна другая? Обратитесь к нему.",
   "settings.providers.networkClosed.saved": "Недоступен в закрытом контуре",
   "settings.providers.tag.administrator": "Настроил администратор",
   "settings.providers.key.enter": "Ввести ключ",

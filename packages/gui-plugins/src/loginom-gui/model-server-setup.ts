@@ -44,6 +44,8 @@ async function observeModelServerSetup(
       pluginUpdated ||
       event.type === "server.connected" ||
       event.type === "config.updated" ||
+      // The administrator's file changes with the network, and the providers reload then.
+      event.type === "provider.updated" ||
       event.type === `rpc.${ModelServerRpc.id}.catalogAvailabilityChanged`
     )
       void refresh().catch(() => undefined)

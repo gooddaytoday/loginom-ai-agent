@@ -168,11 +168,12 @@ export const plugins: readonly InternalPlugin[] = [
           config
             .entries()
             .pipe(
-              Effect.map(
-                (entries) =>
-                  (id !== undefined && administrator(id)) ||
-                  modelServerConnectAllowed(ManagedPolicy.statements(entries), id),
-              ),
+              Effect.map((entries) => {
+                if (id !== undefined && administrator(id)) return true
+                // The administrator chose the models, so nothing offers to connect another server.
+                if (id === undefined && NetworkGate.modelServers().length) return false
+                return modelServerConnectAllowed(ManagedPolicy.statements(entries), id)
+              }),
             )
         const mutate = <A, E>(edit: (profile: Config.ProfileEditor) => Effect.Effect<A, E>) =>
           config.withProfileUpdate
