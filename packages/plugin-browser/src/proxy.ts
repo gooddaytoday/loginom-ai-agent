@@ -23,12 +23,13 @@ export type Transport = {
 export type Proxy = Awaited<ReturnType<typeof make>>
 
 // Desktop-only leaf. This listener is never loaded by the server plugin.
-export async function make(transport: Transport) {
+// `allows` is asked again before a tunnel opens, once it is open and on every `recheck`.
+export async function make(transport: Transport, allows: (target: Browser.TunnelTarget) => boolean = () => true) {
   const username = randomBytes(16).toString("hex")
   const password = randomBytes(32).toString("hex")
   const expected = Buffer.from(`Basic ${Buffer.from(`${username}:${password}`).toString("base64")}`)
   const clients = new Set<Duplex>()
-  const tunnels = new Set<Duplex>()
+  const tunnels = new Map<Duplex, Browser.TunnelTarget>()
   const pending = new Set<AbortController>()
   const closed = Promise.withResolvers<void>()
   let state = BrowserProxyMachine.initial
@@ -39,6 +40,7 @@ export async function make(transport: Transport) {
   }
   const connect = async (target: Browser.TunnelTarget, signal: AbortSignal) => {
     if (!BrowserProxyMachine.admits(state)) throw new Error("Browser proxy is closed")
+    if (!allows(target)) throw new Error("Browser proxy target is not allowed")
     const abort = new AbortController()
     const cancel = () => abort.abort()
     signal.addEventListener("abort", cancel, { once: true })
@@ -47,11 +49,11 @@ export async function make(transport: Transport) {
     try {
       const id = await transport.open(target, abort.signal)
       const socket = new TunnelSocket(transport, id)
-      if (!BrowserProxyMachine.admits(state) || abort.signal.aborted) {
+      if (!BrowserProxyMachine.admits(state) || abort.signal.aborted || !allows(target)) {
         socket.destroy()
         throw new Error("Browser proxy connection was cancelled")
       }
-      tunnels.add(socket)
+      tunnels.set(socket, target)
       socket.once("close", () => tunnels.delete(socket))
       return socket
     } finally {
@@ -156,12 +158,18 @@ export async function make(transport: Transport) {
     host: "127.0.0.1",
     port: address.port,
     credentials: { username, password },
+    /** Ends the tunnels whose target is no longer allowed, and the page's connections through them. */
+    recheck() {
+      tunnels.forEach((target, socket) => {
+        if (!allows(target)) socket.destroy()
+      })
+    },
     close() {
       const next = BrowserProxyMachine.transition(state, { type: "close" })
       state = next.state
       next.effects.forEach(() => {
         pending.forEach((abort) => abort.abort())
-        tunnels.forEach((socket) => socket.destroy())
+        tunnels.forEach((_target, socket) => socket.destroy())
         clients.forEach((socket) => socket.destroy())
         server.close(() => closed.resolve())
       })

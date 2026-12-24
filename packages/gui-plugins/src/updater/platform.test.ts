@@ -62,6 +62,8 @@ class FakeSession {
     onBeforeRequest: (_urls: { urls: string[] } | null, filter: Filter | null = null) => {
       this.filter = filter
     },
+    onCompleted: () => undefined,
+    onErrorOccurred: () => undefined,
   }
 
   constructor(readonly partition: string) {}

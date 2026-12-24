@@ -41,21 +41,29 @@ async function start(first: Fields) {
   }
 }
 
-type Listener = (details: { url: string }, callback: (response: { cancel?: boolean }) => void) => void
+type Ended = (details: { id: number; url: string }) => void
+type Listener = (details: { id: number; url: string }, callback: (response: { cancel?: boolean }) => void) => void
 
 /** Electron keeps one `onBeforeRequest` listener per session: the last one. */
 function electronSession() {
   let listener: Listener | undefined
+  let ended: Ended | undefined
+  let requests = 0
   const calls: string[] = []
 
   return {
     calls,
-    webRequest: { onBeforeRequest: (_filter: { urls: string[] } | null, next?: Listener) => void (listener = next) },
+    webRequest: { onBeforeRequest: (_filter: { urls: string[] } | null, next?: Listener) => void (listener = next),
+      onCompleted: (_filter: { urls: string[] }, next: Ended) => void (ended = next),
+      onErrorOccurred: () => undefined,
+    },
     closeAllConnections: async () => void calls.push("closed connections"),
+    /** The last request of the session has ended. */
+    end: (url: string) => ended?.({ id: requests, url }),
     ask: (url: string) =>
       new Promise<boolean>((resolve) => {
         if (!listener) return resolve(true)
-        listener({ url }, ({ cancel }) => resolve(!cancel))
+        listener({ id: ++requests, url }, ({ cancel }) => resolve(!cancel))
       }),
   }
 }
@@ -109,6 +117,31 @@ test("a contour turned on while the app runs refuses at once and ends only the s
   expect(network.closed()).toBe(false)
   await administrator(contour)
   expect(seen).toEqual([true, true])
+})
+
+test("only a session with an open connection outside the contour is cut", async () => {
+  const { network, administrator } = await start(undefined)
+  const [ended, streaming, socket, listed] = [electronSession(), electronSession(), electronSession(), electronSession()]
+  const cut: unknown[] = []
+  const switched: boolean[] = []
+  network.onLeft((session) => void cut.push(session))
+  network.onSwitched((closed) => void switched.push(closed))
+  for (const session of [ended, streaming, socket, listed]) network.guard(session)
+  await ended.ask("https://cloud.example/v1")
+  ended.end("https://cloud.example/v1")
+  await streaming.ask("https://cloud.example/stream")
+  // Electron reports a WebSocket as completed after its handshake, while it is still open.
+  await socket.ask("wss://cloud.example/live")
+  socket.end("wss://cloud.example/live")
+  await listed.ask("https://loginom.example/stream")
+  await administrator(contour)
+  expect(cut).toEqual([streaming, socket])
+  expect(switched).toEqual([true])
+  // The list of a closed contour can lose an address too.
+  await administrator({ network: "closed", allowed: [] })
+  expect(cut).toEqual([streaming, socket, listed])
+  await administrator(undefined)
+  expect(switched).toEqual([true, false])
 })
 
 test("an app that started in the contour stays there until a restart", async () => {

@@ -4,8 +4,7 @@ import type { Session } from "@opencode/schema/session"
 import { Browser } from "@opencode/plugin-browser/rpc"
 import { BrowserProxy } from "@opencode/plugin-browser/proxy"
 import { Effect } from "effect"
-import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
-import { contourAllowsHost, hostAddress } from "../desktop-network"
+import { contourAllowsHost, onContourChange } from "../desktop-network"
 import { Base64 } from "effect/encoding"
 
 export type BrowserNetwork = Effect.Success<ReturnType<typeof createBrowserNetwork>>
@@ -20,29 +19,34 @@ export const createBrowserNetwork = Effect.fn("BrowserNetwork.create")(function*
 
   const proxy = yield* Effect.acquireRelease(
     Effect.tryPromise(() =>
-      BrowserProxy.make({
+      BrowserProxy.make(
+        {
+          open: (target, signal) =>
+            Effect.runPromise(input.rpc["tunnel.open"]({ ...input.attachment, target }, options), { signal }),
+          read: (tunnelID, signal) =>
+            Effect.runPromise(input.rpc["tunnel.read"]({ ...input.attachment, tunnelID }, options), { signal }),
+          write: (tunnelID, data, end, signal) =>
+            Effect.runPromise(
+              input.rpc["tunnel.write"]({ ...input.attachment, tunnelID, data: Base64.encode(data), end }, options),
+              { signal },
+            ),
+          close: (tunnelID) =>
+            Effect.runPromise(
+              input.rpc["tunnel.close"]({ ...input.attachment, tunnelID }, options).pipe(Effect.timeout("5 seconds")),
+            ),
+        },
         // Chromium asks this proxy for more than the pages `guardRequests` sees, such as connections it opens ahead.
-        open: (target, signal) =>
-          contourAllowsHost(target.host, target.port)
-            ? Effect.runPromise(input.rpc["tunnel.open"]({ ...input.attachment, target }, options), { signal })
-            : Promise.reject(NetworkMode.closedError(hostAddress(target.host, target.port))),
-        read: (tunnelID, signal) =>
-          Effect.runPromise(input.rpc["tunnel.read"]({ ...input.attachment, tunnelID }, options), { signal }),
-        write: (tunnelID, data, end, signal) =>
-          Effect.runPromise(
-            input.rpc["tunnel.write"]({ ...input.attachment, tunnelID, data: Base64.encode(data), end }, options),
-            { signal },
-          ),
-        close: (tunnelID) =>
-          Effect.runPromise(
-            input.rpc["tunnel.close"]({ ...input.attachment, tunnelID }, options).pipe(Effect.timeout("5 seconds")),
-          ),
-      }),
+        (target) => contourAllowsHost(target.host, target.port),
+      ),
     ),
     (proxy) => Effect.promise(() => proxy.close()),
   )
 
   const partition = session.fromPartition(input.partition)
+  yield* Effect.acquireRelease(
+    Effect.sync(() => onContourChange(proxy.recheck)),
+    (stop) => Effect.sync(stop),
+  )
   yield* Effect.addFinalizer(() => Effect.promise(() => partition.closeAllConnections()))
   // This is the browser's private partition, not the app/API connection. Never
   // bypass localhost: it must resolve on the machine running the OC2 server.

@@ -215,6 +215,20 @@ test.skipIf(process.platform !== "linux")(
 
     // SAFETY: as above, the stand-in implements what the WSL main entry reads until a server is up.
     // oxlint-disable-next-line anti-slop/no-chained-type-assertions -- see SAFETY above
+    const contour = { closed: false }
+
+    const network = await DesktopNetwork.start(async () => ({
+      mode: contour.closed ? "closed" : "online",
+      allowed: [],
+      managed: true,
+      policy: { state: "absent", file: "" },
+    }))
+
+    DesktopNetwork.install(network)
+    cleanups.push(() => {
+      network.stop()
+      DesktopNetwork.install(undefined)
+    })
     await setup(ctx as unknown as MainContext)
     cleanups.unshift(async () => {
       await Promise.all(teardown.map((cleanup) => cleanup()))
@@ -240,6 +254,18 @@ test.skipIf(process.platform !== "linux")(
     expect(terminal.status).toBe(0)
     expect(terminal.stdout.trim()).toBe(profile)
     expect(await readFile(served, "utf8")).toBe(profile)
+
+    // The contour closes while the server runs: it stops, not only its picture in the window.
+    const runtime = state().servers[0]!.runtime
+
+    if (runtime.kind !== "ready") throw new Error("The server stopped by itself")
+    contour.closed = true
+    await network.refresh()
+    const stopped = Date.now() + 10_000
+
+    while (state().servers[0]?.runtime.kind !== "stopped" && Date.now() < stopped) await Bun.sleep(20)
+    expect(state().servers[0]?.runtime.kind).toBe("stopped")
+    await expect(fetch(runtime.url)).rejects.toThrow()
   },
   20_000,
 )

@@ -3,7 +3,7 @@ import { SPELLCHECK_ENABLED_KEY, SPELLCHECK_LANGUAGES_KEY } from "../storage/key
 import { getStore } from "../storage/store"
 import { defaultSpellcheckLanguages } from "./spellcheck-languages"
 import { nativeLanguageOptions, nativeT } from "./translations"
-import { contourClosed, onContourClosed } from "@opencode/gui-plugins/desktop-network"
+import { contourClosed, onContourSwitched } from "@opencode/gui-plugins/desktop-network"
 
 // macOS checks spelling with the system spellchecker, which detects the language itself; Electron
 // ignores dictionary choices there.
@@ -11,13 +11,17 @@ const choosesLanguages = process.platform !== "darwin"
 
 // Chromium downloads its dictionaries from Google. The closed contour points it at this computer, where nothing answers:
 // dictionaries that are already on disk go on working.
-function keepDictionariesLocal() {
-  if (choosesLanguages) session.defaultSession.setSpellCheckerDictionaryDownloadURL("http://127.0.0.1:9/")
+const noDictionaries = "http://127.0.0.1:9/"
+
+const chromiumDictionaries = "https://redirector.gvt1.com/edgedl/chrome/dict/"
+
+function dictionariesFrom(url: string) {
+  if (choosesLanguages) session.defaultSession.setSpellCheckerDictionaryDownloadURL(url)
 }
 
 export function applySpellcheck() {
-  if (contourClosed()) keepDictionariesLocal()
-  onContourClosed(keepDictionariesLocal)
+  if (contourClosed()) dictionariesFrom(noDictionaries)
+  onContourSwitched((closed) => dictionariesFrom(closed ? noDictionaries : chromiumDictionaries))
 
   // Setting languages also turns the spellchecker on, so the stored on/off state goes last.
   if (choosesLanguages) session.defaultSession.setSpellCheckerLanguages(spellcheckLanguages())

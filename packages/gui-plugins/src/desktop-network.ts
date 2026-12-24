@@ -65,7 +65,7 @@ function savedConfig(text: string): { config?: string } | undefined {
   }
 }
 
-type RequestDetails = { readonly url: string }
+type RequestDetails = { readonly id: number; readonly url: string }
 
 /** What a plugin adds to the check of one session; `false` refuses. */
 export type RequestRule = (details: RequestDetails) => boolean | Promise<boolean>
@@ -77,8 +77,18 @@ type GuardedSession = {
       listener: (details: RequestDetails, callback: (response: { cancel?: boolean }) => void) => void,
     ): void
     onBeforeRequest(listener: null): void
+    onCompleted(filter: { urls: string[] }, listener: (details: RequestDetails) => void): void
+    onErrorOccurred(filter: { urls: string[] }, listener: (details: RequestDetails) => void): void
   }
   closeAllConnections(): Promise<void>
+}
+
+type SessionUse = {
+  readonly rules: Set<RequestRule>
+  /** Origins outside this computer the session has asked. */
+  readonly used: Set<string>
+  /** The same for requests that have not ended, by request; WebSockets by origin. */
+  readonly open: Map<number | string, string>
 }
 
 // The app's own schemes stay out: every asset of the window would wait for the main thread twice.
@@ -89,8 +99,10 @@ export type Network = Awaited<ReturnType<typeof start>>
 export async function start(read: () => Promise<NetworkMode.Snapshot>, interval?: number) {
   const live = NetworkMode.live(read, interval)
   await live.snapshot()
-  const listeners = new Set<() => void>()
-  const sessions = new Map<GuardedSession, { readonly rules: Set<RequestRule>; readonly used: Set<string> }>()
+  const switched = new Set<(closed: boolean) => void>()
+  const left = new Set<(session: GuardedSession) => void>()
+  const changed = new Set<() => void>()
+  const sessions = new Map<GuardedSession, SessionUse>()
   const sockets = new Map<Socket, { readonly host: string; readonly port: number }>()
   // `live` has a snapshot from here on.
   const snapshot = () => live.current() ?? { mode: "closed" as const, allowed: [] }
@@ -107,19 +119,24 @@ export async function start(read: () => Promise<NetworkMode.Snapshot>, interval?
     for (const [socket, { host, port }] of sockets)
       if (!allowsHost(host, port)) socket.destroy(NetworkMode.closedError(hostAddress(host, port)))
 
-    for (const [session, { used }] of sessions) {
-      const left = [...used].filter((origin) => !allows(origin))
-
-      if (!left.length) continue
-      left.forEach((origin) => used.delete(origin))
-      // Electron cannot end one request, so the whole session reconnects.
-      void session.closeAllConnections()
-    }
-
-    const closes = closed() && !wasClosed
+    const switches = closed() !== wasClosed
     wasClosed = closed()
 
-    if (closes) listeners.forEach((listener) => listener())
+    if (switches) switched.forEach((listener) => listener(wasClosed))
+
+    for (const [session, { used, open }] of sessions) {
+      if ([...used].some((origin) => !allows(origin))) void session.closeAllConnections()
+
+      // `closeAllConnections` ends idle connections only. A WebSocket or a stream goes on delivering, so the owner of
+      // the session has to end it in another way.
+      if ([...open.values()].some((origin) => !allows(origin))) left.forEach((listener) => listener(session))
+
+      for (const origin of used) if (!allows(origin)) used.delete(origin)
+
+      for (const [id, origin] of open) if (!allows(origin)) open.delete(id)
+    }
+
+    changed.forEach((listener) => listener())
   })
 
   return {
@@ -128,11 +145,32 @@ export async function start(read: () => Promise<NetworkMode.Snapshot>, interval?
     allowsHost,
     snapshot: live.current,
     refresh: live.snapshot,
-    /** Runs each time the contour closes under a running app. A contour that was closed at start calls nobody. */
-    onClosed(listener: () => void) {
-      listeners.add(listener)
+    /** Runs each time a running app enters or leaves the contour. A contour that was closed at start calls nobody. */
+    onSwitched(listener: (closed: boolean) => void) {
+      switched.add(listener)
 
-      return () => void listeners.delete(listener)
+      return () => void switched.delete(listener)
+    },
+    onClosed(listener: () => void) {
+      const closes = (closed: boolean) => {
+        if (closed) listener()
+      }
+
+      switched.add(closes)
+
+      return () => void switched.delete(closes)
+    },
+    /** Runs for a session that still holds an open connection to an address the contour has just excluded. */
+    onLeft(listener: (session: GuardedSession) => void) {
+      left.add(listener)
+
+      return () => void left.delete(listener)
+    },
+    /** Runs after every change of the mode or of the list. */
+    onChange(listener: () => void) {
+      changed.add(listener)
+
+      return () => void changed.delete(listener)
     },
 
     /**
@@ -142,17 +180,29 @@ export async function start(read: () => Promise<NetworkMode.Snapshot>, interval?
      */
     guard(session: GuardedSession, rule?: RequestRule) {
       const known = sessions.get(session)
-      const { rules, used } = known ?? { rules: new Set<RequestRule>(), used: new Set<string>() }
+      const use: SessionUse = known ?? { rules: new Set(), used: new Set(), open: new Map() }
+      const { rules, used, open } = use
 
       if (rule) rules.add(rule)
 
       if (!known) {
-        sessions.set(session, { rules, used })
+        sessions.set(session, use)
+        const ended = (details: RequestDetails) => {
+          // The end of a WebSocket request is the end of its handshake; only the page knows when the socket closes.
+          if (!webSocket(details)) open.delete(details.id)
+        }
+
+        session.webRequest.onCompleted({ urls: guardedUrls }, ended)
+        session.webRequest.onErrorOccurred({ urls: guardedUrls }, ended)
         session.webRequest.onBeforeRequest({ urls: guardedUrls }, (details, callback) => {
           if (!allows(details.url)) return callback({ cancel: true })
           const origin = URL.parse(details.url)
 
-          if (origin?.host && !NetworkMode.isLoopback(origin)) used.add(`${origin.protocol}//${origin.host}`)
+          if (origin?.host && !NetworkMode.isLoopback(origin)) {
+            const address = `${origin.protocol}//${origin.host}`
+            used.add(address)
+            open.set(webSocket(details) ? address : details.id, address)
+          }
           decide([...rules], details, (allowed) => callback({ cancel: !allowed || !allows(details.url) }))
         })
       }
@@ -229,6 +279,11 @@ export const contourAllows = (url: string) => current.network?.allows(url) ?? tr
 /** Whether a connection without a scheme, such as a tunnel, may open. */
 export const contourAllowsHost = (host: string, port: number) => current.network?.allowsHost(host, port) ?? true
 
+export const onContourChange = (listener: () => void) => current.network?.onChange(listener) ?? (() => undefined)
+
+export const onContourSwitched = (listener: (closed: boolean) => void) =>
+  current.network?.onSwitched(listener) ?? (() => undefined)
+
 export const onContourClosed = (listener: () => void) => current.network?.onClosed(listener) ?? (() => undefined)
 
 /** `guard` of this process's network; without one the rule alone decides. */
@@ -244,6 +299,8 @@ export function guardRequests(session: GuardedSession, rule?: RequestRule) {
     session.webRequest.onBeforeRequest(null)
   }
 }
+
+const webSocket = (details: RequestDetails) => /^wss?:/.test(details.url)
 
 // Answers at once unless a rule has to wait: Chromium holds the request meanwhile. A rule that fails refuses.
 function decide(rules: readonly RequestRule[], details: RequestDetails, answer: (allowed: boolean) => void) {
