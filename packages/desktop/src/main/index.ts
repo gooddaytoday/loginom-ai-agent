@@ -22,7 +22,10 @@ configureApplication()
 
 // Loginom AI Agent (B4.8a): the installer runs `--verify-resources` after it copies the app (0.4). Verify and exit with 0
 // or 1 before the single-instance lock, so neither a window nor the service starts.
-if (process.argv.includes("--verify-resources"))
+if (process.argv.includes("--verify-resources")) {
+  // It reads files only. Without these Chromium looks for a proxy by itself (the name `wpad`), also in «Закрытый контур».
+  app.commandLine.appendSwitch("no-proxy-server")
+  app.commandLine.appendSwitch("host-resolver-rules", "MAP * ~NOTFOUND")
   void LoginomResources.verify(LoginomResources.installation(app)).then(
     () => app.exit(0),
     (error) => {
@@ -30,7 +33,7 @@ if (process.argv.includes("--verify-resources"))
       app.exit(1)
     },
   )
-else if (acquireApplicationLock()) {
+} else if (acquireApplicationLock()) {
   // Buffer incoming links while the first window opens and before the lifecycle module loads.
   app.on("second-instance", captureSecondInstance)
 
