@@ -2,7 +2,7 @@ export * as MachinePolicy from "./policy.js"
 
 import { execFile } from "node:child_process"
 import { constants, type Stats } from "node:fs"
-import { lstat, open, stat } from "node:fs/promises"
+import { lstat, open, realpath, stat } from "node:fs/promises"
 import path from "node:path"
 import { promisify } from "node:util"
 import type { PolicyIssue } from "./policy-issues.js"
@@ -110,11 +110,11 @@ export type ReadOptions = {
 }
 
 export async function read(options: ReadOptions = {}): Promise<Result> {
-  const file = options.file ?? (await existing())
+  const file = options.file ?? (process.platform === "win32" ? await windowsFile() : filePath())
   const before = await signature(file).catch((error: unknown) => (missing(error) ? undefined : "unreadable"))
   if (before === undefined) return { state: "absent", file }
   try {
-    if (!(await (options.trusted ?? remembered)(file, options.signal)))
+    if (!(await (options.trusted ?? administratorFile)(file, options.signal)))
       return { state: "invalid", file, issue: "permissions" }
     // O_NOFOLLOW does not exist on Windows, where the access check rejects reparse points.
     const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
@@ -136,17 +136,43 @@ function missing(error: unknown) {
   return error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ENOTDIR")
 }
 
-// An employee can start the app with another %ProgramData%. The file at the usual place still counts.
-async function existing() {
-  const file = filePath()
-  if (process.platform !== "win32") return file
-  const usual = filePath("win32", {})
+type WindowsSystem = { readonly folder: string; readonly programData?: string }
+let windowsSystem: Promise<WindowsSystem> | undefined
+
+// An employee can start the app with another %ProgramData% or %SystemRoot%, so neither says where the file is. The
+// kernel's own link names the system folder and the registry names ProgramData, once for a process. Where the registry
+// tool is forbidden, a file at the usual place still counts.
+async function windowsFile() {
+  const system = await (windowsSystem ??= readWindowsSystem())
+  if (system.programData) return filePath("win32", { ProgramData: system.programData })
+  const usual = filePath("win32", { ProgramData: path.win32.join(path.win32.parse(system.folder).root, "ProgramData") })
   return (await stat(usual).then(
     () => true,
     (error: unknown) => !missing(error),
   ))
     ? usual
-    : file
+    : filePath()
+}
+
+async function readWindowsSystem(): Promise<WindowsSystem> {
+  const linked = await realpath("\\\\?\\GLOBALROOT\\SystemRoot").catch(() => "")
+  const folder = /^[a-z]:\\/i.test(linked) ? linked : process.env.SystemRoot || "C:\\Windows"
+  const key = "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList"
+  const query = run(path.win32.join(folder, "System32\\reg.exe"), ["query", key, "/v", "ProgramData"], {
+    windowsHide: true,
+    timeout: 5_000,
+  })
+  return query.then(
+    ({ stdout }) => ({ folder, programData: registryProgramData(stdout, folder.slice(0, 2)) }),
+    () => ({ folder }),
+  )
+}
+
+/** ProgramData from the answer of `reg query`; `undefined` when it does not name a folder on a drive. */
+export function registryProgramData(output: string, drive: string) {
+  const value = /^\s+ProgramData\s+REG_(?:EXPAND_)?SZ\s+(\S.*?)\s*$/m.exec(output)?.[1]
+  const folder = value?.replace(/^%SystemDrive%/i, () => drive)
+  return folder && /^[a-z]:\\[^%]+$/i.test(folder) ? folder : undefined
 }
 
 async function signature(file: string) {
@@ -154,21 +180,32 @@ async function signature(file: string) {
   return entries.map((entry: Stats) => [entry.ino, entry.size, entry.mtimeMs, entry.ctimeMs].join(":")).join("|")
 }
 
-// PowerShell takes most of a second, and the snapshot is read before every request. A change of the file, of its folder
-// or of their access rights changes the signature.
-const checks = new Map<string, Promise<boolean>>()
-
-async function remembered(file: string, signal?: AbortSignal) {
-  if (process.platform !== "win32") return administratorOnly(file)
-  const key = `${file}|${await signature(file)}`
-  const known = checks.get(key)
-  if (known) return known
-  const check = windowsAdministratorOnly(file, signal)
-  checks.clear()
-  checks.set(key, check)
-  check.catch(() => checks.delete(key))
-  return check
+/**
+ * Asks `check` once for one state of the file. PowerShell takes most of a second, and the snapshot is read before every
+ * request. A change of the file, of its folder or of their access rights changes the signature. A check that could not
+ * run, for example where the computer's policy forbids PowerShell, is repeated after `retry`, not at every request.
+ */
+export function remember(check: (file: string) => Promise<boolean>, retry = 60_000) {
+  let last: { key: string; answer: Promise<boolean>; until: number } | undefined
+  return async (file: string, signal?: AbortSignal) => {
+    const key = `${file}|${await signature(file)}`
+    if (last?.key !== key || last.until < Date.now()) {
+      const asked = { key, answer: check(file), until: Infinity }
+      asked.answer.catch(() => (asked.until = Date.now() + retry))
+      last = asked
+    }
+    // The answer is everybody's: a caller that gives up stops waiting, not the check.
+    if (!signal) return last.answer
+    signal.throwIfAborted()
+    const stopped = Promise.withResolvers<never>()
+    const stop = () => stopped.reject(signal.reason)
+    signal.addEventListener("abort", stop, { once: true })
+    return Promise.race([last.answer, stopped.promise]).finally(() => signal.removeEventListener("abort", stop))
+  }
 }
+
+const administratorFile =
+  process.platform === "win32" ? remember(windowsAdministratorOnly) : (file: string) => administratorOnly(file)
 
 /** The file and every folder above it, up to `top`, belong to `owner` and nobody else can write to them. */
 export async function administratorOnly(file: string, owner = 0, top = path.parse(file).root) {
@@ -183,9 +220,8 @@ export async function administratorOnly(file: string, owner = 0, top = path.pars
 
 const run = promisify(execFile)
 
-async function windowsAdministratorOnly(file: string, signal?: AbortSignal) {
-  const system = process.env.SystemRoot
-  if (!system || !path.win32.isAbsolute(system)) return false
+async function windowsAdministratorOnly(file: string) {
+  const { folder: system } = await (windowsSystem ??= readWindowsSystem())
   const { stdout } = await run(
     path.win32.join(system, "System32/WindowsPowerShell/v1.0/powershell.exe"),
     [
@@ -197,7 +233,6 @@ async function windowsAdministratorOnly(file: string, signal?: AbortSignal) {
     ],
     {
       env: { SystemRoot: system, LOGINOM_POLICY_FILE: file },
-      signal,
       windowsHide: true,
       timeout: 30_000,
       maxBuffer: 8_192,
@@ -207,10 +242,9 @@ async function windowsAdministratorOnly(file: string, signal?: AbortSignal) {
   return stdout.trim() === "protected"
 }
 
-const windowsAccessScript = `
-$ErrorActionPreference = 'Stop'
+/** Who may own and change the file, for this check and for the script that writes it. PowerShell 5.1. */
+export const windowsProtection = `
 $env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules')
-$file = $env:LOGINOM_POLICY_FILE
 $administrators = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
 $sid = [Security.Principal.SecurityIdentifier]
 
@@ -235,6 +269,12 @@ function Test-Protection($entry, $rights) {
 $replace = 0x500D0040
 # Also reject writes to the file data, attributes and extended attributes.
 $write = $replace -bor 0x116
+`
+
+const windowsAccessScript = `
+$ErrorActionPreference = 'Stop'
+${windowsProtection}
+$file = $env:LOGINOM_POLICY_FILE
 $kind = 'protected'
 $parent = [IO.Directory]::GetParent($file)
 while ($null -ne $parent) {

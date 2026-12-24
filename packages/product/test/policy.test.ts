@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, describe, expect, test } from "bun:test"
 import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
@@ -103,4 +103,72 @@ test.skipIf(process.platform === "win32")("a file the employee can write is refu
   expect(await MachinePolicy.administratorOnly(file, owner + 1, root)).toBe(false)
   // The default check asks for the system administrator's own file.
   if (owner !== 0) expect(await MachinePolicy.read({ file })).toEqual({ state: "invalid", file, issue: "permissions" })
+})
+
+describe("the check of access rights on Windows", () => {
+  const counted = (answer: () => Promise<boolean>) => {
+    const calls: string[] = []
+    return { calls, check: (file: string) => (calls.push(file), answer()) }
+  }
+
+  test("runs once for one state of the file and again when the file changes", async () => {
+    const file = path.join(await temporary(), "policy.json")
+    await writeFile(file, "{}")
+    const { calls, check } = counted(async () => true)
+    const trusted = MachinePolicy.remember(check)
+    expect(await Promise.all([trusted(file), trusted(file)])).toEqual([true, true])
+    expect(await trusted(file)).toBe(true)
+    expect(calls).toHaveLength(1)
+    await writeFile(file, '{"updates":"off"}')
+    expect(await trusted(file)).toBe(true)
+    expect(calls).toHaveLength(2)
+  })
+
+  test("a check that cannot run is not started for every request, only after a pause or a change", async () => {
+    const file = path.join(await temporary(), "policy.json")
+    await writeFile(file, "{}")
+    const { calls, check } = counted(async () => Promise.reject(new Error("PowerShell is forbidden")))
+    const trusted = MachinePolicy.remember(check, 150)
+    const read = () => MachinePolicy.read({ file, trusted })
+    for (let index = 0; index < 5; index++)
+      expect(await read()).toEqual({ state: "invalid", file, issue: "unreadable" })
+    expect(calls).toHaveLength(1)
+    await writeFile(file, '{"updates":"off"}')
+    await read()
+    expect(calls).toHaveLength(2)
+    await Bun.sleep(200)
+    await read()
+    expect(calls).toHaveLength(3)
+  })
+
+  test("a caller that gives up neither waits nor spoils the answer for the others", async () => {
+    const file = path.join(await temporary(), "policy.json")
+    await writeFile(file, "{}")
+    const answer = Promise.withResolvers<boolean>()
+    const { calls, check } = counted(() => answer.promise)
+    const trusted = MachinePolicy.remember(check)
+    const controller = new AbortController()
+    const impatient = MachinePolicy.read({ file, trusted, signal: controller.signal })
+    const patient = MachinePolicy.read({ file, trusted })
+    await Bun.sleep(20)
+    controller.abort(new Error("stopped"))
+    await expect(impatient).rejects.toThrow("stopped")
+    answer.resolve(true)
+    expect(await patient).toEqual({ state: "present", file, fields: {} })
+    expect(calls).toHaveLength(1)
+  })
+})
+
+test.each([
+  ["%SystemDrive%\\ProgramData", "REG_EXPAND_SZ", "C:\\ProgramData"],
+  ["%systemdrive%\\ProgramData", "REG_EXPAND_SZ", "C:\\ProgramData"],
+  ["D:\\Общие данные\\ProgramData", "REG_SZ", "D:\\Общие данные\\ProgramData"],
+  ["%Elsewhere%\\ProgramData", "REG_EXPAND_SZ", undefined],
+  ["ProgramData", "REG_SZ", undefined],
+])("the system's own record of ProgramData is read from the registry: %s", (value, kind, expected) => {
+  const key = "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList"
+  expect(MachinePolicy.registryProgramData(`\r\n${key}\r\n    ProgramData    ${kind}    ${value}\r\n\r\n`, "C:")).toBe(
+    expected,
+  )
+  expect(MachinePolicy.registryProgramData("", "C:")).toBeUndefined()
 })

@@ -1,4 +1,8 @@
 import { describe, expect, test } from "bun:test"
+import { spawnSync } from "node:child_process"
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { MachinePolicy } from "@loginom-ai-agent/product/policy"
 import { applyPolicyLock, type PolicyLockHost, type PolicyLockInput, type PolicyLockResult } from "./lock"
 
@@ -40,7 +44,6 @@ function computer(options: {
 
   const host: PolicyLockHost = {
     platform: options.platform,
-    file,
     read,
     text: async () => {
       if (text === undefined) throw Error("missing")
@@ -223,6 +226,16 @@ describe("the system prompt", () => {
     expect(inner).toContain("S-1-5-18")
   })
 
+  test("Windows never writes into a folder or a file that somebody else prepared", async () => {
+    const machine = computer({ platform: "win32" })
+    await applyPolicyLock(contour, machine.host)
+    const inner = utf16(machine.commands[0].env?.LOGINOM_POLICY_COMMAND ?? "")
+    // The reader's own check decides, and a new folder has its access rights from its creation.
+    expect(inner).toContain("function Test-Protection")
+    expect(inner).toContain("[IO.Directory]::CreateDirectory($fresh, (New-Protection $true))")
+    expect(inner).not.toContain("SetAccessControl($folder")
+  })
+
   test("a list too long for a Windows command line is left to the administrator", async () => {
     const machine = computer({ platform: "win32" })
     const allowed = Array.from({ length: 2_000 }, (_, index) => `https://server-${index}.example:8443`)
@@ -254,5 +267,65 @@ describe("the system prompt", () => {
     expect(mac.args).toContain("Закрепить настройки сети")
     expect(linux.file).toBe("pkexec")
     expect(linux.args[0]).toBe("--disable-internal-agent")
+  })
+})
+
+// The script runs as root of a user namespace, where `chown 0:0` works without an administrator.
+const asRoot = process.getuid?.() === 0 ? [] : ["unshare", "-r"]
+
+const namespaces =
+  process.platform === "linux" && (asRoot.length === 0 || spawnSync("unshare", ["-r", "true"]).status === 0)
+
+describe.skipIf(!namespaces).each(["sh", "bash"])("the script itself in %s", (shell) => {
+  async function write(prepare: (root: string) => Promise<void>) {
+    const root = await mkdtemp(join(tmpdir(), "loginom-lock-"))
+
+    try {
+      await prepare(root)
+      const machine = computer({ platform: "linux" })
+      await applyPolicyLock(contour, machine.host)
+      const [, , , script, name, data] = machine.commands[0].args
+      const [command, ...args] = [...asRoot, shell, "-c", script, name, data, join(root, "agent")]
+      const { status } = spawnSync(command, args)
+
+      const file = join(root, "agent", "policy.json")
+
+      return {
+        status,
+        files: (await readdir(root, { recursive: true })).toSorted(),
+        text: await readFile(file, "utf8").catch(() => undefined),
+        mode: await stat(file).then(
+          (entry) => entry.mode & 0o777,
+          () => undefined,
+        ),
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  }
+
+  test("writes the whole file for everyone to read", async () => {
+    const result = await write(async () => undefined)
+    expect(result).toMatchObject({ status: 0, files: ["agent", "agent/policy.json"], mode: 0o644 })
+    expect(JSON.parse(result.text ?? "")).toEqual(closed)
+  })
+
+  test("does not write through a link in place of the folder", async () => {
+    const result = await write(async (root) => {
+      await mkdir(join(root, "elsewhere"))
+      await symlink(join(root, "elsewhere"), join(root, "agent"))
+    })
+
+    expect(result.status).not.toBe(0)
+    expect(result.files).toEqual(["agent", "elsewhere"])
+  })
+
+  test("does not write into a folder in place of the file", async () => {
+    const result = await write(async (root) => {
+      await mkdir(join(root, "agent", "policy.json"), { recursive: true })
+    })
+
+    expect(result.status).not.toBe(0)
+    expect(result.files).toEqual(["agent", "agent/policy.json"])
   })
 })

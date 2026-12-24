@@ -22,9 +22,8 @@ type Command = { readonly file: string; readonly args: readonly string[]; readon
 
 export type PolicyLockHost = {
   readonly platform: NodeJS.Platform
-  readonly file: string
   readonly read: () => Promise<MachinePolicy.Result>
-  readonly text: () => Promise<string>
+  readonly text: (file: string) => Promise<string>
   /** `undefined` when the program is not on this computer. */
   readonly run: (command: Command) => Promise<{ readonly code: number | null; readonly stderr: string } | undefined>
 }
@@ -48,7 +47,7 @@ export async function applyPolicyLock(
 
   const kept = await foreignFields(host, current)
   const text = JSON.stringify({ ...lock, ...kept.sound }, null, 2) + "\n"
-  const manual = { status: "manual", file: host.file, text } as const
+  const manual = { status: "manual", file: current.file, text } as const
 
   if (!kept.complete) return manual
 
@@ -94,7 +93,7 @@ async function foreignFields(host: PolicyLockHost, current: MachinePolicy.Result
     return { sound, complete: true }
   }
 
-  const text = await host.text().catch(() => undefined)
+  const text = await host.text(current.file).catch(() => undefined)
   const document = Option.getOrUndefined(decodeObject(text?.replace(/^\uFEFF/, "")))
 
   if (!document) return { sound: {}, complete: false }
@@ -196,74 +195,86 @@ try {
 `
 
 // Any user can create a folder in ProgramData, so an employee may have prepared this one, its file or a link instead of
-// them. The folder becomes the administrators' before anything is written into it, and a link is refused. File.Replace
-// keeps the access rights of the file it replaces, hence the protection before and after it.
+// them, and keep them open: a handle outlives a change of access rights. So nothing prepared is ever adopted. Unless the
+// folder already is the administrators', a new one gets its access rights at its creation, takes the file and then takes
+// the name; the prepared folder is moved aside, never deleted. File.Replace keeps the rights of the file it replaces,
+// so only a file that is the administrators' already is replaced that way.
 const windowsWriteScript = (data: string) => `
 $ErrorActionPreference = 'Stop'
-$administrators = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
-$system = [Security.Principal.SecurityIdentifier]::new('S-1-5-18')
-$users = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-545')
-$full = [Security.AccessControl.FileSystemRights]::FullControl
-$read = [Security.AccessControl.FileSystemRights]::ReadAndExecute
-$allow = [Security.AccessControl.AccessControlType]::Allow
-$direct = [Security.AccessControl.PropagationFlags]::None
-
-function Add-Protection($security, $inheritance) {
-  $security.SetOwner($administrators)
-  $security.SetAccessRuleProtection($true, $false)
-  $security.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($administrators, $full, $inheritance, $direct, $allow))
-  $security.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($system, $full, $inheritance, $direct, $allow))
-  $security.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($users, $read, $inheritance, $direct, $allow))
-}
-function Protect-Folder($path) {
-  $security = [Security.AccessControl.DirectorySecurity]::new()
-  Add-Protection $security ([Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit')
-  [IO.Directory]::SetAccessControl($path, $security)
-}
-function Protect-File($path) {
+${MachinePolicy.windowsProtection}
+function New-Protection($folder) {
   $security = [Security.AccessControl.FileSecurity]::new()
-  Add-Protection $security ([Security.AccessControl.InheritanceFlags]::None)
-  [IO.File]::SetAccessControl($path, $security)
+  $inheritance = [Security.AccessControl.InheritanceFlags]::None
+  if ($folder) {
+    $security = [Security.AccessControl.DirectorySecurity]::new()
+    $inheritance = [Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
+  }
+  $security.SetOwner($sid::new('S-1-5-32-544'))
+  $security.SetAccessRuleProtection($true, $false)
+  foreach ($rule in @(@('S-1-5-32-544', 'FullControl'), @('S-1-5-18', 'FullControl'), @('S-1-5-32-545', 'ReadAndExecute'))) {
+    $security.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+      $sid::new($rule[0]),
+      [Security.AccessControl.FileSystemRights]$rule[1],
+      $inheritance,
+      [Security.AccessControl.PropagationFlags]::None,
+      [Security.AccessControl.AccessControlType]::Allow
+    ))
+  }
+  return $security
 }
-function Assert-NoLink($path) {
-  if (([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'link' }
-}
+function Find-Entry($path) { return Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue }
 
 $base = [Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData)
 if (![IO.Path]::IsPathRooted($base)) { exit 1 }
+$mark = [Guid]::NewGuid().ToString('N')
 $folder = [IO.Path]::Combine($base, 'Loginom AI Agent')
-$file = [IO.Path]::Combine($folder, 'policy.json')
-$temporary = [IO.Path]::Combine($folder, '.policy.' + [Guid]::NewGuid().ToString('N'))
+$fresh = $folder + '.new-' + $mark
+$aside = $folder + '.replaced-' + $mark
+$target = $folder
 try {
-  [void][IO.Directory]::CreateDirectory($folder)
-  Assert-NoLink $folder
-  Protect-Folder $folder
-  Assert-NoLink $folder
+  $present = Find-Entry $folder
+  if ($null -eq $present -or !$present.PSIsContainer -or !(Test-Protection $present $replace)) {
+    $target = $fresh
+    [void][IO.Directory]::CreateDirectory($fresh, (New-Protection $true))
+    if (!(Test-Protection (Get-Item -LiteralPath $fresh -Force) $write)) { throw 'folder' }
+  }
+  $file = [IO.Path]::Combine($target, 'policy.json')
+  $temporary = [IO.Path]::Combine($target, '.policy.' + $mark)
   [IO.File]::WriteAllBytes($temporary, [Convert]::FromBase64String('${data}'))
-  Protect-File $temporary
-  if ([IO.File]::Exists($file)) {
-    Assert-NoLink $file
-    Protect-File $file
+  [IO.File]::SetAccessControl($temporary, (New-Protection $false))
+  $old = Find-Entry $file
+  if ($null -ne $old -and $old.PSIsContainer) { throw 'file' }
+  if ($null -ne $old -and (Test-Protection $old $write)) {
     [IO.File]::Replace($temporary, $file, [NullString]::Value, $true)
   } else {
+    if ($null -ne $old) { [IO.File]::Delete($file) }
     [IO.File]::Move($temporary, $file)
   }
-  Protect-File $file
+  if ($target -eq $fresh) {
+    if ($null -ne $present) { [IO.Directory]::Move($folder, $aside) }
+    try {
+      [IO.Directory]::Move($fresh, $folder)
+    } catch {
+      if ($null -ne $present) { [IO.Directory]::Move($aside, $folder) }
+      throw
+    }
+  }
 } catch {
   exit 1
 } finally {
   if ([IO.File]::Exists($temporary)) { [IO.File]::Delete($temporary) }
+  if ([IO.Directory]::Exists($fresh)) { [IO.Directory]::Delete($fresh, $true) }
 }
 exit 0
 `
 
-// $1 is the encoded text, $2 the folder. A rename inside the folder replaces the file whole or not at all.
+// $1 is the encoded text, $2 the folder, which only root can put there or replace. A rename inside the folder replaces the file whole or not at all.
 const posixWriteScript = (decode: "-d" | "-D") => `
 set -eu
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
 umask 022
 file="$2/policy.json"
-[ ! -L "$2" ] && [ ! -d "$file" ]
+if [ -L "$2" ] || [ -d "$file" ]; then exit 1; fi
 mkdir -p "$2"
 chown 0:0 "$2"
 chmod 755 "$2"
@@ -284,9 +295,8 @@ end run`
 function native(): PolicyLockHost {
   return {
     platform: process.platform,
-    file: MachinePolicy.filePath(),
     read: () => MachinePolicy.read(),
-    text: () => readFile(MachinePolicy.filePath(), "utf8"),
+    text: (file) => readFile(file, "utf8"),
     run: (command) =>
       new Promise((resolve) => {
         const child = spawn(command.file, command.args, {
