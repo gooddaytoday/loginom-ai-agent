@@ -54,7 +54,7 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
   validate:implementation.validate,configure:(ctx,p,drivers)=>drivers.configureCalculator(ctx,p)});}
  const nodeApplyDriverFactory=options=>{
   const {operation,execute,onRecord,now,receiptOptions}=options;
-  let channel,activeSignal,configured,mapping,columns,executionDriver,executionReceipt,multipleOutputs,preconfiguration,inputCheckpoint,outputCheckpoint,configurationGraph,openCheckpoint,finishStart,targetPreflight;
+  let channel,activeSignal,configured,mapping,columns,executionDriver,executionReceipt,multipleOutputs,preconfiguration,inputCheckpoint,outputCheckpoint,configurationGraph,openCheckpoint,finishStart,targetPreflight,processesChanged=false;
   const graphForRejection=async()=>{
    const g=await operation.nodeTargetAdapter.observe({document_id:operation.nodeApply.request.document_id,workflow_ref:operation.nodeApply.request.workflow_ref},operation.deadline);
    requireValue(g.complete===true&&g.document_id===operation.nodeApply.node.document_id&&g.workflow_ref.workflow_id===operation.nodeApply.node.workflow_id,'Complete calculator rollback graph required');
@@ -124,7 +124,7 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
     if(implementation?.beforeOpen){
      const before=await channel.observe({condition:'select owned node before internal preparation',ready:s=>s.prepared_node_context?.surface==='graph'});
      await selectPreparedGraphNode(channel,before,'select node before internal preparation',{refreshReplacedBody:true});
-     preconfiguration=await implementation.beforeOpen(channel,operation.nodeApply.request);
+     preconfiguration=await implementation.beforeOpen(channel,operation.nodeApply.request,ctx.node);
     }
     const opening=await openPreparedWizard(channel);
     if(implementation?.afterOpen)await implementation.afterOpen(channel,operation.nodeApply.request);
@@ -141,7 +141,7 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
       const changed=await implementation.configure(channel,p,{request:operation.nodeApply.request,inputMapping:operation.nodeApply.phases.find(p=>p.phase==='input_mapping')?.value?.native_mapping,preconfiguration,
        ...(implementation.bindingSchema?{bindingSource:operation.variableBindingSource,bindingMapping:operation.nodeApply.phases.find(p=>p.phase==='input_mapping')?.value?.variable_mappings?.find(m=>m.kind==='control')??operation.variableBindingMapping}:{}),
        ...(implementation.type==='transform.col_union_data'?{inputMappings:operation.nodeApply.phases.find(p=>p.phase==='input_mapping')?.value?.ports}:{}),
-       ...(implementation.inspectConfigure?{progress:configureProgress}:{})});configured=changed.configuration;return changed;
+       ...(implementation.inspectConfigure?{progress:configureProgress}:{})});configured=changed.configuration;processesChanged=changed.processes_changed===true;return changed;
      }catch(error){
       if(implementation.inspectConfigure&&configureProgress.pending){
        configureProgress.step=channel.lastPreparedStep;configureProgress.reference=structuredClone(operation.lastReceipt);
@@ -336,6 +336,7 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
     if(implementation?.type==='transform.cross_table'&&implementation.materializedSchema){
      if(mappings.length||operation.nodeApply.request.target.kind==='existing'&&operation.nodeApply.request.finish==='execute'){
       requireValue(operation.nodeApply.request.finish==='execute','CrossTable output edits require fresh execution');
+      if(processesChanged){executionDriver=createNodeExecutionProcedure(channel,ctx.node);await executionDriver.prepare();}
       const firstFinish=await finishConfiguredGraph(channel,executionDriver,'execute',ctx.node);
       const firstExecution=await executionDriver.waitCompleted();
       requireValue(firstExecution.verified===true&&firstExecution.owner_verified===true,'Owned initial materialization required');

@@ -15,18 +15,22 @@ export function verifyGroupingSourceFetch(before,after){
 // The temporary Links view is restored before any field configuration.
 export async function ensureGroupingOutputSources(channel,initial,{verify=verifyGroupingSourceFetch}={}){
  if(initial.node_mapping.source_fields.length)return initial;
- const before=initial.node_mapping,owner=before.node_context,root=initial.wizard.root_ref;
+ return fetchOutputSources(channel,initial,{verify});
+}
+// After a run in this session an output page can still list the columns of that run: the same native button reads them again.
+export async function fetchOutputSources(channel,initial,{verify=()=>true,ready=m=>m.source_fields.length>0,page=s=>s.node_mapping?.verified===true}={}){
+ const before=initial.node_mapping,owner=before.node_context,root=initial.wizard.root_ref,form=before.mapping_wizard??'DerivedDataSourceOutputSocketWizard';
  const bound=s=>s.wizard?.stage==='output_mapping'&&s.wizard.root_ref===root&&same(s.prepared_node_context,owner);
- const control=(s,key)=>{const es=s.ui.elements.filter(e=>e.tid===s.wizard.root_tid+';DerivedDataSourceOutputSocketWizard;'+key&&e.allowed_actions.includes('click'));need(es.length===1,'Grouping source control unavailable: '+key);return es[0];};
+ const control=(s,key)=>{const es=s.ui.elements.filter(e=>e.tid===s.wizard.root_tid+';'+form+';'+key&&e.allowed_actions.includes('click'));need(es.length===1,'Grouping source control unavailable: '+key);return es[0];};
  await channel.perform({condition:'show grouping source links',initialObservation:initial,ready:bound,identity:()=>owner,
   resolve:s=>({verb:'click',ref:control(s,'rbLinks;DisplayEl').ref})});
- const links=await channel.observe({condition:'grouping source retrieval available',ready:s=>bound(s)&&s.ui.elements.some(e=>e.tid===s.wizard.root_tid+';DerivedDataSourceOutputSocketWizard;btnGetSourceColumns'&&e.allowed_actions.includes('click'))});
+ const links=await channel.observe({condition:'grouping source retrieval available',ready:s=>bound(s)&&s.ui.elements.some(e=>e.tid===s.wizard.root_tid+';'+form+';btnGetSourceColumns'&&e.allowed_actions.includes('click'))});
  await channel.perform({condition:'retrieve grouping output source schema',initialObservation:links,ready:bound,identity:()=>owner,
   resolve:s=>({verb:'click',ref:control(s,'btnGetSourceColumns').ref})});
  const loaded=await channel.observe({condition:'grouping source retrieval settled',ready:bound});
  await channel.perform({condition:'restore grouping output table view',initialObservation:loaded,ready:bound,identity:()=>owner,
   resolve:s=>({verb:'click',ref:control(s,'rbTable;DisplayEl').ref})});
  const after=await channel.observe({condition:'complete grouping sources and retained output links',readMappings:true,
-  ready:s=>bound(s)&&s.node_mapping?.verified===true&&s.node_mapping.source_fields.length>0});
+  ready:s=>bound(s)&&page(s)&&s.node_mapping.source_fields.length>0&&ready(s.node_mapping)});
  verify(before,after.node_mapping);return after;
 }

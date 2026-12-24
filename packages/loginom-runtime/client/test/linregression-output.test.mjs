@@ -262,10 +262,40 @@ test('full statistics configure a reduced node without gestures and fail only on
  await assert.rejects(readLinRegressionOutputs({readOutputPort:async()=>({output})},{ports:[1],sample_rows:10,require_exact_numbers:true},
   {portExecution:{},execution:{execution_id:'x'},receipt_id:'r'},mapped),/statistics:"full" needs all nine/);
 });
-test('the linear regression handler runs that check before it opens the settings',()=>{
- let implementation;
- vm.runInNewContext('('+createLinRegressionNodeSupport.toString()+')',{refuseReducedCoefficients,
+test('the linear regression handler runs that check, then drops the old result, before it opens the settings',async()=>{
+ let implementation;const calls=[];
+ vm.runInNewContext('('+createLinRegressionNodeSupport.toString()+')',{refuseReducedCoefficients:async()=>{calls.push('check');},deactivateBeforeEdit:async(_,node)=>{calls.push('inactive '+node);},
   createTabularTransformNodeSupport:(_,value)=>{implementation=value;return {};},linRegressionParametersSchema:{},validateLinRegressionParameters:null,
   linRegressionConfigurationReadback:null,configureLinRegressionOutputs:null,readLinRegressionOutputs:null})({});
- assert.equal(implementation.beforeOpen,refuseReducedCoefficients);
+ const run=async(change={})=>{calls.length=0;await implementation.beforeOpen({},{mode:'enter',finish:'execute',target:{kind:'existing'},...change},'node');return [...calls];};
+ assert.deepEqual(await run(),['check','inactive node']);
+ for(const change of [{mode:'apply'},{finish:'close'},{target:{kind:'new'}}])assert.deepEqual(await run(change),['check']);
+});
+
+// Live 2026-12-24: Response -> Factor and back. Loginom keeps the excluded columns of the earlier target without a source,
+// and lists the table of the new one after its own «get source columns».
+const retargeted=()=>{
+ const m=configuredCoefficients(),left=['Factor_stdError','Factor_TStat'].map((name,i)=>({record_id:'left-'+i,field_id:'9'+i,index:m.target_fields.length+i,name,label:name,type:'real',required:false,inherited:false,excluded:true,source:null,exclusion_source:null}));
+ return {...m,verified:false,source_identity_verified:false,reason:'mapping_excluded_source_absent',target_fields:[...m.target_fields,...left]};
+};
+test('the coefficient table of a changed target is read past the excluded columns of the earlier one',async()=>{
+ const mapping=retargeted(),before=structuredClone(mapping),result=await configureExisting(mapping);
+ assert.equal(result.verified,true);assert.deepEqual(mapping,before);
+ assert.deepEqual(result.ports[1].schema.map(f=>f.name),['Name','Response_coefficients']);
+ for(const change of [m=>m.reason='mapping_source_pending',m=>m.inventory_complete=false,m=>m.target_fields[1].source=null,m=>m.target_fields.at(-1).excluded=false]){
+  const broken=retargeted();change(broken);await assert.rejects(configureExisting(broken));
+ }
+});
+test('a saved table of another target is read again with the native button before it is judged',async()=>{
+ const stale=configuredCoefficients();stale.source_fields=[];stale.target_fields=stale.target_fields.map(f=>({...f,name:f.name.replace('Response','Factor'),source:null,exclusion_source:null}));
+ stale.node_context={node_id:'regression'};const fresh={...retargeted(),node_context:stale.node_context};let mapping=stale;const clicks=[];
+ const form='W;DerivedDataSourceOutputSocketWizard;',button=key=>({tid:form+key,ref:key,allowed_actions:['click']});
+ const channel={async openOutputPort(){},async observe(options){
+   const offset=options.outputColumnPage?.offset??0,fields=mapping.target_fields.slice(offset,offset+8).map(f=>({...f,status:'observed'})),end=offset+fields.length;
+   const s={node_mapping:structuredClone(mapping),prepared_node_context:stale.node_context,ui:{elements:['rbLinks;DisplayEl','btnGetSourceColumns','rbTable;DisplayEl'].map(button)},
+    wizard:{stage:'output_mapping',root_ref:'w',root_tid:'W',output_columns:{fields,page:{status:'complete_definition_page',schema_id:'x',offset,limit:8,total_columns:mapping.target_fields.length,returned:fields.length,next_offset:end===mapping.target_fields.length?null:end}}}};
+   assert.equal(options.ready(s),true,options.condition);return s;},
+  async perform({resolve}){const s={ui:{elements:['rbLinks;DisplayEl','btnGetSourceColumns','rbTable;DisplayEl'].map(button)},wizard:{root_tid:'W'}},action=resolve(s);clicks.push(action.ref);if(action.ref==='btnGetSourceColumns')mapping=fresh;}};
+ const result=await configureLinRegressionOutputs(channel,configuration,{},[],async()=>{});
+ assert.equal(result.verified,true);assert.deepEqual(clicks,['rbLinks;DisplayEl','btnGetSourceColumns','rbTable;DisplayEl']);
 });

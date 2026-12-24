@@ -1,6 +1,7 @@
 import {readOutputDefinitionPages,observeOutputDefinitionPage} from './import-definition-pages.mjs';
 import {closePreparedWizard} from './node-wizard-close.mjs';
 import {alignReadSchema} from './node-read-contract.mjs';
+import {fetchOutputSources} from './grouping-output-sources.mjs';
 const need=(v,m)=>{if(!v)throw Error('Linear regression output: '+m);};
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 export function linRegressionOutputColumns(configuration,port){
@@ -12,13 +13,18 @@ export function linRegressionOutputColumns(configuration,port){
  return port===0?[{name:target.name+'_rergession',label:target.label+'|Регрессия',type:'real'},...configuration.fields.map(({name,label,type,data_kind})=>({name,label,type,data_kind}))]
   :[{name:'Name',label:'Имена входных полей',type:'string'},{name:target.name+'_coefficients',label:target.label+'|Коэффициенты',type:'real'}];
 }
+// A changed target renames the coefficient columns. Loginom keeps the excluded ones of the earlier target in the list, without
+// a source: they are not part of the table and must not make the page unreadable.
+const coefficientPage=s=>s.node_mapping?.inventory_complete===true&&(s.node_mapping.verified===true||s.node_mapping.reason==='mapping_excluded_source_absent')
+ &&s.node_mapping.mapping_wizard==='DerivedDataSourceOutputSocketWizard';
+const earlierTarget=f=>f.excluded===true&&!f.exclusion_source;
 // An excluded coefficient column cannot be returned to the table here, so a
 // reduced node is refused from its port, before its settings open.
 export async function refuseReducedCoefficients(channel,request){
  if(!(request.target.kind==='existing'&&request.mode==='enter'&&request.finish!=='close'&&request.parameters.linear_regression?.statistics==='full'))return;
  await channel.openOutputPort(1);
  const {node_mapping}=await channel.observe({condition:'saved coefficient selection before full statistics',readMappings:true,
-  ready:s=>s.node_mapping?.verified===true&&s.node_mapping.inventory_complete===true&&s.node_mapping.mapping_wizard==='DerivedDataSourceOutputSocketWizard'});
+  ready:coefficientPage});
  await closePreparedWizard(channel);
  need(!node_mapping.target_fields.some(f=>f.excluded),'statistics:"full" needs all nine coefficient columns, but an earlier setup of this node excluded seven and they cannot be restored here; omit statistics to keep name and coefficient, or create a new node; nothing was changed');
 }
@@ -42,18 +48,21 @@ export async function configureLinRegressionOutputs(channel,configuration,p,mapp
  if(configuration.statistics==='full')return {verified:true,cleanup_complete:true,effect_possible:false,deferred_schema:true,
   ports:[0,1].map(port=>({port,schema:linRegressionOutputColumns(configuration,port)}))};
  await channel.openOutputPort(1);
- const ready=s=>s.node_mapping?.verified===true&&s.node_mapping.inventory_complete===true&&s.node_mapping.mapping_wizard==='DerivedDataSourceOutputSocketWizard';
+ const ready=coefficientPage;
  const observe=condition=>channel.observe({condition,readMappings:true,ready});
  let state=await observe('complete native regression coefficients');
- const initial=state.node_mapping,expected=linRegressionOutputColumns(configuration,1),keep=expected.map(f=>f.name);
+ const expected=linRegressionOutputColumns(configuration,1),keep=expected.map(f=>f.name);
+ if(!keep.every(name=>state.node_mapping.target_fields.some(f=>f.name===name&&!f.excluded)))state=await fetchOutputSources(channel,state,{ready:()=>true,page:ready});
+ const initial=state.node_mapping;
  // After release, native sources can be materialized before the coefficient
  // selection was reduced. Admit that unfinished selection only with complete,
  // unique source bindings and the exact intended retained columns.
- const bindings=initial.target_fields.map(f=>f.excluded?f.exclusion_source:f.source);
- const configured=initial.source_fields.length===initial.target_fields.length
+ const table=initial.source_fields.length?initial.target_fields.filter(f=>!earlierTarget(f)):initial.target_fields;
+ const bindings=table.map(f=>f.excluded?f.exclusion_source:f.source);
+ const configured=initial.source_fields.length===table.length
   &&same(initial.target_fields.filter(f=>!f.excluded&&keep.includes(f.name)).map(({name,label,type})=>({name,label,type})),expected)
   &&new Set(bindings.map(s=>s?.record_id)).size===bindings.length
-  &&initial.target_fields.every((f,i)=>bindings[i]?.name===f.name&&bindings[i]?.type===f.type
+  &&table.every((f,i)=>bindings[i]?.name===f.name&&bindings[i]?.type===f.type
    &&initial.source_fields.some(s=>same(s,bindings[i])));
  need((initial.source_fields.length===0||configured)&&initial.target_fields.every(f=>f.required===false&&f.inherited===false),'only optional native coefficient fields can be selected');
  need(keep.every(name=>initial.target_fields.some(f=>f.name===name&&!f.excluded)),'coefficient names differ from the configured target: the saved coefficient table still belongs to the previous target_field. Build a new regression node for the new target and remove or keep this one as the user asked');

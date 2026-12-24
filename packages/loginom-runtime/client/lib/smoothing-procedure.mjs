@@ -31,8 +31,13 @@ export async function configureSmoothing(channel,p,{inputMapping,mode='hodrick_p
  const rules=p.smoothing??before.filter(f=>f.used).map(f=>f.algorithm===1?{field:f.name,family:f.family,...(f.family==='cdf_9_7'?{}:{order:f.order}),depth:f.depth,boundary:f.boundary}:{field:f.name,[f.strength]:f[f.strength]});
  validateSmoothingParameters({smoothing:rules},mode,{target:{kind:'existing'},mappings:[]});
  resolveSmoothingParameters({smoothing:rules},inputs);
- const act=async(s,key,action)=>channel.perform({condition:'set smoothing '+key,initialObservation:s,ready,identity:s=>({node:s.prepared_node_context,field:s.node_smoothing.selected.record_id}),
-  resolve:s=>({...action,ref:one(s,e=>(e.tid===s.wizard.root_tid+';SmoothingWizard;'+key||e.identity?.anchor_tid===s.wizard.root_tid+';SmoothingWizard;'+key)&&e.allowed_actions.includes(action.verb),'Smoothing control unavailable: '+key).ref})});
+ const act=async(s,key,action)=>{
+  const control=s=>s.ui.elements.filter(e=>(e.tid===s.wizard.root_tid+';SmoothingWizard;'+key||e.identity?.anchor_tid===s.wizard.root_tid+';SmoothingWizard;'+key)&&e.allowed_actions.includes(action.verb));
+  // The settings of a field are redrawn after its row is chosen: the values can be there a moment before the controls.
+  if(!control(s).length)s=await channel.observe({condition:'smoothing control drawn: '+key,readSmoothing:true,ready:s=>ready(s)&&control(s).length===1});
+  return channel.perform({condition:'set smoothing '+key,initialObservation:s,ready,identity:s=>({node:s.prepared_node_context,field:s.node_smoothing.selected.record_id}),
+   resolve:s=>{const es=control(s);need(es.length===1,'Smoothing control unavailable: '+key);return {...action,ref:es[0].ref};}});
+ };
  const after=[];
  for(const field of baseline.fields){
   let s=await selectSmoothingField(channel,baseline,field.name);const rule=rules.find(r=>r.field===field.name);

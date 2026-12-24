@@ -6,6 +6,7 @@ import {linRegressionConfigurationReadback} from './linregression-readback.mjs';
 import {readLinRegressionOutputs,configureLinRegressionOutputs,refuseReducedCoefficients} from './linregression-output.mjs';
 import {linRegressionParametersSchema} from './node-api.mjs';
 import {trainConfiguredNode} from './node-execution-procedure.mjs';
+import {deactivateBeforeEdit} from './node-deactivation.mjs';
 const need=(value,message)=>{if(!value)throw Error('LinRegression: '+message);};
 export function createLinRegressionNodeSupport(config){const support=createTabularTransformNodeSupport(config,{
  type:'datamining.lin_regression',modes:['enter','apply','forward','backward','stepwise','ridge','lasso','elastic'],revision:'linregression-v1-internal-2',parameterSchema:linRegressionParametersSchema,
@@ -15,7 +16,10 @@ export function createLinRegressionNodeSupport(config){const support=createTabul
  preflight:(options,ctx,config)=>{const r=options.operation.parameters;
   return preflightTabularSource(options,ctx,config,{required:r.mode!=='apply'&&r.finish!=='close',label:'linregression',resolve:requireRealLinRegressionTarget});},
  configurationObservation:{condition:'linregression feature roles',readLinRegression:true,ready:s=>s.wizard?.stage==='input_mapping'&&s.node_linregression?.verified===true},
- beforeOpen:refuseReducedCoefficients,
+ async beforeOpen(channel,request,node){
+  await refuseReducedCoefficients(channel,request);
+  if(request.mode!=='apply'&&request.finish!=='close'&&request.target.kind==='existing')await deactivateBeforeEdit(channel,node);
+ },
  async configure(channel,p,context){
   if(context.request.finish==='close'){
    const state=await channel.observe({condition:'linregression draft for disposal',readLinRegression:true,ready:s=>s.node_linregression?.verified===true});

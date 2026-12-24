@@ -94,7 +94,8 @@ export async function configureDerivedInlineMapping(channel,configuration,valida
  }
  const after=state.node_mapping;
  need(after.target_fields.length===after.source_fields.length,'Incomplete grouping conditional output');
- await channel.perform({condition:'finish grouping conditional mapping',initialObservation:state,ready,identity:()=>after.node_context,
+ // The port of a saved node has no next page: its caller closes it.
+ if(nextStage!==null)await channel.perform({condition:'finish grouping conditional mapping',initialObservation:state,ready,identity:()=>after.node_context,
   resolve:s=>{const es=s.ui.elements.filter(e=>e.tid===s.wizard.root_tid+';btnNext'&&e.allowed_actions.includes('wizard_step'));need(es.length===1,'Grouping conditional Next unavailable');return {verb:'wizard_step',ref:es[0].ref,expected_stage:nextStage};}});
  return {verified:true,before,after,removed,added_sources:missing.map(f=>f.name)};
 }
