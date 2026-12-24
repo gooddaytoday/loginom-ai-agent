@@ -145,6 +145,7 @@ export async function xsdScenarioSurface(rt,args) {
   };
   const branchLabel = record=>record?.data?.text??record?.data?.Title??'';
   const collapsed = section=>Boolean(section?.collapsed);
+  const panelTransitioning = panel=>Boolean(panel?.isCollapsingOrExpanding || panel?.el?.getActiveAnimation?.());
   const normalizeGuid = value=>typeof value==='string' && /^\{?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\}?$/i.test(value)
     ? value.replace(/[{}]/g,'').toLowerCase() : null;
   const rememberGraph = ()=>{
@@ -340,6 +341,7 @@ export async function xsdScenarioSurface(rt,args) {
       if (palette.filter?.getValue()!==palette.filterValue) palette.filter.setValue(palette.filterValue);
       if (collapsed(palette.section)!==palette.sectionClosed || collapsed(palette.accordion)!==palette.accordionClosed
         || collapsed(palette.activeSection) || expanded.some(record=>record.isExpanded())
+        || [palette.accordion,palette.section,palette.activeSection].some(panelTransitioning)
         || palette.filter?.getValue()!==palette.filterValue) return null;
       restorePaletteAnimation(palette);
       state.palette = null;
@@ -366,22 +368,30 @@ export async function xsdScenarioSurface(rt,args) {
     const view = tree.getView?.();
     const accordionLayout = accordion.getLayout?.();
     const accordionClosed = collapsed(accordion), sectionClosed = collapsed(section);
-    const sectionExpandRequested = !accordionClosed && sectionClosed;
+    const busy = [accordion,section,activeSection].some(panelTransitioning);
+    const accordionExpandRequested = accordionClosed && !busy;
+    const sectionExpandRequested = !accordionClosed && sectionClosed && !busy;
     state.palette = {tree,view,animate:view?.animate,accordion,section,activeSection,filter,filterValue,
       accordionLayout,accordionAnimate:accordionLayout?.animate,expanded:new Set(),
-      sectionClosed,accordionClosed,sectionExpandRequested};
+      sectionClosed,accordionClosed,accordionExpandRequested,sectionExpandRequested};
     if (view) view.animate = false;
     if (accordionLayout) accordionLayout.animate = false;
     if (filterValue) filter.setValue('');
-    if (accordionClosed) accordion.expand(false);
+    if (accordionExpandRequested) accordion.expand(false);
     else if (sectionExpandRequested) section.expand(false);
     return true;
   }
   if (step==='palette_list') {
     const {palette} = state, {accordion,section,activeSection,tree} = palette;
     if (!clear()) return {blocked:'clear'};
-    if (accordion.collapsed!==false) return {blocked:'accordion_collapsed'};
-    if ([accordion,section,activeSection].some(panel=>panel?.el?.getActiveAnimation?.())) return {blocked:'animation'};
+    if ([accordion,section,activeSection].some(panelTransitioning)) return {blocked:'animation'};
+    if (accordion.collapsed!==false) {
+      if (!palette.accordionExpandRequested && accordion.expand) {
+        palette.accordionExpandRequested = true;
+        accordion.expand(false);
+      }
+      return {blocked:'accordion_collapsed'};
+    }
     if (section.collapsed!==false) {
       // ExtJS ignores a section expand until the accordion finishes opening.
       if (!palette.sectionExpandRequested && section.expand) {
@@ -449,7 +459,7 @@ export async function xsdScenarioSurface(rt,args) {
     if (!clear()) return {blocked:'clear'};
     if (accordion.collapsed!==false) return {blocked:'accordion_collapsed'};
     if (section.collapsed!==false) return {blocked:'section_collapsed'};
-    if ([accordion,section,activeSection].some(panel=>panel?.el?.getActiveAnimation?.())) return {blocked:'animation'};
+    if ([accordion,section,activeSection].some(panelTransitioning)) return {blocked:'animation'};
     const view = tree.getView(), viewport = view.el?.dom;
     let row = view.getNode(record);
     if (!row || !viewport?.contains(row) || view.getRecord(row)!==record) return {blocked:'palette_row'};

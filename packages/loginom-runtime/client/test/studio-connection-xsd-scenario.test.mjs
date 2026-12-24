@@ -341,7 +341,7 @@ test('palette lists and adds a reference after ExtJS opens the accordion and the
   });
   assert.deepEqual(listed.output.connections.find(row=>row.label===label),
     {label,scope:'current_module',connection_id});
-  assert.deepEqual(ui.paletteBlocks,['clear','accordion_collapsed','animation','section_collapsed','section_collapsed']);
+  assert.deepEqual(ui.paletteBlocks,['clear','animation','animation','section_collapsed','section_collapsed']);
   assertRestored();
 
   const reference = await run(ui,'add_reference',{label});
@@ -354,6 +354,75 @@ test('palette lists and adds a reference after ExtJS opens the accordion and the
   assertRestored();
   assert.deepEqual(sectionExpandCalls,[[false,0,false],[false,0,false]]);
 });
+
+for (const accordionClosed of [false,true]) test(
+  `palette waits for ExtJS transitions between A1 and A2 (${accordionClosed?'closed':'open'} accordion)`,
+  async ()=>{
+    const ui = scenario(), {local,accordion,section,other} = palette(ui);
+    const connection_id = local.data.connection_id;
+    const expandCalls = [];
+    let collapseTicks = 0;
+    accordion.collapsed = accordionClosed?'left':false;
+    accordion.expand = animate=>{
+      expandCalls.push(['accordion',section.isCollapsingOrExpanding,animate]);
+      accordion.collapsed = false;
+      return accordion;
+    };
+    accordion.collapse = ()=>{accordion.collapsed = 'left';};
+    section.collapsed = 'top';
+    section.el = {getActiveAnimation:()=>null};
+    section.isCollapsingOrExpanding = 0;
+    section.expand = animate=>{
+      expandCalls.push(['section',section.isCollapsingOrExpanding,animate]);
+      if (!section.isCollapsingOrExpanding && accordion.collapsed===false) {
+        section.collapsed = false;
+        other.collapsed = 'top';
+      }
+      return section;
+    };
+    section.collapse = ()=>{
+      section.collapsed = 'top';
+      section.isCollapsingOrExpanding = 1;
+      collapseTicks = 3;
+    };
+    other.expand = ()=>{
+      other.collapsed = false;
+      section.collapse();
+    };
+    ui.page.waitForTimeout = async ()=>{
+      if (collapseTicks && --collapseTicks===0) section.isCollapsingOrExpanding = 0;
+    };
+    const expectedExpands = accordionClosed?[['accordion',0,false],['section',0,false]]:[['section',0,false]];
+    function assertRestored() {
+      assert.equal(section.isCollapsingOrExpanding,0,'cleanup must wait for the collapse transition');
+      assert.equal(section.collapsed,'top');
+      assert.equal(accordion.collapsed,accordionClosed?'left':false);
+      assert.equal(other.collapsed,false);
+      assert.deepEqual(expandCalls,expectedExpands);
+    }
+
+    const listed = await run(ui,'list_palette');
+    assert.partialDeepStrictEqual(listed,{
+      status:'SUCCEEDED',effect_possible:false,cleanup_complete:true,output:{package_saved:false},
+    });
+    assert.deepEqual(listed.output.connections.find(row=>row.connection_id===connection_id),
+      {label:local.data.text,scope:'current_module',connection_id});
+    assertRestored();
+
+    // A user can also start a collapse immediately before the next Dock call.
+    section.collapse();
+    expandCalls.length = 0;
+    ui.paletteBlocks = [];
+    const reference = await run(ui,'add_reference',{connection_id});
+    assert.partialDeepStrictEqual(reference,{status:'SUCCEEDED',cleanup_complete:true,output:{
+      node_id:'reference-0',node_kind:'reference',port:'Output_Connection-0',package_saved:false,
+    }},JSON.stringify(reference.error));
+    assert.deepEqual(ui.paletteBlocks.slice(0,3),['animation','animation','animation']);
+    const port = ui.nodes[0].GetReferenceInputPort().GetData();
+    assert.equal(port.InputLink.SourcePort.Parent.ParentNode.Guid,connection_id);
+    assertRestored();
+  },
+);
 
 for (const stage of ['palette_tree','palette_store']) test(`palette listing reports a timeout at ${stage}`,async ()=>{
   const ui = scenario(), {restored} = palette(ui);
@@ -401,7 +470,7 @@ test('palette waits for animation, a visible hit, and two stable coordinates bef
   const obstruction = ui.addElement(ui.document.body,'div');
   row.rect.y = 420;
   accordion.collapsed = false;
-  let mask, animating = false;
+  let mask;
   let polls = 0, scrolls = 0;
   ui.paletteBlocks = [];
   ui.model.Items.pnlConnections.ensureVisible = ()=>{
@@ -409,7 +478,7 @@ test('palette waits for animation, a visible hit, and two stable coordinates bef
     accordion.collapsed = 'left';
     section.collapsed = 'top';
   };
-  accordion.el = {getActiveAnimation:()=>animating?{}:null};
+  section.el = {getActiveAnimation:()=>null};
   row.scrollIntoView = ({block})=>{assert.equal(block,'nearest');scrolls++;};
   ui.page.waitForTimeout = async ()=>{
     switch (++polls) {
@@ -421,10 +490,10 @@ test('palette waits for animation, a visible hit, and two stable coordinates bef
         break;
       case 3:
         section.collapsed = false;
-        animating = true;
+        section.isCollapsingOrExpanding = 1;
         break;
       case 4:
-        animating = false;
+        section.isCollapsingOrExpanding = 0;
         break;
       case 5:
         row.rect.y = 330;
