@@ -59,11 +59,11 @@ async function coarseFixture() {
   scenario.FDiagram = {FmxGraph:{container:canvas}};
   f.page.evaluate = async code=>structuredClone(await runInNewContext(code,f.globals));
   f.page.mouse = {click:async (x,y)=>f.document.elementFromPoint(x,y).click()};
-  const run = async options=>{
+  const run = async (options,clock=Date)=>{
     const admitted = op.prepare({operation_id:'op-1',document_id:'doc-1',workflow_id:'wf-1',node_id:'node-1',
       view_guid:view_id,return_to_scenario:false,...options},f.workspaceContext);
-    const task = {...admitted.browserTask,operationId:'op-1',deadline:Date.now()+15000};
-    const receipt = structuredClone(await runInNewContext(op.browserCode(task),{page:f.page}));
+    const task = {...admitted.browserTask,operationId:'op-1',deadline:clock.now()+15000};
+    const receipt = structuredClone(await runInNewContext(op.browserCode(task),{page:f.page,Date:clock}));
     op.validateReceipt(admitted,receipt);
     return receipt;
   };
@@ -135,8 +135,12 @@ test('Coarse Classes refuses a collapsed fine picker before recording any effect
   assert.equal(result.error.code,'COARSE_FIELD_PICKER_UNAVAILABLE');
 });
 
-for (const [valueField,plot] of [['DisplayName','layers'],['text','text'],['DisplayName','empty']]) test(
-  'Coarse Classes verifies the fine chart, intervals and sidebar after selecting W with '+plot, async ()=>{
+for (const [valueField,plot,staleField] of [
+  ['DisplayName','layers'],['text','text'],['DisplayName','empty'],['text','unchanged labels'],
+  ['text','unchanged labels',true],
+]) test(
+  staleField ? 'Coarse Classes refuses a stale fine picker even after the intervals refresh'
+    : 'Coarse Classes verifies the fine chart, intervals and sidebar after selecting W with '+plot, async ()=>{
   const {f,viewer,nested,run} = await coarseFixture();
   const [z,w] = ['Z','W'].map(DisplayName=>({data:{DisplayName}}));
   const {grdUsedColumns,grdBinning} = viewer.Items;
@@ -155,8 +159,12 @@ for (const [valueField,plot] of [['DisplayName','layers'],['text','text'],['Disp
   const chart = control(nested,'cntFineClassesChart');
   const svg = f.addElement(chart,'svg',{className:'main-svg'});
   const tick = plot === 'layers' && f.addElement(svg,'g',{className:'xtick'});
-  const label = plot === 'empty' ? null : f.addElement(tick || svg,'text',{text:'Z'});
-  if (plot !== 'text') {
+  const unchanged = plot === 'unchanged labels';
+  const axesLabels = ['Доля','WoE','IV','Начальный класс'];
+  const hasExtraAxes = plot === 'layers' || plot === 'empty';
+  const label = plot === 'empty' || unchanged ? null : f.addElement(tick || svg,'text',{text:'Z'});
+  if (unchanged) for (const text of axesLabels) f.addElement(svg,'text',{text});
+  if (hasExtraAxes) {
     const axes = f.addElement(chart,'svg',{className:'main-svg'});
     f.addElement(axes,'text',{text:'Начальный класс'});
     f.addElement(chart,'svg',{className:'main-svg'});
@@ -191,38 +199,54 @@ for (const [valueField,plot] of [['DisplayName','layers'],['text','text'],['Disp
   const expand = control(nested,'btnExpandFineChart'), collapse = control(nested,'btnCollapseFineChart');
   combo.style.display = collapse.style.display = 'none';
   expand.click = ()=>{
+    grdUsedColumns.el.dom.style.display = 'none';
     expand.style.display = 'none';
     combo.style.display = collapse.style.display = '';
   };
   collapse.click = ()=>{
     collapsing = true;
+    grdUsedColumns.el.dom.style.display = '';
     combo.style.display = collapse.style.display = 'none';
     expand.style.display = '';
   };
   f.page.mouse = {click:async (x,y)=>f.document.elementFromPoint(x,y).click()};
+  let now = Date.now();
+  const clock = class extends Date { static now() { return now; } };
   f.page.waitForTimeout = async ()=>{
     assert.equal(dispatched,1);
+    now += 1000;
     if (collapsing) { selected = w; return; }
-    assert.ok(++waits <= 5,'Expected field, store and plot to settle');
-    if (waits === 1) status.style.display = 'none';
-    if (waits === 2) rows = [{data:{Index:1,Mark:'W range'}}];
-    if (waits === (plot === 'text' ? 4 : 3)) selected = w;
-    if (waits === (plot === 'text' ? 2 : 4) && label) {
+    if (++waits === 1) {
+      status.style.display = 'none';
+      if (staleField) option = options[0];
+    }
+    if (waits === 3) rows = [{data:{Index:1,Mark:'W range'}}];
+    if (waits === 4 && label) {
       label.textContent = 'W';
       if (bar) bar.setAttribute('d','M0,2');
     }
   };
-  const layout = expanded=>run({action:'layout',chart:{kind:'fine',expanded}});
+  const layout = expanded=>run({action:'layout',chart:{kind:'fine',expanded}},clock);
   assert.equal((await layout(true)).status,'SUCCEEDED');
-  const result = await run({action:'field',field:'W',field_source:'fine_chart'});
+  const result = await run({action:'field',field:'W',field_source:'fine_chart'},clock);
+  if (staleField) {
+    assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+    assert.equal(result.error.code,'ML_VISUALIZER_UNCONFIRMED');
+    assert.match(result.error.message,/stage=detail_snapshot/);
+    assert.deepEqual(result.output,{});
+    return;
+  }
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.data.selected_field,'W');
+  assert.equal(selected,z);
   assert.equal(result.output.data.viewer_ready,true);
-  assert.deepEqual(result.output.data.intervals.rows,rows.map(row=>row.data));
-  assert.deepEqual(result.output.data.charts.fine.labels,[
-    ...(label ? ['W'] : []),...(plot === 'text' ? [] : ['Начальный класс']),
+  assert.deepEqual(result.output.data.intervals.rows,[{Index:1,Mark:'W range'}]);
+  assert.deepEqual(result.output.data.charts.fine.labels,unchanged ? axesLabels : [
+    ...(label ? ['W'] : []),...(hasExtraAxes ? ['Начальный класс'] : []),
   ]);
   assert.equal(waits,label ? 5 : 4);
   const collapsed = await layout(false);
   assert.equal(collapsed.status,'SUCCEEDED',JSON.stringify(collapsed));
   assert.equal(collapsed.output.data.selected_field,'W');
+  assert.equal(selected,w);
 });
