@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { createRedactor, maskKnownValues } from './redact.mjs';
+import { createRedactor, maskKnownValues, technicalText } from './redact.mjs';
 
 export function catalogStartup({ signal, deadline = Date.now() + 120000, onFailure } = {}) {
   const bounded = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(Math.max(0, deadline - Date.now()))]);
@@ -40,7 +40,7 @@ export function startupDiagnostic(error, knownSecrets = []) {
   const clean = value => {
     // Remove URL tails before replacing even one-character passwords, which
     // could otherwise corrupt a URL scheme and defeat query removal.
-    const text = redactor.text(String(value)).replace(/\b(?:https?|wss?):\/\/[^\r\n]*/gi, raw => {
+    const text = technicalText(redactor, String(value)).replace(/\b(?:https?|wss?):\/\/[^\r\n]*/gi, raw => {
       try { const url = new URL(raw); url.username = ''; url.password = ''; url.search = ''; url.hash = ''; return url.href; }
       catch { return '[URL omitted]'; }
     });
