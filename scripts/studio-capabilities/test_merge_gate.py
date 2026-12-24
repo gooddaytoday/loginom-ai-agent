@@ -661,6 +661,116 @@ class MergeGateTest(unittest.TestCase):
         updated = f"{trimmed} {symbol}," if trimmed.endswith(",") else f"{trimmed}, {symbol}"
         return f"import {{{symbol}}} from '{module_path}';\n{prefix}{sep}{updated}{end}{suffix}"
 
+    def test_registry_parts_parses_the_checkout_registry(self):
+        bindings, entries, _ = gate.registry_parts("HEAD")
+        for name in ("packageVariableOp", "packageVariableUpdateOp", "packageVariableDeleteOp"):
+            with self.subTest(name=name):
+                self.assertEqual(bindings[name][0], STUDIO_OPS + "package-variable.mjs")
+                self.assertIn(name, entries)
+
+    def test_registry_parts_rejects_non_js_control_characters(self):
+        root, _, commit = self.git_fixture()
+        for char in "\x1c\x1d\x1e\x1f\x85":
+            for block, marker in (("imports", "\nimport"), ("entries", "[storageCopyOp")):
+                with self.subTest(block=block, codepoint=ord(char)):
+                    registry = SAMPLE_REGISTRY.replace(marker, marker[0] + char + marker[1:], 1)
+                    head = commit({REGISTRY: registry})
+                    with patch.object(gate, "ROOT", root), self.assertRaises(ValueError):
+                        gate.registry_parts(head)
+
+    def test_registry_parts_rejects_unsupported_imports(self):
+        root, _, commit = self.git_fixture()
+        registry = self.append_studio_op(SAMPLE_REGISTRY, "a, b")
+        valid = "import {a, b} from './foo.mjs';"
+        cases = {
+            "alias": "import {a as b} from './foo.mjs';",
+            "duplicate in one import": "import {a, a} from './foo.mjs';",
+            "duplicate across imports": f"{valid}\nimport {{a}} from './other.mjs';",
+            "empty": "import {} from './foo.mjs';",
+            "leading comma": "import {,a} from './foo.mjs';",
+            "double comma": "import {a,,b} from './foo.mjs';",
+            "mixed quotes": "import {a, b} from './foo.mjs\";",
+            "missing semicolon": valid.removesuffix(";"),
+            "line comment": f"{valid} // comment",
+            "block comment": "import {a, /* comment */ b} from './foo.mjs';",
+            "multiline import": "import {a,\n b} from './foo.mjs';",
+            "default import": "import a from './foo.mjs';",
+            "star import": "import * as a from './foo.mjs';",
+            "side-effect import": "import './foo.mjs';",
+            "re-export": "export {a, b} from './foo.mjs';",
+        }
+        for case, invalid in cases.items():
+            with self.subTest(case=case):
+                head = commit({REGISTRY: registry.replace(valid, invalid, 1)})
+                with patch.object(gate, "ROOT", root), self.assertRaisesRegex(
+                    ValueError, "unrecognized Studio registry import"
+                ):
+                    gate.registry_parts(head)
+
+    def test_studio_additive_accepts_single_and_multiple_new_bindings(self):
+        root, git, commit = self.git_fixture()
+        before = self.append_studio_op(SAMPLE_REGISTRY, "baseOp, siblingOp", "./existing.mjs")
+        base = commit({REGISTRY: before})
+        module = STUDIO_OPS + "foo.mjs"
+        for symbols in ("asOp", "asOp, assetOp, aliasOp,"):
+            with self.subTest(symbols=symbols):
+                names = symbols.rstrip(",").split(", ")
+                git("checkout", "-q", "--detach", base)
+                after = self.append_studio_op(before, symbols)
+                head = commit({REGISTRY: after, module: "\n".join(f"export const {name} = {{}};" for name in names)})
+                with patch.object(gate, "ROOT", root):
+                    bindings, entries, _ = gate.registry_parts(head)
+                    self.assertEqual(entries[-len(names):], names)
+                    for name in names:
+                        self.assertEqual(bindings[name], (module, f"import {{{symbols}}} from './foo.mjs';"))
+                    self.assertTrue(gate.studio_additive({REGISTRY, module}, {
+                        "base": base, "merge_base": base, "head": head,
+                    }))
+
+    def test_studio_additive_rejects_changes_to_existing_multi_imports(self):
+        root, git, commit = self.git_fixture()
+        before = self.append_studio_op(SAMPLE_REGISTRY, "a, b")
+        before = self.append_studio_op(before, "c")
+        base = commit({REGISTRY: before})
+        after = self.append_studio_op(before, "newOp", "./new.mjs")
+        module = STUDIO_OPS + "new.mjs"
+        grouped = "import {a, b} from './foo.mjs';"
+        cases = {
+            "reordered": after.replace(grouped, "import {b, a} from './foo.mjs';"),
+            "split": after.replace(grouped, "import {a} from './foo.mjs';\nimport {b} from './foo.mjs';"),
+            "merged": after.replace(f"import {{c}} from './foo.mjs';\n{grouped}",
+                                    "import {c, a, b} from './foo.mjs';"),
+            "added within existing import": after.replace("a, b", "a, b, extraOp"),
+            "added from existing module": self.append_studio_op(after, "extraOp"),
+        }
+        for case, registry in cases.items():
+            with self.subTest(case=case):
+                git("checkout", "-q", "--detach", base)
+                head = commit({REGISTRY: registry, module: "export const newOp = {};"})
+                with patch.object(gate, "ROOT", root):
+                    gate.registry_parts(head)
+                    self.assertFalse(gate.studio_additive({REGISTRY, module}, {
+                        "base": base, "merge_base": base, "head": head,
+                    }))
+
+    def test_trivial_rebase_preserves_multi_imports_after_an_upstream_binding(self):
+        root, git, commit = self.git_fixture()
+        existing = STUDIO_OPS + "existing.mjs"
+        new = STUDIO_OPS + "foo.mjs"
+        old_registry = self.append_studio_op(SAMPLE_REGISTRY, "baseOp, siblingOp", "./existing.mjs")
+        old_module = "export const baseOp = {}, siblingOp = {};"
+        previous_base = commit({REGISTRY: old_registry, existing: old_module})
+        new_module = "export const fooOp = {}, barOp = {};"
+        previous = commit({REGISTRY: self.append_studio_op(old_registry, "fooOp, barOp"), new: new_module})
+
+        git("checkout", "-q", "--detach", previous_base)
+        base_registry = old_registry.replace("baseOp, siblingOp", "baseOp, siblingOp, upstreamOp")
+        base = commit({REGISTRY: base_registry, existing: old_module + "\nexport const upstreamOp = {};"})
+        head = commit({REGISTRY: self.append_studio_op(base_registry, "fooOp, barOp"), new: new_module})
+        with patch.object(gate, "ROOT", root):
+            self.assertTrue(gate.same_registry_additions(previous_base, previous, base, head))
+            gate.verify_trivial_rebase(previous, head, base)
+
     def test_new_studio_operation_with_only_additive_registration(self):
         _, git, commit = self.git_fixture()
         before = SAMPLE_REGISTRY

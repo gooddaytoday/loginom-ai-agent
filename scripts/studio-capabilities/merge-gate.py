@@ -255,18 +255,26 @@ def registry_parts(commit):
     entries, end, suffix = rest.partition(b"]);")
     if not declaration or not end:
         raise ValueError("unrecognized Studio registry")
+    imports = imports.decode("utf-8")
+    entries = entries.decode("utf-8")
+    # Python treats these controls as whitespace, but JavaScript does not.
+    if any(re.search(r"[\x1c-\x1f\x85]", block) for block in (imports, entries)):
+        raise ValueError("invalid control character in Studio registry")
     bindings = {}
-    for line in imports.decode("utf-8").splitlines():
+    for line in imports.splitlines():
         if not line.strip():
             continue
         match = re.fullmatch(
-            rf"""import\s+\{{\s*({IDENTIFIER})\s*\}}\s+from\s+(['"])\./([A-Za-z0-9_-]+\.mjs)\2;""",
+            rf"""import\s+\{{\s*({IDENTIFIER}(?:\s*,\s*{IDENTIFIER})*)(?:\s*,)?\s*\}}\s+from\s+(['"])\./([A-Za-z0-9_-]+\.mjs)\2;""",
             line,
         )
-        if not match or match[1] in bindings:
+        if not match:
             raise ValueError("unrecognized Studio registry import")
-        bindings[match[1]] = (STUDIO_OPS + match[3], line)
-    entries = [item.strip() for item in entries.decode("utf-8").rstrip().removesuffix(",").split(",")]
+        for name in [name.strip() for name in match[1].split(",")]:
+            if name in bindings:
+                raise ValueError("unrecognized Studio registry import")
+            bindings[name] = (STUDIO_OPS + match[3], line)
+    entries = [item.strip() for item in entries.rstrip().removesuffix(",").split(",")]
     if len(entries) != len(bindings) or set(entries) != bindings.keys():
         raise ValueError("unrecognized Studio registry entries")
     return bindings, entries, suffix
