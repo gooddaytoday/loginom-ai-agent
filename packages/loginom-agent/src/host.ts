@@ -569,8 +569,13 @@ function nodeHost(root: string, resources: string, browserRecovery?: boolean, ne
     })
     if (!network) return host
     // The Host has no snapshot of its own. Send every change, the one made during its handshake too.
-    const send = (snapshot: NetworkMode.Snapshot) =>
-      void host.request("network.set", hostNetwork(snapshot)).catch(() => undefined)
+    let sent = JSON.stringify(start && hostNetwork(start))
+    const send = (snapshot: NetworkMode.Snapshot) => {
+      const next = hostNetwork(snapshot)
+      if (JSON.stringify(next) === sent) return
+      sent = JSON.stringify(next)
+      void host.request("network.set", next).catch(() => undefined)
+    }
     const stop = network.onChange(send)
     send(await network.snapshot())
     const close = host.close
