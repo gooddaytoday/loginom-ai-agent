@@ -183,6 +183,11 @@ export function createRestRequestNodeSupport(config){
       if(graph?.complete!==true||graph.document_id!==request.document_id||JSON.stringify(graph.workflow_ref)!==JSON.stringify(request.workflow_ref))throw error;
       const input=graph.links.filter(link=>link.target===request.target.ref.node_id&&link.input===0);
       error.message=error.message+'. '+restReplacementStep(graph,request.target.ref.node_id,input.length===1?input[0]:null);
+      // The step returned from the unchanged saved connection to a quiet graph: a known refusal, nothing to release.
+      const operation=options.operation;
+      if(operation.preTargetGraph&&!operation.restQueryEncoder&&!operation.transportUncertain)
+       error.nodePhaseRefusal={phase:'target',status:'FAILED',effect_possible:true,cleanup_complete:true,settings_unchanged:true,
+        verification:'rest_saved_connection_refused'};
       throw error;
      }
     };

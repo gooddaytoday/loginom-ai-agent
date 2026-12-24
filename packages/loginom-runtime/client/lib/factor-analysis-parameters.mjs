@@ -26,5 +26,5 @@ export function validateFactorAnalysisParameters(p,mode,r){
 export function resolveFactorAnalysisFeatures(p,fields){
  const names=p.factor_analysis?.features;if(!names)return;
  need(names.every(name=>fields.some(f=>f.name===name&&['integer','real'].includes(f.type)&&f.data_kind==='Непрерывный')),'continuous numeric input features required'+continuousFieldHint(names,fields));
- need(JSON.stringify(fields.filter(f=>names.includes(f.name)).map(f=>f.name))===JSON.stringify(names),'features must follow input field order');
+ need(JSON.stringify(fields.filter(f=>names.includes(f.name)).map(f=>f.name))===JSON.stringify(names),'features must follow input field order: '+fields.filter(f=>names.includes(f.name)).map(f=>f.name).join(', '));
 }
