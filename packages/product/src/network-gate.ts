@@ -231,6 +231,10 @@ export function providerClosed(provider: {
   return !providerOrigins[provider.id]?.some((origin) => allows(network, origin))
 }
 
+/** The same for a connection no model provider belongs to, such as a search service or a source named by its address. */
+export const integrationClosed = (id: string) =>
+  providerClosed({ id, ...(URL.canParse(id) ? { settings: { baseURL: id } } : {}) })
+
 // The contour connects directly: a proxy leads out by itself (plan, section 3.7). Git keeps to local transports, reads
 // no configuration of the computer or the employee, and starts no hook. Child processes inherit all of it.
 const direct = {

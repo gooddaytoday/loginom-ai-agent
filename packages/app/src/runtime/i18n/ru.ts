@@ -343,6 +343,7 @@ export const dict = {
   "provider.connect.oauth.auto.confirmationCode": "Код подтверждения",
   "provider.connect.oauth.auto.confirmationCode.description":
     "Перед подтверждением проверьте, что в браузере показан тот же код.",
+  "provider.connect.oauth.auto.confirmationCode.enter": "Откройте {{address}} и введите там этот код.",
   "provider.connect.oauth.auto.description": "Откроется браузер для входа в {{provider}}. После входа вернитесь сюда.",
   "provider.connect.oauth.auto.paste.description":
     "Откроется браузер для входа в {{provider}}. Если браузер не может связаться с компьютером, на котором запущен Loginom AI Agent, вставьте ниже адрес из строки браузера после перенаправления.",
@@ -919,6 +920,9 @@ export const dict = {
   "settings.providers.section.connected": "Подключённые провайдеры",
   "settings.providers.connected.empty": "Нет подключённых провайдеров",
   "settings.providers.section.popular": "Популярные провайдеры",
+  "settings.providers.networkClosed":
+    "В закрытом контуре облачные провайдеры недоступны. Подключите «Свой сервер» или попросите администратора разрешить адрес провайдера.",
+  "settings.providers.networkClosed.saved": "Недоступен в закрытом контуре",
   "settings.providers.tag.environment": "Среда",
   "settings.providers.tag.config": "Конфигурация",
   "settings.providers.tag.custom": "Пользовательский",

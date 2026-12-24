@@ -5,6 +5,7 @@ import { useLanguage } from "@/runtime/i18n/language"
 import { Persistence } from "@/runtime/persistence/schema"
 import { Persist, persisted } from "@/runtime/persistence/storage"
 import { usePlatform } from "@/runtime/platform/platform"
+import { networkMode } from "@/runtime/server/network-mode"
 import { ServerConnection, useServers } from "@/runtime/server/registry"
 import { useGlobal } from "@/runtime/server/runtime"
 import { selectTip, TIP_INTERVAL_MS, type Tip } from "./queue"
@@ -17,8 +18,6 @@ const History = Persistence.struct({
   dismissed: Persistence.array(Schema.String),
   dismissedAt: Schema.Finite,
 })
-
-const isOnline = Schema.is(Schema.Struct({ network: Schema.Struct({ mode: Schema.Literal("online") }) }))
 
 export function createTipToasts() {
   const global = useGlobal()
@@ -43,10 +42,7 @@ export function createTipToasts() {
 
     if (!awake() || ctx?.sdk.connection.status() !== "connected") return
     const location = ctx.data.location
-    void ctx.sdk.api.rpc
-      .call({ rpcID: "loginom.network", method: "status", input: {} })
-      .then(({ output }) => setOnline(isOnline(output)))
-      .catch(() => setOnline(false))
+    void networkMode(ctx.sdk).then((mode) => setOnline(mode === "online"))
     void location
       .syncInfo()
       .then(() => location.mcp.server.sync())

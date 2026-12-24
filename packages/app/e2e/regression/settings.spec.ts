@@ -4741,6 +4741,79 @@ test("providers: OpenCode Console signs in from its method list", async ({ page,
   await expect(signIn.getByRole("button", { name: "Copy sign-in link", exact: true })).toBeVisible()
 })
 
+test("providers: a device code names the page that asks for it", async ({ page, context }) => {
+  const url = "https://auth.example.test/codex/device"
+  await context.route("https://auth.example.test/**", (route) => route.fulfill({ body: "Sign in" }))
+
+  const { settings } = await open(page, {
+    integrations: [
+      {
+        id: "openai",
+        name: "OpenAI",
+        methods: [
+          { id: "device", type: "oauth", label: "Device code" },
+          { type: "key", label: "API key" },
+        ],
+        connections: [],
+      },
+    ],
+    onIntegrationOAuth: () => ({ url, instructions: "Enter code: ABCD-EFGH" }),
+  })
+
+  await openSettingsSection(settings, "Providers")
+  await settings
+    .locator(".settings-provider-row", { hasText: "OpenAI" })
+    .getByRole("button", { name: "Connect", exact: true })
+    .click()
+  await page.getByRole("dialog").getByRole("button", { name: "Device code", exact: true }).click()
+  const signIn = page.getByRole("dialog")
+  await expect(signIn.getByRole("textbox", { name: "Confirmation code" })).toHaveValue("ABCD-EFGH")
+  await expect(signIn.getByText(`Open ${url} and enter this code there.`, { exact: true })).toBeVisible()
+})
+
+test("providers: the closed network offers nothing it blocks and keeps a saved connection removable", async ({ page }) => {
+  let saved = true
+
+  const { settings, push } = await open(page, {
+    // What the service lists in the closed network: only a connection it blocks and that can still be removed.
+    integrations: () =>
+      saved
+        ? [
+            {
+              id: "anthropic",
+              name: "Anthropic",
+              methods: [{ type: "key" }],
+              connections: [{ type: "credential", id: "crd_closed", label: "Work", method: "key" }],
+              metadata: { modelUseDenied: true, networkClosed: true },
+            },
+          ]
+        : [],
+    onRpc: (request) =>
+      request.rpcID === "loginom.network" ? { output: { network: { mode: "closed" } } } : undefined,
+    onCredentialRemove: () => void (saved = false),
+  })
+
+  await openSettingsSection(settings, "Providers")
+
+  await expect(
+    settings.getByText(
+      "Cloud providers are unavailable in the closed network. Connect your own server, or ask your administrator to allow a provider's address.",
+      { exact: true },
+    ),
+  ).toBeVisible()
+  const blocked = settings.getByRole("group", { name: "Anthropic", exact: true })
+  await expect(blocked).toContainText("Unavailable in the closed network")
+  // The only offer left is the company's own server.
+  await expect(settings.getByRole("button", { name: "Connect", exact: true })).toHaveCount(1)
+  await expect(settings.locator('[data-component="connected-providers-section"]')).toContainText("Custom server")
+  await blocked.getByRole("button", { name: "Disconnect", exact: true }).click()
+  await expect.poll(() => saved).toBe(false)
+  await push([
+    { id: "evt_integration", created: 1_700_000_001_000, location: { directory }, type: "integration.updated", data: {} },
+  ])
+  await expect(blocked).toHaveCount(0)
+})
+
 for (const outcome of ["cancelled", "denied", "pending"] as const) {
   test(`providers: Escape closes Console OAuth and Settings after ${outcome} and lost focus`, async ({
     page,

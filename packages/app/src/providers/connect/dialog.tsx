@@ -550,6 +550,14 @@ function ProviderSteps(props: { provider: string; controller: ProviderDialogCont
     if (instructions?.includes(":")) return instructions.split(":").pop()?.trim()
   })
 
+  /** The page the code is typed on; an address that carries the code has it filled in already. */
+  const codePage = () => {
+    const url = connect().authorization?.url
+    const value = code()
+
+    return url && value && !url.includes(value) ? url : undefined
+  }
+
   // Asks one visible field at a time, like the TUI, so `when` conditions see every earlier answer.
   function AuthFormView() {
     const form = () => connect().form
@@ -1035,7 +1043,11 @@ function ProviderSteps(props: { provider: string; controller: ProviderDialogCont
           {(value) => (
             <TextField
               label={language.t("provider.connect.oauth.auto.confirmationCode")}
-              description={language.t("provider.connect.oauth.auto.confirmationCode.description")}
+              description={
+                codePage()
+                  ? language.t("provider.connect.oauth.auto.confirmationCode.enter", { address: codePage() ?? "" })
+                  : language.t("provider.connect.oauth.auto.confirmationCode.description")
+              }
               class="font-mono"
               value={value()}
               readOnly

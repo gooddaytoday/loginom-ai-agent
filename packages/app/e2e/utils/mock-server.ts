@@ -152,6 +152,8 @@ export interface MockServerConfig {
   onCredentialActivate?: (credentialID: string) => void
   // Runs on PATCH /api/credential/:id with the request body; the fixture applies the new label.
   onCredentialUpdate?: (credentialID: string, body: { label?: string }) => void
+  // Runs on DELETE /api/credential/:id; the fixture drops the connection.
+  onCredentialRemove?: (credentialID: string) => void
   // Runs on POST /api/integration/:id/connect/key; returning `{ error }` rejects the key with a 400 and that message.
   onConnectKey?: (input: { integrationID: string; body: unknown }) => void | { error: string }
   // Terminal shells the settings offer (`/api/config/shell`).
@@ -240,6 +242,7 @@ export interface MockServerConfig {
   onIntegrationOAuth?: (input: { integrationID: string; directory: string; body: unknown }) => {
     url: string
     paste?: boolean
+    instructions?: string
   }
   // Answers status polls for an OAuth attempt; without it every attempt stays pending.
   onIntegrationOAuthStatus?: (attemptID: string) => "pending" | "complete" | { status: "failed"; message: string }
@@ -1205,7 +1208,7 @@ function mockHandlers(
             const data = {
               attemptID,
               url: started.url,
-              instructions: "",
+              instructions: started.instructions ?? "",
               mode: "auto",
               time: { created, expires: created + 600_000 },
             } satisfies MockResponse<"integrationOAuthConnect">["data"]
@@ -1247,7 +1250,8 @@ function mockHandlers(
           Effect.sync(() => config.onCredentialUpdate?.(ctx.params.credentialID, ctx.payload)).pipe(
             Effect.andThen(noContent),
           ),
-        credentialRemove: () => noContent,
+        credentialRemove: (ctx) =>
+          Effect.sync(() => config.onCredentialRemove?.(ctx.params.credentialID)).pipe(Effect.andThen(noContent)),
         command: (ctx) =>
           Effect.sync(() => ({
             location: location(config, requestDirectory(config, ctx.request)),

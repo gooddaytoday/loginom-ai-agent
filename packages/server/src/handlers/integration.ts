@@ -13,6 +13,7 @@ import { WellKnown } from "@opencode/core/wellknown"
 import { Config } from "@opencode/core/config"
 import { ManagedPolicy } from "@opencode/core/managed-policy"
 import { Provider } from "@opencode/core/provider"
+import { NetworkGate } from "@opencode/util/network-gate"
 
 const statements = Effect.fnUntraced(function* () {
   const config = yield* Config.Service
@@ -29,6 +30,10 @@ export const requireConnectable = Effect.fnUntraced(function* (integrationID: In
   const integrations = yield* Integration.Service
   if (isMcp(yield* integrations.get(integrationID))) return
   const denied = ManagedPolicy.match(yield* statements(), "integration.connect", integrationID)
+  // Loginom AI Agent, closed contour: a key that no address can answer would be saved in silence.
+  const closed = NetworkGate.refusal(`подключение ${integrationID}`)
+  if (denied?.effect !== "deny" && closed && (yield* (yield* Provider.Service).modelUseDenied())(integrationID))
+    return yield* new InvalidRequestError({ message: closed.message, kind: "integration_policy" })
   if (denied?.effect !== "deny") return
   return yield* new InvalidRequestError({
     message: `${denied.message}: connecting ${integrationID} is not allowed`,
@@ -58,6 +63,9 @@ export const IntegrationHandler = HttpApiBuilder.group(Api, "server.integration"
           const providers = yield* Provider.Service
           const modelUseDenied = yield* providers.modelUseDenied()
           const current = yield* statements()
+          // Loginom AI Agent, closed contour: a connection without an address is listed only while it can be removed.
+          const closed = (integration: Integration.Info) =>
+            NetworkGate.closed() && !isMcp(integration) && modelUseDenied(integration.id)
           return yield* response(
             service
               .list()
@@ -69,9 +77,20 @@ export const IntegrationHandler = HttpApiBuilder.group(Api, "server.integration"
                         isMcp(integration) ||
                         ManagedPolicy.decision(current, "integration.connect", integration.id) !== "deny",
                     )
+                    .filter(
+                      (integration) =>
+                        !closed(integration) || integration.connections.some((item) => item.type === "credential"),
+                    )
                     .map((integration) =>
                       !isMcp(integration) && modelUseDenied(integration.id)
-                        ? { ...integration, metadata: { ...integration.metadata, modelUseDenied: true } }
+                        ? {
+                            ...integration,
+                            metadata: {
+                              ...integration.metadata,
+                              modelUseDenied: true,
+                              ...(closed(integration) && { networkClosed: true }),
+                            },
+                          }
                         : integration,
                     ),
                 ),

@@ -59,7 +59,9 @@ export function useProviders(directory: Accessor<string | undefined>) {
     popular: () => {
       const catalog = integrations
         .list()
-        .filter((integration) => popularProviderSet.has(integration.id))
+        .filter(
+          (integration) => popularProviderSet.has(integration.id) && integration.metadata?.networkClosed !== true,
+        )
         .map((integration) => ({ id: integration.id, name: integration.name }))
 
       const seen = new Set(catalog.map((integration) => integration.id))

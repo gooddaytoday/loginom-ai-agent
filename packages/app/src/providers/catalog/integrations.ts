@@ -29,5 +29,7 @@ export function useIntegrations(directory: Accessor<string | undefined>) {
     ready: () => data.location.integration.list(location()) !== undefined,
     list,
     modelProviders: () => list().filter((integration) => integration.metadata?.modelUseDenied !== true),
+    /** Saved connections that Loginom's closed network leaves without an address: they can only be removed. */
+    networkClosed: () => list().filter((integration) => integration.metadata?.networkClosed === true),
   }
 }

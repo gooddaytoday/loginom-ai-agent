@@ -73,7 +73,7 @@ export const Plugin = define({
       const suppliers = ConfigIntegration.suppliers(loaded.entries)
       const supplierDenied = (id: string) => integrationDenied(statements, id, accounts)
       const denied = editor.applyModelPolicy({
-        integrationDenied: supplierDenied,
+        integrationDenied: (id) => supplierDenied(id) || NetworkGate.integrationClosed(id),
         provider: (provider) => {
           const integrationID = suppliers.get(provider.id) ?? provider.integrationID ?? provider.id
           return {

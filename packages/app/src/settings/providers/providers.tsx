@@ -11,10 +11,23 @@ import { showToast } from "@/shell/notifications/toast"
 import { useProviders } from "@/providers/catalog/providers"
 import { consoleProviderGroup } from "@/providers/catalog/console"
 import { useIntegrations } from "@/providers/catalog/integrations"
-import { createEffect, createMemo, createSignal, on, onCleanup, untrack, type Component, For, type JSX, Show } from "solid-js"
+import {
+  createEffect,
+  createMemo,
+  createResource,
+  createSignal,
+  on,
+  onCleanup,
+  untrack,
+  type Component,
+  For,
+  type JSX,
+  Show,
+} from "solid-js"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useServerSDK } from "@/runtime/server/client"
 import { formatServerError } from "@/runtime/server/errors"
+import { networkMode } from "@/runtime/server/network-mode"
 import { CONSOLE_INTEGRATION } from "@/providers/connect/dialog-machine"
 import { DialogConnectProvider, useProviderConnectController } from "@/providers/connect/dialog"
 import { useProviderSetups } from "@/providers/connect/setups"
@@ -361,7 +374,13 @@ export const SettingsProviders: Component<{
 
   const note = (id: string) => PROVIDER_NOTES.find((item) => item.match(id))?.key
 
-  const disconnect = (item: ProviderItem, name: string) => {
+  // Loginom's closed network can leave nothing to offer. The question waits for the list, which arrives with the folder.
+  const [mode] = createResource(
+    () => integrations.ready() && popular().length === 0 && { directory: props.directory },
+    ({ directory }) => networkMode(serverSdk, directory),
+  )
+
+  const disconnect = (item: Pick<ProviderItem, "id" | "integrationID">, name: string) => {
     const group = consoleGroup()
     dispatch({
       type: "disconnect.requested",
@@ -546,7 +565,11 @@ export const SettingsProviders: Component<{
           <SettingsList variant="catalog">
             <Show
               when={displayedBySource().length > 0}
-              fallback={<div class="settings-provider-empty">{language.t("settings.providers.connected.empty")}</div>}
+              fallback={
+                <Show when={integrations.networkClosed().length === 0}>
+                  <div class="settings-provider-empty">{language.t("settings.providers.connected.empty")}</div>
+                </Show>
+              }
             >
               <For each={displayedBySource()}>
                 {(item) => {
@@ -716,6 +739,30 @@ export const SettingsProviders: Component<{
                 }}
               </For>
             </Show>
+            <Key each={integrations.networkClosed()} by="id">
+              {(item) => (
+                <div
+                  class="settings-provider-row group"
+                  data-provider-id={item().id}
+                  role="group"
+                  aria-label={item().name}
+                  tabIndex={-1}
+                >
+                  <div class="settings-provider-lead">
+                    <ProviderModelIcon provider={item()} class="settings-provider-icon shrink-0" />
+                    <div class="settings-provider-copy">
+                      <span class="settings-provider-name truncate">{item().name}</span>
+                      <p class="settings-provider-description">
+                        {language.t("settings.providers.networkClosed.saved")}
+                      </p>
+                    </div>
+                  </div>
+                  <Button size="normal" variant="ghost-muted" onClick={() => disconnect(item(), item().name)}>
+                    {language.t("common.disconnect")}
+                  </Button>
+                </div>
+              )}
+            </Key>
             <For each={availableSetups()}>
               {(entry) => (
                 <div class="settings-provider-row">
@@ -738,6 +785,9 @@ export const SettingsProviders: Component<{
         <div class="settings-section">
           <h3 class="settings-section-title">{language.t("settings.providers.section.popular")}</h3>
           <SettingsList variant="catalog">
+            <Show when={popular().length === 0 && mode.state === "ready" && mode() === "closed"}>
+              <div class="settings-provider-empty">{language.t("settings.providers.networkClosed")}</div>
+            </Show>
             <Key each={popular()} by="id">
               {(item) => (
                 <div class="settings-provider-row">

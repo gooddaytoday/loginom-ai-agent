@@ -314,6 +314,7 @@ export const dict = {
   "provider.connect.oauth.auto.confirmationCode": "Confirmation code",
   "provider.connect.oauth.auto.confirmationCode.description":
     "Check that your browser shows the same code before you authorize.",
+  "provider.connect.oauth.auto.confirmationCode.enter": "Open {{address}} and enter this code there.",
   "provider.connect.oauth.auto.description":
     "Your browser opens so you can sign in to {{provider}}. Come back here when you are done.",
   "provider.connect.oauth.auto.paste.description":
@@ -1335,6 +1336,9 @@ export const dict = {
   "settings.providers.console.available.one": "{{count}} provider available",
   "settings.providers.console.available.other": "{{count}} providers available",
   "settings.providers.section.popular": "Popular providers",
+  "settings.providers.networkClosed":
+    "Cloud providers are unavailable in the closed network. Connect your own server, or ask your administrator to allow a provider's address.",
+  "settings.providers.networkClosed.saved": "Unavailable in the closed network",
   "settings.providers.tag.environment": "Environment",
   "settings.providers.tag.config": "Config",
   "settings.providers.tag.custom": "Custom",
