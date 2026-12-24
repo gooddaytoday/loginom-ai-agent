@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import type { Status } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
+import type { Network, Status } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
 import { initial, transition } from "./machine"
 
 const status = {
@@ -44,4 +44,60 @@ test("a status reply from the previous server cannot confirm the save", () => {
   const switched = transition(check, { type: "target", available: true }).state
 
   expect(transition(switched, { type: "loaded", attempt: check.attempt, status }).state).toBe(switched)
+})
+
+const network = {
+  mode: "online",
+  saved: "online",
+  allowed: ["https://loginom.example"],
+  managed: false,
+  selectable: true,
+  policyFile: "/etc/loginom-ai-agent/policy.json",
+} satisfies Network
+
+function choosing(offered: Network = network) {
+  const loading = transition(initial, { type: "target", available: true }).state
+  const ready = transition(loading, { type: "loaded", attempt: loading.attempt, status: { ...status, network: offered } })
+  const draft = transition(ready.state, { type: "edit", draft: "28290" }).state
+
+  return { ready: draft, ...transition(draft, { type: "choose", mode: "closed" }) }
+}
+
+test("a chosen mode counts once the service's status shows it, and an unsaved port stays in the form", () => {
+  const { state, command } = choosing()
+  expect(command).toEqual({ type: "save-mode", attempt: state.attempt, mode: "closed" })
+  expect(transition(state, { type: "choose", mode: "closed" }).command).toBeUndefined()
+
+  const reading = transition(state, { type: "mode-saved", attempt: state.attempt })
+  expect(reading.command).toEqual({ type: "status", attempt: reading.state.attempt })
+
+  const closed = { ...status, network: { ...network, mode: "closed", saved: "closed" } } satisfies Status
+  const result = transition(reading.state, { type: "loaded", attempt: reading.state.attempt, status: closed })
+  expect(result.state).toEqual({ type: "ready", attempt: reading.state.attempt, status: closed, draft: "28290" })
+})
+
+test.each([
+  ["unavailable", undefined],
+  ["unavailable", network],
+  ["managed", { ...network, managed: true }],
+] as const)("a mode that was not saved says why: %s", (modeIssue, observed) => {
+  const { state } = choosing()
+  const reading = transition(state, { type: "mode-saved", attempt: state.attempt }).state
+
+  const result = transition(reading, {
+    type: "loaded",
+    attempt: reading.attempt,
+    status: observed && { ...status, network: observed },
+  })
+
+  expect(result.state).toMatchObject({ type: "ready", modeIssue, draft: "28290" })
+})
+
+test.each([
+  { ...network, selectable: false },
+  { ...network, managed: true },
+])("neither a hidden nor an administrator's mode can be changed", (offered) => {
+  const { ready, state, command } = choosing(offered)
+  expect(state).toBe(ready)
+  expect(command).toBeUndefined()
 })

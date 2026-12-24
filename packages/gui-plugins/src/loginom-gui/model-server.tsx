@@ -7,6 +7,7 @@ import { TextField } from "@opencode/ui/text-field"
 import { createMemo, createSignal, For, onCleanup, Show } from "solid-js"
 import type definition from "./index"
 import { initial, transition, view, type Event, type State } from "./model-server-machine"
+import { allowedAddresses } from "./network/addresses"
 
 export default function ModelServer(props: ProviderSetupProps) {
   const ctx = usePlugin<typeof definition>()
@@ -34,7 +35,7 @@ export default function ModelServer(props: ProviderSetupProps) {
       if (request.status === "saving") {
         const result = await rpc.save({ ...input, models: request.models }, options)
 
-        if (!result.ok) return void dispatch({ type: "settled", attempt, issue: result.issue })
+        if (!result.ok) return void dispatch({ type: "settled", attempt, issue: result.issue, allowed: result.allowed })
 
         if (!lifetime.signal.aborted && input.key && input.key.trimEnd().length < modelServerSecretMinLength)
           ctx.toast.show({
@@ -51,7 +52,7 @@ export default function ModelServer(props: ProviderSetupProps) {
 
       const result = await rpc.discover(input, options)
 
-      if (!result.ok) return void dispatch({ type: "settled", attempt, issue: result.issue })
+      if (!result.ok) return void dispatch({ type: "settled", attempt, issue: result.issue, allowed: result.allowed })
       dispatch({ type: "discovered", attempt, models: result.value, selected: result.value[0] })
     } catch {
       dispatch({
@@ -105,7 +106,7 @@ export default function ModelServer(props: ProviderSetupProps) {
       <Show when={fields().issue}>
         {(error) => (
           <p role="alert" class="text-12-regular text-text-danger-base">
-            {ctx.t(error())}
+            {ctx.t(error(), { allowed: allowedAddresses(ctx, fields().allowed) })}
           </p>
         )}
       </Show>

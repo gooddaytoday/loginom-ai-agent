@@ -14,6 +14,7 @@
     "./network-mode": "./src/network-mode.ts",
     "./permissions": "./src/permissions.ts",
     "./policy": "./src/policy.ts",
+    "./policy-issues": "./src/policy-issues.ts",
     "./skills": "./src/skills.ts",
     "./update-policy": "./src/update-policy.ts",
     "./update-signature": "./src/update-signature.ts",

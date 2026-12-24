@@ -1,9 +1,12 @@
-import { Definition } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
+import { Definition, type Mode } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
 import { createKeyed, usePlugin } from "@opencode/plugin/gui"
 import { TextField } from "@opencode/ui/text-field"
 import { createMemo, createSignal, onCleanup, Show, untrack } from "solid-js"
 import type definition from "./index"
-import { initial, transition, type Command, type State } from "./network/machine"
+import { NetworkLock, type NetworkLockResult } from "./contract"
+import { copyText } from "./copy"
+import { initial, transition, type Command, type LockState, type State } from "./network/machine"
+import { ManualLock, NetworkModeSection } from "./network/mode"
 import { profileDirectory, profileService } from "./profile-service"
 import { DesktopUpdateStatus } from "../updater/contract"
 
@@ -32,7 +35,7 @@ export default function NetworkPage() {
   const form = () => {
     const value = state()
 
-    return value.type === "ready" || value.type === "saving" || value.type === "reconciling" ? value : undefined
+    return "status" in value ? value : undefined
   }
 
   const port = () => form()?.status.port
@@ -52,7 +55,18 @@ export default function NetworkPage() {
   }
 
   const reconciling = () => state().type === "reconciling"
-  const busy = () => state().type === "saving" || reconciling()
+  const busy = () => form()?.type !== "ready"
+  const network = () => form()?.status.network
+
+  // «Интернет» without the choice and without an administrator is what the app always was; there is nothing to show.
+  const visibleNetwork = () => {
+    const value = network()
+
+    return value && (value.selectable || value.managed || value.issue || value.mode === "closed") ? value : undefined
+  }
+
+  const nativeLock = ctx.use(NetworkLock)
+  const [lock, setLock] = createSignal<LockState>("idle")
   let controller: AbortController | undefined
 
   function dispatch(event: Parameters<typeof transition>[1]) {
@@ -82,12 +96,71 @@ export default function NetworkPage() {
         break
       }
 
+      case "save-mode": {
+        if (options) await rpc?.saveMode({ mode: command.mode }, options).catch(() => undefined)
+        dispatch({ type: "mode-saved", attempt: command.attempt })
+        break
+      }
+
       case "save": {
         const result = options && (await rpc?.savePort({ port: command.port }, options).catch(() => undefined))
         dispatch({ type: "saved", attempt: command.attempt, result })
         break
       }
     }
+  }
+
+  /** A running agent loses the requests the contour forbids, so the person decides. Unknown counts as running. */
+  async function choose(mode: Mode) {
+    if (mode === "closed") {
+      const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(5_000)])
+
+      const active = await target()
+        ?.client.session.active({ signal })
+        .catch(() => undefined)
+
+      if (!active || Object.keys(active).length > 0) {
+        const confirmed = await ctx.dialogs.confirm({
+          title: ctx.t("network.mode.confirm"),
+          description: ctx.t("network.mode.confirm.description"),
+          confirm: ctx.t("network.mode.confirm.action"),
+        })
+
+        if (!confirmed) return
+      }
+    }
+
+    dispatch({ type: "choose", mode })
+  }
+
+  async function applyLock() {
+    const current = network()
+    const native = nativeLock()
+
+    if (!current || native.status !== "active" || lock() === "waiting") return
+    setLock("waiting")
+
+    const result = await native.value
+      .apply(
+        current.managed
+          ? { unlock: true }
+          : { mode: current.saved, allowed: current.saved === "closed" ? current.allowed : [] },
+      )
+      .catch((): NetworkLockResult => ({ status: "failed" }))
+
+    if (ctx.signal.aborted) return
+    setLock(result.status === "failed" ? "failed" : "idle")
+
+    if (result.status === "manual")
+      ctx.dialogs.open((dialog) => (
+        <ManualLock
+          file={result.file}
+          text={result.text}
+          close={dialog.close}
+          copy={(text) => void copyText(ctx, text)}
+        />
+      ))
+    dispatch({ type: "refresh" })
   }
 
   const reload = () => dispatch({ type: "target", available: !!target() })
@@ -107,6 +180,19 @@ export default function NetworkPage() {
           </div>
         }
       >
+        <Show when={visibleNetwork()}>
+          {(value) => (
+            <NetworkModeSection
+              network={value()}
+              busy={busy()}
+              failure={form()?.modeIssue}
+              choose={(mode) => void choose(mode)}
+              lockable={!!ctx.desktop && nativeLock().status === "active"}
+              lock={lock()}
+              applyLock={() => void applyLock()}
+            />
+          )}
+        </Show>
         <ui.SettingsSection>
           <ui.SettingsRow
             id="network-proxy"

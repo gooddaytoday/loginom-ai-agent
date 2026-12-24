@@ -5,7 +5,7 @@ type Input = { address: string; key: string }
 
 type Catalog = { models: readonly string[]; selected: string }
 
-type Failure = { issue?: typeof Issue.Type }
+type Failure = { issue?: typeof Issue.Type; allowed?: readonly string[] }
 
 export type State =
   | ({ status: "editing" } & Input & Failure)
@@ -20,7 +20,7 @@ export type Event =
   | { type: "requested"; action: "discover" | "save"; attempt: symbol }
   | ({ type: "discovered"; attempt: symbol } & Catalog)
   | { type: "stored"; attempt: symbol }
-  | { type: "settled"; attempt: symbol; issue?: typeof Issue.Type }
+  | ({ type: "settled"; attempt: symbol } & Failure)
   | { type: "disposed" }
 
 export const initial: State = { status: "editing", address: "", key: "" }
@@ -56,10 +56,12 @@ export function transition(state: State, event: Event): State {
 
   if (event.type !== "settled") return state
 
-  if (state.status === "saving")
-    return { status: "ready", address, key, models: state.models, selected: state.selected, issue: event.issue }
+  const failure: Failure = { issue: event.issue, ...(event.allowed && { allowed: event.allowed }) }
 
-  return { status: "editing", address, key, issue: event.issue }
+  if (state.status === "saving")
+    return { status: "ready", address, key, models: state.models, selected: state.selected, ...failure }
+
+  return { status: "editing", address, key, ...failure }
 }
 
 export function view(state: State) {
@@ -74,5 +76,6 @@ export function view(state: State) {
       Match.orElse(() => undefined),
     ),
     issue: "issue" in state ? state.issue : undefined,
+    allowed: "allowed" in state ? state.allowed : undefined,
   }
 }

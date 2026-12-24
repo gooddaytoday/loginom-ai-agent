@@ -86,6 +86,26 @@ export const LoginomWindow = Ipc.define({
   },
 })
 
+const NetworkLockInput = Schema.Union([
+  Schema.Struct({ mode: Schema.Literals(["online", "closed"]), allowed: Schema.Array(Schema.String) }),
+  Schema.Struct({ unlock: Schema.Literal(true) }),
+])
+
+export type NetworkLockInput = typeof NetworkLockInput.Type
+
+const NetworkLockResult = Schema.Union([
+  Schema.Struct({ status: Schema.Literals(["done", "cancelled", "failed"]) }),
+  Schema.Struct({ status: Schema.Literal("manual"), file: Schema.String, text: Schema.String }),
+])
+
+export type NetworkLockResult = typeof NetworkLockResult.Type
+
+/** Desktop only: writes the administrator's network file after the system asked for the administrator's password. */
+export const NetworkLock = Ipc.define({
+  id: "loginom-gui.network-lock",
+  methods: { apply: { input: NetworkLockInput, output: NetworkLockResult } },
+})
+
 const ProxyStatus = Schema.Literals(["none", "timeout", "failed", "unreachable", "socks-only"])
 
 const ProxySetting = Schema.Struct({ enabled: Schema.Boolean, status: ProxyStatus })

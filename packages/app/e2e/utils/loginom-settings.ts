@@ -1,7 +1,7 @@
 import type { PluginInfo } from "@opencode/client/promise"
 import { expect, type Page } from "@playwright/test"
-import { Schema } from "effect"
-import { Port, type Status } from "../../../loginom-host/src/network-settings-rpc"
+import { Schema, type Types } from "effect"
+import { Mode, Port, type Network, type Status } from "../../../loginom-host/src/network-settings-rpc"
 import type { Status as ConnectionStatus } from "../../../loginom-host/src/settings-rpc"
 import { serviceProxyStatus } from "../../../loginom-host/src/system-proxy/service-status"
 import { NO_PROVIDER } from "./app"
@@ -32,11 +32,13 @@ export async function openLoginomSettings(page: Page, onRpc: MockServerConfig["o
   return page.getByRole("tabpanel", { name: "Loginom", exact: true }).locator("form")
 }
 
-export function loginomSettingsFixture(issue?: "knowledgeAuthFailed" | "loginUnavailable" | "credentialsRejected") {
+export function loginomSettingsFixture(
+  issue?: "knowledgeAuthFailed" | "loginUnavailable" | "credentialsRejected" | "addressNotAllowed",
+) {
   const checks: unknown[] = []
   const saves: unknown[] = []
 
-  const status: ConnectionStatus = {
+  const status: Types.Mutable<ConnectionStatus> = {
     revision: 7,
     generation: 4,
     url: loginomAddress,
@@ -76,6 +78,8 @@ export function loginomSettingsFixture(issue?: "knowledgeAuthFailed" | "loginUna
 
 const PortRequest = Schema.Struct({ input: Schema.Struct({ port: Port }) })
 
+const ModeRequest = Schema.Struct({ input: Schema.Struct({ mode: Mode }) })
+
 const proxyEnvironments = {
   explicit: { HTTPS_PROXY: "http://sample-user:sample-pass@proxy.example:8080" },
   system: { HTTPS_PROXY: "http://proxy.example:8080", LOGINOM_AI_AGENT_RUNTIME_PROXY_SOURCE: "windows" },
@@ -90,6 +94,12 @@ export async function openNetworkSettings(
     fallback?: boolean
     web?: boolean
     stallSave?: Promise<void>
+    network?: Network
+    /** What Desktop's writer of the administrator's file answers; without it this is a window that has none. */
+    lock?: "done" | "cancelled" | "failed" | "manual"
+    onStatus?: (network: Network | undefined) => Network | undefined
+    locale?: "ru" | "en"
+    activeSession?: boolean
   },
 ) {
   const directory = "/repo"
@@ -101,6 +111,8 @@ export async function openNetworkSettings(
     editable: true,
   }
 
+  let network = input.network
+
   if (input.fallback) port = { ...port, fallback: port.saved }
 
   const workspace = await mockWorkspace(page, {
@@ -109,13 +121,30 @@ export async function openNetworkSettings(
     project: { id: "proj_network" },
     provider: NO_PROVIDER,
     sessions: [],
-    seed: { locale: "ru" },
+    sessionStatus: input.activeSession ? { ses_running: { type: "running" } } : {},
+    seed: { locale: input.locale ?? "ru" },
     async onRpc(request) {
       if (request.rpcID !== "loginom.network") return
       expect(request.directory).toBe(directory)
 
       if (request.method === "status") {
-        return { output: { proxy: serviceProxyStatus(proxyEnvironments[input.proxy]), port } satisfies Status }
+        network = input.onStatus?.(network) ?? network
+
+        return {
+          output: {
+            proxy: serviceProxyStatus(proxyEnvironments[input.proxy]),
+            port,
+            ...(network && { network }),
+          } satisfies Status,
+        }
+      }
+
+      if (request.method === "saveMode" && network && Schema.is(ModeRequest)(request.body)) {
+        const saved = request.body.input.mode
+        // As the service does: the contour closes at once and opens when the app restarts.
+        network = { ...network, saved, mode: saved === "closed" ? "closed" : network.mode }
+
+        return { output: "saved" }
       }
 
       if (request.method !== "savePort" || !Schema.is(PortRequest)(request.body)) return
@@ -132,7 +161,7 @@ export async function openNetworkSettings(
   })
 
   await page.goto(
-    input.web ? "/settings" : `/e2e/utils/settings-network.html?${new URLSearchParams({ server: workspace.server })}`,
+    input.web ? "/settings" : `/e2e/utils/settings-network.html?${new URLSearchParams({ server: workspace.server, ...(input.lock && { lock: input.lock }) })}`,
   )
 
   return page.getByTestId("settings-screen")

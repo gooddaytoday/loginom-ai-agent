@@ -5,6 +5,7 @@ import { constants, type Stats } from "node:fs"
 import { lstat, open, stat } from "node:fs/promises"
 import path from "node:path"
 import { promisify } from "node:util"
+import type { PolicyIssue } from "./policy-issues.js"
 import { parseUpdateFeed, type UpdateChannel } from "./update-policy.js"
 
 // The administrator's file (plan of the closed contour, section 3): one for the service, Desktop, the CLI and updates.
@@ -18,19 +19,7 @@ export type Fields = {
   readonly channel?: UpdateChannel
   readonly feedUrl?: string
 }
-export const issues = [
-  "syntax",
-  "unreadable",
-  "permissions",
-  "document",
-  "unknown",
-  "network",
-  "allowed",
-  "updates",
-  "channel",
-  "feedUrl",
-] as const
-export type Issue = (typeof issues)[number]
+export type Issue = PolicyIssue
 export type Result =
   | { readonly state: "absent"; readonly file: string }
   | { readonly state: "present"; readonly file: string; readonly fields: Fields }

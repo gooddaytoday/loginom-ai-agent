@@ -1,13 +1,21 @@
-import type { SaveResult, Status } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
+import type { Mode, SaveModeResult, SaveResult, Status } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
 
 type Issue = Exclude<SaveResult, "saved"> | "unconfirmed"
 
-type Form = { status: Status; draft: string }
+type ModeIssue = Exclude<SaveModeResult, "saved">
+
+type Form = { status: Status; draft: string; modeIssue?: ModeIssue }
+
+/** Writing the administrator's file waits for the system's window. */
+export type LockState = "idle" | "waiting" | "failed"
 
 export type State = { attempt: number } & (
   | { type: "loading" | "unavailable" | "disposed" }
   | ({ type: "ready"; issue?: Issue } & Form)
   | ({ type: "saving" | "reconciling"; port: number } & Form)
+  | ({ type: "choosing"; mode: Mode } & Form)
+  // The status decides whether the choice of `mode` counts; without one it is a plain reload under the open form.
+  | ({ type: "refreshing"; mode?: Mode } & Form)
 )
 
 type Event =
@@ -17,10 +25,14 @@ type Event =
   | { type: "edit"; draft: string }
   | { type: "save" }
   | { type: "saved"; attempt: number; result?: SaveResult }
+  | { type: "choose"; mode: Mode }
+  | { type: "mode-saved"; attempt: number }
+  | { type: "refresh" }
 
 export type Command =
   | { type: "status"; attempt: number }
   | { type: "save"; attempt: number; port: number }
+  | { type: "save-mode"; attempt: number; mode: Mode }
   | { type: "cancel" }
 
 export const initial: State = { type: "loading", attempt: 0 }
@@ -52,6 +64,21 @@ export function transition(state: State, event: Event): Transition {
         }
       }
 
+      if (state.type === "refreshing") {
+        const confirmed = state.mode === undefined || (status?.network?.saved === state.mode && !status.network.managed)
+        const modeIssue = confirmed ? undefined : status?.network?.managed ? "managed" : "unavailable"
+
+        return {
+          state: {
+            type: "ready",
+            attempt,
+            status: status ?? state.status,
+            draft: state.draft,
+            ...(modeIssue && { modeIssue }),
+          },
+        }
+      }
+
       if (state.type !== "loading") return { state }
 
       return event.status
@@ -76,6 +103,29 @@ export function transition(state: State, event: Event): Transition {
       }
     }
 
+    case "choose": {
+      const network = state.type === "ready" ? state.status.network : undefined
+
+      if (state.type !== "ready" || !network?.selectable || network.managed || network.saved === event.mode)
+        return { state }
+
+      const { status, draft } = state
+
+      return {
+        state: { type: "choosing", attempt: attempt + 1, status, draft, mode: event.mode },
+        command: { type: "save-mode", attempt: attempt + 1, mode: event.mode },
+      }
+    }
+
+    // Whatever the reply says, or without one, the service's own status tells which mode counts.
+    case "mode-saved": {
+      if (state.type !== "choosing" || event.attempt !== attempt) return { state }
+
+      return reload(state, state.mode)
+    }
+
+    case "refresh":
+      return state.type === "ready" ? reload(state) : { state }
     case "saved": {
       if (state.type !== "saving" || event.attempt !== attempt) return { state }
       const { status, draft } = state
@@ -98,5 +148,12 @@ export function transition(state: State, event: Event): Transition {
         },
       }
     }
+  }
+}
+
+function reload({ attempt, status, draft }: Form & { attempt: number }, mode?: Mode): Transition {
+  return {
+    state: { type: "refreshing", attempt: attempt + 1, status, draft, ...(mode && { mode }) },
+    command: { type: "status", attempt: attempt + 1 },
   }
 }

@@ -739,7 +739,13 @@ export function view(state: State) {
     canRecover: !!recoveryForm(state),
     waitingTasks: state.type === "applying" ? waitingTasks(state.status) : 0,
     fieldErrors: {
-      url: issue === "invalidAddress" || issue === "loginUnavailable" ? issue : undefined,
+      url:
+        issue === "invalidAddress" ||
+        issue === "loginUnavailable" ||
+        issue === "addressNotAllowed" ||
+        issue === "publicStandClosed"
+          ? issue
+          : undefined,
       username: issue === "invalidUsername" ? issue : undefined,
       password: issue === "passwordRequired" || issue === "credentialsRejected" ? issue : undefined,
     },

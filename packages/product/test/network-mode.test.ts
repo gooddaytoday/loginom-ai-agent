@@ -193,6 +193,10 @@ describe("a running process", () => {
     expect((await network.admit("https://loginom.example/")).aborted).toBe(false)
     expect(changes.at(-1)?.allowed).toEqual(["https://loginom.example"])
     await NetworkMode.save(files.config, "online")
-    expect((await network.snapshot()).mode).toBe("closed")
+    expect(await network.snapshot()).toMatchObject({
+      mode: "closed",
+      allowed: ["https://loginom.example"],
+      restart: true,
+    })
   })
 })

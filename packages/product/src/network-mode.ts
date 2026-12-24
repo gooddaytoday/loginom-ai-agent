@@ -21,6 +21,8 @@ export interface Snapshot {
   readonly managed: boolean
   /** Why the contour is closed without addresses although nobody asked for it. */
   readonly issue?: { readonly file: string; readonly reason: MachinePolicy.Issue | "settings" }
+  /** The saved choice is «Интернет», but this process stays in the contour until it restarts. */
+  readonly restart?: true
   readonly policy: MachinePolicy.Result
 }
 
@@ -70,7 +72,7 @@ async function choice(config: string): Promise<{ mode: Mode; addresses?: boolean
 }
 
 /** What a person entered in the forms «Loginom» and «Свой сервер». The public stand is the Internet, not the contour. */
-async function savedAddresses(profile: Profile) {
+export async function savedAddresses(profile: Profile) {
   const connection = profile.connection ? await object(path.join(profile.connection, "connection.json")) : "absent"
   const configs = await Promise.all(configFiles.map((name) => object(path.join(profile.config, name))))
   const servers = configs.flatMap((config) =>
@@ -164,7 +166,11 @@ export function live(read: () => Promise<Snapshot>, interval = 1_000) {
   const refresh = async () => {
     const saved = await read()
     started ??= saved.mode
-    const next: Snapshot = started === "closed" && saved.mode === "online" ? { ...saved, mode: "closed" } : saved
+    // The addresses of the contour stay open, or Loginom would stop before the restart.
+    const next: Snapshot =
+      started === "closed" && saved.mode === "online"
+        ? { ...saved, mode: "closed", allowed: current?.allowed ?? [], restart: true }
+        : saved
     const changed = current && JSON.stringify(next) !== JSON.stringify(current)
     current = next
     for (const [origin, { url, controller }] of origins) {

@@ -1,0 +1,93 @@
+import { afterEach, expect, test } from "bun:test"
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
+import type { MachinePolicy } from "@loginom-ai-agent/product/policy"
+import { Effect } from "effect"
+import { connectionSettings } from "../src/connection-settings"
+import { ServiceHost } from "../src/host"
+import { modelServerHandlers } from "../src/model-server"
+
+const cleanup: (() => Promise<unknown>)[] = []
+afterEach(async () => {
+  for (const run of cleanup.splice(0).reverse()) await run()
+})
+
+/** The two address forms of a server whose administrator's file holds `fields`, with a Host that accepts everything. */
+async function forms(fields?: MachinePolicy.Fields, choice?: NetworkMode.Mode) {
+  const data = await mkdtemp(join(tmpdir(), "network-address-"))
+  cleanup.push(() => rm(data, { recursive: true, force: true }))
+  if (choice) await NetworkMode.save(data, choice)
+  const file = "policy.json"
+  const network = NetworkMode.live(() =>
+    NetworkMode.read({ config: data }, async () =>
+      fields ? { state: "present", file, fields } : { state: "absent", file },
+    ),
+  )
+  await network.snapshot()
+  const checked: unknown[] = []
+  const saved: string[] = []
+  await ServiceHost.start({
+    data,
+    network,
+    connect: async () => ({
+      port: { postMessage() {}, on() {}, start() {} },
+      close: async () => {},
+      request: async (method, input) => {
+        if (method === "connection.settings.check") checked.push(input)
+        return { validationId: "validation", expiresAt: 1, revision: 1, generation: 1 }
+      },
+    }),
+  })
+  cleanup.push(async () => {
+    network[Symbol.dispose]()
+    await ServiceHost.close()
+  })
+  const settings = connectionSettings(undefined, { publicStandDisabled: () => network.current()?.mode === "closed" })
+  const servers = modelServerHandlers({
+    catalogAvailable: Effect.succeed(false),
+    allowed: () => Effect.succeed(true),
+    save: (id, provider) =>
+      Effect.sync(() => {
+        saved.push(String(provider.settings?.baseURL))
+        return id
+      }),
+    remove: () => Effect.succeed(undefined),
+  })
+  const signal = AbortSignal.timeout(5_000)
+  return {
+    checked,
+    saved,
+    check: (url: string) =>
+      settings.check({ revision: 1, url, username: "analyst", password: { operation: "empty" } }, { signal }),
+    discover: (address: string) => Effect.runPromise(servers.discover({ address })),
+    save: (address: string) => Effect.runPromise(servers.save({ address, models: ["model"] })),
+  }
+}
+
+test("the administrator's list holds both address forms and is named in the refusal", async () => {
+  const allowed = ["https://loginom.example", "http://127.0.0.2:1"]
+  const form = await forms({ network: "closed", allowed })
+  expect(await form.check("https://other.example/app/")).toEqual({ ok: false, issue: "addressNotAllowed" })
+  expect(form.checked).toEqual([])
+  expect(await form.check("https://loginom.example/app/")).toMatchObject({ ok: true })
+  const refusal = { ok: false, issue: "modelServerAddressNotAllowed", allowed } as const
+  expect(await form.discover("http://model.example:8000/v1")).toEqual(refusal)
+  expect(await form.save("http://192.0.2.1:8000/v1")).toEqual(refusal)
+  expect(form.saved).toEqual([])
+  expect(await form.save("http://127.0.0.2:1/v1")).toMatchObject({ ok: true })
+})
+
+test("without the administrator's file the contour takes a new address, but not the public stand", async () => {
+  const form = await forms(undefined, "closed")
+  expect(await form.check("https://other.example/app/")).toMatchObject({ ok: true })
+  expect(await form.save("http://192.0.2.1:8000/v1")).toMatchObject({ ok: true })
+  expect(await form.check("https://app.loginom.ai/")).toEqual({ ok: false, issue: "publicStandClosed" })
+})
+
+test("the administrator's «Интернет» accepts any address", async () => {
+  const form = await forms({ network: "online" })
+  expect(await form.check("https://app.loginom.ai/")).toMatchObject({ ok: true })
+  expect(await form.save("http://192.0.2.1:8000/v1")).toMatchObject({ ok: true })
+})

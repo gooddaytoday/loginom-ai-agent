@@ -7,6 +7,7 @@ import { Model } from "@opencode/schema/model"
 import { Effect, Schema } from "effect"
 import { createHash } from "node:crypto"
 import { resolveModelServer } from "./model-server-network"
+import { refusedAddress } from "./network-address"
 
 const response = Schema.Struct({ data: Schema.Array(Schema.Struct({ id: Schema.String })) })
 
@@ -67,6 +68,8 @@ export function modelServerHandlers(options: {
         const baseURL = addressOf(input.address)
         if (!baseURL) return { ok: false, issue: "modelServerAddressInvalid" }
         if (!(yield* options.allowed(providerIDFor(baseURL)))) return { ok: false, issue: "modelServerDenied" }
+        const allowed = yield* Effect.promise(() => refusedAddress(baseURL))
+        if (allowed) return { ok: false, issue: "modelServerAddressNotAllowed", allowed }
         return yield* Effect.promise(async (signal) => {
           try {
             const deadline = AbortSignal.any([signal, AbortSignal.timeout(10_000)])
@@ -93,6 +96,8 @@ export function modelServerHandlers(options: {
         if (!input.models.every(usable)) return { ok: false, issue: "modelServerSaveFailed" }
         const models = withoutSecretIDs(input.models, input.key)
         if (models.length === 0) return { ok: false, issue: "modelServerNoModels" }
+        const allowed = yield* Effect.promise(() => refusedAddress(baseURL))
+        if (allowed) return { ok: false, issue: "modelServerAddressNotAllowed", allowed }
         const verdict = yield* Effect.tryPromise({
           try: (signal) =>
             resolveModelServer(baseURL, AbortSignal.any([signal, AbortSignal.timeout(10_000)])),

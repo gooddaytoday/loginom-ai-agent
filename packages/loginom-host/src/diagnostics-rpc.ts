@@ -1,6 +1,6 @@
 import { Rpc } from "@opencode/schema/rpc"
 import { Session } from "@opencode/schema/session"
-import { MachinePolicy } from "@loginom-ai-agent/product/policy"
+import { policyIssues } from "@loginom-ai-agent/product/policy-issues"
 import { Schema } from "effect"
 
 const ModelChoice = Schema.Struct({ providerID: Schema.NonEmptyString, modelID: Schema.NonEmptyString })
@@ -9,7 +9,7 @@ const Policy = Schema.Union([
   Schema.Struct({ state: Schema.Literals(["absent", "present"]) }),
   Schema.Struct({
     state: Schema.Literal("invalid"),
-    issue: Schema.Literals(MachinePolicy.issues),
+    issue: Schema.Literals(policyIssues),
   }),
 ])
 

@@ -4,6 +4,7 @@ import { Checkbox } from "@opencode/ui/checkbox"
 import { TextField } from "@opencode/ui/text-field"
 import { onCleanup, onMount, Show } from "solid-js"
 import type definition from "./index"
+import { allowedAddresses } from "./network/addresses"
 import type { profileService } from "./target"
 
 export default function Page(props: {
@@ -18,7 +19,9 @@ export default function Page(props: {
   const ctx = usePlugin<typeof definition>()
   const ui = ctx.ui
   const { page, dispatch } = props.service
-  const errorText = (issue: Issue | undefined) => (issue ? ctx.t(issue) : undefined)
+
+  const errorText = (issue: Issue | undefined) =>
+    issue ? ctx.t(issue, { allowed: allowedAddresses(ctx, page().status?.allowedAddresses) }) : undefined
 
   onMount(() => props.onOpen())
   onCleanup(() => props.onClose())

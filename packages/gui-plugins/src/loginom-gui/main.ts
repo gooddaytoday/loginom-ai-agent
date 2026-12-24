@@ -8,7 +8,7 @@ import { productChannel, productSlug } from "@loginom-ai-agent/product"
 import type { Embed, Plugin } from "@opencode/plugin/gui/main"
 import { Schema } from "effect"
 import { app, dialog, screen, session, shell, WebContentsView, type BrowserWindow, type Rectangle } from "electron"
-import { DashboardPreview, Focus, LoginomWindow, ReportSave, reportName, type WindowFeedback } from "./contract"
+import { DashboardPreview, Focus, LoginomWindow, NetworkLock, ReportSave, reportName, type WindowFeedback } from "./contract"
 import { ManagedFolders } from "./folders"
 import { managedFolders } from "./folders-main"
 import {
@@ -260,6 +260,13 @@ const setup: Plugin.MainSetup = (ctx) => {
       await writeFile(result.filePath, content, { mode: 0o600 })
 
       return result.filePath
+    },
+  })
+  ctx.provide(NetworkLock, {
+    async apply(input) {
+      const { applyPolicyLock } = await import("./network/lock")
+
+      return applyPolicyLock(input)
     },
   })
   const folders = managedFolders(app.getPath("documents"), app.getPath("userData"))

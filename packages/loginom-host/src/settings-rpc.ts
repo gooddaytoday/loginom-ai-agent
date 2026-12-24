@@ -11,6 +11,8 @@ export const Status = Loginom.View.mapFields((fields) => ({
   failed: Schema.Boolean,
   browserFailed: Schema.optionalKey(Schema.Literal(true)),
   publicStandDisabled: Schema.optionalKey(Schema.Literal(true)),
+  /** The administrator's addresses; the form accepts no other while they are set. */
+  allowedAddresses: Schema.optionalKey(Schema.Array(Schema.String)),
   recoveryPending: Schema.optionalKey(Schema.Boolean),
   recoveryToken: Schema.optionalKey(Schema.String),
   secretServiceKeyMissing: Schema.optionalKey(Schema.Literal(true)),
@@ -53,6 +55,8 @@ export type Recovery = typeof Recovery.Type
 export const Issue = Schema.Literals([
   "unavailable",
   "invalidAddress",
+  "addressNotAllowed",
+  "publicStandClosed",
   "invalidUsername",
   "passwordRequired",
   "knowledgeAuthFailed",

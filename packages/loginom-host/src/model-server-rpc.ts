@@ -31,10 +31,16 @@ export const Issue = Schema.Literals([
   "modelServerSaveFailed",
   "modelServerDenied",
   "modelServerAddressBlocked",
+  "modelServerAddressNotAllowed",
   "modelServerRemoveFailed",
   "modelServerRemoveProfileFailed",
 ])
-const failure = Schema.Struct({ ok: Schema.Literal(false), issue: Issue })
+const failure = Schema.Struct({
+  ok: Schema.Literal(false),
+  issue: Issue,
+  /** With `modelServerAddressNotAllowed`: the addresses the administrator allows. */
+  allowed: Schema.optionalKey(Schema.Array(Schema.String)),
+})
 const result = <S extends Schema.ConstraintDecoder<unknown>>(success: S) =>
   Schema.toStandardSchemaV1(Schema.Union([success, failure]))
 const output = <S extends Schema.ConstraintDecoder<unknown>>(value: S) =>

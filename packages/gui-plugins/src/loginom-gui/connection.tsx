@@ -20,6 +20,7 @@ import {
   type Accessor,
 } from "solid-js"
 import type definition from "./index"
+import { allowedAddresses } from "./network/addresses"
 import { profileService } from "./target"
 
 const publicAddress = new URL(Product.connection.url)
@@ -411,7 +412,7 @@ export function createConnection(
         >
           {(message) => (
             <p role="status" class="text-12-regular text-text-base">
-              {ctx.t(message())}
+              {ctx.t(message(), { allowed: allowedAddresses(ctx, page().status?.allowedAddresses) })}
             </p>
           )}
         </Show>

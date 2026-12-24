@@ -134,15 +134,12 @@ const processEffect = Effect.fnUntraced(function* (options: Options, platform: N
       // Loginom AI Agent (B2.8, U4; closed contour): the administrator's file or the product's global config decides, not
       // Desktop's environment: the directory the server below reads, which a saved service environment may move. The
       // contour closes the model catalog and OpenCode's free models, whose switch core reads from the environment only.
+      const networkProfile = {
+        config: process.env.LOGINOM_AI_AGENT_CONFIG_DIR ?? global.config,
+        connection: NetworkMode.connectionDirectory(profile?.root ?? global.data),
+      }
       const network = yield* Effect.acquireRelease(
-        Effect.sync(() =>
-          NetworkMode.live(() =>
-            NetworkMode.read({
-              config: process.env.LOGINOM_AI_AGENT_CONFIG_DIR ?? global.config,
-              connection: NetworkMode.connectionDirectory(profile?.root ?? global.data),
-            }),
-          ),
-        ),
+        Effect.sync(() => NetworkMode.live(() => NetworkMode.read(networkProfile))),
         (live) => Effect.sync(() => live[Symbol.dispose]()),
       )
       const { mode } = yield* Effect.promise(network.snapshot)
@@ -156,6 +153,7 @@ const processEffect = Effect.fnUntraced(function* (options: Options, platform: N
         hostname,
         maximum: ServiceConfig.maximumPort(platform),
         proxy: serviceProxyStatus(process.env, config.env),
+        network: { live: network, profile: networkProfile },
       })
       if (mode === "closed") process.env.LOGINOM_AI_AGENT_DISABLE_FREE_MODELS = "1"
       // Loginom AI Agent (B2.3): the product's Loginom Host lives as long as this server. It recovers the leases a stopped

@@ -13,7 +13,9 @@ import {
 } from "@loginom-ai-agent/loginom-host/settings-rpc"
 import type { RpcHandlers } from "@opencode/plugin/promise/rpc"
 import { Schema } from "effect"
+import { Product } from "@loginom-ai-agent/product"
 import { ServiceHost } from "./host"
+import { administratorAddresses, refusedAddress } from "./network-address"
 
 type Request = typeof ServiceHost.connectionSettings.request
 
@@ -53,6 +55,7 @@ export function connectionSettings(
           : { secretServiceKeyMissing: true as const }
         : {}),
       ...(publicStandDisabled() ? { publicStandDisabled: true } : {}),
+      ...(administratorAddresses() ? { allowedAddresses: administratorAddresses() } : {}),
       ...(view.browser?.state === "failed" ? { browserFailed: true } : {}),
       recoveryPending: !!view.recoveries?.length,
       ...(view.recoveries?.length ? { recoveryToken: recoveryToken(view.recoveries) } : {}),
@@ -93,6 +96,9 @@ export function connectionSettings(
     async check(candidate: Candidate, context: { signal: AbortSignal }) {
       try {
         if (!Schema.is(Address)(candidate.url)) return { ok: false, issue: "invalidAddress" }
+        if (publicStandDisabled() && new URL(candidate.url).hostname === new URL(Product.connection.url).hostname)
+          return { ok: false, issue: "publicStandClosed" }
+        if (await refusedAddress(candidate.url)) return { ok: false, issue: "addressNotAllowed" }
         const { validationId, expiresAt } = Schema.decodeUnknownSync(Loginom.Validation)(
           await request("connection.settings.check", candidate, 240_000, context.signal),
         )
