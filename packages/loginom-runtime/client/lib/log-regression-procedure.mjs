@@ -62,13 +62,21 @@ export async function configureLogRegression(channel,parameters,{inputMapping,re
  const readSaved=async(before,after)=>{
   const predictors=fields=>fields.filter(f=>f.usage_type===3).map(f=>f.name);
   const changed=after.some((f,i)=>f.usage_type!==before[i].usage_type);
-  if(!(p.normalization===undefined&&changed&&predictors(before).length))return;
+  if(!predictors(before).length)return;
+  const refuse=async message=>{await closePreparedWizard(channel);need(false,message+'; nothing was changed');};
   await next('input_mapping','normalization');
-  kept=keptNormType((await observe('normalization','saved normalizers before role edits')).node_logregression.fields,predictors(before),predictors(after));
-  if(![0,5].includes(kept)){
-   await closePreparedWizard(channel);
-   need(false,'existing mixed normalization requires explicit none or standardize; nothing was changed');
+  const rows=(await observe('normalization','saved normalizers before role edits')).node_logregression.fields;
+  if(p.normalization===undefined&&changed){
+   kept=keptNormType(rows,predictors(before),predictors(after));
+   if(![0,5].includes(kept))await refuse('existing mixed normalization requires explicit none or standardize');
   }
+  await next('normalization','learn_partition');
+  const saved=(await observe('partition','saved partition before role edits')).node_logregression.values;
+  // Omitting them asks to turn them off, which this wizard route cannot do.
+  if(!p.validation&&saved.validation===1)await refuse('saved model uses K-fold validation; keep it with validation:{method:"kfold",folds:'+saved.folds+',sampling:"sequential"} or create a new node');
+  if(!p.partition&&(saved.sampling===2||saved.train!==100||saved.test!==0))await refuse('saved model uses a train/test partition; keep it with partition:'
+   +JSON.stringify(saved.sampling===2?{method:'column',field:saved.field}:{method:'sequential',train_percent:saved.train,test_percent:saved.test})+' or create a new node');
+  await step('btnPrev','learn_partition','normalization');
   await step('btnPrev','normalization','input_mapping');
  };
  const roles=await configureLogRegressionRoles(channel,p,inputMapping,request?.target.kind==='existing'?readSaved:undefined);

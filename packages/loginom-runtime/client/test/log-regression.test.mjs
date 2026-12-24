@@ -491,3 +491,24 @@ test('mixed saved predictors refuse an added one before any role edit and close 
  assert.equal(f.actions.at(-1).ref,'close');
  assert.ok(f.actions.every(a=>a.verb==='wizard_step'||a.ref==='close'));
 });
+
+for(const [name,initialPartition,changes] of [
+ ['K-fold validation',{validation:1},{}],
+ ['a sequential partition',{sampling:1,train:70,test:30},{}],
+ ['a column partition',{sampling:2,field:'Split'},{}],
+])test('turning off '+name+' of a saved regression refuses before any edit and closes the wizard',async()=>{
+ const f=fixture({existing:true,spare:true,inputs:['X','Y'],initialPartition,...changes});
+ const before=f.fields.map(f=>f.usage_type);
+ await assert.rejects(f.run(),/saved model uses.*nothing was changed/);
+ assert.deepEqual(f.fields.map(f=>f.usage_type),before);
+ assert.equal(f.actions.at(-1).ref,'close');
+ assert.ok(f.actions.every(a=>a.verb==='wizard_step'||a.ref==='close'));
+});
+test('a saved regression that keeps its K-fold validation or partition is still edited',async()=>{
+ const validation={method:'kfold',folds:5,sampling:'sequential'};
+ const kfold=await fixture({existing:true,spare:true,inputs:['X','Y'],validation,initialPartition:{validation:1,fold_sampling:1}}).run();
+ assert.deepEqual(predictorNorms(kfold),[['X',0],['Y',0]]);
+ const partition={method:'sequential',train_percent:75,test_percent:25};
+ const split=await fixture({existing:true,spare:true,inputs:['X','Y'],partition,initialPartition:{sampling:1,train:75,test:25}}).run();
+ assert.deepEqual(predictorNorms(split),[['X',0],['Y',0]]);
+});
