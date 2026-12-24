@@ -112,14 +112,24 @@ export type ComposerEditorProps = {
   customFile?: (file: ComposerAttachment) => boolean
   addItems?: ComposerAddItems
   placeholder?: { render: () => JSX.Element }
+  /** The product's planning switch, beside «+». */
+  planControl?: JSX.Element
   toolbar?: JSX.Element
   modelControlsVisible?: boolean
   /**
    * The Loginom product's field, which holds «+», the text and send: the model and effort wait in the «+» menu unless
-   * the model is in `trouble`, the agent switch is left to its shortcut and command, and Stop stays on screen while the
-   * agent works, also over a typed message.
+   * the model is in `trouble`, the choice of agent is the planning switch, and Stop stays on screen while the agent
+   * works, also over a typed message.
    */
-  product?: { trouble: boolean; model?: ComposerModelItem; commandsLabel?: string; contextLabel?: string; contextHint?: string }
+  product?: {
+    trouble: boolean
+    model?: ComposerModelItem
+    commandsLabel?: string
+    contextLabel?: string
+    contextHint?: string
+    /** The next message asks for a plan. */
+    planning?: boolean
+  }
   attachKeybind?: string[]
   attachShortcut?: string
   alternateKeybind?: string[]
@@ -291,16 +301,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
       <form
         ref={composer}
         data-component={props.inlineEditLabel ? "session-queue-edit-form" : "composer"}
-        // At rest the product's field is one line: «+», the text, send.
-        data-row={
-          props.product &&
-          !props.product.trouble &&
-          !view.submit.working?.() &&
-          !view.submit.queue?.editing() &&
-          historyHeight() === undefined
-            ? ""
-            : undefined
-        }
+        data-planning={props.product?.planning ? "" : undefined}
         data-dock-border-underlay={props.borderUnderlay ? "true" : undefined}
         class="group/composer relative w-full"
         style={{ height: historyHeight() === undefined ? undefined : `${historyHeight()}px` }}
@@ -565,6 +566,15 @@ export function ComposerEditor(props: ComposerEditorProps) {
                   />
                 </div>
               </Show>
+              <div
+                data-slot="composer-plan"
+                class="flex shrink-0 items-center empty:hidden"
+                aria-hidden={mode() === "shell"}
+                inert={mode() === "shell" ? true : undefined}
+                style={buttons()}
+              >
+                {props.planControl}
+              </div>
               <div
                 ref={controlsViewport}
                 data-slot="composer-controls"

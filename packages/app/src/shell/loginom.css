@@ -151,44 +151,8 @@
       border-color: transparent;
     }
 
-    /* A project chip needs the width of its own row below the text. */
-    &[data-row]:not(:has([data-action="prompt-project"])) {
-      display: grid;
-      grid-template-columns: auto minmax(0, 1fr) auto auto;
-      align-items: end;
-
-      & [data-slot="composer-content"] {
-        grid-area: 1 / 2;
-        min-width: 0;
-      }
-
-      & [data-slot="composer-toolbar"] {
-        display: contents;
-      }
-
-      & :is([data-slot="composer-add"], [data-slot="composer-controls"], [data-slot="composer-actions"]) {
-        grid-row: 1;
-        height: 52px;
-      }
-
-      & [data-slot="composer-add"] {
-        grid-column: 1;
-        padding-inline-start: 8px;
-      }
-
-      & [data-slot="composer-controls"] {
-        grid-column: 3;
-        margin: 0;
-      }
-
-      & [data-slot="composer-actions"] {
-        grid-column: 4;
-        padding-inline: 4px 8px;
-      }
-
-      & [data-component="composer-scroll"] > * {
-        padding: 16px 8px;
-      }
+    &[data-planning] {
+      border-color: var(--v2-text-text-accent);
     }
 
     & [data-slot="composer-toolbar"] {

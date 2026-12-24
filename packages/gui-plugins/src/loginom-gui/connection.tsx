@@ -508,7 +508,22 @@ export function createConnection(
             <ctx.ui.Icon name="status-dot" />
           </span>
           <Show when={!quiet()}>
-            <span>{ctx.t(page().reachable ? "title" : "chipDisconnected")}</span>
+            <span
+              classList={{
+                "max-sm:[[data-slot=composer-toolbar]:has([data-action=composer-plan])_&]:hidden": !page().reachable,
+              }}
+            >
+              {ctx.t(page().reachable ? "title" : "chipDisconnected")}
+            </span>
+            {/* Beside the plan switch a narrow field has no room for the words: the dot and the frame still warn. */}
+            <Show when={!page().reachable}>
+              <span
+                class="hidden max-sm:[[data-slot=composer-toolbar]:has([data-action=composer-plan])_&]:inline"
+                aria-hidden="true"
+              >
+                {ctx.t("title")}
+              </span>
+            </Show>
           </Show>
         </Popover.Trigger>
         <Popover.Portal>

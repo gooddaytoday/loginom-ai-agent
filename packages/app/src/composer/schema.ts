@@ -369,6 +369,8 @@ export const ComposerStore = Persistence.struct({
     ),
   ),
   model: Persistence.optional(PromptModel),
+  // An unsent conversation that will start with a plan. An open one keeps its agent on the server.
+  planning: Persistence.optional(Schema.Literal(true)),
   mode: Persistence.optional(Schema.Literals(["normal", "shell"])),
   // A retry stored before it carried its payload's fingerprint cannot prove its payload, so it reads as none.
   retry: Persistence.optional(Schema.Struct({ id: SessionMessage.ID, fingerprint: Schema.NonEmptyString })),

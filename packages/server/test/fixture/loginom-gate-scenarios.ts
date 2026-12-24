@@ -53,6 +53,32 @@ export const gateRestart = {
   reply: "Продолжение сверки пакета Продажи.lgp завершено.",
 }
 
+/** A conversation that agrees on a plan first and then builds from it. */
+export const gatePlan = {
+  task: "Посчитай продажи по магазинам и месяцам из файла Продажи.csv",
+  text: [
+    "## План: продажи по магазинам",
+    "### На входе",
+    "- Продажи.csv, 1 240 строк. Даты записаны текстом, их нужно преобразовать.",
+    "### Шаги сценария",
+    "1. Загрузить файл и исправить тип даты.",
+    "2. Убрать возвраты: строки с отрицательной суммой.",
+    "3. Сложить продажи по магазину и месяцу.",
+    "4. Сохранить пакет «Продажи по магазинам».",
+    "### Нужно решить",
+    "- Считать ли магазин «Склад», у которого нет продаж? Предлагаю не считать.",
+  ].join("\n"),
+  steps: [
+    "Загрузить файл и исправить тип даты",
+    "Убрать возвраты",
+    "Сложить продажи по магазину и месяцу",
+    "Сохранить пакет «Продажи по магазинам»",
+  ],
+  request: "Строй по плану.",
+  draft: "«Склад» не считать.",
+  reply: "Пакет «Продажи по магазинам» собран по плану.",
+}
+
 export const catalogSkill = {
   name: "Проверка условий фильтрации",
   description: "Когда проверяешь условия в компоненте Фильтр строк",
@@ -182,7 +208,7 @@ const relink = (operation: string) =>
 const outage = observe({ status: "FAILED", action_key: "workspace.observe" })
 const saved = { package_ref: { path: packagePath }, save_completed: true }
 
-export type GateScenario = "7" | "7b" | "8" | "9" | "10" | "improve"
+export type GateScenario = "7" | "7b" | "8" | "9" | "10" | "improve" | "plan"
 
 export const gateScenarios: Record<GateScenario, readonly Turn[]> = {
   "7": [],
@@ -279,6 +305,7 @@ export const gateScenarios: Record<GateScenario, readonly Turn[]> = {
       reply: "",
     },
   ],
+  plan: [],
   "9": [{ prompt: gatePrompts.closed, calls: [], reply: "Отвечаю моделью организации." }],
   "10": [
     {

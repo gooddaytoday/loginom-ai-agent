@@ -11,6 +11,7 @@ import { createComposerEditor, type ComposerEditorModel } from "./editor/interac
 import { developerCommands, developerSkill, listsTerminalItems } from "@/runtime/product/terminal-items"
 import { selectionFromLines, type SelectedLineRange, useFile } from "@/workspaces/files/model"
 import { useComments } from "@/composer/comments"
+import { planCommands, waitingPlan, withBuildRequest } from "./planning"
 import { useCommand } from "@/shell/commands/command"
 import { useLanguage } from "@/runtime/i18n/language"
 import { usePluginHost } from "@/runtime/plugin/host"
@@ -56,6 +57,13 @@ export type ComposerModel = ComposerEditorModel & {
   }
   readonly modelStatus?: { text: string; changeModel?: true; retry?: () => void }
   readonly slashDisabledReason?: string
+  /** The product's planning mode, while the server offers its agent. */
+  readonly planning?: {
+    on: boolean
+    /** Why the mode stays as it is for now. */
+    blocked?: string
+    toggle: () => void
+  }
 }
 
 // SAFETY: The id of the page the Loginom plugin contributes; the toast that opens it shows only where the plugin runs.
@@ -138,10 +146,42 @@ export function createComposerModel(
 
   const stopping = createMemo(() => adapter.working() && blank())
 
+  const planning = (): ComposerModel["planning"] => {
+    const plan = product() ? adapter.controls().agents.planning : undefined
+
+    if (!plan) return
+
+    return {
+      on: plan.on,
+      // A message sent into a running turn carries its agent, so the switch would change the turn under way.
+      blocked: adapter.working() ? language.t("composer.loginom.plan.blocked") : undefined,
+      toggle: () => plan.set(!plan.on),
+    }
+  }
+
+  // The plan the person may now build or correct.
+  const finishedPlan = createMemo(() => {
+    if (!product() || adapter.kind !== "active-session") return false
+    const id = adapter.session().id
+
+    return !data.session.input.list(id).length && !!waitingPlan(data.session.message.list(id))
+  })
+
+  const buildPlan = () => {
+    adapter.controls().agents.planning?.set(false)
+    const next = withBuildRequest(prompt.current(), language.t("composer.loginom.plan.request"))
+    prompt.set(next, promptLength(next))
+    controller.submit()
+    controller.restoreFocus()
+  }
+
   const placeholder = () => {
     if (mode() === "shell") return language.t("prompt.placeholder.shell", { example: "git status" })
 
     if (product() && adapter.working()) return language.t("composer.loginom.working")
+
+    if (planning()?.on)
+      return language.t(finishedPlan() ? "composer.loginom.plan.revise" : "composer.loginom.plan.placeholder")
 
     if (adapter.working() || (options?.queue?.count() ?? 0) > 0)
       return language.t("ui.promptInput.placeholder.followUp", { slash: "/", at: "@" })
@@ -737,6 +777,7 @@ export function createComposerModel(
   Object.defineProperties(model, {
     model: { get: () => adapter.controls().model },
     slashDisabledReason: { get: slashDisabledReason },
+    planning: { get: planning },
     modelStatus: {
       get: () => {
         if (freeModelLimits.unresolved().length)
@@ -773,6 +814,47 @@ export function createComposerModel(
 
   if (!options?.inlineEdit) {
     command.register("composer-editor", () => [
+      // The product has one choice of agent, so it takes the command and the keys that cycle agents elsewhere.
+      ...(product()
+        ? [
+            {
+              id: "agent.cycle",
+              title: language.t("composer.loginom.plan"),
+              description: language.t("composer.loginom.plan.on"),
+              category: language.t("command.category.agent"),
+              keybind: "mod+.",
+              disabled: !planning() || !!planning()?.blocked || adapter.controls().model.loading,
+              onSelect: () => planning()?.toggle(),
+            },
+            ...(finishedPlan()
+              ? [
+                  {
+                    id: planCommands.build,
+                    title: language.t("composer.loginom.plan.build"),
+                    category: language.t("command.category.agent"),
+                    disabled:
+                      adapter.working() ||
+                      mode() !== "normal" ||
+                      !available() ||
+                      adapter.controls().model.loading ||
+                      modelLimited() ||
+                      !submitView().canSubmit,
+                    onSelect: buildPlan,
+                  },
+                  {
+                    id: planCommands.revise,
+                    title: language.t("composer.loginom.plan.correct"),
+                    category: language.t("command.category.agent"),
+                    disabled: adapter.working(),
+                    onSelect: () => {
+                      adapter.controls().agents.planning?.set(true)
+                      controller.restoreFocus()
+                    },
+                  },
+                ]
+              : []),
+          ]
+        : []),
       {
         id: "file.attach",
         title: language.t("prompt.action.attachFile"),

@@ -1,6 +1,8 @@
 import { batch, createEffect, createMemo, on } from "solid-js"
 import { createStore } from "solid-js/store"
+import { useParams } from "@solidjs/router"
 import type { ComposerControls } from "./adapter"
+import { agentBeforePlanning, planner } from "./planning"
 import { useLocal, type ModelKey, type ModelSelection } from "@/providers/models/selection"
 import { useWorkspaceLocation } from "@/workspaces/location"
 import { useProviders } from "@/providers/catalog/providers"
@@ -21,8 +23,15 @@ import { useConfiguredModel } from "@/providers/models/configured"
 import { useGlobal } from "@/runtime/server/runtime"
 import { composerModelLabelKey, composerModelLabels, composerProviderName } from "./model-label"
 
-export function createComposerControls(input: { model?: ModelSelection } = {}) {
+export function createComposerControls(
+  input: {
+    model?: ModelSelection
+    /** A draft keeps the mode with its text; an open conversation keeps it as its agent. */
+    planning?: { on: () => boolean; set: (on: boolean) => void }
+  } = {},
+) {
   const local = useLocal()
+  const params = useParams()
   const sdk = useWorkspaceLocation()
   const data = useData()
   const providers = useProviders(() => sdk().directory)
@@ -98,17 +107,40 @@ export function createComposerControls(input: { model?: ModelSelection } = {}) {
     }
   })
 
+  // The mode returns to the agent the conversation still has on the server, or to the last one that worked in it.
+  const usualAgent = () => {
+    if (!params.id) return "build"
+    const kept = data.session.get(params.id)?.agent
+
+    return (kept !== planner && kept) || agentBeforePlanning(data.session.message.list(params.id)) || "build"
+  }
+
+  const setPlanning = (on: boolean) => local.agent.set(on ? planner : usualAgent(), { keepModel: true })
+
+  const planning = () => {
+    const agents = data.location.agent.list({ directory: sdk().directory })
+
+    // Until the agents load the mode shows as it was left, so its button does not come and go.
+    if (agents && !normalizeAgentList(agents).some((agent) => agent.name === planner)) return
+
+    return input.planning
+      ? { on: input.planning.on(), set: input.planning.set }
+      : { on: local.agent.chosen() === planner, set: setPlanning }
+  }
+
   return createMemo<ComposerControls>(() => {
     const selection = input.model ?? local.model
     const key = selection.key()
+    const plan = planning()
 
     return {
       agents: {
         available: normalizeAgentList(data.location.agent.list({ directory: sdk().directory }) ?? []),
         options: local.agent.list().map((agent) => agent.name),
-        current: local.agent.current()?.name ?? "",
+        current: input.planning && plan?.on ? planner : (local.agent.current()?.name ?? ""),
         visible: local.agent.visible(),
-        select: local.agent.set,
+        select: (name) => local.agent.set(name),
+        planning: plan,
       },
       model: {
         selection,

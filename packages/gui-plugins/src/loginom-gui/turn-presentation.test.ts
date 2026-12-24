@@ -292,3 +292,44 @@ test("after the answer only open problems, exports and notices stay outside the 
   expect(value.summarizedParts.map((part) => part.partID)).toEqual(["skill", "upload", "plain", "passed", "released", "recover"])
   expect(value.visibleToolIDs).toEqual(["unknown"])
 })
+
+test("steps the person agreed on stay in sight, titled and with their states in words", () => {
+  let presentation: TurnPresentation | undefined
+  setup({
+    add: (_, value) => (presentation = value),
+    servers: { get: () => undefined, list: () => [] },
+    locale: { locale: () => "en", direction: () => "ltr" },
+    t: (key) => key,
+    plural: (key) => key,
+  })
+
+  const todos = [
+    { content: "Загрузить файл", status: "completed" as const },
+    { content: "Убрать возвраты", status: "completed" as const },
+    { content: "Сложить продажи", status: "in_progress" as const },
+    { content: "Построить график", status: "cancelled" as const },
+    { content: "Проверить суммы", status: "pending" as const },
+    { content: "Сохранить пакет", status: "pending" as const },
+  ]
+  const describe = (planned: boolean) =>
+    presentation?.describe({ sessionKey: "server\nsession", phase: "working", messages: [], todos, planned })
+
+  expect(describe(true)).toEqual({
+    kind: "plan",
+    titled: true,
+    label: "turn.building",
+    items: [
+      { text: "Загрузить файл", status: "completed", statusLabel: "turn.building.completed" },
+      { text: "Убрать возвраты", status: "completed", statusLabel: "turn.building.completed" },
+      { text: "Сложить продажи", status: "in_progress", statusLabel: "turn.building.in_progress" },
+      { text: "Проверить суммы", status: "pending", statusLabel: "turn.building.pending" },
+      { text: "Сохранить пакет", status: "pending", statusLabel: "turn.building.pending" },
+    ],
+  })
+  // The agent's own list keeps its short window around the current step.
+  const own = describe(false)
+  expect(own?.kind === "plan" && [own.titled, own.items.map((item) => item.text)]).toEqual([
+    undefined,
+    ["Убрать возвраты", "Сложить продажи", "Проверить суммы"],
+  ])
+})

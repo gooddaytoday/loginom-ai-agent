@@ -329,6 +329,8 @@ export type TurnPresentationInput = {
       readonly phase: "working"
       /** The latest todo list in this turn, or an empty list before the agent sets it. */
       readonly todos: readonly TurnTodo[]
+      /** The turn carries out the plan the conversation agreed on just before it. */
+      readonly planned?: boolean
     }
   | {
       /** The turn is settled, including failure or interruption. */
@@ -359,6 +361,8 @@ export type TurnPresentationValue =
       readonly kind: "plan"
       /** Accessible name of the ordered list. */
       readonly label: string
+      /** Show the label as a heading and each finished or current task's state in words. */
+      readonly titled?: boolean
       /** Tasks in display order. */
       readonly items: readonly {
         /** The task text to display. */

@@ -9,7 +9,7 @@ import { Predicate, Schema } from "effect"
 import { createResizeObserver } from "@solid-primitives/resize-observer"
 import { abort } from "@opencode/util/abort"
 import { createAnimatedPresence } from "@/runtime/animated-presence"
-import type { ModelRef, SessionMessageAssistant, SessionMessageUser } from "@opencode/client/promise"
+import type { ModelRef, SessionMessageAgentSelected, SessionMessageAssistant, SessionMessageUser } from "@opencode/client/promise"
 import type { SessionUserActions } from "@opencode/session-ui/actions"
 import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
@@ -42,6 +42,8 @@ import { containsDirectory } from "@opencode/util/path"
 import { isWorkspaceDirectory } from "@/workspaces/paths"
 import { parseCommentNote, readPromptPresentation, readShownText } from "@/composer/comment-note"
 import { parseVoiceDelegation } from "./voice-delegation"
+import { isPlanAnswer, planner, planOf, waitingPlan } from "@/composer/planning"
+import { PlanAnswer } from "./plan-answer"
 import { useCommand } from "@/shell/commands/command"
 import { usePluginScoped } from "@/runtime/plugin/commands"
 import { hiddenConversation, useManagedNavigationConnection } from "@/runtime/plugin/navigation"
@@ -512,7 +514,27 @@ function MessageTimelineView(
         </div>
       )
     },
+    agentChange: (message: SessionMessageAgentSelected) => {
+      if (!managedConnection()) return
+
+      if (message.agent === planner) return language.t("session.plan.entered")
+
+      if (message.previous === planner) return language.t("session.plan.left")
+    },
+    // A plan keeps its card also when a shorter answer follows it in the turn.
+    notedAnswer: (answer: SessionMessageAssistant, partID: string) =>
+      !!managedConnection() &&
+      Timeline.resolveContent(answer, partID) === answer.content.findLast((part) => part.type === "text" && part.text.trim()) &&
+      !!planOf(answer),
     renderAnswerNote: (userMessageID: string, answer: SessionMessageAssistant) => {
+      if (managedConnection() && isPlanAnswer(answer))
+        return (
+          <PlanAnswer
+            answer={answer}
+            waiting={!parentID() && !data.session.input.list(sessionID() ?? "").length && waitingPlan(history())?.id === answer.id}
+          />
+        )
+
       const message = projection.messageByID().get(userMessageID)
 
       if (message?.type !== "user") return

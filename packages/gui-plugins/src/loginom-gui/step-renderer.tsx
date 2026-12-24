@@ -101,7 +101,7 @@ export function registerSteps(
     matches: (status, metadata, stopped) =>
       (status === "completed" && metadata.loginomWindowRestarted === true) ||
       isProtectedMetadata(metadata) ||
-      (status === "error" && isHostFailure(metadata)) ||
+      (status === "error" && (isHostFailure(metadata) || isPlanningRefusal(metadata))) ||
       Option.isSome(decodeFacts(metadata.loginom)) ||
       Option.isSome(readStepNode(metadata)) ||
       ((stopped || status === "running" || status === "streaming") &&
@@ -112,6 +112,7 @@ export function registerSteps(
       return (
         isProtectedMetadata(metadata) ||
         isHostFailure(metadata) ||
+        isPlanningRefusal(metadata) ||
         Boolean(completedUpload(facts) || failureCode(facts?.error?.code) || failureReason(ctx, facts))
       )
     },
@@ -125,14 +126,16 @@ export function registerSteps(
       />
     ),
     render: (props) => (
-      <Step
-        {...props}
-        confirmed={confirmed}
-        packageSchema={packageSchema}
-        selection={selection}
-        // A warning not to touch the scenario means something only while the person can see it.
-        showProtection={isProtected(props.call) && windowInSight(ctx.sessions.current()?.id ?? "")}
-      />
+      <Show when={!isPlanningRefusal(props.metadata)} fallback={<PlanningRefusal />}>
+        <Step
+          {...props}
+          confirmed={confirmed}
+          packageSchema={packageSchema}
+          selection={selection}
+          // A warning not to touch the scenario means something only while the person can see it.
+          showProtection={isProtected(props.call) && windowInSight(ctx.sessions.current()?.id ?? "")}
+        />
+      </Show>
     ),
   })
 }
@@ -232,6 +235,20 @@ function StepActions(props: { node: StepNode; openNode: OpenNode; sessionKey?: s
         </Menu>
       </Show>
     </>
+  )
+}
+
+/** The mode the person chose keeps the work for later: nothing went wrong, and no setting is to blame. */
+const isPlanningRefusal = (metadata: ToolRendererProps["metadata"]) => metadata.permissionRefusal === "planning"
+
+function PlanningRefusal() {
+  const ctx = usePlugin<typeof definition>()
+
+  return (
+    <p class="flex items-center gap-2 text-13-regular leading-5 text-v2-text-text-muted">
+      <Icon name="circle-ban-sign" size="small" class="shrink-0" />
+      {ctx.t("planning.refused")}
+    </p>
   )
 }
 

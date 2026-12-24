@@ -202,6 +202,10 @@ export interface MockServerConfig {
     | ((input: { mode?: string; directory: string; context?: string }) => MockResponse<"vcsDiff">["data"])
   beforeMessagesResponse?: (input: { sessionID: string; before?: string }) => Promise<void>
   beforeAgentsResponse?: () => Promise<void>
+  // The primary agents of every Location; like the server, `build` and `plan` by default.
+  agents?: readonly string[]
+  // Records POST /api/session/:id/agent (204). A test pushes `session.agent.selected` itself.
+  onSwitchAgent?: (input: { sessionID: string; agent: string }) => void
   onMessages?: (input: { sessionID: string; before?: string; limit: number; phase: "start" | "end" }) => void
   message?: (sessionID: string, messageID: string) => SessionMessageInfo | undefined
   onMessage?: (input: { sessionID: string; messageID: string }) => void
@@ -784,6 +788,7 @@ function mockHandlers(
   }
 
   const noContent = Effect.succeed(HttpApiSchema.NoContent.make())
+  const switchedAgent = Schema.decodeUnknownSync(Schema.Struct({ agent: Schema.String }))
   const configEntries = config.configEntries ?? []
 
   // Without a persistent PTY config the mock is a server with a working daemon and no terminals, since the desktop
@@ -1154,16 +1159,14 @@ function mockHandlers(
           Effect.promise(async () => config.beforeAgentsResponse?.()).pipe(
             Effect.as({
               location: location(config, requestDirectory(config, ctx.request)),
-              data: [
-                {
-                  id: "build",
-                  name: "Build",
-                  mode: "primary",
-                  hidden: false,
-                  request: { settings: {}, headers: {}, body: {} },
-                  permissions: [],
-                },
-              ],
+              data: (config.agents ?? ["build", "plan"]).map((id) => ({
+                id,
+                name: `${id.charAt(0).toUpperCase()}${id.slice(1)}`,
+                mode: "primary" as const,
+                hidden: false,
+                request: { settings: {}, headers: {}, body: {} },
+                permissions: [],
+              })),
             }),
           ),
         provider: () =>
@@ -1747,7 +1750,10 @@ function mockHandlers(
           config.onInboxChange?.({ ...ctx.params, action: ctx.payload.delivery }) === false
             ? new MockInboxConflict({ resource: ctx.params.inboxID, message: "Inbox item is no longer pending" })
             : noContent,
-        sessionSwitchAgent: () => noContent,
+        sessionSwitchAgent: (ctx) =>
+          Effect.sync(() => config.onSwitchAgent?.({ sessionID: ctx.params.sessionID, agent: switchedAgent(ctx.payload).agent })).pipe(
+            Effect.andThen(noContent),
+          ),
         sessionSwitchModel: () => noContent,
         // Only the session's own list; location requests (`permissions`) come from `/api/permission/request`.
         sessionPermission: (ctx) =>
