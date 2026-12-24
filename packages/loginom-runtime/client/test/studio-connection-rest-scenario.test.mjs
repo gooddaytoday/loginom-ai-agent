@@ -76,7 +76,7 @@ function scenarioFixture(readOnly = false, twoCards = false, {
   unrelatedOrphan = false, deleteWithoutDialog = false, derivedDependencies = false, deletedInputLink,
   dragFailure, reopenedGraph,
   openDelay = 0, setupPending = false, setupPendingAfterOpen = false, doneDelay = 0, lockAfterDone = 0, resetMode, guidInReferenceTree = false,
-  foreignClose = false,
+  foreignClose = false, retainBindingAfterCancel = false,
   refreshExample = false,
   derivedPassword, passwordAfterReset = derivedPassword, passwordAfterCancel, passwordAfterDone,
   urlParameters = [],
@@ -407,6 +407,7 @@ function scenarioFixture(readOnly = false, twoCards = false, {
       }
       if (JSON.stringify(draft) === JSON.stringify(savedBinding)) leave();
       else dialog('Подтвердить', 'Вы действительно хотите закрыть мастер настройки?', 'Да', () => {
+        if (retainBindingAfterCancel) savedBinding = draft;
         savedPassword = passwordAfterCancel ?? savedPassword;
         leave();
       }, root);
@@ -893,6 +894,18 @@ test('persists a selected derived variable and verifies the previous binding aft
   assert.deepEqual(cancelled.output.variable_bindings.timeout_ms, result.output.variable_bindings.timeout_ms);
   assert.equal(f.onScenario(), true);
   assert.equal(f.confirmations(), 1);
+});
+
+test('reports an ambiguous effect when a variable binding survives derived cancellation', async () => {
+  const f = scenarioFixture(false, false, { retainBindingAfterCancel: true });
+  const result = await f.runtime.runStudioOp(op(), { ...scope, node_id: 'derived', action: 'cancel_derived',
+    variable_bindings: { timeout_ms: { mode: 'variable', variable: 'RestTimeout' } } });
+  assert.partialDeepStrictEqual(result, {
+    status: 'AMBIGUOUS',
+    effect_possible: true,
+    cleanup_complete: false,
+    error: { code: 'REST_DERIVED_SETTINGS_UNVERIFIED' },
+  });
 });
 
 test('rolls back a derived draft while the wizard LockQueue is busy', async () => {

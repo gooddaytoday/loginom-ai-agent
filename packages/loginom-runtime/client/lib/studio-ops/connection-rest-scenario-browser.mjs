@@ -1238,8 +1238,9 @@ export async function wizardAction({ p, alternatives, wait, read, point, page, n
   require(same(graph, await wait('graph')), 'REST_UNEXPECTED_GRAPH_DELTA');
   const cancelled = action === 'cancel_derived';
   const secretDrift = cancelled && original.secretVersion !== actual.secretVersion;
-  if (secretDrift) mark();
-  require(!secretDrift && same(cancelled ? original.versions : expected.versions, actual.versions),
+  const versionDrift = cancelled && !same(original.versions, actual.versions);
+  if (secretDrift || versionDrift) mark();
+  require(!secretDrift && !versionDrift && (cancelled || same(expected.versions, actual.versions)),
     'REST_DERIVED_SETTINGS_UNVERIFIED');
   const { versions, secretVersion, ...result } = actual;
   return { node_id, ...result, auth: { ...result.auth,
