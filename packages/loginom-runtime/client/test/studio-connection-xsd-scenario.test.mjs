@@ -174,7 +174,8 @@ function palette(ui, resolveCard=record=>record.data.modelNode??{Guid:record.dat
     assert.equal(other.collapsed,false);
     assert.ok([current,base,module].every(r=>!r.isExpanded()));
   };
-  ui.globals.innerHeight = 800;
+  ui.globals.innerWidth = ui.document.body.rect.width;
+  ui.globals.innerHeight = ui.document.body.rect.height;
   return {local,external,current,module,section,other,accordion,layout,rows,restored};
 }
 
@@ -281,6 +282,57 @@ test('palette restores animation even when a branch collapse throws',async ()=>{
   assert.equal(view.animate,true);
   assert.equal(layout.animate,true);
 });
+
+test('palette lists and adds a reference by label from a collapsed pane with a clipped tree',async ()=>{
+  const ui = scenario(), {local,restored} = palette(ui);
+  const {pnlConnections:tree} = ui.model.Items;
+  const viewport = tree.getView().el.dom;
+  viewport.rect.height = ui.globals.innerHeight - viewport.rect.y + 1;
+  const label = local.data.text = 'QA XSD first';
+  const connection_id = local.data.connection_id;
+
+  const listed = await run(ui,'list_palette');
+  assert.equal(listed.status,'SUCCEEDED');
+  assert.deepEqual(listed.output.connections.find(row=>row.label===label),
+    {label,scope:'current_module',connection_id});
+  restored();
+
+  const reference = await run(ui,'add_reference',{label});
+  assert.equal(reference.status,'SUCCEEDED',JSON.stringify(reference.error));
+  assert.partialDeepStrictEqual(reference,{cleanup_complete:true,output:{
+    node_id:'reference-0',node_kind:'reference',port:'Output_Connection-0',package_saved:false,
+  }});
+  const port = ui.nodes[0].GetReferenceInputPort().GetData();
+  assert.equal(port.InputLink.SourcePort.Parent.ParentNode.Guid,connection_id);
+  restored();
+});
+
+for (const stage of ['palette_row','viewport','hit_point','palette_menu'])
+  test(`palette reports a refusal at ${stage}`,async ()=>{
+    const ui = scenario(), {local,rows,restored} = palette(ui);
+    const tree = ui.model.Items.pnlConnections, view = tree.getView(), row = rows.get(local);
+    if (stage==='palette_row') tree.getView = ()=>({...view,getNode:()=>null});
+    if (stage==='viewport') {
+      view.el.dom.rect.y = ui.globals.innerHeight - 50;
+      row.rect.y = ui.globals.innerHeight - 15;
+    }
+    if (stage==='hit_point') ui.addElement(ui.document.body,'div').rect = {...row.rect};
+    if (stage==='palette_menu') row.contextmenu = ()=>{};
+    const click = ui.page.mouse.click;
+    let clicks = 0;
+    ui.page.mouse.click = async (...args)=>{
+      clicks++;
+      await click(...args);
+    };
+
+    const result = await run(ui,'add_reference',{connection_id:local.data.connection_id});
+    assert.partialDeepStrictEqual(result,{status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,
+      output:{package_saved:false},error:{code:'XSD_SCENARIO_UNCONFIRMED',
+        message:`XSD_SCENARIO_UNCONFIRMED (${stage})`}});
+    assert.equal(clicks,stage==='palette_menu'?2:0);
+    assert.equal(ui.nodes.length,0);
+    restored();
+  });
 
 test('palette waits for animation, a visible hit, and two stable coordinates before clicking',async ()=>{
   const ui = scenario(), {local,accordion,rows} = palette(ui);

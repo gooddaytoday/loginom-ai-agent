@@ -435,16 +435,19 @@ export async function xsdScenarioSurface(rt,args) {
       || [accordion,section,activeSection].some(panel=>panel?.el?.getActiveAnimation?.())) return null;
     const view = tree.getView(), viewport = view.el?.dom;
     let row = view.getNode(record);
-    if (!row || !viewport?.contains(row) || view.getRecord(row)!==record) return null;
+    if (!row || !viewport?.contains(row) || view.getRecord(row)!==record) return {blocked:'palette_row'};
     row.scrollIntoView?.({block:'nearest'});
     row = view.getNode(record);
-    if (!row || !viewport.contains(row) || view.getRecord(row)!==record) return null;
+    if (!row || !viewport.contains(row) || view.getRecord(row)!==record) return {blocked:'palette_row'};
     const viewRect = viewport.getBoundingClientRect(), rowRect = row.getBoundingClientRect();
-    if (!(viewRect.height>0 && viewRect.y>=0 && viewRect.y+viewRect.height<=globalThis.innerHeight
-      && rowRect.height>0 && rowRect.y>=viewRect.y && rowRect.y+rowRect.height<=viewRect.y+viewRect.height)) return null;
+    const top = Math.max(0,viewRect.y), bottom = Math.min(globalThis.innerHeight,viewRect.y+viewRect.height);
+    const left = Math.max(0,viewRect.x), right = Math.min(globalThis.innerWidth,viewRect.x+viewRect.width);
+    if (!(bottom>top && right>left && rowRect.height>0 && rowRect.width>0
+      && rowRect.y>=top && rowRect.y+rowRect.height<=bottom
+      && rowRect.x>=left && rowRect.x+rowRect.width<=right)) return {blocked:'viewport'};
     // hitPoint checks elementFromPoint against the current row before sharing coordinates.
     const point = hitPoint(row);
-    if (!point) return null;
+    if (!point) return {blocked:'hit_point'};
     if (point.x!==lastPoint?.x || point.y!==lastPoint?.y) {
       palette.lastPoint = point;
       return null;

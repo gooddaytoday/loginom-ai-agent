@@ -109,10 +109,22 @@ async function runXsdScenario(page,task,runtime,poll,evaluate,surface,receipt,pl
   const {action,document_id,workflow_id} = request;
   const usesPalette = ['list_palette','add_reference','add_derived'].includes(action);
   const call = (step,args={})=>evaluate(page,task,runtime,surface,{task,step,...args});
-  const wait = (step,args, reserve=2200)=>poll(page,task.deadline-reserve,()=>call(step,args),{label:step});
+  const settleReserve = 2200;
+  const wait = (step,args, reserve=settleReserve)=>poll(page,task.deadline-reserve,()=>call(step,args),{label:step});
+  let paletteStep;
+  const waitForPalette = async (step,label=step)=>{
+    paletteStep = label;
+    const data = await poll(page,task.deadline-settleReserve,async ()=>{
+      const result = await call(step);
+      paletteStep = result?.blocked ?? label;
+      return result?.blocked ? null : result;
+    },{label});
+    paletteStep = undefined;
+    return data;
+  };
   const output = {action,document_id,workflow_id,package_saved:false};
-  const finish = (status,state,data={},code)=>receipt(task,{actionKey:task.actionKey,status,
-    effectPossible:state.effect,cleanupComplete:state.clean,output:{...output,...data},code});
+  const finish = (status,state,data={},code,message)=>receipt(task,{actionKey:task.actionKey,status,
+    effectPossible:state.effect,cleanupComplete:state.clean,output:{...output,...data},code,message});
   const maxFileSteps = 400;
   const explicitFileSteps = request.file_ops?.reduce((count,{op,index,to_index})=>
     count+(op==='move'?Math.abs(to_index-index):1),0) ?? 0;
@@ -139,11 +151,11 @@ async function runXsdScenario(page,task,runtime,poll,evaluate,surface,receipt,pl
       await call('palette_open');
       data = await wait('palette_list');
       if (action!=='list_palette') {
-        const point = await wait('palette_point');
+        const point = await waitForPalette('palette_point');
         await page.mouse.click(point.x,point.y);
-        const selected = await wait('palette_point');
+        const selected = await waitForPalette('palette_point');
         await page.mouse.click(selected.x,selected.y,{button:'right'});
-        await wait('palette_add');
+        await waitForPalette('palette_add','palette_menu');
         data = await wait('palette_proof');
       }
     }
@@ -262,8 +274,10 @@ async function runXsdScenario(page,task,runtime,poll,evaluate,surface,receipt,pl
     const fallback = 'XSD_SCENARIO_UNCONFIRMED';
     const errorCodes = new Set([fallback,'XSD_SCENARIO_UNAVAILABLE','XSD_PALETTE_NOT_FOUND','XSD_PALETTE_AMBIGUOUS',
       'XSD_NODE_NOT_FOUND','XSD_LINK_NOT_FOUND','XSD_INCOMPATIBLE_PORT','XSD_DUPLICATE_PATH','XSD_EXTERNAL_PATH_BLOCKED']);
-    const code = error?.message?.match(/\bXSD_[A-Z_]+\b/)?.[0];
-    return finish(state.effect || !state.clean ? 'AMBIGUOUS' : 'NOT_APPLIED',state,{},errorCodes.has(code)?code:fallback);
+    const reported = error?.message?.match(/\bXSD_[A-Z_]+\b/)?.[0];
+    const code = errorCodes.has(reported) ? reported : fallback;
+    const message = paletteStep ? `${code} (${paletteStep})` : code;
+    return finish(state.effect || !state.clean ? 'AMBIGUOUS' : 'NOT_APPLIED',state,{},code,message);
   }
 }
 
