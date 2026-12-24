@@ -147,11 +147,12 @@ test('Coarse Classes reports no selected field when the expanded picker has no s
   assert.equal(result.output.data.selected_field,null);
 });
 
-for (const [valueField,plot,staleField] of [
+for (const [valueField,plot,staleField,manualCollapse] of [
   ['DisplayName','layers'],['text','text'],['DisplayName','empty'],['text','unchanged labels'],
-  ['text','unchanged labels',true],
+  ['text','unchanged labels',true],['text','unchanged labels',false,true],
 ]) test(
   staleField ? 'Coarse Classes refuses a stale fine picker even after the intervals refresh'
+    : manualCollapse ? 'Coarse Classes follows the sidebar after a manual fine chart collapse'
     : 'Coarse Classes verifies the fine chart, intervals and sidebar after selecting W with '+plot, async ()=>{
   const {f,viewer,nested,run} = await coarseFixture();
   const [z,w] = ['Z','W'].map(DisplayName=>({data:{DisplayName}}));
@@ -161,7 +162,13 @@ for (const [valueField,plot,staleField] of [
   let selected = z, option = options[0], rows = [{data:{Index:0,Mark:'Z range'}}], dispatched = 0, waits = 0;
   let collapsing = false;
   grdUsedColumns.getStore = ()=>f.makeStore([z,w]);
-  grdUsedColumns.getSelectionModel = ()=>({getSelection:()=>[selected]});
+  grdUsedColumns.getSelectionModel = ()=>({
+    getSelection:()=>[selected],
+    select:field=>{
+      selected = field;
+      rows = [{data:{Index:0,Mark:field.data.DisplayName+' range'}}];
+    },
+  });
   grdBinning.getStore = ()=>f.makeStore(rows);
   const control = (parent,id,ext={})=>{
     const el = f.addElement(parent,'div',{tid:id,ext});
@@ -199,7 +206,7 @@ for (const [valueField,plot,staleField] of [
   const status = control(nested,'lblStatus');
   status.style.display = 'none';
   const combo = control(nested,'cbbUsedColumns',{
-    valueField,displayField:valueField,getValue:()=>option.data[valueField],getSelection:()=>option,
+    valueField,displayField:valueField,getValue:()=>option?.data[valueField],getSelection:()=>option,
     getStore:()=>f.makeStore(options),select:value=>{option = value;},
     fireEvent:(event,cmp,value)=>{
       assert.equal(event,'select');
@@ -257,6 +264,24 @@ for (const [valueField,plot,staleField] of [
     ...(label ? ['W'] : []),...(hasExtraAxes ? ['Начальный класс'] : []),
   ]);
   assert.equal(waits,label ? 5 : 4);
+  if (manualCollapse) {
+    collapse.click();
+    await f.page.waitForTimeout();
+    assert.equal(selected,w);
+    grdUsedColumns.getSelectionModel().select(z);
+    for (const request of [{action:'read'},{action:'statistics',sample:'trained'}]) {
+      const followup = await run(request,clock);
+      assert.equal(followup.status,'SUCCEEDED',JSON.stringify(followup));
+      assert.deepEqual(followup.output.data.intervals.rows,[{Index:0,Mark:'Z range'}]);
+      assert.equal(followup.output.data.selected_field,'Z',request.action);
+    }
+    option = null;
+    expand.click();
+    const reopened = await run({action:'read'},clock);
+    assert.equal(reopened.status,'SUCCEEDED',JSON.stringify(reopened));
+    assert.equal(reopened.output.data.selected_field,null);
+    return;
+  }
   if (unchanged) {
     for (const request of [{action:'read'},{action:'statistics',sample:'trained'}]) {
       const followup = await run(request,clock);
@@ -270,8 +295,6 @@ for (const [valueField,plot,staleField] of [
     assert.equal(pickerUnavailable.status,'SUCCEEDED',JSON.stringify(pickerUnavailable));
     assert.equal(pickerUnavailable.output.data.selected_field,'W');
     assert.deepEqual(pickerUnavailable.output.data.intervals.rows,[{Index:1,Mark:'W range'}]);
-    combo.style.display = '';
-    option = options[1];
   }
   const collapsed = await layout(false);
   assert.equal(collapsed.status,'SUCCEEDED',JSON.stringify(collapsed));

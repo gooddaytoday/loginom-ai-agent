@@ -20,6 +20,14 @@ export async function coarseClassesSurface(rt,state,controls,window) {
       .filter(row=>row.data.Name === value || row.data.DisplayName === value);
     return matches.length === 1 ? matches[0].data.DisplayName ?? value : value;
   };
+  const fineLayout = ()=>{
+    const pickerVisible = rt.visible(ui.dom(combo));
+    const expanded = !rt.visible(ui.dom(fields))
+      && (pickerVisible || rt.visible(ui.dom(ui.cmp('btnCollapseFineChart'))));
+    const field = expanded && pickerVisible ? fineSelected() : null;
+    return {expanded,field:field === '' ? null : field};
+  };
+  const boundFineField = ()=>binding.coarseFine?.viewer === viewer ? binding.coarseFine.field : null;
   const sampleIds = {mniTrained:'trained',mniActual:'actual',mniTrainedActual:'trained_actual'};
   const sample = ()=>sampleIds[ui.mode(ui.cmp('btnClassParamsViewMode'))] ?? null;
   const chart = (kind)=>ui.el({fine:'cntFineClassesChart',woe:'cntClassWoeChart',iv:'cntClassIvChart'}[kind]);
@@ -114,8 +122,8 @@ export async function coarseClassesSurface(rt,state,controls,window) {
       && rt.visible(ui.dom(ui.cmp('btn'+(arg.expanded ? 'Collapse' : 'Expand')+name+'Chart')));
   }
   if (step === 'detail_fine_selection') {
-    const field = rt.visible(ui.dom(combo)) ? fineSelected() : null;
-    return {field:field ?? (binding.coarseFine?.viewer === viewer ? binding.coarseFine.field : null)};
+    const fine = fineLayout();
+    return {field:fine.expanded ? fine.field ?? boundFineField() : null};
   }
   if (step !== 'detail_snapshot') return null;
   const status = ui.cmp('lblStatus');
@@ -125,9 +133,9 @@ export async function coarseClassesSurface(rt,state,controls,window) {
   const actual = await (viewer.ActualStatLoaded ?? base.ActualStatLoaded ?? selected()?.data?.ActualStatLoaded);
   if (source && source !== 'trained' && actual !== true || arg?.sample && source !== arg.sample) return null;
   const sidebarField = selected()?.data?.DisplayName;
-  const fineField = fineSelected();
+  const fine = fineLayout();
   if (arg?.sidebarField && sidebarField !== arg.sidebarField
-    || arg?.field && (arg.fieldSource === 'fine_chart' ? fineField : sidebarField) !== arg.field) return null;
+    || arg?.field && (arg.fieldSource === 'fine_chart' ? fine.field : sidebarField) !== arg.field) return null;
   const transition = binding.coarseField;
   if (arg?.field && transition?.operationId === task.operationId) {
     if (transition.viewer !== viewer || transition.field !== arg.field) return null;
@@ -157,15 +165,12 @@ export async function coarseClassesSurface(rt,state,controls,window) {
   const intervals = window(rt,ui.store(bins),q,row=>ui.data(row,binFields(columns)));
   if (!used || !intervals) return null;
   if (transition?.operationId === task.operationId) delete binding.coarseField;
+  // Layout collapse verifies the sidebar selection above before clearing the binding.
   if (arg?.fieldSource === 'fine_chart') binding.coarseFine = {viewer,field:arg.field};
-  else if (arg?.field || arg?.sidebarField) delete binding.coarseFine;
-  const finePickerVisible = rt.visible(ui.dom(combo));
-  const coarseFine = binding.coarseFine?.viewer === viewer ? binding.coarseFine : null;
-  const finePickerField = finePickerVisible && fineField !== '' ? fineField : null;
-  // The sidebar selection catches up only after the fine chart collapses.
-  const selectedField = finePickerVisible || coarseFine
-    ? finePickerField ?? coarseFine?.field ?? null
-    : arg?.field ?? sidebarField ?? fineField ?? null;
+  else if (!fine.expanded || arg?.field || arg?.sidebarField) delete binding.coarseFine;
+  const selectedField = fine.expanded
+    ? fine.field ?? boundFineField()
+    : arg?.field ?? sidebarField ?? null;
   return {viewer_ready:true, selected_field:selectedField,
     fields:used, intervals, visible_columns:columns, sample:source, actual_stat_loaded:actual === true,
     sidebar:Boolean(ui.cmp('btnShowSideBar')?.pressed), counts:Boolean(ui.cmp('btnShowEventRate')?.pressed),
