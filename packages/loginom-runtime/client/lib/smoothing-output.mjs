@@ -14,6 +14,11 @@ export function smoothingOutputOrigins(configuration,sources){
 export async function configureSmoothingOutput(channel,c,p,mapping={},request){
  let s=await channel.observe({condition:'smoothing output inventory',readMappings:true,ready:s=>s.wizard?.stage==='output_mapping'&&s.node_mapping?.verified===true});
  s=await ensureGroupingOutputSources(channel,s);
+ // Loginom adds the column of a newly smoothed field to this page a moment after opening it.
+ const wanted=c.input_fields.length+c.fields.filter(f=>f.used).length;
+ if(s.node_mapping.source_fields.length!==wanted)
+  s=await channel.observe({condition:'smoothing output columns of the edited rules',readMappings:true,
+   ready:s=>s.wizard?.stage==='output_mapping'&&s.node_mapping?.verified===true&&s.node_mapping.source_fields.length===wanted}).catch(()=>s);
  need(s.node_mapping.source_identity_verified===true,'verified native source identity required');
  return configureSortingOutput(channel,{input_fields:smoothingOutputOrigins(c,s.node_mapping.source_fields)},p,mapping,request);
 }

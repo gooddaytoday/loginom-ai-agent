@@ -1343,7 +1343,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
         throw error;
       }
     },
-    async act(action,processControl,{preserveJoinMapping=false,variablesUnionInputChange=false,dropLostOutputs=false}={}) {
+    async act(action,processControl,{preserveJoinMapping=false,variablesUnionInputChange=false}={}) {
       checkBudget();
       if (!snapshot) throw new Error('A fresh internal observation is required');
       if(ownedErrorToast){
@@ -1369,9 +1369,6 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
           throw Error('Lost-links answer requires the owned automatic union input change');
         if(operation.variablesUnionInputChangeDispatched)throw Error('Union lost-links policy may dispatch only once per operation');
       }
-      if(dropLostOutputs&&(operation.parameters.target.kind!=='existing'||operation.parameters.finish==='close'||action.verb!=='wizard_step'
-        ||snapshot.wizard?.stage!=='output_mapping'||snapshot.prepared_node_context?.input_port||snapshot.prepared_node_context?.output_port))
-        throw Error('Lost outputs may be dropped only from the owned output page of an edited node');
       validateNodeUiAction(action,snapshot,preparedNodeContext);
       try {assertContext(snapshot,false,snapshotTableDialog,false,snapshotWizardConfirmation);}
       catch(error){
@@ -1390,21 +1387,21 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
       const launchStartedAt=now();
       snapshot = null;
       const signature = digest([id, action, evidenceSnapshot,...(processControl?[processControl]:[]),
-        ...(preserveJoinMapping?[{preserve_join_mapping:true}]:[]),...(variablesUnionInputChange?[{variables_union_input_change:true}]:[]),...(dropLostOutputs?[{drop_lost_outputs:true}]:[])]);
+        ...(preserveJoinMapping?[{preserve_join_mapping:true}]:[]),...(variablesUnionInputChange?[{variables_union_input_change:true}]:[])]);
       const processCode=processControl?makeNodeProcessControlCode(preparedNodeContext,before,action,processControl,
         {operation_id:id,deadline:operation.deadline,origin:targetOrigin,build:targetBuild}):null;
       // This write must be durable before the browser receives the mutation.
       const prepared = { step, internal_operation_id: id,
         action: structuredClone(action), observation_sha256: digest(evidenceSnapshot), signature,
         ...(processControl?{process_control:structuredClone(processControl)}:{}),
-        ...(preserveJoinMapping?{preserve_join_mapping:true}:{}),...(variablesUnionInputChange?{variables_union_input_change:true}:{}),...(dropLostOutputs?{drop_lost_outputs:true}:{}) };
+        ...(preserveJoinMapping?{preserve_join_mapping:true}:{}),...(variablesUnionInputChange?{variables_union_input_change:true}:{}) };
       const persisted = await entry('node_step_prepared', prepared);
       evidenceSnapshot = null;
       // The journal masks key-like text, such as a formula with `MonthKey = 1`; the signature binds the original action.
       const expected = persisted && journalCopy(prepared, persisted);
       if (!persisted || JSON.stringify(persisted.action) !== JSON.stringify(expected.action)
         || persisted.signature !== signature||processControl&&JSON.stringify(persisted.process_control)!==JSON.stringify(expected.process_control)
-        ||preserveJoinMapping&&persisted.preserve_join_mapping!==true||variablesUnionInputChange&&persisted.variables_union_input_change!==true||dropLostOutputs&&persisted.drop_lost_outputs!==true) throw new Error('Prepared step was not durably preserved after redaction');
+        ||preserveJoinMapping&&persisted.preserve_join_mapping!==true||variablesUnionInputChange&&persisted.variables_union_input_change!==true) throw new Error('Prepared step was not durably preserved after redaction');
       lastPreparedStep = structuredClone(persisted);
       preparedSteps.push({ step: persisted.step, internal_operation_id: persisted.internal_operation_id, signature: persisted.signature, verb: action.verb });
       if (preparedSteps.length > 512) { preparedSteps.shift(); preparedStepsTrimmed = true; }
@@ -1423,7 +1420,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
         }),
         ...(openingWait||settlementWait?{deadline:operation.deadline}:{}),
         ...(action.verb==='execute_graph_node'?{deadline_at:operation.deadline}:{}),
-        ...(preserveJoinMapping?{preserve_join_mapping:true}:{}),...(variablesUnionInputChange?{variables_union_input_change:true}:{}),...(dropLostOutputs?{drop_lost_outputs:true}:{}),
+        ...(preserveJoinMapping?{preserve_join_mapping:true}:{}),...(variablesUnionInputChange?{variables_union_input_change:true}:{}),
         ...(settlementWait?{settlement_timeout_ms:settlementWait}:{}),
         ...(openingWait?{opening_timeout_ms:openingWait}:{}),
         ...boundOptions,
@@ -1492,7 +1489,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
     // input never contains a resolver or a recipe. Only a durably recorded,
     // strictly pre-gesture epoch/scan refusal, owned busy mask or proved body replacement
     // permits a new local attempt with unchanged identity and intent.
-    async perform({ condition, ready, resolve, identity, confirmIdentity, timeoutMs = 15000, initialObservation, refreshReplacedBody, refreshWizardBusy, refreshGraphBusy, processControl, settleProcessConsole, launchedProcessGesture=false, consoleMenuGesture=false, preserveJoinMapping=false, variablesUnionInputChange=false, dropLostOutputs=false }) {
+    async perform({ condition, ready, resolve, identity, confirmIdentity, timeoutMs = 15000, initialObservation, refreshReplacedBody, refreshWizardBusy, refreshGraphBusy, processControl, settleProcessConsole, launchedProcessGesture=false, consoleMenuGesture=false, preserveJoinMapping=false, variablesUnionInputChange=false }) {
       if (typeof resolve !== 'function' || typeof identity !== 'function') {
         throw new Error('A bound action resolver and domain identity are required');
       }
@@ -1594,7 +1591,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
           throw new Error('Node procedure recovery target or intent changed');
         }
         binding = nextBinding; intent = nextIntent;
-        try { return await channel.act(withinVisibleRows(observed,action),processControl,{preserveJoinMapping,variablesUnionInputChange,dropLostOutputs}); }
+        try { return await channel.act(withinVisibleRows(observed,action),processControl,{preserveJoinMapping,variablesUnionInputChange}); }
         catch (error) {
           const r = error instanceof NodeProcedureStepError ? error.receipt : null;
           // D61: Loginom drops the lock of the finished launched node while the observation after the

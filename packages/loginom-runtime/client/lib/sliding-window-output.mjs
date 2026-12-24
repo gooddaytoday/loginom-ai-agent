@@ -1,6 +1,5 @@
 import {configureSortingOutput} from './sorting-output.mjs';
 import {ensureGroupingOutputSources} from './grouping-output-sources.mjs';
-import {createMissingOutputs,missingRequiredOutputs} from './date-time-output-additions.mjs';
 const need=(v,m)=>{if(!v)throw Error('Sliding window output: '+m);};
 export function slidingWindowOutputOrigins(configuration,sources){
  const fields=configuration.fields;
@@ -24,9 +23,13 @@ export async function configureSlidingWindowOutput(channel,c,p,mapping={},reques
  s=await ensureGroupingOutputSources(channel,s);
  need(s.node_mapping.source_identity_verified===true,'verified native source identity required');
  const origins=slidingWindowOutputOrigins(c,s.node_mapping.source_fields);
- // A renamed output turns autosync off, and a longer window then has columns without an output.
- const {receipts}=s.node_mapping.autosync===false?await createMissingOutputs(channel,s,missingRequiredOutputs(s.node_mapping)):{receipts:[]};
  // The native output inventory owns column order, including existing nodes.
- const result=await configureSortingOutput(channel,{input_fields:origins},p,mapping,request);
- return receipts.length?{...result,effect_possible:true,added_outputs:receipts.map(r=>r.source.name)}:result;
+ return configureSortingOutput(channel,{input_fields:origins},p,mapping,request);
+}
+// The conditional output page of an edited window: outputs whose lag is gone are removed, new lags get their output.
+export function slidingWindowInlineSources(configuration,native){
+ need(native?.verified===true&&native.inventory_complete===true&&native.source_identity_verified===true,'owned conditional output required');
+ slidingWindowOutputOrigins(configuration,native.source_fields);
+ need(native.target_fields.every(f=>!f.inherited&&f.required===false),'unsupported retained output');
+ return native.target_fields.filter(f=>!f.excluded&&f.source===null);
 }

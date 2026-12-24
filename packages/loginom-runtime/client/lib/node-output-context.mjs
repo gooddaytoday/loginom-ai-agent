@@ -117,7 +117,12 @@ export async function readOutputContext(page,binding,readNode=readPreparedNodeCo
       for(const list of node[0].FPorts) {
         if(!Array.isArray(list.FCollection)||list.FCollection.length>100)return fail('port_bound');
         for(const p of list.FCollection) {
-          const el=d.FmxGraph.view.getState(p.FCell)?.shape?.node,tid=el?.getAttribute('data-tid');
+          let el=d.FmxGraph.view.getState(p.FCell)?.shape?.node,tid=el?.getAttribute('data-tid');
+          // After a redraw the native shape of a variable output loses its label, and one drawing in the graph keeps it.
+          if(el&&tid===null&&p.FType===1&&p.FSubType===3){
+            const label=context.tid+';Output_Var-'+(Number.isInteger(p.FPortIndex)?p.FPortIndex:list.FCollection.filter(o=>o.FSubType===3).indexOf(p)),drawings=inGraph(label);
+            if(drawings.length===1){el=drawings[0];tid=label;}
+          }
           const variable=tid?.startsWith(context.tid+';')&&/^Output_Var-(\d+)$/.exec(tid.slice(context.tid.length+1));
           if(variable){
             if(!guid(p.FGuid)||p.parent!==node[0]||p.FCell.parent!==node[0].FCell||p.FType!==1||p.FSubType!==3

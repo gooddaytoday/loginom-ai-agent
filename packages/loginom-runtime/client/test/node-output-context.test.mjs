@@ -34,6 +34,18 @@ test('native output IDs retain public order and distinguish selection from activ
  assert.equal(r.ports[0].native_index,7);assert.equal(r.ports[0].index,0);assert.equal(r.ports[0].port_guid,portGuid);
  assert.equal(r.node_selected,true);assert.equal(r.ports[0].active,true);assert.equal(r.execution_freshness_verified,false);
 });
+// Live 2026-12-23: right after a variables calculator was created its native output shape had no label, another drawing
+// kept it, and a union of variables was told that the active output is absent.
+test('a redrawn variable output is found by the one drawing that keeps its label',async()=>{
+ for(const drawings of [1,0,2]){
+  const f=fixture(),label=f.base.tid+';Output_Var-0',bare={getAttribute:()=>null};
+  Object.assign(f.nativePort,{FSubType:3,FPortIndex:0,FStatus:1});f.states.get(f.nativePort.FCell).shape.node=bare;
+  const kept=drawings?f.el(label):null;if(drawings===2)f.copies.push({getAttribute:k=>k==='data-tid'?label:null});
+  f.d.FmxGraph.container.contains=e=>e===bare||e===kept||f.copies.includes(e);
+  const r=await readOutputContext(f.page,f.binding,f.readNode);
+  assert.deepEqual((r.variable_ports??[]).map(p=>[p.index,p.tid,p.active]),drawings===1?[[0,label,true]]:[]);
+ }
+});
 test('view descriptors bind the active table to a native port panel, not its title',async()=>{
  const f=fixture('views'),r=await readOutputContext(f.page,f.binding,f.readNode);assert.equal(r.verified,true);
  assert.deepEqual(r.tables.map(t=>[t.port_guid,t.view_guid,t.active]),[[portGuid,viewGuid,true]]);

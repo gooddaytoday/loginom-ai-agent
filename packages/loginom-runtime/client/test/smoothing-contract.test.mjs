@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {validateSmoothingParameters,resolveSmoothingParameters} from '../lib/smoothing-parameters.mjs';
-import {smoothingOutputOrigins} from '../lib/smoothing-output.mjs';
+import {configureSmoothingOutput,smoothingOutputOrigins} from '../lib/smoothing-output.mjs';
 const request={target:{kind:'new'},mappings:[]};
 const parameters={smoothing:[{field:'X',lambda:1},{field:'R',period:6}]};
 const fields=[{name:'RowID',type:'integer',data_kind:'Непрерывный'},{name:'X',type:'integer',data_kind:'Непрерывный'},{name:'R',type:'real',data_kind:'Непрерывный'},{name:'Tag',type:'string',data_kind:'Дискретный'}];
@@ -84,4 +84,15 @@ test('smoothing semantics say omission keeps rules while a provided list replace
  assert.match(semantics,/omit smoothing to keep (its )?rules/i);
  assert.match(semantics,/list replaces/i);
  assert.match(semantics,/\[\] disables/);
+});
+// Live 2026-12-23: the page was read before Loginom added the column of the second smoothed field.
+test('the output page is waited for until it holds the column of every smoothed field',async()=>{
+ const source=(name,index)=>({record_id:'s'+index,field_id:String(index),index,name,label:name,type:'real',required:false});
+ const page=names=>{const source_fields=names.map(source);return {wizard:{stage:'output_mapping',root_ref:'w',root_tid:'W'},ui:{elements:[]},node_mapping:{verified:true,inventory_complete:true,source_identity_verified:true,
+  mapping_wizard:'DerivedDataSourceOutputSocketWizard',autosync:true,node_context:{node_id:'node'},source_fields,target_fields:source_fields.map(f=>({...f,source:f,exclusion_source:null,excluded:false,inherited:false,data_kind:'Непрерывный'}))}};};
+ const early=page(['X','Y','X_S']),late=page(['X','X_S','Y','Y_S']);let reads=0;
+ const channel={observe:async({ready})=>{const s=++reads<3?early:late;if(ready(s))return s;if(ready(late)){reads=9;return late;}throw Error('readiness');},perform:async()=>assert.fail('No gesture is needed')};
+ const fields=['X','Y'].map((name,index)=>({name,label:name,type:'real',index}));
+ const result=await configureSmoothingOutput(channel,{input_fields:fields,fields:fields.map(f=>({...f,used:true}))},{});
+ assert.deepEqual(result.native_mapping.source_fields.map(f=>f.name),['X','X_S','Y','Y_S']);
 });

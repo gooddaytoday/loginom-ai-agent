@@ -27,16 +27,7 @@ export function verifyDateTimeOutputAddition(before,after,source){
  return {source:structuredClone(source),target:structuredClone(n),retained_output_verified:true,autosync_preserved:true};
 }
 export async function ensureDateTimeRequestedOutputs(channel,initial,c,p,resolve){
- return createMissingOutputs(channel,initial,planDateTimeOutputAdditions(initial.node_mapping,c,p,resolve));
-}
-// Required generated columns that a manual output does not hold yet: Loginom refuses the page until each has an output.
-export function missingRequiredOutputs(native){
- const used=linked(native),missing=native.source_fields.filter(s=>s.required&&!used.has(s.record_id));
- need(missing.every(s=>!native.target_fields.some(t=>t.name.toLowerCase()===s.name.toLowerCase())),'new source name collides with retained output');
- return missing;
-}
-export async function createMissingOutputs(channel,initial,missing){
- const receipts=[];
+ const missing=planDateTimeOutputAdditions(initial.node_mapping,c,p,resolve),receipts=[];
  if(!missing.length)return {state:initial,receipts};
  const baseline=initial.node_mapping,form=baseline.mapping_wizard;
  need(['DerivedDataSourceOutputSocketWizard','DerivedDataSourceMappingEngineOutputPortWizard'].includes(form),'unsupported output wizard');
