@@ -21,7 +21,7 @@ export async function selectCoarseClassesField(channel,baseline,name){
   if(row.interaction?.state!=='point_not_observed')break;
   const visible=s.ui.elements.filter(e=>e.tid?.startsWith(prefix)&&order(e.tid.slice(prefix.length))>=0&&e.interaction?.state==='point_observed'
    &&e.allowed_actions.includes('scroll')&&e.scroll?.ref&&e.scroll.ref===row.scroll?.ref).sort((a,b)=>order(a.tid.slice(prefix.length))-order(b.tid.slice(prefix.length)));
-  need(visible.length&&attempt<16,'coarse classes field cannot be revealed: '+name);
+  need(visible.length&&attempt<130,'coarse classes field cannot be revealed: '+name);
   const first=order(visible[0].tid.slice(prefix.length)),last=order(visible.at(-1).tid.slice(prefix.length));
   const direction=order(name)<first?-1:order(name)>last?1:0;need(direction!==0,'coarse classes field obscured inside visible rows: '+name);
   const anchor=visible[Math.floor(visible.length/2)],scroll=anchor.scroll;

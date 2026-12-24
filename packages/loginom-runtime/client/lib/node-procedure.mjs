@@ -76,6 +76,18 @@ export class NodeReadinessTimeout extends Error {
   }
 }
 
+// The field searches of node procedures scroll a grid by a fixed 350 or 400 pixels. A short window shows only a few of its
+// rows, so such a step jumps over the wanted one back and forth. Never scroll further than the rows visible now.
+export function withinVisibleRows(state,action) {
+  if(action.verb!=='scroll'||![350,400].includes(Math.abs(action.delta_y)))return action;
+  const elements=state.ui?.elements??[],owner=elements.find(e=>e.ref===action.ref)?.scroll?.ref;
+  const tops=elements.filter(e=>owner&&e.scroll?.ref===owner&&e.interaction?.state==='point_observed'&&Number.isFinite(e.bounding_box?.y))
+    .map(e=>e.bounding_box.y);
+  if(!tops.length)return action;
+  const span=Math.max(24,Math.floor(Math.max(...tops)-Math.min(...tops)));
+  return Math.abs(action.delta_y)<=span?action:{...action,delta_y:Math.sign(action.delta_y)*span};
+}
+
 export class NodeProcedureStepError extends Error {
   constructor(receipt) {
     super(receipt?.error?.code==='WIZARD_PAGE_REFUSED'?receipt.error.message
@@ -1579,7 +1591,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
           throw new Error('Node procedure recovery target or intent changed');
         }
         binding = nextBinding; intent = nextIntent;
-        try { return await channel.act(action,processControl,{preserveJoinMapping,variablesUnionInputChange}); }
+        try { return await channel.act(withinVisibleRows(observed,action),processControl,{preserveJoinMapping,variablesUnionInputChange}); }
         catch (error) {
           const r = error instanceof NodeProcedureStepError ? error.receipt : null;
           // D61: Loginom drops the lock of the finished launched node while the observation after the
