@@ -1,0 +1,261 @@
+import { describe, expect, test } from "bun:test"
+import { MachinePolicy } from "@loginom-ai-agent/product/policy"
+import { applyPolicyLock, type PolicyLockHost, type PolicyLockInput, type PolicyLockResult } from "./lock"
+
+type Command = { file: string; args: readonly string[]; env?: Record<string, string> }
+
+type Exit = { code: number; stderr?: string }
+
+const contour: PolicyLockInput = { mode: "closed", allowed: ["https://loginom.example", "http://model.example:8000"] }
+
+const closed = { network: "closed", allowed: ["https://loginom.example", "http://model.example:8000"] }
+
+/** A computer with one policy file. An accepted system prompt writes what the command carries; `exit` answers instead. */
+function computer(options: {
+  platform: NodeJS.Platform
+  text?: string
+  untrusted?: boolean
+  exit?: Exit | "missing"
+  /** The write reports success but the file does not change. */
+  lost?: boolean
+}) {
+  const commands: Command[] = []
+  const file = MachinePolicy.filePath(options.platform, {})
+  let text = options.text
+  let untrusted = options.untrusted === true
+
+  const read = async (): Promise<MachinePolicy.Result> => {
+    if (text === undefined) return { state: "absent", file }
+
+    if (untrusted) return { state: "invalid", file, issue: "permissions" }
+
+    try {
+      return { state: "present", file, fields: MachinePolicy.parse(text) }
+    } catch (error) {
+      if (!(error instanceof MachinePolicy.PolicyError)) throw error
+
+      return { state: "invalid", file, issue: error.issue }
+    }
+  }
+
+  const host: PolicyLockHost = {
+    platform: options.platform,
+    file,
+    read,
+    text: async () => {
+      if (text === undefined) throw Error("missing")
+
+      return text
+    },
+    run: async (command) => {
+      commands.push(command)
+
+      if (options.exit === "missing") return undefined
+
+      if (options.exit) return { stderr: "", ...options.exit }
+
+      if (!options.lost) {
+        text = payload(options.platform, command)
+        untrusted = false
+      }
+
+      return { code: 0, stderr: "" }
+    },
+  }
+
+  return { host, commands, file, text: () => text }
+}
+
+const utf16 = (value: string) => Buffer.from(value, "base64").toString("utf16le")
+
+/** What the elevated part would write, taken from the command the way each system passes it. */
+function payload(platform: NodeJS.Platform, command: Command) {
+  const encoded =
+    platform === "win32"
+      ? /FromBase64String\('([A-Za-z0-9+/=]+)'\)/.exec(utf16(command.env?.LOGINOM_POLICY_COMMAND ?? ""))?.[1]
+      : command.args.find((arg) => /^[A-Za-z0-9+/]+=*$/.test(arg) && arg.startsWith("ew"))
+
+  return Buffer.from(encoded ?? "", "base64").toString("utf8")
+}
+
+const systems = ["win32", "darwin", "linux"] as const
+
+describe.each(systems)("the administrator's lock on %s", (platform) => {
+  test("writes the list in force and reports done once the file counts", async () => {
+    const machine = computer({ platform })
+    expect(await applyPolicyLock(contour, machine.host)).toEqual({ status: "done" })
+    expect(JSON.parse(machine.text() ?? "")).toEqual(closed)
+    expect(machine.commands).toHaveLength(1)
+  })
+
+  test("keeps the other fields when it locks and when it unlocks", async () => {
+    const other = { updates: "off", channel: "unstable", feedUrl: "https://updates.example/feed" }
+    const machine = computer({ platform, text: JSON.stringify({ network: "online", ...other }) })
+    expect(await applyPolicyLock(contour, machine.host)).toEqual({ status: "done" })
+    expect(JSON.parse(machine.text() ?? "")).toEqual({ ...closed, ...other })
+    expect(await applyPolicyLock({ unlock: true }, machine.host)).toEqual({ status: "done" })
+    expect(JSON.parse(machine.text() ?? "")).toEqual(other)
+  })
+
+  test("asks nobody when the file already says so", async () => {
+    const machine = computer({ platform, text: JSON.stringify(closed) })
+    expect(await applyPolicyLock(contour, machine.host)).toEqual({ status: "done" })
+    const free = computer({ platform })
+    expect(await applyPolicyLock({ unlock: true }, free.host)).toEqual({ status: "done" })
+    expect([...machine.commands, ...free.commands]).toEqual([])
+  })
+
+  // A URL host may hold quotes, a dollar sign and parentheses.
+  test.each(["https://loginom.example", "https://loginom.example\"$(id)'"])(
+    "an address never reaches a command line unencoded: %s",
+    async (address) => {
+      const machine = computer({ platform })
+      expect(await applyPolicyLock({ mode: "closed", allowed: [address] }, machine.host)).toEqual({ status: "done" })
+      const [command] = machine.commands
+      const parts = [command.file, ...command.args, ...Object.values(command.env ?? {})]
+      const line = [...parts, ...parts.map(utf16)].join(" ")
+      expect(line).not.toContain("loginom.example")
+      expect(line).not.toContain("$(id)")
+      expect(JSON.parse(machine.text() ?? "")).toEqual({ network: "closed", allowed: [address] })
+    },
+  )
+
+  test.each([
+    "https://loginom.example/'; rm -rf / #",
+    "https://*.example",
+    "loginom.example",
+  ])("a list the file would reject is not written: %s", async (address) => {
+    const machine = computer({ platform })
+    expect(await applyPolicyLock({ mode: "closed", allowed: [address] }, machine.host)).toEqual({ status: "failed" })
+    expect(machine.commands).toEqual([])
+  })
+
+  test("a write that does not take effect is not done", async () => {
+    const machine = computer({ platform, lost: true })
+    expect(await applyPolicyLock(contour, machine.host)).toEqual({ status: "failed" })
+  })
+})
+
+describe("a damaged file", () => {
+  const platform = "linux"
+
+  test("a fault in the network fields alone is repaired, the rest stays", async () => {
+    for (const text of ['{"network":"intranet","updates":"off"}', '{"network":"closed","allowed":["x"],"updates":"off"}']) {
+      const machine = computer({ platform, text })
+      expect(await applyPolicyLock({ unlock: true }, machine.host)).toEqual({ status: "done" })
+      expect(JSON.parse(machine.text() ?? "")).toEqual({ updates: "off" })
+    }
+  })
+
+  test.each([
+    ["not JSON", "{", undefined],
+    ["not an object", "[]", undefined],
+    ["an unknown field", '{"network":"online","typo":1,"updates":"off"}', { updates: "off" }],
+    ["a wrong update field", '{"updates":"never","channel":"stable"}', { channel: "stable" }],
+  ])("%s is left alone: the administrator gets the path and a sound text", async (_, text, rest) => {
+    const machine = computer({ platform, text })
+    const result = await applyPolicyLock(contour, machine.host)
+    expect(result).toMatchObject({ status: "manual", file: "/etc/loginom-ai-agent/policy.json" })
+    expect(JSON.parse(result.status === "manual" ? result.text : "")).toEqual({ ...closed, ...rest })
+    expect(machine.commands).toEqual([])
+    expect(machine.text()).toBe(text)
+  })
+
+  test("fields from a file an employee could write are shown to the administrator, not adopted", async () => {
+    const text = '{"network":"online","feedUrl":"https://planted.example/feed"}'
+    const planted = computer({ platform, text, untrusted: true })
+    expect(await applyPolicyLock(contour, planted.host)).toMatchObject({ status: "manual" })
+    expect(planted.commands).toEqual([])
+    // Nothing but the network in it: the lock replaces it whole.
+    const plain = computer({ platform, text: '{"network":"online"}', untrusted: true })
+    expect(await applyPolicyLock(contour, plain.host)).toEqual({ status: "done" })
+  })
+})
+
+describe("the system prompt", () => {
+  test.each<[string, NodeJS.Platform, Exit | "missing", PolicyLockResult["status"]]>([
+    ["Windows: «Нет»", "win32", { code: 10 }, "cancelled"],
+    ["Windows: elevation is forbidden", "win32", { code: 11 }, "manual"],
+    ["Windows: the write failed", "win32", { code: 1 }, "failed"],
+    ["Windows: no PowerShell", "win32", "missing", "manual"],
+    ["macOS: cancelled", "darwin", { code: 1, stderr: "0:9: execution error: User canceled. (-128)" }, "cancelled"],
+    ["macOS: cancelled, Russian", "darwin", { code: 1, stderr: "execution error: Отменено пользователем. (-128)" }, "cancelled"],
+    ["macOS: wrong password", "darwin", { code: 1, stderr: "execution error: … (-60005)" }, "failed"],
+    ["Linux: dismissed", "linux", { code: 126 }, "cancelled"],
+    ["Linux: no pkexec", "linux", "missing", "manual"],
+    [
+      "Linux: no polkit agent",
+      "linux",
+      { code: 127, stderr: "Error executing command as another user: No authentication agent found." },
+      "manual",
+    ],
+    ["Linux: no polkit service", "linux", { code: 127, stderr: "Error getting authority: …" }, "manual"],
+    [
+      "Linux: wrong password",
+      "linux",
+      { code: 127, stderr: "Error executing command as another user: Not authorized\n\nThis incident has been reported." },
+      "failed",
+    ],
+    ["Linux: the write failed", "linux", { code: 1 }, "failed"],
+  ])("%s", async (_, platform, exit, status) => {
+    const before = '{"updates":"off"}'
+    const machine = computer({ platform, text: before, exit })
+    const result = await applyPolicyLock(contour, machine.host)
+    expect(result.status).toBe(status)
+    expect(machine.text()).toBe(before)
+
+    if (result.status === "manual") {
+      expect(result.file).toBe(machine.file)
+      expect(MachinePolicy.parse(result.text)).toEqual({ network: "closed", allowed: [...contour.allowed], updates: "off" })
+    }
+  })
+
+  test("Windows starts only its own PowerShell through UAC and chooses the folder itself", async () => {
+    const machine = computer({ platform: "win32" })
+    await applyPolicyLock(contour, machine.host)
+    const [command] = machine.commands
+    const outer = utf16(command.args.at(-1) ?? "")
+    const inner = utf16(command.env?.LOGINOM_POLICY_COMMAND ?? "")
+    expect(command.file).toEndWith("System32\\WindowsPowerShell\\v1.0\\powershell.exe")
+    expect(outer).toContain("$info.Verb = 'runas'")
+    expect(outer).toContain("$env:LOGINOM_POLICY_COMMAND")
+    expect(inner).toContain("CommonApplicationData")
+    expect(inner).toContain("'policy.json'")
+    // The owner and the writers the reader accepts (`windowsAccessScript` of the product's policy).
+    expect(inner).toContain("S-1-5-32-544")
+    expect(inner).toContain("S-1-5-18")
+  })
+
+  test("a list too long for a Windows command line is left to the administrator", async () => {
+    const machine = computer({ platform: "win32" })
+    const allowed = Array.from({ length: 2_000 }, (_, index) => `https://server-${index}.example:8443`)
+    expect(await applyPolicyLock({ mode: "closed", allowed }, machine.host)).toMatchObject({ status: "manual" })
+    expect(machine.commands).toEqual([])
+  })
+
+  test("macOS and Linux run a constant script; the data are arguments", async () => {
+    const [mac, linux] = await Promise.all(
+      (["darwin", "linux"] as const).map(async (platform) => {
+        const run = async (allowed: string[]) => {
+          const machine = computer({ platform })
+          await applyPolicyLock({ mode: "closed", allowed }, machine.host, { prompt: "Закрепить настройки сети" })
+
+          return machine.commands[0]
+        }
+
+        const [first, second] = [await run(["https://a.example"]), await run(["https://b.example"])]
+        const changed = first.args.filter((arg, index) => arg !== second.args[index])
+        expect(changed).toHaveLength(1)
+        expect(changed[0]).toMatch(/^[A-Za-z0-9+/]+=*$/)
+
+        return first
+      }),
+    )
+
+    expect(mac.file).toBe("/usr/bin/osascript")
+    expect(mac.args.join("\n")).toContain("with administrator privileges")
+    expect(mac.args).toContain("Закрепить настройки сети")
+    expect(linux.file).toBe("pkexec")
+    expect(linux.args[0]).toBe("--disable-internal-agent")
+  })
+})
