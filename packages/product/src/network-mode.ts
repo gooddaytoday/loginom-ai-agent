@@ -3,36 +3,209 @@ export * as NetworkMode from "./network-mode"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { parse, type ParseError } from "jsonc-parser"
+import { Product } from "./index"
+import { isModelServerID } from "./model-server-id"
+import { MachinePolicy } from "./policy"
 
-// Loginom AI Agent (B2.8, U4): the product's network mode is the `network` key of its global config, the file the
-// settings write (`<config>/loginom-ai-agent.json(c)`, in a CLI profile its `config`), so it reaches the server without
-// Desktop's environment. A project's `.loginom-ai-agent` or an environment variable cannot change it. "online"
-// («Интернет», В-32) is the default; "device" («Только этот компьютер») makes no request off loopback. Any other value,
-// or a file that does not parse, reads as "device", as a broken policy file does (В-33). The reserved
-// organization and intranet values are ignored.
-export type Mode = "online" | "device"
+// Loginom AI Agent: one snapshot of the network for the service, Desktop, the CLI and updates (plan of the closed
+// contour, section 3). "online" is «Интернет», the default (В-32). "closed" is «Закрытый контур»: the app connects to
+// this computer and to `allowed`, nothing else. The administrator's file decides first, then the employee's choice. A
+// project's `.loginom-ai-agent` or an environment variable cannot change it.
+export type Mode = "online" | "closed"
 
-export async function read(config: string): Promise<Mode> {
-  // Core merges both global files, the later over the earlier.
-  const values = await Promise.all(
-    ["loginom-ai-agent.json", "loginom-ai-agent.jsonc"].map((name) =>
-      fs.readFile(path.join(config, name), "utf8").then(decode, (error: unknown) =>
-        error instanceof Error && "code" in error && error.code === "ENOENT" ? undefined : "device",
-      ),
+export interface Snapshot {
+  readonly mode: Mode
+  /** Origins the closed contour connects to besides this computer. Empty in "online", which has no list. */
+  readonly allowed: readonly string[]
+  /** The administrator's file decides, so the employee cannot change the mode or the addresses. */
+  readonly managed: boolean
+  /** Why the contour is closed without addresses although nobody asked for it. */
+  readonly issue?: { readonly file: string; readonly reason: MachinePolicy.Issue | "settings" }
+  readonly policy: MachinePolicy.Result
+}
+
+/** The folders of one profile: the global config and the saved Loginom connection. */
+export interface Profile {
+  readonly config: string
+  readonly connection?: string
+}
+
+export const connectionDirectory = (data: string) => path.join(data, "loginom", "connection")
+
+// The settings keep the choice in a file of their own: they never race an edit of permissions or providers. Until a
+// person chooses there, `network` of the global config still counts.
+const choiceFile = "network.json"
+const configFiles = ["loginom-ai-agent.jsonc", "loginom-ai-agent.json"]
+
+export async function read(profile: Profile, readPolicy = MachinePolicy.read): Promise<Snapshot> {
+  const policy = await readPolicy()
+  if (policy.state === "invalid")
+    return { ...closed, managed: true, issue: { file: policy.file, reason: policy.issue }, policy }
+  const fields = policy.state === "present" ? policy.fields : {}
+  if (fields.network === "online") return { ...online, managed: true, policy }
+  if (fields.network === "closed") return { ...closed, allowed: fields.allowed ?? [], managed: true, policy }
+  if (fields.network === "device") return { ...closed, managed: true, policy }
+
+  const chosen = await choice(profile.config)
+  if (chosen.mode === "online") return { ...online, managed: false, policy }
+  if (chosen.issue) return { ...closed, managed: false, issue: { file: chosen.issue, reason: "settings" }, policy }
+  return { ...closed, allowed: chosen.addresses ? await savedAddresses(profile) : [], managed: false, policy }
+}
+
+const online = { mode: "online", allowed: [] } as const
+const closed = { mode: "closed", allowed: [] } as const
+
+async function choice(config: string): Promise<{ mode: Mode; addresses?: boolean; issue?: string }> {
+  for (const name of [choiceFile, ...configFiles]) {
+    const file = path.join(config, name)
+    const value = await object(file)
+    if (value === "absent") continue
+    if (value === "broken") return { mode: "closed", issue: file }
+    if (!("network" in value) || value.network === "intranet" || value.network === "organization") continue
+    if (value.network === "online") return { mode: "online" }
+    // The retired "device" and anything unknown let nothing out until a person chooses again.
+    return value.network === "closed" ? { mode: "closed", addresses: true } : { mode: "closed" }
+  }
+  return { mode: "online" }
+}
+
+/** What a person entered in the forms «Loginom» and «Свой сервер». The public stand is the Internet, not the contour. */
+async function savedAddresses(profile: Profile) {
+  const connection = profile.connection ? await object(path.join(profile.connection, "connection.json")) : "absent"
+  const configs = await Promise.all(configFiles.map((name) => object(path.join(profile.config, name))))
+  const servers = configs.flatMap((config) =>
+    Object.entries(record(record(config).providers)).flatMap(([id, provider]) =>
+      isModelServerID(id) ? [record(record(provider).settings).baseURL] : [],
     ),
   )
-  return values.findLast((value) => value !== undefined) ?? "online"
+  const publicStand = new URL(Product.connection.url).hostname
+  return [
+    ...new Set(
+      [record(connection).url, ...servers].flatMap((value) => {
+        const url = typeof value === "string" ? URL.parse(value) : null
+        if (!url || (url.protocol !== "http:" && url.protocol !== "https:") || url.hostname === publicStand) return []
+        return [url.origin]
+      }),
+    ),
+  ]
 }
 
-function decode(text: string): Mode | undefined {
+function record(value: unknown): Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? { ...value } : {}
+}
+
+async function object(file: string): Promise<Record<string, unknown> | "absent" | "broken"> {
+  const text = await fs.readFile(file, "utf8").catch((error: unknown) => {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined
+    return null
+  })
+  if (text === undefined) return "absent"
+  if (text === null) return "broken"
   const errors: ParseError[] = []
-  const input: unknown = parse(text, errors, { allowTrailingComma: true })
-  if (errors.length || typeof input !== "object" || input === null || Array.isArray(input)) return "device"
-  if (!("network" in input)) return undefined
-  if (input.network === "intranet" || input.network === "organization") return undefined
-
-  return input.network === "online" ? "online" : "device"
+  const value: unknown = parse(text, errors, { allowTrailingComma: true })
+  return errors.length || typeof value !== "object" || value === null || Array.isArray(value) ? "broken" : { ...value }
 }
+
+export async function save(config: string, network: Mode) {
+  await fs.mkdir(config, { recursive: true })
+  const temporary = path.join(config, `.${choiceFile}.${process.pid}.${Date.now()}`)
+  await fs.writeFile(temporary, JSON.stringify({ network }) + "\n", { mode: 0o600 })
+  await fs.rename(temporary, path.join(config, choiceFile)).catch(async (error: unknown) => {
+    await fs.rm(temporary, { force: true })
+    throw error
+  })
+}
+
+export function isLoopback(url: URL) {
+  return url.hostname === "localhost" || url.hostname === "[::1]" || /^127(?:\.\d{1,3}){3}$/.test(url.hostname)
+}
+
+/**
+ * The one check of the contour: scheme, host and port have to match exactly; `ws` counts as `http` and `wss` as
+ * `https`. This computer is always open: the service and the browser window live there.
+ */
+export function allows(network: Pick<Snapshot, "mode" | "allowed">, target: string | URL) {
+  if (network.mode === "online") return true
+  const url = typeof target === "string" ? URL.parse(target) : target
+  if (!url) return false
+  if (url.protocol === "data:" || url.protocol === "blob:" || url.protocol === "about:") return true
+  // file://server/share opens a network share on Windows.
+  if (url.protocol === "file:") return url.hostname === "" && !url.pathname.startsWith("//")
+  const scheme = { "http:": "http:", "ws:": "http:", "https:": "https:", "wss:": "https:" }[url.protocol]
+  if (!scheme) return false
+  return isLoopback(url) || network.allowed.includes(new URL(`${scheme}//${url.host}`).origin)
+}
+
+export class ClosedError extends Error {
+  readonly code = "LOGINOM_NETWORK_CLOSED"
+  constructor(readonly target: string) {
+    super(`Закрытый контур: адреса ${target} нет в списке разрешённых.`)
+  }
+}
+
+export function closedError(target: string | URL) {
+  const url = typeof target === "string" ? URL.parse(target) : target
+  // Only the address: a path or a query can carry a key.
+  return new ClosedError(url?.host ? `${url.protocol}//${url.host}` : "без имени")
+}
+
+/**
+ * The snapshot of a running process. Every admission reads the files again, so a tightened policy counts at once and
+ * ends what it no longer allows. A process that started in the contour stays there until it restarts: what it left out
+ * at start (models, updates) is not loaded later.
+ */
+export function live(read: () => Promise<Snapshot>, interval = 1_000) {
+  const origins = new Map<string, { url: URL; controller: AbortController }>()
+  const listeners = new Set<(snapshot: Snapshot) => void>()
+  let started: Mode | undefined
+  let current: Snapshot | undefined
+  let reading: Promise<Snapshot> | undefined
+
+  const refresh = async () => {
+    const saved = await read()
+    started ??= saved.mode
+    const next: Snapshot = started === "closed" && saved.mode === "online" ? { ...saved, mode: "closed" } : saved
+    const changed = current && JSON.stringify(next) !== JSON.stringify(current)
+    current = next
+    for (const [origin, { url, controller }] of origins) {
+      if (allows(next, url)) continue
+      origins.delete(origin)
+      controller.abort(closedError(url))
+    }
+    if (changed) for (const listener of listeners) listener(next)
+    return next
+  }
+  const snapshot = () => (reading ??= refresh().finally(() => (reading = undefined)))
+  const timer = setInterval(() => void snapshot().catch(() => undefined), interval)
+  timer.unref?.()
+
+  return {
+    snapshot,
+    /** The last snapshot read; `undefined` before the first one. */
+    current: () => current,
+    onChange(listener: (snapshot: Snapshot) => void) {
+      listeners.add(listener)
+      return () => void listeners.delete(listener)
+    },
+    /** Rejects a target outside the contour; otherwise the signal that ends the request once the contour excludes it. */
+    async admit(target: string | URL) {
+      const url = new URL(target)
+      if (!allows(await snapshot(), url)) throw closedError(url)
+      const known = origins.get(url.origin)
+      if (known) return known.controller.signal
+      const controller = new AbortController()
+      // An opaque origin ("null") stays on this computer.
+      if (url.origin !== "null" || url.protocol.startsWith("ws")) origins.set(url.origin, { url, controller })
+      return controller.signal
+    },
+    [Symbol.dispose]() {
+      clearInterval(timer)
+      listeners.clear()
+    },
+  }
+}
+
+export type Live = ReturnType<typeof live>
 
 /** Observe effective settings while a network operation is in flight, including atomic file replacement. */
 export function watchChanges(isCurrent: () => Promise<boolean>, parent: AbortSignal, reason: Error) {

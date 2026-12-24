@@ -48,7 +48,7 @@ export default function PermissionsPage(props: Pick<Parameters<SettingsPage["ren
 
     if (!result?.owns()) return
 
-    return result.disabled ? "device" : "online"
+    return result.disabled ? "closed" : "online"
   }
 
   const [state, setState] = createSignal(initialPermissions)
@@ -127,7 +127,7 @@ export default function PermissionsPage(props: Pick<Parameters<SettingsPage["ren
 
   const terminalDescription = () => {
     switch (terminalMode()) {
-      case "device":
+      case "closed":
         return ctx.t("permissionTerminalClosedNetwork")
       case "online":
         return description("terminal")

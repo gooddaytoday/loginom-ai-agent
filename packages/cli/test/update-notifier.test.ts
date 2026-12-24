@@ -4,6 +4,7 @@ import { existsSync } from "node:fs"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
+import { MachinePolicy } from "@loginom-ai-agent/product/policy"
 import { UpdateNotifier } from "../src/update-notifier"
 
 // Loginom AI Agent (B2.7d): the cases of 0.4 `test/cli/update-notifier.test.ts` (`v0.4.0:packages/opencode`). The feed is
@@ -53,10 +54,12 @@ async function fixture(
       )
     },
   })
+  const policyFile = path.join(root, "policy.json")
   const input = {
     data: path.join(root, "data"),
     config: path.join(root, "config"),
-    policyFile: path.join(root, "policy.json"),
+    policyFile,
+    readPolicy: () => MachinePolicy.read({ file: policyFile, trusted: async () => true }),
     feed: `${server.url}feed/`.replace(/^http:/, "https:"),
     current: "0.3.9",
     platform: "linux" as NodeJS.Platform,
@@ -347,7 +350,7 @@ describe("signed CLI update notifier", () => {
   test.each([
     { name: "device", network: "device", feedUrl: true },
     { name: "profile device with a feed and no machine mode", profile: "device", feedUrl: true },
-    { name: "profile device with machine online", profile: "device", network: "online", feedUrl: true },
+    { name: "machine contour over an online profile", profile: "online", network: "closed", feedUrl: true },
     { name: "reserved machine intranet mode with a feed", network: "intranet", feedUrl: true },
     { name: "reserved machine intranet mode without a feed", network: "intranet" },
     { name: "intranet with a non-HTTPS feed", network: "intranet", feedUrl: "http://example.test/updates/" },
@@ -660,13 +663,6 @@ describe("signed CLI update notifier", () => {
   })
 })
 
-test("machine policy paths match Desktop locations", () => {
-  expect(UpdateNotifier.policyPath("linux", {})).toBe("/etc/loginom-ai-agent/policy.json")
-  expect(UpdateNotifier.policyPath("darwin", {})).toBe("/Library/Application Support/Loginom AI Agent/policy.json")
-  expect(UpdateNotifier.policyPath("win32", { ProgramData: "D:\\ProgramData" })).toBe(
-    "D:\\ProgramData\\Loginom AI Agent\\policy.json",
-  )
-})
 
 describe("effective machine update feed", () => {
   test("follows same-directory redirects for a signed notice without a built-in feed", async () => {

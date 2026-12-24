@@ -147,7 +147,7 @@ export const plugins: readonly InternalPlugin[] = [
           }
         }
         const product = createLoginomAgent(readSession, {
-          terminalDisabled: policy.terminalDisabled,
+          networkClosed: policy.networkClosed,
           readMessage: (input) => Effect.runPromise(sessions.message(input)),
           bindOwnSkills: policy.ownSkills,
           registerSkills: (apply) => run(skills.transform(apply)).then(() => undefined),
@@ -237,11 +237,11 @@ export const plugins: readonly InternalPlugin[] = [
 ]
 export const ids: readonly string[] = plugins.map((plugin) => plugin.id)
 
-// One snapshot for all Locations. The product CLI supplies its startup network mode through the process's Host.
-// An embedded server without that Host reads its profile when this global layer starts.
+// One network snapshot for all Locations. The product CLI supplies it through the process's Host. An embedded server
+// without that Host watches its own profile.
 export class Policy extends Context.Service<
   Policy,
-  { readonly packagesAllowed: boolean; readonly terminalDisabled: boolean; readonly ownSkills: ReturnType<typeof ownSkillsProfile> }
+  { readonly packagesAllowed: boolean; readonly networkClosed: () => boolean; readonly ownSkills: ReturnType<typeof ownSkillsProfile> }
 >()("@opencode/PluginProduct/Policy") {}
 
 export function configured(allowed = true) {
@@ -251,8 +251,18 @@ export function configured(allowed = true) {
       Policy,
       Effect.gen(function* () {
         const global = yield* Global.Service
-        const network = yield* Effect.promise(() => ServiceHost.networkMode(global.config))
-        return Policy.of({ packagesAllowed: allowed, terminalDisabled: network === "device", ownSkills: ownSkillsProfile() })
+        const network =
+          ServiceHost.network() ??
+          (yield* Effect.acquireRelease(
+            Effect.sync(() => ServiceHost.watchNetwork(global.config)),
+            (own) => Effect.sync(() => own[Symbol.dispose]()),
+          ))
+        yield* Effect.promise(network.snapshot)
+        return Policy.of({
+          packagesAllowed: allowed,
+          networkClosed: () => network.current()?.mode !== "online",
+          ownSkills: ownSkillsProfile(),
+        })
       }),
     ),
     deps: [Global.node],

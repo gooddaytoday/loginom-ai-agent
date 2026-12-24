@@ -11,7 +11,7 @@ const operational: DiagnosticsStatus = {
   catalog: { bundled: true, source: "notConnected" },
   policy: { state: "absent" },
   policyFile: "policy.json",
-  network: "device",
+  network: "closed",
 }
 
 test("diagnostics reports all eight rows and points to settings or administrator action", () => {

@@ -102,7 +102,7 @@ const setup: Plugin.MainSetup = async (ctx) => {
       return {
         status: "disabled",
         reason: invalid ? "invalid" : settings?.blocked ?? "unavailable",
-        ...(invalid ? { network: "device" as const } : settings && { network: settings.network }),
+        ...(invalid ? { network: "closed" as const } : settings && { network: settings.network }),
       }
 
     return {

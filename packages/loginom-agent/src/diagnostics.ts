@@ -1,8 +1,8 @@
 import { join } from "node:path"
-import { policyPath, policyStatus } from "@loginom-ai-agent/loginom-host/admin-policy"
 import { cliCredentials } from "@loginom-ai-agent/loginom-host/connection/cli-credentials"
 import { administratorReport, profileSecrets } from "@loginom-ai-agent/loginom-host/diagnostics-export"
 import { DiagnosticsRpc, type DiagnosticsInput, type DiagnosticsStatus } from "@loginom-ai-agent/loginom-host/diagnostics-rpc"
+import { MachinePolicy } from "@loginom-ai-agent/product/policy"
 import type { ModelEditor } from "@opencode/plugin/promise/model"
 import type { Context } from "@opencode/plugin/promise/plugin"
 import type { RpcHandlers } from "@opencode/plugin/promise/rpc"
@@ -55,11 +55,10 @@ export async function diagnostics(
 
   async function snapshot(input: DiagnosticsInput & { check: boolean }, signal: AbortSignal) {
     const profile = ServiceHost.diagnosticsProfile()
-    const policyFile = policyPath()
     const [saved, { model, keys }, policy] = await Promise.all([
       connection.status(),
       modelStatus(input, signal),
-      policyStatus(policyFile),
+      MachinePolicy.read(),
     ])
     const status = saved.ok && "value" in saved ? saved.value : undefined
     async function loginom() {
@@ -84,8 +83,8 @@ export async function diagnostics(
       loginom: await loginom(),
       address: status?.url ?? "",
       model,
-      policy,
-      policyFile,
+      policy: policy.state === "invalid" ? { state: policy.state, issue: policy.issue } : { state: policy.state },
+      policyFile: policy.file,
       network: profile?.network ?? null,
     }
     return { status: diagnosticsStatus, keys }

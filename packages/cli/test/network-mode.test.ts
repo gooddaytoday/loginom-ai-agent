@@ -7,7 +7,7 @@ import { Definition } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
 import { serviceProcessStart, withRegistrationLock } from "@opencode/client/effect/service"
 import { Effect } from "effect"
 import { OpenCode } from "@opencode/client/promise"
-import { NetworkMode } from "../src/network-mode"
+import type { NetworkMode } from "@loginom-ai-agent/product/network-mode"
 import { ServiceConfig } from "../src/services/service-config"
 import { isolatedEnv } from "./fixture/environment"
 import { scriptedModel } from "./fixture/product-run"
@@ -24,30 +24,6 @@ const roots: string[] = []
 
 afterAll(async () => {
   await Promise.all(roots.map((root) => fs.rm(root, { recursive: true, force: true })))
-})
-
-describe("network mode in the global config", () => {
-  test("defaults to online, ignores retired modes, and protects device settings and broken files", async () => {
-    const config = await temporary("cli-network-read-")
-    const write = (name: string, text: string) => Bun.write(path.join(config, name), text)
-    expect(await NetworkMode.read(config)).toBe("online")
-    await write("loginom-ai-agent.json", JSON.stringify({ model: "stub/stub-model" }))
-    expect(await NetworkMode.read(config)).toBe("online")
-    await write("loginom-ai-agent.json", JSON.stringify({ network: "device" }))
-    expect(await NetworkMode.read(config)).toBe("device")
-    await write("loginom-ai-agent.jsonc", `{\n  // «Интернет»\n  "network": "online",\n}\n`)
-    expect(await NetworkMode.read(config)).toBe("online")
-    for (const network of ["intranet", "organization"]) {
-      await write("loginom-ai-agent.json", JSON.stringify({ network: "online" }))
-      await write("loginom-ai-agent.jsonc", JSON.stringify({ network }))
-      expect(await NetworkMode.read(config)).toBe("online")
-      await write("loginom-ai-agent.json", JSON.stringify({ network: "device" }))
-      expect(await NetworkMode.read(config)).toBe("device")
-    }
-
-    await write("loginom-ai-agent.jsonc", `{ "network": "online"`)
-    expect(await NetworkMode.read(config)).toBe("device")
-  })
 })
 
 test("settings RPC strips proxy credentials and keeps the active port until restart", async () => {
@@ -632,9 +608,10 @@ describe("product defaults of the server", () => {
       return { disabled: status.output.disabled, effect: permission.data.effect }
     }
 
-    await write("device")
+    await write("closed")
     const closed = await serve(root, async (call) => {
       expect(await policy(call, first)).toEqual({ disabled: true, effect: "deny" })
+      // Loosening waits for a restart.
       await write("online")
       expect(await policy(call, first)).toEqual({ disabled: true, effect: "deny" })
       expect(await policy(call, second)).toEqual({ disabled: true, effect: "deny" })
@@ -738,7 +715,7 @@ describe("product defaults of the server", () => {
     expect(result.value.models).not.toContain("opencode")
     expect(result.value.fallback).toMatchObject({ providerID: "stub", id: "stub-model" })
     expect(result.value.status).toMatchObject({
-      network: "device",
+      network: "closed",
       model: { id: "stub/missing", available: false },
       catalog: { bundled: false, source: "notConnected" },
     })

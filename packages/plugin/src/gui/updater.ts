@@ -2,7 +2,7 @@ import { Schema } from "effect"
 import { Ipc } from "./core.js"
 
 const settings = {
-  network: Schema.optionalKey(Schema.Literals(["online", "device"])),
+  network: Schema.optionalKey(Schema.Literals(["online", "closed"])),
   managed: Schema.optionalKey(Schema.Boolean),
   delivery: Schema.optionalKey(Schema.Literals(["automatic", "manual"])),
   publicNotes: Schema.optionalKey(Schema.Boolean),
@@ -25,7 +25,7 @@ export const UpdaterState = Schema.Union([
   Schema.Struct({
     ...settings,
     status: Schema.Literal("disabled"),
-    reason: Schema.optionalKey(Schema.Literals(["device", "policy", "invalid", "unavailable"])),
+    reason: Schema.optionalKey(Schema.Literals(["closed", "policy", "invalid", "unavailable"])),
   }),
   Schema.Struct({ ...settings, status: Schema.Literal("idle") }),
   Schema.Struct({ ...settings, status: Schema.Literal("checking") }),

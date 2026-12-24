@@ -1,3 +1,5 @@
+import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
+import { MachinePolicy } from "@loginom-ai-agent/product/policy"
 import { expect, test } from "bun:test"
 import { createHash, generateKeyPairSync, sign } from "node:crypto"
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
@@ -45,7 +47,7 @@ test.each(["github", "s3", "missing", "interrupted", "bad-signature"] as const)(
     if (mode !== "github") await writeFile(s3Path, JSON.stringify(mirror))
 
     const { sources } = readUpdateSettings({
-      policyPath: join(dir, "missing-policy.json"),
+      network: await NetworkMode.read({ config: dir }, () => MachinePolicy.read({ file: join(dir, "missing-policy.json"), trusted: async () => true })),
       s3Path,
       feed: mode === "github" ? null : "https://bucket.store.example.test/",
       github: mode === "s3" ? null : github,
@@ -145,7 +147,7 @@ test.each([
   await writeFile(s3Path, JSON.stringify(mirror))
 
   const settings = readUpdateSettings({
-    policyPath,
+    network: await NetworkMode.read({ config: dir }, () => MachinePolicy.read({ file: policyPath, trusted: async () => true })),
     s3Path,
     feed: "https://bucket.store.example.test/",
     github: null,

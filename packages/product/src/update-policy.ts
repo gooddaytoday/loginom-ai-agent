@@ -1,18 +1,7 @@
 import type { Mode } from "./network-mode"
+import type { Fields } from "./policy"
 
 export type UpdateChannel = "stable" | "unstable"
-export type UpdateAdminPolicy = {
-  updates?: "on" | "off"
-  channel?: UpdateChannel
-  feedUrl?: string
-  network?: Mode
-}
-
-export class UpdateAdminPolicyError extends Error {
-  constructor(readonly field: "document" | "updates" | "channel" | "feedUrl" | "network") {
-    super("LOGINOM_UPDATE_POLICY_INVALID")
-  }
-}
 
 export function parseUpdateFeed(value: string) {
   const url = new URL(value.endsWith("/") ? value : value + "/")
@@ -21,44 +10,18 @@ export function parseUpdateFeed(value: string) {
   return url
 }
 
-export function parseUpdateAdminPolicy(value: unknown): UpdateAdminPolicy {
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw new UpdateAdminPolicyError("document")
-  const updates = "updates" in value ? value.updates : undefined
-  const channel = "channel" in value ? value.channel : undefined
-  const feedUrl = "feedUrl" in value ? value.feedUrl : undefined
-  const network = "network" in value ? value.network : undefined
-  if (network !== undefined && network !== "online" && network !== "device")
-    throw new UpdateAdminPolicyError("network")
-  if (updates !== undefined && updates !== "on" && updates !== "off") throw new UpdateAdminPolicyError("updates")
-  if (channel !== undefined && channel !== "stable" && channel !== "unstable") throw new UpdateAdminPolicyError("channel")
-  if (feedUrl !== undefined) {
-    if (typeof feedUrl !== "string" || !feedUrl.trim()) throw new UpdateAdminPolicyError("feedUrl")
-    try {
-      parseUpdateFeed(feedUrl)
-    } catch {
-      throw new UpdateAdminPolicyError("feedUrl")
-    }
-  }
-  return { updates, channel, feedUrl, network }
-}
-
-/** A device restriction in either the profile or the machine policy blocks downloads. */
-export function resolveUpdateNetwork(profile: Mode, policy: UpdateAdminPolicy): Mode {
-  return profile === "device" || policy.network === "device" ? "device" : "online"
-}
-
 export function resolveUpdateSettings(input: {
-  network?: Mode
-  policy: UpdateAdminPolicy
+  /** The network of the one snapshot; the closed contour downloads nothing, not even from the administrator's feed. */
+  network: Mode
+  policy: Fields
   feed: string | null
   preference: UpdateChannel | null | undefined
 }) {
-  const { policy } = input
-  const network = resolveUpdateNetwork(input.network ?? "online", policy)
+  const { network, policy } = input
   const channel = policy.channel ?? input.preference ?? "stable"
   const builtIn = network === "online" && policy.feedUrl === undefined
 
-  if (network !== "device" && policy.feedUrl) {
+  if (network === "online" && policy.feedUrl) {
     const base = parseUpdateFeed(policy.feedUrl)
     const source = { kind: "policy" as const, feed: new URL(channel + "/", base).href, base: base.href }
     return { network, channel, builtIn, source }

@@ -42,7 +42,7 @@ export type Connection = {
 type Started = {
   readonly root: string
   readonly resources?: string
-  readonly network?: NetworkMode.Mode
+  readonly network?: NetworkMode.Live
   readonly networkSettings?: RpcHandlers<typeof NetworkSettingsRpc>
   ready: Promise<Connection | undefined>
   startup?: "starting" | "ready" | { reason: string }
@@ -91,7 +91,7 @@ export async function start(input: {
   networkSettings?: RpcHandlers<typeof NetworkSettingsRpc>
   resources?: string
   browserRecovery?: boolean
-  network?: NetworkMode.Mode
+  network?: NetworkMode.Live
   connect?: () => Promise<Connection>
 }) {
   if (state.current && !state.current.closing) throw Error("LOGINOM_HOST_ALREADY_STARTED")
@@ -159,9 +159,13 @@ export function storageRoot() {
   if (current && !current.closing) return current.root
 }
 
-export async function networkMode(config: string) {
+/** Watches the network of a profile without a Host. */
+export const watchNetwork = (config: string) => NetworkMode.live(() => NetworkMode.read({ config }))
+
+/** The network snapshot of this server. An embedded server without a Host has none. */
+export function network() {
   const current = state.current
-  return (current?.closing ? undefined : current?.network) ?? NetworkMode.read(config)
+  if (current && !current.closing) return current.network
 }
 
 /** Read the conversation's existing runtime without taking a run lease. */
@@ -179,7 +183,7 @@ export function connected() {
 export function diagnosticsProfile() {
   const current = state.current
   if (!current || current.closing) return undefined
-  return { root: current.root, resources: current.resources, network: current.network }
+  return { root: current.root, resources: current.resources, network: current.network?.current()?.mode }
 }
 
 /**

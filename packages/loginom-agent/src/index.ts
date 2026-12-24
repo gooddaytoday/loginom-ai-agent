@@ -220,7 +220,8 @@ type PackageConversation = {
 export default (
   readSession: (sessionID: string) => Promise<PackageConversation | undefined>,
   options: {
-    terminalDisabled: boolean
+    /** «Закрытый контур» (В-66): no terminal and no public stand. It can close while the server runs. */
+    networkClosed: () => boolean
     readMessage: ReadNodeOutputMessage
     bindOwnSkills: ReturnType<typeof ownSkillsProfile>
     registerSkills: (apply: (editor: OwnSkillEditor) => void) => Promise<void>
@@ -263,7 +264,7 @@ export default (
     const ownSkills = await options.bindOwnSkills(ctx, (id) => {
       if (!skillAllowed(id)) return false
       if (!id.startsWith("file.")) return true
-      return !options.terminalDisabled || options.skillPolicy(id, true) === "allow"
+      return !options.networkClosed() || options.skillPolicy(id, true) === "allow"
     })
     await options.registerSkills((editor) => {
       ownSkills.apply(editor)
@@ -544,7 +545,7 @@ export default (
           return
         }
       }
-      if (options.terminalDisabled && event.action === "shell" && event.effect !== "deny") {
+      if (options.networkClosed() && event.action === "shell" && event.effect !== "deny") {
         event.effect = "deny"
         event.message = terminalClosedText
         return
@@ -607,7 +608,7 @@ export default (
     const profiles = join(Global.Path.data, "file-profiles")
     const documents = projectDocuments(profiles)
     const files = await localFiles(ctx, profiles)
-    const connection = connectionSettings(undefined, { publicStandDisabled: options.terminalDisabled })
+    const connection = connectionSettings(undefined, { publicStandDisabled: options.networkClosed })
     const { settledStatus, ...loginomSettings } = connection
     const connectionNeeded = (value: Status) =>
       value.state === "unconfigured" || value.browserFailed || value.recoveryPending ||
@@ -865,7 +866,7 @@ export default (
       Object.keys(event.tools)
         .filter((name) => !permits(current, name))
         .forEach((name) => delete event.tools[name])
-      if (options.terminalDisabled) delete event.tools.shell
+      if (options.networkClosed()) delete event.tools.shell
       dock.hide(event)
     }
     await ctx.session.hook("context", async (event) => {
@@ -1413,7 +1414,7 @@ export default (
       },
     })
     await ctx.rpc.register(permission, {
-      terminalPolicy: async () => ({ disabled: options.terminalDisabled }),
+      terminalPolicy: async () => ({ disabled: options.networkClosed() }),
       conversation: async (value, call) => {
         const input = value as {
           sessionID: string

@@ -1068,7 +1068,7 @@ describe("loginom.product permissions (B2.6a)", () => {
     () =>
       Effect.gen(function* () {
         const test = yield* boot({ network: "online" }, undefined, undefined, undefined, undefined, {
-          network: "device",
+          network: "closed",
           permissions: settingRules("terminal", "ask"),
         })
         const id = yield* test.create("closed network")

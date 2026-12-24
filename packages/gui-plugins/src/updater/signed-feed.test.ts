@@ -8,7 +8,8 @@ import { join } from "node:path"
 import { NsisUpdater } from "electron-updater/out/NsisUpdater.js"
 import { checkAutomaticUpdate, downloadSignedUpdate, loadSignedUpdate } from "./signed-feed"
 import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
-import { desktopUpdateNetwork, readUpdateBytes, readUpdateSettings, updateAssetUrl, updateTargetAllowed, UpdateHttpError } from "../update-feed"
+import { MachinePolicy } from "@loginom-ai-agent/product/policy"
+import { desktopNetwork, readUpdateBytes, readUpdateSettings, updateAssetUrl, updateTargetAllowed, UpdateHttpError } from "../update-feed"
 
 const installedVersion = "0.4.4"
 
@@ -68,7 +69,7 @@ test.each([
     target: "releases/0.4.2/loginom-ai-agent-win-x64.exe",
   },
   { name: "updates off makes no requests", policy: { updates: "off" } },
-  { name: "device mode disables even the policy feed", network: "device", policy: { feedUrl: override } },
+  { name: "the contour disables even the policy feed", network: "closed", policy: { feedUrl: override } },
   { name: "retired organization value leaves the default feed usable", network: "organization", path: "/updates/stable", offered: nextVersion },
   {
     name: "the reserved profile value leaves the machine feed usable",
@@ -95,9 +96,11 @@ test.each([
     error: "POLICY_INVALID",
   },
   {
-    name: "device profile prevents using the online machine feed",
-    network: "device",
+    name: "the administrator's «Интернет» outranks the employee's contour",
+    network: "closed",
     policy: { network: "online", feedUrl: override },
+    path: "/alternate/stable",
+    offered: nextVersion,
   },
   { name: "the imported preference is used", preference: "unstable", path: "/updates/unstable", offered: nextVersion },
   {
@@ -193,8 +196,7 @@ test.each([
 
     const check = async () => {
       const settings = readUpdateSettings({
-        policyPath,
-        network: await NetworkMode.read(root),
+        network: await NetworkMode.read({ config: root }, () => MachinePolicy.read({ file: policyPath, trusted: async () => true })),
         s3Path,
         feed: githubStatus ? null : feed,
         preference,
@@ -246,7 +248,6 @@ function policySources(policy?: { feedUrl: string }) {
   const root = mkdtempSync(join(tmpdir(), "loginom-update-sources-"))
 
   try {
-    if (policy) writeFileSync(join(root, "policy.json"), JSON.stringify(policy))
     writeFileSync(
       join(root, "updates-s3.json"),
       JSON.stringify({
@@ -259,7 +260,7 @@ function policySources(policy?: { feedUrl: string }) {
     )
 
     return readUpdateSettings({
-      policyPath: join(root, "policy.json"),
+      network: policy ? { ...online, policy: { state: "present", file: "", fields: policy } } : online,
       s3Path: join(root, "updates-s3.json"),
       feed: null,
       github,
@@ -269,6 +270,8 @@ function policySources(policy?: { feedUrl: string }) {
     rmSync(root, { recursive: true, force: true })
   }
 }
+
+const online = { mode: "online", allowed: [], managed: false, policy: { state: "absent", file: "" } } as const
 
 const outsidePolicyFeed = [
   "https://other.example.test/loginom/stable/latest.yml",
@@ -405,17 +408,16 @@ test("the updater reads the configured service profile and policy on each operat
     const file = join(profile, "loginom-ai-agent.jsonc")
 
     const check = async () => readUpdateSettings({
-      policyPath,
       s3Path: join(root, "updates-s3.json"),
       feed,
       github,
       preference: null,
-      network: await desktopUpdateNetwork(config, state),
+      network: await desktopNetwork({ config, state, data: root }, () => MachinePolicy.read({ file: policyPath, trusted: async () => true })),
     })
 
     expect((await check()).sources.map((source) => source.kind)).toEqual(["github", "s3"])
     writeFileSync(file, '{ "network": "device" }')
-    expect(await check()).toMatchObject({ blocked: "device", enabled: false, sources: [] })
+    expect(await check()).toMatchObject({ blocked: "closed", enabled: false, sources: [] })
     writeFileSync(file, '{ "network": "intranet" }')
     expect((await check()).sources.map((source) => source.kind)).toEqual(["github", "s3"])
     writeFileSync(policyPath, JSON.stringify({ feedUrl: override }))
@@ -424,7 +426,7 @@ test("the updater reads the configured service profile and policy on each operat
       sources: [{ kind: "policy", feed: override + "stable/", base: override }],
     })
     writeFileSync(policyPath, JSON.stringify({ network: "device", feedUrl: override }))
-    expect(await check()).toMatchObject({ blocked: "device", enabled: false, sources: [] })
+    expect(await check()).toMatchObject({ blocked: "closed", enabled: false, sources: [] })
     writeFileSync(policyPath, "{invalid}")
     await expect(check()).rejects.toThrow("LOGINOM_UPDATE_POLICY_INVALID")
   } finally {

@@ -4,7 +4,6 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync,
 import { tmpdir } from "node:os"
 import { dirname, join, posix, win32 } from "node:path"
 import { TextWriter, Uint8ArrayReader, Uint8ArrayWriter, ZipReader } from "@zip.js/zip.js"
-import { policyStatus } from "../src/admin-policy"
 import { cliCredentials } from "../src/connection/cli-credentials"
 import { connectionStore } from "../src/connection/connection-store"
 import { credentials } from "../src/connection/credentials"
@@ -68,31 +67,6 @@ test("administrator reports intentionally omit even unrecognized credentials in 
   )
   expect(reports[0]).toBe(reports[1])
   expect(JSON.parse(reports[0])).toEqual({ network: "online", policy: "absent", loginom: origin, model: null })
-})
-
-test("diagnostics distinguishes missing, readable and invalid administrator policy files", async () => {
-  const file = join(profile().root, "policy.json")
-  expect(await policyStatus(file)).toEqual({ state: "absent" })
-  put(file, '{"updates":"off","channel":"stable","network":"device"}')
-  expect(await policyStatus(file)).toEqual({ state: "present" })
-  put(file, '{"updates":"disabled"}')
-  expect(await policyStatus(file)).toEqual({ state: "invalid", issue: "updates" })
-  put(file, '{"feedUrl":"http://updates.example.test/"}')
-  expect(await policyStatus(file)).toEqual({ state: "invalid", issue: "feedUrl" })
-  put(file, '{"channel":"invalid"}')
-  expect(await policyStatus(file)).toEqual({ state: "invalid", issue: "channel" })
-  put(file, '{"network":')
-  expect(await policyStatus(file)).toEqual({ state: "invalid", issue: "syntax" })
-  put(file, '[]')
-  expect(await policyStatus(file)).toEqual({ state: "invalid", issue: "document" })
-  put(file, '{"feedUrl":"https://login:synthetic-private-value@example.test/"}')
-  expect(await policyStatus(file)).toEqual({ state: "invalid", issue: "feedUrl" })
-  expect(await policyStatus(dirname(file))).toEqual({ state: "invalid", issue: "unreadable" })
-})
-test("diagnostics rejects the reserved machine intranet mode in this release", async () => {
-  const file = join(profile().root, "policy.json")
-  put(file, '{"network":"intranet","feedUrl":"https://updates.example.test/feed/"}')
-  expect(await policyStatus(file)).toEqual({ state: "invalid", issue: "network" })
 })
 
 const sha = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex")

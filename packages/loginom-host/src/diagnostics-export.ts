@@ -109,7 +109,7 @@ type Source = { name: string; priority: number; entry?: DiagnosticsEntry; chat?:
 const MAX_DUMP_BYTES = 8 * 1024 * 1024
 
 export function administratorReport(input: {
-  network: "online" | "device" | null
+  network: "online" | "closed" | null
   policy: "absent" | "present" | "invalid"
   address: string
   model: string | null

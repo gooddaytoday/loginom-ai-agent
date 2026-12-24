@@ -1,0 +1,105 @@
+import { afterEach, expect, test } from "bun:test"
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import path from "node:path"
+import { MachinePolicy } from "../src/policy"
+
+const roots: string[] = []
+afterEach(async () => {
+  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })))
+})
+const temporary = async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "loginom-policy-"))
+  roots.push(root)
+  return root
+}
+const trusted = async () => true
+
+test("the administrator's file keeps its place on the three systems", () => {
+  expect(MachinePolicy.filePath("linux", {})).toBe("/etc/loginom-ai-agent/policy.json")
+  expect(MachinePolicy.filePath("darwin", {})).toBe("/Library/Application Support/Loginom AI Agent/policy.json")
+  expect(MachinePolicy.filePath("win32", { ProgramData: "D:\\Data" })).toBe("D:\\Data\\Loginom AI Agent\\policy.json")
+})
+
+test("the closed contour, its addresses and the update fields are read together", () => {
+  expect(
+    MachinePolicy.parse(
+      JSON.stringify({
+        network: "closed",
+        allowed: ["https://Loginom.example:443/", "http://model.example:8000", "http://192.0.2.10"],
+        updates: "off",
+        channel: "unstable",
+        feedUrl: "https://updates.example/feed",
+      }),
+    ),
+  ).toEqual({
+    network: "closed",
+    allowed: ["https://loginom.example", "http://model.example:8000", "http://192.0.2.10"],
+    updates: "off",
+    channel: "unstable",
+    feedUrl: "https://updates.example/feed",
+  })
+  expect(MachinePolicy.parse('\uFEFF{"network":"online"}')).toEqual({ network: "online" })
+  expect(MachinePolicy.parse('{"network":"device"}')).toEqual({ network: "device" })
+  expect(MachinePolicy.parse("{}")).toEqual({})
+})
+
+test.each<[string, MachinePolicy.Issue]>([
+  ["{", "syntax"],
+  ["null", "document"],
+  ["[]", "document"],
+  ['{"network":"closed","allowedDestinations":[]}', "unknown"],
+  ['{"network":"intranet"}', "network"],
+  ['{"allowed":["https://loginom.example"]}', "network"],
+  ['{"network":"closed","allowed":"https://loginom.example"}', "allowed"],
+  ['{"network":"closed","allowed":["loginom.example"]}', "allowed"],
+  ['{"network":"closed","allowed":["https://loginom.example/app"]}', "allowed"],
+  ['{"network":"closed","allowed":["https://user:pass@loginom.example"]}', "allowed"],
+  ['{"network":"closed","allowed":["https://*.example"]}', "allowed"],
+  ['{"network":"closed","allowed":["ftp://loginom.example"]}', "allowed"],
+  ['{"updates":false}', "updates"],
+  ['{"channel":"beta"}', "channel"],
+  ['{"feedUrl":"http://updates.example"}', "feedUrl"],
+])("an unusable file names its fault: %s", async (text, issue) => {
+  const file = path.join(await temporary(), "policy.json")
+  await writeFile(file, text)
+  expect(await MachinePolicy.read({ file, trusted })).toEqual({ state: "invalid", file, issue })
+})
+
+test("a missing file is no policy; a folder or a link in its place is a fault", async () => {
+  const root = await temporary()
+  const file = path.join(root, "folder", "policy.json")
+  expect(await MachinePolicy.read({ file })).toEqual({ state: "absent", file })
+  await mkdir(file, { recursive: true })
+  expect(await MachinePolicy.read({ file, trusted })).toEqual({ state: "invalid", file, issue: "unreadable" })
+  if (process.platform === "win32") return
+  const target = path.join(root, "target.json")
+  const link = path.join(root, "policy.json")
+  await writeFile(target, "{}")
+  await symlink(target, link)
+  expect(await MachinePolicy.read({ file: link, trusted })).toEqual({ state: "invalid", file: link, issue: "unreadable" })
+})
+
+test.skipIf(process.platform === "win32")("a file the employee can write is refused, whatever it says", async () => {
+  const root = await temporary()
+  const file = path.join(root, "agent", "policy.json")
+  const owner = process.getuid!()
+  await mkdir(path.dirname(file))
+  await writeFile(file, '{"network":"online"}')
+  const allowed = () => MachinePolicy.administratorOnly(file, owner, root)
+  await chmod(root, 0o755)
+  await chmod(path.dirname(file), 0o755)
+  await chmod(file, 0o644)
+  expect(await allowed()).toBe(true)
+  await chmod(file, 0o666)
+  expect(await allowed()).toBe(false)
+  await chmod(file, 0o644)
+  await chmod(path.dirname(file), 0o777)
+  expect(await allowed()).toBe(false)
+  await chmod(path.dirname(file), 0o755)
+  await chmod(root, 0o775)
+  expect(await allowed()).toBe(false)
+  expect(await MachinePolicy.administratorOnly(file, owner + 1, root)).toBe(false)
+  // The default check asks for the system administrator's own file.
+  if (owner !== 0) expect(await MachinePolicy.read({ file })).toEqual({ state: "invalid", file, issue: "permissions" })
+})

@@ -4,6 +4,7 @@ import { Effect, Exit, Scope } from "effect"
 import { join } from "node:path"
 import { writeFileSync } from "node:fs"
 import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
+import { MachinePolicy } from "@loginom-ai-agent/product/policy"
 import {
   createWslPlatformTransport,
   createWslReleaseDownloader,
@@ -18,8 +19,9 @@ const mode = process.env.TEST_UPDATE_SCENARIO
 
 const readSettings = async () =>
   readUpdateSettings({
-    policyPath: join(root, "policy.json"),
-    network: await NetworkMode.read(root),
+    network: await NetworkMode.read({ config: root }, () =>
+      MachinePolicy.read({ file: join(root, "policy.json"), trusted: async () => true }),
+    ),
     s3Path: join(root, "unused.json"),
     preference: null,
     feed: null,

@@ -30,7 +30,7 @@ const pendingOutcomes = new Map<string, NonNullable<Status["pendingOutcome"]>>([
 
 export function connectionSettings(
   request: Request = ServiceHost.connectionSettings.request,
-  { publicStandDisabled = false } = {},
+  { publicStandDisabled = (): boolean => false } = {},
 ) {
   const readStatus = (reply: unknown): Status => {
     const view = Schema.decodeUnknownSync(Loginom.View)(reply)
@@ -52,7 +52,7 @@ export function connectionSettings(
           ? { keychainKeyMissing: true as const }
           : { secretServiceKeyMissing: true as const }
         : {}),
-      ...(publicStandDisabled ? { publicStandDisabled: true } : {}),
+      ...(publicStandDisabled() ? { publicStandDisabled: true } : {}),
       ...(view.browser?.state === "failed" ? { browserFailed: true } : {}),
       recoveryPending: !!view.recoveries?.length,
       ...(view.recoveries?.length ? { recoveryToken: recoveryToken(view.recoveries) } : {}),

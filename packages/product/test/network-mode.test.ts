@@ -1,0 +1,198 @@
+import { afterEach, describe, expect, test } from "bun:test"
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import path from "node:path"
+import { NetworkMode } from "../src/network-mode"
+import { MachinePolicy } from "../src/policy"
+
+const roots: string[] = []
+afterEach(async () => {
+  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })))
+})
+const serverID = `loginom-model-server-${"a".repeat(64)}`
+const absent: MachinePolicy.Result = { state: "absent", file: "policy.json" }
+
+async function profile() {
+  const root = await mkdtemp(path.join(tmpdir(), "loginom-network-"))
+  roots.push(root)
+  const config = path.join(root, "config")
+  const connection = NetworkMode.connectionDirectory(root)
+  await mkdir(config)
+  await mkdir(connection, { recursive: true })
+  let policy: MachinePolicy.Result = absent
+  return {
+    config,
+    connection,
+    write: (name: string, value: unknown) =>
+      writeFile(path.join(config, name), typeof value === "string" ? value : JSON.stringify(value)),
+    loginom: (url: string) => writeFile(path.join(connection, "connection.json"), JSON.stringify({ url })),
+    administrator: (value: MachinePolicy.Fields | MachinePolicy.Issue | undefined) => {
+      const file = "policy.json"
+      policy =
+        value === undefined
+          ? absent
+          : typeof value === "string"
+            ? { state: "invalid", file, issue: value }
+            : { state: "present", file, fields: value }
+    },
+    read: async () => {
+      const { policy: _, ...snapshot } = await NetworkMode.read({ config, connection }, async () => policy)
+      return snapshot
+    },
+    live: () => NetworkMode.live(() => NetworkMode.read({ config, connection }, async () => policy), 10),
+  }
+}
+
+const online = { mode: "online", allowed: [], managed: false } as const
+
+describe("the snapshot", () => {
+  test("the Internet is the default, and retired values do not count", async () => {
+    const files = await profile()
+    expect(await files.read()).toEqual(online)
+    await files.write("loginom-ai-agent.json", { network: "organization" })
+    await files.write("loginom-ai-agent.jsonc", `{\n  // comment\n  "network": "intranet",\n}`)
+    expect(await files.read()).toEqual(online)
+  })
+
+  test("the employee's contour lists the saved Loginom and own servers, not the public stand or the cloud", async () => {
+    const files = await profile()
+    await files.loginom("https://loginom.example/app/?x=1")
+    await files.write("loginom-ai-agent.json", {
+      providers: {
+        [serverID]: { settings: { baseURL: "http://model.example:8000/v1" } },
+        openai: { settings: { baseURL: "https://api.openai.example/v1" } },
+      },
+    })
+    await NetworkMode.save(files.config, "closed")
+    expect(await files.read()).toEqual({
+      mode: "closed",
+      allowed: ["https://loginom.example", "http://model.example:8000"],
+      managed: false,
+    })
+    // A removed server leaves the list, a public stand never enters it.
+    await files.write("loginom-ai-agent.json", {})
+    await files.loginom("https://app.loginom.ai")
+    expect(await files.read()).toEqual({ mode: "closed", allowed: [], managed: false })
+    await NetworkMode.save(files.config, "online")
+    expect(await files.read()).toEqual(online)
+    expect((await readdir(files.config)).sort()).toEqual(["loginom-ai-agent.json", "network.json"])
+  })
+
+  test("the old «Только этот компьютер» opens no address until a person chooses again", async () => {
+    const files = await profile()
+    await files.loginom("https://loginom.example")
+    await files.write("loginom-ai-agent.json", { network: "device" })
+    expect(await files.read()).toEqual({ mode: "closed", allowed: [], managed: false })
+    await NetworkMode.save(files.config, "closed")
+    expect(await files.read()).toEqual({ mode: "closed", allowed: ["https://loginom.example"], managed: false })
+  })
+
+  test("a settings file that does not parse closes the network and is named", async () => {
+    const files = await profile()
+    await files.write("loginom-ai-agent.jsonc", `{ "network": "online"`)
+    const file = path.join(files.config, "loginom-ai-agent.jsonc")
+    expect(await files.read()).toEqual({
+      mode: "closed",
+      allowed: [],
+      managed: false,
+      issue: { file, reason: "settings" },
+    })
+  })
+
+  test("the administrator's file outranks the employee's choice", async () => {
+    const files = await profile()
+    await files.loginom("https://loginom.example")
+    await NetworkMode.save(files.config, "closed")
+    files.administrator({ network: "online" })
+    expect(await files.read()).toEqual({ mode: "online", allowed: [], managed: true })
+    await NetworkMode.save(files.config, "online")
+    files.administrator({ network: "closed", allowed: ["https://other.example"] })
+    expect(await files.read()).toEqual({ mode: "closed", allowed: ["https://other.example"], managed: true })
+    files.administrator({ network: "closed" })
+    expect(await files.read()).toEqual({ mode: "closed", allowed: [], managed: true })
+    files.administrator({ network: "device", allowed: ["https://other.example"] })
+    expect(await files.read()).toEqual({ mode: "closed", allowed: [], managed: true })
+    files.administrator("permissions")
+    expect(await files.read()).toEqual({
+      mode: "closed",
+      allowed: [],
+      managed: true,
+      issue: { file: "policy.json", reason: "permissions" },
+    })
+    // Update settings alone lock nothing.
+    files.administrator({ updates: "off" })
+    expect(await files.read()).toEqual(online)
+  })
+})
+
+test.each([
+  ["https://loginom.example/app?x=1", true],
+  ["https://LOGINOM.example:443/", true],
+  ["wss://loginom.example/socket", true],
+  ["http://model.example:8000/v1/chat", true],
+  ["ws://model.example:8000/live", true],
+  ["http://192.0.2.10/", true],
+  ["http://loginom.example/", false],
+  ["ws://loginom.example/", false],
+  ["https://loginom.example:8443/", false],
+  ["https://loginom.example.evil.example/", false],
+  ["https://evil-loginom.example/", false],
+  ["https://sub.loginom.example/", false],
+  ["https://loginom.example@evil.example/", false],
+  ["https://loginom.example./", false],
+  ["http://model.example/", false],
+  ["http://192.0.2.11/", false],
+  ["http://10.0.0.5/", false],
+  ["http://localhost:4096/", true],
+  ["http://127.0.0.1:4096/", true],
+  ["http://127.8.9.10/", true],
+  ["ws://[::1]:9222/devtools", true],
+  ["http://127.0.0.1.example/", false],
+  ["http://localhost.example/", false],
+  ["data:text/plain,x", true],
+  ["blob:https://evil.example/1", true],
+  ["file:///etc/hosts", true],
+  ["file://share.example/folder", false],
+  ["ftp://loginom.example/", false],
+  ["ssh://loginom.example/", false],
+  ["not an address", false],
+])("the contour's check of %s is %p", (target, expected) => {
+  const network = {
+    mode: "closed",
+    allowed: ["https://loginom.example", "http://model.example:8000", "http://192.0.2.10"],
+  } as const
+  expect(NetworkMode.allows(network, target)).toBe(expected)
+  expect(NetworkMode.allows({ mode: "online", allowed: [] }, target)).toBe(true)
+})
+
+describe("a running process", () => {
+  test("refuses, names only the address, and ends a request the administrator no longer allows", async () => {
+    const files = await profile()
+    using network = files.live()
+    const cloud = await network.admit("https://cloud.example/v1?key=secret")
+    const local = await network.admit("http://127.0.0.1:1/")
+    files.administrator({ network: "closed", allowed: ["https://loginom.example"] })
+    const deadline = Date.now() + 2_000
+    while (!cloud.aborted && Date.now() < deadline) await Bun.sleep(5)
+    expect(cloud.reason).toBeInstanceOf(NetworkMode.ClosedError)
+    expect(String(cloud.reason)).toContain("https://cloud.example")
+    expect(String(cloud.reason)).not.toContain("secret")
+    expect(local.aborted).toBe(false)
+    await expect(network.admit("https://cloud.example/")).rejects.toBeInstanceOf(NetworkMode.ClosedError)
+    expect((await network.admit("https://loginom.example/")).aborted).toBe(false)
+  })
+
+  test("started in the contour, it stays there until a restart but takes new addresses", async () => {
+    const files = await profile()
+    await NetworkMode.save(files.config, "closed")
+    using network = files.live()
+    const changes: NetworkMode.Snapshot[] = []
+    network.onChange((snapshot) => void changes.push(snapshot))
+    await expect(network.admit("https://loginom.example/")).rejects.toBeInstanceOf(NetworkMode.ClosedError)
+    await files.loginom("https://loginom.example")
+    expect((await network.admit("https://loginom.example/")).aborted).toBe(false)
+    expect(changes.at(-1)?.allowed).toEqual(["https://loginom.example"])
+    await NetworkMode.save(files.config, "online")
+    expect((await network.snapshot()).mode).toBe("closed")
+  })
+})

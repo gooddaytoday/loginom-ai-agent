@@ -29,7 +29,7 @@ test.each([false, true])("the settings RPC answers while the Host handshake is p
   }
   await ServiceHost.start({ data, connect: () => handshake.promise })
   try {
-    const settings = connectionSettings(undefined, { publicStandDisabled })
+    const settings = connectionSettings(undefined, { publicStandDisabled: () => publicStandDisabled })
     const probe = () => settings.probe({}, {
       signal: new AbortController().signal,
       error: () => { throw Error("Unexpected probe error") },

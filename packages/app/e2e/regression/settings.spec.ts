@@ -235,10 +235,10 @@ test("diagnostics keeps the unsent composer model for status and download and ex
   const selected = { providerID: "opencode", modelID: "review-b" }
   const model = "opencode/review-b"
   const policyFile = "/fixture/policy.json"
-  const policyFallback = "Из-за ошибки политики действует режим «Только этот компьютер»."
+  const policyFallback = "Из-за ошибки политики действует «Закрытый контур» без разрешённых адресов."
   const address = "https://loginom.example.test"
   const calls: { method: string; directory: string | null; body: unknown }[] = []
-  const report = { network: "device", policy: "invalid", loginom: address, model }
+  const report = { network: "closed", policy: "invalid", loginom: address, model }
   const sent: unknown[] = []
 
   const withModel = Schema.is(
@@ -270,7 +270,7 @@ test("diagnostics keeps the unsent composer model for status and download and ex
           catalog: { bundled: true, source: "notConnected" },
           policy: { state: "invalid", issue: calls.length > 1 ? "channel" : "syntax" },
           policyFile,
-          network: "device",
+          network: "closed",
         },
       }
     },
@@ -6310,7 +6310,7 @@ const desktopUpdateStates = [
   ["latest", { status: "up-to-date" }, "Проверить сейчас", /последняя версия/],
   ["signature", { status: "error", message: "LOGINOM_UPDATE_SIGNATURE_INVALID" }, "Проверить сейчас", /Не удалось подтвердить подпись обновления/],
   ["installer-changed", { status: "error", message: "LOGINOM_UPDATE_INSTALLER_CHANGED" }, "Проверить сейчас", /Загрузка отменена: версия установщика изменилась/],
-  ["device", { status: "disabled", reason: "device" }, "Недоступно", /В режиме «Только этот компьютер» обновления устанавливаются вручную/],
+  ["closed", { status: "disabled", reason: "closed" }, "Недоступно", /В закрытом контуре обновления устанавливаются вручную/],
   ["policy", { status: "disabled", reason: "policy" }, "Недоступно", /Администратор отключил проверку и загрузку обновлений/],
   ["blocked", { status: "disabled", reason: "invalid" }, "Недоступно", /Попросите администратора исправить файл политики/],
 ] satisfies readonly [string, UpdaterState, string, RegExp?][]
@@ -6407,8 +6407,8 @@ for (const width of [1440, 390]) {
       ["managed", { status: "idle", network: "online", delivery: "manual", managed: true }, "Установщик можно скачать из источника, заданного администратором."],
       ["managed-automatic", { status: "idle", delivery: "automatic", managed: true }, "Новые версии скачиваются из источника, заданного администратором."],
       ["policy", { status: "disabled", reason: "policy" }, "Администратор отключил проверку и загрузку обновлений."],
-      ["invalid", { status: "disabled", network: "device", reason: "invalid" }, "Обновления недоступны. Попросите администратора исправить файл политики."],
-      ["device", { status: "disabled", network: "device", reason: "device" }, "«Только этот компьютер». Новые версии устанавливаются вручную."],
+      ["invalid", { status: "disabled", network: "closed", reason: "invalid" }, "Обновления недоступны. Попросите администратора исправить файл политики."],
+      ["closed", { status: "disabled", network: "closed", reason: "closed" }, "«Закрытый контур». Новые версии устанавливаются вручную."],
     ] satisfies [string, UpdaterState, string][]) {
       test(`explains ${name} updates in Network`, async ({ page }, info) => {
         await page.goto(url("network", state))

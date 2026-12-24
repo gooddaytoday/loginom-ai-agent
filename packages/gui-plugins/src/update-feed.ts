@@ -1,16 +1,14 @@
-import { policyPath } from "@loginom-ai-agent/loginom-host/admin-policy"
 import { Product, productSlug } from "@loginom-ai-agent/product"
-import { NetworkMode, type Mode } from "@loginom-ai-agent/product/network-mode"
+import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
 import { readFileSync } from "node:fs"
 import { readFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
+import type { MachinePolicy } from "@loginom-ai-agent/product/policy"
 import {
-  parseUpdateAdminPolicy,
   parseUpdateFeed,
   policyFeedTargetAllowed,
   resolveUpdateSettings,
-  type UpdateAdminPolicy,
   type UpdateChannel,
 } from "@loginom-ai-agent/product/update-policy"
 import {
@@ -34,16 +32,33 @@ const serviceConfig = Schema.decodeUnknownSync(
   Schema.fromJsonString(Schema.Struct({ env: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)) })),
 )
 
-/** Match the config used by the bundled CLI, including an override saved for Desktop's service. */
-export async function desktopUpdateNetwork(config: string, state: string) {
-  try {
-    const saved = serviceConfig(await readFile(join(state, "service-desktop.json"), "utf8"))
+/** The snapshot of Desktop's own service, including a config folder saved for that service. */
+export async function desktopNetwork(
+  directories: { config: string; state: string; data: string },
+  readPolicy?: typeof MachinePolicy.read,
+) {
+  const saved = await readFile(join(directories.state, "service-desktop.json"), "utf8").then(
+    (text) => serviceConfig(text).env?.LOGINOM_AI_AGENT_CONFIG_DIR,
+    (error: unknown) => {
+      if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined
+      throw error
+    },
+  )
 
-    return NetworkMode.read(saved.env?.LOGINOM_AI_AGENT_CONFIG_DIR ?? config)
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT") return NetworkMode.read(config)
+  return NetworkMode.read(
+    { config: saved ?? directories.config, connection: NetworkMode.connectionDirectory(directories.data) },
+    readPolicy,
+  )
+}
 
-    return "device"
+/** Where the service of one Desktop channel keeps its files, as the CLI resolves them (`packages/util/src/global.ts`). */
+export function desktopDirectories(channel: keyof typeof Product.channels) {
+  const slug = productSlug(channel)
+
+  return {
+    config: join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), slug),
+    state: join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), slug),
+    data: join(process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"), slug),
   }
 }
 
@@ -52,17 +67,12 @@ export async function readDesktopUpdateSettings(input: {
   channel: keyof typeof Product.channels
   preference: UpdateChannel | null
 }) {
-  const slug = productSlug(input.channel)
-  const config = join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), slug)
-  const state = join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), slug)
-
   return readUpdateSettings({
-    policyPath: policyPath(),
     s3Path: join(process.resourcesPath, "updates-s3.json"),
     feed: Product.updateFeed,
     github: Product.updateGithub,
     preference: input.preference,
-    network: await desktopUpdateNetwork(config, state),
+    network: await desktopNetwork(desktopDirectories(input.channel)),
   })
 }
 
@@ -98,23 +108,15 @@ export function watchDesktopDownloads(
 }
 
 export function readUpdateSettings(input: {
-  policyPath: string
-  network?: Mode
+  network: NetworkMode.Snapshot
   s3Path: string
   feed: string | null
   github: typeof Product.updateGithub
   preference: UpdateChannel | null | undefined
 }) {
-  let policy: UpdateAdminPolicy = {}
-
-  try {
-    policy = parseUpdateAdminPolicy(JSON.parse(readFileSync(input.policyPath, "utf8")))
-  } catch (error) {
-    if (!(error instanceof Error && "code" in error && error.code === "ENOENT"))
-      throw Error("LOGINOM_UPDATE_POLICY_INVALID")
-  }
-
-  const { channel, network, builtIn, source } = resolveUpdateSettings({ ...input, policy })
+  if (input.network.policy.state === "invalid") throw Error("LOGINOM_UPDATE_POLICY_INVALID")
+  const policy = input.network.policy.state === "present" ? input.network.policy.fields : {}
+  const { channel, network, builtIn, source } = resolveUpdateSettings({ ...input, network: input.network.mode, policy })
 
   // `updates: "off"` stops automatic updates. A requested WSL install or repair still uses the permitted sources.
   const sources: UpdateSource[] = []
@@ -152,8 +154,8 @@ export function readUpdateSettings(input: {
     enabled,
     sources,
     blocked:
-      network === "device"
-        ? ("device" as const)
+      network === "closed"
+        ? ("closed" as const)
         : policy.updates === "off"
           ? ("policy" as const)
           : enabled

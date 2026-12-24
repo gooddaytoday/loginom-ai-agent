@@ -25,7 +25,7 @@ import { databasePath } from "./database-path"
 import { announceMigrationWait } from "./migration-wait"
 import { CliProfile } from "./profile"
 import { CliResources } from "./resources"
-import { NetworkMode } from "./network-mode"
+import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
 import { ServiceOwner } from "./service-owner"
 import { ShutdownDeadline } from "./shutdown-deadline"
 
@@ -129,19 +129,28 @@ const processEffect = Effect.fnUntraced(function* (options: Options, platform: N
       // Loginom AI Agent (B2.7a10b): as in 0.4, glob and grep find the resources' rg on PATH before core downloads one.
       if (process.env.LOGINOM_AI_AGENT_RESOURCES)
         withBundledRipgrep(process.env, process.env.LOGINOM_AI_AGENT_RESOURCES)
-      // Loginom AI Agent (B2.8, U4): the network mode comes from the product's global config, not from Desktop's
-      // environment: the directory the server below reads, which a saved service environment may move. "device" closes
-      // the model catalog and OpenCode's free models, whose switch core reads from the environment only.
-      const network = yield* Effect.promise(() =>
-        NetworkMode.read(process.env.LOGINOM_AI_AGENT_CONFIG_DIR ?? global.config),
+      // Loginom AI Agent (B2.8, U4; closed contour): the administrator's file or the product's global config decides, not
+      // Desktop's environment: the directory the server below reads, which a saved service environment may move. The
+      // contour closes the model catalog and OpenCode's free models, whose switch core reads from the environment only.
+      const network = yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          NetworkMode.live(() =>
+            NetworkMode.read({
+              config: process.env.LOGINOM_AI_AGENT_CONFIG_DIR ?? global.config,
+              connection: NetworkMode.connectionDirectory(profile?.root ?? global.data),
+            }),
+          ),
+        ),
+        (live) => Effect.sync(() => live[Symbol.dispose]()),
       )
+      const { mode } = yield* Effect.promise(network.snapshot)
       const settings = yield* networkSettings({
         editable: options.mode === "service" && options.port === undefined,
         hostname,
         maximum: ServiceConfig.maximumPort(platform),
         proxy: serviceProxyStatus(process.env, config.env),
       })
-      if (network === "device") process.env.LOGINOM_AI_AGENT_DISABLE_FREE_MODELS = "1"
+      if (mode === "closed") process.env.LOGINOM_AI_AGENT_DISABLE_FREE_MODELS = "1"
       // Loginom AI Agent (B2.3): the product's Loginom Host lives as long as this server. It recovers the leases a stopped
       // process left before any Location activates or a suspended session resumes.
       const { ServiceHost } = yield* Effect.promise(() => import("@loginom-ai-agent/loginom-agent/host"))
@@ -197,7 +206,7 @@ const processEffect = Effect.fnUntraced(function* (options: Options, platform: N
             models: {
               url: process.env.LOGINOM_AI_AGENT_MODELS_URL,
               file: process.env.LOGINOM_AI_AGENT_MODELS_PATH,
-              fetch: network === "online" && !truthy(process.env.LOGINOM_AI_AGENT_DISABLE_MODELS_FETCH),
+              fetch: mode === "online" && !truthy(process.env.LOGINOM_AI_AGENT_DISABLE_MODELS_FETCH),
             },
             config: {
               directory: process.env.LOGINOM_AI_AGENT_CONFIG_DIR,
