@@ -86,3 +86,31 @@ test('output mapping preserves exact origin while reordering and excluding only 
  invalid.fields[1].excluded=false;invalid.fields[1].name='a';
  assert.throws(()=>resolveDateTimeOutput(configuration,parameters,native,invalid));
 });
+
+// Loginom shows an excluded record with the source name as both name and label, whatever the source caption is.
+const excludedNative=form=>{
+ const sources=[['0','Keep','Оставить','integer'],['1','Amount','Сумма','real']].map(([id,name,label,type])=>({record_id:'s'+id,field_id:id,name,label,type,required:false}));
+ const target=(source,index,excluded)=>({record_id:'t'+index,field_id:'f'+index,index,group_index:0,name:source.name,label:excluded?source.name:source.label,
+  type:source.type,data_kind:excluded?'Неопределенное':'Непрерывный',required:false,excluded,inherited:false,source:excluded?null:source,exclusion_source:excluded?source:null});
+ return {verified:true,inventory_complete:true,source_identity_verified:true,autosync:false,mapping_wizard:form,
+  source_fields:sources,target_fields:[target(sources[0],0,false),target(sources[1],1,true)]};
+};
+for(const form of ['DerivedDataSourceOutputSocketWizard','DerivedDataSourceMappingEngineOutputPortWizard'])
+test('an existing date node with an excluded column accepts a patch: '+form,async()=>{
+ const {configureDateTimeOutput}=await import('../lib/date-time-output.mjs');
+ const state={wizard:{status:'observed',stage:'output_mapping',root_tid:'w',root_ref:'root'},node_mapping:excludedNative(form),ui:{elements:[]}};
+ const channel={observe:async({ready})=>{assert.ok(ready(state));return structuredClone(state);},perform:async()=>assert.fail('Nothing changes, no gesture expected')};
+ const result=await configureDateTimeOutput(channel,{input_fields:[]},{fields:[{field:{kind:'input_field',name:'Keep'},transformations:[]}]});
+ assert.equal(result.verified,true);assert.deepEqual(result.native_mapping.target_fields,excludedNative(form).target_fields);
+});
+test('an excluded column is addressed by its source name, the caption Loginom shows for it',()=>{
+ const native=excludedNative('DerivedDataSourceOutputSocketWizard'),source={kind:'configured_field',name:'Amount'};
+ for(const change of [{source,excluded:true},{source,excluded:true,name:'Amount',label:'Amount'}]){
+  const amount=resolveDateTimeOutput({input_fields:[]},{},native,{direction:'output',port:0,changes:[change]})[1];
+  assert.deepEqual([amount.name,amount.label,amount.excluded],['Amount','Amount',true]);
+ }
+ assert.throws(()=>resolveDateTimeOutput({input_fields:[]},{},native,{direction:'output',port:0,changes:[{source,excluded:true,label:'Сумма'}]}),/excluded source cannot be renamed/);
+ const renamed=excludedNative('DerivedDataSourceOutputSocketWizard');Object.assign(renamed.target_fields[1],{excluded:false,source:renamed.source_fields[1],exclusion_source:null,name:'Total',label:'Итого'});
+ const dropped=resolveDateTimeOutput({input_fields:[]},{},renamed,{direction:'output',port:0,changes:[{source:{kind:'configured_field',name:'Total'},excluded:true}]})[1];
+ assert.deepEqual([dropped.name,dropped.label,dropped.excluded],['Amount','Amount',true]);
+});
