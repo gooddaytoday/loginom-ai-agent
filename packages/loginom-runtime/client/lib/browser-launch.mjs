@@ -5,7 +5,7 @@ import { browserNetworkPreferences } from './browser-network.mjs';
 
 const require = createRequire(import.meta.url);
 
-export async function prepareBrowserProfile(profile, downloadsPath, network) {
+export async function prepareBrowserProfile(profile, downloadsPath) {
   const directory = join(profile, 'Default');
   const path = join(directory, 'Preferences');
   await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -26,7 +26,7 @@ export async function prepareBrowserProfile(profile, downloadsPath, network) {
       await writeFile(join(config, 'user-dirs.dirs'), `XDG_DOWNLOAD_DIR="${downloadsPath.replace(/["\\$`]/g, '\\$&')}"\n`, { mode: 0o600 });
     }
   }
-  await writeFile(path, JSON.stringify(browserNetworkPreferences(preferences, network)), { mode: 0o600 });
+  await writeFile(path, JSON.stringify(browserNetworkPreferences(preferences)), { mode: 0o600 });
 }
 
 export function browserDownloadEnvironment(profile, platform = process.platform) {

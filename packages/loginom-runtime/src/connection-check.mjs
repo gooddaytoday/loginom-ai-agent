@@ -481,7 +481,7 @@ export async function loginBrowser({ browserPath, profile, candidate, httpCacheP
   ])
   const profileStarted = performance.now()
   await phase({ phase: "browser.profile", status: "starting" })
-  await prepareBrowserProfile(profile, downloadsPath, network)
+  await prepareBrowserProfile(profile, downloadsPath)
   if (httpCachePath && !keepOpen) await mkdir(httpCachePath, { recursive: true, mode: 0o700 })
   await phase({ phase: "browser.profile", status: "ready", duration_ms: Math.round(performance.now() - profileStarted), http_cache: !!httpCachePath && !keepOpen })
   signal?.throwIfAborted()

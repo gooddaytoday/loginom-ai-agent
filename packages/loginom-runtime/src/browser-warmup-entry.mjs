@@ -125,7 +125,7 @@ async function dispatch(message) {
         launch = browserLaunch(true)
       await phase({ phase: "browser.launch", status: "starting" })
       try {
-        await prepareBrowserProfile(profile, undefined, noNetwork)
+        await prepareBrowserProfile(profile)
         state.context = await chromium.launchPersistentContext(profile, {
           ...launch,
           executablePath: browserPath,

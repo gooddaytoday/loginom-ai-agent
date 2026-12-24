@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {createSocket} from 'node:dgram';
 import {createServer} from 'node:http';
 import {mkdtemp, readFile, rm} from 'node:fs/promises';
 import {networkInterfaces, tmpdir} from 'node:os';
@@ -13,8 +15,14 @@ const executablePath = process.env.LOGINOM_DOCK_TEST_BROWSER;
 // Loopback is always open, so foreign addresses are tried on the machine's own external address.
 const address = Object.values(networkInterfaces()).flat().find(item => item?.family === 'IPv4' && !item.internal)?.address;
 
-test('the Internet leaves only the direct connection', () => {
-  assert.deepEqual(browserNetworkArguments(undefined), ['--no-proxy-server']);
+test('the Internet closes nothing but the services of Chromium itself', () => {
+  const [direct, rules, ...rest] = browserNetworkArguments(undefined);
+  assert.equal(direct, '--no-proxy-server');
+  assert.deepEqual(rest, []);
+  // Only names of Chromium's own services are closed: no Loginom, sign-in server or page of the Internet.
+  for (const rule of rules.replace('--host-resolver-rules=', '').split(' , '))
+    assert.match(rule, /^MAP [a-z*.-]+\.(?:google|googleapis|gvt1)\.com ~NOTFOUND$/);
+  assert.ok(!rules.includes('MAP *.google.com') && !rules.includes('MAP * '));
 });
 
 test('the closed contour names every allowed server with its port and nothing else', () => {
@@ -43,16 +51,14 @@ test('an address passes by scheme, host and port', () => {
   assert.equal(allowsAddress(undefined, 'https://anything.example/'), true);
 });
 
-test('the profile of the closed contour asks no public name server and offers no WebRTC route', async () => {
+test('no profile asks a public name server, follows hints or offers a WebRTC route', async () => {
   const profile = await mkdtemp(join(tmpdir(), 'browser-network-'));
-  const preferences = async () => JSON.parse(await readFile(join(profile, 'Default', 'Preferences'), 'utf8'));
   try {
     await prepareBrowserProfile(profile);
-    assert.equal((await preferences()).webrtc, undefined);
-    assert.equal((await preferences()).alternate_error_pages, undefined);
-    await prepareBrowserProfile(profile, undefined, {allowed: []});
-    assert.equal((await preferences()).webrtc.ip_handling_policy, 'disable_non_proxied_udp');
-    assert.equal((await preferences()).alternate_error_pages.enabled, false);
+    const preferences = JSON.parse(await readFile(join(profile, 'Default', 'Preferences'), 'utf8'));
+    assert.equal(preferences.webrtc.ip_handling_policy, 'disable_non_proxied_udp');
+    assert.equal(preferences.alternate_error_pages.enabled, false);
+    assert.equal(preferences.net.network_prediction_options, 2);
   } finally { await rm(profile, {recursive: true, force: true}); }
 });
 
@@ -101,7 +107,7 @@ test('Chromium itself reaches another port of the server only on the Internet', 
     for (const network of [undefined, {allowed: [own.origin]}]) {
       hits.length = 0;
       const profile = await mkdtemp(join(tmpdir(), 'browser-network-'));
-      await prepareBrowserProfile(profile, undefined, network);
+      await prepareBrowserProfile(profile);
       const context = await chromium.launchPersistentContext(profile, {
         executablePath, chromiumSandbox, headless: true, args: browserNetworkArguments(network)});
       try {
@@ -140,8 +146,6 @@ test('a window opened on the Internet stops reaching foreign servers without los
     local.unref();
     const later = await context.newPage();
     assert.equal((await later.goto(`http://[::1]:${local.address().port}/`)).status(), 200);
-    // The rules reach a new page a few milliseconds after it opens.
-    await new Promise(resolve => setTimeout(resolve, 300));
     await assert.rejects(later.goto(foreign.origin + '/later'), /ERR_INTERNET_DISCONNECTED/);
     assert.deepEqual(hits.filter(hit => hit.startsWith('foreign')), []);
     local.close(); local.closeAllConnections();
@@ -149,4 +153,112 @@ test('a window opened on the Internet stops reaching foreign servers without los
     await restrictBrowser(context, {allowed: [own.origin, foreign.origin]});
     assert.equal(await page.evaluate(url => fetch(url).then(response => response.status), foreign.origin + '/fetch'), 200);
   } finally { await context.close(); await rm(profile, {recursive: true, force: true}); await close(); }
+});
+
+test('no worker, new window, hint, datagram or open socket of a restricted window gets out', {skip: !executablePath || !address}, async () => {
+  const {chromium} = await import('playwright-core');
+  const hits = [];
+  const worker = `onconnect = event => { const port = event.ports[0];
+    port.onmessage = message => fetch(message.data).then(() => port.postMessage('reached'), () => port.postMessage('refused')); };`;
+  const start = async name => {
+    const server = createServer((request, response) => {
+      hits.push(name + request.url);
+      const script = request.url.startsWith('/shared.js');
+      response.writeHead(200, {'content-type': script ? 'text/javascript' : 'text/html', 'access-control-allow-origin': '*'})
+        .end(script ? worker : '<!doctype html>ok');
+    });
+    server.on('connection', () => hits.push(name + ':connection'));
+    server.on('upgrade', (request, socket) => {
+      const accept = createHash('sha1').update(request.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+      socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+      socket.on('data', data => { if ((data[0] & 15) === 1) hits.push(name + ':message'); });
+      socket.on('error', () => undefined);
+    });
+    await new Promise(resolve => server.listen(0, '0.0.0.0', resolve));
+    return {origin: `http://${address}:${server.address().port}`, close: () => { server.close(); server.closeAllConnections(); }};
+  };
+  const own = await start('own'), foreign = await start('foreign');
+  const datagrams = createSocket('udp4');
+  datagrams.on('message', () => hits.push('foreign:datagram'));
+  await new Promise(resolve => datagrams.bind(0, '0.0.0.0', resolve));
+  const profile = await mkdtemp(join(tmpdir(), 'browser-network-'));
+  await prepareBrowserProfile(profile);
+  const context = await chromium.launchPersistentContext(profile, {
+    executablePath, chromiumSandbox, headless: true, args: browserNetworkArguments(undefined)});
+  try {
+    const page = context.pages()[0];
+    await page.goto(own.origin + '/page');
+    const socket = origin => page.evaluate(url => new Promise(resolve => {
+      const opened = new WebSocket(url.replace('http', 'ws') + '/socket');
+      opened.onopen = () => resolve(true);
+      (globalThis.sockets ??= []).push(opened);
+    }), origin);
+    await socket(own.origin); await socket(foreign.origin);
+    const shared = (url, name) => page.evaluate(([url, name]) => new Promise(resolve => {
+      const {port} = globalThis[name] ??= new SharedWorker('/shared.js?' + name);
+      port.onmessage = event => resolve(event.data);
+      port.postMessage(url);
+      setTimeout(resolve, 1500, 'silent');
+    }), [url, name]);
+    // The Internet: the same requests arrive.
+    assert.equal(await shared(foreign.origin + '/shared', 'first'), 'reached');
+    await restrictBrowser(context, {allowed: [own.origin]});
+    await new Promise(resolve => setTimeout(resolve, 300));
+    hits.length = 0;
+    assert.equal(await shared(foreign.origin + '/shared', 'first'), 'refused');
+    assert.equal(await shared(foreign.origin + '/shared', 'second'), 'silent');
+    await page.evaluate(([origin, stun]) => {
+      for (const opened of sockets) if (opened.readyState === WebSocket.OPEN) opened.send('work');
+      document.head.append(Object.assign(document.createElement('link'), {rel: 'preconnect', href: origin}));
+      for (let index = 0; index < 6; index++) open(origin + '/popup', '_blank', index % 2 ? 'noopener' : '');
+      if (globalThis.RTCPeerConnection) {
+        const peer = new RTCPeerConnection({iceServers: [{urls: stun}]});
+        peer.createDataChannel('x');
+        void peer.createOffer().then(offer => peer.setLocalDescription(offer));
+      }
+    }, [foreign.origin, `stun:${address}:${datagrams.address().port}`]);
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    assert.deepEqual(hits.filter(hit => hit.startsWith('foreign')), []);
+    // Loginom's own socket goes on.
+    assert.ok(hits.includes('own:message'));
+    assert.deepEqual(await page.evaluate(() => sockets.map(opened => opened.readyState === WebSocket.OPEN)), [true, false]);
+    assert.equal(await page.evaluate(() => fetch('/fetch').then(response => response.status)), 200);
+  } finally {
+    await context.close(); await rm(profile, {recursive: true, force: true});
+    own.close(); foreign.close(); datagrams.close();
+  }
+});
+
+test('a page that did not take the rules fails the restriction, and the next attempt closes it', {skip: !executablePath || !address}, async () => {
+  const {chromium} = await import('playwright-core');
+  const {own, foreign, hits, close} = await servers();
+  const profile = await mkdtemp(join(tmpdir(), 'browser-network-'));
+  const context = await chromium.launchPersistentContext(profile, {
+    executablePath, chromiumSandbox, headless: true, args: browserNetworkArguments(undefined)});
+  // The library's session refuses the rule once, as it does while a page changes its process.
+  const {rootSession} = context._connection.toImpl(context)._browser._connection;
+  const {send} = rootSession.constructor.prototype;
+  let refuse = true;
+  try {
+    const page = context.pages()[0];
+    await page.goto(own.origin + '/page');
+    rootSession.constructor.prototype.send = function (method, params) {
+      if (refuse && method === 'Network.emulateNetworkConditionsByRule') return Promise.reject(Error('refused'));
+      return send.call(this, method, params);
+    };
+    await assert.rejects(restrictBrowser(context, {allowed: [own.origin]}));
+    refuse = false;
+    await restrictBrowser(context, {allowed: [own.origin]});
+    hits.length = 0;
+    assert.equal(await reach(page, foreign.origin), 'refused');
+    assert.deepEqual(hits, []);
+    // A closed page does not fail a later change of the list.
+    const other = await context.newPage();
+    await other.close();
+    await restrictBrowser(context, {allowed: [own.origin, foreign.origin]});
+    assert.equal(await reach(page, foreign.origin), 200);
+  } finally {
+    rootSession.constructor.prototype.send = send;
+    await context.close(); await rm(profile, {recursive: true, force: true}); await close();
+  }
 });
