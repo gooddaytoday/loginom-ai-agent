@@ -272,7 +272,7 @@ REST continuation, new URL/query: the request authorizes replacement, don't ask.
 New REST, unique label; delete old REST, its URL encoder, unused connection ref (no label); reconnect consumers
 (existing target, parameters:{}). No duplicate union/Calculator/Export.
 Узел удаляй только по явной просьбе пользователя или по next_step замены узла от Dock
-(сообщи о замене): `loginom_dock_node_delete` с NodeRef из квитанции. Отказ (узел выполняется, заблокирован или служебный) не обходи и не повторяй;
+(сообщи о замене); свой узел «Проверка: …» удали сам: `loginom_dock_node_delete` с NodeRef из квитанции. Отказ (узел выполняется, заблокирован или служебный) не обходи и не повторяй;
 сообщи пользователю. Связи переподключай только по задаче.
 Подмодель или Цикл удаляются вместе с вложенными узлами: сначала спроси подтверждение.
 Для агрегатов готового JS-источника передай его NodeRef прямо в
