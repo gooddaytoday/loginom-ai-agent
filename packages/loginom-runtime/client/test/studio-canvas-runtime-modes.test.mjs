@@ -4,6 +4,7 @@ import {runInNewContext} from 'node:vm';
 import {createStudioFixture} from './support/studio-fixture.mjs';
 import {assertActionOutcome, validateActionParameters} from '../lib/action-catalog.mjs';
 import {createActionRuntime} from '../lib/executor.mjs';
+import {redactCanvasDiagnostic} from '../lib/studio-ops/canvas-runtime-browser.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
 
 for (const [area, modes] of Object.entries({
@@ -409,6 +410,26 @@ test('process history uses ErrorDetails first and falls back to ErrorMessage', a
   const result = await f.call('processes', 'list');
   assert.equal(result.status, 'SUCCEEDED');
   assert.deepEqual(result.output.rows.map(row => row.error_message), ['Ошибка процесса', 'Прежний формат']);
+});
+
+for (const [label, raw, expected] of [
+  ['a braced ODBC password', 'Pwd={example password};', 'Pwd= [redacted];'],
+  ['an escaped ODBC closing brace', 'Pwd={a}}b c};', 'Pwd= [redacted];'],
+  ['a forward-slash UNC path', '//host/share/dir/secret.lgp', '[redacted-path]'],
+]) {
+  test(`process history redacts ${label} in a diagnostic`, async () => {
+    const f = processFixture();
+    f.process('1', {Status: 5, ErrorDetails: raw});
+
+    const result = await f.call('processes', 'list');
+    assert.equal(result.status, 'SUCCEEDED');
+    assert.equal(result.output.rows[0].error_message, expected);
+  });
+}
+
+test('canvas diagnostics redact a braced Password before the shared redactor can split it', () => {
+  const redact = text => text.replace(/Password=[ \t]*[^\s;}]+/, 'Password= [redacted]');
+  assert.equal(redactCanvasDiagnostic('Password={a b c};', redact), 'Password= [redacted];');
 });
 
 test('toggle_group refuses a filtered completed group without changing its expansion', async t => {

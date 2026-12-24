@@ -668,8 +668,12 @@ export function readProgressTree(main) {
 }
 
 export function redactCanvasDiagnostic(raw, redact) {
-  return redact(String(raw ?? '').replace(/\bBearer\s+[^\s"'&,;)}\]]+/gi, '[redacted]'))
-    .replace(/(?<![\w-])(password|passwd|pwd|secret|token|api[_-]?key|authorization)(["']?[ \t]*[:=])[ \t]*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'&,;)}\]]+)/gi, '$1$2 [redacted]')
-    .replace(/(["'])(?:file:\/\/|\/(?!\/)|[a-z]:[\\/]|\\\\)(?:(?!\1)[^\r\n])+\1/gi, '$1[redacted-path]$1')
-    .replace(/(?<![\w./\\%-])(?:file:\/\/(?:\/[a-z]:)?|\/(?!\/)|[a-z]:[\\/]|\\\\)(?!\s)[^\r\n"'<>|\],;]+/gi, '[redacted-path]');
+  // Consume the whole ODBC value before the shared redactor can split it at whitespace.
+  const text = String(raw ?? '')
+    .replace(/(?<![\w-])(password|passwd|pwd|secret|token|api[_-]?key|authorization)(["']?[ \t]*[:=])[ \t]*\{(?:[^}\r\n]|\}\})*\}/gi, '$1$2 [redacted]')
+    .replace(/\bBearer\s+[^\s"'&,;)}\]]+/gi, '[redacted]');
+  return redact(text)
+    .replace(/(?<![\w-])(password|passwd|pwd|secret|token|api[_-]?key|authorization)(["']?[ \t]*[:=])[ \t]*(?:\[redacted\]|"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'&,;)}\]]+)/gi, '$1$2 [redacted]')
+    .replace(/(["'])(?:file:\/\/|\/|[a-z]:[\\/]|\\\\)(?:(?!\1)[^\r\n])+\1/gi, '$1[redacted-path]$1')
+    .replace(/(?<![\w./\\%-])(?:file:\/\/(?:\/[a-z]:)?|(?<!:)\/\/|\/(?!\/)|[a-z]:[\\/]|\\\\)(?!\s)[^\r\n"'<>|\],;]+/gi, '[redacted-path]');
 }
