@@ -4,7 +4,7 @@ import { Buffer } from "node:buffer"
 import { lookup } from "node:dns/promises"
 import { request as httpRequest, type IncomingMessage } from "node:http"
 import { request as httpsRequest } from "node:https"
-import { BlockList, isIP } from "node:net"
+import { BlockList, isIP, type LookupFunction } from "node:net"
 import { HttpsProxyAgent } from "https-proxy-agent"
 import { createCaseByteMatcher } from "../../loginom-runtime/client/lib/redact.mjs"
 
@@ -19,6 +19,14 @@ const canTryNextAddress = (error: unknown) =>
   error instanceof Error &&
   "code" in error &&
   (error.code === "ECONNREFUSED" || error.code === "ENETUNREACH" || error.code === "EHOSTUNREACH")
+
+const pinned =
+  (address: string): LookupFunction =>
+  (_host, options, callback) => {
+    const family = address.includes(":") ? 6 : 4
+    if (options.all) callback(null, [{ address, family }])
+    else callback(null, address, family)
+  }
 
 function responseBody(incoming: IncomingMessage) {
   const chunks: AsyncIterator<Uint8Array> = incoming[Symbol.asyncIterator]()
@@ -88,7 +96,10 @@ export async function resolveModelServer(input: string, signal: AbortSignal) {
         new Promise<Response>((resolve, reject) => {
           const outgoing = send(
             {
-              hostname: address,
+              // Named by its host, pinned to the address checked above: the closed contour allows names, not what they
+              // resolve to.
+              hostname: literal ? address : hostname,
+              lookup: literal ? undefined : pinned(address),
               servername: literal ? undefined : hostname,
               port: url.port,
               path: `${url.pathname}${url.search}`,
