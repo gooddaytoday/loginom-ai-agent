@@ -1000,6 +1000,128 @@ test('STAT-105 waits for a new histogram page on Index ASC and Clear with an unc
   }
 });
 
+test('STAT-104 hovers the CountOf header and clears sorting through its visible menu', async () => {
+  const fixture = statisticsFixture();
+  const {ui, add, dom, grid, page, viewRoot} = fixture;
+  const root = dom(viewRoot);
+  const tid = root.getAttribute('data-tid') + ';';
+  grid.getSelectionModel = () => ({getPosition: () => ({rowIdx: 0})});
+  add(root, tid + 'btnShowHistogram', {pressed: true});
+  const panel = dom(add(root, tid + 'pnlSideHistogram'));
+  const data = {Index: 0, Mark: 'first', IsNull: false, Weight: 1, CountOf: 3, Percentage: 100};
+  let record = {data};
+  let sorted = true;
+  const store = {
+    ...ui.makeStore([record]), getAt: () => record,
+    getSorters: () => ({getRange: () => sorted ? [{getProperty: () => 'CountOf', getDirection: () => 'DESC'}] : []}),
+  };
+  const gridTid = tid + 'pnlSideHistogram;grdHistogram';
+  const histogramGrid = add(panel, gridTid, {
+    getStore: () => store, getColumnManager: () => ({getColumns: () => [column]}),
+  });
+  const column = add(dom(histogramGrid), gridTid + ';colHistogramCount', {
+    dataIndex: 'CountOf', getOwnerHeaderCt: () => ({getMenu: () => null}),
+  });
+  const menuTid = gridTid + ';headercontainer;colHistogramCount;mn';
+  const foreignTid = tid + 'OtherColumn;mn';
+  const menu = dom(add(root, menuTid));
+  const foreign = dom(add(root, foreignTid));
+  for (const element of [menu, foreign]) {
+    element.setAttribute('role', 'menu');
+    element.style.display = 'none';
+  }
+  add(menu, menuTid + ';clearItem', {}, () => {
+    assert.equal(foreign.style.display, 'none');
+    sorted = false;
+    record = {data: {...data}};
+    menu.style.display = 'none';
+  });
+  add(foreign, foreignTid + ';clearItem', {}, () => assert.fail('clicked a foreign menu item'));
+  const trigger = dom(add(dom(column), gridTid + ';colHistogramCount;HeaderTrg', {}, () => {
+    foreign.style.display = '';
+  }));
+  trigger.style.display = 'none';
+  page.mouse.move = async (x, y) => {
+    if (ui.document.elementFromPoint(x, y) === dom(column)) trigger.style.display = '';
+  };
+  page.waitForTimeout = async () => {
+    if (foreign.style.display === 'none') return;
+    if (menu.style.display === 'none') menu.style.display = '';
+    else foreign.style.display = 'none';
+  };
+
+  const result = await fixture.run({action: 'histogram', field: 'field0', sort: {key: 'CountOf', direction: 'clear'}});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.deepEqual(result.output.histogram.columns, [{key: 'CountOf', hidden: false, sort: null}]);
+  assert.ok(fixture.gestures.includes(menuTid + ';clearItem'));
+  assert.ok(!fixture.gestures.includes(foreignTid + ';clearItem'));
+});
+
+test('STAT-110 applies integer histogram bounds after their containers become enabled', async t => {
+  for (const [key, value] of [['lower', 5], ['upper', 20]]) {
+    await t.test(key, async () => {
+      const fixture = statisticsFixture({width: 1});
+      const {ui, add, dom, grid, page, viewRoot} = fixture;
+      Object.assign(fixture.fields[0].data, {Name: 'Value', DisplayName: 'Value'});
+      const root = dom(viewRoot);
+      const tid = root.getAttribute('data-tid') + ';';
+      grid.getSelectionModel = () => ({getPosition: () => ({rowIdx: 0})});
+      add(root, tid + 'btnShowHistogram', {pressed: true});
+      const panel = dom(add(root, tid + 'pnlSideHistogram'));
+      const prefix = tid + 'pnlSideHistogram;';
+      add(panel, prefix + 'grdHistogram', {getStore: () => ui.makeStore([])});
+      add(panel, prefix + 'cntContinuousParams');
+      let enableBound;
+      let commitInput;
+      let input;
+      let editing = false;
+      let applied = 0;
+      for (const [side, kind, initial] of [['lower', 'Bottom', 0], ['upper', 'Upper', 24]]) {
+        let checked = false;
+        const container = add(panel, prefix + 'fc' + kind + 'Bound', {
+          disabled: true, isDisabled() { return this.disabled; },
+        });
+        const checkbox = add(panel, prefix + 'chk' + kind + 'Bound', {getValue: () => checked});
+        const display = add(dom(checkbox), prefix + 'chk' + kind + 'Bound;DisplayEl', {}, () => {
+          checked = editing = true;
+          enableBound = () => { container.disabled = false; };
+        });
+        checkbox.displayEl = display.el;
+        let bound = initial;
+        const field = add(dom(container), prefix + 'fc' + kind + 'Bound;Int64Field', {
+          getValue: () => bound, isDisabled: () => false, disabled: false,
+          getErrors() {
+            assert.equal(container.disabled, false);
+            assert.equal(side, key);
+            return [];
+          },
+        }, () => {
+          assert.equal(container.disabled, false, 'wait for the container before focusing the Int64Field');
+          commitInput = () => { bound = Number(input); };
+        });
+        field.inputEl = field.el;
+      }
+      page.waitForTimeout = async () => { enableBound?.(); };
+      page.keyboard = {
+        async insertText(text) { input = text; },
+        async press(key) { if (key === 'Tab') commitInput(); },
+      };
+      add(panel, prefix + 'btnModifyOk', {isDisabled: () => !editing}, () => {
+        editing = false;
+        applied++;
+      });
+
+      const result = await fixture.run({action: 'histogram', field: 'Value', settings: {[key]: value}});
+      assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+      assert.deepEqual(result.output.histogram.edit, {outcome: 'applied', errors: []});
+      assert.equal(result.output.histogram.settings[key], value);
+      assert.equal(result.output.histogram.settings[key === 'lower' ? 'upper' : 'lower'], null);
+      assert.equal(input, String(value));
+      assert.equal(applied, 1);
+    });
+  }
+});
+
 function histogramSettingsFixture({editable = true, failValidation = false, restoreOnCancel = true} = {}) {
   const fixture = statisticsFixture();
   const {ui, add, dom, grid, page, viewRoot} = fixture;

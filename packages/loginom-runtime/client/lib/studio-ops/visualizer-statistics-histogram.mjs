@@ -10,14 +10,20 @@ export function statisticsHistogram(ctx, state) {
   const target = q.field ?? field;
   const own = prepare.statisticsHistogram;
   const bounds = {
-    lower: ['chkBottomBound', 'fcBottomBound;num'],
-    upper: ['chkUpperBound', 'fcUpperBound;num'],
+    lower: ['chkBottomBound', 'fcBottomBound'],
+    upper: ['chkUpperBound', 'fcUpperBound'],
   };
-  const id = key => ({include_null: 'chkIncludeNullValue', intervals: 'fldIntervalCount', ...bounds})[key];
+  const settingIds = {include_null: 'chkIncludeNullValue', intervals: 'fldIntervalCount'};
   const fieldControl = name => {
     const cmp = component(name);
     return cmp?.el?.dom?.closest('.x-hidden-offsets') ? null : cmp;
   };
+  const disabled = cmp => cmp?.isDisabled?.() || cmp?.disabled === true;
+  const boundField = key => {
+    const [, name] = bounds[key];
+    return fieldControl(name + ';num') ?? fieldControl(name + ';Int64Field');
+  };
+  const enabledBoundField = key => disabled(fieldControl(bounds[key][1])) ? null : boundField(key);
   const get = name => fieldControl(name)?.getValue?.() ?? null;
   const params = () => {
     if (fieldControl('cntDiscreteParams') && fieldControl('chkIncludeNullValue')) {
@@ -26,8 +32,8 @@ export function statisticsHistogram(ctx, state) {
     if (!fieldControl('cntContinuousParams')) return {type: null};
     const lower = get(bounds.lower[0]), upper = get(bounds.upper[0]);
     const slider = get('sldBottomUpperBounds');
-    return {type: 'continuous', lower: lower === true ? get(bounds.lower[1]) : null,
-      upper: upper === true ? get(bounds.upper[1]) : null, intervals: get('fldIntervalCount'),
+    return {type: 'continuous', lower: lower === true ? boundField('lower')?.getValue?.() ?? null : null,
+      upper: upper === true ? boundField('upper')?.getValue?.() ?? null : null, intervals: get('fldIntervalCount'),
       slider: Array.isArray(slider) ? slider : null};
   };
   const scalar = value => typeof value === 'bigint' ? String(value)
@@ -86,25 +92,28 @@ export function statisticsHistogram(ctx, state) {
     return point;
   }
   if (step === 'histogram_selected') return field === own.target && matrix.shown_fields.includes(field);
-  if (step === 'histogram_clear_menu' || step === 'histogram_clear_item') {
+  if (step === 'histogram_clear_header' || step === 'histogram_clear_menu' || step === 'histogram_clear_item') {
     const column = columnFor(q.sort.key);
     if (!shown || !panel || field !== own.target || !column || !store || !sorterFor(column)) return null;
-    if (step === 'histogram_clear_menu') {
+    if (step !== 'histogram_clear_item') {
       const el = column.el?.dom;
       if (!rt.visible(el) || !histogramGrid.el.dom.contains(el)) return null;
+      if (step === 'histogram_clear_header') return rt.hitPoint(el);
       const trigger = ctx.find(el, 'HeaderTrg') ?? rt.one(rt.all('.x-column-header-trigger', el));
       const point = rt.hitPoint(trigger);
       if (point) own.sortedFrom = stamp();
       return point;
     }
     const header = column.getOwnerHeaderCt?.() ?? histogramGrid.headerCt;
-    const menu = header?.getMenu?.();
-    const menuRoot = menu?.el?.dom;
+    const headerMenu = header?.getMenu?.();
+    const menu = rt.visible(headerMenu?.el?.dom) ? headerMenu : null;
     const overlay = ctx.overlays();
-    if (!rt.visible(menuRoot) || overlay.dialogs.length || overlay.blockingMasks.length
+    const suffix = `;${columnIds[q.sort.key]};mn`;
+    const menuRoot = menu?.el?.dom ?? overlay.menus.find(el => el.getAttribute('data-tid')?.endsWith(suffix));
+    if (!menuRoot || overlay.dialogs.length || overlay.blockingMasks.length
       || overlay.menus.some(el => el !== menuRoot)) return null;
-    const item = menu.getComponent?.('clearItem') ?? rt.native(ctx.find(menuRoot, 'clearItem'));
-    return item?.isDisabled?.() ? null : rt.hitPoint(item?.el?.dom);
+    const item = menu?.getComponent?.('clearItem') ?? rt.native(ctx.find(menuRoot, 'clearItem'));
+    return item && !item.isDisabled?.() ? rt.hitPoint(item.el?.dom) : null;
   }
   if (step === 'histogram_layout' || step === 'histogram_layout_apply' || step === 'histogram_layout_ready') {
     if (!shown || !panel || field !== own.target || !matrix.shown_fields.includes(field) || !store || store.isLoading?.()) return null;
@@ -141,10 +150,10 @@ export function statisticsHistogram(ctx, state) {
   if (step === 'histogram_setting' || step === 'histogram_setting_matches') {
     if (!shown || !panel || field !== own.target || !matrix.shown_fields.includes(field)) return null;
     const {key, value, part} = arg;
-    const selector = Array.isArray(id(key)) ? id(key)[part === 'input' ? 1 : 0] : id(key);
-    const cmp = fieldControl(selector);
-    if (!cmp || part === 'input' && (cmp.isDisabled?.() || cmp.disabled === true)) return null;
-    const expected = part === 'check' && Array.isArray(id(key)) ? value !== null : value;
+    const bound = bounds[key];
+    const cmp = bound && part === 'input' ? enabledBoundField(key) : fieldControl(bound?.[0] ?? settingIds[key]);
+    if (!cmp || part === 'input' && disabled(cmp)) return null;
+    const expected = bound && part === 'check' ? value !== null : value;
     if (cmp.getValue?.() === expected) return {done: true};
     if (step === 'histogram_setting_matches') return null;
     if (part === 'check') return rt.hitPoint(cmp.displayEl?.dom
@@ -159,10 +168,8 @@ export function statisticsHistogram(ctx, state) {
   }
   if (step === 'histogram_validation') {
     const settings = params();
-    const errors = [...Object.values(bounds).map(([, name]) => name), id('intervals')].flatMap(name => {
-      const cmp = fieldControl(name);
-      return cmp && !cmp.isDisabled?.() && cmp.disabled !== true ? cmp.getErrors?.() ?? [] : [];
-    });
+    const inputs = [...Object.keys(bounds).map(enabledBoundField), fieldControl(settingIds.intervals)];
+    const errors = inputs.flatMap(cmp => cmp && !disabled(cmp) ? cmp.getErrors?.() ?? [] : []);
     return {settings, errors};
   }
 
@@ -263,6 +270,8 @@ export async function inspectStatisticsHistogram(q, wait, click, mouse, page, ma
     if (plan.refusal) return plan;
     if (plan.changed) {
       if (plan.clear) {
+        const header = await wait('histogram_clear_header');
+        await page.mouse.move(header.x, header.y);
         await click('histogram_clear_menu');
         await click('histogram_clear_item', null, true);
       }
