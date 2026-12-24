@@ -37,3 +37,36 @@ test('native rule readback ignores JSON object key order in model requests',asyn
  assert.equal(result.status,'SUCCEEDED',result.error);
  assert.deepEqual(result.configuration.rules,[rule]);
 });
+
+test('exact patch runs on a node saved with rules settings and keeps the unlisted regex rule',async()=>{
+ const owner={verified:true,surface:'wizard',document_id:'d',workflow_id:'w',node_id:'n'},base='MF;TF;WizrdMCF;ReplaceVariablesWizard;';
+ const typed=value=>({type:'string',value});
+ const tables={
+  Color:{pairs:[{record_id:'c0',collection_id:0,index:0,from:typed('red'),to:typed('blue')}],other:{mode:'keep'},case_sensitive:false},
+  Code:{pairs:[{record_id:'r0',collection_id:1,index:0,from:typed('^Ab-[0-9]+$'),to:typed('matched')}],other:{mode:'null'},case_sensitive:true},
+ };
+ const state={verified:true,inventory_complete:true,node_context:owner,editor_open:false,
+  input_fields:['Color','Code'].map(name=>({record_id:name,name,label:name,type:'string',mode:'manual'}))};
+ let target;
+ const show=name=>Object.assign(state,{selected:name},tables[name]);show('Code');
+ const locate=(_page,tid)=>({waitFor:async()=>{},locator:()=>({count:async()=>1,press:async()=>{},
+  fill:async value=>{state.pairs.at(-1)[tid.includes('ReplaceEditor-1')?'to':'from']=typed(value);}})});
+ const page={waitForTimeout:async()=>{},evaluate:async(_fn,arg)=>{target=arg.tid;return {x:1,y:1};},mouse:{click:async()=>{
+  const at=target.startsWith(base)?target.slice(base.length):target;
+  if(at.startsWith('colInputData_'))show(at.slice('colInputData_'.length));
+  else if(at.startsWith('colReplaceDelete_'))state.pairs=[];
+  else if(at.endsWith('AddButton'))state.pairs=[{record_id:'new',collection_id:0,index:0,from:typed(''),to:typed('')}];
+  else if(at.startsWith('colReplaceValue_'))state.editor_open=true;
+  else if(at==='roweditorbuttons;update')state.editor_open=false;
+  else if(at==='chkCaseSensitivity;DisplayEl')state.case_sensitive=!state.case_sensitive;
+  else assert.fail('Unexpected gesture '+at);
+  tables[state.selected]={pairs:state.pairs,other:state.other,case_sensitive:state.case_sensitive};
+ }}};
+ const exact=rule('Color','string',{pairs:[{from:'red',to:'green'}],case_sensitive:true});
+ validateVariablesReplaceParameters({rules:[exact]},'exact',request);
+ const result=await configureVariablesReplace(page,{binding:{workflow_ref:{prefix:'MF;TF'}},mode:'exact',parameters:{rules:[exact]},new_node:false,finish:'close',deadline:Date.now()+20000},
+  async()=>owner,async()=>structuredClone(state),undefined,locate,async()=>{});
+ assert.equal(result.status,'SUCCEEDED',result.error);
+ assert.deepEqual(result.configuration.rules,[exact,
+  rule('Code','string',{regex_pairs:[{pattern:'^Ab-[0-9]+$',replacement:'matched'}],other:'null',case_sensitive:true})]);
+});

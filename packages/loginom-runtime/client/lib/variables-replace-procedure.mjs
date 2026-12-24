@@ -94,7 +94,8 @@ export async function configureVariablesReplace(page,task,readNode=readPreparedN
   const saved=[];
   for(const f of fields.filter(f=>f.mode==='manual'))saved.push(normalize(await select(f.name)));
   need(!task.new_node||saved.length===0,'new node has unexpected saved rules');
-  for(const r of saved)need(['integer','real','string','boolean'].includes(r.type)&&(mode==='exact'?r.other==='keep'&&!r.regex_pairs&&(r.type==='string'?r.case_sensitive===true:['integer','real'].includes(r.type)?r.precision===0:true):['keep','null'].includes(r.other)&&(!r.regex_pairs||r.type==='string'&&r.pairs.length===0))&&new Set(r.pairs.map(p=>JSON.stringify(r.type==='string'&&!r.case_sensitive&&typeof p.from==='string'?p.from.toLowerCase():p.from))).size===r.pairs.length,'unsupported or duplicate saved rules');
+  // Saved settings belong to the node, not to this request's mode: requested rules are validated by mode, unlisted ones are only preserved.
+  for(const r of saved)need(['integer','real','string','boolean'].includes(r.type)&&['keep','null'].includes(r.other)&&(!r.regex_pairs||r.type==='string'&&r.pairs.length===0)&&new Set(r.pairs.map(p=>JSON.stringify(r.type==='string'&&!r.case_sensitive&&typeof p.from==='string'?p.from.toLowerCase():p.from))).size===r.pairs.length,'unsupported or duplicate saved rules');
   const effective=[...saved.map(r=>requested.find(p=>p.variable.name===r.variable.name)??r),...requested.filter(r=>!saved.some(s=>s.variable.name===r.variable.name))];
   for(const r of requested){
    phase='rules_'+r.variable.name;let state=await select(r.variable.name),field=state.input_fields.find(f=>f.name===r.variable.name);
