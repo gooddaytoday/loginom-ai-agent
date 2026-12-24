@@ -645,7 +645,7 @@ export async function xsdScenarioSurface(rt,args) {
     }
     if (step==='drag_guard') {
       if (validated!==true || !graph.isMouseDown || !handler?.first
-        || handler.previous?.cell!==from.FCell || handler.error!=null) return null;
+        || handler.previous?.cell!==from.FCell) return null;
       const targetEl = drawing(to);
       if (!visible(targetEl)) return null;
       const box = targetEl.getBoundingClientRect();
@@ -654,7 +654,8 @@ export async function xsdScenarioSurface(rt,args) {
       if (!(box.width>0 && box.height>0 && target.x>=canvasBox.x && target.x<canvasBox.x+canvasBox.width
         && target.y>=canvasBox.y && target.y<canvasBox.y+canvasBox.height)) return null;
       if (!args.point || target.x!==args.point.x || target.y!==args.point.y) return {ready:false,point:target};
-      return handler.marker?.validState?.cell===to.FCell ? {ready:true} : null;
+      if (handler.error==null && handler.marker?.validState?.cell===to.FCell) return {ready:true};
+      return {ready:false,point:target,rehover:true};
     }
     for (const port of [from,to]) if (!hitPoint(drawing(port))) graph.scrollCellToVisible?.(port.FCell);
     const start = hitPoint(drawing(from)), end = hitPoint(drawing(to));

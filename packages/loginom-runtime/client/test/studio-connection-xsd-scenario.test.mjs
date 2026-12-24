@@ -10,7 +10,7 @@ const ids = {document_id:'doc-1',workflow_id:'wf-1'};
 class InheritedNode {}
 class ConnectionReference {}
 
-async function run(fixture, action, args = {}) {
+async function run(fixture, action, args = {}, {budgetMs=3000} = {}) {
   const op = findStudioOp(tool);
   assert.ok(op, 'The XSD scenario tool is available through Dock');
   const operationId = action + '-' + (fixture.sequence = (fixture.sequence ?? 0) + 1);
@@ -22,7 +22,7 @@ async function run(fixture, action, args = {}) {
     return structuredClone(result);
   }};
   const runtime = createActionRuntime({...fixture.workspaceContext,pinned:{actions:new Map(),selectors:new Map()},
-    now:()=>Date.now()-57_000,execute:code=>runInNewContext(code,{Date})(page)});
+    now:()=>Date.now()-60_000+budgetMs,execute:code=>runInNewContext(code,{Date})(page)});
   return runtime.runStudioOp(op,{...ids,operation_id:operationId,action,...args});
 }
 
@@ -787,7 +787,8 @@ for (const mode of ['stationary','shifted','shifted without a marker','stationar
   const linked = await run(ui,'link_xsd',{source_node_id:'schema',target_node_id:'xml'});
   assert.equal(linked.status,missingMarker?'NOT_APPLIED':'SUCCEEDED',JSON.stringify({linked,polls,moves,pressed:presses.length,released:releases.length}));
   assert.deepEqual(presses,[from]);
-  assert.deepEqual(moves,[start,original,...(shifted?[center(to)]:[])]);
+  const initialMoves = [start,original,...(shifted?[center(to)]:[])];
+  assert.deepEqual(missingMarker?moves.slice(0,initialMoves.length):moves,initialMoves);
   if (missingMarker) {
     assert.deepEqual(releases.map(release=>release.port),[to]);
     assert.deepEqual(ui.links,[]);
@@ -799,6 +800,101 @@ for (const mode of ['stationary','shifted','shifted without a marker','stationar
   assert.deepEqual(releases,[{port:to,validation:true,marker:{cell:to.FCell}}]);
   assert.equal(ui.links.length,1);
   assert.equal(ui.links[0].FTargetPort,to);
+});
+
+test('link_xsd rehovers after a cold drag validation cache warms up',async t=>{
+  t.mock.timers.enable({apis:['Date']});
+  const ui = scenario(), {handler,releases} = wireUi(ui);
+  const from = ui.makeNode('schema','derived').node.FPorts[0].FCollection[0];
+  const to = ui.makeNode('xml','xml','bg-vendor-icon-importxml').port('Input_Connection-1','XSDConnection',0,6,1);
+  const {x,y,width,height} = ui.shapes.get(to.FCell).rect;
+  const target = {x:x+width/2,y:y+height/2};
+  const cache = ui.diagram.FValidatedConnectionsCache.FCache;
+  const dragMoves = [];
+  const move = ui.page.mouse.move;
+  ui.page.mouse.move = async (x,y,options)=>{
+    if (ui.graph.isMouseDown) dragMoves.push({x,y,steps:options?.steps,at:Date.now()});
+    await move(x,y);
+  };
+  ui.validateConnection = ()=>{
+    if (dragMoves.length===1) {
+      assert.equal(cache[from.FCell.id]?.[to.FCell.id],undefined);
+      handler.error = '';
+      return;
+    }
+    const [away,back] = dragMoves.slice(-2);
+    if (cache[from.FCell.id]?.[to.FCell.id]===true && away.x===target.x+1 && back.x===target.x) {
+      handler.error = null;
+      handler.marker.validState = {cell:to.FCell};
+    }
+  };
+  ui.page.waitForTimeout = async wait=>{
+    if (dragMoves.length===1 && !cache[from.FCell.id]) {
+      assert.equal(handler.error,'');
+      assert.equal(handler.marker.validState,null);
+      cache[from.FCell.id] = {[to.FCell.id]:true};
+    }
+    t.mock.timers.tick(wait);
+  };
+
+  const result = await run(ui,'link_xsd',{source_node_id:'schema',target_node_id:'xml'});
+
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+  assert.equal(result.output.package_saved,false);
+  assert.deepEqual(dragMoves.map(({x,y,steps})=>({x,y,steps})),[
+    {...target,steps:10},{x:target.x+1,y:target.y,steps:1},{...target,steps:2},
+  ]);
+  assert.ok(dragMoves[1].at-dragMoves[0].at>=250);
+  assert.deepEqual(releases,[{port:to,validation:true,marker:{cell:to.FCell}}]);
+  assert.equal(ui.links.length,1);
+  assert.equal(ui.links[0].FSourcePort,from);
+  assert.equal(ui.links[0].FTargetPort,to);
+});
+
+test('link_xsd cancels after three rehovers when the handler still rejects the drag',async t=>{
+  t.mock.timers.enable({apis:['Date']});
+  const ui = scenario(), {handler,releases} = wireUi(ui);
+  const from = ui.makeNode('schema','derived').node.FPorts[0].FCollection[0];
+  const to = ui.makeNode('xml','xml','bg-vendor-icon-importxml').port('Input_Connection-1','XSDConnection',0,6,1);
+  const cache = ui.diagram.FValidatedConnectionsCache.FCache;
+  const rehoverTimes = [], cleanup = [];
+  ui.validateConnection = ()=>{
+    handler.error = '';
+    if (cache[from.FCell.id]?.[to.FCell.id]===true) handler.marker.validState = {cell:to.FCell};
+  };
+  const {move,up} = ui.page.mouse;
+  const press = ui.page.keyboard.press;
+  ui.page.mouse.move = async (x,y,options)=>{
+    if (options?.steps===1) rehoverTimes.push(Date.now());
+    await move(x,y);
+  };
+  ui.page.keyboard.press = async key=>{
+    cleanup.push(key);
+    await press(key);
+  };
+  ui.page.mouse.up = async ()=>{
+    cleanup.push('mouse up');
+    await up();
+    ui.graph.isMouseDown = true;
+  };
+  ui.page.waitForTimeout = async wait=>{
+    cache[from.FCell.id] = {[to.FCell.id]:true};
+    if (cleanup.at(-1)==='mouse up') {
+      cleanup.push('drag idle');
+      ui.graph.isMouseDown = false;
+    }
+    t.mock.timers.tick(wait);
+  };
+
+  const result = await run(ui,'link_xsd',{source_node_id:'schema',target_node_id:'xml'},{budgetMs:5000});
+
+  assert.partialDeepStrictEqual(result,{status:'NOT_APPLIED',error:{code:'XSD_SCENARIO_UNCONFIRMED'},
+    cleanup_complete:true,effect_possible:false});
+  assert.equal(rehoverTimes.length,3);
+  assert.ok(rehoverTimes.slice(1).every((time,i)=>time-rehoverTimes[i]>=250));
+  assert.deepEqual(cleanup,['Escape','mouse up','drag idle']);
+  assert.deepEqual(releases,[{port:to,validation:true,marker:null}]);
+  assert.deepEqual(ui.links,[]);
 });
 
 for (const rejection of [true,false]) test(`link_xsd cancels without revisiting the source when validation ${rejection?'rejects':'times out'}`,async ()=>{

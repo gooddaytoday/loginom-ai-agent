@@ -176,9 +176,23 @@ async function runXsdScenario(page,task,runtime,poll,evaluate,surface,receipt,pl
             await page.mouse.down();
             let destination = to;
             await page.mouse.move(destination.x,destination.y,{steps:10});
+            let rehovers = 0;
+            let lastRehoverAt = Date.now();
             for (;;) {
-              const guard = await wait('drag_guard',{point:destination});
-              if (guard.ready) break;
+              const guard = await poll(page,task.deadline-settleReserve,async ()=>{
+                const result = await call('drag_guard',{point:destination});
+                return result?.rehover && Date.now()-lastRehoverAt<250 ? null : result;
+              },{label:'drag_guard'});
+              if (guard.ready===true) break;
+              if (guard.rehover===true) {
+                if (rehovers>=3) throw Error('XSD_SCENARIO_UNCONFIRMED');
+                rehovers += 1;
+                lastRehoverAt = Date.now();
+                await page.mouse.move(destination.x+1,destination.y,{steps:1});
+                destination = guard.point;
+                await page.mouse.move(destination.x,destination.y,{steps:2});
+                continue;
+              }
               destination = guard.point;
               await page.mouse.move(destination.x,destination.y);
             }
