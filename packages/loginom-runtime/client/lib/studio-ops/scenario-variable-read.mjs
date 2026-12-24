@@ -134,7 +134,13 @@ async function readScenarioVariables(page,task,bind,codecs){
     }
     await wait('ready',{port});
     activationPending=false;
-    if(await inspect('package')!==baseline)fail('package_changed');
+    const afterActivation=await inspect('package');
+    if(afterActivation!==baseline){
+     if(!task.readOnly&&baseline===false&&afterActivation===true){
+      // Studio 7.4.2 marks a saved writable package modified when its built-in variables node activates.
+      baseline=true;
+     }else fail('package_changed');
+    }
    }
    const point=await inspect('port',{port});
    activePort=port;surface='port_menu';

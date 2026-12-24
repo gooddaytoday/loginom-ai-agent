@@ -35,3 +35,7 @@ must be deactivated before editing, use
 for that node. To check a count on the canvas, enable output counts with
 `dock_scenario_ports_order` and activate the node after applying each intended
 mapping state. Configuration, activation and package saving are separate actions.
+
+Studio 7.4.2 repeatedly reports that the node is temporarily unavailable when editing local variables inside a submodel with a parent row (`VARS-188`).
+Decision `studio-pr2123-owner-c16-split-vars188` excludes this case from confirmed capabilities.
+Dock still refuses the edit while the node is locked.

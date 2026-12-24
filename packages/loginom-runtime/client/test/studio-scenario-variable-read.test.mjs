@@ -468,6 +468,45 @@ test('addressed scenario reads preserve scope and exclude sensitive values from 
   });
  });
 
+ await t.test('reads a writable package without saving when activation marks it modified',async t=>{
+  packageRef.read_only=false;
+  t.after(()=>{packageRef.read_only=true;});
+  await page.evaluate(fixture,{ref,second:true,unselectable:true,readOnly:false,dirtyAfterActivation:true});
+  const outcome=await run(3,['Shared'],makeRuntime());
+  assert.equal(outcome.status,'SUCCEEDED',JSON.stringify(outcome));
+  assert.equal(outcome.output.package_saved,false);
+  assert.equal(outcome.output.variables[0].cell.value,'pkg');
+  assert.deepEqual(await readAudit(),{
+   activations:1,saves:0,previews:[3],openPreviews:0,valueReads:['Shared'],readOnly:false,dirty:true,
+  });
+ });
+
+ await t.test('refuses if activation clears the modified flag of a writable package',async t=>{
+  packageRef.read_only=false;
+  t.after(()=>{packageRef.read_only=true;});
+  await page.evaluate(fixture,{ref,second:true,unselectable:true,readOnly:false,dirtyAfterActivation:false});
+  const outcome=await run(3,['Shared'],makeRuntime());
+  assert.equal(outcome.status,'AMBIGUOUS',JSON.stringify(outcome));
+  assert.match(outcome.error.message,/stage=package, reason=package_changed/);
+  assert.deepEqual(outcome.output,{});
+  assert.deepEqual(await readAudit(),{
+   activations:1,saves:0,previews:[],openPreviews:0,valueReads:[],readOnly:false,dirty:false,
+  });
+ });
+
+ await t.test('refuses if reading a preview marks a writable package modified',async t=>{
+  packageRef.read_only=false;
+  t.after(()=>{packageRef.read_only=true;});
+  await page.evaluate(fixture,{ref,readOnly:false,alreadyActive:true,dirty:false,dirtyDuringPreview:true});
+  const outcome=await run(3,['Shared'],makeRuntime());
+  assert.equal(outcome.status,'AMBIGUOUS',JSON.stringify(outcome));
+  assert.match(outcome.error.message,/stage=package, reason=package_changed/);
+  assert.deepEqual(outcome.output,{});
+  assert.deepEqual(await readAudit(),{
+   activations:0,saves:0,previews:[3],openPreviews:0,valueReads:['Shared'],readOnly:false,dirty:true,
+  });
+ });
+
  await t.test('port 0 reads the package fallback in an already active second module without activation',async()=>{
   await page.evaluate(fixture,{ref,second:true,alreadyActive:true,unselectable:true,dirtyAfterActivation:true});
   assert.deepEqual(await values(0,['Shared']),[['Shared',3,'pkg']]);
@@ -512,7 +551,8 @@ test('addressed scenario reads preserve scope and exclude sensitive values from 
 
 function fixture({ref,second=false,packageValue='pkg',stalePreview=false,shadowed=false,overlay=false,wrongCell=false,readOnly=true,
  brokenValue=false,unselectable=false,hiddenForm=false,stagedPreview=false,wrongPreviewPort=false,proxyModel=false,
- replaceRowsWithoutLoad=false,previousPreviewPending=false,dirtyAfterActivation=false,dirtyFailure,reuseSamePortRows=false,
+ replaceRowsWithoutLoad=false,previousPreviewPending=false,dirtyAfterActivation,dirty=dirtyAfterActivation!==true,
+ dirtyDuringPreview=false,dirtyFailure,reuseSamePortRows=false,
  alreadyActive=!second,boundCache=false,fault,rate=false}){
  document.body.replaceChildren();
  const make=(tid,parent=document.body,tag='div')=>{
@@ -532,7 +572,7 @@ function fixture({ref,second=false,packageValue='pkg',stalePreview=false,shadowe
  };
  const body=rect(100,80,180,40);
  const node={FGuid:'variables',FIconCls:'bg-vendor-icon-modelvariables',FRunning:false,FCell:{},data:{}};
- const audit=globalThis.audit={activations:0,saves:0,previews:[],openPreviews:0,valueReads:[],readOnly,dirty:!dirtyAfterActivation};
+ const audit=globalThis.audit={activations:0,saves:0,previews:[],openPreviews:0,valueReads:[],readOnly,dirty};
  for(const key of ['btnSave','btnSaveAs'])make(key,document.body,'button').onclick=()=>audit.saves++;
  class Int64{toString(){return '42';}}
  const records=[
@@ -604,6 +644,7 @@ function fixture({ref,second=false,packageValue='pkg',stalePreview=false,shadowe
   ValueIsNull:value===null,
   get ValueVariant(){
    audit.valueReads.push(name);
+   if(dirtyDuringPreview)audit.dirty=true;
    if(brokenValue&&name==='Unrequested')throw Error(value);
    return value===null?undefined:value;
   },
@@ -653,7 +694,7 @@ function fixture({ref,second=false,packageValue='pkg',stalePreview=false,shadowe
   audit.activations++;
   if(node.FLocked||ports.some(port=>port.FLocked))throw Error('Activation attempted under lock');
   for(const port of ports)port.FStatus=1;
-  if(dirtyAfterActivation)audit.dirty=true;
+  if(dirtyAfterActivation!==undefined)audit.dirty=dirtyAfterActivation;
  };
  if(unselectable){
   node.data.$S=session.$S;
