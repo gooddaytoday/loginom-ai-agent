@@ -6035,6 +6035,13 @@ function readRenderedInputMapping(observation) {
             && same(fresh.workflow_ref,current.workflow_ref) && same(fresh.package_identity,current.package_identity)
             && same(fresh.active_identity,current.active_identity) && fresh.wizard.status==='observed'
             && fresh.wizard.root_ref===current.wizard.root_ref && same(fresh.ui.dialogs,current.ui.dialogs);
+          // The question Loginom put over the page is the reason the step did not go on.
+          const openQuestion=async s=>{
+            if(s.ui.dialogs.length!==1)return '';
+            const text=await page.evaluate(()=>[...document.querySelectorAll('[role="dialog"],[role="alertdialog"],.x-message-box')]
+              .filter(e=>e.getBoundingClientRect().width>0).map(e=>String(e.innerText??'').replace(/\s+/g,' ').trim()).findLast(Boolean)?.slice(0,300)??'').catch(()=>'');
+            return text?'. Loginom asks: «'+text+'»':'';
+          };
           // Loginom keeps a refused page open and puts the reason on its error button. Waiting out the
           // deadline would only hide that reason, so a settled refusal ends the step with it.
           let refusedReads=0,refusedText=null;
@@ -6077,7 +6084,8 @@ function readRenderedInputMapping(observation) {
             }
           }
           if(!unchangedContext(observed) || observed.ui.masks.length || !destination(observed.wizard.stage))
-            fail('WIZARD_STEP_NOT_CONFIRMED','The requested destination stage was not confirmed after one click; inspect before retry');
+            fail('WIZARD_STEP_NOT_CONFIRMED','The requested destination stage was not confirmed after one click; inspect before retry'
+              +await openQuestion(observed));
           // A native stage can become visible before delayed tooltip/layout work
           // finishes. Keep the same single click, but capture a quiet epoch before
           // handing out pages; never ignore mutations or revive stale cursors.
