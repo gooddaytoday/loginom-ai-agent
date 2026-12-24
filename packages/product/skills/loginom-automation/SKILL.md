@@ -120,8 +120,7 @@ Preview can infer string from a NULL token; set null_marker, fix SAME Import `se
 `existing_workflow` — только со ссылкой, выданной этим runtime, не из истории чата.
 Не создавай новый draft вместо продолжения; при pending сначала следуй recovery.
 Пакет открылся «только чтение» (открыт в другой сессии): сразу сообщи причину и предложи
-сохранить копию под новым именем (`package.save_checkpoint`, `conflict_policy:"fail"`);
-не повторяй попытки записи.
+варианты из `next_step` ответа; не повторяй попытки записи.
 
 ## Один расчёт цепочки
 

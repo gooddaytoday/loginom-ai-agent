@@ -3,7 +3,14 @@ import {readPreparedNodeContext} from './node-context.mjs';
 import {readPackageState} from './package-state.mjs';
 import {createRedactor} from './redact.mjs';
 
-export const packageReadOnlyAdvice = 'The saved package is read-only and the lock owner is unverified. Ask the user for permission to use Save As with a new name before proceeding.';
+export const packageReadOnlyAdvice =
+  'Пакет только для чтения, владелец блокировки не проверен. После сбоя Loginom хранит прежнюю сессию не меньше 30 минут после обнаружения разрыва. ' +
+  'Не повторяй запись и не закрывай чужую сессию. Предложи на языке пользователя три варианта. ' +
+  'Подождать и открыть пакет заново: сначала пользователь сам закрывает пакет в окне Loginom. ' +
+  'С согласия пользователя сохранить копию: вызови dock_prepare(open_package) с этим путём и copy_for_edit:true; ' +
+  'если уже открыта копия агента или copy_for_edit недоступен, вызови package.save_as с новым путём. ' +
+  'Если это прежняя сессия пользователя, попросить администратора закрыть её в «Диспетчере Loginom»; несохранённое в ней пропадёт. ' +
+  'Если после нового открытия workspace.package_ref.read_only остаётся true, сообщи об этом и не открывай пакет повторно.';
 
 export const editedDraftAdvice = 'Ask the user to save or discard their changes in the open Loginom wizard. Wait for the user to finish, then call dock_operation_inspect for the same operation_id.';
 

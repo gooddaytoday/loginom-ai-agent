@@ -704,6 +704,13 @@ test('a busy original reports the lock and still permits an independent version'
   assert.equal((await server.execute('save-version')).path, firstVersion);
 });
 
+test('an original locked by another session still gets a new agent copy', async t => {
+  const {files, server} = await fixture(t, {start:false});
+  files.set('/user/.Продажи.lgp.lck', 'existing lock');
+  const {path} = await server.execute('begin', {originalPath:original});
+  assert.equal(files.get(path), 'original package');
+});
+
 test('an interrupted reviewed discard resumes only the remaining sidecar after restart', async t => {
   const {files, native, runtime, server, copy, review, status, storage} = await fixture(t);
   const {revision} = await review();
