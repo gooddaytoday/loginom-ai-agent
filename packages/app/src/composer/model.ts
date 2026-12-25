@@ -389,6 +389,8 @@ export function createComposerModel(
   const { freeModelLimits } = server.ctx
   const modelLimited = () => !freeModelLimits.canSend(selectedModel())
 
+  let accompany: Parameters<ComposerSlotInput["accompany"]>[0] | undefined
+
   const submission = createComposerSubmit({
     async checkNote(note, target, signal) {
       const mounted = plugins.current()
@@ -452,6 +454,7 @@ export function createComposerModel(
               : composerErrorMessage(language, error),
         }),
     },
+    accompany: (text) => accompany?.(text),
     comments: {
       capture: historyComments,
       clear: comments.clear,
@@ -758,6 +761,12 @@ export function createComposerModel(
       removeFile: controller.removeAttachment,
       focusEditor: () => controller.restoreFocus(),
       hasSkill: (id) => skills().some((entry) => entry.id === id),
+      accompany(read) {
+        accompany = read
+        onCleanup(() => {
+          if (accompany === read) accompany = undefined
+        })
+      },
       ...pages,
       appendSkillPrompt(skill, text, shown) {
         if (addSkillPrompt([skill], text, shown)) controller.restoreFocus()
