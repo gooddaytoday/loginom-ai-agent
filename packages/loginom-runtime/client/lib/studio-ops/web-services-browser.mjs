@@ -311,7 +311,10 @@ export async function webServicesInStudio(ui, task, poll, formAction, navigate, 
         output.menu = await withMenu(cell(record), menu =>
           buttons(['btnEdit', 'btnUpdatePublication', 'btnFinish'], name => ui.inside(menu, 'mn;' + name)));
       } else if (command === 'update_publication') {
+        const beforeUpdate = fingerprint([publication(record)]);
         click(button('btnUpdatePublication'), undefined, true);
+        // shortcut: allow 500 ms for an unmasked reply, use a request completion signal if needed for slower replies.
+        const unchangedUntil = Date.now() + 500;
         let emptyWarningAcknowledged = false;
         const dismissEmptyWarning = () => {
           if (emptyWarningAcknowledged) return false;
@@ -323,7 +326,10 @@ export async function webServicesInStudio(ui, task, poll, formAction, navigate, 
         };
         state = await settled(current => {
           const rows = matches(current.roots, request.file_name);
-          return rows.length === 1 && (!emptyWarningAcknowledged || publication(rows[0]).child_count === 0);
+          if (rows.length !== 1) return false;
+          const updated = publication(rows[0]);
+          if (emptyWarningAcknowledged) return updated.child_count === 0;
+          return Date.now() >= unchangedUntil || fingerprint([updated]) !== beforeUpdate;
         }, 'updated publication tree', dismissEmptyWarning);
         output.publication = publication(target(state, true));
       } else if (command === 'finish' || command === 'cancel_finish') {

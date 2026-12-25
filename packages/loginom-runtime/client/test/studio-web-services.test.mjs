@@ -223,27 +223,29 @@ test('update rereads the selected publication without saving the package', async
   assert.deepEqual(f.events, ['update']);
 });
 
-test('update acknowledges the empty-methods warning and returns the publication with zero children', async () => {
-  const f = registryFixture();
-  f.commands.btnUpdatePublication.click = () => {
-    f.events.push('update');
-    setTimeout(() => {
-      message(f, 'Пакет не содержит ни одного опубликованного узла', {
-        ok: () => { f.events.push('ok'); f.roots[0].childNodes = []; },
-      }, 'msgbox');
-    }, 0);
-  };
+for (const delay of [0, 300]) {
+  test(`update acknowledges the empty-methods warning after ${delay} ms without a mask and returns zero children`, async () => {
+    const f = registryFixture();
+    f.commands.btnUpdatePublication.click = () => {
+      f.events.push('update');
+      setTimeout(() => {
+        message(f, 'Пакет не содержит ни одного опубликованного узла', {
+          ok: () => { f.events.push('ok'); f.roots[0].childNodes = []; },
+        }, 'msgbox');
+      }, delay);
+    };
 
-  const result = await run(f, 'update_publication', {file_name: file});
-  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
-  assert.equal(result.cleanup_complete, true);
-  assert.equal(result.output.package_saved, false);
-  assert.equal(result.output.publication.child_count, 0);
-  assert.deepEqual(result.output.publication.children, []);
-  assert.deepEqual(f.events, ['update', 'ok']);
-  assert.equal(f.document.body.querySelectorAll('.x-message-box').length, 0);
-  assert.equal(f.workspace.getActiveTab(), f.card);
-});
+    const result = await run(f, 'update_publication', {file_name: file});
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(result.cleanup_complete, true);
+    assert.equal(result.output.package_saved, false);
+    assert.equal(result.output.publication.child_count, 0);
+    assert.deepEqual(result.output.publication.children, []);
+    assert.deepEqual(f.events, ['update', 'ok']);
+    assert.equal(f.document.body.querySelectorAll('.x-message-box').length, 0);
+    assert.equal(f.workspace.getActiveTab(), f.card);
+  });
+}
 
 function formFixture({editing = false, packagePath = file, warning = false, refusal, duplicatePath = false,
   published = data, namespaceMode = 'package', otherPublications = []} = {}) {
