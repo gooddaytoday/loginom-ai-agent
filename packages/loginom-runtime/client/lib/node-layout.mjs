@@ -3,6 +3,7 @@
 // Loginom 7.4.2 draws a 56 px wide body, a port column on both sides and the caption ABOVE the body, wrapped at about
 // 100 px. The body grows with its ports: 60 (one port), 76 (two), 104 (three).
 import {NODE_TYPES} from './node-contracts.mjs';
+import {isStandardCaption} from './node-captions.mjs';
 
 export const LAYOUT_STEP={x:176,y:128};
 const GRID=8,WIDTH=56,PORT=16,GAP=12,ROW=32;
@@ -72,4 +73,15 @@ export function layoutPosition({nodes,links,sources=[],footprint,obstacles=[],re
   if(!best||cost<best.cost-1e-9)best={cost,position};
  }
  return best?.position??null;
+}
+
+/** How tidy a scheme is, in numbers for the journal. nodes: [{id,label,x?,y?}], links: [[source id,target id]]. */
+export function schemeFacts({nodes,links}){
+ const placed=nodes.filter(n=>Number.isFinite(n.x)&&Number.isFinite(n.y)).map(n=>({...n,...nodeFootprint({label:n.label})}));
+ const at=new Map(placed.map(n=>[n.id,n])),lines=[...new Set(links.map(link=>link.join('|')))].map(key=>key.split('|').map(id=>at.get(id))).filter(([a,b])=>a&&b);
+ const boxes=placed.map(n=>boxOf(n,n)),pairs=(list,meet)=>list.reduce((sum,a,i)=>sum+list.slice(i+1).filter(b=>meet(a,b)).length,0);
+ return {nodes:nodes.length,standard_captions:nodes.filter(n=>isStandardCaption(n.label)).length,
+  backward_links:lines.filter(([a,b])=>!forward(a,b)).length,
+  overlaps:pairs(boxes,(a,b)=>a.left<b.right&&b.left<a.right&&a.top<b.bottom&&b.top<a.bottom),
+  crossings:pairs(lines,([a,b],[c,d])=>linesCross(output(a),input(b),output(c),input(d)))};
 }

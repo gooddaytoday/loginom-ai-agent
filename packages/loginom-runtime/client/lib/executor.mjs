@@ -1,4 +1,4 @@
-import {runsBackward} from './node-layout.mjs';
+import {runsBackward, schemeFacts} from './node-layout.mjs';
 import {browserFailureCategory,browserFailureDetails,operationFailureDiagnostic,downloadFailureDiagnostic} from './browser-failure.mjs';
 import {createRedactor,technicalText} from './redact.mjs';
 import {browserDownloadsPath,checkDownloadStorage,downloadStorageFailure,DOWNLOAD_LOCAL_STORAGE_UNAVAILABLE} from './browser-downloads.mjs';
@@ -3106,6 +3106,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     if (!isSaveAction(outcome.action_key)) return;
     if (outcome.trace?.some(event => event.event === 'package_arrangement' && event.status === 'attempted')) backwardLinks = false;
     if (graph !== undefined) operation.saveGraph = graph;
+    if (graph) outcome.trace?.push({event: 'package_scheme', ...schemeFacts({nodes: graph.nodes, links: graph.links.map(([source, , target]) => [source, target])})});
     const captions = outcome.trace?.findLast(event => event.event === 'reopened_node_captions_changed')?.captions;
     if (operation.saveGraph && captions?.length) operation.saveGraph = acceptReopenedCaptions(operation.saveGraph, captions);
     if (observed?.pendingRelease === true) operation.saveVersionRelease = receiptNamespace+'/'+operation.id;

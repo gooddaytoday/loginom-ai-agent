@@ -39,7 +39,7 @@ test('a caption with a forbidden character is refused before Loginom, with the c
   const error=await dispatchNodeApi(runtime,'dock_node_apply',r).then(()=>assert.fail(label),e=>e);
   const reply=compactNodeRequestFailure({action_key:'request.validate',effect_possible:false,error:{code:'REQUEST_REJECTED',message:error.message}},r);
   assert.equal(reply.error.parameter_path,'target.label');assert.equal(reply.status,'NOT_APPLIED');
-  assert.match(reply.error.message,/without ; \| < >, quotes, backslash/);
+  assert.match(reply.error.message,/No ; \| < >, single\/double quotes, backslash/);
   assert.match(reply.next_step.instruction,/comparisons in words/);
  }
 });

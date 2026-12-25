@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {LAYOUT_STEP,layoutPosition,nodeFootprint} from '../lib/node-layout.mjs';
+import {LAYOUT_STEP,layoutPosition,nodeFootprint,schemeFacts} from '../lib/node-layout.mjs';
 
 const calculator={type:'transform.calculator'};
 // A canvas that places nodes exactly as the runtime does: every drawn node becomes an obstacle.
@@ -62,4 +62,15 @@ test('D74 taller nodes and longer captions keep more room',()=>{
 });
 test('D74 a canvas without room inside the model bounds yields no place',()=>{
  assert.equal(layoutPosition({nodes:[],links:[],footprint:nodeFootprint(calculator),obstacles:[{left:-1e5,right:1e5,top:-1e5,bottom:1e5}],min:64}),null);
+});
+test('the order of a saved scheme is told in numbers, without a caption',()=>{
+ const nodes=[['a',128,120,'Фильтр 1'],['b',128,400,'Продажи за март'],['c',480,120,'Слияние'],['d',480,400,'Выручка по филиалам'],
+  ['over c',488,130,'Калькулятор'],['f',1200,1000,'Итог'],['g',900,1000,'Запас']].map(([id,x,y,label])=>({id,x,y,label}));
+ // a -> d and b -> c cross; f -> g runs right to left; the same two nodes linked by two ports are one line.
+ const links=[['a','d'],['a','d'],['b','c'],['f','g']];
+ const facts=schemeFacts({nodes,links});
+ assert.deepEqual(facts,{nodes:7,standard_captions:3,backward_links:1,overlaps:1,crossings:1});
+ // A node whose place is unknown is counted, and its lines are not judged.
+ assert.deepEqual(schemeFacts({nodes:[nodes[0],{id:'new',label:'План'}],links:[['a','new']]}),
+  {nodes:2,standard_captions:1,backward_links:0,overlaps:0,crossings:0});
 });

@@ -150,6 +150,18 @@ test('saved autosync with partial input definitions compares the complete reopen
     before:['Units','Region','Revenue'], saved:['Region','Revenue','Units']}]);
 });
 
+test('Save keeps the place of each node that the diagram shows', async () => {
+  const drawn = (id, label, geometry) => {
+    const node = {FGuid:id, FIconCls:'', FPorts:[], ...(geometry && {FCell:{geometry}})};
+    node.FLabel = {parent:node, FRawValue:label};
+    return node;
+  };
+  const graph = await captureDiagram({FLinks:{FCollection:[]},
+    FNodes:{FCollection:[drawn(join, 'Слияние', {x:480, y:120, width:56}), drawn(extraNode, 'Новый узел')]}});
+  assert.deepEqual(JSON.parse(JSON.stringify(graph.nodes)), [{id:join, label:'Слияние', sorting:false, x:480, y:120},
+    {id:extraNode, label:'Новый узел', sorting:false}]);
+});
+
 test('Save compares Sorting against the native order after a manual edit', async () => {
   const session = {}, held = new Set();
   const derivedType = {}, dataSourceType = {};
