@@ -56,12 +56,6 @@ export type MessageRequest = {
 /** What a dashboard needs: its own skill gives no access to Loginom, so nothing could open a package or a file. */
 export const dashboardSkills = ["loginom-dashboard", "loginom-automation"] as const
 
-/** Sends a request from anywhere in the window, such as a page without a message field. */
-export const MessageRequests = BuiltinContract.define<
-  { send(request: MessageRequest): void },
-  "loginom-gui.builtin.message-requests"
->("loginom-gui.builtin.message-requests")
-
 /** Node actions supply the originating conversation and a node from a verified package snapshot. */
 export const LoginomNodeDraft = BuiltinContract.define<
   { attach(context: NodeContext): void },

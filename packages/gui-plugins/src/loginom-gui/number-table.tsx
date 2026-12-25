@@ -3,8 +3,9 @@ import { BuiltinSlot } from "@opencode/plugin/gui/builtin"
 import { Option } from "effect"
 import { createMemo, createResource, createSignal, For, onCleanup, Show } from "solid-js"
 import en from "./i18n/en"
-import { dashboardSkills, MessageRequests } from "./contract"
+import { dashboardSkills } from "./contract"
 import type definition from "./index"
+import type { MessageRequests } from "./message-request"
 import { decodeOutputSample, type OutputRows } from "./node-output"
 import { requestSample, type SampleState } from "./node-output/machine"
 import { cellText, dashboardSource, inputRows, nodeFacts, rowName, turnTable, type Cell, type NumberTable } from "./number-facts"
@@ -18,9 +19,8 @@ type Selection = { found: NumberTable; value: string; column: string; row: strin
 
 const panelID = "number"
 
-export function registerNumberTable(ctx: Context, schema: PackageSchemaNavigation) {
+export function registerNumberTable(ctx: Context, schema: PackageSchemaNavigation, requests: MessageRequests) {
   const panelKey = `${ctx.id}:${panelID}`
-  const requests = ctx.use(MessageRequests)
   const [selections, setSelections] = createSignal(new Map<string, Selection>())
   const tab = {
     id: panelID,
@@ -66,17 +66,14 @@ export function registerNumberTable(ctx: Context, schema: PackageSchemaNavigatio
     },
   })
 
-  const buildDashboard = (session: MountedSession, found: NumberTable) => {
-    const live = requests()
-    if (live.status !== "active") return
-    live.value.send({
+  const buildDashboard = (session: MountedSession, found: NumberTable) =>
+    requests.send({
       server: session.server.id,
       session: session.id,
       skills: dashboardSkills,
       text: ctx.t("number.dashboardPrompt", { node: JSON.stringify(found.node.label) }),
       shown: ctx.t("number.dashboard"),
     })
-  }
 
   ctx.add(BuiltinSlot, {
     at: "session.timeline.end",

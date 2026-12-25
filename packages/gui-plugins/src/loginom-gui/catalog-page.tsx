@@ -19,8 +19,6 @@ import {
 } from "./catalog"
 import { catalogFilters, type CatalogOperation, type SkillAction } from "./catalog-machine"
 import { useCatalogProfile } from "./catalog-profile"
-import { packageRequest } from "./composer"
-import { MessageRequests, PackagePicker } from "./contract"
 import { isRepeat } from "./conversation-skill-repeat"
 
 const chip =
@@ -141,12 +139,13 @@ export function CatalogDetail(props: {
   )
 }
 
-export default function CatalogPage() {
+/** A dashboard needs its subject first: without one the agent could only ask for it. */
+export type DashboardStarts = { fromFile: () => void; fromPackage: () => void }
+
+export default function CatalogPage(props: { dashboard: DashboardStarts }) {
   const ctx = usePlugin<typeof definition>()
   const { t, ui } = ctx
   const router = builtinContext(ctx).router
-  const picker = ctx.use(PackagePicker)
-  const requests = ctx.use(MessageRequests)
   const profile = useCatalogProfile()
   const mine = new URLSearchParams(router.path().split("?")[1]).get("tab") === "mine"
   const [filters, setFilters] = createSignal(catalogFilters(mine ? "mine" : "catalog"))
@@ -260,36 +259,6 @@ export default function CatalogPage() {
     ))
   }
 
-  // A dashboard needs its subject first: without one the agent could only ask for it.
-  const dashboardStarts = (close: () => void) => [
-    {
-      label: t("catalog.dashboard.file"),
-      run() {
-        close()
-        ctx.layout.draft({ prompt: "" })
-      },
-    },
-    {
-      label: t("catalog.dashboard.package"),
-      run() {
-        close()
-        const live = picker()
-        if (live.status !== "active") return
-        live.value.open({
-          id: dashboardAction.id,
-          title: t(dashboardAction.packageLabel),
-          run(input) {
-            const request = input.kind === "loginom" && packageRequest(ctx, dashboardAction.id, input)
-            const sender = requests()
-            if (!request || sender.status !== "active") return
-            sender.value.send(request)
-            builtinContext(ctx).layout.draft({ server: request.server, prompt: "" })
-          },
-        })
-      },
-    },
-  ]
-
   const open = (item: (typeof entries)[number]) => {
     ctx.dialogs.open((dialog) => (
       <CatalogDetail
@@ -303,7 +272,26 @@ export default function CatalogPage() {
           compatibility: t(`catalog.item.${item.id}.compatibility`),
         }}
         close={dialog.close}
-        starts={item.id === dashboardAction.id ? dashboardStarts(dialog.close) : undefined}
+        starts={
+          item.id === dashboardAction.id
+            ? [
+                {
+                  label: t("catalog.dashboard.file"),
+                  run() {
+                    dialog.close()
+                    props.dashboard.fromFile()
+                  },
+                },
+                {
+                  label: t("catalog.dashboard.package"),
+                  run() {
+                    dialog.close()
+                    props.dashboard.fromPackage()
+                  },
+                },
+              ]
+            : undefined
+        }
         use={() => {
           if (item.id === dashboardAction.id) return
           dialog.close()

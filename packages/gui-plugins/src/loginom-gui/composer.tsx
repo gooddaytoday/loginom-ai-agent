@@ -21,7 +21,7 @@ import {
 } from "./contract"
 import type definition from "./index"
 import { readPackageFile } from "./local-package"
-import type { createMessageRequests } from "./message-request"
+import type { MessageRequests } from "./message-request"
 import { watchPackageSelection } from "./package-selection"
 
 const packageFile = {
@@ -67,7 +67,7 @@ export function registerComposer(
     clearOpened(): void
     showDiagram(selection: PackageSelection, localPath?: string): void
     run(action: PackageAction, selection: RemotePackageSelection): void
-    requests: ReturnType<typeof createMessageRequests>
+    requests: MessageRequests
   },
 ) {
   // A package from Loginom stays with its draft only while this window runs, like the draft's other unsent state.
