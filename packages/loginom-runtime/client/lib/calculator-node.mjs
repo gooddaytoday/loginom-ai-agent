@@ -15,7 +15,7 @@ import {calculatorConfigurationReadback} from './calculator-readback.mjs';
 import {calculatorParametersSchema} from './node-api.mjs';
 import {openPreparedWizard,inspectPendingWizardOpen} from './node-wizard-open.mjs';
 import {closePreparedWizard} from './node-wizard-close.mjs';
-import {orderedSideEffects} from './source-activation.mjs';
+import {unaskedBefore} from './source-activation.mjs';
 import {createNodeExecutionProcedure,finishConfiguredGraph} from './node-execution-procedure.mjs';
 import {configureOutputFields,configureOutputAutosync,configureRequestedOutputAutosync,reorderOutputFields,resolveConfiguredOutputMapping} from './port-mapping-procedure.mjs';
 import {readOutputDefinitionPages} from './import-definition-pages.mjs';
@@ -298,9 +298,9 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
        error.nodePhaseRefusal={phase:'input_mapping',status:'FAILED',effect_possible:true,cleanup_complete:true,settings_unchanged:true,verification:phase,proof};
        throw error;
       };
-      if(request.finish==='done'&&orderedSideEffects(await operation.nodeTargetAdapter.observe({document_id:ctx.document_id,workflow_ref:ctx.workflow_ref},ctx.deadline),ctx.node.node_id))
-       await refuse('this node has to run once before its input fields can be read, and Loginom would first run a node placed before it by an execution-order link, which may send data or run a program. '
-        +'finish:"done" does not start that, so nothing was changed. Repeat this request with finish:"execute" and a NEW operation_id: the application asks the user about exports itself.',{run_unasked:true});
+      if(request.finish==='done'&&unaskedBefore(await operation.nodeTargetAdapter.observe({document_id:ctx.document_id,workflow_ref:ctx.workflow_ref},ctx.deadline),ctx.node.node_id))
+       await refuse('this node has to run once before its input fields can be read, and Loginom would first run what stands before it by an execution-order link or outside this submodel, which may send data or run a program. '
+        +'finish:"done" does not start that, so nothing was changed. Repeat this request with finish:"execute" and a NEW operation_id. The application asks the user about exports itself; REST, SOAP, database and program nodes run without a question.',{run_unasked:true});
       const driver=createNodeExecutionProcedure(channel,ctx.node);await driver.prepare();
       const launched=await finishConfiguredGraph(channel,driver,'execute',ctx.node);
       const execution=await driver.waitCompleted();

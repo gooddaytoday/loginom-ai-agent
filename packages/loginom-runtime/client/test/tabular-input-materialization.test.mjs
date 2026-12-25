@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {createTabularTransformNodeSupport} from '../lib/calculator-node.mjs';
-import {orderedSideEffects} from '../lib/source-activation.mjs';
+import {unaskedBefore} from '../lib/source-activation.mjs';
 import {resolveConfiguredOutputMapping} from '../lib/port-mapping-procedure.mjs';
 
 // Live r03 №10 and №12 (P2a): an existing Calculator behind a Join was applied before the chain through it
@@ -48,7 +48,7 @@ function fixture({materialized=false,executionFails=false,mappings=[],finish='ex
     async openInputPort(){calls.push('openInputPort');surface='wizard';},
   };
   const create=vm.runInNewContext('('+createTabularTransformNodeSupport.toString()+')',{
-    structuredClone,Error,JSON,Object,Math,orderedSideEffects,
+    structuredClone,Error,JSON,Object,Math,unaskedBefore,
     requireValue:(v,m)=>{if(!v)throw Error(m);},verified:v=>({verified:true,cleanup_complete:true,effect_possible:false,...v}),
     control:(s,key,verb)=>{const es=s.ui.elements.filter(e=>e.tid===s.wizard.root_tid+';'+key&&e.allowed_actions.includes(verb));if(es.length!==1)throw Error('control '+key);return es[0];},
     createNodeProcedure:()=>channel,calculatorParametersSchema:{},calculatorConfigurationReadback:()=>{},validateCalculatorParameters:()=>{},
@@ -97,8 +97,11 @@ test('a Done-only apply materializes the same way before committing the input',a
 
 // Loginom runs an export ordered before this node together with it (measured on 7.4.2, 25.12.2026).
 const ordered={nodes:[{ref:{...node,node_id:'export'},type:'exports.text'}],foreign_links:['Выгрузка|Output_Order|Итог|Input_Order'],foreign_link_ends:[{source:'export',target:node.node_id}]};
-test('a Done-only apply does not run a node that an export is ordered before',async()=>{
-  const f=fixture({finish:'done',graph:ordered});
+// The input of a submodel goes on outside it, where this scenario does not show what would run.
+const inside={nodes:[{ref:{...node,node_id:'join'},type:'control.supernode_output',boundary_role:'input'}]};
+for(const [name,graph] of [['a node that an export is ordered before',ordered],['a node fed by the input of its submodel',inside]])
+test('a Done-only apply does not run '+name,async()=>{
+  const f=fixture({finish:'done',graph});
   const error=await f.run().then(()=>assert.fail('refusal expected'),e=>e);
   assert.deepEqual(f.calls,['openInputPort','close']);
   assert.match(error.message,/finish:"execute" and a NEW operation_id/);
@@ -106,7 +109,7 @@ test('a Done-only apply does not run a node that an export is ordered before',as
     settings_unchanged:true,verification:'tabular_input_materialization_failed',proof:undefined});
   assert.equal(error.nodePhaseRefusal.proof.closed.draft_discarded,true);
   // The person has agreed to the run, or nothing ordered before the node acts outside.
-  for(const options of [{finish:'execute',graph:ordered},{finish:'done',graph:{...ordered,nodes:[{...ordered.nodes[0],type:'transform.sorting'}]}}]){
+  for(const options of [{finish:'execute',graph},{finish:'done',graph:{...ordered,nodes:[{...ordered.nodes[0],type:'transform.sorting'}]}}]){
     const g=fixture(options);await g.run();assert.ok(g.calls.includes('execute:execute'));
   }
 });
