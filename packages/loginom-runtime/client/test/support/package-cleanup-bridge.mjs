@@ -1850,7 +1850,8 @@ for(const scenario of ['different graph','matching graph','matching graph with r
   'restart after inspected Save As in place','replacement after restart requires a copy',
   'Save As from a verified reopened tab','Save As from a verified reopened tab after a disk change',
   'legacy unverified Save requires a copy','legacy unbound file version requires a copy',
-  'named version of an agent copy requires that copy','Save As inspect with different bytes at the first observation',
+  'named version of an agent copy requires that copy','named version of a locked agent copy requires its next copy',
+  'Save As inspect with different bytes at the first observation',
   'Save As inspect with different bytes at confirmation','Save As inspect without version evidence',
   'what to do after an unverified replacement refusal'])
 test('checkpoint access for an agent-created package: '+scenario,async t=>{
@@ -1866,7 +1867,8 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
   const inspectAfterSave=inspectSaveAs||inspectCheckpoint;
   const firstCheckpointControl=scenario==='separate copy';
   const legacyFileVersion=scenario==='legacy unbound file version requires a copy';
-  const namedVersion=scenario==='named version of an agent copy requires that copy';
+  const lockedCopy=scenario==='named version of a locked agent copy requires its next copy';
+  const namedVersion=lockedCopy||scenario==='named version of an agent copy requires that copy';
   const legacyRecord=legacyFileVersion||namedVersion||scenario==='legacy unverified Save requires a copy';
   const replacementAfterRestart=scenario==='replacement after restart requires a copy';
   const saveFromReopenedTab=scenario.startsWith('Save As from a verified reopened tab');
@@ -1925,6 +1927,7 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
   const packageCopy={file:join(directory,'chat','package-copy.json'),root:'/test-2',storage:{
     digest:async file=>file===path?serverHash():null,
     verifiedVersion:async file=>file===path?{hash:serverHash(),size:serverBytes.length,mtime:'2026-11-27T15:00:00.000Z'}:null,
+    workspace:async()=>null,busy:async file=>lockedCopy&&file===agentCopyPath,
   }};
   if (replaceBeforeSaveAsRead || scenario==='checkpoint replaced before reread') {
     const replacement=await packageBytes('other');
@@ -1979,7 +1982,7 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
     assert.match(reply.structuredContent.error?.message??'',/copy_for_edit:true/);
     const {tool,arguments:args,instruction}=reply.structuredContent.next_step??{};
     assert.equal(tool,'dock_prepare',JSON.stringify(reply.structuredContent));
-    assert.deepEqual(args,namedVersion?{intent:'open_package',package_path:agentCopyPath}
+    assert.deepEqual(args,namedVersion?{intent:'open_package',package_path:agentCopyPath,...lockedCopy&&{copy_for_edit:true}}
       :{intent:'open_package',package_path:path,copy_for_edit:true});
     assert.match(instruction,/new preparation and a NEW operation_id/);
   }

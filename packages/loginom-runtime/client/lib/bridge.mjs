@@ -1223,11 +1223,12 @@ export async function createBridge(config, session, { browserTransport: managedB
                   const message = 'Prepare an agent copy with dock_prepare(copy_for_edit:true) before editing a server package';
                   if (!userProfile || typeof active !== 'string') throw Error(message);
                   // Nothing in the request is wrong: a file saved under a new name from this conversation's open agent
-                  // copy is edited back in that copy; any other server package gets a new agent copy.
+                  // copy is edited back in that copy, or in its next copy while another session holds it; any other
+                  // server package gets a new agent copy.
                   const draft = await copies.namedSource(active);
                   const failure = actionRuntime.requestFailure(Error(message));
                   failure.next_step = {tool:'dock_prepare',
-                    arguments:{intent:'open_package', ...(draft ? {package_path:draft} : {package_path:active, copy_for_edit:true})},
+                    arguments:{intent:'open_package', package_path:draft?.path ?? active, ...(draft?.held === false ? {} : {copy_for_edit:true})},
                     instruction:'Open the agent copy with this call. Then repeat the request on the copy with the references from the new preparation and a NEW operation_id.'};
                   const result = compactNodeRequestFailure(failure, args, {tool:request.params.name});
                   return {content:[{type:'text',text:JSON.stringify(result)}],structuredContent:result};
@@ -1253,7 +1254,7 @@ export async function createBridge(config, session, { browserTransport: managedB
                 &&session.metadata.workspacePreparation?.state?.package_ref?.read_only===true){
                 const result={result_version:'user-v1',operation_id:args.operation_id??null,status:'NOT_APPLIED',phase:'request_rejected',
                   request_rejected:true,effect_possible:false,cleanup_complete:true,
-                  error:{code:'PACKAGE_READ_ONLY',message:'The original package is read-only'},
+                  error:{code:'PACKAGE_READ_ONLY',message:'The open package is read-only'},
                   next_step:{instruction:packageReadOnlyAdvice}};
                 return {content:[{type:'text',text:JSON.stringify(result)}],structuredContent:result};
               }
@@ -1499,7 +1500,7 @@ export async function createBridge(config, session, { browserTransport: managedB
               &&session.metadata.workspacePreparation?.state?.package_ref?.read_only===true){
               return actionReply({status:'NOT_APPLIED',action_key:args.action_key,action_revision:'1',
                 operation_id:args.operation_id??null,phase:'preconditions',effect_possible:false,cleanup_complete:true,
-                error:{code:'PACKAGE_READ_ONLY',message:'The original package is read-only'},output:{user_action:packageReadOnlyAdvice}},{userProfile});
+                error:{code:'PACKAGE_READ_ONLY',message:'The open package is read-only'},output:{user_action:packageReadOnlyAdvice}},{userProfile});
             }
             const operationId=saveRequest&&args.operation_id===undefined?randomUUID():args.operation_id;
             const newSave=saveRequest&&!saveAdmissions.has(operationId);
