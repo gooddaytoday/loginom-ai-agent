@@ -444,6 +444,8 @@ export async function createBridge(config, session, { browserTransport: managedB
             + 'scenario (dialogs, masks, notifications) and return to the saved package graph. Do not save or change the package.' } };
       },
       async browserRecoveryHandoff(operationId) {
+        // The agent's own clicks there are no touch of the person, and they can change the package.
+        if (openedPackage) delete openedPackage.bornModified;
         if (!saveRecoveries.has(operationId)) return actionRuntime.browserRecoveryHandoff(operationId);
         return actionRuntime.hasUnsettledWork() ? { stopped: false, reason: 'Another Dock operation is unsettled' }
           : { stopped: true, proof: { receipt_state: 'save_settled' } };
@@ -937,12 +939,12 @@ export async function createBridge(config, session, { browserTransport: managedB
                   closed = parsePackageSwitchCloseResult(response, closeOptions);
                   if (closed.reason === 'UNSAVED_CHANGES' && untouched && await nothingToLose()) {
                     await copyStorage.close(currentPath, true);
-                    closed = {closed: true, reason: null, effect_possible: true};
+                    closed = {closed: true, reason: null, effect_possible: true, discarded: true};
                   }
                 } catch { closed = {closed: false, reason: 'SWITCH_CLOSE_UNCONFIRMED', effect_possible: true}; }
                 await recordExecution({phase: 'package_switch_close', operation_id: options.operationId,
                   package_path: currentPath, unsaved_draft: !persisted, closed: closed.closed, reason: closed.reason ?? null,
-                  effect_possible: closed.effect_possible});
+                  effect_possible: closed.effect_possible, ...(closed.discarded && {discarded: true})});
                 if (!closed.closed && closed.reason !== 'NOTHING_OPEN') {
                   if (closed.reason === 'UNSAVED_CHANGES')
                     return refuse('PREVIOUS_PACKAGE_UNSAVED', 'Only one package is open at a time, and the open package '
@@ -957,8 +959,9 @@ export async function createBridge(config, session, { browserTransport: managedB
                     + 'closed safely now (' + closed.reason + '). Finish its open dialog or running work, then call dock_prepare again.');
                 }
                 lastSavedPackage = null; openedPackage = null; ownedUnsavedDraft = null; deferredClose = null;
-                return {closed: {path: currentPath, unsaved_draft: !persisted, status: 'closed',
-                  instruction: 'Only one package is open at a time, so the previous package was closed. Its workflow refs are '
+                return {closed: {path: currentPath, unsaved_draft: !persisted, status: 'closed', ...(closed.discarded && {discarded: true}),
+                  instruction: 'Only one package is open at a time, so the previous package was closed'
+                    + (closed.discarded ? ' without saving: Loginom marked it modified on opening, and nobody had changed it' : '') + '. Its workflow refs are '
                     + 'no longer valid; to return to it, open it again with dock_prepare(intent:"open_package", package_path).'}};
               };
               let edit;

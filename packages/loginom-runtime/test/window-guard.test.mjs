@@ -276,8 +276,20 @@ test("the guard knows whether a person touched the page since the step began", {
   await page.waitForTimeout(5)
   const later = Date.now()
   assert.equal(await guard.touchedSince(later), false)
+  // What the person did in a frame stays known when the frame is gone.
+  await person.click(460, 350)
+  await page.evaluate(() => document.getElementById("frame").remove())
+  assert.equal(await guard.touchedSince(later), true)
+  await page.waitForTimeout(5)
+  const last = Date.now()
+  assert.equal(await guard.touchedSince(last), false)
+  // After the clock steps back, a touch may carry an earlier time than the step: it cannot be told.
+  const clock = Date.now
+  Date.now = () => clock() - 5_000
+  try { assert.equal(await guard.touchedSince(last), true) } finally { Date.now = clock }
+  assert.equal(await guard.touchedSince(last), false)
   // Input of the agent that nobody marked cannot be told from a person's.
   guard.update({ active: false })
   await page.click("#b")
-  assert.equal(await guard.touchedSince(later), true)
+  assert.equal(await guard.touchedSince(last), true)
 })

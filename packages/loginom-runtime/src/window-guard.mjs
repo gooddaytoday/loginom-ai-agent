@@ -57,7 +57,11 @@ function install({ name }) {
     const stop = !pass && globalThis === top && event instanceof MouseEvent && guard.stop?.(event)
     // The clock decides here, not a timer: a covered window runs its timers late.
     if (!pass && !stop && Date.now() >= guard.until) {
-      if (/^(?:pointerdown|mousedown|keydown|beforeinput|paste|drop)$/.test(type)) guard.touched = Date.now()
+      if (/^(?:pointerdown|mousedown|keydown|beforeinput|paste|drop)$/.test(type)) {
+        guard.touched = Date.now()
+        // A frame can be gone by the time somebody asks.
+        try { top[name].touched = guard.touched } catch {}
+      }
       return
     }
     // A cancelled pointer event would take the agent's next mouse events away with it: it is only hidden.
@@ -74,7 +78,8 @@ export async function createWindowGuard(page) {
   const gestures = [[mouse, ['move', 'down', 'up', 'wheel']], [keyboard, ['keydown', 'keyup', 'sendText']]]
   if (gestures.some(([raw, methods]) => methods.some(method => typeof raw?.[method] !== 'function'))) return
 
-  const state = { active: false, until: 0, sequence: 0, pressed: undefined, unmarked: 0 }
+  const drift = () => Date.now() - performance.now()
+  const state = { active: false, until: 0, sequence: 0, pressed: undefined, unmarked: 0, drift: drift() }
   // A native dialog holds the page: the agent's gesture then goes on without its pass.
   const everyFrame = async (action, input) => {
     let timer
@@ -128,7 +133,9 @@ export async function createWindowGuard(page) {
   return {
     /** Whether a person's click or key reached the page since then. True as well when that cannot be told. */
     async touchedSince(time) {
-      if (state.unmarked >= time) return true
+      // Once the clock has stepped back, a later touch can carry an earlier time.
+      if (state.unmarked >= time || drift() < state.drift - 100) return true
+      state.drift = drift()
       const seen = await everyFrame(({ name }) => globalThis[name]?.touched ?? null, { name })
       return !seen.length || seen.some(at => typeof at !== 'number' || at >= time)
     },

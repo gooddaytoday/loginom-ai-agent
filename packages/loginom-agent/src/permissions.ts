@@ -146,10 +146,9 @@ const repeats = "loginomRepeat"
 
 // Owner decision copy-next-to-original: an own package is copied beside its original; a shared /common one goes to
 // «Копии агента» in the personal folder.
-const copySuffix = / — правка агента(?: (\d+))?$/u
+// The runtime takes the first free number; the card adds that a number may follow.
+const copySuffix = / — правка агента(?: \d+)?$/u
 export const copyQuestion = (packagePath: string, personalFolder?: string) => {
-  const name = posix.basename(packagePath).slice(0, -4)
-  const earlier = copySuffix.exec(name)
   const shared = packagePath.startsWith("/common/")
   const own = personalFolder && packagePath.startsWith("/user/")
     ? personalFolder + packagePath.slice("/user".length)
@@ -163,7 +162,7 @@ export const copyQuestion = (packagePath: string, personalFolder?: string) => {
       Папка: !shared
         ? posix.dirname(own)
         : personalFolder ? posix.join(personalFolder, "Копии агента") : "Копии агента",
-      Копия: `${name.replace(copySuffix, "")} — правка агента${earlier ? ` ${Number(earlier[1] ?? 1) + 1}` : ""}.lgp`,
+      Копия: `${posix.basename(packagePath).slice(0, -4).replace(copySuffix, "")} — правка агента.lgp`,
     },
   }
 }
