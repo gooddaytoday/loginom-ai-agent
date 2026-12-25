@@ -15,6 +15,7 @@ import {calculatorConfigurationReadback} from './calculator-readback.mjs';
 import {calculatorParametersSchema} from './node-api.mjs';
 import {openPreparedWizard,inspectPendingWizardOpen} from './node-wizard-open.mjs';
 import {closePreparedWizard} from './node-wizard-close.mjs';
+import {unaskedBefore} from './source-activation.mjs';
 import {createNodeExecutionProcedure,finishConfiguredGraph} from './node-execution-procedure.mjs';
 import {configureOutputFields,configureOutputAutosync,configureRequestedOutputAutosync,reorderOutputFields,resolveConfiguredOutputMapping} from './port-mapping-procedure.mjs';
 import {readOutputDefinitionPages} from './import-definition-pages.mjs';
@@ -289,21 +290,26 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
       const closed=await closePreparedWizard(channel);
       requireValue(closed?.verified===true&&closed.settings_applied===false&&closed.draft_discarded===true,
        'Input materialization: the untouched input draft was not discarded');
+      const refuse=async(message,extra)=>{
+       const phase='tabular_input_materialization_failed',proof={verified:true,settings_unchanged:true,cleanup_complete:true,closed,...extra};
+       const saved=await onRecord({operation_id:operation.id,action_key:'node.apply',phase,node:ctx.node,proof});
+       requireValue(saved?.phase===phase&&JSON.stringify(saved.proof)===JSON.stringify(proof),'Input materialization refusal was not durably acknowledged');
+       const error=Error('Input materialization: '+message);
+       error.nodePhaseRefusal={phase:'input_mapping',status:'FAILED',effect_possible:true,cleanup_complete:true,settings_unchanged:true,verification:phase,proof};
+       throw error;
+      };
+      if(request.finish==='done'&&unaskedBefore(await operation.nodeTargetAdapter.observe({document_id:ctx.document_id,workflow_ref:ctx.workflow_ref},ctx.deadline),ctx.node.node_id))
+       await refuse('this node has to run once before its input fields can be read, and Loginom would first run what stands before it by an execution-order link or outside this submodel, which may send data or run a program. '
+        +'finish:"done" does not start that, so nothing was changed. Repeat this request with finish:"execute" and a NEW operation_id. The application asks the user about exports itself; REST, SOAP, database and program nodes run without a question.',{run_unasked:true});
       const driver=createNodeExecutionProcedure(channel,ctx.node);await driver.prepare();
       const launched=await finishConfiguredGraph(channel,driver,'execute',ctx.node);
       const execution=await driver.waitCompleted();
       // D46: Loginom ran the saved configuration and reported a verified failure (for example a node on an inactive
       // Condition branch). The untouched input draft was discarded before the run, so the settings are unchanged:
       // refuse with a route instead of leaving an unknown effect.
-      if(execution?.verified===true&&execution.status==='failed'&&execution.failure_verified===true&&execution.cleanup_complete===true){
-       const phase='tabular_input_materialization_failed',reason=execution.error?.message||'failed';
-       const proof={verified:true,settings_unchanged:true,cleanup_complete:true,closed,execution:{execution_id:execution.execution_id,error:execution.error??null}};
-       const saved=await onRecord({operation_id:operation.id,action_key:'node.apply',phase,node:ctx.node,proof});
-       requireValue(saved?.phase===phase&&JSON.stringify(saved.proof)===JSON.stringify(proof),'Input materialization refusal was not durably acknowledged');
-       const error=Error('Input materialization: Loginom could not run the saved configuration of this node ('+reason+'), so its input fields were not read and its settings are unchanged. If the node is on a Condition branch that the current variable value leaves inactive, set the variable value that activates this branch, execute the Condition, then repeat this request with a NEW operation_id. Otherwise fix the failing upstream node first.');
-       error.nodePhaseRefusal={phase:'input_mapping',status:'FAILED',effect_possible:true,cleanup_complete:true,settings_unchanged:true,verification:phase,proof};
-       throw error;
-      }
+      if(execution?.verified===true&&execution.status==='failed'&&execution.failure_verified===true&&execution.cleanup_complete===true)
+       await refuse('Loginom could not run the saved configuration of this node ('+(execution.error?.message||'failed')+'), so its input fields were not read and its settings are unchanged. If the node is on a Condition branch that the current variable value leaves inactive, set the variable value that activates this branch, execute the Condition, then repeat this request with a NEW operation_id. Otherwise fix the failing upstream node first.',
+        {execution:{execution_id:execution.execution_id,error:execution.error??null}});
       requireValue(execution?.verified===true&&execution.owner_verified===true&&execution.status==='completed',
        'Input materialization: the saved configuration did not execute successfully (status '+String(execution?.status)+')');
       materialization={reason:empty?'empty_input_fields':'unconnected_input_fields',unconnected_before:unconnected,

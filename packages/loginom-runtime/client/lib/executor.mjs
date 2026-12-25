@@ -4830,6 +4830,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       return nodeJobs.start(request,options);
     },
     nodeReadPlan,
+    // Wrong arguments answer in their own words before anything is read from the browser.
+    nodeApplyPlan:request=>{validateNodeApplyRequest(request,nodeApplyHandlers,{fresh:true});return request;},
     startNodeRead:async (args,options)=>{
       if(!['source','context'].includes(args.kind)){
         if(sourceReads.busy||sourceReads.unsettled)throw Error('JavaScript source read retains the Dock browser');
@@ -6173,7 +6175,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     }});
   // Internal delivery calls retain the original runtime methods. The returned
   // facade prevents a second caller from changing UI between transfer stages.
-  const readOnly=new Set(['describe','requestFailure','nodeApplyStatus','nodeApplyWorkflow','savedGraphBefore','savedVersion','savedVersionRelease','nodeReadPlan','saveNodeLabels','waitNodeApply','nodeOutputInput']);
+  const readOnly=new Set(['describe','requestFailure','nodeApplyStatus','nodeApplyWorkflow','savedGraphBefore','savedVersion','savedVersionRelease','nodeReadPlan','nodeApplyPlan','saveNodeLabels','waitNodeApply','nodeOutputInput']);
   const nodeControls=new Set([...readOnly,'startNodeApply','startNodeRead','cancelNodeApply','stopNodeApply','deleteNode']);
   const exposed=Object.fromEntries(Object.entries(runtime).map(([name,value])=>[name,typeof value!=='function'||readOnly.has(name)?value:
     (...args)=>{

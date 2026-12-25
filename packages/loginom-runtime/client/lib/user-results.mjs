@@ -26,6 +26,13 @@ export const userResultSchema = {
   },
 };
 
+// The exports check refused the run, not the request: nothing in the arguments has to be corrected.
+const exportPlanHints = {
+  LOGINOM_EXPORT_PLAN_CHANGED: 'Nothing was run: the exports it would set off are not the ones the user agreed to. Repeat the same request with a NEW operation_id; the application asks the user itself.',
+  LOGINOM_EXPORT_PLAN_BUSY: 'Nothing was run: the previous operation is not finished. Wait for it with dock_node_wait, then repeat the same request with a NEW operation_id.',
+  LOGINOM_EXPORT_PLAN_UNREAD: 'Nothing was run: Loginom is still redrawing the scheme. Call dock_workspace_observe, then repeat the same request with a NEW operation_id.',
+  LOGINOM_EXPORT_PLAN_UNAVAILABLE: 'Nothing was run: the scheme does not show which nodes would run too. Call dock_workspace_observe, then repeat the same request once with a NEW operation_id; if it is refused again, go on without this run and name it in the summary.',
+};
 export function compactNodeRequestFailure(outcome,request={},{tool}={}) {
   const pending=outcome.effect_possible===true;
   const requestedId=typeof request.operation_id==='string'&&/^[A-Za-z0-9_.:-]{1,128}$/.test(request.operation_id)?request.operation_id:null;
@@ -55,7 +62,8 @@ export function compactNodeRequestFailure(outcome,request={},{tool}={}) {
   // Another open package (only possible when the user opened it) blocks the managed JavaScript wizard.
   const secondPackage=!pending&&/JavaScript editing requires this package to be the only open Loginom package/.test(message);
   const secondPackageHint='Another package is open in Loginom, and JavaScript editing needs this package to be the only one open. Reopen this package with dock_prepare so that it is the only one open, then retry with a NEW operation_id. If that is refused, ask the user to close the other package.';
-  const repairHint=missingFinish?finishHint:mappingConflict?mappingHint:exportMappings?exportMappingHint:contextUnmaterialized?contextHint:secondPackage?secondPackageHint:null;
+  const exportPlanHint=pending?undefined:exportPlanHints[message];
+  const repairHint=exportPlanHint?exportPlanHint:missingFinish?finishHint:mappingConflict?mappingHint:exportMappings?exportMappingHint:contextUnmaterialized?contextHint:secondPackage?secondPackageHint:null;
   if(missingFinish)path='finish';
   if(mappingConflict)path='mappings';
   const applyStep={tool:'dock_node_apply',original_operation_id:requestedId,

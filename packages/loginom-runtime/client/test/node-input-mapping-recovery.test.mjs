@@ -28,8 +28,35 @@ test('source replacement remains a different graph even with equal labels and co
  const before=inputMappingGraph(graph,node),after=structuredClone(graph);after.nodes[0].ref.node_id='replacement';after.links[0].source='replacement';assert.equal(sameInputRecovery(before,inputMappingGraph(after,node)),false);
  after.foreign_links=['unknown'];assert.throws(()=>inputMappingGraph(after,node));
 });
+test('a connection of any other type does not refuse a node it does not touch and stays in the recovery proof',()=>{
+ const graph={complete:true,document_id:'d',workflow_ref:{workflow_id:'w'},foreign_links:['database-edge'],foreign_link_ends:[{source:'postgres',target:'import'}],
+  links:[{source:'import',output:0,target:'n',input:0}],
+  nodes:[['n','transform.calculator'],['import','imports.database'],['postgres','bg-vendor-icon-postgresqlunidacdbconnection']]
+   .map(([id,type])=>({ref:{...node,node_id:id},type,label:'Same',inputs:[0],outputs:[0],locked:false}))};
+ const before=inputMappingGraph(graph,node);assert.deepEqual(before.nodes.map(n=>n.ref.node_id),['n','import']);
+ assert.equal(sameInputRecovery(before,inputMappingGraph(structuredClone(graph),node)),true);
+ // The same drawing between other nodes, or no link at all, is not the graph this edit started from.
+ for(const change of [g=>g.foreign_link_ends[0].source='other',g=>g.foreign_links[0]='renamed',g=>{g.foreign_links=[];delete g.foreign_link_ends;}]){
+  const after=structuredClone(graph);change(after);assert.equal(sameInputRecovery(before,inputMappingGraph(after,node)),false);
+ }
+ for(const change of [g=>g.foreign_link_ends[0].target='n',g=>g.foreign_link_ends[0].source='n',g=>delete g.foreign_link_ends,
+  g=>g.foreign_links.push('unbound'),g=>g.rest_connection_links=[{tid:'other',source:'postgres',target:'import',output:'connection:0',input:'connection:0'}]]){
+  const bad=structuredClone(graph);change(bad);assert.throws(()=>inputMappingGraph(bad,node),/complete prepared graph/);
+ }
+});
+test('an execution-order link at the node itself says nothing about its fields and does not refuse the edit',()=>{
+ const order='MF;TF-1;Graph;Выгрузка|Output_Order|Same|Input_Order',base={complete:true,document_id:'d',workflow_ref:{workflow_id:'w'},
+  links:[{source:'import',output:0,target:'n',input:0}],nodes:['n','import','export'].map(id=>({ref:{...node,node_id:id},type:'t',label:'Same',inputs:[0],outputs:[0],locked:false}))};
+ const graph={...base,foreign_links:[order],foreign_link_ends:[{source:'export',target:'n'}]},before=inputMappingGraph(graph,node);
+ assert.equal(sameInputRecovery(before,inputMappingGraph(structuredClone(graph),node)),true);
+ assert.equal(sameInputRecovery(before,inputMappingGraph({...base,foreign_links:[]},node)),false);
+ assert.doesNotThrow(()=>inputMappingGraph({...base,foreign_links:[order]},node));
+ // Any other unknown link at the node still refuses, next to an order link too.
+ for(const bad of [{foreign_links:[order,'database-edge'],foreign_link_ends:[{source:'export',target:'n'},{source:'postgres',target:'n'}]},{foreign_links:[order,'database-edge']}])
+  assert.throws(()=>inputMappingGraph({...base,...bad},node),/complete prepared graph/);
+});
 function operation(){return {id:'op',nodeApply:{node,signature:'sig',request:{contract_revision:'1.0.0'},phases:[{phase:'source'},{phase:'workflow'},{phase:'target'}],pending:{phase:'input_mapping',receipt_id:'op:input_mapping',deadline:100},deadline:200,configure_deadline:100,execution:{status:'not_requested'},output:{status:'not_refreshed'},cleanup_complete:false},transportUncertain:true};}
-test('Calculator mapping admits its REST source connection while unrelated foreign links still refuse',()=>{
+test('Calculator mapping admits its REST source connection while a link with unknown ends still refuses',()=>{
  const graph={complete:true,document_id:'d',workflow_ref:{workflow_id:'w'},foreign_links:['service-edge'],
   rest_connection_links:[{tid:'service-edge',source:'connection',target:'rest',output:'connection:0',input:'connection:0'}],
   links:[{source:'rest',output:0,target:'n',input:0}],

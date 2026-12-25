@@ -11,7 +11,7 @@ const node=(id,type='transform.calculator',extra={})=>({ref:ref(id),type,label:i
 const link=(source,target,input=0)=>({source,output:0,target,input});
 
 // The browser is replaced at its boundary: the port activity it reads, and the run of a graph node.
-function fixture({nodes,links=[],variable_links,request={},inactive=[]}){
+function fixture({nodes,links=[],variable_links,foreign={foreign_links:[]},request={},inactive=[]}){
  const runs=[],idle=new Set(inactive);
  const parameters={document_id:'doc',workflow_ref:workflow,target:{kind:'existing',type:'transform.calculator',ref:ref('edited')},inputs:[],mappings:[],
   mode:'expression',parameters:{expressions:[]},finish:'execute',...request};
@@ -22,7 +22,7 @@ function fixture({nodes,links=[],variable_links,request={},inactive=[]}){
    :{status:'SUCCEEDED',output:{origin:config.targetOrigin,loginom_build:config.targetBuild,workflow_ref:workflow,dom_epoch:{document:'doc'},scan:{complete:true},
     wizard:{status:'absent'},prepared_node_context:context,ui:{masks:[],dialogs:[],truncated:{elements:false,masks:false,dialogs:false},elements:[]}}};
  };
- const options={operation:{id:'apply',parameters,action:{action_key:'node.apply',revision:'1'},deadline:Date.now()+60000,nodeTargetAdapter:{observe:async()=>structuredClone({nodes,links,variable_links,foreign_links:[]})}},
+ const options={operation:{id:'apply',parameters,action:{action_key:'node.apply',revision:'1'},deadline:Date.now()+60000,nodeTargetAdapter:{observe:async()=>structuredClone({nodes,links,variable_links,...foreign})}},
   execute,now:Date.now,onRecord:async event=>structuredClone(event),receiptOptions:()=>assert.fail('Reading activity needs no gesture')};
  const runner={createDriver:()=>({prepare:async()=>{},waitCompleted:async()=>({verified:true,owner_verified:true,status:'completed',execution_id:'run'})}),
   finishGraph:async(channel,driver,mode,target)=>{runs.push(target.node_id);idle.delete(target.node_id);return {execution_id:'run'};}};
@@ -56,14 +56,74 @@ test('scenario variables, boundary and locked nodes are left as they are',async(
  assert.deepEqual(f.runs,[]);
 });
 
+// Going on with an idle source would read a part of its fields and could save the input without the rest.
+const refused=(error,label,runs)=>{
+ const {instruction,...refusal}=error?.nodePhaseRefusal??{};
+ assert.deepEqual(refusal,{phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true});
+ assert.match(error.message,new RegExp('«'+label+'».*Nothing was changed'));
+ // The next step says the same as the error, and names what the run would set off.
+ assert.ok(error.message.endsWith(instruction),instruction);assert.match(instruction,/same request with finish:"execute" and a NEW operation_id/);
+ if(runs)assert.ok(error.message.includes(runs),error.message);
+ return true;
+};
 for(const type of ['integration.rest_request','integration.soap_request','programming.javascript','programming.python','exports.text','imports.database','control.supernode','control.loop','bg-vendor-icon-unknown'])
-for(const [finish,expected] of [['done',[]],['execute',['middle']]])
+for(const finish of ['done','execute'])
 test('a source behind '+type+' is run only when the request executes: finish '+finish,async()=>{
  const f=fixture({nodes:[node('origin',type),node('middle'),node('edited')],links:[link('origin','middle'),link('middle','edited')],
   inactive:['middle'],request:{finish}});
+ if(finish==='done')await assert.rejects(f.run(),error=>refused(error,'middle'));else await f.run();
+ assert.deepEqual(f.runs,finish==='done'?[]:['middle']);
+});
+
+test('kinds that only compute or read a file do not stop finish done',async()=>{
+ for(const type of ['bg-vendor-icon-forecast','bg-vendor-icon-uniontree','bg-vendor-icon-importxml']){
+  const f=fixture({nodes:[node('origin',type),node('middle'),node('edited')],links:[link('origin','middle'),link('middle','edited')],inactive:['middle'],request:{finish:'done'}});
+  await f.run();assert.deepEqual(f.runs,['middle'],type);
+ }
+});
+
+test('the refusal promises a question only for exports, and never advises to run a node that itself acts outside',async()=>{
+ const refusal=async(type,edited='transform.calculator')=>{
+  const f=fixture({nodes:[node('origin',type),node('middle'),node('edited',edited)],links:[link('origin','middle'),link('middle','edited')],inactive:['middle'],
+   request:{finish:'done',target:{kind:'existing',type:edited,ref:ref('edited')}}});
+  return (await f.run().then(()=>assert.fail('refusal expected'),e=>e)).nodePhaseRefusal.instruction;
+ };
+ assert.match(await refusal('exports.text'),/asks the user about exports itself/);
+ for(const type of ['integration.rest_request','integration.soap_request','programming.python','imports.database']){
+  const text=await refusal(type);assert.match(text,/run without a question/,type);assert.doesNotMatch(text,/asks the user/,type);
+ }
+ for(const edited of ['exports.text','integration.rest_request','programming.python']){
+  const text=await refusal('imports.database',edited);
+  assert.doesNotMatch(text,/same request with finish:"execute"/,edited);assert.match(text,/«middle» alone.*finish:"execute".*then repeat this request/,edited);
+ }
+});
+
+test('an edit behind a source that cannot run waits, and the rest of the work goes on',async()=>{
+ const f=fixture({nodes:[node('base','imports.database'),node('edited')],links:[link('base','edited')],inactive:['base']});
+ f.runner.createDriver=()=>({prepare:async()=>{},waitCompleted:async()=>({verified:true,status:'failed',failure_verified:true,cleanup_complete:true,execution_id:'run',error:{message:'Нет связи с сервером'}})});
+ await assert.rejects(f.run(),/Нет связи с сервером.*this edit has to wait: go on with the other work and name it in the summary/);
+});
+
+// Loginom runs the first node of an execution-order link before the second, an export included.
+const order=(source,target,ends=true)=>({foreign_links:['MF;TF-1;Graph;Отчёт | копия|Output_Order|'+target+'|Input_Order'],...(ends?{foreign_link_ends:[{source,target}]}:{})});
+for(const [name,foreign,idle] of [
+ ['an export ordered before the source',order('export','middle'),true],
+ ['an export ordered before the start of the chain',order('export','origin'),true],
+ ['an order link that could not be bound to its nodes',order('export','other',false),true],
+ ['an export ordered before another branch',order('export','other'),false],
+ ['a calculation ordered before the source',order('other','middle'),false],
+ ['a connection that could not be bound',{foreign_links:['MF;TF-1;Graph;База|Output_Connection-0|other|Input_Connection-0']},false],
+])test('finish done and '+name,async()=>{
+ const f=fixture({nodes:[node('export','exports.text'),node('origin','imports.text'),node('other'),node('middle'),node('edited')],
+  links:[link('origin','middle'),link('middle','edited')],foreign,inactive:['middle'],request:{finish:'done'}});
+ if(idle)await assert.rejects(f.run(),error=>refused(error,'middle'));else await f.run();
+ assert.deepEqual(f.runs,idle?[]:['middle']);
+});
+
+test('a source that has run needs no second run, whatever stands before it',async()=>{
+ const f=fixture({nodes:[node('export','exports.text'),node('middle'),node('edited')],links:[link('middle','edited')],foreign:order('export','middle'),request:{finish:'done'}});
  await f.run();
- assert.deepEqual(f.runs,expected);
- assert.deepEqual((f.options.operation.idleSources??[]).map(n=>n.ref.node_id),finish==='done'?['middle']:[]);
+ assert.deepEqual(f.runs,[]);
 });
 
 test('a step that needs no source is not wrapped',()=>{
@@ -77,7 +137,7 @@ test('a step that needs no source is not wrapped',()=>{
  assert.equal(wrapped({target:{kind:'new',type:'variables.column_union'}}),true);
 });
 
-for(const type of ['transform.calculator','transform.date_time','transform.reform_columns','transform.group_data','transform.union_data','transform.replace_columns','preprocessing.smoothing','exports.text'])
+for(const type of ['transform.calculator','transform.filter_data','transform.join_data','transform.date_time','transform.reform_columns','transform.group_data','transform.union_data','transform.replace_columns','preprocessing.smoothing','exports.text'])
 test('every node type goes through the one activation place: '+type,()=>{
  const operation={parameters:{target:{kind:'existing',type,ref:ref('edited')},inputs:[],mappings:[],parameters:{x:1},finish:'execute',mode:'x'}};
  const drivers=createCandidateNodeSupport(config).nodeApplyDriverFactory({operation,execute:async()=>{},onRecord:async e=>e,now:Date.now,receiptOptions:()=>({})});
@@ -89,8 +149,8 @@ for(const [name,request,messages,expected] of [
  ['runs the source it was refused for and goes on',{},['calculator preflight requires an active source output'],{runs:['source'],calls:2}],
  ['costs nothing when its source has run',{},[],{runs:[],calls:1}],
  ['is refused for anything else at once',{},['Join key is absent or ambiguous'],{runs:[],calls:1,error:/Join key/}],
- ['may not start a program for finish done, and the refusal stays',{finish:'done',source:'programming.python'},
-  ['calculator preflight requires an active source output','calculator preflight requires an active source output'],{runs:[],calls:2,error:/active source output/}],
+ ['may not start a program for finish done, and the refusal names the way',{finish:'done',source:'programming.python'},
+  ['calculator preflight requires an active source output'],{runs:[],calls:1,error:/finish:"execute" and a NEW operation_id/}],
 ])test('a new node '+name,async()=>{
  const {source='transform.calculator',...rest}=request;
  const f=fixture({nodes:[node('source',source)],inactive:['source'],request:{target:{kind:'new',type:'transform.calculator',label:'Итог'},inputs:[{source:ref('source'),output:0,input:0}],...rest}});
@@ -111,6 +171,22 @@ test('a confirmed source run leaves a later refusal clean and counts as a run of
  await f.run();
  assert.deepEqual(f.runs,['vars']);assert.notEqual(operation.nodeApply.target_preflight_effect_possible,true);
  assert.equal((await preflightVariablesToTable({operation},{deadline:Date.now()+1000})).verified,true);
+});
+
+for(const [name,request,runs] of [
+ ['a union of variables',{target:{kind:'new',type:'variables.column_union'},variable_inputs:[{source:ref('middle'),output:0,input:0,kind:'variables'}],parameters:{}},true],
+ ['an existing union of variables',{target:{kind:'existing',type:'variables.column_union',ref:ref('edited')},variable_inputs:[{source:ref('middle'),output:0,input:0,kind:'variables'}],parameters:{}},true],
+ ['a new CrossTable',{target:{kind:'new',type:'transform.cross_table'},inputs:[{source:ref('middle'),output:0,input:0}],parameters:{row_keys:[]}},true],
+ ['a new Missing values node',{target:{kind:'new',type:'preprocessing.data_recovery'},inputs:[{source:ref('middle'),output:0,input:0}],parameters:{}},true],
+ ['a new Calculator',{target:{kind:'new',type:'transform.calculator'},inputs:[{source:ref('middle'),output:0,input:0}]},false],
+])test('finish done and '+name+' behind a REST that has already run',async()=>{
+ // The check of these nodes can run their source once more, though its output is active.
+ for(const [origin,finish] of [['integration.rest_request','done'],['integration.rest_request','execute'],['imports.text','done']]){
+  const f=fixture({nodes:[node('origin',origin),node('middle'),node('edited',request.target.type)],links:[link('origin','middle')],request:{finish,...request}});
+  let checked=0;const run=withSourceActivation({beforeTarget:async()=>{checked++;return {verified:true};}},f.options,{...config,...f.runner}).beforeTarget({deadline:Date.now()+60000});
+  if(runs&&finish==='done'&&origin!=='imports.text'){await assert.rejects(run,error=>refused(error,'middle','«origin»'));assert.equal(checked,0);}
+  else{await run;assert.equal(checked,1);}
+ }
 });
 
 test('tree conversions keep their own source route',()=>{
