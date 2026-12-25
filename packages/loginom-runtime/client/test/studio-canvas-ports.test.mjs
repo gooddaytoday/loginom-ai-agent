@@ -625,6 +625,37 @@ test('Columns and tree wait for their own WizardTreeNode controller to load', as
   }
 });
 
+for (const [tool, mode] of [
+  ['dock_canvas_ports_columns', 'inspect'],
+  ['dock_canvas_ports_tree', 'inspect_tree'],
+]) {
+  test(`${mode} waits for the original canvas after the wizard is hidden`, async t => {
+    t.mock.timers.enable({ apis: ['Date'] });
+    const ui = mappingFixture({ tree: mode === 'inspect_tree', delays: { close: 1 } });
+    ui.page.waitForTimeout = async ms => t.mock.timers.tick(ms);
+    const result = await ui.run(tool, { node_id: 'sort', port_id: 'input', mode });
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(result.cleanup_complete, true);
+    assert.equal(ui.controller.Node.data.node, ui.workflow);
+    assert.deepEqual(ui.gestures, ['open', 'close']);
+  });
+
+  test(`${mode} refuses a foreign visible wizard during close`, async t => {
+    t.mock.timers.enable({ apis: ['Date'] });
+    const ui = mappingFixture({ tree: mode === 'inspect_tree', delays: { close: 500 } });
+    ui.page.waitForTimeout = async ms => t.mock.timers.tick(ms);
+    let foreign;
+    afterGesture(ui, 'close', () => { foreign = ui.addWizard(); });
+    const started = Date.now();
+    const result = await ui.run(tool, { node_id: 'sort', port_id: 'input', mode });
+    assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+    assert.equal(result.cleanup_complete, false);
+    assert.equal(foreign.isConnected, true);
+    assert.equal(Date.now(), started);
+    assert.deepEqual(ui.gestures, ['open', 'close']);
+  });
+}
+
 test('A loading port wizard is closed or verified absent after a read timeout', async t => {
   t.mock.timers.enable({ apis: ['Date'] });
   for (const loadFailure of [false, true]) {
@@ -1026,6 +1057,7 @@ function mappingFixture({ autosync = true, linked = true, hasSource = true, tree
   const evaluate = ui.page.evaluate;
   let portVisibleAt = 0;
   let controllerReadyAt = 0;
+  let graphReadyAt = 0;
   let pendingController;
   ui.page.evaluate = expression => {
     for (const [element, until] of maskUntil) {
@@ -1044,6 +1076,10 @@ function mappingFixture({ autosync = true, linked = true, hasSource = true, tree
     if (portVisibleAt && Date.now() >= portVisibleAt) {
       socket.style.visibility = '';
       portVisibleAt = 0;
+    }
+    if (graphReadyAt && Date.now() >= graphReadyAt) {
+      graphReadyAt = 0;
+      finishClose();
     }
     return evaluate(expression);
   };
@@ -1092,7 +1128,7 @@ function mappingFixture({ autosync = true, linked = true, hasSource = true, tree
     if (handler) handlers.set(element, handler);
     return element;
   };
-  const close = () => {
+  const finishClose = () => {
     wizard.remove();
     ui.controller.FController = graphModel;
     ui.controller.Node.data.node = ui.workflow;
@@ -1103,6 +1139,12 @@ function mappingFixture({ autosync = true, linked = true, hasSource = true, tree
       socket.style.visibility = 'hidden';
       portVisibleAt = Date.now() + delays.reopen;
     }
+  };
+  const close = () => {
+    if (!delays.close) return finishClose();
+    wizard.style.display = 'none';
+    ui.controller.FController = null;
+    graphReadyAt = Date.now() + delays.close;
   };
   const requestClose = () => {
     gestures.push('close');

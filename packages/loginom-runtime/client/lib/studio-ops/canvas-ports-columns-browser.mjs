@@ -141,6 +141,12 @@ export async function columnsSurface(rt, { operationId, parameters, step, detail
     || nodeTree.FModelNode != null && nodeTree.FModelNode !== saved?.nodeData);
   need(originalPort() && active instanceof app.WizardTreeNode && !wrongPort && !wrongNode,
     'The displayed wizard belongs to another port');
+  // Studio can hide the wizard before restoring the workflow node.
+  if (settling && saved.wizard && !wizard && model === null && active === saved.wizardNode) {
+    need(!overlay.foreignDialogs.length && !overlay.menus.length && overlay.blockingMasks.every(frameMask),
+      'A foreign overlay appeared while closing the wizard');
+    return null;
+  }
   const wizardView = model?.FView?.el?.dom;
   const owned = wizard && wizardModel && wizardView === wizard && model.FModelSocket
     && nodeTree?.ParentNode === workflow && nodeTree.FGuid === parameters.node_id && nodeTree.FModelNode === saved.nodeData
@@ -155,6 +161,7 @@ export async function columnsSurface(rt, { operationId, parameters, step, detail
     'The displayed wizard belongs to another port');
   saved.wizard = wizard;
   saved.wizardModel = model;
+  saved.wizardNode = active;
 
   const isDisabledDeleteHeaderMask = mask => {
     const parent = mask.parentElement;
