@@ -1071,8 +1071,9 @@ async function handle(message) {
       send({ id: message.id, result: result ?? null })
       return
     }
-    if (message.operation !== "call" || (state.controller && !state.schemaRead) || state.packageAction || state.packageReleased)
-      throw Error("LOGINOM_REQUEST_INVALID")
+    if (message.operation !== "call" || state.packageAction || state.packageReleased) throw Error("LOGINOM_REQUEST_INVALID")
+    // An earlier call can outlive the time its caller waits. This one runs nothing.
+    if (state.controller && !state.schemaRead) throw Error("LOGINOM_CALL_BUSY")
     if (message.input.packageArtifact !== undefined && message.input.name !== "dock_prepare")
       throw Error("LOGINOM_REQUEST_INVALID")
     const checkedCopy = message.input.checkedCopy
