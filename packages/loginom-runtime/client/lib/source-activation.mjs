@@ -31,13 +31,13 @@ const chain=(graph,id,seen=new Set())=>{
  return [...order.every(Boolean)?[]:[undefined],graph.nodes.find(n=>n.ref.node_id===id),
   ...[...graph.links??[],...graph.variable_links??[],...order.filter(Boolean)].filter(e=>e.target===id).flatMap(e=>chain(graph,e.source,seen))];
 };
-const unasked=(graph,id)=>[...new Set(chain(graph,id).filter(n=>n?.boundary_role!=='input'&&sideEffects(n?.type)))];
+const unasked=(graph,id)=>[...new Set(chain(graph,id).filter(n=>sideEffects(n?.type)))];
 // Whether running this node first runs something that finish "done" may not start: a node placed before it by an
 // execution-order link, or whatever feeds the submodel this node is in.
 export const unaskedBefore=(graph,id)=>orderLinks(graph).some(e=>!e||e.target===id&&unasked(graph,e.source).length>0)
  ||(graph.links??[]).some(e=>e.target===id&&graph.nodes.find(n=>n.ref.node_id===e.source)?.boundary_role==='input');
 
-const caption=node=>'«'+String(node.label).slice(0,100)+'»';
+const caption=node=>node.boundary_role==='input'?'what feeds this submodel from outside':'«'+String(node.label).slice(0,100)+'»';
 export function refuseUnasked(request,source,nodes,reason){
  const names=nodes.slice(0,5).map(n=>n?caption(n):'a node placed before them by an execution-order link that could not be read').join(', ')+(nodes.length>5?' and '+(nodes.length-5)+' more':'');
  const silent=nodes.filter(n=>n&&runsWithoutQuestion(n.type)),questions=[
@@ -71,12 +71,14 @@ export async function activateSources(options,ctx,config){
   if(ports.find(p=>p.index===source.output)?.active!==false)continue;
   if(request.finish==='done'){
    const nodes=unasked(graph,source.node_id);
-   // Loginom knows all fields of a node configured in this window, run or not, so building step by step goes on. The output
-   // of a submodel cannot be executed itself.
-   if(nodes.length&&request.target.type!=='control.supernode_output'&&!operation.configuredHere?.(source.node_id))
-    refuseUnasked(request,found,nodes,'The source '+caption(found)+' of this node has not run in this session, so Loginom shows only a part of its fields.');
-   // What feeds a submodel stands outside it and is run from there.
-   if(nodes.length||chain(graph,source.node_id).some(n=>n?.boundary_role==='input'))continue;
+   if(nodes.length){
+    // Building step by step goes on behind a node configured in this window, and a submodel's output cannot be executed
+    // itself. The check of a union of variables would run the source.
+    if(request.target.type!=='control.supernode_output'&&(!operation.configuredHere?.(source.node_id)||request.target.type==='variables.column_union'))
+     refuseUnasked(request,found,nodes,'The source '+caption(found)+' of this node has not run in this session, so Loginom shows only a part of its fields.');
+    // The later steps may not run it either.
+    operation.skippedSource=true;continue;
+   }
   }
   const priorEffect=operation.nodeApply?.target_preflight_effect_possible;
   const driver=(config.createDriver??createNodeExecutionProcedure)(channel,found.ref);

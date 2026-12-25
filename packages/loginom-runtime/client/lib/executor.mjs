@@ -5817,8 +5817,19 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           if(retainedWorkspace)operation.refuseRetainedDraft=check=>markEditedDraft(operation.id,check);
           operation.nodeTargetAdapter=targetAdapter(operation);
           operation.packageEpoch??=packageEpoch;
-          operation.configuredHere=id=>[...operations.values()].some(done=>done!==operation&&done.packageEpoch===operation.packageEpoch
-            &&done.nodeApply?.node?.node_id===id&&done.outcome?.status==='SUCCEEDED'&&![NODE_READ_MODE,NODE_ADD_ONLY_MODE].includes(done.nodeApply.request.mode));
+          // Configured since this package was opened, so Loginom knows its fields without a run. A new caption, a dropped link and
+          // Close configure nothing; Save As that reopened the package brought everything back as saved.
+          operation.configuredHere=id=>{
+            let configured=false;
+            for(const done of operations.values()){
+              const step=done.nodeApply,request=step?.request;
+              if(done.outcome?.output?.reopened===true)configured=false;
+              else if(done!==operation&&done.packageEpoch===operation.packageEpoch&&done.outcome?.status==='SUCCEEDED'&&step?.node?.node_id===id
+                &&request.finish!=='close'&&!request.remove_inputs?.length&&!captionOnlyRename(request)
+                &&![NODE_READ_MODE,NODE_ADD_ONLY_MODE].includes(request.mode))configured=true;
+            }
+            return configured;
+          };
           // Only trusted host code supplies drivers, never a tool request.
           // Internal node readers return both typed action outcomes and plain
           // native observations. The real bridge accepts typed envelopes only;
