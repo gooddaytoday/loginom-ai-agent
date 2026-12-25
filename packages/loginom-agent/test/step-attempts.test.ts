@@ -4,6 +4,7 @@ import { nodeResultReply } from "../../loginom-runtime/client/lib/node-result-re
 import { loginomFeedMetadata } from "../../loginom-runtime/client/lib/user-results.mjs"
 import { decodeLoginomMetadata } from "../src/loginom-metadata"
 import { attemptsIn, sameStep, stepShown } from "../src/step-attempts"
+import { repeatedReadReminder } from "../src/unfinished"
 
 test("an interrupted package open offers a retry after the first failure", () => {
   const tool = { type: "tool", name: "loginom_dock_prepare" } as const
@@ -151,4 +152,54 @@ test.each(["dock_node_apply", "dock_node_read"])("the runtime's own receipt of a
   const messages = [{ type: "assistant", id: "a", time: { completed: 1 }, content: [call] }] as const
   expect(stepShown(messages, "check")).toBe(true)
   expect(stepShown(messages, "call")).toBe(false)
+})
+
+// Two failures of one read warn the model, the third ends the turn. What counts as such a failure:
+const turn = (...responses: { id: string; name?: string; input?: object; fail?: string; code?: string; reply?: string; node?: string }[][]) =>
+  responses.map((response, index) => ({
+    type: "assistant" as const,
+    id: "answer-" + index,
+    time: { completed: index + 1 },
+    content: response.map(({ id, name = "loginom_dock_node_read", input = {}, fail, code, reply, node }) => {
+      const loginom = {
+        v: 1, operationId: id, state: "settled", status: fail || reply ? "FAILED" : "SUCCEEDED",
+        kind: name === "loginom_dock_node_apply" ? "configure" : "read", ...(node && { node: { guid: node, label: node, type: "transform.filter" } }),
+      }
+      const call = { type: "tool" as const, id, name }
+      return fail
+        ? { ...call, state: { status: "error" as const, input: { operation_id: id, ...input }, error: { message: fail }, metadata: { ...(code ? { loginomHostError: code } : { loginom }) } } }
+        : { ...call, state: { status: "completed" as const, input: { operation_id: id, ...input }, metadata: { loginom }, content: [{ type: "text" as const, text: reply ?? "{}" }] } }
+    }),
+  }))
+const orders = { source_operation_id: "orders" }
+const clients = { source_operation_id: "clients" }
+
+test("waiting for a long calculation is not a failed read", () => {
+  const waited = (id: string) => [{ id, input: orders, reply: '{"status":"FAILED","error":{"code":"NODE_EXECUTION_RUNNING"}}' }]
+  expect(attemptsIn(turn(waited("a"), waited("b"), waited("c")))).toMatchObject({ failedReads: [], unheeded: false })
+})
+
+test.each(["LOGINOM_CALL_BUSY", "LOGINOM_PACKAGE_BUSY"])("%s asks to repeat the call, so a repeat is not a failed read", (code) => {
+  const busy = (id: string) => [{ id, input: orders, fail: code + ': {"reason":"…"}', code }]
+  expect(attemptsIn(turn(busy("a"), busy("b"), busy("c")))).toMatchObject({ failedReads: [], unheeded: false })
+})
+
+test("every read that failed twice is named before the next failure of any of them ends the turn", () => {
+  const both = (id: string) => [
+    { id: "orders-" + id, input: orders, fail: "stale", node: "Orders" },
+    { id: "clients-" + id, input: clients, fail: "stale", node: "Clients" },
+  ]
+  const twice = attemptsIn(turn(both("1"), both("2")))
+  expect(twice.unheeded).toBe(false)
+  expect(repeatedReadReminder(twice.failedReads)).toMatch(/source_operation_id: orders.*source_operation_id: clients|source_operation_id: clients.*source_operation_id: orders/)
+})
+
+test.each([
+  ["an Execute read", { id: "run", input: { ...orders, execution: "execute" }, node: "Orders" }],
+  ["an apply", { id: "run", name: "loginom_dock_node_apply", input: { finish: "execute" }, node: "Orders" }],
+])("%s that ran the node clears its failed reads", (_, run) => {
+  const stale = (id: string) => [{ id, input: orders, fail: "stale", node: "Orders" }]
+  expect(attemptsIn(turn(stale("a"), stale("b"), [run])).failedReads).toEqual([])
+  expect(attemptsIn(turn(stale("a"), stale("b"), [run], stale("c"))).unheeded).toBe(false)
+  expect(attemptsIn(turn(stale("a"), stale("b"), stale("c"))).unheeded).toBe(true)
 })

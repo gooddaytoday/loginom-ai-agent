@@ -727,6 +727,28 @@ describe("loginom.product Dock catalog (B2.5d, 0.4 toolContributor)", () => {
 
 describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () => {
   it.live(
+    "a call without a connection names the real refusal, and a busy one is asked for again by the next call",
+    () =>
+      Effect.gen(function* () {
+        const refusals = ["LOGINOM_RECOVERY_REQUIRED", "LOGINOM_CALL_BUSY"]
+        const host = scriptedHost({ acquire: () => refusals.at(-1), packageInspect: () => ({ truncated: false }) })
+        const test = yield* boot(host)
+        const inspect = { tool: "loginom_package_inspect", input: { path: "/user/a.lgp" } }
+        const messages = (id: Parameters<typeof test.calls>[0]) =>
+          test.calls(id).pipe(Effect.map((calls) => calls.map((call) => call.state.status === "error" ? call.state.error.message.split(":", 1)[0] : call.state.status)))
+        const busy = yield* test.create("busy")
+        yield* test.wizard(busy, script(inspect, { text: "end" }))
+        expect(yield* messages(busy)).toEqual(["LOGINOM_CALL_BUSY"])
+        expect(host.requests("acquire").length).toBeGreaterThan(1)
+        refusals.pop()
+        const recovery = yield* test.create("recovery")
+        yield* test.wizard(recovery, script(inspect, { text: "end" }))
+        expect(yield* messages(recovery)).toEqual(["LOGINOM_RECOVERY_REQUIRED"])
+      }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
+
+  it.live(
     "a package that could not be inspected tells the model why and what to do",
     () =>
       Effect.gen(function* () {

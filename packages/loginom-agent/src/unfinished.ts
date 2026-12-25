@@ -130,11 +130,14 @@ function ending(messages: Messages): { open?: string[]; calledOff?: string[] } |
   return calledOff.length ? { calledOff } : undefined
 }
 
-/** What the model reads after a second failure of one read, until that read succeeds. The next failure ends the turn. */
-export function repeatedReadReminder({ call }: Attempt) {
-  const source = call.state.status === "streaming" ? undefined : call.state.input.source_operation_id
+/** What the model reads after a second failure of a read, until that read succeeds. The next failure ends the turn. */
+export function repeatedReadReminder(reads: readonly Attempt[]) {
+  const names = reads.map(({ call }) => {
+    const source = call.state.status === "streaming" ? undefined : call.state.input.source_operation_id
+    return call.name + (typeof source === "string" ? ` (source_operation_id: ${source})` : "")
+  })
   return `<system-reminder>
-Чтение ${call.name}${typeof source === "string" ? ` (source_operation_id: ${source})` : ""} отказало дважды. Не повторяй его: следующий такой отказ остановит работу. Проверь результат иначе, например прочитай соседний узел или другой порт, либо переходи к следующему пункту и скажи в итоге, что осталось непроверенным.
+Чтение отказало дважды: ${names.join(", ")}. Не повторяй его: следующий такой отказ остановит работу. Проверь результат иначе, например прочитай соседний узел или другой порт, либо переходи к следующему пункту и скажи в итоге, что осталось непроверенным.
 </system-reminder>`
 }
 

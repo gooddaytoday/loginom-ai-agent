@@ -220,6 +220,14 @@ test.each([
   expect(error.metadata).toMatchObject({ loginomHostError: code })
 })
 
+// The window never opened, so nothing can have been executed in it.
+test.each(["LOGINOM_RESOURCE_HASH_MISMATCH", "LOGINOM_RESOURCES_INVALID", "LOGINOM_RESOURCE_CACHE_WRITE_FAILED", "LOGINOM_NODE_PATH_MISMATCH", "LOGINOM_START_INVALID"])(
+  "%s is a connection that did not start",
+  (code) => {
+    expect(dockHostFailure(new Error(code), 4).metadata).toMatchObject({ loginomHostError: "LOGINOM_RUNTIME_START_FAILED" })
+  },
+)
+
 // After these the call may have changed the package, so the text never sends the model to repeat it unseen.
 test.each(["LOGINOM_CALL_UNCERTAIN", "LOGINOM_HOST_REQUEST_FAILED", "LOGINOM_RUNTIME_TIMEOUT", "LOGINOM_REPLY_INVALID"])(
   "%s has the model look at the workflow before anything but a read",

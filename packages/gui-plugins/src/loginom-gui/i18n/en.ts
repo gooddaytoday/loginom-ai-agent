@@ -430,7 +430,7 @@ export default {
   "failure.releasedTitle": "Step stopped",
   "failure.nodeRemoved": "The node was deleted. You can continue working with the package.",
   "failure.released": "The check confirmed that you can continue working with the package.",
-  "failure.readTwice": "Loginom did not complete the read after two attempts.",
+  "failure.readTwice": "Loginom did not complete the read after several attempts.",
   "failure.openInterrupted": "The connection to Loginom was lost while opening the package.",
   "failure.write": "Loginom's reply was lost, so the step may have worked. You can go on: write “continue”, and the agent will look at the workflow and do what is missing.",
   "failure.notApplied": "The check found that the step was not applied.",

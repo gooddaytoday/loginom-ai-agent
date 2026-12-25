@@ -105,6 +105,15 @@ const codes = new Set([
   "LOGINOM_UPLOAD_UNCERTAIN",
 ])
 
+// The window did not open: its own files are damaged or it was started wrong. Nothing ran in it.
+const startFailures = new Set([
+  "LOGINOM_RESOURCE_HASH_MISMATCH",
+  "LOGINOM_RESOURCES_INVALID",
+  "LOGINOM_RESOURCE_CACHE_WRITE_FAILED",
+  "LOGINOM_NODE_PATH_MISMATCH",
+  "LOGINOM_START_INVALID",
+])
+
 export function hostError(value: unknown) {
   const code =
     value instanceof Error
@@ -112,7 +121,9 @@ export function hostError(value: unknown) {
       : value && typeof value === "object" && "error" in value
         ? value.error
         : value
-  return typeof code === "string" && codes.has(code) ? code : "LOGINOM_HOST_REQUEST_FAILED"
+  if (typeof code !== "string") return "LOGINOM_HOST_REQUEST_FAILED"
+  if (startFailures.has(code)) return "LOGINOM_RUNTIME_START_FAILED"
+  return codes.has(code) ? code : "LOGINOM_HOST_REQUEST_FAILED"
 }
 
 const reasons: Record<string, string> = {

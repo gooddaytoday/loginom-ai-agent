@@ -123,9 +123,18 @@ export function hostFailureTitle(copy: Copy, error?: string) {
     case "LOGINOM_HOST_CLOSED":
     case "LOGINOM_HOST_NOT_READY":
     case "LOGINOM_RUNTIME_UNAVAILABLE":
+    case "LOGINOM_CONNECTION_NOT_READY":
+    case "LOGINOM_GENERATION_UNAVAILABLE":
+    case "LOGINOM_RUNTIME_START_FAILED":
+    case "LOGINOM_RUNTIME_CLEANUP_FAILED":
+    case "LOGINOM_BROWSER_START_FAILED":
+    case "LOGINOM_HANDSHAKE_INVALID":
+    case "LOGINOM_LOGIN_UNAVAILABLE":
+    case "LOGINOM_SCOPE_DENIED":
       return copy.t("failure.host.unavailable")
     case "LOGINOM_HOST_REQUEST_FAILED":
     case "LOGINOM_REPLY_INVALID":
+    case "LOGINOM_RUNTIME_TIMEOUT":
       return copy.t("failure.host.request")
   }
 }

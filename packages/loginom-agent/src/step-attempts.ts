@@ -7,7 +7,12 @@ type CallInput = Pick<SessionMessage.ToolStateRunning, "input"> & { metadata?: R
 type StepTool = Pick<SessionMessage.AssistantTool, "type" | "id" | "name"> & {
   state:
     | { status: "streaming" }
-    | (CallInput & ({ status: "running" | "completed" } | { status: "error"; error: { message: string; type?: string } }))
+    | (CallInput &
+        (
+          | { status: "running" }
+          | { status: "completed"; content?: readonly { type: string; text?: string }[] }
+          | { status: "error"; error: { message: string; type?: string } }
+        ))
 }
 type StepMessage<Tool extends StepTool> =
   | {
@@ -341,12 +346,18 @@ export function interruptedWriteWithContents(attempt: Attempt): WriteFailure | u
   return { kind: "write", id: call.id, messageID: attempt.messageID, tool: call.name, operationId: call.id, contents, byCall: true }
 }
 
+// The reply tells the model to repeat these calls: the node still computes, or another action had its turn.
+const waits = /"NODE_EXECUTION_RUNNING"|^LOGINOM_(CALL|PACKAGE)_BUSY\b/
+
 export function failedRead(attempt: Attempt) {
   if (!isRead(attempt.call) || isPoll(attempt.call.name) || receiptPending(attempt.result) || unresolvedWrite(attempt))
     return false
 
   const state = attempt.result.state
   if (state.status === "error" && state.metadata?.permissionDenied === true) return false
+  const texts =
+    state.status === "error" ? [state.error.message] : state.status === "completed" ? (state.content ?? []).map((part) => part.text ?? "") : []
+  if (texts.some((text) => waits.test(text))) return false
 
   const value = facts(attempt.result)
 
@@ -424,6 +435,25 @@ function repeatedRead<Tool extends StepTool>(responses: readonly Attempt<Tool>[]
       if (selection?.defaults) defaultsBySource.set(source, selection.defaults)
     }
 
+    // A node that has just run has a new output, so what its reads failed on before is over.
+    for (const { attempt, source } of calls) {
+      const node = facts(attempt.result)?.node?.guid
+      if (isRead(attempt.call) || isPoll(attempt.call.name) || !succeeded(attempt.result)) continue
+      for (const [key, prior] of byTarget) {
+        const left = prior.filter((read) => {
+          const over =
+            (source !== undefined && source === readSource(read)) ||
+            (node !== undefined && node === facts(read.result)?.node?.guid)
+          if (over) {
+            repeated.delete(read)
+            unheeded.delete(read)
+          }
+          return !over
+        })
+        byTarget.set(key, left)
+      }
+    }
+
     const outcomes = calls.flatMap(({ attempt, source }) => {
       if (!isRead(attempt.call) || receiptPending(attempt.result) || unresolvedWrite(attempt)) return []
 
@@ -477,7 +507,7 @@ function repeatedRead<Tool extends StepTool>(responses: readonly Attempt<Tool>[]
     }
   }
 
-  return { read: [...repeated].at(-1), unheeded: unheeded.size > 0 }
+  return { read: [...repeated].at(-1), failedReads: [...repeated], unheeded: unheeded.size > 0 }
 }
 
 export function succeeded(result: StepTool) {

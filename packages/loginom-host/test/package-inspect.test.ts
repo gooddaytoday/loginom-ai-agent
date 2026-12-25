@@ -106,6 +106,12 @@ test("inspection uses the headless storage handshake with only the permitted run
     start() {},
   })
   try {
+    // The person may ask for a review right after the application starts.
+    const early = await LoginomHost.acquire("early")
+    if (!early) throw Error("Host must be connected")
+    await early.scope("bind", { taskMessageID: SessionV1.MessageID.make("msg_early"), profile: "package-review" })
+    expect(await early.packageInspect(path)).toEqual(inspection)
+    await early.release()
     await waitForKnowledge(host)
     const active = { complete: false }
     const request = { generation: 1, path }

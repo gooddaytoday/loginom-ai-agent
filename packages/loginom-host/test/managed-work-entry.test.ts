@@ -696,7 +696,7 @@ async function managedDock(
     lease,
     task,
     recordExport: receipts.record,
-    failure: () => undefined,
+    refusal: () => undefined,
     wrap: (tool) => tool,
   })
   function tools() {
