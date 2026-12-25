@@ -114,9 +114,10 @@ const present = (path: string) =>
     },
   )
 
-/** Runs `use` on a regular file; a link, a folder or a missing file has none. */
+/** Runs `use` on a regular file of a page's size; a link, a folder or a missing file has none. */
 async function withFile<A>(path: string, flags: number, use: (file: Awaited<ReturnType<typeof open>>) => Promise<A>) {
-  if (!(await lstat(path).catch(() => undefined))?.isFile()) return
+  const found = await lstat(path).catch(() => undefined)
+  if (!found?.isFile() || found.size > 5_000_000) return
   const file = await open(path, flags | (constants.O_NOFOLLOW ?? 0)).catch(() => undefined)
   if (!file) return
   return use(file).finally(() => file.close())
@@ -127,7 +128,14 @@ const rewrite = (path: string, html: string) =>
   withFile(path, constants.O_RDWR, async (file) => {
     if (!isOwnPage(await file.readFile("utf8"))) return false
     const bytes = Buffer.from(html)
-    await file.truncate(0)
-    await file.write(bytes, 0, bytes.length, 0)
-    return true
+    // The old tail goes last: a disk without room leaves the file as long as it was.
+    return file
+      .write(bytes, 0, bytes.length, 0)
+      .then(() => file.truncate(bytes.length))
+      .then(
+        () => true,
+        (error: unknown) => {
+          throw failed(error)
+        },
+      )
   })

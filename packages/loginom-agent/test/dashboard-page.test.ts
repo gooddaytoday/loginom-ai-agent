@@ -385,6 +385,12 @@ test("only the table may show a part of the rows, and it says so", async () => {
   expect(text).toContain("- kpis[0].source: DASHBOARD_SOURCE_PARTIAL: прочитано строк: 66 из 1240")
   expect(text).toContain("- charts[0].source: DASHBOARD_SOURCE_PARTIAL")
   expect(text).toContain("transform.group_data")
+  // A read without rows has a count and nothing to show.
+  const none = pairs([["А", "1"]], "string", 40)
+  none.tables[0].rows = []
+  expect(refusal({ table: { source: "t" } }, [none])).toContain(
+    "- table.source: DASHBOARD_SOURCE_PARTIAL: прочитано строк: 0 из 40",
+  )
   // A small table was only read in part: reading it again is enough.
   const small = refusal(chart(), [
     pairs(

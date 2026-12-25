@@ -324,6 +324,12 @@ export function renderDashboardPage(input: DashboardPageInput, sources: Source[]
     )
   const rows = opened && (opened.indexes.length ? opened.indexes : opened.table.columns.map((_, index) => index))
   const partial = !!opened && !opened.table.complete
+  if (opened && opened.table.total > 0 && !opened.table.rows.length)
+    refuse(
+      "table.source",
+      "DASHBOARD_SOURCE_PARTIAL",
+      `прочитано строк: 0 из ${opened.table.total}. Прочитай узел с sample_rows: 100 и передай операцию чтения`,
+    )
 
   if (!input.kpis?.length && !input.charts?.length && !wanted)
     refuse("kpis, charts, table", "DASHBOARD_EMPTY", "нечего показать: опиши хотя бы одно число, график или таблицу")
