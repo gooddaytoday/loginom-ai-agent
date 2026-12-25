@@ -548,16 +548,13 @@ test("the page carries its description and the Loginom cell behind every shown n
     kpis: [{ label: "Заказы", source: "regions", column: "Orders", take: "last" }],
     table: { source: "regions", columns: ["Amount"] },
   })
-  const data = JSON.parse((await texts(html, "template"))[0].replaceAll("&lt;", "<").replaceAll("&amp;", "&"))
+  const data = JSON.parse((await texts(html, "template"))[0])
   expect(data).toMatchObject({
     description: { title: "Продажи", table: { columns: ["Amount"] } },
     sources: [{ id: "regions", node: "Узел regions" }],
     shown: [{ block: "Заказы", source: "regions", column: "Orders", row: 2, raw: "877", shown: "877" }],
     table: { source: "regions", columns: ["Amount"], rows: [["2100000.25"], ["5100000.5"], ["3300000"]] },
   })
-  // The description is a line of the file, so that an edit finds it after the conversation forgot it.
-  const line = html.split("\n").find((item) => item.startsWith('"description":'))
-  expect(JSON.parse(line!.slice('"description":'.length, -1))).toMatchObject({ title: "Продажи" })
   // The number of the last row is shown with the name of that row.
   expect(await texts(html, ".kpis dd small")).toEqual(["Сибирь"])
 })
@@ -709,4 +706,56 @@ test("fractions of one are not called percents", () => {
     ["Доля", ["0", "0"]],
   ] as const)
     expect(render(kpi, unit(label, [...values])).kpis).toHaveLength(1)
+})
+
+test("a chart cut short keeps the largest losses", async () => {
+  const branches = Array.from({ length: 15 }, (_, index) => [`Филиал ${index + 1}`, String(100 - index * 20)])
+  const { html, charts } = render(chart(), [pairs(branches)])
+  const shown = await texts(html, ".bars dd b")
+  expect(shown).toHaveLength(12)
+  expect(shown.at(0)).toBe("100")
+  expect(shown.at(-1)).toBe("-180")
+  // The smallest by size are left to the numbers.
+  expect(shown).not.toContain("0")
+  expect(await texts(html, ".card p.hint")).toEqual(["Ещё 3 не показаны на графике, они есть в «Числах»."])
+  expect(charts[0].points).toEqual(["Филиал 1 — 100", "Филиал 2 — 80", "Филиал 15 — -180"])
+})
+
+test("the description in the file reads back as it was written", async () => {
+  const source = table(
+    "t",
+    [column("Имя", "string"), column("P&L", "real")],
+    [
+      ["R&D <2025>", "1"],
+      ["Б", "2"],
+    ],
+  )
+  const { html } = render(
+    {
+      ...chart({ title: "R&D <2025>", values: ["P&L"] }),
+      title: "R&D </template><b>",
+      kpis: [{ label: "Прибыль", source: "t", column: "P&L", take: "last" }],
+      table: { source: "t" },
+    },
+    [source],
+  )
+  // As the model reads the file: plain lines, JSON between the names of the parts.
+  const lines = html.slice(html.indexOf('"description"'), html.indexOf('"sources"')).split("\n")
+
+  expect(
+    JSON.parse(
+      lines
+        .join("")
+        .replace(/^"description":/, "")
+        .replace(/,$/, ""),
+    ),
+  ).toMatchObject({
+    title: "R&D </template><b>",
+    charts: [{ title: "R&D <2025>", values: ["P&L"] }],
+  })
+  expect(html.match(/<template/g)).toHaveLength(1)
+  expect(html.match(/<\/template>/g)).toHaveLength(1)
+  // One line for each number, chart and table: the read tool cuts a line at 2000 characters.
+  expect(lines.filter((line) => line.startsWith("{"))).toHaveLength(2)
+  expect(lines.some((line) => line.startsWith('"table":'))).toBe(true)
 })

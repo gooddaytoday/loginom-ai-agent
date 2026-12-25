@@ -38,6 +38,19 @@ export function isOwnPage(html: string) {
 }
 
 const esc = (text: string) => text.toWellFormed().replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`)
+/** JSON that is the same text for a parser of the page and for a model that reads the file. */
+const plain = (json: string) => json.toWellFormed().replaceAll("&", "\\u0026").replaceAll("<", "\\u003c")
+/** A description with a line for each field, number and chart: a reader of the file gets lines of a limited length. */
+const lines = (value: object) =>
+  `{\n${Object.entries(value)
+    .filter(([, item]) => item !== undefined)
+    .map(([name, item]) => {
+      const text = Array.isArray(item)
+        ? `[\n${item.map((one) => JSON.stringify(one)).join(",\n")}\n]`
+        : JSON.stringify(item)
+      return `${JSON.stringify(name)}:${text}`
+    })
+    .join(",\n")}\n}`
 const plural = (count: number, one: string, few: string, many: string) => {
   const form = new Intl.PluralRules("ru-RU").select(count)
   return `${integer(count)} ${form === "one" ? one : form === "few" ? few : many}`
@@ -482,9 +495,12 @@ export function renderDashboardPage(input: DashboardPageInput, sources: Source[]
         },
       }),
   }
-  // One field a line: the description is found and read without the rest.
-  const carried = Object.entries(data).map(([name, value]) => `${JSON.stringify(name)}:${JSON.stringify(value)}`)
-  const json = `{\n${carried.join(",\n")}\n}`.toWellFormed().replace(/&/g, "&amp;").replace(/</g, "&lt;")
+  const json = `{\n${Object.entries(data)
+    .map(
+      ([name, value]) =>
+        `${JSON.stringify(name)}:${name === "description" ? lines(description) : JSON.stringify(value)}`,
+    )
+    .join(",\n")}\n}`
   const columns = kpis.length > 5 ? 3 : kpis.length
   const body = [
     `<header><h1>${esc(input.title)}</h1>${input.subtitle?.trim() ? `<p class="sub">${esc(input.subtitle)}</p>` : ""}</header>`,
@@ -506,7 +522,7 @@ export function renderDashboardPage(input: DashboardPageInput, sources: Source[]
     `<!doctype html>\n<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">` +
     `${generator}<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">` +
     `<title>${esc(input.title)}</title><style>${dashboardPageCss}</style></head><body><main>${body.filter(Boolean).join("\n")}</main>` +
-    `<template id="${dashboardPageData}">${json}</template></body></html>\n`
+    `<template id="${dashboardPageData}">${plain(json)}</template></body></html>\n`
   return {
     html: html + seal(html),
     partial,
@@ -661,9 +677,17 @@ function chartCard(chart: Chart, table: Table, category: number, values: number[
   const shares = chart.kind === "share" && sum > 0
   const top =
     chart.kind === "line" ? points.length : (chart.top ?? (byValue(chart, table.columns[category].type) ? 12 : 31))
+  // By size without the sign: the largest losses matter as much as the largest gains.
+  const size = (point: Point) => Math.max(...point.cells.map((cell) => Math.abs(num(cell) ?? -1)))
+  const largest = new Set(
+    (byValue(chart, table.columns[category].type) ? points.toSorted((a, b) => size(b) - size(a)) : points).slice(
+      0,
+      top,
+    ),
+  )
   // A tail of one is shown as itself.
-  const cut = points.length > top + 1 ? points.slice(0, top) : points
-  const rest = points.slice(cut.length)
+  const cut = points.length > top + 1 ? points.filter((point) => largest.has(point)) : points
+  const rest = points.filter((point) => !cut.includes(point))
   const numbers =
     `<details class="${rest.length ? "more" : "same"}"><summary>Числа</summary>` +
     scroll(
@@ -733,9 +757,12 @@ function ordered(chart: Chart, type: Type, points: Point[]) {
   return points.toSorted((a, b) => key(a) - key(b) || 0)
 }
 
-/** What the answer may say about a chart: the largest values, or the ends and the peak of a line. */
+/** What the answer may say about a chart: the largest values and losses, or the ends and the peak of a line. */
 function summary(chart: Chart, points: Point[]) {
-  if (chart.kind !== "line") return points.slice(0, 3)
+  if (chart.kind !== "line") {
+    const losses = points.filter((point) => (num(point.cells[0]) ?? 0) < 0)
+    return points.length > 3 && losses.length ? [...points.slice(0, 2), losses[losses.length - 1]] : points.slice(0, 3)
+  }
   const peak = points.toSorted((a, b) => (num(b.cells[0]) ?? -Infinity) - (num(a.cells[0]) ?? -Infinity))[0]
   return points.filter((point, index) => index === 0 || index === points.length - 1 || point === peak)
 }
