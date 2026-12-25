@@ -42,9 +42,11 @@ exports[`loginom-dashboard: catalog permissions and compatibility against the sh
   "frontmatter": [
     "name: loginom-dashboard",
     "description: >-",
-    "  Создаёт и правит dashboard Loginom в папке dashboard: черновик на localhost по образцу данных узла,",
-    "  публикация и удаление по явной просьбе пользователя.",
-    "compatibility: Loginom AI Agent Desktop и standalone CLI с инструментами dashboard_draft, dashboard_publish и dashboard_delete.",
+    "  Строит дашборд: страницу с главными числами, графиками и таблицей по пакету Loginom, файлу Excel или CSV",
+    "  либо только что посчитанному результату. Использовать для запросов «построй дашборд»,",
+    "  «сделай дашборд по этому результату», «покажи графиками» и для правок готового дашборда.",
+    "  В папке dashboard одного узла правит, публикует и удаляет дашборд этого узла.",
+    "compatibility: Loginom AI Agent Desktop и standalone CLI с инструментом dashboard_page, в папке dashboard — с dashboard_draft, dashboard_publish и dashboard_delete.",
   ],
   "ru": {
     "can": "Прочитать данные и собрать страницу. Исходный пакет не меняется.",
