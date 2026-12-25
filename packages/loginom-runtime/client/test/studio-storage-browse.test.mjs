@@ -677,9 +677,13 @@ for (const mode of ['offscreen target', 'recycled row', 'replaced model']) test(
 
 for (const [column, tid, property, first] of [
   ['size', 'colSize', 'Size', 'DESC'], ['name', 'colName', null, 'ASC'],
+  ['checked', 'colCheck', 'Checked', 'DESC'],
 ]) test('sorts ' + column + ' through the ExtJS header gesture', async () => {
   const f = storageFixture();
   const smaller = {isModel: true, data: {...f.item.data, FileName: 'small.csv', FilePath: directory + '/small.csv', Size: 0}};
+  f.item.data.Checked = column === 'checked';
+  const checkedPaths = f.item.data.Checked ? [f.item.data.FilePath] : [];
+  const smallerFirstDirection = column === 'name' ? 'DESC' : 'ASC';
   for (const collection of [f.store.getData(), f.store.getData().getSource()]) collection.items.push(smaller);
   f.store.getCount = () => 4;
   f.store.getTotalCount = () => 4;
@@ -706,15 +710,17 @@ for (const [column, tid, property, first] of [
     header.classList.remove('x-column-header-sort-' + direction);
     direction = direction ? (direction === 'DESC' ? 'ASC' : 'DESC') : first;
     header.classList.add('x-column-header-sort-' + direction);
-    const smallerFirst = column === 'size' ? direction === 'ASC' : direction === 'DESC';
+    const smallerFirst = direction === smallerFirstDirection;
     f.store.getRange().splice(2, 2, ...(smallerFirst ? [smaller, f.item] : [f.item, smaller]));
   };
   for (const direction of [first, first === 'ASC' ? 'DESC' : 'ASC', first]) {
     const result = await f.run('sort', {column});
     assert.equal(bareClicks, 0);
     assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.deepEqual(result.output.columns.find(header => header.column === column), {column, direction});
     assert.deepEqual(result.output.sorters.at(-1), {property, direction});
-    const smallerFirst = column === 'size' ? direction === 'ASC' : direction === 'DESC';
+    assert.deepEqual(result.output.entries.filter(entry => entry.checked).map(entry => entry.path), checkedPaths);
+    const smallerFirst = direction === smallerFirstDirection;
     assert.deepEqual(result.output.entries.filter(entry => entry.kind === 'file').map(entry => entry.size_bytes),
       smallerFirst ? [0, 27] : [27, 0]);
   }

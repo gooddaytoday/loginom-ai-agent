@@ -18,7 +18,7 @@ const entry = studioObjectSchema({
 });
 
 const columns = {
-  checked: ['colCheck', 'Checked', 'ASC'],
+  checked: ['colCheck', 'Checked', 'DESC'],
   name: ['colName', null, 'ASC'],
   type: ['colFileType', 'FileType', 'ASC'],
   size: ['colSize', 'Size', 'DESC'],
