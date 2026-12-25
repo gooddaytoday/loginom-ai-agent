@@ -94,7 +94,7 @@ for (const width of [1280, 390])
       v: 1, operationId: "totals", state: "settled", status: "SUCCEEDED",
       node: { guid: "g", label: "Итоги «по филиалам»", type: "transform.group_data" },
       ports: [{
-        index: 0, guid: "g-out", rowCount: 24, columnCount: 2,
+        index: 1, guid: "g-out", rowCount: 24, columnCount: 2,
         preview: {
           schema: [column("Филиал", "string", 0), column("Сумма", "integer", 1)],
           sample: [[{ type: "string", value: "Тула", is_null: false }, { type: "integer", value: 7, is_null: false }]],
@@ -116,6 +116,10 @@ for (const width of [1280, 390])
     await window.screenshot({ path: testInfo.outputPath(`dashboard-result-${width}.png`), animations: "disabled" })
     await build.click()
     await expect.poll(() => prompts).toMatchObject([
-      { text: expect.stringContaining('Построй дашборд по результату узла "Итоги «по филиалам»" из этого разговора.'), skills, metadata: { shownText: "Построить дашборд" } },
+      {
+        text: '@loginom-dashboard @loginom-automation Построй дашборд по результату узла {"label":"Итоги «по филиалам»","guid":"g","port":1} из этого разговора. Пакет не меняй.',
+        skills,
+        metadata: { shownText: "Построить дашборд" },
+      },
     ])
   })

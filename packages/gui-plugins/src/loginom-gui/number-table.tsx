@@ -71,7 +71,10 @@ export function registerNumberTable(ctx: Context, schema: PackageSchemaNavigatio
       server: session.server.id,
       session: session.id,
       skills: dashboardSkills,
-      text: ctx.t("number.dashboardPrompt", { node: JSON.stringify(found.node.label) }),
+      // Labels repeat, so the agent gets the node itself; the person sees only the short line.
+      text: ctx.t("number.dashboardPrompt", {
+        node: JSON.stringify({ label: found.node.label, guid: found.node.guid, port: found.port }),
+      }),
       shown: ctx.t("number.dashboard"),
     })
 
