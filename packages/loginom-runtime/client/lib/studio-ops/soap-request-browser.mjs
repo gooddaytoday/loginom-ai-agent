@@ -113,7 +113,9 @@ export function soapWizard(rt, {task, step, arg}, graph, inspectorPanel, inspect
       selected = record ? record.get(cmp.valueField) : value;
     }
     const before = cmp.getValue();
-    if (Object.is(before, selected) && (!commit || typeof selected !== 'string')) return {same:true};
+    const same = Object.is(before, selected)
+      || (before === null && selected === -1 && tid(element).endsWith(';pedTimeout;ValueControl'));
+    if (same && (!commit || typeof selected !== 'string')) return {same:true};
     if (commit) {
       if (typeof cmp.focus === 'function') cmp.focus();
       else element.focus?.();
@@ -123,7 +125,7 @@ export function soapWizard(rt, {task, step, arg}, graph, inspectorPanel, inspect
         cmp.setValue(selected);
       }
     }
-    return {same:Object.is(before, selected)};
+    return {same};
   };
   if (step === 'stub_file') return choose(at(modal, 'edtFileName'), arg.value, arg.commit);
   if (step === 'stub_verified') {
@@ -315,7 +317,7 @@ export function soapWizard(rt, {task, step, arg}, graph, inspectorPanel, inspect
     if ([response, faults].includes(page) && q.action === 'filter') return choose(at(area, filterFields[field]), value, arg.commit);
     if (page === done && q.action === 'description') return choose(at(area, descriptionFields[field]), value, arg.commit);
     if (page !== additional || q.action !== 'settings') return fail('SOAP_PAGE_UNAVAILABLE');
-    if (field === 'timeout') return propEditor(area, 'pedTimeout;', value === -1 ? null : value);
+    if (field === 'timeout') return propEditor(area, 'pedTimeout;', value);
     const element = at(area, commonFields[field]);
     if (field === 'label_separator') {
       const cmp = fieldComponent(element);

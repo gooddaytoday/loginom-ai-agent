@@ -164,12 +164,32 @@ test('preserves zero as both a grouped input column and the timeout', async () =
   f.field(f.area, 'p;cbxField', null, {
     getStore:() => ({getRange:() => [row]}), valueField:'value', displayField:'name',
   });
-  f.field(f.area, 'p;pedTimeout;ValueControl', null);
+  f.field(f.area, 'p;pedTimeout;ValueControl', -1);
   const result = await run(f, {action:'settings', settings:{request_id_field:'request_id', timeout:0}});
   assert.equal(result.status, 'SUCCEEDED');
   assert.equal(result.output.state.id_field, 0);
   assert.equal(result.output.state.timeout, 0);
 });
+
+for (const [initial, emptyValue] of [[-1, -1], [30, -1], [30, null]]) {
+  test(`confirms clearing timeout from ${initial} when the empty control returns ${emptyValue}`, async () => {
+    const f = wizardFixture('AdditionalParamsWizard');
+    let timeout = initial;
+    const writes = [];
+    f.field(f.area, 'p;pedTimeout;ValueControl', initial, {
+      getValue:() => timeout,
+      setValue:value => {
+        writes.push(value);
+        timeout = value === -1 || value === null ? emptyValue : value;
+      },
+    });
+
+    const result = await run(f, {action:'settings', settings:{timeout:-1}});
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+    assert.equal(result.output.state.timeout, -1);
+    assert.deepEqual(writes, initial === -1 ? [] : [-1]);
+  });
+}
 
 test('the two-button close dialog’s Нет leaves the master open without applying', async () => {
   const f = wizardFixture('WSDLCustomHeadersWizard');
