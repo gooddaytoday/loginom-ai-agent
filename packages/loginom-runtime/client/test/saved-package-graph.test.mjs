@@ -8,6 +8,7 @@ import {TextReader, Uint8ArrayWriter, ZipWriter} from '@zip.js/zip.js';
 import {chromium} from 'playwright';
 import {chromiumSandbox} from './support/chromium-fixture.mjs';
 import {compareSavedPackageGraph, makeSavedPackageGraphCode, makeSavedPackageReleaseCode, nativeSaveVersionReaderCode, parseSavedPackageBytes, parseSavedPackageRead, readSavedPackageFacts, readSaveGraph, savedGraphMessage, savedNodeSettings} from '../lib/saved-package-graph.mjs';
+import {pageSha256Script} from '../lib/page-sha256.mjs';
 import {readPackageState} from '../lib/package-state.mjs';
 import {child, items, withSavedPackage} from '../lib/saved-package-reader.mjs';
 
@@ -394,9 +395,9 @@ test('the saved settings hashes follow the node GUID across unrelated graph chan
   assert.notEqual(changed.component_sha256, original.component_sha256);
 });
 
-for (const [method, lazy] of [['SavePackage',false],['SavePackage',true],['SavePackageAs',true]]) {
-  test('native '+method+(lazy?' thenable':' Promise')+' pins the written bytes before its caller can change the stored version', async () => {
-    const origin='https://loginom.invalid', path='/account/saved.lgp', key='namespace/save';
+for (const [method, lazy, plain] of [['SavePackage',false],['SavePackage',true],['SavePackageAs',true],['SavePackageAs',true,true]]) {
+  test('native '+method+(lazy?' thenable':' Promise')+(plain?' on a plain http address':'')+' pins the written bytes before its caller can change the stored version', async () => {
+    const origin=(plain?'http':'https')+'://loginom.invalid', path='/account/saved.lgp', key='namespace/save';
     const binding={origin,loginom_build:'7.4.2',loginom_account:'account',document_id:'document',session_id:'session'};
     const document={}, original=Buffer.from('amount * 3'), replacement=Buffer.from('amount * 2');
     let file=original, opened=0, locked=false, subscriptions=0;
@@ -430,12 +431,13 @@ for (const [method, lazy] of [['SavePackage',false],['SavePackage',true],['SaveP
       phase:'verified',workflowId:'workflow',packageNode:pack,request:'{"session":"session"}',
       stepSession:{connection,nativeSession:session},
     }]]),saveConnectionGuard:{key:'session/'+key,readSession:session}};
-    const context=vm.createContext({document,location:{origin},Date,crypto:webcrypto,setTimeout,clearTimeout,
+    const context=vm.createContext({document,location:{origin},Date,crypto:plain?{}:webcrypto,setTimeout,clearTimeout,
       bg:{app:{Version:'7.4.2',PackageTreeNode,Application:{FInstance:{FMainForm:form}}},
         TBGFileOpenMode:{fomRead:0},TBGShareFileMode:{sfmShareDenyWrite:3},TBGFileInfoAttributes:{fiaReadOnly:2,fiaHidden:4}},
       __loginomDockPreparationV1:preparation,
       ReleaseObject:async value=>{if(value.ReadBuffer) locked=false;},
     });
+    vm.runInContext(pageSha256Script(origin+'/app/'),context);
     const install=vm.runInContext('('+readPackageState.toString()+')',context);
     await install({origin,build:'7.4.2',documentId:'document',operationId:'prepare',account:'account',
       sessionId:'session',trackCopyPath:true,observeSavesOnly:true});

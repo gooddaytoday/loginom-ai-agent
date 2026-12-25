@@ -362,7 +362,8 @@ async function watchNativeSaveVersion({command, binding, operationId, key, path,
   const normalize = value => typeof value === 'string' && value
     ? '/' + value.replaceAll(String.fromCharCode(92), '/').replace(/^\/+/, '') : null;
   if (globalThis.__loginomDockSavedFileReadV1?.released === false) return {blocked:true};
-  if (!tracker || tracker.uncertain || tracker.pending || !ownsSession() || !globalThis.crypto?.subtle
+  if (!tracker || tracker.uncertain || tracker.pending || !ownsSession()
+    || !(globalThis.crypto?.subtle || globalThis.__loginomDockSha256)
     || !prep.packageSaveTrackers.get(session).hooks.every(({name,observe}) => session[name] === observe)) return null;
   const card = form.Items.Workspace.getActiveTab();
   let pack = card?.Controller?.Node?.data?.node;
@@ -408,7 +409,7 @@ async function watchNativeSaveVersion({command, binding, operationId, key, path,
           budgetMs:Math.min(9000,deadline-Date.now())})
           .then(async ({bytes,size,mtime}) => {
             if (!bytes) return null;
-            const digest = new Uint8Array(await crypto.subtle.digest('SHA-256',bytes));
+            const digest = new Uint8Array(await (crypto.subtle ? crypto.subtle.digest('SHA-256',bytes) : globalThis.__loginomDockSha256(bytes)));
             verify();
             const hash = Array.from(digest,byte=>byte.toString(16).padStart(2,'0')).join('');
             return {operationId,path,file:{mtime,size,hash}};

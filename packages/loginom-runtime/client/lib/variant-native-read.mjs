@@ -15,7 +15,8 @@ export async function createNativeVariantReader(source,{deadline,stable,variable
  need(pins&&slots&&pins.datetime,'unsupported runtime build: '+profile);
  const treeHelper=treeValue?source.$FHelper:null,treeGetter=treeValue?bg.rpc.TIBGDataTreeReaderRpcCachedInternal_Proxy.GetAsVariant:null;
  const sourceGetter=directSource?bg.rpc?.TIBGDataSource_Proxy?.prototype?.AsVariant:null;
- const hash=async fn=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(Function.prototype.toString.call(fn))))).map(n=>n.toString(16).padStart(2,'0')).join('');
+ const sha256=data=>crypto.subtle?crypto.subtle.digest('SHA-256',data):globalThis.__loginomDockSha256(data);
+ const hash=async fn=>Array.from(new Uint8Array(await sha256(new TextEncoder().encode(Function.prototype.toString.call(fn))))).map(n=>n.toString(16).padStart(2,'0')).join('');
  if(treeValue)need(treeHelper?.FBaseProxy===source&&typeof treeGetter==='function'&&await hash(treeGetter)===treePins?.get_as_variant,'tree getter implementation');
  if(directSource)need(typeof sourceGetter==='function'&&await hash(sourceGetter)===sourcePins?.as_variant,'source getter implementation');
  for(const [key,fn] of Object.entries(initial.functions))need(await hash(fn)===pins.functions[key],'loaded implementation changed: '+key);

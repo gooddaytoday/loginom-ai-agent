@@ -2,6 +2,7 @@ import { createRequire } from "node:module"
 import { mkdir } from "node:fs/promises"
 import { join } from "node:path"
 import { browserDownloadScript } from "../client/lib/browser-downloads.mjs"
+import { pageSha256Script } from "../client/lib/page-sha256.mjs"
 import { browserDownloadEnvironment, browserLaunch, chromiumFeatureOptions, prepareBrowserProfile } from "../client/lib/browser-launch.mjs"
 import { allowsAddress, browserNetworkArguments } from "../client/lib/browser-network.mjs"
 import { createRedactor } from "../client/lib/redact.mjs"
@@ -540,6 +541,7 @@ export async function loginBrowser({ browserPath, profile, candidate, httpCacheP
     // This authenticated page predates MCP; its capability choice must already
     // match the executor's download/byte-verification path on the first load.
     await context.addInitScript({ content: browserDownloadScript(candidate.url) })
+    await context.addInitScript({ content: pageSha256Script(candidate.url) })
     if (keepOpen) await context.addInitScript({ content: connectionTimelineScript(candidate.url) })
     await context.addInitScript(() => {
       // A human can interact with the headed startup page before host login.
