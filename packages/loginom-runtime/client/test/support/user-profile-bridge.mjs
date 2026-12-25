@@ -406,6 +406,14 @@ test('managed user preparation returns local pins and dynamic knowledge without 
     assert.equal((await apply('step-quiet',behind)).isError,undefined);assert.equal(stepFixture.admissions.length,3);
     assert.equal(stepFixture.reads,looks+1,'a step sent right after an empty plan is not looked at twice');
     assert.deepEqual(await planned({...behind,inputs:[{source:sourceRef('gone'),output:0,input:0}]}),[],'a source that is gone is told by the step itself');
+    // Wrong arguments leave the plan empty, so the call itself answers in its own words.
+    const wrongRead={operation_id:'wrong-read',source_operation_id:'never-run',execution:'execute'};
+    assert.deepEqual(await bridge.planReadExports('dock_node_read',wrongRead,[],AbortSignal.timeout(8000)),[]);
+    const readRefusal=JSON.parse((await client.callTool({name:'dock_node_read',arguments:wrongRead})).content[0].text);
+    assert.equal(readRefusal.error.parameter_path,'source_operation_id');assert.match(readRefusal.error.message,/completed local table node operation/);
+    const wrongStep={...behind,parameters:{keys:[]}};
+    assert.deepEqual(await planned(wrongStep),[]);
+    assert.match(JSON.parse((await apply('wrong-step',wrongStep)).content[0].text).error.message,/Nonempty ordered sorting keys required/);
     stepFixture.pending=true;
     assert.deepEqual(await planned(behind),[],'unfinished work answers for itself');
     stepFixture.pending=false;
