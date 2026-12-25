@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {webcrypto} from 'node:crypto';
+import {createHash, webcrypto} from 'node:crypto';
 import {mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -24,8 +24,9 @@ const records = [
 function fixture({
   lostReply = false, occupied = false, filtered = false, wrongParent = false, race = false,
   noServerResult = false, foreignDialog = false, activeUpload = false, splitFolders = false, deleteOverlay,
+  deleteCloseOverlay, deleteApplyDisabled = false, extraSelectedFile, unselectedFile,
   sourceInSubfolder = false, sourceSize = 1, destinationSize = 0, driftAfterCopy = false, mkdirDrift,
-  folderDriftAfterTransfer, destinationDriftBeforeTransfer, firstFilesTab, initialTab = 'source',
+  folderDriftAfterTransfer, destinationDriftBeforeTransfer, firstFilesTab, initialTab = 'source', blockDestinationRefresh = false,
   artifactRoot, archive, archiveEventName = 'kept.zip', failArchiveClick = false,
   archiveItemOutsideMenu = false, archiveDelivery = 'owned', archiveBusy, changeArchiveReceipt, foreignArchive = archive,
 } = {}) {
@@ -76,43 +77,63 @@ function fixture({
   }});
   const events = [];
   const root = f.addElement(f.document.body, 'div', {tid: sourceForm});
+  let deleteLoading = false;
   const render = () => {
     const {complete, ...store} = f.makeStore(rows, {filtered, visibleRows: filtered ? rows.slice(0, 1) : rows});
-    return {...store, getRange: () => store.getData().items, $className: 'bg.filedialog.FileStore', loadCount};
+    return {...store, getRange: () => store.getData().items, $className: 'bg.filedialog.FileStore', loadCount,
+      isLoading: () => deleteLoading};
   };
-  const selected = rows.filter(row => row.data.Type === 0);
+  for (const name of [extraSelectedFile, unselectedFile].filter(Boolean)) {
+    const path = sourceParent + '/' + name;
+    files.add(path);
+    rows.push({isModel: true, data: {...records[2].data, FileName: name, FilePath: path}});
+  }
+  const selected = rows.filter(row => row.data.Type === 0 && row.data.FileName !== unselectedFile);
   f.addElement(root, 'div', {tid: sourceForm + ';pnlFileStorage;tbl',
     ext: {getStore: render, getSelectionModel: () => ({getSelection: () => [...selected]})}});
   f.addElement(root, 'button', {tid: sourceForm + ';btnDelete',
     text: 'Удалить', ext: {isDisabled: () => false}}).click = () => {
     events.push('open-delete');
     root.classList.add('bg-mask-message');
-    const backdrop = f.addElement(root, 'div', {className: 'x-mask'});
-    const prompt = f.addElement(f.document.body, 'div', {className: 'x-window x-message-box',
-      ext: {$className: 'Ext.window.MessageBox', modal: true}});
-    const close = () => {
-      prompt.remove();
-      backdrop.remove();
-      root.classList.remove('bg-mask-message');
+    const showPrompt = () => {
+      const backdrop = f.addElement(root, 'div', {className: 'x-mask'});
+      const prompt = f.addElement(f.document.body, 'div', {className: 'x-window x-message-box',
+        ext: {$className: 'Ext.window.MessageBox', modal: true}});
+      const close = apply => {
+        prompt.classList.add('x-hidden-offsets');
+        deleteLoading = true;
+        if (deleteCloseOverlay === 'mask') f.addElement(root, 'div', {className: 'x-mask-msg'});
+        if (deleteCloseOverlay === 'dialog') f.showErrorDialog();
+        setTimeout(() => {
+          backdrop.remove();
+          root.classList.remove('bg-mask-message');
+        }, 90);
+        setTimeout(() => {
+          if (apply) {
+            for (const row of selected) {
+              files.delete(row.data.FilePath);
+              rows.splice(rows.indexOf(row), 1);
+            }
+          }
+          deleteLoading = false;
+        }, 170);
+      };
+      if (deleteOverlay === 'mask') f.addElement(root, 'div', {className: 'x-mask-msg'});
+      if (deleteOverlay === 'dialog') f.showErrorDialog();
+      f.addElement(prompt, 'span', {tid: 'msgbox;p.h;p.t', text: 'Loginom 7.4.2'});
+      f.addElement(prompt, 'div', {text: 'Вы действительно хотите удалить выделенное?'});
+      f.addElement(prompt, 'button', {tid: 'msgbox;tlb;yes', text: 'Удалить',
+        ext: {isDisabled: () => deleteApplyDisabled}}).click = () => {
+        events.push('delete');
+        close(true);
+      };
+      f.addElement(prompt, 'button', {tid: 'msgbox;tlb;no', text: 'Нет',
+        ext: {isDisabled: () => false}}).click = () => {
+        events.push('cancel-delete');
+        close(false);
+      };
     };
-    if (deleteOverlay === 'mask') f.addElement(root, 'div', {className: 'x-mask-msg'});
-    if (deleteOverlay === 'dialog') f.showErrorDialog();
-    f.addElement(prompt, 'span', {tid: 'msgbox;p.h;p.t', text: 'Loginom 7.4.2'});
-    f.addElement(prompt, 'div', {text: 'Вы действительно хотите удалить выделенное?'});
-    f.addElement(prompt, 'button', {tid: 'msgbox;tlb;yes', text: 'Удалить',
-      ext: {isDisabled: () => false}}).click = () => {
-      events.push('delete');
-      for (const row of selected) {
-        files.delete(row.data.FilePath);
-        rows.splice(rows.indexOf(row), 1);
-      }
-      close();
-    };
-    f.addElement(prompt, 'button', {tid: 'msgbox;tlb;no', text: 'Нет',
-      ext: {isDisabled: () => false}}).click = () => {
-      events.push('cancel-delete');
-      close();
-    };
+    queueMicrotask(showPrompt);
   };
   class FileStorageForm {}
   class FileSenderManager {
@@ -142,7 +163,10 @@ function fixture({
       getStore: () => ({...f.makeStore(destinationRows), getRange: () => [...destinationRows], $className: 'bg.filedialog.FileStore', loadCount}),
     }});
     f.addElement(destinationRoot, 'button', {tid: destinationForm + ';btnRefresh',
-      ext: {isDisabled: () => false}}).click = () => { loadCount++; };
+      ext: {isDisabled: () => false}}).click = () => {
+      loadCount++;
+      if (blockDestinationRefresh) f.addElement(destinationRoot, 'div', {className: 'x-mask-msg'});
+    };
     otherSender = destinationCard.Controller.FController.FFileSenderManager;
     otherSender.FCurrentArchivingCount = archiveBusy === 'other-archive' || archiveDelivery === 'closed-files-tab' ? 1 : 0;
     otherSender.FArchiveViewController = {FFileLoaders: archiveBusy === 'other-loader' ? [{}] : []};
@@ -215,6 +239,7 @@ function fixture({
   if (foreignDialog) f.showErrorDialog();
   f.addElement(root, 'button', {tid: sourceForm + ';btnRefresh',
     text: 'Обновить', ext: {isDisabled: () => false}}).click = () => {
+    assert.equal(deleteLoading, false, 'Explicit refresh must wait for the delete reload');
     loadCount++;
     if (pendingNeighbor) {
       rows.push({isModel: true, data: {Type: 0, FileName: 'new-neighbor.txt', FilePath: parent + '/new-neighbor.txt'}});
@@ -286,6 +311,10 @@ function fixture({
   const ownedUrl = 'blob:' + binding.origin + '/owned-zip';
   const foreignUrl = 'blob:' + binding.origin + '/foreign-zip';
   const downloadAccess = [];
+  function setArchiveCount(count, loaders = count) {
+    sender.FCurrentArchivingCount = count;
+    sender.FActiveLoadersCount = loaders;
+  }
   function download(url, foreign = false) {
     return {
       url: () => url,
@@ -299,7 +328,7 @@ function fixture({
         downloadAccess.push('save');
         if (foreign) events.push('save-foreign-download');
         if (archiveDelivery === 'delayed-event' || archiveDelivery === 'closed-files-tab') {
-          setTimeout(() => { sender.FCurrentArchivingCount = 0; }, 8);
+          setTimeout(() => setArchiveCount(0), 8);
         }
         return writeFile(path, foreign ? foreignArchive : archive);
       },
@@ -318,7 +347,7 @@ function fixture({
   class DownloadAnchor {
     constructor(url) { this.href = url; }
     hasAttribute(name) { return name === 'download'; }
-    get download() { return 'kept.zip'; }
+    get download() { return extraSelectedFile ? 'inputs.zip' : 'kept.zip'; }
   }
   f.globals.HTMLAnchorElement = DownloadAnchor;
   f.document.addEventListener = (_, handler) => documentClicks.add(handler);
@@ -343,18 +372,26 @@ function fixture({
           }
           events.push('download-zip');
           menu.remove();
-          sender.FCurrentArchivingCount = archiveDelivery === 'parallel' ? 2 : 1;
+          setArchiveCount(archiveDelivery === 'parallel' ? 2 : 1);
+          if (archiveDelivery === 'second-loader') setArchiveCount(1, 2);
+          if (archiveDelivery === 'loader-without-archive') setArchiveCount(0, 1);
+          if (archiveDelivery === 'upload-paths') sender.FCurrentUploadFilePaths = {'upload.txt': true};
           if (archiveDelivery === 'early-event') downloads.emit('download', download(ownedUrl, true));
           setTimeout(() => {
+            const transientLoader = ['second-loader', 'loader-without-archive', 'upload-paths'].includes(archiveDelivery);
+            if (transientLoader) {
+              setArchiveCount(1);
+              sender.FCurrentUploadFilePaths = {};
+            }
             if (archiveDelivery === 'other-manager') otherSender.FCurrentArchivingCount = 1;
             if (archiveDelivery === 'other-manager' || archiveDelivery === 'closed-files-tab') {
               for (const listener of documentClicks) listener({target: new DownloadAnchor(foreignUrl)});
               downloads.emit('download', download(foreignUrl, true));
               return;
             }
-            if (archiveDelivery === 'no-transition') sender.FCurrentArchivingCount = 0;
+            if (archiveDelivery === 'no-transition') setArchiveCount(0);
             if (archiveDelivery === 'missing-link') {
-              sender.FCurrentArchivingCount = 0;
+              setArchiveCount(0);
               downloads.emit('download', download(ownedUrl));
               return;
             }
@@ -382,7 +419,7 @@ function fixture({
               }, 100);
             } else {
               emitDownload();
-              if (archiveDelivery === 'owned') sender.FCurrentArchivingCount = 0;
+              if (archiveDelivery === 'owned' || transientLoader) setArchiveCount(0);
               if (archiveDelivery === 'ambiguous-events') downloads.emit('download', download(ownedUrl, true));
             }
           }, 5);
@@ -539,16 +576,19 @@ test('STORAGE-92 renames one regular file, verifies the bytes and leaves its nei
 
 test('STORAGE-187 and 195 use the owned masked delete prompt to apply or cancel', async t => {
   const path = parent + '/kept.csv';
-  for (const mode of ['cancel', 'apply']) {
-    await t.test(mode, async () => {
-      const f = fixture();
+  const neighbor = parent + '/neighbor.txt';
+  for (const [mode, extraSelectedFile] of [['cancel'], ['apply'], ['apply', 'second.txt']]) {
+    await t.test(extraSelectedFile ? 'apply group' : mode, async () => {
+      const f = fixture({extraSelectedFile, unselectedFile: 'neighbor.txt'});
       const tool = 'dock_storage_delete_files';
-      const args = {operation_id: 'delete-one', paths: [path], mode};
+      const paths = extraSelectedFile ? [path, parent + '/' + extraSelectedFile] : [path];
+      const args = {operation_id: 'delete-selection', paths, mode};
       const result = await f.run(args, tool);
       assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+      assert.equal(result.cleanup_complete, true);
       assert.equal(result.effect_possible, mode === 'apply');
-      assert.equal(result.output.applied, mode === 'apply');
-      assert.equal(f.files.has(path), mode === 'cancel');
+      assert.deepEqual(result.output, {paths, destination: null, applied: mode === 'apply', package_saved: false});
+      assert.deepEqual([...f.files], mode === 'cancel' ? [...paths, neighbor] : [neighbor]);
       assert.deepEqual([...f.directories], [parent, existingDirectory]);
       assert.deepEqual(await f.run(args, tool), result);
       assert.deepEqual(f.events, ['open-delete', mode === 'apply' ? 'delete' : 'cancel-delete']);
@@ -567,6 +607,32 @@ test('STORAGE-195 refuses a foreign mask or dialog alongside the owned delete pr
     assert.deepEqual([...f.files], [path]);
     assert.deepEqual(f.events, ['open-delete']);
   }
+});
+
+test('STORAGE-195 refuses foreign overlays while the owned delete prompt settles', async t => {
+  const path = parent + '/kept.csv';
+  for (const deleteCloseOverlay of ['mask', 'dialog']) {
+    await t.test(deleteCloseOverlay, async () => {
+      const f = fixture({deleteCloseOverlay});
+      const result = await f.run({operation_id: 'delete-close-blocked', paths: [path], mode: 'cancel'}, 'dock_storage_delete_files');
+      assert.equal(result.status, 'NOT_APPLIED');
+      assert.match(result.error?.message, /unrelated Studio overlay/);
+      assert.equal(result.cleanup_complete, false);
+      assert.deepEqual([...f.files], [path]);
+      assert.deepEqual(f.events, ['open-delete', 'cancel-delete']);
+    });
+  }
+});
+
+test('STORAGE-195 waits for the owned delete prompt and store when rolling back', async () => {
+  const path = parent + '/kept.csv';
+  const f = fixture({deleteApplyDisabled: true});
+  const result = await f.run({operation_id: 'delete-rollback', paths: [path], mode: 'apply'}, 'dock_storage_delete_files');
+  assert.equal(result.status, 'NOT_APPLIED');
+  assert.match(result.error?.message, /owned deletion control is unavailable/);
+  assert.equal(result.cleanup_complete, true);
+  assert.deepEqual([...f.files], [path]);
+  assert.deepEqual(f.events, ['open-delete', 'cancel-delete']);
 });
 
 test('STORAGE-169 moves one regular file between two exact folders with verified inventories', async () => {
@@ -616,26 +682,71 @@ test('STORAGE-164 and 169 refuse to switch tabs or mutate files when a third tab
   }
 });
 
+test('STORAGE-164 and 169 keep cleanup pending when a destination refresh blocks the return to source', async t => {
+  const path = parent + '/kept.csv';
+  const args = {operation_id: 'blocked-return', path, directory: existingDirectory};
+  for (const tool of ['dock_storage_copy_to', 'dock_storage_move_file']) {
+    await t.test(tool, async () => {
+      const f = fixture({splitFolders: true, blockDestinationRefresh: true});
+      const result = await f.run(args, tool);
+      assert.equal(result.status, 'NOT_APPLIED');
+      assert.equal(result.effect_possible, false);
+      assert.match(result.error?.message, /unrelated Studio overlay/);
+      assert.deepEqual(f.tabActivations, ['destination']);
+      assert.deepEqual([...f.files], [path]);
+      assert.deepEqual(f.events, []);
+      assert.equal(result.cleanup_complete, false);
+      await assert.rejects(f.run({...args, operation_id: 'new-transfer'}, tool), /pending Dock operation/);
+    });
+  }
+});
+
+test('STORAGE-164 and 169 confirm cleanup when blocked on the destination tab before switching', async () => {
+  const path = parent + '/kept.csv';
+  for (const tool of ['dock_storage_copy_to', 'dock_storage_move_file']) {
+    const f = fixture({splitFolders: true, initialTab: 'destination', foreignDialog: true});
+    const result = await f.run({operation_id: 'blocked-start', path, directory: existingDirectory}, tool);
+    assert.equal(result.status, 'NOT_APPLIED', tool);
+    assert.equal(result.cleanup_complete, true);
+    assert.deepEqual(f.tabActivations, []);
+    assert.deepEqual(f.events, []);
+    assert.deepEqual([...f.files], [path]);
+  }
+});
+
 function singleFileZip(name, content) {
-  const local = Buffer.alloc(30);
-  const central = Buffer.alloc(46);
+  return storedZip([[name, content]]);
+}
+
+function storedZip(entries) {
+  const files = [];
+  const directory = [];
+  let offset = 0;
+  for (const [name, content] of entries) {
+    const local = Buffer.alloc(30);
+    const central = Buffer.alloc(46);
+    const filename = Buffer.from(name);
+    local.writeUInt32LE(0x04034b50);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt32LE(crc32(content), 14);
+    local.writeUInt32LE(content.length, 18);
+    local.writeUInt32LE(content.length, 22);
+    local.writeUInt16LE(filename.length, 26);
+    central.writeUInt32LE(0x02014b50);
+    central.writeUInt16LE(20, 4);
+    local.copy(central, 6, 4, 30);
+    central.writeUInt32LE(offset, 42);
+    files.push(local, filename, content);
+    directory.push(central, filename);
+    offset += local.length + filename.length + content.length;
+  }
   const end = Buffer.alloc(22);
-  const filename = Buffer.from(name);
-  local.writeUInt32LE(0x04034b50);
-  local.writeUInt16LE(20, 4);
-  local.writeUInt32LE(crc32(content), 14);
-  local.writeUInt32LE(content.length, 18);
-  local.writeUInt32LE(content.length, 22);
-  local.writeUInt16LE(filename.length, 26);
-  central.writeUInt32LE(0x02014b50);
-  central.writeUInt16LE(20, 4);
-  local.copy(central, 6, 4, 30);
   end.writeUInt32LE(0x06054b50);
-  end.writeUInt16LE(1, 8);
-  end.writeUInt16LE(1, 10);
-  end.writeUInt32LE(central.length + filename.length, 12);
-  end.writeUInt32LE(local.length + filename.length + content.length, 16);
-  return Buffer.concat([local, filename, content, central, filename, end]);
+  end.writeUInt16LE(entries.length, 8);
+  end.writeUInt16LE(entries.length, 10);
+  end.writeUInt32LE(directory.reduce((size, chunk) => size + chunk.length, 0), 12);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...files, ...directory, end]);
 }
 
 test('STORAGE-134 publishes only the intact ZIP when Studio finishes archiving just after the anchor click', async t => {
@@ -651,6 +762,40 @@ test('STORAGE-134 publishes only the intact ZIP when Studio finishes archiving j
   assert.deepEqual(await readFile(join(artifactRoot, result.output.relative_path)), archive);
   assert.deepEqual(f.events, ['download-zip']);
   assert.deepEqual(await f.run(args, 'dock_storage_download_zip'), result);
+});
+
+test('STORAGE-134 publishes a verified group ZIP after the archive loader settles', async t => {
+  const artifactRoot = await mkdtemp(join(tmpdir(), 'storage-zip-group-'));
+  t.after(() => rm(artifactRoot, {recursive: true, force: true}));
+  const names = ['kept.csv', 'second.txt'];
+  const archive = storedZip(names.map(name => [name, Buffer.of(42)]));
+  const f = fixture({artifactRoot, archive, extraSelectedFile: names[1], archiveEventName: 'inputs.zip',
+    archiveDelivery: 'delayed-event'});
+  const paths = names.map(name => parent + '/' + name);
+  const result = await f.run({operation_id: 'download-zip-group', paths}, 'dock_storage_download_zip');
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.deepEqual(result.output, {paths, relative_path: 'storage-zips/inputs.zip', bytes: archive.length,
+    sha256: createHash('sha256').update(archive).digest('hex'), package_saved: false});
+  assert.deepEqual(await readFile(join(artifactRoot, result.output.relative_path)), archive);
+  assert.deepEqual(f.downloadAccess, ['read', 'save']);
+});
+
+test('ZIP refuses an extra loader, an unpaired loader, or upload paths during download capture', async t => {
+  for (const archiveDelivery of ['second-loader', 'loader-without-archive', 'upload-paths']) {
+    await t.test(archiveDelivery, async t => {
+      const artifactRoot = await mkdtemp(join(tmpdir(), 'storage-zip-extra-loader-'));
+      t.after(() => rm(artifactRoot, {recursive: true, force: true}));
+      const archive = singleFileZip('kept.csv', Buffer.of(42));
+      const f = fixture({artifactRoot, archive, archiveDelivery});
+      const result = await f.run({operation_id: 'zip-extra-loader', paths: [parent + '/kept.csv']}, 'dock_storage_download_zip');
+      assert.equal(result.status, 'AMBIGUOUS');
+      assert.equal(result.cleanup_complete, false);
+      assert.deepEqual(f.events, ['download-zip']);
+      assert.deepEqual(f.downloadAccess, []);
+      assert.equal(f.downloadListeners(), 0);
+      assert.deepEqual(await readdir(join(artifactRoot, 'storage-zips')), []);
+    });
+  }
 });
 
 test('ZIP reports the completed download when the artifact name is already occupied', async t => {
@@ -1023,11 +1168,11 @@ test('ZIP verifies the private staged copy of the first matching delivery after 
 });
 
 test('ZIP refuses an active archive or file loader before clicking the menu item', async t => {
-  for (const archiveBusy of ['archive', 'archive-loader', 'download-loader', 'late']) {
+  for (const archiveBusy of ['archive', 'archive-loader', 'download-loader', 'file-loader', 'late']) {
     const artifactRoot = await mkdtemp(join(tmpdir(), 'storage-zip-busy-'));
     t.after(() => rm(artifactRoot, {recursive: true, force: true}));
     const archive = singleFileZip('kept.csv', Buffer.of(42));
-    const f = fixture({artifactRoot, archive, archiveBusy});
+    const f = fixture({artifactRoot, archive, archiveBusy, activeUpload: archiveBusy === 'file-loader'});
     const result = await f.run({operation_id: 'busy-zip', paths: [parent + '/kept.csv']}, 'dock_storage_download_zip');
     assert.equal(result.status, 'NOT_APPLIED', archiveBusy);
     assert.equal(result.effect_possible, false);

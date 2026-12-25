@@ -7,31 +7,32 @@ export function storageFilesTable(rt, main, parent, guardSession) {
   const root = form?.FView?.el?.dom;
   const prefix = root?.getAttribute?.('data-tid');
 
-  function guard() {
+  function guard({allowArchiveLoader = false} = {}) {
     guardSession();
     need(main.Items.Workspace.getActiveTab() === card && card.tab?.el?.dom?.classList.contains('x-tab-active')
       && card.Controller?.FController === form && form.constructor?.name === 'FileStorageForm'
       && form.FView?.el?.dom === root && rt.visible(root) && /^MF;TF(?:-\d+)?;FileStorageForm$/.test(prefix)
       && form.FFileSenderManager === sender && sender?.CurrentDirectory === parent + '/',
       'Open the exact parent in the active Files tab');
-    need(sender.constructor?.name === 'FileSenderManager' && sender.FActiveLoadersCount === 0
+    const expectedLoaders = allowArchiveLoader && sender.FCurrentArchivingCount === 1 ? 1 : 0;
+    need(sender.constructor?.name === 'FileSenderManager' && sender.FActiveLoadersCount === expectedLoaders
       && sender.FLastConflictResult === undefined && !Object.keys(sender.FCurrentUploadFilePaths ?? {}).length,
       'The Files tab has an active upload or unresolved conflict');
   }
 
-  function view() {
-    guard();
+  function view(options) {
+    guard(options);
     return native(inside(root, prefix + ';pnlFileStorage;tbl'));
   }
 
-  function store() {
-    const fileStore = view()?.getStore?.();
+  function store(options) {
+    const fileStore = view(options)?.getStore?.();
     need(fileStore?.$className === 'bg.filedialog.FileStore', 'The Files table is unavailable');
     return fileStore;
   }
 
-  function contents(waiting = false) {
-    const fileStore = store();
+  function contents(waiting = false, options) {
+    const fileStore = store(options);
     if (waiting && fileStore.isLoading?.() === true) return null;
     const observed = readCompleteStoreRows(fileStore, {maxItems});
     const data = fileStore.getData?.();

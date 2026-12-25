@@ -94,10 +94,12 @@ export const storageFilesRenameOp = fileChangeOp('rename_file', {path: pathSchem
   'Rename one supported regular file without replacing an existing entry or changing the file extension.');
 
 export const storageFilesCopyToOp = fileChangeOp('copy_to', {path: pathSchema, directory: pathSchema},
-  'Copy one regular file without replacement. Open the exact source and destination in separate Files tabs. Either tab can be active.');
+  'Copy one regular file without replacement. Open the exact source and destination in separate Files tabs. '
+  + 'If the destination is inside the source folder, open it in the first tab before opening the source in the second. Either tab can be active.');
 
 export const storageFilesMoveOp = fileChangeOp('move_file', {path: pathSchema, directory: pathSchema},
-  'Move one supported regular file without replacement. Open the exact source and destination in separate Files tabs. Either tab can be active.');
+  'Move one supported regular file without replacement. Open the exact source and destination in separate Files tabs. '
+  + 'If the destination is inside the source folder, open it in the first tab before opening the source in the second. Either tab can be active.');
 
 export const storageFilesDeleteOp = fileChangeOp('delete_files', {paths: pathsSchema, mode: {enum: ['apply', 'cancel']}},
   'Delete only the explicitly supplied regular files. Select those exact rows in Studio first. Use mode:"cancel" to answer No and verify no change.');
@@ -129,15 +131,18 @@ async function changeFilesInBrowser(task, runtime, session, table, readback) {
   let files, sourceCard, destinationCard, destinationBefore;
   let storage, before, prompt, attemptedPrompt = false, applied = false, clean = true;
   let navigationPending = false;
+  let switched = false;
   const {refresh, snapshot, inventory, absent, matches} = readback(rt, {
     files: () => files, storage: () => storage, parent: () => activeParent,
     guard, until, releaseFailed: () => { clean = false; },
   });
 
-  function guard(expectedModal = prompt) {
+  function guard(expectedModal = prompt, awaitingDeletePrompt = false) {
     files.guard();
-    const layers = rt.classifyOverlays({prep, expectedModal, ownedWizard: expectedModal ? files.root : null});
-    need(![...layers.foreignDialogs, ...layers.menus, ...layers.blockingMasks]
+    const layers = rt.classifyOverlays({prep, expectedModal, ownedWizard: expectedModal || awaitingDeletePrompt ? files.root : null});
+    const masks = awaitingDeletePrompt ? layers.blockingMasks.filter(el =>
+      !(el === files.root && el.matches?.('.bg-mask-message:not(.x-mask):not(.x-mask-msg)'))) : layers.blockingMasks;
+    need(![...layers.foreignDialogs, ...layers.menus, ...masks]
       .some(element => !element.closest('.x-hidden-offsets')), 'An unrelated Studio overlay appeared');
   }
 
@@ -158,6 +163,7 @@ async function changeFilesInBrowser(task, runtime, session, table, readback) {
       && card.Controller?.FController?.FFileSenderManager?.CurrentDirectory === folder + '/',
       'The exact Files tab could not be activated');
     navigationPending = true;
+    switched = true;
     tab.click();
     while (workspace.getActiveTab() !== card) {
       guardSession();
@@ -186,6 +192,16 @@ async function changeFilesInBrowser(task, runtime, session, table, readback) {
       'The selected and checked rows do not match the requested paths');
   }
 
+  async function settleDelete(owner) {
+    await until(() => {
+      guard(owner);
+      return (!rt.visible(owner) || Boolean(owner.closest('.x-hidden-offsets')))
+        && !files.root.classList.contains('bg-mask-message') && files.store().isLoading?.() !== true;
+    });
+    prompt = null;
+    await refresh();
+  }
+
   async function deleteSelection() {
     verifySelection();
     const button = control(files.root, files.prefix + ';btnDelete');
@@ -194,7 +210,7 @@ async function changeFilesInBrowser(task, runtime, session, table, readback) {
     button.click();
     await until(() => {
       prompt = deletePrompt();
-      guard();
+      guard(prompt, !prompt);
       return prompt;
     });
     const current = await snapshot();
@@ -207,9 +223,7 @@ async function changeFilesInBrowser(task, runtime, session, table, readback) {
     applied = !isCancel;
     const owner = prompt;
     choice.click();
-    await until(() => !rt.visible(owner) || owner.closest('.x-hidden-offsets'));
-    prompt = null;
-    await refresh();
+    await settleDelete(owner);
     const after = await snapshot();
     const expected = new Map(before.rows);
     if (isCancel) verifySelection();
@@ -328,9 +342,7 @@ async function changeFilesInBrowser(task, runtime, session, table, readback) {
         need(native(no)?.isDisabled?.() === false, 'The owned No control is unavailable');
         const owner = prompt;
         no.click();
-        await until(() => !rt.visible(owner) || owner.closest('.x-hidden-offsets'));
-        prompt = null;
-        await refresh();
+        await settleDelete(owner);
         const after = await snapshot();
         verifySelection();
         attemptedPrompt = !matches(before.rows, after.rows);
@@ -338,6 +350,10 @@ async function changeFilesInBrowser(task, runtime, session, table, readback) {
         // Keep cleanup pending when the exact prompt or unchanged storage cannot be proved.
       }
     }
-    return {applied, clean: clean && !applied && !attemptedPrompt && !navigationPending, reason: String(error.message).slice(0, 240)};
+    return {
+      applied,
+      clean: clean && !applied && !attemptedPrompt && !navigationPending && (!switched || activeParent === parent),
+      reason: String(error.message).slice(0, 240),
+    };
   }
 }

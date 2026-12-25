@@ -150,8 +150,9 @@ function zipSurface(task, runtime, session, table, readback) {
   const card = workspace?.getActiveTab?.();
   const form = card?.Controller?.FController;
   const sender = form?.FFileSenderManager;
+  const archiveLoader = {allowArchiveLoader: true};
   function archiveCount(expected) {
-    files.guard();
+    files.guard({allowArchiveLoader: expected !== 0});
     const tabs = workspace.items?.items;
     need(Array.isArray(tabs) && tabs.includes(card), 'The open Files tabs cannot be verified');
     const count = sender.FCurrentArchivingCount;
@@ -179,16 +180,16 @@ function zipSurface(task, runtime, session, table, readback) {
     need(![...layers.foreignDialogs, ...layers.menus, ...layers.blockingMasks]
       .some(el => el !== menu && !el.closest('.x-hidden-offsets')), 'An unrelated Studio overlay appeared');
   }
-  function selection() {
-    const rows = files.contents();
-    const selected = files.view()?.getSelectionModel?.()?.getSelection?.();
+  function selection(options) {
+    const rows = files.contents(false, options);
+    const selected = files.view(options)?.getSelectionModel?.()?.getSelection?.();
     need(Array.isArray(selected) && selected.length === paths.length && paths.every(path => selected.some(row =>
       rows.includes(row) && row.data.Type === 0 && row.data.FilePath === path))
       && rows.every(row => row.data.Checked !== true || selected.includes(row)), 'The selection differs from the requested files');
   }
-  async function until(probe) {
+  async function until(probe, options) {
     while (Date.now() < deadline - 1200) {
-      files.guard();
+      files.guard(options);
       if (probe()) return;
       await new Promise(resolve => setTimeout(resolve, 70));
     }
@@ -211,7 +212,7 @@ function zipSurface(task, runtime, session, table, readback) {
     try {
       if (command === 'confirm') {
         archiveCount();
-        selection();
+        selection(archiveLoader);
         return true;
       }
       if (command === 'click') {
@@ -236,7 +237,7 @@ function zipSurface(task, runtime, session, table, readback) {
           if (!(target instanceof HTMLAnchorElement) || !target.hasAttribute('download')) return;
           try {
             need(returned && !link && sample() === 1, 'The archive link is missing its start or is ambiguous');
-            selection();
+            selection(archiveLoader);
             const url = target.href;
             need(target.download === task.fileName && url.startsWith('blob:' + task.binding.origin + '/'),
               'The observed archive link does not match the request');
@@ -256,12 +257,12 @@ function zipSurface(task, runtime, session, table, readback) {
             }
             sample();
             return false;
-          });
+          }, archiveLoader);
         } finally { document.removeEventListener('click', capture, true); }
         return link;
       }
       if (command === 'prepare') archiveCount(0);
-      else await until(() => archiveCount() === 0);
+      else await until(() => archiveCount() === 0, archiveLoader);
       guard();
       need(typeof globalThis.crypto?.subtle?.digest === 'function', 'A secure browser context is required for archive verification');
       storage = await conn.Session.get_FileStorage();
