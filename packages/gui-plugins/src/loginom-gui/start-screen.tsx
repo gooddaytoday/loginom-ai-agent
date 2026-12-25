@@ -8,7 +8,9 @@ import { retry } from "@opencode/util/retry"
 import { Schema } from "effect"
 import { For, Match, Show, Switch, createMemo, createResource, onCleanup } from "solid-js"
 import { useRepeats } from "./catalog-profile"
+import { dashboardSkills } from "./contract"
 import type definition from "./index"
+import type { MessageRequests } from "./message-request"
 import { describedFiles, fileActions, isTable, recentRows, startCase } from "./start-model"
 
 const isUnavailable = Schema.is(Schema.Struct({ type: Schema.Literal("rpc.unavailable") }))
@@ -31,7 +33,7 @@ function repeated(input: NewSessionSlotInput) {
   return skill && isRepeatSkill(skill.id) ? skill : undefined
 }
 
-export const registerStartScreen: Plugin.Setup<typeof definition> = (ctx) => {
+export function registerStartScreen(ctx: Parameters<Plugin.Setup<typeof definition>>[0], requests: MessageRequests) {
   const startExample = async (input: NewSessionSlotInput) => {
     // The sample is not part of the startup bundle.
     const sample = await import("./sales-demo.csv?raw")
@@ -65,8 +67,16 @@ export const registerStartScreen: Plugin.Setup<typeof definition> = (ctx) => {
     months: ["startMonths", "startMonthsPrompt"],
     forecast: ["startForecast", "startForecastPrompt"],
     totals: ["startTotals", "startTotalsPrompt"],
+    dashboard: ["startDashboard", "startDashboardPrompt"],
     errors: ["startErrors", "startErrorsPrompt"],
   } as const
+
+  const start = (input: NewSessionSlotInput, action: keyof typeof actions) => {
+    const [shown, text] = actions[action]
+    if (action !== "dashboard") return input.start(ctx.t(text), exampleOrigin)
+    // Its skill goes along; the message field adds the file.
+    requests.send({ server: input.server, skills: dashboardSkills, text: ctx.t(text), shown: ctx.t(shown) })
+  }
 
   // Calendar days, so the time zone of the window never moves them.
   const period = (value: { from: string; to: string }) =>
@@ -179,7 +189,7 @@ export const registerStartScreen: Plugin.Setup<typeof definition> = (ctx) => {
                 {(action, index) => (
                   <Button
                     variant={index() === 0 ? "contrast" : "neutral"}
-                    onClick={() => props.input.start(ctx.t(actions[action][1]), exampleOrigin)}
+                    onClick={() => start(props.input, action)}
                   >
                     {ctx.t(actions[action][0])}
                   </Button>

@@ -27,23 +27,26 @@ import { batch, createMemo, createSignal, lazy, onCleanup, Show, Suspense, type 
 import { unwrap } from "solid-js/store"
 import setupAppVerified from "./app-verified"
 import closeConversation from "./close-conversation"
-import { improveAction, reviewAction, stageDEntriesEnabled } from "./catalog"
-import { registerComposer } from "./composer"
+import { dashboardAction, improveAction, reviewAction, stageDEntriesEnabled } from "./catalog"
+import { packageRequest, registerComposer } from "./composer"
 import {
   DashboardLink,
   PackagePicker,
+  type MessageRequest,
   type PackageAction,
   type PackageInput,
   type PackageSelection,
   type RemotePackageSelection,
 } from "./contract"
 import { registerConversationSkill } from "./conversation-skill"
+import { registerDashboardCard } from "./dashboard-card"
 import { transitionDashboard, type DashboardState, type DashboardStore } from "./dashboard-machine"
 import { allocateManagedFolder, availableProjectName, conversationTitle, ManagedFolders } from "./folders"
 import { registerFilesAndSteps } from "./files-and-steps"
 import type definition from "./index"
 import { restoreLocalPackage, savedLocalPackagePath, saveLocalPackagePath } from "./local-package"
 import { transitionUploadWarning, type UploadWarningEvent, type UploadWarnings } from "./machine"
+import { createMessageRequests } from "./message-request"
 import { openModelServer } from "./model-server-dialog"
 import { modelServerSetupID } from "./model-server-setup"
 import { createNavigationActions } from "./navigation-actions"
@@ -154,7 +157,8 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   setupPackageReview(ctx, packageSchema, connection.packageViewConnection)
   closeConversation(ctx)
   registerNodeContext(ctx)
-  registerNumberTable(ctx, packageSchema)
+  const requests = createMessageRequests(ctx)
+  registerNumberTable(ctx, packageSchema, requests)
   setupTurnPresentation(ctx)
   // The product runs on Desktop; a browser keeps the timeline's own live rows.
   if (ctx.desktop) registerWorkLine(ctx, protection, (sessionID) => packageWindows.inSight(sessionID))
@@ -170,20 +174,17 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const [opened, setOpened] = createSignal<{ server: string; sessionID: string; selection: RemotePackageSelection }>()
   const router = builtinContext(ctx).router
   let openingPackageAction = false
-  // A check asked where no message field is: the next field on that server sends it.
-  const [pendingReview, setPendingReview] = createSignal<RemotePackageSelection>()
 
-  const startReview = (selection: RemotePackageSelection) => {
-    setPendingReview(selection)
-    setTimeout(() => {
-      if (pendingReview() !== selection) return
-      setPendingReview(undefined)
-      ctx.toast.show({ variant: "error", title: ctx.t("failed") })
-    }, 15_000)
+  // The next new conversation opens with the choice of a file.
+  const choosingFile = createSignal(false)
+
+  // Asked on a page without a message field: back to the field it was opened from, or a new one.
+  const ask = (request: MessageRequest) => {
+    requests.send(request)
 
     // The packages page knows the field it was opened from; opened from the sidebar it has none.
     if (activePackages()?.ownerPath) return ctx.commands.run("common.goBack")
-    builtinContext(ctx).layout.draft({ server: selection.connection.server, prompt: "" })
+    builtinContext(ctx).layout.draft({ server: request.server, prompt: "" })
   }
 
   const openPackageAction = async (action: typeof improveAction, selection: RemotePackageSelection) => {
@@ -226,26 +227,29 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     }
   }
 
+  const packageAction = (action: typeof reviewAction | typeof dashboardAction | typeof improveAction): PackageAction => ({
+    id: action.id,
+    get title() {
+      return ctx.t(action.packageLabel)
+    },
+    get description() {
+      return ctx.t(`catalog.item.${action.id}.description`)
+    },
+    run(input) {
+      if (input.kind !== "loginom") return
+
+      const request = packageRequest(ctx, action.id, input)
+
+      if (request) return ask(request)
+      void openPackageAction(improveAction, input)
+    },
+  })
+
   createKeyed(ctx.use(PackagePicker), (picker) => {
     if (!stageDEntriesEnabled()) return
 
-    for (const action of [reviewAction, improveAction]) {
-      onCleanup(picker.register({
-        id: action.id,
-        get title() {
-          return ctx.t(action.packageLabel)
-        },
-        get description() {
-          return ctx.t(`catalog.item.${action.id}.description`)
-        },
-        run(input) {
-          if (input.kind !== "loginom") return
-
-          if (action.id === reviewAction.id) return startReview(input)
-          void openPackageAction(action, input)
-        },
-      }))
-    }
+    for (const action of [reviewAction, dashboardAction, improveAction])
+      onCleanup(picker.register(packageAction(action)))
   })
 
   ctx.add(BuiltinSlot, {
@@ -369,6 +373,8 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     setConversationDraft({ id, draft })
     builtinContext(ctx).router.openPage("new-skill", new URLSearchParams({ draft: id }))
   })
+
+  registerDashboardCard(ctx)
 
   const Picker = lazy(() => import("./package-picker"))
   const Packages = lazy(() => import("./packages-page"))
@@ -504,10 +510,10 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     opened,
     clearOpened: () => setOpened(undefined),
     run,
-    pendingReview,
-    clearPendingReview: () => setPendingReview(undefined),
+    requests,
+    choosingFile,
   })
-  registerStartScreen(ctx)
+  registerStartScreen(ctx, requests)
 
   ctx.add(BuiltinSlot, {
     at: "composer.above",
@@ -546,7 +552,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
       const current = () => selected() ?? restored().selection
 
-      const guard = watchPackageSelection(ctx, current, () => selectPackage(undefined), connectionCheck)
+      const guard = watchPackageSelection(ctx, current, (next) => selectPackage(next), connectionCheck)
       const variables = watchPackageVariables(ctx, guard)
 
       return (
@@ -564,9 +570,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
               open({ upload: { ownerPath, file }, select: selectPackage })
             }}
             variables={variables}
-            run={async (action, selection) => {
-              if ((await guard.verify(selection)) && selected() === selection) run(action, selection)
-            }}
+            run={run}
           />
         </Suspense>
       )
@@ -581,7 +585,15 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     },
     render: () => (
       <Suspense>
-        <Catalog />
+        <Catalog
+          dashboard={{
+            fromFile() {
+              choosingFile[1](true)
+              ctx.layout.draft({ prompt: "" })
+            },
+            fromPackage: () => open({ action: packageAction(dashboardAction) }),
+          }}
+        />
       </Suspense>
     ),
   })

@@ -50,8 +50,8 @@ export function fileActions(columns: Extract<FileSummary, { status: "table" }>["
 
   if (!numbers.length) return ["errors" as const]
 
-  if (!columns.some((column) => column.kind === "date")) return ["totals" as const, "errors" as const]
+  if (!columns.some((column) => column.kind === "date")) return ["totals" as const, "dashboard" as const, "errors" as const]
 
   // A column's name does not say what it means: a payment's amount is not revenue.
-  return ["months" as const, "forecast" as const, "errors" as const]
+  return ["months" as const, "dashboard" as const, "forecast" as const, "errors" as const]
 }

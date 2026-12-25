@@ -52,23 +52,48 @@ export function refuseUnasked(request,source,nodes,reason){
  throw error;
 }
 
+function sourceChannel({operation,execute,onRecord,now,receiptOptions},ctx,config,source){
+ const request=operation.parameters;
+ return createNodeProcedure({operation,execute,record:onRecord,now,maxSteps:4096,...config,signal:ctx.signal,
+  preparedNodeContext:{document_id:request.document_id,workflow_ref:request.workflow_ref,node:source.ref},
+  wrapMutation:(code,r)=>withBrowserReceipt('('+code+')(page)',{...receiptOptions(r.id,r.action_key,r.signature),operation_id:r.id})});
+}
+async function idle(channel,source){
+ const state=await channel.observe({condition:'source output activity before the edit',readOutputs:true,
+  ready:s=>s.prepared_node_context?.surface==='graph'&&s.wizard?.status==='absent'&&s.node_outputs?.verified===true});
+ const ports=source.kind==='table'?state.node_outputs.ports:state.node_outputs.variable_ports??[];
+ return ports.find(p=>p.index===source.output)?.active===false;
+}
+// The table input of a reopened submodel shows a new node only the fields its saved nodes use, all of them linked, even after the
+// outer source has run. The submodel's own run fills it.
+async function refusePartialSubmodelInput(options,ctx,config){
+ const {operation}=options,request=operation.parameters;
+ if(operation.submodelConfiguredHere?.())return;
+ const graph=await operation.nodeTargetAdapter.observe({document_id:request.document_id,workflow_ref:request.workflow_ref},ctx.deadline,ctx.signal);
+ for(const source of inputSources(graph,request)){
+  const found=graph.nodes.find(n=>n.ref.node_id===source.node_id);
+  if(source.kind!=='table'||found?.boundary_role!=='input'||!await idle(sourceChannel(options,ctx,config,found),source))continue;
+  const instruction='Leave the submodel with dock_prepare (graph_navigation direction:"leave"). 1) Execute the submodel itself: dock_node_apply on this control.supernode with mode:"tabular_boundary", parameters:{}, inputs:[], mappings:[], finish:"execute"; '
+   +'the application asks the user about exports itself. 2) Only if it cannot run because its output is not connected yet: execute the node that feeds it, then connect that node again by the same dock_node_apply with inputs:[{source,output,input:0,replace_existing:true}] and finish:"done". '
+   +'Then enter the submodel again and repeat this request with the new references and a NEW operation_id.';
+  const error=Error('This submodel has not run since the package was opened, so its input shows only a part of its fields. No node was created. '+instruction);
+  error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,instruction};
+  throw error;
+ }
+}
+
 // A source that has not run in this session (a reopened package) gives the next node only a part of its fields, all of
 // them linked, so nothing in that node shows the gap. Loginom's own sign is an inactive output. Run each such SOURCE once
 // before the edit; the edited node itself is never run here, it may be the broken one.
 export async function activateSources(options,ctx,config){
- const {operation,execute,onRecord,now,receiptOptions}=options,request=operation.parameters;
+ const {operation,onRecord}=options,request=operation.parameters;
  const graph=await operation.nodeTargetAdapter.observe({document_id:request.document_id,workflow_ref:request.workflow_ref},ctx.deadline,ctx.signal);
  for(const source of inputSources(graph,request)){
   const found=graph.nodes.find(n=>n.ref.node_id===source.node_id);
   if(!found||found.locked||found.boundary_role!==undefined||found.type==='variables.user')continue;
-  const channel=createNodeProcedure({operation,execute,record:onRecord,now,maxSteps:4096,...config,signal:ctx.signal,
-   preparedNodeContext:{document_id:request.document_id,workflow_ref:request.workflow_ref,node:found.ref},
-   wrapMutation:(code,r)=>withBrowserReceipt('('+code+')(page)',{...receiptOptions(r.id,r.action_key,r.signature),operation_id:r.id})});
   // Read just before the decision: an earlier run may have activated this source through a common ancestor.
-  const state=await channel.observe({condition:'source output activity before the edit',readOutputs:true,
-   ready:s=>s.prepared_node_context?.surface==='graph'&&s.wizard?.status==='absent'&&s.node_outputs?.verified===true});
-  const ports=source.kind==='table'?state.node_outputs.ports:state.node_outputs.variable_ports??[];
-  if(ports.find(p=>p.index===source.output)?.active!==false)continue;
+  const channel=sourceChannel(options,ctx,config,found);
+  if(!await idle(channel,source))continue;
   if(request.finish==='done'){
    const nodes=unasked(graph,source.node_id);
    if(nodes.length){
@@ -126,6 +151,7 @@ export function withSourceActivation(drivers,options,config,{readOnly=false}={})
   &&request.finish!=='close'&&drivers.beforeTarget&&(request.inputs?.length||request.variable_inputs?.length))
   return {...drivers,async beforeTarget(ctx){
    await refuseSecondRun(options,ctx);
+   await refusePartialSubmodelInput(options,ctx,config);
    try{return await drivers.beforeTarget(ctx);}
    catch(error){
     if(error.nodePhaseRefusal?.status!=='NOT_APPLIED'||!/ preflight requires an active source output/.test(error.message))throw error;

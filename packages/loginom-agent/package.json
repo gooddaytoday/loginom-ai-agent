@@ -20,6 +20,7 @@
     "./package-view-contract": "./src/package-view-contract.ts",
     "./loginom-metadata": "./src/loginom-metadata.ts",
     "./conversation-skill": "./src/conversation-skill.ts",
+    "./dashboard-page": "./src/dashboard-page-contract.ts",
     "./work-contract": "./src/work-contract.ts",
     "./package-list": "./src/package-list-contract.ts",
     "./plan": "./src/plan-contract.ts",

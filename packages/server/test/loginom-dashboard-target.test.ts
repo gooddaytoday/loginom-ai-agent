@@ -316,7 +316,7 @@ describe("loginom.dashboard (B2.9h)", () => {
           {
             code: "LOGINOM_GENERATION_UNAVAILABLE",
             message:
-              'LOGINOM_GENERATION_UNAVAILABLE: {"reason":"Подключение изменилось. Откройте dashboard заново из Studio."}',
+              'LOGINOM_GENERATION_UNAVAILABLE: {"reason":"Подключение к Loginom изменилось. Повторите действие, а дашборд Studio откройте из Studio заново."}',
           },
         ])
         expect(yield* Effect.promise(() => fs.readdir(Dashboard.root()))).toEqual(before)

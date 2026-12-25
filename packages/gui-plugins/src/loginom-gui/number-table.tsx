@@ -3,10 +3,12 @@ import { BuiltinSlot } from "@opencode/plugin/gui/builtin"
 import { Option } from "effect"
 import { createMemo, createResource, createSignal, For, onCleanup, Show } from "solid-js"
 import en from "./i18n/en"
+import { dashboardSkills } from "./contract"
 import type definition from "./index"
+import type { MessageRequests } from "./message-request"
 import { decodeOutputSample, type OutputRows } from "./node-output"
 import { requestSample, type SampleState } from "./node-output/machine"
-import { cellText, inputRows, nodeFacts, rowName, turnTable, type Cell, type NumberTable } from "./number-facts"
+import { cellText, dashboardSource, inputRows, nodeFacts, rowName, turnTable, type Cell, type NumberTable } from "./number-facts"
 import { componentName, componentKey } from "./package-schema/graph"
 import type { PackageSchemaNavigation } from "./package-schema/renderer"
 import { rowFlow, settings, storedNode } from "./package-schema/settings"
@@ -17,7 +19,7 @@ type Selection = { found: NumberTable; value: string; column: string; row: strin
 
 const panelID = "number"
 
-export function registerNumberTable(ctx: Context, schema: PackageSchemaNavigation) {
+export function registerNumberTable(ctx: Context, schema: PackageSchemaNavigation, requests: MessageRequests) {
   const panelKey = `${ctx.id}:${panelID}`
   const [selections, setSelections] = createSignal(new Map<string, Selection>())
   const tab = {
@@ -63,6 +65,18 @@ export function registerNumberTable(ctx: Context, schema: PackageSchemaNavigatio
       )
     },
   })
+
+  const buildDashboard = (session: MountedSession, found: NumberTable) =>
+    requests.send({
+      server: session.server.id,
+      session: session.id,
+      skills: dashboardSkills,
+      // Labels repeat, so the agent gets the node itself; the person sees only the short line.
+      text: ctx.t("number.dashboardPrompt", {
+        node: JSON.stringify({ label: found.node.label, guid: found.node.guid, port: found.port }),
+      }),
+      shown: ctx.t("number.dashboard"),
+    })
 
   ctx.add(BuiltinSlot, {
     at: "session.timeline.end",
@@ -114,6 +128,12 @@ export function registerNumberTable(ctx: Context, schema: PackageSchemaNavigatio
                       session={input.session}
                       found={table()}
                       pick={(selection) => select(input.session, selection)}
+                      dashboard={() => {
+                        const data = input.session.server.data.session
+                        const id = input.session.id
+                        const source = dashboardSource(data.message.list(id), data.get(id)?.revert?.messageID)
+                        return source && (() => buildDashboard(input.session, source))
+                      }}
                     />
                   )}
                 </Show>
@@ -132,6 +152,8 @@ function ResultTable(props: {
   session: MountedSession
   found: NumberTable
   pick: (selection: Selection) => void
+  /** Sends the request for a dashboard of this table; undefined when there is none to offer. */
+  dashboard: () => VoidFunction | undefined
 }) {
   const ctx = props.ctx
   const [open, setOpen] = createSignal(false)
@@ -202,15 +224,24 @@ function ResultTable(props: {
 
   return (
     <div class="my-2 flex min-w-0 flex-col items-start gap-1.5 text-13-regular">
-      <button
-        type="button"
-        class="min-w-0 rounded text-start text-v2-text-text-muted wrap-anywhere hover:text-v2-text-text-base"
-        aria-expanded={open()}
-        onClick={toggle}
-      >
-        <span aria-hidden="true">{open() ? "▾ " : "▸ "}</span>
-        {ctx.t("number.line", { node: props.found.node.label })} · {ctx.plural("output.rows", props.found.rowCount)}
-      </button>
+      <div class="flex w-full min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-1.5">
+        <button
+          type="button"
+          class="min-w-0 rounded text-start text-v2-text-text-muted wrap-anywhere hover:text-v2-text-text-base"
+          aria-expanded={open()}
+          onClick={toggle}
+        >
+          <span aria-hidden="true">{open() ? "▾ " : "▸ "}</span>
+          {ctx.t("number.line", { node: props.found.node.label })} · {ctx.plural("output.rows", props.found.rowCount)}
+        </button>
+        <Show when={props.dashboard()}>
+          {(build) => (
+            <ctx.ui.Button variant="neutral" size="small" onClick={() => build()()}>
+              {ctx.t("number.dashboard")}
+            </ctx.ui.Button>
+          )}
+        </Show>
+      </div>
       <Show when={open()}>
         <Show when={rows().length}>
           <Show when={hint()}>

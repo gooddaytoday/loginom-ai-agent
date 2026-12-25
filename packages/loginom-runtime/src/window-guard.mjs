@@ -57,7 +57,7 @@ function install({ name }) {
     const stop = !pass && globalThis === top && event instanceof MouseEvent && guard.stop?.(event)
     // The clock decides here, not a timer: a covered window runs its timers late.
     if (!pass && !stop && Date.now() >= guard.until) {
-      if (/^(?:mousedown|keydown|beforeinput|paste|drop)$/.test(type)) guard.touched = Date.now()
+      if (/^(?:pointerdown|mousedown|keydown|beforeinput|paste|drop)$/.test(type)) guard.touched = Date.now()
       return
     }
     // A cancelled pointer event would take the agent's next mouse events away with it: it is only hidden.

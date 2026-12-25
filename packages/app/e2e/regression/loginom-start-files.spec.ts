@@ -81,7 +81,7 @@ test("a single table offers what its columns allow without guessing what a sum m
   const { add, card } = await open(page, 1280)
   await add("sales.csv")
   await expect(page.getByRole("heading", { level: 1, name: "Вот что в файле" })).toBeVisible()
-  await expect(card.getByRole("button")).toHaveText(["Показать итоги по месяцам", "Построить прогноз", "Найти ошибки"])
+  await expect(card.getByRole("button")).toHaveText(["Показать итоги по месяцам", "Построить дашборд", "Построить прогноз", "Найти ошибки"])
   await page.screenshot({ path: testInfo.outputPath("start-file-one.png") })
   // The second file turns the card into the list and takes the ready tasks away.
   await add("contract.pdf")

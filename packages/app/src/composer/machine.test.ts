@@ -305,6 +305,53 @@ describe("composer submit machine", () => {
     ])
   })
 
+  describe("a note that accompanies the message", () => {
+    const note = {
+      type: "note" as const,
+      origin: "loginom-gui",
+      commentID: "package",
+      label: "Margin.lgp",
+      icon: "cube",
+      subject: "the package",
+      comment: "",
+    }
+
+    const accompany = { note, sent() {} }
+    const started = (input: Partial<SubmitSnapshot>) =>
+      replay([{ type: "submit", snapshot: snapshot({ accompany, ...input }), done }]).effects.find(
+        (effect) => effect.type === "session.start",
+      )?.value.context
+
+    test("joins a message only", () => {
+      expect(started({})).toMatchObject([note])
+      expect(started({ text: "/review", commands: [{ name: "review" }] })).toEqual([])
+      expect(started({ mode: "shell" })).toEqual([])
+    })
+
+    test("is not something to send by itself", () => {
+      expect(started({ text: " " })).toBeUndefined()
+    })
+
+    test("shows with a held message, comes back when it is cancelled and is not added twice", () => {
+      const cleared: Prompt = [{ type: "text", content: "", start: 0, end: 0 }]
+
+      const held = replay([
+        { type: "submit", snapshot: snapshot({ selection: undefined, loading: true, session, accompany }), done },
+        { type: "hold.cleared", attempt: 1, cleared },
+      ])
+
+      const shown = held.effects.find((effect) => effect.type === "hold.show")?.snapshot.draft
+      expect(shown?.context).toMatchObject([note])
+      expect(shown?.sent).toBe(accompany.sent)
+
+      const stopped = transitionComposerSubmit(held.state, { type: "stop" })
+      expect(stopped.effects.find((effect) => effect.type === "hold.cancel")?.snapshot.draft.context).toMatchObject([note])
+
+      const loaded = transitionComposerSubmit(held.state, { type: "hold.loaded", attempt: 1, selection, commands: [] })
+      expect(loaded.effects.find((effect) => effect.type === "session.start")?.value.context).toMatchObject([note])
+    })
+  })
+
   test.each([
     { name: "a slash command", input: { text: "/review" } },
     { name: "a shell command", input: { mode: "shell" } },

@@ -1958,6 +1958,77 @@ test('a new agent copy skips a name that an earlier Loginom session still locks'
   assert.equal((await server.execute('begin', {originalPath:original})).path, '/user/Продажи — правка агента 2.lgp');
 });
 
+// Seen live, and the same after a lost connection: the conversation's own copy opens for reading only, because an
+// earlier Loginom session still holds it. Every way on was refused and the person had to close a package.
+for (const [name, lock, from] of [
+  ['its own path while it is open for reading only', 'open', copy => copy],
+  ['its own path while another session locks it', 'file', copy => copy],
+  ['the original path', 'open', () => original],
+]) test('a locked agent copy goes on in the next copy, asked for by ' + name, async t => {
+  const {files, server, copy, revision, storage, journal, status} = await fixture(t);
+  const saved = files.get(copy);
+  const {workspace, busy} = storage;
+  storage.busy = async path => path === copy || busy(path);
+  if (lock === 'open') storage.workspace = async path => path === copy ? {modified:false, running:false, readOnly:true} : workspace(path);
+  const next = await server.execute('begin', {originalPath:from(copy), operationId:'next'});
+  assert.equal(next.path, '/user/Продажи — правка агента 2.lgp');
+  assert.equal(next.originalPath, original);
+  assert.notEqual(next.revision, revision);
+  assert.equal(files.get(next.path), saved);
+  assert.equal(files.get(copy), saved);
+  assert.equal(files.get(original), 'original package');
+  // It is the conversation's copy now: edits go there, and the locked one points to it.
+  assert.equal(await server.editAccess(next.path), 'draft');
+  assert.equal(await server.guard(copy), next.path);
+  assert.deepEqual(await server.execute('begin', {originalPath:next.path}), next);
+  assert.deepEqual(await server.execute('begin', {originalPath:original}), next);
+  // The changes card still compares with the original as the first copy took it, and both its buttons work.
+  files.set(next.path, 'edited further');
+  storage.workspace = async path => path === next.path ? {modified:false, running:false, readOnly:false} : workspace(path);
+  const card = await server.execute('review', {path:next.path});
+  assert.equal(card.originalPath, original);
+  assert.equal(card.copyPath, next.path);
+  assert.equal((await readPackageCopyStatus(journal, card)).kind, 'draft');
+  assert.equal((await status(revision)).kind, 'stale');
+  const version = await server.execute('save-version', {revision:card.revision, fingerprint:card.revision});
+  assert.equal(version.path, firstVersion);
+  assert.equal(files.get(firstVersion), 'edited further');
+  storage.workspace = workspace;
+  await server.execute('replace-original', {confirmed:true, sourcePath:version.path, fingerprint:version.fingerprint, recordID:version.recordID});
+  assert.equal(files.get(original), 'edited further');
+  assert.equal(files.get(backupPath), 'original package');
+});
+
+test('a copy that is open here for editing stays the conversation\'s copy', async t => {
+  const {files, server, copy, revision, storage} = await fixture(t);
+  const before = [...files.keys()];
+  storage.busy = async path => path === copy;
+  storage.workspace = async () => ({modified:true, running:false, readOnly:false});
+  for (const originalPath of [original, copy])
+    assert.deepEqual(await server.execute('begin', {originalPath}), {originalPath:original, path:copy, revision});
+  assert.deepEqual([...files.keys()], before);
+});
+
+test('a next copy whose reply was lost is settled, not doubled', async t => {
+  const {files, runtime, server, copy, storage} = await fixture(t);
+  const {busy, copy:write} = storage;
+  storage.busy = async path => path === copy || busy(path);
+  storage.copy = async (...args) => { await write(...args); throw Error('connection lost'); };
+  const input = {originalPath:copy, operationId:'next'};
+  const next = await server.execute('begin', input);
+  storage.copy = write;
+  assert.deepEqual(await runtime().execute('begin', {originalPath:next.path}), next);
+  assert.deepEqual([...files.keys()].sort(), [original, copy, next.path].sort());
+});
+
+test('a copy of an earlier conversation\'s copy takes the next number', async t => {
+  const {files, server} = await fixture(t, {start:false});
+  const earlier = '/user/Продажи — правка агента.lgp';
+  files.set(earlier, 'edited earlier');
+  const next = await server.execute('begin', {originalPath:earlier});
+  assert.deepEqual([next.originalPath, next.path], [earlier, '/user/Продажи — правка агента 2.lgp']);
+});
+
 // D17(в), owner decision 3 (A19 №2/№4, B19 №2): a save of the agent copy under a new name was refused («Save requires
 // the owned agent copy»). The copy is saved under a free name in the user's folder or the original's folder; the
 // original, the open copy and its card stay as they are, the journal records the file, and no existing name is replaced.

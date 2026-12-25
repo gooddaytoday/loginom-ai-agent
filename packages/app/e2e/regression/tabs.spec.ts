@@ -1130,13 +1130,14 @@ for (const viewport of [
     await packageAction.click()
     await expect(page.getByText("Package action 1: /user/Другой аккаунт.lgp")).toBeVisible()
 
+    // Settings saved again for the same account keep the package, and its action does not wait for the next check.
     const actionStatus = Promise.withResolvers<void>()
     holdStatus = actionStatus.promise
     generation = 4
     await packageAction.click()
+    await expect(page.getByText("Package action 2: /user/Другой аккаунт.lgp")).toBeVisible()
     actionStatus.resolve()
-    await expect(packageAction).toHaveCount(0)
-    await expect(page.getByText("Package action 2: /user/Другой аккаунт.lgp")).toHaveCount(0)
+    await expect(packageAction).toBeVisible()
 
     await page.getByRole("button", { name: "Из Loginom" }).click()
     await expect(recents.getByRole("option")).toHaveText([/Другой аккаунт/])

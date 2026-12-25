@@ -1,6 +1,6 @@
 import type { SessionMessageInfo } from "@opencode/client/promise"
 import { expect, test } from "bun:test"
-import { cellText, inputRows, mainResult, nodeFacts, rowName, turnTable } from "./number-facts"
+import { cellText, dashboardSource, inputRows, mainResult, nodeFacts, rowName, turnTable } from "./number-facts"
 import type { Snapshot } from "./package-schema/contract"
 
 const column = (name: string, type: string, index: number) => ({ index, name, label: name, type })
@@ -70,6 +70,29 @@ test("a turn without a table of its own has no line", () => {
   expect(turnTable(history(user("u1"), assistant("a1", [grouped]), user("u2"), assistant("a2", [])))).toBeUndefined()
   expect(turnTable(history(user("u1"), assistant("a1", [grouped], { error: { type: "aborted" } })))).toBeUndefined()
   expect(turnTable(history(user("u1"), assistant("a1", [grouped])), "u1")).toBeUndefined()
+})
+
+test("a dashboard is offered for a table of several rows, and not under the dashboard itself", () => {
+  const page = { type: "tool", id: "call-page", name: "dashboard_page", state: { status: "completed", input: {}, metadata: {} } }
+  const total = step("t", "transform.group_data", table("t-out", [[text("Всего"), integer(7)]]))
+  expect(dashboardSource(history(user("u1"), assistant("a1", [source, grouped])))?.node.label).toBe("Узел g")
+  expect(dashboardSource(history(user("u1"), assistant("a1", [total])))).toBeUndefined()
+  expect(dashboardSource(history(user("u1"), assistant("a1", [grouped, page])))).toBeUndefined()
+  expect(dashboardSource(history(user("u1"), assistant("a1", [grouped, page]), user("u2"), assistant("a2", [grouped])))?.node.label).toBe("Узел g")
+})
+
+test("a dashboard is offered for the result, not for the agent's own check of it", () => {
+  const named = (id: string, label: string, count: number) => {
+    const part = applied(id, "transform.group_data", count)
+    part.state.metadata.loginom.node.label = label
+    return part
+  }
+  const turn = history(user("u1"), assistant("a1", [named("r", "Итоги", 24), named("d", "Проверка: дубликаты", 5)]))
+
+  expect(dashboardSource(turn)?.node.label).toBe("Итоги")
+  // The line «Откуда эти числа» keeps naming what the turn showed last.
+  expect(turnTable(turn)?.node.label).toBe("Проверка: дубликаты")
+  expect(dashboardSource(history(user("u1"), assistant("a1", [named("d", "Проверка: дубликаты", 5)])))).toBeUndefined()
 })
 
 test("numbers are told from text by the cell type and grouped only when long", () => {

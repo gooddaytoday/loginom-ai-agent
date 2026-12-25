@@ -1,3 +1,4 @@
+import { dashboardPageTool } from "@loginom-ai-agent/loginom-agent/dashboard-page"
 import type { SessionMessageInfo } from "@opencode/client/promise"
 import { Schema } from "effect"
 import { decodeNodeOutput, deliveredRows, type OutputRows } from "./node-output"
@@ -92,8 +93,8 @@ function exportedFrom(history: readonly SessionMessageInfo[], stretch: readonly 
  * The result the person saw, among those of `stretch`: what feeds the exported file, else the last one with more than
  * one row (a total or a check is a single row), else the last one. Sources and exports are no results.
  */
-export function mainResult(history: readonly SessionMessageInfo[], stretch = history) {
-  const results = tables(stretch).filter((table) => !/^(imports|exports)\./.test(table.node.type))
+export function mainResult(history: readonly SessionMessageInfo[], stretch = history, counts = (_: NumberTable) => true) {
+  const results = tables(stretch).filter((table) => !/^(imports|exports)\./.test(table.node.type) && counts(table))
   const fed = exportedFrom(history, stretch)
 
   const picked =
@@ -105,15 +106,38 @@ export function mainResult(history: readonly SessionMessageInfo[], stretch = his
   return picked && results.find((table) => table.partID === picked.partID)
 }
 
-/** The result of the finished last turn. */
-export function turnTable(messages: readonly SessionMessageInfo[], revertID?: string) {
+/** The result of the finished last turn, among the tables that `counts` admits. */
+export function turnTable(
+  messages: readonly SessionMessageInfo[],
+  revertID?: string,
+  counts?: (table: NumberTable) => boolean,
+) {
   const shown = visible(messages, revertID)
   const turn = shown.slice(shown.findLastIndex((message) => message.type === "user") + 1)
   const answer = turn.findLast((message) => message.type === "assistant")
 
   if (!answer || answer.error || !answer.content.some((part) => part.type === "text" && part.text.trim())) return
 
-  return mainResult(shown, turn)
+  return mainResult(shown, turn, counts)
+}
+
+/** The table a dashboard can show; undefined when the turn has already made the dashboard. */
+export function dashboardSource(messages: readonly SessionMessageInfo[], revertID?: string) {
+  const shown = visible(messages, revertID)
+  const turn = shown.slice(shown.findLastIndex((message) => message.type === "user") + 1)
+  const made = turn.some(
+    (message) =>
+      message.type === "assistant" &&
+      message.content.some(
+        (part) => part.type === "tool" && part.name === dashboardPageTool && part.state.status === "completed",
+      ),
+  )
+  // The agent names its own checks so, and `finalNodes` of a package skips them the same way.
+  const result = (table: NumberTable) => !table.node.label.startsWith("Проверка:")
+  const found = made ? undefined : turnTable(messages, revertID, result)
+
+  // A single row has nothing to compare or to follow over time.
+  return found && found.rowCount > 1 ? found : undefined
 }
 
 /** `exact` keeps every digit: the table is for reading, the panel of one number shows it whole. */

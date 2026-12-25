@@ -9,11 +9,19 @@ import { createKeyed, type Plugin } from "@opencode/plugin/gui"
 import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
+import { uuid } from "@opencode/util/uuid"
 import { createMemo, createSignal, For, onCleanup, Show, type Accessor, type Signal } from "solid-js"
-import { improveAction, reviewAction, stageDEntriesEnabled } from "./catalog"
-import type { PackageAction, PackageSelection, RemotePackageSelection } from "./contract"
+import { dashboardAction, improveAction, reviewAction, stageDEntriesEnabled } from "./catalog"
+import {
+  dashboardSkills,
+  type MessageRequest,
+  type PackageAction,
+  type PackageSelection,
+  type RemotePackageSelection,
+} from "./contract"
 import type definition from "./index"
 import { readPackageFile } from "./local-package"
+import type { MessageRequests } from "./message-request"
 import { watchPackageSelection } from "./package-selection"
 
 const packageFile = {
@@ -23,8 +31,33 @@ const packageFile = {
 
 const legacyCatalogActions = ["composerImprove"] as const
 
+type Context = Parameters<Plugin.Setup<typeof definition>>[0]
+
+/** The request a package button sends at once. «Улучшить» has none: its text waits for the person's own words. */
+export function packageRequest(ctx: Context, action: string, entry: RemotePackageSelection): MessageRequest | undefined {
+  const { name } = entry.package
+  const { server } = entry.connection
+  const path = JSON.stringify(entry.package.path)
+
+  if (action === reviewAction.id)
+    return {
+      server,
+      skills: [reviewAction.id],
+      text: ctx.t("composerReviewPrompt", { path }),
+      shown: ctx.t("packageReview.request", { name }),
+    }
+
+  if (action === dashboardAction.id)
+    return {
+      server,
+      skills: dashboardSkills,
+      text: ctx.t("composerDashboardPrompt", { path }),
+      shown: ctx.t("composerDashboardShown", { name }),
+    }
+}
+
 export function registerComposer(
-  ctx: Parameters<Plugin.Setup<typeof definition>>[0],
+  ctx: Context,
   packages: {
     actions: Accessor<readonly PackageAction[]>
     refresh: Accessor<number>
@@ -34,22 +67,27 @@ export function registerComposer(
     clearOpened(): void
     showDiagram(selection: PackageSelection, localPath?: string): void
     run(action: PackageAction, selection: RemotePackageSelection): void
-    pendingReview: Accessor<RemotePackageSelection | undefined>
-    clearPendingReview(): void
+    requests: MessageRequests
+    choosingFile: Signal<boolean>
   },
 ) {
   // A package from Loginom stays with its draft only while this window runs, like the draft's other unsent state.
-  const drafts = new WeakMap<object, Signal<RemotePackageSelection | undefined>>()
+  const drafts = new WeakMap<object, Record<"selection" | "confirmed", Signal<RemotePackageSelection | undefined>>>()
   const stageD = stageDEntriesEnabled()
 
   const draftPackage = (draft: ComposerSlotInput["draft"]) => {
     const existing = drafts.get(draft)
 
     if (existing) return existing
-    const selection = createSignal<RemotePackageSelection>()
-    drafts.set(draft, selection)
 
-    return selection
+    const created = {
+      selection: createSignal<RemotePackageSelection>(),
+      confirmed: createSignal<RemotePackageSelection>(),
+    }
+
+    drafts.set(draft, created)
+
+    return created
   }
 
   const catalog = (input: ComposerSlotInput) => input.openPage(ctx.id, "catalog")
@@ -84,20 +122,6 @@ export function registerComposer(
 
     packages.showDiagram({ kind: "file", file: localFile }, server?.local ? file.path : undefined)
     openPackages(ownerPath)
-  }
-
-  // The card goes with the send: what was asked is in the conversation now.
-  function startReview(
-    input: ComposerSlotInput,
-    setSelection: (selection: undefined) => void,
-    entry: RemotePackageSelection,
-  ) {
-    setSelection(undefined)
-    input.sendSkillPrompt(
-      reviewAction.id,
-      ctx.t("composerReviewPrompt", { path: JSON.stringify(entry.package.path) }),
-      ctx.t("packageReview.request", { name: entry.package.name }),
-    )
   }
 
   function PackageCard(props: {
@@ -200,7 +224,7 @@ export function registerComposer(
         (selection) => {
           if (selection.kind === "file") return input.attach(selection.file)
 
-          draftPackage(input.draft)[1](selection)
+          draftPackage(input.draft).selection[1](selection)
         },
         () => openPackages(ownerPath),
       )
@@ -233,7 +257,11 @@ export function registerComposer(
   ctx.add(BuiltinSlot, {
     at: "composer.above",
     render: (input) => {
-      const [selection, setSelection] = draftPackage(input.draft)
+      const {
+        selection: [selection, setSelection],
+        confirmed,
+      } = draftPackage(input.draft)
+
       createKeyed(
         () => {
           const opened = packages.opened()
@@ -247,20 +275,70 @@ export function registerComposer(
           packages.clearOpened()
         },
       )
-      // The check asked on the packages page is sent by the field the person returns to.
+      const [choosingFile, setChoosingFile] = packages.choosingFile
       createKeyed(
+        () => input.isNewSession && choosingFile(),
         () => {
-          const review = packages.pendingReview()
-
-          if (review && input.server === review.connection.server && input.hasSkill(reviewAction.id)) return review
-        },
-        (review) => {
-          packages.clearPendingReview()
-          startReview(input, setSelection, review)
+          setChoosingFile(false)
+          // The field below is not there yet while this slot renders.
+          requestAnimationFrame(() => input.attach())
         },
       )
-      // The guard shows a Loginom package only after the current connection confirms it and drops it on another one.
-      const guard = watchPackageSelection(ctx, selection, () => setSelection(undefined), packages.refresh)
+      // A ready request, asked here or outside the field, such as on the packages page. What the card shows goes along.
+      createKeyed(
+        () => {
+          const request = packages.requests.pending()
+
+          if (!request || input.server !== request.server) return
+
+          if (request.draft && request.draft !== input.draft) return
+
+          if (request.session && (input.isNewSession || ctx.sessions.current()?.id !== request.session)) return
+
+          // A field just opened may still load its skills.
+          if (request.skills.some((id) => input.hasSkill(id) === undefined)) return
+
+          return request
+        },
+        (request) => {
+          packages.requests.taken()
+          const missing = request.skills.find((id) => !input.hasSkill(id))
+
+          if (missing)
+            return ctx.toast.show({ variant: "error", title: ctx.t("composerSkillMissing", { skill: missing }) })
+
+          input.sendSkillPrompt(request.skills, request.text, request.shown)
+        },
+      )
+      // Any message names the package for the agent, unless its text already does, as the package's own buttons do.
+      input.accompany((text) => {
+        const entry = remote()
+
+        if (!entry) return
+        const { name, path } = entry.package
+
+        const sent = () => {
+          if (selection()?.package === entry.package) setSelection(undefined)
+        }
+
+        if (text.includes(JSON.stringify(path))) return { sent }
+
+        return {
+          note: {
+            type: "note",
+            origin: ctx.id,
+            commentID: uuid(),
+            label: name,
+            subtitle: ctx.t("packages.pickFromLoginom"),
+            icon: "cube",
+            subject: `the saved package on the Loginom server ${JSON.stringify({ name, path })}`,
+            comment: "",
+          },
+          sent,
+        }
+      })
+      // The guard shows a Loginom package once the connection confirms it and drops it under another account.
+      const guard = watchPackageSelection(ctx, selection, setSelection, packages.refresh, confirmed)
 
       const remote = () => {
         const entry = guard.visible()
@@ -277,26 +355,12 @@ export function registerComposer(
                 name={item().package.name}
                 source="loginom"
                 actions={packages.actions()}
-                run={async (action) => {
+                run={(action) => {
                   const entry = item()
-                  const current = input.isNewSession ? undefined : ctx.sessions.current()
+                  const request = packageRequest(ctx, action.id, entry)
 
-                  if (!(await guard.verify(entry)) || selection() !== entry) return
-
-                  if (current && ctx.sessions.current()?.visit !== current.visit) return
-
-                  // The check starts at once, sent by this field like the person's own message.
-                  if (action.id === reviewAction.id) {
-                    if (!input.hasSkill(reviewAction.id)) {
-                      ctx.toast.show({ variant: "error", title: ctx.t("failed") })
-
-                      return
-                    }
-
-                    startReview(input, setSelection, entry)
-
-                    return
-                  }
+                  // It starts at once: a package on screen is confirmed already.
+                  if (request) return packages.requests.send({ ...request, draft: input.draft })
 
                   if (action.id === improveAction.id) {
                     const prompt = ctx.t("composerImprovePrompt", { path: JSON.stringify(entry.package.path) })
@@ -345,8 +409,22 @@ export function registerComposer(
                   input={input}
                   name={file.filename}
                   source="file"
-                  actions={packages.actions().filter((action) => action.acceptsFile)}
-                  run={(action) => action.run({ kind: "path", name: file.filename, path: file.path, server: input.server })}
+                  actions={packages
+                    .actions()
+                    .filter((action) => action.acceptsFile || action.id === dashboardAction.id)}
+                  run={(action) => {
+                    if (action.id !== dashboardAction.id)
+                      return action.run({ kind: "path", name: file.filename, path: file.path, server: input.server })
+
+                    // The file goes with the message as its attachment.
+                    packages.requests.send({
+                      server: input.server,
+                      draft: input.draft,
+                      skills: dashboardSkills,
+                      text: ctx.t("composerDashboardFilePrompt", { name: JSON.stringify(file.filename) }),
+                      shown: ctx.t("composerDashboardShown", { name: file.filename }),
+                    })
+                  }}
                   diagram={() => void showAttached(input, file, lifetime())}
                   remove={() => input.removeFile(file.id)}
                 />
