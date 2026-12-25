@@ -111,6 +111,8 @@ export async function dockTools(input: {
   const bound = new WeakMap<Lease, { task: string; profile: Profile }>()
   // The exports the user has agreed to run in each conversation: they are asked about once.
   const agreed = new Map<string, typeof ReadExports.Type>()
+  // The copies the user has allowed, by their operation: «not ready yet» is answered by the same call, not by a new copy.
+  const copies = new Map<string, Set<string>>()
   const agree = (sessionID: string, exports: typeof ReadExports.Type) =>
     agreed.set(sessionID, [...(agreed.get(sessionID) ?? []), ...exports])
 
@@ -343,7 +345,9 @@ export async function dockTools(input: {
     const attachedUpload = artifactTarget !== undefined && typeof args.artifact_id === "string" &&
       ((await input.files.uploadConsented(call.sessionID, args.artifact_id)) ||
         (artifactTarget.sha256 !== undefined && (await pasted(artifactTarget.sha256))))
-    if (!attachedUpload) await input.files.ask(call, {
+    const copy = copyPath && typeof args.operation_id === "string" ? JSON.stringify([args.operation_id, copyPath]) : undefined
+    const allowed = copies.get(call.sessionID) ?? new Set<string>()
+    if (!attachedUpload && !(copy && allowed.has(copy))) await input.files.ask(call, {
       action: permission?.action ?? key,
       resources: [resource],
       save: permission || uploadTarget ? [] : ["*"],
@@ -357,6 +361,7 @@ export async function dockTools(input: {
     }).catch((error) => {
       throw packagePath ? permissionFailure(resolve(directory, packagePath), error) : error
     })
+    if (copy) copies.set(call.sessionID, allowed.add(copy))
     // The run also sets off what stands before the node: exports ordered before it, or inside a submodel it needs.
     const chained = runsChain(name, args)
       ? await lease.planReadExports(name, args, task, call.signal, agreed.get(call.sessionID) ?? []).catch((error) => {
