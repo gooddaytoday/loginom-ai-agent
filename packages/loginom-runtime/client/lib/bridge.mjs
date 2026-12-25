@@ -48,7 +48,7 @@ import {makeSavedPackageStateCode,parseSavedPackageState,readSavedPackageState,s
 import {compareSavedPackageGraph,makeSavedPackageGraphCode,makeSavedPackageReleaseCode,parseSavedPackageRead,readSavedPackageFacts,savedGraphMessage,savedNodeSettings,savedPackageReadRejected,savedPackageReleaseState} from './saved-package-graph.mjs';
 import { createStorageBinding, requireStorageDestination, withStorageIdentity,isServerDownloadTool } from './storage-policy.mjs';
 import { createBrowserRecovery, makeRecoveryPageProbeCode, parseRecoveryPageProbe } from './browser-recovery.mjs';
-import {createPackageCopy, packageCopyPath, PackageCopyError} from './package-copy.mjs';
+import {agentCopyAdvice, createPackageCopy, packageCopyPath, PackageCopyError} from './package-copy.mjs';
 import {offersResume,createStepRetry,withStepFields} from './step-retry.mjs';
 import {runtimeCallTimeout} from '../../src/call-timeout.mjs';
 import {awaitDeliveryStep} from './artifact-delivery-timeout.mjs';
@@ -968,9 +968,7 @@ export async function createBridge(config, session, { browserTransport: managedB
                   const path = preparationRequest.package_path ?? session.metadata.workspacePreparation?.state?.package_ref?.path;
                   const draft = await copies.guard(path, {readOnly});
                   if (draft && (preparationRequest.intent === 'new_draft' || path !== draft))
-                    throw Error('This conversation works on its agent copy '+draft+'. Other packages, including the original, '
-                      +'are not opened here: continue in the copy with dock_prepare(intent:"open_package", package_path:"'+draft
-                      +'"). The user saves the copy as a new version or replaces the original from the save card, or starts a new conversation.');
+                    throw Error(agentCopyAdvice(draft));
                 }
               }
               // A repeated preparation reconciles its own receipt; only another package needs the open one closed.

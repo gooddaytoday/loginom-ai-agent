@@ -1686,7 +1686,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     if (!readTool) throw Error("Read tool not registered")
     for (const [code, words] of [
       ["LOGINOM_EXPORT_PLAN_UNAVAILABLE", "Схема не показывает"],
-      ["LOGINOM_EXPORT_PLAN_BUSY", "Дождись её через dock_node_wait"],
+      ["LOGINOM_EXPORT_PLAN_BUSY", "Дождитесь её через loginom_dock_node_wait"],
       ["LOGINOM_EXPORT_PLAN_UNREAD", "Loginom ещё перерисовывает схему"],
       ["LOGINOM_CALL_BUSY", "Дождитесь его окончания"],
       ["LOGINOM_RUNTIME_TIMEOUT", "Чтение повторите один раз"],
@@ -1761,6 +1761,8 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
         await expect(run.call("dock_node_apply", { operation_id: "parallel-apply" }, "msg_original")).rejects.toThrow(
           "LOGINOM_CALL_BUSY",
         )
+        // The runtime itself may still work on a call whose time ran out: the next one is told to wait, not to be corrected.
+        await expect(request("call", { name: "fixture", arguments: {} }, 3_000)).rejects.toThrow("LOGINOM_CALL_BUSY")
         expect(journalAdmissions).toBe(0)
         expect(host.journal.pending()).toEqual([])
       } finally {
