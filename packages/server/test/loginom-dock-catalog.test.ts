@@ -758,6 +758,26 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
   )
 
   it.live(
+    "a package check sent while the Host still starts waits for it and is made with the rights of its task",
+    () =>
+      Effect.gen(function* () {
+        const host = scriptedHost({ packageInspect: (path) => ({ version: "7.4.2", path, name: "a", isModified: false, truncated: false, exportsPresent: [], modules: [], stats: { moduleCount: 0, nodeCount: 0, submodelCount: 0, linkCount: 0, disconnectedNodeGuids: [], genericNamedNodeGuids: [] } }) })
+        const handshake = Promise.withResolvers<void>()
+        const test = yield* boot({ ...host, connect: () => handshake.promise.then(() => host.connect()) })
+        yield* Effect.addFinalizer(() => Effect.sync(() => handshake.resolve()))
+        const inspect = { tool: "loginom_package_inspect", input: { path: "/user/a.lgp" } }
+        const session = yield* test.create("slow start")
+        yield* test.wizard(session, script(inspect, { text: "end" }), false).pipe(Effect.forkScoped)
+        yield* until(() => test.calls(session).pipe(Effect.map((calls) => calls.find((call) => call.state.status === "running"))))
+        handshake.resolve()
+        yield* test.sessions.wait(session)
+        const [call] = yield* test.calls(session)
+        expect(call.state.status === "error" ? call.state.error.message : call.state.status).toBe("completed")
+      }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
+
+  it.live(
     "a package that could not be inspected tells the model why and what to do",
     () =>
       Effect.gen(function* () {
