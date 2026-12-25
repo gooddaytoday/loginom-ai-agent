@@ -201,7 +201,8 @@ test.each([
   ["LOGINOM_REPLY_INVALID", /не удалось разобрать/, /чтение повторите один раз/i],
   ["LOGINOM_INPUT_INVALID", /параметры вызова не подошли/i, /исправленный запрос/],
   ["LOGINOM_INPUT_IDENTITY_CONFLICT", /другой набор файлов/, /loginom_file_admit/],
-  ["LOGINOM_PACKAGE_NOT_FOUND", /пакета нет/, /спросите/],
+  // Loginom says "no such file" about a package in a folder this account may not see, too.
+  ["LOGINOM_PACKAGE_NOT_FOUND", /пакета нет.*нет доступа/, /спросите/],
   ["LOGINOM_PACKAGE_ACCESS_DENIED", /нет доступа к этому пакету/, /попросите человека/i],
   ["LOGINOM_PACKAGE_INSPECT_FAILED", /не смог открыть или прочитать пакет/, /повторите проверку один раз/i],
   ["LOGINOM_PACKAGE_INSPECT_TIMEOUT", /не успел/, /повторите проверку один раз/i],

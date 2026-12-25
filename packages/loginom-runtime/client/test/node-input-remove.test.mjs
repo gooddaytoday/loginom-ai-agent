@@ -46,7 +46,7 @@ test('model schema admits remove_inputs and the compact envelope keeps it withou
  const tool=userNodeTool(nodeApiTools.find(t=>t.name==='dock_node_apply')),bindings=createUserWorkflowBindings();
  const {budgets,read,mappings,...compact}={...applyRequest(),workflow_ref:{workflow_id:'wf'}};
  validateActionParameters(tool.inputSchema,compact);
- assert.match(tool.inputSchema.properties.remove_inputs.description,/explicit user request/);
+ assert.match(tool.inputSchema.properties.remove_inputs.description,/user request, card choice or agreed plan/);
  bindings.remember({document_id:'doc',workflow_ref});
  assert.deepEqual(bindings.expandNode(compact).remove_inputs,compact.remove_inputs);
  const {remove_inputs,...plain}=compact;
