@@ -926,7 +926,7 @@ test(`the bridge replaces from a ${source} and restores the previous package`,{t
     },
     busy:async candidate=>f.copy.active===candidate,
     close:async candidate=>{if(f.copy.active===candidate)f.copy.active=null;},
-    ensureDirectory:async()=>{},
+    ensureDirectory:async()=>{},busy:async()=>false,
     names:async directory=>[...files.keys()].filter(candidate=>candidate.startsWith(directory+'/'))
       .map(candidate=>candidate.slice(directory.length+1)).filter(name=>!name.includes('/')),
     copy:async(source,destination)=>{files.set(destination,files.get(source));},
@@ -1121,7 +1121,7 @@ test('an agent copy with unsaved changes is saved in place before it gets a new 
     workspace:async candidate=>f.copy.active===candidate?{modified}:null,
     busy:async candidate=>f.copy.active===candidate,
     close:async candidate=>{if(f.copy.active===candidate)f.copy.active=null;},
-    ensureDirectory:async()=>{},
+    ensureDirectory:async()=>{},busy:async()=>false,
     names:async folder=>[...files.keys()].filter(candidate=>candidate.startsWith(folder+'/'))
       .map(candidate=>candidate.slice(folder.length+1)).filter(name=>!name.includes('/')),
     copy:async(source,destination)=>{files.set(destination,files.get(source));},
@@ -1193,7 +1193,7 @@ test('a blocked step allows only the exact preparation replay of its existing ag
     artifactStore:{list:()=>[],async releaseUploads(){}}};
   const storage={
     digest:async candidate=>files.get(candidate)??null,
-    ensureDirectory:async()=>{},
+    ensureDirectory:async()=>{},busy:async()=>false,
     names:async directory=>[...files.keys()].filter(candidate=>candidate.startsWith(directory+'/'))
       .map(candidate=>candidate.slice(directory.length+1)),
     copy:async(source,destination)=>{files.set(destination,files.get(source));},
