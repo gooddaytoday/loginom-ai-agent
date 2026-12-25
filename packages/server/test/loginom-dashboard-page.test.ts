@@ -146,12 +146,13 @@ const boot = (config: Record<string, unknown> = {}, policies?: readonly Record<s
       prepared: true,
       packageInspect: () => inspection,
       catalog: () =>
-        ["dock_node_apply", "dock_node_read", "dock_node_wait"].map((name) => ({
+        ["dock_prepare", "dock_node_apply", "dock_node_read", "dock_node_wait"].map((name) => ({
           name,
           description: `${name} tool`,
           inputSchema: { type: "object", properties: {} },
         })),
       call(input) {
+        if (input.name === "dock_prepare") return undefined
         const id = (input.args as { operation_id: string }).operation_id
         return nodeReply(id, outputs[id], { tool: String(input.name), label: `Узел ${id}` })
       },
@@ -229,7 +230,7 @@ const boot = (config: Record<string, unknown> = {}, policies?: readonly Record<s
             `http://opencode.local/api/session/${sessionID}/permission?location[directory]=${encodeURIComponent(project)}`,
           ),
         )
-        return ((await response.json()) as { data: { action: string; resources: string[] }[] }).data
+        return ((await response.json()) as { data: { id: string; action: string; resources: string[] }[] }).data
       })
     /** The states of the conversation's calls of a tool, in order. */
     const calls = (sessionID: Session.ID, tool: string) =>
@@ -246,11 +247,35 @@ const boot = (config: Record<string, unknown> = {}, policies?: readonly Record<s
               ),
           ),
         )
+    /** Allows every question of the session once, and names them. */
+    const answers = (sessionID: Session.ID, asked: string[]) =>
+      questions(sessionID).pipe(
+        Effect.flatMap((open) =>
+          Effect.forEach(open, (item) =>
+            Effect.promise(async () => {
+              const response = await handler(
+                new Request(
+                  `http://opencode.local/api/session/${sessionID}/permission/${item.id}/reply?location[directory]=${encodeURIComponent(project)}`,
+                  {
+                    method: "POST",
+                    headers: { "content-type": "application/json" },
+                    body: JSON.stringify({ decision: "once" }),
+                  },
+                ),
+              )
+              if (response.ok) asked.push(item.action)
+            }),
+          ),
+        ),
+        Effect.andThen(Effect.sleep("50 millis")),
+        Effect.forever,
+        Effect.forkScoped,
+      )
     const pages = (sessionID: Session.ID) => calls(sessionID, "dashboard_page")
     const requests = llm.requests().pipe(Effect.map((all) => all.filter((request) => request.tools.length > 0)))
     const file = (name = "dashboard.html") => Effect.promise(() => Bun.file(path.join(project, name)).text())
     const files = Effect.promise(async () => (await fs.readdir(project)).filter((name) => name.endsWith(".html")))
-    return { create, send, prompt, questions, calls, pages, requests, file, files, sessions }
+    return { create, send, prompt, questions, answers, calls, pages, requests, file, files, sessions }
   })
 
 const automation = { tool: "skill", input: { id: "loginom-automation" } }
@@ -361,6 +386,45 @@ describe("dashboard_page", () => {
         expect(message(partial)).toContain("из 1240")
         expect(rows).toMatchObject({ status: "completed", metadata: { loginomDashboardPage: { partial: true } } })
         expect(yield* app.files).toEqual(["dashboard.html"])
+      }),
+    timeout,
+  )
+
+  it.live(
+    "a package takes one question, for the copy, and the page none",
+    () =>
+      Effect.gen(function* () {
+        const app = yield* boot()
+        const session = yield* app.create()
+        const asked: string[] = []
+        yield* app.answers(session, asked)
+        const copy = { intent: "open_package", package_path: inspection.path, copy_for_edit: true }
+        yield* app.prompt(
+          session,
+          automation,
+          { tool: "loginom_package_inspect", input: { path: inspection.path } },
+          { tool: "loginom_dock_prepare", input: copy },
+          apply("regions"),
+          page({ kpis: undefined, charts: [description.charts[1]] }),
+          end,
+        )
+        expect((yield* app.pages(session)).map((state) => state.status)).toEqual(["completed"])
+        expect(asked).toEqual(["loginom_dock_prepare:copy"])
+      }),
+    timeout,
+  )
+
+  it.live(
+    "a turn with only the dashboard skill is told how to get Loginom, until it has it",
+    () =>
+      Effect.gen(function* () {
+        const app = yield* boot()
+        const session = yield* app.create()
+        yield* app.prompt(session, { tool: "skill", input: { id: "loginom-dashboard" } }, automation, end)
+        const hints = (yield* app.requests).map((request) =>
+          request.system.some((part) => part.text.includes("activate loginom-automation with the skill tool first")),
+        )
+        expect(hints).toEqual([false, true, false])
       }),
     timeout,
   )

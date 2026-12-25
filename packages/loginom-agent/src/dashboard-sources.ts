@@ -68,9 +68,12 @@ function sourceOf(call: Call): Source | undefined {
   if (!/^loginom_dock_node_(?:apply|read|wait|status|resume)$/.test(call.name) || call.state.status !== "completed")
     return
   const receipt = call.state.metadata?.loginom
-  // The reply is the last block: a notice about the window or manual edits may stand before it.
+  // Notices about the window or manual edits stand beside the reply, which is one paragraph of JSON.
   const text = call.state.content.flatMap((item) => (item.type === "text" ? [item.text] : [])).join("\n\n")
-  const reply = Option.getOrUndefined(decodeReply(text.slice(text.lastIndexOf("\n\n") + 1)))
+  const reply = text
+    .split("\n\n")
+    .flatMap((part) => Option.toArray(decodeReply(part)))
+    .at(-1)
   if (!reply || !isRecord(receipt) || receipt.operationId !== reply.operation_id) return
   const tables = [
     ...(reply.output.ports ?? []).flatMap((port) =>

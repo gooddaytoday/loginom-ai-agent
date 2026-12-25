@@ -335,9 +335,10 @@ export function renderDashboardPage(input: DashboardPageInput, sources: Source[]
       ].join("\n"),
     )
 
+  const { page: _, ...description } = input
   const data = {
     version: 1,
-    description: { ...input, page: undefined },
+    description,
     sources: [...used.values()].map((source) => ({ id: source.id, node: source.node })),
     shown: facts,
     ...(opened &&
@@ -349,6 +350,9 @@ export function renderDashboardPage(input: DashboardPageInput, sources: Source[]
         },
       }),
   }
+  // One field a line: the description is found and read without the rest.
+  const carried = Object.entries(data).map(([name, value]) => `${JSON.stringify(name)}:${JSON.stringify(value)}`)
+  const json = `{\n${carried.join(",\n")}\n}`.toWellFormed().replace(/&/g, "&amp;").replace(/</g, "&lt;")
   const columns = kpis.length > 5 ? 3 : kpis.length
   const body = [
     `<header><h1>${esc(input.title)}</h1>${input.subtitle?.trim() ? `<p class="sub">${esc(input.subtitle)}</p>` : ""}</header>`,
@@ -370,7 +374,7 @@ export function renderDashboardPage(input: DashboardPageInput, sources: Source[]
     `<!doctype html>\n<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">` +
     `${generator}<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">` +
     `<title>${esc(input.title)}</title><style>${dashboardPageCss}</style></head><body><main>${body.filter(Boolean).join("\n")}</main>` +
-    `<template id="${dashboardPageData}">${JSON.stringify(data).toWellFormed().replace(/&/g, "&amp;").replace(/</g, "&lt;")}</template></body></html>\n`
+    `<template id="${dashboardPageData}">${json}</template></body></html>\n`
   return {
     html: html + seal(html),
     partial,

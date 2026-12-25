@@ -44,6 +44,10 @@ const message = (...content: object[]) =>
 async function* history(...pages: ReturnType<typeof message>[][]) {
   yield* pages
 }
+const withText = (tool: Awaited<ReturnType<typeof call>>, text: string) => ({
+  ...tool,
+  state: { ...tool.state, content: [...tool.state.content, { type: "text", text }] },
+})
 const raws = (source: Awaited<ReturnType<typeof dashboardSources>>[number], table = 0) =>
   source.tables[table].rows.map((row) => row.map((cell) => cell.raw))
 
@@ -139,7 +143,10 @@ test("only a successful Loginom reply with a table is a source", async () => {
     ]),
   )
   expect(sources).toEqual([])
-  expect(await dashboardSources(history([message(good)]))).toHaveLength(1)
+  // Another block may stand on either side of the reply.
+  expect(
+    await dashboardSources(history([message(withText(good, "Returned to the original workflow tab."))])),
+  ).toHaveLength(1)
 })
 
 test("a value Loginom hid stays hidden, and a variant column of numbers is numeric", async () => {

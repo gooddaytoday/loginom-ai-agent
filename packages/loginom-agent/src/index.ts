@@ -42,6 +42,7 @@ import { DashboardTarget } from "./dashboard-target"
 import { Definition as Packages } from "./package-list-contract"
 import { packageListHandlers } from "./package-list"
 import { dashboardPage } from "./dashboard-page-tool"
+import { dashboardPageTool } from "./dashboard-page-contract"
 import { dashboardSources } from "./dashboard-sources"
 import { dashboardTools } from "./dashboard-tools"
 import { diagnostics } from "./diagnostics"
@@ -313,6 +314,8 @@ export default (
       // What the review card sent to fix, in the turn it started.
       fixPlan: PackageReviewPlan | undefined
       scheduled: boolean
+      // The dashboard skill is attached or loaded: it grants no Loginom access of its own.
+      dashboardSkill: boolean
     }
     const turns = new Map<string, Promise<DeliveredTurn>>()
     const turn = (sessionID: string) => {
@@ -328,6 +331,9 @@ export default (
           : readPackageReviewPlan(active.user?.metadata?.[packageReviewPlanMarker]),
         inherited: active.inherited,
         scheduled: active.user?.metadata?.schedule !== undefined,
+        dashboardSkill:
+          active.user?.skills?.some((skill) => skill.id === "loginom-dashboard") === true ||
+          active.tools.some((call) => call.name === "skill" && call.input.id === "loginom-dashboard"),
       }))
       turns.set(sessionID, read)
       // A failed read is not kept, so the next check reads again.
@@ -1055,6 +1061,16 @@ export default (
         event.system.push({
           type: "text",
           text: "The user submitted a package review plan. Use the skill tool to activate workflow-refactor before applying the selected improvements in the user prompt.",
+        })
+      }
+      if (
+        current.dashboardSkill && !current.steering && current.profile === "default" &&
+        event.tools[dashboardPageTool] && event.tools.skill &&
+        skillAllowed("loginom-automation") && catalog.some((skill) => skill.id === "loginom-automation")
+      ) {
+        event.system.push({
+          type: "text",
+          text: `Loginom tools are not available in this task yet. If the rows for the dashboard still have to be read or calculated in Loginom, activate loginom-automation with the skill tool first. Rows already returned in this conversation need only ${dashboardPageTool}.`,
         })
       }
       // The card's prompt has only the titles, and a compaction can take away the report with the IDs.

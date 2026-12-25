@@ -462,6 +462,9 @@ test("the page carries its description and the Loginom cell behind every shown n
     shown: [{ block: "Заказы", source: "regions", column: "Orders", row: 2, raw: "877", shown: "877" }],
     table: { source: "regions", columns: ["Amount"], rows: [["2100000.25"], ["5100000.5"], ["3300000"]] },
   })
+  // The description is a line of the file, so that an edit finds it after the conversation forgot it.
+  const line = html.split("\n").find((item) => item.startsWith('"description":'))
+  expect(JSON.parse(line!.slice('"description":'.length, -1))).toMatchObject({ title: "Продажи" })
   // The number of the last row is shown with the name of that row.
   expect(await texts(html, ".kpis dd small")).toEqual(["Сибирь"])
 })
