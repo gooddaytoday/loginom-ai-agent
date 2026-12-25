@@ -501,8 +501,8 @@ test("the first and the last number follow the dates, and always name their row"
   const last = render(take("last"), [source])
   expect(await texts(last.html, ".kpis dd b")).toEqual(["900 ₽"])
   expect(await texts(last.html, ".kpis dd small")).toEqual(["01.12.2025"])
-  expect(last.kpis).toEqual([{ label: "Месяц", shown: "900 ₽", row: "01.12.2025" }])
-  expect(render(take("first"), [source]).kpis[0]).toMatchObject({ shown: "100 ₽", row: "01.01.2025" })
+  expect(last.kpis).toEqual([{ label: "Месяц", shown: "900 ₽", note: "01.12.2025" }])
+  expect(render(take("first"), [source]).kpis[0]).toMatchObject({ shown: "100 ₽", note: "01.01.2025" })
 
   // Without dates the row keeps its place and is named by its text, or by what the number in it means.
   const text = table(
@@ -513,13 +513,13 @@ test("the first and the last number follow the dates, and always name their row"
       ["711", "6", "Юг"],
     ],
   )
-  expect(render(take("last"), [text]).kpis[0]).toMatchObject({ shown: "6 ₽", row: "Юг" })
+  expect(render(take("last"), [text]).kpis[0]).toMatchObject({ shown: "6 ₽", note: "Юг" })
   text.tables[0].columns.pop()
   text.tables[0].rows.forEach((row) => row.pop())
-  expect(render(take("last"), [text]).kpis[0]).toMatchObject({ shown: "6 ₽", row: "Номер: 711" })
+  expect(render(take("last"), [text]).kpis[0]).toMatchObject({ shown: "6 ₽", note: "Номер: 711" })
   text.tables[0].columns.shift()
   text.tables[0].rows.forEach((row) => row.shift())
-  expect(render(take("last"), [text]).kpis[0]).toMatchObject({ shown: "6 ₽", row: "строка 2 из 2" })
+  expect(render(take("last"), [text]).kpis[0]).toMatchObject({ shown: "6 ₽", note: "строка 2 из 2" })
 })
 
 test("a last date with several rows has no single number", () => {
@@ -532,4 +532,41 @@ test("a last date with several rows has no single number", () => {
     pairs(rows, "datetime"),
   ])
   expect(text).toContain("- kpis[0].take: DASHBOARD_KPI_NOT_SINGLE: на 01.12.2025 приходится 2 строки")
+})
+
+test("a sum or shares over values that are not numbers are refused, and left out NULLs are counted", async () => {
+  const sum = { kpis: [{ label: "Маржа всего", source: "t", column: "Сумма", take: "sum" as const }] }
+  const broken = pairs([
+    ["А", "100"],
+    ["Б", "NaN"],
+    ["В", "Infinity"],
+    ["Г", null],
+    ["Д", "50"],
+  ])
+  const reason = "DASHBOARD_NOT_A_NUMBER: в колонке «Сумма» не числа или скрытые значения: 2 из 5"
+  expect(refusal(sum, [broken])).toContain(`- kpis[0].column: ${reason}`)
+  expect(refusal(chart({ kind: "share" }), [broken])).toContain(`- charts[0].values[0]: ${reason}`)
+  // A comparison shows them for what they are.
+  expect(await texts(render(chart(), [broken]).html, ".bars dd b")).toEqual(["100", "50", "не число", "∞", "—"])
+
+  const hidden = pairs([
+    ["А", "100"],
+    ["Б", "200"],
+  ])
+  hidden.tables[0].rows[1][1] = { type: "real", raw: "[redacted]", hidden: true }
+  expect(refusal(sum, [hidden])).toContain("DASHBOARD_NOT_A_NUMBER")
+
+  const gaps = pairs([
+    ["А", "100"],
+    ["Г", null],
+    ["Е", null],
+    ["Д", "50"],
+  ])
+  const total = render(sum, [gaps])
+  expect(await texts(total.html, ".kpis dd b")).toEqual(["150"])
+  expect(await texts(total.html, ".kpis dd small")).toEqual(["без 2 строк, где значения нет"])
+  expect(total.kpis[0].note).toBe("без 2 строк, где значения нет")
+  const shares = render(chart({ kind: "share" }), [gaps])
+  expect(await texts(shares.html, ".card p.hint")).toEqual(["Доли посчитаны без 2 строк, где значения нет."])
+  expect(shares.charts[0].points.at(-1)).toBe("без 2 строк, где значения нет")
 })

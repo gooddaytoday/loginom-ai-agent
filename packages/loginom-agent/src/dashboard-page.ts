@@ -217,6 +217,18 @@ export function renderDashboardPage(input: DashboardPageInput, sources: Source[]
     return false
   }
 
+  /** What Loginom could not calculate or hid is not zero: a sum over the rest would pass for the whole one. */
+  const summable = (field: string, table: Table, index: number) => {
+    const lost = table.rows.filter((row) => row[index].raw !== null && num(row[index]) === undefined).length
+    if (!lost) return true
+    refuse(
+      field,
+      "DASHBOARD_NOT_A_NUMBER",
+      `в колонке «${table.columns[index].name}» не числа или скрытые значения: ${lost} из ${table.rows.length}, сумма и доли по остальным неверны. Исправь их в Loginom узлом transform.calculator или покажи значения через bars`,
+    )
+    return false
+  }
+
   const kpis = (input.kpis ?? []).flatMap((kpi, position) => {
     const field = `kpis[${position}]`
     const found = open(field, kpi, [["column", kpi.column]])
@@ -226,8 +238,9 @@ export function renderDashboardPage(input: DashboardPageInput, sources: Source[]
     const take = kpi.take ?? "only"
     if (take === "sum" && !numeric(`${field}.column`, source, table, index)) return []
     if (!whole(field, table)) return []
+    if (take === "sum" && !summable(`${field}.column`, table, index)) return []
     if (!table.rows.length)
-      return [{ label: kpi.label, shown: "Нет данных", row: undefined, big: "—", small: ["Нет данных"] }]
+      return [{ label: kpi.label, shown: "Нет данных", note: undefined, big: "—", small: ["Нет данных"] }]
     if (take === "only" && table.rows.length > 1)
       return (
         refuse(
@@ -256,6 +269,7 @@ export function renderDashboardPage(input: DashboardPageInput, sources: Source[]
     }
     const text = shown(cell, like)
     const short = value !== undefined && Math.abs(value) >= 1e6 && !like.plain ? compact(value) : text
+    const note = edge?.name ?? (take === "sum" && empty(table, index) ? without(empty(table, index)) : undefined)
     facts.push({
       block: kpi.label,
       source: source.id,
@@ -269,8 +283,8 @@ export function renderDashboardPage(input: DashboardPageInput, sources: Source[]
         label: kpi.label,
         shown: amount(cell, like, kpi.unit),
         big: value === undefined ? text : withUnit(short, kpi.unit),
-        row: edge?.name,
-        small: [...(edge ? [edge.name] : []), ...(short === text ? [] : [withUnit(text, kpi.unit)])],
+        note,
+        small: [...(note ? [note] : []), ...(short === text ? [] : [withUnit(text, kpi.unit)])],
       },
     ]
   })
@@ -288,6 +302,7 @@ export function renderDashboardPage(input: DashboardPageInput, sources: Source[]
       refuse(`${field}.values`, "DASHBOARD_SHARE_SINGLE", "доли считаются по одной колонке, для нескольких возьми bars")
     if (!values.map((index, at) => numeric(`${field}.values[${at}]`, source, table, index)).every(Boolean)) return []
     if (!whole(field, table)) return []
+    if (chart.kind === "share" && !summable(`${field}.values[0]`, table, values[0])) return []
     if (chart.kind === "share" && table.rows.some((row) => (num(row[values[0]]) ?? 0) < 0))
       refuse(
         `${field}.kind`,
@@ -394,11 +409,14 @@ export function renderDashboardPage(input: DashboardPageInput, sources: Source[]
   return {
     html: html + seal(html),
     partial,
-    kpis: kpis.map(({ label, shown, row }) => ({ label, shown, ...(row && { row }) })),
+    kpis: kpis.map(({ label, shown, note }) => ({ label, shown, ...(note && { note }) })),
     charts: charts.map(({ title, points }) => ({ title, points })),
     sources: [...used.values()],
   }
 }
+
+const empty = (table: Table, index: number) => table.rows.filter((row) => row[index].raw === null).length
+const without = (rows: number) => `без ${plural(rows, "строки", "строк", "строк")}, где значения нет`
 
 /**
  * The row of «first» and «last»: by its dates or years when the table has them, as the chart beside it is drawn, else by
@@ -502,10 +520,14 @@ function chartCard(chart: Chart, table: Table, category: number, values: number[
     series.length > 1 && filled.length > 1
       ? `<ul class="legend">${series.map((name, at) => `<li><i class="c${at + 1}"></i>${esc(name)}</li>`).join("")}</ul>`
       : ""
+  const gaps = chart.kind === "share" ? empty(table, values[0]) : 0
   const card = (html: string) => ({
     title: chart.title,
     html: `<section class="card"><h2>${esc(chart.title)}</h2>${legend}${html}</section>`,
-    points: summary(chart, filled).map((point) => `${point.name} — ${point.cells.map(text).join(" / ")}`),
+    points: [
+      ...summary(chart, filled).map((point) => `${point.name} — ${point.cells.map(text).join(" / ")}`),
+      ...(gaps ? [without(gaps)] : []),
+    ],
   })
   if (!filled.length) return card(none)
   // One value is a number, not a chart.
@@ -580,7 +602,7 @@ function chartCard(chart: Chart, table: Table, category: number, values: number[
         (part) =>
           `<div title="${esc(`${part.name}: ${part.title}`)}"><dt>${esc(part.name)}</dt><dd><span class="whole">${part.value ? `<i class="${part.color}" style="left:0;width:${percent(part.value / sum)}%"></i>` : ""}</span><b>${part.value === undefined ? "—" : esc(share(part.value))}</b></dd></div>`,
       )
-      .join("")}</dl>${numbers}`,
+      .join("")}</dl>${gaps ? `<p class="hint">Доли посчитаны ${without(gaps)}.</p>` : ""}${numbers}`,
   )
 }
 

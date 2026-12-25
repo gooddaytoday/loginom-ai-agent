@@ -78,7 +78,7 @@ export function dashboardPage(options: {
             : []),
           ...(page.kpis.length
             ? [
-                `Главные числа: ${page.kpis.map((kpi) => `${kpi.label} — ${kpi.shown}${kpi.row ? ` (${kpi.row})` : ""}`).join("; ")}.`,
+                `Главные числа: ${page.kpis.map((kpi) => `${kpi.label} — ${kpi.shown}${kpi.note ? ` (${kpi.note})` : ""}`).join("; ")}.`,
               ]
             : []),
           ...page.charts.map((chart) => `График «${chart.title}»: ${chart.points.join("; ") || "нет данных"}.`),
