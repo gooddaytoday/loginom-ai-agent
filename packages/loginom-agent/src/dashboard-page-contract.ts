@@ -88,7 +88,7 @@ export const DashboardPageInput = Schema.Struct({
   conclusions: optional(
     Schema.Array(Schema.String).check(Schema.isMaxLength(5)).annotate({
       description:
-        "2–3 short conclusions under the title: what the reader should take away, only what the read rows show. No numbers of your own, in digits or in words; for a figure write the label of a main number in braces, «За год заработали {Выручка}», and the tool puts its value there.",
+        "Only when the user asks for conclusions: 2–3 short ones under the title, only what the read rows show. No numbers of your own, in digits or in words; for a figure write the label of a main number in braces, «За год заработали {Выручка}», and the tool puts its value there.",
     }),
   ),
   whole_numbers: optional(
