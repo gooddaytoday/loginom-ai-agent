@@ -378,6 +378,38 @@ test('managed user preparation returns local pins and dynamic knowledge without 
     assert.equal(session.metadata.workspacePreparation.state.package_ref.read_only,true);
     session.metadata.workspacePreparation=beforeReadOnlyStep;
 
+    // «Порядок выполнения» runs an export before the source of the new node, so the run needs the person's consent.
+    const sourceRef=node_id=>({document_id:undescribed.document_id,workflow_id:undescribed.workflow_ref.workflow_id,node_id});
+    const scheme=links=>({status:'READY',document_id:'fixture-document',workflow_ref:nextRef,package_ref:packageRef,
+      graph:{complete:true,interaction_ready:true,document_id:'fixture-document',workflow_ref:nextRef,links:[],foreign_links:[],native_links:links,
+        nodes:[['csv','exports.text','Выгрузка'],['source','imports.text','Продажи'],['other','transform.sorting','Соседний']].map(([id,type,label])=>({ref:sourceRef(id),type,label}))}});
+    const behind={finish:'execute',parameters:{keys:[{field:{kind:'input_field',name:'Amount'},direction:'ASC'}]},inputs:[{source:sourceRef('source'),output:0,input:0}]};
+    stepFixture.output=scheme([{source:'csv',target:'source'}]);
+    const expected=[{guid:'csv',label:'Выгрузка',type:'exports.text'}];
+    const planned=(args,approved=[])=>bridge.planReadExports('dock_node_apply',{...undescribed,operation_id:'planned',...args},approved,AbortSignal.timeout(8000));
+    assert.deepEqual(await planned(behind),expected);
+    assert.deepEqual(await planned({...behind,target:{kind:'existing',type:'transform.sorting',ref:sourceRef('source')},inputs:[]}),expected);
+    assert.deepEqual(await planned(behind,expected),[],'what the person has agreed to is not asked about again');
+    assert.deepEqual(await planned({...behind,finish:'done'}),[],'Done runs nothing');
+    assert.deepEqual(await planned({...behind,target:{kind:'existing',type:'exports.text',ref:sourceRef('csv')},mode:'delimited',parameters:{},inputs:[]}),[],'the export itself has its own question');
+    const unasked=JSON.parse((await apply('step-unasked',behind)).content[0].text);
+    assert.equal(unasked.status,'NOT_APPLIED');assert.equal(unasked.effect_possible,false);
+    assert.match(unasked.error.message,/^LOGINOM_EXPORT_PLAN_CHANGED/);
+    assert.match(unasked.next_step.instruction,/Nothing was run.*same request with a NEW operation_id/);
+    assert.doesNotMatch(JSON.stringify(unasked),/using its schema/);
+    assert.equal(stepFixture.admissions.length,1);
+    const agreed=await bridge.callWithApprovedExports('dock_node_apply',{...undescribed,operation_id:'step-agreed',...behind},expected,{signal:AbortSignal.timeout(8000)});
+    assert.equal(agreed.isError,undefined,JSON.stringify(agreed));assert.equal(stepFixture.admissions.length,2);
+    stepFixture.output=scheme([{source:'csv',target:'other'}]);
+    assert.deepEqual(await planned(behind),[],'an export before another branch raises no question');
+    const looks=stepFixture.reads;
+    assert.equal((await apply('step-quiet',behind)).isError,undefined);assert.equal(stepFixture.admissions.length,3);
+    assert.equal(stepFixture.reads,looks+1,'a step sent right after an empty plan is not looked at twice');
+    assert.deepEqual(await planned({...behind,inputs:[{source:sourceRef('gone'),output:0,input:0}]}),[],'a source that is gone is told by the step itself');
+    stepFixture.pending=true;
+    assert.deepEqual(await planned(behind),[],'unfinished work answers for itself');
+    stepFixture.pending=false;
+
     // A pre-write graph conflict can occur without an open wizard.
     const stopped={operation_id:'edited-step',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,
       error:{code:'NODE_GRAPH_CONFLICT'}};

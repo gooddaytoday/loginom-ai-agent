@@ -1,5 +1,6 @@
 import {createNodeProcedure} from './node-procedure.mjs';
 import {selectPreparedGraphNode} from './node-graph-selection.mjs';
+import {foreignLinksMiss} from './foreign-links.mjs';
 const need=(v,m)=>{if(!v)throw Error('CrossTable ancestor execution: '+m);};
 const same=(a,b)=>['document_id','workflow_id','node_id'].every(k=>a?.[k]===b?.[k]);
 
@@ -7,9 +8,10 @@ const same=(a,b)=>['document_id','workflow_id','node_id'].every(k=>a?.[k]===b?.[
 // topology from the complete owned graph, never from a label or supplied path.
 export function resolveCrossTableStaticImport(graph,node,sources){
  need(graph?.complete===true&&graph.document_id===node.document_id
-  &&graph.workflow_ref?.workflow_id===node.workflow_id&&graph.foreign_links?.length===0,'complete owned graph required');
+  &&graph.workflow_ref?.workflow_id===node.workflow_id,'complete owned graph required');
  const own=id=>{const ns=graph.nodes.filter(n=>n.ref.node_id===id);need(ns.length===1
-  &&ns[0].ref.document_id===node.document_id&&ns[0].ref.workflow_id===node.workflow_id&&!ns[0].locked,'unique unlocked ancestor required');return ns[0];};
+  &&ns[0].ref.document_id===node.document_id&&ns[0].ref.workflow_id===node.workflow_id&&!ns[0].locked,'unique unlocked ancestor required');
+  need(foreignLinksMiss(graph,id),'ancestor with an unknown link');return ns[0];};
  need(same(own(node.node_id).ref,node)&&own(node.node_id).type==='transform.cross_table','owned CrossTable required');
  let target=node.node_id;
  for(let depth=0;depth<2;depth++){

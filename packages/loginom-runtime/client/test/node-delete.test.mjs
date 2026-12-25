@@ -68,6 +68,14 @@ test('deleting the middle node of four keeps the other nodes and links',async()=
  const replay=await f.run();assert.equal(replay.replayed,true);assert.deepEqual(f.calls,['delete_node']);
 });
 
+test('a connection of an unknown type between other nodes neither refuses nor loses its link by a deletion',async()=>{
+ const connected=g=>Object.assign(g,{foreign_links:['postgres-edge'],foreign_link_ends:[{source:'postgres',target:'a'}]});
+ const f=fixture(connected),before=structuredClone(f.graph),result=await f.run();
+ assert.equal(result.status,'SUCCEEDED',result.error);assert.deepEqual(f.graph.foreign_links,['postgres-edge']);
+ const effect={kind:'delete_node',parameters:{ref:ref('b')},before};
+ assert.equal(verifyNodeTargetEffect(effect,{...remove(before,'b'),foreign_links:[]}),null);
+});
+
 for(const [name,change,r,pattern] of [
  ['absent',()=>{},request('missing'),/absent or its identity is ambiguous/],
  ['ambiguous',g=>{g.nodes.push(structuredClone(g.nodes[1]));},request(),/bounds or contains ambiguous/],
