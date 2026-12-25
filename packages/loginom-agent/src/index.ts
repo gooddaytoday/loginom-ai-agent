@@ -72,6 +72,7 @@ import {
   packageReviewReportTool,
   readPackageReviewPlan,
   validateFixReport,
+  inspectedDefaults,
   validateReviewFindings,
 } from "./package-review-contract"
 import { registerPackageSchema } from "./package-schema"
@@ -788,8 +789,11 @@ export default (
         description: "Publish one complete, evidence-based package review: fixes the agent makes, decisions the analyst answers, and notes.",
         input: PackageReviewReport,
         options: { codemode: false },
-        execute: async (report) => {
-          const error = validateReviewFindings(report)
+        execute: async (report, call) => {
+          const error = validateReviewFindings(
+            report,
+            inspectedDefaults(await ctx.session.context({ sessionID: call.sessionID }), report.packagePath),
+          )
           if (error) throw new Tool.Error({ message: error })
           return {
             content: "Review report published in the interactive selection card.",

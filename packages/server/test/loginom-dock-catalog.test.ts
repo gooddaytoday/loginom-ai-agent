@@ -758,6 +758,43 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
   )
 
   it.live(
+    "a review may offer names only to nodes that its own inspection says to have default captions",
+    () =>
+      Effect.gen(function* () {
+        const host = scriptedHost({ packageInspect: (path) => ({ version: "7.4.2", path, name: "a", isModified: false, truncated: false, exportsPresent: [], modules: [], stats: { moduleCount: 0, nodeCount: 0, submodelCount: 0, linkCount: 0, disconnectedNodeGuids: [], genericNamedNodeGuids: ["G-1"] } }) })
+        const test = yield* boot(host)
+        const id = yield* test.create("names")
+        const report = (...nodes: [label: string, guid: string][]) => ({
+          tool: "loginom_package_review_report",
+          input: {
+            version: 1, packagePath: "/user/a.lgp", packageName: "a", summary: "s", inspectedIn: "headless-browser", exportsPresent: [],
+            findings: [{
+              id: "tidy-scheme", category: "readability", kind: "note", group: "reading", severity: "low", title: "Навести порядок в схеме",
+              evidence: nodes.map(([label]) => `${label} → Продажи за март`).join("\n"),
+              nodes: nodes.map(([label, guid]) => ({ label, guid })),
+              approaches: [{ id: "names", label: "Дать узлам понятные названия", description: "По настройкам." }],
+            }],
+          },
+        })
+        yield* test.prompt(
+          id,
+          script(
+            { tool: "skill", input: { id: "package-review" } },
+            { tool: "loginom_package_inspect", input: { path: "/user/a.lgp" } },
+            report(["Фильтр 1", "g-1"], ["Продажи 2023", "g-9"]),
+            report(["Фильтр 1", "g-1"]),
+            { text: "end" },
+          ),
+        )
+        const outcomes = (yield* test.calls(id)).flatMap((call) =>
+          call.name !== "loginom_package_review_report" ? [] : [call.state.status === "error" ? call.state.error.message : call.state.status],
+        )
+        expect(outcomes).toEqual([expect.stringMatching(/take them out: «Продажи 2023» \(g-9\)/), "completed"])
+      }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
+
+  it.live(
     "a package that could not be inspected tells the model why and what to do",
     () =>
       Effect.gen(function* () {

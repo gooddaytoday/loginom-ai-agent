@@ -150,7 +150,8 @@ export function readPackageReviewPlan(input: unknown) {
   return Option.getOrUndefined(decodePlan(input))
 }
 
-export function validateReviewFindings(report: PackageReviewReport): string | undefined {
+/** `defaults`: the nodes with captions of Loginom's own, by GUID in lower case, when the inspection is at hand. */
+export function validateReviewFindings(report: PackageReviewReport, defaults?: ReadonlySet<string>): string | undefined {
   if (report.findings.length > 40) return "The review report can contain at most 40 findings."
 
   if (report.impact && !report.findings.some((finding) => finding.confirmed))
@@ -158,13 +159,17 @@ export function validateReviewFindings(report: PackageReviewReport): string | un
 
   const findingIDs = new Set<string>()
   for (const finding of report.findings) {
-    if (/^tidy/i.test(finding.id) && (finding.id !== tidySchemeFindingId || findingIDs.has(finding.id)))
+    const offer = /^tidy/i.test(finding.id) || /^навести порядок в схеме/i.test(finding.title)
+    if (offer && (finding.id !== tidySchemeFindingId || findingIDs.has(finding.id)))
       return `Finding ${finding.id}: the package has one offer to tidy the diagram; put all its nodes into the one finding ${tidySchemeFindingId}.`
     if (findingIDs.has(finding.id)) return `Duplicate finding ID: ${finding.id}.`
     findingIDs.add(finding.id)
 
     if (finding.id === tidySchemeFindingId && !isTidyOffer(finding))
       return `Finding ${finding.id} is the offer to tidy the diagram: kind "note", category "readability", group "reading", at least one node and exactly one approach, without keep.`
+    const wrong = offer ? wrongNames(finding, defaults) : []
+    if (wrong.length)
+      return `Finding ${finding.id}: evidence has one line «caption → new name» for each node, and nodes hold only default captions. ${wrong.join("; ")}. Repair all of this and send the whole report again.`
 
     if (finding.confirmed && finding.category !== "error")
       return `Finding ${finding.id}: only category error can be confirmed.`
@@ -187,4 +192,59 @@ function isTidyOffer(finding: typeof PackageReviewFinding.Type) {
     finding.approaches.length === 1 &&
     !finding.approaches[0]?.keep
   )
+}
+
+/** Everything wrong with the nodes and names of the offer at once, so that one repair is enough. */
+function wrongNames({ nodes, evidence }: typeof PackageReviewFinding.Type, defaults?: ReadonlySet<string>) {
+  const key = (node: (typeof nodes)[number]) => node.guid?.toLowerCase()
+  const told = (node: (typeof nodes)[number]) => `«${node.label}»${node.guid ? ` (${node.guid})` : ""}`
+  const lines = evidence.split("\n").map((line) => line.trim()).filter(Boolean)
+  const unnamed = nodes.filter((node) => {
+    const at = lines.findIndex((line) => line.startsWith(`${node.label.trim()} → `))
+    if (at < 0) return true
+    lines.splice(at, 1)
+    return false
+  })
+  const forbidden = evidence.split("\n").flatMap((line) => {
+    const name = line.split(" → ").slice(1).join(" → ").trim()
+    return /[;|<>"'\\]/.test(name) ? [`«${name}»`] : []
+  })
+  const problems: [string, string[]][] = [
+    ["without guid", nodes.filter((node) => !node.guid).map(told)],
+    ["twice", nodes.filter((node, index) => node.guid && nodes.findIndex((other) => key(other) === key(node)) !== index).map(told)],
+    [
+      "not in stats.genericNamedNodeGuids of the inspection, take them out",
+      nodes.filter((node) => defaults && node.guid && !defaults.has(key(node)!)).map(told),
+    ],
+    ["no line in evidence", unnamed.map(told)],
+    ["line of no node", lines.map((line) => `«${line}»`)],
+    [`forbidden sign ; | < > " ' \\ in the new name, write comparisons in words`, forbidden],
+  ]
+  return problems.flatMap(([problem, found]) => (found.length ? [`${problem}: ${found.join(", ")}`] : []))
+}
+
+type Inspecting = {
+  readonly type: string
+  readonly content?: readonly {
+    readonly type: string
+    readonly name?: string
+    readonly state?: {
+      readonly status: string
+      readonly input?: unknown
+      readonly content?: readonly { readonly type: string; readonly text?: string }[]
+    }
+  }[]
+}
+const decodeInspection = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ path: Schema.String, stats: Schema.Struct({ genericNamedNodeGuids: Schema.Array(Schema.String) }) })),
+)
+
+/** The nodes that the latest inspection of this package in the conversation says to have captions of Loginom's own. */
+export function inspectedDefaults(messages: readonly Inspecting[], packagePath: string): ReadonlySet<string> | undefined {
+  for (const message of messages.toReversed())
+    for (const part of (message.type === "assistant" && message.content ? message.content : []).toReversed()) {
+      if (part.type !== "tool" || part.name !== packageInspectTool || part.state?.status !== "completed") continue
+      const found = Option.getOrUndefined(decodeInspection(part.state.content?.find((item) => item.type === "text")?.text))
+      if (found?.path === packagePath) return new Set(found.stats.genericNamedNodeGuids.map((guid) => guid.toLowerCase()))
+    }
 }
