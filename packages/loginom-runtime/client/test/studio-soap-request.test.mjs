@@ -1,0 +1,340 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {runInNewContext} from 'node:vm';
+import {redactStudioForLog} from '../lib/executor.mjs';
+import {validateActionParameters} from '../lib/action-catalog.mjs';
+import {findStudioOp} from '../lib/studio-ops/registry.mjs';
+import {createStudioFixture} from './support/studio-fixture.mjs';
+
+const ids = {document_id:'doc-1', workflow_id:'wf-1', node_id:'soap-1'};
+const op = () => findStudioOp('dock_soap_request');
+
+async function run(fixture, command) {
+  const operation = op();
+  assert.ok(operation, 'SOAP Request is registered as a Dock tool');
+  const request = {operation_id:'soap-op', ...ids, ...command};
+  validateActionParameters(operation.tool.inputSchema, request);
+  const prepared = operation.prepare(request, fixture.workspaceContext);
+  const task = {...prepared.browserTask, operationId:'soap-op', deadline:Date.now() + 2000};
+  const receipt = await runInNewContext(operation.browserCode(task), {page:fixture.page});
+  if (receipt.status === 'SUCCEEDED') validateActionParameters(operation.action.output_schema, receipt.output);
+  operation.validateReceipt(prepared, receipt);
+  return receipt;
+}
+
+function wizardFixture(initial, f = createStudioFixture()) {
+  const clickHandlers = new Map();
+  const keyHandlers = {};
+  let x = 20;
+  const place = el => {
+    el.rect = {x, y:20, width:16, height:20};
+    x += 22;
+    return el;
+  };
+  const wizard = f.addWizard();
+  const base = wizard.getAttribute('data-tid');
+  const node = {};
+  const tree = {ParentNode:f.workflow, FGuid:ids.node_id, FModelNode:node};
+  f.controller.Node.data.node = Object.assign(new f.globals.bg.app.WizardTreeNode(), {ParentNode:tree});
+  f.controller.FController = {FModelNode:node, FView:{el:{dom:wizard}}};
+  const show = name => {
+    const current = wizard.children.find(el => el.getAttribute('data-tid')?.endsWith('Wizard'));
+    current?.remove();
+    return f.addElement(wizard, 'div', {tid:base + ';' + name});
+  };
+  const button = (parent, tid, callback, options = {}) => {
+    const el = place(f.addElement(parent, 'button', {tid, ...options}));
+    clickHandlers.set(el.rect.x + 8, callback);
+    return el;
+  };
+  f.page.mouse = {click:async mouseX => {
+    assert.ok(clickHandlers.has(mouseX), 'click resolves to the intended control');
+    clickHandlers.get(mouseX)();
+  }};
+  f.page.keyboard = {press:async key => keyHandlers[key]?.()};
+  const field = (parent, tid, initial, extras) => {
+    let value = initial;
+    return f.addElement(parent, 'input', {tid, ext:{
+      getValue:() => value, setValue:next => { value = next; }, ...extras,
+    }});
+  };
+  const area = show(initial);
+  if (initial === 'AdditionalParamsWizard') {
+    field(area, 'p;pedDumpRequest;ValueControl', false);
+    field(area, 'p;pedUseResponseStub;ValueControl', false);
+  }
+  return {...f, wizard, base, show, area, place, button, field, clickHandlers, keyHandlers};
+}
+
+test('reads the bound SOAP wizard and requires consent before “continue anyway”', async () => {
+  const f = wizardFixture('RequestMethodWizard');
+  f.addElement(f.wizard, 'button', {tid:f.base + ';btnError', attrs:{'data-qtip':'Метод не выбран'}});
+  f.button(f.wizard, f.base + ';btnNext', () => f.show('WSDLRequestWizard'), {attrs:{'data-qtip':'Всё равно далее'}});
+  const result = await run(f, {action:'read'});
+  assert.equal(result.status, 'SUCCEEDED');
+  assert.equal(result.output.page, 'RequestMethodWizard');
+  assert.equal(result.output.warning, 'SOAP_CONTINUE_ANYWAY');
+  assert.equal(result.output.package_saved, false);
+  assert.equal((await run(f, {action:'next'})).error.code, 'SOAP_CONTINUE_ANYWAY');
+  assert.equal((await run(f, {action:'next', allow_warning:true})).output.page, 'WSDLRequestWizard');
+});
+
+test('reports SOAP 1.2 schema failure without copying diagnostic text', async () => {
+  const f = wizardFixture('RequestMethodWizard');
+  f.addElement(f.wizard, 'button', {tid:f.base + ';btnError',
+    attrs:{'data-qtip':'libxml2 3004 fixture-specific diagnostic'}});
+  const result = await run(f, {action:'next', allow_warning:true});
+  assert.equal(result.status, 'NOT_APPLIED');
+  assert.equal(result.error.code, 'SOAP_XML_3004');
+  assert.doesNotMatch(JSON.stringify(result), /fixture-specific/);
+});
+
+test('rejects dump roots, missing consent and timeouts beyond the range before edits', async () => {
+  const f = wizardFixture('AdditionalParamsWizard');
+  for (const settings of [
+    {dump_request:{folder:' / ', consent:true}},
+    {dump_request:{folder:'/folder', consent:false}},
+    {timeout:2073601},
+  ]) {
+    await assert.rejects(run(f, {action:'settings', settings}), /SOAP_DUMP_FOLDER_REQUIRED|Invalid parameters/);
+  }
+  const timeZone = f.field(f.area, 'p;pedTimeZone;ValueControl', null, {
+    forceSelection:true, getStore:() => ({getRange:() => []}),
+  });
+  const strict = f.field(f.area, 'p;pedStrictValidation;ValueControl', false);
+  const result = await run(f, {action:'settings', settings:{strict_validation:true, time_zone:'+03:00'}});
+  assert.equal(result.error.code, 'SOAP_TIME_ZONE_EMPTY');
+  assert.equal(f.components.get(strict.id).getValue(), false);
+  assert.equal(f.components.get(timeZone.id).getValue(), null);
+});
+
+test('preserves zero as both a grouped input column and the timeout', async () => {
+  const f = wizardFixture('AdditionalParamsWizard');
+  f.field(f.area, 'p;rbComplex', false);
+  const row = {get:key => ({name:'request_id', value:0})[key]};
+  f.field(f.area, 'p;cbxField', null, {
+    getStore:() => ({getRange:() => [row]}), valueField:'value', displayField:'name',
+  });
+  f.field(f.area, 'p;pedTimeout;ValueControl', null);
+  const result = await run(f, {action:'settings', settings:{request_id_field:'request_id', timeout:0}});
+  assert.equal(result.status, 'SUCCEEDED');
+  assert.equal(result.output.state.id_field, 0);
+  assert.equal(result.output.state.timeout, 0);
+});
+
+test('the two-button close dialog’s Нет leaves the master open without applying', async () => {
+  const f = wizardFixture('WSDLCustomHeadersWizard');
+  const grid = f.addElement(f.area, 'div', {tid:'p;grdCustomHeaders', ext:{
+    getStore:() => f.makeStore([]),
+    getView:() => ({}),
+    getColumnManager:() => ({getColumns:() => ['colName','colHeaderValue'].map(name => ({getItemId:() => name}))}),
+  }});
+  assert.ok(grid.isConnected);
+  f.button(f.wizard, f.base + ';btnClose', () => {
+    const {dialog, mask} = f.showCloseConfirm(f.wizard);
+    f.button(dialog, 'msgbox;tlb;no', () => {
+      dialog.remove();
+      mask.remove();
+      f.wizard.classList.remove('bg-mask-message');
+    }, {text:'Нет'});
+  });
+  const result = await run(f, {action:'keep_editing'});
+  assert.equal(result.status, 'SUCCEEDED');
+  assert.equal(result.output.page, 'WSDLCustomHeadersWizard');
+  assert.equal(result.output.save_count + result.output.save_as_count, 0);
+  assert.ok(f.wizard.isConnected);
+});
+
+test('edits the literal header widget, tabs out, and keeps header values out of the receipt and journal', async () => {
+  const f = wizardFixture('WSDLCustomHeadersWizard');
+  const secret = 'fixture-header-value';
+  const record = {get:name => name === 'HeaderName' ? 'Authorization' : undefined};
+  const columns = [
+    {getItemId:() => 'colName', dataIndex:'HeaderName'},
+    {getItemId:() => 'colHeaderValue'},
+  ];
+  const nameCell = f.addElement(f.area, 'td');
+  const valueCell = f.addElement(f.area, 'td');
+  const widget = f.addElement(valueCell, 'div', {tid:'p;StringPropEdit-1'});
+  const literal = f.field(widget, 'p;ValueContainer;ValueControl', 'old');
+  const inactive = f.field(widget, 'p;VariableContainer;VariableControl', 'previous-variable');
+  f.addElement(f.area, 'div', {tid:'p;grdCustomHeaders', ext:{
+    getStore:() => f.makeStore([record]),
+    getView:() => ({getCell:(_record, column) => column === columns[0] ? nameCell : valueCell}),
+    getColumnManager:() => ({getColumns:() => columns}),
+  }});
+  let tabs = 0;
+  f.keyHandlers.Tab = () => { tabs++; };
+  const args = {action:'header_edit', header:'Authorization', value:secret};
+  const result = await run(f, args);
+  assert.equal(result.status, 'SUCCEEDED');
+  assert.equal(f.components.get(literal.id).getValue(), secret);
+  assert.equal(f.components.get(inactive.id).getValue(), 'previous-variable');
+  assert.equal(tabs, 1);
+  assert.deepEqual(result.output.state.headers, [{name:'Authorization', value:'[REDACTED]'}]);
+  const journal = redactStudioForLog({action_key:'soap.request', parameters:args, outcome:result});
+  assert.equal(journal.parameters.value, '[REDACTED]');
+  assert.doesNotMatch(JSON.stringify(journal), /fixture-header-value/);
+});
+
+function graphFixture() {
+  const f = createStudioFixture({packagePath:'/draft/example.lgp'});
+  const model = f.controller.FController;
+  const canvas = f.addElement(f.document.body, 'svg', {tid:'p;ModelForm;cmpDiagram'});
+  const bodyTid = 'p;Graph;SOAP-запрос';
+  const node = {FGuid:ids.node_id, data:{}, FCell:{}};
+  const drawings = new Map([[node.FCell, f.addElement(canvas, 'g', {tid:bodyTid})]]);
+  const ports = [0, 1, 2].map(index => {
+    const port = {parent:node, FGuid:'port-' + index, FCell:{parent:node.FCell}, FType:1, FSubType:1, FPortIndex:index};
+    drawings.set(port.FCell, f.addElement(canvas, 'image', {
+      tid:bodyTid + ';Output_Data-' + index,
+      attrs:{href:index === 1 ? 'output_table_inactive.svg' : 'output_table_active.svg'},
+    }));
+    return port;
+  });
+  node.FPorts = [{FCollection:ports}];
+  model.FDiagram = {
+    FNodes:{FCollection:[node]},
+    FmxGraph:{container:canvas, getSelectionCells:() => [node.FCell],
+      view:{getState:cell => ({shape:{node:drawings.get(cell)}})}},
+  };
+  return {...f, node, model, ports};
+}
+
+test('reads the 23 SOAP properties and classifies all three owned port drawings', async () => {
+  const f = graphFixture();
+  const base = f.workspaceContext.studioWorkspace.metadata.workflowRef.prefix + ';ModelForm;';
+  const panel = f.addElement(f.document.body, 'div', {tid:base + 'PropertyInspector'});
+  f.addElement(f.document.body, 'button', {tid:base + 'btnTogglePropInspector', ext:{pressed:true}});
+  const labels = ['Сигнатура выбранной операции', 'Настройки пользовательских заголовков',
+    ...Array.from({length:21}, (_, index) => 'Fixture property ' + index)];
+  const root = {data:{text:'SOAP-запрос'}, childNodes:labels.map((text, index) => ({
+    data:{text, DisplayValue:index === 1 ? 'fixture-header-data' : 'fixture property value'},
+  }))};
+  f.node.FLabel = {FRawValue:'SOAP-запрос'};
+  f.model.FPropertyInspector = {FModelNode:f.node.data, FView:{el:{dom:panel}}};
+  f.addElement(panel, 'div', {tid:base + 'PropertyInspector;trpInspector', ext:{
+    getStore:() => ({isLoading:() => false, getRange:() => [root, ...root.childNodes], getCount:() => 24}),
+    getRootNode:() => root,
+  }});
+  const result = await run(f, {action:'inspect'});
+  assert.equal(result.status, 'SUCCEEDED');
+  assert.equal(result.output.state.properties.length, 23);
+  assert.deepEqual(result.output.state.ports.map(port => port.status), ['active', 'inactive', 'active']);
+  assert.doesNotMatch(JSON.stringify(result), /fixture-header-data/);
+});
+
+test('maps preview columns by dataIndex after RawOutput moves ahead of ErrorDesc', async () => {
+  const f = graphFixture();
+  const preview = f.addElement(f.document.body, 'div', {tid:'p;PreviewForm'});
+  f.model.FPreviewManager = {FPreviewVisible:true, FPreviewForm:{
+    FView:{el:{dom:preview}}, FCurrentPreviewNode:f.node, FCurrentPreviewPort:f.ports[2],
+  }};
+  const columns = [
+    {dataIndex:'RequestID', text:'Идентификатор'},
+    {dataIndex:'ErrorCode', text:'Код'},
+    {dataIndex:'RawOutput', text:'Ответ'},
+    {dataIndex:'ErrorDesc', text:'Описание ошибки'},
+  ];
+  f.addElement(preview, 'div', {tid:'p;grdDataTable', ext:{getColumnManager:() => ({getColumns:() => columns})}});
+  const source = {};
+  f.addElement(preview, 'div', {tid:'p;DataSetForm', ext:{Controller:{
+    FModelNode:f.node.data, FDataSource:source, FDataTable:{FTotalRowCount:3, FDataSource:source},
+  }}});
+  const result = await run(f, {action:'output', port_index:2});
+  assert.equal(result.status, 'SUCCEEDED');
+  assert.equal(result.output.state.port.guid, 'port-2');
+  assert.equal(result.output.state.columns.ErrorDesc, 'Описание ошибки');
+  assert.equal(result.output.state.columns.RawOutput, 'Ответ');
+  assert.equal(result.output.state.row_count, 3);
+  assert.equal((await run(f, {action:'output', port_index:1})).status, 'NOT_APPLIED');
+});
+
+test('applies Done to the same canvas node with no Save or Save As gesture', async () => {
+  const graph = graphFixture();
+  const f = wizardFixture('DoneWizard', graph);
+  const hidden = f.addElement(f.wizard, 'div', {tid:f.base + ';AdditionalParamsWizard'});
+  hidden.style.display = 'none';
+  f.addElement(f.wizard, 'div', {tid:f.base + ';RequestMethodWizard'}).style.display = 'none';
+  f.field(hidden, f.base + ';AdditionalParamsWizard;pedDumpRequest;ValueControl', false);
+  f.field(hidden, f.base + ';AdditionalParamsWizard;pedUseResponseStub;ValueControl', false);
+  const gestures = [];
+  f.button(f.wizard, f.base + ';btnDone', () => {
+    gestures.push('Done');
+    f.wizard.remove();
+    f.controller.Node.data.node = f.workflow;
+    f.controller.FController = graph.model;
+  });
+  const result = await run(f, {action:'apply'});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.equal(result.output.page, 'graph');
+  assert.equal(result.output.package_saved, false);
+  assert.deepEqual(gestures, ['Done']);
+  assert.equal(f.pkg.PackageFileName, '/draft/example.lgp');
+});
+
+test('checks exactly one response path when two fields have the same leaf name', async () => {
+  const f = wizardFixture('OperationOutputWizard');
+  const tree = f.addElement(f.area, 'div', {tid:'p;trpXmlTree'});
+  const first = f.button(tree, 'p;colTreeNode_0>response>item>label;TreeCheckbox', () => {
+    first.classList.add('x-tree-checkbox-checked');
+  });
+  const second = f.button(tree, 'p;colTreeNode_0>response>label;TreeCheckbox', () => assert.fail('wrong path'));
+  const result = await run(f, {action:'check', target:'0>response>item>label', checked:true});
+  assert.equal(result.status, 'SUCCEEDED');
+  assert.equal(first.classList.contains('x-tree-checkbox-checked'), true);
+  assert.equal(second.classList.contains('x-tree-checkbox-checked'), false);
+});
+
+test('sets the outgoing time-zone mode independently of the response time zone', async () => {
+  const f = wizardFixture('WSDLRequestWizard');
+  const record = {get:key => key === 'id' ? 0 : 'Не указывать'};
+  f.field(f.area, 'p;pedSpecifyTimeZone;ValueControl', 2, {
+    getStore:() => ({getRange:() => [record]}), valueField:'id', displayField:'label', forceSelection:true,
+  });
+  const result = await run(f, {action:'request_time_zone', value:0});
+  assert.equal(result.status, 'SUCCEEDED');
+  assert.equal(result.output.state.request_time_zone, 0);
+});
+
+test('commits and clears one named request link through its native cell editor', async () => {
+  const f = wizardFixture('WSDLRequestWizard');
+  const tree = f.addElement(f.area, 'div', {tid:'p;trpXmlTree'});
+  const target = '0>Сообщение:_input>Часть:_parameters>AddRequest>a';
+  let editor;
+  const cell = f.button(tree, 'p;colRequestLink_' + target, () => {
+    const row = {get:key => key === 'id' ? 0 : 'input_a'};
+    editor = f.field(tree, 'p;trpXmlTree;tree;celleditor;cbx', null, {
+      getStore:() => ({getRange:() => [row]}), valueField:'id', displayField:'label',
+      forceSelection:true, focus() {}, setRawValue() {},
+    });
+  });
+  f.keyHandlers.Enter = () => {
+    const linked = f.components.get(editor.id).getValue() === 0;
+    cell.textContent = linked ? 'input_a' : '';
+    editor.remove();
+  };
+  const linked = await run(f, {action:'link', target, column:'input_a'});
+  assert.equal(linked.status, 'SUCCEEDED');
+  assert.equal(linked.output.state.entries[0].column, 'input_a');
+  const cleared = await run(f, {action:'link', target, column:null});
+  assert.equal(cleared.status, 'SUCCEEDED');
+  assert.equal(cleared.output.state.entries[0].column, null);
+});
+
+test('sets a response stub only after the owned file picker returns the selected XML', async () => {
+  const f = wizardFixture('AdditionalParamsWizard');
+  const stub = f.field(f.area, 'p;pedResponseStub;ValueControl', '');
+  f.button(f.area, 'p;pedResponseStub;ValueControl;trg_picker', () => {
+    const dialog = f.addElement(f.document.body, 'div', {tid:'OpenDialogForm', className:'x-window',
+      ext:{$className:'bg.filedialog.view.OpenDialogForm', modal:true}});
+    const file = f.field(dialog, 'OpenDialogForm;edtFileName', '');
+    f.button(dialog, 'OpenDialogForm;btnOpen', () => {
+      f.components.get(stub.id).setValue(f.components.get(file.id).getValue());
+      dialog.remove();
+    });
+  });
+  const result = await run(f, {action:'settings', settings:{response_stub:'/fixtures/response.xml'}});
+  assert.equal(result.status, 'SUCCEEDED');
+  assert.equal(result.output.state.response_stub, '/fixtures/response.xml');
+});
