@@ -483,6 +483,31 @@ export function succeeded(result: StepTool) {
 }
 
 /**
+ * Whether a step these messages began has succeeded and could show a result. The input is asked too: a poll also answers
+ * for an earlier turn. Saving or opening a package succeeds whatever the package computes.
+ */
+export function stepShown(messages: readonly StepMessage<StepTool>[], operationId: string) {
+  const calls = messages.flatMap((message) =>
+    message.type === "assistant" ? message.content.flatMap((part) => (part.type === "tool" ? [part] : [])) : [],
+  )
+
+  return (
+    calls.some(
+      (call) =>
+        !isPoll(call.name) &&
+        call.state.status !== "streaming" &&
+        call.state.input.operation_id === operationId &&
+        !String(call.state.input.action_key ?? "").startsWith("package."),
+    ) &&
+    calls.some((call) => {
+      const value = facts(call)
+
+      return succeeded(call) && value?.operationId === operationId && value.status === "SUCCEEDED"
+    })
+  )
+}
+
+/**
  * What a receipt proves to be behind an earlier failed step: the operation a completed recovery released or one that
  * ran well after all, and the node a later apply set up.
  */
