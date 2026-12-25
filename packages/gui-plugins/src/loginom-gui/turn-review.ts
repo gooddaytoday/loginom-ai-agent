@@ -1,3 +1,4 @@
+import { dashboardPageTool } from "@loginom-ai-agent/loginom-agent/dashboard-page"
 import { ExportMetadata } from "@loginom-ai-agent/loginom-agent/loginom-metadata"
 import type {
   SessionMessageAssistantTool,
@@ -149,7 +150,7 @@ export function turnReview(
         continue
       }
 
-      if (tool.name === "patch" && !tool.executed) {
+      if ((tool.name === "patch" || tool.name === dashboardPageTool) && !tool.executed) {
         for (const path of Option.getOrElse(decodeCreatedFiles(state.metadata?.createdFiles), () => [])) addFile(path)
       }
 

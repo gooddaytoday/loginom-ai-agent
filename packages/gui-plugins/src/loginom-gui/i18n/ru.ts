@@ -295,6 +295,11 @@ export default {
   "rerun.shown": "Повторить «{{name}}» с новым файлом",
   "rerun.use": "Повторить",
   "conversationSkill.source": "Из разговора",
+  "dashboardPage.title": "Дашборд",
+  "dashboardPage.open": "Открыть дашборд",
+  "dashboardPage.save": "Сохранить файл",
+  "dashboardPage.saveFailed": "Не удалось сохранить файл: дашборд удалён или перемещён.",
+  "dashboardPage.partial": "В таблице показаны не все строки",
   "conversationSkill.ready": "Черновик навыка готов",
   "conversationSkill.review": "Проверить черновик",
   "conversationSkill.reviewNotice":

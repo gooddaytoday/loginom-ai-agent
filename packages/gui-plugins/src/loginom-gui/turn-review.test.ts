@@ -42,3 +42,12 @@ test("a project's chat names its instructions and every document the agent opene
 test("a chat without a project does not speak of a project", () => {
   expect(turnReview(copy, turn()).instructions).toEqual(["Инструкции из файлов"])
 })
+
+test("a dashboard is among the files the turn created, once however often it was changed", () => {
+  const page = (id: string, createdFiles: string[]) => ({
+    type: "tool", id, name: "dashboard_page", state: { status: "completed", input: {}, content: [], metadata: { createdFiles } },
+  })
+  const { created } = turnReview(copy, turn(page("1", ["dashboard.html"]), page("2", [])))
+  expect(created).toHaveLength(1)
+  expect(JSON.stringify(created)).toContain("dashboard.html")
+})

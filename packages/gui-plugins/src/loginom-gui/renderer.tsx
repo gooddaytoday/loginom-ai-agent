@@ -38,6 +38,7 @@ import {
   type RemotePackageSelection,
 } from "./contract"
 import { registerConversationSkill } from "./conversation-skill"
+import { registerDashboardCard } from "./dashboard-card"
 import { transitionDashboard, type DashboardState, type DashboardStore } from "./dashboard-machine"
 import { allocateManagedFolder, availableProjectName, conversationTitle, ManagedFolders } from "./folders"
 import { registerFilesAndSteps } from "./files-and-steps"
@@ -369,6 +370,8 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     setConversationDraft({ id, draft })
     builtinContext(ctx).router.openPage("new-skill", new URLSearchParams({ draft: id }))
   })
+
+  registerDashboardCard(ctx)
 
   const Picker = lazy(() => import("./package-picker"))
   const Packages = lazy(() => import("./packages-page"))
