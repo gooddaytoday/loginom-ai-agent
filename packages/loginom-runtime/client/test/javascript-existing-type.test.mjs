@@ -40,7 +40,7 @@ test('second open package refusal reaches the model without a browser stack and 
     error: {code: 'REQUEST_REJECTED', message: 'page.evaluate: Error: JavaScript editing requires this package to be the only open Loginom package\\n    at eval (eval at evaluate (:367:30), <anonymous>:5:13)'}},
     {operation_id: 'read-1', kind: 'source'}, {tool: 'dock_node_read'});
   assert.doesNotMatch(reply.error.message, /page\\.evaluate|at eval|<anonymous>/);
-  assert.match(reply.error.message, /Ask the user to close the other package/);
+  assert.match(reply.error.message, /Reopen this package with dock_prepare/);
   assert.equal(reply.next_step.tool, 'dock_node_read');
   assert.match(reply.next_step.instruction, /only one open/);
 });

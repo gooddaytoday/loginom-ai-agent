@@ -11,6 +11,8 @@ export {
 }
 
 const failed = "LOGINOM_PACKAGE_INSPECT_FAILED"
+const missing = "LOGINOM_PACKAGE_NOT_FOUND"
+const denied = "LOGINOM_PACKAGE_ACCESS_DENIED"
 const timedOut = "LOGINOM_PACKAGE_INSPECT_TIMEOUT"
 const cleanupFailed = "LOGINOM_RUNTIME_CLEANUP_FAILED"
 const controlKey = "loginom.package-inspection"
@@ -26,7 +28,7 @@ export async function inspectStoredPackage(page, { path, origin, username, signa
   if (!nativePath) throw Error(failed)
   const operation = randomUUID()
   const reading = page.evaluate(inspectBrowser, {
-    path: nativePath, requestedPath, origin, username, deadline, failed, timedOut, cleanupFailed, controlKey, operation,
+    path: nativePath, requestedPath, origin, username, deadline, failed, missing, denied, timedOut, cleanupFailed, controlKey, operation,
     maxBytes: MAX_INSPECT_BYTES, maxDepth: MAX_INSPECT_DEPTH, maxLinks: MAX_INSPECT_LINKS, maxNodes: MAX_INSPECT_NODES,
     maxScriptChars: MAX_INSPECT_SCRIPT_CHARS, maxExpressionChars: MAX_INSPECT_EXPRESSION_CHARS,
   })
@@ -44,13 +46,13 @@ export async function inspectStoredPackage(page, { path, origin, username, signa
     // Do not start logout while the native open or its cleanup is still settling.
     signal?.throwIfAborted()
     if (result?.error === timedOut || Date.now() >= deadline) throw Error(timedOut)
-    if (!result?.inspection) throw Error(failed)
+    if (!result?.inspection) throw Error([missing, denied].includes(result?.error) ? result.error : failed)
     return normalizePackageInspection(result.inspection)
   } finally { signal?.removeEventListener("abort", cancel) }
 }
 
 async function readBrowserInspection(input, redact) {
-  const { path, requestedPath, origin, username, deadline, failed, timedOut, cleanupFailed, maxBytes, maxDepth, maxLinks, maxNodes,
+  const { path, requestedPath, origin, username, deadline, failed, missing, denied, timedOut, cleanupFailed, maxBytes, maxDepth, maxLinks, maxNodes,
     maxScriptChars, maxExpressionChars } = input
   const bg = globalThis.bg
   if (!bg?.IBGExportTextFile || !bg.IBGModelGenericComponentEngine) return { error: failed }
@@ -433,6 +435,19 @@ async function readBrowserInspection(input, redact) {
     }
   }
 
+  const refusesAccess = (error) => typeof bg.EPrivilege === "function" && error instanceof bg.EPrivilege
+    || /^System error, \(OS Code 13\):/.test(String(error?.message ?? error?._message ?? ""))
+  // Why the package did not open. The native text can name the server or the account, so only a code leaves the page.
+  const unopened = async (error) => {
+    if (refusesAccess(error)) return denied
+    try {
+      check()
+      const exists = await (await session.get_FileStorage()).FileExists(path)
+      check()
+      return exists === false ? missing : failed
+    } catch (error) { return error?.message === timedOut ? timedOut : refusesAccess(error) ? denied : failed }
+  }
+
   let pkg, result
   try {
     check()
@@ -457,7 +472,7 @@ async function readBrowserInspection(input, redact) {
     check()
     result = { inspection: { version: app.Version ?? null, path: requestedPath, name, isModified, truncated, exportsPresent, modules } }
   } catch (error) {
-    result = { error: error?.message === timedOut ? timedOut : failed }
+    result = { error: error?.message === timedOut ? timedOut : pkg ? failed : await unopened(error) }
   } finally {
     let cleaned = true
     for (const proxy of [...proxies].reverse()) {

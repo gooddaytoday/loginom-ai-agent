@@ -1,7 +1,7 @@
 import { actionReply } from './action-reply.mjs';
 import {nodeResultReply} from './node-result-reply.mjs';
 import {packageComparisons} from './package-comparison.mjs';
-import {nodeReadExports} from './node-read-exports.mjs';
+import { hiddenExports, nodeReadExports, readPackageExports } from './node-read-exports.mjs';
 import {boundedUserToolReply} from './user-response-budget.mjs';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -679,19 +679,51 @@ export async function createBridge(config, session, { browserTransport: managedB
     }
     async function plannedExports(read, path, signal) {
       if (!path || read.finish !== 'execute') return [];
-      if (actionRuntime.hasActiveWork() || actionRuntime.hasUnsettledWork() || recovery.unsettled() || clipboardUncertain)
-        throw Error('LOGINOM_EXPORT_PLAN_UNAVAILABLE');
-      const observation = await observeStep(read, signal, true).catch(() => null);
-      signal?.throwIfAborted();
-      const graph = observation?.graph;
-      if (observation?.status !== 'READY' || observation.package_ref?.path !== path ||
-          graph?.complete !== true || graph.interaction_ready !== true ||
-          graph.document_id !== read.document_id || graph.workflow_ref.workflow_id !== read.workflow_ref.workflow_id)
-        throw Error('LOGINOM_EXPORT_PLAN_UNAVAILABLE');
-      return nodeReadExports({
-        nodes: graph.nodes.map(({ ref, type, label, boundary_role }) => ({ guid: ref.node_id, type, label, boundary_role })),
-        links: graph.native_links,
-      }, read.target.ref.node_id).map(({ guid, label, type }) => ({ guid, label: redactor.text(label), type }));
+      const refuse = async (code, facts) => {
+        await recordExecution({ phase: 'export_plan_refused', code, ...facts }).catch(() => {});
+        throw Error(code);
+      };
+      const work = { active: actionRuntime.hasActiveWork(), unsettled: actionRuntime.hasUnsettledWork(),
+        recovery: recovery.unsettled(), clipboard: clipboardUncertain };
+      if (Object.values(work).some(Boolean)) await refuse('LOGINOM_EXPORT_PLAN_BUSY', { work });
+      // Loginom redraws the scheme after a step, so one unready look proves nothing.
+      let graph, seen;
+      for (let attempt = 0; attempt < 3 && !graph; attempt++) {
+        if (attempt) await new Promise(resolve => setTimeout(resolve, 700));
+        const observation = await observeStep(read, signal, true).catch(error => ({ failed: String(error?.message ?? error).slice(0, 200) }));
+        signal?.throwIfAborted();
+        const found = observation?.graph;
+        seen = { failed: observation?.failed, status: observation?.status, reason: observation?.reason, same_package: observation?.package_ref?.path === path,
+          complete: found?.complete, interaction_ready: found?.interaction_ready, links: found?.native_links?.length ?? null,
+          same_workflow: found?.document_id === read.document_id && found?.workflow_ref?.workflow_id === read.workflow_ref.workflow_id };
+        if (seen.status === 'READY' && seen.same_package && seen.complete === true && seen.interaction_ready === true && seen.same_workflow && seen.links !== null)
+          graph = found;
+      }
+      if (!graph) await refuse('LOGINOM_EXPORT_PLAN_UNREAD', { seen });
+      const target = read.target.ref.node_id;
+      let plan;
+      try {
+        plan = nodeReadExports({
+          nodes: graph.nodes.map(({ ref, type, label, boundary_role }) => ({ guid: ref.node_id, type, label, boundary_role })),
+          links: graph.native_links,
+        }, target);
+      } catch (error) { await refuse(error.message, { target, nodes: graph.nodes.map(({ type }) => type) }); }
+      let found;
+      if (plan.hidden.length) {
+        const inside = await readOpenPackageExports(read.document_id, signal);
+        signal?.throwIfAborted();
+        found = inside.failed ? undefined : inside;
+        await recordExecution({ phase: 'export_plan_looked_inside', target, hidden: plan.hidden.map(({ guid, type }) => ({ guid, type })),
+          failed: inside.failed ?? null, exports: found?.exports.map(({ guid }) => guid) ?? null, references: found?.references.length ?? null }).catch(() => {});
+      }
+      return hiddenExports(plan, found).map(({ guid, label, type }) => ({ guid, label: redactor.text(label), type }));
+    }
+    async function readOpenPackageExports(documentId, signal) {
+      const code = `async page=>({status:'SUCCEEDED',phase:'observed',action_key:'workspace.exports',action_revision:'1',effect_possible:false,error:null,trace:[],
+        output:{found:await page.evaluate(${readPackageExports.toString()},${JSON.stringify({ documentId, budgetMs: 12000 })})}})`;
+      const reply = await browser.callTool({ name: 'browser_run_code_unsafe', arguments: { code } }, undefined, { timeout: 15000, signal })
+        .then(value => parseCapabilityResult(value, { redactor }).output).catch(error => ({ found: { failed: String(error?.message ?? error).slice(0, 200) } }));
+      return reply?.found ?? { failed: 'No reply' };
     }
     const callTool = async (request, extra, privatePackage=null, scanReceipt=undefined, projectSave, copyAction=false, quitSave) => {
       const requestStartedAt=Date.now();
@@ -1788,10 +1820,14 @@ export async function createBridge(config, session, { browserTransport: managedB
     return { server, catalog,
       async planReadExports(args, signal) {
         return dockGate('dock_node_read', async () => {
-          requirePreparedWorkspace(session.metadata);
+          let read;
+          // The call itself repeats these two checks and answers in its own words.
+          try {
+            requirePreparedWorkspace(session.metadata);
+            ({ read } = actionRuntime.nodeReadPlan(args));
+          } catch { return []; }
           const path = await copyForComparison();
           if (!path) return [];
-          const { read } = actionRuntime.nodeReadPlan(args);
           const plan = await plannedExports(read, path, signal);
           if (read.finish === 'execute') comparisons?.forget(path);
           return plan;

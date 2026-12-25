@@ -28,6 +28,8 @@ export function scriptedHost(
     publicStand?: boolean
     /** Answers a dashboard storage request (`publications`); a thrown error's message is the Host's error code. */
     dashboard?: (method: string, input: Record<string, unknown>) => unknown
+    /** Answers `loginom_package_inspect`; a thrown error's message is the Host's error code. */
+    packageInspect?: (path: unknown) => unknown
   } = {},
 ) {
   const listeners: ((event: { data: unknown }) => void)[] = []
@@ -115,6 +117,13 @@ export function scriptedHost(
       if (run.scope?.profile !== "loginom-dashboard" || !options.dashboard) return fail("LOGINOM_SCOPE_DENIED")
       try {
         return reply(options.dashboard(request.method, input))
+      } catch (error) {
+        return fail(error instanceof Error ? error.message : String(error))
+      }
+    }
+    if (request.method === "packageInspect" && options.packageInspect) {
+      try {
+        return reply(options.packageInspect(input.path))
       } catch (error) {
         return fail(error instanceof Error ? error.message : String(error))
       }

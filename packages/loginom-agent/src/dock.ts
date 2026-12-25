@@ -9,7 +9,7 @@
 import { createHash } from "node:crypto"
 import { mkdir, realpath, writeFile } from "node:fs/promises"
 import { basename, extname, join, resolve } from "node:path"
-import { hostErrorText, hostFailure } from "@loginom-ai-agent/loginom-host/errors"
+import { hostFailure, scenarioErrorText } from "@loginom-ai-agent/loginom-host/errors"
 import {
   DockReply,
   loginomReceiptId,
@@ -149,7 +149,7 @@ export async function dockTools(input: {
       return
     }
     const failed = (phase: string) => (error: unknown) => {
-      catalogs.set(sessionID, { names: new Set(), failure: phase + ": " + hostErrorText(error) })
+      catalogs.set(sessionID, { names: new Set(), failure: phase + ": " + scenarioErrorText(error) })
       return undefined
     }
     const scoped = await Promise.resolve(task ?? input.task(sessionID))
@@ -291,7 +291,7 @@ export async function dockTools(input: {
             throw Error("LOGINOM_INPUT_INVALID")
           // The runtime resolves the same immutable, session-scoped grant at dispatch.
           return lease.artifactUploadTarget(artifact_id, upload_grant_id).catch((error) => {
-            throw Error(hostErrorText(error))
+            throw Error(scenarioErrorText(error))
           })
         })()
       : undefined
@@ -505,7 +505,7 @@ export function dockHostFailure(
   copyOperationId?: string,
 ) {
   const { error: code, details } = hostFailure(cause)
-  const message = code === "LOGINOM_HOST_CLOSED" ? `${code}: ${cutOff}` : hostErrorText(cause)
+  const message = code === "LOGINOM_HOST_CLOSED" ? `${code}: ${cutOff}` : scenarioErrorText(cause)
   const operationRef = details && "operationRef" in details ? details.operationRef : undefined
   const metadata = {
     ...(generation === undefined ? {} : { generation }),

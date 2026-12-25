@@ -6,7 +6,7 @@ import { join } from "node:path"
 import { LoginomHost } from "@loginom-ai-agent/loginom-host/adapter"
 import { DiagnosticsRpc } from "@loginom-ai-agent/loginom-host/diagnostics-rpc"
 import { PermissionConversation } from "@loginom-ai-agent/loginom-host/permission-rpc"
-import { hostErrorText } from "@loginom-ai-agent/loginom-host/errors"
+import { hostError, scenarioErrorText } from "@loginom-ai-agent/loginom-host/errors"
 import { Definition as NetworkSettingsRpc } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
 import { PackagePath } from "@loginom-ai-agent/loginom-host/package-access"
 import { Package } from "@loginom-ai-agent/loginom-host/package-folder"
@@ -114,10 +114,10 @@ import { OwnSkillsRpc } from "./own-skills-contract"
 import { ownSkillsProfile, type OwnSkillEditor } from "./own-skills"
 
 export { ownSkillsProfile }
-import { repeatedReadFailed, stepFacts, stepShown } from "./step-attempts"
+import { attemptsIn, stepFacts, stepShown } from "./step-attempts"
 import {
-  calledOffReminder, calledOffSource, calledOffSteps, fixReportOwed, fixReportReminder, fixReportSource, unfinishedReminder,
-  unfinishedSource, unfinishedSteps,
+  calledOffReminder, calledOffSource, calledOffSteps, fixReportOwed, fixReportReminder, fixReportSource, repeatedReadReminder,
+  uncheckedReport, unfinishedReminder, unfinishedSource, unfinishedSteps,
 } from "./unfinished"
 import { LoginomWorkRpc } from "./work-contract"
 
@@ -346,6 +346,8 @@ export default (
     // the task's profile.
     const steps = new Map<string, "tool" | "skill">()
     const checkReadFailures = new Set<string>()
+    // What the model is told about a read that failed twice in this turn, until that read succeeds.
+    const failedReads = new Map<string, string>()
     // The task each session's Dock and repeat guard last prepared a step for.
     const tasks = new Map<string, string>()
     const attached = (current: Profile, id: unknown) => {
@@ -467,7 +469,7 @@ export default (
               return lease
             },
             (error) => {
-              refused.set(sessionID, "acquire: " + hostErrorText(error))
+              refused.set(sessionID, "acquire: " + scenarioErrorText(error))
               return undefined
             },
           )
@@ -500,6 +502,7 @@ export default (
       turns.delete(sessionID)
       steps.delete(sessionID)
       checkReadFailures.delete(sessionID)
+      failedReads.delete(sessionID)
       tasks.delete(sessionID)
       refused.delete(sessionID)
       offered.delete(sessionID)
@@ -767,7 +770,7 @@ export default (
           if (!host) throw dockHostFailure("LOGINOM_HOST_NOT_READY")
           const inspection = await host.packageInspect(input.path, signal).catch((error: unknown) => {
             signal.throwIfAborted()
-            if (hostErrorText(error) === "LOGINOM_CONFIG_REQUIRED") {
+            if (hostError(error) === "LOGINOM_CONFIG_REQUIRED") {
               throw new Tool.Error({ message: `LOGINOM_CONFIG_REQUIRED: Call ${connectionRequiredTool} and stop the review.` })
             }
             throw dockHostFailure(error, host.generation)
@@ -802,7 +805,9 @@ export default (
           if (!plan || !promptID)
             throw new Tool.Error({ message: `LOGINOM_SCOPE_DENIED: tool ${packageFixReportTool} is not available in this task` })
           const messages = await ctx.session.turnMessages({ sessionID: call.sessionID, promptID })
-          const error = validateFixReport(report, plan, (operationId) => stepShown(messages, operationId))
+          const error =
+            validateFixReport(report, plan, (operationId) => stepShown(messages, operationId)) ??
+            uncheckedReport(messages, report)
           if (error) throw new Tool.Error({ message: error })
           return {
             content: "Fix report accepted: the card shows the result of each finding. Do not repeat them in the answer.",
@@ -980,12 +985,15 @@ export default (
       if (!steady && turns.get(event.sessionID) === cached) turns.delete(event.sessionID)
       const current = await turn(event.sessionID)
       // The previous model step's tool results are durable here. Stop before asking the model for another step.
-      if (checkReadFailures.delete(event.sessionID) && current.task) {
+      if ((checkReadFailures.delete(event.sessionID) || failedReads.has(event.sessionID)) && current.task) {
         const messages = await ctx.session.turnMessages({ sessionID: event.sessionID, promptID: current.task })
-        if (repeatedReadFailed(messages)) {
+        const { read, unheeded } = attemptsIn(messages)
+        if (unheeded) {
           await ctx.session.interrupt({ sessionID: event.sessionID })
           return
         }
+        if (read) failedReads.set(event.sessionID, repeatedReadReminder(read))
+        else failedReads.delete(event.sessionID)
       }
       if (tasks.get(event.sessionID) !== current.task) {
         tasks.set(event.sessionID, current.task)
@@ -1059,6 +1067,8 @@ export default (
       if (event.agent === planner) planned.set(event.sessionID, await task(event.sessionID))
       const plan = planReturned(await ctx.storage.get(planKey(event.sessionID)), event.messages)
       if (plan) event.system.push({ type: "text", text: plan })
+      const failedRead = failedReads.get(event.sessionID)
+      if (failedRead) event.system.push({ type: "text", text: failedRead })
       if (event.tools[connectionRequiredTool]) {
         const status = hostStarting.has(event.sessionID) ? undefined : await loginomSettings.status()
         if (!status || (status.ok && "state" in status)) {

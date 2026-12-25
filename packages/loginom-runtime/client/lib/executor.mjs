@@ -5659,7 +5659,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           :outcome.status==='NOT_APPLIED'?['Nothing was deleted: '+String(result.error??'precondition refused')]:[],
         ...(deleted?{output:{status:'deleted'},deleted_node:deleted}:{})}},
         outcome.status==='SUCCEEDED'?null:outcome.status==='NOT_APPLIED'
-          ?{tool:'dock_node_delete',instruction:'Nothing was deleted. Do not repeat the same request; report the reason to the user.'}
+          ?{tool:'dock_node_delete',instruction:'Nothing was deleted. Read the reason: observe the graph again, correct the node ref or label, or wait until the node is idle, then ask once more with a NEW operation_id. If it is refused again, go on without the deletion and name the node to the user.'}
           :{tool:'dock_node_delete',instruction:'Deletion is unresolved. Repeat dock_node_delete with the SAME operation_id and arguments to reconcile; never start a new deletion of this node.'});
     },
     // Host-only until the complete real drivers pass admission. All child

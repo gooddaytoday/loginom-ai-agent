@@ -27,9 +27,10 @@ test('model schema inventory pins W1 variable inputs and excludes private cold w
  // beta-stabilize D74 tells the model to leave the place of a new node to the program (+76 full, +38 compact).
  // An existing Excel import keeps its saved worksheet when sheet_name is omitted (-16 full, 0 compact).
  // An existing REST changes its URL, method and query list in place; its repeated guidance is shortened to keep the type card within 12000 bytes (-364 full, 0 compact).
+ // A choice in the review card and an agreed plan count as the request to replace or remove a link (+140 full, +70 compact).
  for(const [tools,bytes,hash] of [
-  [nodeApiTools,222907,'741d1fe84bdc89b8cae4ae2709a2b9600dc863bd726c6e75c97b993bfb3f9379'],
-  [nodeApiTools.map(userNodeTool),15442,'3d3afa12ffdaf66c8d0eebb1424a926e289576177e6a909fec940541a7e75e2e'],
+  [nodeApiTools,223047,'8f9c2f7eb7a16f7a712e07a836e92497576426ce10febc94b96d73296620a918'],
+  [nodeApiTools.map(userNodeTool),15512,'48f1be23076d3175a27ea1e88b54cb755943ae3e263bf15ab6076967ce8c7f8d'],
  ]){
   const json=JSON.stringify(tools.map(t=>t.inputSchema));
   assert.equal(Buffer.byteLength(json),bytes);

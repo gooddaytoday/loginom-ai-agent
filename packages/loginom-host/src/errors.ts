@@ -16,6 +16,8 @@ const codes = new Set([
   "LOGINOM_RUNTIME_CLEANUP_FAILED",
   "LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED",
   "LOGINOM_EXPORT_PLAN_UNAVAILABLE",
+  "LOGINOM_EXPORT_PLAN_BUSY",
+  "LOGINOM_EXPORT_PLAN_UNREAD",
   "LOGINOM_COPY_ROLLBACK_UNCONFIRMED",
   "LOGINOM_COPY_ROLLBACK_PATH_OCCUPIED",
   "LOGINOM_REPLY_INVALID",
@@ -63,6 +65,8 @@ const codes = new Set([
   "LOGINOM_PACKAGE_FOLDER_UNAVAILABLE",
   "LOGINOM_PACKAGE_FOLDER_ACCESS_DENIED",
   "LOGINOM_PACKAGE_FOLDER_CANCELLED",
+  "LOGINOM_PACKAGE_NOT_FOUND",
+  "LOGINOM_PACKAGE_ACCESS_DENIED",
   "LOGINOM_PACKAGE_INSPECT_FAILED",
   "LOGINOM_PACKAGE_INSPECT_TIMEOUT",
   "LOGINOM_PACKAGE_UPLOAD_UNCONFIRMED",
@@ -115,7 +119,12 @@ const reasons: Record<string, string> = {
   LOGINOM_NETWORK_CLOSED: "Окно Loginom в закрытом контуре не открывается. Повтор не поможет: список задают в «Настройки → Сеть» или администратор.",
   LOGINOM_PACKAGE_BUSY: "С этим пакетом прямо сейчас работает другое действие Loginom. Этот вызов не выполнялся: подождите и повторите его.",
   LOGINOM_REPEAT_OUTSIDE: "Прошлый запуск этого узла мог уже отправить данные. Повторный запуск требует согласия пользователя; этот вызов не выполнялся.",
-  LOGINOM_EXPORT_PLAN_UNAVAILABLE: "Не удалось определить выгрузки для выбранного узла. Сверка запуском не выполнена.",
+  LOGINOM_EXPORT_PLAN_UNAVAILABLE:
+    "Схема не показывает, какие узлы выполнятся вместе с выбранным. Обнови схему через dock_workspace_observe и прочитай узел, который меняла правка.",
+  LOGINOM_EXPORT_PLAN_BUSY:
+    "Предыдущая операция ещё не закончена, поэтому узел не запускался. Дождись её через dock_node_wait и повтори чтение с новым operation_id.",
+  LOGINOM_EXPORT_PLAN_UNREAD:
+    "Loginom ещё перерисовывает схему, поэтому узел не запускался. Вызови dock_workspace_observe и повтори чтение с новым operation_id.",
   LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED: "Освобождение источника образца ещё не подтверждено. Повторите вызов для проверки. Не закрывайте браузер, не сохранив пакет.",
   LOGINOM_COPY_ROLLBACK_UNCONFIRMED: "Не удалось подтвердить удаление временного файла копии. Следующая операция записи снова проверит состояние файла.",
   LOGINOM_COPY_ROLLBACK_PATH_OCCUPIED: "Исходный путь временного файла копии занят. Оба файла сохранены.",
@@ -138,6 +147,44 @@ const reasons: Record<string, string> = {
   LOGINOM_UPLOAD_GRANT_NOT_FOUND: "Вызовите dock_action_describe и скопируйте из одной записи input_artifacts точные значения artifact_id и upload.grant_id. Передайте их как artifact_id и upload_grant_id.",
   LOGINOM_UPLOAD_CANCELLED: "Загрузка отменена.",
   LOGINOM_UPLOAD_UNCERTAIN: "Остановка или уборка загрузки не подтверждена. Не отправляйте файл повторно.",
+}
+
+// What the model reads when a call that builds, reviews or fixes a scenario ends with such a code: the cause, then what
+// to do. The settings and the dashboards show the same codes to people in their own words, so these stay apart.
+const scenarioReasons: Record<string, string> = {
+  LOGINOM_SCOPE_DENIED: "Окно Loginom не открыто или навык для работы с ним не включён, этот вызов не выполнялся. Вызовите loginom_dock_prepare (сохранённый пакет — intent open_package с его путём), а если его нет среди инструментов, сначала включите навык через skill.",
+  LOGINOM_CALL_BUSY: "Сейчас идёт другое действие Loginom, этот вызов не выполнялся. Дождитесь его окончания и повторите вызов.",
+  LOGINOM_HOST_NOT_READY: "Loginom ещё запускается, этот вызов не выполнялся. Вызовите loginom_connection_required: он дождётся связи.",
+  LOGINOM_HOST_CLOSED: "Связь с Loginom прервалась и восстанавливается сама. Вызовите loginom_connection_required: он дождётся связи.",
+  LOGINOM_CONFIG_REQUIRED: "Подключение к Loginom не настроено. Вызовите loginom_connection_required и завершите ход: человек заполнит карточку.",
+  LOGINOM_RECOVERY_REQUIRED: "В Loginom осталась незавершённая операция, её исход подтверждает человек. Вызовите loginom_connection_required, он покажет карточку, и завершите ход.",
+  LOGINOM_CONNECTION_NOT_READY: "Подключение к Loginom ещё не готово, этот вызов не выполнялся. Повторите его один раз; если отказ тот же, скажите об этом человеку.",
+  LOGINOM_GENERATION_UNAVAILABLE: "Подключение к Loginom изменилось, прежнее для этого вызова не подходит. Один раз откройте пакет заново через loginom_dock_prepare; если отказ тот же, скажите человеку, что сделано: его следующее сообщение продолжит работу на новом подключении.",
+  LOGINOM_RUNTIME_TIMEOUT: "Loginom не ответил вовремя. Чтение повторите один раз, а перед любым другим действием сначала посмотрите текущую схему и сделайте только то, чего в ней не хватает.",
+  LOGINOM_RUNTIME_UNAVAILABLE: "Окно Loginom закрывалось несколько раз подряд и в этом ходе больше не откроется. Скажите человеку, что сделано и что осталось: его следующее сообщение откроет окно заново.",
+  LOGINOM_RUNTIME_START_FAILED: "Не удалось запустить подключение к Loginom. Повторите вызов один раз; если отказ тот же, попросите человека проверить подключение в «Настройки → Loginom».",
+  LOGINOM_RUNTIME_CLEANUP_FAILED: "Прошлое окно Loginom не закрылось до конца. Повторите вызов один раз; если отказ тот же, попросите человека перезапустить приложение.",
+  LOGINOM_BROWSER_START_FAILED: "Не удалось запустить браузер для Loginom. Повторите вызов один раз; если отказ тот же, попросите человека перезапустить приложение.",
+  LOGINOM_HANDSHAKE_INVALID: "Модуль Loginom в приложении ответил неверно. Попросите человека перезапустить приложение.",
+  LOGINOM_LOGIN_REJECTED: "Loginom не принял логин или пароль. Попросите человека проверить их в «Настройки → Loginom»; в чате пароль не спрашивайте.",
+  LOGINOM_ACCOUNT_MISMATCH: "Loginom открылся под другим пользователем, а не под тем, что в настройках. Попросите человека проверить логин в «Настройки → Loginom».",
+  LOGINOM_SESSION_LIMIT: "В Loginom сейчас заняты все сессии. Попросите человека закрыть лишнее окно Loginom или подождать, а затем повторить просьбу.",
+  LOGINOM_LOGIN_UNAVAILABLE: "Сервер Loginom не ответил на вход. Повторите вызов один раз; если отказ тот же, скажите человеку, что сервер недоступен.",
+  LOGINOM_LOGOUT_UNCONFIRMED: "Loginom не подтвердил выход из служебного окна. Повторите вызов один раз; если отказ тот же, скажите об этом человеку.",
+  LOGINOM_STORE_READ_FAILED: "Приложение не смогло прочитать сохранённое подключение к Loginom. Попросите человека проверить его в «Настройки → Loginom».",
+  LOGINOM_KNOWLEDGE_UNAVAILABLE: "Справка Loginom не загрузилась, а без неё подключение не готово. Повторите вызов один раз; если отказ тот же, попросите человека перезапустить приложение.",
+  LOGINOM_KNOWLEDGE_FAILED: "Справка Loginom не ответила на этот запрос. Измените запрос или продолжайте без неё: описание узла даёт loginom_dock_action_describe.",
+  LOGINOM_KNOWLEDGE_CLOSED: "Справка Loginom закрылась во время запроса. Продолжайте без неё: описание узла даёт loginom_dock_action_describe.",
+  LOGINOM_WRITE_NOT_DISPATCHED: "Loginom не получил это действие: окно закрылось раньше. Откройте пакет через loginom_dock_prepare, посмотрите текущую схему и выполните действие снова.",
+  LOGINOM_REPLY_INVALID: "Ответ Loginom не удалось разобрать. Чтение повторите один раз, а перед любым другим действием сначала посмотрите текущую схему.",
+  LOGINOM_INPUT_INVALID: "Параметры вызова не подошли. Возьмите точные пути и идентификаторы из последних ответов инструментов и отправьте исправленный запрос.",
+  LOGINOM_INPUT_IDENTITY_CONFLICT: "Для этого сообщения уже принят другой набор файлов. Зарегистрируйте нужный файл заново через loginom_file_admit.",
+  LOGINOM_PACKAGE_NOT_FOUND: "По этому пути пакета нет. Сверьте путь с сообщением человека; если он точный, назовите его и спросите верный.",
+  LOGINOM_PACKAGE_ACCESS_DENIED: "У пользователя Loginom нет доступа к этому пакету. Попросите человека открыть доступ или назвать другой пакет.",
+  LOGINOM_PACKAGE_INSPECT_FAILED: "Loginom не смог открыть или прочитать пакет: возможно, файл повреждён, сохранён другой версией или прервалась связь. Повторите проверку один раз; если отказ тот же, скажите об этом человеку.",
+  LOGINOM_PACKAGE_INSPECT_TIMEOUT: "Loginom не успел открыть пакет за отведённое время. Повторите проверку один раз; если времени снова не хватило, скажите об этом человеку.",
+  LOGINOM_CALL_UNCERTAIN: "Ответ Loginom на это действие потерян, оно могло выполниться. Не повторяйте его: сначала посмотрите текущую схему и сделайте только то, чего в ней не хватает.",
+  LOGINOM_HOST_REQUEST_FAILED: "Loginom не подтвердил этот вызов, он мог выполниться. Чтение повторите один раз, а перед любым другим действием сначала посмотрите текущую схему и сделайте только то, чего в ней не хватает.",
 }
 
 // Private IPC carries only allowlisted details.
@@ -210,6 +257,13 @@ export function hostErrorText(value: unknown) {
     return failure.error + ": " + JSON.stringify(text)
   }
   return failure.error + ": " + JSON.stringify("fileConflict" in details ? { reason: details.reason } : details)
+}
+
+/** `hostErrorText` for the calls of a scenario; an uncertain write keeps the advice of its own details. */
+export function scenarioErrorText(value: unknown) {
+  const { error, details } = hostFailure(value)
+  const reason = details && "checkWriteOutcome" in details ? undefined : scenarioReasons[error]
+  return reason ? error + ": " + JSON.stringify({ reason }) : hostErrorText(value)
 }
 
 export function fileError(value: unknown) {

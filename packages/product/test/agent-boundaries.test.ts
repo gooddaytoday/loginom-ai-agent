@@ -12,8 +12,9 @@ test("entry keeps the action boundaries visible before any reference is read", (
   const entry = skill.split("\n## ")[0]
   expect(entry).toContain("Считай и сверяй итоги в Loginom")
   expect(entry).toContain("`loginom_file_profile` проверяет допуск файла к загрузке")
-  expect(entry).toContain("только его `next_step`/recovery, затем отчёт о блокере")
-  expect(entry).toContain("без чтения\nжурналов, diagnostics и исходников продукта")
+  // Owner decision 25.12.2026: a refusal is no reason to stop; only what would harm the package or send data outside is.
+  expect(entry).toContain("его `next_step`/recovery, затем другой штатный способ и остальные пункты; блокер — в итоге")
+  expect(entry).toContain("Не читай\nжурналы, diagnostics и исходники продукта")
   expect(entry).toMatch(
     /Если запрошенному импорту нужна\s+штатная выборка `loginom_file_sample`, создай и доставь её без отдельного вопроса\s+в чате/,
   )
@@ -30,7 +31,7 @@ test("workflow reference defines Loginom-only results, standard recovery and con
   expect(boundaries).toContain("Не считай и не сверяй итоги локальным Python/bash/awk")
   expect(boundaries).toContain("не через\nopenpyxl/pandas/csv")
   expect(boundaries).toMatch(/USER_RESPONSE_BUDGET[\s\S]*?только штатно[\s\S]*?next_step[\s\S]*?recovery_options/)
-  expect(boundaries).toContain("остановись и сообщи блокер")
+  expect(boundaries).toContain("сделай остальное, что от этого шага не зависит, а в итоге назови блокер")
   for (const internal of ["журналы", "`diagnostics/`", "`events.jsonl`", "исходники или бинарник установленного CLI"])
     expect(boundaries).toContain(internal)
   expect(boundaries).toContain("Читать можно только\nсправку этого skill")

@@ -165,12 +165,75 @@ test("Dock keeps the blocked operation and its observed manual edit in a failed 
 test("Dock attaches a safe host code when the host refuses a call before producing a receipt", () => {
   const error = dockHostFailure(new Error("LOGINOM_CALL_BUSY"), 4)
 
-  expect(error.message).toBe("LOGINOM_CALL_BUSY")
+  expect(error.message).toStartWith("LOGINOM_CALL_BUSY: ")
   expect(error.metadata).toEqual({
     generation: 4,
     isError: true,
     loginomHostError: "LOGINOM_CALL_BUSY",
   })
+})
+
+// A bare code is a dead end: the model neither knows what happened nor what to do, and gives up.
+test.each([
+  ["LOGINOM_SCOPE_DENIED", /окно Loginom не открыто/i, /loginom_dock_prepare/],
+  ["LOGINOM_CALL_BUSY", /другое действие/, /повторите/],
+  ["LOGINOM_HOST_NOT_READY", /ещё запускается/, /loginom_connection_required/],
+  ["LOGINOM_CONFIG_REQUIRED", /не настроено/, /loginom_connection_required/],
+  ["LOGINOM_RECOVERY_REQUIRED", /незавершённая операция/, /loginom_connection_required/],
+  ["LOGINOM_CONNECTION_NOT_READY", /ещё не готово/, /повторите его один раз/i],
+  ["LOGINOM_GENERATION_UNAVAILABLE", /подключение к Loginom изменилось/i, /loginom_dock_prepare/],
+  ["LOGINOM_RUNTIME_TIMEOUT", /не ответил вовремя/, /чтение повторите один раз/i],
+  ["LOGINOM_RUNTIME_UNAVAILABLE", /закрывалось несколько раз/, /скажите человеку/i],
+  ["LOGINOM_RUNTIME_START_FAILED", /не удалось запустить/i, /повторите вызов один раз/i],
+  ["LOGINOM_RUNTIME_CLEANUP_FAILED", /не закрылось до конца/, /повторите вызов один раз/i],
+  ["LOGINOM_BROWSER_START_FAILED", /браузер/, /повторите вызов один раз/i],
+  ["LOGINOM_HANDSHAKE_INVALID", /ответил неверно/, /перезапустить приложение/],
+  ["LOGINOM_LOGIN_REJECTED", /не принял логин или пароль/, /попросите человека/i],
+  ["LOGINOM_ACCOUNT_MISMATCH", /другим пользователем/, /попросите человека/i],
+  ["LOGINOM_SESSION_LIMIT", /заняты все сессии/, /попросите человека/i],
+  ["LOGINOM_LOGIN_UNAVAILABLE", /сервер Loginom не ответил/i, /повторите вызов один раз/i],
+  ["LOGINOM_LOGOUT_UNCONFIRMED", /не подтвердил выход/, /повторите вызов один раз/i],
+  ["LOGINOM_STORE_READ_FAILED", /не смогло прочитать/, /попросите человека/i],
+  ["LOGINOM_KNOWLEDGE_UNAVAILABLE", /справка Loginom не загрузилась/i, /повторите вызов один раз/i],
+  ["LOGINOM_KNOWLEDGE_FAILED", /справка Loginom не ответила/i, /loginom_dock_action_describe/],
+  ["LOGINOM_KNOWLEDGE_CLOSED", /справка Loginom закрылась/i, /loginom_dock_action_describe/],
+  ["LOGINOM_WRITE_NOT_DISPATCHED", /не получил это действие/, /loginom_dock_prepare/],
+  ["LOGINOM_REPLY_INVALID", /не удалось разобрать/, /чтение повторите один раз/i],
+  ["LOGINOM_INPUT_INVALID", /параметры вызова не подошли/i, /исправленный запрос/],
+  ["LOGINOM_INPUT_IDENTITY_CONFLICT", /другой набор файлов/, /loginom_file_admit/],
+  ["LOGINOM_PACKAGE_NOT_FOUND", /пакета нет/, /спросите/],
+  ["LOGINOM_PACKAGE_ACCESS_DENIED", /нет доступа к этому пакету/, /попросите человека/i],
+  ["LOGINOM_PACKAGE_INSPECT_FAILED", /не смог открыть или прочитать пакет/, /повторите проверку один раз/i],
+  ["LOGINOM_PACKAGE_INSPECT_TIMEOUT", /не успел/, /повторите проверку один раз/i],
+  ["LOGINOM_CALL_UNCERTAIN", /могло выполниться/, /не повторяйте его/i],
+  ["private failure at https://loginom.example", /мог выполниться/, /посмотрите текущую схему/i],
+])("a scenario call that ends with %s tells the model the cause and the next action", (cause, reason, action) => {
+  const error = dockHostFailure(new Error(cause), 4)
+  const code = cause.startsWith("LOGINOM_") ? cause : "LOGINOM_HOST_REQUEST_FAILED"
+
+  expect(error.message).toStartWith(code + ": {")
+  const text = JSON.parse(error.message.slice(code.length + 2)).reason
+  expect(text).toMatch(reason)
+  expect(text).toMatch(action)
+  expect(error.message).not.toContain("loginom.example")
+  expect(error.metadata).toMatchObject({ loginomHostError: code })
+})
+
+// After these the call may have changed the package, so the text never sends the model to repeat it unseen.
+test.each(["LOGINOM_CALL_UNCERTAIN", "LOGINOM_HOST_REQUEST_FAILED", "LOGINOM_RUNTIME_TIMEOUT", "LOGINOM_REPLY_INVALID"])(
+  "%s has the model look at the workflow before anything but a read",
+  (code) => {
+    expect(dockHostFailure(new Error(code), 4).message).toMatch(/сначала посмотрите текущую схему/i)
+  },
+)
+
+test("an uncertain write keeps its own advice, whatever its bare code says", () => {
+  const error = dockHostFailure({
+    error: "LOGINOM_CALL_UNCERTAIN",
+    details: { checkWriteOutcome: true, operationId: "save" },
+  }, 4)
+
+  expect(error.message).toContain("Не повторяйте запись")
 })
 
 test("Dock publishes a hashed fallback call ID in Host error metadata", () => {
