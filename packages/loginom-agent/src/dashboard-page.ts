@@ -108,6 +108,7 @@ function num(cell: Cell) {
   return Number.isFinite(value) ? value : undefined
 }
 
+const textMonth = /^\d{4}-(?:0[1-9]|1[0-2])$/
 const named = (column: Column, words: string) =>
   new RegExp(`(?:^|[^\\p{L}])(?:${words})(?:$|[^\\p{L}])`, "iu").test(`${column.name} ${column.label}`)
 const numbersOf = (table: Table, index: number) => table.rows.flatMap((row) => num(row[index]) ?? [])
@@ -168,6 +169,8 @@ type Shape = ReturnType<typeof shape> & { period?: "year" | "month" }
 function periodOf(table: Table, index: number): Shape["period"] {
   const dates = table.rows.flatMap((row) => row[index].raw ?? [])
   const every = (pattern: RegExp) => dates.length > 1 && dates.every((date) => pattern.test(date))
+  // A package may keep the month as text: «2026-01».
+  if (table.columns[index].type === "string") return every(textMonth) ? "month" : undefined
   return every(/^\d{4}-01-01T00:00:00/) ? "year" : every(/-01T00:00:00/) ? "month" : undefined
 }
 
@@ -187,6 +190,7 @@ function shown(cell: Cell, like?: Partial<Shape>) {
     if (cell.raw.startsWith("1899-12-30T")) return time
     return `${day}.${month}.${year}${/^[0:.]+$/.test(cell.raw.slice(11)) ? "" : ` ${time}`}`
   }
+  if (cell.type === "string" && like?.period === "month") return `${months[Number(cell.raw.slice(5)) - 1]} ${cell.raw.slice(0, 4)}`
   if (!isNumber(cell.type)) return cell.raw.length > 300 ? `${[...cell.raw].slice(0, 300).join("")}…` : cell.raw
   const value = num(cell)
   if (value === undefined) return cell.raw === "Infinity" ? "∞" : cell.raw === "-Infinity" ? "−∞" : "не число"
