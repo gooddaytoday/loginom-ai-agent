@@ -222,6 +222,22 @@ test('a Save readback uses the full 16 MiB limit for both baseline and stored co
  assert.equal(opened,4);
 });
 
+test('a Save journals how tidy the scheme is, in numbers, and the model does not see them', async()=>{
+ const page=linkPage(),evaluate=page.evaluate.bind(page),journal=[];
+ const [first,second]=['47d76e4d-ec5c-49c9-b31a-000000000001','47d76e4d-ec5c-49c9-b31a-000000000002'];
+ const graph={nodes:[{id:first,label:'Зарплата Петрова',sorting:false,x:480,y:120},{id:second,label:'Фильтр 1',sorting:false,x:128,y:120}],
+  links:[[first,'out',second,'in']]};
+ page.evaluate=(fn,arg)=>fn.name==='readSaveGraph'?Promise.resolve(structuredClone(graph)):evaluate(fn,arg);
+ const engine=runtime(page,{execute:code=>page.execute(code),onRecord:async event=>{journal.push(structuredClone(event));return event;}});
+ const outcome=await engine.run('package.save_checkpoint',{path:'/user/data/packages/tidy.lgp',conflict_policy:'fail'},{operationId:'tidy-save'});
+ assert.equal(outcome.status,'SUCCEEDED',JSON.stringify(outcome));
+ const told=[];
+ JSON.stringify(journal,(key,value)=>{if(value?.event==='package_scheme')told.push(value);return value;});
+ assert.deepEqual(told.at(-1),{event:'package_scheme',nodes:2,standard_captions:1,backward_links:1,overlaps:0,crossings:0});
+ assert.doesNotMatch(JSON.stringify(told),/Петров|Фильтр/);
+ assert.doesNotMatch(JSON.stringify(compactActionResult(outcome)),/package_scheme|standard_captions/);
+});
+
 test('a lost Save response still reconciles within the inspect wire budget at 200 nodes', async()=>{
  const page=linkPage(), path='/user/data/packages/large.lgp', marker='private snapshot';
  const nodes=Array.from({length:200},(_,index)=>({

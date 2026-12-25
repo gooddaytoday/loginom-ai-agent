@@ -20,7 +20,8 @@ export async function readSaveGraph(budgetMs) {
   const owned = new Set(nodes);
   const graph = {
     nodes: nodes.map(node => ({id: node.FGuid, label: node.FLabel.FRawValue,
-      sorting: node.FIconCls === 'bg-vendor-icon-sorting'})),
+      sorting: node.FIconCls === 'bg-vendor-icon-sorting',
+      ...(node.FCell?.geometry && {x: node.FCell.geometry.x, y: node.FCell.geometry.y})})),
     links: links.filter(link => owned.has(link.FSourcePort?.parent) && owned.has(link.FTargetPort?.parent))
       .map(link => [link.FSourcePort.parent.FGuid, link.FSourcePort.FGuid, link.FTargetPort.parent.FGuid, link.FTargetPort.FGuid]),
   };

@@ -55,6 +55,8 @@ for(const tool of [full,userNodeTool(full)])test('node caption rule reaches '+(t
  }
  assert.doesNotThrow(()=>validateNodeTargetRequest(request()));
  for(const word of ['Optional','< >','parameters','target.label'])assert.ok(label.description.includes(word));
+ // The caption says what comes out of the node; the field's description is the one place with the rule.
+ assert.match(label.description,/2–5 words[^.]*comes out of the node[^.]*its own settings/);
  const groups=full.inputSchema.properties.parameters.properties.groups;
  assert.ok(JSON.stringify(groups).includes('>'));assert.ok(JSON.stringify(groups).includes('>='));
  assert.ok(label.description.length<500);assert.ok(Buffer.byteLength(JSON.stringify(label))<2000);
