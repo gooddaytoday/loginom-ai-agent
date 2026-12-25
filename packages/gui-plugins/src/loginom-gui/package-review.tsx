@@ -189,15 +189,17 @@ export function PackageReviewCard(props: {
           <p class="min-w-0 wrap-anywhere">
             {ctx.t(onlyOffer([...sent()]) ? "packageReview.tidy.movedDown" : "packageReview.movedDown", { count: sent().size })}
           </p>
-          <Collapsible variant="ghost">
-            <Disclosure label={ctx.t("packageReview.showReport")} />
-            <Collapsible.Content class="flex min-w-0 flex-col gap-3 pt-2">
-              <Show when={outcome()}>{(value) => <ReviewResults outcome={value()} report={shown()} />}</Show>
-              <ReviewList list="leave" rows={lists().leave} />
-              <ReviewList list="note" rows={lists().note} />
-              <ReviewChecked report={shown()} />
-            </Collapsible.Content>
-          </Collapsible>
+          <Show when={split().rest.findings.length}>
+            <Collapsible variant="ghost">
+              <Disclosure label={ctx.t("packageReview.showReport")} />
+              <Collapsible.Content class="flex min-w-0 flex-col gap-3 pt-2">
+                <Show when={outcome()}>{(value) => <ReviewResults outcome={value()} report={shown()} />}</Show>
+                <ReviewList list="leave" rows={lists().leave} />
+                <ReviewList list="note" rows={lists().note} />
+                <ReviewChecked report={shown()} />
+              </Collapsible.Content>
+            </Collapsible>
+          </Show>
         </>
       }>
         <Show when={!props.running && outcome()} fallback={<ReviewHeadline report={split().rest} lists={lists()} running={props.running} />}>
