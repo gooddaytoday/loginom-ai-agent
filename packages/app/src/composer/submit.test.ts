@@ -199,7 +199,7 @@ describe("Composer submission", () => {
       const sent = Promise.withResolvers<{ text: string; metadata?: Record<string, unknown> }>()
       const state = createMemoryComposerState({ prompt: "" }).capture()
       const skill = { id: "package-review", name: "package-review" }
-      const prompt = withSkillPrompt(state.current(), skill, "Check /user/a.lgp.", "Review package “a”")
+      const prompt = withSkillPrompt(state.current(), [skill], "Check /user/a.lgp.", "Review package “a”")
       const last = prompt.at(-1)!
       state.set(
         typed ? prompt.map((part) => (part === last && part.type === "text"
@@ -229,12 +229,35 @@ describe("Composer submission", () => {
     expect(restored.map((part) => ("content" in part ? part.content : "")).join("")).toContain("Check /user/a.lgp.")
   })
 
+  test("a request with two skills names both to the model and reads as one short line", async () => {
+    const sent = Promise.withResolvers<{
+      text: string
+      skills?: readonly { id: string; mention?: { start: number; end: number; text: string } }[]
+      metadata?: Record<string, unknown>
+    }>()
+    const state = createMemoryComposerState({ prompt: "" }).capture()
+    const skills = ["loginom-dashboard", "loginom-automation"].map((id) => ({ id, name: id }))
+    state.set(withSkillPrompt(state.current(), skills, "Build it.", "Build a dashboard"), 0)
+
+    await submitInput(active(state, session({ calls: [], prompt: async (value) => sent.resolve(value) }))).submit(
+      new Event("submit"),
+    )
+    const value = await sent.promise
+
+    expect(value.text).toBe("@loginom-dashboard @loginom-automation Build it.")
+    expect(value.skills).toMatchObject([
+      { id: "loginom-dashboard", mention: { start: 0, end: 18, text: "@loginom-dashboard" } },
+      { id: "loginom-automation", mention: { start: 19, end: 38, text: "@loginom-automation" } },
+    ])
+    expect(value.metadata?.shownText).toBe("Build a dashboard")
+  })
+
   test("a plugin's one-click request goes out with the model chosen in the composer and its skill", async () => {
     const calls: string[] = []
     const models: unknown[] = []
     const sent = Promise.withResolvers<{ text: string; skills?: readonly { id: string }[] }>()
     const state = createMemoryComposerState({ prompt: "" }).capture()
-    state.set(withSkillPrompt(state.current(), { id: "package-review", name: "package-review" }, "Check."), 0)
+    state.set(withSkillPrompt(state.current(), [{ id: "package-review", name: "package-review" }], "Check."), 0)
 
     const target = session({
       calls,

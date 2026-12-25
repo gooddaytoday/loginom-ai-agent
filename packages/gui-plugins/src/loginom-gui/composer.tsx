@@ -11,9 +11,10 @@ import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
 import { createMemo, createSignal, For, onCleanup, Show, type Accessor, type Signal } from "solid-js"
 import { improveAction, reviewAction, stageDEntriesEnabled } from "./catalog"
-import type { PackageAction, PackageSelection, RemotePackageSelection } from "./contract"
+import type { MessageRequest, PackageAction, PackageSelection, RemotePackageSelection } from "./contract"
 import type definition from "./index"
 import { readPackageFile } from "./local-package"
+import type { createMessageRequests } from "./message-request"
 import { watchPackageSelection } from "./package-selection"
 
 const packageFile = {
@@ -23,8 +24,19 @@ const packageFile = {
 
 const legacyCatalogActions = ["composerImprove"] as const
 
+type Context = Parameters<Plugin.Setup<typeof definition>>[0]
+
+export function reviewRequest(ctx: Context, entry: RemotePackageSelection): MessageRequest {
+  return {
+    server: entry.connection.server,
+    skills: [reviewAction.id],
+    text: ctx.t("composerReviewPrompt", { path: JSON.stringify(entry.package.path) }),
+    shown: ctx.t("packageReview.request", { name: entry.package.name }),
+  }
+}
+
 export function registerComposer(
-  ctx: Parameters<Plugin.Setup<typeof definition>>[0],
+  ctx: Context,
   packages: {
     actions: Accessor<readonly PackageAction[]>
     refresh: Accessor<number>
@@ -34,8 +46,7 @@ export function registerComposer(
     clearOpened(): void
     showDiagram(selection: PackageSelection, localPath?: string): void
     run(action: PackageAction, selection: RemotePackageSelection): void
-    pendingReview: Accessor<RemotePackageSelection | undefined>
-    clearPendingReview(): void
+    requests: ReturnType<typeof createMessageRequests>
   },
 ) {
   // A package from Loginom stays with its draft only while this window runs, like the draft's other unsent state.
@@ -86,18 +97,10 @@ export function registerComposer(
     openPackages(ownerPath)
   }
 
-  // The card goes with the send: what was asked is in the conversation now.
-  function startReview(
-    input: ComposerSlotInput,
-    setSelection: (selection: undefined) => void,
-    entry: RemotePackageSelection,
-  ) {
+  // The card goes with the send: a request names its own subject, and what was asked is in the conversation now.
+  function send(input: ComposerSlotInput, setSelection: (selection: undefined) => void, request: MessageRequest) {
     setSelection(undefined)
-    input.sendSkillPrompt(
-      reviewAction.id,
-      ctx.t("composerReviewPrompt", { path: JSON.stringify(entry.package.path) }),
-      ctx.t("packageReview.request", { name: entry.package.name }),
-    )
+    input.sendSkillPrompt(request.skills, request.text, request.shown)
   }
 
   function PackageCard(props: {
@@ -247,16 +250,20 @@ export function registerComposer(
           packages.clearOpened()
         },
       )
-      // The check asked on the packages page is sent by the field the person returns to.
+      // A request asked outside the field, such as on the packages page, is sent by the field the person returns to.
       createKeyed(
         () => {
-          const review = packages.pendingReview()
+          const request = packages.requests.pending()
 
-          if (review && input.server === review.connection.server && input.hasSkill(reviewAction.id)) return review
+          if (!request || input.server !== request.server || !request.skills.every(input.hasSkill)) return
+
+          if (request.session && (input.isNewSession || ctx.sessions.current()?.id !== request.session)) return
+
+          return request
         },
-        (review) => {
-          packages.clearPendingReview()
-          startReview(input, setSelection, review)
+        (request) => {
+          packages.requests.taken()
+          send(input, setSelection, request)
         },
       )
       // The guard shows a Loginom package only after the current connection confirms it and drops it on another one.
@@ -287,13 +294,11 @@ export function registerComposer(
 
                   // The check starts at once, sent by this field like the person's own message.
                   if (action.id === reviewAction.id) {
-                    if (!input.hasSkill(reviewAction.id)) {
-                      ctx.toast.show({ variant: "error", title: ctx.t("failed") })
+                    const request = reviewRequest(ctx, entry)
 
-                      return
-                    }
+                    if (request.skills.every(input.hasSkill)) return send(input, setSelection, request)
 
-                    startReview(input, setSelection, entry)
+                    ctx.toast.show({ variant: "error", title: ctx.t("failed") })
 
                     return
                   }
