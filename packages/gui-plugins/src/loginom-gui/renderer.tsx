@@ -566,9 +566,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
               open({ upload: { ownerPath, file }, select: selectPackage })
             }}
             variables={variables}
-            run={async (action, selection) => {
-              if (await guard.stays(selection)) run(action, selection)
-            }}
+            run={run}
           />
         </Suspense>
       )

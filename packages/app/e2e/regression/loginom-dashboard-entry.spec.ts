@@ -111,15 +111,72 @@ test("the person's unfinished words go along, and Loginom that is not ready does
   await expect(card(page)).toHaveCount(0)
 })
 
-test("without its skills the button sends nothing and keeps the package", async ({ page }) => {
-  const { prompts, editor } = await open(page, { skills: packageSkills.filter((skill) => skill.id !== "loginom-automation") })
+test("a package already on screen goes at once, even when the connection check hangs", async ({ page }) => {
+  const packages = loginomPackages()
+  const hung = Promise.withResolvers<void>()
+  const state = { hangs: false, asked: 0 }
+  const { prompts } = await open(page, {
+    onRpc: async (request) => {
+      if (state.hangs && request.rpcID === "loginom.connection" && request.method === "status") {
+        state.asked++
+        await hung.promise
+      }
+
+      return packages.onRpc(request)
+    },
+  })
   await pick(page)
-  await editor.fill("Нужны итоги")
+  state.hangs = true
+  await expect.poll(() => state.asked).toBeGreaterThan(0)
   await card(page).getByRole("button", { name: "Построить дашборд" }).click()
-  await expect(page.getByText("Запрос не отправлен. Попробуйте ещё раз.", { exact: true })).toBeVisible()
-  await expect(editor).toHaveText("Нужны итоги")
-  await expect(card(page)).toBeVisible()
+  await expect.poll(() => prompts, { timeout: 2_000 }).toMatchObject([fromLoginom])
+  hung.resolve()
+})
+
+test.describe("when the server has no dashboard skill", () => {
+  const without = packageSkills.filter((skill) => skill.id !== "loginom-dashboard")
+
+  const missing = (page: Page) =>
+    page.getByText("На этом сервере нет навыка «loginom-dashboard». Перезапустите или обновите приложение.", { exact: true })
+
+  test("a package's button says so at once and keeps the package", async ({ page }) => {
+    const { prompts, editor } = await open(page, { skills: without })
+    await pick(page)
+    await editor.fill("Нужны итоги")
+    await card(page).getByRole("button", { name: "Построить дашборд" }).click()
+    await expect(missing(page)).toBeVisible({ timeout: 2_000 })
+    await expect(editor).toHaveText("Нужны итоги")
+    await expect(card(page)).toBeVisible()
+    expect(prompts).toEqual([])
+  })
+
+  test("the button under an answer says so at once", async ({ page }) => {
+    const { prompts } = await open(page, { skills: without, pageMessages: answered(totals()) })
+    await page.getByRole("button", { name: "Построить дашборд", exact: true }).click()
+    await expect(missing(page)).toBeVisible({ timeout: 2_000 })
+    expect(prompts).toEqual([])
+  })
+})
+
+test("a skill list that is still loading is waited for, not reported as missing", async ({ page }) => {
+  const listed = Promise.withResolvers<void>()
+  const asked: string[] = []
+  const prompts = await openWithProjects(page)
+  const dialog = await catalogEntry(page)
+  await page.route(/\/api\/skill(?:\?|$)/, async (route) => {
+    asked.push(route.request().url())
+    await listed.promise
+    await route.fallback()
+  })
+  await dialog.getByRole("button", { name: "Выбрать пакет" }).click()
+  await page.getByRole("dialog", { name: "Построить дашборд: какой пакет?" }).getByRole("option", { name: /^Маржа/ }).click()
+  await expect.poll(() => asked.length).toBeGreaterThan(0)
+  await expect(plus(page)).toBeEnabled()
+  await page.waitForTimeout(500)
+  await expect(page.getByText("На этом сервере нет навыка")).toHaveCount(0)
   expect(prompts).toEqual([])
+  listed.resolve()
+  await expect.poll(() => prompts).toMatchObject([fromLoginom])
 })
 
 async function openWithProjects(page: Page) {

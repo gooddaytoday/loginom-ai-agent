@@ -768,6 +768,7 @@ export default {
   composerDashboardPrompt: "Построй дашборд по пакету Loginom {{path}}. Исходный пакет не меняй.",
   composerDashboardFilePrompt: "Построй дашборд по приложенному пакету {{name}}. Исходный пакет не меняй.",
   composerDashboardShown: "Построить дашборд по пакету «{{name}}»",
+  composerSkillMissing: "На этом сервере нет навыка «{{skill}}». Перезапустите или обновите приложение.",
   composerRequestFailed: "Запрос не отправлен. Попробуйте ещё раз.",
   composerCompare: "Сравнить",
   composerMore: "Ещё",

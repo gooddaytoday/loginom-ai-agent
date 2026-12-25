@@ -271,7 +271,8 @@ export function createComposerModel(
       })),
   )
 
-  const skills = createMemo(() => data.location.skill.list({ directory: sdk().directory }) ?? [])
+  const skillList = createMemo(() => data.location.skill.list({ directory: sdk().directory }))
+  const skills = () => skillList() ?? []
 
   const sessions = createServerSessionEntries({
     server: server.key,
@@ -760,7 +761,7 @@ export function createComposerModel(
       attach: (file) => (file ? controller.addAttachments([file]) : controller.attach()),
       removeFile: controller.removeAttachment,
       focusEditor: () => controller.restoreFocus(),
-      hasSkill: (id) => skills().some((entry) => entry.id === id),
+      hasSkill: (id) => skillList()?.some((entry) => entry.id === id),
       accompany(read) {
         accompany = read
         onCleanup(() => {

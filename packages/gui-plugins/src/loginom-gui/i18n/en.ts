@@ -758,6 +758,7 @@ export default {
   composerDashboardPrompt: "Build a dashboard from the Loginom package at {{path}}. Do not change the source package.",
   composerDashboardFilePrompt: "Build a dashboard from the attached package {{name}}. Do not change the source package.",
   composerDashboardShown: "Build a dashboard from package “{{name}}”",
+  composerSkillMissing: "This server has no skill “{{skill}}”. Restart or update the app.",
   composerRequestFailed: "The request was not sent. Try again.",
   composerCompare: "Compare",
   composerMore: "More",

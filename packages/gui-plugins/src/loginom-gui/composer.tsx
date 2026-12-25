@@ -123,17 +123,6 @@ export function registerComposer(
     openPackages(ownerPath)
   }
 
-  // The card is not cleared here: what it shows goes with the message and leaves the field together with it.
-  function send(input: ComposerSlotInput, request: MessageRequest) {
-    if (!request.skills.every(input.hasSkill)) {
-      ctx.toast.show({ variant: "error", title: ctx.t("composerRequestFailed") })
-
-      return
-    }
-
-    input.sendSkillPrompt(request.skills, request.text, request.shown)
-  }
-
   function PackageCard(props: {
     input: ComposerSlotInput
     name: string
@@ -285,20 +274,30 @@ export function registerComposer(
           packages.clearOpened()
         },
       )
-      // A request asked outside the field, such as on the packages page, is sent by the field the person returns to.
+      // A ready request, asked here or outside the field, such as on the packages page. What the card shows goes along.
       createKeyed(
         () => {
           const request = packages.requests.pending()
 
-          if (!request || input.server !== request.server || !request.skills.every(input.hasSkill)) return
+          if (!request || input.server !== request.server) return
+
+          if (request.draft && request.draft !== input.draft) return
 
           if (request.session && (input.isNewSession || ctx.sessions.current()?.id !== request.session)) return
+
+          // A field just opened may still load its skills.
+          if (request.skills.some((id) => input.hasSkill(id) === undefined)) return
 
           return request
         },
         (request) => {
           packages.requests.taken()
-          send(input, request)
+          const missing = request.skills.find((id) => !input.hasSkill(id))
+
+          if (missing)
+            return ctx.toast.show({ variant: "error", title: ctx.t("composerSkillMissing", { skill: missing }) })
+
+          input.sendSkillPrompt(request.skills, request.text, request.shown)
         },
       )
       // Any message names the package for the agent, unless its text already does, as the package's own buttons do.
@@ -346,18 +345,12 @@ export function registerComposer(
                 name={item().package.name}
                 source="loginom"
                 actions={packages.actions()}
-                run={async (action) => {
+                run={(action) => {
                   const entry = item()
-                  const current = input.isNewSession ? undefined : ctx.sessions.current()
-
-                  if (!(await guard.stays(entry))) return
-
-                  if (current && ctx.sessions.current()?.visit !== current.visit) return
-
                   const request = packageRequest(ctx, action.id, entry)
 
-                  // It starts at once, sent by this field like the person's own message.
-                  if (request) return send(input, request)
+                  // It starts at once: a package on screen is confirmed already.
+                  if (request) return packages.requests.send({ ...request, draft: input.draft })
 
                   if (action.id === improveAction.id) {
                     const prompt = ctx.t("composerImprovePrompt", { path: JSON.stringify(entry.package.path) })
@@ -414,8 +407,9 @@ export function registerComposer(
                       return action.run({ kind: "path", name: file.filename, path: file.path, server: input.server })
 
                     // The file goes with the message as its attachment.
-                    send(input, {
+                    packages.requests.send({
                       server: input.server,
+                      draft: input.draft,
                       skills: dashboardSkills,
                       text: ctx.t("composerDashboardFilePrompt", { name: JSON.stringify(file.filename) }),
                       shown: ctx.t("composerDashboardShown", { name: file.filename }),

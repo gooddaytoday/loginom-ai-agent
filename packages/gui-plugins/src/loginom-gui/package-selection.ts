@@ -84,21 +84,13 @@ export function watchPackageSelection(
     },
   )
 
-  const visible = () => {
-    const entry = selection()
-
-    return entry?.kind === "file" || entry === confirmed() ? entry : undefined
-  }
-
   return {
-    visible,
-    verify,
-    /** Checks the connection again and tells whether the package is still on screen, for an action on it. */
-    async stays(entry: RemotePackageSelection) {
-      await verify(entry)
+    visible: () => {
+      const entry = selection()
 
-      return !lifetime.signal.aborted && visible() === entry
+      return entry?.kind === "file" || entry === confirmed() ? entry : undefined
     },
+    verify,
   }
 }
 
