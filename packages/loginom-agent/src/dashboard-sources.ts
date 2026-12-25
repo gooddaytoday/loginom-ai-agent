@@ -155,7 +155,10 @@ function columnOf(column: typeof RawColumn.Type, cells: Cell[]): Column {
   // A variant column is what its values are, when they are all alike.
   const found = [...new Set(cells.flatMap((cell) => (cell.raw === null ? [] : [cell.type])))]
   const mixed = found.every((type) => type === "integer" || type === "real") ? "real" : "string"
-  const type = typeOf(column.type) ?? (found.length === 1 ? found[0] : found.length ? mixed : "string")
+  const declared = typeOf(column.type)
+  const type =
+    (declared === "integer" && found.includes("real") ? "real" : declared) ??
+    (found.length === 1 ? found[0] : found.length ? mixed : "string")
   return { name: column.name, label: column.label ?? column.name, type }
 }
 
@@ -167,5 +170,8 @@ function cellOf(cell: typeof RawCell.Type): Cell {
   const value = (type === "real" ? cell.decimal : undefined) ?? cell.value ?? cell.display_text
   // Loginom could not say what it is, for example a variant of an unknown kind.
   if (value === undefined || value === null) return { type: "string", raw: "не распознано" }
+  if (type === "datetime" && !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d/.test(String(value)))
+    return { type, raw: "", unread: true }
+  if (type === "integer" && !/^-?\d+$/.test(String(value))) return { type: "real", raw: String(value) }
   return { type, raw: String(value) }
 }

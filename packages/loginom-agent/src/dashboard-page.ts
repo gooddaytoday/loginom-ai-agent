@@ -7,7 +7,13 @@ import { dashboardPageCss } from "./dashboard-page.css"
 
 type Type = "integer" | "real" | "datetime" | "boolean" | "string"
 /** `raw` is the exact value as Loginom gave it: numbers as decimal text, dates as local ISO. */
-export type Cell = { type: Type; raw: string | null; hidden?: true }
+export type Cell = {
+  type: Type
+  raw: string | null
+  hidden?: true
+  /** A date whose calendar form did not arrive. */
+  unread?: true
+}
 export type Column = { name: string; label: string; type: Type }
 export type Table = {
   port: number
@@ -156,6 +162,7 @@ function periodOf(table: Table, index: number): Shape["period"] {
 function shown(cell: Cell, like?: Partial<Shape>) {
   if (cell.hidden) return "скрыто"
   if (cell.raw === null) return "—"
+  if (cell.unread) return "не распознано"
   if (cell.type === "boolean") return cell.raw === "true" ? "Да" : "Нет"
   if (cell.type === "datetime") {
     const [, year, month, day] = /^(\d{4})-(\d\d)-(\d\d)T/.exec(cell.raw) ?? []
@@ -330,6 +337,16 @@ export function renderDashboardPage(input: DashboardPageInput, sources: Source[]
     return false
   }
 
+  /** A full read gives dates as stored bytes: nothing can be ordered or named by them. */
+  const legible = (field: string, table: Table, index: number) => {
+    if (!table.rows.some((row) => row[index].unread)) return true
+    refuse(
+      field,
+      "DASHBOARD_DATE_UNREADABLE",
+      `даты колонки «${table.columns[index].name}» пришли без календарного вида. Прочитай узел через loginom_dock_node_read без read.coverage и передай операцию чтения`,
+    )
+    return false
+  }
   const percents = (field: string, unit: string | null | undefined, table: Table, index: number) => {
     const found = numbersOf(table, index)
     if (!/^(?:%|процент)/iu.test(unit?.trim() ?? "") || inPercents(table.columns[index])) return
@@ -362,7 +379,10 @@ export function renderDashboardPage(input: DashboardPageInput, sources: Source[]
           `в таблице ${plural(table.rows.length, "строка", "строки", "строк")}, а нужно одно число. Укажи take: first, last или sum либо посчитай итог узлом variables.from_table и передай его операцию`,
         ) ?? []
       )
-    const edge = take === "first" || take === "last" ? edgeOf(table, take, index) : undefined
+    if (!legible(`${field}.column`, table, index)) return []
+    const byDate = take === "first" || take === "last"
+    if (byDate && timeOf(table) >= 0 && !legible(`${field}.take`, table, timeOf(table))) return []
+    const edge = byDate ? edgeOf(table, take, index) : undefined
     if (edge && edge.same > 1)
       return (
         refuse(
@@ -423,6 +443,7 @@ export function renderDashboardPage(input: DashboardPageInput, sources: Source[]
         "DASHBOARD_SHARE_NEGATIVE",
         "есть отрицательные значения, доли по ним не считаются: возьми bars",
       )
+    if (!legible(`${field}.category`, table, category)) return []
     const seen = new Set<string | null>()
     const repeated = table.rows.find((row) => seen.has(row[category].raw) || !seen.add(row[category].raw))
     if (repeated)
@@ -463,6 +484,8 @@ export function renderDashboardPage(input: DashboardPageInput, sources: Source[]
       "DASHBOARD_SOURCE_PARTIAL",
       `прочитано строк: 0 из ${opened.table.total}. Прочитай узел с sample_rows: 100 и передай операцию чтения`,
     )
+
+  if (opened && rows) rows.every((index) => legible("table.source", opened.table, index))
 
   if (!input.kpis?.length && !input.charts?.length && !wanted)
     refuse("kpis, charts, table", "DASHBOARD_EMPTY", "нечего показать: опиши хотя бы одно число, график или таблицу")
@@ -535,13 +558,18 @@ export function renderDashboardPage(input: DashboardPageInput, sources: Source[]
 const empty = (table: Table, index: number) => table.rows.filter((row) => row[index].raw === null).length
 const without = (rows: number) => `без ${plural(rows, "строки", "строк", "строк")}, где значения нет`
 
+/** The column that places the rows in time: dates, or whole years. */
+const timeOf = (table: Table) => {
+  const dates = table.columns.findIndex((column) => column.type === "datetime")
+  return dates >= 0 ? dates : table.columns.findIndex((_, at) => years(table, at))
+}
+
 /**
  * The row of «first» and «last»: by its dates or years when the table has them, as the chart beside it is drawn, else by
  * its place. `name` says which row it is, `same` how many rows share the date.
  */
 function edgeOf(table: Table, take: "first" | "last", index: number) {
-  const dates = table.columns.findIndex((column) => column.type === "datetime")
-  const time = dates >= 0 ? dates : table.columns.findIndex((_, at) => years(table, at))
+  const time = timeOf(table)
   const key = (row: Cell[]) => (time < 0 ? "" : row[time].raw!)
   const rows = table.rows.map((row, at) => ({ row, at })).filter(({ row }) => time < 0 || row[time].raw !== null)
   // Dates are ISO texts and years have four digits, so both compare as texts.

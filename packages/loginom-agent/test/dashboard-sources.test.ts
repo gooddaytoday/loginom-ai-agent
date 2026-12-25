@@ -3,6 +3,7 @@
 import { expect, test } from "bun:test"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { Schema } from "effect"
+import { adaptCell } from "../../loginom-runtime/client/lib/variant-native-values.mjs"
 import { renderDashboardPage } from "../src/dashboard-page"
 import { dashboardSources } from "../src/dashboard-sources"
 import { dockToolResult } from "../src/dock"
@@ -235,4 +236,68 @@ test("a value Loginom hid stays hidden, and a variant column of numbers is numer
   expect(source.tables[0].rows[0][0]).toEqual({ type: "string", raw: "[redacted]", hidden: true })
   expect(source.tables[0].columns[1].type).toBe("real")
   expect(raws(source).map((row) => row[1])).toEqual(["1.5", null])
+})
+
+// A full read (`read.coverage`) gives a date as the bytes Loginom stores, without a civil time.
+const stored = (date: Date) => {
+  const payload = new Uint8Array(10)
+  const view = new DataView(payload.buffer)
+  view.setInt16(0, 7, true)
+  view.setFloat64(2, (date.getTime() - Date.UTC(1899, 11, 30)) / 86_400_000, true)
+  return adaptCell({ tag: 7, payload: [...payload], frame_size: 60 }, { type: "datetime" }, {
+    dateProfile: "loginom-7.4.2-native-oadate",
+  } as Parameters<typeof adaptCell>[2])
+}
+
+test("a date that came as bytes is never shown, and the node has to be read in the ordinary way", async () => {
+  const port = tablePort({ M: "datetime", V: "real" }, [
+    [new Date(2025, 0, 1), 1.5],
+    [new Date(2025, 1, 1), 2.5],
+  ])
+  port.sample[0][0] = stored(new Date(Date.UTC(2025, 0, 1))) as never
+  port.sample[1][0] = stored(new Date(Date.UTC(2025, 1, 1))) as never
+  const sources = await dashboardSources(history([message(await call("full", { ports: [port] }))]))
+  const refused = (input: object) => {
+    try {
+      renderDashboardPage({ title: "Итоги", ...input }, sources)
+    } catch (error) {
+      return (error as Error).message
+    }
+    throw Error("the page was not refused")
+  }
+  const reason = "DASHBOARD_DATE_UNREADABLE: даты колонки «M» пришли без календарного вида"
+  const line = { title: "По месяцам", kind: "line", source: "full", category: "M", values: ["V"] }
+  expect(refused({ charts: [line] })).toContain(`- charts[0].category: ${reason}`)
+  expect(refused({ charts: [line] })).toContain("без read.coverage")
+  expect(refused({ table: { source: "full" } })).toContain(`- table.source: ${reason}`)
+  expect(refused({ kpis: [{ label: "Дата", source: "full", column: "M", take: "last" }] })).toContain(
+    `- kpis[0].column: ${reason}`,
+  )
+  expect(refused({ kpis: [{ label: "Итог", source: "full", column: "V", take: "last" }] })).toContain(
+    `- kpis[0].take: ${reason}`,
+  )
+  expect(JSON.stringify(refused({ charts: [line], table: { source: "full" } }))).not.toMatch(/[0-9a-f]{16}/)
+  // What does not need the dates is still shown.
+  const page = renderDashboardPage(
+    {
+      title: "Итоги",
+      kpis: [{ label: "Итог", source: "full", column: "V", take: "sum" }],
+      table: { source: "full", columns: ["V"] },
+    },
+    sources,
+  )
+  expect(page.kpis[0].shown).toBe("4")
+  expect(page.html).not.toMatch(/0{6}[0-9a-f]{10}/)
+})
+
+test("a whole number that is not whole is read as a fraction", async () => {
+  const port = tablePort({ N: "integer" }, [[1], [2]])
+  port.sample[1][0] = { type: "integer", is_null: false, value: "1.5" } as never
+  const [source] = await dashboardSources(history([message(await call("odd", { ports: [port] }))]))
+  expect(source.tables[0].columns[0].type).toBe("real")
+  const { kpis } = renderDashboardPage(
+    { title: "Итоги", kpis: [{ label: "Итог", source: "odd", column: "N", take: "sum" }] },
+    [source],
+  )
+  expect(kpis[0].shown).toBe("2,5")
 })
