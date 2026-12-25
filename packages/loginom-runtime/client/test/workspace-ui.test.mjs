@@ -6484,7 +6484,8 @@ test('D84 calculator token caption is metadata only for the exact native breadcr
   if(fault==='secret_attribute')crumbs[5].attrs['aria-label']='password';
   if(fault==='editable')crumbs[5].attrs.contenteditable='true';
   if(fault==='link')crumbs[5].attrs.href='https://example.test/';
-  const r=await page.execute({mode:'observe',output_column_page:{offset:0,limit:8}});
+  const navigation_path=crumbs.slice(0,5).map(c=>({tid:c.attrs['data-tid'],label:c.textContent.trim()}));
+  const r=await page.execute({mode:'observe',output_column_page:{offset:0,limit:8},prepared_node_context:{node:{node_id:'node'},workflow_ref:{prefix:'MF;TF-5',navigation_path}}});
   assert.equal(r.output.wizard.input_port_context.status==='observed',fault==='none',fault);
   assert.equal(r.output.ui.elements.some(e=>e.allowed_actions.includes('finish_wizard')),fault==='none',fault);
   assert.deepEqual(page.events,[]);
@@ -6492,7 +6493,7 @@ test('D84 calculator token caption is metadata only for the exact native breadcr
 });
 
 test('D84 Calculator token caption retains the native default output socket owner',async()=>{
- for(const caption of ['Выходной набор данных','Результат'])for(const fault of ['none','guid','dom','missing_opening','secret_attribute','foreign_caption']) {
+ for(const caption of ['Выходной набор данных','Результат'])for(const fault of ['none','guid','dom','missing_opening','secret_attribute']) {
   const {page,crumbs,nodeTree,component,wizard,binding}=await calculatorNodeOverflowFixture();
   for(const e of page.document.all())if(e.attrs['data-tid'])e.attrs['data-tid']=e.attrs['data-tid']
    .replace('amount_double','Полные_токены_и_индикаторы_корзин')
@@ -6506,14 +6507,138 @@ test('D84 Calculator token caption retains the native default output socket owne
   if(fault==='dom')component.el.dom={};
   if(fault==='missing_opening')delete binding.output_port.opening_operation_id;
   if(fault==='secret_attribute')crumbs[5].attrs['aria-label']='password';
-  if(fault==='foreign_caption')for(const c of crumbs.slice(7)) {
-   c.attrs['data-tid']=c.attrs['data-tid'].replace(caption.replaceAll(' ','_'),'Foreign');if(c===crumbs[7])c.ownText='Foreign';
-  }
-  const r=await page.execute({mode:'observe',output_column_page:{offset:0,limit:8}});
+  const navigation_path=crumbs.slice(0,5).map(c=>({tid:c.attrs['data-tid'],label:c.textContent.trim()}));
+  const r=await page.execute({mode:'observe',output_column_page:{offset:0,limit:8},prepared_node_context:{node:{node_id:'node'},workflow_ref:{prefix:'MF;TF-5',navigation_path}}});
   assert.equal(r.output.wizard.port_context.status==='observed',fault==='none',caption+':'+fault);
   assert.equal(r.output.ui.elements.some(e=>e.allowed_actions.includes('finish_wizard')),fault==='none',caption+':'+fault);
   assert.deepEqual(page.events,[]);
  }
+});
+
+// The opened wizard of any node type. Every caption is a parameter, so the same wizard with ordinary captions is the
+// oracle: a credential word in a name may change nothing but that name.
+async function captionedWizard({surface,icon='calcdata',port=0,native=port,portName,names={},submodel=false,fault}) {
+  const {page,crumbs:rendered,nodeTree,component,wizard,binding}=await calculatorNodeOverflowFixture(),crumbs=[...rendered];
+  const tids=e=>[e,...e.descendants()].filter(x=>x.attrs['data-tid']),text=s=>s.replaceAll(' ','_');
+  const swap=(elements,from,to)=>{for(const e of elements)e.attrs['data-tid']=e.attrs['data-tid'].replace(from,to);};
+  if(surface==='output') {
+    swap(tids(wizard),'TuneDataSourceMappingWizard','DerivedDataSourceOutputSocketWizard');swap(tids(wizard),'colUsageType_','colDefaultUsageType_');
+    swap(crumbs,'Входные_порты','Выходные_порты');crumbs[6].ownText='Выходные порты';
+    crumbs[6].children.at(-1).attrs.class='maptree-icon-modeloutputports';crumbs[7].children.at(-1).attrs.class='bg-vendor-icon-deriveddatasourceoutputsocketdef';
+    binding.output_port={...binding.input_port,direction:'output'};delete binding.input_port;delete binding.navigation_node;
+  }
+  if(surface==='settings') {
+    for(const e of [...wizard.children])e.remove();
+    page.add('button','MF;TF-5;WizrdMCF;CalcDataWizard;btnAddExpr','',undefined,wizard);
+    for(const c of crumbs.splice(7))c.remove();crumbs[6].attrs['data-tid']=crumbs[5].attrs['data-tid']+'>Настройка';crumbs[6].ownText='Настройка';
+    for(const e of [...crumbs[6].children])e.remove();page.add('span',null,'',{x:0,y:0,width:0,height:0},crumbs[6]).attrs.class='maptree-icon-wizard';
+    page.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab=()=>({Controller:{Node:{data:{node:{ParentNode:nodeTree}}}}});
+    delete binding.input_port;delete binding.navigation_node;
+  }
+  const opened=binding.input_port??binding.output_port,vendor='bg-vendor-icon-'+icon;
+  crumbs[5].children[0].attrs.class=vendor;if(opened)Object.assign(opened,{port,native_index:native,node_icon_class:vendor});
+  const [,,oldPackage,,,oldNode]=crumbs.map(c=>c.ownText.trim()),{pack='Обычный пакет',module='Модуль1',node='Итог',inner='Расчёт'}=names;
+  swap(crumbs,oldPackage,text(pack));swap(crumbs,'>Модуль1','>'+text(module));swap(crumbs,'>'+oldNode,'>'+text(node));
+  crumbs[2].ownText=pack;crumbs[3].ownText=module;crumbs[5].ownText=node;
+  if(opened&&portName){swap(crumbs,text(crumbs[7].ownText.trim()),text(portName));crumbs[7].ownText=portName;}
+  let depth=5;
+  if(submodel) {
+    const flow=crumbs[4].attrs['data-tid'],box={x:0,y:0,width:0,height:0};depth=7;
+    swap(crumbs.slice(5),flow,flow+'>'+text(inner)+'>Сценарий');
+    const own=[['>'+text(inner),inner,'bg-vendor-icon-supernode'],['>'+text(inner)+'>Сценарий','Сценарий','maptree-icon-workflow']].map(([key,label,cls],i)=>{
+      const c=page.add('a',flow+key,label,{x:1200+i*10,y:41,width:9,height:24},crumbs[0].parentElement);
+      page.add('span',null,'',{x:1201+i*10,y:42,width:5,height:16},c).attrs.class=cls;return c;});
+    const later=crumbs.slice(5);for(const c of later){const {box:b,style}=c,parent=c.parentElement;c.remove();parent.append(c);Object.assign(c,{box:b,style});}
+    crumbs.splice(5,0,...own);
+  }
+  const owner=crumbs[depth];
+  if(binding.navigation_node)binding.navigation_node={tid:owner.attrs['data-tid'],label:owner.textContent.trim()};
+  if(fault==='guid')nodeTree.FGuid='foreign';
+  if(fault==='dom')component.el.dom={};
+  if(fault==='component')page.context.Ext=null;
+  if(fault==='missing_opening')delete opened.opening_operation_id;
+  if(fault==='secret_attribute')owner.attrs['aria-label']='password';
+  if(fault==='editable')owner.attrs.contenteditable='true';
+  if(fault==='link')owner.attrs.href='https://example.test/';
+  if(fault==='other_caption')owner.ownText='Другой узел';
+  if(fault==='duplicate')page.add('a',owner.attrs['data-tid'],owner.ownText,owner.box,owner.parentElement);
+  const path=crumbs.slice(0,depth).map(c=>({tid:c.attrs['data-tid'],label:c.textContent.trim()}));
+  if(fault==='foreign_path')path[2].label+=' foreign';
+  const observe=async()=>{
+    const r=clone(await vm.runInContext('('+workspaceUiCapability.toString()+')',page.context)(page,
+      {expected_build:build,expected_origin:origin,mode:'observe',prepared_node_context:{node:{node_id:'node'},workflow_ref:{prefix:'MF;TF-5',navigation_path:path}},
+        ...(surface==='settings'?{}:{output_column_page:{offset:0,limit:8}})},async()=>structuredClone(binding)));
+    assert.equal(r.status,'SUCCEEDED');assert.deepEqual(page.events,[]);return r.output;
+  };
+  const context=o=>o.wizard[surface==='input'?'input_port_context':surface==='output'?'port_context':'owner_context'];
+  // The snapshot with every caption replaced by its role.
+  const neutral=o=>{
+    let s=JSON.stringify(o).replace(/\b(ui-)?0-[a-z0-9]+(-\d+)?\b/g,'ref');
+    for(const [role,name] of Object.entries({pack,module,node,inner}))s=s.replaceAll(text(name),role).replaceAll(name,role);
+    return JSON.parse(s);
+  };
+  return {page,crumbs,wizard,observe,context,neutral};
+}
+
+const wizardTypes=[...new Set(Object.values(NODE_TYPES).map(t=>t.icon_class.replace('bg-vendor-icon-','')))];
+const wizardCases=[['input','calcdata'],['input','filterdata'],['input','restclient',{native:2,portName:'Источник данных запроса'}],
+  ['input','exporttextfile',{native:1}],['output','filterdata',{port:1}],['output','calcdata',{portName:'Токены продаж'}],
+  ...wizardTypes.flatMap(icon=>[['output',icon],['settings',icon]])];
+test('a credential word in the node or port caption changes nothing in the opened wizard of any registered type',async()=>{
+  for(const [surface,icon,options={}] of wizardCases) {
+    const plain=await captionedWizard({surface,icon,...options}),expected=await plain.observe(),label=surface+':'+icon;
+    const named=await captionedWizard({surface,icon,...options,names:{node:'Пароль и токен доступа'}});
+    assert.equal(plain.context(expected).status,'observed',label);
+    assert.deepEqual(named.neutral(await named.observe()),plain.neutral(expected),label);
+  }
+});
+
+test('a credential word in the package, module or submodel name does not hide the breadcrumb of the opened wizard',async()=>{
+  for(const surface of ['input','output','settings'])for(const submodel of [false,true]) {
+    const plain=await captionedWizard({surface,submodel}),expected=await plain.observe();
+    assert.equal(plain.context(expected).status,'observed');
+    for(const role of ['pack','module',...(submodel?['inner']:[])]) {
+      const named=await captionedWizard({surface,submodel,names:{[role]:'Секреты и токены'}});
+      assert.deepEqual(named.neutral(await named.observe()),plain.neutral(expected),surface+':'+submodel+':'+role);
+    }
+  }
+});
+
+test('a breadcrumb with a credential word stays hidden unless it names the opened node',async()=>{
+  for(const surface of ['input','output','settings'])
+   for(const fault of ['guid','dom','component','other_caption','foreign_path','secret_attribute','editable','link','duplicate',...(surface==='settings'?[]:['missing_opening'])]) {
+    const wizard=await captionedWizard({surface,names:{node:'Пароль клиента'},fault}),snapshot=await wizard.observe(),label=surface+':'+fault;
+    assert.notEqual(wizard.context(snapshot).status,'observed',label);
+    assert.ok(!snapshot.ui.elements.some(e=>e.allowed_actions.includes('finish_wizard')),label);
+    // prepared_node_context is the native reader's own answer, not page text.
+    if(fault==='secret_attribute')assert.ok(!snapshot.ui.elements.some(e=>e.tid===wizard.crumbs[5].attrs['data-tid']),label);
+    else assert.doesNotMatch(JSON.stringify({...snapshot,prepared_node_context:null}),/Пароль[ _]клиента/,label);
+  }
+});
+
+test('the wizard of a node named after a password still hides every secret field and every foreign caption',async()=>{
+  const read=async(surface,node)=>{
+    const {page,crumbs,wizard,observe,neutral}=await captionedWizard({surface,names:{node}}),box={x:300,y:300,width:100,height:20};
+    const field=(tid,value,attrs={})=>{const e=page.add('input',tid,'',box,wizard);Object.assign(e.attrs,attrs);e.value=value;return e;};
+    const base='MF;TF-5;WizrdMCF;ConnectionWizard;';
+    field(base+'edtHost','SHOWN_HOST');
+    field(base+'edtLabelled','HIDDEN_LABELLED',{'aria-label':'Пароль'});
+    field(base+'edtNative','HIDDEN_NATIVE',{type:'password'});
+    field(base+'edtPassword','HIDDEN_TID');field(base+'edtToken','HIDDEN_TOKEN');
+    field(base+'edtNamed','HIDDEN_NAME',{name:'api_key'});field(base+'edtCode','HIDDEN_CODE',{autocomplete:'one-time-code'});
+    const row=page.add('div',base+'Пароль','',box,wizard);page.add('span',null,'HIDDEN_TEXT',box,row);
+    // Breadcrumb-like names that are not a step of this path: outside the panel, and another node inside it.
+    const path=crumbs[4].attrs['data-tid'];
+    page.add('a',path+'>Чужой_токен','Чужой токен',box,wizard);
+    page.add('a',path+'>Другой_пароль','Другой пароль',{x:0,y:0,width:0,height:0},crumbs[0].parentElement).style.display='none';
+    return neutral(await observe());
+  };
+  for(const surface of ['input','output','settings']) {
+    const expected=await read(surface,'Итог'),actual=await read(surface,'Пароль клиента');
+    assert.match(JSON.stringify(actual),/SHOWN_HOST/);
+    assert.doesNotMatch(JSON.stringify(actual),/HIDDEN_|Чужой[ _]токен|Другой[ _]пароль/);
+    assert.deepEqual(actual,expected,surface);
+  }
 });
 
 const credentialCaptions=['Точные токены Bread и Milk','Получение токена','Пароль клиента','Секрет','client secret','credential check','authorization','API key'];

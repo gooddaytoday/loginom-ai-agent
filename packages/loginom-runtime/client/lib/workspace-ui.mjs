@@ -694,48 +694,36 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
       // A caption can itself contain ';': the longest one owns the element.
       return captionTids.sort((a,b)=>b.length-a.length);
     };
+    // A breadcrumb data-tid is the captions of the package, its submodels, the opened node and its port. It is navigation,
+    // not a field, once every step is bound: the ancestors to the prepared path, the node to its GUID (a port wizard also
+    // to its opening receipt), the rest to its own rendered caption. The first unbound step stays checked with all below it.
+    let breadcrumbs;
+    const boundBreadcrumb=element=>{
+      if(breadcrumbs)return breadcrumbs.has(element);
+      breadcrumbs=new Set();
+      const panels=tids.get(definitionPrefix+';NavigationBar;NavigationPanel')??[],stem=definitionPrefix+';cnrNaviMode;b.s_';
+      const path=preparedWorkflowPath??[],port=preparedInputPort??preparedOutputPort,nodeClass=globalThis.bg?.app?.ModelNodeTreeNode;
+      if(!path.length||!preparedNodeId||preparedNativeNodeId!==preparedNodeId||panels.length!==1)return false;
+      const crumbs=all.filter(e=>{charge();return panels[0].contains(e)&&getTid(e)?.startsWith(stem);});
+      for(const [i,crumb] of crumbs.entries()) {
+        const tid=getTid(crumb),label=crumb.textContent.trim(),component=globalThis.Ext?.getCmp?.(crumb.id),native=component?._node?.data?.node;
+        if(tids.get(tid).length!==1||!crumb.matches('a,button')||crumb.isContentEditable||crumb.closest('[contenteditable="true"],a[href]'))break;
+        if(i<path.length?path[i].tid!==tid||path[i].label!==label
+          :!tid.startsWith(getTid(crumbs[i-1])+'>'+label.replace(/\s/g,'_').replace(/,/g,'')))break;
+        if(i===path.length&&!(nodeClass&&native instanceof nodeClass&&native.FGuid===preparedNodeId&&component.el?.dom===crumb
+          &&(!port||port.port_guid&&port.opening_operation_id)))break;
+        breadcrumbs.add(crumb);
+      }
+      return breadcrumbs.has(element);
+    };
     const definitionMetadataTid=memoRead(element=>{
       const tid=getTid(element)??'';
-      const stem=definitionPrefix+';cnrNaviMode;b.s_';
-      // The toolbar repeats the package name in every breadcrumb TID on the
-      // graph and its output views. Classify the exact native-bound path as
-      // navigation metadata, while still checking every other sensitive attribute.
-      if(preparedNodeId&&preparedNativeNodeId===preparedNodeId
-        &&(preparedGraphTid?.startsWith(definitionPrefix+';Graph;')||preparedViewsTid===definitionPrefix+';ViewsForm')
-        &&tid.startsWith(stem)&&sensitivePattern.test(tid)&&element.matches('a,button')
-        &&!element.isContentEditable&&!element.closest('[contenteditable="true"],a[href]')) {
-        const crumb=preparedWorkflowPath?.find(item=>item.tid===tid)
-          ??(preparedNavigationNode?.tid===tid?preparedNavigationNode:null);
-        const panels=tids.get(definitionPrefix+';NavigationBar;NavigationPanel')??[];
-        if(crumb?.label===element.textContent.trim()&&(tids.get(tid)??[]).length===1&&panels.length===1&&panels[0].contains(element))
-          return stem;
-      }
+      if(definitionPrefix&&tid.startsWith(definitionPrefix+';cnrNaviMode;b.s_')&&sensitivePattern.test(tid)&&boundBreadcrumb(element))
+        return definitionPrefix+';cnrNaviMode;b.s_';
       const captioned=sensitivePattern.test(tid)&&nativeCaptionTids().find(own=>(tid===own||tid.startsWith(own+';'))&&graphCanvas.contains(element));
       if(captioned&&!element.isContentEditable&&!element.closest('[contenteditable="true"],a[href]')
         &&(tids.get(tid)??[]).filter(e=>graphCanvas.contains(e)).length===1)
         return captioned.slice(0,captioned.indexOf(';Graph;')+7)+tid.slice(captioned.length);
-      // D84: "Точные токены товаров" is a node caption in data-tid, not
-      // an authentication control. Exempt only its token word, with the exact
-      // native Calculator and its opened port/settings still bound.
-      const parts=tid.startsWith(stem)?tid.slice(stem.length).split('>'):[];
-      if(preparedNodeId&&parts.length>=6&&parts.length<=9&&/token|токен/i.test(parts[5])) {
-        const nodeTid=stem+parts.slice(0,6).join('>'),nodes=tids.get(nodeTid)??[];
-        const node=nodes.length===1?nodes[0]:null,component=node&&globalThis.Ext?.getCmp?.(node.id);
-        const native=component?._node?.data?.node,app=globalThis.bg?.app,suffix=parts.slice(6).join('>');
-        const port=preparedInputPort??preparedOutputPort;
-        const portPaths=port?.direction==='input'?['Входные_порты>Входной_источник_данных']
-          :['Выходные_порты>Результат','Выходные_порты>Выходной_набор_данных'];
-        const bound=port?port.port===0&&port.native_index===0&&port.node_icon_class==='bg-vendor-icon-calcdata'
-          &&typeof port.port_guid==='string'&&!!port.port_guid&&typeof port.opening_operation_id==='string'&&!!port.opening_operation_id
-          &&portPaths.some(path=>[path.split('>')[0],path,path+'>Настройка',''].includes(suffix))
-          &&(port.direction!=='input'||preparedNavigationNode?.tid===nodeTid&&preparedNavigationNode.label===node?.textContent.trim())
-          :preparedNodeWizard&&['','Настройка'].includes(suffix);
-        if(bound&&app?.ModelNodeTreeNode&&native instanceof app.ModelNodeTreeNode&&native.FGuid===preparedNodeId
-          &&component.el?.dom===node&&node.querySelectorAll('.bg-vendor-icon-calcdata').length===1
-          &&parts[5]===node.textContent.trim().replace(/\s/g,'_').replace(/,/g,'')
-          &&!node.isContentEditable&&!node.closest('[contenteditable="true"],a[href]'))
-          return stem+[...parts.slice(0,5),parts[5].replace(/token|токен/gi,'caption'),...parts.slice(6)].join('>');
-      }
       const match=/^(MF;TF(?:-\d+)?);WizrdMCF;(CalcDataWizard|ColumnsMappingEngineOutputPortWizard|DerivedDataSourceOutputSocketWizard|TuneDataSourceMappingWizard);(colExpressionName_|colExpressionDisplayName_|colName_|colDisplayName_|colDataKind_|colDefaultUsageType_|colUsageType_|colSourceDisplayName_)([A-Za-z_][A-Za-z0-9_]{0,127})$/.exec(tid);
       if(!match || element.tagName!=='TD' || !sensitivePattern.test(tid))return tid;
       const input=match[2]==='TuneDataSourceMappingWizard',output=match[2]!=='CalcDataWizard';
