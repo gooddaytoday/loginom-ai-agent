@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test"
 import { packageFixReportTool } from "../src/package-review-contract"
 import {
-  calledOffReminder, calledOffSource, calledOffSteps, fixReportOwed, fixReportSource, unfinishedReminder, unfinishedSource,
-  unfinishedSteps,
+  calledOffReminder, calledOffSource, calledOffSteps, fixReportOwed, fixReportSource, uncheckedReport, unfinishedReminder,
+  unfinishedSource, unfinishedSteps,
 } from "../src/unfinished"
 
 type Messages = Parameters<typeof unfinishedSteps>[0]
@@ -102,4 +102,12 @@ test("a fix owes no report before its work, while it waits for the connection, i
   expect(owed(answer([apply(), says("План.")], "plan"))).toBe(false)
   const asked = { type: "synthetic", text: "", metadata: { source: fixReportSource } }
   expect(owed(answer([apply(), says("Готово.")]), asked, answer([apply(), says("Готово.")]))).toBe(false)
+})
+
+test("names that Loginom refused are told in a finished item, and only broken-off work is sent back", () => {
+  const names = { findingId: "tidy-scheme", checkedBy: "op-read" }
+  const refused = { ...names, status: "fixed" as const, text: "13 узлов получили понятные названия, одному Loginom не дал сменить." }
+  const broken = { ...names, status: "unchecked" as const, text: "переименовал 9 узлов из 14, дальше связь с Loginom прервалась" }
+  expect(uncheckedReport([], { version: 1, items: [refused] })).toBeUndefined()
+  expect(uncheckedReport([], { version: 1, items: [broken] })).toContain("tidy-scheme")
 })
