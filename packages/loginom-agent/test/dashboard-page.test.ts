@@ -290,6 +290,17 @@ test("a line follows the dates, breaks at a missing value and keeps the distance
   expect(said(charts[0])).toEqual(["01.01.2025 — 100", "31.01.2025 — 0"])
 })
 
+test("the main numbers share one size, by the longest of them, so that no tile breaks a number", async () => {
+  const { html } = render({
+    kpis: [
+      { label: "Заказов", source: "totals", column: "Count", unit: "шт." },
+      { label: "По регионам", source: "regions", column: "Orders", take: "sum" },
+    ],
+  })
+  expect((await texts(html, ".kpis b"))[0]).toBe("3 049 шт.")
+  expect((await read(html, ".kpis"))[0].attributes.style).toBe("--n:2;--c:9")
+})
+
 test("an axis names the months that a package keeps as text, and only when every value is one", async () => {
   const months = pairs([["2026-01", "1"], ["2026-02", "2"]], "string")
   const page = render({ ...chart({ kind: "line" }), table: { source: "t" } }, [months])

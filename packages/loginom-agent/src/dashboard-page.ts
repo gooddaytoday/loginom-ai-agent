@@ -207,6 +207,8 @@ function compact(value: number) {
     ? number(value)
     : `${format({ maximumSignificantDigits: 3 }).format(value / size)} ${name}`
 }
+/** Characters that a tile must fit in one line: the whole of a short value, the longest word of a long one. */
+const fitted = (text: string) => (text.length <= 16 ? text.length : Math.max(...text.split(" ").map((word) => word.length)))
 /** «тыс. ₽» already counts in thousands: «1,5 млн тыс. ₽» would be read wrong. */
 const scaled = (unit?: string | null) => /^(?:тыс|млн|млрд|трлн)/iu.test(unit?.trim() ?? "")
 const withUnit = (text: string, unit?: string | null) => (unit?.trim() ? `${text} ${unit.trim()}` : text)
@@ -589,10 +591,10 @@ export function renderDashboardPage(input: DashboardPageInput, read: Source[], c
   const body = [
     `<header><h1>${esc(input.title)}</h1>${input.subtitle?.trim() ? `<p class="sub">${esc(input.subtitle)}</p>` : ""}</header>`,
     kpis.length &&
-      `<dl class="kpis" style="--n:${columns}">${kpis
+      `<dl class="kpis" style="--n:${columns};--c:${Math.max(...kpis.map((kpi) => fitted(kpi.big)))}">${kpis
         .map(
           (kpi) =>
-            `<div><dt>${esc(kpi.label)}</dt><dd><b${kpi.big.length > 16 ? ` class="long"` : ""}>${esc(kpi.big)}</b>${kpi.small
+            `<div><dt>${esc(kpi.label)}</dt><dd><b>${esc(kpi.big)}</b>${kpi.small
               .map((text) => `<small>${esc(text)}</small>`)
               .join("")}</dd></div>`,
         )
