@@ -34,6 +34,35 @@ test('reads the inherited WSDL authentication and returns to the scenario', asyn
   assert.equal(f.secretReads, 0);
 });
 
+test('uses the connection ID when the automatic label collides after redaction', async () => {
+  const plainWsdl = 'https://example.invalid/service.wsdl';
+  const wsdl = plainWsdl + '?singleWsdl';
+  const plainLabel = 'SOAP: ' + plainWsdl;
+  const f = soapFixture({
+    existingSettings: { wsdl_source: wsdl, title: 'SOAP: ' + wsdl, label_mode: true },
+    otherSettings: { wsdl_source: plainWsdl, title: plainLabel, label_mode: true, timeout_ms: 30_000 },
+  });
+  const read = await f.run('read');
+  assert.equal(read.status, 'SUCCEEDED', JSON.stringify(read));
+  assert.equal(read.output.connection_id, f.row.data.Data.Guid);
+  assert.equal(read.output.label_redacted, true);
+  assert.equal(Object.hasOwn(read.output, 'label'), false);
+  assert.equal(Object.hasOwn(read.output.settings, 'title'), false);
+
+  const update = await f.run('update', {
+    connection_id: read.output.connection_id, settings: { timeout_ms: 5000 },
+  });
+  assert.equal(update.status, 'SUCCEEDED', JSON.stringify(update));
+  assert.equal(update.output.settings.timeout_ms, 5000);
+  const other = await f.run('read', { label: plainLabel });
+  assert.equal(other.status, 'SUCCEEDED', JSON.stringify(other));
+  assert.notEqual(other.output.connection_id, read.output.connection_id);
+  assert.equal(other.output.label, plainLabel);
+  assert.equal(other.output.settings.title, plainLabel);
+  assert.equal(other.output.settings.timeout_ms, 30_000);
+  assert.deepEqual(f.saves, []);
+});
+
 test('omits credentials in existing WSDL sources, titles and test diagnostics', async () => {
   const wsdl = 'https://example.invalid/primary?X-Goog-Signature=fixture-google-signature' +
     '&X-Goog-Credential=fixture-google-credential';
@@ -50,8 +79,10 @@ test('omits credentials in existing WSDL sources, titles and test diagnostics', 
   assert.doesNotMatch(JSON.stringify({ read, tested, journal: f.journal }),
     /fixture-(?:google-|aws-|sas-|url-|fragment-)/);
   assert.equal(read.output.settings.wsdl_source, 'https://example.invalid/primary');
-  assert.equal(read.output.settings.title, 'SOAP: https://example.invalid/primary');
-  assert.equal(read.output.label, read.output.settings.title);
+  assert.equal(read.output.label_redacted, true);
+  assert.equal(Object.hasOwn(read.output, 'label'), false);
+  assert.equal(Object.hasOwn(read.output.settings, 'title'), false);
+  assert.equal(Object.hasOwn(tested.output.tested_settings, 'title'), false);
   assert.equal(tested.output.tested_settings.reserve_source, 'https://example.invalid/reserve');
   assert.equal(tested.output.diagnostic, 'HTTP 500');
   assert.equal(f.stored().wsdl_source, wsdl);
@@ -212,7 +243,8 @@ test('tests the configured card, connects and disconnects without saving', async
 });
 
 function soapFixture({
-  active = false, empty = false, stackedAuth = false, existingSettings = {}, confirmDeactivation = true,
+  active = false, empty = false, stackedAuth = false, existingSettings = {}, otherSettings,
+  confirmDeactivation = true,
 } = {}) {
   const f = createStudioFixture();
   const { controller, workflow, pkg, document, globals, components, WindowManager } = f;
@@ -238,29 +270,35 @@ function soapFixture({
   const moduleRoot = add(document.body, 'module');
   const listRoot = add(document.body, listTid);
   class ConnectionsViewWizard {}
-  const row = {
-    data: {
-      Data: { Guid: 'e0000000-0000-4000-8000-000000000001', ParentNode: connections, FConnectionNode: {} },
-      Title: existingSettings.title ?? 'SOAP Demo', Group: 'SOAP-сервис', IconCls: 'bg-vendor-icon-wsdlclientconnection',
-      ConnectionStatus: active ? 1 : 0, ConnectionPath: '', Deletable: true,
-      GeneratedTitle: existingSettings.label_mode ?? false,
-    },
-  };
+  function makeRow(guid, settings, isActive) {
+    const stored = {
+      wsdl_source: 'https://example.invalid/service.wsdl?wsdl', reserve_enabled: false, reserve_source: '',
+      xslt_enabled: false, xslt_source: '', label_mode: false, title: 'SOAP Demo', comment: '',
+      timeout_ms: 60_000, skip_cert_verify: false, client_uses_wsdl_auth: true,
+      wsdl_auth: { mode: 2, username: 'test-user', password: 'stored-fixture' },
+      client_auth: { mode: 3, token: 'stale-fixture' },
+      ...settings,
+    };
+    const record = {
+      stored,
+      data: {
+        Data: { Guid: guid, ParentNode: connections, FConnectionNode: {} },
+        Title: stored.title, Group: 'SOAP-сервис', IconCls: 'bg-vendor-icon-wsdlclientconnection',
+        ConnectionStatus: isActive ? 1 : 0, ConnectionPath: '', Deletable: true, GeneratedTitle: stored.label_mode,
+      },
+    };
+    record.el = control(listRoot, listTid + ';tile;' + guid, stored.title, () => { selected = record; });
+    return record;
+  }
+  const row = makeRow('e0000000-0000-4000-8000-000000000001', existingSettings, active);
   const rows = empty ? [] : [row];
+  if (otherSettings) rows.push(makeRow('e0000000-0000-4000-8000-000000000002', otherSettings, false));
   const list = Object.assign(new ConnectionsViewWizard(), view(listRoot), {
     Store: {},
     ListView: { getNode: record => record.el, getRecord: el => rows.find(record => record.el === el) },
   });
   const scenario = controller.FController;
   let selected, tick = Date.now(), opId = 0, draft, wizard, pendingTitle, dispatches = 0;
-  let stored = {
-    wsdl_source: 'https://example.invalid/service.wsdl?wsdl', reserve_enabled: false, reserve_source: '',
-    xslt_enabled: false, xslt_source: '', label_mode: false, title: 'SOAP Demo', comment: '',
-    timeout_ms: 60_000, skip_cert_verify: false, client_uses_wsdl_auth: true,
-    wsdl_auth: { mode: 2, username: 'test-user', password: 'stored-fixture' },
-    client_auth: { mode: 3, token: 'stale-fixture' },
-    ...existingSettings,
-  };
   f.secretReads = 0;
   f.saves = [];
   globals.Date = { now: () => tick };
@@ -288,13 +326,12 @@ function soapFixture({
   cmp(crumb)._node = { data: { node: module } };
   control(moduleRoot, prefix + ';ListView;headercontainer;title_Подключения', 'Подключения', toList);
   control(moduleRoot, prefix + ';ListView;headercontainer;title_Scenario', 'Scenario', () => move(workflow, scenario));
-  row.el = control(listRoot, listTid + ';tile', 'SOAP Demo', () => { selected = row; });
   control(listRoot, listTid + ';pnlConnectionsTree;headercontainer;text_Источники_данных>Веб-сервисы>SOAP-сервис;TreeText',
     'SOAP-сервис', () => {
       assert.equal(rows.length, 0);
       rows.push(row);
       Object.assign(row.data, { Title: 'SOAP-сервис', GeneratedTitle: true });
-      Object.assign(stored, { title: 'SOAP-сервис', label_mode: true, wsdl_source: '', wsdl_auth: { mode: 0 } });
+      Object.assign(row.stored, { title: 'SOAP-сервис', label_mode: true, wsdl_source: '', wsdl_auth: { mode: 0 } });
     });
 
   function dialog(tid, className) {
@@ -373,8 +410,8 @@ function soapFixture({
     control(el, tid + ';btnCancel', 'Отмена', () => dismiss(el, lower));
   }
 
-  function openWizard() {
-    draft = structuredClone(stored);
+  function openWizard(row) {
+    draft = structuredClone(row.stored);
     wizard = f.addWizard(wizardTid);
     move({ ParentNode: row.data.Data }, { ...view(wizard), FModelNode: row.data.Data.FConnectionNode });
     const ed = (tid, name, options) => field(wizard, inner + tid, draft, name, options);
@@ -413,9 +450,9 @@ function soapFixture({
     Object.defineProperty(cmp(client), 'disabled', { get: () => draft.client_uses_wsdl_auth });
     const close = () => { wizard.remove(); toList(); };
     control(wizard, wizardTid + ';btnDone', 'Готово', () => {
-      stored = structuredClone(draft);
-      row.data.Title = stored.title;
-      row.data.GeneratedTitle = stored.label_mode;
+      row.stored = structuredClone(draft);
+      row.data.Title = row.stored.title;
+      row.data.GeneratedTitle = row.stored.label_mode;
       close();
     });
     control(wizard, wizardTid + ';btnClose', 'Закрыть', () => {
@@ -428,8 +465,9 @@ function soapFixture({
   }
 
   control(listRoot, listTid + ';tbrActions;btnConfigConnection', 'Настроить', () => {
-    if (row.data.ConnectionStatus !== 1) return openWizard();
-    const deactivate = () => { row.data.ConnectionStatus = 2; openWizard(); };
+    const row = selected;
+    if (row.data.ConnectionStatus !== 1) return openWizard(row);
+    const deactivate = () => { row.data.ConnectionStatus = 2; openWizard(row); };
     if (!confirmDeactivation) return deactivate();
     message('Настройка узла приведет к его деактивации.', [
       ['yes', 'Да', deactivate],
@@ -438,11 +476,11 @@ function soapFixture({
     ]);
   });
   control(listRoot, listTid + ';tbrActions;btnTestConnection', 'Тестировать', () => {
-    row.data.ConnectionStatus = 2;
+    selected.data.ConnectionStatus = 2;
     message('Тестирование соединения прошло успешно', [['ok', 'OK']], false, 'Loginom 7.4.2');
   });
   control(listRoot, listTid + ';tbrActions;btnConnect', 'Подключить', () => {
-    row.data.ConnectionStatus = row.data.ConnectionStatus === 1 ? 2 : 1;
+    selected.data.ConnectionStatus = selected.data.ConnectionStatus === 1 ? 2 : 1;
   });
   move(workflow, scenario);
 
@@ -474,11 +512,12 @@ function soapFixture({
     execute: code => { dispatches++; return runInNewContext(code, { Date: globals.Date })(page); },
   });
   return Object.assign(f, {
-    row, journal, stored: () => stored, dispatches: () => dispatches,
+    row, journal, stored: () => row.stored, dispatches: () => dispatches,
     run(action, args = {}) {
       return runtime.runStudioOp(soap(), {
         ...request, operation_id: 'soap-' + ++opId, action,
-        ...(action === 'create' ? {} : { connection_id: row.data.Data.Guid }), ...args,
+        ...(action !== 'create' && !Object.hasOwn(args, 'label') ? { connection_id: row.data.Data.Guid } : {}),
+        ...args,
       });
     },
   });

@@ -335,7 +335,8 @@ export async function runSoapWizard(page, task, runtime, poll, _evaluate, surfac
     effectPossible: effect || !clean, cleanupComplete: clean, code: failure,
     output: clean && !failure ? {
       ...result, document_id, workflow_id, action, connection_id: row.connection_id, provider: 'soap',
-      label: row.label, status: row.status, active: row.status === 'on', ...(p.scope ? { scope: p.scope } : {}),
+      ...(row.label_redacted ? { label_redacted: true } : { label: row.label }),
+      status: row.status, active: row.status === 'on', ...(p.scope ? { scope: p.scope } : {}),
     } : {},
   });
 }
@@ -581,7 +582,10 @@ export function soapSurface(task, runtime, guid, spec, redact) {
         }
         const identity = version(settings);
         for (const [key, value] of Object.entries(settings)) {
-          if (typeof value === 'string') settings[key] = redactSoapText(value);
+          if (typeof value !== 'string') continue;
+          const sanitized = redactSoapText(value);
+          if (key === 'title' && sanitized !== value) delete settings.title;
+          else settings[key] = sanitized;
         }
         return { settings, version: identity };
       }
@@ -624,9 +628,11 @@ export function soapSurface(task, runtime, guid, spec, redact) {
     const rows = await Promise.all(records.map(async ({ data }) => {
       const soap = data.IconCls === icon && data.Group === 'SOAP-сервис';
       const status = spec.statuses[data.ConnectionStatus];
+      const rawLabel = String(data.Title ?? '');
+      const label = (soap ? redactSoapText : redact)(rawLabel);
       return {
         connection_id: await id(data.Data), soap, status,
-        label: (soap ? redactSoapText : redact)(String(data.Title ?? '')),
+        ...(label === rawLabel ? { label } : { label_redacted: true }),
         matches_label: data.Title === task.parameters.label, version: version([data.Title, data.GeneratedTitle]),
         blank: soap && status === 'untested' && data.Title === 'SOAP-сервис' && data.ConnectionPath === '' &&
           data.GeneratedTitle === true && data.Deletable === true,
