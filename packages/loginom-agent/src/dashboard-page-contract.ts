@@ -89,15 +89,11 @@ export type DashboardPageInput = typeof DashboardPageInput.Type
 
 export const DashboardPageRecord = Schema.Struct({
   version: Schema.Literal(1),
-  /** File name in the conversation's folder; an edit keeps it. */
+  /** File name in the conversation's folder; an edit keeps it. The call's `createdFiles` says whether it is new. */
   path: Schema.NonEmptyString,
   title: Schema.NonEmptyString,
   /** The table shows only some of the rows; numbers and charts are always complete. */
   partial: Schema.Boolean,
-  /** False when this call changed a page that was already there. */
-  created: Schema.Boolean,
-  /** SHA-256 of the file's bytes: the same path with another hash is another version of the page. */
-  sha256: Schema.String,
 })
 export type DashboardPageRecord = typeof DashboardPageRecord.Type
 

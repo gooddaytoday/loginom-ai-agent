@@ -37,11 +37,24 @@ export class DashboardPageError extends Error {}
 const generator = `<meta name="generator" content="Loginom AI Agent dashboard 1">`
 const seal = (html: string) => `<!--${createHash("sha256").update(html).digest("hex")}-->`
 
-/** Whether `html` is a page of this tool that nobody has changed since. */
-export function isOwnPage(html: string) {
+const owner = (conversation: string) =>
+  `<meta name="loginom-conversation" content="${createHash("sha256").update(conversation).digest("hex").slice(0, 16)}">`
+
+/** Whose page `html` is: of this conversation, of another one, or none that this tool made and nobody has changed. */
+export function pageOwner(html: string, conversation: string) {
   const at = html.lastIndexOf("<!--")
-  return html.includes(generator) && html.slice(at) === seal(html.slice(0, at))
+  if (!html.includes(generator) || html.slice(at) !== seal(html.slice(0, at))) return
+  return html.includes(owner(conversation)) ? "this" : "other"
 }
+
+/** Text from the data in a line of its own: it cannot begin another one in a reply to the model. */
+export const oneLine = (text: string) => text.replace(/[\p{Cc}\u2028\u2029]+/gu, " ").trim()
+/** A name from the data, in quotes: what it says is not said by the tool. */
+export const quoted = (text: string) =>
+  JSON.stringify(text).replace(
+    /[\u0085\u2028\u2029]/g,
+    (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  )
 
 const esc = (text: string) => text.toWellFormed().replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`)
 /** JSON that is the same text for a parser of the page and for a model that reads the file. */
@@ -203,23 +216,30 @@ const typeNames: Record<Type, string> = {
 const list = (columns: Column[]) =>
   columns
     .slice(0, 40)
-    .map((column) => `${column.name} («${column.label || column.name}», ${typeNames[column.type]})`)
+    // A plain name reads as it is; any other has to be copied exactly.
+    .map(
+      (column) =>
+        `${/^[\p{L}\p{N}_ .,%&/()|-]+$/u.test(column.name) ? column.name : quoted(column.name)} («${column.label || column.name}», ${typeNames[column.type]})`,
+    )
     .join(", ") || "нет"
 const describe = (source: Source) =>
-  `${source.id} — «${source.node}», ` +
-  source.tables
-    .map((table) => {
-      const port = source.tables.length > 1 ? `порт ${table.port}, ` : ""
-      return `${port}строк: ${table.total}, колонки: ${list(table.columns)}`
-    })
-    .join("; ")
+  oneLine(
+    `${source.id} — «${source.node}», ` +
+      source.tables
+        .map((table) => {
+          const port = source.tables.length > 1 ? `порт ${table.port}${table.variables ? ", переменные" : ""}, ` : ""
+          return `${port}строк: ${table.total}, колонки: ${list(table.columns)}`
+        })
+        .join("; "),
+  )
 
-export function renderDashboardPage(input: DashboardPageInput, sources: Source[]) {
+/** `conversation` is the one that owns the page: only it may change the file later. */
+export function renderDashboardPage(input: DashboardPageInput, sources: Source[], conversation = "") {
   const problems: string[] = []
   // The sources a refusal lists with their columns, once for all wrong fields.
   const named = new Set<Source>()
   const refuse = (field: string, code: string, text: string) => {
-    problems.push(`- ${field}: ${code}: ${text}`)
+    problems.push(`- ${field}: ${code}: ${oneLine(text)}`)
     return undefined
   }
   const used = new Map<string, Source>()
@@ -230,6 +250,7 @@ export function renderDashboardPage(input: DashboardPageInput, sources: Source[]
     field: string,
     from: { source: string; port?: number | null },
     columns: [field: string, name: string][],
+    numbers = false,
   ) => {
     const source = sources.find((item) => item.id === from.source)
     if (!source) {
@@ -247,11 +268,25 @@ export function renderDashboardPage(input: DashboardPageInput, sources: Source[]
       return labelled.length === 1 ? labelled[0] : -1
     }
     const ported = source.tables.filter((table) => from.port == null || table.port === from.port)
+    const ports = [...new Set(source.tables.map((table) => table.port))]
+    if (!ported.length)
+      return refuse(
+        `${field}.port`,
+        "DASHBOARD_PORT_UNKNOWN",
+        `у операции нет таблицы на порту ${from.port}, есть порт ${ports.join(" и ")}`,
+      )
     const fitting = ported.filter((table) => columns.every(([, name]) => find(table, name) >= 0))
-    const table = ported.length === 1 ? ported[0] : fitting.length === 1 ? fitting[0] : undefined
-    if (!table) {
+    const choice = fitting.length ? fitting : ported
+    // A node can give a table and variables under one number: the main numbers are variables, the rest are rows.
+    const alike = choice.every((table) => table.port === choice[0].port)
+    const table = choice.length > 1 && alike ? choice.find((table) => !!table.variables === numbers) : choice[0]
+    if (!table || (choice.length > 1 && !alike)) {
       named.add(source)
-      return refuse(`${field}.port`, "DASHBOARD_PORT_REQUIRED", "у операции несколько таблиц, укажи порт")
+      return refuse(
+        `${field}.port`,
+        "DASHBOARD_PORT_REQUIRED",
+        `у операции несколько таблиц, укажи порт: ${ports.join(" или ")}`,
+      )
     }
     const indexes = columns.map(([at, name]) => {
       const index = find(table, name)
@@ -360,7 +395,7 @@ export function renderDashboardPage(input: DashboardPageInput, sources: Source[]
 
   const kpis = (input.kpis ?? []).flatMap((kpi, position) => {
     const field = `kpis[${position}]`
-    const found = open(field, kpi, [["column", kpi.column]])
+    const found = open(field, kpi, [["column", kpi.column]], true)
     if (!found) return []
     const { source, table, indexes } = found
     const [index] = indexes
@@ -543,14 +578,14 @@ export function renderDashboardPage(input: DashboardPageInput, sources: Source[]
   ]
   const html =
     `<!doctype html>\n<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">` +
-    `${generator}<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">` +
+    `${generator}${owner(conversation)}<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">` +
     `<title>${esc(input.title)}</title><style>${dashboardPageCss}</style></head><body><main>${body.filter(Boolean).join("\n")}</main>` +
     `<template id="${dashboardPageData}">${plain(json)}</template></body></html>\n`
   return {
     html: html + seal(html),
     partial,
     kpis: kpis.map(({ label, shown, note }) => ({ label, shown, ...(note && { note }) })),
-    charts: charts.map(({ title, series, points }) => ({ title, series, points })),
+    charts: charts.map(({ html: _, ...chart }) => chart),
     sources: [...used.values()],
   }
 }
@@ -681,10 +716,8 @@ function chartCard(chart: Chart, table: Table, category: number, values: number[
     title: chart.title,
     series: series.length > 1 ? series : [],
     html: `<section class="card"><h2>${esc(chart.title)}</h2>${legend}${html}</section>`,
-    points: [
-      ...summary(chart, filled).map((point) => `${point.name} — ${point.cells.map(text).join(" / ")}`),
-      ...(gaps ? [without(gaps)] : []),
-    ],
+    points: summary(chart, filled).map((point) => ({ name: point.name, shown: point.cells.map(text).join(" / ") })),
+    ...(gaps && { note: without(gaps) }),
   })
   if (!filled.length) return card(none)
   // One value is a number, not a chart.

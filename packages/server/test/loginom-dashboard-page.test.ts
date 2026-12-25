@@ -307,10 +307,10 @@ describe("dashboard_page", () => {
         const [first] = yield* app.pages(session)
         expect(first).toMatchObject({ status: "completed", metadata: { createdFiles: ["dashboard.html"] } })
         const record = first.status === "completed" ? readDashboardPage(first.metadata) : undefined
-        expect(record).toMatchObject({ path: "dashboard.html", title: "Продажи", partial: false, created: true })
+        expect(record).toMatchObject({ path: "dashboard.html", title: "Продажи", partial: false })
         const html = spaced(yield* app.file())
         expect(html).toContain("7,2 млн ₽")
-        expect(html).toContain("дек 2025")
+        expect(html).toContain("01.12.2025")
         expect(html).toContain("5 100 000,50 ₽")
         // The model reads the numbers for its answer in the reply.
         const told = JSON.stringify((yield* app.requests).at(-1)!.messages)
@@ -323,8 +323,7 @@ describe("dashboard_page", () => {
         const second = (yield* app.pages(session)).at(-1)!
         expect(second).toMatchObject({ status: "completed", metadata: { createdFiles: [] } })
         const changed = second.status === "completed" ? readDashboardPage(second.metadata) : undefined
-        expect(changed).toMatchObject({ path: "dashboard.html", title: "Продажи 2025", created: false })
-        expect(changed?.sha256).not.toBe(record?.sha256)
+        expect(changed).toMatchObject({ path: "dashboard.html", title: "Продажи 2025" })
         expect(yield* app.files).toEqual(["dashboard.html"])
         expect(yield* app.file()).toContain("Продажи 2025")
         expect(yield* app.questions(session)).toEqual([])
