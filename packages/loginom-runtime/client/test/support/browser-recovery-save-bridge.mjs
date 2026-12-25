@@ -205,12 +205,19 @@ test('a confirmed Save with an unreadable package state is recovered by a runtim
 
 // Seen live: Loginom calls a renamed or copied package modified as soon as it opens for writing. The agent cannot save a
 // package that is not its copy, so the refusal of the switch ended in asking the person to close it.
-for(const [label,touched,closes] of [['nobody touched its window',false,true],['the person touched its window',true,false],
-  ['that cannot be told',undefined,false]])
+// `touches`: when the person last touched the window. `modified`: Loginom's answer right after the opening, then later.
+for(const [label,{closes=false,touches=()=>0,adopted=false,modified=[true,true]}] of [
+  ['nobody touched its window',{closes:true}],
+  ['the person touched its window after it opened',{touches:()=>Date.now()}],
+  ['the window guard has no answer',{touches:()=>undefined}],
+  ['the person had it open with edits before the agent came',{adopted:true}],
+  ['it opened unmodified and changed later',{modified:[false,true]}],
+  ['Loginom did not answer right after the opening',{modified:[undefined,true]}],
+])
 test('a package that is not the agent\'s and opens as modified '+(closes?'closes':'stays open')+' for a switch when '+label,async t=>{
   const root='/test-2/packages',renamed=root+'/Отчёт — копия.lgp',next=root+'/Next.lgp';
-  const files=new Map([[renamed,'renamed'],[next,'next']]),closed=[],asked=[];
-  f.copy={files,opened:[],active:null,opening:null};f.switches=[];f.switchModified=true;
+  const files=new Map([[renamed,'renamed'],[next,'next']]),closed=[],answers=[...modified];
+  f.copy={files,opened:[],active:adopted?renamed:null,opening:null};f.switches=[];f.switchModified=true;
   const directory=await mkdtemp(join(tmpdir(),'switch-untouched-'));
   t.after(async()=>{delete f.copy;delete f.switches;delete f.switchModified;await rm(directory,{recursive:true,force:true});});
   const resources=await createBundledSkillFixture(t);f.catalog=await createActionCatalogFixture(target);
@@ -218,18 +225,22 @@ test('a package that is not the agent\'s and opens as modified '+(closes?'closes
     artifactStore:{list:()=>[],async releaseUploads(){}}};
   const storage={
     digest:async file=>files.get(file)??null,ensureDirectory:async()=>{},busy:async file=>f.copy.active===file,
-    workspace:async file=>f.copy.active===file?{modified:true,running:false,readOnly:false}:null,
+    workspace:async file=>{
+      if(f.copy.active!==file)return null;
+      const value=answers.length>1?answers.shift():answers[0];
+      if(value===undefined)throw Error('Package identity changed');
+      return {modified:value,running:false,readOnly:false};
+    },
     names:async folder=>[...files.keys()].filter(file=>file.startsWith(folder+'/')).map(file=>file.slice(folder.length+1)),
     copy:async(source,destination)=>{files.set(destination,files.get(source));},verifiedVersion:async()=>null,
     close:async(file,discard)=>{closed.push([file,discard]);f.copy.active=null;},
   };
-  const startedAt=Date.now();
   const bridge=await createBridge({resources:resources.resources,actionManifestUri:f.catalog.manifestUri,
     actionManifestSha256:f.catalog.manifestSha256,mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',
     endpoint:'https://dock.invalid/mcp',stateDir:directory,loginomUrl:'http://loginom.invalid/app',
     storageDirectories:{inputs:'/test-2/inputs',packages:root,exports:'/test-2/exports'}},session,{
     browserTransport:new ExternalTransport(),packageCopy:{file:join(directory,'package-copy.json'),root,storage},
-    personTouched:async since=>{asked.push(since);return touched;},
+    personTouched:async since=>{const at=touches();return at===undefined?undefined:at>=since;},
   });
   const client=new AgentClient({name:'switch-untouched',version:'1'});
   try{
@@ -237,7 +248,6 @@ test('a package that is not the agent\'s and opens as modified '+(closes?'closes
     const prepare=async args=>JSON.parse((await client.callTool({name:'dock_prepare',arguments:{intent:'open_package',...args}})).content[0].text);
     assert.equal((await prepare({package_path:renamed,operation_id:'read-it'})).prepared,true);
     const copy=await prepare({package_path:renamed,operation_id:'edit-it',copy_for_edit:true});
-    assert.ok(asked.length&&asked.every(since=>since>=startedAt),'the question covers the time since this package opened');
     if(!closes){
       assert.deepEqual([copy.status,copy.code,copy.effect_possible],['NOT_APPLIED','PREVIOUS_PACKAGE_UNSAVED',false]);
       // The agent may not save this package, so the refusal does not send it there.
@@ -1250,7 +1260,7 @@ test('a blocked step allows only the exact preparation replay of its existing ag
     artifactStore:{list:()=>[],async releaseUploads(){}}};
   const storage={
     digest:async candidate=>files.get(candidate)??null,
-    ensureDirectory:async()=>{},busy:async()=>false,
+    ensureDirectory:async()=>{},busy:async()=>false,workspace:async()=>null,
     names:async directory=>[...files.keys()].filter(candidate=>candidate.startsWith(directory+'/'))
       .map(candidate=>candidate.slice(directory.length+1)),
     copy:async(source,destination)=>{files.set(destination,files.get(source));},

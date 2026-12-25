@@ -267,8 +267,17 @@ test("the guard knows whether a person touched the page since the step began", {
   await page.waitForTimeout(5)
   const next = Date.now()
   assert.equal(await guard.touchedSince(next), false)
+  // A finger or a pen that moves something sends no mouse button.
+  const cdp = await page.context().newCDPSession(page)
+  for (const [type, touchPoints] of [["touchStart", [{ x: 260, y: 230 }]], ["touchMove", [{ x: 300, y: 260 }]], ["touchEnd", []]])
+    await cdp.send("Input.dispatchTouchEvent", { type, touchPoints })
+  await cdp.detach()
+  assert.equal(await guard.touchedSince(next), true)
+  await page.waitForTimeout(5)
+  const later = Date.now()
+  assert.equal(await guard.touchedSince(later), false)
   // Input of the agent that nobody marked cannot be told from a person's.
   guard.update({ active: false })
   await page.click("#b")
-  assert.equal(await guard.touchedSince(next), true)
+  assert.equal(await guard.touchedSince(later), true)
 })

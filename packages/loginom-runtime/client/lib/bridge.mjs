@@ -804,7 +804,6 @@ export async function createBridge(config, session, { browserTransport: managedB
       let copyOpened = false;
       try {
         if (request.params.name === 'dock_prepare') {
-          const preparingSince = Date.now();
           let args = request.params.arguments ?? {};
           validateActionParameters(prepareTool.inputSchema, args);
           // The package picker addresses the account folder («Моя папка») as /user; storage knows it as /<account>.
@@ -879,11 +878,12 @@ export async function createBridge(config, session, { browserTransport: managedB
                   loginomBuild: session.metadata.targetIdentity?.loginom_build ?? switchFrom.target?.loginom_build, dryRun};
               };
               // Loginom calls a renamed or copied package modified as soon as it opens for writing. Where the agent may
-              // not edit and the person has not touched the window since, there is nothing to lose by closing it.
+              // not edit, that is nothing to lose if this conversation opened the file itself (bornModified, below) and
+              // the person has not touched the window since.
               let untouched = false;
-              const nothingToLose = async () => openedPackage?.since !== undefined
+              const nothingToLose = async () => openedPackage?.bornModified !== undefined
                 && openedPackage.path === switchFrom.package_ref?.path && openedPackage.documentID === switchFrom.document_id
-                && await personTouched?.(openedPackage.since) === false;
+                && await personTouched?.(openedPackage.bornModified) === false;
               // prepare() drops readiness and an agent copy is created before it: prove the current package closable
               // first, so a refused switch leaves no copy bound to this conversation (live j08) and the package that
               // still has to be saved stays prepared.
@@ -1009,6 +1009,11 @@ export async function createBridge(config, session, { browserTransport: managedB
               const recoverInterruptedRead = userProfile && managedBrowserTransport && readOnly && !copyAction
                 && preparationRequest.intent === 'open_package' && !actionRuntime.hasUnsettledWork()
                 && !clipboardUncertain && heldLeases.size === 0;
+              // A package that is open in the window already can hold the person's edits: only a file that was not open
+              // before, in a window nobody touched meanwhile, was opened by this preparation.
+              const openingPath = copies && preparationRequest.intent === 'open_package' ? preparationRequest.package_path : null;
+              const openingSince = Date.now();
+              const wasClosed = openingPath && await copyStorage.workspace(openingPath).then(open => open === null, () => false);
               const state = await prepareWorkspaceSession({ metadata: session.metadata,
               request: preparationRequest, signal: extra.signal, redactor,
               assertAllowed() {
@@ -1085,8 +1090,12 @@ export async function createBridge(config, session, { browserTransport: managedB
                 if (state.created_draft === true || preparationRequest.intent === 'open_package') actionRuntime.notePackageChange?.();
                 const path = preparationRequest.package_path;
                 openedPackage = preparationRequest.intent === 'open_package' && state.package_ref?.persisted === true
-                  && path && state.package_ref.path === path
-                  ? { documentID: state.document_id, workflowID: state.workflow_ref.workflow_id, path, since: preparingSince } : null;
+                  && path && state.package_ref.path === path ? { documentID: state.document_id, workflowID: state.workflow_ref.workflow_id, path } : null;
+                if (openedPackage && wasClosed && path === openingPath
+                    && await copyStorage.workspace(path).then(open => open?.modified === true, () => false)
+                    && !await packageEditAccess(session.metadata.workspacePreparation?.state)
+                    && await personTouched?.(openingSince) === false)
+                  openedPackage.bornModified = openingSince;
               }
               if(state.status==='READY'&&preparationRequest.intent==='new_draft'&&state.created_draft===true
                 &&state.package_ref?.persisted===false&&state.package_ref.path===null)
