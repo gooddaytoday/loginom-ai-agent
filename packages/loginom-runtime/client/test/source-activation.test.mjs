@@ -157,6 +157,9 @@ test('a new node on the input of a reopened submodel is refused before it is cre
   assert.ok(error.message.endsWith(instruction));assert.match(error.message,/shows only a part of its fields.*No node was created/);
   // Both ways, in the order to try them, each with a mode the submodel accepts.
   assert.match(instruction,/direction:"leave".*1\) .*control\.supernode.*mode:"tabular_boundary".*finish:"execute".*2\) Only if .*output is not connected.*replace_existing:true.*finish:"done".*Then enter the submodel again/);
+  // What the application does not ask about comes before the first run; a submodel that cannot run ends the matter.
+  assert.match(instruction,/Look at the nodes inside it.*REST, SOAP, code \(Python, JavaScript\) or database import.*ask the user before running.*without a question from the application.*direction:"leave"/);
+  assert.match(instruction,/a NEW operation_id\. If neither way works .*its source fails, or nothing feeds it.*has to wait for the user: do not repeat the request.*name it in the summary\.$/);
   assert.ok(Buffer.byteLength(error.message)<1200,String(Buffer.byteLength(error.message)));
  }
  // Variables of a submodel keep their saved definitions.
