@@ -20,7 +20,8 @@ h2{font-size:16px;line-height:1.35;font-weight:600}
 .kpis{--k:var(--n);container-type:inline-size;display:grid;gap:16px;grid-template-columns:repeat(var(--n),minmax(0,1fr))}
 .kpis dt{font-size:14px;color:var(--soft)}
 .kpis dd{margin-top:6px;line-height:1.15}
-.kpis b{display:block;font-size:20px;font-size:clamp(12px,calc(((100cqi - (var(--k) - 1)*16px)/var(--k) - 42px)*1.65/var(--c)),28px);font-weight:650;overflow-wrap:break-word}
+.kpis b{display:block;font-size:20px;font-weight:650;overflow-wrap:break-word}
+@supports (width:1cqi){.kpis b{font-size:clamp(12px,calc(((100cqi - (var(--k) - 1)*16px)/var(--k) - 42px)*1.65/var(--c)),28px)}}
 .kpis small{display:block;margin-top:5px;font-size:13px;line-height:1.35;color:var(--soft)}
 .charts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}
 .charts>:last-child:nth-child(odd){grid-column:1/-1}
@@ -78,6 +79,6 @@ th:last-child,td:last-child{padding-right:0}
 @container (max-width:479px){.mid{display:none}.bars>div{grid-template-columns:minmax(0,1fr)}}
 @media (max-width:900px){.kpis{--k:min(var(--n),2);grid-template-columns:repeat(min(var(--n),2),minmax(0,1fr))}.kpis>:last-child:nth-child(odd){grid-column:1/-1}}
 @media (max-width:760px){.charts{grid-template-columns:minmax(0,1fr)}}
-@media (max-width:560px){main{padding:20px 14px 28px;gap:14px}h1{font-size:22px}.kpis{gap:10px}.kpis>div,.card{padding:14px}.kpis b{font-size:clamp(12px,calc(((100cqi - (var(--k) - 1)*10px)/var(--k) - 30px)*1.65/var(--c)),21px)}.charts{gap:14px}.plot{height:210px}}
+@media (max-width:560px){main{padding:20px 14px 28px;gap:14px}h1{font-size:22px}.kpis{gap:10px}.kpis>div,.card{padding:14px}@supports (width:1cqi){.kpis b{font-size:clamp(12px,calc(((100cqi - (var(--k) - 1)*10px)/var(--k) - 30px)*1.65/var(--c)),21px)}}.charts{gap:14px}.plot{height:210px}}
 @media print{:root{color-scheme:light;--bg:#fff;--card:#fff;--ink:#191919;--soft:#5f6368;--line:#e7e7e7;--axis:#c2c2c2;--track:#eef1f4;--s1:#257de0;--s2:#f47230;--s3:#00b894;--s4:#f2a600;--neg:#ec4647;--warn:#fff4d6;--warn-ink:#5c4100}*{print-color-adjust:exact}main{max-width:none;padding:0}.card,.kpis>div{break-inside:avoid}.card.long{break-inside:auto}tr{break-inside:avoid}.scroll{overflow:visible;max-height:none}th{position:static}.same,.band{display:none}.more::details-content{content-visibility:visible;display:block}}
 `.trim()
