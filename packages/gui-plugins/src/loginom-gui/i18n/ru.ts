@@ -306,6 +306,7 @@ export default {
   "dashboardPage.title": "Дашборд",
   "dashboardPage.open": "Открыть дашборд",
   "dashboardPage.save": "Сохранить файл",
+  "dashboardPage.saved": "Файл сохранён",
   "dashboardPage.fileGone": "Не удалось сохранить файл: дашборд удалён или перемещён.",
   "dashboardPage.saveFailed": "Не удалось сохранить файл. Попробуйте ещё раз.",
   "dashboardPage.partial": "В таблице показаны не все строки",

@@ -1,14 +1,12 @@
-import {
-  dashboardPageTool,
-  readDashboardPage,
-  type DashboardPageRecord,
-} from "@loginom-ai-agent/loginom-agent/dashboard-page"
+import type { DashboardPageRecord } from "@loginom-ai-agent/loginom-agent/dashboard-page"
 import { isFileNotFoundError } from "@opencode/client/promise"
 import type { MountedSession, Plugin } from "@opencode/plugin/gui"
 import { TurnResultRenderer } from "@opencode/plugin/gui/builtin"
 import { createMemo, createSignal, onCleanup, Show } from "solid-js"
-import { readServerFile } from "./local-package"
+import { dashboardPages } from "./dashboard-panel"
+import { safeName } from "./folders"
 import type definition from "./index"
+import { readServerFile } from "./local-package"
 
 type Context = Parameters<Plugin.Setup<typeof definition>>[0]
 
@@ -16,16 +14,7 @@ export function registerDashboardCard(ctx: Context) {
   // At the end of the turn, where it stays in sight: the steps of a finished turn are folded away.
   ctx.add(TurnResultRenderer, {
     render(props) {
-      const page = createMemo(() =>
-        props.messages
-          .flatMap((message) => message.content)
-          .flatMap((part) =>
-            part.type === "tool" && part.name === dashboardPageTool && part.state.status === "completed"
-              ? (readDashboardPage(part.state.metadata) ?? [])
-              : [],
-          )
-          .at(-1),
-      )
+      const page = createMemo(() => dashboardPages(props.messages).at(-1))
 
       return (
         <Show when={page()} keyed>
@@ -52,7 +41,10 @@ function DashboardCard(props: { ctx: Context; page: DashboardPageRecord; session
     try {
       const path = `${props.session.directory}/${props.page.path}`
       const file = await readServerFile(props.session.server.client, { path }, lifetime.signal)
-      await ctx.system.save({ name: file.name, content: await file.text() })
+      const saved = await ctx.system.save({ name: `${safeName(props.page.title)}.html`, content: await file.text() })
+
+      // A browser shows its own downloads and does not tell whether the person kept the file.
+      if (saved && ctx.desktop) ctx.toast.show({ variant: "success", title: ctx.t("dashboardPage.saved") })
     } catch (error) {
       if (lifetime.signal.aborted) return
       const title = isFileNotFoundError(error) ? "dashboardPage.fileGone" : "dashboardPage.saveFailed"

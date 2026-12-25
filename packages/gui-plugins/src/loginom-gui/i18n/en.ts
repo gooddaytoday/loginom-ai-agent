@@ -297,6 +297,7 @@ export default {
   "dashboardPage.title": "Dashboard",
   "dashboardPage.open": "Open dashboard",
   "dashboardPage.save": "Save file",
+  "dashboardPage.saved": "File saved",
   "dashboardPage.fileGone": "Could not save the file: the dashboard was deleted or moved.",
   "dashboardPage.saveFailed": "Could not save the file. Try again.",
   "dashboardPage.partial": "The table does not show all rows",

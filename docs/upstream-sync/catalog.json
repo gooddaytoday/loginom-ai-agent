@@ -1577,6 +1577,8 @@
         "packages/gui-plugins/src/terminal/i18n/ru.ts": "LAB-3579: Translate terminal actions and failures into Russian.",
         "packages/gui-plugins/src/updater/i18n/ru.ts": "LAB-3579: Translate web update and reload controls into Russian.",
         "packages/gui-plugins/src/file/artifact-view.css": "LAB-3372: Wrap filenames in the mobile file toolbar and give its text room to grow.",
+        "packages/gui-plugins/src/file/contract.ts": "Offer the view of one file to another built-in panel; the Loginom dashboard panel shows its page with it.",
+        "packages/gui-plugins/src/file/renderer.tsx": "Provide the FileView contract with the existing file view.",
         "packages/gui-plugins/src/file/mobile.tsx": "LAB-3372: Wrap full filenames in mobile file tabs while retaining the larger All files target.",
         "packages/cli/src/index.ts": "LAB-3292: write a typed migration failure as the final stderr line while retaining the original error. LAB-3816: share the launch NO_PROXY normalization with Desktop.",
         "packages/client/src/service-contender.ts": "LAB-3292: allow callers to start one contender at a time.",

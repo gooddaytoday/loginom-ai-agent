@@ -8,6 +8,7 @@ import {
   Show,
   Suspense,
   untrack,
+  type ComponentProps,
   type ParentProps,
 } from "solid-js"
 import { createStore, produce, unwrap } from "solid-js/store"
@@ -34,6 +35,7 @@ import { artifactKind } from "@opencode/util/artifact"
 import { uuid } from "@opencode/util/uuid"
 import { resolveArtifactPath } from "./artifact"
 import { FileContext, type FileShared } from "./context"
+import { FileView } from "./contract"
 import {
   FileTree,
   OpenInApp,
@@ -362,6 +364,7 @@ const setup: Plugin.Setup<typeof File> = (ctx) => {
   const MobileFiles = lazy(() => styled(import("./mobile")))
   const Tree = lazy(() => styled(import("./pierre-tree")))
   const List = lazy(() => styled(import("./list")))
+  const View = lazy(() => styled(import("./view").then((module) => ({ default: module.SessionFileView }))))
 
   onCleanup(
     onIdle(() => {
@@ -594,6 +597,16 @@ const setup: Plugin.Setup<typeof File> = (ctx) => {
             highlighted={props.highlighted}
             onFileClick={(path) => props.onFileClick(path)}
           />
+        </Suspense>
+      </FileProvider>
+    )),
+  })
+
+  ctx.provide(FileView, {
+    View: bindPlugin((props: ComponentProps<FileView["View"]>) => (
+      <FileProvider>
+        <Suspense>
+          <View session={props.session} screen={props.screen} id={fileTabId(props.screen.file, props.path)} />
         </Suspense>
       </FileProvider>
     )),

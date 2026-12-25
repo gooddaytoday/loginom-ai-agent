@@ -9,20 +9,10 @@ import {
   isManagedConversation,
   PendingProjectMove,
   projectsFolder,
+  safeName,
   workspaceFolder,
   type MoveFilesResult,
 } from "./folders"
-
-function folderName(title: string) {
-  const clean = [...title.trim().replace(/[<>:"/\\|?*\x00-\x1f]/g, "-")]
-    .slice(0, 60)
-    .join("")
-    .replace(/[. ]+$/, "")
-
-  if (!clean) return "—"
-
-  return /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(?:\.|$)/i.test(clean) ? `_${clean}` : clean
-}
 
 async function createFolder(parent: string, name: string) {
   await mkdir(parent, { recursive: true })
@@ -244,7 +234,7 @@ export function managedFolders(documents: string, profile: string, today = () =>
       const original = await conversationChild(source)
       const destination = await managedChild(project, projectsFolder)
       const count = await countFiles(original)
-      const name = folderName(title)
+      const name = safeName(title)
       // A conversation's folder must not become the project's documents, whatever the case of its title.
       const reserved = name.normalize().toLowerCase() === documentsFolder.toLowerCase()
       const directory = await createFolder(destination, reserved ? `_${name}` : name)
@@ -296,7 +286,7 @@ export function managedFolders(documents: string, profile: string, today = () =>
     project(title: string) {
       if (!title.trim()) throw new Error("Missing project name")
 
-      return allocate(projectsFolder, folderName(title))
+      return allocate(projectsFolder, safeName(title))
     },
     conversation(title: string) {
       const date = today()
@@ -305,7 +295,7 @@ export function managedFolders(documents: string, profile: string, today = () =>
         .map((part) => String(part).padStart(2, "0"))
         .join("-")
 
-      return allocate(conversationsFolder, `${day} ${folderName(title)}`)
+      return allocate(conversationsFolder, `${day} ${safeName(title)}`)
     },
   }
 }
