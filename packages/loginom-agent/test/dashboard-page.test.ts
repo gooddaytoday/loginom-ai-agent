@@ -570,3 +570,65 @@ test("a sum or shares over values that are not numbers are refused, and left out
   expect(await texts(shares.html, ".card p.hint")).toEqual(["Доли посчитаны без 2 строк, где значения нет."])
   expect(shares.charts[0].points.at(-1)).toBe("без 2 строк, где значения нет")
 })
+
+const measured = (label: string, values: string[]) =>
+  table(
+    "t",
+    [column("Имя", "string"), column("V", "real", label)],
+    values.map((value, index) => [`Имя ${index}`, value]),
+  )
+
+test("averages and rates are not added up, unless the name says they already are", () => {
+  const sum = { kpis: [{ label: "Всего", source: "t", column: "V", take: "sum" as const }] }
+  const share = chart({ kind: "share", values: ["V"] })
+  for (const label of [
+    "Средний чек",
+    "Средняя цена, ₽",
+    "Курс доллара",
+    "Доля",
+    "Скидка, %",
+    "Сумма|Среднее",
+    "Медиана",
+  ]) {
+    expect(refusal(sum, [measured(label, ["1500", "501"])])).toContain("- kpis[0].column: DASHBOARD_NOT_ADDITIVE")
+    expect(refusal(share, [measured(label, ["1500", "501"])])).toContain(
+      "- charts[0].values[0]: DASHBOARD_NOT_ADDITIVE",
+    )
+  }
+  // The label may be the technical name.
+  expect(refusal(sum, [measured("Check_Avg", ["1", "2"])])).toContain("DASHBOARD_NOT_ADDITIVE")
+  for (const label of [
+    ...[
+      "Сумма средних чеков",
+      "Средний чек|Сумма",
+      "Выручка по средней цене",
+      "Проценты по кредиту",
+      "Цена",
+      "Курсы, количество",
+    ],
+    ...["Долги", "Количество ставок", "Стоимость доставки", "Среднеуральск"],
+  ])
+    expect(render(sum, [measured(label, ["1500", "501"])]).kpis).toHaveLength(1)
+  // Shares that make a whole are drawn as shares.
+  expect(render(share, [measured("Доля", ["0.6", "0.4"])]).charts).toHaveLength(1)
+  expect(render(share, [measured("Доля, %", ["60", "40.1"])]).charts).toHaveLength(1)
+  // One value or a comparison adds nothing up.
+  expect(render(chart({ values: ["V"] }), [measured("Средний чек", ["1500", "501"])]).charts).toHaveLength(1)
+})
+
+test("fractions of one are not called percents", () => {
+  const unit = (label: string, values: string[]) => [measured(label, values)]
+  const kpi = { kpis: [{ label: "Доля", source: "t", column: "V", take: "first" as const, unit: "%" }] }
+  const reason = "DASHBOARD_UNIT_PERCENT: значения колонки «V» от −1 до 1 — это доли единицы, а не проценты"
+  expect(refusal(kpi, unit("Доля", ["0.25", "-0.5"]))).toContain(`- kpis[0].unit: ${reason}`)
+  expect(refusal(chart({ values: ["V"], unit: "%" }), unit("Доля", ["0.25", "1"]))).toContain(
+    `- charts[0].unit: ${reason}`,
+  )
+  expect(refusal(kpi, unit("Доля", ["0.25"]))).toContain("transform.calculator")
+  for (const [label, values] of [
+    ["Доля", ["0.25", "12"]],
+    ["Брак, %", ["0.25", "0.4"]],
+    ["Доля", ["0", "0"]],
+  ] as const)
+    expect(render(kpi, unit(label, [...values])).kpis).toHaveLength(1)
+})

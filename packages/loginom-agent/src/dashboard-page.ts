@@ -78,6 +78,35 @@ function num(cell: Cell) {
 
 const named = (column: Column, words: string) =>
   new RegExp(`(?:^|[^\\p{L}])(?:${words})(?:$|[^\\p{L}])`, "iu").test(`${column.name} ${column.label}`)
+const numbersOf = (table: Table, index: number) => table.rows.flatMap((row) => num(row[index]) ?? [])
+const inPercents = (column: Column) => /%|процент|percent/iu.test(`${column.name} ${column.label}`)
+/**
+ * Whether the name of a column says that its values do not add up: an average, a rate or a share. Only clear words count,
+ * and a word like «сумма» or «количество» wins: a wrong refusal would stop a right page.
+ */
+function averaged(column: Column) {
+  const text = label(column)
+  const parts = text.split("|")
+  // Loginom names a calculated field «поле|функция».
+  if (
+    parts.length > 1 &&
+    /^(?:среднее|медиана|минимум|максимум|average|avg|median|min|max)/iu.test(parts[parts.length - 1].trim())
+  )
+    return true
+  if (
+    /(?:^|[^\p{L}])(?:сумм\p{L}*|итог\p{L}*|всего|количеств\p{L}*|кол-во|числ\p{L}|sum|count|total)(?:$|[^\p{L}])/iu.test(
+      text,
+    )
+  )
+    return false
+  return (
+    /_(?:avg|average|mean|median)$/iu.test(column.name) ||
+    /_(?:avg|average|mean|median)$/iu.test(text) ||
+    /%|^(?:средн(?:ий|яя|ее|ие|его|ей|их)|медиана|доля|процент|курс|ставка|конверсия|рентабельность|коэффициент|average|avg|mean|median|percent|rate|ratio)(?:$|[^\p{L}])/iu.test(
+      text,
+    )
+  )
+}
 const years = (table: Table, index: number) => {
   const sizes = table.rows.flatMap((row) => num(row[index]) ?? [])
   return (
@@ -255,6 +284,19 @@ export function renderDashboardPage(input: DashboardPageInput, sources: Source[]
 
   /** What Loginom could not calculate or hid is not zero: a sum over the rest would pass for the whole one. */
   const summable = (field: string, table: Table, index: number) => {
+    const column = table.columns[index]
+    const all = numbersOf(table, index).reduce((sum, value) => sum + value, 0)
+    // Shares of one whole do add up, to one or to a hundred percent.
+    const parts =
+      /доля|%|процент|percent/iu.test(label(column)) && [1, 100].some((size) => Math.abs(all / size - 1) < 0.011)
+    if (averaged(column) && !parts) {
+      refuse(
+        field,
+        "DASHBOARD_NOT_ADDITIVE",
+        `«${label(column)}» — среднее, доля или ставка, такие значения не складываются. Посчитай показатель по всем строкам узлом variables.from_table или сравни значения через bars`,
+      )
+      return false
+    }
     const lost = table.rows.filter((row) => row[index].raw !== null && num(row[index]) === undefined).length
     if (!lost) return true
     refuse(
@@ -263,6 +305,17 @@ export function renderDashboardPage(input: DashboardPageInput, sources: Source[]
       `в колонке «${table.columns[index].name}» не числа или скрытые значения: ${lost} из ${table.rows.length}, сумма и доли по остальным неверны. Исправь их в Loginom узлом transform.calculator или покажи значения через bars`,
     )
     return false
+  }
+
+  const percents = (field: string, unit: string | null | undefined, table: Table, index: number) => {
+    const found = numbersOf(table, index)
+    if (!/^(?:%|процент)/iu.test(unit?.trim() ?? "") || inPercents(table.columns[index])) return
+    if (!found.some(Boolean) || found.some((value) => Math.abs(value) > 1)) return
+    refuse(
+      field,
+      "DASHBOARD_UNIT_PERCENT",
+      `значения колонки «${table.columns[index].name}» от −1 до 1 — это доли единицы, а не проценты. Умножь их на 100 узлом transform.calculator или убери единицу`,
+    )
   }
 
   const kpis = (input.kpis ?? []).flatMap((kpi, position) => {
@@ -275,6 +328,7 @@ export function renderDashboardPage(input: DashboardPageInput, sources: Source[]
     if (take === "sum" && !numeric(`${field}.column`, source, table, index)) return []
     if (!whole(field, table)) return []
     if (take === "sum" && !summable(`${field}.column`, table, index)) return []
+    percents(`${field}.unit`, kpi.unit, table, index)
     if (!table.rows.length)
       return [{ label: kpi.label, shown: "Нет данных", note: undefined, big: "—", small: ["Нет данных"] }]
     if (take === "only" && table.rows.length > 1)
@@ -338,6 +392,7 @@ export function renderDashboardPage(input: DashboardPageInput, sources: Source[]
       refuse(`${field}.values`, "DASHBOARD_SHARE_SINGLE", "доли считаются по одной колонке, для нескольких возьми bars")
     if (!values.map((index, at) => numeric(`${field}.values[${at}]`, source, table, index)).every(Boolean)) return []
     if (!whole(field, table)) return []
+    values.forEach((index) => percents(`${field}.unit`, chart.unit, table, index))
     if (chart.kind === "share" && !summable(`${field}.values[0]`, table, values[0])) return []
     if (chart.kind === "share" && table.rows.some((row) => (num(row[values[0]]) ?? 0) < 0))
       refuse(
