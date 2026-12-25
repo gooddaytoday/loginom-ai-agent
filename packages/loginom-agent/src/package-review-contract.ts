@@ -162,7 +162,7 @@ export function validateReviewFindings(report: PackageReviewReport): string | un
 
     if (finding.kind === "decision" && finding.approaches.length < 2)
       return `Decision ${finding.id} requires at least two answers.`
-    if (finding.kind !== "note" && !finding.approaches.length)
+    if (!finding.approaches.length)
       return `Finding ${finding.id} requires at least one approach.`
     if (new Set(finding.approaches.map((approach) => approach.id)).size !== finding.approaches.length)
       return `Finding ${finding.id} requires unique approach IDs.`
