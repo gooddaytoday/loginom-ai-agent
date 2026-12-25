@@ -3,10 +3,9 @@ export * as NetworkMode from "./network-mode.js"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { parse, type ParseError } from "jsonc-parser"
-import { Product } from "./index.js"
 import { isModelServerID } from "./model-server-id.js"
 import { MachinePolicy } from "./policy.js"
-import { accepts, allows, isLoopback } from "./network-address.js"
+import { accepts, allows, isInternet, isLoopback } from "./network-address.js"
 
 // Loginom AI Agent: one snapshot of the network for the service, Desktop, the CLI and updates (plan of the closed
 // contour, section 3). "online" is «Интернет», the default (В-32). "closed" is «Закрытый контур»: the app connects to
@@ -89,7 +88,7 @@ export async function savedLoginom(profile: Profile) {
   return typeof url === "string" && URL.canParse(url) ? url : undefined
 }
 
-/** What a person entered in the forms «Loginom» and «Свой сервер». The public stand is the Internet, not the contour. */
+/** What a person entered in the forms «Loginom» and «Свой сервер», without the public stand and the known clouds. */
 export async function savedAddresses(profile: Profile) {
   const loginom = await savedLoginom(profile)
   const configs = await Promise.all(configFiles.map((name) => object(path.join(profile.config, name))))
@@ -98,12 +97,11 @@ export async function savedAddresses(profile: Profile) {
       isModelServerID(id) ? [record(record(provider).settings).baseURL] : [],
     ),
   )
-  const publicStand = new URL(Product.connection.url).hostname
   return [
     ...new Set(
       [loginom, ...servers].flatMap((value) => {
         const url = typeof value === "string" ? URL.parse(value) : null
-        if (!url || (url.protocol !== "http:" && url.protocol !== "https:") || url.hostname === publicStand) return []
+        if (!url || (url.protocol !== "http:" && url.protocol !== "https:") || isInternet(url)) return []
         return [url.origin]
       }),
     ),

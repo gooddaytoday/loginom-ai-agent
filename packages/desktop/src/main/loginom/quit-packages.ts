@@ -55,14 +55,18 @@ export async function confirmPackageQuit(input: {
 
   const read = async () => {
     const signal = AbortSignal.timeout(6000)
+    const settled = Date.now() + 2000
 
     while (!signal.aborted) {
       try {
         const { output } = await input.rpc.call({ rpcID, method: "active", input: {} }, { signal })
-
-        return Schema.decodeUnknownSync(Inventory)(output).filter(
+        const found = Schema.decodeUnknownSync(Inventory)(output).filter(
           ({ state }) => state?.open !== false && state?.modified !== false,
         )
+
+        // While something else reads the window, the state comes back unknown at once. It is known a moment later.
+        if (Date.now() >= settled || found.every(({ state }) => typeof state?.modified === "boolean")) return found
+        await setTimeout(200, undefined, { signal }).catch(() => undefined)
       } catch (error) {
         // The first request to a cold Location can arrive before its Loginom plugin registers.
         if (!isRpcUnavailable(error)) return

@@ -487,14 +487,18 @@ export function prepareOperationId(callId: string) {
   return stepOperationIdPattern.test(callId) ? callId : "call:" + createHash("sha256").update(callId, "utf16le").digest("hex")
 }
 
+// The call was under way when its Host ended. Another one takes over; it repeats nothing and knows nothing of this call.
+const cutOff =
+  "Связь с Loginom прервалась во время этого действия, и оно могло выполниться. Связь восстанавливается сама. Вызовите dock_prepare, посмотрите текущую схему и выполните только то, чего в ней не хватает. Сохранение не повторяйте, пока не проверите, что уже сохранено. Если несохранённые правки пропали, скажите об этом пользователю."
+
 export function dockHostFailure(
   cause: unknown,
   generation?: Lease["generation"],
   feed?: LoginomMetadataInput,
   copyOperationId?: string,
 ) {
-  const message = hostErrorText(cause)
   const { error: code, details } = hostFailure(cause)
+  const message = code === "LOGINOM_HOST_CLOSED" ? `${code}: ${cutOff}` : hostErrorText(cause)
   const operationRef = details && "operationRef" in details ? details.operationRef : undefined
   const metadata = {
     ...(generation === undefined ? {} : { generation }),

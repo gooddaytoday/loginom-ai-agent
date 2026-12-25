@@ -94,6 +94,7 @@ export function connectionSettings(
   const settledStatus = (signal?: AbortSignal) => status("connection.status", {}, "unavailable", signal)
   const rpc = {
     async status(input = {}) {
+      if (input?.retryProfile) ServiceHost.connectionSettings.retry()
       const startup = ServiceHost.connectionSettings.startup()
       if (startup === "starting") return { ok: true, state: "starting" }
       if (typeof startup === "object") return { ok: false, issue: "unavailable", reason: startup.reason }
