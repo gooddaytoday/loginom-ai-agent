@@ -81,8 +81,9 @@ export async function readPackageExports({ documentId, budgetMs }) {
       || connection.Connected !== true || connection.Session !== session) throw Error('Package export read lost its owner');
     return read();
   };
+  // The export kinds of package-inspect.mjs: Loginom refuses to be asked about some others (IBGExportTableau).
   const kinds = ["IBGExportTextFile", "IBGExportExcelFile", "IBGDBExport", "IBGKafkaExport", "IBGExportXML", "IBGExportNative",
-    "IBGExportFileModelComponentEngine", "IBGExportModelComponentEngine", "IBGExportTableau", "IBGDWExport",
+    "IBGExportFileModelComponentEngine", "IBGExportModelComponentEngine",
     "IBGExecCmdEngine", "IBGSQLScriptEngine"].map(name => bg?.[name]).filter(Boolean);
   if (!kinds.length || !["IBGModelGenericComponentEngine", "IBGLoopComponent", "IBGReferenceNodeComponentEngine", "IBGExecNodeComponent"]
     .every(name => bg[name])) return { failed: 'Loginom interfaces are not the expected ones' };
