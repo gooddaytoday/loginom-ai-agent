@@ -233,6 +233,24 @@ describe("package review and workflow refactor skills", () => {
     expect(skill).not.toContain("документирование")
     expect(Buffer.byteLength(skill)).toBeLessThanOrEqual(40_000)
   })
+
+  test("a review reports standard node names as the one offer that the report tool accepts", async () => {
+    const skill = await read("package-review")
+    const lines = skill.split("\n").filter((line) => line.includes(tidySchemeFindingId) && line.includes("`nodes`"))
+    expect(lines).toHaveLength(1)
+    const { label, description, ...told } = Object.fromEntries(
+      [...lines[0]!.matchAll(/`(\w+): "([^"]+)"`/g)].map(([, name, value]) => [name, value]),
+    )
+    const offer = readPackageReviewReport({
+      ...report,
+      findings: [{ ...told, evidence: "2 узла", nodes: [], approaches: [{ id: "names", label, description }] }],
+    })
+    expect(offer?.findings).toMatchObject([{ id: tidySchemeFindingId, title: "Навести порядок в схеме" }])
+    expect(validateReviewFindings(offer!)).toBeUndefined()
+    // The names used to be ordinary findings, one for each node.
+    expect(skill).not.toMatch(/`readability` —[^\n]*Узел14/)
+    expect(skill).toMatch(/только это предложение[^\n]*«Замечаний нет»/)
+  })
 })
 
 describe("package review and workflow refactor access", () => {
