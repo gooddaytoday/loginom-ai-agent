@@ -55,10 +55,14 @@ export async function runSoapWizard(page, task, runtime, poll, _evaluate, surfac
   }
 
   async function open() {
-    if ((await current()).status === 'on' && !p.allow_deactivate) throw Error('SOAP_DEACTIVATION_REQUIRED');
+    const active = (await current()).status === 'on';
+    if (active && !p.allow_deactivate) throw Error('SOAP_DEACTIVATION_REQUIRED');
     await select();
     closeSent = closeAnswered = deactivationAnswered = false;
-    await gesture('btnConfigConnection', { arm: 'configure' });
+    await gesture('btnConfigConnection', { arm: 'configure', before() {
+      // Studio can deactivate immediately when confirmation was disabled.
+      if (active && p.allow_deactivate === true) effect = true;
+    } });
     const stage = await wait(async () => await send('where') === 'wizard' ? 'wizard'
       : await control('deactivateNo') ? 'deactivate' : null);
     if (stage === 'deactivate') {
@@ -349,6 +353,19 @@ export function soapSurface(task, runtime, guid, spec, redact) {
   const inner = wizardTid + ';ConnectionWizard;';
   const vendorPath = listTid + ';pnlConnectionsTree;headercontainer;text_Источники_данных>Веб-сервисы';
   const icon = 'bg-vendor-icon-wsdlclientconnection';
+  const redactSoapText = value => redact(value.replace(/https?:\/\/\S+/gi, raw => {
+    try {
+      const url = new URL(raw);
+      url.username = '';
+      url.password = '';
+      // Existing cards may carry signed URLs with provider-specific parameter names.
+      if (!/^\?wsdl$/i.test(url.search)) url.search = '';
+      url.hash = '';
+      return url.href;
+    } catch {
+      return '[URL omitted: invalid]';
+    }
+  }));
   const settingsFields = {
     wsdl_source: 'pedWSDLSource;ValueControl', reserve_enabled: 'pedReserveWSDLSourceOn;ValueControl',
     reserve_source: 'pedReserveWSDLSource;ValueControl', xslt_enabled: 'pedXSLTOn;ValueControl',
@@ -564,7 +581,7 @@ export function soapSurface(task, runtime, guid, spec, redact) {
         }
         const identity = version(settings);
         for (const [key, value] of Object.entries(settings)) {
-          if (typeof value === 'string') settings[key] = redact(value);
+          if (typeof value === 'string') settings[key] = redactSoapText(value);
         }
         return { settings, version: identity };
       }
@@ -608,7 +625,8 @@ export function soapSurface(task, runtime, guid, spec, redact) {
       const soap = data.IconCls === icon && data.Group === 'SOAP-сервис';
       const status = spec.statuses[data.ConnectionStatus];
       return {
-        connection_id: await id(data.Data), soap, status, label: redact(String(data.Title ?? '')),
+        connection_id: await id(data.Data), soap, status,
+        label: (soap ? redactSoapText : redact)(String(data.Title ?? '')),
         matches_label: data.Title === task.parameters.label, version: version([data.Title, data.GeneratedTitle]),
         blank: soap && status === 'untested' && data.Title === 'SOAP-сервис' && data.ConnectionPath === '' &&
           data.GeneratedTitle === true && data.Deletable === true,

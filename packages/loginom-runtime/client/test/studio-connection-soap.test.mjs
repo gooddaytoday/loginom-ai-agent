@@ -25,12 +25,38 @@ test('reads the inherited WSDL authentication and returns to the scenario', asyn
   const f = soapFixture();
   const outcome = await f.run('read');
   assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
+  assert.equal(outcome.output.settings.wsdl_source, 'https://example.invalid/service.wsdl?wsdl');
   assert.equal(outcome.output.settings.timeout_ms, 60_000);
   assert.equal(outcome.output.effective_client_auth_mode, 'basic');
   assert.equal(outcome.output.client_auth, undefined);
   assert.equal(outcome.output.package_saved, false);
   assert.equal(f.controller.Node.data.node, f.workflow);
   assert.equal(f.secretReads, 0);
+});
+
+test('omits credentials in existing WSDL sources, titles and test diagnostics', async () => {
+  const wsdl = 'https://example.invalid/primary?X-Goog-Signature=fixture-google-signature' +
+    '&X-Goog-Credential=fixture-google-credential';
+  const reserve = 'https://fixture-url-user:fixture-url-password@example.invalid/reserve' +
+    "?X-Amz-Signature=fixture-aws-signature&sas=fixture-sas-prefix'fixture-sas-suffix#fixture-fragment-value";
+  const label = 'SOAP: ' + wsdl;
+  const f = soapFixture({ existingSettings: {
+    wsdl_source: wsdl, reserve_source: reserve, reserve_enabled: true, title: label, label_mode: true,
+  } });
+  const read = await f.run('read');
+  const tested = await f.run('test', { source: 'reserve' });
+  assert.equal(read.status, 'SUCCEEDED', JSON.stringify(read));
+  assert.equal(tested.status, 'SUCCEEDED', JSON.stringify(tested));
+  assert.doesNotMatch(JSON.stringify({ read, tested, journal: f.journal }),
+    /fixture-(?:google-|aws-|sas-|url-|fragment-)/);
+  assert.equal(read.output.settings.wsdl_source, 'https://example.invalid/primary');
+  assert.equal(read.output.settings.title, 'SOAP: https://example.invalid/primary');
+  assert.equal(read.output.label, read.output.settings.title);
+  assert.equal(tested.output.tested_settings.reserve_source, 'https://example.invalid/reserve');
+  assert.equal(tested.output.diagnostic, 'HTTP 500');
+  assert.equal(f.stored().wsdl_source, wsdl);
+  assert.equal(f.stored().reserve_source, reserve);
+  assert.deepEqual(f.saves, []);
 });
 
 test('creates from an absolute FileStorage path and reads the delayed automatic title', async () => {
@@ -125,17 +151,33 @@ test('resets custom title on hover and preserves the timeout and certificate-fil
   assert.deepEqual(f.saves, []);
 });
 
-test('requires permission to deactivate and discards trial settings after the confirmed cancel', async () => {
-  const f = soapFixture({ active: true });
-  const refused = await f.run('update', { settings: { timeout_ms: 5000 } });
-  assert.equal(refused.status, 'NOT_APPLIED', JSON.stringify(refused));
-  assert.equal(refused.error.code, 'SOAP_DEACTIVATION_REQUIRED');
-  assert.equal(f.row.data.ConnectionStatus, 1);
-  const cancelled = await f.run('cancel', { allow_deactivate: true, settings: { timeout_ms: 5000 } });
-  assert.equal(cancelled.status, 'SUCCEEDED', JSON.stringify(cancelled));
-  assert.equal(cancelled.output.status, 'off');
-  assert.equal(cancelled.output.settings.timeout_ms, 60_000);
-  assert.equal(f.stored().timeout_ms, 60_000);
+for (const confirmDeactivation of [true, false]) {
+  test(`tracks the effect of deactivation ${confirmDeactivation ? 'with' : 'without'} confirmation`, async () => {
+    const f = soapFixture({ active: true, confirmDeactivation });
+    const refused = await f.run('update', { settings: { timeout_ms: 5000 } });
+    assert.equal(refused.status, 'NOT_APPLIED', JSON.stringify(refused));
+    assert.equal(refused.error.code, 'SOAP_DEACTIVATION_REQUIRED');
+    assert.equal(refused.effect_possible, false);
+    assert.equal(f.row.data.ConnectionStatus, 1);
+    const cancelled = await f.run('cancel', { allow_deactivate: true, settings: { timeout_ms: 5000 } });
+    assert.equal(cancelled.status, 'SUCCEEDED', JSON.stringify(cancelled));
+    assert.equal(cancelled.effect_possible, true);
+    assert.equal(cancelled.output.status, 'off');
+    assert.equal(cancelled.output.settings.timeout_ms, 60_000);
+    assert.equal(f.stored().timeout_ms, 60_000);
+    assert.deepEqual(f.saves, []);
+  });
+}
+
+test('reports an ambiguous edit when Studio deactivates silently before the patch is refused', async () => {
+  const f = soapFixture({ active: true, confirmDeactivation: false });
+  const outcome = await f.run('update', { allow_deactivate: true, client_auth: { mode: 'none' } });
+  assert.equal(outcome.status, 'AMBIGUOUS', JSON.stringify(outcome));
+  assert.equal(outcome.error.code, 'SOAP_CLIENT_AUTH_INHERITED');
+  assert.equal(outcome.effect_possible, true);
+  assert.equal(outcome.cleanup_complete, true);
+  assert.equal(f.row.data.ConnectionStatus, 2);
+  assert.equal(f.controller.Node.data.node, f.workflow);
   assert.deepEqual(f.saves, []);
 });
 
@@ -169,7 +211,9 @@ test('tests the configured card, connects and disconnects without saving', async
   assert.deepEqual(f.saves, []);
 });
 
-function soapFixture({ active = false, empty = false, stackedAuth = false } = {}) {
+function soapFixture({
+  active = false, empty = false, stackedAuth = false, existingSettings = {}, confirmDeactivation = true,
+} = {}) {
   const f = createStudioFixture();
   const { controller, workflow, pkg, document, globals, components, WindowManager } = f;
   const ref = f.workspaceContext.studioWorkspace.metadata.workspacePreparation.state.workflow_ref;
@@ -197,8 +241,9 @@ function soapFixture({ active = false, empty = false, stackedAuth = false } = {}
   const row = {
     data: {
       Data: { Guid: 'e0000000-0000-4000-8000-000000000001', ParentNode: connections, FConnectionNode: {} },
-      Title: 'SOAP Demo', Group: 'SOAP-сервис', IconCls: 'bg-vendor-icon-wsdlclientconnection',
-      ConnectionStatus: active ? 1 : 0, ConnectionPath: '', Deletable: true, GeneratedTitle: false,
+      Title: existingSettings.title ?? 'SOAP Demo', Group: 'SOAP-сервис', IconCls: 'bg-vendor-icon-wsdlclientconnection',
+      ConnectionStatus: active ? 1 : 0, ConnectionPath: '', Deletable: true,
+      GeneratedTitle: existingSettings.label_mode ?? false,
     },
   };
   const rows = empty ? [] : [row];
@@ -209,11 +254,12 @@ function soapFixture({ active = false, empty = false, stackedAuth = false } = {}
   const scenario = controller.FController;
   let selected, tick = Date.now(), opId = 0, draft, wizard, pendingTitle, dispatches = 0;
   let stored = {
-    wsdl_source: 'https://example.invalid/service.wsdl', reserve_enabled: false, reserve_source: '',
+    wsdl_source: 'https://example.invalid/service.wsdl?wsdl', reserve_enabled: false, reserve_source: '',
     xslt_enabled: false, xslt_source: '', label_mode: false, title: 'SOAP Demo', comment: '',
     timeout_ms: 60_000, skip_cert_verify: false, client_uses_wsdl_auth: true,
     wsdl_auth: { mode: 2, username: 'test-user', password: 'stored-fixture' },
     client_auth: { mode: 3, token: 'stale-fixture' },
+    ...existingSettings,
   };
   f.secretReads = 0;
   f.saves = [];
@@ -376,15 +422,17 @@ function soapFixture({ active = false, empty = false, stackedAuth = false } = {}
       message('Вы действительно хотите закрыть мастер настройки?', [['yes', 'Да', close]]);
     });
     control(wizard, inner + 'btnReserveTest', 'Тестировать', () => message(
-      'HTTP 500', [['ok', 'OK']], true,
+      'HTTP 500 ' + draft.reserve_source, [['ok', 'OK']], true,
     ));
     control(wizard, wizardTid + ';btnExecute', 'Подключить', () => { row.data.ConnectionStatus = 1; close(); });
   }
 
   control(listRoot, listTid + ';tbrActions;btnConfigConnection', 'Настроить', () => {
     if (row.data.ConnectionStatus !== 1) return openWizard();
+    const deactivate = () => { row.data.ConnectionStatus = 2; openWizard(); };
+    if (!confirmDeactivation) return deactivate();
     message('Настройка узла приведет к его деактивации.', [
-      ['yes', 'Да', () => { row.data.ConnectionStatus = 2; openWizard(); }],
+      ['yes', 'Да', deactivate],
       ['no', 'Да, больше не спрашивать', () => assert.fail('Changed the confirmation preference')],
       ['cancel', 'Нет'],
     ]);
