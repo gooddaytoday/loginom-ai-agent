@@ -361,3 +361,44 @@ test.describe("in a new conversation", () => {
     expect(prompts[0]?.text).toBe("Проверь остатки")
   })
 })
+
+test("settings saved again for the same account keep the selected package", async ({ page }) => {
+  const { connection, onRpc } = loginomPackages()
+  const prompts: { text?: unknown }[] = []
+  const viewed: unknown[] = []
+  await openProduct(page, {
+    onPrompt: ({ body }) => void prompts.push(body),
+    onRpc: (request) => {
+      if (request.rpcID !== "loginom.window" || request.method !== "openPackage") return onRpc(request)
+      viewed.push(Object(request.body).input)
+
+      return { output: "opened" }
+    },
+  })
+  const picker = await openPicker(page)
+  await picker.getByRole("option", { name: /^Маржа/ }).click()
+  const card = page.getByRole("group", { name: "Что сделать с пакетом" })
+  await expect(card).toBeVisible()
+
+  connection.generation = 2
+  for (let index = 0; index < 3; index++) await checked(page)
+  await expect(card).toBeVisible()
+
+  // What reads the package next must name the connection it is open under now.
+  await page.getByRole("button", { name: "Схема пакета" }).click()
+  await page.getByRole("button", { name: "Посмотреть в Loginom" }).click()
+  await expect.poll(() => viewed).toEqual([{ path: "/user/Маржа.lgp", generation: 2 }])
+  connection.generation = 3
+  for (let index = 0; index < 3; index++) await checked(page)
+  await expect(page.getByRole("heading", { name: "Маржа.lgp" })).toBeVisible()
+  await page.getByRole("button", { name: "Посмотреть в Loginom" }).click()
+  await expect.poll(() => viewed).toEqual([{ path: "/user/Маржа.lgp", generation: 2 }, { path: "/user/Маржа.lgp", generation: 3 }])
+
+  await page.getByRole("navigation", { name: "Навигация по разговорам" }).getByText("Отчёт", { exact: true }).click()
+  const editor = page.locator('[data-component="composer-editor"]')
+  await editor.fill("Проверь остатки")
+  await editor.press("Enter")
+  await expect.poll(() => prompts).toHaveLength(1)
+  expect(prompts[0]?.text).toBe(`Проверь остатки\n${margin}`)
+  await expect(card).toHaveCount(0)
+})

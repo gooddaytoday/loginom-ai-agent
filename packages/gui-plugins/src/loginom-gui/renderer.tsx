@@ -157,7 +157,8 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   setupPackageReview(ctx, packageSchema, connection.packageViewConnection)
   closeConversation(ctx)
   registerNodeContext(ctx)
-  registerNumberTable(ctx, packageSchema)
+  const requests = createMessageRequests(ctx)
+  registerNumberTable(ctx, packageSchema, requests)
   setupTurnPresentation(ctx)
   // The product runs on Desktop; a browser keeps the timeline's own live rows.
   if (ctx.desktop) registerWorkLine(ctx, protection, (sessionID) => packageWindows.inSight(sessionID))
@@ -173,7 +174,9 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const [opened, setOpened] = createSignal<{ server: string; sessionID: string; selection: RemotePackageSelection }>()
   const router = builtinContext(ctx).router
   let openingPackageAction = false
-  const requests = createMessageRequests(ctx)
+
+  // The next new conversation opens with the choice of a file.
+  const choosingFile = createSignal(false)
 
   // Asked on a page without a message field: back to the field it was opened from, or a new one.
   const ask = (request: MessageRequest) => {
@@ -224,28 +227,29 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     }
   }
 
+  const packageAction = (action: typeof reviewAction | typeof dashboardAction | typeof improveAction): PackageAction => ({
+    id: action.id,
+    get title() {
+      return ctx.t(action.packageLabel)
+    },
+    get description() {
+      return ctx.t(`catalog.item.${action.id}.description`)
+    },
+    run(input) {
+      if (input.kind !== "loginom") return
+
+      const request = packageRequest(ctx, action.id, input)
+
+      if (request) return ask(request)
+      void openPackageAction(improveAction, input)
+    },
+  })
+
   createKeyed(ctx.use(PackagePicker), (picker) => {
     if (!stageDEntriesEnabled()) return
 
-    for (const action of [reviewAction, dashboardAction, improveAction]) {
-      onCleanup(picker.register({
-        id: action.id,
-        get title() {
-          return ctx.t(action.packageLabel)
-        },
-        get description() {
-          return ctx.t(`catalog.item.${action.id}.description`)
-        },
-        run(input) {
-          if (input.kind !== "loginom") return
-
-          const request = packageRequest(ctx, action.id, input)
-
-          if (request) return ask(request)
-          void openPackageAction(improveAction, input)
-        },
-      }))
-    }
+    for (const action of [reviewAction, dashboardAction, improveAction])
+      onCleanup(picker.register(packageAction(action)))
   })
 
   ctx.add(BuiltinSlot, {
@@ -507,8 +511,9 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     clearOpened: () => setOpened(undefined),
     run,
     requests,
+    choosingFile,
   })
-  registerStartScreen(ctx)
+  registerStartScreen(ctx, requests)
 
   ctx.add(BuiltinSlot, {
     at: "composer.above",
@@ -547,7 +552,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
       const current = () => selected() ?? restored().selection
 
-      const guard = watchPackageSelection(ctx, current, () => selectPackage(undefined), connectionCheck)
+      const guard = watchPackageSelection(ctx, current, (next) => selectPackage(next), connectionCheck)
       const variables = watchPackageVariables(ctx, guard)
 
       return (
@@ -565,9 +570,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
               open({ upload: { ownerPath, file }, select: selectPackage })
             }}
             variables={variables}
-            run={async (action, selection) => {
-              if (await guard.stays(selection)) run(action, selection)
-            }}
+            run={run}
           />
         </Suspense>
       )
@@ -582,7 +585,15 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     },
     render: () => (
       <Suspense>
-        <Catalog />
+        <Catalog
+          dashboard={{
+            fromFile() {
+              choosingFile[1](true)
+              ctx.layout.draft({ prompt: "" })
+            },
+            fromPackage: () => open({ action: packageAction(dashboardAction) }),
+          }}
+        />
       </Suspense>
     ),
   })

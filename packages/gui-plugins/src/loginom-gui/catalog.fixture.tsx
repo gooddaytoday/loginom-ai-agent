@@ -56,7 +56,7 @@ export const catalogPagePlugin: Entry = {
   id: "catalog-page-test",
   windowEntry: async () => ({
     default: (ctx: Parameters<Plugin.Setup<typeof definition>>[0]) => {
-      ctx.add(Slot, { at: "window.bottom", render: () => <CatalogPage /> })
+      ctx.add(Slot, { at: "window.bottom", render: () => <CatalogPage dashboard={{ fromFile() {}, fromPackage() {} }} /> })
     },
   }),
 }

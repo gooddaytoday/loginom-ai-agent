@@ -21,7 +21,7 @@ import {
 } from "./contract"
 import type definition from "./index"
 import { readPackageFile } from "./local-package"
-import type { createMessageRequests } from "./message-request"
+import type { MessageRequests } from "./message-request"
 import { watchPackageSelection } from "./package-selection"
 
 const packageFile = {
@@ -67,7 +67,8 @@ export function registerComposer(
     clearOpened(): void
     showDiagram(selection: PackageSelection, localPath?: string): void
     run(action: PackageAction, selection: RemotePackageSelection): void
-    requests: ReturnType<typeof createMessageRequests>
+    requests: MessageRequests
+    choosingFile: Signal<boolean>
   },
 ) {
   // A package from Loginom stays with its draft only while this window runs, like the draft's other unsent state.
@@ -121,18 +122,6 @@ export function registerComposer(
 
     packages.showDiagram({ kind: "file", file: localFile }, server?.local ? file.path : undefined)
     openPackages(ownerPath)
-  }
-
-  // The card goes with the send: a request names its own subject, and what was asked is in the conversation now.
-  function send(input: ComposerSlotInput, setSelection: (selection: undefined) => void, request: MessageRequest) {
-    if (!request.skills.every(input.hasSkill)) {
-      ctx.toast.show({ variant: "error", title: ctx.t("composerRequestFailed") })
-
-      return
-    }
-
-    setSelection(undefined)
-    input.sendSkillPrompt(request.skills, request.text, request.shown)
   }
 
   function PackageCard(props: {
@@ -286,23 +275,42 @@ export function registerComposer(
           packages.clearOpened()
         },
       )
-      // A request asked outside the field, such as on the packages page, is sent by the field the person returns to.
+      const [choosingFile, setChoosingFile] = packages.choosingFile
+      createKeyed(
+        () => input.isNewSession && choosingFile(),
+        () => {
+          setChoosingFile(false)
+          // The field below is not there yet while this slot renders.
+          requestAnimationFrame(() => input.attach())
+        },
+      )
+      // A ready request, asked here or outside the field, such as on the packages page. What the card shows goes along.
       createKeyed(
         () => {
           const request = packages.requests.pending()
 
-          if (!request || input.server !== request.server || !request.skills.every(input.hasSkill)) return
+          if (!request || input.server !== request.server) return
+
+          if (request.draft && request.draft !== input.draft) return
 
           if (request.session && (input.isNewSession || ctx.sessions.current()?.id !== request.session)) return
+
+          // A field just opened may still load its skills.
+          if (request.skills.some((id) => input.hasSkill(id) === undefined)) return
 
           return request
         },
         (request) => {
           packages.requests.taken()
-          send(input, setSelection, request)
+          const missing = request.skills.find((id) => !input.hasSkill(id))
+
+          if (missing)
+            return ctx.toast.show({ variant: "error", title: ctx.t("composerSkillMissing", { skill: missing }) })
+
+          input.sendSkillPrompt(request.skills, request.text, request.shown)
         },
       )
-      // The person's own message about the package names it for the agent; a ready request already does.
+      // Any message names the package for the agent, unless its text already does, as the package's own buttons do.
       input.accompany((text) => {
         const entry = remote()
 
@@ -310,7 +318,7 @@ export function registerComposer(
         const { name, path } = entry.package
 
         const sent = () => {
-          if (selection() === entry) setSelection(undefined)
+          if (selection()?.package === entry.package) setSelection(undefined)
         }
 
         if (text.includes(JSON.stringify(path))) return { sent }
@@ -329,8 +337,8 @@ export function registerComposer(
           sent,
         }
       })
-      // The guard shows a Loginom package once the connection confirms it and drops it on another one.
-      const guard = watchPackageSelection(ctx, selection, () => setSelection(undefined), packages.refresh, confirmed)
+      // The guard shows a Loginom package once the connection confirms it and drops it under another account.
+      const guard = watchPackageSelection(ctx, selection, setSelection, packages.refresh, confirmed)
 
       const remote = () => {
         const entry = guard.visible()
@@ -347,18 +355,12 @@ export function registerComposer(
                 name={item().package.name}
                 source="loginom"
                 actions={packages.actions()}
-                run={async (action) => {
+                run={(action) => {
                   const entry = item()
-                  const current = input.isNewSession ? undefined : ctx.sessions.current()
-
-                  if (!(await guard.stays(entry))) return
-
-                  if (current && ctx.sessions.current()?.visit !== current.visit) return
-
                   const request = packageRequest(ctx, action.id, entry)
 
-                  // It starts at once, sent by this field like the person's own message.
-                  if (request) return send(input, setSelection, request)
+                  // It starts at once: a package on screen is confirmed already.
+                  if (request) return packages.requests.send({ ...request, draft: input.draft })
 
                   if (action.id === improveAction.id) {
                     const prompt = ctx.t("composerImprovePrompt", { path: JSON.stringify(entry.package.path) })
@@ -415,8 +417,9 @@ export function registerComposer(
                       return action.run({ kind: "path", name: file.filename, path: file.path, server: input.server })
 
                     // The file goes with the message as its attachment.
-                    send(input, setSelection, {
+                    packages.requests.send({
                       server: input.server,
+                      draft: input.draft,
                       skills: dashboardSkills,
                       text: ctx.t("composerDashboardFilePrompt", { name: JSON.stringify(file.filename) }),
                       shown: ctx.t("composerDashboardShown", { name: file.filename }),
