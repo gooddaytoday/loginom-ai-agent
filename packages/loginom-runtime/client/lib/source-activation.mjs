@@ -73,9 +73,9 @@ async function refusePartialSubmodelInput(options,ctx,config){
  for(const source of inputSources(graph,request)){
   const found=graph.nodes.find(n=>n.ref.node_id===source.node_id);
   if(source.kind!=='table'||found?.boundary_role!=='input'||!await idle(sourceChannel(options,ctx,config,found),source))continue;
-  const instruction='Leave the submodel with dock_prepare (graph_navigation direction:"leave") and execute it in the outer scenario: dock_node_apply on this control.supernode with parameters:{}, inputs:[], mappings:[], finish:"execute" '
-   +'(the application asks the user about exports itself). If it cannot run yet because its output is not connected, execute the node that feeds it and connect that node to its input again (inputs with replace_existing:true, finish:"done"). '
-   +'Then enter it again and repeat this request with the new references and a NEW operation_id.';
+  const instruction='Leave the submodel with dock_prepare (graph_navigation direction:"leave"). 1) Execute the submodel itself: dock_node_apply on this control.supernode with mode:"tabular_boundary", parameters:{}, inputs:[], mappings:[], finish:"execute"; '
+   +'the application asks the user about exports itself. 2) Only if it cannot run because its output is not connected yet: execute the node that feeds it, then connect that node again by the same dock_node_apply with inputs:[{source,output,input:0,replace_existing:true}] and finish:"done". '
+   +'Then enter the submodel again and repeat this request with the new references and a NEW operation_id.';
   const error=Error('This submodel has not run since the package was opened, so its input shows only a part of its fields. No node was created. '+instruction);
   error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,instruction};
   throw error;

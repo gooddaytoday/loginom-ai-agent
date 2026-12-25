@@ -155,7 +155,9 @@ test('a new node on the input of a reopened submodel is refused before it is cre
   const {error,created}=await run({finish}),{instruction,...refusal}=error.nodePhaseRefusal;
   assert.equal(created,0);assert.deepEqual(refusal,{phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true});
   assert.ok(error.message.endsWith(instruction));assert.match(error.message,/shows only a part of its fields.*No node was created/);
-  assert.match(instruction,/direction:"leave".*control\.supernode.*finish:"execute".*output is not connected.*replace_existing:true.*enter it again/);
+  // Both ways, in the order to try them, each with a mode the submodel accepts.
+  assert.match(instruction,/direction:"leave".*1\) .*control\.supernode.*mode:"tabular_boundary".*finish:"execute".*2\) Only if .*output is not connected.*replace_existing:true.*finish:"done".*Then enter the submodel again/);
+  assert.ok(Buffer.byteLength(error.message)<1200,String(Buffer.byteLength(error.message)));
  }
  // Variables of a submodel keep their saved definitions.
  for(const options of [{active:true},{built:true},{source:'calc'},{variables:true}])assert.deepEqual(await run(options),{error:null,created:1},JSON.stringify(options));
