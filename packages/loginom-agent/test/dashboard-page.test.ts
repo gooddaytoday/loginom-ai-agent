@@ -95,6 +95,7 @@ test("every wrong field is named in one refusal, with the columns that exist", (
   const text = refusal({
     kpis: [
       { label: "Выручка", source: "нет", column: "Sum" },
+      { label: "Прибыль", source: "нет", column: "Sum" },
       { label: "Выручка", source: "regions", column: "Amount" },
       { label: "Регион", source: "regions", column: "Region", take: "sum" },
     ],
@@ -102,11 +103,19 @@ test("every wrong field is named in one refusal, with the columns that exist", (
   })
   expect(text).toStartWith("DASHBOARD_PAGE_REJECTED: ")
   expect(text.split("\n").slice(1)).toEqual([
-    "- kpis[0].source: DASHBOARD_SOURCE_UNKNOWN: в этом разговоре нет операции «нет» с прочитанной таблицей. Есть: regions — «Узел regions», строк: 3, колонки: Region («Регион», текст), Amount («Выручка», число), Orders («Заказы», целое число); totals — «Узел totals», строк: 1, колонки: Sum («Сумма», число), Count («Заказы», целое число), Share («Доля», число)",
-    "- kpis[1].take: DASHBOARD_KPI_NOT_SINGLE: в таблице 3 строки, а нужно одно число. Укажи take: first, last или sum либо посчитай итог узлом variables.from_table и передай его операцию",
-    "- kpis[2].column: DASHBOARD_COLUMN_NOT_NUMERIC: в колонке «Region» текст, а нужно число. Числовые колонки: Amount («Выручка», число), Orders («Заказы», целое число)",
-    "- table.columns[1]: DASHBOARD_COLUMN_UNKNOWN: нет колонки «Прибыль». Есть: Region («Регион», текст), Amount («Выручка», число), Orders («Заказы», целое число)",
+    "- kpis[0].source: DASHBOARD_SOURCE_UNKNOWN: в этом разговоре нет операции «нет» с прочитанной таблицей",
+    "- kpis[1].source: DASHBOARD_SOURCE_UNKNOWN: в этом разговоре нет операции «нет» с прочитанной таблицей",
+    "- kpis[2].take: DASHBOARD_KPI_NOT_SINGLE: в таблице 3 строки, а нужно одно число. Укажи take: first, last или sum либо посчитай итог узлом variables.from_table и передай его операцию",
+    "- kpis[3].column: DASHBOARD_COLUMN_NOT_NUMERIC: в колонке «Region» текст, а нужно число",
+    "- table.columns[1]: DASHBOARD_COLUMN_UNKNOWN: нет колонки «Прибыль»",
+    // What can be named instead is listed once, however many fields are wrong.
+    "Операции с таблицами в этом разговоре:",
+    "- regions — «Узел regions», строк: 3, колонки: Region («Регион», текст), Amount («Выручка», число), Orders («Заказы», целое число)",
+    "- totals — «Узел totals», строк: 1, колонки: Sum («Сумма», число), Count («Заказы», целое число), Share («Доля», число)",
   ])
+  expect(refusal({ table: { source: "нет" } }, [])).toEndWith(
+    "Сначала прочитай строки узла через loginom_dock_node_read.",
+  )
 })
 
 test("a page without numbers, charts and a table is refused", () => {
@@ -385,6 +394,12 @@ test("only the table may show a part of the rows, and it says so", async () => {
   expect(text).toContain("- kpis[0].source: DASHBOARD_SOURCE_PARTIAL: прочитано строк: 66 из 1240")
   expect(text).toContain("- charts[0].source: DASHBOARD_SOURCE_PARTIAL")
   expect(text).toContain("transform.group_data")
+  // A read without rows has a count and nothing to show.
+  const none = pairs([["А", "1"]], "string", 40)
+  none.tables[0].rows = []
+  expect(refusal({ table: { source: "t" } }, [none])).toContain(
+    "- table.source: DASHBOARD_SOURCE_PARTIAL: прочитано строк: 0 из 40",
+  )
   // A small table was only read in part: reading it again is enough.
   const small = refusal(chart(), [
     pairs(
