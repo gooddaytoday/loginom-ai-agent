@@ -1,13 +1,16 @@
 import { describe, expect, test } from "bun:test"
 import { next, permits } from "../src/access"
 import {
+  type PackageFixItem,
   packageInspectTool,
   PackageReviewFinding,
   type PackageReviewPlan,
   type PackageReviewReport,
   packageReviewReportTool,
+  readPackageFixRecord,
   readPackageReviewPlan,
   readPackageReviewReport,
+  validateFixReport,
   validateReviewFindings,
 } from "../src/package-review-contract"
 
@@ -122,6 +125,27 @@ describe("package review report and plan", () => {
     expect(validateReviewFindings({ ...report, findings: [{ ...finding, approaches: [] }] })).toContain(
       "requires at least one approach",
     )
+  })
+
+  test("a fix report names every sent finding once and proves what it calls fixed", () => {
+    const sent = { ...plan, selected: [{ findingId: "period", title: "a" }, { findingId: "naming", title: "b" }] }
+    const fixed = { findingId: "period", status: "fixed" as const, text: "4 118 строк до и после", checkedBy: "op-check" }
+    const failed = { findingId: "naming", status: "failed" as const, text: "Loginom не принял название" }
+    const shown = (operationId: string) => operationId === "op-check"
+    const validate = (...items: (typeof PackageFixItem.Type)[]) => validateFixReport({ version: 1, items }, sent, shown)
+
+    expect(validate(fixed, failed)).toBeUndefined()
+    expect(validate(fixed)).toContain("no item for: naming")
+    expect(validate(fixed, failed, failed)).toContain("repeated: naming")
+    expect(validate(fixed, failed, { ...failed, findingId: "other" })).toContain("other")
+    expect(validate({ ...fixed, checkedBy: "op-never-ran" }, failed)).toContain('"unchecked"')
+    expect(validate({ findingId: "period", status: "fixed", text: "верю" }, failed)).toContain('"unchecked"')
+    expect(validate({ ...fixed, status: "unchecked", checkedBy: "op-never-ran" }, failed)).toBeUndefined()
+    expect(validate({ ...fixed, text: "я".repeat(241) }, failed)).toContain("240")
+
+    const record = { version: 1, reviewTurnID: "msg_review", packagePath: "/user/a.lgp", items: [fixed, failed] }
+    expect(readPackageFixRecord(record)).toEqual(record as never)
+    expect(readPackageFixRecord({ ...record, items: [{ ...fixed, status: "done" }] })).toBeUndefined()
   })
 
   // The card states a number or «Ошибка» only for what the agent calculated on a copy; older reports carry neither.

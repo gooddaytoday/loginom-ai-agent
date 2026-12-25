@@ -4,6 +4,8 @@ export const packageInspectTool = "loginom_package_inspect"
 export const packageReviewReportTool = "loginom_package_review_report"
 export const packageReviewMarker = "loginomPackageReview"
 export const packageReviewPlanMarker = "loginomPackageReviewPlan"
+export const packageFixReportTool = "loginom_package_fix_report"
+export const packageFixMarker = "loginomPackageFix"
 
 export const PackageReviewCategory = Schema.Literals(["error", "structure", "readability"])
 export const PackageReviewSeverity = Schema.Literals(["high", "medium", "low"])
@@ -78,6 +80,60 @@ export const PackageReviewPlan = Schema.Struct({
   customItems: Schema.Array(Schema.NonEmptyString),
 })
 export type PackageReviewPlan = typeof PackageReviewPlan.Type
+
+// What came of a fix, one item for each finding sent to it. A record of its own: a report or a plan with a field that an
+// earlier version of the application does not know has no card there.
+// fixed: the change is in the copy and a step showed the result; unchecked: it is there, and nothing showed the result;
+// failed: the copy has no such change.
+export const PackageFixStatus = Schema.Literals(["fixed", "unchecked", "failed"])
+
+export const PackageFixItem = Schema.Struct({
+  findingId: Schema.NonEmptyString,
+  status: PackageFixStatus,
+  // One phrase for a person who did not build the package: what was checked, what was not, or why it failed.
+  text: Schema.NonEmptyString,
+  // The operation_id of the step that showed the result.
+  checkedBy: Schema.optionalKey(Schema.NonEmptyString),
+})
+
+export const PackageFixReport = Schema.Struct({ version: Schema.Literal(1), items: Schema.Array(PackageFixItem) })
+export type PackageFixReport = typeof PackageFixReport.Type
+
+/** An accepted report as the conversation keeps it. */
+export const PackageFixRecord = Schema.Struct({
+  version: Schema.Literal(1),
+  reviewTurnID: Schema.NonEmptyString,
+  packagePath: Schema.NonEmptyString,
+  items: Schema.Array(PackageFixItem),
+})
+export type PackageFixRecord = typeof PackageFixRecord.Type
+
+const longestFixText = 240
+const decodeFix = Schema.decodeUnknownOption(PackageFixRecord)
+
+export function readPackageFixRecord(input: unknown) {
+  return Option.getOrUndefined(decodeFix(input))
+}
+
+/** `shown` tells whether a step of this turn with that operation_id succeeded. */
+export function validateFixReport(
+  report: PackageFixReport,
+  plan: PackageReviewPlan,
+  shown: (operationId: string) => boolean,
+): string | undefined {
+  const sent = plan.selected.map((item) => item.findingId)
+  const told = report.items.map((item) => item.findingId)
+  const missing = sent.filter((id) => !told.includes(id))
+  if (missing.length) return `The fix report has no item for: ${missing.join(", ")}.`
+  const unknown = told.filter((id, index) => !sent.includes(id) || told.indexOf(id) !== index)
+  if (unknown.length) return `Report each finding of the plan once. Not in the plan or repeated: ${unknown.join(", ")}.`
+  for (const item of report.items) {
+    if (item.text.length > longestFixText)
+      return `Finding ${item.findingId}: text is one phrase of at most ${longestFixText} characters.`
+    if (item.status === "fixed" && (!item.checkedBy || !shown(item.checkedBy)))
+      return `Finding ${item.findingId}: "fixed" needs checkedBy, the operation_id of a successful step of this turn that showed the result. If no step showed it, the status is "unchecked".`
+  }
+}
 
 const decodeReport = Schema.decodeUnknownOption(PackageReviewReport, { onExcessProperty: "error" })
 const decodePlan = Schema.decodeUnknownOption(PackageReviewPlan, { onExcessProperty: "error" })
