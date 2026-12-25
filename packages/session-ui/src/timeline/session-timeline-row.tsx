@@ -107,6 +107,10 @@ export function createSessionTimelineRowRenderer<ErrorPresentation>(input: {
     render(turnID: string, onSizeChange?: () => void): JSX.Element
   }
   renderAnswerNote?: (userMessageID: string, answer: SessionMessageAssistant) => JSX.Element
+  /** Whether a part ends an answer that takes the note besides the turn's last one. */
+  notedAnswer?: (answer: SessionMessageAssistant, partID: string) => boolean
+  /** The host's own words for a change of agent; without them the row names both agents. */
+  agentChange?: (message: Extract<SessionMessageInfo, { type: "agent-switched" }>) => string | undefined
   reasoningMode: Accessor<ReasoningMode>
   shellToolDefaultOpen: Accessor<boolean>
   editToolDefaultOpen: Accessor<boolean>
@@ -600,7 +604,11 @@ export function createSessionTimelineRowRenderer<ErrorPresentation>(input: {
                   onToolOpenChange={(open) => input.disclosure.set(disclosureKey(), open)}
                   onContentRendered={onSizeChange}
                 />
-                <Show when={copyContentID(row().userMessageID) === ref()?.partID}>
+                <Show
+                  when={
+                    copyContentID(row().userMessageID) === ref()?.partID || input.notedAnswer?.(message(), ref()!.partID)
+                  }
+                >
                   {input.renderAnswerNote?.(row().userMessageID, message())}
                 </Show>
               </>
@@ -635,13 +643,18 @@ export function createSessionTimelineRowRenderer<ErrorPresentation>(input: {
   }
 
   const notice = (message: SessionMessageInfo) => {
-    if (message.type === "agent-switched")
+    if (message.type === "agent-switched") {
+      const label = input.agentChange?.(message)
+
+      if (label) return { label }
+
       return {
         label: i18n.t("ui.sessionTimeline.notice.agentChanged"),
         data: message.previous
           ? `${capitalizeAgent(message.previous)} → ${capitalizeAgent(message.agent)}`
           : capitalizeAgent(message.agent),
       }
+    }
 
     if (message.type === "model-switched") return undefined
 

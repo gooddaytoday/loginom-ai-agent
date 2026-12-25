@@ -7,6 +7,7 @@ import { useTabs } from "@/shell/tabs/tabs"
 import { useServers } from "@/runtime/server/registry"
 import { useCommand } from "@/shell/commands/command"
 import { createSettingsPages } from "@/runtime/plugin/settings-pages"
+import { useSettings } from "./model"
 import { useSettingsServers } from "./servers/inventory"
 import {
   canReturnToSearchOrigin,
@@ -63,6 +64,7 @@ export const {
     const servers = useSettingsServers()
     const registry = useServers()
     const tabs = useTabs()
+    const settings = useSettings()
 
     const location = useLocation<{
       settings?: { route: SettingsOrigin; model?: OriginModel; view?: SettingsTransientView }
@@ -126,6 +128,18 @@ export const {
           },
         },
       })
+    }
+
+    // The product's settings open on its first own page, the connection it cannot work without.
+    const start = () => {
+      if (!settings.product()) return "general"
+
+      const first = plugins
+        .pages()
+        .filter((item) => item.value.group === "work")
+        .toSorted((a, b) => (a.value.order ?? 0) - (b.value.order ?? 0))[0]?.value.id
+
+      return first && isPluginTab(first, plugins.tabs()) ? first : "general"
     }
 
     const back = () => {
@@ -270,8 +284,9 @@ export const {
           dispatch({ type: "view.synced", view: current })
         },
       },
-      open(tab: SettingsRootTab | SettingsPluginTab = "general") {
-        show({ type: "root", tab })
+      /** Opens the page, or the one Settings start on. */
+      open(tab?: SettingsRootTab | SettingsPluginTab) {
+        show({ type: "root", tab: tab ?? start() })
       },
       /** Shows another server on the per-server pages, staying on the current page. */
       selectServer(server: string) {

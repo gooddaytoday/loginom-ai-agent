@@ -11,6 +11,7 @@ import { Slash } from "@opencode/ui/slash"
 import { Tooltip } from "@opencode/ui/tooltip"
 import { ComposerEditor, ComposerMenuEntry } from "./editor/editor"
 import { modelTrouble } from "./field"
+import { PlanFirstButton, PlanNote } from "./plan-first"
 import { DialogSelectModel, ModelSelectorDrawer } from "@/providers/models/select-dialog"
 import { DialogSelectModelUnpaid } from "@/providers/models/unpaid"
 import { formatKeybind, useCommand } from "@/shell/commands/command"
@@ -115,6 +116,13 @@ export function Composer(props: {
   }
 
   const product = () => !!props.model.product?.()
+  const planning = () => props.model.planning
+
+  // Rendered in the flow, so a narrow field grows to show the whole hint.
+  const planPlaceholder = { render: () => <>{props.model.view.placeholder?.()}</> }
+
+  // An open conversation spends the line only while the mode is on.
+  const planNote = () => !!planning() && (planning()!.on || !!props.model.extension?.input.isNewSession)
 
   const trouble = createMemo(() => {
     const current = props.model.model.selection.current()
@@ -197,6 +205,7 @@ export function Composer(props: {
                 commandsLabel: language.t("composer.loginom.commands"),
                 contextLabel: language.t("composer.loginom.context"),
                 contextHint: language.t("composer.loginom.context.hint"),
+                planning: planning()?.on,
               }
             : undefined
         }
@@ -209,7 +218,18 @@ export function Composer(props: {
         exitShellKeybind={[formatKeybind("esc", language.t)]}
         suggestionBoundary={props.suggestionBoundary}
         suggestionViewport={props.suggestionViewport}
-        placeholder={props.placeholder}
+        placeholder={planning()?.on ? planPlaceholder : props.placeholder}
+        planControl={
+          <Show when={planning()}>
+            {(planning) => (
+              <PlanFirstButton
+                planning={planning()}
+                loading={props.model.model.loading}
+                keybind={command.keybindParts("agent.cycle")}
+              />
+            )}
+          </Show>
+        }
         toolbar={props.toolbar}
         modelControl={
           <>
@@ -232,6 +252,9 @@ export function Composer(props: {
           </>
         }
       />
+      <Show when={!props.readOnly && props.model.mode() === "normal" && planNote()}>
+        <PlanNote on={!!planning()?.on} />
+      </Show>
       <Show when={!props.readOnly && props.model.slashDisabledReason}>
         {(reason) => (
           <div role="status" class="text-sm text-v2-text-text-base">

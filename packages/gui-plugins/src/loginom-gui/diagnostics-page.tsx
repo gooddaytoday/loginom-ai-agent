@@ -1,6 +1,5 @@
 import { DiagnosticsRpc, type DiagnosticsInput } from "@loginom-ai-agent/loginom-host/diagnostics-rpc"
 import { createKeyed, usePlugin, type SettingsPage } from "@opencode/plugin/gui"
-import { builtinContext } from "@opencode/plugin/gui/builtin"
 import { Session } from "@opencode/schema/session"
 import { Schema, type Types } from "effect"
 import { createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js"
@@ -12,7 +11,6 @@ import { profileDirectory, profileService } from "./profile-service"
 export default function DiagnosticsPage(props: Pick<Parameters<SettingsPage["render"]>[0], "workspace">) {
   const ctx = usePlugin<typeof definition>()
   const ui = ctx.ui
-  const { router } = builtinContext(ctx)
   const nativeSave = ctx.use(ReportSave)
   const service = createMemo(() => profileService(ctx))
 
@@ -140,10 +138,6 @@ export default function DiagnosticsPage(props: Pick<Parameters<SettingsPage["ren
           : ctx.t("diagnostics.modelUnavailable", { model: item.model.id })
       case "help":
         return ctx.t(item?.help ? "diagnostics.helpReady" : "diagnostics.helpHint")
-      case "catalog":
-        if (!item) return ctx.t("diagnostics.unknown")
-
-        return `${ctx.t(item.catalog.bundled ? "diagnostics.catalogBundledReady" : "diagnostics.catalogBundledMissing")} ${ctx.t("diagnostics.catalogHint")}`
       case "policy": {
         if (!item) return ctx.t("diagnostics.unknown")
 
@@ -165,15 +159,7 @@ export default function DiagnosticsPage(props: Pick<Parameters<SettingsPage["ren
 
       case "service":
         return ctx.t(item ? "diagnostics.serviceReady" : "diagnostics.serviceHint")
-      case "journal":
-        return ctx.t("diagnostics.journalHint")
     }
-  }
-
-  function neutral(id: ReturnType<typeof page>["rows"][number]["id"]) {
-    if (id !== "loginom") return "diagnostics.neutral"
-
-    return page().status?.loginom === "starting" ? "diagnostics.serviceStarting" : "diagnostics.unchecked"
   }
 
   return (
@@ -190,7 +176,7 @@ export default function DiagnosticsPage(props: Pick<Parameters<SettingsPage["ren
                   when={row.ok !== null}
                   fallback={
                     <span class="text-text-weak">
-                      {ctx.t(neutral(row.id))}
+                      {ctx.t(page().status?.loginom === "starting" ? "diagnostics.serviceStarting" : "diagnostics.unchecked")}
                     </span>
                   }
                 >
@@ -200,11 +186,7 @@ export default function DiagnosticsPage(props: Pick<Parameters<SettingsPage["ren
                 </Show>
                 <Show when={!page().loading && row.ok === false && row.tab}>
                   {(tab) => (
-                    <ui.Button
-                      size="small"
-                      variant="ghost"
-                      onClick={() => (tab() === "catalog" ? router.openPage("catalog") : ctx.layout.settings(tab()))}
-                    >
+                    <ui.Button size="small" variant="ghost" onClick={() => ctx.layout.settings(tab())}>
                       {ctx.t("diagnostics.open", { name: ctx.t(`diagnostics.go.${tab()}`) })}
                     </ui.Button>
                   )}
@@ -235,6 +217,9 @@ export default function DiagnosticsPage(props: Pick<Parameters<SettingsPage["ren
           <ui.Button disabled={!page().canSave} onClick={() => dispatch({ type: "save", available: saveAvailable() })}>
             {ctx.t(page().saving ? "saving" : "diagnostics.save")}
           </ui.Button>
+          <Show when={ctx.desktop}>
+            <ui.Button onClick={() => ctx.commands.run("logs.export")}>{ctx.t("diagnostics.logs")}</ui.Button>
+          </Show>
         </div>
         <p class="text-text-weak">{ctx.t("diagnostics.privacy")}</p>
         <Show when={ctx.desktop && nativeSave().status === "inactive"}>

@@ -15,6 +15,8 @@ export type ComposerControls = {
     current: string
     visible: boolean
     select: (name: string | undefined) => void
+    /** The agent that only plans, while the server offers it. */
+    planning?: { on: boolean; set: (on: boolean) => void }
   }
   model: {
     selection: ModelSelection

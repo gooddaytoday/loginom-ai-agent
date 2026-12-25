@@ -103,7 +103,7 @@ export function createNewSessionComposerAdapter(props: {
   const language = useLanguage()
   const navigation = useShellNavigation()
   const model = createComposerModelSelection({ agent: () => local.agent.current() })
-  const controls = createComposerControls({ model })
+  const controls = createComposerControls({ model, planning: state.planning })
 
   const adapter: NewSessionComposerAdapter = {
     kind: "new-session",

@@ -21,6 +21,7 @@ import { SettingsRow } from "@/settings/row"
 import { permissionAutoApproveEnabled } from "../pages"
 import { createShellOptions } from "./behavior"
 import { createOptimisticSetting, type ShellSettingsController } from "./controllers"
+import { useSettingsServers } from "../servers/inventory"
 import { InterfaceModeSetting } from "./interface-mode"
 import "@/settings/settings.css"
 
@@ -55,6 +56,7 @@ const WorkspaceDestinationSetting: Component = () => {
 
   return (
     <SettingsRow
+      id="settings-workspace-destination"
       title={language.t("settings.workspaces.default.title")}
       description={language.t("settings.workspaces.default.description")}
     >
@@ -118,6 +120,7 @@ const FollowUpBehaviorSetting: Component = () => {
 
   return (
     <SettingsRow
+      id="settings-follow-up-behavior"
       title={language.t("settings.general.row.followUpBehavior.title")}
       description={language.t("settings.general.row.followUpBehavior.description", {
         keybind: formatKeybind("mod+enter", language.t),
@@ -150,6 +153,7 @@ const BackgroundActivitySetting = () => {
 
   return (
     <SettingsRow
+      id="settings-background-activity"
       title={language.t("settings.timeline.row.backgroundActivity.title")}
       description={language.t("settings.timeline.row.backgroundActivity.description")}
     >
@@ -232,6 +236,7 @@ export const SettingsGeneral: Component = () => {
   const platform = usePlatform()
   const network = useAppNetwork()
   const settings = useSettings()
+  const servers = useSettingsServers()
   const managedConnection = useManagedNavigationConnection()
   const mobile = createMediaQuery("(max-width: 639px)")
   const desktop = createMemo(() => platform.platform === "desktop")
@@ -256,7 +261,10 @@ export const SettingsGeneral: Component = () => {
     <div class="settings-section">
       <h3 class="settings-section-title">{language.t("settings.general.section.general")}</h3>
       <SettingsList>
-        <InterfaceModeSetting />
+        {/* The product draws its own window for its own server; the choice acts on another one. */}
+        <Show when={!settings.product() || servers().length > 1}>
+          <InterfaceModeSetting />
+        </Show>
         <LanguageSetting />
 
         <WorkspaceDestinationSetting />
@@ -265,6 +273,7 @@ export const SettingsGeneral: Component = () => {
         </Show>
 
         <SettingsRow
+          id="settings-show-custom-agents"
           title={language.t("settings.general.row.showCustomAgents.title")}
           description={language.t("settings.general.row.showCustomAgents.description")}
         >
@@ -280,6 +289,7 @@ export const SettingsGeneral: Component = () => {
 
         <Show when={desktop()}>
           <SettingsRow
+            id="settings-pinch-zoom"
             title={language.t("settings.general.row.pinchZoom.title")}
             description={language.t("settings.general.row.pinchZoom.description")}
           >
@@ -288,6 +298,7 @@ export const SettingsGeneral: Component = () => {
             </div>
           </SettingsRow>
           <SettingsRow
+            id="settings-spellcheck"
             title={language.t("settings.general.row.spellcheck.title")}
             description={language.t(
               // macOS checks with its own dictionaries.
@@ -336,39 +347,42 @@ export const SettingsGeneral: Component = () => {
       <div class="settings-tab-body settings-tab-body--sectioned">
         <GeneralSection />
 
-        <section class="settings-section" aria-label={language.t("settings.general.section.notifications")}>
-          <h3 class="settings-section-title">{language.t("settings.general.section.notifications")}</h3>
-          <SettingsList>
-            <SettingsRow
-              title={language.t("settings.general.notifications.turnFinished.title")}
-              description={language.t("settings.general.notifications.turnFinished.description")}
-            >
-              <div data-action="settings-notifications-turn-finished">
-                <Switch
-                  hideLabel
-                  checked={settings.notifications.turnFinished()}
-                  onChange={settings.notifications.setTurnFinished}
-                >
-                  {language.t("settings.general.notifications.turnFinished.title")}
-                </Switch>
-              </div>
-            </SettingsRow>
-            <SettingsRow
-              title={language.t("settings.general.notifications.decision.title")}
-              description={language.t("settings.general.notifications.decision.description")}
-            >
-              <div data-action="settings-notifications-decision">
-                <Switch
-                  hideLabel
-                  checked={settings.notifications.decision()}
-                  onChange={settings.notifications.setDecision}
-                >
-                  {language.t("settings.general.notifications.decision.title")}
-                </Switch>
-              </div>
-            </SettingsRow>
-          </SettingsList>
-        </section>
+        {/* The product asks about notifications on their own page. */}
+        <Show when={settings.offers("settings-notifications-turn-finished")}>
+          <section class="settings-section" aria-label={language.t("settings.general.section.notifications")}>
+            <h3 class="settings-section-title">{language.t("settings.general.section.notifications")}</h3>
+            <SettingsList>
+              <SettingsRow
+                title={language.t("settings.general.notifications.turnFinished.title")}
+                description={language.t("settings.general.notifications.turnFinished.description")}
+              >
+                <div data-action="settings-notifications-turn-finished">
+                  <Switch
+                    hideLabel
+                    checked={settings.notifications.turnFinished()}
+                    onChange={settings.notifications.setTurnFinished}
+                  >
+                    {language.t("settings.general.notifications.turnFinished.title")}
+                  </Switch>
+                </div>
+              </SettingsRow>
+              <SettingsRow
+                title={language.t("settings.general.notifications.decision.title")}
+                description={language.t("settings.general.notifications.decision.description")}
+              >
+                <div data-action="settings-notifications-decision">
+                  <Switch
+                    hideLabel
+                    checked={settings.notifications.decision()}
+                    onChange={settings.notifications.setDecision}
+                  >
+                    {language.t("settings.general.notifications.decision.title")}
+                  </Switch>
+                </div>
+              </SettingsRow>
+            </SettingsList>
+          </section>
+        </Show>
 
         <section class="settings-section" aria-label={language.t("settings.timeline.title")}>
           <h3 class="settings-section-title">{language.t("settings.timeline.title")}</h3>
@@ -384,6 +398,7 @@ export const SettingsGeneral: Component = () => {
             <TimelineWidthSetting />
             <BackgroundActivitySetting />
             <SettingsRow
+              id="settings-show-turn-diffs"
               title={language.t("settings.timeline.row.turnDiffs.title")}
               description={language.t("settings.timeline.row.turnDiffs.description")}
             >

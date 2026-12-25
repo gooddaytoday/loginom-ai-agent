@@ -1,6 +1,7 @@
 import { useCommand, type CommandOption } from "@/shell/commands/command"
 import { useLanguage } from "@/runtime/i18n/language"
 import { DialogSelectModel } from "@/providers/models/select-dialog"
+import { useManagedNavigationConnection } from "@/runtime/plugin/navigation"
 import { useLocal, type ModelSelection } from "@/providers/models/selection"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { useSessionLayout } from "@/session/session-layout"
@@ -29,6 +30,7 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
   const data = useData()
   const sdk = useServerSDK()
   const server = useServer()
+  const product = useManagedNavigationConnection()
   const networkClosed = () => server.ctx.network()?.mode === "closed"
   const model = input.model ?? local.model
   const modelCommand = withCategory(language.t("command.category.model"))
@@ -151,22 +153,27 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
       slash: "reload",
       onSelect: () => reloadConfig({ type: "reload.requested" }),
     }),
-    agentCommand({
-      id: "agent.cycle",
-      title: language.t("command.agent.cycle"),
-      description: language.t("command.agent.cycle.description"),
-      keybind: "mod+.",
-      slash: "agent",
-      disabled: !local.agent.visible(),
-      onSelect: () => local.agent.move(1),
-    }),
-    agentCommand({
-      id: "agent.cycle.reverse",
-      title: language.t("command.agent.cycle.reverse"),
-      description: language.t("command.agent.cycle.reverse.description"),
-      keybind: "shift+mod+.",
-      disabled: !local.agent.visible(),
-      onSelect: () => local.agent.move(-1),
-    }),
+    // The product's field offers planning on these keys instead.
+    ...(product()
+      ? []
+      : [
+          agentCommand({
+            id: "agent.cycle",
+            title: language.t("command.agent.cycle"),
+            description: language.t("command.agent.cycle.description"),
+            keybind: "mod+.",
+            slash: "agent",
+            disabled: !local.agent.visible(),
+            onSelect: () => local.agent.move(1),
+          }),
+          agentCommand({
+            id: "agent.cycle.reverse",
+            title: language.t("command.agent.cycle.reverse"),
+            description: language.t("command.agent.cycle.reverse.description"),
+            keybind: "shift+mod+.",
+            disabled: !local.agent.visible(),
+            onSelect: () => local.agent.move(-1),
+          }),
+        ]),
   ])
 }

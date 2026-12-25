@@ -1,5 +1,5 @@
-import type { NetworkConnections } from "@loginom-ai-agent/loginom-host/network-connections-rpc"
-import type { Network } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
+import type { NetworkConnections } from "../../../loginom-host/src/network-connections-rpc"
+import type { Network } from "../../../loginom-host/src/network-settings-rpc"
 import { expect, test, type Page } from "@playwright/test"
 import { NO_PROVIDER, T0, provider } from "../utils/app"
 import {

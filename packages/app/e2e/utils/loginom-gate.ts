@@ -156,9 +156,12 @@ async function openGate(page: Page, ready: ReturnType<typeof readReady>, appOrig
   const local = [appOrigin, ready.origin].map((origin) => RegExp.escape(origin)).join("|")
   await page.route(new RegExp(`^(?!(?:${local})/)https?://`), (route) => route.abort("blockedbyclient"))
   await seed(page, {
-    locale: scenario === "7" || scenario === "7b" || scenario === "8" || scenario === "improve" ? "ru" : "en",
+    locale: scenario === "7" || scenario === "7b" || scenario === "8" || scenario === "improve" || scenario === "plan" ? "ru" : "en",
     servers: [ready.origin],
-    storage: scenario === "improve" ? { "opencode.e2e.loginom-composer": "1" } : undefined,
+    storage:
+      scenario === "improve" || scenario === "plan"
+        ? { "opencode.e2e.loginom-composer": "1", ...(scenario === "plan" && { "opencode.e2e.loginom-navigation": "1" }) }
+        : undefined,
     tabs: [{ session: ready.session, server: ready.origin }],
     settings: {
       general: { followUpBehavior: "queue" },
@@ -167,14 +170,25 @@ async function openGate(page: Page, ready: ReturnType<typeof readReady>, appOrig
   })
   const href = sessionHref(ready.session, ready.origin)
 
-  await page.goto(scenario === "improve" ? new URL(href, ready.origin).href : href)
+  if (scenario === "plan")
+    // The product's own window, whose service is the one of this gate.
+    await page.goto(
+      `/e2e/utils/settings-wsl.html?${new URLSearchParams({
+        server: ready.origin,
+        mode: "ready",
+        locale: "ru",
+        path: sessionHref(ready.session, "sidecar"),
+      })}`,
+    )
+  else await page.goto(scenario === "improve" ? new URL(href, ready.origin).href : href)
   await expectSessionTitle(page, ready.title)
   const composer = page.locator('[data-component="composer"]')
   const editor = composer.locator('[data-component="composer-editor"]')
   await expect(editor).toBeEditable({ timeout: APP_READY_TIMEOUT })
   const model = composer.locator('[data-action="composer-model"]')
   const submit = page.locator('[data-action="composer-submit"]:visible')
-  await expect(model).toContainText(ready.modelName)
+  // The product's field names the model only in its «+» menu.
+  if (scenario !== "plan") await expect(model).toContainText(ready.modelName)
 
   return {
     directory: ready.directory,

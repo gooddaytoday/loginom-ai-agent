@@ -1,5 +1,5 @@
 import { Option, Schema } from "effect"
-import { createMemo, For, Match, Switch, type Accessor } from "solid-js"
+import { createMemo, For, Match, Show, Switch, type Accessor } from "solid-js"
 import { Dynamic } from "solid-js/web"
 import type { SessionMessageAssistant } from "@opencode/client/promise"
 import { timelinePreset, type TimelineDetail } from "@opencode/session-ui/timeline/detail"
@@ -13,6 +13,7 @@ import {
 } from "@opencode/plugin/gui/builtin"
 import { Icon } from "@opencode/ui/icon"
 import { SessionTurn } from "@opencode/util/session-turn"
+import { followsPlan } from "@/composer/planning"
 import { usePluginHost } from "@/runtime/plugin/host"
 import { sessionTodos } from "@opencode/session-ui/todos"
 import type { TimelineSessionSource } from "./controller"
@@ -96,7 +97,13 @@ export function createTurnPresentation(
     }
 
     const plan = (id: string, messages: readonly SessionMessageAssistant[]) => {
-      const value = describe({ sessionKey: key, phase: "working", messages, todos: sessionTodos(messages) })
+      const value = describe({
+        sessionKey: key,
+        phase: "working",
+        messages,
+        todos: sessionTodos(messages),
+        planned: followsPlan([...base.messageByID().values()], messages),
+      })
       if (value) views.set(id, value)
     }
 
@@ -239,24 +246,55 @@ export function TurnPresentationRow(props: {
         </Match>
         <Match when={props.value.kind === "plan" && props.value}>
           {(value) => (
-            <ol aria-label={value().label} class="grid gap-1 pb-2">
-              <For each={value().items}>
-                {(item) => (
-                  <li class="flex items-baseline gap-2">
-                    <span aria-hidden="true" class="w-4 shrink-0 text-center">
-                      {marker[item.status]}
-                    </span>
-                    <span class="sr-only">{item.statusLabel} </span>
-                    <span
-                      aria-current={item.status === "in_progress" ? "step" : undefined}
-                      class="min-w-0 wrap-break-word"
+            <>
+              <Show when={value().titled}>
+                <p aria-hidden="true" class="pb-1.5 text-[15px] font-[600] text-v2-text-text-base">
+                  {value().label}
+                </p>
+              </Show>
+              <ol
+                aria-label={value().label}
+                class="grid pb-2"
+                classList={{ "gap-1": !value().titled, "divide-y divide-v2-border-border-base": value().titled }}
+              >
+                <For each={value().items}>
+                  {(item) => (
+                    <li
+                      class="flex items-baseline gap-2"
+                      classList={{ "py-2 text-[14px] text-v2-text-text-base": value().titled }}
                     >
-                      {item.text}
-                    </span>
-                  </li>
-                )}
-              </For>
-            </ol>
+                      <span
+                        aria-hidden="true"
+                        class="w-4 shrink-0 text-center"
+                        classList={{
+                          "text-v2-state-fg-success": value().titled && item.status === "completed",
+                          "text-v2-text-text-accent": value().titled && item.status === "in_progress",
+                        }}
+                      >
+                        {marker[item.status]}
+                      </span>
+                      <Show when={!value().titled}>
+                        <span class="sr-only">{item.statusLabel} </span>
+                      </Show>
+                      <span
+                        aria-current={item.status === "in_progress" ? "step" : undefined}
+                        class="min-w-0 wrap-break-word"
+                      >
+                        {item.text}
+                      </span>
+                      <Show when={value().titled}>
+                        <span
+                          class="ms-auto shrink-0 ps-3 text-v2-text-text-muted"
+                          classList={{ "sr-only": item.status === "pending" }}
+                        >
+                          {item.statusLabel}
+                        </span>
+                      </Show>
+                    </li>
+                  )}
+                </For>
+              </ol>
+            </>
           )}
         </Match>
         <Match when={props.value.label}>

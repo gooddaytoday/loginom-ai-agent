@@ -339,6 +339,32 @@ describe("loginom.product dashboard_publish (B2.9f, В-102)", () => {
     )
 
   it.live(
+    "planning neither publishes nor deletes a dashboard, nor edits its sources",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* boot({ config: { permissions: [{ action: "*", resource: "*", effect: "allow" }] } })
+        const id = yield* test.create()
+        yield* test.sessions.switchAgent({ sessionID: id, agent: Agent.ID.make("plan") })
+        yield* test.answer(id)
+        const source = path.join(test.folder.work, "src", "planned.tsx")
+        const running = yield* test.run(
+          id,
+          { tool: "write", input: { path: source, content: "export {}" } },
+          { tool: "dashboard_draft", input: {} },
+          publish,
+          { tool: "dashboard_delete", input: {} },
+        )
+        yield* Fiber.join(running)
+        const result = yield* test.outcome(id)
+        expect(test.methods()).toEqual([])
+        expect(yield* Effect.promise(() => Bun.file(source).exists())).toBe(false)
+        expect(result.refusals).toEqual(["planning", "planning", "planning", "planning"])
+        expect(result.offered.filter((name) => name.startsWith("dashboard_") || name === "write")).toEqual([])
+      }).pipe(Effect.scoped, Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
+
+  it.live(
     "a stop withdraws only the stopped call's question, not the session's other open questions",
     () =>
       Effect.gen(function* () {

@@ -128,7 +128,8 @@ export default function NewSessionPage(props: { draftId: string }) {
       open: () => location(),
     },
     workspace: {
-      enabled: () => !projectPageDirectory() && workspace.bar.visible(),
+      // The product never says where a copy of the folder would go, so its shortcut must not make one.
+      enabled: () => !projectPageDirectory() && !product() && workspace.bar.visible(),
       cycle: workspace.selection.cycle,
     },
   })

@@ -53,6 +53,7 @@ export default function Layout(props: ParentProps) {
   // The product docks the sidebar only while the page beside it keeps its width; see `sidebarOpen` in the settings.
   const roomy = createMediaQuery("(min-width: 1000px)")
   createComputed(() => preferences.appearance.setSidebarRoom(!managedConnection() || roomy()))
+  createComputed(() => preferences.setProduct(!!navigation()))
 
   const toastHeader = createToastHeaderClearance()
   createTipToasts()

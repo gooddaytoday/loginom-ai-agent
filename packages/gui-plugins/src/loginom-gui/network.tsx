@@ -17,6 +17,7 @@ import { closing, shownModels, type Live, type Model } from "./network/connectio
 import { initial, transition, type Command, type State } from "./network/machine"
 import { AllowedSection, ClosingWindow, ModeSection, type ConnectionActions } from "./network/mode"
 import { profileDirectory, profileService } from "./profile-service"
+import { SystemProxyRow } from "./system-proxy"
 import { DesktopUpdateStatus } from "../updater/contract"
 
 const isUnavailable = Schema.is(Schema.Struct({ type: Schema.Literal("rpc.unavailable") }))
@@ -30,7 +31,12 @@ const readLoaded = <T,>(read: () => Promise<T>, signal: AbortSignal) =>
     retryIf: (error) => !signal.aborted && isUnavailable(error),
   }).catch(() => undefined)
 
-const details: readonly (string | undefined)[] = ["network-proxy", "network-port", "network-updates"]
+const details: readonly (string | undefined)[] = [
+  "network-proxy",
+  "network-port",
+  "network-updates",
+  "settings-system-proxy",
+]
 
 export default function NetworkPage(props: {
   /** The live connection of the form «Loginom»; `watch` keeps it fresh while the page is open. */
@@ -441,6 +447,7 @@ export default function NetworkPage(props: {
           </Show>
           <Show when={ctx.desktop}>
             <ui.SettingsSection>
+              <SystemProxyRow closed={network()?.mode === "closed"} />
               <ui.SettingsRow
                 id="network-updates"
                 title={ctx.t("network.updates")}

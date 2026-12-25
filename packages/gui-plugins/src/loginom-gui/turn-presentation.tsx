@@ -240,6 +240,19 @@ function setup(
 
         if (!todos.length) return
 
+        // The person agreed on these steps, so all of them stay in sight.
+        if (input.planned)
+          return {
+            kind: "plan",
+            label: ctx.t("turn.building"),
+            titled: true,
+            items: todos.map((todo) => ({
+              text: todo.content,
+              status: todo.status,
+              statusLabel: ctx.t(`turn.building.${todo.status}`),
+            })),
+          }
+
         const current = todos.findIndex((todo) => todo.status === "in_progress")
         const focus = current >= 0 ? current : todos.findIndex((todo) => todo.status === "pending")
         const start = Math.max(0, Math.min(focus - 1, todos.length - 3))

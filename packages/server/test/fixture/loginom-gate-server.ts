@@ -26,7 +26,7 @@ import { savedPackageSchema } from "../../../loginom-host/src/package-schema"
 import { savedCheckFixture } from "../../../loginom-host/test/package-check.fixture"
 import { gateGraph } from "./loginom-gate-graph"
 import { gateRuntime } from "./loginom-gate-runtime"
-import { catalogSkill, gatePrompts, gateRestart, gateScenarios, gateSkill, modelCalls, packagePath, salesFile, uploadPath } from "./loginom-gate-scenarios"
+import { catalogSkill, gatePlan, gatePrompts, gateRestart, gateScenarios, gateSkill, modelCalls, packagePath, salesFile, uploadPath } from "./loginom-gate-scenarios"
 import { serveRoutes } from "./routes"
 
 const toolFailure = Schema.decodeUnknownSync(
@@ -36,7 +36,7 @@ const toolFailure = Schema.decodeUnknownSync(
 )
 
 const [scenario, root, appOrigin, modelRef, gatePolicy] = Bun.argv.slice(2)
-assert(scenario === "7" || scenario === "7b" || scenario === "8" || scenario === "9" || scenario === "10" || scenario === "improve")
+assert(scenario === "7" || scenario === "7b" || scenario === "8" || scenario === "9" || scenario === "10" || scenario === "improve" || scenario === "plan")
 assert(root && appOrigin && modelRef === "test/gate")
 const browserOrigin = new URL(appOrigin).origin
 assert.equal(browserOrigin, appOrigin)
@@ -74,6 +74,7 @@ const comparisonExports = [
 ]
 const exported = path.join(root, "comparison.csv")
 let compareWithExports = false
+const newDraft = { intent: "new_draft" }
 
 
 const host = scriptedHost({
@@ -120,6 +121,13 @@ const host = scriptedHost({
       })
       assert(review)
       return { ...reply({ status: "SUCCEEDED", output: { package_ref: { path: improvedPath } } }), _meta: { packageCopyReview: review } }
+    }
+    if (scenario === "plan") {
+      assert.equal(request.name, "dock_prepare")
+      assert.partialDeepStrictEqual(request.args, newDraft)
+      stepStarted.resolve()
+      await stepReleased.promise
+      return reply({ prepared: true })
     }
     const expected = expectedCalls[received]
     try {
@@ -367,6 +375,37 @@ await Effect.runPromise(
             return TestLLM.text("Сверка запуском не выполнена.", crypto.randomUUID())
           }
           return TestLLM.text("Внёс правки в рабочую копию.", crypto.randomUUID())
+        }
+        if (scenario === "plan" && request.tools.length) {
+          // The product adds its reminders as messages of their own, so the turn starts at the person's text.
+          const start = request.messages.findLastIndex(
+            (message) =>
+              message.role === "user" &&
+              message.content.some((part) => part.type === "text" && [gatePlan.task, gatePlan.request].some((text) => part.text.includes(text))),
+          )
+          const building = JSON.stringify(request.messages[start]).includes(gatePlan.request)
+          const results = request.messages
+            .slice(start + 1)
+            .flatMap((message) => (message.role === "tool" ? message.content : []))
+          const todos = (current: number) => ({
+            todos: gatePlan.steps.map((content, index) => ({
+              content: index < current ? `${content} — ${gatePlan.proofs[index]}` : content,
+              status: index < current ? "completed" : index === current ? "in_progress" : "pending",
+            })),
+          })
+          const calls = [
+            { tool: "skill", input: { id: automationSkill } },
+            ...(building
+              ? [{ tool: "todowrite", input: todos(2) }]
+              : gatePlan.questions.map((question) => ({ tool: "question", input: { questions: [question] } }))),
+            { tool: "loginom_dock_prepare", input: { ...newDraft, operation_id: "gate-plan" } },
+            ...(building ? [{ tool: "todowrite", input: todos(gatePlan.steps.length) }] : []),
+          ]
+          const call = calls[results.length]
+          if (call) return TestLLM.toolCall(crypto.randomUUID(), call.tool, call.input)
+          // The same change is refused while the conversation plans and carried out once it builds.
+          assert.equal(results.find((part) => part.name === "loginom_dock_prepare")?.result.type, building ? "text" : "error")
+          return TestLLM.text(building ? gatePlan.reply : gatePlan.text, crypto.randomUUID())
         }
         if (scenario === "8" && prompt?.startsWith(gateRestart.resume) && request.tools.length) {
           continuations++

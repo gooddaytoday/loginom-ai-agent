@@ -1,9 +1,12 @@
-import { createEffect, createSignal, on, onCleanup } from "solid-js"
+import { createEffect, createSignal, on, onCleanup, Show } from "solid-js"
 import { makeEventListener } from "@solid-primitives/event-listener"
 import { ComposerEditor } from "@/composer/editor/editor"
 import { getCursorPosition } from "@/composer/editor/dom"
 import { createComposerEditor } from "@/composer/editor/interaction"
+import { PlanFirstButton, PlanNote } from "@/composer/plan-first"
+import { planner } from "@/composer/planning"
 import { promptLength } from "@/composer/prompt-parts"
+import { useLanguage } from "@/runtime/i18n/language"
 import { PluginSlot } from "@/runtime/plugin/render"
 import { useManagedNavigationConnection } from "@/runtime/plugin/navigation"
 import type { PendingSession } from "@/shell/tabs/tabs"
@@ -12,6 +15,8 @@ import { isTitlebarTabLink, useComposerFocus } from "./composer/focus"
 export function PreparingComposer(props: { sessionID: string; pending: PendingSession }) {
   const focus = useComposerFocus(props.sessionID)
   const managedConnection = useManagedNavigationConnection()
+  const language = useLanguage()
+  const planning = () => !!managedConnection() && props.pending.selection.agent === planner
   const [element, setElement] = createSignal<HTMLElement>()
 
   const editor = createComposerEditor({
@@ -72,9 +77,23 @@ export function PreparingComposer(props: { sessionID: string; pending: PendingSe
         <ComposerEditor
           controller={editor}
           modelControlsVisible={false}
-          product={managedConnection() ? { trouble: false } : undefined}
+          product={managedConnection() ? { trouble: false, planning: planning() } : undefined}
+          planControl={
+            <Show when={managedConnection()}>
+              <PlanFirstButton
+                planning={{ on: planning(), blocked: language.t("composer.loginom.plan.blocked"), toggle() {} }}
+                loading
+                keybind={[]}
+              />
+            </Show>
+          }
           toolbar={<PluginSlot at="composer.model.before" input={{}} />}
         />
+        <Show when={planning()}>
+          <div class="pt-3">
+            <PlanNote on />
+          </div>
+        </Show>
       </div>
     </div>
   )

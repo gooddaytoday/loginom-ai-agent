@@ -12,8 +12,8 @@ type Entry<Tab> = {
   description?: Label
   section?: Label
   subtab?: "mcps" | "plugins" | "skills" | "lsps"
-  /** `timelineDetail` is a window whose shell leaves the conversation view to the user. */
-  available?: "desktop" | "browser" | "mobile" | "timelineDetail"
+  /** `timelineDetail` is a window whose shell leaves the conversation view to the user; `product` is Loginom's own. */
+  available?: "desktop" | "browser" | "mobile" | "timelineDetail" | "product"
   /** Hidden with the terminal in Loginom's closed network. */
   terminal?: true
 }
@@ -181,6 +181,30 @@ export const clientSettings: Entry<SettingsRootTab>[] = [
     label: "settings.appearance.row.reduceMotion.title",
     target: "settings-reduce-motion",
     keywords: "animation accessibility",
+  },
+  {
+    tab: "notifications",
+    label: "settings.notifications.finished.title",
+    target: "settings-notifications-finished",
+    description: "settings.notifications.finished.description",
+    keywords: "desktop notifications agent completion errors turn finished",
+    available: "product",
+  },
+  {
+    tab: "notifications",
+    label: "settings.general.notifications.decision.title",
+    target: "settings-notifications-decisions",
+    description: "settings.general.notifications.decision.description",
+    keywords: "desktop notifications questions permissions mcp elicitation input",
+    available: "product",
+  },
+  {
+    tab: "notifications",
+    label: "settings.notifications.sound.title",
+    target: "settings-notifications-sound",
+    description: "settings.notifications.sound.description",
+    keywords: "sound audio agent permissions questions errors",
+    available: "product",
   },
   {
     tab: "general",

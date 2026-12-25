@@ -79,6 +79,52 @@ export function isVisibleSettingsTab(tab: string) {
   return !hiddenTabs.has(tab === "plugins" ? "extensions" : tab)
 }
 
+/**
+ * What the product leaves out of its settings, by the id of the row, the search entry or the command. The code and
+ * OpenCode's own window keep all of it; the product also ignores a value saved for a hidden row.
+ */
+const hiddenSettings = new Set<string>([
+  // General
+  "settings-workspace-destination",
+  // «Сначала план» beside the composer is the product's choice of an agent.
+  "settings-show-custom-agents",
+  "settings-follow-up-behavior",
+  "settings-pinch-zoom",
+  "settings-spellcheck",
+  "settings-mobile-diff-wrap",
+  "settings-background-activity",
+  "settings-show-turn-diffs",
+  "settings-release-notes",
+  // Notifications: the product asks with three switches of its own.
+  "settings-notifications-turn-finished",
+  "settings-notifications-decision",
+  "settings-notifications-errors",
+  "settings-sounds-agent",
+  "settings-sounds-permissions",
+  "settings-sounds-questions",
+  "settings-sounds-errors",
+  "settings-sounds-interface",
+  // Appearance
+  "settings-code-font",
+  "settings-terminal-font",
+  // Shortcuts
+  "config.reload",
+  "debug.heap",
+  "debug.toggle",
+  "prompt.mode.normal",
+  "prompt.mode.shell",
+  "prompt.mode.toggle",
+  "session.branch.choose",
+  "session.location.cycle",
+  "session.location.select",
+  "tab.closeSession",
+  "usage.view",
+])
+
+export function isHiddenSetting(id: string) {
+  return hiddenSettings.has(id)
+}
+
 export function parseSettingsView(
   search: string,
   transient?: SettingsTransientView,

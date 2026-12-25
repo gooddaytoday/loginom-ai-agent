@@ -4,7 +4,7 @@ import type { LocalProject } from "@/shell/state/layout"
 import { displayName } from "@opencode/ui/project-avatar"
 import { clientSettings, projectSettings, serverSettings } from "./search-catalog"
 import { pageIcons, pageLabels, permissionAutoApproveEnabled } from "./pages"
-import { isReservedSettingsTab, isVisibleSettingsTab } from "./route"
+import { isHiddenSetting, isReservedSettingsTab, isVisibleSettingsTab } from "./route"
 import type { SettingsSearchResult } from "./search-results"
 import type { SettingsPluginTab, SettingsHostView, SettingsServerTab, SettingsView } from "./surface"
 
@@ -27,12 +27,16 @@ export function settingsSearchIndex(input: {
   /** False where the shell fixes the conversation view and its setting is absent. */
   timelineDetail?: boolean
   mobile: boolean
+  /** Whether this is the product's window, which hides some settings and has a few of its own. */
+  product?: boolean
   networkClosed?: boolean
   translate: ReturnType<typeof useLanguage>["t"]
   plugins?: readonly SettingsSearchPlugin[]
 }) {
   const items: SettingsSearchResult[] = []
   const multiple = input.servers.length > 1
+  const hidden = (target: string | undefined) =>
+    !!input.product && !!target && (isHiddenSetting(target) || (target === "settings-tab-layout" && !multiple))
 
   const add = (
     entry: (typeof clientSettings)[number],
@@ -42,7 +46,7 @@ export function settingsSearchIndex(input: {
     project?: string,
     projectName?: string,
   ) => {
-    if (!isVisibleSettingsTab(view.tab)) return
+    if (!isVisibleSettingsTab(view.tab) || hidden(view.target)) return
     if (
       !permissionAutoApproveEnabled &&
       (view.target === "settings-auto-accept-permissions" || view.target === "settings-project-auto-accept-permissions")
@@ -87,7 +91,9 @@ export function settingsSearchIndex(input: {
     page: string,
     owner: string,
     server?: string,
-  ) =>
+  ) => {
+    if (hidden(view.target)) return
+
     items.push({
       id: JSON.stringify([server, undefined, view.tab, view.target, undefined, `${item.plugin}:${entry.id}`]),
       title: entry.title,
@@ -101,6 +107,7 @@ export function settingsSearchIndex(input: {
       icon: item.value.section ? pageIcons.general : (item.value.icon ?? pageIcons.extensions),
       view,
     })
+  }
 
   const open = <T extends { terminal?: true }>(entry: T) => !(entry.terminal && input.networkClosed)
 
@@ -112,6 +119,8 @@ export function settingsSearchIndex(input: {
     if (entry.available === "mobile" && !input.mobile) return
 
     if (entry.available === "timelineDetail" && input.timelineDetail === false) return
+
+    if (entry.available === "product" && !input.product) return
     add(entry, { type: "root", tab: entry.tab, target: entry.target }, "")
   })
   plugins.forEach((item) => {

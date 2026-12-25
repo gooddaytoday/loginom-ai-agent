@@ -103,6 +103,10 @@ export interface ComposerStateValue {
     readonly current: () => ComposerStore["model"]
     readonly set: (model: PromptModel | undefined) => void
   }
+  readonly planning: {
+    readonly on: () => boolean
+    readonly set: (on: boolean) => void
+  }
   readonly mode: {
     readonly current: () => NonNullable<ComposerStore["mode"]>
     readonly set: (mode: "normal" | "shell") => void
@@ -153,6 +157,10 @@ function createComposerStateValue(store: ComposerStore, setStore: SetStoreFuncti
     model: {
       current: () => store.model,
       set: (model: PromptModel | undefined) => setStore("model", model),
+    },
+    planning: {
+      on: () => store.planning === true,
+      set: (on: boolean) => setStore("planning", on ? true : undefined),
     },
     mode: {
       current: () => store.mode ?? "normal",

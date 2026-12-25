@@ -427,7 +427,9 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       current() {
         return pickAgent(scope()?.agent ?? durable()?.agent ?? (agentsVisible() ? list()[0]?.name : "build"))
       },
-      set(name: string | undefined) {
+      /** The agent this conversation asks for, also before the server's agents load. */
+      chosen: () => scope()?.agent ?? durable()?.agent,
+      set(name: string | undefined, options?: { keepModel?: boolean }) {
         const item = pickAgent(name)
 
         if (!item) return
@@ -437,6 +439,8 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
 
           if (previous.agent === item.name) return
           edit({ type: "agent", agent: item.name, previous })
+
+          if (options?.keepModel) return edit({ type: "model", agent: item.name, choice: previous.choice })
           // Pin both choices while the agent and model acknowledgments arrive separately.
           const selected = current()
 

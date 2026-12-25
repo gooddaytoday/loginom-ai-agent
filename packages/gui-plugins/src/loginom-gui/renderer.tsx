@@ -70,7 +70,6 @@ import { createStepProtection } from "./step-busy"
 import { registerSteps } from "./step-renderer"
 import { registerWorkLine } from "./work-line"
 import { registerTurnInterruption } from "./turn-interruption"
-import { registerSystemProxy } from "./system-proxy"
 import setupTurnPresentation from "./turn-presentation"
 import windowSetup from "./window-renderer"
 import { createConnection } from "./connection"
@@ -825,7 +824,12 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
         { id: "network-mode", title: ctx.t("network.mode"), keywords: ctx.t("network.keywords") },
         { id: "network-proxy", title: ctx.t("network.proxy") },
         { id: "network-port", title: ctx.t("network.port") },
-        ...(ctx.desktop ? [{ id: "network-updates", title: ctx.t("network.updates") }] : []),
+        ...(ctx.desktop
+          ? [
+              { id: "settings-system-proxy", title: ctx.t("proxy.title") },
+              { id: "network-updates", title: ctx.t("network.updates") },
+            ]
+          : []),
       ]
     },
     render: (input) => (
@@ -839,8 +843,6 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   })
 
   if (!ctx.desktop) return
-
-  registerSystemProxy(ctx)
 
   const Dashboard = lazy(() => import("./dashboard"))
 

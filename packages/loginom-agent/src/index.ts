@@ -90,6 +90,18 @@ import {
   terminalClosedText,
   withDefaults,
 } from "./permissions"
+import {
+  planDone,
+  planKey,
+  plannedReview,
+  planner,
+  planningCall,
+  planningRefusal,
+  planningRefusalMetadata,
+  planningReminders,
+  planReturned,
+  planToKeep,
+} from "./planning"
 import { repeatGuard } from "./repeat-guard"
 import { apply, bundled, hub } from "./skills"
 import { OwnSkillsRpc } from "./own-skills-contract"
@@ -308,6 +320,16 @@ export default (
       return read
     }
     const task = async (sessionID: string) => (await turn(sessionID)).task
+    // Whether the session plans (`./planning`): its agent does, or the one of a session that started it. The parent is
+    // fixed, its agent is not: a person may switch it while its subagent runs.
+    const parents = new Map<string, string | undefined>()
+    const planning = async (sessionID: string, agent?: string): Promise<boolean> => {
+      if (agent === planner) return true
+      if (!parents.has(sessionID)) parents.set(sessionID, (await ctx.session.get({ sessionID })).parentID)
+      const parentID = parents.get(sessionID)
+      if (!parentID) return false
+      return planning(parentID, (await ctx.session.get({ sessionID: parentID })).agent ?? "")
+    }
     // What each session's current step has called since its boundary: a tool continues the turn, a skill call also changes
     // the task's profile.
     const steps = new Map<string, "tool" | "skill">()
@@ -341,12 +363,18 @@ export default (
       // for its next prompts, a review its read-only tools. A scheduled wake never inherits it, and a review plan from
       // «Исправить» starts outside the review so that workflow-refactor can grant its edits.
       const kept = `loginom-grant:${sessionID}`
-      if (current === "loginom-automation" || current === "workflow-refactor" || current === "package-review")
+      // A review made for a plan lasts while the chat plans: the planned work is not a review.
+      const plans = (await ctx.session.get({ sessionID })).agent === planner
+      if (current === "package-review" && plans) await ctx.storage.set(kept, plannedReview)
+      else if (current === "loginom-automation" || current === "workflow-refactor" || current === "package-review")
         await ctx.storage.set(kept, current)
       else if (current === "default" && user.metadata?.schedule === undefined) {
         const grant = await ctx.storage.get(kept)
         const plan = readPackageReviewPlan(user.metadata?.[packageReviewPlanMarker]) !== undefined
-        if (grant === "loginom-automation" || grant === "workflow-refactor" || (grant === "package-review" && !plan))
+        if (plans && (grant === "package-review" || grant === plannedReview)) {
+          current = attached(current, "package-review")
+          await ctx.storage.set(kept, plannedReview)
+        } else if (grant === "loginom-automation" || grant === "workflow-refactor" || (grant === "package-review" && !plan))
           current = attached(current, grant)
       }
       return current
@@ -429,6 +457,26 @@ export default (
       runs.set(sessionID, { lease, endTurn })
       return lease
     }
+    // The prompt the `plan` agent is answering. By the end of the turn the session may already have another agent and
+    // another prompt: the person starts the work as soon as the plan is there.
+    const planned = new Map<string, string>()
+    const keepPlan = async (sessionID: string) => {
+      const promptID = planned.get(sessionID)
+      if (!promptID) return
+      const turn = await ctx.session.turnMessages({
+        sessionID: Session.ID.make(sessionID),
+        promptID: SessionMessage.ID.make(promptID),
+      })
+      const plan = planToKeep(await ctx.storage.get(planKey(sessionID)), turn)
+      if (plan) await ctx.storage.set(planKey(sessionID), plan)
+    }
+    // A fork may begin before the plan of its parent, and a revert may take the plan back: read what is left.
+    const replan = async (sessionID: Session.ID) => {
+      let plan: string | undefined
+      for await (const messages of storedAssistants(sessionID)) plan = planToKeep(plan, messages)
+      if (plan) await ctx.storage.set(planKey(sessionID), plan)
+      else await ctx.storage.remove(planKey(sessionID))
+    }
     const drop = async (sessionID: string) => {
       const current = runs.get(sessionID)
       runs.delete(sessionID)
@@ -438,6 +486,7 @@ export default (
       tasks.delete(sessionID)
       refused.delete(sessionID)
       offered.delete(sessionID)
+      planned.delete(sessionID)
       deleted.delete(sessionID)
       hostStarting.delete(sessionID)
       dock.forget(sessionID)
@@ -759,6 +808,7 @@ export default (
         "session.execution.succeeded",
         "session.execution.failed",
         "session.execution.interrupted",
+        "session.revert.committed",
         "session.deleted",
       ] as const
       for await (const event of ctx.event.subscribe({ types: [...types], signal: stop.signal })) {
@@ -766,12 +816,20 @@ export default (
           void hold(event.data.sessionID)
           continue
         }
+        if (event.type === "session.revert.committed") {
+          const sessionID = Session.ID.make(event.data.sessionID)
+          if ((await ctx.storage.get(planKey(sessionID))) !== undefined) await replan(sessionID).catch(() => undefined)
+          continue
+        }
         if (event.type === "session.deleted") {
           const prefix = conversationPrefix(event.data.sessionID)
           const packageActions = [localPackageUploadPermission.action, serverPackageCopyPermission.action]
           for (const action of packageActions) packageGrants.get(action)?.delete(event.data.sessionID)
           await Promise.allSettled([...Object.keys(kinds), ...packageActions].map((scope) => ctx.storage.remove(prefix + scope)))
+          await ctx.storage.remove(planKey(event.data.sessionID)).catch(() => undefined)
+          parents.delete(event.data.sessionID)
         }
+        if (event.type === "session.execution.succeeded") await keepPlan(event.data.sessionID).catch(() => undefined)
         repeats.reset(event.data.sessionID)
         await drop(event.data.sessionID)
       }
@@ -884,6 +942,11 @@ export default (
 
     // Hide what the task may not use, in every request that offers tools, and reject a call that names it anyway.
     const hide = async (event: SessionContext) => {
+      event.messages = planningReminders(event.messages)
+      if (await planning(event.sessionID, event.agent))
+        Object.keys(event.tools)
+          .filter((name) => !planningCall(name))
+          .forEach((name) => delete event.tools[name])
       const current = await profile(event.sessionID)
       Object.keys(event.tools)
         .filter((name) => !permits(current, name))
@@ -924,6 +987,9 @@ export default (
           text: `An earlier task of this chat used the ${earlier} skill. Loginom tools need it in each task: if the user's message continues that Loginom work, use the skill tool to activate ${earlier} first.`,
         })
       }
+      if (event.agent === planner) planned.set(event.sessionID, await task(event.sessionID))
+      const plan = planReturned(await ctx.storage.get(planKey(event.sessionID)), event.messages)
+      if (plan) event.system.push({ type: "text", text: plan })
       if (event.tools[connectionRequiredTool]) {
         const status = hostStarting.has(event.sessionID) ? undefined : await loginomSettings.status()
         if (!status || (status.ok && "state" in status)) {
@@ -965,6 +1031,8 @@ export default (
       if (steps.get(event.sessionID) !== "skill") steps.set(event.sessionID, event.tool === "skill" ? "skill" : "tool")
       repeats.before(event.sessionID, event.tool)
       await bound(event.sessionID)
+      if (!planningCall(event.tool, event.input) && (await planning(event.sessionID, event.agent)))
+        throw new Tool.Error({ message: planningRefusal(event.tool), metadata: planningRefusalMetadata })
       if (!permits(await profile(event.sessionID), event.tool))
         throw new Error(`LOGINOM_SCOPE_DENIED: tool ${event.tool} is not available in this task`)
       if (event.tool !== skillDraftTool && (await turn(event.sessionID)).skillDraft)
@@ -995,6 +1063,9 @@ export default (
     await ctx.tool.hook("execute.after", async (event) => {
       calls.delete(`${event.messageID} ${event.id}`)
       panels.settled(event.sessionID, event.id, event.status === "completed" ? event.result : undefined)
+      // A plan that is carried out no longer belongs in the conversation.
+      if (event.tool === "todowrite" && event.status === "completed" && event.agent !== planner && planDone(event.input))
+        await ctx.storage.remove(planKey(event.sessionID))
       if (
         event.tool.startsWith("loginom_") &&
         (event.status === "error" || stepFacts(event.result.metadata?.loginom)?.status === "FAILED")
@@ -1052,6 +1123,7 @@ export default (
       await binding.fork(sessionID)
       const parent = (await ctx.session.get({ sessionID })).fork?.sessionID
       if (!parent) return
+      if ((await ctx.storage.get(planKey(parent))) !== undefined) await replan(sessionID)
       // Older steps need their omitted destinations from the journal, including in compacted history.
       for await (const messages of storedAssistants(sessionID)) {
         const full = []

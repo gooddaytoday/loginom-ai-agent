@@ -31,13 +31,14 @@ export function restoredDraft(draftID: string, directory: string, server = "side
 
 /**
  * The product's window with two projects and one conversation without a project, opened on `path`: by default the
- * conversation of the project «Продажи». Pass `projects: []` for a person who has no projects yet.
+ * conversation of the project «Продажи». Pass `projects: []` for a person who has no projects yet; `window` adds
+ * parameters of the fixture page `settings-wsl.html`, such as the state of the updater.
  */
 export async function openLoginomProjects(
   page: Page,
-  input: Partial<WorkspaceInput> & { path?: string; used?: string[] } = {},
+  input: Partial<WorkspaceInput> & { path?: string; used?: string[]; window?: Record<string, string> } = {},
 ) {
-  const { path, used, seed, ...rest } = input
+  const { path, used, seed, window, ...rest } = input
   const listed = [sales, stock].map((item) => project({ ...item, vcs: undefined }))
 
   const workspace = await mockWorkspace(page, {
@@ -63,6 +64,7 @@ export async function openLoginomProjects(
       mode: "ready",
       locale: "ru",
       path: path ?? sessionHref(conversations.sales.id, "sidecar"),
+      ...window,
     })}`,
   )
 
