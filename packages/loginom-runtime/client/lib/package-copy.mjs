@@ -112,16 +112,25 @@ export function createPackageCopy({ file, root, storage, checkpoint, record }) {
     if (await storage.workspace(path)) throw new PackageCopyError('package_busy', {packagePath:path, kind:'read_only', lockMarker:'unknown'});
     throw busy(path);
   }
+  // Another session holds the file: open here it is for reading only, not open here it is locked.
+  async function heldElsewhere(path) {
+    const open = await storage.workspace(path);
+    return open ? open.readOnly === true : storage.busy(path);
+  }
   async function nextPath(directory, makeName, start, reserved = []) {
     const nameKey = name => name.normalize('NFC').toLowerCase();
     // D41: a path that an unresolved write record still holds is taken even when its file is gone; a copy on such a
     // path had every write refused as uncertain.
     const names = new Set([...await storage.names(directory),
       ...reserved.filter(path => typeof path === 'string' && posix.dirname(path) === directory).map(path => posix.basename(path))].map(nameKey));
-    for (let n = start; n < start + names.size + 1; n++) {
+    // A free name can still be locked: Loginom keeps the lock of a deleted package's session for a while, and a new
+    // file under that name would open for reading only.
+    for (let n = start, locked = 0; n < start + names.size + locked + 1 && locked < 20; n++) {
       const path = posix.join(directory, makeName(n));
       if (!packageCopyPath(path)) throw new PackageCopyError('access_denied');
-      if (!names.has(nameKey(posix.basename(path)))) return path;
+      if (names.has(nameKey(posix.basename(path)))) continue;
+      if (!await storage.busy(path)) return path;
+      locked++;
     }
     throw notApplied();
   }
@@ -302,7 +311,7 @@ export function createPackageCopy({ file, root, storage, checkpoint, record }) {
         return reconcile(state);
       }
       if (!isStagedCopyWrite(pending.action)
-          || pending.action === 'begin' && retry.input.originalPath !== pending.next.copy.original) throw uncertain();
+          || pending.action === 'begin' && ![pending.next.copy.original, previous.copy?.path].includes(retry.input.originalPath)) throw uncertain();
       return rollbackStagedWrite(state, {requireStage:false}).catch(rollbackFailure);
     }
     const next = applied ? pending.next : previous;
@@ -415,39 +424,43 @@ export function createPackageCopy({ file, root, storage, checkpoint, record }) {
     }
     abortBeforeDispatch(signal);
     if (action === 'begin') {
-      const original = input.originalPath;
+      const requested = input.originalPath;
       const drafts = root + '/Копии агента';
-      if (!packageCopyPath(original) || !(original.startsWith(root + '/') || original.startsWith('/common/')) || original.startsWith(drafts + '/'))
+      const own = activeDraft(copy) ? copy : undefined;
+      if (requested !== own?.path && (!packageCopyPath(requested) || requested.startsWith(drafts + '/')
+          || !(requested.startsWith(root + '/') || requested.startsWith('/common/'))))
         throw new PackageCopyError('access_denied');
+      const expected = input.checkedSHA256;
+      await checkSource(requested, expected);
+      if (own) {
+        if (![own.original, own.path].includes(requested)) throw Object.assign(notApplied(), {message:agentCopyAdvice(own.path)});
+        if (expected !== undefined && own.baseline !== expected) throw changedCheckedSource(requested);
+        await exact(own.path);
+        if (!await heldElsewhere(own.path)) return draft(own);
+      }
+      // After a lost connection Loginom keeps the conversation's own copy for its earlier session. The next copy is
+      // made from it, with everything saved there, and stays a copy of the same original.
+      const original = own?.original ?? requested;
+      const source = own?.path ?? original;
       // Owner decision copy-next-to-original: a copy beside its original keeps the package's relative file paths valid.
       // A shared /common package cannot be written beside; its copy goes to the user's private drafts.
       const directory = original.startsWith('/common/') ? drafts : posix.dirname(original);
-      const expected = input.checkedSHA256;
-      await checkSource(original, expected);
-      if (activeDraft(copy)) {
-        if (copy.original === original) {
-          if (expected !== undefined && copy.baseline !== expected) throw changedCheckedSource(original);
-          await exact(copy.path);
-          return draft(copy);
-        }
-        throw Object.assign(notApplied(), {message:agentCopyAdvice(copy.path)});
-      }
-      const hash = expected ?? await exact(original);
+      const hash = own ? await exact(source) : expected ?? await exact(source);
       const stem = posix.basename(original).slice(0,-4);
       const path = await nextPath(directory, n => stem + ' — правка агента' + (n === 1 ? '' : ' ' + n) + '.lgp', 1,
         Array.isArray(reservedPaths) ? reservedPaths : []);
       const part = stage(path);
-      const nextCopy = {original, path, revision:newCopyID(), baseline:hash, reviewID:newCopyID(),
+      const nextCopy = {original, path, revision:newCopyID(), baseline:own ? own.baseline : hash, reviewID:newCopyID(),
         ...(beginWriteID && {beginWriteID})};
       const result = draft(nextCopy);
       await storage.ensureDirectory(directory);
       await transaction(state, action, {
-        before:snapshot([original, hash], [path, null], [part, null]), after:snapshot([path, hash], [part, null]),
+        before:snapshot([source, hash], [path, null], [part, null]), after:snapshot([path, hash], [part, null]),
         next:{...state, copy:nextCopy, versions:copy?.version && state.versions[copy.version]
           ? {...state.versions, [copy.version]:{...state.versions[copy.version], original:copy.original}}
           : state.versions},
         input, result,
-      }, id => storage.copy(original, path, hash, part, cleanupPath(part, id), signal), signal);
+      }, id => storage.copy(source, path, hash, part, cleanupPath(part, id), signal), signal);
       return result;
     }
     if (action === 'open') {
@@ -693,7 +706,7 @@ export function createPackageCopy({ file, root, storage, checkpoint, record }) {
         if (pending.id !== id || pending.action !== 'begin' || pending.next?.copy?.beginWriteID !== writeID)
           return false;
         const [source, target, stage] = pending.paths;
-        if (pending.next.copy.original !== source || pending.next.copy.path !== target) return false;
+        if (![pending.next.copy.original, copy?.path].includes(source) || pending.next.copy.path !== target) return false;
         if (await storage.exists(stage) !== false || await storage.exists(cleanupPath(stage, id)) !== false)
           return false;
         abortBeforeDispatch(signal);
@@ -783,13 +796,13 @@ export function createPackageCopy({ file, root, storage, checkpoint, record }) {
         return copy && copy.path === path ? 'blocked' : 'unowned';
       });
     },
-    // The open agent copy that saved this file under a new name (D17(в)), else undefined.
+    // The agent copy that saved this file under a new name (D17(в)) and whether another session holds it, else undefined.
     namedSource(path) {
       return enqueue(async () => {
         const {copy, versions} = await read();
         const version = versions?.[path];
         return version?.named === true && copy && !copy.discarded && !copy.replacement
-          && version.original === copy.original ? copy.path : undefined;
+          && version.original === copy.original ? {path:copy.path, held:await heldElsewhere(copy.path)} : undefined;
       });
     },
     guard(path, {readOnly = false} = {}) {

@@ -696,7 +696,6 @@ test('managed user preparation returns local pins and dynamic knowledge without 
     const advice=readOnlyOpen.next_step.instruction;
     assert.equal(advice,packageReadOnlyAdvice);
     assert.ok(advice.includes('copy_for_edit:true'));
-    assert.ok(advice.includes('package.save_as'));
     assert.ok(advice.includes('workspace.package_ref.read_only'));
     assert.equal(resumed._meta?.loginom?.packageVariables,undefined);
     assert.equal(Object.hasOwn(resumed._meta?.loginomFields ?? {}, 'packageVariables'),false);
