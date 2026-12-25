@@ -115,6 +115,8 @@ const startFailures = new Set([
 ])
 
 export function hostError(value: unknown) {
+  // A launch that failed without a known code, for example on a missing file, or on a damaged list of the files.
+  const launch = value instanceof Error && (value.name === "RuntimeStartupError" || ("code" in value && startFailures.has(String(value.code))))
   const code =
     value instanceof Error
       ? value.message
@@ -123,7 +125,8 @@ export function hostError(value: unknown) {
         : value
   if (typeof code !== "string") return "LOGINOM_HOST_REQUEST_FAILED"
   if (startFailures.has(code)) return "LOGINOM_RUNTIME_START_FAILED"
-  return codes.has(code) ? code : "LOGINOM_HOST_REQUEST_FAILED"
+  if (codes.has(code)) return code
+  return launch ? "LOGINOM_RUNTIME_START_FAILED" : "LOGINOM_HOST_REQUEST_FAILED"
 }
 
 const reasons: Record<string, string> = {
@@ -173,7 +176,7 @@ const scenarioReasons: Record<string, string> = {
   LOGINOM_GENERATION_UNAVAILABLE: "Подключение к Loginom изменилось, прежнее для этого вызова не подходит. Один раз откройте пакет заново через loginom_dock_prepare; если отказ тот же, скажите человеку, что сделано: его следующее сообщение продолжит работу на новом подключении.",
   LOGINOM_RUNTIME_TIMEOUT: "Loginom не ответил вовремя. Чтение повторите один раз, а перед любым другим действием сначала посмотрите текущую схему и сделайте только то, чего в ней не хватает.",
   LOGINOM_RUNTIME_UNAVAILABLE: "Окно Loginom закрывалось несколько раз подряд и в этом ходе больше не откроется. Скажите человеку, что сделано и что осталось: его следующее сообщение откроет окно заново.",
-  LOGINOM_RUNTIME_START_FAILED: "Не удалось запустить подключение к Loginom. Повторите вызов один раз; если отказ тот же, попросите человека проверить подключение в «Настройки → Loginom».",
+  LOGINOM_RUNTIME_START_FAILED: "Не удалось запустить подключение к Loginom. Повторите вызов один раз; если отказ тот же, попросите человека проверить подключение в «Настройки → Loginom», а если оно в порядке, переустановить приложение.",
   LOGINOM_RUNTIME_CLEANUP_FAILED: "Прошлое окно Loginom не закрылось до конца. Повторите вызов один раз; если отказ тот же, попросите человека перезапустить приложение.",
   LOGINOM_BROWSER_START_FAILED: "Не удалось запустить браузер для Loginom. Повторите вызов один раз; если отказ тот же, попросите человека перезапустить приложение.",
   LOGINOM_HANDSHAKE_INVALID: "Модуль Loginom в приложении ответил неверно. Попросите человека перезапустить приложение.",
@@ -188,7 +191,7 @@ const scenarioReasons: Record<string, string> = {
   LOGINOM_KNOWLEDGE_CLOSED: "Справка Loginom закрылась во время запроса. Продолжайте без неё: описание узла даёт loginom_dock_action_describe, когда пакет открыт.",
   LOGINOM_WRITE_NOT_DISPATCHED: "Loginom не получил это действие: окно закрылось раньше. Откройте пакет через loginom_dock_prepare, посмотрите текущую схему и выполните действие снова.",
   LOGINOM_REPLY_INVALID: "Ответ Loginom не удалось разобрать. Чтение повторите один раз, а перед любым другим действием сначала посмотрите текущую схему.",
-  LOGINOM_INPUT_INVALID: "Параметры вызова не подошли. Возьмите точные пути и идентификаторы из последних ответов инструментов и отправьте исправленный запрос.",
+  LOGINOM_INPUT_INVALID: "Параметры вызова не подошли, или в сообщении больше восьми файлов либо два файла с одним именем. Возьмите точные пути и идентификаторы из последних ответов инструментов и отправьте исправленный запрос.",
   LOGINOM_INPUT_IDENTITY_CONFLICT: "Для этого сообщения уже принят другой набор файлов. Зарегистрируйте нужный файл заново через loginom_file_admit.",
   LOGINOM_PACKAGE_NOT_FOUND:
     "По этому пути пакета нет, или у пользователя Loginom нет доступа к его папке. Сверьте путь с сообщением человека; если он точный, назовите обе причины и спросите верный.",

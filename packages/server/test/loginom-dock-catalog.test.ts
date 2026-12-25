@@ -730,20 +730,29 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
     "a call without a connection names the real refusal, and a busy one is asked for again by the next call",
     () =>
       Effect.gen(function* () {
-        const refusals = ["LOGINOM_RECOVERY_REQUIRED", "LOGINOM_CALL_BUSY"]
-        const host = scriptedHost({ acquire: () => refusals.at(-1), packageInspect: () => ({ truncated: false }) })
+        const state = { refusal: "LOGINOM_CALL_BUSY" as string | undefined }
+        const host = scriptedHost({ acquire: () => state.refusal, packageInspect: (path) => ({ version: "7.4.2", path, name: "a", isModified: false, truncated: false, exportsPresent: [], modules: [], stats: { moduleCount: 0, nodeCount: 0, submodelCount: 0, linkCount: 0, disconnectedNodeGuids: [], genericNamedNodeGuids: [] } }) })
         const test = yield* boot(host)
         const inspect = { tool: "loginom_package_inspect", input: { path: "/user/a.lgp" } }
-        const messages = (id: Parameters<typeof test.calls>[0]) =>
-          test.calls(id).pipe(Effect.map((calls) => calls.map((call) => call.state.status === "error" ? call.state.error.message.split(":", 1)[0] : call.state.status)))
+        const outcomes = (id: Parameters<typeof test.calls>[0]) =>
+          test.calls(id).pipe(
+            Effect.map((calls) =>
+              calls.flatMap((call) =>
+                call.name !== inspect.tool ? [] : [call.state.status === "error" ? call.state.error.message.split(":", 1)[0] : call.state.status],
+              ),
+            ),
+          )
         const busy = yield* test.create("busy")
-        yield* test.wizard(busy, script(inspect, { text: "end" }))
-        expect(yield* messages(busy)).toEqual(["LOGINOM_CALL_BUSY"])
-        expect(host.requests("acquire").length).toBeGreaterThan(1)
-        refusals.pop()
+        yield* test.wizard(busy, script(inspect, { tool: "hold" }, inspect, { text: "end" }), false).pipe(Effect.forkScoped)
+        yield* until(() => Effect.succeed(test.holding.includes(busy) || undefined))
+        state.refusal = undefined
+        yield* test.release
+        yield* test.sessions.wait(busy)
+        expect(yield* outcomes(busy)).toEqual(["LOGINOM_CALL_BUSY", "completed"])
+        state.refusal = "LOGINOM_RECOVERY_REQUIRED"
         const recovery = yield* test.create("recovery")
         yield* test.wizard(recovery, script(inspect, { text: "end" }))
-        expect(yield* messages(recovery)).toEqual(["LOGINOM_RECOVERY_REQUIRED"])
+        expect(yield* outcomes(recovery)).toEqual(["LOGINOM_RECOVERY_REQUIRED"])
       }).pipe(Effect.provideService(Flag.Overrides, undefined)),
     timeout,
   )

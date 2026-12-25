@@ -124,14 +124,31 @@ export function hostFailureTitle(copy: Copy, error?: string) {
     case "LOGINOM_HOST_NOT_READY":
     case "LOGINOM_RUNTIME_UNAVAILABLE":
     case "LOGINOM_CONNECTION_NOT_READY":
-    case "LOGINOM_GENERATION_UNAVAILABLE":
     case "LOGINOM_RUNTIME_START_FAILED":
     case "LOGINOM_RUNTIME_CLEANUP_FAILED":
     case "LOGINOM_BROWSER_START_FAILED":
     case "LOGINOM_HANDSHAKE_INVALID":
     case "LOGINOM_LOGIN_UNAVAILABLE":
-    case "LOGINOM_SCOPE_DENIED":
       return copy.t("failure.host.unavailable")
+    case "LOGINOM_SCOPE_DENIED":
+    case "LOGINOM_GENERATION_UNAVAILABLE":
+      return copy.t("failure.host.window")
+    case "LOGINOM_PACKAGE_NOT_FOUND":
+    case "LOGINOM_PACKAGE_ACCESS_DENIED":
+      return copy.t("failure.host.package")
+    case "LOGINOM_PACKAGE_INSPECT_FAILED":
+    case "LOGINOM_PACKAGE_INSPECT_TIMEOUT":
+      return copy.t("failure.host.inspect")
+    case "LOGINOM_SESSION_LIMIT":
+      return copy.t("failure.host.sessions")
+    case "LOGINOM_LOGIN_REJECTED":
+    case "LOGINOM_ACCOUNT_MISMATCH":
+    case "LOGINOM_CONFIG_REQUIRED":
+      return copy.t("failure.host.connection")
+    case "LOGINOM_KNOWLEDGE_UNAVAILABLE":
+    case "LOGINOM_KNOWLEDGE_FAILED":
+    case "LOGINOM_KNOWLEDGE_CLOSED":
+      return copy.t("failure.host.help")
     case "LOGINOM_HOST_REQUEST_FAILED":
     case "LOGINOM_REPLY_INVALID":
     case "LOGINOM_RUNTIME_TIMEOUT":

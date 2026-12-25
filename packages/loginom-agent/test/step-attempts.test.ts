@@ -182,6 +182,12 @@ test("waiting for a long calculation is not a failed read", () => {
 test.each(["LOGINOM_CALL_BUSY", "LOGINOM_PACKAGE_BUSY"])("%s asks to repeat the call, so a repeat is not a failed read", (code) => {
   const busy = (id: string) => [{ id, input: orders, fail: code + ': {"reason":"…"}', code }]
   expect(attemptsIn(turn(busy("a"), busy("b"), busy("c")))).toMatchObject({ failedReads: [], unheeded: false })
+  // A window that never answers again must not keep the model asking for ever.
+  const loop = Array.from({ length: 22 }, (_, index) => busy("n" + index))
+  expect(attemptsIn(turn(...loop.slice(0, 21))).failedReads).toHaveLength(1)
+  expect(attemptsIn(turn(...loop)).unheeded).toBe(true)
+  const between = [{ id: "ok", input: orders }]
+  expect(attemptsIn(turn(...loop.slice(0, 15), between, ...loop.slice(15))).failedReads).toEqual([])
 })
 
 test("every read that failed twice is named before the next failure of any of them ends the turn", () => {
@@ -198,7 +204,8 @@ test.each([
   ["an Execute read", { id: "run", input: { ...orders, execution: "execute" }, node: "Orders" }],
   ["an apply", { id: "run", name: "loginom_dock_node_apply", input: { finish: "execute" }, node: "Orders" }],
 ])("%s that ran the node clears its failed reads", (_, run) => {
-  const stale = (id: string) => [{ id, input: orders, fail: "stale", node: "Orders" }]
+  // A read refused as stale does not say which node it was about.
+  const stale = (id: string) => [{ id, input: orders, fail: "stale" }]
   expect(attemptsIn(turn(stale("a"), stale("b"), [run])).failedReads).toEqual([])
   expect(attemptsIn(turn(stale("a"), stale("b"), [run], stale("c"))).unheeded).toBe(false)
   expect(attemptsIn(turn(stale("a"), stale("b"), stale("c"))).unheeded).toBe(true)

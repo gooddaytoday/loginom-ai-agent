@@ -1,7 +1,8 @@
 import { Option, Schema } from "effect"
 import { PackagePath } from "./package-access"
 
-export const packageInspectTimeout = 150_000
+// The Host may first wait a minute for a connection that is still starting (host-port.ts).
+export const packageInspectTimeout = 210_000
 export const PackageInspectRequest = Schema.Struct({ path: PackagePath })
 
 const Port = Schema.Struct({ guid: Schema.String, name: Schema.String, displayName: Schema.String })

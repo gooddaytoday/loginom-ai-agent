@@ -471,7 +471,9 @@ export default (
               return lease
             },
             (error) => {
-              refused.set(sessionID, hostError(error))
+              // No connection was given, so an unknown refusal cannot mean that something was executed.
+              const code = hostError(error)
+              refused.set(sessionID, code === "LOGINOM_HOST_REQUEST_FAILED" ? "LOGINOM_HOST_NOT_READY" : code)
               return undefined
             },
           )

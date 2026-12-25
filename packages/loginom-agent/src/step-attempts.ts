@@ -348,6 +348,14 @@ export function interruptedWriteWithContents(attempt: Attempt): WriteFailure | u
 
 // The reply tells the model to repeat these calls: the node still computes, or another action had its turn.
 const waits = /"NODE_EXECUTION_RUNNING"|^LOGINOM_(CALL|PACKAGE)_BUSY\b/
+// So many such replies in a row mean that the window will not answer: then they count like any other refusal.
+const mostWaits = 20
+
+function waiting({ result: { state } }: Attempt) {
+  const texts =
+    state.status === "error" ? [state.error.message] : state.status === "completed" ? (state.content ?? []).map((part) => part.text ?? "") : []
+  return texts.some((text) => waits.test(text))
+}
 
 export function failedRead(attempt: Attempt) {
   if (!isRead(attempt.call) || isPoll(attempt.call.name) || receiptPending(attempt.result) || unresolvedWrite(attempt))
@@ -355,9 +363,7 @@ export function failedRead(attempt: Attempt) {
 
   const state = attempt.result.state
   if (state.status === "error" && state.metadata?.permissionDenied === true) return false
-  const texts =
-    state.status === "error" ? [state.error.message] : state.status === "completed" ? (state.content ?? []).map((part) => part.text ?? "") : []
-  if (texts.some((text) => waits.test(text))) return false
+  if (waiting(attempt)) return false
 
   const value = facts(attempt.result)
 
@@ -420,6 +426,7 @@ function repeatedRead<Tool extends StepTool>(responses: readonly Attempt<Tool>[]
   const repeated = new Set<Attempt<Tool>>()
   // Repeats that failed again in a later response, after the model had read that they failed twice.
   const unheeded = new Set<Attempt<Tool>>()
+  const waited = new Map<string, number>()
 
   for (const response of responses) {
     const told = new Set(repeated)
@@ -443,7 +450,7 @@ function repeatedRead<Tool extends StepTool>(responses: readonly Attempt<Tool>[]
         const left = prior.filter((read) => {
           const over =
             (source !== undefined && source === readSource(read)) ||
-            (node !== undefined && node === facts(read.result)?.node?.guid)
+            (node !== undefined && [node, undefined].includes(facts(read.result)?.node?.guid) && read.call.name === "loginom_dock_node_read")
           if (over) {
             repeated.delete(read)
             unheeded.delete(read)
@@ -457,8 +464,9 @@ function repeatedRead<Tool extends StepTool>(responses: readonly Attempt<Tool>[]
     const outcomes = calls.flatMap(({ attempt, source }) => {
       if (!isRead(attempt.call) || receiptPending(attempt.result) || unresolvedWrite(attempt)) return []
 
-      const failed = failedRead(attempt)
-      if (!failed && attempt.result.state.status !== "completed") return []
+      const wait = waiting(attempt)
+      const refused = failedRead(attempt)
+      if (!refused && !wait && attempt.result.state.status !== "completed") return []
 
       const receipt = facts(attempt.result)
       if (receipt) {
@@ -473,7 +481,10 @@ function repeatedRead<Tool extends StepTool>(responses: readonly Attempt<Tool>[]
 
       const selection = target.tool === "loginom_dock_node_read" ? "omit" : undefined
       const key = target.tool + ":" + stepInput(target.input, target.tool, true, selection)
-      return [{ attempt, target, key, defaults, failed }]
+      const waits = wait ? (waited.get(key) ?? 0) + 1 : 0
+      waited.set(key, waits)
+      if (wait && waits < mostWaits) return []
+      return [{ attempt, target, key, defaults, failed: refused || wait }]
     })
 
     const successes = outcomes.filter((outcome) => !outcome.failed)

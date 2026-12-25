@@ -1,3 +1,4 @@
+import { RuntimeStartupError } from "../../loginom-host/src/supervisor"
 import { expect, test } from "bun:test"
 import { Schema } from "effect"
 import {
@@ -227,6 +228,15 @@ test.each(["LOGINOM_RESOURCE_HASH_MISMATCH", "LOGINOM_RESOURCES_INVALID", "LOGIN
     expect(dockHostFailure(new Error(code), 4).metadata).toMatchObject({ loginomHostError: "LOGINOM_RUNTIME_START_FAILED" })
   },
 )
+
+test("a window whose files are missing or damaged did not start either", () => {
+  const missing = new RuntimeStartupError(new Error("LOGINOM_RUNTIME_FAILED"), true)
+  const damaged = Object.assign(new SyntaxError("Resource manifest contains invalid JSON"), { code: "LOGINOM_RESOURCES_INVALID" })
+  for (const error of [missing, damaged])
+    expect(dockHostFailure(error, 4).message).toMatch(/^LOGINOM_RUNTIME_START_FAILED: .*переустановить приложение/)
+  // The same code of a call that did run stays uncertain.
+  expect(dockHostFailure(new Error("LOGINOM_RUNTIME_FAILED"), 4).message).toStartWith("LOGINOM_HOST_REQUEST_FAILED")
+})
 
 // After these the call may have changed the package, so the text never sends the model to repeat it unseen.
 test.each(["LOGINOM_CALL_UNCERTAIN", "LOGINOM_HOST_REQUEST_FAILED", "LOGINOM_RUNTIME_TIMEOUT", "LOGINOM_REPLY_INVALID"])(
