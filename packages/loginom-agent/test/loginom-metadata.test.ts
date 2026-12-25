@@ -682,5 +682,7 @@ test("a step cut off by the end of the Host tells the agent to look before it go
   const { message } = dockHostFailure(new Error("LOGINOM_HOST_CLOSED"), 1)
   expect(message).toContain("LOGINOM_HOST_CLOSED")
   expect(message).toContain("могло выполниться")
-  expect(message).toContain("dock_prepare")
+  // Loginom may still be starting, and the package may never have been saved: each case has its own next step.
+  for (const step of ["loginom_connection_required", "loginom_dock_prepare", "open_package", "new_draft"])
+    expect(message).toContain(step)
 })

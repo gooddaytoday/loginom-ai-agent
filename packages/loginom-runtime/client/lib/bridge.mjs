@@ -1736,7 +1736,10 @@ export async function createBridge(config, session, { browserTransport: managedB
             ...(lastSavedPackage?{package_path:lastSavedPackage.path}:{})},
             instruction:'The chat history does not prepare this runtime. Open the same saved package and use the freshly issued references. '
               +(lastSavedPackage?'The path is from this runtime\'s last confirmed Save.':
-                'Supply the exact path from this chat\'s confirmed Save; this runtime does not know it. Do not guess a path or create a new draft.')};
+                'Supply the exact path from this chat\'s confirmed Save; this runtime does not know it. Do not guess a path'
+                // Nothing was prepared here: a draft this chat never saved ended with the runtime that held it.
+                +(session.metadata.workspacePreparation?' or create a new draft.':
+                  '. If this chat never confirmed a Save, its draft is gone: tell the user and rebuild it after dock_prepare(intent="new_draft").'))};
           return {isError:true,content:[{type:'text',text:JSON.stringify({code:'UNKNOWN_PREPARED_WORKFLOW',message,next_step})}]};
         }
         if (owner === 'action') {

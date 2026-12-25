@@ -373,6 +373,26 @@ describe("loginom.product Dock catalog (B2.5d, 0.4 toolContributor)", () => {
     timeout,
   )
 
+  it.live(
+    "tells the agent whom to ask when the service no longer starts Loginom",
+    () =>
+      Effect.gen(function* () {
+        const card = "loginom_connection_required"
+        const app = yield* boot({ ...scriptedHost(), connect: () => Promise.reject(new Error("Host unavailable")) })
+        yield* until(() => Effect.succeed(typeof ServiceHost.connectionSettings.startup() === "object" || undefined))
+        const session = yield* app.create("Loginom is gone")
+        yield* app.prompt(session, script({ tool: card }, { text: "Explained" }))
+        const [first] = yield* app.requests(session)
+        expect(loginom(first)).toEqual([card])
+        expect(system(first)).toContain("«Обновить подключение»")
+        const [call] = yield* app.calls(session)
+        expect(call).toMatchObject({ name: card, state: { status: "completed" } })
+        expect(JSON.stringify(call.state)).toContain("«Обновить подключение»")
+        expect(call.state.status === "completed" && call.state.metadata?.connectionRequired).toBeUndefined()
+      }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
+
   for (const state of ["unconfigured", "ready"] as const) {
     it.live(
       `checks the first package request during the Host handshake (connection settles as ${state})`,

@@ -18,6 +18,7 @@ import {
 } from "@loginom-ai-agent/loginom-host/loginom-result"
 import { stepOperationIdPattern } from "@loginom-ai-agent/loginom-host/step-operation-id"
 import type { DockProgress } from "@loginom-ai-agent/loginom-host/step-progress"
+import { connectionRequiredTool } from "@loginom-ai-agent/loginom-host/settings-rpc"
 import { StepFields, uncertainStep } from "@loginom-ai-agent/loginom-host/step-state"
 import { WriteOperationRef } from "@loginom-ai-agent/loginom-host/write-operation-ref"
 import { SessionV1 } from "@loginom-ai-agent/loginom-host/session-v1"
@@ -489,7 +490,11 @@ export function prepareOperationId(callId: string) {
 
 // The call was under way when its Host ended. Another one takes over; it repeats nothing and knows nothing of this call.
 const cutOff =
-  "Связь с Loginom прервалась во время этого действия, и оно могло выполниться. Связь восстанавливается сама. Вызовите dock_prepare, посмотрите текущую схему и выполните только то, чего в ней не хватает. Сохранение не повторяйте, пока не проверите, что уже сохранено. Если несохранённые правки пропали, скажите об этом пользователю."
+  "Связь с Loginom прервалась во время этого действия, и оно могло выполниться. Связь восстанавливается сама. " +
+  `Если loginom_dock_prepare ещё нет среди инструментов, сначала вызовите ${connectionRequiredTool}: он дождётся связи. ` +
+  "Прежние ссылки на сценарий больше не действуют. Если в этом разговоре пакет уже сохраняли или прервалось само сохранение, откройте его: loginom_dock_prepare с intent open_package и тем же путём, посмотрите схему и выполните только то, чего в ней не хватает. " +
+  "Если пакет ещё не сохраняли, черновик пропал: начните с intent new_draft и соберите сценарий заново. " +
+  "Сохранение не повторяйте, пока не проверите, что уже сохранено. О пропавших несохранённых правках скажите пользователю."
 
 export function dockHostFailure(
   cause: unknown,

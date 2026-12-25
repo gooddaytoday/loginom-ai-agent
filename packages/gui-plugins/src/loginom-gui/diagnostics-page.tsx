@@ -129,6 +129,7 @@ export default function DiagnosticsPage(props: Pick<Parameters<SettingsPage["ren
     switch (id) {
       case "loginom":
         if (item?.loginom === "starting") return
+        if (item?.loginom === "unavailable") return ctx.t("diagnostics.loginomUnavailable")
 
         return item?.address || ctx.t("diagnostics.loginomHint")
       case "model":
@@ -169,6 +170,12 @@ export default function DiagnosticsPage(props: Pick<Parameters<SettingsPage["ren
     }
   }
 
+  function neutral(id: ReturnType<typeof page>["rows"][number]["id"]) {
+    if (id !== "loginom") return "diagnostics.neutral"
+
+    return page().status?.loginom === "starting" ? "diagnostics.serviceStarting" : "diagnostics.unchecked"
+  }
+
   return (
     <ui.SettingsLayout title={ctx.t("diagnostics.title")} description={ctx.t("diagnostics.description")}>
       <ui.SettingsSection>
@@ -183,7 +190,7 @@ export default function DiagnosticsPage(props: Pick<Parameters<SettingsPage["ren
                   when={row.ok !== null}
                   fallback={
                     <span class="text-text-weak">
-                      {ctx.t(row.id === "loginom" ? "diagnostics.serviceStarting" : "diagnostics.neutral")}
+                      {ctx.t(neutral(row.id))}
                     </span>
                   }
                 >

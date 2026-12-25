@@ -31,6 +31,10 @@ test("diagnostics reports all eight rows and points to settings or administrator
   expect(diagnosticsRows(closed).find((row) => row.id === "catalog")?.ok).toBe(true)
   expect(diagnosticsRows({ ...closed, catalog: { ...closed.catalog, bundled: false } })[3].ok).toBe(false)
 
+  // A service that has just started has checked nothing: that is not a problem. A lost connection is.
+  const loginom = (state: DiagnosticsStatus["loginom"]) => diagnosticsRows({ ...operational, loginom: state })[0].ok
+  expect([loginom("starting"), loginom("unchecked"), loginom("unavailable")]).toEqual([null, null, false])
+
   const issues = diagnosticsRows({
     ...operational,
     loginom: "failed",
