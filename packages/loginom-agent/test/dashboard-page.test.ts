@@ -328,6 +328,34 @@ test("conclusions stand under the title in words; a number typed by hand is refu
     .toContain("conclusions[0]: DASHBOARD_CONCLUSION_NUMBER")
 })
 
+test("a conclusion takes a number from a main number by its label", async () => {
+  const input = (text: string) => ({
+    conclusions: [text],
+    kpis: [{ label: "Выручка за год", source: "totals", column: "Sum", unit: "₽" }],
+  })
+  const { html } = render(input("За год заработали {Выручка за год}."))
+  expect(await texts(html, ".lead li")).toEqual(["За год заработали 11 821 200,85 ₽."])
+  const message = refusal(input("Лучший месяц: {Декабрь}."))
+  expect(message).toContain("conclusions[0]: DASHBOARD_CONCLUSION_UNKNOWN")
+  expect(message).toContain("Выручка за год")
+})
+
+test("the table is put in the order the person asks for, empty values last, and only when it is complete", async () => {
+  const branches = table(
+    "branches",
+    [column("Name", "string", "Филиал"), column("Growth", "real", "Рост, %")],
+    [["Казань", "-2"], ["Омск", null], ["Самара", "94.5"], ["Уфа", "11"]],
+  )
+  const names = async (order: { column: string; direction?: "asc" | "desc" }) =>
+    texts(render({ table: { source: "branches", order } }, [branches]).html, ".long tbody td:first-child")
+  expect(await names({ column: "Рост, %" })).toEqual(["Самара", "Уфа", "Казань", "Омск"])
+  expect(await names({ column: "Growth", direction: "asc" })).toEqual(["Казань", "Уфа", "Самара", "Омск"])
+  expect(await names({ column: "Name", direction: "asc" })).toEqual(["Казань", "Омск", "Самара", "Уфа"])
+  const part = table("part", [column("Growth", "real")], [["1"], ["2"]], 50)
+  expect(refusal({ table: { source: "part", order: { column: "Growth" } } }, [part])).toContain("table.order: DASHBOARD_ORDER_PARTIAL")
+  expect(refusal({ table: { source: "branches", order: { column: "Нет" } } }, [branches])).toContain("table.order.column")
+})
+
 test("an axis names the months that a package numbers from 1 to 12", async () => {
   const at = (name: string, rows: Raw[][]) => table("t", [column(name, "integer"), column("V", "real", "Выручка")], rows)
   const line = (source: Source) => render({

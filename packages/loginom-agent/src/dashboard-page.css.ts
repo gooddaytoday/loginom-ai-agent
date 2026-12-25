@@ -64,7 +64,7 @@ h2{font-size:16px;line-height:1.35;font-weight:600}
 details{font-size:14px}
 summary{width:max-content;color:var(--soft);cursor:pointer}
 details[open] summary{margin-bottom:8px}
-.scroll{overflow:auto;max-height:560px}
+.scroll{--shade:color-mix(in srgb,var(--ink) 24%,transparent);overflow:auto;max-height:560px;scrollbar-width:thin;background:linear-gradient(to right,var(--card) 40%,transparent) left/36px 100% no-repeat local,linear-gradient(to left,var(--card) 40%,transparent) right/36px 100% no-repeat local,linear-gradient(to right,var(--shade),transparent) left/12px 100% no-repeat scroll,linear-gradient(to left,var(--shade),transparent) right/12px 100% no-repeat scroll}
 table{width:100%;border-collapse:collapse;font-size:14px}
 th,td{padding:8px 12px;text-align:left;vertical-align:top;border-bottom:1px solid var(--line)}
 th{position:sticky;top:0;background:var(--card);color:var(--soft);font-weight:500;overflow-wrap:break-word}

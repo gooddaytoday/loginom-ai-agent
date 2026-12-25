@@ -77,12 +77,18 @@ export const DashboardPageInput = Schema.Struct({
       columns: optional(
         Schema.Array(Schema.String).annotate({ description: "Column names in the wanted order. Omit for all." }),
       ),
+      order: optional(
+        Schema.Struct({
+          column: text("Column to order the rows by."),
+          direction: optional(Schema.Literals(["desc", "asc"]).annotate({ description: "desc by default: largest first." })),
+        }).annotate({ description: "Order of the rows. Omit to keep the order of the table." }),
+      ),
     }),
   ),
   conclusions: optional(
     Schema.Array(Schema.String).check(Schema.isMaxLength(5)).annotate({
       description:
-        "2–4 short conclusions for the reader, under the title, when the user asks what the numbers mean. In words, without figures: the main numbers and charts show them.",
+        "2–3 short conclusions under the title: what the reader should take away, only what the read rows show. In words; for a figure write the label of a main number in braces, «За год заработали {Выручка}», and the tool puts its value there.",
     }),
   ),
   whole_numbers: optional(

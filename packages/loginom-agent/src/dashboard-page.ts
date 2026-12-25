@@ -100,6 +100,8 @@ const scales = [
   [1e3, "тыс."],
 ] as const
 
+/** «{Выручка}» in a conclusion stands for the main number with that label. */
+const reference = /\{([^{}]+)\}/g
 const isNumber = (type: Type) => type === "integer" || type === "real"
 /** The number of a cell, or nothing for NULL, a hidden value and one that is not finite. */
 function num(cell: Cell) {
@@ -271,12 +273,21 @@ export function renderDashboardPage(input: DashboardPageInput, read: Source[], c
   const used = new Map<string, Source>()
   const facts: Fact[] = []
   const conclusions = (input.conclusions ?? []).filter((text) => text.trim())
+  const labels = (input.kpis ?? []).map((kpi) => kpi.label.trim())
   conclusions.forEach((text, index) => {
-    if (/\d/.test(text.replace(/(?<!\d)(?:19|20)\d\d(?!\d)/g, "")))
+    const field = `conclusions[${index}]`
+    const unknown = [...text.matchAll(reference)].find(([, name]) => !labels.includes(name.trim()))
+    if (unknown)
       refuse(
-        `conclusions[${index}]`,
+        field,
+        "DASHBOARD_CONCLUSION_UNKNOWN",
+        `нет главного числа ${quoted(unknown[1])}. В скобках — название из kpis: ${labels.map(quoted).join(", ") || "пока ни одного"}`,
+      )
+    if (/\d/.test(text.replace(reference, "").replace(/(?<!\d)(?:19|20)\d\d(?!\d)/g, "")))
+      refuse(
+        field,
         "DASHBOARD_CONCLUSION_NUMBER",
-        "вывод пиши словами: числа на странице берутся только из таблиц. Нужное число покажи в kpis, charts или table",
+        "числа на странице берутся только из таблиц. Добавь число в kpis и назови его в выводе в скобках: {название}",
       )
   })
 
@@ -550,13 +561,23 @@ export function renderDashboardPage(input: DashboardPageInput, read: Source[], c
   })
 
   const wanted = input.table
+  const order = wanted?.order
   const opened =
     wanted &&
-    open(
-      "table",
-      wanted,
-      (wanted.columns ?? []).map((name, index) => [`columns[${index}]`, name]),
-    )
+    open("table", wanted, [
+      ...(wanted.columns ?? []).map((name, index): [string, string] => [`columns[${index}]`, name]),
+      ...(order ? [["order.column", order.column] as [string, string]] : []),
+    ])
+  const by = order && opened ? opened.indexes.pop() : undefined
+  if (opened && by !== undefined) {
+    if (!opened.table.complete)
+      refuse(
+        "table.order",
+        "DASHBOARD_ORDER_PARTIAL",
+        "прочитаны не все строки, порядок был бы неверным. Отсортируй узлом transform.sort и передай его операцию",
+      )
+    opened.table = { ...opened.table, rows: inOrder(opened.table.rows, by, order?.direction === "asc") }
+  }
   const rows = opened && (opened.indexes.length ? opened.indexes : opened.table.columns.map((_, index) => index))
   const partial = !!opened && !opened.table.complete
   if (opened && opened.table.total > 0 && !opened.table.rows.length)
@@ -608,7 +629,7 @@ export function renderDashboardPage(input: DashboardPageInput, read: Source[], c
   const columns = kpis.length > 5 ? 3 : kpis.length
   const body = [
     `<header><h1>${esc(input.title)}</h1>${input.subtitle?.trim() ? `<p class="sub">${esc(input.subtitle)}</p>` : ""}${
-      conclusions.length ? `<ul class="lead">${conclusions.map((text) => `<li>${esc(text)}</li>`).join("")}</ul>` : ""
+      conclusions.length ? `<ul class="lead">${conclusions.map((text) => `<li>${esc(text.replace(reference, (_, name) => kpis.find((kpi) => kpi.label.trim() === name.trim())?.shown ?? ""))}</li>`).join("")}</ul>` : ""
     }</header>`,
     kpis.length &&
       `<dl class="kpis" style="--n:${columns};--c:${Math.max(...kpis.map((kpi) => fitted(kpi.big)))}">${kpis
@@ -712,6 +733,18 @@ const labelsOf = (table: Table, indexes: number[]) => {
   return labels.map((text, at) =>
     labels.indexOf(text) === labels.lastIndexOf(text) ? text : `${text} (${table.columns[indexes[at]].name})`,
   )
+}
+
+/** Rows by one column; values that are missing or hidden stay last either way. */
+function inOrder(rows: Cell[][], by: number, ascending: boolean) {
+  const empty = (cell: Cell) => cell.raw === null || !!cell.hidden
+  return rows.toSorted((a, b) => {
+    const [left, right] = [a[by], b[by]]
+    if (empty(left) || empty(right)) return Number(empty(left)) - Number(empty(right))
+    const [x, y] = [num(left), num(right)]
+    const less = x !== undefined && y !== undefined ? x - y : left.raw!.localeCompare(right.raw!, "ru")
+    return ascending ? less : -less
+  })
 }
 
 function tableCard(title: string, table: Table, columns: number[]) {
