@@ -326,6 +326,9 @@ for(const intent of ['open_package','new_draft'])for(const fault of ['none','old
   platform:'darwin',intent,...(intent==='open_package'?{packagePath:'/test-account/result.lgp'}:{}),sessionId:'d78',operationId:'d78-open'}))(f.page);
  assert.equal(state.reason,intent==='open_package'?'PACKAGE_OPEN_REJECTED':'NATIVE_MESSAGE_BOX_BLOCKED',JSON.stringify(failures));assert.equal(state.effect_possible,true);
  const receipt=c.__loginomDockPreparationV1.receipts.get('d78-open');
+ // A broken file opens with the same errors every time: the refusal says what Loginom said and does not send the agent round again.
+ if(intent==='open_package'&&fault==='different text'){assert.match(state.message,/«Some other error»/);
+  assert.match(state.message,/do not repeat this call and do not make another copy/);assert.match(state.message,/tell the user/i);}
  assert.equal(!!receipt.openError,fault==='none');assert.equal(f.events.filter(e=>e===(intent==='new_draft'?'create_draft':'open_package')).length,1);
 });
 
