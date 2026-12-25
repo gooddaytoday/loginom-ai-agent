@@ -4,7 +4,7 @@ const icon = "bg-vendor-icon-";
 const types = new Map(Object.values(NODE_TYPES).map(({ type, icon_class }) => [icon_class, type]));
 const bodies = new Set(["control.supernode", "control.loop"]);
 // Node kinds this runtime does not set up arrive as their icon. These compute and touch nothing outside the scenario.
-const quiet = new Set(["1cv8queryimport", "calctree", "classifierneuralnet", "clope", "datatoxml", "ddwimport", "em", "extractxml",
+export const quiet = new Set(["1cv8queryimport", "calctree", "classifierneuralnet", "clope", "datatoxml", "ddwimport", "em", "extractxml",
   "forecast", "importxml", "jointree", "regressionneuralnet", "sonn", "uniontree"].map(name => icon + name));
 // A program and an SQL script act outside the scenario too, so they count as exports.
 const exportType = type => type.startsWith("exports.") ? type

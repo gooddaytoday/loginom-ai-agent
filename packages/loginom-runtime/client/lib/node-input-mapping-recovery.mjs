@@ -1,5 +1,5 @@
 import {journalCopy} from './execution-journal.mjs';
-import {foreignLinksMiss} from './foreign-links.mjs';
+import {foreignLinksMiss,withoutOrderLinks} from './foreign-links.mjs';
 const need=(value,message)=>{if(!value)throw Error('Input mapping recovery: '+message);};
 const canonical=x=>Array.isArray(x)?x.map(canonical):x&&typeof x==='object'?Object.fromEntries(Object.keys(x).sort().map(k=>[k,canonical(x[k])])):x;
 export const sameInputRecovery=(a,b)=>JSON.stringify(canonical(a))===JSON.stringify(canonical(b));
@@ -28,8 +28,8 @@ export function inputMappingGraph(graph,node){
   &&Array.isArray(graph.foreign_links),'complete prepared graph required');
  const links=graph.links.filter(e=>e.target===node.node_id);
  need(links.length===1&&links[0].input===0,'one unchanged source connection required');
- const service=graph.rest_connection_links??[],other=service.length!==graph.foreign_links.length;
- need((!other||foreignLinksMiss(graph,node.node_id)) && new Set(service.map(e=>e.tid)).size===service.length
+ const service=graph.rest_connection_links??[],fields=withoutOrderLinks(graph),other=service.length!==fields.foreign_links.length;
+ need((!other||foreignLinksMiss(fields,node.node_id)) && new Set(service.map(e=>e.tid)).size===service.length
   && service.every(e=>graph.foreign_links.includes(e.tid)&&e.output==='connection:0'&&e.input==='connection:0'
    &&serviceConnections.some(([connection,requests])=>graph.nodes.filter(n=>n.ref.node_id===e.source&&n.type===connection&&!n.locked).length===1
     &&graph.nodes.filter(n=>n.ref.node_id===e.target&&requests.includes(n.type)&&!n.locked).length===1)),
@@ -39,7 +39,7 @@ export function inputMappingGraph(graph,node){
   const {ref,type,label,inputs,outputs}=found[0];return {ref,type,label,inputs,outputs};
  });
  return {nodes,links,...(service.length?{rest_connection_links:structuredClone(service)}:{}),
-  ...(other?{foreign_links:[...graph.foreign_links],foreign_link_ends:structuredClone(graph.foreign_link_ends)}:{})};
+  ...(service.length!==graph.foreign_links.length?{foreign_links:[...graph.foreign_links],foreign_link_ends:structuredClone(graph.foreign_link_ends)}:{})};
 }
 export function verifyInputMappingFinish(checkpoint,response){
  const r=response?.receipt,c=checkpoint;

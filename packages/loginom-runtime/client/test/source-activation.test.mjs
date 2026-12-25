@@ -57,9 +57,13 @@ test('scenario variables, boundary and locked nodes are left as they are',async(
 });
 
 // Going on with an idle source would read a part of its fields and could save the input without the rest.
-const refused=(error,label)=>{
- assert.deepEqual(error?.nodePhaseRefusal,{phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true});
- assert.match(error.message,new RegExp('«'+label+'».*nothing was changed.*finish:"execute" and a NEW operation_id.*"node_id":"'+label+'"'));
+const refused=(error,label,runs)=>{
+ const {instruction,...refusal}=error?.nodePhaseRefusal??{};
+ assert.deepEqual(refusal,{phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true});
+ assert.match(error.message,new RegExp('«'+label+'».*Nothing was changed'));
+ // The next step says the same as the error, and names what the run would set off.
+ assert.ok(error.message.endsWith(instruction),instruction);assert.match(instruction,/same request with finish:"execute" and a NEW operation_id/);
+ if(runs)assert.ok(error.message.includes(runs),error.message);
  return true;
 };
 for(const type of ['integration.rest_request','integration.soap_request','programming.javascript','programming.python','exports.text','imports.database','control.supernode','control.loop','bg-vendor-icon-unknown'])
@@ -69,6 +73,35 @@ test('a source behind '+type+' is run only when the request executes: finish '+f
   inactive:['middle'],request:{finish}});
  if(finish==='done')await assert.rejects(f.run(),error=>refused(error,'middle'));else await f.run();
  assert.deepEqual(f.runs,finish==='done'?[]:['middle']);
+});
+
+test('kinds that only compute or read a file do not stop finish done',async()=>{
+ for(const type of ['bg-vendor-icon-forecast','bg-vendor-icon-uniontree','bg-vendor-icon-importxml']){
+  const f=fixture({nodes:[node('origin',type),node('middle'),node('edited')],links:[link('origin','middle'),link('middle','edited')],inactive:['middle'],request:{finish:'done'}});
+  await f.run();assert.deepEqual(f.runs,['middle'],type);
+ }
+});
+
+test('the refusal promises a question only for exports, and never advises to run a node that itself acts outside',async()=>{
+ const refusal=async(type,edited='transform.calculator')=>{
+  const f=fixture({nodes:[node('origin',type),node('middle'),node('edited',edited)],links:[link('origin','middle'),link('middle','edited')],inactive:['middle'],
+   request:{finish:'done',target:{kind:'existing',type:edited,ref:ref('edited')}}});
+  return (await f.run().then(()=>assert.fail('refusal expected'),e=>e)).nodePhaseRefusal.instruction;
+ };
+ assert.match(await refusal('exports.text'),/asks the user about exports itself/);
+ for(const type of ['integration.rest_request','integration.soap_request','programming.python','imports.database']){
+  const text=await refusal(type);assert.match(text,/run without a question/,type);assert.doesNotMatch(text,/asks the user/,type);
+ }
+ for(const edited of ['exports.text','integration.rest_request','programming.python']){
+  const text=await refusal('imports.database',edited);
+  assert.doesNotMatch(text,/same request with finish:"execute"/,edited);assert.match(text,/«middle» alone.*finish:"execute".*then repeat this request/,edited);
+ }
+});
+
+test('an edit behind a source that cannot run waits, and the rest of the work goes on',async()=>{
+ const f=fixture({nodes:[node('base','imports.database'),node('edited')],links:[link('base','edited')],inactive:['base']});
+ f.runner.createDriver=()=>({prepare:async()=>{},waitCompleted:async()=>({verified:true,status:'failed',failure_verified:true,cleanup_complete:true,execution_id:'run',error:{message:'Нет связи с сервером'}})});
+ await assert.rejects(f.run(),/Нет связи с сервером.*this edit has to wait: go on with the other work and name it in the summary/);
 });
 
 // Loginom runs the first node of an execution-order link before the second, an export included.
@@ -138,6 +171,22 @@ test('a confirmed source run leaves a later refusal clean and counts as a run of
  await f.run();
  assert.deepEqual(f.runs,['vars']);assert.notEqual(operation.nodeApply.target_preflight_effect_possible,true);
  assert.equal((await preflightVariablesToTable({operation},{deadline:Date.now()+1000})).verified,true);
+});
+
+for(const [name,request,runs] of [
+ ['a union of variables',{target:{kind:'new',type:'variables.column_union'},variable_inputs:[{source:ref('middle'),output:0,input:0,kind:'variables'}],parameters:{}},true],
+ ['an existing union of variables',{target:{kind:'existing',type:'variables.column_union',ref:ref('edited')},variable_inputs:[{source:ref('middle'),output:0,input:0,kind:'variables'}],parameters:{}},true],
+ ['a new CrossTable',{target:{kind:'new',type:'transform.cross_table'},inputs:[{source:ref('middle'),output:0,input:0}],parameters:{row_keys:[]}},true],
+ ['a new Missing values node',{target:{kind:'new',type:'preprocessing.data_recovery'},inputs:[{source:ref('middle'),output:0,input:0}],parameters:{}},true],
+ ['a new Calculator',{target:{kind:'new',type:'transform.calculator'},inputs:[{source:ref('middle'),output:0,input:0}]},false],
+])test('finish done and '+name+' behind a REST that has already run',async()=>{
+ // The check of these nodes can run their source once more, though its output is active.
+ for(const [origin,finish] of [['integration.rest_request','done'],['integration.rest_request','execute'],['imports.text','done']]){
+  const f=fixture({nodes:[node('origin',origin),node('middle'),node('edited',request.target.type)],links:[link('origin','middle')],request:{finish,...request}});
+  let checked=0;const run=withSourceActivation({beforeTarget:async()=>{checked++;return {verified:true};}},f.options,{...config,...f.runner}).beforeTarget({deadline:Date.now()+60000});
+  if(runs&&finish==='done'&&origin!=='imports.text'){await assert.rejects(run,error=>refused(error,'middle','«origin»'));assert.equal(checked,0);}
+  else{await run;assert.equal(checked,1);}
+ }
 });
 
 test('tree conversions keep their own source route',()=>{
