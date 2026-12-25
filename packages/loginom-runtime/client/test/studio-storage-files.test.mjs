@@ -23,9 +23,9 @@ const records = [
 
 function fixture({
   lostReply = false, occupied = false, filtered = false, wrongParent = false, race = false,
-  noServerResult = false, foreignDialog = false, activeUpload = false, splitFolders = false,
+  noServerResult = false, foreignDialog = false, activeUpload = false, splitFolders = false, deleteOverlay,
   sourceInSubfolder = false, sourceSize = 1, destinationSize = 0, driftAfterCopy = false, mkdirDrift,
-  folderDriftAfterTransfer, destinationDriftBeforeTransfer, firstFilesTab,
+  folderDriftAfterTransfer, destinationDriftBeforeTransfer, firstFilesTab, initialTab = 'source',
   artifactRoot, archive, archiveEventName = 'kept.zip', failArchiveClick = false,
   archiveItemOutsideMenu = false, archiveDelivery = 'owned', archiveBusy, changeArchiveReceipt, foreignArchive = archive,
 } = {}) {
@@ -86,8 +86,17 @@ function fixture({
   f.addElement(root, 'button', {tid: sourceForm + ';btnDelete',
     text: 'Удалить', ext: {isDisabled: () => false}}).click = () => {
     events.push('open-delete');
+    root.classList.add('bg-mask-message');
+    const backdrop = f.addElement(root, 'div', {className: 'x-mask'});
     const prompt = f.addElement(f.document.body, 'div', {className: 'x-window x-message-box',
       ext: {$className: 'Ext.window.MessageBox', modal: true}});
+    const close = () => {
+      prompt.remove();
+      backdrop.remove();
+      root.classList.remove('bg-mask-message');
+    };
+    if (deleteOverlay === 'mask') f.addElement(root, 'div', {className: 'x-mask-msg'});
+    if (deleteOverlay === 'dialog') f.showErrorDialog();
     f.addElement(prompt, 'span', {tid: 'msgbox;p.h;p.t', text: 'Loginom 7.4.2'});
     f.addElement(prompt, 'div', {text: 'Вы действительно хотите удалить выделенное?'});
     f.addElement(prompt, 'button', {tid: 'msgbox;tlb;yes', text: 'Удалить',
@@ -97,12 +106,12 @@ function fixture({
         files.delete(row.data.FilePath);
         rows.splice(rows.indexOf(row), 1);
       }
-      prompt.remove();
+      close();
     };
     f.addElement(prompt, 'button', {tid: 'msgbox;tlb;no', text: 'Нет',
       ext: {isDisabled: () => false}}).click = () => {
       events.push('cancel-delete');
-      prompt.remove();
+      close();
     };
   };
   class FileStorageForm {}
@@ -119,6 +128,7 @@ function fixture({
   sender.FDownloadViewController = {FFileLoaders: archiveBusy === 'download-loader' ? [{}] : []};
   const work = f.main.Items.Workspace;
   work.items = {items: [f.card]};
+  const tabActivations = [];
   let otherSender;
   if (splitFolders) {
     const destinationRoot = f.addElement(f.document.body, 'div', {tid: destinationForm});
@@ -147,15 +157,27 @@ function fixture({
     }
     work.getActiveTab = () => active;
     tab.click = () => {
+      tabActivations.push('destination');
       active = destinationCard;
       tab.classList.add('x-tab-active');
       f.tab.classList.remove('x-tab-active');
     };
     f.tab.click = () => {
+      tabActivations.push('source');
       active = f.card;
       f.tab.classList.add('x-tab-active');
       tab.classList.remove('x-tab-active');
     };
+    if (initialTab === 'destination') {
+      active = destinationCard;
+      tab.classList.add('x-tab-active');
+    }
+    if (initialTab === 'third') {
+      const thirdTab = f.addElement(f.document.body, 'button', {tid: tabPrefix + '-3', className: 'x-tab-active'});
+      active = {tab: {el: {dom: thirdTab}}};
+      work.items.items.push(active);
+    }
+    if (initialTab !== 'source') f.tab.classList.remove('x-tab-active');
   }
   const create = f.addElement(root, 'button', {tid: sourceForm + ';btnCreateDirectory',
     text: 'Создать каталог', ext: {isDisabled: () => false}});
@@ -276,6 +298,9 @@ function fixture({
       saveAs: path => {
         downloadAccess.push('save');
         if (foreign) events.push('save-foreign-download');
+        if (archiveDelivery === 'delayed-event' || archiveDelivery === 'closed-files-tab') {
+          setTimeout(() => { sender.FCurrentArchivingCount = 0; }, 8);
+        }
         return writeFile(path, foreign ? foreignArchive : archive);
       },
       failure: async () => null,
@@ -328,6 +353,11 @@ function fixture({
               return;
             }
             if (archiveDelivery === 'no-transition') sender.FCurrentArchivingCount = 0;
+            if (archiveDelivery === 'missing-link') {
+              sender.FCurrentArchivingCount = 0;
+              downloads.emit('download', download(ownedUrl));
+              return;
+            }
             if (archiveDelivery === 'sender-replaced') {
               f.controller.FController.FFileSenderManager = Object.assign(new FileSenderManager(), sender);
             }
@@ -352,6 +382,7 @@ function fixture({
               }, 100);
             } else {
               emitDownload();
+              if (archiveDelivery === 'owned') sender.FCurrentArchivingCount = 0;
               if (archiveDelivery === 'ambiguous-events') downloads.emit('download', download(ownedUrl, true));
             }
           }, 5);
@@ -402,7 +433,7 @@ function fixture({
     },
   });
   return {downloadAccess, run: (args = request, tool = 'dock_storage_create_directory') => runtime.runStudioOp(findStudioOp(tool), args),
-    runtime, events, directories, files, downloadListeners: () => documentClicks.size + downloads.listenerCount('download'),
+    runtime, events, directories, files, tabActivations, downloadListeners: () => documentClicks.size + downloads.listenerCount('download'),
     sourceActive: () => f.main.Items.Workspace.getActiveTab() === f.card};
 }
 
@@ -506,20 +537,35 @@ test('STORAGE-92 renames one regular file, verifies the bytes and leaves its nei
   assert.deepEqual(f.events, ['move']);
 });
 
-test('STORAGE-187 and 195 delete only the verified selection or leave it unchanged on No', async () => {
+test('STORAGE-187 and 195 use the owned masked delete prompt to apply or cancel', async t => {
   const path = parent + '/kept.csv';
   for (const mode of ['cancel', 'apply']) {
-    const f = fixture();
-    const tool = 'dock_storage_delete_files';
-    const args = {operation_id: 'delete-one', paths: [path], mode};
-    const result = await f.run(args, tool);
-    assert.equal(result.status, 'SUCCEEDED', result.error?.message);
-    assert.equal(result.effect_possible, mode === 'apply');
-    assert.equal(result.output.applied, mode === 'apply');
-    assert.equal(f.files.has(path), mode === 'cancel');
-    assert.deepEqual([...f.directories], [parent, existingDirectory]);
-    assert.deepEqual(await f.run(args, tool), result);
-    assert.deepEqual(f.events, ['open-delete', mode === 'apply' ? 'delete' : 'cancel-delete']);
+    await t.test(mode, async () => {
+      const f = fixture();
+      const tool = 'dock_storage_delete_files';
+      const args = {operation_id: 'delete-one', paths: [path], mode};
+      const result = await f.run(args, tool);
+      assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+      assert.equal(result.effect_possible, mode === 'apply');
+      assert.equal(result.output.applied, mode === 'apply');
+      assert.equal(f.files.has(path), mode === 'cancel');
+      assert.deepEqual([...f.directories], [parent, existingDirectory]);
+      assert.deepEqual(await f.run(args, tool), result);
+      assert.deepEqual(f.events, ['open-delete', mode === 'apply' ? 'delete' : 'cancel-delete']);
+    });
+  }
+});
+
+test('STORAGE-195 refuses a foreign mask or dialog alongside the owned delete prompt', async () => {
+  const path = parent + '/kept.csv';
+  for (const deleteOverlay of ['mask', 'dialog']) {
+    const f = fixture({deleteOverlay});
+    const result = await f.run({operation_id: 'delete-blocked', paths: [path], mode: 'apply'}, 'dock_storage_delete_files');
+    assert.equal(result.status, 'NOT_APPLIED', deleteOverlay);
+    assert.match(result.error?.message, /unrelated Studio overlay/);
+    assert.equal(result.cleanup_complete, false);
+    assert.deepEqual([...f.files], [path]);
+    assert.deepEqual(f.events, ['open-delete']);
   }
 });
 
@@ -534,6 +580,40 @@ test('STORAGE-169 moves one regular file between two exact folders with verified
   assert.deepEqual([...f.files], [destination]);
   assert.deepEqual(f.events, ['move']);
   assert.ok(f.sourceActive());
+});
+
+test('STORAGE-164 and 169 accept either exact Files tab as the starting tab for copy and move', async t => {
+  const path = parent + '/kept.csv';
+  const args = {operation_id: 'transfer-from-destination', path, directory: existingDirectory};
+  for (const [tool, method] of [['dock_storage_copy_to', 'copy'], ['dock_storage_move_file', 'move']]) {
+    await t.test(method, async () => {
+      const f = fixture({splitFolders: true, initialTab: 'destination', destinationSize: 1});
+      const result = await f.run(args, tool);
+      assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+      assert.equal(result.effect_possible, true);
+      assert.equal(f.files.has(path), method === 'copy');
+      assert.ok(f.files.has(existingDirectory + '/kept.csv'));
+      assert.ok(f.files.has(existingDirectory + '/neighbor.txt'));
+      assert.deepEqual(f.events, [method]);
+      assert.equal(f.tabActivations[0], 'source');
+      assert.ok(f.tabActivations.includes('destination'));
+      assert.ok(f.sourceActive());
+    });
+  }
+});
+
+test('STORAGE-164 and 169 refuse to switch tabs or mutate files when a third tab is active', async () => {
+  const path = parent + '/kept.csv';
+  for (const tool of ['dock_storage_copy_to', 'dock_storage_move_file']) {
+    const f = fixture({splitFolders: true, initialTab: 'third'});
+    const result = await f.run({operation_id: 'transfer-from-third', path, directory: existingDirectory}, tool);
+    assert.equal(result.status, 'NOT_APPLIED', tool);
+    assert.equal(result.effect_possible, false);
+    assert.equal(result.cleanup_complete, true);
+    assert.deepEqual([...f.files], [path]);
+    assert.deepEqual(f.tabActivations, []);
+    assert.deepEqual(f.events, []);
+  }
 });
 
 function singleFileZip(name, content) {
@@ -558,7 +638,7 @@ function singleFileZip(name, content) {
   return Buffer.concat([local, filename, content, central, filename, end]);
 }
 
-test('STORAGE-134 publishes only an intact ZIP of the exact selected file in the session artifacts root', async t => {
+test('STORAGE-134 publishes only the intact ZIP when Studio finishes archiving just after the anchor click', async t => {
   const artifactRoot = await mkdtemp(join(tmpdir(), 'storage-zip-test-'));
   t.after(() => rm(artifactRoot, {recursive: true, force: true}));
   const archive = singleFileZip('kept.csv', Buffer.of(42));
@@ -888,7 +968,7 @@ test('ZIP uses the Studio 7.4.2 item inside the owned split button menu', async 
 test('ZIP handles only the unique download bound to its menu click, even with an identical foreign filename', async t => {
   for (const archiveDelivery of [
     'owned', 'delayed-event', 'foreign-only', 'ambiguous-anchors', 'ambiguous-events',
-    'foreign-first', 'parallel', 'no-transition', 'early-event', 'sender-replaced',
+    'foreign-first', 'parallel', 'no-transition', 'missing-link', 'early-event', 'sender-replaced',
   ]) {
     const artifactRoot = await mkdtemp(join(tmpdir(), 'storage-zip-attribution-'));
     t.after(() => rm(artifactRoot, {recursive: true, force: true}));

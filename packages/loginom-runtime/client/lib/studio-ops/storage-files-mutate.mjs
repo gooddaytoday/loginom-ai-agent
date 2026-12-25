@@ -14,10 +14,11 @@ function fileChangeOp(kind, properties, description) {
   const actionKey = 'storage.' + kind;
   const copy = kind === 'copy_to';
   const actionUncertain = copy ? 'STORAGE_COPY_UNCONFIRMED' : uncertainCode;
+  const tabInstruction = copy || kind === 'move_file' ? '' : ' In the prepared Files tab, open the exact source folder first.';
   return {
     tool: {
       name: 'dock_storage_' + kind,
-      description: description + ' In the prepared Files tab, open the exact source folder first. See references/studio/storage-files-mutate.md.',
+      description: description + tabInstruction + ' See references/studio/storage-files-mutate.md.',
       inputSchema: studioObjectSchema({
         operation_id: {type: 'string', pattern: '^[A-Za-z0-9_.:-]{1,128}$'}, ...properties,
       }, ['operation_id', ...Object.keys(properties).filter(key => key !== 'mode')]),
@@ -93,10 +94,10 @@ export const storageFilesRenameOp = fileChangeOp('rename_file', {path: pathSchem
   'Rename one supported regular file without replacing an existing entry or changing the file extension.');
 
 export const storageFilesCopyToOp = fileChangeOp('copy_to', {path: pathSchema, directory: pathSchema},
-  'Copy one regular file without replacement. Open the destination in a second Files tab, then activate the source tab.');
+  'Copy one regular file without replacement. Open the exact source and destination in separate Files tabs. Either tab can be active.');
 
 export const storageFilesMoveOp = fileChangeOp('move_file', {path: pathSchema, directory: pathSchema},
-  'Move one supported regular file without replacement. Open the destination in a second Files tab, then activate the source tab.');
+  'Move one supported regular file without replacement. Open the exact source and destination in separate Files tabs. Either tab can be active.');
 
 export const storageFilesDeleteOp = fileChangeOp('delete_files', {paths: pathsSchema, mode: {enum: ['apply', 'cancel']}},
   'Delete only the explicitly supplied regular files. Select those exact rows in Studio first. Use mode:"cancel" to answer No and verify no change.');
@@ -123,9 +124,9 @@ async function changeFilesInBrowser(task, runtime, session, table, readback) {
   const {parent, directory, paths, destination, deadline, mode, copy} = task;
   const {guard: guardSession, prep, main, conn} = session(rt, task);
   const workspace = main?.Items?.Workspace;
-  const sourceCard = workspace?.getActiveTab?.();
+  const crossFolder = directory !== parent;
   let activeParent = parent;
-  let files = table(rt, main, parent, guardSession);
+  let files, sourceCard, destinationCard, destinationBefore;
   let storage, before, prompt, attemptedPrompt = false, applied = false, clean = true;
   let navigationPending = false;
   const {refresh, snapshot, inventory, absent, matches} = readback(rt, {
@@ -135,7 +136,7 @@ async function changeFilesInBrowser(task, runtime, session, table, readback) {
 
   function guard(expectedModal = prompt) {
     files.guard();
-    const layers = rt.classifyOverlays({prep, expectedModal});
+    const layers = rt.classifyOverlays({prep, expectedModal, ownedWizard: expectedModal ? files.root : null});
     need(![...layers.foreignDialogs, ...layers.menus, ...layers.blockingMasks]
       .some(element => !element.closest('.x-hidden-offsets')), 'An unrelated Studio overlay appeared');
   }
@@ -222,9 +223,6 @@ async function changeFilesInBrowser(task, runtime, session, table, readback) {
     return {verified: true, applied};
   }
 
-  let destinationCard, destinationBefore;
-  const crossFolder = directory !== parent;
-
   async function readDestinationFolder() {
     await activate(destinationCard, directory);
     try {
@@ -234,15 +232,25 @@ async function changeFilesInBrowser(task, runtime, session, table, readback) {
   }
 
   try {
+    const activeTab = workspace?.getActiveTab?.();
+    if (crossFolder) {
+      const tabs = workspace?.items?.items ?? [];
+      const findFilesTab = (folder, label) => one(tabs.filter(card => {
+        const form = card?.Controller?.FController;
+        return form?.constructor?.name === 'FileStorageForm'
+          && form.FFileSenderManager?.CurrentDirectory === folder + '/';
+      }), label);
+      sourceCard = findFilesTab(parent, 'source Files tab');
+      destinationCard = findFilesTab(directory, 'destination Files tab');
+      need(sourceCard && destinationCard && sourceCard !== destinationCard, 'Open the exact source and destination in separate Files tabs');
+      need(activeTab === sourceCard || activeTab === destinationCard, 'Activate the source or destination Files tab');
+      activeParent = activeTab === destinationCard ? directory : parent;
+    }
+    files = table(rt, main, activeParent, guardSession);
     guard();
     storage = await conn.Session.get_FileStorage();
     if (crossFolder) {
-      destinationCard = one((workspace.items?.items ?? []).filter(card => {
-        const form = card.Controller?.FController;
-        return card !== sourceCard && form?.constructor?.name === 'FileStorageForm'
-          && form.FFileSenderManager?.CurrentDirectory === directory + '/';
-      }), 'destination Files tab');
-      need(destinationCard, 'Open the exact destination in a second Files tab');
+      if (activeTab === destinationCard) await activate(sourceCard, parent);
       destinationBefore = await readDestinationFolder();
     }
     await refresh();
@@ -330,6 +338,6 @@ async function changeFilesInBrowser(task, runtime, session, table, readback) {
         // Keep cleanup pending when the exact prompt or unchanged storage cannot be proved.
       }
     }
-    return {applied, clean: clean && !applied && !attemptedPrompt && !navigationPending && activeParent === parent, reason: String(error.message).slice(0, 240)};
+    return {applied, clean: clean && !applied && !attemptedPrompt && !navigationPending, reason: String(error.message).slice(0, 240)};
   }
 }

@@ -210,7 +210,7 @@ function zipSurface(task, runtime, session, table, readback) {
     let storage, clean = command === 'prepare', attempted = false;
     try {
       if (command === 'confirm') {
-        archiveCount(1);
+        archiveCount();
         selection();
         return true;
       }
@@ -251,7 +251,7 @@ function zipSurface(task, runtime, session, table, readback) {
           await until(() => {
             need(!ambiguous, 'The archive link is ambiguous');
             if (link) {
-              archiveCount(1);
+              archiveCount();
               return true;
             }
             sample();
@@ -260,7 +260,8 @@ function zipSurface(task, runtime, session, table, readback) {
         } finally { document.removeEventListener('click', capture, true); }
         return link;
       }
-      archiveCount(command === 'prepare' ? 0 : 1);
+      if (command === 'prepare') archiveCount(0);
+      else await until(() => archiveCount() === 0);
       guard();
       need(typeof globalThis.crypto?.subtle?.digest === 'function', 'A secure browser context is required for archive verification');
       storage = await conn.Session.get_FileStorage();
@@ -288,7 +289,7 @@ function zipSurface(task, runtime, session, table, readback) {
         clean = false;
         cmp.showMenu();
         await until(() => menuFor(cmp));
-      } else archiveCount(1);
+      } else archiveCount(0);
       return {entries, stamp, evidence, prefix: files.prefix};
     } catch (error) {
       return {clean, attempted, reason: String(error.message).slice(0, 240)};
