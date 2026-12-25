@@ -404,7 +404,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
       (existsSync(${JSON.stringify(remainingStage)}) && path === readFileSync(${JSON.stringify(remainingStage)}, 'utf8'));
     const copiesFor = operationID => createPackageCopy({file:copyJournal, root:'/fixture', record:async () => {}, storage:{
           names:async () => [], ensureDirectory:async () => {}, exists:async path => copyExists(path),
-          busy:async () => false,
+          busy:async () => false, workspace:async () => null,
           digest:async path => copyFiles[path] && existsSync(copyFiles[path])
             ? createHash('sha256').update(readFileSync(copyFiles[path])).digest('hex') : null,
           copy:async (source, target, _digest, stage) => {
