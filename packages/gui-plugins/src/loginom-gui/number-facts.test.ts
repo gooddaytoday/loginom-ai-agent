@@ -81,6 +81,20 @@ test("a dashboard is offered for a table of several rows, and not under the dash
   expect(dashboardSource(history(user("u1"), assistant("a1", [grouped, page]), user("u2"), assistant("a2", [grouped])))?.node.label).toBe("Узел g")
 })
 
+test("a dashboard is offered for the result, not for the agent's own check of it", () => {
+  const named = (id: string, label: string, count: number) => {
+    const part = applied(id, "transform.group_data", count)
+    part.state.metadata.loginom.node.label = label
+    return part
+  }
+  const turn = history(user("u1"), assistant("a1", [named("r", "Итоги", 24), named("d", "Проверка: дубликаты", 5)]))
+
+  expect(dashboardSource(turn)?.node.label).toBe("Итоги")
+  // The line «Откуда эти числа» keeps naming what the turn showed last.
+  expect(turnTable(turn)?.node.label).toBe("Проверка: дубликаты")
+  expect(dashboardSource(history(user("u1"), assistant("a1", [named("d", "Проверка: дубликаты", 5)])))).toBeUndefined()
+})
+
 test("numbers are told from text by the cell type and grouped only when long", () => {
   expect(cellText(integer(5220680), "ru")).toEqual({ text: "5\u00a0220\u00a0680", number: true })
   expect(cellText(integer(2026), "ru")).toEqual({ text: "2026", number: true })
