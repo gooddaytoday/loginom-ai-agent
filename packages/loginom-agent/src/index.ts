@@ -41,6 +41,8 @@ import { Dashboard } from "./dashboard"
 import { DashboardTarget } from "./dashboard-target"
 import { Definition as Packages } from "./package-list-contract"
 import { packageListHandlers } from "./package-list"
+import { dashboardPage } from "./dashboard-page-tool"
+import { dashboardSources } from "./dashboard-sources"
 import { dashboardTools } from "./dashboard-tools"
 import { diagnostics } from "./diagnostics"
 import { dockHostFailure, dockTools } from "./dock"
@@ -731,6 +733,13 @@ export default (
           metadata: { [skillDraftMarker]: draft },
         }),
       })
+      editor.add(
+        dashboardPage({
+          directory: ctx.location.directory,
+          sources: (sessionID) => dashboardSources(storedAssistants(Session.ID.make(sessionID))),
+          denied: (call, file) => rules(call, "edit", [file]),
+        }),
+      )
       editor.add({
         name: connectionRequiredTool,
         description:

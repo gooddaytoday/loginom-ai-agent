@@ -3,81 +3,25 @@
 import { expect, test } from "bun:test"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { Schema } from "effect"
-import { decodePortCell } from "../../loginom-runtime/client/lib/node-port-output.mjs"
-import { nodeResultReply } from "../../loginom-runtime/client/lib/node-result-reply.mjs"
-import { loginomFeedMetadata } from "../../loginom-runtime/client/lib/user-results.mjs"
 import { renderDashboardPage } from "../src/dashboard-page"
 import { dashboardSources } from "../src/dashboard-sources"
 import { dockToolResult } from "../src/dock"
-
-type Row = unknown[]
-const schema = (types: Record<string, string>) =>
-  Object.entries(types).map(([name, type], index) => ({ index, name, label: `Метка ${name}`, type }))
-const tablePort = (types: Record<string, string>, rows: Row[], total = rows.length, port = 0) => ({
-  port,
-  port_guid: `port-${port}`,
-  fresh: true,
-  execution_id: "execution",
-  freshness_basis: "completed_execution_port_source",
-  schema: schema(types),
-  row_count: total,
-  sample: rows.map((row) => row.map((value, index) => decodePortCell(value, Object.values(types)[index]).cell)),
-  sample_rows: rows.length,
-  sample_complete: rows.length === total,
-})
-const variablePort = (values: Record<string, [type: string, value: unknown]>) => ({
-  port: 0,
-  kind: "variables",
-  port_guid: "variables-0",
-  fresh: true,
-  execution_id: "execution",
-  complete: true,
-  count: Object.keys(values).length,
-  variables: Object.entries(values).map(([name, [type, value]], index) => ({
-    id: index,
-    index,
-    name,
-    label: `${name}|сумма`,
-    type,
-    cell: decodePortCell(value, type).cell,
-  })),
-})
+import { nodeReply, tablePort, variablePort } from "./fixture/node-reply"
 
 async function call(
   id: string,
   output: object | undefined,
-  { tool = "dock_node_apply", label = "Итоги", notice = false, status = "SUCCEEDED" } = {},
+  { notice = false, ...options }: Parameters<typeof nodeReply>[2] & { notice?: boolean } = {},
 ) {
-  const node = { document_id: "document", workflow_id: "workflow", node_id: "node" }
-  const outcome = {
-    status,
-    action_key: "node.apply",
-    operation_id: id,
-    phase: "verified",
-    effect_possible: false,
-    cleanup_complete: true,
-    error: null,
-    output: { node, execution: { status: "completed", execution_id: "execution" }, output, warnings: [] },
-  }
-  const reply = nodeResultReply(
-    { operation_id: id, attempt: 1, state: output ? "settled" : "running", outcome: output ? outcome : null },
-    { userProfile: true, tool } as Parameters<typeof nodeResultReply>[1],
-  )
-  const facts = { node: { ref: node, label, type: "transform.group_data" } }
+  const reply = nodeReply(id, output, options)
   const result = await dockToolResult(
-    {
-      ...reply,
-      _meta: {
-        loginom: loginomFeedMetadata(reply, { tool, facts, inputReceipt: undefined }),
-        ...(notice && { loginomWindowRestarted: true }),
-      },
-    } as never,
+    { ...reply, _meta: { ...reply._meta, ...(notice && { loginomWindowRestarted: true }) } } as never,
     1,
   )
   return {
     type: "tool",
     id: crypto.randomUUID(),
-    name: `loginom_${tool}`,
+    name: `loginom_${options.tool ?? "dock_node_apply"}`,
     time: { created: 1, completed: 1_766_669_000_000 },
     state: {
       status: "completed",

@@ -115,9 +115,9 @@ function compact(value: number) {
     ? number(value)
     : `${format({ maximumSignificantDigits: 3 }).format(value / size)} ${name}`
 }
-const withUnit = (text: string, unit?: string) => (unit?.trim() ? `${text} ${unit.trim()}` : text)
+const withUnit = (text: string, unit?: string | null) => (unit?.trim() ? `${text} ${unit.trim()}` : text)
 /** A cell with its unit; a missing or hidden value has none. */
-const amount = (cell: Cell, like: Partial<Shape> | undefined, unit?: string) =>
+const amount = (cell: Cell, like: Partial<Shape> | undefined, unit?: string | null) =>
   num(cell) === undefined ? shown(cell, like) : withUnit(shown(cell, like), unit)
 
 const typeNames: Record<Type, string> = {
@@ -151,7 +151,11 @@ export function renderDashboardPage(input: DashboardPageInput, sources: Source[]
   const facts: Fact[] = []
 
   /** The table of a field's `source` and the indexes of its columns, each by name or by an unambiguous label. */
-  const open = (field: string, from: { source: string; port?: number }, columns: [field: string, name: string][]) => {
+  const open = (
+    field: string,
+    from: { source: string; port?: number | null },
+    columns: [field: string, name: string][],
+  ) => {
     const source = sources.find((item) => item.id === from.source)
     if (!source) {
       const known = sources.slice(-8).map(describe).join("; ")
@@ -168,7 +172,7 @@ export function renderDashboardPage(input: DashboardPageInput, sources: Source[]
       const labelled = table.columns.flatMap((column, index) => (column.label === name ? [index] : []))
       return labelled.length === 1 ? labelled[0] : -1
     }
-    const ported = source.tables.filter((table) => from.port === undefined || table.port === from.port)
+    const ported = source.tables.filter((table) => from.port == null || table.port === from.port)
     const fitting = ported.filter((table) => columns.every(([, name]) => find(table, name) >= 0))
     const table = ported.length === 1 ? ported[0] : fitting.length === 1 ? fitting[0] : undefined
     if (!table)
@@ -555,7 +559,7 @@ function summary(chart: Chart, points: Point[]) {
   return points.filter((point, index) => index === 0 || index === points.length - 1 || point === peak)
 }
 
-function bars(points: Point[], text: (cell: Cell, at: number) => string, unit?: string) {
+function bars(points: Point[], text: (cell: Cell, at: number) => string, unit?: string | null) {
   const all = points.flatMap((point) => point.cells.map((cell) => num(cell) ?? 0))
   const low = Math.min(0, ...all)
   const span = Math.max(0, ...all) - low || 1

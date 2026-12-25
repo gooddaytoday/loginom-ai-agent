@@ -5,14 +5,16 @@ export const dashboardPageMarker = "loginomDashboardPage"
 /** The inert `<template>` of a page that holds its description and every shown number with its Loginom cell. */
 export const dashboardPageData = "loginom-dashboard"
 
+// Models send null for a field they leave out, and the schema they are shown allows it.
+const optional = <S extends Schema.Constraint>(schema: S) => Schema.optional(Schema.NullOr(schema))
 const text = (description: string) => Schema.String.check(Schema.isPattern(/\S/)).annotate({ description })
 const source = {
   source: text("operation_id of a successful Loginom operation of this conversation whose reply returned the rows."),
-  port: Schema.optional(
+  port: optional(
     Schema.Int.annotate({ description: "Output port, only when that operation returned several tables." }),
   ),
 }
-const unit = Schema.optional(
+const unit = optional(
   Schema.String.annotate({
     description: "Unit of the values, such as ₽, шт. or %. Only one the data or the user gives.",
   }),
@@ -22,7 +24,7 @@ const Kpi = Schema.Struct({
   label: text("What the number means, in the user's words."),
   ...source,
   column: text("Column or variable name exactly as in the reply."),
-  take: Schema.optional(
+  take: optional(
     Schema.Literals(["only", "first", "last", "sum"]).annotate({
       description:
         "only (default): the single row or the variable. first / last: that row of the table. sum: the sum of the column over all rows, only for amounts and counts, never for averages or shares.",
@@ -43,13 +45,13 @@ const Chart = Schema.Struct({
     description:
       "Numeric columns of the same unit: they share one axis. Put measures of different units in separate charts.",
   }),
-  order: Schema.optional(
+  order: optional(
     Schema.Literals(["value", "source"]).annotate({
       description:
         "Order of bars and shares. value: largest first, the default for text categories. source: as in the table, for categories with their own order such as weekdays or age groups.",
     }),
   ),
-  top: Schema.optional(
+  top: optional(
     Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 30 })).annotate({
       description: "How many bars to show, 12 by default. The rest stay under the chart.",
     }),
@@ -58,26 +60,26 @@ const Chart = Schema.Struct({
 })
 
 export const DashboardPageInput = Schema.Struct({
-  page: Schema.optional(
+  page: optional(
     Schema.String.annotate({
       description:
         "File name of the page to change, as this tool returned it. Send the whole description again with the change. Omit for a new page.",
     }),
   ),
   title: text("Title of the dashboard."),
-  subtitle: Schema.optional(Schema.String.annotate({ description: "Period, package or filter the numbers cover." })),
-  kpis: Schema.optional(Schema.Array(Kpi).check(Schema.isMaxLength(6)).annotate({ description: "2–4 main numbers." })),
-  charts: Schema.optional(Schema.Array(Chart).check(Schema.isMaxLength(4)).annotate({ description: "1–3 charts." })),
-  table: Schema.optional(
+  subtitle: optional(Schema.String.annotate({ description: "Period, package or filter the numbers cover." })),
+  kpis: optional(Schema.Array(Kpi).check(Schema.isMaxLength(6)).annotate({ description: "2–4 main numbers." })),
+  charts: optional(Schema.Array(Chart).check(Schema.isMaxLength(4)).annotate({ description: "1–3 charts." })),
+  table: optional(
     Schema.Struct({
-      title: Schema.optional(Schema.String),
+      title: optional(Schema.String),
       ...source,
-      columns: Schema.optional(
+      columns: optional(
         Schema.Array(Schema.String).annotate({ description: "Column names in the wanted order. Omit for all." }),
       ),
     }),
   ),
-  notes: Schema.optional(
+  notes: optional(
     Schema.Array(Schema.String).check(Schema.isMaxLength(3)).annotate({
       description: "Short remarks on how the numbers were calculated. No numbers here.",
     }),
