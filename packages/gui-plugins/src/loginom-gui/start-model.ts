@@ -37,10 +37,12 @@ export function recentRows(conversations: readonly Conversation[], now: number) 
     })
 }
 
-/** The attached file the card describes. */
-export function tableFile<File extends { filename: string }>(files: readonly File[]) {
-  return files.find((file) => /\.(csv|tsv|txt|xlsx)$/i.test(file.filename))
-}
+/** Whether a file is a table by its name. Only such a file is read before the task is sent. */
+export const isTable = (filename: string) => /\.(csv|tsv|txt|xlsx)$/i.test(filename)
+
+/** The attached files the card names. A package has a card of its own above the field. */
+export const describedFiles = <File extends { filename: string }>(files: readonly File[]) =>
+  files.filter((file) => !/\.lgp$/i.test(file.filename))
 
 /** What the card offers, the main action first: only what these columns allow. */
 export function fileActions(columns: Extract<FileSummary, { status: "table" }>["columns"]) {
@@ -50,7 +52,6 @@ export function fileActions(columns: Extract<FileSummary, { status: "table" }>["
 
   if (!columns.some((column) => column.kind === "date")) return ["totals" as const, "errors" as const]
 
-  const money = numbers.some((column) => /amount|revenue|sales|sum|выручк|сумм|продаж/i.test(column.name))
-
-  return [money ? ("revenue" as const) : ("months" as const), "forecast" as const, "errors" as const]
+  // A column's name does not say what it means: a payment's amount is not revenue.
+  return ["months" as const, "forecast" as const, "errors" as const]
 }

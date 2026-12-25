@@ -7,7 +7,7 @@ test("every task the start screen sends is a task for Loginom", () => {
   for (const messages of [en, ru]) {
     const prompts = Object.entries(messages).filter(([key]) => /^start\w+Prompt$/.test(key))
 
-    expect(prompts).toHaveLength(6)
+    expect(prompts).toHaveLength(5)
     for (const [, text] of prompts) expect(text).toContain("Loginom")
   }
 })

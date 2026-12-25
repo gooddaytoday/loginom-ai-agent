@@ -1,13 +1,13 @@
-import { fileSummaryRpc, type FileSummary } from "@loginom-ai-agent/loginom-agent/file-summary"
+import { fileSummaryRpc } from "@loginom-ai-agent/loginom-agent/file-summary"
 import { isRepeatSkill } from "@loginom-ai-agent/product"
 import type { Plugin } from "@opencode/plugin/gui"
 import { BuiltinSlot, type NewSessionSlotInput } from "@opencode/plugin/gui/builtin"
 import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
-import { For, Match, Show, Switch, createResource, onCleanup } from "solid-js"
+import { For, Match, Show, Switch, createMemo, createResource, onCleanup } from "solid-js"
 import { useRepeats } from "./catalog-profile"
 import type definition from "./index"
-import { fileActions, recentRows, startCase, tableFile } from "./start-model"
+import { describedFiles, fileActions, isTable, recentRows, startCase } from "./start-model"
 
 const exampleOrigin = "loginom-gui.example"
 
@@ -58,7 +58,6 @@ export const registerStartScreen: Plugin.Setup<typeof definition> = (ctx) => {
   )
 
   const actions = {
-    revenue: ["startRevenue", "startRevenuePrompt"],
     months: ["startMonths", "startMonthsPrompt"],
     forecast: ["startForecast", "startForecastPrompt"],
     totals: ["startTotals", "startTotalsPrompt"],
@@ -74,75 +73,15 @@ export const registerStartScreen: Plugin.Setup<typeof definition> = (ctx) => {
       timeZone: "UTC",
     }).formatRange(new Date(value.from), new Date(value.to))
 
-  const FileCard = (props: {
-    input: NewSessionSlotInput
-    name: string
-    summary: Extract<FileSummary, { status: "table" }>
-  }) => (
-    <>
-      <h1 class="text-[26px] font-[600] leading-8 text-v2-text-text-base @max-xl:text-[20px] @max-xl:leading-6">
-        {ctx.t("startFile")}
-      </h1>
-      <section
-        data-slot="start-file"
-        aria-label={props.name}
-        class="mt-3 rounded-[10px] border border-t-4 border-v2-border-border-base border-t-v2-text-text-accent px-4 py-3"
-      >
-        <h2 class="truncate text-[17px]! font-semibold! leading-6 text-v2-text-text-base!">{props.name}</h2>
-        <dl class="mt-1 flex flex-wrap gap-x-6 gap-y-1">
-          <For
-            each={[
-              ...(props.summary.rows === undefined
-                ? []
-                : [["startFileRows", new Intl.NumberFormat(ctx.locale.locale()).format(props.summary.rows)] as const]),
-              ["startFileColumns", String(props.summary.columns.length)] as const,
-              ...(props.summary.period ? [["startFilePeriod", period(props.summary.period)] as const] : []),
-            ]}
-          >
-            {([label, value]) => (
-              <div class="flex flex-col">
-                <dt class="text-[13px] leading-5 text-v2-text-text-muted">{ctx.t(label)}</dt>
-                <dd class="text-[18px] leading-6 text-v2-text-text-base">{value}</dd>
-              </div>
-            )}
-          </For>
-        </dl>
-        <div class="mt-3 flex flex-wrap gap-2">
-          <Show
-            when={repeated(props.input)}
-            fallback={
-              <For each={fileActions(props.summary.columns)}>
-                {(action, index) => (
-                  <Button
-                    variant={index() === 0 ? "contrast" : "neutral"}
-                    onClick={() => props.input.start(ctx.t(actions[action][1]), exampleOrigin)}
-                  >
-                    {ctx.t(actions[action][0])}
-                  </Button>
-                )}
-              </For>
-            }
-          >
-            {(skill) => (
-              <Button variant="contrast" onClick={() => props.input.send()}>
-                {ctx.t("rerun.run", { name: skill().name })}
-              </Button>
-            )}
-          </Show>
-        </div>
-      </section>
-    </>
-  )
-
-  // The analyser reads the file on the server, so the window stays free; a file it cannot read gets no card.
-  const Heading = (props: { input: NewSessionSlotInput }) => {
-    const file = () => tableFile(props.input.files())
+  /** One attached file. Alone it has the room for its facts and for what can be done with it; among others, one line. */
+  const FileFacts = (props: { input: NewSessionSlotInput; name: string; path: string; alone: boolean }) => {
     const lifetime = new AbortController()
 
     onCleanup(() => lifetime.abort())
 
+    // The analyser reads the file on the server, so the window stays free.
     const [summary] = createResource(
-      () => file()?.path,
+      () => isTable(props.name) && props.path,
       (path) =>
         ctx.servers
           .get(props.input.server)
@@ -156,55 +95,159 @@ export const registerStartScreen: Plugin.Setup<typeof definition> = (ctx) => {
           )
           .catch(() => undefined),
     )
-
     // Guarded reads: the draft page must not suspend while the file is read.
     const table = () => {
       if (summary.state !== "ready") return
 
       return summary.latest?.status === "table" ? summary.latest : undefined
     }
-
-    const card = () => {
-      const current = file()
+    const facts = () => {
       const found = table()
 
-      if (current && found) return { name: current.filename, summary: found }
+      return (
+        found && [
+          ...(found.rows === undefined
+            ? []
+            : [["startFileRows", new Intl.NumberFormat(ctx.locale.locale()).format(found.rows)] as const]),
+          ["startFileColumns", String(found.columns.length)] as const,
+          ...(found.period ? [["startFilePeriod", period(found.period)] as const] : []),
+        ]
+      )
+    }
+    // Every file gets a word: without one it looks as if it had not been added.
+    const note = () => {
+      if (!isTable(props.name)) return ctx.t("startFileOther")
+
+      return ctx.t(summary.loading ? "startFileReading" : "startFileUnread")
     }
 
     return (
-      <Show
-        when={card()}
-        keyed
-        fallback={
-          <Switch>
-            <Match when={repeated(props.input)}>
-              {(skill) => (
-                <>
-                  <h1 class="text-center text-[28px] font-[600] leading-8 text-v2-text-text-base @max-xl:text-[22px]">
-                    {ctx.t("rerun.heading", { name: skill().name })}
-                  </h1>
-                  <p class="mt-2 text-center text-[15px] text-v2-text-text-muted">{ctx.t("rerun.drop")}</p>
-                </>
-              )}
-            </Match>
-            <Match when={file() || startCase(props.input.conversations()) === "day"}>
-              <Question />
-              <Show when={summary.loading}>
-                <p class="mt-2 text-center text-[13px] text-v2-text-text-muted" role="status">
-                  {ctx.t("startFileReading")}
-                </p>
-              </Show>
-            </Match>
-            <Match when={startCase(props.input.conversations()) === "first"}>
-              <First input={props.input} />
-            </Match>
-          </Switch>
-        }
+      <li
+        class="min-w-0"
+        classList={{
+          "py-2": props.alone,
+          "flex flex-wrap items-baseline justify-between gap-x-4 border-t border-v2-border-border-base py-1 first:border-t-0": !props.alone,
+        }}
       >
-        {(found) => <FileCard input={props.input} name={found.name} summary={found.summary} />}
-      </Show>
+        <h2
+          class="min-w-0 max-w-full truncate leading-6 font-[600]! text-v2-text-text-base!"
+          classList={{ "text-[17px]!": props.alone, "text-[15px]!": !props.alone }}
+        >
+          {props.name}
+        </h2>
+        <Show
+          when={facts()}
+          fallback={
+            <p class="text-[13px] leading-5 text-v2-text-text-muted" role="status">
+              {note()}
+            </p>
+          }
+        >
+          {(items) => (
+            <Show
+              when={props.alone}
+              fallback={
+                <p class="text-[13px] leading-5 text-v2-text-text-muted">
+                  {items()
+                    .map(([label, value]) => `${ctx.t(label)}: ${value}`)
+                    .join(" · ")}
+                </p>
+              }
+            >
+              <dl class="mt-1 flex flex-wrap gap-x-6 gap-y-1">
+                <For each={items()}>
+                  {([label, value]) => (
+                    <div class="flex flex-col">
+                      <dt class="text-[13px] leading-5 text-v2-text-text-muted">{ctx.t(label)}</dt>
+                      <dd class="text-[18px] leading-6 text-v2-text-text-base">{value}</dd>
+                    </div>
+                  )}
+                </For>
+              </dl>
+            </Show>
+          )}
+        </Show>
+        {/* For several files a ready task would not say which one it means. */}
+        <Show when={props.alone && !repeated(props.input) && table()}>
+          {(found) => (
+            <div class="mt-3 flex flex-wrap gap-2">
+              <For each={fileActions(found().columns)}>
+                {(action, index) => (
+                  <Button
+                    variant={index() === 0 ? "contrast" : "neutral"}
+                    onClick={() => props.input.start(ctx.t(actions[action][1]), exampleOrigin)}
+                  >
+                    {ctx.t(actions[action][0])}
+                  </Button>
+                )}
+              </For>
+            </div>
+          )}
+        </Show>
+      </li>
     )
   }
+
+  const FilesCard = (props: { input: NewSessionSlotInput }) => {
+    const names = createMemo(() => new Map(describedFiles(props.input.files()).map((file) => [file.path, file.filename])))
+    const heading = () => ctx.t(names().size === 1 ? "startFile" : "startFiles")
+
+    return (
+      <>
+        <h1 class="text-[26px] font-[600] leading-8 text-v2-text-text-base @max-xl:text-[20px] @max-xl:leading-6">
+          {heading()}
+        </h1>
+        <section
+          data-slot="start-file"
+          aria-label={heading()}
+          class="mt-3 rounded-[10px] border border-t-4 border-v2-border-border-base border-t-v2-text-text-accent px-4 py-1"
+        >
+          <ul class="max-h-[32vh] overflow-y-auto">
+            <For each={[...names().keys()]}>
+              {(path) => (
+                <FileFacts input={props.input} path={path} name={names().get(path) ?? ""} alone={names().size === 1} />
+              )}
+            </For>
+          </ul>
+          <Show when={repeated(props.input)}>
+            {(skill) => (
+              <Button class="mt-1 mb-2" variant="contrast" onClick={() => props.input.send()}>
+                {ctx.t("rerun.run", { name: skill().name })}
+              </Button>
+            )}
+          </Show>
+        </section>
+      </>
+    )
+  }
+
+  const Heading = (props: { input: NewSessionSlotInput }) => (
+    <Show
+      when={describedFiles(props.input.files()).length}
+      fallback={
+        <Switch>
+          <Match when={repeated(props.input)}>
+            {(skill) => (
+              <>
+                <h1 class="text-center text-[28px] font-[600] leading-8 text-v2-text-text-base @max-xl:text-[22px]">
+                  {ctx.t("rerun.heading", { name: skill().name })}
+                </h1>
+                <p class="mt-2 text-center text-[15px] text-v2-text-text-muted">{ctx.t("rerun.drop")}</p>
+              </>
+            )}
+          </Match>
+          <Match when={startCase(props.input.conversations()) === "day"}>
+            <Question />
+          </Match>
+          <Match when={startCase(props.input.conversations()) === "first"}>
+            <First input={props.input} />
+          </Match>
+        </Switch>
+      }
+    >
+      <FilesCard input={props.input} />
+    </Show>
+  )
 
   ctx.add(BuiltinSlot, {
     at: "session.new.heading",
@@ -217,7 +260,7 @@ export const registerStartScreen: Plugin.Setup<typeof definition> = (ctx) => {
     render: (input) => (
       <>
         {ctx.t(
-          tableFile(input.files())
+          describedFiles(input.files()).length
             ? "startPlaceholderFile"
             : startCase(input.conversations()) === "first"
               ? "startPlaceholderFirst"
@@ -268,7 +311,7 @@ export const registerStartScreen: Plugin.Setup<typeof definition> = (ctx) => {
       <Show
         when={
           startCase(props.input.conversations()) === "day" &&
-          !tableFile(props.input.files()) &&
+          !describedFiles(props.input.files()).length &&
           !repeated(props.input)
         }
       >
