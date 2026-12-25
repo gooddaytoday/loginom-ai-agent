@@ -14,6 +14,7 @@ import {
   findingGroup,
   getFindingSelection,
   initialReviewSelectionState,
+  onlyOffer,
   proposedApproach,
   readableReport,
   retrySelectionState,
@@ -25,6 +26,7 @@ import {
   reviewRounds,
   selectedCount,
   setFindingNote,
+  splitOffer,
   unanswered,
   uncheckedEdits,
 } from "./package-review-machine"
@@ -333,6 +335,57 @@ test("a further round takes what is not fixed, tells how it went before and work
   // The latest word on a finding counts, and a round without a report says that it is not known.
   const second = [...first, { promptID: "fix_2", plan: again.plan, last: true, begun: true }]
   expect(reviewOutcome(second)).toMatchObject({ fixed: 1, reported: false, items: [{ status: "fixed" }, { status: undefined }] })
+})
+
+const tidy = {
+  id: "tidy-scheme",
+  category: "readability",
+  kind: "note",
+  group: "reading",
+  severity: "low",
+  title: "Навести порядок в схеме",
+  evidence: "2 узла: «Узел14» → «Выручка по филиалам», «Фильтр 1» → «Продажи за март».",
+  nodes: [{ label: "Узел14" }, { label: "Фильтр 1" }],
+  approaches: [{ id: "names", label: "Дать узлам понятные названия", description: "Формулы и связи не изменятся." }],
+} satisfies PackageReviewReport["findings"][number]
+const offered = { ...kinds, findings: [tidy, ...kinds.findings] } satisfies PackageReviewReport
+
+test("the offer to tidy the diagram is apart from the findings and waits for the person", () => {
+  expect(splitOffer(offered)).toEqual({ rest: kinds, offer: tidy })
+  expect(splitOffer(kinds)).toEqual({ rest: kinds, offer: undefined })
+  expect(Object.keys(initialReviewSelectionState(offered).selected)).toEqual(["input", "period"])
+  expect(reviewHeadline(splitOffer({ ...report, findings: [tidy] }).rest)).toEqual({ kind: "clean", priced: false })
+  // A plan saved by an earlier version can hold only the person's own words, and no findings.
+  expect([["tidy-scheme"], ["tidy-scheme", "input"], ["input"], []].map(onlyOffer)).toEqual([true, false, false, false])
+})
+
+test("the offer is one item of the plan, after the fixes, and outside the number of fixed findings", () => {
+  const start = initialReviewSelectionState(offered)
+  const { plan, prompt, displayText } = buildReviewSubmission(offered, "msg_review", chooseApproach(start, tidy, "names"))
+  expect(plan.selected.map((item) => item.findingId)).toEqual(["input", "period", "tidy-scheme"])
+  expect(prompt).toContain("3. Навести порядок в схеме\n   findingId: tidy-scheme\n   Узлы: Узел14, Фильтр 1.")
+  expect(prompt).toContain("«Исправил N из 2, ваш пакет не тронут»")
+  expect(displayText).toBe("Внести выбранные улучшения (3): Продажи.lgp")
+
+  const alone = buildReviewSubmission(offered, "msg_review", chooseApproach(initialReviewSelectionState(), tidy, "names"))
+  expect(alone.plan.selected.map((item) => item.findingId)).toEqual(["tidy-scheme"])
+  expect(alone.prompt).not.toContain("Исправил N из")
+  expect(alone.prompt).toContain("«Навёл порядок в схеме, ваш пакет не тронут»")
+  expect(alone.displayText).toBe("Навести порядок в схеме: Продажи.lgp")
+})
+
+test("a result counts the findings, and an unfinished offer goes on in the next round", () => {
+  const { plan } = buildReviewSubmission(offered, "msg_review", chooseApproach(initialReviewSelectionState(offered), tidy, "names"))
+  const names = { findingId: "tidy-scheme", status: "unchecked" as const, text: "переименовал 9 узлов из 14" }
+  const outcome = reviewOutcome(reviewRounds(
+    [said("msg_review"), sent("fix_1", plan), result("told", done, { ...half, status: "fixed", checkedBy: "op" }, names)], "msg_review"))
+  expect(outcome).toMatchObject({ fixed: 2, total: 2, reported: true })
+  expect(outcome.items.map((entry) => entry.item.findingId)).toEqual(["input", "period", "tidy-scheme"])
+
+  const again = buildReviewSubmission(offered, "msg_review", retrySelectionState(offered, outcome), outcome)
+  expect(again.plan.selected.map((item) => item.findingId)).toEqual(["tidy-scheme"])
+  expect(again.prompt).toContain("   В прошлый раз изменено, но не проверено: переименовал 9 узлов из 14")
+  expect(again.displayText).toBe("Навести порядок в схеме: Продажи.lgp")
 })
 
 test("the copy's unchecked edits are named until a later round settles them", () => {

@@ -7,6 +7,7 @@ import {
   readPackageFixRecord,
   readPackageReviewPlan,
   readPackageReviewReport,
+  tidySchemeFindingId,
   type PackageFixRecord,
   type PackageReviewFinding,
   type PackageReviewPlan,
@@ -41,6 +42,15 @@ export function findingGroup(finding: Finding) {
   if (finding.category === "readability") return "reading"
   return finding.category === "error" && (finding.kind ?? "fix") === "fix" ? "total" : "future"
 }
+
+/** «Навести порядок в схеме» is an offer beside the findings: no list, question or number on the card has it. */
+export function splitOffer(report: PackageReviewReport) {
+  const offer = report.findings.find((finding) => finding.id === tidySchemeFindingId)
+  return { rest: offer ? { ...report, findings: report.findings.filter((finding) => finding !== offer) } : report, offer }
+}
+
+/** Whether these findings are only that offer: the card and the request then speak of the diagram and count nothing. */
+export const onlyOffer = (findingIDs: readonly string[]) => findingIDs.length === 1 && findingIDs[0] === tidySchemeFindingId
 
 /** The card's top line. `priced: false` means that numbers could change and nobody has calculated how much. */
 export function reviewHeadline(report: PackageReviewReport) {
@@ -238,7 +248,9 @@ export function buildReviewSubmission(
   state: ReviewSelectionState,
   outcome?: ReviewOutcome,
 ) {
-  const selected = report.findings.flatMap<PackageReviewPlan["selected"][number]>((finding) => {
+  const { rest, offer } = splitOffer(report)
+  // Names come after the fixes, so that they describe what the nodes do in the end.
+  const selected = [...rest.findings, ...(offer ? [offer] : [])].flatMap<PackageReviewPlan["selected"][number]>((finding) => {
     const selection = getFindingSelection(state, finding.id)
     if (!selection) return []
 
@@ -270,6 +282,8 @@ export function formatReviewSubmission(
   context: { answered: ReviewSelectionState["answered"]; outcome?: ReviewOutcome },
 ) {
   const { answered, outcome } = context
+  const tidied = plan.selected.some((item) => item.findingId === tidySchemeFindingId)
+  const fixes = plan.selected.length + plan.customItems.length - (tidied ? 1 : 0)
   const prompt = [
     `Внеси выбранные улучшения в пакет «${plan.packageName}» по пути «${plan.packagePath}».`,
     "Активируй навык workflow-refactor и работай на рабочей копии пакета. Решение о сохранении, замене или отмене оставь аналитику.",
@@ -323,14 +337,19 @@ export function formatReviewSubmission(
     prompt.push(`Свои улучшения пользователя:\n${items.join("\n")}`)
   }
 
+  const told = fixes
+    ? `«Исправил N из ${fixes}, ваш пакет не тронут», где N — только выполненные и проверенные пункты${tidied ? ", порядок в схеме в этот счёт не входит" : ""}; сами пункты не перечисляй`
+    : "«Навёл порядок в схеме, ваш пакет не тронут», а если вышло не со всеми узлами, скажи, сколько названий готово и сколько осталось"
   prompt.push(
-    `Итог по каждому findingId сдай через ${packageFixReportTool}: карточка покажет его по пунктам. В чате напиши одной строкой «Исправил N из ${plan.selected.length + plan.customItems.length}, ваш пакет не тронут», где N — только выполненные и проверенные пункты; сами пункты не перечисляй. Результат отчёта прочитай на копии до первой правки и после последней; если числа изменились, сразу после этой строки дай таблицу «Было» и «Стало» по строкам отчёта. Ничего ради неё не складывай и не пересчитывай: только прочитанные значения.`,
+    `Итог по каждому findingId сдай через ${packageFixReportTool}: карточка покажет его по пунктам. В чате напиши одной строкой ${told}. Результат отчёта прочитай на копии до первой правки и после последней; если числа изменились, сразу после этой строки дай таблицу «Было» и «Стало» по строкам отчёта. Ничего ради неё не складывай и не пересчитывай: только прочитанные значения.`,
   )
 
   return {
     plan: { ...plan, selected: [...plan.selected], customItems: [...plan.customItems] },
     prompt: prompt.join("\n\n"),
-    displayText: `${outcome ? "Доделать исправления" : "Внести выбранные улучшения"} (${plan.selected.length + plan.customItems.length}): ${plan.packageName}`,
+    displayText: fixes
+      ? `${outcome ? "Доделать исправления" : "Внести выбранные улучшения"} (${plan.selected.length + plan.customItems.length}): ${plan.packageName}`
+      : `Навести порядок в схеме: ${plan.packageName}`,
   }
 }
 
@@ -393,7 +412,9 @@ type Sent = PackageReviewPlan["selected"][number]
 export type ReviewOutcome = {
   /** Every finding ever sent, once, with its latest result; without one the agent did not say. */
   items: { item: Sent; status?: PackageFixRecord["items"][number]["status"]; text?: string }[]
+  /** «Исправил N из M» is about the findings. The offer to tidy the diagram has a line of its own. */
   fixed: number
+  total: number
   /** Whether the agent handed in the latest round's result. */
   reported: boolean
 }
@@ -406,9 +427,11 @@ export function reviewOutcome(rounds: readonly ReviewRound[]): ReviewOutcome {
       items.set(item.findingId, { item, status: result?.status, text: result?.text })
     }
   const all = [...items.values()]
+  const findings = all.filter((entry) => entry.item.findingId !== tidySchemeFindingId)
   return {
     items: all,
-    fixed: all.filter((entry) => entry.status === "fixed").length,
+    fixed: findings.filter((entry) => entry.status === "fixed").length,
+    total: findings.length,
     reported: rounds.at(-1)?.record !== undefined,
   }
 }

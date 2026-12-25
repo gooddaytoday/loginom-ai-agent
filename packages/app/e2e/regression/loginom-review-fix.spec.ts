@@ -75,16 +75,29 @@ const report: PackageReviewReport = {
   ],
 }
 
-const review = [
+const tidy: PackageReviewReport["findings"][number] = {
+  id: "tidy-scheme",
+  category: "readability",
+  kind: "note",
+  group: "reading",
+  severity: "low",
+  title: "Навести порядок в схеме",
+  evidence: "14 узлов с названиями по умолчанию. «Узел14» → «Выручка по филиалам», «Фильтр 1» → «Продажи за март».",
+  nodes: [{ label: "Узел14" }, { label: "Фильтр 1" }],
+  approaches: [{ id: "names", label: "Дать узлам понятные названия", description: "Формулы и связи не изменятся." }],
+}
+
+const reviewOf = (published: PackageReviewReport) => [
   userMessage([userText("Проверь пакет «Продажи»")], { id: "msg_1000_ask", created: 1700000000000 }),
   assistantMessage(
     [
-      toolPart("prt_review", packageReviewReportTool, "completed", {}, { output: "ok", metadata: { [packageReviewMarker]: report } }),
+      toolPart("prt_review", packageReviewReportTool, "completed", {}, { output: "ok", metadata: { [packageReviewMarker]: published } }),
       textPart("prt_review_text", "Проверил пакет.", reviewID),
     ],
     { id: reviewID, parentID: "msg_1000_ask", created: 1700000001000 },
   ),
 ]
+const review = reviewOf(report)
 
 const plan = (...ids: string[]): PackageReviewPlan => ({
   version: 1,
@@ -92,7 +105,7 @@ const plan = (...ids: string[]): PackageReviewPlan => ({
   packagePath: report.packagePath,
   packageName: report.packageName,
   mode: "batch",
-  selected: report.findings
+  selected: [...report.findings, tidy]
     .filter((finding) => ids.includes(finding.id))
     .map((finding) => ({
       findingId: finding.id,
@@ -103,10 +116,12 @@ const plan = (...ids: string[]): PackageReviewPlan => ({
   customItems: [],
 })
 
-const fix = (options: { items?: (typeof PackageFixItem.Type)[]; completed?: boolean } = {}): SessionMessageInfo[] => [
+const fix = (
+  options: { items?: (typeof PackageFixItem.Type)[]; completed?: boolean; sent?: string[] } = {},
+): SessionMessageInfo[] => [
   {
     ...userMessage([userText("Внеси выбранные улучшения")], { id: "msg_2000_fix", created: 1700000100000 }),
-    metadata: { [packageReviewPlanMarker]: plan("period", "returns", "name"), displayText: "Внести выбранные улучшения (3): Продажи.lgp" },
+    metadata: { [packageReviewPlanMarker]: plan(...(options.sent ?? ["period", "returns", "name"])), displayText: "Внести выбранные улучшения (3): Продажи.lgp" },
   },
   assistantMessage(
     [
@@ -203,6 +218,110 @@ for (const width of [1280, 390])
     })
   })
 
+for (const width of [1280, 390])
+  test(`a package with nothing but unclear names has no findings, and one press sends the offer at ${width}px`, async ({ page }) => {
+    const { prompts, cards } = await open(page, reviewOf({ ...report, findings: [tidy] }), width)
+    await expect(cards.getByRole("heading", { name: "Замечаний нет" })).toBeVisible()
+    await expect(cards.getByText("Дам узлам понятные названия. Формулы и связи не изменятся.")).toBeVisible()
+    await expect(cards.getByRole("button", { name: /Исправить/ })).toHaveCount(0)
+    await expect(cards.getByText(/Нашёл|на заметку/)).toHaveCount(0)
+    await fits(cards)
+
+    await cards.getByRole("button", { name: "Навести порядок в схеме" }).click()
+    await expect.poll(() => prompts.length).toBe(1)
+    const sentPlan = prompts[0]!.metadata[packageReviewPlanMarker] as PackageReviewPlan
+    expect(sentPlan.selected.map((item) => item.findingId)).toEqual(["tidy-scheme"])
+    expect(prompts[0]!.metadata.displayText).toBe("Навести порядок в схеме: Продажи.lgp")
+    await fits(cards)
+  })
+
+for (const width of [1280, 390])
+  test(`the offer is outside the findings and joins «Исправить N» when it is pressed at ${width}px`, async ({ page }) => {
+    const { prompts, cards } = await open(page, reviewOf({ ...report, findings: [tidy, ...report.findings] }), width)
+    await expect(cards.getByRole("heading", { name: "Нашёл 4 замечания" })).toBeVisible()
+    await expect(cards.getByText("Исправлю 2, 2 на заметку.")).toBeVisible()
+    await expect(cards.locator('[data-review-list] [data-finding-id="tidy-scheme"]')).toHaveCount(0)
+    await expect(cards.getByRole("button", { name: "Исправить 2" })).toBeEnabled()
+
+    await cards.getByRole("button", { name: "Навести порядок в схеме" }).click()
+    await expect(cards.getByRole("button", { name: "Исправить 3" })).toBeEnabled()
+    await expect(cards.getByText("Исправлю 2, 2 на заметку.")).toBeVisible()
+    await finding(cards, "tidy-scheme").getByRole("button", { name: "Убрать" }).click()
+    await expect(cards.getByRole("button", { name: "Исправить 2" })).toBeEnabled()
+    await cards.getByRole("button", { name: "Навести порядок в схеме" }).click()
+    await expect(finding(cards, "tidy-scheme")).toContainText("Дать узлам понятные названия · вы добавили")
+    await fits(cards)
+    expect(prompts).toEqual([])
+
+    await cards.getByRole("button", { name: "Исправить 3" }).click()
+    await expect.poll(() => prompts.length).toBe(1)
+    const sentPlan = prompts[0]!.metadata[packageReviewPlanMarker] as PackageReviewPlan
+    expect(sentPlan.selected.map((item) => item.findingId)).toEqual(["period", "returns", "tidy-scheme"])
+  })
+
+test("the offer waits for an open question instead of sending the plan past it", async ({ page }) => {
+  const question = report.findings[0]!
+  const asked = {
+    ...question,
+    approaches: question.approaches.map((approach) => ({ ...approach, recommended: approach.keep === true })),
+  }
+  const { prompts, cards } = await open(page, reviewOf({ ...report, findings: [asked, tidy] }))
+  await expect(cards.getByText("Вопрос 1 из 1")).toBeVisible()
+  await cards.getByRole("button", { name: "Навести порядок в схеме" }).click()
+  await expect(finding(cards, "tidy-scheme")).toContainText("вы добавили")
+  await expect(cards.getByText("Вопрос 1 из 1")).toBeVisible()
+  await cards.getByRole("button", { name: "Да, весь день" }).click()
+  await expect(cards.getByRole("button", { name: "Исправить 2" })).toBeEnabled()
+  expect(prompts).toEqual([])
+})
+
+const named = { findingId: "tidy-scheme", status: "fixed" as const, text: "14 узлов получили понятные названия, итоговая таблица та же", checkedBy: "op-2" }
+
+test("the names have a result line of their own, outside «Исправил N из M»", async ({ page }) => {
+  const { cards } = await open(page, [
+    ...reviewOf({ ...report, findings: [...report.findings, tidy] }),
+    ...fix({ items: [...items, named], sent: ["period", "returns", "name", "tidy-scheme"] }),
+  ])
+  const card = cards.filter({ has: page.getByText("Отправлено · 3") })
+  await expect(card.getByRole("heading", { name: "Исправил 1 из 3" })).toBeVisible()
+  await expect(finding(card, "tidy-scheme")).toContainText(
+    "Исправлено и проверено: 14 узлов получили понятные названия, итоговая таблица та же",
+  )
+  await expect(card.locator('li[data-finding-id="tidy-scheme"]')).toHaveCount(0)
+  await expect(card.getByRole("button", { name: "Навести порядок в схеме" })).toHaveCount(0)
+  await expect(card.getByRole("button", { name: "Доделать 2" })).toBeEnabled()
+})
+
+for (const [status, text, heading, hint] of [
+  ["fixed", named.text, "Навёл порядок в схеме", "Правки в рабочей копии."],
+  ["unchecked", "переименовал 9 узлов из 14, остальные Loginom не принял", "Навёл порядок не до конца",
+    "Правки в рабочей копии. Не всё проверено: заменять исходный пакет рано."],
+  ["failed", "Loginom не принял ни одного названия", "Порядок навести не вышло", "Правок в рабочей копии нет."],
+] as const)
+  test(`a round with nothing but names says what came of them: ${status}`, async ({ page }) => {
+    const { prompts, cards } = await open(page, [
+      ...reviewOf({ ...report, findings: [tidy] }),
+      ...fix({ items: [{ ...named, status, text }], sent: ["tidy-scheme"] }),
+    ])
+    const card = cards.last()
+    await expect(card.getByRole("heading", { name: heading })).toBeVisible()
+    await expect(card.getByText(hint, { exact: true })).toBeVisible()
+    await expect(finding(card, "tidy-scheme")).toContainText(text)
+    await expect(card.getByText(/ из 0|· 0/)).toHaveCount(0)
+    if (status === "fixed") return void (await expect(card.getByRole("button", { name: /Доделать|Исправить|Навести/ })).toHaveCount(0))
+    await card.getByRole("button", { name: "Доделать 1" }).click()
+    await expect.poll(() => prompts.length).toBe(1)
+    expect(prompts[0]!.text).toContain(text)
+    expect(prompts[0]!.metadata[packageReviewPlanMarker]).toMatchObject({ selected: [{ findingId: "tidy-scheme" }] })
+  })
+
+test("the card says that the agent is naming the nodes", async ({ page }) => {
+  const { cards } = await open(page, [...reviewOf({ ...report, findings: [tidy] }), ...fix({ completed: false, sent: ["tidy-scheme"] })])
+  await expect(cards.getByText("Навожу порядок в копии. Ваш пакет не изменится.")).toBeVisible()
+  await expect(finding(cards, "tidy-scheme")).toContainText("Дать узлам понятные названия")
+  await expect(cards.getByRole("button", { name: /Навести|Исправить|Доделать/ })).toHaveCount(0)
+})
+
 test("review card follows the fix while the agent works", async ({ page }) => {
   const { cards } = await open(page, [...review, ...fix({ completed: false })])
   await expect(cards).toHaveCount(1)
@@ -218,6 +337,14 @@ test("review card says that the agent gave no result instead of calling it done"
   await expect(card.getByRole("heading", { name: "Агент не сдал итог по пунктам" })).toBeVisible()
   await expect(finding(card, "period")).toContainText("Агент не сообщил, что вышло")
   await expect(card.getByRole("button", { name: "Доделать 3" })).toBeEnabled()
+})
+
+test("the card says so when the agent gave no result for the names", async ({ page }) => {
+  const { cards } = await open(page, [...reviewOf({ ...report, findings: [tidy] }), ...fix({ sent: ["tidy-scheme"] })])
+  const card = cards.last()
+  await expect(card.getByRole("heading", { name: "Агент не сдал итог по пунктам" })).toBeVisible()
+  await expect(finding(card, "tidy-scheme")).toContainText("Агент не сообщил, что вышло")
+  await expect(card.getByRole("button", { name: "Доделать 1" })).toBeEnabled()
 })
 
 test("review card keeps its result in a long conversation loaded from its end", async ({ page }) => {
