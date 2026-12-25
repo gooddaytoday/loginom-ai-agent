@@ -1,10 +1,22 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {runInNewContext} from 'node:vm';
-import {canvasContext, requireCanvas} from '../lib/studio-ops/canvas-runtime-browser.mjs';
+import {createTextRedactor} from '../lib/redact.mjs';
+import {canvasContext, redactCanvasDiagnostic, requireCanvas} from '../lib/studio-ops/canvas-runtime-browser.mjs';
 import {studioBrowserRuntime} from '../lib/studio-ops/shared-browser.mjs';
 import {canvasRuntimeSubmodelOp} from '../lib/studio-ops/canvas-runtime-submodel.mjs';
 import {createStudioFixture} from './support/studio-fixture.mjs';
+
+for (const [label, raw, expected] of [
+  ['an ODBC value containing an ampersand',
+    'Pwd=example&private-suffix; Server=db', 'Pwd= [redacted]; Server=db'],
+  ['a URL query value', 'https://host/p?token=abc&next=1', 'https://host/p?token= [redacted]&next=1'],
+  ['a token followed by diagnostic fields', 'token=abc, code=2; detail=ok', 'token= [redacted], code=2; detail=ok'],
+]) {
+  test(`canvas diagnostics redact ${label} and preserve adjacent fields`, () => {
+    assert.equal(redactCanvasDiagnostic(raw, createTextRedactor().text), expected);
+  });
+}
 
 function stimulus({readOnly = false} = {}) {
   const fixture = createStudioFixture({readOnly});

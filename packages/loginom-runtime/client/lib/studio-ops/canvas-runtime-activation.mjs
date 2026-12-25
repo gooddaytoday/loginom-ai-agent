@@ -113,19 +113,27 @@ async function activation(ui, p, api, localVendors) {
         return old !== null ? !old.has(id) : seenActive.has(id);
       };
       const rows = progress?.rows.filter(fresh) ?? [];
-      const sameModel = row => Boolean(row.data.ModelNode && ui.sameCached(row.data.ModelNode, node.data));
       const rootOf = row => {
         let current = row;
         while (current.parentNode && current.parentNode !== progress.root) current = current.parentNode;
         return current;
       };
+      const groups = new Set(rows.map(rootOf));
+      const modelMatches = new Map();
+      for (const row of progress?.rows ?? []) {
+        const model = row.data.ModelNode;
+        if (!model || modelMatches.has(model) || !groups.has(rootOf(row))) continue;
+        try {
+          modelMatches.set(model, await view.sameProxy(model, node.data));
+        } catch {
+          modelMatches.set(model, 'unverified');
+        }
+      }
       const groupRows = group => progress.rows.filter(row => rootOf(row) === group);
-      const isForeignGroup = group => {
-        const members = groupRows(group);
-        if (members.some(sameModel)) return false;
-        return members.every(row => row.data.ModelNode || (row.data.loaded === true && row.childNodes.length > 0));
-      };
-      const processes = rows.filter(sameModel);
+      const isForeignGroup = group => groupRows(group).every(row => row.data.ModelNode
+        ? modelMatches.get(row.data.ModelNode) === false
+        : row.data.loaded === true && row.childNodes.length > 0);
+      const processes = rows.filter(row => modelMatches.get(row.data.ModelNode) === true);
       const process = processes.find(row => terminalStatus(row.data.Status));
       if (!verifyOnly && !process && panelOpen) {
         const group = progress.groups.find(row => fresh(row) && !row.data.ModelNode && !isForeignGroup(row)

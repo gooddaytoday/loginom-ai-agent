@@ -311,7 +311,7 @@ async function processes(ui, p, api, plan, rowModes) {
     ui.click(ui.tid('msgbox;tlb;' + (stillOwned ? p.confirm : 'no'), modal), {modal, allowFormLockMask: true});
     await ui.poll(() => !ui.visible(modal) && ui.idle());
     ui.need(stillOwned, foreign);
-    await ui.poll(() => {
+    await ui.poll(async () => {
       const observed = api.readProgress();
       if (!observed) return false;
       if (cancellation) {
@@ -327,11 +327,19 @@ async function processes(ui, p, api, plan, rowModes) {
         if (showCompleted(observed) !== false) return false;
         const models = cancellation.map(row => row.data.ModelNode).filter(Boolean);
         if (!models.every(model => owner(model)?.FRunning === false)) return false;
-        return !observed.rows.filter(nonterminal).some(row => {
+        for (const row of observed.rows.filter(nonterminal)) {
+          if (cancellation.some(item => id(item) === id(row))) return false;
           const model = row.data.ModelNode;
-          return cancellation.some(item => id(item) === id(row))
-            || Boolean(model && models.some(previous => ui.sameCached(previous, model)));
-        });
+          if (!model) continue;
+          try {
+            for (const previous of models) {
+              if (await ui.sameProxy(previous, model)) return false;
+            }
+          } catch {
+            return false;
+          }
+        }
+        return true;
       }
       return p.confirm === 'yes' ? finished.every(row => !observed.groups.includes(row))
         : before.every(row => observed.groups.includes(row));

@@ -396,6 +396,13 @@ export function canvasContext(rt, task, initial, writable) {
       ? await bg.ObjectEquals(left, right) === true
       : sameCached(left, right);
   };
+  const sameProxy = async (left, right) => {
+    if (left === right) return true;
+    if (left == null || right == null) return false;
+    return typeof bg.ObjectEquals === 'function'
+      ? await bg.ObjectEquals(left, right) === true
+      : bg.ObjectEqualsCached(left, right) === true;
+  };
   const allowedWindows = new Set();
   const console = initial.main.FConsolePanel;
   if (console && console.Controller?.View === console) allowedWindows.add(console.el?.dom);
@@ -658,7 +665,7 @@ export function canvasContext(rt, task, initial, writable) {
     await closeWizard(wizard);
   };
   return {
-    ...initial, ...rt, tid, cmp, bound, idle, usable, mutate, poll, click, setField, node, select, same, sameCached,
+    ...initial, ...rt, tid, cmp, bound, idle, usable, mutate, poll, click, setField, node, select, same, sameCached, sameProxy,
     menuFor, nodeMenu, rowMenu, selectionCheckpoint, closeMenu, message, confirm, openWizard, closeWizard, wizardClosed,
     cleanupWizard,
     allowWindow: window => allowedWindows.add(window),
@@ -688,9 +695,10 @@ export function readProgressTree(main) {
 }
 
 export function redactCanvasDiagnostic(raw, redact) {
-  // Consume the whole ODBC value before the shared redactor can split it at whitespace.
+  // Consume braced or semicolon-terminated ODBC values before the shared redactor splits them.
   const text = String(raw ?? '')
     .replace(/(?<![\w-])(password|passwd|pwd|secret|token|api[_-]?key|authorization)(["']?[ \t]*[:=])[ \t]*\{(?:[^}\r\n]|\}\})*\}/gi, '$1$2 [redacted]')
+    .replace(/(?<![\w-])(password|passwd|pwd|secret|token|api[_-]?key|authorization)(["']?[ \t]*[:=])[ \t]*(?!["'{\[])[^\s"';]+(?=[ \t]*;)/gi, '$1$2 [redacted]')
     .replace(/(["'])(?:file:\/\/|\/|[a-z]:[\\/]|\\\\)(?:(?!\1)[^\r\n])+\1/gi, '$1[redacted-path]$1')
     // Commas can be part of a UNC name. Redact before credential markers can split it.
     .replace(/(?<![\w./\\%-])(?:(?:(?<!:)\/\/|\\\\)(?!\s)[^\r\n"'<>|\];]+|(?:file:\/\/(?:\/[a-z]:)?|\/(?!\/)|[a-z]:[\\/])(?!\s)[^\r\n"'<>|\],;]+)/gi, '[redacted-path]')

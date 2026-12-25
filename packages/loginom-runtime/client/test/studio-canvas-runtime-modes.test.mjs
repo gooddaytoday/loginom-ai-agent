@@ -121,6 +121,7 @@ function fixture(readOnly = false, {requireRightPress = false} = {}) {
 
 function processFixture({showCompleted = true, removeHiddenHistory = false, onCancel, closeOnUnpin = false} = {}) {
   const f = fixture();
+  f.globals.bg.ObjectEqualsCached = (left, right) => left === right;
   const items = [];
   const panel = f.dom(f.document.body, 'ConsoleForm');
   const panelCmp = f.native(panel);
@@ -291,19 +292,28 @@ test('cancel_all accepts a child canceled by its parent after records are refres
   assert.deepEqual(result.output.affected_process_ids, ['1', '1.1']);
 });
 
-for (const [label, {showCompleted = false, stopNode = true, remaining = false, status}] of [
+for (const [label, {showCompleted = false, stopNode = true, remaining, status}] of [
   ['waits for the owner to stop after cancellation is filtered out', {status: 'SUCCEEDED'}],
   ['stays ambiguous if the filtered owner never stops', {stopNode: false, status: 'AMBIGUOUS'}],
   ['stays ambiguous if the rows disappear with history visible', {showCompleted: true, status: 'AMBIGUOUS'}],
-  ['stays ambiguous if a refreshed row for the same model is still active', {remaining: true, status: 'AMBIGUOUS'}],
+  ['stays ambiguous if a refreshed row for the same model is still active', {remaining: 'cached', status: 'AMBIGUOUS'}],
+  ['stays ambiguous if RPC identifies an uncached active row as the same model', {remaining: 'rpc', status: 'AMBIGUOUS'}],
+  ['stays ambiguous if an uncached active row cannot be identified', {remaining: 'unverified', status: 'AMBIGUOUS'}],
+  ['confirms cancellation when RPC identifies the remaining active row as foreign', {remaining: 'foreign', status: 'SUCCEEDED'}],
 ]) {
   test(`cancel_all ${label}`, async () => {
     const f = processFixture({showCompleted, onCancel() {
       parent.parentNode.childNodes.length = 0;
       if (remaining) {
         const proxy = {};
-        f.globals.bg.ObjectEqualsCached = (left, right) => [left, right].includes(proxy)
-          && [left, right].includes(f.node.data);
+        const sameModel = (left, right) => [left, right].includes(proxy) && [left, right].includes(f.node.data);
+        f.globals.bg.ObjectEqualsCached = (left, right) => {
+          if (remaining !== 'cached') throw Error('Значение ObjectId не закэшировано');
+          return sameModel(left, right);
+        };
+        if (remaining === 'rpc' || remaining === 'foreign') {
+          f.globals.bg.ObjectEquals = async (left, right) => remaining === 'rpc' && sameModel(left, right);
+        }
         f.process('2', {Status: 2, ModelNode: proxy});
       }
       if (stopNode) {
@@ -413,12 +423,17 @@ test('process history uses ErrorDetails first and falls back to ErrorMessage', a
 });
 
 for (const [label, raw, expected] of [
+  ['an unquoted ODBC password before the final semicolon', 'Pwd=example&private-suffix;', 'Pwd= [redacted];'],
+  ['an unquoted ODBC password before another field', 'Password=a,b)c; User=u', 'Password= [redacted]; User=u'],
+  ['a braced ODBC password before another field', 'Pwd={example password}; Server=db', 'Pwd= [redacted]; Server=db'],
   ['a braced ODBC password', 'Pwd={example password};', 'Pwd= [redacted];'],
   ['an escaped ODBC closing brace', 'Pwd={a}}b c};', 'Pwd= [redacted];'],
   ['a forward-slash UNC path', '//host/share/dir/secret.lgp', '[redacted-path]'],
   ['an escaped drive path', 'C:\\\\example\\\\summary.lgp', '[redacted-path]'],
   ['a comma in a UNC directory', '//host/share/Reports, 2026/summary.lgp', '[redacted-path]'],
   ['a field-like UNC directory', '//host/share/Reports, FY=2026/summary.lgp', '[redacted-path]'],
+  ['a field-like UNC directory before a diagnostic field',
+    '//host/share/Reports, FY=2026/summary.lgp; Код=2', '[redacted-path]; Код=2'],
   ['a credential-like UNC directory', '//host/share/Reports, token=example 2026/summary.lgp', '[redacted-path]'],
   ['a diagnostic field after a UNC path', '//host/share/file.lgp; Код=2', '[redacted-path]; Код=2'],
   ['UNC paths in semicolon-separated fields',
@@ -1706,9 +1721,13 @@ test('teach_node leaves a collapsed foreign group alone while waiting for its ow
   }
 });
 
-for (const modelOnRoot of [false, true]) {
-  test(modelOnRoot ? 'teach_node verification waits for a group with the target on its root'
-    : 'teach_node verification ignores a foreign active group without a baseline', async () => {
+for (const [label, {modelOnRoot = false, uncached}] of [
+  ['ignores a foreign active group without a baseline', {}],
+  ['waits for a group with the target on its root', {modelOnRoot: true}],
+  ['waits for an active group identified through RPC', {uncached: 'rpc'}],
+  ['waits for an active group whose model identity is unverified', {uncached: 'unverified'}],
+]) {
+  test(`teach_node verification ${label}`, async () => {
     const f = batchFixture(false, {f: processFixture(), onTeach(f) { f.node.FRunning = true; }});
     const store = f.main.FConsolePanel.Controller.FProgressForm.FTreeStore;
     store.isLoading = () => true;
@@ -1723,14 +1742,24 @@ for (const modelOnRoot of [false, true]) {
     assert.equal(result.status, 'AMBIGUOUS');
 
     store.isLoading = () => false;
-    const group = f.process('1', {Status: 1, loaded: true, ...(modelOnRoot && {ModelNode: f.node.data})});
-    const child = modelOnRoot ? group : f.process('1.1', {Status: 1, ModelNode: f.node.data}, group);
+    const model = uncached ? {} : f.node.data;
+    const sameModel = (left, right) => left === right || (left === model && right === f.node.data);
+    if (uncached) {
+      f.globals.bg.ObjectEqualsCached = (left, right) => {
+        if (left === model) throw Error('Значение ObjectId не закэшировано');
+        return left === right;
+      };
+      if (uncached === 'rpc') f.globals.bg.ObjectEquals = async (left, right) => sameModel(left, right);
+    }
+    const group = f.process('1', {Status: 1, loaded: true, ...(modelOnRoot && {ModelNode: model})});
+    const child = modelOnRoot ? group : f.process('1.1', {Status: 1, ModelNode: model}, group);
     const foreign = f.process('2', {Status: 1, ModelNode: {}});
     f.node.FRunning = false;
     f.node.data.Status = 4;
     const verify = () => new Function('return ' + op.verifyCode(task()))()(f.page);
     assert.equal((await verify()).status, 'AMBIGUOUS');
     child.data.Status = group.data.Status = 3;
+    if (uncached === 'unverified') f.globals.bg.ObjectEqualsCached = sameModel;
 
     const verified = await verify();
     assert.equal(verified.status, 'SUCCEEDED');
