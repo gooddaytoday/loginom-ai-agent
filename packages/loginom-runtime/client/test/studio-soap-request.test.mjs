@@ -66,6 +66,72 @@ function wizardFixture(initial, f = createStudioFixture()) {
   return {...f, wizard, base, show, area, place, button, field, clickHandlers, keyHandlers};
 }
 
+test('opens, navigates and cancels with the Studio wizard and input-column masks', async () => {
+  const graph = graphFixture();
+  const inputPage = 'TuneDataSourceInputPortWizard';
+  const prefix = graph.workspaceContext.studioWorkspace.metadata.workflowRef.prefix;
+  graph.addElement(graph.document.body, 'button', {tid:prefix + ';ModelForm;btnSetup', ext:{disabled:false}});
+  graph.page.mouse = {click:async () => {
+    const f = wizardFixture(inputPage, graph);
+    f.wizard.classList.add('bg-mask-message');
+    const column = f.addElement(f.area, 'div', {
+      tid:f.base + ';' + inputPage + ';colTargetDelete', ext:{disabled:true},
+    });
+    f.addElement(column, 'div', {className:'x-mask x-border-box'});
+    const method = f.addElement(f.wizard, 'div', {tid:f.base + ';RequestMethodWizard'});
+    method.style.display = 'none';
+    f.button(f.wizard, f.base + ';btnNext', () => {
+      f.area.style.display = 'none';
+      method.style.display = '';
+    });
+    f.button(f.wizard, f.base + ';btnPrev', () => {
+      method.style.display = 'none';
+      f.area.style.display = '';
+    });
+    f.button(f.wizard, f.base + ';btnClose', () => {
+      const {dialog, mask, yesButton} = f.showCloseConfirm(f.wizard);
+      f.place(yesButton);
+      f.clickHandlers.set(yesButton.rect.x + 8, () => {
+        dialog.remove();
+        mask.remove();
+        f.wizard.remove();
+        f.controller.Node.data.node = f.workflow;
+        f.controller.FController = graph.model;
+      });
+      f.button(dialog, 'msgbox;tlb;no', () => assert.fail('cancel chose to keep editing'), {text:'Нет'});
+    });
+  }};
+
+  for (const [action, page] of [
+    ['open', inputPage], ['read', inputPage], ['next', 'RequestMethodWizard'],
+    ['back', inputPage], ['cancel', 'graph'],
+  ]) {
+    const result = await run(graph, {action});
+    assert.equal(result.status, 'SUCCEEDED', action + ': ' + JSON.stringify(result.error));
+    assert.equal(result.output.page, page);
+    assert.equal(result.output.save_count + result.output.save_as_count, 0);
+  }
+});
+
+test('blocks navigation under a wizard overlay, mask message, foreign dialog or menu', async () => {
+  const f = wizardFixture('RequestMethodWizard');
+  f.wizard.classList.add('bg-mask-message');
+  const column = f.addElement(f.area, 'div', {tid:'p;colDelete', ext:{disabled:true}});
+  f.button(f.wizard, f.base + ';btnNext', () => assert.fail('an overlay blocked this action'));
+  for (const [parent, className, code] of [
+    [f.area, 'x-mask', 'SOAP_REQUEST_PREFLIGHT'],
+    [column, 'x-mask-msg', 'SOAP_REQUEST_PREFLIGHT'],
+    [f.document.body, 'x-window', 'SOAP_DIALOG_OPEN'],
+    [f.document.body, 'x-menu', 'SOAP_REQUEST_PREFLIGHT'],
+  ]) {
+    const overlay = f.addElement(parent, 'div', {className});
+    const result = await run(f, {action:'next'});
+    assert.equal(result.status, 'NOT_APPLIED', className);
+    assert.equal(result.error.code, code);
+    overlay.remove();
+  }
+});
+
 test('reads the bound SOAP wizard and requires consent before “continue anyway”', async () => {
   const f = wizardFixture('RequestMethodWizard');
   f.addElement(f.wizard, 'button', {tid:f.base + ';btnError', attrs:{'data-qtip':'Метод не выбран'}});
@@ -270,27 +336,48 @@ function graphFixture() {
   return {...f, node, model, ports};
 }
 
-test('reads the 23 SOAP properties and classifies all three owned port drawings', async () => {
+function inspectorFixture(labels) {
   const f = graphFixture();
   const base = f.workspaceContext.studioWorkspace.metadata.workflowRef.prefix + ';ModelForm;';
   const panel = f.addElement(f.document.body, 'div', {tid:base + 'PropertyInspector'});
   f.addElement(f.document.body, 'button', {tid:base + 'btnTogglePropInspector', ext:{pressed:true}});
-  const labels = ['Сигнатура выбранной операции', 'Настройки пользовательских заголовков',
-    ...Array.from({length:21}, (_, index) => 'Fixture property ' + index)];
-  const root = {data:{text:'SOAP-запрос'}, childNodes:labels.map((text, index) => ({
-    data:{text, DisplayValue:index === 1 ? 'fixture-header-data' : 'fixture property value'},
+  const root = {data:{text:'SOAP-запрос'}, childNodes:labels.map(text => ({
+    data:{text, DisplayValue:text === 'Настройки пользовательских заголовков' ? 'fixture-header-data' : 'fixture property value'},
   }))};
   f.node.FLabel = {FRawValue:'SOAP-запрос'};
   f.model.FPropertyInspector = {FModelNode:f.node.data, FView:{el:{dom:panel}}};
   f.addElement(panel, 'div', {tid:base + 'PropertyInspector;trpInspector', ext:{
-    getStore:() => ({isLoading:() => false, getRange:() => [root, ...root.childNodes], getCount:() => 24}),
+    getStore:() => ({isLoading:() => false, getRange:() => [root, ...root.childNodes], getCount:() => labels.length + 1}),
     getRootNode:() => root,
   }});
-  const result = await run(f, {action:'inspect'});
-  assert.equal(result.status, 'SUCCEEDED');
-  assert.equal(result.output.state.properties.length, 23);
-  assert.deepEqual(result.output.state.ports.map(port => port.status), ['active', 'inactive', 'active']);
-  assert.doesNotMatch(JSON.stringify(result), /fixture-header-data/);
+  return f;
+}
+
+const soapPropertyLabels = ['Сигнатура выбранной операции', 'Настройки отладки запроса', 'Общий тайм-аут (с)',
+  ...Array.from({length:19}, (_, index) => 'Fixture property ' + index)];
+const headerProperty = 'Настройки пользовательских заголовков';
+
+for (const configured of [false, true]) {
+  const labels = configured ? [...soapPropertyLabels, headerProperty] : soapPropertyLabels;
+  test(`reads ${labels.length} SOAP properties and three owned outputs`, async () => {
+    const result = await run(inspectorFixture(labels), {action:'inspect'});
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+    assert.deepEqual(result.output.state.properties.map(property => property.name), labels);
+    assert.deepEqual(result.output.state.ports.map(port => port.status), ['active', 'inactive', 'active']);
+    if (configured) assert.equal(result.output.state.properties.at(-1).value, '[REDACTED]');
+    assert.doesNotMatch(JSON.stringify(result), /fixture-header-data/);
+  });
+}
+
+test('rejects a SOAP inspector with the expected row count but missing SOAP properties', async () => {
+  for (const labels of [
+    ['Other property', ...soapPropertyLabels.slice(1)],
+    [...soapPropertyLabels, 'Other property'],
+  ]) {
+    const result = await run(inspectorFixture(labels), {action:'inspect'});
+    assert.equal(result.status, 'NOT_APPLIED');
+    assert.equal(result.error.code, 'SOAP_REQUEST_PREFLIGHT');
+  }
 });
 
 test('maps preview columns by dataIndex after RawOutput moves ahead of ErrorDesc', async () => {

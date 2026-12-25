@@ -326,8 +326,11 @@ function soapGraph(rt, {task, step}, session, inspectorPanel, inspectorRecords) 
   const panel = selected ? inspectorPanel(rt, {control, model}) : null;
   const inspected = panel && inspectorRecords(panel, node);
   const rows = inspected?.root.childNodes ?? [];
-  const soapRows = rows.length === 23 && rows.some(row => row.data?.text === 'Сигнатура выбранной операции')
-    && rows.some(row => row.data?.text === 'Настройки пользовательских заголовков');
+  const labels = new Set(rows.map(row => row.data?.text));
+  const headers = 'Настройки пользовательских заголовков';
+  const soapRows = (rows.length === 22 || rows.length === 23 && labels.has(headers))
+    && labels.has('Сигнатура выбранной операции') && labels.has('Настройки отладки запроса')
+    && labels.has('Общий тайм-аут (с)');
   // On return from a bound wizard, a generated title can replace the original canvas label.
   const soapNode = /;Graph;SOAP-запрос(?:$|[ :])/.test(tid ?? '') || soapRows;
   if (step === 'open') {
@@ -364,7 +367,7 @@ function soapGraph(rt, {task, step}, session, inspectorPanel, inspectorRecords) 
   if (action === 'inspect') {
     rt.need(soapRows && !rt.classifyOverlays({prep}).hasBlockingOverlay, 'SOAP inspector is incomplete');
     return result({ports:ports.map(p => p.output), properties:rows.map(({data}) => ({
-      name:data.text, value:data.text === 'Настройки пользовательских заголовков' ? '[REDACTED]'
+      name:data.text, value:data.text === headers ? '[REDACTED]'
         : data.DisplayValue == null ? null : String(data.DisplayValue).slice(0, 350),
     }))});
   }

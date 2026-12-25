@@ -43,35 +43,42 @@ export function soapWizard(rt, {task, step, arg}, graph, inspectorPanel, inspect
   if (overlays.dialogs.some(dialog => /\b3004\b/.test(rt.text(dialog)) && /libxml2|schema|схем/i.test(rt.text(dialog)))) {
     return fail('SOAP_XML_3004');
   }
-  const close = rt.findCloseConfirmDialog({prep, ownedWizard:wizard});
-  const closeNo = close && rt.inside(close.dialog, 'msgbox;tlb;no');
-  const closeConfirm = Boolean(closeNo && rt.text(closeNo) === 'Нет'
-    && !rt.inside(close.dialog, 'msgbox;tlb;cancel'));
-  const closeAction = ['cancel', 'keep_editing'].includes(q.action);
   const result = (state = {}) => ({page, warning, state:warningKind ? {...state, warning_kind:warningKind} : state});
-  if (closeConfirm && closeAction) {
-    if (step === 'read') return {...result(), close_confirmation:true};
-    if (step === 'close_confirm') return rt.hitPoint(q.action === 'cancel' ? close.yesButton : closeNo);
-  }
   const modal = rt.one(overlays.dialogs, 'SOAP modal');
+  // Verify the close prompt with the same mask exceptions as the wizard page.
+  const closeNo = modal && rt.inside(modal, 'msgbox;tlb;no');
+  const closeYes = modal && rt.inside(modal, 'msgbox;tlb;yes');
+  const closeMessage = modal && (rt.inside(modal, 'msgbox;cnt;cnt') ?? rt.inside(modal, 'msgbox;cnt;cnt;cmp'));
+  const closeConfirm = ['cancel', 'keep_editing'].includes(q.action)
+    && rt.text(closeNo) === 'Нет' && rt.text(closeYes) === 'Да' && rt.hitPoint(closeYes)
+    && !rt.inside(modal, 'msgbox;tlb;cancel')
+    && rt.text(closeMessage ?? modal).includes('Вы действительно хотите закрыть мастер настройки?');
   const linkConfirm = modal && (
     q.action === 'clear_links' && /Удалить все связи\s*\?/.test(rt.text(modal))
     || q.action === 'auto_link' && /автоматическ.{0,50}(связ|сопостав)/i.test(rt.text(modal))
   );
   const stubDialog = q.action === 'settings' && modal && tid(modal) === 'OpenDialogForm'
     && rt.native(modal)?.$className === 'bg.filedialog.view.OpenDialogForm';
-  const allowedModal = linkConfirm || stubDialog ? modal : null;
+  const allowedModal = closeConfirm || linkConfirm || stubDialog ? modal : null;
   const blockers = allowedModal ? rt.classifyOverlays({prep, ownedWizard:wizard, expectedModal:allowedModal}) : overlays;
   const disabledDelete = mask => {
     const parent = mask.parentElement;
-    return parent && area.contains(parent) && tid(parent)?.endsWith(';colDelete')
-      && rt.native(parent)?.disabled === true && !rt.text(mask) && !mask.matches('.x-mask-msg,.bg-mask-message');
+    if (!parent || rt.native(parent)?.disabled !== true || rt.text(mask)
+      || !mask.matches('.x-mask:not(.x-mask-msg):not(.bg-mask-message)')) return false;
+    const column = tid(parent);
+    // The input-port delete column can remain masked after the wizard advances.
+    return area.contains(parent) && /;(colDelete|colTargetDelete)$/.test(column ?? '')
+      || wizard.contains(parent) && column === base + ';TuneDataSourceInputPortWizard;colTargetDelete';
   };
-  if (blockers.foreignDialogs.length || blockers.menus.length || blockers.blockingMasks.some(mask => !disabledDelete(mask))) {
+  const blockingMask = mask => !(mask === wizard && mask.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)'))
+    && !disabledDelete(mask);
+  if (blockers.foreignDialogs.length || blockers.menus.length || blockers.blockingMasks.some(blockingMask)) {
     // Surface the condition without forwarding potentially sensitive server or header details.
     return step === 'read' && blockers.foreignDialogs.length ? fail('SOAP_DIALOG_OPEN') : null;
   }
   if (allowedModal) {
+    if (closeConfirm && step === 'read') return {...result(), close_confirmation:true};
+    if (closeConfirm && step === 'close_confirm') return rt.hitPoint(q.action === 'cancel' ? closeYes : closeNo);
     if (linkConfirm && step === 'links_confirm') {
       const yes = rt.inside(modal, 'msgbox;tlb;yes');
       return rt.text(yes) === 'Да' ? rt.hitPoint(yes) : null;
