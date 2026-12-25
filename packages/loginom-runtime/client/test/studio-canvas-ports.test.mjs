@@ -978,6 +978,19 @@ test('A connected table view reads the hidden source store and preserves recipro
   assert.deepEqual(ui.gestures, ['open', 'close']);
 });
 
+for (const hiddenSourceCollision of ['tid', 'component']) {
+  test(`A connected table view refuses a hidden source grid ${hiddenSourceCollision} collision`, async t => {
+    t.mock.timers.enable({ apis: ['Date'] });
+    const ui = mappingFixture({ hiddenTableSource: true, hiddenSourceCollision });
+    ui.page.waitForTimeout = async ms => t.mock.timers.tick(ms);
+    const result = await ui.run('dock_canvas_ports_columns', { node_id: 'sort', port_id: 'input', mode: 'inspect' });
+    assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+    assert.equal(result.error.code, 'CANVAS_COLUMNS_UNAVAILABLE');
+    assert.equal(result.cleanup_complete, true);
+    assert.deepEqual(ui.gestures, ['open', 'close']);
+  });
+}
+
 test('A hidden mask message on the disabled delete header permits column editing and confirmed Close', async () => {
   const ui = mappingFixture({ deleteMask: true, confirmClose: true });
   const result = await ui.run('dock_canvas_ports_columns', { node_id: 'sort', port_id: 'input',
@@ -1029,6 +1042,44 @@ for (const [label, treeFilter] of [
   });
 }
 
+const nativeTreeFilters = [
+  { id: 'filterfield_treecolumn-1543', property: 'text', value: '', disabled: true },
+  { id: 'ext-filter-987', disabled: false },
+];
+
+test('A connected mapping tree reads the source with the built-in ExtJS filter', async t => {
+  t.mock.timers.enable({ apis: ['Date'] });
+  const ui = mappingFixture({ tree: true, treeMapping: true, mappingTreeFilters: { Source: nativeTreeFilters } });
+  ui.page.waitForTimeout = async ms => t.mock.timers.tick(ms);
+  const result = await ui.run('dock_canvas_ports_tree', { node_id: 'sort', port_id: 'input', mode: 'inspect_tree' });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(result.output.tree.source.map(row => [row.name, row.parent]), [['root', null], ['Qty', 0]]);
+  assert.equal(result.cleanup_complete, true);
+  assert.deepEqual(ui.gestures, ['open', 'close']);
+});
+
+for (const [label, options] of [
+  ['the invalid relations filter', { invalidTreeRelations: true }],
+  ['a foreign active filter', { mappingTreeFilters: { Source: [...nativeTreeFilters, { id: 'custom-filter' }] } }],
+  ['a built-in filter with a value', { mappingTreeFilters: { Source: [{ ...nativeTreeFilters[1], value: 'Qty' }] } }],
+  ['a built-in filter on the target', { mappingTreeFilters: { Target: nativeTreeFilters } }],
+  ['a nonempty source filter field', { sourceTreeFilterValue: 'Qty' }],
+  ['a hidden source node', { hiddenTreeSourceNode: true }],
+]) {
+  test(`A connected mapping tree refuses ${label}`, async t => {
+    t.mock.timers.enable({ apis: ['Date'] });
+    const ui = mappingFixture({
+      tree: true, treeMapping: true, mappingTreeFilters: { Source: nativeTreeFilters }, ...options,
+    });
+    ui.page.waitForTimeout = async ms => t.mock.timers.tick(ms);
+    const result = await ui.run('dock_canvas_ports_tree', { node_id: 'sort', port_id: 'input', mode: 'inspect_tree' });
+    assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+    assert.equal(result.error.code, 'CANVAS_TREE_UNAVAILABLE');
+    assert.equal(result.cleanup_complete, true);
+    assert.deepEqual(ui.gestures, ['open', 'close']);
+  });
+}
+
 test('A changed schema on reopen after Cancel leaves the effect ambiguous', async () => {
   const ui = mappingFixture({ cancelLabel: 'Unexpected' });
   const result = await ui.run('dock_canvas_ports_columns', { node_id: 'sort', port_id: 'input',
@@ -1040,7 +1091,9 @@ test('A changed schema on reopen after Cancel leaves the effect ambiguous', asyn
 });
 
 function mappingFixture({ autosync = true, linked = true, hasSource = true, tree = false, status = 2, missingQty = false, extra = false, treeMapping = false, svgRetarget = false, svgHit = 'own', treeSiblings = false, jsonImport = false, filterSelection = false, treeAdd = false, delays = {}, confirmClose = false, missingPrice = false, targetCount, targetOverrides = {},
-  hiddenTableSource = false, deleteMask = false, treeFilter, cancelLabel, loadFailure = false, foreignWizard = false } = {}) {
+  hiddenTableSource = false, hiddenSourceCollision, deleteMask = false, treeFilter, cancelLabel, loadFailure = false,
+  foreignWizard = false, mappingTreeFilters = {}, invalidTreeRelations = false, sourceTreeFilterValue = '',
+  hiddenTreeSourceNode = false } = {}) {
   const ui = fixture();
   const graphModel = ui.controller.FController;
   const port = ui.addPort('sort', 'input', tree ? 'Input_DataTree-0' : 'Input_Data-0', 0, tree ? 2 : 1);
@@ -1197,6 +1250,8 @@ function mappingFixture({ autosync = true, linked = true, hasSource = true, tree
       maskFor(graphForm, delays.controller);
     }
     if (tree) {
+      if (treeMapping) addControl(form, base + ';btnShowInvalidRelations', 380, 15, null,
+        { pressed: invalidTreeRelations });
       let selection;
       let targetRoot, draftImported = imported;
       let loadJson, createChild, newNodes = [...addedTree];
@@ -1237,7 +1292,10 @@ function mappingFixture({ autosync = true, linked = true, hasSource = true, tree
             targetRoot = root;
             for (const data of addedTree) Object.assign(child(root, data.Name, root.childNodes.length).data, data);
           }
-        } else child(root, 'Qty', 0);
+        } else {
+          const record = child(root, 'Qty', 0);
+          if (hiddenTreeSourceNode) record.data.visible = false;
+        }
         const rows = new Map();
         const store = { isLoading: () => false, isLoaded: () => !treeFilter, getRoot: () => owner };
         if (treeFilter && side === 'Target') {
@@ -1247,8 +1305,15 @@ function mappingFixture({ autosync = true, linked = true, hasSource = true, tree
           store.getFilters = () => ({ items: [{ ...treeFilter, getFilterFn: () => () => true }] });
           ui.addElement(form, 'div', { tid: base + ';TargetFilter', ext: { getValue: () => '' } });
         }
+        if (mappingTreeFilters[side]) {
+          store.isFiltered = () => true;
+          store.getFilters = () => ({ items: mappingTreeFilters[side] });
+          ui.addElement(form, 'div', { tid: base + ';' + side + 'Filter',
+            ext: { getValue: () => side === 'Source' ? sourceTreeFilterValue : '' } });
+        }
         const view = { getNode: record => rows.get(record), getRecord: el => [...rows].find(([, row]) => row === el)?.[0] };
-        const panel = ui.addElement(form, 'div', { tid: base + ';trp' + side + 'Tree;tree', ext: {
+        const panelTid = base + ';trp' + side + 'Tree' + (treeMapping && side === 'Source' ? '' : ';tree');
+        const panel = ui.addElement(form, 'div', { tid: panelTid, ext: {
           getStore: () => store, getView: () => view,
           getSelectionModel: () => ({ getSelection: () => selection ? [selection] : [] }),
         } });
@@ -1376,24 +1441,32 @@ function mappingFixture({ autosync = true, linked = true, hasSource = true, tree
         gestures.push('delete');
       },
     };
-    let sourceGrid;
+    let hiddenSourceElements = [];
     for (const [side, rows] of [['Source', sources], ['Target', targets]]) {
       if (side === 'Source' && !hasSource) continue;
       const rowElements = new Map();
-      const grid = ui.addElement(form, 'div', { tid: base + ';grd' + side + 'Columns;tbl',
-        ext: { getStore: () => {
+      const tid = base + ';grd' + side + 'Columns';
+      const ext = {
+        getStore: () => {
           const visible = side === 'Target' && filter ? rows.filter(row => row.data.Name.includes(filter)) : rows;
           const store = ui.makeStore(visible, { loading: side === 'Target' && reopening && delays.reopenLoading });
           if (side === 'Target' && filter) {
             store.getData = () => ({ items: visible, getSource: () => ({ items: rows }) });
           }
           return store;
-        }, getNode: row => rowElements.get(row),
-          getRecord: el => rows.find(row => rowElements.get(row) === el),
-          getSelectionModel: () => ({ getSelection: () => side === 'Target' ? selectedTargets : [selectedSource].filter(Boolean) }) } });
-      if (side === 'Source') {
-        sourceGrid = grid;
-        if (hiddenTableSource) grid.style.display = mode === 'table' ? 'none' : '';
+        },
+        getNode: row => rowElements.get(row),
+        getRecord: el => rows.find(row => rowElements.get(row) === el),
+        getSelectionModel: () => ({ getSelection: () => side === 'Target' ? selectedTargets : [selectedSource].filter(Boolean) }),
+      };
+      const hideSource = side === 'Source' && hiddenTableSource;
+      const parent = hideSource ? ui.addElement(form, 'div', { tid, ext }) : form;
+      const grid = ui.addElement(parent, 'div', { tid: tid + ';tbl',
+        ext: !hideSource || hiddenSourceCollision === 'component' ? ext : null });
+      if (hideSource) {
+        hiddenSourceElements = [parent, grid];
+        if (hiddenSourceCollision === 'tid') hiddenSourceElements.push(ui.addElement(parent, 'div', { tid }));
+        for (const element of hiddenSourceElements) element.style.display = mode === 'table' ? 'none' : '';
       }
       rows.forEach((row, i) => {
         const target = side === 'Target';
@@ -1473,7 +1546,7 @@ function mappingFixture({ autosync = true, linked = true, hasSource = true, tree
         () => {
           gestures.push(name);
           mode = name;
-          if (hiddenTableSource) sourceGrid.style.display = mode === 'table' ? 'none' : '';
+          for (const element of hiddenSourceElements) element.style.display = mode === 'table' ? 'none' : '';
         }, { getValue: () => mode === name });
     }
     const openEditor = operation => {

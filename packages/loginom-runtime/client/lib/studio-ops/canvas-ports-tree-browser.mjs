@@ -82,15 +82,22 @@ export function treeSurface(rt, { parameters, step, detail, saved, wizard, wizar
     const field = one([...form.querySelectorAll(`[data-tid=${JSON.stringify(filterTid)}]`)], 'tree filter field');
     if (field && native(field)?.getValue?.() !== '') return null;
     const filters = store.getFilters?.()?.items ?? [];
-    if (!Array.isArray(filters) || store.isFiltered?.() === true && !filters.length
-      || filters.some(filter => {
-        if (filter?.getDisabled?.() === true || filter?.disabled === true) return false;
-        const id = filter?.getId?.() ?? filter?.id;
-        const property = filter?.getProperty?.() ?? filter?.property;
-        const value = filter?.getValue?.() ?? filter?.value;
-        return typeof id !== 'string' || !id.startsWith('filterfield_treecolumn-') || property !== 'text'
-          || (value != null && value !== '');
-      })) return null;
+    if (!Array.isArray(filters) || store.isFiltered?.() === true && !filters.length) return null;
+    let hasBuiltInSourceFilter = false;
+    if (filters.some(filter => {
+      if (filter?.getDisabled?.() === true || filter?.disabled === true) return false;
+      const id = filter?.getId?.() ?? filter?.id;
+      const property = filter?.getProperty?.() ?? filter?.property;
+      const value = filter?.getValue?.() ?? filter?.value;
+      if (side === 'Source' && base.endsWith(';TuneDataTreeMappingWizard')
+        && typeof id === 'string' && /^ext-filter-\d+$/.test(id) && property == null && value == null) {
+        if (native(inside(form, base + ';btnShowInvalidRelations'))?.pressed === true) return true;
+        hasBuiltInSourceFilter = true;
+        return false;
+      }
+      return typeof id !== 'string' || !id.startsWith('filterfield_treecolumn-') || property !== 'text'
+        || (value != null && value !== '');
+    })) return null;
     const root = store.getRoot?.();
     if (!Array.isArray(root?.childNodes) || root.childNodes.length > 1) return null;
     const rows = [];
@@ -99,6 +106,7 @@ export function treeSurface(rt, { parameters, step, detail, saved, wizard, wizar
       need(record?.isModel && record.parentNode === owner && Array.isArray(record.childNodes) && depth <= 32
         && !seen.has(record) && rows.length < 200 && record.isLoading?.() !== true, 'Incomplete tree structure');
       const d = record.data;
+      if (hasBuiltInSourceFilter && d?.visible === false) return false;
       need(typeof d?.Name === 'string' && d.Name.length > 0 && d.Name.length <= 240
         && typeof d.DisplayName === 'string' && d.DisplayName.length <= 240
         && typeof d.IsContainer === 'boolean' && typeof d.IsArray === 'boolean'
@@ -107,9 +115,9 @@ export function treeSurface(rt, { parameters, step, detail, saved, wizard, wizar
       const index = rows.length;
       rows.push({ name: d.Name, label: d.DisplayName, parent, type: d.IsContainer ? null : d.DataType,
         array: d.IsArray, container: d.IsContainer });
-      for (const child of record.childNodes) visit(child, record, index, depth + 1);
+      return record.childNodes.every(child => visit(child, record, index, depth + 1));
     };
-    for (const record of root.childNodes) visit(record, root, null, 0);
+    if (!root.childNodes.every(record => visit(record, root, null, 0))) return null;
     return { rows, records: [...seen], component };
   };
   const source = readTree('Source');

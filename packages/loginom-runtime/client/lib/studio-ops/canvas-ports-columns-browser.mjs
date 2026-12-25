@@ -296,11 +296,11 @@ export async function columnsSurface(rt, { operationId, parameters, step, detail
   const sourceGrid = gridComponent(sourceElements);
   let sourceStore = sourceGrid?.getStore();
   if (hasSource && tableView && !sourceElements.length) {
-    const tids = gridTids('Source');
-    const hidden = one([...form.querySelectorAll('[data-tid]')].filter(el =>
-      tids.includes(el.getAttribute('data-tid')) && !rt.visible(el)), 'hidden source grid');
-    const component = native(hidden);
-    if (typeof component?.getStore === 'function') sourceStore = component.getStore();
+    const hiddenComponents = gridTids('Source').map(path =>
+      native(one([...form.querySelectorAll(`[data-tid=${JSON.stringify(path)}]`)]
+        .filter(el => !rt.visible(el)), 'hidden source grid')),
+    ).filter(component => typeof component?.getStore === 'function');
+    sourceStore = one(hiddenComponents, 'hidden source grid component')?.getStore();
   }
   const targetGrid = gridComponent(visibleGridElements('Target'));
   const targetStore = targetGrid?.getStore?.();
