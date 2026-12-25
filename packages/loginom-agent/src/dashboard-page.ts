@@ -238,8 +238,16 @@ const describe = (source: Source) =>
   )
 
 /** `conversation` is the one that owns the page: only it may change the file later. */
-export function renderDashboardPage(input: DashboardPageInput, sources: Source[], conversation = "") {
+export function renderDashboardPage(input: DashboardPageInput, read: Source[], conversation = "") {
   const problems: string[] = []
+  const names = new Map((input.labels ?? []).map(({ column, label }) => [column, label]))
+  const sources = read.map((source) => ({
+    ...source,
+    tables: source.tables.map((table) => ({
+      ...table,
+      columns: table.columns.map((column) => ({ ...column, label: names.get(column.name) ?? column.label })),
+    })),
+  }))
   // The sources a refusal lists with their columns, once for all wrong fields.
   const named = new Set<Source>()
   const refuse = (field: string, code: string, text: string) => {

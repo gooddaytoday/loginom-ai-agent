@@ -360,6 +360,16 @@ test("times that differ by seconds have different names", async () => {
   expect(await texts(render(chart(), [minutes]).html, ".bars dt")).toEqual(["01.03.2025 14:05", "01.03.2025 14:06"])
 })
 
+test("the person's own names of columns stand in charts and the table, and the columns are still found", async () => {
+  const { html } = render({
+    labels: [{ column: "Amount", label: "Продано, ₽" }, { column: "Нет такой", label: "Лишняя" }],
+    charts: [{ title: "По регионам", kind: "bars", source: "regions", category: "Region", values: ["Amount", "Orders"] }],
+    table: { source: "regions", columns: ["Region", "Amount"] },
+  })
+  expect(await texts(html, "th")).toContain("Продано, ₽")
+  expect((await texts(html, "th, .legend, dt")).join()).not.toMatch(/Выручка|Лишняя/)
+})
+
 test("the note about the data names one day once", () => {
   const minutes = (count: number) => totals.at + count * 60_000
   const { html } = render({ kpis: [{ label: "Выручка", source: "totals", column: "Sum" }], charts: undefined, table: { source: "regions" } }, [{ ...regions, at: minutes(6) }, { ...totals, at: minutes(0) }])

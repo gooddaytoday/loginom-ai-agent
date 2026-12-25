@@ -79,6 +79,10 @@ export const DashboardPageInput = Schema.Struct({
       ),
     }),
   ),
+  labels: optional(
+    Schema.Array(Schema.Struct({ column: text("Column name exactly as in the reply."), label: text("What the page shows instead.") }))
+      .annotate({ description: "Other names for columns in charts and the table. Renaming here changes nothing in Loginom." }),
+  ),
   notes: optional(
     Schema.Array(Schema.String).check(Schema.isMaxLength(3)).annotate({
       description: "Short remarks on how the numbers were calculated. No numbers here.",
