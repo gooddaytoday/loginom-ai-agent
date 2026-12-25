@@ -13,7 +13,9 @@ const source = {
   ),
 }
 const unit = Schema.optional(
-  Schema.String.annotate({ description: "Unit of the values, such as ₽, шт. or %. Only one the data or the user gives." }),
+  Schema.String.annotate({
+    description: "Unit of the values, such as ₽, шт. or %. Only one the data or the user gives.",
+  }),
 )
 
 const Kpi = Schema.Struct({
@@ -38,7 +40,8 @@ const Chart = Schema.Struct({
   ...source,
   category: text("Column with the categories or dates; each value occurs once."),
   values: Schema.Array(text("Numeric column name.")).check(Schema.isMinLength(1), Schema.isMaxLength(4)).annotate({
-    description: "Numeric columns of the same unit: they share one axis. Put measures of different units in separate charts.",
+    description:
+      "Numeric columns of the same unit: they share one axis. Put measures of different units in separate charts.",
   }),
   order: Schema.optional(
     Schema.Literals(["value", "source"]).annotate({
