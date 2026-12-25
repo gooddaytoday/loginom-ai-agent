@@ -26,6 +26,7 @@ import {
   packageCopy,
   rpcFailure,
 } from "./package-changes-rpc"
+import { uncheckedEdits } from "./package-review-machine"
 
 async function latestReview(client: MountedSession["server"]["client"], sessionID: string, signal: AbortSignal) {
   let cursor: string | undefined
@@ -103,6 +104,10 @@ export function PackageChangesCard(props: {
   const card = () => props.changes
   const schemaOpenerID = () => `loginom-changes-schema-${card().turnID}`
   const actions = props.actions ?? createPackageChangeActions()
+  const unchecked = createMemo(() => {
+    const data = props.session.server.data.session
+    return uncheckedEdits(data.message.list(props.session.id), card().originalPath, data.get(props.session.id)?.revert?.messageID)
+  })
   const { state, send, setState } = actions
 
   const session = () => {
@@ -845,6 +850,12 @@ export function PackageChangesCard(props: {
       {/* D42: Save waits for the draft check; say so instead of leaving a silently disabled button. */}
       <Show when={!editing() && outcome().kind === "draft" && !!draftOwner() && !checkedDraft()}>
         <p class="text-text-weak">{ctx.t("changes.draftChecking")}</p>
+      </Show>
+      {/* The agent changed these and could not show the result: the person decides on the copy knowing it. */}
+      <Show when={!editing() && outcome().kind === "draft" && unchecked().length > 0}>
+        <p role="note" class="text-v2-state-fg-warning wrap-anywhere">
+          {ctx.t("changes.unchecked", { titles: unchecked().map((title) => `«${title}»`).join(", ") })}
+        </p>
       </Show>
       <Show when={recoveryWarning() || draftIssue() ? undefined : failure()}>
         {(issue) => (

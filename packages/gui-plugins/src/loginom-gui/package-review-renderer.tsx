@@ -1,12 +1,13 @@
 import {
   type PackageReviewReport,
 } from "@loginom-ai-agent/loginom-agent/package-review"
-import { createKeyed, type Plugin } from "@opencode/plugin/gui"
+import type { SessionMessageInfo } from "@opencode/client/promise"
+import { createKeyed, type MountedSession, type Plugin } from "@opencode/plugin/gui"
 import { onIdle, TurnResultRenderer } from "@opencode/plugin/gui/builtin"
 import { createMemo, createSignal, lazy, onCleanup, Show, Suspense } from "solid-js"
 import type definition from "./index"
 import type { PackageReviewDraft } from "./package-review"
-import { findReview, findSubmittedPlan, initialReviewSelectionState } from "./package-review-machine"
+import { findReview, reviewDraftState, reviewOf, reviewRounds, type ReviewRound } from "./package-review-machine"
 import type { PackageSchemaNavigation } from "./package-schema/renderer"
 import type { PackageViewConnection } from "./package-view"
 
@@ -15,6 +16,23 @@ const Card = lazy(async () => {
 
   return { default: PackageReviewCard }
 })
+
+/** The end of a conversation, back to and with this message. */
+async function messagesSince(client: MountedSession["server"]["client"], sessionID: string, messageID: string, signal: AbortSignal) {
+  const found: SessionMessageInfo[] = []
+  let cursor: string | undefined
+
+  do {
+    const page = await client.message.list(cursor ? { sessionID, cursor } : { sessionID, limit: 200, order: "desc" }, { signal })
+    for (const message of page.data) {
+      found.unshift(message)
+      if (message.id === messageID) return found
+    }
+    cursor = page.cursor.next ?? undefined
+  } while (cursor)
+
+  return found
+}
 
 export function setupPackageReview(
   ctx: Parameters<Plugin.Setup<typeof definition>>[0],
@@ -37,17 +55,13 @@ export function setupPackageReview(
     },
   )
 
-  function draftFor(key: string, sessionKey: string, report: PackageReviewReport) {
+  function draftFor(key: string, sessionKey: string, report: PackageReviewReport, rounds: readonly ReviewRound[]) {
     const existing = drafts.get(key)
 
     if (existing) return existing.draft
 
     const lifetime = new AbortController()
-
-    const draft: PackageReviewDraft = {
-      state: createSignal({ selection: initialReviewSelectionState(report) }),
-      signal: lifetime.signal,
-    }
+    const draft: PackageReviewDraft = { state: createSignal(reviewDraftState(report, rounds)), signal: lifetime.signal }
 
     drafts.set(key, { sessionKey, draft, lifetime })
 
@@ -57,44 +71,74 @@ export function setupPackageReview(
   onCleanup(onIdle(() => void Card.preload()))
   ctx.add(TurnResultRenderer, {
     render(props) {
-      const review = createMemo(() => {
-        const found = findReview(props.messages)
-
-        return (
-          found && {
-            key: JSON.stringify([props.session.key, found.messageID, found.partID]),
-            turnID: found.messageID,
-            report: found.report,
-          }
-        )
+      const data = () => props.session.server.data.session
+      const [earlier, setEarlier] = createSignal<readonly SessionMessageInfo[]>([])
+      const history = createMemo(() => {
+        const loaded = data().message.list(props.session.id)
+        const known = new Set(loaded.map((message) => message.id))
+        return [...earlier().filter((message) => !known.has(message.id)), ...loaded]
       })
+      const reverted = () => data().get(props.session.id)?.revert?.messageID
+      const own = createMemo(() => findReview(props.messages))
+      const fixed = createMemo(() => (own() ? undefined : reviewOf(history(), props.promptID, props.messages)))
+      // The conversation is loaded from its end, and the review may be further back.
+      createKeyed(
+        () => {
+          const id = fixed()
+          return id && !history().some((message) => message.id === id) ? id : undefined
+        },
+        (id) => {
+          const abort = new AbortController()
+          onCleanup(() => abort.abort())
+          const { client } = props.session.server
+          void messagesSince(client, props.session.id, id, abort.signal).then(setEarlier, () => undefined)
+        },
+      )
+      // The review this turn made, or the one it was asked to fix.
+      const review = createMemo(() => {
+        const made = own()
+        if (made) return { ...made, fix: false }
 
-      const turnID = createMemo(() => review()?.turnID)
-
-      const submittedPlan = createMemo(() => {
-        const id = turnID()
-
-        if (!id) return
-
-        // The turn result receives assistant rows only. A submitted plan lives in the session transcript.
-        const session = props.session
-
-        return findSubmittedPlan(session.server.data.session.message.list(session.id), id)
+        const message = history().find((message) => message.id === fixed())
+        const found = message?.type === "assistant" && findReview([message])
+        return found ? { ...found, fix: true } : undefined
+      })
+      const rounds = createMemo(() => {
+        const found = review()
+        return found ? reviewRounds(history(), found.messageID, reverted()) : []
+      })
+      const last = () => rounds().at(-1)
+      const running = () => !!last()?.last && data().status(props.session.id) === "running"
+      // The news of a review is in one place: under it while nothing has come of it, then under the latest fix.
+      const current = () => {
+        if (!last()?.begun || running()) return !review()?.fix
+        return last()?.promptID === props.promptID
+      }
+      const card = createMemo(() => {
+        const found = review()
+        if (!found || (found.fix && !rounds().some((round) => round.promptID === props.promptID))) return
+        return {
+          key: JSON.stringify([props.session.key, found.messageID, found.partID, found.fix && props.promptID, !!last()?.record]),
+          turnID: found.messageID,
+          report: found.report,
+        }
       })
 
       return (
-        <Show when={review()?.key} keyed>
+        <Show when={card()?.key} keyed>
           {(key) => (
-            <Show when={review()?.key === key && review()}>
-              {(current) => (
+            <Show when={card()?.key === key && card()}>
+              {(found) => (
                 <Suspense>
                   <Card
-                    report={current().report}
-                    turnID={current().turnID}
+                    report={found().report}
+                    turnID={found().turnID}
                     session={props.session}
-                    submittedPlan={submittedPlan()}
+                    rounds={rounds()}
+                    current={current()}
+                    running={running()}
                     openStoredSchema={connection(props.session.server.id) ? schema.openPackage : undefined}
-                    draft={draftFor(key, props.session.key, current().report)}
+                    draft={draftFor(key, props.session.key, found().report, rounds())}
                   />
                 </Suspense>
               )}

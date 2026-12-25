@@ -44,22 +44,53 @@ for (const width of [1280, 390] as const) {
     }
     await shot("initial")
 
-    // One question at a time; «leave as is» takes the finding out of the fix.
+    // Every finding is on the first screen, and the lists add up to the number on top.
+    await expect(card.getByText("Нашёл 7 замечаний")).toBeVisible()
+    await expect(card.getByText("Исправлю 5, 2 на заметку.")).toBeVisible()
+    await expect(card.locator('[data-review-list="fix"] li')).toHaveCount(5)
+    await expect(card.locator('[data-review-list="note"] li')).toHaveCount(2)
+    await expect(card.locator('[data-finding-id="shared-folder"]')).toContainText(
+      "Сам не исправлю. Попросите администратора закрыть папку",
+    )
+    await expect(card.locator('[data-finding-id="shared-folder"]').getByRole("button", { name: "Исправить тоже" })).toHaveCount(0)
+
+    // One question at a time, with the agent's advice marked; what happens without an answer is said beside the button.
     await expect(card.getByText("Вопрос 1 из 1")).toBeVisible()
-    await expect(card.getByRole("button", { name: "Исправить 5" })).toBeEnabled()
+    await expect(card.getByRole("button", { name: "Да, весь день советую" })).toBeVisible()
+    await expect(card.getByText("Без ответа: 1, сделаю, как советую.")).toBeVisible()
     await card.getByRole("button", { name: "Оставить как есть" }).click()
     await expect(card.getByText("Вопрос 1 из 1")).toBeHidden()
+    await expect(card.getByText(/Без ответа/)).toBeHidden()
     await expect(card.getByRole("button", { name: "Исправить 4" })).toBeEnabled()
+    // The button that has just answered is gone, and the same key pressed again sends nothing.
+    await expect(card.getByRole("button", { name: "Исправить 4" })).not.toBeFocused()
+    const left = card.locator('[data-review-list="leave"] li')
+    await expect(left).toHaveCount(1)
+    await expect(left).toContainText("ваш ответ")
+    await left.getByRole("button", { name: "Изменить" }).click()
+    await card.getByRole("button", { name: "Да, весь день советую" }).click()
+    await expect(card.locator('[data-finding-id="period"]')).toContainText("Да, весь день · ваш ответ")
 
-    await card.getByRole("button", { name: /Сломаются на новых данных/ }).click()
-    await card.locator('[data-finding-id="duplicate-date-filter"]').getByRole("button", { name: "Как устроено" }).click()
-    await card.locator('[data-finding-id="duplicate-date-filter"]').getByRole("button", { name: "Не исправлять" }).click()
-    await expect(card.getByRole("button", { name: "Исправить 3" })).toBeEnabled()
+    // A note joins the fix, a fix can leave it, and a word of one's own keeps the text field while it is typed.
+    await card.locator('[data-finding-id="discounts"]').getByRole("button", { name: "Исправить тоже" }).click()
+    await expect(card.getByRole("button", { name: "Исправить 6" })).toBeEnabled()
+    await card.locator('[data-finding-id="generic-node-name"]').getByRole("button", { name: "Убрать" }).click()
+    await expect(card.getByRole("button", { name: "Исправить 5" })).toBeEnabled()
+    const filter = card.locator('[data-finding-id="duplicate-date-filter"]')
+    await filter.getByRole("button", { name: "Повторяется фильтр по дате продажи" }).click()
+    await filter.getByRole("button", { name: "Вынести даты в переменные сценария" }).click()
+    const own = filter.getByRole("textbox")
+    await own.pressSequentially("как в прошлом отчёте")
+    await expect(own).toHaveValue("как в прошлом отчёте")
+    await expect(own).toBeFocused()
     await assertNoCardOverflow(card)
     await shot("open")
 
-    await card.getByRole("button", { name: "Исправить 3" }).click()
-    await expect(card.getByText(/Отправлено в работу/)).toBeVisible()
+    await card.getByRole("button", { name: "Исправить 5" }).click()
+    await expect(card.getByText("Исправляю 5 в копии. Ваш пакет не изменится.")).toBeVisible()
+    await expect(card.locator('[data-finding-id="shared-folder"]')).toBeVisible()
+    await expect(card.locator('[data-finding-id="generic-node-name"]')).toContainText("вы убрали")
+    await expect(card.getByRole("button", { name: /Исправить|Убрать|Изменить/ })).toHaveCount(0)
     await assertNoCardOverflow(card)
     await shot("submitted")
   })

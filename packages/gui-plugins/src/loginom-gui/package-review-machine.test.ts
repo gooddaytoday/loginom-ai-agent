@@ -1,27 +1,32 @@
 import { expect, test } from "bun:test"
 import {
+  packageFixMarker,
   packageReviewPlanMarker,
   readPackageReviewPlan,
+  type PackageFixItem,
   type PackageReviewReport,
 } from "@loginom-ai-agent/loginom-agent/package-review"
 import {
   askAgain,
   buildReviewSubmission,
   chooseApproach,
-  decideForMe,
   findReview,
-  findSubmittedPlan,
   findingGroup,
-  formatReviewSubmission,
   getFindingSelection,
   initialReviewSelectionState,
+  proposedApproach,
   readableReport,
-  reviewGroups,
-  reviewLeft,
+  retrySelectionState,
   reviewHeadline,
+  reviewLists,
+  reviewOf,
+  reviewOutcome,
   reviewQuestion,
+  reviewRounds,
   selectedCount,
   setFindingNote,
+  unanswered,
+  uncheckedEdits,
 } from "./package-review-machine"
 
 const error = {
@@ -68,7 +73,7 @@ const report = {
 } satisfies PackageReviewReport
 
 // Owner decision base-skills-set: «Исправить» is one button. Fixes and decisions start with their recommended
-// approach, notes are never selectable, and all selected items run in a row.
+// approach, a note joins them when the person adds it, and all selected items run in a row.
 const decision = {
   id: "period",
   category: "error",
@@ -95,6 +100,16 @@ const note = {
 } satisfies PackageReviewReport["findings"][number]
 
 const kinds = { ...report, findings: [error, decision, note] } satisfies PackageReviewReport
+
+const advice = {
+  ...note,
+  id: "priority",
+  title: "Порядок скидок не описан",
+  approaches: [
+    { id: "table", label: "Собрать правила в таблицу", description: "Вынести порядок в таблицу." },
+    { id: "describe", label: "Описать порядок", description: "Дописать подпись узла.", recommended: true },
+  ],
+} satisfies PackageReviewReport["findings"][number]
 
 const many = (count: number, finding: PackageReviewReport["findings"][number]) =>
   Array.from({ length: count }, (_, index) => ({ ...finding, id: `${finding.id}-${index}` }))
@@ -132,28 +147,53 @@ test("questions come one at a time, only those that change numbers, and never bl
   expect(large.findings).toHaveLength(12)
   expect(selectedCount(state)).toBe(12)
   expect(reviewQuestion(large, state)).toMatchObject({ finding: { id: "q1" }, index: 1, total: 4 })
+  // The fifth is not asked, and the card still says that the agent chose for the person.
+  expect(unanswered(large, state)).toBe(5)
 
   state = chooseApproach(state, large.findings[7]!, "keep")
   expect(selectedCount(state)).toBe(11)
   expect(reviewQuestion(large, state)).toMatchObject({ finding: { id: "q2" }, index: 2, total: 4 })
 
-  state = decideForMe(state, large.findings[8]!)
-  state = chooseApproach(state, large.findings[9]!, "days")
-  state = decideForMe(state, large.findings[10]!)
+  for (const index of [8, 9, 10]) state = chooseApproach(state, large.findings[index]!, "days")
   expect(reviewQuestion(large, state)).toBeUndefined()
-  expect(selectedCount(state)).toBe(11)
-  expect(reviewQuestion(large, askAgain(state))).toMatchObject({ index: 1 })
-  // Asking again keeps the answers.
-  expect(selectedCount(askAgain(state))).toBe(11)
+  expect(unanswered(large, state)).toBe(1)
+
+  // «Изменить» asks that question again, and the agent's advice holds until it is answered.
+  state = askAgain(state, large.findings[7]!)
+  expect(reviewQuestion(large, state)).toMatchObject({ finding: { id: "q1" }, index: 1, total: 4 })
+  expect(selectedCount(state)).toBe(12)
+  // A question that is not asked by itself can be opened too.
+  expect(reviewQuestion(large, askAgain(state, large.findings[11]!))).toMatchObject({ finding: { id: "q5" }, index: 5, total: 5 })
 })
 
-test("the three groups hold every finding once; in an older report only a fix goes under the total", () => {
-  const groups = reviewGroups(large)
-  expect(groups.map((group) => [group.id, group.findings.length])).toEqual([["total", 7], ["future", 4], ["reading", 1]])
-  expect(reviewGroups({ ...report, findings: [] })).toEqual([])
-  expect(findingGroup({ ...structure, group: "total" })).toBe("total")
+test("every finding is in one list by what becomes of it, with who chose it", () => {
+  const all = { ...report, findings: [error, decision, note, advice] } satisfies PackageReviewReport
+  const named = (state: Parameters<typeof reviewLists>[1]) =>
+    Object.fromEntries(Object.entries(reviewLists(all, state)).map(([list, rows]) => [
+      list, rows.map((row) => [row.finding.id, row.approach?.id, row.by]),
+    ]))
+  const start = initialReviewSelectionState(all)
+  expect(named(start)).toEqual({
+    fix: [["input", "check", undefined], ["period", "days", "agent"]],
+    leave: [],
+    note: [["source", undefined, undefined], ["priority", "describe", undefined]],
+  })
+
+  const chosen = [
+    (state: typeof start) => chooseApproach(state, error, undefined),
+    (state: typeof start) => chooseApproach(state, decision, "days"),
+    (state: typeof start) => chooseApproach(state, advice, proposedApproach(advice)?.id),
+  ].reduce((state, step) => step(state), start)
+  expect(named(chosen)).toEqual({
+    fix: [["period", "days", "person"], ["priority", "describe", "added"]],
+    leave: [["input", undefined, "removed"]],
+    note: [["source", undefined, undefined]],
+  })
+  expect(named(chooseApproach(start, decision, "keep")).leave).toEqual([["period", undefined, "person"]])
+  expect(proposedApproach(note)).toBeUndefined()
+  expect(proposedApproach({ ...note, approaches: [{ id: "ask", label: "Спросите", description: "d", keep: true }] })).toBeUndefined()
   expect(findingGroup(note)).toBe("future")
-  expect(reviewGroups(report).map((group) => group.id)).toEqual(["total", "future", "reading"])
+  expect(findingGroup({ ...structure, group: "total" })).toBe("total")
 })
 
 test("«leave as is» takes a finding out of the fix and another answer brings it back with its note", () => {
@@ -164,7 +204,6 @@ test("«leave as is» takes a finding out of the fix and another answer brings i
   expect(setFindingNote(left, error.id, "x")).toBe(left)
   expect(getFindingSelection(chooseApproach(left, error, "skip"), error.id)).toEqual({ approachId: "skip", note: "" })
   expect(getFindingSelection(chooseApproach(start, error, "skip"), error.id)).toEqual({ approachId: "skip", note: "в журнал" })
-  expect(chooseApproach(start, note, "x")).toBe(start)
 })
 
 test("finding IDs are looked up as own keys", () => {
@@ -200,9 +239,10 @@ test("the fix works on a copy, keeps the original to the analyst and states how 
   expect(result.prompt).toContain("Узлы: Импорт → Продажи.")
   expect(result.prompt).toContain("Уточнение пользователя (имеет приоритет над выбранным подходом): В журнал")
   expect(result.prompt).toContain("«Исправил N из 2, ваш пакет не тронут»")
+  expect(result.prompt).toContain("Итог по каждому findingId сдай через loginom_package_fix_report")
+  expect(result.prompt).toContain(`1. ${error.title}\n   findingId: input`)
   expect(result.prompt).toContain("таблицу «Было» и «Стало» по строкам отчёта")
   expect(result.prompt).not.toContain(readability.title)
-  expect(formatReviewSubmission(report, result.plan)).toEqual(result)
 })
 
 test("a plan saved by an earlier version still decodes", () => {
@@ -228,47 +268,86 @@ test("an interrupted or broken report shows no card, and an earlier complete one
   expect(findReview(turn(part(clean), part(report, "running")))).toMatchObject({ messageID: "msg_review", report: clean })
 })
 
-test("a persisted user message restores the plan after the matching review assistant message", () => {
-  const { plan } = buildReviewSubmission(report, "msg_review", initialReviewSelectionState({ ...report, findings: [error] }))
-  const messages: Parameters<typeof findSubmittedPlan>[0] = [
-    { id: "msg_review", type: "assistant" },
-    { id: "msg_done", type: "idle" },
-    { id: "msg_plan", type: "user", metadata: { [packageReviewPlanMarker]: plan, displayText: "Внести улучшения" } },
-  ]
-
-  expect(findSubmittedPlan(messages, "msg_review")).toEqual(plan)
-  expect(findSubmittedPlan(messages, "msg_other_review")).toBeUndefined()
-  expect(findSubmittedPlan(messages.slice(0, 2), "msg_review")).toBeUndefined()
+test("the request tells the person's answer from the agent's advice", () => {
+  const start = initialReviewSelectionState(kinds)
+  expect(buildReviewSubmission(kinds, "msg_review", start).prompt).toContain(
+    "   Аналитик не ответил, действуй по своему совету: Полные дни — Включить 31.10 целиком.",
+  )
+  const answered = buildReviewSubmission(kinds, "msg_review", chooseApproach(start, decision, "days")).prompt
+  expect(answered).toContain("   Решение аналитика: Полные дни — Включить 31.10 целиком.")
+  expect(answered).not.toContain("не ответил")
 })
 
-test("history lookup skips pre-review, non-user, invalid and unrelated submissions", () => {
-  const { plan } = buildReviewSubmission(report, "msg_review", initialReviewSelectionState({ ...report, findings: [error] }))
-  const messages: Parameters<typeof findSubmittedPlan>[0] = [
-    { id: "msg_before", type: "user", metadata: { [packageReviewPlanMarker]: plan } },
-    { id: "msg_review", type: "assistant" },
-    { id: "msg_plain", type: "user" },
-    { id: "msg_tool", type: "assistant", metadata: { [packageReviewPlanMarker]: plan } },
-    { id: "msg_bad_version", type: "user", metadata: { [packageReviewPlanMarker]: { ...plan, version: 2 } } },
-    { id: "msg_unknown_field", type: "user", metadata: { [packageReviewPlanMarker]: { ...plan, unexpected: true } } },
-    { id: "msg_other", type: "user", metadata: { [packageReviewPlanMarker]: { ...plan, reviewTurnID: "msg_other_review" } } },
-  ]
+const submission = buildReviewSubmission(kinds, "msg_review", initialReviewSelectionState(kinds))
+const sent = (id: string, plan = submission.plan) =>
+  ({ id, type: "user" as const, metadata: { [packageReviewPlanMarker]: plan } })
+const result = (id: string, ...items: (typeof PackageFixItem.Type)[]) => ({
+  id,
+  type: "assistant" as const,
+  content: [{ type: "tool", name: "loginom_package_fix_report", state: { status: "completed", metadata: {
+    [packageFixMarker]: { version: 1, reviewTurnID: "msg_review", packagePath: report.packagePath, items },
+  } } }],
+})
+const said = (id: string) => ({ id, type: "assistant" as const, content: [{ type: "text", text: "Готово" }] })
+const done = { findingId: "input", status: "fixed" as const, text: "900 строк до и после", checkedBy: "op" }
+const half = { findingId: "period", status: "unchecked" as const, text: "в данных нет 31.10" }
 
-  expect(findSubmittedPlan(messages, "msg_review")).toBeUndefined()
-  expect(findSubmittedPlan([
-    ...messages,
-    { id: "msg_plan", type: "user", metadata: { [packageReviewPlanMarker]: plan } },
-  ], "msg_review")).toEqual(plan)
-  expect(findSubmittedPlan([
-    { id: "msg_review", type: "user" },
-    { id: "msg_plan", type: "user", metadata: { [packageReviewPlanMarker]: plan } },
-  ], "msg_review")).toBeUndefined()
+test("rounds follow the review, keep the agent's latest report and forget what was undone", () => {
+  const messages = [said("msg_review"), sent("fix_1"), said("work"), result("told", done, half), { id: "ask", type: "user" as const },
+    said("reply"), sent("fix_2"), said("again")]
+  const rounds = reviewRounds(messages, "msg_review")
+  expect(rounds.map(({ promptID, last, begun, record }) => [promptID, last, begun, record?.items.length])).toEqual([
+    ["fix_1", false, true, 2],
+    ["fix_2", true, true, undefined],
+  ])
+  expect(reviewOf(messages, "fix_2")).toBe("msg_review")
+  expect(reviewOf(messages, "ask")).toBeUndefined()
+  expect(reviewRounds(messages, "msg_review", "fix_2")).toHaveLength(1)
+  expect(reviewRounds(messages, "msg_review", "fix_1")).toEqual([])
+  expect(reviewRounds([said("msg_review"), sent("fix_1")], "msg_review")[0]).toMatchObject({ begun: false })
+  // A long conversation is loaded from its end: the review may be missing, and its rounds and their review are known.
+  expect(reviewRounds(messages.slice(2), "msg_review").map((round) => round.promptID)).toEqual(["fix_2"])
+  expect(reviewOf(messages.slice(2), "fix_1", [result("told", done, half)])).toBe("msg_review")
+  // Another review's plan and a broken one are not its rounds.
+  expect(reviewRounds([said("msg_review"), sent("other", { ...submission.plan, reviewTurnID: "x" }),
+    sent("broken", { ...submission.plan, version: 2 as 1 })], "msg_review")).toEqual([])
+})
+
+test("a further round takes what is not fixed, tells how it went before and works in the same copy", () => {
+  const first = reviewRounds([said("msg_review"), sent("fix_1"), result("told", done, half)], "msg_review")
+  const outcome = reviewOutcome(first)
+  expect(outcome).toMatchObject({ fixed: 1, reported: true })
+  expect(outcome.items.map((entry) => [entry.item.findingId, entry.status])).toEqual([["input", "fixed"], ["period", "unchecked"]])
+
+  const state = retrySelectionState(kinds, outcome)
+  expect(Object.keys(state.selected)).toEqual(["period"])
+  const again = buildReviewSubmission(kinds, "msg_review", state, outcome)
+  expect(again.plan.selected.map((item) => item.findingId)).toEqual(["period"])
+  expect(again.prompt).toContain("работай в той же рабочей копии и сделанное не повторяй")
+  expect(again.prompt).toContain("   В прошлый раз изменено, но не проверено: в данных нет 31.10")
+  expect(again.prompt).toContain("   Решение аналитика: Полные дни")
+  expect(again.displayText).toBe("Доделать исправления (1): Продажи.lgp")
+
+  // The latest word on a finding counts, and a round without a report says that it is not known.
+  const second = [...first, { promptID: "fix_2", plan: again.plan, last: true, begun: true }]
+  expect(reviewOutcome(second)).toMatchObject({ fixed: 1, reported: false, items: [{ status: "fixed" }, { status: undefined }] })
+})
+
+test("the copy's unchecked edits are named until a later round settles them", () => {
+  const history = [said("msg_review"), sent("fix_1"), result("told", done, half)]
+  expect(uncheckedEdits(history, report.packagePath)).toEqual([decision.title])
+  expect(uncheckedEdits(history, "/user/Другой.lgp")).toEqual([])
+  expect(uncheckedEdits(history, report.packagePath, "fix_1")).toEqual([])
+  const settled = [...history, sent("fix_2"), result("told_2", { ...half, status: "fixed", checkedBy: "op" })]
+  expect(uncheckedEdits(settled, report.packagePath)).toEqual([])
+  expect(uncheckedEdits(history.slice(2), report.packagePath)).toEqual([half.text])
 })
 
 test("the top line states a number only from a calculation, and says so when there is none", () => {
   const impact = "Отчёт завышает выручку на 96 500 ₽"
   const confirmed = { ...error, confirmed: true }
 
-  expect(reviewHeadline({ ...report, findings: [] })).toEqual({ kind: "clean", priced: true })
+  expect(reviewHeadline({ ...report, findings: [] })).toEqual({ kind: "clean", priced: false })
   expect(reviewHeadline({ ...report, impact, findings: [confirmed] })).toEqual({ kind: "impact", text: impact, priced: true })
   // A number without a calculated finding is not shown.
   expect(reviewHeadline({ ...report, impact })).toEqual({ kind: "findings", count: 3, priced: false })
@@ -277,13 +356,6 @@ test("the top line states a number only from a calculation, and says so when the
   expect(reviewHeadline({ ...report, findings: [confirmed, structure] })).toEqual({ kind: "errors", count: 1, priced: false })
   // Nothing that changes a number: no remark about numbers.
   expect(reviewHeadline({ ...report, findings: [readability] })).toEqual({ kind: "findings", count: 1, priced: true })
-})
-
-test("the card says how many findings stay as they are", () => {
-  const state = initialReviewSelectionState(kinds)
-  expect(reviewLeft(kinds, selectedCount(state))).toBe(1)
-  expect(reviewLeft(kinds, 0)).toBe(3)
-  expect(reviewLeft(report, 3)).toBe(0)
 })
 
 test("the card names an uploaded file without the server's upload prefix, and the request keeps the node's name", () => {

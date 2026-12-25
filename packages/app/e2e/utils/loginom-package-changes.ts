@@ -4,6 +4,7 @@ import type { JsonValue, SessionMessageInfo } from "@opencode/client/promise"
 import type { Page } from "@playwright/test"
 import { Option, Schema } from "effect"
 import { idleLoginomHeaderRpc } from "./loginom-windows"
+import { type PackageFixRecord, packageFixMarker, packageFixReportTool } from "../../../loginom-agent/src/package-review-contract"
 import { SchemaPair } from "../../../gui-plugins/src/loginom-gui/package-schema/contract"
 import { MockRpcError } from "./mock-api"
 import type { MockServerConfig } from "./mock-server"
@@ -125,6 +126,8 @@ export async function setupPackageChanges(
     newTimeline?: boolean
     review?: Case
     reviewDeferred?: boolean
+    // The agent's result per finding, handed in after the save.
+    fixed?: PackageFixRecord["items"]
     wrongSchemaRevision?: boolean
     schemaLinkCounts?: boolean
     state?: ReturnType<typeof packageChangesState>
@@ -249,6 +252,11 @@ export async function setupPackageChanges(
         { action_key: "package.save_checkpoint", parameters: { path: copy } },
         { output: "", metadata: { loginom: savedReceipt("deferred-save"), loginomCopyReviewDeferred: true } },
       )] : []),
+      ...(options.fixed ? [toolPart("prt_loginom_fix_report", packageFixReportTool, "completed", {}, {
+        output: "", metadata: { [packageFixMarker]: {
+          version: 1, reviewTurnID: "msg_loginom_review", packagePath: original, items: options.fixed.map((item) => ({ ...item })),
+        } },
+      })] : []),
     ]),
     assistantMessage(options.openReply === "new-text" ? [] : [
       textPart(finalPartID, options.openReply ? "" : "Внёс изменения в копию пакета.", finalMessageID),

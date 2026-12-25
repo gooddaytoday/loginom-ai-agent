@@ -3,8 +3,10 @@ import { OpenCode, type SessionPromptInput } from "@opencode/client/promise"
 import { createData } from "@opencode/client/solid"
 import { Slot, type MountedSession, type Plugin } from "@opencode/plugin/gui"
 import type { Entry } from "@opencode/plugin/gui/host"
+import { createSignal } from "solid-js"
 import definition from "./index"
 import { PackageReviewCard } from "./package-review"
+import { reviewRounds, type ReviewRound } from "./package-review-machine"
 
 const report: PackageReviewReport = {
   version: 1,
@@ -98,6 +100,37 @@ const report: PackageReviewReport = {
         description: "Обновить подпись узла, сохранив настройки группировки.",
       }],
     },
+    {
+      id: "discounts",
+      category: "readability",
+      kind: "note",
+      group: "reading",
+      severity: "low",
+      title: "Порядок скидок читается только по формуле",
+      evidence: "Три условия подряд в одном выражении, подписи нет.",
+      nodes: [{ label: "Цена со скидкой", module: "Продажи" }],
+      approaches: [{
+        id: "table",
+        label: "Собрать скидки в таблицу",
+        description: "Вынести условия в таблицу, которую можно править отдельно.",
+      }],
+    },
+    {
+      id: "shared-folder",
+      category: "structure",
+      kind: "note",
+      group: "future",
+      severity: "low",
+      title: "Отчёт сохраняется в общую папку",
+      evidence: "Узел выгрузки пишет в /shared.",
+      nodes: [{ label: "Выгрузка отчёта по продажам", module: "Продажи" }],
+      approaches: [{
+        id: "ask",
+        label: "Попросите администратора закрыть папку",
+        description: "Права на папку меняет администратор сервера.",
+        keep: true,
+      }],
+    },
   ],
 }
 
@@ -105,6 +138,7 @@ export function packageReviewCardFixture() {
   const sessionID = "ses_package_review"
   const directory = "/repo"
   let session: MountedSession | undefined
+  const [rounds, setRounds] = createSignal<ReviewRound[]>([])
 
   const client = OpenCode.make({
     baseUrl: "http://127.0.0.1:4096",
@@ -114,6 +148,12 @@ export function packageReviewCardFixture() {
 
       if (request.method === "POST" && url.pathname === `/api/session/${sessionID}/prompt`) {
         const body: Omit<SessionPromptInput, "sessionID"> = await request.json()
+
+        // As the conversation does: the prompt joins it, and the agent starts on it.
+        setTimeout(() => setRounds(reviewRounds([
+          { id: "msg_package_review", type: "assistant" },
+          { id: body.id ?? "msg_fix", type: "user", metadata: body.metadata },
+        ], "msg_package_review")))
 
         return Response.json({
           data: {
@@ -146,7 +186,7 @@ export function packageReviewCardFixture() {
       at: "window.bottom",
       render: () => session && (
         <div class="mx-auto w-full min-w-0 max-w-4xl p-3">
-          <PackageReviewCard session={session} report={report} turnID="msg_package_review" />
+          <PackageReviewCard session={session} report={report} turnID="msg_package_review" rounds={rounds()} running={rounds().length > 0} />
         </div>
       ),
     })
