@@ -41,7 +41,7 @@ const fields = ['Везде', 'Группа', 'Метка', 'Путь подкл
 
 function workbench({ titles = ['Alpha', 'Beta', 'Alpha'], promptMismatch = false, noButton = true,
   foreignModal = false, changesOnCancel = false, groupMenuOnBackground = false, incompleteForm = false,
-  inputsBranch = 'expandable' } = {}) {
+  inputsBranch = 'expandable', delayedInspector = false } = {}) {
   const f = createStudioFixture();
   const { globals, document, workflow, pkg, controller, components, workspaceContext } = f;
   const body = document.body, model = controller.FController;
@@ -65,7 +65,7 @@ function workbench({ titles = ['Alpha', 'Beta', 'Alpha'], promptMismatch = false
   const listDom = add(root, base + ';ListView');
   listDom.rect = { x: 0, left: 0, y: 0, width: 800, height: 560, bottom: 560 };
   const inspector = add(root, base + ';description');
-  add(inspector, base + ';PropertyInspector;lblStubView', placeholder);
+  const stub = add(inspector, base + ';PropertyInspector;lblStubView', placeholder);
   let picked = [], openInspector = false, treeOpen = true, grouping = false, groupsBy, drafts = '';
   const records = titles.map((Title, i) => ({ data: { Title, Guid: id(i + 1), Data: { Guid: id(i + 1) },
     Group: 'SQLite', IconCls: 'sqlite', ConnectionPath: i === 1 ? 'example.invalid/private' : '',
@@ -113,12 +113,31 @@ function workbench({ titles = ['Alpha', 'Beta', 'Alpha'], promptMismatch = false
   inspector.style.display = 'none';
   const propTree = add(inspector, base + ';PropertyInspector;trpInspector');
   const branchNode = add(propTree, 'inspector-inputs');
+  const detailNode = add(propTree, 'inspector-detail', 'Подключение');
   let expanded = true;
   const propRoot = {};
   const branch = { parentNode: propRoot, data: { text: 'Входы' }, isLeaf: () => inputsBranch === 'leaf', isExpanded: () => expanded,
     expand: () => { expanded = true; }, collapse: () => { expanded = false; } };
-  propRoot.cascadeBy = visitor => (inputsBranch === 'absent' ? [propRoot] : [propRoot, branch]).forEach(visitor);
-  Object.assign(cmp(propTree), { getStore: () => ({ getRoot: () => propRoot }), getNode: () => branchNode, getRecord: () => branch });
+  const detail = { parentNode: propRoot, data: { text: 'Подключение' }, isLeaf: () => true };
+  let inspectorFrame = 'ready';
+  const inspectorUpdates = [];
+  const showInspectorFrame = frame => {
+    inspectorFrame = frame;
+    stub.style.display = frame === 'stub' || !picked.length ? '' : 'none';
+    propTree.style.display = stub.style.display ? '' : 'none';
+  };
+  view.FPropertyInspector = {
+    View: { getLayout: () => ({ getActiveItem: () => stub.style.display ? cmp(propTree) : cmp(stub) }) },
+    get FModelNode() { return (inspectorFrame === 'previous' ? records[0] : picked[0])?.data.Data; },
+  };
+  propRoot.cascadeBy = visitor => {
+    visitor(propRoot);
+    if (inspectorFrame === 'stub' || inspectorFrame === 'empty') return;
+    visitor(detail);
+    if (inspectorFrame === 'ready' && inputsBranch !== 'absent') visitor(branch);
+  };
+  Object.assign(cmp(propTree), { getStore: () => ({ getRoot: () => propRoot }),
+    getNode: record => record === branch ? branchNode : detailNode, getRecord: node => node === branchNode ? branch : detail });
   actions.set(branchNode, () => { expanded = !expanded; });
 
   let transient;
@@ -208,7 +227,14 @@ function workbench({ titles = ['Alpha', 'Beta', 'Alpha'], promptMismatch = false
   const controls = {
     btnMedium: () => { cmp(toolbar.btnTable).pressed = false; },
     btnTable: () => { cmp(toolbar.btnTable).pressed = true; },
-    btnShowDescription: () => { openInspector = !openInspector; inspector.style.display = openInspector ? '' : 'none'; },
+    btnShowDescription: () => {
+      openInspector = !openInspector;
+      inspector.style.display = openInspector ? '' : 'none';
+      if (openInspector && delayedInspector) {
+        showInspectorFrame('stub');
+        inspectorUpdates.push('previous', 'empty', 'ready');
+      } else if (openInspector) showInspectorFrame('ready');
+    },
     btnShowVendors: () => { treeOpen = !treeOpen; catalog.style.display = treeOpen ? '' : 'none'; },
     btnGroupConnections: () => {
       grouping = !grouping;
@@ -272,6 +298,7 @@ function workbench({ titles = ['Alpha', 'Beta', 'Alpha'], promptMismatch = false
       tick += ms;
       updateSelection?.();
       updateSelection = null;
+      if (openInspector && inspectorUpdates.length) showInspectorFrame(inspectorUpdates.shift());
     },
     keyboard: {
       async down(key) { assert.equal(key, 'Control'); controlDown = true; },
@@ -408,6 +435,18 @@ test('reports an absent expandable Inputs branch in the inspector and returns to
     assert.equal(outcome.output.inspector_inputs_toggled, false);
     assert.ok(f.initialScenario());
   }
+});
+
+test('waits for the selected card inspector before toggling Inputs', async () => {
+  const f = workbench({ delayedInspector: true });
+  const outcome = await f.run('select_and_inspect_menus', {
+    mode: 'single', connection_id: id(2), toggle_inspector_inputs: true,
+  });
+  assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
+  assert.deepEqual(outcome.output.inspector_inputs, { present: true, expanded: false });
+  assert.equal(outcome.output.inspector_inputs_toggled, true);
+  assert.equal(f.expandState(), true);
+  assert.ok(f.initialScenario());
 });
 
 test('focuses a card before Ctrl+A and waits for the full selection in tiles and table', async () => {

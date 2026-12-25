@@ -705,12 +705,19 @@ export function bindConnectionSelection(task, runtime, bindUi, guid, sensitive, 
       if (!idle(property) || !idle(property?.View)) return null;
       const tree = property?.Items?.trpInspector ?? ui.native(ui.inside(root, base + ';PropertyInspector;trpInspector'));
       const store = tree?.getStore?.(), treeRoot = store?.getRoot?.();
-      if (!ui.visible(component(tree))) {
-        return command === 'inputsExpanded' && ui.inside(root, base + ';PropertyInspector;lblStubView')
-          ? { present: false } : null;
-      }
+      if (!ui.visible(component(tree))) return null;
       if (!treeRoot?.cascadeBy || treeRoot.isLoading?.() || store.isLoading?.() || store.updating) return null;
-      const branch = ui.one(treeNodes(tree).filter(record => !record.isLeaf?.() && normalize(treeTitle(record)) === 'Входы'));
+      const rows = treeNodes(tree);
+      if (command === 'inputsExpanded') {
+        const picks = selected();
+        const model = picks[0]?.data?.Data;
+        const inspectorModel = property?.FModelNode;
+        if (!idle(view.FView) || property?.View?.getLayout?.()?.getActiveItem?.() !== tree
+          || picks.length !== 1 || !model || !inspectorModel
+          || (inspectorModel !== model && globalThis.bg.ObjectEqualsCached?.(inspectorModel, model) !== true)
+          || !rows.length || rows.some(record => record.isLoading?.())) return null;
+      }
+      const branch = ui.one(rows.filter(record => !record.isLeaf?.() && normalize(treeTitle(record)) === 'Входы'));
       const expanded = branch?.isExpanded?.() ?? branch?.get?.('expanded');
       if (command === 'restoreInspectorInputs') {
         const { record, initial } = inspectorInput;
