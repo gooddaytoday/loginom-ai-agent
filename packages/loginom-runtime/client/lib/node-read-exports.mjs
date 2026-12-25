@@ -51,17 +51,18 @@ export function nodeReadExports(graph, targets) {
  * The exports behind the hidden nodes, found by following the whole package from them. Loginom runs only what the asked
  * output needs: the nodes its links lead back to, execution-order links included. An export on a side branch stays idle, so
  * nobody is asked about it. A node that still cannot be told is named itself, and the person decides about it.
- * `approved` are the ids the person has agreed to: a node named itself then covers whatever turns out to be inside.
+ * `approved` is what the person has agreed to: a node named itself then covers whatever turns out to be inside.
  */
 export function hiddenExports({ exports, hidden }, targets, { nodes, links } = { nodes: [], links: [] }, approved = []) {
-  const agreed = ({ guid }) => approved.includes(guid);
-  const named = new Map(exports.filter(node => !agreed(node)).map(node => [node.guid, node]));
-  const name = ({ guid, label }, type) => named.has(guid) || agreed({ guid }) || named.set(guid, { guid, label, type });
+  const agreed = ({ guid }, type) => approved.some(item => item.guid === guid && item.type === type);
+  const named = new Map(exports.filter(node => !agreed(node, node.type)).map(node => [node.guid, node]));
+  const name = ({ guid, label, boundary_role }, type) => named.has(guid) || agreed({ guid }, type)
+    || named.set(guid, { guid, label, type, ...(boundary_role === "input" && { once: true }) });
   const pending = [];
   const follow = (found, node) => found.length ? pending.push(...found) : name(node, "exports.hidden");
   // Every submodel has the same ids for its own input and output, so the scenario of the targets tells them apart.
   const scenarios = new Set(nodes.filter(({ guid }) => targets.includes(guid)).map(({ flow }) => flow));
-  for (const node of hidden) if (!agreed(node)) follow(nodes.filter(({ guid, flow }) => guid === node.guid && scenarios.has(flow)), node);
+  for (const node of hidden) if (!agreed(node, "exports.hidden")) follow(nodes.filter(({ guid, flow }) => guid === node.guid && scenarios.has(flow)), node);
 
   const before = node => links.filter(([, target]) => nodes[target] === node).map(([source]) => nodes[source]);
   const visited = new Set();
@@ -73,7 +74,7 @@ export function hiddenExports({ exports, hidden }, targets, { nodes, links } = {
     const kind = node.vendor.replace(/^IBG|ComponentVendor$/g, "").toLowerCase();
     const type = types.get(icon + kind) ?? icon + kind;
     if (exportType(type)) name(node, exportType(type));
-    else if (agreed(node)) { /* its own work is agreed to; what stands before it is not */ }
+    else if (agreed(node, "exports.hidden")) { /* its own work is agreed to; what stands before it is not */ }
     else if (node.body !== undefined) {
       const inside = nodes.filter(({ flow }) => flow === node.body);
       const outputs = inside.filter(({ vendor }) => vendor === "IBGModelOutputComponentVendor");

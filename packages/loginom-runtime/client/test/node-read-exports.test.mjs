@@ -184,17 +184,23 @@ test("the exports the scheme shows stay in the list next to those found inside",
 test("several starting nodes give one list, and what the person has agreed to is not asked about again", async () => {
   assert.deepEqual(nodeReadExports(graph, ["csv", "database"]).exports.map((node) => node.guid), ["csv", "database"]);
   const plan = nodeReadExports(graph, ["result"]);
-  assert.deepEqual(hiddenExports(plan, ["result"], undefined, ["csv"]).map((node) => node.guid), ["database"]);
+  assert.deepEqual(hiddenExports(plan, ["result"], undefined, [text]).map((node) => node.guid), ["database"]);
+  assert.deepEqual(hiddenExports(plan, ["result"], undefined, [{ ...text, type: "exports.excel" }]).map((node) => node.guid), ["csv", "database"]);
 
   const scenario = submodel({ nodes: [{ guid: "calc", kind: "CalcData" }, { guid: "sql", kind: "SQLScript" }], links: [["in", "calc"], ["calc", "out"]], order: [["sql", "calc"]] },
     { nodes: [{ guid: "csv", kind: "ExportTextFile" }], order: [["csv", "import"]] });
   assert.deepEqual(await asked(scenario, "in", "calc"), [["csv", "exports.text"]]);
   // The person agreed to the submodel when its inside could not be read: the script inside is covered, nothing else is.
-  assert.deepEqual(hiddenExports({ exports: [], hidden: [{ guid: "sub", label: "SUB" }] }, ["sub"], undefined, ["sub"]), []);
+  assert.deepEqual(hiddenExports({ exports: [], hidden: [{ guid: "sub", label: "SUB" }] }, ["sub"], undefined, [{ guid: "sub", type: "exports.hidden" }]), []);
   assert.deepEqual(await asked(scenario, "sub"), [["csv", "exports.text"], ["sql", "exports.native"]]);
-  assert.deepEqual(await asked(scenario, "sub", "sub", ["sub"]), []);
+  assert.deepEqual(await asked(scenario, "sub", "sub", [{ guid: "sub", type: "exports.hidden" }]), []);
   // The other way round: the script was agreed to by name, and now nothing can be read, so the submodel is a new question.
-  assert.deepEqual(hiddenExports({ exports: [], hidden: [{ guid: "sub", label: "SUB" }] }, ["sub"], undefined, ["sql"]), [{ guid: "sub", label: "SUB", type: "exports.hidden" }]);
+  assert.deepEqual(hiddenExports({ exports: [], hidden: [{ guid: "sub", label: "SUB" }] }, ["sub"], undefined, [{ guid: "sql", type: "exports.native" }]), [{ guid: "sub", label: "SUB", type: "exports.hidden" }]);
+});
+
+test("consent to the input of a submodel is for one run: every submodel gives it the same id", () => {
+  const plan = nodeReadExports(around("bg-vendor-icon-nullvendor", { boundary_role: "input" }), ["result"]);
+  assert.deepEqual(hiddenExports(plan, ["result"]).find((node) => node.guid === "node"), { guid: "node", label: "Узел", type: "exports.hidden", once: true });
 });
 
 test("a package that cannot be read whole gives no list rather than a shorter one", async () => {

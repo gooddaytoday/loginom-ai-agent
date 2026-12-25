@@ -121,12 +121,20 @@ test("the person agrees to an export once in a conversation, and only a new one 
   expect(asked).toHaveLength(3)
 })
 
-test("the agent's own export step covers that export in later runs", async () => {
-  const { execute, asked, calls } = await dock(() => [csv])
+test("a step on the export itself is no consent to a later run: a setting may have allowed it", async () => {
+  const { execute, asked } = await dock(() => [csv])
   await execute("dock_node_apply", { ...run, finish: "done", target: { kind: "existing", type: "exports.text", ref: { node_id: "csv" } } })
   await execute("dock_node_apply", run)
-  expect(asked).toEqual([])
-  expect(calls.at(-1)?.approved).toMatchObject([{ guid: "csv", type: "exports.text" }])
+  expect(asked).toHaveLength(1)
+})
+
+test("consent to the input of a submodel holds for that run only", async () => {
+  const input = { guid: "in", label: "Входной узел", type: "exports.hidden", once: true as const }
+  const { execute, asked, calls } = await dock(() => [input])
+  await execute("dock_node_apply", run)
+  await execute("dock_node_apply", run)
+  expect(asked).toHaveLength(2)
+  expect(calls.map(({ approved }) => approved)).toEqual([[input], [input]])
 })
 
 test("a refused question sends nothing and is not remembered as consent", async () => {

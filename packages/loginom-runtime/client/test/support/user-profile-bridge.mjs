@@ -385,7 +385,7 @@ test('managed user preparation returns local pins and dynamic knowledge without 
         nodes:[['csv','exports.text','Выгрузка'],['source','imports.text','Продажи'],['other','transform.sorting','Соседний']].map(([id,type,label])=>({ref:sourceRef(id),type,label}))}});
     const behind={finish:'execute',parameters:{keys:[{field:{kind:'input_field',name:'Amount'},direction:'ASC'}]},inputs:[{source:sourceRef('source'),output:0,input:0}]};
     stepFixture.output=scheme([{source:'csv',target:'source'}]);
-    const expected=[{guid:'csv',label:'Выгрузка',type:'exports.text'}];
+    const expected=[{guid:'csv',label:'Выгрузка',type:'exports.text',package:packageRef.path}];
     const planned=(args,approved=[])=>bridge.planReadExports('dock_node_apply',{...undescribed,operation_id:'planned',...args},approved,AbortSignal.timeout(8000));
     assert.deepEqual(await planned(behind),expected);
     assert.deepEqual(await planned({...behind,target:{kind:'existing',type:'transform.sorting',ref:sourceRef('source')},inputs:[]}),expected);
@@ -401,11 +401,32 @@ test('managed user preparation returns local pins and dynamic knowledge without 
     const agreed=await bridge.callWithApprovedExports('dock_node_apply',{...undescribed,operation_id:'step-agreed',...behind},expected,{signal:AbortSignal.timeout(8000)});
     assert.equal(agreed.isError,undefined,JSON.stringify(agreed));assert.equal(stepFixture.admissions.length,2);
     stepFixture.output=scheme([{source:'csv',target:'other'}]);
-    assert.deepEqual(await planned(behind),[],'an export before another branch raises no question');
+    assert.deepEqual(await planned({...behind,operation_id:'step-quiet'}),[],'an export before another branch raises no question');
     const looks=stepFixture.reads;
     assert.equal((await apply('step-quiet',behind)).isError,undefined);assert.equal(stepFixture.admissions.length,3);
     assert.equal(stepFixture.reads,looks+1,'a step sent right after an empty plan is not looked at twice');
     assert.deepEqual(await planned({...behind,inputs:[{source:sourceRef('gone'),output:0,input:0}]}),[],'a source that is gone is told by the step itself');
+    // Consent belongs to the package it was given for; one more write makes the empty plan stale.
+    stepFixture.output=scheme([{source:'csv',target:'source'}]);
+    assert.deepEqual(await planned(behind,[{...expected[0],package:'/user/Другой.lgp'}]),expected);
+    stepFixture.output=scheme([]);
+    assert.deepEqual(await planned({...behind,operation_id:'step-late'}),[]);
+    await apply('step-between',{finish:'done'});
+    stepFixture.output=scheme([{source:'csv',target:'source'}]);
+    assert.match(JSON.parse((await apply('step-late',behind)).content[0].text).error.message,/^LOGINOM_EXPORT_PLAN_CHANGED/);
+    // The scheme names the ends of an order link even when it cannot type it; when no look says what runs, the node itself is asked about.
+    const ordered=scheme(undefined);Object.assign(ordered.graph,{foreign_links:['Выгрузка|Output_Order|Продажи|Input_Order'],foreign_link_ends:[{source:'csv',target:'source'}]});
+    stepFixture.output=ordered;assert.deepEqual(await planned(behind),expected);
+    delete ordered.graph.foreign_link_ends;
+    assert.deepEqual(await planned(behind),[{guid:'source',label:'Продажи',type:'exports.hidden',package:packageRef.path}]);
+    // The agent's own Execute of the export was asked about; its Done was not a run.
+    stepFixture.output=scheme([{source:'csv',target:'source'}]);
+    await client.callTool({name:'dock_action_describe',arguments:{node_types:['exports.text'],modes:['delimited']}});
+    const own={target:{kind:'existing',type:'exports.text',ref:sourceRef('csv')},mode:'delimited',parameters:{},inputs:[]};
+    assert.equal((await apply('own-done',{...own,finish:'done'})).isError,undefined);
+    assert.deepEqual(await planned(behind),expected);
+    const ran=await apply('own-run',{...own,finish:'execute'});assert.notEqual(ran.structuredContent?.status,'NOT_APPLIED',JSON.stringify(ran));
+    assert.deepEqual(await planned(behind),[]);
     // Wrong arguments leave the plan empty, so the call itself answers in its own words.
     const wrongRead={operation_id:'wrong-read',source_operation_id:'never-run',execution:'execute'};
     assert.deepEqual(await bridge.planReadExports('dock_node_read',wrongRead,[],AbortSignal.timeout(8000)),[]);

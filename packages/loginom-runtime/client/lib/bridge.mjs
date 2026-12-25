@@ -683,11 +683,22 @@ export async function createBridge(config, session, { browserTransport: managedB
       const { document_id, workflow_ref, target } = request, own = target.ref?.node_id;
       const sources = [...request.inputs ?? [], ...request.variable_inputs ?? []].map(({ source }) => source.node_id);
       return { document_id, workflow_ref, step, starts: [...new Set([...own ? [own] : [], ...sources])],
-        approved: step && own && target.type.startsWith('exports.') ? [own] : [] };
+        own: step && own && target.type.startsWith('exports.') ? [{ guid: own, type: target.type }] : [] };
     }
+    // Consent belongs to a package: its copies and versions share the ids of their nodes.
+    const consentPackage = () => {
+      const prepared = session.metadata.workspacePreparation?.state;
+      return prepared?.package_ref?.path ?? prepared?.document_id;
+    };
+    // The exports the agent has executed itself, each after its own question.
+    const ranExports = [];
+    // Links of the scheme. An execution order has no typed ports, but the scheme names the nodes at its ends.
+    const schemeLinks = graph => graph?.native_links ?? (graph?.links && (graph.foreign_links?.length ?? 0) === (graph.foreign_link_ends?.length ?? 0)
+      ? [...graph.links, ...graph.variable_links ?? [], ...graph.foreign_link_ends ?? []] : undefined);
     // The exports that a run of the chain sets off and the person has not agreed to yet.
     async function plannedExports(chain, signal, agreed = []) {
-      const { starts, ...read } = chain, path = await copyForComparison(), approved = [...chain.approved, ...agreed.map(({ guid }) => guid)];
+      const { starts, own, step, ...read } = chain, path = await copyForComparison(), here = consentPackage();
+      const approved = [...own, ...[...ranExports, ...agreed].filter(item => item.package === here)];
       if (!starts.length) return [];
       const refuse = async (code, facts) => {
         await recordExecution({ phase: 'export_plan_refused', code, ...facts }).catch(() => {});
@@ -696,28 +707,27 @@ export async function createBridge(config, session, { browserTransport: managedB
       // The Host waits 20 s for the plan (host-port.ts), so all its looks share one deadline.
       const deadline = Date.now() + 17000, bounded = AbortSignal.any([AbortSignal.timeout(17000), ...(signal ? [signal] : [])]);
       // Loginom redraws the scheme after a step, so one unready look proves nothing.
-      let graph, seen;
+      let graph, seen, drawn;
       for (let attempt = 0; attempt < 3 && !graph && Date.now() < deadline - 7000; attempt++) {
         if (attempt) await new Promise(resolve => setTimeout(resolve, 700));
         const observation = await observeStep(read, bounded, true).catch(error => ({ failed: String(error?.message ?? error).slice(0, 200) }));
         signal?.throwIfAborted();
         const found = observation?.graph;
         seen = { failed: observation?.failed, status: observation?.status, reason: observation?.reason, same_package: !path || observation?.package_ref?.path === path,
-          complete: found?.complete, interaction_ready: found?.interaction_ready, links: found?.native_links?.length ?? null,
+          complete: found?.complete, interaction_ready: found?.interaction_ready, links: schemeLinks(found)?.length ?? null,
           same_workflow: found?.document_id === read.document_id && found?.workflow_ref?.workflow_id === read.workflow_ref.workflow_id };
-        if (seen.status === 'READY' && seen.same_package && seen.complete === true && seen.interaction_ready === true && seen.same_workflow && seen.links !== null)
-          graph = found;
+        if (seen.status !== 'READY' || !seen.same_package || seen.complete !== true || seen.interaction_ready !== true || !seen.same_workflow) continue;
+        drawn = found.nodes.map(({ ref, type, label, boundary_role }) => ({ guid: ref.node_id, type, label, boundary_role }));
+        // A link the scheme cannot name stays unnamed, so another look at it would not help.
+        if (seen.links === null) break;
+        graph = found;
       }
       // A step on a node that is gone runs nothing and says so itself.
-      if (chain.step && graph && !starts.every(start => graph.nodes.some(({ ref }) => ref.node_id === start))) return [];
+      if (step && drawn && !starts.every(start => drawn.some(({ guid }) => guid === start))) return [];
       // A scheme that cannot be read still leaves the package itself.
-      let plan = { exports: [], hidden: starts.map(guid => ({ guid, label: '' })) };
-      if (graph) try {
-        plan = nodeReadExports({
-          nodes: graph.nodes.map(({ ref, type, label, boundary_role }) => ({ guid: ref.node_id, type, label, boundary_role })),
-          links: graph.native_links,
-        }, starts);
-      } catch (error) { await refuse(error.message, { starts, nodes: graph.nodes.map(({ type }) => type) }); }
+      let plan = { exports: [], hidden: starts.map(start => drawn?.find(({ guid }) => guid === start) ?? { guid: start, label: '' }) };
+      if (graph) try { plan = nodeReadExports({ nodes: drawn, links: schemeLinks(graph) }, starts); }
+      catch (error) { await refuse(error.message, { starts, nodes: drawn.map(({ type }) => type) }); }
       let found;
       if (plan.hidden.length) {
         const started = Date.now(), inside = await readOpenPackageGraph(read.document_id, deadline - started - 1000, bounded);
@@ -725,9 +735,11 @@ export async function createBridge(config, session, { browserTransport: managedB
         found = inside.failed ? undefined : inside;
         await recordExecution({ phase: 'export_plan_looked_inside', starts, hidden: plan.hidden.map(({ guid, type }) => ({ guid, type })),
           failed: inside.failed ?? null, nodes: found?.nodes.length ?? null, links: found?.links.length ?? null, ms: Date.now() - started }).catch(() => {});
-        if (!graph && !starts.every(start => found?.nodes.some(({ guid }) => guid === start))) await refuse('LOGINOM_EXPORT_PLAN_UNREAD', { seen });
+        // Nothing at all could be read. Where the scheme is there and only its links are not, the person decides about the node.
+        if (!drawn && !starts.every(start => found?.nodes.some(({ guid }) => guid === start))) await refuse('LOGINOM_EXPORT_PLAN_UNREAD', { seen });
       }
-      return hiddenExports(plan, starts, found, approved).map(({ guid, label, type }) => ({ guid, label: redactor.text(label), type }));
+      return hiddenExports(plan, starts, found, approved)
+        .map(({ guid, label, type, once }) => ({ guid, label: redactor.text(label), type, package: here, ...(once && { once }) }));
     }
     const workInHand = () => actionRuntime.hasActiveWork() || actionRuntime.hasUnsettledWork();
     async function assertNoUnfinishedWork() {
@@ -740,7 +752,7 @@ export async function createBridge(config, session, { browserTransport: managedB
     // A run may set off only what the person has agreed to; anything else is a new question. The call that follows a plan
     // without questions comes at once, so that plan still holds; the answer to a question takes the person's time.
     let quietPlan;
-    const planKey = (chain, agreed = []) => JSON.stringify([chain.document_id, chain.workflow_ref.workflow_id, chain.starts, chain.approved, agreed.map(({ guid }) => guid)]);
+    const planKey = (chain, agreed = []) => JSON.stringify([chain.document_id, chain.workflow_ref.workflow_id, chain.starts, agreed.map(({ guid, type }) => [guid, type])]);
     async function verifyExports(chain, signal, approved) {
       const plan = quietPlan;
       quietPlan = undefined;
@@ -756,6 +768,8 @@ export async function createBridge(config, session, { browserTransport: managedB
     }
     const callTool = async (request, extra, privatePackage=null, scanReceipt=undefined, projectSave, copyAction=false, quitSave) => {
       const requestStartedAt=Date.now();
+      // Any other call may change what the plan saw.
+      if (request.params.arguments?.operation_id !== quietPlan?.operationId) quietPlan = undefined;
       if (shutdownStarted) throw new McpError(ErrorCode.InvalidRequest, 'Dock shutdown has started');
       if (recovery.owns(request.params.name)) {
         requirePreparedWorkspace(session.metadata);
@@ -1280,6 +1294,7 @@ export async function createBridge(config, session, { browserTransport: managedB
                   // A repeated ID and unfinished work get their own answer from the start below, which then runs nothing.
                   const chain=!prior&&!workInHand()&&admission.finish==='execute'&&runChain(actionRuntime.nodeApplyPlan(admission),true);
                   if(chain)await verifyExports(chain,extra.signal,extra.approvedReadExports);
+                  if(chain)ranExports.push(...chain.own.map(item=>({...item,package:consentPackage()})));
                   return actionRuntime.startNodeApply(admission,options);
                 },
               }:userProfile && request.params.name === 'dock_node_read' && args.execution === 'execute' ? {
@@ -1862,7 +1877,7 @@ export async function createBridge(config, session, { browserTransport: managedB
           if (!chain) return [];
           if (reads) await assertNoUnfinishedWork();
           const plan = await plannedExports(chain, signal, approved);
-          quietPlan = plan.length ? undefined : { key: planKey(chain, approved), at: Date.now() };
+          quietPlan = plan.length ? undefined : { key: planKey(chain, approved), operationId: args.operation_id, at: Date.now() };
           const path = reads && await copyForComparison();
           if (path) comparisons?.forget(path);
           return plan;
