@@ -94,7 +94,13 @@ export const webServicesModesOp = {
   redactForLog(record) {
     if (!record.output?.previews) return record;
     const { previews, ...output } = record.output;
-    return { ...record, output: { ...output, previews: previews.map(({ port, rows }) => ({ port, row_count: rows.length })) } };
+    return {
+      ...record,
+      output: {
+        ...output,
+        previews: previews.map(({ port, rows, row_count }) => ({ port, row_count: rows?.length ?? row_count })),
+      },
+    };
   },
   validateReceipt({ parameters: p }, { status, output: o, effect_possible: effect }) {
     if (status !== 'SUCCEEDED') return;

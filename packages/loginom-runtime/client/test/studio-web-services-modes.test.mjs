@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { validateActionParameters } from '../lib/action-catalog.mjs';
+import { createActionRuntime } from '../lib/executor.mjs';
 import { findStudioOp } from '../lib/studio-ops/registry.mjs';
 import { createStudioFixture } from './support/studio-fixture.mjs';
 
@@ -206,7 +207,7 @@ function setup(options) {
     op.validateReceipt(task, receipt);
     return receipt;
   }
-  return { ...ui, model, graph, graphRoot, shapes, prepReceipt, node, events, run, ports: [...ports.values()] };
+  return { ...ui, model, graph, graphRoot, shapes, prepReceipt, node, events, page, run, ports: [...ports.values()] };
 }
 
 test('reads the two batch flags and the original own mode through Dock', async () => {
@@ -277,6 +278,35 @@ test('reads RequestId on both named outputs of the prepared read-only workflow',
   assert.equal(Object.hasOwn(session, 'package_file_name'), false);
   assert.deepEqual(ui.events, ['open_common', 'close_common', 'open_session', 'close_session']);
 });
+
+for (const [port, row_count] of [['common', 3], ['session', 1]]) {
+  test(`journals the ${port} RequestId receipt and releases the next Dock operation`, async () => {
+    const ui = setup({ readOnly: true });
+    const records = [];
+    const runtime = createActionRuntime({
+      pinned: { actions: new Map(), selectors: new Map() },
+      studioWorkspace: ui.workspaceContext.studioWorkspace,
+      execute: code => runInNewContext(`(${code})(page)`, { page: ui.page, TextEncoder }),
+      onRecord: record => { records.push(record); },
+    });
+    const op = findStudioOp(opName);
+    const target = { document_id: 'doc-1', workflow_id: 'wf-1', node_id: 'model-1' };
+    const receipt = await runtime.runStudioOp(op, {
+      ...target, operation_id: 'request-id', action: 'read_request_id', port,
+    });
+    assert.equal(receipt.status, 'SUCCEEDED', JSON.stringify(receipt.error));
+    assert.equal(receipt.output.previews[0].rows.length, row_count);
+    const completed = records.find(record => record.phase === 'studio_op_completed');
+    assert.deepEqual(completed?.outcome, {
+      ...receipt, output: { ...receipt.output, previews: [{ port, row_count }] },
+    });
+
+    const next = await runtime.runStudioOp(op, {
+      ...target, operation_id: 'next-operation', action: 'batch_modes_read',
+    });
+    assert.equal(next.status, 'SUCCEEDED', JSON.stringify(next.error));
+  });
+}
 
 test('refuses inactive ports and unavailable preview commands without activating a node', async () => {
   const ui = setup();
