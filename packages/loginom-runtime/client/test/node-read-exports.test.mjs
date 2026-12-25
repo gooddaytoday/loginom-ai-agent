@@ -31,31 +31,31 @@ const around = (type, extra = {}) => ({
 });
 
 test("lists the selected export and transitive predecessors, excluding downstream and unrelated branches", () => {
-  assert.deepEqual(nodeReadExports(graph, "result"), { exports: [text, { ...database, type: "exports.native" }], hidden: [] });
-  assert.deepEqual(nodeReadExports(graph, "csv").exports, [text]);
-  assert.deepEqual(nodeReadExports(graph, "source"), { exports: [], hidden: [] });
+  assert.deepEqual(nodeReadExports(graph, ["result"]), { exports: [text, { ...database, type: "exports.native" }], hidden: [] });
+  assert.deepEqual(nodeReadExports(graph, ["csv"]).exports, [text]);
+  assert.deepEqual(nodeReadExports(graph, ["source"]), { exports: [], hidden: [] });
 });
 
 test("a scheme that does not hold together gives no list", () => {
-  assert.throws(() => nodeReadExports(graph, "missing"), /LOGINOM_EXPORT_PLAN_UNAVAILABLE/);
-  assert.throws(() => nodeReadExports({ ...graph, links: [{ source: "elsewhere", target: "result" }] }, "result"), /LOGINOM_EXPORT_PLAN_UNAVAILABLE/);
+  assert.throws(() => nodeReadExports(graph, ["missing"]), /LOGINOM_EXPORT_PLAN_UNAVAILABLE/);
+  assert.throws(() => nodeReadExports({ ...graph, links: [{ source: "elsewhere", target: "result" }] }, ["result"]), /LOGINOM_EXPORT_PLAN_UNAVAILABLE/);
 });
 
 test("nodes that run nothing outside do not stop the check, and exports behind them are still found", () => {
   for (const type of ["bg-vendor-icon-wsdlclientconnection", "bg-vendor-icon-1cv8connection", "bg-vendor-icon-modelconnectionreference",
     "bg-vendor-icon-sqliteunidacdbconnection", "bg-vendor-icon-forecast", "integration.soap_request"])
-    assert.deepEqual(nodeReadExports(around(type), "result"), { exports: [text], hidden: [] }, type);
+    assert.deepEqual(nodeReadExports(around(type), ["result"]), { exports: [text], hidden: [] }, type);
 });
 
 test("a program and an SQL script count as exports", () => {
   for (const type of ["bg-vendor-icon-execcmd", "bg-vendor-icon-sqlscript", "bg-vendor-icon-dbexport", "bg-vendor-icon-kafkaexport"])
-    assert.deepEqual(nodeReadExports(around(type), "result").exports.map((node) => node.guid), ["csv", "node"], type);
+    assert.deepEqual(nodeReadExports(around(type), ["result"]).exports.map((node) => node.guid), ["csv", "node"], type);
 });
 
 test("a node whose work the scheme does not show is looked at from the inside", () => {
   for (const [type, extra] of [["control.supernode"], ["control.loop"], ["bg-vendor-icon-referencenode"], ["bg-vendor-icon-execnode"],
     ["bg-vendor-icon-unknown"], ["bg-vendor-icon-nullvendor", { boundary_role: "input" }]])
-    assert.deepEqual(nodeReadExports(around(type, extra), "result").hidden.map((node) => node.guid), ["node"], type);
+    assert.deepEqual(nodeReadExports(around(type, extra), ["result"]).hidden.map((node) => node.guid), ["node"], type);
 });
 
 /**
@@ -105,10 +105,10 @@ function openPackage(scenario, { documentId = "document" } = {}) {
 
 const input = { guid: "in", kind: "ModelInput" }, output = { guid: "out", kind: "ModelOutput" };
 /** What the person is asked about before `guid`, whose own work the scheme does not show, is run. */
-async function asked(scenario, guid = "sub", target = guid) {
+async function asked(scenario, guid = "sub", target = guid, approved = []) {
   const look = await openPackage(scenario);
   assert.equal(look.failed, undefined);
-  return hiddenExports({ exports: [], hidden: [{ guid, label: "Узел" }] }, target, look).map((node) => [node.guid, node.type]);
+  return hiddenExports({ exports: [], hidden: [{ guid, label: "Узел" }] }, [target], look, approved).map((node) => [node.guid, node.type]);
 }
 const submodel = (body, more = {}) => ({
   nodes: [{ guid: "import", kind: "ImportTextFile" }, { guid: "sub", kind: "ModelGeneric", body: { service: [input, output], ...body } }, ...(more.nodes ?? [])],
@@ -174,11 +174,27 @@ test("the input of another submodel is not taken for this one, though Loginom gi
 });
 
 test("the exports the scheme shows stay in the list next to those found inside", async () => {
-  const plan = nodeReadExports(around("control.supernode"), "result");
+  const plan = nodeReadExports(around("control.supernode"), ["result"]);
   const look = await openPackage({ nodes: [{ guid: "result", kind: "EnrichData" }, { guid: "node", kind: "ModelGeneric", body: { nodes: [{ guid: "sql", kind: "SQLScript" }], service: [input, output], links: [["in", "out"]], order: [["sql", "out"]] } }] });
-  assert.deepEqual(hiddenExports(plan, "result", look), [text, { guid: "sql", label: "SQL", type: "exports.native" }]);
+  assert.deepEqual(hiddenExports(plan, ["result"], look), [text, { guid: "sql", label: "SQL", type: "exports.native" }]);
   // Nothing could be read: the person decides about the node itself.
-  assert.deepEqual(hiddenExports(plan, "result"), [text, { guid: "node", label: "Узел", type: "exports.hidden" }]);
+  assert.deepEqual(hiddenExports(plan, ["result"]), [text, { guid: "node", label: "Узел", type: "exports.hidden" }]);
+});
+
+test("several starting nodes give one list, and what the person has agreed to is not asked about again", async () => {
+  assert.deepEqual(nodeReadExports(graph, ["csv", "database"]).exports.map((node) => node.guid), ["csv", "database"]);
+  const plan = nodeReadExports(graph, ["result"]);
+  assert.deepEqual(hiddenExports(plan, ["result"], undefined, ["csv"]).map((node) => node.guid), ["database"]);
+
+  const scenario = submodel({ nodes: [{ guid: "calc", kind: "CalcData" }, { guid: "sql", kind: "SQLScript" }], links: [["in", "calc"], ["calc", "out"]], order: [["sql", "calc"]] },
+    { nodes: [{ guid: "csv", kind: "ExportTextFile" }], order: [["csv", "import"]] });
+  assert.deepEqual(await asked(scenario, "in", "calc"), [["csv", "exports.text"]]);
+  // The person agreed to the submodel when its inside could not be read: the script inside is covered, nothing else is.
+  assert.deepEqual(hiddenExports({ exports: [], hidden: [{ guid: "sub", label: "SUB" }] }, ["sub"], undefined, ["sub"]), []);
+  assert.deepEqual(await asked(scenario, "sub"), [["csv", "exports.text"], ["sql", "exports.native"]]);
+  assert.deepEqual(await asked(scenario, "sub", "sub", ["sub"]), []);
+  // The other way round: the script was agreed to by name, and now nothing can be read, so the submodel is a new question.
+  assert.deepEqual(hiddenExports({ exports: [], hidden: [{ guid: "sub", label: "SUB" }] }, ["sub"], undefined, ["sql"]), [{ guid: "sub", label: "SUB", type: "exports.hidden" }]);
 });
 
 test("a package that cannot be read whole gives no list rather than a shorter one", async () => {

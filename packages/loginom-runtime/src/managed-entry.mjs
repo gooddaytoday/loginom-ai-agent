@@ -1096,9 +1096,10 @@ async function handle(message) {
         timeout: runtimeCallTimeout(message.input.name, message.input.arguments),
       }
       if (message.input.planReadExports === true) {
-        if (message.input.name !== "dock_node_read" || message.input.arguments?.execution !== "execute")
+        const { name, arguments: args, approvedReadExports } = message.input
+        if (!(name === "dock_node_read" && args?.execution === "execute" || name === "dock_node_apply" && args?.finish === "execute"))
           throw Error("LOGINOM_REQUEST_INVALID")
-        send({ id: message.id, result: await state.bridge.planReadExports(message.input.arguments, controller.signal) })
+        send({ id: message.id, result: await state.bridge.planReadExports(name, args, approvedReadExports, controller.signal) })
         return
       }
       const snapshot = () => state.bridge.graphSnapshot(controller.signal).catch(() => null)
@@ -1132,9 +1133,10 @@ async function handle(message) {
             } : undefined,
           })
         if (checkedCopy && name === "dock_prepare") return state.bridge.prepareCheckedPackage(args, checkedCopy.sha256, options)
-        if (scanReceipt !== undefined) return state.bridge.applyWithScanReceipt(args, scanReceipt, options)
-        if (name === "dock_node_read" && Array.isArray(message.input.approvedReadExports))
-          return state.bridge.readApprovedExports(args, message.input.approvedReadExports, options)
+        const approvedReadExports = Array.isArray(message.input.approvedReadExports) ? message.input.approvedReadExports : undefined
+        if (scanReceipt !== undefined) return state.bridge.applyWithScanReceipt(args, scanReceipt, { ...options, approvedReadExports })
+        if (approvedReadExports && (name === "dock_node_read" || approvedReadExports.length))
+          return state.bridge.callWithApprovedExports(name, args, approvedReadExports, options)
         return state.client.callTool({ name, arguments: args }, undefined, options)
       }, controller.signal, checkedCopy)))
       const result = withUploadFeedFields(name, reply, state.uploadReceiptScope)

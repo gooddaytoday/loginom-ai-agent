@@ -33,6 +33,7 @@ import type { SessionID } from "@opencode/schema/session-id"
 import { Tool } from "@opencode/schema/tool"
 import { Global } from "@opencode/util/global"
 import { Option, Schema } from "effect"
+import { ReadExports, runsChain } from "@loginom-ai-agent/loginom-host/node-read-exports"
 import { local, type Profile } from "./access"
 import { confirmedLocalExport, exportRecord, fullExportDestination, missingExportReceipt, type exportReceipts } from "./export-receipts"
 import { exactScanReceipt } from "./file-profile-core"
@@ -65,6 +66,10 @@ const decodeReply = Schema.decodeUnknownSync(DockReply)
 const decodeHostFields = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.Unknown))
 const decodeExport = Schema.decodeUnknownOption(ExportMetadata)
 const decodeSchemaRef = Schema.decodeUnknownOption(Schema.Struct({ package_schema: PackageSchemaRef }))
+const decodeExportTarget = Schema.decodeUnknownOption(Schema.Struct({
+  type: Schema.String.check(Schema.isStartingWith("exports.")),
+  ref: Schema.Struct({ node_id: Schema.NonEmptyString }),
+}))
 const decodeStep = Schema.decodeUnknownOption(StepFields)
 const decodePackageReview = Schema.decodeUnknownOption(PackageReview)
 
@@ -108,6 +113,10 @@ export async function dockTools(input: {
   const catalogs = new Map<string, { names: Set<string>; failure?: string }>()
   // The task and profile each Host run is bound to; a new run is bound to nothing.
   const bound = new WeakMap<Lease, { task: string; profile: Profile }>()
+  // The exports the user has agreed to run in each conversation: they are asked about once.
+  const agreed = new Map<string, typeof ReadExports.Type>()
+  const agree = (sessionID: string, exports: typeof ReadExports.Type) =>
+    agreed.set(sessionID, [...(agreed.get(sessionID) ?? []), ...exports])
 
   await plugin.tool.transform((editor) =>
     registry.tools.forEach((definition) => editor.add(input.wrap(tool(definition)))),
@@ -340,19 +349,24 @@ export async function dockTools(input: {
     }).catch((error) => {
       throw packagePath ? permissionFailure(resolve(directory, packagePath), error) : error
     })
-    const approvedReadExports = name === "dock_node_read" && args.execution === "execute"
-      ? await lease.planReadExports(args, task, call.signal).catch((error) => {
+    const ownExport = Option.getOrUndefined(decodeExportTarget(name === "dock_node_apply" ? args.target : undefined))
+    if (ownExport) agree(call.sessionID, [{ guid: ownExport.ref.node_id, label: "", type: ownExport.type }])
+    // The run also sets off what stands before the node: exports ordered before it, or inside a submodel it needs.
+    const chained = runsChain(name, args)
+      ? await lease.planReadExports(name, args, task, call.signal, agreed.get(call.sessionID) ?? []).catch((error) => {
           throw dockHostFailure(error, lease.generation)
         })
       : undefined
-    if (approvedReadExports?.length) {
+    if (chained?.length) {
       await input.files.ask(call, {
         action: "loginom_dock_node_apply",
-        resources: [...new Set(approvedReadExports.map(({ type }) => type))],
+        resources: [...new Set(chained.map(({ type }) => type))],
         save: [],
-        metadata: exportsQuestion(approvedReadExports),
+        metadata: exportsQuestion(chained),
       })
+      agree(call.sessionID, chained)
     }
+    const approvedReadExports = chained && (agreed.get(call.sessionID) ?? [])
 
     const forwarded = { ...args }
     const packageSource = packagePermission && packagePath
