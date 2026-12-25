@@ -1,5 +1,7 @@
 import { readFile } from "node:fs/promises"
 import { expect, test } from "@playwright/test"
+import { openProduct, packageSkills } from "../utils/loginom-packages"
+import { openLoginomProjects } from "../utils/loginom-projects"
 import { assistantMessage, setupTimeline, textPart, toolPart, userMessage, userText } from "../utils/timeline"
 
 const html = '<!doctype html><html lang="ru"><meta charset="utf-8"><title>Продажи</title><h1>Выручка 11,8 млн ₽</h1></html>'
@@ -59,3 +61,61 @@ test("a dashboard whose file is gone says so instead of failing silently", async
   await expect(window.getByText("Не удалось сохранить файл: дашборд удалён или перемещён.")).toBeVisible()
   await expect(card.getByRole("button", { name: "Сохранить файл" })).toBeEnabled()
 })
+
+const skills = [{ id: "loginom-dashboard" }, { id: "loginom-automation" }]
+
+test("«Построить дашборд» on the card of a table sends the file with both skills", async ({ page: window }) => {
+  const prompts: unknown[] = []
+  await openLoginomProjects(window, {
+    skills: packageSkills,
+    onFileWrite: () => {},
+    onPrompt: ({ body }) => void prompts.push(body),
+    onRpc: ({ rpcID, method }) =>
+      rpcID === "loginom.file-summary" && method === "read"
+        ? { output: { status: "table", rows: 24, columns: [{ name: "Филиал", kind: "text" }, { name: "Сумма", kind: "number" }] } }
+        : undefined,
+  })
+  await window.keyboard.press("Control+n")
+  await expect(window.getByRole("heading", { level: 1, name: "Что сделать в Loginom?" })).toBeVisible()
+  await window.locator('input[type="file"]').setInputFiles({ name: "sales.csv", mimeType: "text/csv", buffer: Buffer.from("a;1") })
+  await window.locator('[data-slot="start-file"]').getByRole("button", { name: "Построить дашборд" }).click()
+  await expect.poll(() => prompts).toMatchObject([
+    { text: expect.stringContaining("Построй дашборд по приложенному файлу"), skills, metadata: { shownText: "Построить дашборд" } },
+  ])
+  expect(JSON.stringify(prompts)).toContain("sales.csv")
+})
+
+for (const width of [1280, 390])
+  test(`«Построить дашборд» under a result names its node at ${width}px`, async ({ page: window }, testInfo) => {
+    const prompts: unknown[] = []
+    await window.setViewportSize({ width, height: 850 })
+    const column = (name: string, type: string, index: number) => ({ index, name, label: name, type })
+    const result = {
+      v: 1, operationId: "totals", state: "settled", status: "SUCCEEDED",
+      node: { guid: "g", label: "Итоги «по филиалам»", type: "transform.group_data" },
+      ports: [{
+        index: 0, guid: "g-out", rowCount: 24, columnCount: 2,
+        preview: {
+          schema: [column("Филиал", "string", 0), column("Сумма", "integer", 1)],
+          sample: [[{ type: "string", value: "Тула", is_null: false }, { type: "integer", value: 7, is_null: false }]],
+          sampleComplete: false,
+        },
+      }],
+    }
+    await openProduct(window, {
+      skills: packageSkills,
+      onPrompt: ({ body }) => void prompts.push(body),
+      pageMessages: () => ({ items: [
+        userMessage([userText("Посчитай итоги")]),
+        assistantMessage([toolPart("prt_totals", "loginom_dock_node_apply", "completed", {}, { metadata: { loginom: result } }), textPart("prt_answer", "Итоги готовы.")]),
+      ] }),
+    })
+    await expect(window.getByText("Итоги готовы.")).toBeVisible()
+    const build = window.getByRole("button", { name: "Построить дашборд", exact: true })
+    await expect(build).toBeVisible()
+    await window.screenshot({ path: testInfo.outputPath(`dashboard-result-${width}.png`), animations: "disabled" })
+    await build.click()
+    await expect.poll(() => prompts).toMatchObject([
+      { text: expect.stringContaining('Построй дашборд по результату узла "Итоги «по филиалам»" из этого разговора.'), skills, metadata: { shownText: "Построить дашборд" } },
+    ])
+  })

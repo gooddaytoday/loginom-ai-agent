@@ -227,6 +227,8 @@ export const dict = {
   "output.copied": "Table copied",
   "output.copyFailed": "Could not copy the table",
   "number.line": "Where these numbers come from: “{{node}}”",
+  "number.dashboard": "Build a dashboard",
+  "number.dashboardPrompt": "Build a dashboard from the result of node {{node}} in this conversation. Do not change the package.",
   "number.hint": "Press any number",
   "number.title": "Where this number comes from",
   "number.row": "Row {{number}}",
@@ -817,6 +819,9 @@ export default {
   startForecastPrompt: "In Loginom, build a forecast from the attached file and show it as a table.",
   startTotals: "Calculate totals",
   startTotalsPrompt: "In Loginom, calculate totals from the attached file and show them as a table.",
+  startDashboard: "Build a dashboard",
+  startDashboardPrompt:
+    "Build a dashboard from the attached file: calculate the main figures in Loginom and show them as charts and a table.",
   startErrors: "Find errors",
   startErrorsPrompt:
     "In Loginom, check the attached file: find missing values, duplicates and odd values, and show them as a table.",

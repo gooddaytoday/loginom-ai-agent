@@ -1,3 +1,4 @@
+import { dashboardPageTool } from "@loginom-ai-agent/loginom-agent/dashboard-page"
 import type { SessionMessageInfo } from "@opencode/client/promise"
 import { Schema } from "effect"
 import { decodeNodeOutput, deliveredRows, type OutputRows } from "./node-output"
@@ -114,6 +115,23 @@ export function turnTable(messages: readonly SessionMessageInfo[], revertID?: st
   if (!answer || answer.error || !answer.content.some((part) => part.type === "text" && part.text.trim())) return
 
   return mainResult(shown, turn)
+}
+
+/** The table a dashboard can show; undefined when the turn has already made the dashboard. */
+export function dashboardSource(messages: readonly SessionMessageInfo[], revertID?: string) {
+  const shown = visible(messages, revertID)
+  const turn = shown.slice(shown.findLastIndex((message) => message.type === "user") + 1)
+  const made = turn.some(
+    (message) =>
+      message.type === "assistant" &&
+      message.content.some(
+        (part) => part.type === "tool" && part.name === dashboardPageTool && part.state.status === "completed",
+      ),
+  )
+  const found = made ? undefined : turnTable(messages, revertID)
+
+  // A single row has nothing to compare or to follow over time.
+  return found && found.rowCount > 1 ? found : undefined
 }
 
 /** `exact` keeps every digit: the table is for reading, the panel of one number shows it whole. */

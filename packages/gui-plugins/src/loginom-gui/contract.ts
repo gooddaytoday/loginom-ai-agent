@@ -53,6 +53,9 @@ export type MessageRequest = {
   readonly shown: string
 }
 
+/** What a dashboard needs: its own instructions and the access to Loginom. */
+export const dashboardSkills = ["loginom-dashboard", "loginom-automation"] as const
+
 /** Sends a request from anywhere in the window, such as a page without a message field. */
 export const MessageRequests = BuiltinContract.define<
   { send(request: MessageRequest): void },

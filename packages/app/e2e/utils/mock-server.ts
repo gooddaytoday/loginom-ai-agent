@@ -1260,7 +1260,11 @@ function mockHandlers(
             location: location(config, requestDirectory(config, ctx.request)),
             data: resolve(config.commands ?? []),
           })),
-        skill: () => Effect.sync(() => ({ location: location(config), data: resolve(config.skills ?? []) })),
+        skill: (ctx) =>
+          Effect.sync(() => ({
+            location: location(config, requestDirectory(config, ctx.request)),
+            data: resolve(config.skills ?? []),
+          })),
         plugin: () => Effect.sync(() => ({ location: location(config), data: resolve(config.plugins ?? []) })),
         mcp: (ctx) =>
           Effect.sync(() => {

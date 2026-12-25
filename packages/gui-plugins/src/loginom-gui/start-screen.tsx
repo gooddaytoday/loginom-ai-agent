@@ -6,6 +6,7 @@ import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
 import { For, Match, Show, Switch, createMemo, createResource, onCleanup } from "solid-js"
 import { useRepeats } from "./catalog-profile"
+import { dashboardSkills, MessageRequests } from "./contract"
 import type definition from "./index"
 import { describedFiles, fileActions, isTable, recentRows, startCase } from "./start-model"
 
@@ -28,6 +29,7 @@ function repeated(input: NewSessionSlotInput) {
 }
 
 export const registerStartScreen: Plugin.Setup<typeof definition> = (ctx) => {
+  const requests = ctx.use(MessageRequests)
   const startExample = async (input: NewSessionSlotInput) => {
     // The sample is not part of the startup bundle.
     const sample = await import("./sales-demo.csv?raw")
@@ -61,8 +63,18 @@ export const registerStartScreen: Plugin.Setup<typeof definition> = (ctx) => {
     months: ["startMonths", "startMonthsPrompt"],
     forecast: ["startForecast", "startForecastPrompt"],
     totals: ["startTotals", "startTotalsPrompt"],
+    dashboard: ["startDashboard", "startDashboardPrompt"],
     errors: ["startErrors", "startErrorsPrompt"],
   } as const
+
+  const start = (input: NewSessionSlotInput, action: keyof typeof actions) => {
+    const [shown, text] = actions[action]
+    if (action !== "dashboard") return input.start(ctx.t(text), exampleOrigin)
+    // Its skill goes along; the message field adds the file.
+    const live = requests()
+    if (live.status === "active")
+      live.value.send({ server: input.server, skills: dashboardSkills, text: ctx.t(text), shown: ctx.t(shown) })
+  }
 
   // Calendar days, so the time zone of the window never moves them.
   const period = (value: { from: string; to: string }) =>
@@ -175,7 +187,7 @@ export const registerStartScreen: Plugin.Setup<typeof definition> = (ctx) => {
                 {(action, index) => (
                   <Button
                     variant={index() === 0 ? "contrast" : "neutral"}
-                    onClick={() => props.input.start(ctx.t(actions[action][1]), exampleOrigin)}
+                    onClick={() => start(props.input, action)}
                   >
                     {ctx.t(actions[action][0])}
                   </Button>

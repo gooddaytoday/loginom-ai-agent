@@ -1,6 +1,6 @@
 import type { SessionMessageInfo } from "@opencode/client/promise"
 import { expect, test } from "bun:test"
-import { cellText, inputRows, mainResult, nodeFacts, rowName, turnTable } from "./number-facts"
+import { cellText, dashboardSource, inputRows, mainResult, nodeFacts, rowName, turnTable } from "./number-facts"
 import type { Snapshot } from "./package-schema/contract"
 
 const column = (name: string, type: string, index: number) => ({ index, name, label: name, type })
@@ -70,6 +70,15 @@ test("a turn without a table of its own has no line", () => {
   expect(turnTable(history(user("u1"), assistant("a1", [grouped]), user("u2"), assistant("a2", [])))).toBeUndefined()
   expect(turnTable(history(user("u1"), assistant("a1", [grouped], { error: { type: "aborted" } })))).toBeUndefined()
   expect(turnTable(history(user("u1"), assistant("a1", [grouped])), "u1")).toBeUndefined()
+})
+
+test("a dashboard is offered for a table of several rows, and not under the dashboard itself", () => {
+  const page = { type: "tool", id: "call-page", name: "dashboard_page", state: { status: "completed", input: {}, metadata: {} } }
+  const total = step("t", "transform.group_data", table("t-out", [[text("Всего"), integer(7)]]))
+  expect(dashboardSource(history(user("u1"), assistant("a1", [source, grouped])))?.node.label).toBe("Узел g")
+  expect(dashboardSource(history(user("u1"), assistant("a1", [total])))).toBeUndefined()
+  expect(dashboardSource(history(user("u1"), assistant("a1", [grouped, page])))).toBeUndefined()
+  expect(dashboardSource(history(user("u1"), assistant("a1", [grouped, page]), user("u2"), assistant("a2", [grouped])))?.node.label).toBe("Узел g")
 })
 
 test("numbers are told from text by the cell type and grouped only when long", () => {

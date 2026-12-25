@@ -236,6 +236,8 @@ export const dict = {
   "output.copied": "Таблица скопирована",
   "output.copyFailed": "Не удалось скопировать таблицу",
   "number.line": "Откуда эти числа: «{{node}}»",
+  "number.dashboard": "Построить дашборд",
+  "number.dashboardPrompt": "Построй дашборд по результату узла {{node}} из этого разговора. Пакет не меняй.",
   "number.hint": "Нажмите на любое число",
   "number.title": "Откуда это число",
   "number.row": "Строка {{number}}",
@@ -828,6 +830,9 @@ export default {
   startForecastPrompt: "Построй в Loginom прогноз по приложенному файлу и покажи его таблицей.",
   startTotals: "Посчитать итоги",
   startTotalsPrompt: "Посчитай в Loginom итоги по приложенному файлу и покажи их таблицей.",
+  startDashboard: "Построить дашборд",
+  startDashboardPrompt:
+    "Построй дашборд по приложенному файлу: посчитай главные показатели в Loginom и покажи их графиками и таблицей.",
   startErrors: "Найти ошибки",
   startErrorsPrompt:
     "Проверь в Loginom приложенный файл: найди пропуски, дубликаты и странные значения и покажи их таблицей.",
