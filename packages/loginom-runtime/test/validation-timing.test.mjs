@@ -14,7 +14,7 @@ const storedDownload = "stored package download with hidden duplicate logout con
 // The page's own reason must outlive the login wrapper, which calls everything it does not know a failed login.
 const refusals = ["LOGINOM_PACKAGE_NOT_FOUND", "LOGINOM_PACKAGE_ACCESS_DENIED"]
 
-for (const mode of ["deferred script", "hidden avatar", "remounted logout form", storedDownload, "refused logout", "redirected root", ...refusals]) {
+for (const mode of ["deferred script", "hidden avatar", "remounted logout form", storedDownload, "refused logout", "a menu closed by the end of the start", "redirected root", ...refusals]) {
   test("validation with " + mode, { skip: !browserPath, timeout: 60_000 }, async (t) => {
     const directory = await mkdtemp(join(tmpdir(), "validation-timing-"))
     const paths = []
@@ -41,8 +41,10 @@ for (const mode of ["deferred script", "hidden avatar", "remounted logout form",
         clearTimeout(closeTimer)
         closeTimer = setTimeout(() => controller.abort(Error("LOGINOM_HOST_CLOSED")), 8_000)
       }
+      // Loginom still finishing its start closes the menu that was opened meanwhile (slow computers, right after a package read).
+      const opens = mode === "a menu closed by the end of the start" ? "out.hidden = !window.opened; window.opened = true" : "out.hidden=false"
       const workspace = `<div id="workspace" hidden>
-        <button data-tid="MF;cntMain;tlbMainToolbar;btnAvatar" onclick="out.hidden=false">Account</button>
+        <button data-tid="MF;cntMain;tlbMainToolbar;btnAvatar" onclick="${opens}">Account</button>
         <button data-tid="MF;AppMenuForm;btnLogOut" id="out" hidden>Logout</button>
       </div>`
       response.writeHead(200, { "Content-Type": "text/html" }).end(`<!doctype html>

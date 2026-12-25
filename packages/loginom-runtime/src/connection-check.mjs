@@ -610,6 +610,8 @@ export async function loginBrowser({ browserPath, profile, candidate, httpCacheP
   }
 }
 
+const logoutMenuTimeout = 2_000
+
 export async function logoutLoginom(page, candidate, deadline, { onPhase = async () => {}, requireEmpty = false } = {}) {
   const started = performance.now()
   const at = tid => page.locator(`[data-tid="${tid}"]`)
@@ -630,10 +632,18 @@ export async function logoutLoginom(page, candidate, deadline, { onPhase = async
         && (!requireEmpty || map.PackageNodes?.Count === 0)
     }, { origin, username: candidate.username, requireEmpty }, { timeout: timeout() })
     await owner.dispose()
-    stage = "avatar"
-    await avatar.click({ timeout: timeout() })
-    stage = "command"
-    await at("MF;AppMenuForm;btnLogOut").filter({ visible: true }).click({ timeout: timeout() })
+    const command = at("MF;AppMenuForm;btnLogOut").filter({ visible: true })
+    // Loginom still finishing its start closes a menu opened meanwhile, so a menu that went away is opened again.
+    for (let pressed = false; !pressed;) {
+      stage = "avatar"
+      if (!await command.isVisible()) await avatar.click({ timeout: timeout() })
+      stage = "command"
+      pressed = await command.click({ timeout: Math.min(logoutMenuTimeout, timeout()) }).then(() => true, async error => {
+        if (error?.name !== "TimeoutError") throw error
+        // A press cut off by the limit may still have worked: without the avatar, the login form below decides.
+        return !await avatar.isVisible()
+      })
+    }
     stage = "login-form"
     // The old form can still be mounted when its visible replacement appears.
     await page.locator("html").filter({
