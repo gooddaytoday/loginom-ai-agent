@@ -356,6 +356,100 @@ test("the table is put in the order the person asks for, empty values last, and 
   expect(refusal({ table: { source: "branches", order: { column: "Нет" } } }, [branches])).toContain("table.order.column")
 })
 
+test("an own name of a column is only drawn: rules, searches and other tables keep the names of Loginom", async () => {
+  const at = (id: string, name: string, label: string, rows: Raw[][]) =>
+    table(id, [column("Year", "integer", "Год"), column(name, "real", label)], rows)
+  const sales = at("sales", "Sum", "Средний чек", [["2025", "500"], ["2024", "300"]])
+  const returns = at("returns", "Sum", "Возвраты", [["2025", "5"], ["2024", "3"]])
+  const last = { label: "Чек", source: "sales", column: "Средний чек", take: "last" as const }
+  expect(render({ labels: [{ column: "Year", label: "Период" }], kpis: [last] }, [sales]).kpis[0].shown).toBe("500")
+  expect(refusal({ labels: [{ column: "Sum", label: "Чек, ₽" }], kpis: [{ ...last, take: "sum" }] }, [sales]))
+    .toContain("DASHBOARD_NOT_ADDITIVE")
+  const both = {
+    kpis: [last],
+    table: { source: "returns" },
+  }
+  expect(refusal({ ...both, labels: [{ column: "Sum", label: "Выручка" }] }, [sales, returns])).toContain("labels[0]: DASHBOARD_LABEL_AMBIGUOUS")
+  const page = render({ ...both, labels: [{ column: "Sum", label: "Вернули", source: "returns" }] }, [sales, returns])
+  expect(await texts(page.html, ".long th")).toEqual(["Год", "Вернули"])
+  const unknown = refusal({ ...both, labels: [{ column: "Нет такой", label: "Лишняя" }] }, [sales, returns])
+  expect(unknown).toContain("labels[0]: DASHBOARD_LABEL_UNKNOWN")
+  // The person says «переименуй Возвраты»: the shown name finds the column too.
+  expect(await texts(render({ ...both, labels: [{ column: "Возвраты", label: "Вернули" }] }, [sales, returns]).html, ".long th"))
+    .toEqual(["Год", "Вернули"])
+})
+
+test("without kopecks a percent or a rate stays as it is everywhere, and the page says that amounts are rounded", async () => {
+  const plan = table(
+    "plan",
+    [column("Region", "string", "Регион"), column("Done", "real", "Выполнение"), column("Rate", "real", "Курс"), column("Sum", "real", "Сумма")],
+    [["Урал", "99.96", "101.55", "-0.4"], ["Центр", "108.29", "102.11", "250.6"]],
+  )
+  const page = render({
+    whole_numbers: true,
+    kpis: [{ label: "Выполнение", source: "plan", column: "Done", take: "first", unit: "%" }],
+    charts: [{ title: "Выполнение", kind: "bars", source: "plan", category: "Region", values: ["Done"], unit: "%", order: "source" }],
+    table: { source: "plan" },
+  }, [plan])
+  expect(page.kpis[0].shown).toBe("99,96 %")
+  expect(await texts(page.html, ".bars b")).toEqual(["99,96 %", "108,29 %"])
+  expect(await texts(page.html, ".long tbody .n")).toEqual(["99,96", "101,55", "0", "108,29", "102,11", "251"])
+  expect((await texts(page.html, ".hint")).join()).toContain("Суммы округлены до целых")
+})
+
+test("weeks, numbers of contracts and terms in months are not months of a year", async () => {
+  const axis = async (name: string, type: Column["type"], values: string[]) =>
+    (await texts(
+      render({ charts: [{ title: "Т", kind: "line", source: "t", category: "K", values: ["V"] }] }, [table("t", [column("K", type, name), column("V", "real")], values.map((value, at) => [value, String(at + 1)]))]).html,
+      ".x",
+    )).sort()
+  expect(await axis("Неделя", "string", ["2026-01", "2026-02"])).toEqual(["2026-01", "2026-02"])
+  expect(await axis("Срок, месяц", "integer", ["1", "2", "6"])).toEqual(["1", "2", "6"])
+  expect(await axis("Месяц", "string", ["2026-01", "2026-02"])).toEqual(["фев 2026", "янв 2026"])
+})
+
+test("the last month is the last one of the year, wherever its row stands", async () => {
+  const months = table("m", [column("M", "string", "Месяц"), column("V", "real")], [["2026-12", "30"], ["2026-02", "20"], ["2026-11", "10"]])
+  const last = render({ kpis: [{ label: "Последний", source: "m", column: "V", take: "last" }] }, [months]).kpis[0]
+  expect(last).toEqual({ label: "Последний", shown: "30", note: "дек 2026" })
+  const line = render({ charts: [{ title: "М", kind: "line", source: "m", category: "M", values: ["V"] }] }, [months])
+  expect(line.charts[0].points.map((point) => point.shown)[0]).toBe("20")
+})
+
+test("a conclusion has no numbers of the model's own, and its braces never guess", async () => {
+  const say = (text: string, kpis: DashboardPageInput["kpis"] = [{ label: "Выручка", source: "totals", column: "Sum" }]) =>
+    ({ conclusions: [text], kpis, table: { source: "shops" } })
+  const shops = table("shops", [column("Shop", "string", "Магазин"), column("V", "real")], [["Магазин 12", "1"], ["Магазин 7", null]])
+  const all = [totals, shops]
+  for (const text of ["Продано 2000 шт.", "Рост ４２ %", "Рост ⅔ плана"])
+    expect(refusal(say(text), all)).toContain("DASHBOARD_CONCLUSION_NUMBER")
+  for (const text of ["Растём к концу 2026 года.", "Сравнили 2025–2026 годы.", "Лучший — Магазин 12."])
+    expect(await texts(render(say(text), all).html, ".lead li")).toEqual([text])
+  const twice = [
+    { label: "Выручка", source: "totals", column: "Sum" },
+    { label: "Выручка", source: "totals", column: "Count" },
+  ]
+  expect(refusal(say("Заработали {Выручка}.", twice), all)).toContain("DASHBOARD_CONCLUSION_AMBIGUOUS")
+  const none = [{ label: "Пусто", source: "shops", column: "V", take: "last" as const }]
+  expect(refusal(say("Заработали {Пусто}.", none), all)).toContain("DASHBOARD_CONCLUSION_EMPTY")
+})
+
+test("the order of the table is never false: not a number goes last, texts that look like numbers or dates are refused", async () => {
+  const odd = table(
+    "odd",
+    [column("Name", "string"), column("V", "real"), column("Text", "string"), column("Day", "string")],
+    [["а", "NaN", "30", "02.03.2026"], ["б", "5", "1000", "11.01.2026"], ["в", "7", "4", "05.02.2026"]],
+  )
+  const order = (column: string) => ({ table: { source: "odd", columns: ["Name"], order: { column } } })
+  expect(await texts(render(order("V"), [odd]).html, ".long tbody td")).toEqual(["в", "б", "а"])
+  expect(refusal(order("Text"), [odd])).toContain("table.order: DASHBOARD_ORDER_TEXT")
+  expect(refusal(order("Day"), [odd])).toContain("убери table.order")
+  const part = table("part", [column("V", "real")], [["1"], ["2"]], 50)
+  const message = refusal({ table: { source: "part", order: { column: "V" } } }, [part])
+  expect(message).toContain("transform.sorting")
+  expect(message).toContain("убери table.order")
+})
+
 test("an axis names the months that a package numbers from 1 to 12", async () => {
   const at = (name: string, rows: Raw[][]) => table("t", [column(name, "integer"), column("V", "real", "Выручка")], rows)
   const line = (source: Source) => render({
@@ -367,12 +461,13 @@ test("an axis names the months that a package numbers from 1 to 12", async () =>
 })
 
 test("an axis names the months that a package keeps as text, and only when every value is one", async () => {
-  const months = pairs([["2026-01", "1"], ["2026-02", "2"]], "string")
-  const page = render({ ...chart({ kind: "line" }), table: { source: "t" } }, [months])
+  const at = (rows: Raw[][]) => table("t", [column("M", "string", "Месяц"), column("V", "real", "Сумма")], rows)
+  const input = (kind: "line" | "bars") => ({ charts: [{ title: "Т", kind, source: "t", category: "M", values: ["V"] }], table: { source: "t" } })
+  const page = render(input("line"), [at([["2026-01", "1"], ["2026-02", "2"]])])
   expect((await texts(page.html, ".x")).sort()).toEqual(["фев 2026", "янв 2026"])
   expect(await texts(page.html, "tbody td:first-child")).toContain("2026-01")
-  const codes = pairs([["2026-01", "1"], ["2026-13", "2"]], "string")
-  expect((await texts(render(chart(), [codes]).html, ".bars dt")).sort()).toEqual(["2026-01", "2026-13"])
+  const codes = at([["2026-01", "1"], ["2026-13", "2"]])
+  expect((await texts(render(input("bars"), [codes]).html, ".bars dt")).sort()).toEqual(["2026-01", "2026-13"])
 })
 
 test("only an axis shortens dates to months and years", async () => {
@@ -447,12 +542,12 @@ test("times that differ by seconds have different names", async () => {
 
 test("the person's own names of columns stand in charts and the table, and the columns are still found", async () => {
   const { html } = render({
-    labels: [{ column: "Amount", label: "Продано, ₽" }, { column: "Нет такой", label: "Лишняя" }],
+    labels: [{ column: "Amount", label: "Продано, ₽" }],
     charts: [{ title: "По регионам", kind: "bars", source: "regions", category: "Region", values: ["Amount", "Orders"] }],
     table: { source: "regions", columns: ["Region", "Amount"] },
   })
   expect(await texts(html, "th")).toContain("Продано, ₽")
-  expect((await texts(html, "th, .legend, dt")).join()).not.toMatch(/Выручка|Лишняя/)
+  expect((await texts(html, "th, .legend, dt")).join()).not.toMatch(/Выручка/)
 })
 
 test("the note about the data names one day once", () => {

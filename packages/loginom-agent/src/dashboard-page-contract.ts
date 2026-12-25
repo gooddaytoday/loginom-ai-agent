@@ -88,17 +88,22 @@ export const DashboardPageInput = Schema.Struct({
   conclusions: optional(
     Schema.Array(Schema.String).check(Schema.isMaxLength(5)).annotate({
       description:
-        "2–3 short conclusions under the title: what the reader should take away, only what the read rows show. In words; for a figure write the label of a main number in braces, «За год заработали {Выручка}», and the tool puts its value there.",
+        "2–3 short conclusions under the title: what the reader should take away, only what the read rows show. No numbers of your own, in digits or in words; for a figure write the label of a main number in braces, «За год заработали {Выручка}», and the tool puts its value there.",
     }),
   ),
   whole_numbers: optional(
     Schema.Boolean.annotate({
-      description: "true: amounts are shown without digits after the comma, for «без копеек». The values stay exact, Loginom is not needed.",
+      description: "true: amounts are shown without digits after the comma, for «без копеек»; percents and rates keep theirs. Loginom is not needed.",
     }),
   ),
   labels: optional(
-    Schema.Array(Schema.Struct({ column: text("Column name exactly as in the reply."), label: text("What the page shows instead.") }))
-      .annotate({ description: "Other names for columns in charts and the table. Renaming here changes nothing in Loginom." }),
+    Schema.Array(
+      Schema.Struct({
+        column: text("Column name exactly as in the reply."),
+        label: text("What the page shows instead."),
+        source: optional(Schema.String.annotate({ description: "operation_id, only when several tables have such a column." })),
+      }),
+    ).annotate({ description: "Other names for columns in charts and the table. Renaming here changes nothing in Loginom." }),
   ),
   notes: optional(
     Schema.Array(Schema.String).check(Schema.isMaxLength(3)).annotate({
