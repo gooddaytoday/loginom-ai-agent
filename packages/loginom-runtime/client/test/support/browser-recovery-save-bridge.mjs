@@ -159,7 +159,11 @@ mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports
     },
     inspect:async({operationId})=>({status:'SUCCEEDED',action_key:'operation.inspect',operation_id:operationId,
       output:{state:'resolved',cleanup_confirmed:true,outcome:f.saved}}),
-    browserRecoveryBasis(){throw Error('No browser recovery trigger for this operation');},
+    browserRecoveryBasis(id){
+      if(id!==f.recoverable)throw Error('No browser recovery trigger for this operation');
+      return {reason:'STEP_FAILED',step:{key:'stuck',kind:'node'},goal:{}};
+    },
+    browserRecoveryHandoff:()=>({stopped:true}),stopBrowserRecovery:()=>({state:'released'}),
   };
 }}});
 const {createBridge}=await import('../../lib/bridge.mjs');
@@ -206,13 +210,14 @@ test('a confirmed Save with an unreadable package state is recovered by a runtim
 // Seen live: Loginom calls a renamed or copied package modified as soon as it opens for writing. The agent cannot save a
 // package that is not its copy, so the refusal of the switch ended in asking the person to close it.
 // `touches`: when the person last touched the window. `modified`: Loginom's answer right after the opening, then later.
-for(const [label,{closes=false,touches=()=>0,adopted=false,modified=[true,true]}] of [
+for(const [label,{closes=false,touches=()=>0,adopted=false,modified=[true,true],recovery=false}] of [
   ['nobody touched its window',{closes:true}],
   ['the person touched its window after it opened',{touches:()=>Date.now()}],
   ['the window guard has no answer',{touches:()=>undefined}],
   ['the person had it open with edits before the agent came',{adopted:true}],
   ['it opened unmodified and changed later',{modified:[false,true]}],
   ['Loginom did not answer right after the opening',{modified:[undefined,true]}],
+  ['the agent worked in it by hand in browser recovery',{recovery:true}],
 ])
 test('a package that is not the agent\'s and opens as modified '+(closes?'closes':'stays open')+' for a switch when '+label,async t=>{
   const root='/test-2/packages',renamed=root+'/Отчёт — копия.lgp',next=root+'/Next.lgp';
@@ -238,7 +243,7 @@ test('a package that is not the agent\'s and opens as modified '+(closes?'closes
   const bridge=await createBridge({resources:resources.resources,actionManifestUri:f.catalog.manifestUri,
     actionManifestSha256:f.catalog.manifestSha256,mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',
     endpoint:'https://dock.invalid/mcp',stateDir:directory,loginomUrl:'http://loginom.invalid/app',
-    storageDirectories:{inputs:'/test-2/inputs',packages:root,exports:'/test-2/exports'}},session,{
+    browserRecovery:recovery,storageDirectories:{inputs:'/test-2/inputs',packages:root,exports:'/test-2/exports'}},session,{
     browserTransport:new ExternalTransport(),packageCopy:{file:join(directory,'package-copy.json'),root,storage},
     personTouched:async since=>{const at=touches();return at===undefined?undefined:at>=since;},
   });
@@ -247,6 +252,12 @@ test('a package that is not the agent\'s and opens as modified '+(closes?'closes
     const [a,b]=InMemoryTransport.createLinkedPair();await bridge.server.connect(b);await client.connect(a);
     const prepare=async args=>JSON.parse((await client.callTool({name:'dock_prepare',arguments:{intent:'open_package',...args}})).content[0].text);
     assert.equal((await prepare({package_path:renamed,operation_id:'read-it'})).prepared,true);
+    if(recovery){
+      const recover=async args=>(await client.callTool({name:'dock_browser_recovery',arguments:{operation_id:'stuck-read',...args}})).structuredContent;
+      f.recoverable='stuck-read';t.after(()=>{delete f.recoverable;});
+      assert.equal((await recover({action:'start'})).phase,'browser');
+      assert.equal((await recover({action:'stop',reason:'done'})).phase,'stopped');
+    }
     const copy=await prepare({package_path:renamed,operation_id:'edit-it',copy_for_edit:true});
     if(!closes){
       assert.deepEqual([copy.status,copy.code,copy.effect_possible],['NOT_APPLIED','PREVIOUS_PACKAGE_UNSAVED',false]);
@@ -258,7 +269,11 @@ test('a package that is not the agent\'s and opens as modified '+(closes?'closes
       return;
     }
     assert.equal(copy.prepared,true,JSON.stringify(copy));
-    assert.equal(copy.workspace.previous_package.path,renamed);
+    const {path:previous,discarded,instruction}=copy.workspace.previous_package;
+    assert.deepEqual([previous,discarded],[renamed,true]);
+    assert.match(instruction,/without saving/);
+    const switches=(await readFile(join(directory,'execution-events.jsonl'),'utf8')).trim().split('\n').map(line=>JSON.parse(line));
+    assert.equal(switches.find(event=>event.phase==='package_switch_close').discarded,true);
     assert.deepEqual(closed,[[renamed,true]]);
     assert.equal(files.get(renamed),'renamed');
     // The agent's own copy can hold unsaved steps and can be saved: it is never closed this way.
