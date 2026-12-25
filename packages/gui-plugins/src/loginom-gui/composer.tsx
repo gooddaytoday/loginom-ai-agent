@@ -123,15 +123,14 @@ export function registerComposer(
     openPackages(ownerPath)
   }
 
-  // The card goes with the send: a request names its own subject, and what was asked is in the conversation now.
-  function send(input: ComposerSlotInput, setSelection: (selection: undefined) => void, request: MessageRequest) {
+  // The card is not cleared here: what it shows goes with the message and leaves the field together with it.
+  function send(input: ComposerSlotInput, request: MessageRequest) {
     if (!request.skills.every(input.hasSkill)) {
       ctx.toast.show({ variant: "error", title: ctx.t("composerRequestFailed") })
 
       return
     }
 
-    setSelection(undefined)
     input.sendSkillPrompt(request.skills, request.text, request.shown)
   }
 
@@ -299,10 +298,10 @@ export function registerComposer(
         },
         (request) => {
           packages.requests.taken()
-          send(input, setSelection, request)
+          send(input, request)
         },
       )
-      // The person's own message about the package names it for the agent; a ready request already does.
+      // Any message names the package for the agent, unless its text already does, as the package's own buttons do.
       input.accompany((text) => {
         const entry = remote()
 
@@ -358,7 +357,7 @@ export function registerComposer(
                   const request = packageRequest(ctx, action.id, entry)
 
                   // It starts at once, sent by this field like the person's own message.
-                  if (request) return send(input, setSelection, request)
+                  if (request) return send(input, request)
 
                   if (action.id === improveAction.id) {
                     const prompt = ctx.t("composerImprovePrompt", { path: JSON.stringify(entry.package.path) })
@@ -415,7 +414,7 @@ export function registerComposer(
                       return action.run({ kind: "path", name: file.filename, path: file.path, server: input.server })
 
                     // The file goes with the message as its attachment.
-                    send(input, setSelection, {
+                    send(input, {
                       server: input.server,
                       skills: dashboardSkills,
                       text: ctx.t("composerDashboardFilePrompt", { name: JSON.stringify(file.filename) }),

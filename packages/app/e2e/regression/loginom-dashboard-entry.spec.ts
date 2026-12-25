@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test"
 import { openLoginomProjects } from "../utils/loginom-projects"
+import { assistantMessage, textPart, toolPart, userMessage, userText } from "../utils/timeline"
 import { loginomPackages, openPicker, openProduct, packageSkills, plus } from "../utils/loginom-packages"
 
 type Prompt = { text?: unknown; skills?: unknown; metadata?: unknown }
@@ -156,4 +157,123 @@ test("the catalogue opens an empty conversation for a file and sends nothing", a
   await expect(page.getByRole("heading", { level: 1, name: "Что сделать в Loginom?" })).toBeVisible()
   await expect(page.locator('[data-component="composer-editor"]')).toHaveText("")
   expect(prompts).toEqual([])
+})
+
+// The path of the package on the card, as the model reads it.
+const margin = 'The user referenced the saved package on the Loginom server {"name":"Маржа.lgp","path":"/user/Маржа.lgp"}.'
+
+const note = { type: "note", origin: "loginom-gui", label: "Маржа.lgp" }
+
+const totals = (label = "Итоги", guid = "g", rowCount = 24, port = 0) => ({
+  v: 1, operationId: guid, state: "settled", status: "SUCCEEDED",
+  node: { guid, label, type: "transform.group_data" },
+  ports: [{
+    index: port, guid: `${guid}-out`, rowCount, columnCount: 1,
+    preview: {
+      schema: [{ index: 0, name: "Филиал", label: "Филиал", type: "string" }],
+      sample: [[{ type: "string", value: "Тула", is_null: false }]],
+      sampleComplete: false,
+    },
+  }],
+})
+
+const answered = (...results: ReturnType<typeof totals>[]) => () => ({
+  items: [
+    userMessage([userText("Посчитай итоги")]),
+    assistantMessage([
+      ...results.map((loginom) =>
+        toolPart(`prt_${loginom.operationId}`, "loginom_dock_node_apply", "completed", {}, { metadata: { loginom } }),
+      ),
+      textPart("prt_answer", "Итоги готовы."),
+    ]),
+  ],
+})
+
+test.describe("a request about something else takes the package on the card along", () => {
+  test("from the button under an answer", async ({ page }) => {
+    const { prompts } = await open(page, { pageMessages: answered(totals()) })
+    await pick(page)
+    await page.getByRole("button", { name: "Построить дашборд", exact: true }).first().click()
+    await expect.poll(() => prompts).toMatchObject([
+      { text: expect.stringMatching(/^@loginom-dashboard .* по результату узла /), metadata: { shownText: "Построить дашборд", comments: [note] } },
+    ])
+    expect(String(prompts[0]?.text).split("\n").at(-1)).toBe(margin)
+    await expect(card(page)).toHaveCount(0)
+  })
+
+  test("from the package attached beside it", async ({ page }) => {
+    const { prompts } = await open(page)
+    await pick(page)
+    await plus(page).click()
+    const chooser = page.waitForEvent("filechooser")
+    await page.getByRole("menuitem", { name: /Файл с компьютера/ }).click()
+    await (await chooser).setFiles({ name: "Склад.lgp", mimeType: "application/octet-stream", buffer: Buffer.from("demo") })
+    await expect(card(page)).toHaveCount(2)
+    await card(page).last().getByRole("button", { name: "Построить дашборд" }).click()
+    await expect.poll(() => prompts).toMatchObject([
+      { text: expect.stringContaining('по приложенному пакету "Склад.lgp"'), metadata: { comments: [note] } },
+    ])
+    expect(String(prompts[0]?.text).split("\n").at(-1)).toBe(margin)
+    await expect(card(page)).toHaveCount(0)
+  })
+
+  test("from the table on the card of a new conversation", async ({ page }) => {
+    const prompts: Prompt[] = []
+    const packages = loginomPackages()
+    await openLoginomProjects(page, {
+      skills: packageSkills,
+      onFileWrite: () => {},
+      onPrompt: ({ body }) => void prompts.push(body),
+      onRpc: (request) =>
+        request.rpcID === "loginom.file-summary"
+          ? { output: { status: "table", rows: 24, columns: [{ name: "Филиал", kind: "text" }, { name: "Сумма", kind: "number" }] } }
+          : packages.onRpc(request),
+    })
+    await page.keyboard.press("Control+n")
+    await expect(page.getByRole("heading", { level: 1, name: "Что сделать в Loginom?" })).toBeVisible()
+    await pick(page)
+    await page.locator('input[type="file"]').setInputFiles({ name: "sales.csv", mimeType: "text/csv", buffer: Buffer.from("a;1") })
+    await page.locator('[data-slot="start-file"]').getByRole("button", { name: "Построить дашборд" }).click()
+    await expect.poll(() => prompts).toMatchObject([
+      { text: expect.stringContaining("Построй дашборд по приложенному файлу"), metadata: { comments: [note] } },
+    ])
+    expect(String(prompts[0]?.text).split("\n").at(-1)).toBe(margin)
+    await expect(card(page)).toHaveCount(0)
+  })
+})
+
+test("clicking a package's button twice sends one request", async ({ page }) => {
+  const prompts: Prompt[] = []
+  const starting = Promise.withResolvers<void>()
+  await openLoginomProjects(page, {
+    skills: packageSkills,
+    onRpc: loginomPackages().onRpc,
+    onPrompt: ({ body }) => void prompts.push(body),
+    onSessionCreate: () => starting.promise,
+  })
+  await page.keyboard.press("Control+n")
+  await expect(page.getByRole("heading", { level: 1, name: "Что сделать в Loginom?" })).toBeVisible()
+  await pick(page)
+  const build = card(page).getByRole("button", { name: "Построить дашборд" })
+  await build.click()
+  await build.click({ timeout: 1_000 }).catch(() => {})
+  starting.resolve()
+  await expect.poll(() => prompts).toMatchObject([fromLoginom])
+  await expect(page.getByText("Построить дашборд по пакету «Маржа.lgp»", { exact: true })).toBeVisible()
+  await expect(page.locator('[data-component="composer-editor"]')).toHaveText("")
+  expect(prompts).toHaveLength(1)
+})
+
+test("a request for another package from the packages page names both", async ({ page }) => {
+  const { prompts } = await open(page)
+  await pick(page)
+  await card(page).getByRole("button", { name: "Ещё" }).click()
+  await page.getByRole("button", { name: "Из Loginom" }).click()
+  await page.getByRole("dialog").getByRole("option", { name: /^Выручка/ }).click()
+  await expect(page.getByRole("heading", { name: "Выручка.lgp" })).toBeVisible()
+  await page.getByRole("button", { name: /^Построить дашборд/ }).click()
+  await expect.poll(() => prompts).toMatchObject([
+    { text: expect.stringContaining('по пакету Loginom "/user/Выручка.lgp"'), metadata: { comments: [note] } },
+  ])
+  await expect(card(page)).toHaveCount(0)
 })
