@@ -311,7 +311,7 @@ test("the opened result shows the names that nodes have now, not the promised on
   await expect(finding(card, "tidy-scheme")).toContainText(text)
   await card.getByRole("button", { name: "Порядок в схеме", exact: true }).click()
   await expect(card.getByText("Узел14 → Выручка по городам")).toBeVisible()
-  await expect(card.getByText("Фильтр 1: название прежнее")).toBeVisible()
+  await expect(card.getByText("Фильтр 1: не переименован")).toBeVisible()
   await expect(card.getByText("Продажи за март")).toHaveCount(0)
 })
 

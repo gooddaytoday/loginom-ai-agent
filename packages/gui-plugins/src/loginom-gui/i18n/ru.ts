@@ -1451,7 +1451,7 @@ export default {
   "packageReview.tidy.failed": "Порядок навести не вышло",
   "packageReview.tidy.done": "{{text}}",
   "packageReview.tidy.partly": "Сделано не всё: {{text}}",
-  "packageReview.tidy.kept": "{{name}}: название прежнее",
+  "packageReview.tidy.kept": "{{name}}: не переименован",
   "packageReview.tidy.promised": "Предлагал:\n{{list}}",
   "changes.reviewDeferred": "Сравнение копии не завершилось вовремя. Попросите агента повторить сравнение сохранённой копии.",
   "changes.stale": "Карточка относится к прежнему состоянию пакета. Для действий нужна актуальная карточка сравнения.",

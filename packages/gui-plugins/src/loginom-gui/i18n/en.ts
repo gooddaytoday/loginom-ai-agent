@@ -1436,7 +1436,7 @@ export default {
   "packageReview.tidy.failed": "Could not tidy up the diagram",
   "packageReview.tidy.done": "{{text}}",
   "packageReview.tidy.partly": "Not finished: {{text}}",
-  "packageReview.tidy.kept": "{{name}}: name unchanged",
+  "packageReview.tidy.kept": "{{name}}: not renamed",
   "packageReview.tidy.promised": "Suggested:\n{{list}}",
   "changes.reviewDeferred": "The comparison ran out of time. Ask the agent to compare the saved copy again.",
   "changes.stale": "This card shows an earlier version of the package. Use an up-to-date comparison to take action.",
