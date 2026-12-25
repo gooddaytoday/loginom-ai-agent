@@ -424,6 +424,27 @@ test('uses double click and redacts paths, generated labels and credential-shape
   assert.equal(f.entries[0].data.Title, 'Connection ' + path);
 });
 
+for (const [description, path, title, comment] of [
+  ['different case', 'intranet-gw', 'Copy of INTRANET-GW', 'uses INTRANET-GW'],
+  ['surrounding spaces', ' intranet-gw ', 'Copy of intranet-gw', 'uses intranet-gw'],
+  ['a multiword database name', 'Local DB', 'local db', 'uses LOCAL DB'],
+]) {
+  test('redacts a connection path from manual wizard fields with ' + description, async () => {
+    const f = dialogFixture({ cards: [{ path, title, comment, generated: false }] });
+    const outcome = await f.run('edit_common_fields', {
+      connection_id: f.entries[0].data.Data.Guid, open_via: 'button', label_mode: 'auto', finish: 'discard',
+    });
+    assert.equal(outcome.status, 'SUCCEEDED');
+    for (const [snapshot, mode] of [[outcome.output.initial, 'manual'], [outcome.output.edited, 'auto']]) {
+      assert.equal(snapshot.label_mode, mode);
+      assert.equal(snapshot.label_redacted, true);
+      assert.equal(snapshot.comment_redacted, true);
+      assert.equal(Object.hasOwn(snapshot, 'label'), false);
+      assert.equal(Object.hasOwn(snapshot, 'comment'), false);
+    }
+  });
+}
+
 test('fails closed on duplicate labels and remote apply and recovers after an apply failure', async () => {
   const request = { open_via: 'button', target_label: 'BigQuery', finish: 'apply' };
   const duplicate = dialogFixture({ cards: [{}, {}] });

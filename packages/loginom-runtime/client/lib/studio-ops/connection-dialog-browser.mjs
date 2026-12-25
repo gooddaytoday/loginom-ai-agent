@@ -444,8 +444,9 @@ export function bindConnectionDialog(task, runtime, bindList, listTask, guid, se
         return input?.type !== 'password' && cmp?.el?.dom?.contains(input) ? control(input, cmp) : null;
       }
       if (command === 'snapshot') {
+        const needle = typeof target.path === 'string' ? target.path.trim().toLowerCase() : '';
         const redacted = (name, raw) => raw.length > 5000 || sensitive(raw) || /\p{Cc}/u.test(raw)
-          || (target.path && (raw.includes(target.path) || (name === 'label' && fields.mode === 'auto')))
+          || (needle && (raw.toLowerCase().includes(needle) || (name === 'label' && fields.mode === 'auto')))
           ? { [name + '_redacted']: true } : { [name]: raw };
         const initial = { label_mode: fields.mode, label_editable: Boolean(control(field('label')?.inputEl?.dom, field('label'))),
           ...redacted('label', fields.label), ...redacted('comment', fields.comment) };
