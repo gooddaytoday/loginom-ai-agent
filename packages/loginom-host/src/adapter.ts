@@ -184,10 +184,10 @@ export async function acquire(session: string) {
         ),
       )
     },
-    async planReadExports(args: unknown, userMessage: string, signal: AbortSignal) {
+    async planReadExports(name: string, args: unknown, userMessage: string, signal: AbortSignal, approvedReadExports: typeof ReadExports.Type) {
       return queued(async () => {
         signal.throwIfAborted()
-        const plan = await connection.request("call", { run, name: "dock_node_read", args, userMessage, planReadExports: true }, 30_000, observe)
+        const plan = await connection.request("call", { run, name, args, userMessage, planReadExports: true, approvedReadExports }, 30_000, observe)
         signal.throwIfAborted()
         return Schema.decodeUnknownSync(ReadExports)(plan)
       })

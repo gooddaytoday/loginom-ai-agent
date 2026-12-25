@@ -319,7 +319,7 @@ export async function readGraph(page, task) {
         position:{x:n.FCell.geometry.x,y:n.FCell.geometry.y},inputs:inputs.map((_,i)=>i),outputs:outputs.map((_,i)=>i),...kinds,...variablePorts,
         other_ports:allPorts.filter(p=>! /^(Input|Output)_Data(?:Tree)?-\d+$/.test(p)).sort(),locked:n.FLocked===true};
     }).sort((a,b)=>a.ref.node_id.localeCompare(b.ref.node_id));
-    const links=[],variable_links=[],foreign_links=[],rest_connection_links=[];
+    const links=[],variable_links=[],foreign_links=[],foreignEnds=new Map(),rest_connection_links=[];
     const linkGuids=new Map();
     const nativeLinks=diagram.FLinks?.FCollection;
     const nativeInputs=capture_input_for&&Array.isArray(nativeLinks)&&nativeLinks.length<=400
@@ -332,6 +332,13 @@ export async function readGraph(page, task) {
         linkGuids.set(shape,linkGuids.has(shape)?null:link.FGuid);
       }
     }
+    // The one native link this element draws names the nodes of a link whose type is unknown; captions prove nothing.
+    const addForeign=(e,tid)=>{
+      const drawn=Array.isArray(nativeLinks)?nativeLinks.filter(link=>link.FCell&&graph.view.getState(link.FCell)?.shape?.node===e):[];
+      const [source,target]=drawn.length===1?[drawn[0].FSourcePort?.parent,drawn[0].FTargetPort?.parent]:[];
+      foreignEnds.set(tid,!foreignEnds.has(tid)&&collection.includes(source)&&collection.includes(target)?{source:source.FGuid,target:target.FGuid}:null);
+      foreign_links.push(tid);
+    };
     // A '|' in a node caption is data (D12: «Замена (перем.): limit|Единственный»).
     // A link TID splits only where both ends are a known node caption and its own
     // port, and exactly one such split exists. '|'-free TIDs keep the plain form.
@@ -346,7 +353,7 @@ export async function readGraph(page, task) {
       const tid=e.getAttribute('data-tid'), parts=tid.split(';Graph;'); if(parts.length!==2)continue;
       const body=parts[1],prefix=parts[0]+';Graph;';
       const endpoints=linkEnds(body,(label,port)=>[byTid,variableByTid,connectionPorts].some(m=>m.has(prefix+label+';'+port)));
-      if(!endpoints){if(body.split('|').length>4&&/\|Output_[^;|]+\|/.test(body)&&/\|Input_[^;|]+$/.test(body))foreign_links.push(tid);continue;}
+      if(!endpoints){if(body.split('|').length>4&&/\|Output_[^;|]+\|/.test(body)&&/\|Input_[^;|]+$/.test(body))addForeign(e,tid);continue;}
       const nativeIdentity=linkGuids.get(e)?{native_link_guid:linkGuids.get(e)}:{};
       const s=byTid.get(prefix+endpoints[0]+';'+endpoints[1]),t=byTid.get(prefix+endpoints[2]+';'+endpoints[3]);
       const vs=variableByTid.get(prefix+endpoints[0]+';'+endpoints[1]),vt=variableByTid.get(prefix+endpoints[2]+';'+endpoints[3]);
@@ -371,7 +378,7 @@ export async function readGraph(page, task) {
             inputLink={nodeId:s.node,portGuid:output.FGuid,inputPortGuid:input.FGuid,linkGuid:link.FGuid};
         }
       }else {
-        foreign_links.push(tid);
+        addForeign(e,tid);
         const source=connectionPorts.get(prefix+endpoints[0]+';'+endpoints[1]),target=connectionPorts.get(prefix+endpoints[2]+';'+endpoints[3]);
         if(endpoints[1]==='Output_Connection-0' && endpoints[3]==='Input_Connection-0'
           && (source?.node.FIconCls==='bg-vendor-icon-restclientconnection' && target?.node.FIconCls==='bg-vendor-icon-restclient'
@@ -383,6 +390,8 @@ export async function readGraph(page, task) {
       }
     }
     links.sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));foreign_links.sort();
+    // One entry per foreign link, in the same order: «Порядок выполнения» stays recognizable by its Output_Order tid.
+    const foreign_link_ends=foreign_links.map(tid=>foreignEnds.get(tid));
     variable_links.sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
     if(links.length+variable_links.length+foreign_links.length>400)fail('Graph link bound exceeded');
     rest_connection_links.sort((a,b)=>a.tid.localeCompare(b.tid));
@@ -392,7 +401,7 @@ export async function readGraph(page, task) {
         return source&&target?{source,output:output.FGuid,target,input:input.FGuid}:null;
       }):null;
     for(const [port,identity] of stepPorts)portIdentities.set(port,identity);
-    return {complete:true,document_id:request.document_id,workflow_ref:request.workflow_ref,dom_epoch:domEpoch,nodes,links,foreign_links,...(variable_links.length?{variable_links}:{}),...(rest_connection_links.length?{rest_connection_links}:{}),...(read_bindings?{native_bindings:nativeBindings}:{}),
+    return {complete:true,document_id:request.document_id,workflow_ref:request.workflow_ref,dom_epoch:domEpoch,nodes,links,foreign_links,...(foreign_links.length&&foreign_link_ends.every(Boolean)?{foreign_link_ends}:{}),...(variable_links.length?{variable_links}:{}),...(rest_connection_links.length?{rest_connection_links}:{}),...(read_bindings?{native_bindings:nativeBindings}:{}),
       ...(nativeEndpoints?.every(Boolean)?{native_links:nativeEndpoints}:{}),
       ...(inputLink&&links.filter(link=>link.target===capture_input_for).length===1?{input_link:inputLink}:{}),
       interaction_ready:model.FCreateDraggedNodeStarted===false && model.FDraggingOverGraph===false && !model.FDraggedNode};
@@ -467,7 +476,11 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
           &&button.matches('a.x-btn.x-toolbar-item')&&!button.matches('.x-item-disabled,.x-btn-disabled,[aria-disabled="true"]')
           &&button.getAttribute('data-qtip')==='Удалить выбранное... (Delete)'&&box.width===0&&box.height===0;
       },modelTid+';tlbModel',{timeout:remaining()});
-      return hidden&&await canvas.evaluate(element=>element.ownerDocument.activeElement===element,undefined,{timeout:remaining()})?'delete_key':null;
+      if(!hidden)return null;
+      // A node that has just run stays selected, so no click has brought the focus to its diagram.
+      const focused=()=>canvas.evaluate(element=>element.ownerDocument.activeElement===element,undefined,{timeout:remaining()});
+      if(!await focused())await canvas.focus({timeout:remaining()});
+      return await focused()?'delete_key':null;
     };
     const issue=async(chosen,timeout)=>chosen==='delete_key'?canvas.press('Delete',{timeout}):remove.click({timeout});
     return {remove,canvas,command,issue};

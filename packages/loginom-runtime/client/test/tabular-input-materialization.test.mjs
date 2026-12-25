@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {createTabularTransformNodeSupport} from '../lib/calculator-node.mjs';
+import {unaskedBefore} from '../lib/source-activation.mjs';
 import {resolveConfiguredOutputMapping} from '../lib/port-mapping-procedure.mjs';
 
 // Live r03 №10 and №12 (P2a): an existing Calculator behind a Join was applied before the chain through it
@@ -32,7 +33,7 @@ const retypedMapping={...partial,autosync:true,
   target_fields:[typed('margin','integer'),typed('region_code','string',null),typed('revenue','integer'),typed('cost','integer'),
     typed('store_id','string'),{...typed('COL10','integer','region_code')},typed('payroll','integer')]};
 
-function fixture({materialized=false,executionFails=false,mappings=[],finish='execute',python=false,noFields=false,tabular,linked=true,stays=false,initial,failure,timeoutCondition,edits=false}={}){
+function fixture({materialized=false,executionFails=false,mappings=[],finish='execute',python=false,noFields=false,tabular,linked=true,stays=false,initial,failure,timeoutCondition,edits=false,graph={}}={}){
   const calls=[],records=[];
   let surface='graph',executed=materialized;
   const state=()=>({prepared_node_context:{...node,verified:true,surface,locked:false},
@@ -47,7 +48,7 @@ function fixture({materialized=false,executionFails=false,mappings=[],finish='ex
     async openInputPort(){calls.push('openInputPort');surface='wizard';},
   };
   const create=vm.runInNewContext('('+createTabularTransformNodeSupport.toString()+')',{
-    structuredClone,Error,JSON,Object,Math,
+    structuredClone,Error,JSON,Object,Math,unaskedBefore,
     requireValue:(v,m)=>{if(!v)throw Error(m);},verified:v=>({verified:true,cleanup_complete:true,effect_possible:false,...v}),
     control:(s,key,verb)=>{const es=s.ui.elements.filter(e=>e.tid===s.wizard.root_tid+';'+key&&e.allowed_actions.includes(verb));if(es.length!==1)throw Error('control '+key);return es[0];},
     createNodeProcedure:()=>channel,calculatorParametersSchema:{},calculatorConfigurationReadback:()=>{},validateCalculatorParameters:()=>{},
@@ -73,7 +74,7 @@ function fixture({materialized=false,executionFails=false,mappings=[],finish='ex
   const operation={id:'calc-apply',deadline:Date.now()+60000,nodeApply:{request,node,phases:[]},
     // The graph adapter refuses while a wizard is open (stand: «Workflow navigation changed»).
     nodeTargetAdapter:{observe:async()=>{if(surface!=='graph')throw Error('Workflow navigation changed');return {complete:true,document_id:'doc',workflow_ref:{workflow_id:'flow'},nodes:[],
-      links:linked?[{source:'join',output:0,target:node.node_id,input:0}]:[],foreign_links:[]};}}};
+      links:linked?[{source:'join',output:0,target:node.node_id,input:0}]:[],foreign_links:[],...graph};}}};
   const driver=support.nodeApplyDriverFactory({operation,onRecord:async e=>{records.push(e);return e;},now:Date.now,receiptOptions:()=>({})});
   const ctx={node,document_id:'doc',workflow_ref:request.workflow_ref,deadline:operation.deadline,receipt_id:'calc-apply:input_mapping'};
   return {calls,records,run:()=>driver.mapPorts(mappings,ctx)};
@@ -92,6 +93,25 @@ test('a Done-only apply materializes the same way before committing the input',a
   const f=fixture({finish:'done'});
   await f.run();
   assert.deepEqual(f.calls.slice(0,5),['openInputPort','close','prepare','execute:execute','wait']);
+});
+
+// Loginom runs an export ordered before this node together with it (measured on 7.4.2, 25.12.2026).
+const ordered={nodes:[{ref:{...node,node_id:'export'},type:'exports.text'}],foreign_links:['Выгрузка|Output_Order|Итог|Input_Order'],foreign_link_ends:[{source:'export',target:node.node_id}]};
+// The input of a submodel goes on outside it, where this scenario does not show what would run.
+const inside={nodes:[{ref:{...node,node_id:'join'},type:'control.supernode_output',boundary_role:'input'}]};
+for(const [name,graph] of [['a node that an export is ordered before',ordered],['a node fed by the input of its submodel',inside]])
+test('a Done-only apply does not run '+name,async()=>{
+  const f=fixture({finish:'done',graph});
+  const error=await f.run().then(()=>assert.fail('refusal expected'),e=>e);
+  assert.deepEqual(f.calls,['openInputPort','close']);
+  assert.match(error.message,/finish:"execute" and a NEW operation_id/);
+  assert.deepEqual({...error.nodePhaseRefusal,proof:undefined},{phase:'input_mapping',status:'FAILED',effect_possible:true,cleanup_complete:true,
+    settings_unchanged:true,verification:'tabular_input_materialization_failed',proof:undefined});
+  assert.equal(error.nodePhaseRefusal.proof.closed.draft_discarded,true);
+  // The person has agreed to the run, or nothing ordered before the node acts outside.
+  for(const options of [{finish:'execute',graph},{finish:'done',graph:{...ordered,nodes:[{...ordered.nodes[0],type:'transform.sorting'}]}}]){
+    const g=fixture(options);await g.run();assert.ok(g.calls.includes('execute:execute'));
+  }
 });
 
 test('a materialized input keeps the single read and commit',async()=>{

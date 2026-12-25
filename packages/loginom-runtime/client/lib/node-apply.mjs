@@ -495,7 +495,8 @@ export async function applyNode({request, operation, handlers, drivers, record,
         state.effect_possible=true;state.pending=null;state.cleanup_complete=true;state.verified_refusal=true;
         if(retypedInput)state.input_retyped_refusal=structuredClone(refusal.proof.retyped);
         if(duplicateInput)state.input_duplicate_refusal=structuredClone(refusal.proof.duplicates);
-        if(materializationFailed)state.input_materialization_refusal=String(refusal.proof.execution?.error?.message||'failed').slice(0,300);
+        if(materializationFailed&&refusal.proof.run_unasked)state.input_run_unasked=true;
+        else if(materializationFailed)state.input_materialization_refusal=String(refusal.proof.execution?.error?.message||'failed').slice(0,300);
       }
       const replacementClosed=refusal?.proof?.closed;
       const regressionRefusal=['datamining.lin_regression','datamining.log_regression','preprocessing.binning','preprocessing.coarse_classes','datamining.clustering','datamining.assn_rules','research.factor_analysis'].includes(request.target.type)&&request.mode==='apply'
@@ -536,6 +537,7 @@ export async function applyNode({request, operation, handlers, drivers, record,
         && refusal.effect_possible===false && refusal.cleanup_complete===true){
         await acknowledge({phase:'node_phase_refused',signature,receipt:{...pending,...refusal}});
         state.effect_possible=previousEffect;state.cleanup_complete=true;
+        if(refusal.instruction)state.refusal_instruction=refusal.instruction;
         // A preceding gesture can leave the operation ambiguous even though
         // this phase was refused. Keep its boundary available for release.
         if(!previousEffect)state.pending=null;
@@ -861,7 +863,9 @@ export async function applyNode({request, operation, handlers, drivers, record,
           :state.javascript_read_refusal?{tool:'dock_node_apply',original_operation_id:operation.id,
           instruction:'JavaScript full reading exceeds the bounded row, cell or byte window. The owned output read has confirmed cleanup and execution is retained. No phase remains unresolved; saving or another action is allowed. Do not recreate or reconfigure the node. Use a NEW operation_id on the SAME existing target with parameters:{}, inputs:[], mappings:[], finish:"execute" and read:{ports:[0],sample_rows:100,require_exact_numbers:true} without full coverage for a sample, or verify the complete downloaded CSV Export.'}
           :state.native_read_refusal?{tool:'dock_node_apply',original_operation_id:operation.id,
-          instruction:'Full native reading was refused, as the error says. The owned Preview is closed, workflow restored and execution retained. No operation remains unresolved; saving or another action is allowed. Do not recreate or reconfigure the node. For a scalar report use a NEW operation_id with the SAME existing target, parameters:{}, inputs:[], mappings:[], finish:"execute" and read:{ports:[0],sample_rows:100,require_exact_numbers:true} without full coverage. This does not authorize ordinary reading of Variant values.'}:state.input_materialization_refusal?{tool:'dock_node_apply',original_operation_id:operation.id,
+          instruction:'Full native reading was refused, as the error says. The owned Preview is closed, workflow restored and execution retained. No operation remains unresolved; saving or another action is allowed. Do not recreate or reconfigure the node. For a scalar report use a NEW operation_id with the SAME existing target, parameters:{}, inputs:[], mappings:[], finish:"execute" and read:{ports:[0],sample_rows:100,require_exact_numbers:true} without full coverage. This does not authorize ordinary reading of Variant values.'}:state.input_run_unasked?{tool:'dock_node_apply',original_operation_id:operation.id,
+          instruction:'The input draft was closed unchanged and no phase is pending; saving the package and work on other nodes are allowed. Repeat this request with finish:"execute" and a NEW operation_id on the SAME target '+JSON.stringify(state.node)+'. The application asks the user about exports itself; REST, SOAP, database and program nodes run without a question. No inspection or recovery is needed.'}
+          :state.input_materialization_refusal?{tool:'dock_node_apply',original_operation_id:operation.id,
           instruction:'The input draft was closed unchanged and no phase is pending; saving the package and work on other nodes are allowed. '
             +'Loginom could not run the saved configuration of this node before reading its input ('+state.input_materialization_refusal+'). '
             +'If the node is on a Condition branch that the current variable value leaves inactive, set the variable value that activates this branch, execute the Condition, then repeat this request with a NEW operation_id on the SAME target '+JSON.stringify(state.node)+'. '
@@ -882,6 +886,8 @@ export async function applyNode({request, operation, handlers, drivers, record,
             +' with a NEW operation_id from the same upstream output with the complete intended settings and label, then dock_node_delete the old node '
             +JSON.stringify(state.node)+' and reconnect any nodes it fed to the new one.'}
           :correctNodeRequest(request,state.node,state.export_destination_conflict===true)}:{}),
+      ...(state.refusal_instruction&&state.cleanup_complete&&!state.pending
+        ?{next_step:{tool:'dock_node_apply',original_operation_id:operation.id,instruction:state.refusal_instruction}}:{}),
       // A read-only check refused before any target gesture, so there is no node to correct or inspect.
       ...(state.pre_target_refusal&&state.verified_refusal&&state.cleanup_complete&&!state.pending&&!state.node&&!createdTarget
         ?{next_step:{tool:'dock_node_apply',original_operation_id:operation.id,instruction:preTargetRefusalInstruction(request,state.pre_target_refusal)}}:{}),

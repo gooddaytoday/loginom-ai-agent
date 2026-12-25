@@ -23,6 +23,9 @@ function rollbackFailure(error) {
   throw uncertain();
 }
 const notApplied = () => new PackageCopyError('not_applied');
+export const agentCopyAdvice = path => 'This conversation works on its agent copy '+path+'. Other packages, including the original, '
+  +'are not opened here: continue in the copy with dock_prepare(intent:"open_package", package_path:"'+path
+  +'"). The user saves the copy as a new version or replaces the original from the save card, or starts a new conversation.';
 const abortBeforeDispatch = signal => {
   if (signal?.aborted) throw Object.assign(notApplied(), {noEffect:true});
 };
@@ -427,7 +430,7 @@ export function createPackageCopy({ file, root, storage, checkpoint, record }) {
           await exact(copy.path);
           return draft(copy);
         }
-        throw notApplied();
+        throw Object.assign(notApplied(), {message:agentCopyAdvice(copy.path)});
       }
       const hash = expected ?? await exact(original);
       const stem = posix.basename(original).slice(0,-4);

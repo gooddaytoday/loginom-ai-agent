@@ -202,6 +202,16 @@ test('unconnected tabular input requires the exact owned variable link',()=>{
  }
 });
 
+test('only a service link into this JavaScript node makes its input connected',()=>{
+ const current={...graph(),links:[]},rest={tid:'rest-edge',source:'connection',target:'rest',output:'connection:0',input:'connection:0'};
+ for(const ends of [{source:'connection',target:'rest'},{source:'node',target:'source'}])for(const typed of [true,false])
+  assert.equal(verifyJavascriptUnconnectedInput({...current,foreign_links:['rest-edge'],foreign_link_ends:[ends],
+   ...(typed?{rest_connection_links:[{...rest,...ends}]}:{})},node),true);
+ for(const bad of [{foreign_link_ends:[{source:'connection',target:'node'}]},{},{foreign_link_ends:[]},{foreign_link_ends:[{source:'connection'}]},
+  {foreign_link_ends:[{source:'connection',target:'rest'}],rest_connection_links:[{...rest,target:'node'}]}])
+  assert.throws(()=>verifyJavascriptUnconnectedInput({...current,foreign_links:['rest-edge'],...bad},node),/incoming/);
+});
+
 test('mapping close permits only the own lock transition while preserving complete graph structure',()=>{
  const before=graph(),after=structuredClone(before);after.nodes[1].locked=false;
  after.nodes.forEach(item=>item.dom_epoch='new');assert.equal(verifyJavascriptMappingGraph(before,after,node),true);

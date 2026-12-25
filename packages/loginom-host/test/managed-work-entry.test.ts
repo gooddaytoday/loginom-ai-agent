@@ -379,7 +379,13 @@ async function managedFixture() {
           return replacement;
         },
         hasReadCleanupPending: () => work().readCleanupPending === true,
-        planReadExports: async (args) => { throw Error(args.source_operation_id); },
+        planReadExports: async (name, args, approved) => {
+          if (args.source_operation_id) throw Error(args.source_operation_id);
+          return [...work().chained ?? [], ...approved, {guid:'asked-by-' + name, label:'', type:'exports.native'}];
+        },
+        callWithApprovedExports: async (name, args, approved) => withLoginomMetadata(
+          {content:[{type:'text',text:JSON.stringify({status:'SUCCEEDED',name,approved})}]},
+          {operationId:args.operation_id, state:'settled', step:{outcome:'completed', retryAvailable:false, persistence:'step_unsaved', save:null}}),
         hasUnconfirmedNodeOutputCleanup: () => cleanupUnconfirmed,
         recheckNodeOutputCleanup: async () => {
           if (existsSync(${JSON.stringify(lateSampleCleanup)})) cleanupUnconfirmed = false;
@@ -1680,7 +1686,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     if (!readTool) throw Error("Read tool not registered")
     for (const [code, words] of [
       ["LOGINOM_EXPORT_PLAN_UNAVAILABLE", "Схема не показывает"],
-      ["LOGINOM_EXPORT_PLAN_BUSY", "Дождись её через dock_node_wait"],
+      ["LOGINOM_EXPORT_PLAN_BUSY", "Дождитесь её через loginom_dock_node_wait"],
       ["LOGINOM_EXPORT_PLAN_UNREAD", "Loginom ещё перерисовывает схему"],
       ["LOGINOM_CALL_BUSY", "Дождитесь его окончания"],
       ["LOGINOM_RUNTIME_TIMEOUT", "Чтение повторите один раз"],
@@ -1692,6 +1698,20 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       expect(refused).toMatchObject({ metadata: { loginomHostError: code } })
       expect(refused instanceof Error && refused.message).toStartWith(code + ": ")
       expect(refused instanceof Error && refused.message).toContain(words)
+    }
+    // The list of a run, a node that could not be looked into included, reaches the runtime again as the person's consent.
+    const inside = { guid: "sub", label: "Расчёт", type: "exports.hidden" }
+    await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false, prepared: true, chained: [inside] }))
+    for (const [name, input] of [["dock_node_read", { execution: "execute" }], ["dock_node_apply", { finish: "execute" }]] as const) {
+      const tool = tools.get("loginom_" + name)
+      if (!tool) throw Error(name + " not registered")
+      const reply = await tool.execute({ ...input, operation_id: "chain-" + name }, {
+        sessionID, messageID, agent: Agent.ID.make("fixture"), id: Tool.CallID.make("chain-" + name),
+        signal: new AbortController().signal, progress: async () => undefined,
+      })
+      expect(JSON.parse(typeof reply.content === "string" ? reply.content : "null")).toMatchObject({ status: "SUCCEEDED", name })
+      expect(reply.content).toContain(JSON.stringify(inside))
+      expect(reply.content).toContain("asked-by-" + name)
     }
     await Bun.write(work, JSON.stringify({ activeWork: true, unsettledWork: true, prepared: true }))
     expect(await run.call("fixture", { pendingFixture: true }, "msg_original")).toMatchObject({
@@ -1741,6 +1761,8 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
         await expect(run.call("dock_node_apply", { operation_id: "parallel-apply" }, "msg_original")).rejects.toThrow(
           "LOGINOM_CALL_BUSY",
         )
+        // The runtime itself may still work on a call whose time ran out: the next one is told to wait, not to be corrected.
+        await expect(request("call", { name: "fixture", arguments: {} }, 3_000)).rejects.toThrow("LOGINOM_CALL_BUSY")
         expect(journalAdmissions).toBe(0)
         expect(host.journal.pending()).toEqual([])
       } finally {
