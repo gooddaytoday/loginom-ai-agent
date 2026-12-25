@@ -290,8 +290,10 @@ export async function runWarehouse(page, task, runtime, poll, _evaluate, bind, r
           // The list retains an empty title; the wizard displays the provider name on reopen.
           if (expected.label_mode === 'custom' && expected.title === '' && card.label === '') expected.title = spec.vendor;
           if (!expected.connection_string.trim() && card.path === '') expected.connection_string = '';
+          // Studio shows a password mask even when the login prompt disables password editing.
+          const passwordNotCleared = p.auth?.clear_password && persisted.settings.login_prompt === false && persisted.passwordSet;
           if (!equal(persisted.settings, expected) || persisted.login !== trial.login || card.path !== expected.connection_string ||
-              (p.auth?.clear_password && persisted.passwordSet)) fail('WAREHOUSE_UNCONFIRMED');
+              passwordNotCleared) fail('WAREHOUSE_UNCONFIRMED');
           output = { settings: persisted.settings, snapshot: persisted };
         }
       } else {

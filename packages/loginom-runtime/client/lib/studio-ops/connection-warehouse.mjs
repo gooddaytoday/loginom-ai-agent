@@ -21,7 +21,7 @@ const errors = [
   ['unknown_host', 'failed to locate host|host was not found|unknown host|domain name services', 'Хост не найден'],
   ['connection_refused', 'failed to establish a connection|connection refused', 'Сервер отклонил соединение'],
   ['file_not_found', 'no such file or directory|file not found|файл не найден', 'Файл базы данных не найден'],
-  ['invalid_path', 'invalid (database )?path|i/o error|unavailable database|path not found|недопустимый путь', 'Недопустимый путь к базе данных'],
+  ['invalid_path', 'invalid (database )?path|i/o error|unavailable database|path not found|недопустимый путь|не удалось получить путь к бд', 'Недопустимый путь к базе данных'],
   ['charset_transliterate', 'transliterat|транслитер|malformed string|character set', 'Ошибка преобразования кодировки'],
   ['missing_login', 'rejected by remote interface|не указан логин|missing login', 'Не указан логин'],
   ['auth_failed', 'user name and password are not defined|authentication failed|неверн.{0,12}парол', 'Учётные данные отклонены'],
