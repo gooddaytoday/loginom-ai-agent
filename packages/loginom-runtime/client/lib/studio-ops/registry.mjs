@@ -26,6 +26,7 @@ import {connectionCardOp} from './connection-card.mjs';
 import {connectionManageOp} from './connection-manage.mjs';
 import {connectionUiOp} from './connection-ui.mjs';
 import {connectionSelectionOp} from './connection-selection.mjs';
+import {connectionDialogOp} from './connection-dialog.mjs';
 import {connectionSqliteOp} from './connection-sqlite-ops.mjs';
 import {connectionSqliteManageOp} from './connection-sqlite-manage.mjs';
 import {connectionPostgresOp} from './connection-postgres.mjs';
@@ -148,6 +149,7 @@ export const STUDIO_OPS = Object.freeze([
   connectionManageOp,
   connectionUiOp,
   connectionSelectionOp,
+  connectionDialogOp,
   connectionSqliteManageOp,
   visualizerTableOp,
   connectionPostgresOp,

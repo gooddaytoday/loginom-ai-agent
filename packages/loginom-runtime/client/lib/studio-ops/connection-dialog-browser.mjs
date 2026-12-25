@@ -1,0 +1,412 @@
+export async function runConnectionDialog(page, task, runtime, poll, _evaluate, bind, receipt,
+  bindList, listTask, guid, sensitive, buttonNames) {
+  const args = task.parameters;
+  const { action, document_id, workflow_id } = args;
+  const inspect = action === 'inspect_new_wizard';
+  const warning = action === 'configure_active_warning';
+  let handle, effect = false, clean = true, restoring = false, failure, output, baseline, target;
+  let stage = 'prepare';
+  const read = (command, value) => handle.evaluate((dispatch, [name, arg]) => dispatch(name, arg), [command, value]);
+  const deadline = () => Math.min(Date.now() + 4500, task.deadline - (restoring ? 0 : 15000));
+  const until = (command, value) => {
+    if (!restoring) stage = command;
+    return poll(page, deadline(), () => read(command, value), { label: command });
+  };
+  const wait = fn => poll(page, deadline(), fn);
+  const gesture = async (command, value, { method = 'click', input, arm, changes = false } = {}) => {
+    const selector = await until(command, value);
+    const locator = page.locator(selector);
+    const end = deadline();
+    if (method === 'click' || method === 'dblclick') await locator[method]({ trial: true, timeout: end - Date.now() });
+    if (await read(command, value) !== selector || Date.now() >= end) throw Error('CONNECTION_DIALOG_CONTROL_CHANGED');
+    if (arm && !await read('armDialog', arm)) throw Error('CONNECTION_DIALOG_CONTROL_CHANGED');
+    if (changes) effect = true;
+    const timeout = () => ({ timeout: Math.max(1, end - Date.now()) });
+    if (method === 'fill') {
+      await locator.fill(input, timeout());
+      await locator.press('Tab', timeout());
+    } else if (method === 'press') await locator.press(input, timeout());
+    else await locator[method](timeout());
+  };
+  const navigateModule = async () => {
+    if (await read('crumb')) await gesture('crumb');
+    else {
+      if (await read('navigator')) await gesture('navigator');
+      await gesture('navigatorRow');
+    }
+    await until('at', 'module');
+  };
+  const listReady = async () => {
+    await until('at', 'list');
+    return until('inventory');
+  };
+  const open = async (via, active = false) => {
+    if (!await read('cardRow')) await until('exposeCard');
+    await gesture('cardRow');
+    await until('selectedCard');
+    const options = { arm: active ? 'warning' : 'open', changes: active };
+    if (via === 'enter') await gesture('cardRow', undefined, { ...options, method: 'press', input: 'Enter' });
+    else if (via === 'dblclick') await gesture('cardRow', undefined, { ...options, method: 'dblclick' });
+    else await gesture('button', 'btnConfigConnection', options);
+  };
+  const discard = async (keep = false) => {
+    // Studio 7.4.2 can throw reading Items on a mouse close after filtering.
+    const close = () => gesture('wizardButton', 'btnClose', { arm: 'close', method: 'press', input: 'Enter' });
+    await close();
+    if (keep) {
+      await gesture('closeAnswer', 'no');
+      await until('fieldsPreserved');
+      await close();
+    }
+    if (await wait(async () => await read('closeAnswer', 'yes') ? 'confirm'
+      : await read('listQuiet') ? 'closed' : null) === 'confirm') await gesture('closeAnswer', 'yes');
+    await listReady();
+  };
+  const fill = async (name, value) => {
+    if (value === undefined || await read('fieldMatches', [name, value])) return;
+    await gesture('fieldInput', name, { method: 'fill', input: value });
+    await until('fieldMatches', [name, value]);
+  };
+  const setMode = async mode => {
+    if (!mode || await read('fieldMatches', ['mode', mode])) return;
+    await gesture('modePicker');
+    await gesture('modeOption', mode);
+    await until('fieldMatches', ['mode', mode]);
+  };
+  const foundCard = async () => {
+    const card = await until('targetCard');
+    await until('bindTarget', card.connection_id);
+    return card;
+  };
+  const restore = async steps => {
+    for (const step of steps) {
+      try { await step(); }
+      catch { clean = false; }
+    }
+  };
+  try {
+    handle = await page.evaluateHandle(`(${bind})(${JSON.stringify(task)},${runtime},${bindList},${JSON.stringify(listTask)},${guid},${sensitive},${JSON.stringify(buttonNames)})`);
+    await until('quiet');
+    await navigateModule();
+    await gesture('tile', 'Подключения', { method: 'dblclick' });
+    baseline = await listReady();
+    await until('saveSelection');
+    if (inspect) {
+      await until('prepareCreate');
+      if (!baseline.tree_visible) await gesture('button', 'btnShowVendors', { arm: 'catalog' });
+      await gesture('provider', args.provider_name, { method: 'dblclick', changes: true });
+      const created = await until('created');
+      await until('bindTarget', created.connection_id);
+      await open('button');
+      const initial = await until('snapshot');
+      if (!await read('initialBlank')) throw Error('CONNECTION_DIALOG_EXPECTED_BLANK');
+      await fill('label', args.draft_label);
+      await fill('comment', args.draft_comment);
+      const kept_open = args.close_action === 'keep_then_discard';
+      if (kept_open) await until('rememberFields');
+      await discard(kept_open);
+      output = {
+        provider_name: args.provider_name, ...initial, path_empty: true, kept_open,
+        count_before: baseline.total_count, count_after: (await listReady()).total_count,
+      };
+    } else {
+      target = await foundCard();
+      if (warning !== target.active) throw Error(warning ? 'CONNECTION_DIALOG_INACTIVE' : 'CONNECTION_DIALOG_ACTIVE');
+      if (warning && await read('warningSuppressed')) throw Error('CONNECTION_DIALOG_WARNING_SUPPRESSED');
+      if (args.finish === 'apply' && !await read('canApply')) throw Error('CONNECTION_DIALOG_APPLY_REQUIRES_LOCAL_OR_BLANK');
+      await open(warning ? 'button' : args.open_via, warning);
+      if (warning) {
+        const observed = await until('warning');
+        effect = false;
+        if (args.decision === 'yes_remember') await until('rememberSuppression');
+        await gesture('warningAnswer', args.decision, { changes: args.decision !== 'no' });
+        if (args.decision !== 'no') await discard();
+        await listReady();
+        const after = await until('targetStatus');
+        if ((after === 'on') !== (args.decision === 'no')) throw Error('CONNECTION_DIALOG_UNEXPECTED_STATUS');
+        output = { ...observed, connection_id: target.connection_id, status: after };
+      } else {
+        const { initial } = await until('snapshot');
+        await setMode(args.label_mode ?? (args.label === undefined ? undefined : 'manual'));
+        await fill('label', args.label);
+        await fill('comment', args.comment);
+        if (args.restore_auto_label) {
+          await until('rememberFields');
+          if (!await read('fieldMatches', ['mode', 'auto'])) {
+            await gesture('wizardButton', 'restore');
+            await setMode('auto');
+          }
+          await until('commentPreserved');
+        }
+        const { initial: edited } = await until('snapshot');
+        if (args.finish === 'apply') {
+          await until('rememberFields');
+          await gesture('wizardButton', 'btnDone', { arm: 'apply', changes: true });
+          await listReady();
+          if (await until('targetStatus') === 'on') throw Error('CONNECTION_DIALOG_UNEXPECTED_STATUS');
+          await open('button');
+          await until('fieldsPreserved');
+        }
+        await discard();
+        output = { connection_id: target.connection_id, status: await until('targetStatus'), initial, edited, finish: args.finish };
+      }
+    }
+  } catch (error) {
+    failure = /^CONNECTION_[A-Z_]+$/.test(error.message) ? error.message : 'CONNECTION_DIALOG_UNCONFIRMED';
+  } finally {
+    restoring = true;
+    if (handle) {
+      await restore([
+        async () => {
+          if (await read('warningAnswer', 'no')) await gesture('warningAnswer', 'no');
+          if (await read('applyError')) await gesture('applyError');
+          if (await read('closeAnswer', 'yes')) await gesture('closeAnswer', 'yes');
+          else if (await read('ownedWizard')) await discard();
+          await until('quiet');
+        },
+        async () => {
+          if (!await read('at', 'list')) return;
+          await restore([
+            () => until('restoreExposure'),
+            () => until('restoreSelection'),
+            () => until('restoreCatalogBranches'),
+            async () => {
+              if (await until('restoreCatalogState') === 'open') {
+                await gesture('button', 'btnShowVendors');
+                await until('restoreCatalogState', 'closed');
+              }
+            },
+            async () => {
+              if (!baseline) return;
+              const after = await listReady();
+              const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
+              const sameSort = same(after.sort, baseline.sort);
+              if (args.verify_sort_preserved) {
+                // Applying a new label can legitimately move the edited row.
+                const order = view => view.visible_connections.map(card => card.connection_id)
+                  .filter(id => !(args.finish === 'apply' && id === target?.connection_id));
+                if (!sameSort || !same(order(after), order(baseline))) failure ??= 'CONNECTION_DIALOG_SORT_CHANGED';
+                else if (output) output.sort_preserved = true;
+              }
+              if (after.view_mode !== baseline.view_mode) {
+                await gesture('button', baseline.view_mode === 'table' ? 'btnTable' : 'btnMedium');
+                await until('viewMode', baseline.view_mode);
+              }
+              if (!sameSort && baseline.sort) await until('setSort', baseline.sort);
+              if (!sameSort && !baseline.sort) {
+                await until('openSortMenu');
+                await gesture('sortReset');
+                await until('sortResetApplied');
+              }
+            },
+            () => until('listCleanup'),
+          ]);
+        },
+        async () => {
+          if (await read('at', 'list')) await navigateModule();
+          if (await read('at', 'module')) {
+            await gesture('tile', task.workflowRef.navigation_path?.at(-1)?.label ?? 'Сценарий', { method: 'dblclick' });
+          }
+          await until('at', 'scenario');
+          await until('restoreFocus');
+          await until('quiet');
+        },
+      ]);
+      await handle.dispose().catch(() => {});
+    }
+  }
+  failure ??= clean ? undefined : 'CONNECTION_DIALOG_CLEANUP_UNCONFIRMED';
+  return receipt(task, {
+    actionKey: task.key,
+    status: !failure ? 'SUCCEEDED' : effect || !clean ? 'AMBIGUOUS' : 'NOT_APPLIED',
+    output: !failure ? { document_id, workflow_id, action, ...output } : {},
+    effectPossible: effect, cleanupComplete: clean, code: failure,
+    message: failure && 'Connection dialog operation could not be confirmed (stage=' + stage + ')',
+  });
+}
+
+export function bindConnectionDialog(task, runtime, bindList, listTask, guid, sensitive, buttonNames) {
+  const ui = runtime(task);
+  const original = ui.requireSession();
+  const { workflow, card, prefix, prep } = original;
+  const module = workflow.ParentNode, connections = module?.FConnectionsNode;
+  const list = bindList(listTask, runtime, guid, sensitive, { label: 'Title', path: 'ConnectionPath', group: 'Group' });
+  const ext = globalThis.bg.ext;
+  const exact = (tid, root) => ui.one(ui.exact(tid, root));
+  const ending = (root, suffix) => root && ui.one(ui.all('[data-tid]', root)
+    .filter(el => el.getAttribute('data-tid').endsWith(';' + suffix)));
+  const control = (el, cmp = ui.native(el)) => ui.visible(el) && !el.disabled && !el.readOnly && !cmp?.disabled && !cmp?.readOnly
+    && !el.closest('.x-item-disabled,.x-btn-disabled,[aria-disabled="true"]') && el.id
+    ? '#' + CSS.escape(el.id) + ':visible' : null;
+  const wizardTid = prefix + ';WizardModelConnectionForm';
+  const id = async model => guid(await model?.Guid) ?? guid(await model?.FConnectionNode?.Guid);
+  const activeElement = document.activeElement;
+  const activeTid = activeElement?.getAttribute('data-tid');
+  const statuses = ['untested', 'on', 'off', 'error'];
+  const names = { mode: 'cbxConnectionTitleMode', label: 'fldLabel', comment: 'fldDescription' };
+  const warningCaptions = { yes: ['yes', 'Да'], yes_remember: ['no', 'Да, больше не спрашивать'], no: ['cancel', 'Нет'] };
+  const warningPrefix = 'Настройка узла приведет к его деактивации.';
+  const closeText = 'Вы действительно хотите закрыть мастер настройки?';
+  let target, submission, remembered;
+
+  return async (command, value) => {
+    const controller = card.Controller, current = controller?.Node?.data?.node, view = controller?.FController;
+    const onList = current === connections;
+    const parent = current?.ParentNode;
+    const wizardRoot = parent?.ParentNode === connections && view?.FModelNode === parent.FConnectionNode
+      && target && await id(parent) === target.id && exact(wizardTid);
+    if (controller !== card.Controller || current !== controller.Node?.data?.node || view !== controller.FController) return null;
+    // The list binder checks module and list ownership. For the nested connection form,
+    // recheck the same prepared session before accepting its bound model identity.
+    if (wizardRoot) {
+      ui.need(Date.now() < task.deadline && location.origin === task.origin && location.pathname === task.pathname
+        && globalThis.bg.app === original.app && original.app.Version === task.build
+        && globalThis.__loginomDockPreparationV1 === prep && prep.document === document
+        && prep.receipts.get(task.sourceOperation) === original.prepare && !prep.stepActivation
+        && !prep.connectionGuard?.get(task.sessionId)?.pending
+        && ![...prep.receipts.values()].some(entry => entry.restore?.pending || entry.restore?.replaced)
+        && original.main.Items.Workspace.getActiveTab() === card && ui.visible(original.tab)
+        && card.tab?.el?.dom === original.tab && original.tab.classList.contains('x-tab-active')
+        && original.pkg.ReadOnly === false && original.pkg.PackageFileName === target.file
+        && original.main.FMapTree.FServerConnection === original.conn && original.main.FReconnecting !== true
+        && original.conn.Connected === true && original.conn.Session === original.owner.nativeSession
+        && original.conn.FRemoteSession === original.owner.remote && original.conn.FSession === original.owner.local
+        && original.conn.UserName === task.account, 'The original Studio session is unavailable');
+    } else if (current === module || onList || current === workflow) {
+      await list('at', onList ? 'list' : current === workflow ? 'scenario' : 'module');
+    } else return null;
+
+    const { dialogs } = ui.classifyOverlays();
+    const [dialog] = dialogs;
+    const box = ui.native(dialog), title = box?.cfg?.title ?? box?.title;
+    const overlays = ui.classifyOverlays({ ownedWizard: wizardRoot, expectedModal: dialog ?? (wizardRoot || null) });
+    const root = view?.FView?.el?.dom;
+    const modalReady = dialogs.length === 1 && !overlays.foreignDialogs.length && !overlays.menus.length
+      && overlays.blockingMasks.every(mask => (mask === root || mask === card.el?.dom)
+        && mask.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)'));
+    const quiet = !dialog && !overlays.hasBlockingOverlay;
+    const ownedWizard = wizardRoot && ui.native(wizardRoot);
+    const messageEl = box?.msg?.el?.dom ?? ending(dialog, 'cnt;cnt;cmp') ?? dialog;
+    const message = messageEl?.innerText?.replace(/\s+/g, ' ').trim() ?? ui.text(messageEl);
+    const msgButton = (name, caption) => {
+      const el = dialog && ui.one(ui.all('[data-tid]', dialog).filter(el =>
+        new RegExp('^msgbox(?:-\\d+)?;tlb;' + name + '$').test(el.getAttribute('data-tid'))));
+      return ui.text(el) === caption && ui.native(el) ? control(el) : null;
+    };
+
+    if (command === 'quiet') return quiet && !ownedWizard;
+    if (command === 'listQuiet') return onList && quiet;
+    if (command === 'ownedWizard') return Boolean(ownedWizard);
+    if (command === 'at' && ownedWizard) return false;
+    if (command === 'armDialog') {
+      if (value === 'catalog' && onList && quiet) return list('arm', 'restoreCatalog');
+      if (!quiet) return false;
+      submission = { type: value, normal: globalThis.Ext?.Msg?.cfg,
+        error: ext.errormessage?.ErrorMsg?.FInstance?.FMessageBox?.cfg };
+      return true;
+    }
+    if (command === 'restoreFocus') {
+      if (!quiet || current !== workflow) return null;
+      const restored = ui.visible(activeElement) ? activeElement : activeTid && exact(activeTid);
+      restored?.focus?.();
+      return true;
+    }
+
+    const normal = modalReady && box && box === globalThis.Ext.Msg && box.cfg !== submission?.normal;
+    const isWarning = normal && onList && submission?.type === 'warning' &&
+      title === 'Loginom ' + task.build && message.startsWith(warningPrefix);
+    if (command === 'warningSuppressed') return prep.connectionDialogSuppressedSession === original.owner.nativeSession;
+    if (command === 'rememberSuppression') {
+      if (!isWarning || !msgButton(...warningCaptions.yes_remember)
+        || task.parameters.decision !== 'yes_remember' || task.parameters.allow_session_suppression !== true) return null;
+      prep.connectionDialogSuppressedSession = original.owner.nativeSession;
+      return true;
+    }
+    if (command === 'warningAnswer') return isWarning && msgButton(...warningCaptions[value]);
+    if (command === 'warning') {
+      if (!isWarning || !Object.values(warningCaptions).every(args => msgButton(...args))) return null;
+      return { warning_shown: true, warning_text: sensitive(message) || message.length > 5000 ? '[redacted]' : message,
+        warning_buttons: Object.values(warningCaptions).map(([, caption]) => caption) };
+    }
+    if (command === 'closeAnswer') {
+      if (!normal || !ownedWizard || submission?.type !== 'close' || title !== 'Подтвердить' || !message.includes(closeText)) return null;
+      const shared = ui.findCloseConfirmDialog({ prep, ownedWizard: wizardRoot });
+      return value === 'yes' && shared ? control(shared.yesButton) : msgButton(value, value === 'yes' ? 'Да' : 'Нет');
+    }
+    if (command === 'applyError') {
+      const errorBox = ext.errormessage?.ErrorMsg?.FInstance?.FMessageBox;
+      return ownedWizard && modalReady && submission?.type === 'apply' && box === errorBox && box?.cfg !== submission.error
+        && title === 'Loginom ' + task.build && msgButton('ok', 'OK');
+    }
+
+    if (ownedWizard) {
+      if (!quiet) return null;
+      const el = suffix => ending(wizardRoot, suffix);
+      const field = name => ui.native(el(names[name]));
+      if (command === 'wizardButton' && value === 'btnClose') return control(el(value));
+      const locks = Object.getOwnPropertySymbols(ownedWizard).find(symbol => symbol.description === 'LockQueue');
+      if (ownedWizard[locks]?.IsEmpty === false) return null;
+      if (command === 'modePicker') return control(el('cbxConnectionTitleMode;trg_picker'), field('mode'));
+      if (command === 'modeOption') {
+        const combo = field('mode');
+        const picker = combo?.isExpanded && combo.getPicker?.()?.el?.dom;
+        const caption = value === 'auto' ? 'Автоматическая метка' : 'Пользовательская метка';
+        return picker && control(ui.one(ui.all('.x-boundlist-item', picker).filter(el => ui.text(el) === caption)));
+      }
+      const readFields = () => {
+        const auto = field('mode')?.getValue?.(), label = field('label')?.getValue?.();
+        const comment = field('comment')?.getValue?.() ?? (field('comment') ? '' : undefined);
+        if (typeof auto !== 'boolean' || typeof label !== 'string' || typeof comment !== 'string') return null;
+        return { mode: auto ? 'auto' : 'manual', label, comment };
+      };
+      if (command === 'wizardButton') {
+        if (value === 'btnDone' && target.canApply && ui.text(el(value)) === 'Готово') return control(el(value));
+        if (value === 'restore') return control(el('fldLabel;trg_trgReturnDefaultConnectionTitle'), field('label'));
+        return null;
+      }
+      const fields = readFields();
+      if (!fields) return null;
+      if (command === 'fieldMatches') return fields[value[0]] === value[1];
+      if (command === 'rememberFields') { remembered = fields; return true; }
+      if (command === 'fieldsPreserved') return JSON.stringify(fields) === JSON.stringify(remembered);
+      if (command === 'commentPreserved') return fields.comment === remembered?.comment;
+      if (command === 'initialBlank') return target.blank && fields.comment === '';
+      if (command === 'fieldInput' && Object.hasOwn(names, value)) {
+        const cmp = field(value), input = cmp?.inputEl?.dom;
+        return input?.type !== 'password' && cmp?.el?.dom?.contains(input) ? control(input, cmp) : null;
+      }
+      if (command === 'snapshot') {
+        const redacted = (name, raw) => raw.length > 5000 || sensitive(raw) || /\p{Cc}/u.test(raw)
+          || (target.path && (raw.includes(target.path) || (name === 'label' && fields.mode === 'auto')))
+          ? { [name + '_redacted']: true } : { [name]: raw };
+        const initial = { label_mode: fields.mode, label_editable: Boolean(control(field('label')?.inputEl?.dom, field('label'))),
+          ...redacted('label', fields.label), ...redacted('comment', fields.comment) };
+        return { initial, buttons: Object.fromEntries(buttonNames.map(name => [name, Boolean(control(el(name)))])) };
+      }
+      return null;
+    }
+
+    if (['bindTarget', 'targetStatus', 'canApply'].includes(command)) {
+      if (!quiet || !onList) return null;
+      const store = view.Store;
+      const source = ext.GetStoreSource(store);
+      const rows = source?.getRange?.();
+      if (!Array.isArray(rows) || store.isLoading?.() || source.isLoading?.() || source.getCount?.() !== rows.length) return null;
+      const wanted = value ?? target?.id;
+      const matching = await Promise.all(rows.map(async ({ data }) => await id(data.Data) === wanted ? data : null));
+      if (card.Controller !== controller || controller.FController !== view || view.Store !== store) return null;
+      const data = ui.one(matching.filter(Boolean), 'target card');
+      if (!data || !statuses[data.ConnectionStatus] || typeof data.ConnectionPath !== 'string') return null;
+      const path = data.ConnectionPath;
+      const blank = path === '' && data.ConnectionStatus === 0;
+      const memory = data.IconCls === 'bg-vendor-icon-sqliteunidacdbconnection' && path === ':memory:';
+      const canApply = data.ConnectionStatus !== 1 && (blank || memory);
+      if (command === 'targetStatus') return statuses[data.ConnectionStatus];
+      if (command === 'canApply') return canApply;
+      target = { id: wanted, file: original.pkg.PackageFileName, path, blank, canApply };
+      return true;
+    }
+
+    return list(command, value);
+  };
+}

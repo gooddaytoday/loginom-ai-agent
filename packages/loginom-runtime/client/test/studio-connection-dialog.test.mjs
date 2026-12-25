@@ -1,0 +1,331 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { runInNewContext } from 'node:vm';
+import { createActionRuntime } from '../lib/executor.mjs';
+import { findStudioOp } from '../lib/studio-ops/registry.mjs';
+import { createStudioFixture } from './support/studio-fixture.mjs';
+
+const request = { operation_id: 'connection-dialog', document_id: 'doc-1', workflow_id: 'wf-1' };
+const op = () => findStudioOp('dock_connection_dialog');
+
+test('Dock registers the common wizard and admits a blank provider only in a writable scenario', () => {
+  const { workspaceContext } = createStudioFixture();
+  const params = { ...request, action: 'inspect_new_wizard', provider_name: 'BigQuery', close_action: 'confirm_discard' };
+  assert.ok(op(), 'dock_connection_dialog is registered');
+  assert.deepEqual(op().tool.inputSchema.properties.action.enum,
+    ['inspect_new_wizard', 'configure_active_warning', 'edit_common_fields']);
+  assert.equal(op().prepare(params, workspaceContext).browserTask.parameters.provider_name, 'BigQuery');
+  assert.throws(() => op().prepare(params, createStudioFixture({ readOnly: true }).workspaceContext), /writable/);
+});
+
+test('Dock requires explicit suppression and refuses secret or out-of-scope wizard input', () => {
+  const { workspaceContext } = createStudioFixture();
+  const active = { ...request, action: 'configure_active_warning', label: 'Local SQLite', decision: 'yes_remember' };
+  const prepare = args => op().prepare(args, workspaceContext);
+  assert.throws(() => prepare(active), /selected connection dialog action/);
+  assert.doesNotThrow(() => prepare({ ...active, allow_session_suppression: true }));
+  assert.throws(() => prepare({ ...active, allow_session_suppression: true, decision: 'no' }), /selected connection dialog action/);
+  const edit = { ...request, action: 'edit_common_fields', target_label: 'Local SQLite', open_via: 'button', finish: 'discard' };
+  for (const comment of ['x'.repeat(501), 'token: sample', 'https:' + '//example.invalid', 'test/path']) {
+    assert.throws(() => prepare({ ...edit, comment }), /safe text/);
+  }
+  assert.throws(() => prepare({ ...edit, label: 'x'.repeat(201) }), /safe text/);
+  assert.throws(() => prepare({ ...edit, label: 'Draft', label_mode: 'auto' }), /selected connection dialog action/);
+  assert.throws(() => prepare({ ...edit, button: 'btnTestConnection' }), /selected connection dialog action/);
+});
+
+function dialogFixture({ cards = [], failApply = false, changeSort = false, closeOnlyOnEnter = false } = {}) {
+  const f = createStudioFixture();
+  const { document, globals, pkg, workflow, controller, components } = f;
+  const model = controller.FController;
+  model.FDiagram = {};
+  const ref = f.workspaceContext.studioWorkspace.metadata.workspacePreparation.state.workflow_ref;
+  ref.navigation_path = [{ label: 'Module' }, { label: 'Сценарий' }];
+  const prefix = ref.prefix, base = prefix + ';ConnectionsViewWizard', wizardTid = prefix + ';WizardModelConnectionForm';
+  const connections = {}, module = { ParentNode: pkg, FWorkflowNode: workflow, FConnectionsNode: connections };
+  workflow.ParentNode = module;
+  const body = document.body, handlers = new Map(), clicks = [], entries = [];
+  const cmp = el => components.get(el.id);
+  const el = (parent, tid, text = '', handler, options) => {
+    const node = f.addElement(parent, 'div', { tid, text, ext: {}, ...options });
+    if (handler) handlers.set(node, handler);
+    return node;
+  };
+  const moduleRoot = el(body, 'module');
+  const listRoot = el(body, base);
+  class ConnectionsViewWizard {}
+  const view = Object.assign(new ConnectionsViewWizard(), { FView: { el: { dom: listRoot } } });
+  let selected = [], tick = Date.now(), index = 0, order = 'ASC';
+  const navigate = (node, form) => {
+    controller.Node.data.node = node;
+    controller.FController = form;
+    moduleRoot.style.display = node === module ? '' : 'none';
+    listRoot.style.display = node === connections ? '' : 'none';
+  };
+  const toList = () => navigate(connections, view);
+  const toModule = () => navigate(module, { FView: { el: { dom: moduleRoot } } });
+  const crumb = el(body, prefix + ';cnrNaviMode;b.s_0', 'Module', toModule);
+  cmp(crumb)._node = { data: { node: module } };
+  el(moduleRoot, prefix + ';ListView;headercontainer;title_1', 'Подключения', toList);
+  el(moduleRoot, prefix + ';ListView;headercontainer;title_2', 'Сценарий', () => navigate(workflow, model));
+  const rows = () => [...entries].sort((a, b) => a.data.Title.localeCompare(b.data.Title) * (order === 'ASC' ? 1 : -1));
+  const count = () => entries.length;
+  view.Store = {
+    getRange: rows, getCount: count, getData: () => ({ items: rows() }), isLoading: () => false,
+    getSorters: () => ({ items: [{ getProperty: () => 'Title', getDirection: () => order }] }),
+    sort: (_field, direction) => { order = direction; },
+  };
+  view.ListView = {
+    el: { dom: listRoot }, getNode: record => record.row,
+    getRecord: row => entries.find(record => record.row === row),
+    getSelectionModel: () => ({ deselectAll: () => { selected = []; }, select: records => { selected = records; } }),
+  };
+  const source = { getRange: rows, getCount: count };
+  globals.bg.ext = { GetStoreSource: () => source, GetSelectedGridRecords: () => selected };
+  el(listRoot, base + ';btnTable', 'Table').className = 'table';
+  cmp(listRoot.querySelectorAll('.table')[0]).pressed = true;
+  const toolbar = (name, fn) => el(listRoot, base + ';tbrActions;' + name, name, fn);
+  const add = ({ title = 'BigQuery', path = '', status = 0, comment = '', generated = true } = {}) => {
+    const Data = { Guid: 'd0000000-0000-4000-8000-' + String(entries.length + 1).padStart(12, '0') };
+    const icon = 'bg-vendor-icon-bigqueryconnection';
+    const record = { data: { Data, Title: title, ConnectionPath: path, IconCls: icon, Group: 'BigQuery',
+      ConnectionStatus: status, GeneratedTitle: generated, comment } };
+    record.row = el(listRoot, 'row-' + (entries.length + 1), title, event => {
+      selected = [record];
+      if (event.double || event.key === 'Enter') configure(record);
+    });
+    entries.push(record);
+  };
+  cards.forEach(add);
+  const tree = el(listRoot, base + ';pnlConnectionsTree');
+  const vendor = el(tree, base + ';pnlConnectionsTree;BigQuery;TreeText', 'BigQuery', event => {
+    assert.equal(event.double, true);
+    add();
+  });
+  const treeRoot = { childNodes: [], isExpanded: () => true };
+  const leaf = { data: { text: 'BigQuery', iconCls: 'bg-vendor-icon-bigqueryconnection' },
+    isLeaf: () => true, parentNode: { data: { text: 'Database' }, parentNode: treeRoot, isExpanded: () => true } };
+  treeRoot.cascadeBy = visit => [treeRoot, leaf].forEach(visit);
+  Object.assign(cmp(tree), { getStore: () => ({ getRoot: () => treeRoot }),
+    getView: () => ({ getNode: () => vendor, getRecord: () => leaf }) });
+  view.Items = { pnlConnectionsTree: cmp(tree) };
+  toolbar('btnShowVendors', () => { tree.style.display = tree.style.display ? '' : 'none'; });
+  toolbar('btnConfigConnection', () => configure(selected[0]));
+  for (const name of ['btnTestConnection', 'btnURLTest', 'btnConnect', 'btnExecute', 'btnSave']) {
+    toolbar(name, () => assert.fail('Unexpected provider or package action'));
+  }
+
+  function box(title, message, answers) {
+    const dialog = el(body, 'msgbox-1', '', undefined, { className: 'x-window x-message-box' });
+    const ctrl = cmp(dialog);
+    const msg = el(dialog, 'msgbox-1;cnt;cnt;cmp', message);
+    Object.assign(ctrl, { cfg: { title }, msg: { el: { dom: msg } } });
+    globals.Ext.Msg = ctrl;
+    for (const [name, caption, fn] of answers) el(dialog, 'msgbox-1;tlb;' + name, caption, () => { dialog.remove(); fn(); });
+    return ctrl;
+  }
+  function configure(record) {
+    if (record.data.ConnectionStatus !== 1) return openWizard(record);
+    const proceed = () => { record.data.ConnectionStatus = 0; openWizard(record); };
+    box('Loginom 7.4.2', 'Настройка узла приведет к его деактивации. Вы действительно хотите начать настраивать узел?', [
+      ['yes', 'Да', proceed], ['no', 'Да, больше не спрашивать', proceed], ['cancel', 'Нет', () => {}],
+    ]);
+  }
+  function openWizard(record) {
+    const data = record.data, wizard = el(body, wizardTid);
+    const parent = { ParentNode: connections, FConnectionNode: data.Data, Guid: data.Data.Guid };
+    navigate({ ParentNode: parent }, { FView: { el: { dom: wizard } }, FModelNode: data.Data });
+    let auto = data.GeneratedTitle;
+    const label = el(wizard, wizardTid + ';fldLabel');
+    const labelInput = el(label, wizardTid + ';fldLabel;InputEl');
+    labelInput.value = data.Title;
+    cmp(label).getValue = () => labelInput.value;
+    cmp(label).inputEl = { dom: labelInput };
+    const description = el(wizard, wizardTid + ';fldDescription');
+    const descriptionInput = el(description, wizardTid + ';fldDescription;InputEl');
+    descriptionInput.value = data.comment;
+    cmp(description).getValue = () => descriptionInput.value;
+    cmp(description).inputEl = { dom: descriptionInput };
+    const mode = el(wizard, wizardTid + ';cbxConnectionTitleMode');
+    cmp(mode).getValue = () => auto;
+    el(mode, wizardTid + ';cbxConnectionTitleMode;trg_picker', '', () => {
+      const picker = el(wizard, 'picker');
+      cmp(mode).isExpanded = true;
+      cmp(mode).getPicker = () => cmp(picker);
+      for (const [value, caption] of [[true, 'Автоматическая метка'], [false, 'Пользовательская метка']]) {
+        el(picker, 'picker-' + value, caption, () => {
+          auto = value;
+          if (auto) labelInput.value = 'BigQuery';
+          cmp(mode).isExpanded = false;
+          picker.remove();
+        }, { className: 'x-boundlist-item' });
+      }
+    });
+    const reset = el(label, wizardTid + ';fldLabel;trg_trgReturnDefaultConnectionTitle', '', () => { labelInput.value = 'BigQuery'; });
+    if (auto) reset.style.display = 'none';
+    const close = () => { wizard.remove(); selected = []; toList(); };
+    el(wizard, wizardTid + ';btnClose', '', ({ key }) => {
+      if (closeOnlyOnEnter) assert.equal(key, 'Enter');
+      box('Подтвердить', 'Вы действительно хотите закрыть мастер настройки?', [
+        ['yes', 'Да', () => { if (changeSort) order = 'DESC'; close(); }], ['no', 'Нет', () => {}],
+      ]);
+    });
+    el(wizard, wizardTid + ';btnDone', 'Готово', () => {
+      if (failApply) {
+        const error = box('Loginom 7.4.2', 'Ошибка', [['ok', 'OK', () => {}]]);
+        globals.bg.ext.errormessage = { ErrorMsg: { FInstance: { FMessageBox: error } } };
+        return;
+      }
+      Object.assign(data, { Title: labelInput.value, GeneratedTitle: auto, comment: descriptionInput.value });
+      close();
+    });
+    for (const name of ['btnTestConnection', 'btnURLTest', 'btnConnect', 'btnExecute']) {
+      el(wizard, wizardTid + ';' + name, name, () => assert.fail('Unexpected provider action'));
+    }
+  }
+
+  globals.Date = { now: () => tick };
+  globals.CSS = { escape: value => value };
+  navigate(workflow, model);
+  const page = {
+    async evaluateHandle(code) {
+      const dispatch = runInNewContext(code, globals);
+      return { evaluate: async (fn, arg) => structuredClone(await fn(dispatch, arg)), dispose: async () => {} };
+    },
+    async waitForTimeout(ms) { tick += ms; },
+    locator(value) {
+      const locate = () => {
+        const selector = value.slice(0, -8);
+        const query = selector.startsWith('#') ? '[id=' + JSON.stringify(selector.slice(1)) + ']' : selector;
+        return document.querySelectorAll(query).find(el => el.checkVisibility());
+      };
+      const click = async (options, double) => {
+        const node = locate();
+        assert.ok(node, 'Locator points to a visible fixture control');
+        if (options.trial) return;
+        clicks.push(node.getAttribute('data-tid'));
+        await handlers.get(node)({ double });
+      };
+      return { click, dblclick: options => click(options, true), fill: async value => { locate().value = value; },
+        press: async key => { if (key !== 'Tab') await handlers.get(locate())({ key }); } };
+    },
+  };
+  const journal = [];
+  const runtime = createActionRuntime({ ...f.workspaceContext, pinned: { actions: new Map(), selectors: new Map() },
+    now: () => tick, execute: code => runInNewContext(code, { Date: globals.Date })(page), onRecord: record => journal.push(record) });
+  return { entries, clicks, journal, order: () => order, async run(action, args) {
+    const outcome = await runtime.runStudioOp(op(), { ...request, operation_id: 'dialog-' + ++index, action, ...args });
+    assert.equal(outcome.cleanup_complete, true, JSON.stringify(outcome));
+    assert.equal(controller.Node.data.node, workflow);
+    assert.equal(document.querySelectorAll('.x-window,.x-menu').filter(el => el.checkVisibility()).length, 0);
+    assert.ok(!clicks.some(tid => /;(btnSave|btnConnect|btnTestConnection|btnURLTest|btnExecute)$/.test(tid)));
+    return outcome;
+  } };
+}
+
+test('inspect blank BigQuery retains the created card and confirms both close paths without testing it', async () => {
+  for (const close_action of ['confirm_discard', 'keep_then_discard']) {
+    const f = dialogFixture({ closeOnlyOnEnter: true });
+    const outcome = await f.run('inspect_new_wizard', {
+      provider_name: 'BigQuery', close_action, draft_label: 'Draft', draft_comment: 'Temporary comment',
+    });
+    assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
+    assert.equal(outcome.output.package_saved, false);
+    assert.equal(outcome.output.initial.label_mode, 'auto');
+    assert.equal(outcome.output.initial.label_editable, true);
+    assert.equal(outcome.output.initial.comment, '');
+    assert.equal(outcome.output.path_empty, true);
+    assert.equal(outcome.output.buttons.btnURLTest, true);
+    assert.equal(outcome.output.kept_open, close_action === 'keep_then_discard');
+    assert.equal(outcome.output.count_before, 0);
+    assert.equal(outcome.output.count_after, 1);
+    assert.equal(f.entries[0].data.Title, 'BigQuery');
+    assert.equal(f.entries[0].data.comment, '');
+    assert.equal(f.clicks.includes('msgbox-1;tlb;no'), close_action === 'keep_then_discard');
+    assert.doesNotMatch(JSON.stringify(f.journal), /Temporary comment/);
+  }
+});
+
+test('maps each active warning decision to its exact scoped ExtJS button and observes the status', async () => {
+  for (const [decision, button, status] of [['no', 'cancel', 'on'], ['yes', 'yes', 'untested'], ['yes_remember', 'no', 'untested']]) {
+    const f = dialogFixture({ cards: [{ status: 1 }] });
+    const outcome = await f.run('configure_active_warning', {
+      label: 'BigQuery', decision, ...(decision === 'yes_remember' ? { allow_session_suppression: true } : {}),
+    });
+    assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
+    assert.equal(outcome.output.status, status);
+    assert.equal(outcome.output.warning_shown, true);
+    assert.match(outcome.output.warning_text, /деактивации/);
+    assert.deepEqual(outcome.output.warning_buttons, ['Да', 'Да, больше не спрашивать', 'Нет']);
+    assert.equal(f.clicks.find(tid => tid.startsWith('msgbox-1;tlb;')), 'msgbox-1;tlb;' + button);
+  }
+});
+
+test('refuses another active wizard once this session has remembered consent', async () => {
+  const f = dialogFixture({ cards: [{ status: 1 }, { title: 'Second', status: 1 }] });
+  const remembered = await f.run('configure_active_warning', {
+    label: 'BigQuery', decision: 'yes_remember', allow_session_suppression: true,
+  });
+  assert.equal(remembered.status, 'SUCCEEDED');
+  const next = await f.run('configure_active_warning', { label: 'Second', decision: 'no' });
+  assert.equal(next.status, 'NOT_APPLIED');
+  assert.equal(next.error.code, 'CONNECTION_DIALOG_WARNING_SUPPRESSED');
+  assert.equal(f.entries[1].data.ConnectionStatus, 1);
+  assert.equal(f.clicks.filter(tid => tid.endsWith(';btnConfigConnection')).length, 1);
+});
+
+test('applies common fields, restores auto label with comment, and verifies persisted values and table order', async () => {
+  const f = dialogFixture({ cards: [{ title: 'Bravo', generated: false, comment: 'Original' }, { title: 'Alpha' }] });
+  const connection_id = f.entries[0].data.Data.Guid;
+  const outcome = await f.run('edit_common_fields', {
+    connection_id, open_via: 'enter', comment: 'Updated', restore_auto_label: true, finish: 'apply', verify_sort_preserved: true,
+  });
+  assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
+  assert.equal(outcome.output.initial.label_mode, 'manual');
+  assert.equal(outcome.output.edited.label_mode, 'auto');
+  assert.equal(outcome.output.sort_preserved, true);
+  assert.equal(f.entries[0].data.Title, 'BigQuery');
+  assert.equal(f.entries[0].data.comment, 'Updated');
+  const alreadyAuto = await f.run('edit_common_fields', {
+    connection_id, open_via: 'button', comment: 'Second update', restore_auto_label: true, finish: 'apply',
+  });
+  assert.equal(alreadyAuto.status, 'SUCCEEDED', JSON.stringify(alreadyAuto));
+  assert.equal(f.entries[0].data.comment, 'Second update');
+});
+
+test('uses double click and redacts paths, generated labels and credential-shaped comments on discard', async () => {
+  const path = 'example' + '/private';
+  const f = dialogFixture({ cards: [{ title: 'Connection ' + path, path, comment: 'password: example' }] });
+  const outcome = await f.run('edit_common_fields', {
+    connection_id: f.entries[0].data.Data.Guid, open_via: 'dblclick', label: 'Temporary', finish: 'discard',
+  });
+  assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
+  assert.equal(outcome.output.initial.label_redacted, true);
+  assert.equal(outcome.output.initial.comment_redacted, true);
+  assert.equal(outcome.output.edited.label, 'Temporary');
+  assert.doesNotMatch(JSON.stringify({ outcome, journal: f.journal }), /example\/private|password: example/);
+  assert.equal(f.entries[0].data.Title, 'Connection ' + path);
+});
+
+test('fails closed on duplicate labels and remote apply and recovers after an apply failure', async () => {
+  const request = { open_via: 'button', target_label: 'BigQuery', finish: 'apply' };
+  const duplicate = dialogFixture({ cards: [{}, {}] });
+  assert.equal((await duplicate.run('edit_common_fields', request)).status, 'NOT_APPLIED');
+  const remote = dialogFixture({ cards: [{ path: 'example' + '/connection' }] });
+  assert.equal((await remote.run('edit_common_fields', request)).status, 'NOT_APPLIED');
+  const failed = dialogFixture({ cards: [{}], failApply: true });
+  const outcome = await failed.run('edit_common_fields', { ...request, comment: 'Draft' });
+  assert.equal(outcome.status, 'AMBIGUOUS');
+  assert.equal(failed.entries[0].data.comment, '');
+  await assert.rejects(() => failed.run('edit_common_fields', { ...request, finish: 'discard' }), /pending Dock operation/);
+});
+
+test('reports changed sort and restores the original direction before returning to the scenario', async () => {
+  const f = dialogFixture({ cards: [{}, { title: 'Second' }], changeSort: true });
+  const outcome = await f.run('edit_common_fields', {
+    target_label: 'BigQuery', open_via: 'button', finish: 'discard', verify_sort_preserved: true,
+  });
+  assert.equal(outcome.status, 'NOT_APPLIED');
+  assert.equal(outcome.error.code, 'CONNECTION_DIALOG_SORT_CHANGED');
+  assert.equal(f.order(), 'ASC');
+});
