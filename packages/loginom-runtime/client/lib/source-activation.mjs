@@ -31,7 +31,7 @@ const chain=(graph,id,seen=new Set())=>{
  return [...order.every(Boolean)?[]:[undefined],graph.nodes.find(n=>n.ref.node_id===id),
   ...[...graph.links??[],...graph.variable_links??[],...order.filter(Boolean)].filter(e=>e.target===id).flatMap(e=>chain(graph,e.source,seen))];
 };
-const unasked=(graph,id)=>[...new Set(chain(graph,id).filter(n=>sideEffects(n?.type)))];
+const unasked=(graph,id)=>[...new Set(chain(graph,id).filter(n=>n?.boundary_role!=='input'&&sideEffects(n?.type)))];
 // Whether running this node first runs something that finish "done" may not start: a node placed before it by an
 // execution-order link, or whatever feeds the submodel this node is in.
 export const unaskedBefore=(graph,id)=>orderLinks(graph).some(e=>!e||e.target===id&&unasked(graph,e.source).length>0)
@@ -69,8 +69,15 @@ export async function activateSources(options,ctx,config){
    ready:s=>s.prepared_node_context?.surface==='graph'&&s.wizard?.status==='absent'&&s.node_outputs?.verified===true});
   const ports=source.kind==='table'?state.node_outputs.ports:state.node_outputs.variable_ports??[];
   if(ports.find(p=>p.index===source.output)?.active!==false)continue;
-  const nodes=request.finish==='done'?unasked(graph,source.node_id):[];
-  if(nodes.length)refuseUnasked(request,found,nodes,'The source '+caption(found)+' of this node has not run in this session, so Loginom shows only a part of its fields.');
+  if(request.finish==='done'){
+   const nodes=unasked(graph,source.node_id);
+   // Loginom knows all fields of a node configured in this window, run or not, so building step by step goes on. The output
+   // of a submodel cannot be executed itself.
+   if(nodes.length&&request.target.type!=='control.supernode_output'&&!operation.configuredHere?.(source.node_id))
+    refuseUnasked(request,found,nodes,'The source '+caption(found)+' of this node has not run in this session, so Loginom shows only a part of its fields.');
+   // What feeds a submodel stands outside it and is run from there.
+   if(nodes.length||chain(graph,source.node_id).some(n=>n?.boundary_role==='input'))continue;
+  }
   const priorEffect=operation.nodeApply?.target_preflight_effect_possible;
   const driver=(config.createDriver??createNodeExecutionProcedure)(channel,found.ref);
   await driver.prepare();
