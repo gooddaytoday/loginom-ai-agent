@@ -4,6 +4,7 @@ import {
 } from './shared-browser.mjs';
 import { bindConnectionUi } from './connection-ui-browser.mjs';
 import { bindConnectionDialog, runConnectionDialog } from './connection-dialog-browser.mjs';
+import { sqliteValue } from './connection-sqlite.mjs';
 
 const key = 'connection.dialog';
 const choices = (...values) => ({ enum: values });
@@ -117,7 +118,7 @@ export const connectionDialogOp = {
       label: task.parameters.target_label ?? (task.parameters.action === 'configure_active_warning' ? task.parameters.label : undefined),
     } };
     return makeStudioBrowserCode(runConnectionDialog, task, bindConnectionDialog, makeStudioReceipt,
-      bindConnectionUi, listTask, guid, sensitive, buttonNames);
+      bindConnectionUi, listTask, guid, sensitive, buttonNames, sqliteValue);
   },
   validateReceipt({ parameters: p, browserTask }, outcome) {
     if (outcome.status !== 'SUCCEEDED') return;

@@ -1,5 +1,5 @@
 export async function runConnectionDialog(page, task, runtime, poll, _evaluate, bind, receipt,
-  bindList, listTask, guid, sensitive, buttonNames) {
+  bindList, listTask, guid, sensitive, buttonNames, sqliteValue) {
   const args = task.parameters;
   const { action, document_id, workflow_id } = args;
   const inspect = action === 'inspect_new_wizard';
@@ -85,7 +85,7 @@ export async function runConnectionDialog(page, task, runtime, poll, _evaluate, 
     }
   };
   try {
-    handle = await page.evaluateHandle(`(${bind})(${JSON.stringify(task)},${runtime},${bindList},${JSON.stringify(listTask)},${guid},${sensitive},${JSON.stringify(buttonNames)})`);
+    handle = await page.evaluateHandle(`(${bind})(${JSON.stringify(task)},${runtime},${bindList},${JSON.stringify(listTask)},${guid},${sensitive},${JSON.stringify(buttonNames)},${sqliteValue})`);
     await until('quiet');
     await navigateModule();
     await gesture('tile', 'Подключения', { method: 'dblclick' });
@@ -112,21 +112,33 @@ export async function runConnectionDialog(page, task, runtime, poll, _evaluate, 
     } else {
       target = await foundCard();
       if (warning !== target.active) throw Error(warning ? 'CONNECTION_DIALOG_INACTIVE' : 'CONNECTION_DIALOG_ACTIVE');
-      if (warning && await read('warningSuppressed')) throw Error('CONNECTION_DIALOG_WARNING_SUPPRESSED');
+      if (warning && await read('warningSuppressed')) {
+        output = { warning_shown: false, connection_id: target.connection_id, status: await until('targetStatus') };
+        throw Error('CONNECTION_DIALOG_WARNING_SUPPRESSED');
+      }
       if (args.finish === 'apply' && !await read('canApply')) throw Error('CONNECTION_DIALOG_APPLY_REQUIRES_LOCAL_OR_BLANK');
       await open(warning ? 'button' : args.open_via, warning);
       if (warning) {
         const observed = await until('warning');
-        effect = false;
-        if (args.decision === 'yes_remember') await until('rememberSuppression');
-        await gesture('warningAnswer', args.decision, { changes: args.decision !== 'no' });
-        if (args.decision !== 'no') await discard();
-        await listReady();
-        const after = await until('targetStatus');
-        if ((after === 'on') !== (args.decision === 'no')) throw Error('CONNECTION_DIALOG_UNEXPECTED_STATUS');
-        output = { ...observed, connection_id: target.connection_id, status: after };
+        if (!observed.warning_shown) {
+          failure = 'CONNECTION_DIALOG_WARNING_SUPPRESSED';
+          output = { ...observed, connection_id: target.connection_id };
+          await discard();
+          output.status = await until('targetStatus');
+        } else {
+          effect = false;
+          if (args.decision === 'yes_remember') await until('rememberSuppression');
+          await gesture('warningAnswer', args.decision, { changes: args.decision !== 'no' });
+          if (args.decision !== 'no') await discard();
+          await listReady();
+          const after = await until('targetStatus');
+          if ((after === 'on') !== (args.decision === 'no')) throw Error('CONNECTION_DIALOG_UNEXPECTED_STATUS');
+          output = { ...observed, connection_id: target.connection_id, status: after };
+        }
       } else {
         const { initial } = await until('snapshot');
+        if (args.finish === 'apply' && await until('applyEligibility') !== 'allowed')
+          throw Error('CONNECTION_DIALOG_APPLY_REQUIRES_LOCAL_OR_BLANK');
         await setMode(args.label_mode ?? (args.label === undefined ? undefined : 'manual'));
         await fill('label', args.label);
         await fill('comment', args.comment);
@@ -142,17 +154,20 @@ export async function runConnectionDialog(page, task, runtime, poll, _evaluate, 
         if (args.finish === 'apply') {
           await until('rememberFields');
           await gesture('wizardButton', 'btnDone', { arm: 'apply', changes: true });
+          const next = await wait(async () => await read('listQuiet') ? 'list'
+            : await read('wizardButton', 'acceptEmpty') ? 'warning' : null);
+          if (next === 'warning') await gesture('wizardButton', 'acceptEmpty');
           await listReady();
           if (await until('targetStatus') === 'on') throw Error('CONNECTION_DIALOG_UNEXPECTED_STATUS');
           await open('button');
-          await until('fieldsPreserved');
+          await until('appliedFields');
         }
         await discard();
         output = { connection_id: target.connection_id, status: await until('targetStatus'), initial, edited, finish: args.finish };
       }
     }
   } catch (error) {
-    failure = /^CONNECTION_[A-Z_]+$/.test(error.message) ? error.message : 'CONNECTION_DIALOG_UNCONFIRMED';
+    failure ??= /^CONNECTION_[A-Z_]+$/.test(error.message) ? error.message : 'CONNECTION_DIALOG_UNCONFIRMED';
   } finally {
     restoring = true;
     if (handle) {
@@ -219,13 +234,14 @@ export async function runConnectionDialog(page, task, runtime, poll, _evaluate, 
   return receipt(task, {
     actionKey: task.key,
     status: !failure ? 'SUCCEEDED' : effect || !clean ? 'AMBIGUOUS' : 'NOT_APPLIED',
-    output: !failure ? { document_id, workflow_id, action, ...output } : {},
+    output: !failure || failure === 'CONNECTION_DIALOG_WARNING_SUPPRESSED'
+      ? { document_id, workflow_id, action, ...output } : {},
     effectPossible: effect, cleanupComplete: clean, code: failure,
     message: failure && 'Connection dialog operation could not be confirmed (stage=' + stage + ')',
   });
 }
 
-export function bindConnectionDialog(task, runtime, bindList, listTask, guid, sensitive, buttonNames) {
+export function bindConnectionDialog(task, runtime, bindList, listTask, guid, sensitive, buttonNames, sqliteValue) {
   const ui = runtime(task);
   const original = ui.requireSession();
   const { workflow, card, prefix, prep } = original;
@@ -247,7 +263,35 @@ export function bindConnectionDialog(task, runtime, bindList, listTask, guid, se
   const warningCaptions = { yes: ['yes', 'Да'], yes_remember: ['no', 'Да, больше не спрашивать'], no: ['cancel', 'Нет'] };
   const warningPrefix = 'Настройка узла приведет к его деактивации.';
   const closeText = 'Вы действительно хотите закрыть мастер настройки?';
-  let target, submission, remembered;
+  const sqliteIcon = 'bg-vendor-icon-sqliteunidacdbconnection';
+  let target, submission, remembered, exposure, labelChanged = false;
+
+  const exposureState = async view => {
+    const layout = await list('verifyView');
+    if (!layout) return null;
+    const store = view.Store, filtered = store.getRange();
+    const ids = new Map(await Promise.all(filtered.map(async record => [record, await id(record.data.Data)])));
+    if ([...ids.values()].some(value => !value) || view !== card.Controller.FController
+      || store !== view.Store || !store.getRange().every((record, index) => record === filtered[index])
+      || store.getCount() !== filtered.length) return null;
+    const groups = layout.groups.length ? store.getGroups?.()?.items ?? [] : [];
+    if (groups.length !== layout.groups.length) return null;
+    const collection = store.getFilters?.();
+    return {
+      store, collection, filters: (collection?.items ?? []).map(filter => ({ filter, disabled: filter.getDisabled?.() })),
+      filtered: [...ids.values()], visible: layout.visible_connections.map(row => row.connection_id), groupBy: layout.group_by,
+      groups: groups.map((group, index) => ({
+        key: String(group.getGroupKey?.() ?? group.getKey?.() ?? ''),
+        collapsed: layout.groups[index].collapsed,
+        ids: (group.getRange?.() ?? group.items).map(record => ids.get(record)),
+      })),
+    };
+  };
+  const setFiltersDisabled = (collection, items, disabled) => {
+    collection?.beginUpdate?.();
+    try { for (const { filter } of items) filter.setDisabled(disabled); }
+    finally { collection?.endUpdate?.(); }
+  };
 
   return async (command, value) => {
     const controller = card.Controller, current = controller?.Node?.data?.node, view = controller?.FController;
@@ -324,6 +368,7 @@ export function bindConnectionDialog(task, runtime, bindList, listTask, guid, se
     }
     if (command === 'warningAnswer') return isWarning && msgButton(...warningCaptions[value]);
     if (command === 'warning') {
+      if (submission?.type === 'warning' && ownedWizard && quiet) return { warning_shown: false };
       if (!isWarning || !Object.values(warningCaptions).every(args => msgButton(...args))) return null;
       return { warning_shown: true, warning_text: sensitive(message) || message.length > 5000 ? '[redacted]' : message,
         warning_buttons: Object.values(warningCaptions).map(([, caption]) => caption) };
@@ -359,16 +404,39 @@ export function bindConnectionDialog(task, runtime, bindList, listTask, guid, se
         if (typeof auto !== 'boolean' || typeof label !== 'string' || typeof comment !== 'string') return null;
         return { mode: auto ? 'auto' : 'manual', label, comment };
       };
-      if (command === 'wizardButton') {
-        if (value === 'btnDone' && target.canApply && ui.text(el(value)) === 'Готово') return control(el(value));
-        if (value === 'restore') return control(el('fldLabel;trg_trgReturnDefaultConnectionTitle'), field('label'));
+      if (command === 'applyEligibility' || command === 'wizardButton' && value !== 'restore') {
+        let allowed = target.canApply;
+        if (allowed && target.icon === sqliteIcon) {
+          const database = ui.native(el('pedDatabasePath;ValueControl'))?.getValue?.();
+          const memory = ui.native(el('pedInMemoryDB;ValueControl'))?.getValue?.();
+          if (typeof database !== 'string' || typeof memory !== 'boolean') return null;
+          allowed = database === target.path && (target.blank || memory);
+        }
+        if (command === 'applyEligibility') return allowed ? 'allowed' : 'denied';
+        if (!allowed) return null;
+        if (value === 'btnDone' && ui.text(el(value)) === 'Готово') return control(el(value));
+        if (value === 'acceptEmpty' && target.blank && submission?.type === 'apply') {
+          const caption = {
+            'bg-vendor-icon-restclientconnection': 'Не указан URL сервиса',
+            [sqliteIcon]: 'Не указана строка подключения',
+          }[target.icon];
+          const done = el('btnDone');
+          if (caption && ui.text(done) === 'Всё равно продолжить'
+            && el('btnError')?.getAttribute('data-qtip')?.includes(caption)) return control(done);
+        }
         return null;
       }
+      if (command === 'wizardButton' && value === 'restore')
+        return control(el('fldLabel;trg_trgReturnDefaultConnectionTitle'), field('label'));
       const fields = readFields();
       if (!fields) return null;
       if (command === 'fieldMatches') return fields[value[0]] === value[1];
       if (command === 'rememberFields') { remembered = fields; return true; }
-      if (command === 'fieldsPreserved') return JSON.stringify(fields) === JSON.stringify(remembered);
+      if (command === 'fieldsPreserved' || command === 'appliedFields') {
+        if (JSON.stringify(fields) !== JSON.stringify(remembered)) return false;
+        if (command === 'appliedFields') labelChanged = fields.label !== target.title;
+        return true;
+      }
       if (command === 'commentPreserved') return fields.comment === remembered?.comment;
       if (command === 'initialBlank') return target.blank && fields.comment === '';
       if (command === 'fieldInput' && Object.hasOwn(names, value)) {
@@ -399,11 +467,68 @@ export function bindConnectionDialog(task, runtime, bindList, listTask, guid, se
       if (!data || !statuses[data.ConnectionStatus] || typeof data.ConnectionPath !== 'string') return null;
       const path = data.ConnectionPath;
       const blank = path === '' && data.ConnectionStatus === 0;
-      const memory = data.IconCls === 'bg-vendor-icon-sqliteunidacdbconnection' && path === ':memory:';
-      const canApply = data.ConnectionStatus !== 1 && (blank || memory);
+      const sqliteCandidate = data.IconCls === sqliteIcon && !path.includes('/') && sqliteValue(path, 'memory');
+      const canApply = data.ConnectionStatus !== 1 && (blank || sqliteCandidate);
       if (command === 'targetStatus') return statuses[data.ConnectionStatus];
       if (command === 'canApply') return canApply;
-      target = { id: wanted, file: original.pkg.PackageFileName, path, blank, canApply };
+      target = { id: wanted, file: original.pkg.PackageFileName, path, blank, canApply, icon: data.IconCls, title: data.Title };
+      return true;
+    }
+
+    // Apply can move the selected row while the view is exposed.
+    if (task.parameters.finish === 'apply' && (command === 'exposeCard' || command === 'restoreExposure')) {
+      if (!quiet || !onList) return null;
+      if (command === 'restoreExposure' && !exposure) return true;
+      const state = await exposureState(view);
+      if (!state) return null;
+      exposure ??= { original: state, disabled: [], expanded: new Map() };
+      const { original, disabled, expanded } = exposure;
+      if (state.store !== original.store) return null;
+      if (command === 'exposeCard') {
+        if (!state.filtered.includes(target.id)) {
+          const active = state.filters.filter(entry => entry.disabled === false);
+          if (!active.length || disabled.length || active.some(({ filter }) => !filter.setDisabled))
+            throw Error('CONNECTION_HIDDEN_BY_FILTER');
+          disabled.push(...active);
+          setFiltersDisabled(state.collection, active, true);
+          return null;
+        }
+        const group = state.groups.find(group => group.collapsed && group.ids.includes(target.id));
+        if (!group) return true;
+        const grid = view.ListView, render = grid.getView?.() ?? grid;
+        const isGrouping = feature => feature.ftype === 'grouping' || typeof feature.isExpanded === 'function';
+        const feature = grid.groupingFeature ?? render.findFeature?.('grouping')
+          ?? render.getFeatures?.()?.find?.(isGrouping) ?? render.features?.find?.(isGrouping);
+        if (!feature?.expand || !feature?.collapse || expanded.has(group.key)) throw Error('CONNECTION_GROUP_COLLAPSED');
+        expanded.set(group.key, { feature, onlyTarget: group.ids.length === 1 });
+        feature.expand(group.key);
+        return null;
+      }
+      // Collapse groups while their rows are still exposed, before restoring the filters.
+      for (const [key, { feature, onlyTarget }] of expanded) {
+        const group = state.groups.find(group => group.key === key);
+        if (!group && !(labelChanged && onlyTarget)) return null;
+        if (group && !group.collapsed) {
+          feature.collapse(key);
+          return null;
+        }
+        expanded.delete(key);
+      }
+      const needsEnabling = disabled.filter(({ filter }) => filter.getDisabled?.() !== false);
+      if (needsEnabling.length) {
+        setFiltersDisabled(state.collection, needsEnabling, false);
+        return null;
+      }
+      const filtersMatch = original.filters.length === state.filters.length && original.filters.every((entry, index) =>
+        entry.filter === state.filters[index].filter && entry.disabled === state.filters[index].disabled);
+      const withoutEditedCard = ids => labelChanged ? ids.filter(id => id !== target.id) : ids;
+      const groups = state => state.groups.map(group => ({ ...group, ids: withoutEditedCard(group.ids) }))
+        .filter(group => group.ids.length);
+      const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
+      if (!filtersMatch || original.groupBy !== state.groupBy || !same(groups(original), groups(state))
+        || !same(withoutEditedCard(original.filtered), withoutEditedCard(state.filtered))
+        || !same(withoutEditedCard(original.visible), withoutEditedCard(state.visible))) return null;
+      exposure = null;
       return true;
     }
 

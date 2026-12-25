@@ -34,7 +34,8 @@ test('Dock requires explicit suppression and refuses secret or out-of-scope wiza
   assert.throws(() => prepare({ ...edit, button: 'btnTestConnection' }), /selected connection dialog action/);
 });
 
-function dialogFixture({ cards = [], failApply = false, changeSort = false, closeOnlyOnEnter = false } = {}) {
+function dialogFixture({ cards = [], failApply = false, changeSort = false, changeSortOnApply = false, closeOnlyOnEnter = false,
+  studioWarningSuppressed = false, labelFilter, groupBy, collapsedGroups = [] } = {}) {
   const f = createStudioFixture();
   const { document, globals, pkg, workflow, controller, components } = f;
   const model = controller.FController;
@@ -69,27 +70,42 @@ function dialogFixture({ cards = [], failApply = false, changeSort = false, clos
   el(moduleRoot, prefix + ';ListView;headercontainer;title_1', 'Подключения', toList);
   el(moduleRoot, prefix + ';ListView;headercontainer;title_2', 'Сценарий', () => navigate(workflow, model));
   const rows = () => [...entries].sort((a, b) => a.data.Title.localeCompare(b.data.Title) * (order === 'ASC' ? 1 : -1));
-  const count = () => entries.length;
+  let filterDisabled = false;
+  const filters = { items: labelFilter ? [{
+    getDisabled: () => filterDisabled, setDisabled: disabled => { filterDisabled = disabled; },
+  }] : [] };
+  const filtered = () => rows().filter(record => !labelFilter || filterDisabled || record.data.Title.includes(labelFilter));
+  const collapsed = new Set(collapsedGroups);
+  const groups = () => ({
+    items: [...new Set(filtered().map(record => record.data[groupBy]))].map(key => ({
+      getGroupKey: () => key, getRange: () => filtered().filter(record => record.data[groupBy] === key),
+    })),
+  });
   view.Store = {
-    getRange: rows, getCount: count, getData: () => ({ items: rows() }), isLoading: () => false,
+    getRange: filtered, getCount: () => filtered().length, getData: () => ({ items: filtered() }), isLoading: () => false,
+    isFiltered: () => Boolean(labelFilter && !filterDisabled), getFilters: () => filters,
+    getGrouper: () => groupBy ? { getProperty: () => groupBy } : null,
+    getGroups: groups,
     getSorters: () => ({ items: [{ getProperty: () => 'Title', getDirection: () => order }] }),
     sort: (_field, direction) => { order = direction; },
   };
   view.ListView = {
-    el: { dom: listRoot }, getNode: record => record.row,
+    el: { dom: listRoot }, getNode: record => filtered().includes(record) && !collapsed.has(record.data[groupBy]) ? record.row : null,
+    groupingFeature: { isExpanded: key => !collapsed.has(key), collapse: key => collapsed.add(key), expand: key => collapsed.delete(key) },
     getRecord: row => entries.find(record => record.row === row),
     getSelectionModel: () => ({ deselectAll: () => { selected = []; }, select: records => { selected = records; } }),
   };
-  const source = { getRange: rows, getCount: count };
+  const source = { getRange: rows, getCount: () => entries.length };
   globals.bg.ext = { GetStoreSource: () => source, GetSelectedGridRecords: () => selected };
   el(listRoot, base + ';btnTable', 'Table').className = 'table';
   cmp(listRoot.querySelectorAll('.table')[0]).pressed = true;
   const toolbar = (name, fn) => el(listRoot, base + ';tbrActions;' + name, name, fn);
-  const add = ({ title = 'BigQuery', path = '', status = 0, comment = '', generated = true } = {}) => {
+  const add = ({ title = 'BigQuery', path = '', status = 0, comment = '', generated = true,
+    provider = 'bigqueryconnection', applyWarning, memory = false } = {}) => {
     const Data = { Guid: 'd0000000-0000-4000-8000-' + String(entries.length + 1).padStart(12, '0') };
-    const icon = 'bg-vendor-icon-bigqueryconnection';
+    const icon = 'bg-vendor-icon-' + provider;
     const record = { data: { Data, Title: title, ConnectionPath: path, IconCls: icon, Group: 'BigQuery',
-      ConnectionStatus: status, GeneratedTitle: generated, comment } };
+      ConnectionStatus: status, GeneratedTitle: generated, comment }, applyWarning, memory };
     record.row = el(listRoot, 'row-' + (entries.length + 1), title, event => {
       selected = [record];
       if (event.double || event.key === 'Enter') configure(record);
@@ -127,6 +143,7 @@ function dialogFixture({ cards = [], failApply = false, changeSort = false, clos
   function configure(record) {
     if (record.data.ConnectionStatus !== 1) return openWizard(record);
     const proceed = () => { record.data.ConnectionStatus = 0; openWizard(record); };
+    if (studioWarningSuppressed) return proceed();
     box('Loginom 7.4.2', 'Настройка узла приведет к его деактивации. Вы действительно хотите начать настраивать узел?', [
       ['yes', 'Да', proceed], ['no', 'Да, больше не спрашивать', proceed], ['cancel', 'Нет', () => {}],
     ]);
@@ -135,6 +152,12 @@ function dialogFixture({ cards = [], failApply = false, changeSort = false, clos
     const data = record.data, wizard = el(body, wizardTid);
     const parent = { ParentNode: connections, FConnectionNode: data.Data, Guid: data.Data.Guid };
     navigate({ ParentNode: parent }, { FView: { el: { dom: wizard } }, FModelNode: data.Data });
+    if (data.IconCls === 'bg-vendor-icon-sqliteunidacdbconnection') {
+      for (const [name, value] of [['InMemoryDB', record.memory], ['DatabasePath', data.ConnectionPath]]) {
+        cmp(el(wizard, wizardTid + ';SQLiteUniDACDBConnectionWizard;cntParams;ped' + name + ';ValueControl'))
+          .getValue = () => value;
+      }
+    }
     let auto = data.GeneratedTitle;
     const label = el(wizard, wizardTid + ';fldLabel');
     const labelInput = el(label, wizardTid + ';fldLabel;InputEl');
@@ -170,13 +193,19 @@ function dialogFixture({ cards = [], failApply = false, changeSort = false, clos
         ['yes', 'Да', () => { if (changeSort) order = 'DESC'; close(); }], ['no', 'Нет', () => {}],
       ]);
     });
-    el(wizard, wizardTid + ';btnDone', 'Готово', () => {
+    const done = el(wizard, wizardTid + ';btnDone', 'Готово', () => {
       if (failApply) {
         const error = box('Loginom 7.4.2', 'Ошибка', [['ok', 'OK', () => {}]]);
         globals.bg.ext.errormessage = { ErrorMsg: { FInstance: { FMessageBox: error } } };
         return;
       }
+      if (record.applyWarning && done.textContent === 'Готово') {
+        done.textContent = 'Всё равно продолжить';
+        el(wizard, wizardTid + ';btnError', 'Подробнее...').setAttribute('data-qtip', record.applyWarning);
+        return;
+      }
       Object.assign(data, { Title: labelInput.value, GeneratedTitle: auto, comment: descriptionInput.value });
+      if (changeSortOnApply) order = 'DESC';
       close();
     });
     for (const name of ['btnTestConnection', 'btnURLTest', 'btnConnect', 'btnExecute']) {
@@ -213,14 +242,17 @@ function dialogFixture({ cards = [], failApply = false, changeSort = false, clos
   const journal = [];
   const runtime = createActionRuntime({ ...f.workspaceContext, pinned: { actions: new Map(), selectors: new Map() },
     now: () => tick, execute: code => runInNewContext(code, { Date: globals.Date })(page), onRecord: record => journal.push(record) });
-  return { entries, clicks, journal, order: () => order, async run(action, args) {
-    const outcome = await runtime.runStudioOp(op(), { ...request, operation_id: 'dialog-' + ++index, action, ...args });
-    assert.equal(outcome.cleanup_complete, true, JSON.stringify(outcome));
-    assert.equal(controller.Node.data.node, workflow);
-    assert.equal(document.querySelectorAll('.x-window,.x-menu').filter(el => el.checkVisibility()).length, 0);
-    assert.ok(!clicks.some(tid => /;(btnSave|btnConnect|btnTestConnection|btnURLTest|btnExecute)$/.test(tid)));
-    return outcome;
-  } };
+  return {
+    entries, clicks, journal, order: () => order, filtered, collapsed, filterActive: () => !filterDisabled,
+    async run(action, args, cleanupComplete = true) {
+      const outcome = await runtime.runStudioOp(op(), { ...request, operation_id: 'dialog-' + ++index, action, ...args });
+      assert.equal(outcome.cleanup_complete, cleanupComplete, JSON.stringify(outcome));
+      assert.equal(controller.Node.data.node, workflow);
+      assert.equal(document.querySelectorAll('.x-window,.x-menu').filter(el => el.checkVisibility()).length, 0);
+      assert.ok(!clicks.some(tid => /;(btnSave|btnConnect|btnTestConnection|btnURLTest|btnExecute)$/.test(tid)));
+      return outcome;
+    },
+  };
 }
 
 test('inspect blank BigQuery retains the created card and confirms both close paths without testing it', async () => {
@@ -274,6 +306,17 @@ test('refuses another active wizard once this session has remembered consent', a
   assert.equal(f.clicks.filter(tid => tid.endsWith(';btnConfigConnection')).length, 1);
 });
 
+test('reports the actual deactivation when Studio has suppressed the warning outside Dock', async () => {
+  const f = dialogFixture({ cards: [{ status: 1 }], studioWarningSuppressed: true });
+  const outcome = await f.run('configure_active_warning', { label: 'BigQuery', decision: 'no' });
+  assert.equal(outcome.status, 'AMBIGUOUS');
+  assert.equal(outcome.error.code, 'CONNECTION_DIALOG_WARNING_SUPPRESSED');
+  assert.equal(outcome.output.warning_shown, false);
+  assert.equal(outcome.output.status, 'untested');
+  assert.equal(outcome.effect_possible, true);
+  assert.equal(f.entries[0].data.ConnectionStatus, 0);
+});
+
 test('applies common fields, restores auto label with comment, and verifies persisted values and table order', async () => {
   const f = dialogFixture({ cards: [{ title: 'Bravo', generated: false, comment: 'Original' }, { title: 'Alpha' }] });
   const connection_id = f.entries[0].data.Data.Guid;
@@ -291,6 +334,80 @@ test('applies common fields, restores auto label with comment, and verifies pers
   });
   assert.equal(alreadyAuto.status, 'SUCCEEDED', JSON.stringify(alreadyAuto));
   assert.equal(f.entries[0].data.comment, 'Second update');
+});
+
+test('applies common fields after the empty REST and SQLite wizard confirmations', async () => {
+  for (const [provider, applyWarning] of [
+    ['restclientconnection', 'Не указан URL сервиса'],
+    ['sqliteunidacdbconnection', 'Не указана строка подключения'],
+  ]) {
+    const f = dialogFixture({ cards: [{ provider, applyWarning }] });
+    const outcome = await f.run('edit_common_fields', {
+      connection_id: f.entries[0].data.Data.Guid, open_via: 'button', comment: 'Updated', finish: 'apply',
+    });
+    assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
+    assert.equal(outcome.output.edited.comment, 'Updated');
+    assert.equal(f.entries[0].data.comment, 'Updated');
+    assert.equal(f.clicks.filter(tid => tid.endsWith(';btnDone')).length, 2);
+  }
+});
+
+test('applies to a named SQLite database only when the wizard confirms memory mode', async () => {
+  for (const [path, memory, status] of [
+    ['Local DB', true, 'SUCCEEDED'],
+    ['Local DB', false, 'NOT_APPLIED'],
+    [':memory:', false, 'NOT_APPLIED'],
+    ['fixtures/local', true, 'NOT_APPLIED'],
+  ]) {
+    const f = dialogFixture({ cards: [{ provider: 'sqliteunidacdbconnection', path, memory }] });
+    const outcome = await f.run('edit_common_fields', {
+      connection_id: f.entries[0].data.Data.Guid, open_via: 'button', comment: 'Updated', finish: 'apply',
+    });
+    assert.equal(outcome.status, status, JSON.stringify(outcome));
+    assert.equal(f.entries[0].data.comment, status === 'SUCCEEDED' ? 'Updated' : '');
+    assert.equal(f.clicks.some(tid => tid.endsWith(';btnDone')), status === 'SUCCEEDED');
+  }
+});
+
+test('restores exposure after renaming a hidden card into the filter or moving it in a collapsed group', async () => {
+  for (const [labelFilter, groupBy, collapsedGroups, label] of [
+    ['Keep', undefined, [], 'Keep Middle'],
+    [undefined, 'Group', ['BigQuery'], 'Keep Middle'],
+    [undefined, 'Title', ['Hidden', 'Keep Zulu'], 'Keep Zulu'],
+    ['Keep', 'Title', ['Hidden', 'Keep Zulu'], 'Keep Middle'],
+    ['Keep', undefined, [], 'Exclude'],
+  ]) {
+    const f = dialogFixture({
+      cards: [{ title: 'Hidden' }, { title: 'Keep Alpha' }, { title: 'Keep Zulu' }],
+      labelFilter, groupBy, collapsedGroups,
+    });
+    const outcome = await f.run('edit_common_fields', {
+      connection_id: f.entries[0].data.Data.Guid, open_via: 'button', label,
+      finish: 'apply', verify_sort_preserved: true,
+    });
+    assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
+    assert.equal(outcome.output.sort_preserved, true);
+    assert.equal(f.entries[0].data.Title, label);
+    assert.equal(f.filterActive(), true);
+    const expected = ['Keep Alpha', 'Keep Zulu'];
+    if (!labelFilter || label.includes(labelFilter)) expected.push(label);
+    expected.sort();
+    assert.deepEqual(f.filtered().map(record => record.data.Title), expected);
+    for (const key of collapsedGroups.filter(key => key !== 'Hidden')) assert.equal(f.collapsed.has(key), true);
+  }
+});
+
+test('exposure verification detects an unexpected change to the order of unaffected cards', async () => {
+  const f = dialogFixture({
+    cards: [{ title: 'Hidden' }, { title: 'Keep Alpha' }, { title: 'Keep Zulu' }],
+    labelFilter: 'Keep', changeSortOnApply: true,
+  });
+  const outcome = await f.run('edit_common_fields', {
+    connection_id: f.entries[0].data.Data.Guid, open_via: 'button', label: 'Keep Middle', finish: 'apply',
+  }, false);
+  assert.equal(outcome.status, 'AMBIGUOUS');
+  assert.equal(outcome.error.code, 'CONNECTION_DIALOG_CLEANUP_UNCONFIRMED');
+  assert.equal(f.filterActive(), true);
 });
 
 test('uses double click and redacts paths, generated labels and credential-shaped comments on discard', async () => {
