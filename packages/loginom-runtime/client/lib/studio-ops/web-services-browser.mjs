@@ -262,17 +262,23 @@ export async function webServicesInStudio(ui, task, poll, formAction, navigate, 
         const mode = expectedNamespace === original && stored === normalized ? 'package' :
           row.Version && expectedNamespace === original + version && stored === normalized + version
             ? 'package_version' : null;
-        if (!mode || pkg.ReadOnly !== false) fail('PUBLICATION_IDENTITY_MISMATCH');
-        // A custom address can look generated. Check Studio's mode before accepting an alias.
-        const {form} = await formAction({
-          ...formContext(),
-          request: {command: 'cancel_form', form: 'edit', file_name: request.file_name},
-          target: current => target(current, true, stored),
-        });
-        if (form.namespace_mode !== mode || form.namespace !== stored && form.namespace !== expectedNamespace)
-          fail('PUBLICATION_IDENTITY_MISMATCH');
+        if (!mode) fail('PUBLICATION_IDENTITY_MISMATCH');
+        if (writable) {
+          if (!['update_publication', 'finish', 'cancel_finish'].includes(command))
+            fail('PUBLICATION_IDENTITY_MISMATCH');
+          const edit = button('btnEdit');
+          if (disabled(edit) || !clear() || !ui.hitPoint(edit)) fail('PUBLICATION_IDENTITY_MISMATCH');
+          // A custom address can look generated. Confirm the mode before changing a publication.
+          const {form} = await formAction({
+            ...formContext(),
+            request: {command: 'cancel_form', form: 'edit', file_name: request.file_name},
+            target: current => target(current, true, stored),
+          });
+          if (form.namespace_mode !== mode || form.namespace !== stored && form.namespace !== expectedNamespace)
+            fail('PUBLICATION_IDENTITY_MISMATCH');
+          state = await read();
+        }
         expectedNamespace = stored;
-        state = await read();
       }
     }
 

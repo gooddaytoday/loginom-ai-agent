@@ -34,6 +34,7 @@ test('Viewer gets a read receipt when the Web Services entry is hidden', async (
 const file = '/test-user/tmp-ws-run-пакет.lgp';
 const tid = 'MF;TF-2;PublishedPackagesListForm';
 const keys = ['btnAdd', 'btnRefresh', 'btnEdit', 'btnUpdatePublication', 'btnFinish'];
+const namespace = 'http://schemas.loginom.ru/integration';
 const data = {FileName: file, Name: 'tmp_ws_run_пакет', Namespace: 'urn:studio/tmp_ws_run_пакет',
   leaf: false, FileAge: new Date('2026-01-01'), Version: '1.0.0', PublishMcpServer: false,
   AutoRefresh: true, IsFileAccess: true, iconCls: 'bg-icon-correspondence', Comment: ''};
@@ -104,6 +105,23 @@ test('reads tree roots and leaves, expands/collapses and returns to the original
   assert.equal(refreshed.output.publication_count, 1, JSON.stringify(refreshed));
   assert.deepEqual(f.events, ['btnRefresh']);
   assert.equal(f.workspace.getActiveTab(), f.card);
+});
+
+test('Designer without AllowPublish can expand a publication by literal or hyphenated namespace', async () => {
+  const stored = namespace + '/tmp_ws_run_пакет';
+  for (const requested of [stored, namespace + '/tmp-ws-run-пакет']) {
+    const f = registryFixture([{...data, Namespace: stored}]);
+    for (const key of ['btnAdd', 'btnEdit', 'btnUpdatePublication', 'btnFinish']) {
+      f.commands[key].style.display = 'none';
+    }
+
+    const result = await run(f, 'expand', {file_name: file, namespace: requested});
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(result.output.publication.expanded, true);
+    assert.equal(result.output.publication.namespace, stored);
+    assert.deepEqual(f.events, []);
+    assert.equal(f.workspace.getActiveTab(), f.card);
+  }
 });
 
 function message(f, value, actions) {
@@ -205,8 +223,6 @@ test('update rereads the selected publication without saving the package', async
   assert.deepEqual(f.events, ['update']);
 });
 
-const namespace = 'http://schemas.loginom.ru/integration';
-
 function formFixture({editing = false, packagePath = file, warning = false, refusal, duplicatePath = false,
   published = data, namespaceMode = 'package'} = {}) {
   const f = registryFixture(editing || duplicatePath ? [published] : [], packagePath);
@@ -299,9 +315,10 @@ test('finish accepts a generated namespace alias for any hyphenated package', as
 
 test('finish and cancel_finish reject a nonliteral custom namespace, even with a generated-looking address', async () => {
   for (const [command, options] of [['cancel_finish', {}], ['finish', {confirm: true}]]) {
-    for (const [base, events] of [['urn:demo', []], [namespace, ['close']]]) {
+    for (const [base, canEdit, events] of [['urn:demo', true, []], [namespace, true, ['close']], [namespace, false, []]]) {
       const published = {...data, Namespace: `${base}/tmp_ws_run_пакет`};
       const f = formFixture({editing: true, published, namespaceMode: 'custom'});
+      if (!canEdit) f.commands.btnEdit.style.display = 'none';
       enableFinish(f);
       const result = await run(f, command, {file_name: file, namespace: `${base}/tmp-ws-run-пакет`, ...options});
       assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
