@@ -104,7 +104,7 @@ test('a step that needs no source is not wrapped',()=>{
  assert.equal(wrapped({target:{kind:'new',type:'variables.column_union'}}),true);
 });
 
-for(const type of ['transform.calculator','transform.date_time','transform.reform_columns','transform.group_data','transform.union_data','transform.replace_columns','preprocessing.smoothing','exports.text'])
+for(const type of ['transform.calculator','transform.filter_data','transform.join_data','transform.date_time','transform.reform_columns','transform.group_data','transform.union_data','transform.replace_columns','preprocessing.smoothing','exports.text'])
 test('every node type goes through the one activation place: '+type,()=>{
  const operation={parameters:{target:{kind:'existing',type,ref:ref('edited')},inputs:[],mappings:[],parameters:{x:1},finish:'execute',mode:'x'}};
  const drivers=createCandidateNodeSupport(config).nodeApplyDriverFactory({operation,execute:async()=>{},onRecord:async e=>e,now:Date.now,receiptOptions:()=>({})});
