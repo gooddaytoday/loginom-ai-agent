@@ -87,6 +87,7 @@ import {visualizerTableWizardPreviewOp} from './visualizer-table-wizard-preview.
 import {schedulerTriggersOp} from './scheduler-triggers.mjs';
 import {adminInspectOp} from './admin-inspect.mjs';
 import {webServicesOp} from './web-services.mjs';
+import {webServicesModesOp} from './web-services-modes.mjs';
 
 import {soapRequestOp} from './soap-request.mjs';
 export const STUDIO_OPS = Object.freeze([
@@ -95,6 +96,7 @@ export const STUDIO_OPS = Object.freeze([
   schedulerTriggersOp,
   adminInspectOp,
   webServicesOp,
+  webServicesModesOp,
   storageCopyOp, moduleScenarioOp, scenarioLinkOp, packageVariableOp, scenarioLinkRemoveOp, scenarioCloneNodeOp, connectionCardOp, scenarioRenameOp, scenarioClipboardOp, scenarioLinkRetargetOp,
   canvasNodesViewOp,
   canvasNodesLayoutOp,
