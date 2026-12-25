@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert"
 import { createHash } from "node:crypto"
 import { test } from "node:test"
 import { TextReader, Uint8ArrayWriter, ZipWriter } from "@zip.js/zip.js"
-import { reviewGraph } from "../src/package-docs/extract-bytes.ts"
+import { reviewGraphs } from "../src/package-docs/extract-bytes.ts"
 import { refreshPackageReview } from "../src/package-review-project"
 import { replacementFingerprint } from "../../loginom-runtime/src/package-copy-source.mjs"
 
@@ -18,8 +18,8 @@ test("saved review digests match Node SHA-256 for the same UTF-8 bytes", async (
     </Component><OutputPorts><Item Guid="out" Name="Результат"/></OutputPorts></Item></Nodes></WorkFlow></Unit>
   `), { useWebWorkers: false })
 
-  const { nodes } = await reviewGraph(await zip.close())
-  const node = nodes.get("import")
+  const [graph] = await reviewGraphs([await zip.close()])
+  const node = graph?.nodes.get("import")
   assert.ok(node)
   assert.equal(node.fileFingerprint, createHash("sha256").update(file, "utf8").digest("hex"))
   assert.equal(
