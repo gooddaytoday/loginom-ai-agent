@@ -158,11 +158,13 @@ export function validateReviewFindings(report: PackageReviewReport): string | un
 
   const findingIDs = new Set<string>()
   for (const finding of report.findings) {
+    if (/^tidy/i.test(finding.id) && (finding.id !== tidySchemeFindingId || findingIDs.has(finding.id)))
+      return `Finding ${finding.id}: the package has one offer to tidy the diagram; put all its nodes into the one finding ${tidySchemeFindingId}.`
     if (findingIDs.has(finding.id)) return `Duplicate finding ID: ${finding.id}.`
     findingIDs.add(finding.id)
 
     if (finding.id === tidySchemeFindingId && !isTidyOffer(finding))
-      return `Finding ${finding.id} is the offer to tidy the diagram: kind "note", category "readability", group "reading" and exactly one approach, without keep.`
+      return `Finding ${finding.id} is the offer to tidy the diagram: kind "note", category "readability", group "reading", at least one node and exactly one approach, without keep.`
 
     if (finding.confirmed && finding.category !== "error")
       return `Finding ${finding.id}: only category error can be confirmed.`
@@ -181,6 +183,7 @@ function isTidyOffer(finding: typeof PackageReviewFinding.Type) {
     finding.kind === "note" &&
     finding.category === "readability" &&
     finding.group === "reading" &&
+    finding.nodes.length > 0 &&
     finding.approaches.length === 1 &&
     !finding.approaches[0]?.keep
   )

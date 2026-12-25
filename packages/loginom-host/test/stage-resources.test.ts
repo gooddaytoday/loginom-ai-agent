@@ -180,8 +180,8 @@ test("staged product skills form a complete verified catalog with their referenc
     const files = await resourceInventory(root)
     await writeFile(join(root, "resource-manifest.json"), JSON.stringify({ protocol: 1, files }))
     const skills = await verifyProductSkills(root)
-    expect(skills.find((skill) => skill.name === "package-review")?.references["references/checklist.md"]).toBeDefined()
-    expect(skills.find((skill) => skill.name === "workflow-refactor")?.references["references/patterns.md"]).toBeDefined()
+    const refactor = skills.find((skill) => skill.name === "workflow-refactor")
+    expect(Object.keys(refactor?.references ?? {}).sort()).toEqual(["references/naming.md", "references/patterns.md"])
   } finally {
     await removeFixture(root)
   }
@@ -257,7 +257,6 @@ test.skipIf(!process.env.LOGINOM_AI_AGENT_TEST_NODE || !process.env.LOGINOM_AI_A
         "loginom-automation/references/workflow.md",
         "loginom-dashboard/SKILL.md",
         "package-review/SKILL.md",
-        "package-review/references/checklist.md",
         "workflow-refactor/SKILL.md",
         "workflow-refactor/references/patterns.md",
       ]) {
