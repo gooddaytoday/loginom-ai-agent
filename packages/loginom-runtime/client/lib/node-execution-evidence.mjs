@@ -39,7 +39,7 @@ export function existingOutputExecution(snapshot,node) {
   const pending=[last,group].some(p=>p.progress_state.state!=='completed');
   if(!pending&&(state.running||state.locked))return waiting();
   if(!pending)requireValue(state.active===true&&!state.running&&!state.locked&&group.children_loaded===true,
-    'Node output is inactive, locked or stale; no native running execution is proved; execute only on explicit request');
+    'Node output is inactive, locked or stale; no native running execution is proved');
   return {verified:true,owner_verified:true,cleanup_complete:true,effect_possible:false,
     status:pending?'pending':'completed',execution_id:node.document_id+':'+snapshot.root_id+':'+groupId,
     root_id:snapshot.root_id,group_id:groupId,group_record_id:group.record_id,

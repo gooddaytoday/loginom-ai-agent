@@ -117,7 +117,7 @@ export { ownSkillsProfile }
 import { attemptsIn, stepFacts, stepShown } from "./step-attempts"
 import {
   calledOffReminder, calledOffSource, calledOffSteps, fixReportOwed, fixReportReminder, fixReportSource, repeatedReadReminder,
-  unfinishedReminder, unfinishedSource, unfinishedSteps,
+  uncheckedReport, unfinishedReminder, unfinishedSource, unfinishedSteps,
 } from "./unfinished"
 import { LoginomWorkRpc } from "./work-contract"
 
@@ -805,7 +805,9 @@ export default (
           if (!plan || !promptID)
             throw new Tool.Error({ message: `LOGINOM_SCOPE_DENIED: tool ${packageFixReportTool} is not available in this task` })
           const messages = await ctx.session.turnMessages({ sessionID: call.sessionID, promptID })
-          const error = validateFixReport(report, plan, (operationId) => stepShown(messages, operationId))
+          const error =
+            validateFixReport(report, plan, (operationId) => stepShown(messages, operationId)) ??
+            uncheckedReport(messages, report)
           if (error) throw new Tool.Error({ message: error })
           return {
             content: "Fix report accepted: the card shows the result of each finding. Do not repeat them in the answer.",

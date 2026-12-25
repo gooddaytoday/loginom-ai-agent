@@ -1679,7 +1679,9 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     const readTool = tools.get("loginom_dock_node_read")
     if (!readTool) throw Error("Read tool not registered")
     for (const [code, words] of [
-      ["LOGINOM_EXPORT_PLAN_UNAVAILABLE", "Не удалось определить выгрузки"],
+      ["LOGINOM_EXPORT_PLAN_UNAVAILABLE", "Схема не показывает"],
+      ["LOGINOM_EXPORT_PLAN_BUSY", "Дождись её через dock_node_wait"],
+      ["LOGINOM_EXPORT_PLAN_UNREAD", "Loginom ещё перерисовывает схему"],
       ["LOGINOM_CALL_BUSY", "Дождитесь его окончания"],
       ["LOGINOM_RUNTIME_TIMEOUT", "Чтение повторите один раз"],
     ]) {

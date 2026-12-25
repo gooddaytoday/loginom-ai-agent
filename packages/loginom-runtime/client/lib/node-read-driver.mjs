@@ -59,7 +59,7 @@ export function createNodeReadDrivers(options,{targetOrigin,targetBuild,redactor
     const transient=snapshot.verified!==true&&['node_context_changed','console_store','process_root','console_not_ready'].includes(snapshot.reason);
     if(!transient){
      try{execution=existingOutputExecution(snapshot,request.target.ref);}
-     catch(error){refuse('NODE_OUTPUT_NOT_FRESH',String(error.message)+'. No Execute was sent. Ask whether to execute the node.');}
+     catch(error){refuse('NODE_OUTPUT_NOT_FRESH',String(error.message)+'. No Execute was sent.');}
      const identity=execution.execution_id?JSON.stringify([execution.execution_id,execution.process_record_id]):null;
      if(pinned&&identity&&pinned!==identity)refuse('NODE_OUTPUT_NOT_FRESH','The native running execution was replaced. No Execute was sent.');
      if(execution.status==='completed')return verified({settings_changed:false,execution_started:false,execution_id:execution.execution_id});

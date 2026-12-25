@@ -199,7 +199,7 @@ test("single chain calculation permits source activation only after a safe prefl
   expect(chain).toMatch(/`loginom_dock_node_read` читает выход последнего\s+завершённого выполнения и ждёт идущее/)
   expect(chain).toContain('Изменения внешнего файла/БД/REST не обнаруживает')
   expect(chain).toContain('После правки источника пользователем или замены файла укажи `execution:"execute"`')
-  expect(chain).toMatch(/Не повторяй\s+Execute вычисляющих узлов ради чтения, ответа или экспорта/)
+  expect(chain).toMatch(/Не повторяй Execute ради чтения свежего выхода, ответа или экспорта/)
 })
 
 test("tree guidance retains the native link and documents separate Dock read limits", async () => {

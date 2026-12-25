@@ -4,9 +4,9 @@
 // review card owes one thing more: what came of each finding.
 import type { SessionDomain } from "@opencode/plugin/promise/session"
 import { isRecord } from "@opencode/util/record"
-import { packageFixReportTool } from "./package-review-contract"
+import { packageFixReportTool, type PackageFixReport } from "./package-review-contract"
 import { planner, planningCall } from "./planning"
-import { facts, type Attempt } from "./step-attempts"
+import { facts, stepShown, type Attempt } from "./step-attempts"
 
 type Messages = Awaited<ReturnType<SessionDomain["turnMessages"]>>
 type Call = Extract<Extract<Messages[number], { type: "assistant" }>["content"][number], { type: "tool" }>
@@ -27,6 +27,49 @@ const awaitsConnection = (call: Call) =>
   call.state.status === "completed" && call.state.metadata?.connectionRequired === true
 
 const acceptedReport = (call: Call) => call.name === packageFixReportTool && call.state.status === "completed"
+
+const uncheckedRefusal = "Not accepted yet: "
+
+/**
+ * Why a report may not leave edits unchecked yet. The check is mostly possible and only skipped, and otherwise the person
+ * has to ask for it from the card. It is asked for once per turn, and not after the reminder about a missing report: a
+ * second refusal could leave the card without any result. An edit sent back this way becomes `fixed` only by a step begun
+ * after that, not by a new name for the same knowledge.
+ */
+export function uncheckedReport(messages: Messages, report: PackageFixReport) {
+  const refused = messages.findIndex((message) => message.type === "assistant" && message.content.some(refusedUnchecked))
+  if (refused >= 0) {
+    const message = messages[refused]
+    const items = (message.type === "assistant" ? message.content : []).flatMap((part) =>
+      refusedUnchecked(part) && Array.isArray(part.state.input.items) ? part.state.input.items.filter(isRecord) : [],
+    )
+    const sentBack = items.flatMap((item) => (item.status === "unchecked" ? [item.findingId] : []))
+    const renamed = report.items.find(
+      (item) =>
+        item.status === "fixed" &&
+        sentBack.includes(item.findingId) &&
+        !stepShown(messages.slice(refused + 1), item.checkedBy ?? ""),
+    )
+    return (
+      renamed &&
+      `Finding ${renamed.findingId} was unchecked in the report before: "fixed" now needs checkedBy of a step you began after it and that showed the result. If there is none, the status stays "unchecked".`
+    )
+  }
+  const ids = report.items.flatMap((item) => (item.status === "unchecked" ? [item.findingId] : []))
+  if (!ids.length || messages.some((message) => message.type === "synthetic" && message.metadata?.source === fixReportSource))
+    return
+  return `${uncheckedRefusal}no step showed the result of ${ids.join(", ")}. Check each of these edits now, save the copy if the check changed it, then report again. A row count proves nothing: read the rows of the very case the finding names. Read a small result whole (sample_rows); in a large one, filter the case with a helper node «Проверка: …» and delete it after reading. If the final node cannot be read, read the node the edit changed. An edit stays "unchecked" only if the data has no such case or Loginom refused the check; its text then says which.`
+}
+
+function refusedUnchecked(part: { type: string }): part is Call & { state: Extract<Call["state"], { status: "error" }> } {
+  const call = part as Call
+  return (
+    part.type === "tool" &&
+    call.name === packageFixReportTool &&
+    call.state.status === "error" &&
+    call.state.error.message.startsWith(uncheckedRefusal)
+  )
+}
 
 /**
  * The steps still to do when a turn ends by the model's own choice, or nothing when the turn may end: it changed

@@ -4,9 +4,9 @@ import { packageReadOnlyAdvice } from '../lib/workspace.mjs';
 import { actionReply } from '../lib/action-reply.mjs';
 import { boundedUserToolReply } from '../lib/user-response-budget.mjs';
 
-test('read-only package advice offers waiting, a copy or the administrator and never closes a session itself', () => {
+test('read-only package advice goes on with a copy, or offers waiting and the administrator, and never closes a session itself', () => {
   for (const anchor of ['не меньше 30 минут', 'copy_for_edit:true', 'package.save_as', '«Диспетчере Loginom»',
-    'не закрывай чужую сессию', 'workspace.package_ref.read_only'])
+    'не закрывай чужую сессию', 'не спрашивая в чате', 'workspace.package_ref.read_only'])
     assert.ok(packageReadOnlyAdvice.includes(anchor), anchor);
   // The advice travels in the first preparation reply, which is close to its delivery limit.
   assert.ok(Buffer.byteLength(packageReadOnlyAdvice) <= 1400, String(Buffer.byteLength(packageReadOnlyAdvice)));

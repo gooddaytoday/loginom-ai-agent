@@ -54,7 +54,7 @@ export function compactNodeRequestFailure(outcome,request={},{tool}={}) {
   const contextHint='Execute this existing JavaScript node unchanged first: dock_node_apply with target.kind existing, mode "script", parameters {}, finish "execute" keeps its source and settings and materializes its ports. Then read the context again with a NEW operation_id. If the node cannot run, report why instead of editing it blind.';
   // Another open package (only possible when the user opened it) blocks the managed JavaScript wizard.
   const secondPackage=!pending&&/JavaScript editing requires this package to be the only open Loginom package/.test(message);
-  const secondPackageHint='Another package is open in Loginom, and JavaScript editing needs this package to be the only one open. Ask the user to close the other package (or reopen this package with dock_prepare so that it is the only one open), then retry with a NEW operation_id.';
+  const secondPackageHint='Another package is open in Loginom, and JavaScript editing needs this package to be the only one open. Reopen this package with dock_prepare so that it is the only one open, then retry with a NEW operation_id. If that is refused, ask the user to close the other package.';
   const repairHint=missingFinish?finishHint:mappingConflict?mappingHint:exportMappings?exportMappingHint:contextUnmaterialized?contextHint:secondPackage?secondPackageHint:null;
   if(missingFinish)path='finish';
   if(mappingConflict)path='mappings';
