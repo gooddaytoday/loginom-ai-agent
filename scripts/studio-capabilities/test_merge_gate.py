@@ -1417,35 +1417,60 @@ class MergeGateTest(unittest.TestCase):
                 run.update(overrides)
             return run
 
-        def make_report(role, account, runs, overrides=None):
+        def make_report(role, account, runs, started=1700000000.0, overrides=None):
+            timings = []
+            if external_write:
+                for row in runs:
+                    for phase_name in ("dw-reset", "dw-snapshot-before", "model", "dw-snapshot-after", "cold", "dw-snapshot-after-cold"):
+                        timings.append({"name": phase_name, "scenario": row.get("scenario"), "started": started + 1.0})
             report = {
                 "head": sha,
+                "tree": "c" * 40,
                 "phase": "complete",
-                "finished": 1700000000.0,
+                "started": started,
+                "finished": started + 100.0,
                 "metadata": {"sourceCommit": sha, "sourceDirty": False},
                 "build_sha256": build_sha256,
                 "role": role,
                 "account": account,
                 "runs": runs,
+                "phase_timings": timings,
             }
             if overrides:
                 report.update(overrides)
             return report
 
         def write_role(role, account, default_runs, multi, overrides):
+            base_ts = 1700000000.0 if role == "worker" else 1700001000.0
             if multi is not None:
                 paths = []
                 for idx, item in enumerate(multi):
                     p = root / f"{role}-attempt-{idx + 1}.json"
-                    p.write_text(json.dumps(make_report(role, account, item, overrides)), encoding="utf-8")
+                    p.write_text(json.dumps(make_report(role, account, item, started=base_ts + idx * 10.0, overrides=overrides)), encoding="utf-8")
                     paths.append(p)
                 return paths
             runs = default_runs if default_runs is not None else [make_run() for _ in range(3)]
+            # Default fixture splits repeated runs for one scenario into 3 distinct attempt files.
+            seen = set()
+            has_dup = any((r.get("scenario") in seen) or (seen.add(r.get("scenario")) and False) for r in runs)
+            if has_dup and not (evidence_overrides or {}).get("keep_single_file"):
+                paths = []
+                for idx, item in enumerate(runs):
+                    p = root / f"{role}-attempt-{idx + 1}.json"
+                    p.write_text(json.dumps(make_report(role, account, [item], started=base_ts + idx * 10.0, overrides=overrides)), encoding="utf-8")
+                    paths.append(p)
+                return paths
             p = root / f"{role}-results.json"
-            p.write_text(json.dumps(make_report(role, account, runs, overrides)), encoding="utf-8")
+            p.write_text(json.dumps(make_report(role, account, runs, started=base_ts, overrides=overrides)), encoding="utf-8")
             return [p]
 
         worker_paths = write_role("worker", "worker-acc", worker_runs, worker_multi, worker_overrides)
+        if (evidence_overrides or {}).get("duplicate_within_role"):
+            c2 = root / "worker-copy-2.json"
+            c3 = root / "worker-copy-3.json"
+            c2.write_bytes(worker_paths[0].read_bytes())
+            c3.write_bytes(worker_paths[0].read_bytes())
+            worker_paths = [worker_paths[0], c2, c3]
         if same_file:
             reviewer_paths = list(worker_paths)
         elif copy_bytes:
@@ -1464,11 +1489,15 @@ class MergeGateTest(unittest.TestCase):
             "reviewed_sha": sha,
             "cli_build_sha256": build_sha256,
             "external_write": external_write,
+            "required_scenarios": ["dw-case-1"],
             "worker_results": encode(worker_paths),
             "reviewer_results": encode(reviewer_paths),
         }
         if evidence_overrides:
-            evidence.update(evidence_overrides)
+            for key, value in evidence_overrides.items():
+                if key in ("keep_single_file", "duplicate_within_role"):
+                    continue
+                evidence[key] = value
         evidence_path = root / "node-evidence.json"
         evidence_path.write_text(json.dumps(evidence), encoding="utf-8")
         return evidence_path
@@ -1571,6 +1600,11 @@ class MergeGateTest(unittest.TestCase):
             self.assertEqual(code, 1, message)
             self.assertIn("NODE_QA_REQUIRED", message)
 
+            command, _ = self.services(new_files=["scripts/node-acceptance/tests/helper.py"])
+            code, message = self.check_pr(command, "--merge")
+            self.assertEqual(code, 1, message)
+            self.assertIn("NODE_QA_REQUIRED", message)
+
     def test_node_evidence_rejects_bad_roles_builds_models_thresholds_and_corruption(self):
         import_files = ["packages/loginom-runtime/client/lib/imports-warehouse-node.mjs"]
         export_files = ["packages/loginom-runtime/client/lib/exports-warehouse-node.mjs"]
@@ -1599,22 +1633,40 @@ class MergeGateTest(unittest.TestCase):
             ("non_final_status_pending", import_files, {"worker_runs": [pass_row(), pass_row(), {"scenario": "dw-case-1", "status": "PENDING"}]}, "NODE_QA_REQUIRED"),
             ("two_of_ten_ratio_rejected", import_files, {"worker_runs": [
                 pass_row(), pass_row(),
-                *[{"scenario": "dw-case-1", "status": "FAIL", "failure_class": "TRANSIENT_UI"} for _ in range(8)],
+                *[{"scenario": "dw-case-1", "status": "FAIL", "model": "openai/gpt-6.1-terra/high", "failure_class": "TRANSIENT_UI"} for _ in range(8)],
             ]}, "NODE_QA_REQUIRED"),
             ("import_one_of_three", import_files, {"worker_runs": [
                 pass_row(),
-                {"scenario": "dw-case-1", "status": "FAIL", "failure_class": "UI_TIMEOUT"},
-                {"scenario": "dw-case-1", "status": "FAIL", "failure_class": "UI_TIMEOUT"},
+                {"scenario": "dw-case-1", "status": "FAIL", "model": "openai/gpt-6.1-terra/high", "failure_class": "UI_TIMEOUT"},
+                {"scenario": "dw-case-1", "status": "FAIL", "model": "openai/gpt-6.1-terra/high", "failure_class": "UI_TIMEOUT"},
             ]}, "NODE_QA_REQUIRED"),
             ("export_two_of_three_rejected", export_files, {"external_write": False, "worker_runs": [
                 pass_row(external_write_audit="PASS", cold_exports_executed=0, external_audit_source="automated"),
                 pass_row(external_write_audit="PASS", cold_exports_executed=0, external_audit_source="automated"),
-                {"scenario": "dw-case-1", "status": "FAIL", "failure_class": "UI_TIMEOUT"},
+                {"scenario": "dw-case-1", "status": "FAIL", "model": "openai/gpt-6.1-terra/high", "failure_class": "UI_TIMEOUT"},
             ], "reviewer_runs": [pass_row(external_write_audit="PASS", cold_exports_executed=0, external_audit_source="automated") for _ in range(3)]}, "NODE_QA_REQUIRED"),
             ("export_database_handler_requires_3_of_3", export_db_files, {"external_write": False, "worker_runs": [
                 pass_row(), pass_row(),
-                {"scenario": "dw-case-1", "status": "FAIL", "failure_class": "UI_TIMEOUT"},
+                {"scenario": "dw-case-1", "status": "FAIL", "model": "openai/gpt-6.1-terra/high", "failure_class": "UI_TIMEOUT"},
             ]}, "NODE_QA_REQUIRED"),
+            ("warehouse_export_name_and_ref_reject_external_false", ["packages/loginom-runtime/client/lib/warehouse-export.mjs"], {"external_write": False}, "NODE_QA_REQUIRED"),
+            ("exports_warehouse_ref_rejects_external_false", ["packages/product/skills/loginom-automation/references/nodes/exports.warehouse.md"], {"external_write": False}, "NODE_QA_REQUIRED"),
+            ("same_scenario_repeated_in_single_file", import_files, {"evidence_overrides": {"keep_single_file": True}}, "NODE_QA_REQUIRED"),
+            ("missing_required_scenarios_field", import_files, {"evidence_overrides": {"required_scenarios": None}}, "NODE_QA_REQUIRED"),
+            ("csv_row_count_rejected_under_allowlist", import_files, {"worker_runs": [
+                pass_row(), pass_row(),
+                {"scenario": "dw-case-1", "status": "FAIL", "model": "openai/gpt-6.1-terra/high", "failure_class": "CSV_ROW_COUNT"},
+            ]}, "NODE_QA_FAILED"),
+            ("pass_row_with_failure_class_rejected", import_files, {"worker_runs": [
+                pass_row(), pass_row(),
+                pass_row(failure_class="SECRET_IN_RESULT"),
+            ]}, "NODE_QA_FAILED"),
+            ("fail_row_wrong_model_rejected", import_files, {"worker_runs": [
+                pass_row(), pass_row(),
+                {"scenario": "dw-case-1", "status": "FAIL", "model": "openai/gpt-6.1-sol/medium", "failure_class": "UI_TIMEOUT"},
+            ]}, "NODE_QA_REQUIRED"),
+            ("missing_audit_phases_rejected", export_files, {"external_write": True, "worker_overrides": {"phase_timings": []}}, "NODE_QA_REQUIRED"),
+            ("duplicate_report_bytes_within_role", import_files, {"evidence_overrides": {"duplicate_within_role": True}}, "NODE_QA_REQUIRED"),
             ("export_missing_audit_pass", export_files, {"external_write": True, "worker_runs": [
                 pass_row(external_write_audit="FAIL", cold_exports_executed=0, external_audit_source="automated") for _ in range(3)
             ]}, "NODE_QA_REQUIRED"),
@@ -1629,15 +1681,15 @@ class MergeGateTest(unittest.TestCase):
             ]}, "NODE_QA_REQUIRED"),
             ("data_corruption_stops_immediately", import_files, {"worker_runs": [
                 pass_row(), pass_row(),
-                {"scenario": "dw-case-1", "status": "FAIL", "failure_class": "EXTERNAL_WRITE_COUNT_MISMATCH"},
+                {"scenario": "dw-case-1", "status": "FAIL", "model": "openai/gpt-6.1-terra/high", "failure_class": "EXTERNAL_WRITE_COUNT_MISMATCH"},
             ]}, "NODE_QA_FAILED"),
             ("csv_values_defect_stops_immediately", import_files, {"worker_runs": [
                 pass_row(), pass_row(),
-                {"scenario": "dw-case-1", "status": "FAIL", "failure_class": "CSV_VALUES_OR_ORDER"},
+                {"scenario": "dw-case-1", "status": "FAIL", "model": "openai/gpt-6.1-terra/high", "failure_class": "CSV_VALUES_OR_ORDER"},
             ]}, "NODE_QA_FAILED"),
             ("cold_reexecution_forbidden_stops_immediately", import_files, {"worker_runs": [
                 pass_row(), pass_row(),
-                {"scenario": "dw-case-1", "status": "FAIL", "failure_class": "COLD_EXPORT_REEXECUTION_FORBIDDEN"},
+                {"scenario": "dw-case-1", "status": "FAIL", "model": "openai/gpt-6.1-terra/high", "failure_class": "COLD_EXPORT_REEXECUTION_FORBIDDEN"},
             ]}, "NODE_QA_FAILED"),
         )
         for label, files, kwargs, err in bad_cases:
@@ -1649,10 +1701,21 @@ class MergeGateTest(unittest.TestCase):
                 self.assertIn(err, message)
                 self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
 
+        with self.subTest(case="base_branch_explicit_cases_enforced"):
+            ev = self.write_node_evidence(SHA, evidence_overrides={"required_scenarios": ["dw-case-1"]})
+            with TemporaryDirectory() as directory:
+                p = Path(directory) / "node-evidence.json"
+                p.write_text(ev.read_text(encoding="utf-8"), encoding="utf-8")
+                with self.assertRaisesRegex(RuntimeError, "base-branch scenarios"):
+                    gate.verify_node_evidence(
+                        p, SHA, set(import_files),
+                        obligations={"explicit_cases": ["imports-warehouse"]},
+                    )
+
         with self.subTest(case="import_multi_report_three_attempts_passes"):
             ev = self.write_node_evidence(
                 SHA,
-                worker_multi=[[pass_row()], [pass_row()], [{"scenario": "dw-case-1", "status": "FAIL", "failure_class": "TRANSIENT_UI"}]],
+                worker_multi=[[pass_row()], [pass_row()], [{"scenario": "dw-case-1", "status": "FAIL", "model": "openai/gpt-6.1-terra/high", "failure_class": "TRANSIENT_UI"}]],
                 reviewer_multi=[[pass_row()], [pass_row()], [pass_row()]],
                 evidence_overrides={"required_scenarios": ["dw-case-1"]},
             )

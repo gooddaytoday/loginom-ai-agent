@@ -100,12 +100,48 @@ def validate_stand_url(url, expected_url=None):
 def compute_build_sha256(build):
     build = Path(build)
     manifest = build / 'cli-manifest.json'
+    manifest_bytes = manifest.read_bytes()
     digest = hashlib.sha256()
-    digest.update(manifest.read_bytes())
-    binary = build / 'bin/loginom-ai-agent-cli'
-    if binary.is_file():
-        digest.update(b'\0')
-        digest.update(binary.read_bytes())
+    digest.update(manifest_bytes)
+    try:
+        parsed = json.loads(manifest_bytes.decode('utf-8'))
+    except (UnicodeError, ValueError):
+        parsed = None
+    if isinstance(parsed, dict) and isinstance(parsed.get('files'), list):
+        root_real = build.resolve()
+        for entry in parsed['files']:
+            if not isinstance(entry, dict):
+                raise ValueError('BUILD_MANIFEST_INVALID')
+            rel = entry.get('path')
+            expected_hex = entry.get('sha256')
+            if (not isinstance(rel, str) or not rel or rel.startswith(('/', '\\'))
+                    or '..' in re.split(r'[\\/]', rel)
+                    or not isinstance(expected_hex, str) or not re.fullmatch(r'[0-9a-f]{64}', expected_hex)):
+                raise ValueError(f'BUILD_MANIFEST_INVALID: {rel!r}')
+            target = build / rel
+            if 'link' in entry and entry['link'] is not None:
+                if not target.is_symlink() or os.readlink(target) != entry['link']:
+                    raise ValueError(f'BUILD_MANIFEST_TAMPERED: {rel}')
+            else:
+                if not target.is_file() or target.is_symlink():
+                    raise ValueError(f'BUILD_MANIFEST_TAMPERED: {rel}')
+                if not target.resolve().is_relative_to(root_real):
+                    raise ValueError(f'BUILD_MANIFEST_TAMPERED: {rel}')
+                actual_hex = hashlib.sha256(target.read_bytes()).hexdigest()
+                if actual_hex != expected_hex:
+                    raise ValueError(f'BUILD_MANIFEST_TAMPERED: {rel}')
+            digest.update(b'\0')
+            digest.update(rel.encode('utf-8'))
+            digest.update(b'\0')
+            digest.update(expected_hex.encode('ascii'))
+        return digest.hexdigest()
+    for rel in ('bin/loginom-ai-agent-cli', 'resources/loginom/bin/node'):
+        item = build / rel
+        if item.is_file():
+            digest.update(b'\0')
+            digest.update(rel.encode('utf-8'))
+            digest.update(b'\0')
+            digest.update(item.read_bytes())
     return digest.hexdigest()
 
 
@@ -113,14 +149,29 @@ def should_skip_csv_export(spec, expected):
     return bool(spec.get('no_csv') or (isinstance(expected, dict) and expected.get('external_effects')))
 
 
-def peek_external_effects(spec):
+def validate_isolated_firebird_target(db_spec, db_file, backup_file):
+    if not all(isinstance(v, str) and v.strip() for v in (db_spec, db_file, backup_file)):
+        raise RuntimeError('FIREBIRD_TARGET_NOT_ISOLATED')
+    match = re.fullmatch(r'(?:127\.0\.0\.1|localhost)/(185[3-9][0-9]):(.+\.fdb)', db_spec.strip(), re.I)
+    if not match:
+        raise RuntimeError('FIREBIRD_TARGET_NOT_ISOLATED')
+    spec_path = match.group(2)
+    for raw_path in (spec_path, db_file, backup_file):
+        if '..' in re.split(r'[\\/]', raw_path):
+            raise RuntimeError('FIREBIRD_TARGET_NOT_ISOLATED')
+    resolved_db = Path(db_file).resolve()
+    if Path(spec_path).resolve() != resolved_db:
+        raise RuntimeError('FIREBIRD_TARGET_NOT_ISOLATED')
+    if not backup_file.strip().lower().endswith('.fbk') or Path(backup_file).resolve() == resolved_db:
+        raise RuntimeError('FIREBIRD_TARGET_NOT_ISOLATED')
+    return int(match.group(1)), str(resolved_db)
+
+
+def load_pre_external_effects(spec, package):
     source = spec.get('source')
     if not source:
         return None
-    expected_path = Path(source) / spec.get('expected_name', 'expected.json')
-    if not expected_path.is_file():
-        return None
-    data = read(expected_path)
+    data = expected_for(spec, package)
     return data.get('external_effects') if isinstance(data, dict) and isinstance(data.get('external_effects'), dict) else None
 
 
@@ -128,8 +179,10 @@ def count_model_node_executions(stage_folder, target_node_type):
     log_path = Path(stage_folder) / 'model.stdout'
     if not log_path.is_file():
         return 0
-    count = 0
-    for line in log_path.read_text(encoding='utf-8').splitlines():
+    requests = {}
+    completed_ids = set()
+    tracked_tools = {'loginom_dock_node_apply', 'loginom_dock_node_wait', 'loginom_dock_node_status', 'loginom_dock_node_resume', 'loginom_dock_action_run'}
+    for idx, line in enumerate(log_path.read_text(encoding='utf-8').splitlines(), 1):
         if not line.strip():
             continue
         try:
@@ -139,11 +192,11 @@ def count_model_node_executions(stage_folder, target_node_type):
         if event.get('type') != 'tool_use':
             continue
         part = event.get('part') or {}
-        if part.get('tool') != 'loginom_dock_node_apply':
+        tool = part.get('tool')
+        if tool not in tracked_tools:
             continue
         state = part.get('state') or {}
-        if (state.get('input') or {}).get('target', {}).get('type') != target_node_type:
-            continue
+        inp = state.get('input') if isinstance(state.get('input'), dict) else {}
         raw = state.get('output') or state.get('error') or ''
         try:
             reply = json.JSONDecoder().raw_decode(raw)[0] if isinstance(raw, str) and raw else None
@@ -151,11 +204,30 @@ def count_model_node_executions(stage_folder, target_node_type):
             reply = None
         if not isinstance(reply, dict):
             continue
+        if tool == 'loginom_dock_action_run':
+            if inp.get('action_key') != 'operation.inspect' and reply.get('action_key') != 'operation.inspect':
+                continue
+            reply = (reply.get('output') or {}).get('outcome')
+            if not isinstance(reply, dict):
+                continue
+        op_id = reply.get('operation_id') or inp.get('operation_id')
+        if tool == 'loginom_dock_node_apply' and isinstance(op_id, str) and op_id:
+            requests[op_id] = inp
+        req = requests.get(op_id, inp) if isinstance(op_id, str) else inp
+        if (req.get('target') or {}).get('type') != target_node_type:
+            continue
+        if reply.get('state') == 'running':
+            continue
         if reply.get('status') == 'NOT_APPLIED' and reply.get('effect_possible') is False:
             continue
-        if (reply.get('status') == 'SUCCEEDED' and (reply.get('output') or {}).get('execution', {}).get('status') == 'completed') or reply.get('effect_possible') is True:
-            count += 1
-    return count
+        if reply.get('status') != 'SUCCEEDED':
+            if reply.get('effect_possible') is True:
+                raise RuntimeError('EXTERNAL_WRITE_AMBIGUOUS_FAILURE')
+            continue
+        execution = reply.get('execution') if isinstance(reply.get('execution'), dict) else (reply.get('output') or {}).get('execution')
+        if isinstance(execution, dict) and execution.get('status') == 'completed':
+            completed_ids.add(execution.get('execution_id') or op_id or f'line-{idx}')
+    return len(completed_ids)
 
 
 def parse_write_count_snapshot(snapshot):
@@ -167,29 +239,48 @@ def parse_write_count_snapshot(snapshot):
     return int(raw_value.strip())
 
 
+def secret_variants(secrets):
+    variants = []
+    for secret in secrets:
+        if not isinstance(secret, str) or not secret:
+            continue
+        for item in (secret, json.dumps(secret, ensure_ascii=True)[1:-1], json.dumps(secret, ensure_ascii=False)[1:-1]):
+            if item and item not in variants:
+                variants.append(item)
+    return variants
+
+
 def check_text_secrets(text, secrets):
-    active = [s for s in secrets if isinstance(s, str) and s]
-    if not active:
+    variants = secret_variants(secrets)
+    if not variants:
         return
-    for secret in active:
-        escaped = json.dumps(secret)[1:-1]
-        assert secret not in text and escaped not in text, 'SECRET_IN_RESULT'
+    for variant in variants:
+        if variant in text:
+            raise RuntimeError('SECRET_IN_RESULT')
 
 
 def check_result_secrets(payload, secrets):
-    active = [s for s in secrets if isinstance(s, str) and s]
-    if not active:
+    variants = secret_variants(secrets)
+    if not variants:
         return
-    check_text_secrets(json.dumps(payload, ensure_ascii=False), active)
+    check_text_secrets(json.dumps(payload, ensure_ascii=False), variants)
 
 
 def redact_secrets(text, secrets):
     result = str(text)
-    for secret in secrets:
-        if isinstance(secret, str) and secret:
-            result = result.replace(secret, '[REDACTED]')
-            result = result.replace(json.dumps(secret)[1:-1], '[REDACTED]')
+    for variant in secret_variants(secrets):
+        result = result.replace(variant, '[REDACTED]')
     return result
+
+
+def redact_value(obj, secrets):
+    if isinstance(obj, str):
+        return redact_secrets(obj, secrets)
+    if isinstance(obj, list):
+        return [redact_value(item, secrets) for item in obj]
+    if isinstance(obj, dict):
+        return {redact_secrets(k, secrets) if isinstance(k, str) else k: redact_value(v, secrets) for k, v in obj.items()}
+    return obj
 
 
 def pair_login(config, source, expected_url=None):
@@ -200,8 +291,9 @@ def pair_login(config, source, expected_url=None):
     if login.get('url') or expected_url is not None:
         validate_stand_url(login.get('url', ''), expected_url=expected_url)
     external_secrets = []
-    if isinstance(config.get('dw_password'), str) and config['dw_password']:
-        external_secrets.append(config['dw_password'])
+    dw_password = config.get('dw_password')
+    if isinstance(dw_password, str) and dw_password:
+        external_secrets.append(dw_password)
     if isinstance(config.get('external_secrets'), list):
         external_secrets.extend(s for s in config['external_secrets'] if isinstance(s, str) and s)
     external_audit = config.get('external_audit')
@@ -211,6 +303,8 @@ def pair_login(config, source, expected_url=None):
         if isinstance(external_audit.get('password'), str) and external_audit['password']:
             external_secrets.append(external_audit['password'])
     result = dict(login, package_directory=directory)
+    if isinstance(dw_password, str) and dw_password:
+        result['dw_password'] = dw_password
     if external_audit is not None:
         result['external_audit'] = dict(external_audit)
     if external_secrets:
@@ -1280,6 +1374,14 @@ def scenario(name, case_root=None, *, cases=None):
             base = REPO / 'docs/node-development/nodes' / node / 'acceptance'
         else:
             base = {'q1':'s1','q2':'s1','q3':'s3','q4':'s3','q5':'s4','q6':'s4','q7':'s5','q8':'s5','q9':'s6','q10':'s6'}[name]
+    elif name == 'imports-warehouse' and not cases and not case_root:
+        src = REPO / 'docs/node-development/nodes/imports-warehouse/acceptance'
+        return dict(source=src, prompt=src / 'task.md', data=src / 'seed', base=None,
+                    input_files=[], oracle=src / 'oracle.py')
+    elif name == 'exports-warehouse' and not cases and not case_root:
+        src = REPO / 'docs/node-development/nodes/exports-warehouse/acceptance'
+        return dict(source=src, prompt=src / 'task.md', data=src / 'data', base=None,
+                    no_csv=True, oracle=src / 'oracle.py')
     elif re.fullmatch(r's[1-8]|v[1-3]s[1-6]', name):
         src = next((DATA / 'demo-2026-10-22').glob((name[-2:] if name.startswith('v') else name) + '-*'))
         base = 's1' if name in ['s7', 's8'] else None
@@ -1772,6 +1874,8 @@ def save_confirmed(case, receipt, package):
     output = receipt.get('output', {})
     if output.get('save_completed') is True:
         package_ref = output.get('package_ref')
+        if 'path' in output and output.get('path') != package:
+            return False
         if isinstance(package_ref, dict):
             if package_ref.get('path') != package:
                 return False
@@ -2422,7 +2526,10 @@ class Runner:
         self.external_secrets = []
         self.last_model_start = 0
         self.current = None
-        self.env = {k: v for k, v in os.environ.items() if not k.startswith(('MULTICA_', 'CODEX_')) and k != 'LOGINOM_AI_AGENT_CLI_BUNDLE'}
+        self.env = {
+            k: v for k, v in os.environ.items()
+            if not k.startswith(('MULTICA_', 'CODEX_', 'ISC_')) and k != 'LOGINOM_AI_AGENT_CLI_BUNDLE'
+        }
         self.env['LOGINOM_AI_AGENT_ACCEPTANCE_VIEWPORT'] = self.options.get('viewport', '1280x800')
         proxy = self.env.get('HTTP_PROXY') or self.env.get('http_proxy') or 'http://127.0.0.1:2080'
         https_proxy = self.env.get('HTTPS_PROXY') or self.env.get('https_proxy') or proxy
@@ -2523,6 +2630,16 @@ class Runner:
                         raise TimeoutError(name + ' deadline')
                     try: child.wait(timeout=1)
                     except subprocess.TimeoutExpired: pass
+                secrets = getattr(self, 'external_secrets', ())
+                for suffix in ('.stdout', '.stderr'):
+                    log_file = folder / (name + suffix)
+                    if log_file.is_file():
+                        raw_text = log_file.read_text(encoding='utf-8', errors='replace')
+                        try:
+                            check_text_secrets(raw_text, secrets)
+                        except RuntimeError:
+                            log_file.write_text(redact_secrets(raw_text, secrets), encoding='utf-8')
+                            raise
                 assert child.returncode == 0, f'{name} exit={child.returncode}: {folder / (name + ".stderr")}:1'
         finally:
             timing['finished'] = time.time()
@@ -3337,12 +3454,13 @@ class Runner:
         self.current['read-path'] = '/'.join(sorted((set(self.current.get('read-path', '').split('/')) | paths) - {''}))
         delivered = any(ports([o for _, o in replies]))
         assert not (lgd_corrupt and delivered), 'LGD_CORRUPT_PORTS_FORBIDDEN'
+        skip_external_ports = should_skip_csv_export(spec, expected) and not delivered
         invalid = (port_failure(replies, folder / 'model.stdout')
-                   if not spec.get('variable_only') and (not (rejection or refusal or execution_error or lgd_corrupt) or delivered) else None)
+                   if not spec.get('variable_only') and not skip_external_ports and (not (rejection or refusal or execution_error or lgd_corrupt) or delivered) else None)
         if invalid:
             self.current.update(failure_class='PORT_READ_INVALID', detail='Port source or native binding/exactness/Preview cleanup absent or invalid', location=invalid, failure_load=list(os.getloadavg()))
             self.current['port-read'] = 'FAIL'
-        self.current.setdefault('port-read', '— (expected execution error)' if execution_error and not delivered else 'PASS')
+        self.current.setdefault('port-read', '— (external)' if skip_external_ports else '— (expected execution error)' if execution_error and not delivered else 'PASS')
         if expected.get('proposed_tree_output'):
             trees = [(owner, port) for _, reply in replies for owner, port in ports(reply) if port.get('port_kind') == 'tree']
             assert trees, 'TREE_READ_MISSING'
@@ -3770,8 +3888,13 @@ class Runner:
                 if isinstance(s, str) and s
             ]))
             self.report.update(role=role, account=login['username'])
+            batch_stop_reason = None
             for r in self.report['runs']:
                 self.current = r
+                if batch_stop_reason:
+                    r.update(status='NOT_RUN', reason=batch_stop_reason)
+                    self.save()
+                    continue
                 if time.time() >= self.deadline:
                     r.update(status='NOT_RUN', reason='BATCH_BUDGET_EXHAUSTED')
                     self.save()
@@ -3782,6 +3905,12 @@ class Runner:
                 workspace.mkdir()
                 r.update(profile=str(profile), package=login['package_directory'].rstrip('/') + '/' + self.out.name + '-' + r['scenario'] + '.lgp', model=self.model_id + ('/' + self.model_variant if self.model_variant else ''))
                 env = dict(self.env, LOGINOM_AI_AGENT_CLI_PROFILE=str(profile))
+                reset_ran = False
+                final_audit_done = False
+                audit_cfg = None
+                audit_env = None
+                audit_query = None
+                count_query = None
                 try:
                     if r['scenario'] in D87 and not self.options.get('case_root'):
                         self.prepared_case = self.prepare_d87(r['scenario'], folder)
@@ -3797,11 +3926,7 @@ class Runner:
                         write(folder / 'source-config.json', dict(login=login, package=r['package']))
                         self.phase('source-package', [build / 'resources/loginom/bin/node', REPO / 'scripts/node-acceptance/variables-column-union.mjs', 'prepare', build / 'resources/loginom', folder / 'source-config.json', spec['source_package'], folder / 'source'], folder, timeout=300)
                     base = spec['base']
-                    pre_external = peek_external_effects(spec)
-                    audit_cfg = None
-                    audit_env = None
-                    audit_query = None
-                    count_query = None
+                    pre_external = load_pre_external_effects(spec, r['package'])
                     before_snap = None
                     before_count = None
                     if isinstance(pre_external, dict):
@@ -3810,12 +3935,14 @@ class Runner:
                         raw_audit_cfg = login.get('external_audit')
                         if not isinstance(raw_audit_cfg, dict):
                             raise RuntimeError('EXTERNAL_AUDIT_CONFIG_REQUIRED')
-                        audit_query = pre_external.get('audit_query') or raw_audit_cfg.get('query')
+                        audit_query = raw_audit_cfg.get('query')
+                        count_query = raw_audit_cfg.get('write_count_query')
                         if not all(isinstance(v, str) and v.strip() for v in (
                             raw_audit_cfg.get('db_spec'), raw_audit_cfg.get('db_file'),
-                            raw_audit_cfg.get('backup_file'), audit_query,
+                            raw_audit_cfg.get('backup_file'), audit_query, count_query,
                         )):
                             raise RuntimeError('EXTERNAL_AUDIT_CONFIG_REQUIRED')
+                        validate_isolated_firebird_target(raw_audit_cfg['db_spec'], raw_audit_cfg['db_file'], raw_audit_cfg['backup_file'])
                         audit_cfg = raw_audit_cfg
                         audit_env = dict(self.env)
                         if isinstance(audit_cfg.get('user'), str) and audit_cfg['user']:
@@ -3823,18 +3950,20 @@ class Runner:
                         audit_password = audit_cfg.get('password') or login.get('dw_password')
                         if isinstance(audit_password, str) and audit_password:
                             audit_env['ISC_PASSWORD'] = audit_password
+                            if audit_password not in self.external_secrets:
+                                self.external_secrets.append(audit_password)
                         audit_script = REPO / 'scripts/node-acceptance/dw-firebird-audit.mjs'
                         node_bin = build / 'resources/loginom/bin/node'
+                        reset_ran = True
                         self.phase('dw-reset', [
                             node_bin, audit_script, 'reset',
+                            '--db-spec', audit_cfg['db_spec'],
                             '--db-file', audit_cfg['db_file'],
                             '--backup-file', audit_cfg['backup_file'],
                             *(['--gbak-bin', audit_cfg['gbak_bin']] if audit_cfg.get('gbak_bin') else []),
                         ], folder, timeout=180, env=audit_env)
                         (folder / 'dw-audit.sql').write_text(audit_query, encoding='utf-8')
-                        count_query = pre_external.get('write_count_query') or audit_cfg.get('write_count_query')
-                        if count_query:
-                            (folder / 'dw-count.sql').write_text(count_query, encoding='utf-8')
+                        (folder / 'dw-count.sql').write_text(count_query, encoding='utf-8')
                         isql_args = ['--isql-bin', audit_cfg['isql_bin']] if audit_cfg.get('isql_bin') else []
                         allow_empty_before = bool(pre_external.get('allow_empty_before') or audit_cfg.get('allow_empty_before'))
                         self.phase('dw-snapshot-before', [
@@ -3846,15 +3975,14 @@ class Runner:
                             *(['--allow-empty'] if allow_empty_before else []),
                         ], folder, timeout=60, env=audit_env)
                         before_snap = read(folder / 'dw-before.json')
-                        if count_query:
-                            self.phase('dw-count-before', [
-                                node_bin, audit_script, 'snapshot',
-                                '--db-spec', audit_cfg['db_spec'],
-                                '--sql-file', folder / 'dw-count.sql',
-                                '--output', folder / 'dw-count-before.json',
-                                *isql_args,
-                            ], folder, timeout=60, env=audit_env)
-                            before_count = parse_write_count_snapshot(read(folder / 'dw-count-before.json'))
+                        self.phase('dw-count-before', [
+                            node_bin, audit_script, 'snapshot',
+                            '--db-spec', audit_cfg['db_spec'],
+                            '--sql-file', folder / 'dw-count.sql',
+                            '--output', folder / 'dw-count-before.json',
+                            *isql_args,
+                        ], folder, timeout=60, env=audit_env)
+                        before_count = parse_write_count_snapshot(read(folder / 'dw-count-before.json'))
                         if before_snap != pre_external.get('before'):
                             raise RuntimeError('EXTERNAL_BEFORE_MISMATCH')
                     session = None
@@ -3885,25 +4013,23 @@ class Runner:
                             *(['--allow-empty'] if allow_empty_after else []),
                         ], folder, timeout=60, env=audit_env)
                         after_snap = read(folder / 'dw-after.json')
-                        if count_query:
-                            self.phase('dw-count-after', [
-                                node_bin, audit_script, 'snapshot',
-                                '--db-spec', audit_cfg['db_spec'],
-                                '--sql-file', folder / 'dw-count.sql',
-                                '--output', folder / 'dw-count-after.json',
-                                *isql_args,
-                            ], folder, timeout=60, env=audit_env)
-                            after_count = parse_write_count_snapshot(read(folder / 'dw-count-after.json'))
-                            write_count = after_count - before_count
-                            if write_count < 0:
-                                raise RuntimeError('EXTERNAL_WRITE_COUNT_MISMATCH')
-                        else:
-                            write_count = count_model_node_executions(stage, external_contract['target_node_type'])
+                        self.phase('dw-count-after', [
+                            node_bin, audit_script, 'snapshot',
+                            '--db-spec', audit_cfg['db_spec'],
+                            '--sql-file', folder / 'dw-count.sql',
+                            '--output', folder / 'dw-count-after.json',
+                            *isql_args,
+                        ], folder, timeout=60, env=audit_env)
+                        after_count = parse_write_count_snapshot(read(folder / 'dw-count-after.json'))
+                        db_write_count = after_count - before_count
+                        model_write_count = count_model_node_executions(stage, external_contract['target_node_type'])
+                        if db_write_count < 0 or db_write_count != model_write_count:
+                            raise RuntimeError('EXTERNAL_WRITE_COUNT_MISMATCH')
                         generated_audit = folder / 'external-audit.json'
                         write(generated_audit, {
                             'before': before_snap,
                             'after': after_snap,
-                            'write_count': write_count,
+                            'write_count': db_write_count,
                             'cold_exports_executed': 0,
                             'source': 'automated',
                         })
@@ -3969,17 +4095,16 @@ class Runner:
                                 *isql_args,
                                 *(['--allow-empty'] if allow_empty_after else []),
                             ], folder, timeout=60, env=audit_env)
-                            after_cold_count = None
-                            if count_query:
-                                self.phase('dw-count-after-cold', [
-                                    node_bin, audit_script, 'snapshot',
-                                    '--db-spec', audit_cfg['db_spec'],
-                                    '--sql-file', folder / 'dw-count.sql',
-                                    '--output', folder / 'dw-count-after-cold.json',
-                                    *isql_args,
-                                ], folder, timeout=60, env=audit_env)
-                                after_cold_count = parse_write_count_snapshot(read(folder / 'dw-count-after-cold.json'))
-                            if read(folder / 'dw-after-cold.json') != after_snap or (count_query and after_cold_count != after_count):
+                            self.phase('dw-count-after-cold', [
+                                node_bin, audit_script, 'snapshot',
+                                '--db-spec', audit_cfg['db_spec'],
+                                '--sql-file', folder / 'dw-count.sql',
+                                '--output', folder / 'dw-count-after-cold.json',
+                                *isql_args,
+                            ], folder, timeout=60, env=audit_env)
+                            after_cold_count = parse_write_count_snapshot(read(folder / 'dw-count-after-cold.json'))
+                            final_audit_done = True
+                            if read(folder / 'dw-after-cold.json') != after_snap or after_cold_count != after_count:
                                 r['external_write_audit'] = 'FAIL'
                                 r['cold_exports_executed'] = 1
                                 raise RuntimeError('COLD_EXPORT_REEXECUTION_FORBIDDEN')
@@ -3989,10 +4114,29 @@ class Runner:
                             self.fs_files(spec, folder, login, build, 'fs-cold')
                     r['status'] = 'FAIL' if r.get('failure_class') else (D76_STATUS if r.get('csv') == D76_STATUS else 'PASS')
                 except Exception as error:
+                    if reset_ran and not final_audit_done and audit_cfg is not None and (folder / 'dw-audit.sql').is_file():
+                        try:
+                            isql_args = ['--isql-bin', audit_cfg['isql_bin']] if audit_cfg.get('isql_bin') else []
+                            self.phase('dw-snapshot-post-failure', [
+                                build / 'resources/loginom/bin/node',
+                                REPO / 'scripts/node-acceptance/dw-firebird-audit.mjs',
+                                'snapshot', '--db-spec', audit_cfg['db_spec'],
+                                '--sql-file', folder / 'dw-audit.sql',
+                                '--output', folder / 'dw-post-failure.json',
+                                *isql_args,
+                            ], folder, timeout=60, env=audit_env)
+                        except Exception as snap_error:
+                            r['post_failure_snapshot_error'] = redact_secrets(str(snap_error), self.external_secrets)
                     if isinstance(error, TimeoutError) and not r.get('started') and self.report['phase'].startswith('gate:'):
                         r.update(status='NOT_RUN', reason='BATCH_BUDGET_EXHAUSTED')
                     else:
                         self.failure(r, error, folder)
+                    if r.get('failure_class') in {
+                        'COLD_EXPORT_REEXECUTION_FORBIDDEN', 'EXTERNAL_AFTER_MISMATCH',
+                        'EXTERNAL_WRITE_COUNT_MISMATCH', 'EXTERNAL_WRITE_AMBIGUOUS_FAILURE',
+                        'EXTERNAL_BEFORE_MISMATCH', 'SECRET_IN_RESULT',
+                    }:
+                        batch_stop_reason = 'STOP_ON_EXTERNAL_DB_DEFECT'
                 finally:
                     if r.get('dataset'):
                         try: self.cleanup_d87(folder, login, build)
@@ -4006,7 +4150,20 @@ class Runner:
                 if r['status'] == 'PENDING': self.failure(r, error, self.out)
         finally:
             self.report.update(finished=time.time(), phase='complete')
-            self.save()
+            try:
+                self.save()
+            except RuntimeError as exc:
+                if 'SECRET_IN_RESULT' not in str(exc):
+                    raise
+                secrets = getattr(self, 'external_secrets', ())
+                self.report = redact_value(self.report, secrets)
+                for row in self.report.get('runs', []):
+                    if row.get('status') != 'PASS':
+                        row.update(status='FAIL', failure_class='SECRET_IN_RESULT')
+                self.report.update(finished=time.time(), phase='complete', secret_leak_redacted=True)
+                rendered = redact_secrets(summary(self.report), secrets)
+                write(self.out / 'results.json', self.report)
+                (self.out / 'summary.md').write_text(rendered)
 
 
 def active_worker_pid(out):

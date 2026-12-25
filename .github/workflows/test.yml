@@ -609,7 +609,7 @@ jobs:
         run: |
           python3 -B -m unittest -v
           python3 -B -m unittest discover -s ../node-acceptance/tests -p "test_run_check_*.py" -v
-          python3 -B -c 'import sys,unittest; skip={"test_logreg_selection_catalog_keeps_oracle_private_and_all_cells","test_logreg_custom_selection_cases_keep_oracle_private_and_exact"}; s=unittest.defaultTestLoader.discover("../node-acceptance/tests",pattern="test_run_check.py"); f=unittest.TestSuite([t for g in s for m in g for t in (m if isinstance(m,unittest.TestSuite) else [m]) if t._testMethodName not in skip]); assert f.countTestCases()>=150, f.countTestCases(); sys.exit(0 if unittest.TextTestRunner(verbosity=1).run(f).wasSuccessful() else 1)'
+          python3 -B -m unittest discover -s ../node-acceptance/tests -p "test_run_check.py" -v
           "$LOGINOM_AI_AGENT_TEST_NODE" --test ../node-acceptance/tests/required-checks.test.mjs ../node-acceptance/tests/expected-outputs.test.mjs ../node-acceptance/tests/export-input.test.mjs ../node-acceptance/tests/dw-write-audit.test.mjs ../../packages/loginom-runtime/client/test/exports-warehouse-guards.test.mjs
 
       - name: Run focused Studio runtime and product tests

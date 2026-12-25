@@ -36,7 +36,7 @@ test('JSON list resolves both refs and preserves protected paths with delimiters
  const head=r.commit(path);r.git('branch','proposed');
  r.git('checkout','-q','base');const base=r.commit('unrelated.md');
  assert.deepEqual(JSON.parse(r.list('--json','--head','proposed')),{
-  head,base,merge_base:mergeBase,paths:{'main-chat-approval':[path]},
+  head,base,merge_base:mergeBase,paths:{'main-chat-approval':[path]},explicit_cases:[],
  });
 });
 
@@ -384,14 +384,21 @@ test('frozen expected.json and oracle.py files require owner approval',t=>{
  const r=repo(t);
  const protectedPaths=[
   'docs/node-development/nodes/imports-warehouse/acceptance/expected.json',
+  'docs/node-development/nodes/imports-warehouse/acceptance/task.md',
+  'docs/node-development/nodes/imports-warehouse/acceptance/seed/sales-seed.json',
   'docs/node-development/nodes/exports-warehouse/acceptance/oracle.py',
   'docs/node-development/nodes/integration-restrequest/acceptance/modes/headers/expected.json',
+  'docs/node-development/nodes/integration-restrequest/acceptance/modes/headers/Expected.json',
   'docs/node-development/nodes/control-loop/acceptance/expected-for-offline.json',
+  'docs/node-development/variables/acceptance/expected.json',
+  'docs/node-development/graph/node-delete/acceptance/oracle.mjs',
   'scripts/node-acceptance/scenarios/linreg-lasso/expected.json',
   'scripts/node-acceptance/scenarios/linreg-lasso/oracle.py',
  ];
  for(const path of protectedPaths) r.commit(path);
- r.commit('docs/node-development/nodes/imports-warehouse/acceptance/task.md');
  r.commit('docs/node-development/nodes/imports-warehouse/plan.md');
- assert.deepEqual(JSON.parse(r.list('--json')).paths['owner-approval-always'],protectedPaths.sort());
+ const parsed=JSON.parse(r.list('--json'));
+ assert.deepEqual(parsed.paths['owner-approval-always'],protectedPaths.sort());
+ assert.ok(parsed.explicit_cases.includes('exports-warehouse'));
+ assert.ok(parsed.explicit_cases.includes('imports-warehouse'));
 });

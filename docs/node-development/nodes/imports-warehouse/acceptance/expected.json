@@ -7,6 +7,7 @@
     {
       "output_node_type": "imports.warehouse",
       "ordered": true,
+      "column_order": "exact",
       "columns": [
         {"name": "Product", "type": "string"},
         {"name": "AmountSum", "type": "real", "tolerance": {"abs": 0.0001}},

@@ -16,6 +16,7 @@ HERE = Path(__file__).resolve().parent
 
 def apply_policy(before, csv_path, policy="last_write_wins"):
     after = dict(before)
+    seen_input = set()
     with csv_path.open(encoding="utf-8", newline="") as handle:
         for row in csv.DictReader(handle):
             key = row["ProductKey"].strip()
@@ -23,7 +24,9 @@ def apply_policy(before, csv_path, policy="last_write_wins"):
             if policy == "last_write_wins":
                 after[key] = amount
             elif policy == "first_write_wins":
-                after.setdefault(key, amount)
+                if key not in seen_input:
+                    after[key] = amount
+                    seen_input.add(key)
             elif policy == "sum":
                 after[key] = str(int(after.get(key, "0")) + int(amount))
             else:

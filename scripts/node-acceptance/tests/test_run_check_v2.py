@@ -60,6 +60,8 @@ class RunCheckV2Tests(unittest.TestCase):
             expected = hashlib.sha256()
             expected.update(manifest.read_bytes())
             expected.update(b"\0")
+            expected.update(b"bin/loginom-ai-agent-cli")
+            expected.update(b"\0")
             expected.update(binary.read_bytes())
 
             digest = runner.compute_build_sha256(build)
@@ -96,8 +98,9 @@ class RunCheckV2Tests(unittest.TestCase):
         }
         login = runner.pair_login(copy.deepcopy(cfg), "reviewer.json", expected_url="http://127.0.0.1:18530/app/")
         self.assertEqual(login["package_directory"], "/own")
+        self.assertEqual(login["dw_password"], "isolated-dw-password")
         self.assertEqual(login["external_secrets"], ["isolated-dw-password", "extra-dw-token"])
-        with self.assertRaisesRegex(AssertionError, "SECRET_IN_RESULT"):
+        with self.assertRaisesRegex(RuntimeError, "SECRET_IN_RESULT"):
             runner.check_result_secrets({"detail": "leaked isolated-dw-password"}, login["external_secrets"])
         runner.check_result_secrets({"detail": "clean"}, login["external_secrets"])
 
@@ -142,10 +145,10 @@ class RunCheckV2Tests(unittest.TestCase):
         }, "/own/dw.lgp"))
 
     def test_secret_checks_catch_json_escaped_secrets_and_scrub_failure_journal(self):
-        tricky = 'p"a\\ss'
-        with self.assertRaisesRegex(AssertionError, "SECRET_IN_RESULT"):
+        tricky = 'пароль"\\секрет'
+        with self.assertRaisesRegex(RuntimeError, "SECRET_IN_RESULT"):
             runner.check_result_secrets({"detail": f"bad {tricky}"}, [tricky])
-        with self.assertRaisesRegex(AssertionError, "SECRET_IN_RESULT"):
+        with self.assertRaisesRegex(RuntimeError, "SECRET_IN_RESULT"):
             runner.check_text_secrets(f"raw {tricky}", [tricky])
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -272,7 +275,7 @@ class RunCheckV2Tests(unittest.TestCase):
                 instance.run()
             self.assertEqual(instance.report["runs"][0]["failure_class"], "COLD_EXPORT_REEXECUTION_FORBIDDEN")
 
-    def _run_automated_audit_case(self, *, before_snap, after_snap, after_cold_snap, write_count_query=None, include_config=True, counts=None):
+    def _run_automated_audit_case(self, *, before_snap, after_snap, after_cold_snap, write_count_query="SELECT 'CNT', COUNT(*) FROM log_tbl;\n", include_config=True, counts=(4, 5, 5), extra_scenarios=(), fail_after_model=False, use_demo_expected=False):
         import time
         from unittest.mock import patch
         with tempfile.TemporaryDirectory() as directory:
@@ -286,12 +289,13 @@ class RunCheckV2Tests(unittest.TestCase):
                 "expected_write_count": 1,
                 "before": {"A": "10", "B": "20"},
                 "after": {"A": "5", "B": "20", "C": "7"},
-                "audit_query": "SELECT k, v FROM t;\n",
             }
-            if write_count_query:
-                effect["write_count_query"] = write_count_query
             expected = {"package_path": "/own/dw.lgp", "nodes": [{"type": "exports.warehouse"}], "outputs": [], "external_effects": effect}
-            runner.write(src / "expected.json", expected)
+            if use_demo_expected:
+                runner.write(src / "expected-demo.json", expected)
+                (src / "task.md").write_text("demo", encoding="utf-8")
+            else:
+                runner.write(src / "expected.json", expected)
             (root / "pair").mkdir()
             worker_cfg = {
                 "package_directory": "/test",
@@ -304,6 +308,8 @@ class RunCheckV2Tests(unittest.TestCase):
                     "backup_file": "/srv/dw.fbk",
                     "user": "SYSDBA",
                     "password": "isolated-dw-password",
+                    "query": "SELECT k, v FROM t;\n",
+                    "write_count_query": write_count_query,
                 }
             runner.write(root / "pair/worker.json", worker_cfg)
             runner.write(root / "request.json", {
@@ -311,9 +317,10 @@ class RunCheckV2Tests(unittest.TestCase):
                 "model": "openai/gpt-6.1-terra", "variant": "high",
                 "expected_url": "http://127.0.0.1:18530/app/",
             })
+            runs = [{"scenario": "dw-export", "status": "PENDING"}] + [{"scenario": s, "status": "PENDING"} for s in extra_scenarios]
             runner.write(root / "results.json", {
                 "head": "a" * 40, "tree": "b" * 40, "started": time.time(), "phase": "build",
-                "runs": [{"scenario": "dw-export", "status": "PENDING"}],
+                "runs": runs,
             })
             instance = runner.Runner(root)
             fake_build = root / "build"
@@ -324,11 +331,18 @@ class RunCheckV2Tests(unittest.TestCase):
             generated_audit = {}
             def fake_model(step, stage, *args, **kwargs):
                 phases.append("model")
-                event = {"type": "tool_use", "part": {"tool": "loginom_dock_node_apply", "state": {
-                    "input": {"target": {"type": "exports.warehouse"}},
-                    "output": json.dumps({"status": "SUCCEEDED", "output": {"execution": {"status": "completed"}}}),
+                # Real createNodeOperationRunner shape: apply returns running, wait returns top-level execution.
+                apply_ev = {"type": "tool_use", "part": {"tool": "loginom_dock_node_apply", "state": {
+                    "input": {"operation_id": "op-1", "target": {"type": "exports.warehouse"}},
+                    "output": json.dumps({"operation_id": "op-1", "state": "running"}),
                 }}}
-                (stage / "model.stdout").write_text(json.dumps(event) + "\n", encoding="utf-8")
+                wait_ev = {"type": "tool_use", "part": {"tool": "loginom_dock_node_wait", "state": {
+                    "input": {"operation_id": "op-1"},
+                    "output": json.dumps({"operation_id": "op-1", "status": "SUCCEEDED", "execution": {"status": "completed", "execution_id": "exec-1"}}),
+                }}}
+                (stage / "model.stdout").write_text(json.dumps(apply_ev) + "\n" + json.dumps(wait_ev) + "\n", encoding="utf-8")
+                if fail_after_model:
+                    raise RuntimeError("MODEL_POST_ERROR")
                 return "sid", expected, None, None
             def fake_phase(name, command, folder, **kwargs):
                 instance.report["phase"] = name
@@ -364,18 +378,19 @@ class RunCheckV2Tests(unittest.TestCase):
             with patch.object(runner, "AUTH", fake_auth), \
                  patch.object(instance, "build", return_value=fake_build), \
                  patch.object(instance, "model", side_effect=fake_model), \
-                 patch.object(runner, "scenario", return_value={"source": src, "base": None, "no_csv": True}), \
+                 patch.object(runner, "scenario", return_value={"source": src, "prompt": src / "task.md", "base": None, "no_csv": True}), \
                  patch.object(instance, "phase", side_effect=fake_phase):
                 instance.run()
-            return instance.report["runs"][0], phases, generated_audit, instance.external_secrets
+            return instance.report["runs"], phases, generated_audit, instance.external_secrets
 
     def test_automated_external_audit_cycle_and_write_count_query(self):
-        run, phases, audit, secrets = self._run_automated_audit_case(
+        runs, phases, audit, secrets = self._run_automated_audit_case(
             before_snap={"A": "10", "B": "20"},
             after_snap={"A": "5", "B": "20", "C": "7"},
             after_cold_snap={"A": "5", "B": "20", "C": "7"},
         )
-        self.assertEqual(phases, ["setup", "dw-reset", "dw-snapshot-before", "model", "dw-snapshot-after", "cold", "dw-snapshot-after-cold"])
+        run = runs[0]
+        self.assertEqual(phases, ["setup", "dw-reset", "dw-snapshot-before", "dw-count-before", "model", "dw-snapshot-after", "dw-count-after", "cold", "dw-snapshot-after-cold", "dw-count-after-cold"])
         self.assertEqual(run["status"], "PASS")
         self.assertEqual(run["external_write_audit"], "PASS")
         self.assertEqual(run["cold_exports_executed"], 0)
@@ -384,43 +399,142 @@ class RunCheckV2Tests(unittest.TestCase):
         self.assertEqual(audit["source"], "automated")
         self.assertIn("isolated-dw-password", secrets)
 
-        run_q, phases_q, audit_q, _ = self._run_automated_audit_case(
-            before_snap={"A": "10", "B": "20"},
-            after_snap={"A": "5", "B": "20", "C": "7"},
-            after_cold_snap={"A": "5", "B": "20", "C": "7"},
-            write_count_query="SELECT 'CNT', COUNT(*) FROM log_tbl;\n",
-            counts=(4, 5, 5),
-        )
-        self.assertEqual(phases_q, ["setup", "dw-reset", "dw-snapshot-before", "dw-count-before", "model", "dw-snapshot-after", "dw-count-after", "cold", "dw-snapshot-after-cold", "dw-count-after-cold"])
-        self.assertEqual(run_q["status"], "PASS")
-        self.assertEqual(audit_q["write_count"], 1)
-
     def test_automated_external_audit_fail_closed_cases(self):
-        run_before, phases_before, _, _ = self._run_automated_audit_case(
+        runs_before, phases_before, _, _ = self._run_automated_audit_case(
             before_snap={"A": "99", "B": "20"},
             after_snap={"A": "5", "B": "20", "C": "7"},
             after_cold_snap={"A": "5", "B": "20", "C": "7"},
         )
-        self.assertEqual(run_before["failure_class"], "EXTERNAL_BEFORE_MISMATCH")
+        self.assertEqual(runs_before[0]["failure_class"], "EXTERNAL_BEFORE_MISMATCH")
         self.assertNotIn("model", phases_before)
 
-        run_cold, _, _, _ = self._run_automated_audit_case(
+        runs_cold, phases_cold, _, _ = self._run_automated_audit_case(
             before_snap={"A": "10", "B": "20"},
             after_snap={"A": "5", "B": "20", "C": "7"},
             after_cold_snap={"A": "999", "B": "20", "C": "7"},
+            extra_scenarios=("dw-export-2",),
         )
-        self.assertEqual(run_cold["failure_class"], "COLD_EXPORT_REEXECUTION_FORBIDDEN")
-        self.assertEqual(run_cold["external_write_audit"], "FAIL")
-        self.assertEqual(run_cold["cold_exports_executed"], 1)
+        self.assertEqual(runs_cold[0]["failure_class"], "COLD_EXPORT_REEXECUTION_FORBIDDEN")
+        self.assertEqual(runs_cold[0]["external_write_audit"], "FAIL")
+        self.assertEqual(runs_cold[0]["cold_exports_executed"], 1)
+        self.assertEqual(runs_cold[1]["status"], "NOT_RUN")
+        self.assertEqual(runs_cold[1]["reason"], "STOP_ON_EXTERNAL_DB_DEFECT")
+        self.assertEqual(phases_cold.count("dw-reset"), 1)
 
-        run_missing, phases_missing, _, _ = self._run_automated_audit_case(
+        runs_missing, phases_missing, _, _ = self._run_automated_audit_case(
             before_snap={"A": "10", "B": "20"},
             after_snap={"A": "5", "B": "20", "C": "7"},
             after_cold_snap={"A": "5", "B": "20", "C": "7"},
             include_config=False,
+            use_demo_expected=True,
         )
-        self.assertEqual(run_missing["failure_class"], "EXTERNAL_AUDIT_CONFIG_REQUIRED")
+        self.assertEqual(runs_missing[0]["failure_class"], "EXTERNAL_AUDIT_CONFIG_REQUIRED")
         self.assertNotIn("model", phases_missing)
+
+        runs_post, phases_post, _, _ = self._run_automated_audit_case(
+            before_snap={"A": "10", "B": "20"},
+            after_snap={"A": "5", "B": "20", "C": "7"},
+            after_cold_snap={"A": "5", "B": "20", "C": "7"},
+            fail_after_model=True,
+        )
+        self.assertEqual(runs_post[0]["failure_class"], "MODEL_POST_ERROR")
+        self.assertIn("dw-snapshot-post-failure", phases_post)
+
+    def test_count_model_node_executions_uses_real_apply_wait_protocol(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stage = Path(directory)
+            events = [
+                {"type": "tool_use", "part": {"tool": "loginom_dock_node_apply", "state": {
+                    "input": {"operation_id": "op-1", "target": {"type": "exports.warehouse"}},
+                    "output": json.dumps({"operation_id": "op-1", "state": "running"}),
+                }}},
+                {"type": "tool_use", "part": {"tool": "loginom_dock_node_wait", "state": {
+                    "input": {"operation_id": "op-1"},
+                    "output": json.dumps({"operation_id": "op-1", "status": "SUCCEEDED", "execution": {"status": "completed", "execution_id": "ex-1"}}),
+                }}},
+                {"type": "tool_use", "part": {"tool": "loginom_dock_node_status", "state": {
+                    "input": {"operation_id": "op-1"},
+                    "output": json.dumps({"operation_id": "op-1", "status": "SUCCEEDED", "execution": {"status": "completed", "execution_id": "ex-1"}}),
+                }}},
+                {"type": "tool_use", "part": {"tool": "loginom_dock_node_apply", "state": {
+                    "input": {"operation_id": "op-2", "target": {"type": "exports.warehouse"}},
+                    "output": json.dumps({"operation_id": "op-2", "status": "SUCCEEDED", "execution": {"status": "not_requested"}}),
+                }}},
+            ]
+            (stage / "model.stdout").write_text("\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8")
+            self.assertEqual(runner.count_model_node_executions(stage, "exports.warehouse"), 1)
+
+            events.append({"type": "tool_use", "part": {"tool": "loginom_dock_node_apply", "state": {
+                "input": {"operation_id": "op-3", "target": {"type": "exports.warehouse"}},
+                "output": json.dumps({"operation_id": "op-3", "status": "FAILED", "effect_possible": True}),
+            }}})
+            (stage / "model.stdout").write_text("\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "EXTERNAL_WRITE_AMBIGUOUS_FAILURE"):
+                runner.count_model_node_executions(stage, "exports.warehouse")
+
+    def test_build_sha256_detects_tampered_resource_node_and_save_confirmed_rejects_conflict(self):
+        with tempfile.TemporaryDirectory() as directory:
+            build = Path(directory)
+            node_bin = build / "resources/loginom/bin/node"
+            node_bin.parent.mkdir(parents=True)
+            node_bin.write_bytes(b"real-node")
+            runner.write(build / "cli-manifest.json", {
+                "format": "loginom-cli-artifact-v1",
+                "metadata": {"sourceCommit": "a" * 40, "sourceDirty": False},
+                "files": [{"path": "resources/loginom/bin/node", "sha256": hashlib.sha256(b"real-node").hexdigest(), "mode": 493}],
+            })
+            self.assertEqual(len(runner.compute_build_sha256(build)), 64)
+            node_bin.write_bytes(b"evil-node")
+            with self.assertRaisesRegex(ValueError, "BUILD_MANIFEST_TAMPERED"):
+                runner.compute_build_sha256(build)
+
+        self.assertFalse(runner.save_confirmed({}, {
+            "status": "SUCCEEDED", "action_key": "package.save_as",
+            "output": {"save_completed": True, "path": "/wrong.lgp", "package_ref": {"kind": "package", "path": "/own/dw.lgp", "active_identity": "/own/dw.lgp"}},
+        }, "/own/dw.lgp"))
+
+    def test_warehouse_scenarios_resolve_and_isc_env_is_scrubbed(self):
+        import os
+        from unittest.mock import patch
+        imp = runner.scenario("imports-warehouse")
+        exp = runner.scenario("exports-warehouse")
+        self.assertTrue(imp["prompt"].is_file())
+        self.assertTrue(exp["prompt"].is_file())
+        self.assertTrue(exp["no_csv"])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            runner.write(root / "request.json", {"model_timeout": 1800})
+            runner.write(root / "results.json", {"started": 1000.0, "runs": [{"scenario": "s1"}]})
+            with patch.dict(os.environ, {"ISC_PASSWORD": "inherited-db-secret", "ISC_USER": "SYSDBA"}):
+                inst = runner.Runner(root)
+            self.assertNotIn("ISC_PASSWORD", inst.env)
+            self.assertNotIn("ISC_USER", inst.env)
+
+    def test_secret_collision_still_writes_finished_report_so_wait_never_hangs(self):
+        from unittest.mock import patch
+        import time
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "pair").mkdir()
+            runner.write(root / "pair/worker.json", {
+                "package_directory": "/test",
+                "loginom": {"username": "worker", "password": "worker", "url": "http://127.0.0.1:18530/app/"},
+            })
+            runner.write(root / "request.json", {"pair": str(root / "pair"), "cold": False, "role": "worker"})
+            runner.write(root / "results.json", {
+                "head": "a" * 40, "tree": "b" * 40, "started": time.time(), "phase": "build",
+                "runs": [{"scenario": "s1", "status": "PENDING"}],
+            })
+            inst = runner.Runner(root)
+            fake_build = root / "build"
+            (fake_build / "resources/loginom/bin").mkdir(parents=True)
+            with patch.object(inst, "build", return_value=fake_build), \
+                 patch.object(inst, "phase", side_effect=RuntimeError("boom worker")):
+                inst.run()
+            final = runner.read(root / "results.json")
+            self.assertEqual(final["phase"], "complete")
+            self.assertIsInstance(final["finished"], float)
+            self.assertEqual(final["runs"][0]["failure_class"], "SECRET_IN_RESULT")
 
     def test_pair_login_adds_external_audit_password_to_secrets(self):
         login = runner.pair_login({
@@ -428,7 +542,7 @@ class RunCheckV2Tests(unittest.TestCase):
             "loginom": {"username": "wrk", "url": "http://127.0.0.1:18530/app/"},
             "external_audit": {"db_spec": "127.0.0.1/18530:/srv/dw.fdb", "password": "isolated-audit-secret"},
         }, "worker.json")
-        with self.assertRaisesRegex(AssertionError, "SECRET_IN_RESULT"):
+        with self.assertRaisesRegex(RuntimeError, "SECRET_IN_RESULT"):
             runner.check_result_secrets({"detail": "leaked isolated-audit-secret"}, login["external_secrets"])
 
 

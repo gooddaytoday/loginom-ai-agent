@@ -3,26 +3,58 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 
+const ISOLATED_DB_SPEC_RE = /^(?:127\.0\.0\.1|localhost)\/(185[3-9][0-9]):(.+\.fdb)$/i;
+
+export function validateIsolatedFirebirdTarget({ dbSpec, dbFile, backupFile } = {}) {
+  if (typeof dbSpec !== 'string' || typeof dbFile !== 'string' || !dbSpec.trim() || !dbFile.trim()) {
+    throw Error('FIREBIRD_TARGET_NOT_ISOLATED');
+  }
+  const match = ISOLATED_DB_SPEC_RE.exec(dbSpec.trim());
+  if (!match) throw Error('FIREBIRD_TARGET_NOT_ISOLATED');
+  const specPath = match[2];
+  if (specPath.split(/[\\/]/).includes('..') || dbFile.split(/[\\/]/).includes('..')) {
+    throw Error('FIREBIRD_TARGET_NOT_ISOLATED');
+  }
+  const resolvedDb = resolve(dbFile);
+  if (resolve(specPath) !== resolvedDb) throw Error('FIREBIRD_TARGET_NOT_ISOLATED');
+  if (backupFile !== undefined) {
+    if (
+      typeof backupFile !== 'string'
+      || !backupFile.trim()
+      || !/\.fbk$/i.test(backupFile.trim())
+      || backupFile.split(/[\\/]/).includes('..')
+      || resolve(backupFile) === resolvedDb
+    ) {
+      throw Error('FIREBIRD_TARGET_NOT_ISOLATED');
+    }
+  }
+  return { port: Number(match[1]), dbFile: resolvedDb };
+}
+
 export function parseIsqlKeyValueRows(stdout, { allowEmpty = false } = {}) {
   const lines = String(stdout ?? '')
     .split(/\r?\n/)
     .map(line => line.trim())
     .filter(line => line.length > 0);
   if (lines.length === 0) {
-    if (allowEmpty) return {};
+    if (allowEmpty) return Object.create(null);
     throw Error('ISQL_EMPTY_OUTPUT');
   }
-  const result = {};
+  const rows = new Map();
   for (const line of lines) {
     const idx = line.indexOf('|');
     if (idx <= 0) throw Error(`ISQL_UNEXPECTED_LINE:${line}`);
     const key = line.slice(0, idx).trim();
     const value = line.slice(idx + 1).trim();
     if (!key) throw Error(`ISQL_UNEXPECTED_LINE:${line}`);
-    if (Object.hasOwn(result, key)) throw Error(`ISQL_DUPLICATE_KEY:${key}`);
-    result[key] = value;
+    if (rows.has(key)) throw Error(`ISQL_DUPLICATE_KEY:${key}`);
+    rows.set(key, value);
   }
-  return Object.fromEntries(Object.entries(result).sort(([a], [b]) => a.localeCompare(b)));
+  const out = Object.create(null);
+  for (const [key, value] of [...rows.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+    Object.defineProperty(out, key, { value, enumerable: true, writable: true, configurable: true });
+  }
+  return out;
 }
 
 export function buildExternalAuditReport({ before, after, writeCount, coldExportsExecuted = 0 }) {
@@ -43,13 +75,15 @@ function firebirdEnv(user, password, baseEnv = process.env) {
 
 export function resetFirebirdDatabase({
   gbakBin = 'gbak',
+  dbSpec,
   backupFile,
   dbFile,
   user,
   password,
   execFileSyncFn = execFileSync,
 }) {
-  if (!backupFile || !dbFile) throw Error('FIREBIRD_RESET_ARGS_REQUIRED');
+  if (!backupFile || !dbFile || !dbSpec) throw Error('FIREBIRD_RESET_ARGS_REQUIRED');
+  validateIsolatedFirebirdTarget({ dbSpec, dbFile, backupFile });
   return execFileSyncFn(gbakBin, ['-c', '-rep', backupFile, dbFile], {
     env: firebirdEnv(user, password),
     encoding: 'utf8',
@@ -95,6 +129,7 @@ function runCli(argv) {
   if (command === 'reset') {
     resetFirebirdDatabase({
       gbakBin: values['gbak-bin'] || 'gbak',
+      dbSpec: values['db-spec'],
       backupFile: values['backup-file'],
       dbFile: values['db-file'],
       user,

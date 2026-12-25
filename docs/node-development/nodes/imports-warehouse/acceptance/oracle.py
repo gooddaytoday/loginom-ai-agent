@@ -39,7 +39,13 @@ def main():
     computed = compute_rows(seed)
     if args.check:
         expected = json.loads(args.expected.read_text(encoding="utf-8"))
-        actual = expected["outputs"][0]["rows"]
+        out = expected["outputs"][0]
+        expected_cols = ["Product", "AmountSum", "RowCount", "AmountMin", "AmountMax", "AmountAvg"]
+        actual_cols = [col["name"] for col in out["columns"]]
+        if out.get("column_order") != "exact" or actual_cols != expected_cols:
+            print(f"ORACLE_SCHEMA_MISMATCH: expected exact {expected_cols}, got {out.get('column_order')} {actual_cols}", file=sys.stderr)
+            return 1
+        actual = out["rows"]
         if actual != computed:
             print(f"ORACLE_MISMATCH: expected {computed}, got {actual}", file=sys.stderr)
             return 1

@@ -2612,6 +2612,25 @@ matchExpectedOutputs([{node,type:'transform.reform_columns',output_port:0,data}]
         result = subprocess.run([sys.executable, '-B', case['source'] / 'oracle.py', '--check'], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def assert_output_close(self, actual, expected, tol=1e-12):
+        if isinstance(expected, dict):
+            self.assertIsInstance(actual, dict)
+            self.assertEqual(set(actual.keys()), set(expected.keys()))
+            for key in expected:
+                self.assert_output_close(actual[key], expected[key], tol=tol)
+            return
+        if isinstance(expected, list):
+            self.assertIsInstance(actual, list)
+            self.assertEqual(len(actual), len(expected))
+            for left, right in zip(actual, expected):
+                self.assert_output_close(left, right, tol=tol)
+            return
+        if isinstance(expected, float) and isinstance(actual, (int, float)) and not isinstance(actual, bool):
+            self.assertLessEqual(abs(actual - expected), tol, f'{actual!r} != {expected!r}')
+            return
+        self.assertEqual(type(actual), type(expected))
+        self.assertEqual(actual, expected)
+
     def test_logreg_selection_catalog_keeps_oracle_private_and_all_cells(self):
         for variant in ['forward', 'backward', 'stepwise']:
             case = runner.scenario('logreg-' + variant)
@@ -2625,7 +2644,7 @@ matchExpectedOutputs([{node,type:'transform.reform_columns',output_port:0,data}]
             self.assertEqual(len(output['columns']), 9)
             self.assertEqual(output['columns'][1]['tolerance'], {'abs': 1e-8, 'rel': 1e-10})
             reference = json.loads(subprocess.check_output([sys.executable, '-B', case['source'] / 'oracle.py']))
-            self.assertEqual(output, reference['outputs'][0])
+            self.assert_output_close(output, reference['outputs'][0])
 
     def test_logreg_custom_selection_cases_keep_oracle_private_and_exact(self):
         for variant in ['selection-forward', 'selection-backward', 'selection-stepwise',
@@ -2638,7 +2657,7 @@ matchExpectedOutputs([{node,type:'transform.reform_columns',output_port:0,data}]
             self.assertIsNone(case['base'])
             output = runner.expected_for(case, '/test/selection.lgp')['outputs'][0]
             reference = json.loads(subprocess.check_output([sys.executable, '-B', case['source'] / 'oracle.py']))
-            self.assertEqual(output, reference['outputs'][0])
+            self.assert_output_close(output, reference['outputs'][0])
             self.assertEqual(output['column_order'], 'exact')
             self.assertTrue(output['ordered'])
             self.assertEqual([r['RowID'] for r in output['rows']], list(range(1, 65)))

@@ -10,6 +10,7 @@ import {
   buildExternalAuditReport,
   resetFirebirdDatabase,
   queryFirebirdIsql,
+  validateIsolatedFirebirdTarget,
 } from '../dw-firebird-audit.mjs';
 
 const sampleExpected = () => ({
@@ -84,7 +85,8 @@ test('verifyExternalWriteAudit accepts exact match and catches double-write or c
 
 test('dw-firebird-audit parses isql rows and passes passwords strictly via env', () => {
   const rows = parseIsqlKeyValueRows('  B|20  \n\nA|10\nC|7\n');
-  assert.deepEqual(rows, { A: '10', B: '20', C: '7' });
+  assert.equal(Object.getPrototypeOf(rows), null);
+  assert.deepEqual({ ...rows }, { A: '10', B: '20', C: '7' });
 
   const calls = [];
   const fakeExec = (bin, argv, options) => {
@@ -93,6 +95,7 @@ test('dw-firebird-audit parses isql rows and passes passwords strictly via env',
   };
   resetFirebirdDatabase({
     gbakBin: 'gbak',
+    dbSpec: '127.0.0.1/18530:/tmp/dw.fdb',
     backupFile: '/tmp/dw.fbk',
     dbFile: '/tmp/dw.fdb',
     user: 'SYSDBA',
@@ -101,7 +104,7 @@ test('dw-firebird-audit parses isql rows and passes passwords strictly via env',
   });
   queryFirebirdIsql({
     isqlBin: 'isql',
-    dbSpec: '127.0.0.1/3050:/tmp/dw.fdb',
+    dbSpec: '127.0.0.1/18530:/tmp/dw.fdb',
     sql: 'SELECT k, v FROM t;\n',
     user: 'SYSDBA',
     password: 'secret-test-password',
@@ -114,7 +117,7 @@ test('dw-firebird-audit parses isql rows and passes passwords strictly via env',
   assert.equal(calls[0].options.env.ISC_PASSWORD, 'secret-test-password');
   assert.ok(!calls[0].argv.join(' ').includes('secret-test-password'));
 
-  assert.deepEqual(calls[1].argv, ['-q', '127.0.0.1/3050:/tmp/dw.fdb']);
+  assert.deepEqual(calls[1].argv, ['-q', '127.0.0.1/18530:/tmp/dw.fdb']);
   assert.equal(calls[1].options.input, 'SELECT k, v FROM t;\n');
   assert.equal(calls[1].options.env.ISC_PASSWORD, 'secret-test-password');
   assert.ok(!calls[1].argv.join(' ').includes('secret-test-password'));
@@ -124,7 +127,9 @@ test('parseIsqlKeyValueRows rejects duplicate keys, non-delimited lines, and emp
   assert.throws(() => parseIsqlKeyValueRows('A|15\nA|5\n'), /ISQL_DUPLICATE_KEY:A/);
   assert.throws(() => parseIsqlKeyValueRows('KEY VALUE\n---\nA|5\n'), /ISQL_UNEXPECTED_LINE/);
   assert.throws(() => parseIsqlKeyValueRows('  \n\t\n'), /ISQL_EMPTY_OUTPUT/);
-  assert.deepEqual(parseIsqlKeyValueRows('', { allowEmpty: true }), {});
+  const empty = parseIsqlKeyValueRows('', { allowEmpty: true });
+  assert.equal(Object.getPrototypeOf(empty), null);
+  assert.deepEqual({ ...empty }, {});
 });
 
 test('cold-check handles empty outputs with externalEffects without TypeError and preserves nonzero cold_exports_executed', async () => {
@@ -180,9 +185,9 @@ if (isIsql) process.stdout.write('B|20\\nA|5\\n');
     writeFileSync(sqlFile, 'SELECT k, v FROM t;\n', 'utf8');
 
     const env = { ...process.env, ISC_USER: 'SYSDBA', ISC_PASSWORD: 'isolated-cli-secret' };
-    const r1 = spawnSync(process.execPath, [cli, 'reset', '--db-file', join(dir, 'dw.fdb'), '--backup-file', join(dir, 'dw.fbk'), '--gbak-bin', fakeGbak], { env, encoding: 'utf8' });
+    const r1 = spawnSync(process.execPath, [cli, 'reset', '--db-spec', `127.0.0.1/18530:${join(dir, 'dw.fdb')}`, '--db-file', join(dir, 'dw.fdb'), '--backup-file', join(dir, 'dw.fbk'), '--gbak-bin', fakeGbak], { env, encoding: 'utf8' });
     assert.equal(r1.status, 0, r1.stderr);
-    const r2 = spawnSync(process.execPath, [cli, 'snapshot', '--db-spec', '127.0.0.1/3050:dw.fdb', '--sql-file', sqlFile, '--output', outFile, '--isql-bin', fakeIsql], { env, encoding: 'utf8' });
+    const r2 = spawnSync(process.execPath, [cli, 'snapshot', '--db-spec', `127.0.0.1/18530:${join(dir, 'dw.fdb')}`, '--sql-file', sqlFile, '--output', outFile, '--isql-bin', fakeIsql], { env, encoding: 'utf8' });
     assert.equal(r2.status, 0, r2.stderr);
 
     assert.deepEqual(JSON.parse(readFileSync(outFile, 'utf8')), { A: '5', B: '20' });
@@ -198,4 +203,47 @@ if (isIsql) process.stdout.write('B|20\\nA|5\\n');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('validateIsolatedFirebirdTarget rejects non-isolated targets and mismatches', () => {
+  assert.deepEqual(
+    validateIsolatedFirebirdTarget({ dbSpec: '127.0.0.1/18530:/srv/dw.fdb', dbFile: '/srv/dw.fdb', backupFile: '/srv/dw.fbk' }),
+    { port: 18530, dbFile: '/srv/dw.fdb' },
+  );
+  for (const bad of [
+    { dbSpec: '10.0.0.5/18530:/srv/dw.fdb', dbFile: '/srv/dw.fdb', backupFile: '/srv/dw.fbk' },
+    { dbSpec: '127.0.0.1/3050:/srv/dw.fdb', dbFile: '/srv/dw.fdb', backupFile: '/srv/dw.fbk' },
+    { dbSpec: '127.0.0.1/18530:/srv/other.fdb', dbFile: '/srv/dw.fdb', backupFile: '/srv/dw.fbk' },
+    { dbSpec: '127.0.0.1/18530:/srv/../dw.fdb', dbFile: '/srv/dw.fdb', backupFile: '/srv/dw.fbk' },
+    { dbSpec: '127.0.0.1/18530:/srv/dw.fdb', dbFile: '/srv/dw.fdb', backupFile: '/srv/dw.fdb' },
+    { dbSpec: '127.0.0.1/18530:/srv/dw.fdb', dbFile: '/srv/dw.fdb', backupFile: '/srv/dw.sql' },
+  ]) {
+    assert.throws(() => validateIsolatedFirebirdTarget(bad), /FIREBIRD_TARGET_NOT_ISOLATED/);
+  }
+});
+
+test('parseIsqlKeyValueRows preserves __proto__ and rejects duplicate __proto__', () => {
+  const parsed = parseIsqlKeyValueRows('A|1\n__proto__|2\n');
+  assert.equal(Object.getPrototypeOf(parsed), null);
+  assert.equal(parsed.A, '1');
+  assert.equal(parsed['__proto__'], '2');
+  assert.throws(() => parseIsqlKeyValueRows('__proto__|1\n__proto__|2\n'), /ISQL_DUPLICATE_KEY:__proto__/);
+});
+
+test('parseExpectedExternalEffects rejects untrusted SQL queries in expected.json', () => {
+  for (const key of ['audit_query', 'write_count_query']) {
+    const bad = sampleExpected();
+    bad.external_effects[key] = 'SELECT 1;';
+    assert.throws(() => parseExpectedExternalEffects(bad), /EXPECTED_EXTERNAL_EFFECTS_INVALID/);
+  }
+});
+
+test('cold-check enforces strict integer cold_exports_executed, export graph link, and redacted rethrow', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const source = await readFile(new URL('../cold-check.mjs', import.meta.url), 'utf8');
+  assert.match(source, /!Number\.isSafeInteger\(auditPayload\?\.cold_exports_executed\)/);
+  assert.match(source, /COLD_EXTERNAL_EXPORT_NODE_COUNT/);
+  assert.match(source, /COLD_EXTERNAL_EXPORT_LINK_MISSING/);
+  assert.match(source, /knownSecretVariants/);
+  assert.match(source, /throw Error\(state\.failure\)/);
 });

@@ -56,7 +56,8 @@ STUDIO_SCOPED_PREFIXES = (
     "docs/studio-capabilities/",
     ".agents/skills/studio-orchestrator/",
 )
-NON_PRODUCT_PREFIXES = ("docs/", ".agents/skills/", "scripts/studio-capabilities/", "scripts/node-acceptance/tests/")
+NON_PRODUCT_PREFIXES = ("docs/", ".agents/skills/", "scripts/studio-capabilities/")
+HARNESS_TEST_ONLY_RE = re.compile(r"^scripts/node-acceptance/tests/(?:test_[^/]+\.py|[^/]+\.test\.mjs)$")
 NON_PRODUCT_FILES = ("AGENTS.md", "README.md")
 SHARED_QA_FILES = frozenset({SKILL + "SKILL.md"})
 STUDIO_ONLY_PREFIXES = (STUDIO_OPS, SKILL + "references/studio/")
@@ -75,16 +76,25 @@ STUDIO_SHARED_CLIENT_FILES = frozenset({
     "managed-entry.mjs", "storage-policy.mjs", "observation-pages.mjs",
 })
 EXTERNAL_WRITE_HANDLER_RE = re.compile(
-    r"^packages/loginom-runtime/client/lib/exports-(?!text\b|excel\b|lgd\b)[^/]+\.mjs$"
+    r"^packages/loginom-runtime/client/lib/(?:exports-(?!text\b|excel\b|lgd\b)|.*warehouse.*export|.*export.*warehouse).*\.mjs$"
 )
-DATA_CORRUPTION_CLASSES = frozenset({
-    "DATA_CORRUPTION", "DEFECT_DATA_LOSS", "EXTERNAL_WRITE_MISMATCH",
-    "EXTERNAL_BEFORE_MISMATCH", "EXTERNAL_AFTER_MISMATCH",
-    "EXTERNAL_WRITE_COUNT_MISMATCH", "EXTERNAL_AUDIT_REQUIRED",
-    "EXTERNAL_AUDIT_INVALID", "COLD_EXPORT_REEXECUTION_FORBIDDEN",
-    "COLD_EXPORT_REEXECUTED", "SECRET_IN_RESULT",
-    "CSV_VALUES_OR_ORDER", "COLD_OUTPUT_NOT_UNIQUELY_MATCHED",
+EXTERNAL_WRITE_REF_RE = re.compile(
+    r"^packages/product/skills/loginom-automation/references/nodes/exports\.(?:warehouse|database)[^/]*\.md$"
+)
+EXTERNAL_AUDIT_PHASES = frozenset({
+    "dw-reset", "dw-snapshot-before", "model",
+    "dw-snapshot-after", "cold", "dw-snapshot-after-cold",
 })
+ALLOWED_TRANSIENT_FAILURE_CLASSES = frozenset({
+    "UI_TIMEOUT", "TRANSIENT_UI", "BROWSER_START_FAILED",
+    "LOGINOM_RUNTIME_TIMEOUT", "NETWORK_TIMEOUT",
+    "MODEL_TIMEOUT", "LOAD_SPACING_BUDGET",
+})
+EXTERNAL_WRITE_SCENARIOS = frozenset({"exports-warehouse"})
+
+
+def is_external_write_path(path):
+    return bool(EXTERNAL_WRITE_HANDLER_RE.fullmatch(path) or EXTERNAL_WRITE_REF_RE.fullmatch(path))
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 NODE_MODEL_ID = "openai/gpt-6.1-terra/high"
 QA_KEYS = ("CLI_BUILD", "QA_CONTOUR_A", "QA_CONTOUR_B", "LGP_UNCHANGED")
@@ -436,7 +446,7 @@ def classify_pr_qa_modes(obligations, reviewed_sha):
         raise RuntimeError("QA_REQUIRED: empty PR diff")
     product = [
         path for path in pr_changed
-        if not (path.startswith(NON_PRODUCT_PREFIXES) or path in NON_PRODUCT_FILES)
+        if not (path.startswith(NON_PRODUCT_PREFIXES) or path in NON_PRODUCT_FILES or HARNESS_TEST_ONLY_RE.fullmatch(path))
     ]
     if not product:
         return frozenset()
@@ -494,7 +504,7 @@ def load_result_file(path):
     return hashlib.sha256(raw_bytes).hexdigest(), data
 
 
-def verify_node_evidence(evidence_file, reviewed_sha, pr_changed):
+def verify_node_evidence(evidence_file, reviewed_sha, pr_changed, obligations=None):
     if evidence_file is None:
         raise RuntimeError("NODE_QA_REQUIRED: provide --node-evidence-file")
     evidence = load_json_object(evidence_file, "NODE_QA_REQUIRED")
@@ -510,27 +520,62 @@ def verify_node_evidence(evidence_file, reviewed_sha, pr_changed):
     if len(set(all_paths)) != len(all_paths):
         raise RuntimeError("NODE_QA_REQUIRED: worker_results and reviewer_results must be distinct files")
     required_scenarios = evidence.get("required_scenarios")
-    if required_scenarios is not None and (
+    if (
         not isinstance(required_scenarios, list)
         or not required_scenarios
         or not all(isinstance(name, str) and name.strip() for name in required_scenarios)
     ):
         raise RuntimeError("NODE_QA_REQUIRED: required_scenarios must be a non-empty list of scenario names")
-    external_write = bool(evidence.get("external_write")) or any(
-        EXTERNAL_WRITE_HANDLER_RE.fullmatch(path) for path in pr_changed
-    )
+    required_set = {name.strip() for name in required_scenarios}
+    path_requires_external = any(is_external_write_path(path) for path in pr_changed)
+    if path_requires_external and evidence.get("external_write") is False:
+        raise RuntimeError("NODE_QA_REQUIRED: external_write cannot be false for external-write changes")
+    external_write = bool(evidence.get("external_write")) or path_requires_external
+    explicit_cases = (obligations or {}).get("explicit_cases")
+    if isinstance(explicit_cases, list) and explicit_cases:
+        missing_base = sorted(set(explicit_cases) - required_set)
+        if missing_base:
+            raise RuntimeError(
+                "NODE_QA_REQUIRED: required_scenarios missing base-branch scenarios: " + ", ".join(missing_base)
+            )
+    raw_ext_scenarios = evidence.get("external_write_scenarios")
+    if raw_ext_scenarios is not None:
+        if (
+            not isinstance(raw_ext_scenarios, list)
+            or not raw_ext_scenarios
+            or not all(isinstance(name, str) and name.strip() for name in raw_ext_scenarios)
+        ):
+            raise RuntimeError("NODE_QA_REQUIRED: external_write_scenarios must be a non-empty list")
+        external_scenarios = {name.strip() for name in raw_ext_scenarios}
+    else:
+        external_scenarios = set(required_set) if external_write else set()
+    if path_requires_external and isinstance(explicit_cases, list):
+        missing_ext = (set(explicit_cases) & EXTERNAL_WRITE_SCENARIOS) - external_scenarios
+        if missing_ext:
+            raise RuntimeError(
+                "NODE_QA_REQUIRED: external_write_scenarios missing: " + ", ".join(sorted(missing_ext))
+            )
     role_hashes = {}
     accounts = {}
     scenarios_by_role = {}
     for expected_role, paths in (("worker", worker_paths), ("reviewer", reviewer_paths)):
         hashes = set()
         by_scenario = defaultdict(list)
+        started_by_scenario = defaultdict(set)
         role_account = None
         for path in paths:
             digest, report = load_result_file(path)
+            if digest in hashes:
+                raise RuntimeError(f"NODE_QA_REQUIRED: duplicate report bytes within {expected_role}")
             hashes.add(digest)
             if report.get("phase") != "complete" or not isinstance(report.get("finished"), (int, float)):
                 raise RuntimeError(f"NODE_QA_REQUIRED: {expected_role} report at {path} is not complete")
+            tree = report.get("tree")
+            if not isinstance(tree, str) or not SHA.fullmatch(tree):
+                raise RuntimeError(f"NODE_QA_REQUIRED: {expected_role} report at {path} missing valid tree SHA")
+            started = report.get("started")
+            if not isinstance(started, (int, float)) or isinstance(started, bool) or started >= report["finished"]:
+                raise RuntimeError(f"NODE_QA_REQUIRED: {expected_role} report at {path} has invalid started/finished")
             if report.get("head") != reviewed_sha:
                 raise RuntimeError(f"NODE_QA_REQUIRED: {expected_role} head does not match {reviewed_sha}")
             meta = report.get("metadata")
@@ -551,11 +596,24 @@ def verify_node_evidence(evidence_file, reviewed_sha, pr_changed):
             runs = report.get("runs")
             if not isinstance(runs, list) or not runs or any(not isinstance(row, dict) for row in runs):
                 raise RuntimeError(f"NODE_QA_REQUIRED: {expected_role} report has no valid runs")
+            phase_timings = report.get("phase_timings") if isinstance(report.get("phase_timings"), list) else []
+            seen_in_report = set()
             for row in runs:
                 scenario = row.get("scenario")
                 if not isinstance(scenario, str) or not scenario.strip():
                     raise RuntimeError(f"NODE_QA_REQUIRED: {expected_role} run missing scenario name")
-                by_scenario[scenario.strip()].append(row)
+                scenario_name = scenario.strip()
+                if scenario_name in seen_in_report:
+                    raise RuntimeError(
+                        f"NODE_QA_REQUIRED: duplicate scenario {scenario_name} inside single {expected_role} report {path}"
+                    )
+                seen_in_report.add(scenario_name)
+                if started in started_by_scenario[scenario_name]:
+                    raise RuntimeError(
+                        f"NODE_QA_REQUIRED: duplicate started timestamp for {expected_role} scenario {scenario_name}"
+                    )
+                started_by_scenario[scenario_name].add(started)
+                by_scenario[scenario_name].append((row, phase_timings))
         if not by_scenario:
             raise RuntimeError(f"NODE_QA_REQUIRED: {expected_role} has no scenarios")
         role_hashes[expected_role] = hashes
@@ -566,34 +624,54 @@ def verify_node_evidence(evidence_file, reviewed_sha, pr_changed):
                 raise RuntimeError(
                     f"NODE_QA_REQUIRED: {expected_role} scenario {scenario} requires at least 3 attempts (got {len(attempts)})"
                 )
+            scenario_is_external = scenario in external_scenarios or (external_write and not raw_ext_scenarios)
             passes = []
-            for row in attempts:
+            for row, phase_timings in attempts:
                 status = row.get("status")
                 if status not in ("PASS", "FAIL"):
                     raise RuntimeError(f"NODE_QA_REQUIRED: {expected_role} scenario {scenario} has non-final status {status!r}")
+                if row.get("model") != NODE_MODEL_ID:
+                    raise RuntimeError(f"NODE_QA_REQUIRED: {expected_role} run must use {NODE_MODEL_ID}")
                 if status == "FAIL":
                     failure_class = row.get("failure_class")
                     if not isinstance(failure_class, str) or not failure_class.strip():
                         raise RuntimeError(f"NODE_QA_REQUIRED: {expected_role} scenario {scenario} FAIL missing failure_class")
-                    if failure_class in DATA_CORRUPTION_CLASSES:
-                        raise RuntimeError(f"NODE_QA_FAILED: data corruption ({failure_class}) in {expected_role} run")
+                    if failure_class not in ALLOWED_TRANSIENT_FAILURE_CLASSES:
+                        raise RuntimeError(
+                            f"NODE_QA_FAILED: non-transient or data defect ({failure_class}) in {expected_role} run"
+                        )
                     continue
-                if row.get("model") != NODE_MODEL_ID:
-                    raise RuntimeError(f"NODE_QA_REQUIRED: {expected_role} PASS run must use {NODE_MODEL_ID}")
+                if row.get("failure_class"):
+                    raise RuntimeError(f"NODE_QA_FAILED: PASS row cannot carry failure_class in {expected_role} run")
                 if row.get("save") != "PASS":
                     raise RuntimeError(f"NODE_QA_REQUIRED: {expected_role} PASS run requires save=PASS")
                 if row.get("cold") != "PASS" or row.get("cleanup") != "both PASS":
                     raise RuntimeError(f"NODE_QA_REQUIRED: {expected_role} PASS run requires cold PASS and both PASS cleanup")
-                if external_write and (
-                    row.get("external_write_audit") != "PASS"
-                    or row.get("cold_exports_executed") != 0
-                    or row.get("external_audit_source") != "automated"
-                ):
-                    raise RuntimeError(
-                        f"NODE_QA_REQUIRED: {expected_role} export PASS run requires external_write_audit=PASS, cold_exports_executed=0, and external_audit_source=automated"
-                    )
+                if scenario_is_external:
+                    if (
+                        row.get("external_write_audit") != "PASS"
+                        or row.get("cold_exports_executed") != 0
+                        or row.get("external_audit_source") != "automated"
+                    ):
+                        raise RuntimeError(
+                            f"NODE_QA_REQUIRED: {expected_role} export PASS run requires external_write_audit=PASS, cold_exports_executed=0, and external_audit_source=automated"
+                        )
+                    completed_phases = {
+                        item.get("name")
+                        for item in phase_timings
+                        if isinstance(item, dict)
+                        and item.get("scenario") in (None, scenario)
+                        and isinstance(item.get("started"), (int, float))
+                        and not isinstance(item.get("started"), bool)
+                    }
+                    missing_phases = EXTERNAL_AUDIT_PHASES - completed_phases
+                    if missing_phases:
+                        raise RuntimeError(
+                            f"NODE_QA_REQUIRED: {expected_role} export PASS run missing audit phases: "
+                            + ", ".join(sorted(missing_phases))
+                        )
                 passes.append(row)
-            if external_write and len(passes) != len(attempts):
+            if scenario_is_external and len(passes) != len(attempts):
                 raise RuntimeError(f"NODE_QA_REQUIRED: {expected_role} scenario {scenario} external write node requires 3/3 PASS")
             if len(passes) * 3 < len(attempts) * 2:
                 raise RuntimeError(f"NODE_QA_REQUIRED: {expected_role} scenario {scenario} requires at least 2/3 PASS")
@@ -603,8 +681,10 @@ def verify_node_evidence(evidence_file, reviewed_sha, pr_changed):
         raise RuntimeError("NODE_QA_REQUIRED: worker and reviewer must use distinct Studio accounts")
     if set(scenarios_by_role["worker"]) != set(scenarios_by_role["reviewer"]):
         raise RuntimeError("NODE_QA_REQUIRED: worker and reviewer scenario sets must match")
-    if required_scenarios is not None and not set(required_scenarios) <= set(scenarios_by_role["worker"]):
+    if not required_set <= set(scenarios_by_role["worker"]):
         raise RuntimeError("NODE_QA_REQUIRED: required_scenarios are missing from reports")
+    if isinstance(explicit_cases, list) and explicit_cases and not set(explicit_cases) <= set(scenarios_by_role["worker"]):
+        raise RuntimeError("NODE_QA_REQUIRED: missing required scenarios from base-branch matrix")
 
 
 def verify_qa_evidence(evidence_file, reviewed_sha):
@@ -676,7 +756,7 @@ def check_pr(args):
     if "studio" in qa_modes or args.qa_evidence_file is not None:
         verify_qa_evidence(args.qa_evidence_file, args.reviewed_sha)
     if "node" in qa_modes or args.node_evidence_file is not None:
-        verify_node_evidence(args.node_evidence_file, args.reviewed_sha, pr_changed)
+        verify_node_evidence(args.node_evidence_file, args.reviewed_sha, pr_changed, obligations=obligations)
     if verify_pr_state(args.pr, args.reviewed_sha) != pr_base_sha:
         raise RuntimeError("BASE_CHANGED: the PR base changed during checks")
     if live_branch_head(BASE) != target_base:

@@ -1,8 +1,8 @@
 # Разработка и техническая приёмка узлов
 
 > **Согласование с конвейером узлов v2 (`studio-capabilities`):** для новых поставок в ветке `studio-capabilities` действует навык `.agents/skills/node-orchestrator/SKILL.md`.
-> - Модель живой приёмки: `openai/gpt-6.1-terra` (`high`), пороги `3/3` PASS у каждой роли для внешней записи (`exports-warehouse`) и `>= 2/3` PASS для импорта (`imports-warehouse`), общая чистая сборка CLI с `runner-3` и `build_sha256`.
-> - Оснастка приёмки запускается из базовой ветки `origin/studio-capabilities`. Файлы `*warehouse*`, `run-check.py`, `cold-check.mjs` и `expected-outputs.mjs` входят в `owner-approval-always`.
+> - Модель живой приёмки: `openai/gpt-6.1-terra` (`high`), пороги `3/3` PASS у каждой роли для внешней записи (`exports-warehouse`) и `>= 2/3` PASS для импорта (`imports-warehouse`), общая чистая сборка CLI и `build_sha256` по полному манифесту.
+> - Оснастка приёмки запускается из базовой ветки `origin/studio-capabilities`. Файлы `*warehouse*`, `run-check.py`, `cold-check.mjs`, `expected-outputs.mjs`, `dw-firebird-audit.mjs` и замороженные `*expected*.json`/`*oracle*.py` входят в `owner-approval-always`.
 > - Команда `required-checks.py verify` не является воротами. Слияния обычных PR узлов после полного гейта выполняет единый `Merge Marshal` по команде старта пилота.
 > - `docs/node-development/registry.json` обновляется отдельным PR после слияния узла.
 
