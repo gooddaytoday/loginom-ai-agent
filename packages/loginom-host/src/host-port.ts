@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises"
 import { createHash, randomUUID } from "node:crypto"
 import { Product } from "@loginom-ai-agent/product"
 import type { createLoginomHost } from "./host"
@@ -506,7 +507,14 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
         run.dispatching = true
         run.calls++
         try {
-          const status = await service.api.status()
+          // The application may still be connecting: wait for it, as opening a package does.
+          const deadline = Date.now() + 60_000
+          let status = await service.api.status()
+          while (status.state === "starting" && Date.now() < deadline) {
+            await delay(200, undefined, { signal: controller.signal }).catch(() => undefined)
+            controller.signal.throwIfAborted()
+            status = await service.api.status()
+          }
           controller.signal.throwIfAborted()
           if (!status.generation) throw Error("LOGINOM_CONFIG_REQUIRED")
           if (run.lease && run.lease.generation !== status.generation) throw Error("LOGINOM_GENERATION_UNAVAILABLE")

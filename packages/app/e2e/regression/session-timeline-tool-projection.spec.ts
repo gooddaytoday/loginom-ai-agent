@@ -3424,7 +3424,7 @@ test("Loginom: a retry with a new operation ID needs a matching terminal receipt
   await block.getByRole("button", { name: "Скопировать текст ошибки" }).click()
   await expect
     .poll(() => page.evaluate(() => navigator.clipboard.readText()))
-    .toBe("Loginom не завершил чтение после двух попыток.\nLOGINOM_READ_FAILED")
+    .toBe("Loginom не завершил чтение после нескольких попыток.\nLOGINOM_READ_FAILED")
   await page.screenshot({ path: test.info().outputPath("step-failed-1280.png"), animations: "disabled" })
 
   const response = page.waitForResponse(

@@ -105,14 +105,28 @@ const codes = new Set([
   "LOGINOM_UPLOAD_UNCERTAIN",
 ])
 
+// The window did not open: its own files are damaged or it was started wrong. Nothing ran in it.
+const startFailures = new Set([
+  "LOGINOM_RESOURCE_HASH_MISMATCH",
+  "LOGINOM_RESOURCES_INVALID",
+  "LOGINOM_RESOURCE_CACHE_WRITE_FAILED",
+  "LOGINOM_NODE_PATH_MISMATCH",
+  "LOGINOM_START_INVALID",
+])
+
 export function hostError(value: unknown) {
+  // A launch that failed without a known code, for example on a missing file, or on a damaged list of the files.
+  const launch = value instanceof Error && (value.name === "RuntimeStartupError" || ("code" in value && startFailures.has(String(value.code))))
   const code =
     value instanceof Error
       ? value.message
       : value && typeof value === "object" && "error" in value
         ? value.error
         : value
-  return typeof code === "string" && codes.has(code) ? code : "LOGINOM_HOST_REQUEST_FAILED"
+  if (typeof code !== "string") return "LOGINOM_HOST_REQUEST_FAILED"
+  if (startFailures.has(code)) return "LOGINOM_RUNTIME_START_FAILED"
+  if (codes.has(code)) return code
+  return launch ? "LOGINOM_RUNTIME_START_FAILED" : "LOGINOM_HOST_REQUEST_FAILED"
 }
 
 const reasons: Record<string, string> = {
@@ -146,7 +160,7 @@ const reasons: Record<string, string> = {
   LOGINOM_FILE_CHANGED: "Файл изменился. Заново выберите и подтвердите актуальный файл.",
   LOGINOM_UPLOAD_GRANT_NOT_FOUND: "Вызовите dock_action_describe и скопируйте из одной записи input_artifacts точные значения artifact_id и upload.grant_id. Передайте их как artifact_id и upload_grant_id.",
   LOGINOM_UPLOAD_CANCELLED: "Загрузка отменена.",
-  LOGINOM_UPLOAD_UNCERTAIN: "Остановка или уборка загрузки не подтверждена. Не отправляйте файл повторно.",
+  LOGINOM_UPLOAD_UNCERTAIN: "Загрузка файла прервалась, и он мог остаться на сервере. Проверьте файл там и отправьте снова, только если его нет.",
 }
 
 // What the model reads when a call that builds, reviews or fixes a scenario ends with such a code: the cause, then what
@@ -162,7 +176,7 @@ const scenarioReasons: Record<string, string> = {
   LOGINOM_GENERATION_UNAVAILABLE: "Подключение к Loginom изменилось, прежнее для этого вызова не подходит. Один раз откройте пакет заново через loginom_dock_prepare; если отказ тот же, скажите человеку, что сделано: его следующее сообщение продолжит работу на новом подключении.",
   LOGINOM_RUNTIME_TIMEOUT: "Loginom не ответил вовремя. Чтение повторите один раз, а перед любым другим действием сначала посмотрите текущую схему и сделайте только то, чего в ней не хватает.",
   LOGINOM_RUNTIME_UNAVAILABLE: "Окно Loginom закрывалось несколько раз подряд и в этом ходе больше не откроется. Скажите человеку, что сделано и что осталось: его следующее сообщение откроет окно заново.",
-  LOGINOM_RUNTIME_START_FAILED: "Не удалось запустить подключение к Loginom. Повторите вызов один раз; если отказ тот же, попросите человека проверить подключение в «Настройки → Loginom».",
+  LOGINOM_RUNTIME_START_FAILED: "Не удалось запустить подключение к Loginom. Повторите вызов один раз; если отказ тот же, попросите человека проверить подключение в «Настройки → Loginom», а если оно в порядке, переустановить приложение.",
   LOGINOM_RUNTIME_CLEANUP_FAILED: "Прошлое окно Loginom не закрылось до конца. Повторите вызов один раз; если отказ тот же, попросите человека перезапустить приложение.",
   LOGINOM_BROWSER_START_FAILED: "Не удалось запустить браузер для Loginom. Повторите вызов один раз; если отказ тот же, попросите человека перезапустить приложение.",
   LOGINOM_HANDSHAKE_INVALID: "Модуль Loginom в приложении ответил неверно. Попросите человека перезапустить приложение.",
@@ -173,17 +187,17 @@ const scenarioReasons: Record<string, string> = {
   LOGINOM_LOGOUT_UNCONFIRMED: "Loginom не подтвердил выход из служебного окна. Повторите вызов один раз; если отказ тот же, скажите об этом человеку.",
   LOGINOM_STORE_READ_FAILED: "Приложение не смогло прочитать сохранённое подключение к Loginom. Попросите человека проверить его в «Настройки → Loginom».",
   LOGINOM_KNOWLEDGE_UNAVAILABLE: "Справка Loginom не загрузилась, а без неё подключение не готово. Повторите вызов один раз; если отказ тот же, попросите человека перезапустить приложение.",
-  LOGINOM_KNOWLEDGE_FAILED: "Справка Loginom не ответила на этот запрос. Измените запрос или продолжайте без неё: описание узла даёт loginom_dock_action_describe.",
-  LOGINOM_KNOWLEDGE_CLOSED: "Справка Loginom закрылась во время запроса. Продолжайте без неё: описание узла даёт loginom_dock_action_describe.",
+  LOGINOM_KNOWLEDGE_FAILED: "Справка Loginom не ответила на этот запрос. Измените запрос или продолжайте без неё: описание узла даёт loginom_dock_action_describe, когда пакет открыт.",
+  LOGINOM_KNOWLEDGE_CLOSED: "Справка Loginom закрылась во время запроса. Продолжайте без неё: описание узла даёт loginom_dock_action_describe, когда пакет открыт.",
   LOGINOM_WRITE_NOT_DISPATCHED: "Loginom не получил это действие: окно закрылось раньше. Откройте пакет через loginom_dock_prepare, посмотрите текущую схему и выполните действие снова.",
   LOGINOM_REPLY_INVALID: "Ответ Loginom не удалось разобрать. Чтение повторите один раз, а перед любым другим действием сначала посмотрите текущую схему.",
-  LOGINOM_INPUT_INVALID: "Параметры вызова не подошли. Возьмите точные пути и идентификаторы из последних ответов инструментов и отправьте исправленный запрос.",
+  LOGINOM_INPUT_INVALID: "Параметры вызова не подошли, или в сообщении больше восьми файлов либо два файла с одним именем. Возьмите точные пути и идентификаторы из последних ответов инструментов и отправьте исправленный запрос.",
   LOGINOM_INPUT_IDENTITY_CONFLICT: "Для этого сообщения уже принят другой набор файлов. Зарегистрируйте нужный файл заново через loginom_file_admit.",
   LOGINOM_PACKAGE_NOT_FOUND:
     "По этому пути пакета нет, или у пользователя Loginom нет доступа к его папке. Сверьте путь с сообщением человека; если он точный, назовите обе причины и спросите верный.",
   LOGINOM_PACKAGE_ACCESS_DENIED: "У пользователя Loginom нет доступа к этому пакету. Попросите человека открыть доступ или назвать другой пакет.",
-  LOGINOM_PACKAGE_INSPECT_FAILED: "Loginom не смог открыть или прочитать пакет: возможно, файл повреждён, сохранён другой версией или прервалась связь. Повторите проверку один раз; если отказ тот же, скажите об этом человеку.",
-  LOGINOM_PACKAGE_INSPECT_TIMEOUT: "Loginom не успел открыть пакет за отведённое время. Повторите проверку один раз; если времени снова не хватило, скажите об этом человеку.",
+  LOGINOM_PACKAGE_INSPECT_FAILED: "Loginom не смог открыть или прочитать пакет: возможно, файл повреждён, сохранён другой версией или прервалась связь. Повторите проверку один раз; если отказ тот же, прочитайте схему открытого пакета через loginom_dock_workspace_observe, а если он не открыт, скажите об этом человеку.",
+  LOGINOM_PACKAGE_INSPECT_TIMEOUT: "Loginom не успел открыть пакет за отведённое время. Повторите проверку один раз; если времени снова не хватило, прочитайте схему открытого пакета через loginom_dock_workspace_observe, а если он не открыт, скажите об этом человеку.",
   LOGINOM_CALL_UNCERTAIN: "Ответ Loginom на это действие потерян, оно могло выполниться. Не повторяйте его: сначала посмотрите текущую схему и сделайте только то, чего в ней не хватает.",
   LOGINOM_HOST_REQUEST_FAILED: "Loginom не подтвердил этот вызов, он мог выполниться. Чтение повторите один раз, а перед любым другим действием сначала посмотрите текущую схему и сделайте только то, чего в ней не хватает.",
 }

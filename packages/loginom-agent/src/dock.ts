@@ -94,7 +94,7 @@ export async function dockTools(input: {
   lease: (sessionID: string) => Promise<Lease | undefined>
   /** Whether a lease is at hand without waiting for the Host's handshake. */
   ready: () => boolean
-  failure: (sessionID: string) => string | undefined
+  refusal: (sessionID: string) => string | undefined
   task: (sessionID: string) => Promise<string>
   recordExport: ReturnType<typeof exportReceipts>["record"]
   wrap: (tool: Info) => Info
@@ -143,8 +143,8 @@ export async function dockTools(input: {
     // A Host still starting holds up no session: until its handshake the session has no Dock tools, as in 0.4.
     const lease = input.ready() ? await input.lease(sessionID) : undefined
     if (!lease) {
-      const failure = input.failure(sessionID)
-      if (failure) catalogs.set(sessionID, { names: new Set(), failure })
+      const refusal = input.refusal(sessionID)
+      if (refusal) catalogs.set(sessionID, { names: new Set(), failure: "acquire: " + scenarioErrorText(refusal) })
       else catalogs.delete(sessionID)
       return
     }
@@ -252,7 +252,7 @@ export async function dockTools(input: {
   async function execute(name: string, args: Record<string, unknown>, call: ToolContext): Promise<Tool.Result> {
     const key = `loginom_${name}`
     const lease = await input.lease(call.sessionID)
-    if (!lease) throw dockHostFailure("LOGINOM_HOST_NOT_READY")
+    if (!lease) throw dockHostFailure(input.refusal(call.sessionID) ?? "LOGINOM_HOST_NOT_READY")
     const directory = plugin.location.directory
     const localPackage = name === "dock_prepare" && Object.hasOwn(args, "local_package_path")
     if (localPackage) {

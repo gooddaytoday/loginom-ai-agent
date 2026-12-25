@@ -580,7 +580,7 @@ test("8 · Сбои", async ({ page, baseURL }, info) => {
         ]
 
         await expect(page.getByRole("heading", { name: "Шаг не выполнен", exact: true })).toBeVisible()
-        await expect(page.getByText("Loginom не завершил чтение после двух попыток.", { exact: true })).toBeVisible()
+        await expect(page.getByText("Loginom не завершил чтение после нескольких попыток.", { exact: true })).toBeVisible()
         await expect(retry).toBeDisabled()
         expect(await gate.status()).toMatchObject({ calls: trace, outageModelRequests: 3 })
         await gateScreenshot(page, info, "08-read-retry-exhausted")

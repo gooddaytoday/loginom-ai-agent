@@ -34,7 +34,7 @@ compatibility: Loginom AI Agent Desktop (Linux x64, Windows x64, macOS arm64) и
 `prepared: true`. Используй выданные identities, схемы, вложения и каталог.
 В подготовленном runtime продолжай с текущим графом.
 
-При `LOGINOM_CONFIG_REQUIRED`/`state=unconfigured` попроси открыть «Loginom», указать адрес, логин и пароль, затем повторить запрос; без поиска конфигураций/ключей ([правило](references/browser.md#подключение-не-настроено)).
+При `LOGINOM_CONFIG_REQUIRED`/`state=unconfigured` вызови `loginom_connection_required` и заверши ход: человек заполнит карточку; без поиска конфигураций/ключей ([правило](references/browser.md#подключение-не-настроено)).
 
 Для редактирования локального `.lgp` из пути или вложения сразу вызови
 `loginom_dock_prepare({intent: "open_package", local_package_path: "точный путь"})`.
