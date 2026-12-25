@@ -102,8 +102,12 @@ const scales = [
 
 /** «{Выручка}» in a conclusion stands for the main number with that label. */
 const reference = /\{([^{}]+)\}/g
-/** The only digits a conclusion has of its own: «2026 год», «2025–2026 годы», «в 2026 г.». */
-const calendar = /(?<!\p{N})(?:(?:19|20)[0-9]{2}\s*[-–—]\s*)?(?:19|20)[0-9]{2}(?=\s*(?:год|гг?\.))/gu
+/** The only digits a conclusion has of its own: «2026 год», «2025–2026 годы». */
+const calendar = /(?<!\p{N})(?:(?:19|20)[0-9]{2}\s*[-–—]\s*)?(?:19|20)[0-9]{2}(?=\s*год(?:а|у|ом|е|ы|ов|ам|ами|ах)?(?!\p{L}))/gu
+/** «5 м» is a number with its unit, not a name. */
+const measure = /^[\p{N}\s.,]+\p{L}{1,4}\.?$/u
+const cut = (text: string, word: string) =>
+  text.replace(new RegExp(`(?<![\\p{L}\\p{N}])${word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}])`, "gu"), " ")
 const isNumber = (type: Type) => type === "integer" || type === "real"
 /** The number of a cell, or nothing for NULL, a hidden value and one that is not finite. */
 function num(cell: Cell) {
@@ -185,7 +189,7 @@ function periodOf(table: Table, index: number): Shape["period"] {
   if (column.type === "string")
     return named(column, "месяц\\p{L}{0,2}|month|период|period") && every(textMonth) ? "month" : undefined
   if (column.type === "integer")
-    return [column.name, column.label].some((name) => /^(?:номер |№ ?)?(?:месяц\p{L}{0,2}|month)$/iu.test(name.trim())) &&
+    return [column.name, column.label].some((name) => /^(?:месяц|month|(?:номер|№) ?месяца)$/iu.test(name.trim())) &&
       every(/^(?:[1-9]|1[0-2])$/)
       ? "month"
       : undefined
@@ -265,9 +269,12 @@ const describe = (source: Source) =>
 /** `conversation` is the one that owns the page: only it may change the file later. */
 export function renderDashboardPage(input: DashboardPageInput, read: Source[], conversation = "") {
   const problems: string[] = []
-  const blocks = [...(input.kpis ?? []), ...(input.charts ?? []), ...(input.table ? [input.table] : [])]
-  const shownIDs = new Set(blocks.map((block) => block.source))
   const isColumn = (column: Column, name: string) => column.name === name || column.label === name
+  // An exact name wins: a label may repeat the name of another column.
+  const renamed = (table: Table, name: string) => {
+    const exact = table.columns.filter((column) => column.name === name)
+    return exact.length ? exact : table.columns.filter((column) => column.label === name)
+  }
   // A unit says it of the column everywhere on the page: one value is never rounded in one place and exact in another.
   const percent = [
     ...(input.kpis ?? []).map((kpi) => ({ source: kpi.source, unit: kpi.unit, columns: [kpi.column] })),
@@ -279,7 +286,7 @@ export function renderDashboardPage(input: DashboardPageInput, read: Source[], c
       ...table,
       columns: table.columns.map((column) => ({
         ...column,
-        own: input.labels?.find((item) => (item.source ?? source.id) === source.id && isColumn(column, item.column))?.label,
+        own: input.labels?.find((item) => (item.source ?? source.id) === source.id && renamed(table, item.column).includes(column))?.label,
         whole:
           input.whole_numbers === true &&
           !percent.some((block) => block.source === source.id && block.columns.some((name) => isColumn(column, name))),
@@ -294,19 +301,11 @@ export function renderDashboardPage(input: DashboardPageInput, read: Source[], c
   }
   const used = new Map<string, Source>()
   const facts: Fact[] = []
-  input.labels?.forEach((item, index) => {
-    const found = sources
-      .filter((source) => shownIDs.has(source.id) && (item.source ?? source.id) === source.id)
-      .flatMap((source) => source.tables.flatMap((table) => table.columns.filter((column) => isColumn(column, item.column))))
-    if (!found.length)
-      refuse(`labels[${index}]`, "DASHBOARD_LABEL_UNKNOWN", `в таблицах этой страницы нет колонки «${item.column}»`)
-    else if (new Set(found.map(label)).size > 1)
-      refuse(
-        `labels[${index}]`,
-        "DASHBOARD_LABEL_AMBIGUOUS",
-        `колонка «${item.column}» есть в нескольких таблицах и значит разное: ${[...new Set(found.map(label))].map(quoted).join(", ")}. Назови операцию в source`,
-      )
-  })
+  const shownTables = new Map<Table, Source>()
+  /** Whether a number of the page lost its digits after the comma. */
+  let rounding = false
+  const roundsOff = (table: Table, index: number) =>
+    shape(table, index).rounded && numbersOf(table, index).some((value) => !Number.isInteger(value))
   const conclusions = (input.conclusions ?? []).filter((text) => text.trim())
 
   /** The table of a field's `source` and the indexes of its columns, each by name or by an unambiguous label. */
@@ -380,6 +379,7 @@ export function renderDashboardPage(input: DashboardPageInput, read: Source[], c
       )
     }
     used.set(source.id, source)
+    shownTables.set(table, source)
     return { source, table, indexes }
   }
   /** The operation that has the rows of a later run of the same node and port, a whole one if there is any. */
@@ -502,7 +502,8 @@ export function renderDashboardPage(input: DashboardPageInput, read: Source[], c
     const row = edge?.row ?? 0
     const cell = take === "sum" ? total(table, index) : table.rows[row][index]
     const value = num(cell)
-    const rounded = value !== undefined && shape(table, index).rounded
+    const rounded = value !== undefined && (shape(table, index).rounded || withoutKopecks(table.columns[index], [value]))
+    if (rounded && !Number.isInteger(value)) rounding = true
     // Amounts have two digits after the comma or none.
     const like = {
       plain: take !== "sum" && shape(table, index).plain,
@@ -526,43 +527,11 @@ export function renderDashboardPage(input: DashboardPageInput, read: Source[], c
         label: kpi.label,
         shown: amount(cell, like, kpi.unit),
         big: value === undefined ? text : withUnit(short, kpi.unit),
-        missing: value === undefined,
+        missing: cell.raw === null || !!cell.hidden || !!cell.unread || (isNumber(cell.type) && value === undefined),
         note,
         small: [...(note ? [note] : []), ...(short === text ? [] : [withUnit(text, kpi.unit)])],
       },
     ]
-  })
-
-  // Texts of the shown tables may have digits of their own: «Магазин 12».
-  const words = sources
-    .filter((source) => shownIDs.has(source.id))
-    .flatMap((source) => source.tables.flatMap((table) => table.rows.flat()))
-    .flatMap((cell) => (cell.type === "string" && cell.raw && /\p{N}/u.test(cell.raw) && /\p{L}/u.test(cell.raw) ? [cell.raw.trim()] : []))
-    .toSorted((a, b) => b.length - a.length)
-  const labels = (input.kpis ?? []).map((kpi) => kpi.label.trim())
-  conclusions.forEach((text, index) => {
-    const field = `conclusions[${index}]`
-    for (const [, inside] of text.matchAll(reference)) {
-      const name = inside.trim()
-      const count = labels.filter((item) => item === name).length
-      if (!count)
-        refuse(
-          field,
-          "DASHBOARD_CONCLUSION_UNKNOWN",
-          `нет главного числа ${quoted(name)}. В скобках — название из kpis: ${labels.map(quoted).join(", ") || "пока ни одного"}`,
-        )
-      else if (count > 1)
-        refuse(field, "DASHBOARD_CONCLUSION_AMBIGUOUS", `главных чисел с названием ${quoted(name)} несколько, назови их по-разному`)
-      else if (kpis.some((kpi) => kpi.label.trim() === name && kpi.missing))
-        refuse(field, "DASHBOARD_CONCLUSION_EMPTY", `у главного числа ${quoted(name)} нет значения, напиши вывод без него`)
-    }
-    const own = words.reduce((rest, word) => rest.replaceAll(word, ""), text.replace(reference, "")).replace(calendar, "")
-    if (/\p{N}/u.test(own))
-      refuse(
-        field,
-        "DASHBOARD_CONCLUSION_NUMBER",
-        "числа на странице берутся только из таблиц. Добавь число в kpis и назови его в выводе в скобках: {название}, или напиши вывод словами. Год пиши со словом «год»",
-      )
   })
 
   const charts = (input.charts ?? []).flatMap((chart, position) => {
@@ -608,6 +577,8 @@ export function renderDashboardPage(input: DashboardPageInput, read: Source[], c
         }),
       )
     })
+    // Series of one chart have the same digits: one that keeps them keeps them for all.
+    if (values.every((index) => shape(table, index).digits === 0) && values.some((index) => roundsOff(table, index))) rounding = true
     return [chartCard(chart, table, category, values)]
   })
 
@@ -650,6 +621,62 @@ export function renderDashboardPage(input: DashboardPageInput, read: Source[], c
     )
 
   if (opened && rows) rows.every((index) => legible("table.source", opened.table, index))
+  if (opened && rows?.some((index) => roundsOff(opened.table, index))) rounding = true
+
+  // Texts of the shown tables may have digits of their own: «Магазин 12».
+  const words = [...shownTables.keys()]
+    .flatMap((table) => table.rows.flat())
+    .flatMap((cell) =>
+      cell.type === "string" && cell.raw && /\p{N}/u.test(cell.raw) && /\p{L}/u.test(cell.raw) && !measure.test(cell.raw.trim())
+        ? [cell.raw.trim()]
+        : [],
+    )
+    .toSorted((a, b) => b.length - a.length)
+  const labels = (input.kpis ?? []).map((kpi) => kpi.label.trim())
+  conclusions.forEach((text, index) => {
+    const field = `conclusions[${index}]`
+    for (const [, inside] of text.matchAll(reference)) {
+      const name = inside.trim()
+      const count = labels.filter((item) => item === name).length
+      if (!count)
+        refuse(
+          field,
+          "DASHBOARD_CONCLUSION_UNKNOWN",
+          `нет главного числа ${quoted(name)}. В скобках — название из kpis: ${labels.map(quoted).join(", ") || "пока ни одного"}`,
+        )
+      else if (count > 1)
+        refuse(field, "DASHBOARD_CONCLUSION_AMBIGUOUS", `главных чисел с названием ${quoted(name)} несколько, назови их по-разному`)
+      else if (kpis.some((kpi) => kpi.label.trim() === name && kpi.missing))
+        refuse(field, "DASHBOARD_CONCLUSION_EMPTY", `у главного числа ${quoted(name)} нет значения, напиши вывод без него`)
+    }
+    if (/[{}]/.test(text.replace(reference, "")))
+      refuse(field, "DASHBOARD_CONCLUSION_UNKNOWN", "в фигурных скобках стоит только название главного числа: {название}")
+    const own = words.reduce(cut, text.replace(reference, " ")).replace(calendar, "")
+    if (/\p{N}/u.test(own))
+      refuse(
+        field,
+        "DASHBOARD_CONCLUSION_NUMBER",
+        "числа на странице берутся только из таблиц. Добавь число в kpis и назови его в выводе в скобках: {название}, или напиши вывод словами. Год пиши со словом «год»",
+      )
+  })
+
+  input.labels?.forEach((item, index) => {
+    const tables = [...shownTables].flatMap(([table, source]) => ((item.source ?? source.id) === source.id ? [table] : []))
+    const meanings = [...new Set(tables.flatMap((table) => renamed(table, item.column).map(label)))]
+    // Nothing was opened: the refusals of the blocks come first.
+    if (!meanings.length && tables.length)
+      refuse(
+        `labels[${index}]`,
+        "DASHBOARD_LABEL_UNKNOWN",
+        `в таблицах этой страницы нет колонки «${item.column}», есть: ${[...new Set(tables.flatMap((table) => table.columns.map(label)))].map((name) => `«${name}»`).join(", ")}`,
+      )
+    if (meanings.length > 1)
+      refuse(
+        `labels[${index}]`,
+        "DASHBOARD_LABEL_AMBIGUOUS",
+        `колонка «${item.column}» значит в таблицах страницы разное. Назови её в column подписью: ${meanings.map((name) => `«${name}»`).join(" или ")}`,
+      )
+  })
 
   if (!input.kpis?.length && !input.charts?.length && !wanted)
     refuse("kpis, charts, table", "DASHBOARD_EMPTY", "нечего показать: опиши хотя бы одно число, график или таблицу")
@@ -705,7 +732,7 @@ export function renderDashboardPage(input: DashboardPageInput, read: Source[], c
     charts.length && `<div class="charts">${charts.map((chart) => chart.html).join("")}</div>`,
     opened && rows && tableCard(wanted.title?.trim() || "Таблица", opened.table, rows),
     ...(input.notes ?? []).filter((note) => note.trim()).map((note) => `<p class="hint">${esc(note)}</p>`),
-    input.whole_numbers && `<p class="hint">Суммы округлены до целых, поэтому итог может отличаться от сложения строк.</p>`,
+    rounding && `<p class="hint">Суммы округлены до целых, поэтому итог может отличаться от сложения строк.</p>`,
     `<p class="hint">${esc(origin([...used.values()]))}</p>`,
   ]
   const html =
@@ -729,7 +756,7 @@ const without = (rows: number) => `без ${plural(rows, "строки", "стр
 const timeOf = (table: Table) => {
   const dates = table.columns.findIndex((column) => column.type === "datetime")
   if (dates >= 0) return dates
-  const months = table.columns.findIndex((column, at) => column.type === "string" && periodOf(table, at) === "month")
+  const months = table.columns.findIndex((column, at) => column.type !== "datetime" && periodOf(table, at) === "month")
   return months >= 0 ? months : table.columns.findIndex((_, at) => years(table, at))
 }
 
@@ -739,7 +766,7 @@ const timeOf = (table: Table) => {
  */
 function edgeOf(table: Table, take: "first" | "last", index: number) {
   const time = timeOf(table)
-  const key = (row: Cell[]) => (time < 0 ? "" : row[time].raw!)
+  const key = (row: Cell[]) => (time < 0 ? "" : row[time].raw!.padStart(4, "0"))
   const rows = table.rows.map((row, at) => ({ row, at })).filter(({ row }) => time < 0 || row[time].raw !== null)
   // Dates are ISO texts and years have four digits, so both compare as texts.
   if (time >= 0) rows.sort((a, b) => (key(a.row) < key(b.row) ? -1 : key(a.row) > key(b.row) ? 1 : 0))
@@ -752,7 +779,7 @@ function edgeOf(table: Table, take: "first" | "last", index: number) {
       ? shown(found.row[time], {
           ...shape(table, time),
           plain: true,
-          ...(table.columns[time].type === "string" && { period: "month" as const }),
+          ...(table.columns[time].type !== "datetime" && { period: periodOf(table, time) }),
         })
       : text !== undefined
         ? shown(found.row[text])
@@ -966,7 +993,7 @@ const byValue = (chart: Chart, type: Type) =>
 function ordered(chart: Chart, type: Type, points: Point[]) {
   if (byValue(chart, type))
     return points.toSorted((a, b) => (num(b.cells[0]) ?? -Infinity) - (num(a.cells[0]) ?? -Infinity) || 0)
-  if (chart.order === "source" || type === "boolean" || (type === "string" && !points.every(({ at }) => textMonth.test(at.raw ?? ""))))
+  if (chart.order === "source" || type === "boolean" || (type === "string" && !points.every(({ at }) => at.raw === null || textMonth.test(at.raw))))
     return points
   // Dates and numbers have one natural order, whatever the order of the rows. A row without one is in «Числа» only.
   const key = (point: Point) =>

@@ -374,6 +374,12 @@ test("an own name of a column is only drawn: rules, searches and other tables ke
   expect(await texts(page.html, ".long th")).toEqual(["Год", "Вернули"])
   const unknown = refusal({ ...both, labels: [{ column: "Нет такой", label: "Лишняя" }] }, [sales, returns])
   expect(unknown).toContain("labels[0]: DASHBOARD_LABEL_UNKNOWN")
+  expect(unknown).toContain("Возвраты")
+  // One operation with two tables whose columns share a name: the advice of the refusal works.
+  const ports: Source = { ...sales, tables: [sales.tables[0], { ...returns.tables[0], port: 1 }] }
+  const two = { kpis: [{ ...last, port: 0 }], table: { source: "sales", port: 1 } }
+  expect(refusal({ ...two, labels: [{ column: "Sum", label: "Вернули", source: "sales" }] }, [ports])).toContain("«Возвраты»")
+  expect(await texts(render({ ...two, labels: [{ column: "Возвраты", label: "Вернули" }] }, [ports]).html, ".long th")).toEqual(["Год", "Вернули"])
   // The person says «переименуй Возвраты»: the shown name finds the column too.
   expect(await texts(render({ ...both, labels: [{ column: "Возвраты", label: "Вернули" }] }, [sales, returns]).html, ".long th"))
     .toEqual(["Год", "Вернули"])
@@ -395,6 +401,10 @@ test("without kopecks a percent or a rate stays as it is everywhere, and the pag
   expect(await texts(page.html, ".bars b")).toEqual(["99,96 %", "108,29 %"])
   expect(await texts(page.html, ".long tbody .n")).toEqual(["99,96", "101,55", "0", "108,29", "102,11", "251"])
   expect((await texts(page.html, ".hint")).join()).toContain("Суммы округлены до целых")
+  const small = table("small", [column("Region", "string"), column("Done", "real", "Доля, %"), column("Sum", "real")], [["Урал", "99.96", "60.55"], ["Центр", "10.2", "70.35"]])
+  const only = render({ whole_numbers: true, table: { source: "small", columns: ["Region", "Done"] } }, [small])
+  expect((await texts(only.html, ".hint")).join()).not.toContain("округлены")
+  expect(render({ whole_numbers: true, kpis: [{ label: "Итого", source: "small", column: "Sum", take: "sum" }] }, [small]).kpis[0].shown).toBe("131")
 })
 
 test("weeks, numbers of contracts and terms in months are not months of a year", async () => {
@@ -405,6 +415,7 @@ test("weeks, numbers of contracts and terms in months are not months of a year",
     )).sort()
   expect(await axis("Неделя", "string", ["2026-01", "2026-02"])).toEqual(["2026-01", "2026-02"])
   expect(await axis("Срок, месяц", "integer", ["1", "2", "6"])).toEqual(["1", "2", "6"])
+  expect(await axis("Месяцев", "integer", ["1", "2", "6"])).toEqual(["1", "2", "6"])
   expect(await axis("Месяц", "string", ["2026-01", "2026-02"])).toEqual(["фев 2026", "янв 2026"])
 })
 
@@ -414,14 +425,16 @@ test("the last month is the last one of the year, wherever its row stands", asyn
   expect(last).toEqual({ label: "Последний", shown: "30", note: "дек 2026" })
   const line = render({ charts: [{ title: "М", kind: "line", source: "m", category: "M", values: ["V"] }] }, [months])
   expect(line.charts[0].points.map((point) => point.shown)[0]).toBe("20")
+  const numbered = table("n", [column("M", "integer", "Месяц"), column("V", "real")], [["12", "30"], ["1", "20"], ["6", "10"]])
+  expect(render({ kpis: [{ label: "Последний", source: "n", column: "V", take: "last" }] }, [numbered]).kpis[0]).toEqual({ label: "Последний", shown: "30", note: "дек" })
 })
 
 test("a conclusion has no numbers of the model's own, and its braces never guess", async () => {
   const say = (text: string, kpis: DashboardPageInput["kpis"] = [{ label: "Выручка", source: "totals", column: "Sum" }]) =>
     ({ conclusions: [text], kpis, table: { source: "shops" } })
-  const shops = table("shops", [column("Shop", "string", "Магазин"), column("V", "real")], [["Магазин 12", "1"], ["Магазин 7", null]])
+  const shops = table("shops", [column("Shop", "string", "Магазин"), column("V", "real")], [["Магазин 12", "1"], ["5 м", "3"], ["Магазин 7", null]])
   const all = [totals, shops]
-  for (const text of ["Продано 2000 шт.", "Рост ４２ %", "Рост ⅔ плана"])
+  for (const text of ["Продано 2000 шт.", "Рост ４２ %", "Рост ⅔ плана", "Выручка 5 млн ₽", "Продано 2000 годовых абонементов", "Лучший — Магазин 123."])
     expect(refusal(say(text), all)).toContain("DASHBOARD_CONCLUSION_NUMBER")
   for (const text of ["Растём к концу 2026 года.", "Сравнили 2025–2026 годы.", "Лучший — Магазин 12."])
     expect(await texts(render(say(text), all).html, ".lead li")).toEqual([text])
@@ -432,6 +445,10 @@ test("a conclusion has no numbers of the model's own, and its braces never guess
   expect(refusal(say("Заработали {Выручка}.", twice), all)).toContain("DASHBOARD_CONCLUSION_AMBIGUOUS")
   const none = [{ label: "Пусто", source: "shops", column: "V", take: "last" as const }]
   expect(refusal(say("Заработали {Пусто}.", none), all)).toContain("DASHBOARD_CONCLUSION_EMPTY")
+  const best = [{ label: "Лучший", source: "shops", column: "Shop", take: "first" as const }]
+  expect(await texts(render(say("Лучший филиал — {Лучший}.", best), all).html, ".lead li")).toEqual(["Лучший филиал — Магазин 12."])
+  for (const text of ["Заработали {{Выручка}}.", "Заработали {}."])
+    expect(refusal(say(text), all)).toContain("DASHBOARD_CONCLUSION_UNKNOWN")
 })
 
 test("the order of the table is never false: not a number goes last, texts that look like numbers or dates are refused", async () => {
