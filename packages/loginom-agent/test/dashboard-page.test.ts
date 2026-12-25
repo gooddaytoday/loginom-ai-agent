@@ -301,6 +301,43 @@ test("the main numbers share one size, by the longest of them, so that no tile b
   expect((await read(html, ".kpis"))[0].attributes.style).toBe("--n:2;--c:9")
 })
 
+test("whole numbers drop kopecks from amounts and leave shares and the exact values alone", async () => {
+  const money = table(
+    "money",
+    [column("Region", "string", "Регион"), column("Amount", "real", "Выручка"), column("Plan", "real", "Выполнение плана, %")],
+    [["Урал", "2100000.55", "99.96"], ["Центр", "5100.2", "108.29"]],
+  )
+  const page = render({
+    whole_numbers: true,
+    kpis: [{ label: "Выручка", source: "money", column: "Amount", take: "sum", unit: "₽" }],
+    charts: [{ title: "Выручка", kind: "bars", source: "money", category: "Region", values: ["Amount"] }],
+    table: { source: "money" },
+  }, [money])
+  expect(page.kpis[0].shown).toBe("2\u00a0105\u00a0101 ₽")
+  expect(await texts(page.html, ".bars b")).toEqual(["2 100 001", "5 100"])
+  expect(await texts(page.html, ".long tbody .n")).toEqual(["2 100 001", "99,96", "5 100", "108,29"])
+  expect(page.html).toContain("2100000.55")
+})
+
+test("conclusions stand under the title in words; a number typed by hand is refused, a year is not", async () => {
+  const page = render({ conclusions: ["Продажи растут к концу 2026 года.", "Лучший филиал — Центр."], kpis: [
+    { label: "Выручка", source: "totals", column: "Sum" },
+  ] })
+  expect(await texts(page.html, ".lead li")).toEqual(["Продажи растут к концу 2026 года.", "Лучший филиал — Центр."])
+  expect(refusal({ conclusions: ["Плюс 42 % к началу года."], kpis: [{ label: "Выручка", source: "totals", column: "Sum" }] }))
+    .toContain("conclusions[0]: DASHBOARD_CONCLUSION_NUMBER")
+})
+
+test("an axis names the months that a package numbers from 1 to 12", async () => {
+  const at = (name: string, rows: Raw[][]) => table("t", [column(name, "integer"), column("V", "real", "Выручка")], rows)
+  const line = (source: Source) => render({
+    charts: [{ title: "По месяцам", kind: "line", source: "t", category: source.tables[0].columns[0].name, values: ["V"] }],
+  }, [source])
+  const rows = [["1", "10"], ["2", "20"], ["12", "30"]]
+  expect((await texts(line(at("Месяц", rows)).html, ".x")).sort()).toEqual(["дек", "фев", "янв"])
+  expect((await texts(line(at("Склад", rows)).html, ".x")).sort()).toEqual(["1", "12", "2"])
+})
+
 test("an axis names the months that a package keeps as text, and only when every value is one", async () => {
   const months = pairs([["2026-01", "1"], ["2026-02", "2"]], "string")
   const page = render({ ...chart({ kind: "line" }), table: { source: "t" } }, [months])

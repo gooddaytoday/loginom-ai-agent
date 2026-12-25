@@ -14,7 +14,7 @@ export type Cell = {
   /** A date whose calendar form did not arrive. */
   unread?: true
 }
-export type Column = { name: string; label: string; type: Type }
+export type Column = { name: string; label: string; type: Type; /** Amounts of the column are shown without kopecks. */ whole?: boolean }
 export type Table = {
   port: number
   columns: Column[]
@@ -147,11 +147,15 @@ const years = (table: Table, index: number) => {
   )
 }
 const months = ["янв", "фев", "мар", "апр", "май", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"]
+/** «Без копеек» is about amounts: percents and small values such as rates keep their digits. */
+const withoutKopecks = (column: Column, sizes: number[]) =>
+  column.whole === true && !inPercents(column) && sizes.some((size) => Math.abs(size) >= 100) && sizes.every((size) => Math.abs(size) < 1e15)
 const shape = (table: Table, index: number) => {
   const cells = table.rows.map((row) => row[index]).filter((cell) => cell.raw !== null && !cell.hidden)
   const column = table.columns[index]
   const sizes = cells.flatMap((cell) => num(cell) ?? [])
   const different = (length: number) => new Set(cells.map((cell) => cell.raw!.slice(0, length))).size
+  const rounded = withoutKopecks(column, sizes)
   return {
     // As much of the time as tells the values apart: to the minute, the second or the millisecond.
     precision: [16, 19].find((length) => different(length) === different(23)) ?? 23,
@@ -159,9 +163,10 @@ const shape = (table: Table, index: number) => {
     plain: column.type === "integer" && (named(column, "id|код|code|номер|инн|кпп|№") || years(table, index)),
     // Money columns line up on two digits; fractions and very small values keep the significant digits of each.
     fixed:
+      rounded ||
       sizes.every((size) => size === 0 || (Math.abs(size) >= 0.1 && Math.abs(size) < 1e15)) &&
       sizes.some((size) => size === 0 || Math.abs(size) >= 1),
-    digits: sizes.some((size) => !Number.isInteger(size)) ? 2 : 0,
+    digits: !rounded && sizes.some((size) => !Number.isInteger(size)) ? 2 : 0,
   }
 }
 type Shape = ReturnType<typeof shape> & { period?: "year" | "month" }
@@ -171,6 +176,8 @@ function periodOf(table: Table, index: number): Shape["period"] {
   const every = (pattern: RegExp) => dates.length > 1 && dates.every((date) => pattern.test(date))
   // A package may keep the month as text: «2026-01».
   if (table.columns[index].type === "string") return every(textMonth) ? "month" : undefined
+  if (table.columns[index].type === "integer")
+    return named(table.columns[index], "месяц|month") && every(/^(?:[1-9]|1[0-2])$/) ? "month" : undefined
   return every(/^\d{4}-01-01T00:00:00/) ? "year" : every(/-01T00:00:00/) ? "month" : undefined
 }
 
@@ -190,6 +197,7 @@ function shown(cell: Cell, like?: Partial<Shape>) {
     if (cell.raw.startsWith("1899-12-30T")) return time
     return `${day}.${month}.${year}${/^[0:.]+$/.test(cell.raw.slice(11)) ? "" : ` ${time}`}`
   }
+  if (cell.type === "integer" && like?.period === "month") return months[Number(cell.raw) - 1]
   if (cell.type === "string" && like?.period === "month") return `${months[Number(cell.raw.slice(5)) - 1]} ${cell.raw.slice(0, 4)}`
   if (!isNumber(cell.type)) return cell.raw.length > 300 ? `${[...cell.raw].slice(0, 300).join("")}…` : cell.raw
   const value = num(cell)
@@ -247,11 +255,11 @@ const describe = (source: Source) =>
 export function renderDashboardPage(input: DashboardPageInput, read: Source[], conversation = "") {
   const problems: string[] = []
   const names = new Map((input.labels ?? []).map(({ column, label }) => [column, label]))
-  const sources = read.map((source) => ({
+  const sources: Source[] = read.map((source) => ({
     ...source,
     tables: source.tables.map((table) => ({
       ...table,
-      columns: table.columns.map((column) => ({ ...column, label: names.get(column.name) ?? column.label })),
+      columns: table.columns.map((column) => ({ ...column, label: names.get(column.name) ?? column.label, whole: input.whole_numbers === true })),
     })),
   }))
   // The sources a refusal lists with their columns, once for all wrong fields.
@@ -262,6 +270,15 @@ export function renderDashboardPage(input: DashboardPageInput, read: Source[], c
   }
   const used = new Map<string, Source>()
   const facts: Fact[] = []
+  const conclusions = (input.conclusions ?? []).filter((text) => text.trim())
+  conclusions.forEach((text, index) => {
+    if (/\d/.test(text.replace(/(?<!\d)(?:19|20)\d\d(?!\d)/g, "")))
+      refuse(
+        `conclusions[${index}]`,
+        "DASHBOARD_CONCLUSION_NUMBER",
+        "вывод пиши словами: числа на странице берутся только из таблиц. Нужное число покажи в kpis, charts или table",
+      )
+  })
 
   /** The table of a field's `source` and the indexes of its columns, each by name or by an unambiguous label. */
   const open = (
@@ -456,11 +473,12 @@ export function renderDashboardPage(input: DashboardPageInput, read: Source[], c
     const row = edge?.row ?? 0
     const cell = take === "sum" ? total(table, index) : table.rows[row][index]
     const value = num(cell)
+    const rounded = value !== undefined && withoutKopecks(table.columns[index], [value])
     // Amounts have two digits after the comma or none.
     const like = {
       plain: take !== "sum" && shape(table, index).plain,
-      fixed: value !== undefined && Math.abs(value) >= 1000 && Math.abs(value) < 1e15,
-      digits: Number.isInteger(value) ? 0 : 2,
+      fixed: rounded || (value !== undefined && Math.abs(value) >= 1000 && Math.abs(value) < 1e15),
+      digits: rounded || Number.isInteger(value) ? 0 : 2,
     }
     const text = shown(cell, like)
     const short =
@@ -589,7 +607,9 @@ export function renderDashboardPage(input: DashboardPageInput, read: Source[], c
     .join(",\n")}\n}`
   const columns = kpis.length > 5 ? 3 : kpis.length
   const body = [
-    `<header><h1>${esc(input.title)}</h1>${input.subtitle?.trim() ? `<p class="sub">${esc(input.subtitle)}</p>` : ""}</header>`,
+    `<header><h1>${esc(input.title)}</h1>${input.subtitle?.trim() ? `<p class="sub">${esc(input.subtitle)}</p>` : ""}${
+      conclusions.length ? `<ul class="lead">${conclusions.map((text) => `<li>${esc(text)}</li>`).join("")}</ul>` : ""
+    }</header>`,
     kpis.length &&
       `<dl class="kpis" style="--n:${columns};--c:${Math.max(...kpis.map((kpi) => fitted(kpi.big)))}">${kpis
         .map(
