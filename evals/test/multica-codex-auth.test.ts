@@ -2,6 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test"
 import { chmod, copyFile, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
+import { parseRunnerAuthStatus } from "../src/runner-auth"
 
 const directory = await mkdtemp(path.join(tmpdir(), "multica-auth-"))
 const wrapper = path.join(directory, "multica-codex-auth")
@@ -96,5 +97,18 @@ test("an incomplete installation fails without printing local paths or starting 
   await copyFile(wrapper, path.join(incomplete, "multica-codex-auth"))
   const child = Bun.spawnSync([path.join(incomplete, "multica-codex-auth"), "fixture-runtime", "--version"])
   expect(child.exitCode).toBe(75)
-  expect(child.stderr.toString()).toBe("runner-auth: unverified\n")
+  expect(child.stderr.toString()).toBe("runner-auth (unverified)\n")
+})
+
+test.each([
+  ["busy", 75],
+  ["enrolling", 75],
+  ["unverified", 75],
+  ["blocked", 2],
+  ["enrollment_required", 2],
+] as const)("the eval probe accepts %s in both stderr formats", (status, exitCode) => {
+  expect(parseRunnerAuthStatus(`runner-auth (${status})\n`, exitCode)).toBe(status)
+  expect(parseRunnerAuthStatus(`runner-auth: ${status}\n`, exitCode)).toBe(status)
+  expect(parseRunnerAuthStatus(`runner-auth (${status}\n`, exitCode)).toBeUndefined()
+  expect(parseRunnerAuthStatus(`runner-auth (${status})\n`, 1)).toBeUndefined()
 })

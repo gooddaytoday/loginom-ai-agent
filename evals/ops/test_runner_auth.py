@@ -74,6 +74,10 @@ class RunnerAuthTest(unittest.TestCase):
             self.assertEqual(first.stdout.readline(), "started\n")
             code, out, err = self.call(*args)
             self.assertEqual((code, out, err), (0, "secondary\n", ""))
+            code, out, err = self.call("check", "--role", "runtime", "--binding", "writers",
+                                       "--expect-store", primary["store"])
+            self.assertNotRegex(err, r"(?i)(authorization|auth|api[_-]?key|token|secret|password)(\s*[:=]\s*)([^\s,;]+)")
+            self.assertEqual((code, out, err), (75, "", "runner-auth (busy)\n"))
         finally:
             first.send_signal(signal.SIGTERM)
             first.communicate(timeout=10)
@@ -83,20 +87,20 @@ class RunnerAuthTest(unittest.TestCase):
         primary = self.runtime("primary")
         primary["probe"] = ["/usr/bin/sh", "-c", "echo 'fixture-secret network error' >&2; exit 1"]
         self.configure(primary)
-        self.assertEqual(self.call("check", "--binding", "writers"), (75, "", "runner-auth: unverified\n"))
+        self.assertEqual(self.call("check", "--binding", "writers"), (75, "", "runner-auth (unverified)\n"))
         self.assertEqual(self.call("list"), (0, '{"profiles": [{"id": "primary", "role": "runtime", "account": "team", "status": "unverified"}]}\n', ""))
 
     def test_unknown_workspace_is_rejected(self):
         primary = self.runtime("primary")
         primary["principal"] = "unrelated-account"
         self.configure(primary)
-        self.assertEqual(self.call("run", "--binding", "writers", *APP_SERVER), (2, "", "runner-auth: blocked\n"))
+        self.assertEqual(self.call("run", "--binding", "writers", *APP_SERVER), (2, "", "runner-auth (blocked)\n"))
 
     def test_manual_login_is_never_run_without_a_terminal(self):
         primary = self.runtime("primary", login=False)
         primary["enroll"] = ["/usr/bin/printf", "a device code would be shown here"]
         self.configure(primary)
-        self.assertEqual(self.call("enroll", "--binding", "writers"), (2, "", "runner-auth: terminal_required\n"))
+        self.assertEqual(self.call("enroll", "--binding", "writers"), (2, "", "runner-auth (terminal_required)\n"))
 
     def test_two_requests_get_one_foreground_login(self):
         primary = self.runtime("primary", login=False)
