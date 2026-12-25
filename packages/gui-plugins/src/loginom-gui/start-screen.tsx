@@ -4,12 +4,16 @@ import type { Plugin } from "@opencode/plugin/gui"
 import { BuiltinSlot, type NewSessionSlotInput } from "@opencode/plugin/gui/builtin"
 import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
+import { retry } from "@opencode/util/retry"
+import { Schema } from "effect"
 import { For, Match, Show, Switch, createMemo, createResource, onCleanup } from "solid-js"
 import { useRepeats } from "./catalog-profile"
 import { dashboardSkills } from "./contract"
 import type definition from "./index"
 import type { MessageRequests } from "./message-request"
 import { describedFiles, fileActions, isTable, recentRows, startCase } from "./start-model"
+
+const isUnavailable = Schema.is(Schema.Struct({ type: Schema.Literal("rpc.unavailable") }))
 
 const exampleOrigin = "loginom-gui.example"
 
@@ -92,18 +96,18 @@ export function registerStartScreen(ctx: Parameters<Plugin.Setup<typeof definiti
     // The analyser reads the file on the server, so the window stays free.
     const [summary] = createResource(
       () => isTable(props.name) && props.path,
-      (path) =>
-        ctx.servers
-          .get(props.input.server)
-          ?.client.rpc(fileSummaryRpc)
-          .read(
-            { path },
-            {
-              location: { directory: props.input.directory },
-              signal: AbortSignal.any([lifetime.signal, ctx.signal, AbortSignal.timeout(20_000)]),
-            },
-          )
-          .catch(() => undefined),
+      (path) => {
+        const client = ctx.servers.get(props.input.server)?.client
+        const signal = AbortSignal.any([lifetime.signal, ctx.signal, AbortSignal.timeout(20_000)])
+        if (!client) return
+
+        // The folder of a new conversation may still be starting on the server.
+        return retry(
+          () =>
+            client.rpc(fileSummaryRpc).read({ path }, { location: { directory: props.input.directory }, signal }),
+          { attempts: 25, delay: 100, maxDelay: 1_000, retryIf: (error) => !signal.aborted && isUnavailable(error) },
+        ).catch(() => undefined)
+      },
     )
     // Guarded reads: the draft page must not suspend while the file is read.
     const table = () => {

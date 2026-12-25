@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test"
 import type { FileSummary } from "../../../loginom-agent/src/file-summary-contract"
 import { provider } from "../utils/app"
 import { openLoginomProjects } from "../utils/loginom-projects"
+import { MockRpcError } from "../utils/mock-api"
 
 test.use({ storageState: { cookies: [], origins: [] } })
 
@@ -16,7 +17,7 @@ const summaries: Record<string, FileSummary> = {
   "broken.csv": { status: "unreadable" },
 }
 
-async function open(page: Page, width: number) {
+async function open(page: Page, width: number, answer?: (reads: number) => MockRpcError | undefined) {
   await page.setViewportSize({ width, height: 900 })
   const read: string[] = []
   await openLoginomProjects(page, {
@@ -32,6 +33,8 @@ async function open(page: Page, width: number) {
       const path = String((body as { input?: { path?: unknown } }).input?.path)
       const name = path.split("/").at(-1) ?? ""
       read.push(name)
+      const refused = answer?.(read.length)
+      if (refused) return refused
 
       return { output: { ...(summaries[Object.keys(summaries).find((key) => name.endsWith(key)) ?? ""] ?? { status: "unreadable" }) } }
     },
@@ -85,4 +88,14 @@ test("a single table offers what its columns allow without guessing what a sum m
   await expect(page.getByRole("heading", { level: 1, name: "Вот что в файлах" })).toBeVisible()
   await expect(card.getByRole("listitem")).toHaveCount(2)
   await expect(card.getByRole("button")).toHaveCount(0)
+})
+
+// The folder of a new conversation is still starting on the server when the person drops the file.
+test("a file added before the folder has started is read as soon as it has", async ({ page }) => {
+  const { add, read, card } = await open(page, 1280, (reads) =>
+    reads < 3 ? new MockRpcError({ type: "rpc.unavailable", message: "RPC is unavailable: loginom.file-summary" }) : undefined,
+  )
+  await add("sales.csv")
+  await expect(card.getByRole("button").first()).toBeVisible()
+  expect(read).toHaveLength(3)
 })
