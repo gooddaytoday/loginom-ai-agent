@@ -112,6 +112,14 @@ function storageFixture(assignedDirectories = {inputs: directory, packages: '/te
     loseReply: () => { loseReply = true; }};
 }
 
+test('tool metadata describes opening Files at the root before navigating', () => {
+  const {tool} = findStudioOp('dock_storage_browse');
+  const {directory, destination} = tool.inputSchema.properties;
+  assert.match(tool.description, /open.*directory: "\/".*then.*navigate.*destination/);
+  assert.match(directory.description, /current Files directory.*open.*"\/"/);
+  assert.match(destination.description, /target folder.*navigate/);
+});
+
 for (const [command, args, message] of [
   ['navigate', {}, 'Navigate requires both the current Files directory and a target destination'],
   ['inspect', {directory: undefined}, 'Supply the exact current Files directory'],

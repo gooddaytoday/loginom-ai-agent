@@ -36,7 +36,9 @@ export const storageBrowseOp = {
   mutates_package: false,
   tool: {
     name: 'dock_storage_browse',
-    description: 'Browse assigned Studio Files and Favorites, including exact-path bookmarks. See references/studio/storage-browse.md.',
+    description: 'Browse assigned Studio Files and Favorites, including exact-path bookmarks. '
+      + 'Use open with directory: "/", then use navigate with destination to enter the assigned folder. '
+      + 'See references/studio/storage-browse.md.',
     inputSchema: studioObjectSchema({
       operation_id: STUDIO_ID_SCHEMA,
       command: {enum: [
@@ -44,8 +46,11 @@ export const storageBrowseOp = {
         'sort', 'return', 'favorites', 'favorites_open', 'favorites_view', 'favorite_add', 'favorite_remove',
         'favorite_go', 'favorite_clear_cancel', 'open_package', 'full_paths', 'context', 'cancel_service', 'column', 'share',
       ]},
-      tab_tid: string, directory: string,
-      name: string, destination: string, path: string, confirm: bool, on_missing: {enum: ['keep', 'remove']},
+      tab_tid: string,
+      directory: {...string, description: 'Exact current Files directory. For open, use "/".'},
+      name: string,
+      destination: {...string, description: 'Exact target folder for navigate.'},
+      path: string, confirm: bool, on_missing: {enum: ['keep', 'remove']},
       checked: bool, query: {type: 'string', maxLength: 255},
       group: bool, visible: bool, service: {enum: ['publish', 'job']},
       view: {enum: ['tile', 'table']},

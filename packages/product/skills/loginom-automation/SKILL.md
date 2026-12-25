@@ -68,7 +68,7 @@ Suggest the next step in the reply. Simple delivery requires no profile, scan, o
 
 | Area | Reference |
 | --- | --- |
-| Storage | [Copy a file](references/studio/storage.md) |
+| Storage | [Copy a file](references/studio/storage.md), [Browse Files](references/studio/storage-browse.md), [Favorites](references/studio/storage-browse-favorites.md) |
 | Packages and modules | [Open a module's scenario](references/studio/modules.md) |
 | Scheduler | [Browse and manage scheduled task definitions](references/studio/scheduler-jobs.md) |
 | Scheduler execution | [Manage execution, sessions and history](references/studio/scheduler-sessions.md) |
