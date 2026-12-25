@@ -68,6 +68,7 @@ export function registerComposer(
     showDiagram(selection: PackageSelection, localPath?: string): void
     run(action: PackageAction, selection: RemotePackageSelection): void
     requests: MessageRequests
+    choosingFile: Signal<boolean>
   },
 ) {
   // A package from Loginom stays with its draft only while this window runs, like the draft's other unsent state.
@@ -272,6 +273,15 @@ export function registerComposer(
         (entry) => {
           setSelection(entry)
           packages.clearOpened()
+        },
+      )
+      const [choosingFile, setChoosingFile] = packages.choosingFile
+      createKeyed(
+        () => input.isNewSession && choosingFile(),
+        () => {
+          setChoosingFile(false)
+          // The field below is not there yet while this slot renders.
+          requestAnimationFrame(() => input.attach())
         },
       )
       // A ready request, asked here or outside the field, such as on the packages page. What the card shows goes along.

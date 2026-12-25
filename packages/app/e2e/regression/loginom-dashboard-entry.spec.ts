@@ -179,12 +179,13 @@ test("a skill list that is still loading is waited for, not reported as missing"
   await expect.poll(() => prompts).toMatchObject([fromLoginom])
 })
 
-async function openWithProjects(page: Page) {
+async function openWithProjects(page: Page, input: Parameters<typeof openLoginomProjects>[1] = {}) {
   const prompts: Prompt[] = []
   await openLoginomProjects(page, {
     skills: packageSkills,
     onRpc: loginomPackages().onRpc,
     onPrompt: ({ body }) => void prompts.push(body),
+    ...input,
   })
 
   return prompts
@@ -208,12 +209,31 @@ test("the catalogue asks for the package first and then sends the same request",
   await expect.poll(() => prompts).toMatchObject([fromLoginom])
 })
 
-test("the catalogue opens an empty conversation for a file and sends nothing", async ({ page }) => {
-  const prompts = await openWithProjects(page)
-  await (await catalogEntry(page)).getByRole("button", { name: "Взять Excel или CSV" }).click()
+test("the catalogue asks for the file at once and offers a dashboard of it", async ({ page }) => {
+  const prompts = await openWithProjects(page, {
+    onFileWrite: () => {},
+    onRpc: ({ rpcID }) =>
+      rpcID === "loginom.file-summary"
+        ? { output: { status: "table", rows: 24, columns: [{ name: "Филиал", kind: "text" }, { name: "Сумма", kind: "number" }] } }
+        : undefined,
+  })
+  const dialog = await catalogEntry(page)
+  const chooser = page.waitForEvent("filechooser")
+  await dialog.getByRole("button", { name: "Взять Excel или CSV" }).click()
+  const files = await chooser
   await expect(page.getByRole("heading", { level: 1, name: "Что сделать в Loginom?" })).toBeVisible()
-  await expect(page.locator('[data-component="composer-editor"]')).toHaveText("")
   expect(prompts).toEqual([])
+  await files.setFiles({ name: "sales.csv", mimeType: "text/csv", buffer: Buffer.from("a;1") })
+  await expect(page.locator('[data-slot="start-file"]').getByRole("button", { name: "Построить дашборд" })).toBeVisible()
+  expect(prompts).toEqual([])
+
+  // The chooser belongs to that one conversation.
+  let again = 0
+  page.on("filechooser", () => void again++)
+  await page.keyboard.press("Control+n")
+  await expect(page.locator('[data-slot="start-file"]')).toHaveCount(0)
+  await page.waitForTimeout(300)
+  expect(again).toBe(0)
 })
 
 // The path of the package on the card, as the model reads it.

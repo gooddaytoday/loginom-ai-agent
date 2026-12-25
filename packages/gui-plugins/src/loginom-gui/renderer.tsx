@@ -175,6 +175,9 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const router = builtinContext(ctx).router
   let openingPackageAction = false
 
+  // The next new conversation opens with the choice of a file.
+  const choosingFile = createSignal(false)
+
   // Asked on a page without a message field: back to the field it was opened from, or a new one.
   const ask = (request: MessageRequest) => {
     requests.send(request)
@@ -508,6 +511,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     clearOpened: () => setOpened(undefined),
     run,
     requests,
+    choosingFile,
   })
   registerStartScreen(ctx, requests)
 
@@ -583,7 +587,10 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       <Suspense>
         <Catalog
           dashboard={{
-            fromFile: () => ctx.layout.draft({ prompt: "" }),
+            fromFile() {
+              choosingFile[1](true)
+              ctx.layout.draft({ prompt: "" })
+            },
             fromPackage: () => open({ action: packageAction(dashboardAction) }),
           }}
         />
