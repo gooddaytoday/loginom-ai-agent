@@ -2,7 +2,7 @@
 import { createRedactor } from "../../../loginom-runtime/client/lib/redact.mjs"
 import type { PackageReviewSchemas } from "../package-review"
 import {
-  child, children, items, readSavedNode, readSavedWorkflow, withSavedPackage,
+  child, children, items, normalizePackageGuid, readSavedNode, readSavedWorkflow, withSavedPackage,
   type SavedNode, type SavedWorkflow, type XmlElement,
 } from "../../../loginom-runtime/client/lib/saved-package-reader.mjs"
 
@@ -37,16 +37,51 @@ async function sha256Hex(value: string) {
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")
 }
 
-export function reviewGraph(bytes: Uint8Array) {
-  return withSavedPackage(bytes, 16 * 1024 * 1024, async ({ xml, units }) => {
-    const nodes = new Map<string, ReviewNode>()
-    const links = new Map<string, SavedWorkflow["links"][number]>()
+/** The key of a node whose GUID is repeated in the package: `owner` is the submodel or module that holds the node. */
+export function repeatedNodeKey(guid: string, owner: string) {
+  return `${guid}@${normalizePackageGuid(owner)}`
+}
 
-    // Nodes register one at a time: the duplicate GUID check runs before the digest is awaited.
+/**
+ * Loginom gives the scenario variables and the boundary nodes of a submodel the same GUID in every workflow. A GUID that
+ * is repeated in any of the packages gets the key above in all of them; every other node keeps its plain GUID.
+ */
+export async function reviewGraphs(packages: readonly Uint8Array[]) {
+  const read = await Promise.all(packages.map(readReviewGraph))
+  const repeated = new Set(read.flatMap(({ nodes }) =>
+    nodes.map(({ node }) => node.guid).filter((guid, index, all) => all.indexOf(guid) !== index)))
+  const key = (guid: string, owner: string) => (repeated.has(guid) ? repeatedNodeKey(guid, owner) : guid)
+
+  return read.map((graph) => {
+    const nodes = new Map(graph.nodes.map(({ owner, node }) => {
+      const guid = key(node.guid, owner)
+      return [guid, { ...node, guid }]
+    }))
+    const links = new Map(graph.links.map(({ owner, link }) => {
+      const source_node_guid = key(link.source_node_guid, owner)
+      const target_node_guid = key(link.target_node_guid, owner)
+      return [
+        JSON.stringify([source_node_guid, link.source_port_guid, target_node_guid, link.target_port_guid]),
+        { ...link, source_node_guid, target_node_guid },
+      ]
+    }))
+
+    if (nodes.size !== graph.nodes.length || links.size !== graph.links.length ||
+        [...links.values()].some((link) => !nodes.has(link.source_node_guid) || !nodes.has(link.target_node_guid)))
+      throw Error("PACKAGE_REVIEW_GRAPH_UNAVAILABLE")
+    return { nodes, links }
+  })
+}
+
+function readReviewGraph(bytes: Uint8Array) {
+  return withSavedPackage(bytes, 16 * 1024 * 1024, async ({ xml, units }) => {
+    const nodes: { owner: string; node: ReviewNode }[] = []
+    const links: { owner: string; link: SavedWorkflow["links"][number] }[] = []
+
     const captions = columnCaptions(packageColumns(await Promise.all(
       (await units()).map(async (path) => child(await xml(path + "/Unit.xml"), "WorkFlow")))))
 
-    async function register(node: SavedNode) {
+    async function register(node: SavedNode, owner: string) {
       const component = child(node.element, "Component")
       const engine = child(component, "Engine")
       const { guid, label, engine_type } = nodeIdentity(node, engine)
@@ -54,7 +89,7 @@ export function reviewGraph(bytes: Uint8Array) {
       const x = Number(position?.getAttribute("Left") ?? 0)
       const y = Number(position?.getAttribute("Top") ?? 0)
 
-      if (!guid || nodes.has(guid) || !Number.isFinite(x) || !Number.isFinite(y))
+      if (!guid || !Number.isFinite(x) || !Number.isFinite(y))
         throw Error("PACKAGE_REVIEW_GRAPH_UNAVAILABLE")
       const file = engine_type === "TBGImportTextFile" && engine?.hasAttribute("FileName")
         ? engine.getAttribute("FileName")
@@ -70,24 +105,22 @@ export function reviewGraph(bytes: Uint8Array) {
         JSON.stringify(items(child(child(component, "PropBinder"), "PropertyBindSavers")).map(String).sort()) +
         JSON.stringify([facts.grouping_fields, facts.ports]),
       )
-      nodes.set(guid, { guid, label: label.slice(0, 160), x, y, settings, fileFingerprint, rawFilterConditions, facts })
+      nodes.push({ owner, node: { guid, label: label.slice(0, 160), x, y, settings, fileFingerprint, rawFilterConditions, facts } })
     }
 
-    async function visit(graph: SavedWorkflow) {
+    async function visit(graph: SavedWorkflow, owner: string) {
       if (!graph.root) throw Error("PACKAGE_REVIEW_GRAPH_UNAVAILABLE")
 
       for (const node of graph.nodes) {
-        await register(node)
-        if (node.submodel) await visit(node.submodel)
+        await register(node, owner)
+        if (node.submodel) await visit(node.submodel, node.guid)
       }
-      for (const element of items(child(graph.root, "ServiceNodes"))) await register(readSavedNode(element))
+      for (const element of items(child(graph.root, "ServiceNodes"))) await register(readSavedNode(element), owner)
 
       for (const link of graph.links) {
-        const key = JSON.stringify([link.source_node_guid, link.source_port_guid, link.target_node_guid, link.target_port_guid])
-
-        if (!link.source_node_guid || !link.target_node_guid || !link.source_port_guid || !link.target_port_guid ||
-            links.has(key)) throw Error("PACKAGE_REVIEW_GRAPH_UNAVAILABLE")
-        links.set(key, link)
+        if (!link.source_node_guid || !link.target_node_guid || !link.source_port_guid || !link.target_port_guid)
+          throw Error("PACKAGE_REVIEW_GRAPH_UNAVAILABLE")
+        links.push({ owner, link })
       }
     }
 
@@ -95,10 +128,10 @@ export function reviewGraph(bytes: Uint8Array) {
 
     if (!paths.length || paths.length > 50) throw Error("PACKAGE_REVIEW_GRAPH_UNAVAILABLE")
 
-    for (const path of paths) await visit(readSavedWorkflow(child(await xml(path + "/Unit.xml"), "WorkFlow"), 12))
-
-    if ([...links.values()].some((link) => !nodes.has(link.source_node_guid) || !nodes.has(link.target_node_guid)))
-      throw Error("PACKAGE_REVIEW_GRAPH_UNAVAILABLE")
+    for (const path of paths) {
+      const module = (await xml(path + "/Info.xml"))?.getAttribute("Guid") || path.split("/").at(-1)!
+      await visit(readSavedWorkflow(child(await xml(path + "/Unit.xml"), "WorkFlow"), 12), module)
+    }
     return { nodes, links }
   })
 }
