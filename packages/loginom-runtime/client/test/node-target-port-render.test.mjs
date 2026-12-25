@@ -275,7 +275,7 @@ test('REST service edge is identified by native node/port types and the exact re
  }
 });
 test('a connection link of any other type names its two native nodes, never its captions',async()=>{
- for(const icon of ['bg-vendor-icon-postgresqlunidacdbconnection','bg-vendor-icon-1cv8connection','bg-vendor-icon-modelconnectionreference']){
+ for(const icon of ['bg-vendor-icon-postgresunidacdbconnection','bg-vendor-icon-1cv8connection','bg-vendor-icon-modelconnectionreference']){
   const f=fixture(),link=f.restLink();link.source.node.FIconCls=icon;link.native.FCell=link.edge;
   const g=structuredClone(await f.read());
   assert.deepEqual(g.foreign_links,[link.tid]);assert.equal(g.rest_connection_links,undefined);
@@ -298,7 +298,7 @@ test('an execution-order link is listed among the unknown links, and each of the
  for(const link of [order,database])link.native.FCell=link.edge;
  // The captions and the GUIDs sort in opposite directions.
  order.source.node.FGuid='z-export';order.target.node.FGuid='z-total';database.source.node.FGuid='a-server';database.target.node.FGuid='a-import';
- database.source.node.FIconCls='bg-vendor-icon-postgresqlunidacdbconnection';
+ database.source.node.FIconCls='bg-vendor-icon-postgresunidacdbconnection';
  const g=structuredClone(await f.read());
  assert.deepEqual(g.foreign_links,[order.tid,database.tid]);
  assert.deepEqual(g.foreign_link_ends,[{source:'z-export',target:'z-total'},{source:'a-server',target:'a-import'}]);
