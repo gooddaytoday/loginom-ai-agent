@@ -80,6 +80,7 @@ export function runtimeEnvironment(environment: NodeJS.ProcessEnv, platform = pr
     "LOGINOM_REST_SECRETS_DIR",
   ]
   const restSecret = /^LOGINOM_REST_SECRET_[A-Z0-9_]+$/
+  const adminSecret = /^LOGINOM_ADMIN_SECRET_[A-Z0-9_]+$/
   if (platform === "linux")
     keys.push(
       "DISPLAY",
@@ -99,7 +100,8 @@ export function runtimeEnvironment(environment: NodeJS.ProcessEnv, platform = pr
       .sort()
       .forEach((key) => {
         const name = key.toUpperCase()
-        if ((allowed.has(name) || restSecret.test(name)) && environment[key] && !(name in env)) env[name] = environment[key]
+        if ((allowed.has(name) || restSecret.test(name) || adminSecret.test(name)) && environment[key] && !(name in env))
+          env[name] = environment[key]
       })
     return env
   }
@@ -107,7 +109,7 @@ export function runtimeEnvironment(environment: NodeJS.ProcessEnv, platform = pr
     if (environment[key]) env[key] = environment[key]
   })
   for (const [key, value] of Object.entries(environment)) {
-    if (value && restSecret.test(key)) env[key] = value
+    if (value && (restSecret.test(key) || adminSecret.test(key))) env[key] = value
   }
   return env
 }

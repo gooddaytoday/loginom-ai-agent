@@ -31,7 +31,7 @@ const inputs = {
   pool_clean: [],
   maintenance_set: ['enabled', 'message'],
   send_message_to_all: ['message', 'allow_broadcast'],
-  server_settings_edit: ['category', 'name', 'value', 'secretRef'],
+  server_settings_edit: ['category', 'name', 'value', 'secretRef', 'clear'],
   server_settings_nested_edit: ['category', 'name', 'items', 'url_mode', 'mode'],
   server_settings_save: [],
   server_settings_test: ['category', 'name'],
@@ -41,19 +41,66 @@ const permissionNames = ['allow_publish', 'allow_password_save', 'global_file_st
 const flags = ['allow_server_mutation', 'confirm_isolated_stand'];
 const bool = {type: 'boolean'};
 const string = (maxLength, minLength = 0) => ({type: 'string', minLength, maxLength});
-// The managed Node environment already forwards this prefix via the Host allowlist.
 const secretRefSchema = studioObjectSchema({
-  env_var: {...string(128, 1), pattern: '^LOGINOM_REST_SECRET_ADMIN_[A-Z0-9_]+$'},
+  env_var: {...string(128, 1), pattern: '^LOGINOM_ADMIN_SECRET_[A-Z0-9_]+$'},
 });
 const privateSettings = new Set([
   'Password', 'OpenIDSecret', 'LogFileName', 'Bind', 'UnixSocket', 'SSLCertificateFile', 'SSLPrivateKeyFile',
   'UserStorageDirectory', 'SessionBackupDirectory', 'Host', 'Account', 'BaseDN', 'Filter',
   'RedirectURI', 'OpenIDClient', 'AuthEndpoint', 'TokenEndpoint', 'UserInfoEndpoint', 'PythonExe',
 ].map(name => name.toLowerCase()));
+const privateNames = [...privateSettings].map(name =>
+  Array.from(name, letter => letter === 'k' ? '[kK\\u212A]' : `[${letter}${letter.toUpperCase()}]`).join('')
+).join('|');
+const privateNamePattern = `\\s*(?:${privateNames})\\s*$`;
 const resolvedSecrets = new WeakMap();
 const checks = keys => studioObjectSchema(Object.fromEntries(keys.map(name => [name, bool])), []);
 const command = {enum: Object.keys(inputs)};
 const identity = {document_id: STUDIO_ID_SCHEMA, workflow_id: STUDIO_ID_SCHEMA, command};
+const required = ['operation_id', ...Object.keys(identity)];
+const properties = {
+  operation_id: STUDIO_ID_SCHEMA, ...identity,
+  login: string(127, 1), full_name: string(255), auth_mode: {enum: [1, 2, 3, 4]}, external_name: string(255),
+  secretRef: secretRefSchema, must_change_password: bool, blocked: bool,
+  roles: checks(roleNames), permissions: checks(permissionNames),
+  name: string(256, 1), category: string(256, 1),
+  grants: {type: 'array', minItems: 1, maxItems: 200, items: studioObjectSchema({
+    login: string(127, 1), granted: bool,
+  })},
+  session_key: string(1024, 1), node_type: {oneOf: [string(128, 1), {type: 'integer'}]},
+  child_count: {type: 'integer', minimum: 0},
+  mode: {enum: [...new Set(Object.values(modes).flat().concat('apply'))]},
+  enabled: bool, message: string(5000), allow_broadcast: {const: true},
+  allow_server_mutation: {const: true}, confirm_isolated_stand: {const: true},
+  value: {description: 'Public server setting value only.',
+    oneOf: [string(8192), {type: 'number'}, bool, {const: null}]},
+  clear: {const: true, description: 'Clear a private server setting without a secretRef.'},
+  items: {type: 'array', maxItems: 200, items: string(2048)},
+  url_mode: {enum: ['list', 'any']},
+};
+const {value: scalarValue, clear: clearPrivate, ...nonScalarProperties} = properties;
+const setting = {
+  operation_id: properties.operation_id, ...identity,
+  command: {const: 'server_settings_edit'}, category: properties.category,
+};
+const privateSetting = {...setting, name: {...properties.name, pattern: `^${privateNamePattern}`}};
+function variant(fields, requiredFields) {
+  // Dock closes object shapes by default. JSON Schema uses the root closure and forbids unused fields per branch.
+  const excluded = Object.keys(properties).filter(field => !Object.hasOwn(fields, field));
+  return {type: 'object', properties: fields, required: requiredFields,
+    not: {anyOf: excluded.map(field => ({required: [field]}))}};
+}
+const inputSchema = {
+  ...studioObjectSchema(properties, required),
+  oneOf: [
+    variant({...nonScalarProperties, command: {enum: command.enum.filter(name => name !== 'server_settings_edit')}}, required),
+    variant({...setting, name: {...properties.name, pattern: `^(?!${privateNamePattern})`}, value: scalarValue},
+      [...required, 'category', 'name', 'value']),
+    variant({...privateSetting, secretRef: secretRefSchema},
+      [...required, 'category', 'name', 'secretRef']),
+    variant({...privateSetting, clear: clearPrivate}, [...required, 'category', 'name', 'clear']),
+  ],
+};
 const needsIsolation = ({command, mode}) => ['shared_dir_create', 'pool_clean', 'maintenance_set', 'server_settings_save'].includes(command)
   || command === 'user_delete' && mode === 'user_and_data' || command === 'shared_dir_delete' && mode !== 'cancel';
 const normalizedLogin = value => String(value ?? '').trim().toLowerCase();
@@ -67,28 +114,11 @@ export const adminManageOp = {
     description: 'Manage Studio users, shared folders, sessions and server settings from a prepared Administrator session. '
       + 'E299 can leave Studio unresponsive: user_and_data deletion, shared-folder creation/deletion, pool cleanup, maintenance and server settings Save '
       + 'require explicit approval and both allow_server_mutation=true and confirm_isolated_stand=true on a temporary isolated stand. '
-      + 'Broadcast requires allow_broadcast=true and reaches the sender too. Use secretRef.env_var for passwords and private scalar settings. '
-      + 'Supply only a LOGINOM_REST_SECRET_ADMIN_* variable name. Creating a local administrator requires a password reference. '
+      + 'Broadcast requires allow_broadcast=true and reaches the sender too. Use secretRef.env_var for passwords and private scalar settings, '
+      + 'or clear=true to clear a private server setting. Supply only a LOGINOM_ADMIN_SECRET_* variable name. '
+      + 'Creating a local administrator requires a password reference. '
       + 'See references/studio/admin-manage.md.',
-    inputSchema: studioObjectSchema({
-      operation_id: STUDIO_ID_SCHEMA, ...identity,
-      login: string(127, 1), full_name: string(255), auth_mode: {enum: [1, 2, 3, 4]}, external_name: string(255),
-      secretRef: secretRefSchema, must_change_password: bool, blocked: bool,
-      roles: checks(roleNames), permissions: checks(permissionNames),
-      name: string(256, 1), category: string(256, 1),
-      grants: {type: 'array', minItems: 1, maxItems: 200, items: studioObjectSchema({
-        login: string(127, 1), granted: bool,
-      })},
-      session_key: string(1024, 1), node_type: {oneOf: [string(128, 1), {type: 'integer'}]},
-      child_count: {type: 'integer', minimum: 0},
-      mode: {enum: [...new Set(Object.values(modes).flat().concat('apply'))]},
-      enabled: bool, message: string(5000), allow_broadcast: {const: true},
-      allow_server_mutation: {const: true}, confirm_isolated_stand: {const: true},
-      value: {description: 'Public server setting value only. Private settings require secretRef.',
-        oneOf: [string(8192), {type: 'number'}, bool, {const: null}]},
-      items: {type: 'array', maxItems: 200, items: string(2048)},
-      url_mode: {enum: ['list', 'any']},
-    }, ['operation_id', ...Object.keys(identity)]),
+    inputSchema,
     annotations: {readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true},
   },
   action: {
@@ -100,7 +130,7 @@ export const adminManageOp = {
     }, [...Object.keys(identity), 'package_saved', 'result']),
   },
   prepare(request, context) {
-    const {command, login, name, category, mode, message, value, items, grants, secretRef} = request;
+    const {command, login, name, category, mode, message, value, items, grants, secretRef, clear} = request;
     if (!Object.hasOwn(inputs, command)) throw Error('Choose an admin command');
     if (modes[command] && !modes[command].includes(mode)) throw Error('Choose an explicit mode for this command');
     if (needsIsolation(request) && !flags.every(flag => request[flag] === true)) {
@@ -110,7 +140,7 @@ export const adminManageOp = {
     if (Object.keys(request).some(field => !accepted.includes(field))) throw Error('Unexpected admin command parameter');
     if (Object.hasOwn(request, 'secretRef')) {
       try { validateActionParameters(secretRefSchema, secretRef, 'secretRef'); }
-      catch { throw Error('Specify secretRef.env_var with a LOGINOM_REST_SECRET_ADMIN_* variable name'); }
+      catch { throw Error('Specify secretRef.env_var with a LOGINOM_ADMIN_SECRET_* variable name'); }
     }
     if ([login, name, category, message, value, ...(items ?? [])]
       .some(field => typeof field === 'string' && field.includes('\u001b'))) throw Error('Masked input is forbidden');
@@ -146,11 +176,12 @@ export const adminManageOp = {
     if (inputs[command].includes('category') && (!category?.replace(/^\u200B+/, '') || !name?.trim()))
       throw Error('Choose the exact category and setting name');
     if (command === 'server_settings_edit') {
+      const hasClear = Object.hasOwn(request, 'clear');
       if (privateSettings.has(name.trim().toLowerCase())) {
-        if (!secretRef || Object.hasOwn(request, 'value'))
-          throw Error('Private server settings require secretRef as the sole value source');
+        if (Object.hasOwn(request, 'value') || (hasClear ? clear !== true || secretRef : !secretRef))
+          throw Error('Private server settings require exactly one of secretRef or clear=true');
       } else {
-        if (secretRef) throw Error('Use a scalar value for this server setting');
+        if (secretRef || hasClear) throw Error('Use a scalar value for this server setting');
         if (value === undefined || !Number.isFinite(value) && typeof value === 'number')
           throw Error('Specify a scalar value');
       }
@@ -182,12 +213,12 @@ export const adminManageOp = {
     resolvedSecrets.set(browserTask.parameters, value);
   },
   browserCode(task) {
-    const {secretRef, ...parameters} = task.parameters;
+    const {secretRef, clear, ...parameters} = task.parameters;
     const value = resolvedSecrets.get(task.parameters);
     resolvedSecrets.delete(task.parameters);
     if (secretRef && value === undefined) throw Error('ADMIN_SECRET_REF_UNAVAILABLE');
     return makeStudioBrowserCode(runAdminManage, {...task, parameters}, makeStudioReceipt, adminInStudio,
-      adminManageUsers, adminManageServer, value ?? null);
+      adminManageUsers, adminManageServer, clear === true ? '' : value ?? null);
   },
   cleanup({browserTask}) {
     resolvedSecrets.delete(browserTask.parameters);

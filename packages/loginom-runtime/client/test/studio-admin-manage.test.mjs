@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {runInNewContext} from 'node:vm';
+import {AjvJsonSchemaValidator} from '@modelcontextprotocol/sdk/validation/ajv';
 import {validateActionParameters} from '../lib/action-catalog.mjs';
 import {createRedactor} from '../lib/redact.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
@@ -353,7 +354,7 @@ test('creating an administrator checks the form default and sets a resolved pass
   assert.equal(refused.error.code, 'ADMIN_PASSWORD_REQUIRED');
   assert.equal(refused.cleanup_complete, true);
 
-  const secretRef = {env_var: 'LOGINOM_REST_SECRET_ADMIN_USER_FIXTURE'};
+  const secretRef = {env_var: 'LOGINOM_ADMIN_SECRET_USER_FIXTURE'};
   const previous = process.env[secretRef.env_var];
   t.after(() => {
     if (previous === undefined) delete process.env[secretRef.env_var];
@@ -416,9 +417,67 @@ test('user password input accepts only an environment reference', () => {
   const plaintext = {...request, password: 'synthetic-private-value'};
   assert.throws(() => validateActionParameters(op.tool.inputSchema, plaintext), /unknown field password/);
   assert.throws(() => prepare(plaintext), /Unexpected admin command parameter/);
-  const secretRef = {env_var: 'LOGINOM_REST_SECRET_ADMIN_FIXTURE'};
+  const secretRef = {env_var: 'LOGINOM_ADMIN_SECRET_FIXTURE'};
   assert.doesNotThrow(() => validateActionParameters(op.tool.inputSchema, {...request, secretRef}));
   assert.throws(() => prepare({...request, secretRef: {env_var: 'HOME'}}), /secretRef/);
+});
+
+test('admin and REST accept separate environment reference prefixes', () => {
+  const admin = {...identity, command: 'user_edit', login: 'test-user'};
+  const restSchema = findStudioOp('dock_connection_rest').tool.inputSchema;
+  const rest = {...identity, action: 'update'};
+  const adminRef = 'LOGINOM_ADMIN_SECRET_FIXTURE';
+  const restRef = 'LOGINOM_REST_SECRET_ADMIN_FIXTURE';
+  const adminInput = env_var => ({...admin, secretRef: {env_var}});
+  const restInput = env => ({...rest, auth: {mode: 'oauth', token_ref: {env}}});
+
+  assert.doesNotThrow(() => validateActionParameters(op.tool.inputSchema, adminInput(adminRef)));
+  assert.throws(() => validateActionParameters(op.tool.inputSchema, adminInput(restRef)));
+  assert.doesNotThrow(() => validateActionParameters(restSchema, restInput(restRef)));
+  assert.throws(() => validateActionParameters(restSchema, restInput(adminRef)));
+});
+
+test('admin input schema rejects inline values for private settings before prepare', () => {
+  const schema = op.tool.inputSchema;
+  const validate = new AjvJsonSchemaValidator().getValidator(schema);
+  const request = {...identity, command: 'server_settings_edit', category: 'Synthetic category'};
+  for (const name of ['OpenIDSecret', ' openidSECRET ', 'Password', 'SSLPrivateKeyFile']) {
+    for (const value of ['synthetic-private-value', null, 1, false]) {
+      const input = {...request, name, value};
+      assert.equal(validate(input).valid, false, name);
+      assert.throws(() => validateActionParameters(schema, input));
+    }
+  }
+  const ordinary = {...request, name: 'RMaxMemory', value: 'public-fixture-value'};
+  assert.equal(validate(ordinary).valid, true);
+  assert.doesNotThrow(() => validateActionParameters(schema, ordinary));
+});
+
+test('clear=true empties a private setting draft without an environment reference', async () => {
+  const fix = adminFixture('ServerSettingsForm');
+  const record = {data: {Category: 'Synthetic category', Name: 'OpenIDSecret', Value: 'synthetic-current-value'}};
+  const plugin = cellEditor(fix, row => fix.field(fix.form, 'txt', row.data.Value));
+  fix.grid(fix.form, 'grdSettings', [record], [{itemId: 'colValue', dataIndex: 'Value'}], {findPlugin: () => plugin});
+  const request = {command: 'server_settings_edit', category: record.data.Category, name: record.data.Name};
+  const schema = op.tool.inputSchema;
+  const validate = new AjvJsonSchemaValidator().getValidator(schema);
+  assert.equal(validate({...identity, ...request, clear: true}).valid, true);
+  const outcome = await fix.run({...request, clear: true});
+  assert.equal(outcome.status, 'SUCCEEDED', outcome.error?.code);
+  assert.equal(outcome.output.result, 'draft');
+  assert.equal(record.data.Value, '');
+
+  for (const invalid of [
+    {clear: false},
+    {clear: true, secretRef: {env_var: 'LOGINOM_ADMIN_SECRET_FIXTURE'}},
+    {clear: true, value: ''},
+    {clear: true, name: 'RMaxMemory'},
+  ]) {
+    const input = {...identity, ...request, ...invalid};
+    assert.equal(validate(input).valid, false);
+    assert.throws(() => validateActionParameters(schema, input));
+    assert.throws(() => prepare(input, fix), /secretRef|scalar value/);
+  }
 });
 
 test('private settings require references and omit resolved values from preparation, receipts and logs', async t => {
@@ -429,7 +488,7 @@ test('private settings require references and omit resolved values from preparat
   const plugin = cellEditor(fix, record => fix.field(fix.form, 'txt', record.data.Value));
   fix.grid(fix.form, 'grdSettings', records, [{itemId: 'colValue', dataIndex: 'Value'}], {findPlugin: () => plugin});
   const value = 'synthetic-private-value';
-  const secretRef = {env_var: 'LOGINOM_REST_SECRET_ADMIN_FIXTURE'};
+  const secretRef = {env_var: 'LOGINOM_ADMIN_SECRET_FIXTURE'};
   const previous = process.env[secretRef.env_var];
   process.env[secretRef.env_var] = value;
   t.after(() => {

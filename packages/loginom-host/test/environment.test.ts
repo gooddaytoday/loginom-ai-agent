@@ -86,3 +86,16 @@ test("REST secret references only inherit exact allowlisted names", () => {
   expect(runtimeEnvironment(values, "darwin")).toEqual(exact)
   expect(runtimeEnvironment(values, "win32")).toEqual({ ...exact, LOGINOM_REST_SECRET_MIXED: "win-fixture" })
 })
+
+test("Admin secret references inherit their own allowlisted environment names", () => {
+  const values = {
+    LOGINOM_ADMIN_SECRET_DEMO_2: "synthetic",
+    loginom_admin_secret_mixed: "win-fixture",
+    "LOGINOM_ADMIN_SECRET_A-B": "excluded",
+    LOGINOM_ADMIN_SECRET_: "excluded",
+    LOGINOM_ADMIN_SECRET_EMPTY: "",
+  }
+  const exact = { LOGINOM_ADMIN_SECRET_DEMO_2: "synthetic" }
+  expect(runtimeEnvironment(values, "linux")).toEqual(exact)
+  expect(runtimeEnvironment(values, "win32")).toEqual({ ...exact, LOGINOM_ADMIN_SECRET_MIXED: "win-fixture" })
+})
