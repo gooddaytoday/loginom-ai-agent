@@ -9,8 +9,19 @@ type Type = "integer" | "real" | "datetime" | "boolean" | "string"
 /** `raw` is the exact value as Loginom gave it: numbers as decimal text, dates as local ISO. */
 export type Cell = { type: Type; raw: string | null; hidden?: true }
 export type Column = { name: string; label: string; type: Type }
-export type Table = { port: number; columns: Column[]; rows: Cell[][]; total: number; complete: boolean }
-export type Source = { id: string; node: string; at: number; tables: Table[] }
+export type Table = {
+  port: number
+  columns: Column[]
+  rows: Cell[][]
+  total: number
+  complete: boolean
+  /** The execution the rows are of: reading it again gives the same rows. */
+  run?: string
+  /** The port gives variables, read as a table of one row. */
+  variables?: true
+}
+/** `at` is when the rows were first received; `guid` and `package` tell the node from others with its name. */
+export type Source = { id: string; node: string; at: number; tables: Table[]; guid?: string; package?: string }
 
 type Chart = NonNullable<DashboardPageInput["charts"]>[number]
 type Fact = { block: string; source: string; column: string; row: number; raw: string | null; shown: string }
@@ -192,8 +203,33 @@ export function renderDashboardPage(input: DashboardPageInput, sources: Source[]
       named.add(source)
       return
     }
+    const newer = newerThan(source, table)
+    if (newer) {
+      named.add(newer)
+      return refuse(
+        `${field}.source`,
+        "DASHBOARD_SOURCE_OUTDATED",
+        `узел «${source.node}» с тех пор посчитан заново, его строки — в операции «${newer.id}»`,
+      )
+    }
     used.set(source.id, source)
     return { source, table, indexes }
+  }
+  /** The operation that has the rows of a later run of the same node and port, a whole one if there is any. */
+  const newerThan = (source: Source, table: Table) => {
+    const later = sources.slice(sources.indexOf(source) + 1).flatMap((item) =>
+      item.guid !== undefined &&
+      item.guid === source.guid &&
+      // A package copied as a file keeps the GUIDs of its nodes.
+      !(item.package && source.package && item.package !== source.package)
+        ? item.tables
+            .filter((other) => other.port === table.port && other.variables === table.variables)
+            .map((other) => ({ item, table: other }))
+        : [],
+    )
+    const last = later.at(-1)
+    if (!last?.table.run || !table.run || last.table.run === table.run) return
+    return (later.findLast((other) => other.table.run === last.table.run && other.table.complete) ?? last).item
   }
   const numeric = (field: string, source: Source, table: Table, index: number) => {
     const column = table.columns[index]

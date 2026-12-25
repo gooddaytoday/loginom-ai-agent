@@ -18,6 +18,7 @@ const RawColumn = Schema.Struct({ name: Schema.String, label: Schema.optional(Sc
 const RawTable = Schema.Struct({
   port: Schema.Int,
   fresh: Schema.Literal(true),
+  execution_id: Schema.optional(Schema.String),
   schema: Schema.Array(RawColumn),
   row_count: Schema.Int,
   sample: Schema.Array(Schema.Array(RawCell)),
@@ -26,6 +27,7 @@ const RawTable = Schema.Struct({
 const RawVariables = Schema.Struct({
   port: Schema.Int,
   fresh: Schema.Literal(true),
+  execution_id: Schema.optional(Schema.String),
   complete: Schema.Boolean,
   variables: Schema.Array(Schema.Struct({ ...RawColumn.fields, cell: RawCell })),
 })
@@ -34,11 +36,19 @@ const Reply = Schema.Struct({
   operation_id: Schema.NonEmptyString,
   state: Schema.Literal("settled"),
   status: Schema.Literal("SUCCEEDED"),
+  node: Schema.optional(Schema.Struct({ workflow_id: Schema.optional(Schema.String) })),
   output: Schema.Struct({
     ports: Schema.optional(Schema.Array(Schema.Unknown)),
     variable_ports: Schema.optional(Schema.Array(Schema.Unknown)),
   }),
 })
+const Prepared = Schema.Struct({
+  workspace: Schema.Struct({
+    package_ref: Schema.Struct({ path: Schema.String }),
+    workflow_ref: Schema.Struct({ workflow_id: Schema.String }),
+  }),
+})
+const decodePrepared = Schema.decodeUnknownOption(Schema.fromJsonString(Prepared))
 const decodeReply = Schema.decodeUnknownOption(Schema.fromJsonString(Reply))
 const decodeTable = Schema.decodeUnknownOption(RawTable)
 const decodeVariables = Schema.decodeUnknownOption(RawVariables)
@@ -46,32 +56,40 @@ const decodeVariables = Schema.decodeUnknownOption(RawVariables)
 const types: ReadonlySet<string> = new Set(["integer", "real", "datetime", "boolean", "string"])
 const typeOf = (type: unknown) => (typeof type === "string" && types.has(type) ? (type as Cell["type"]) : undefined)
 
-/** Every operation of the conversation whose reply returned a table or variables, the latest last. */
+/**
+ * Every operation of the conversation whose reply returned a table or variables, in the order they were calculated. A
+ * later reply of the same operation, such as its status, repeats the rows and does not make them newer.
+ */
 export async function dashboardSources(history: AsyncIterable<readonly SessionMessage.MediaInfo[]>) {
   const sources = new Map<string, Source>()
+  // Which package each prepared workflow is of.
+  const packages = new Map<string, string>()
   for await (const messages of history)
     for (const message of messages) {
       if (message.type !== "assistant") continue
       for (const part of message.content) {
-        const source = part.type === "tool" ? sourceOf(part) : undefined
-        if (!source) continue
-        sources.delete(source.id)
-        sources.set(source.id, source)
+        if (part.type !== "tool" || part.state.status !== "completed") continue
+        if (part.name === "loginom_dock_prepare")
+          for (const { workspace } of paragraphs(part.state).flatMap((text) => Option.toArray(decodePrepared(text))))
+            packages.set(workspace.workflow_ref.workflow_id, workspace.package_ref.path)
+        const source = sourceOf(part, part.state, packages)
+        if (source) sources.set(source.id, { ...source, at: sources.get(source.id)?.at ?? source.at })
       }
     }
   return [...sources.values()]
 }
 
 type Call = Extract<Extract<SessionMessage.MediaInfo, { type: "assistant" }>["content"][number], { type: "tool" }>
+type Completed = Extract<Call["state"], { status: "completed" }>
 
-function sourceOf(call: Call): Source | undefined {
-  if (!/^loginom_dock_node_(?:apply|read|wait|status|resume)$/.test(call.name) || call.state.status !== "completed")
-    return
-  const receipt = call.state.metadata?.loginom
-  // Notices about the window or manual edits stand beside the reply, which is one paragraph of JSON.
-  const text = call.state.content.flatMap((item) => (item.type === "text" ? [item.text] : [])).join("\n\n")
-  const reply = text
-    .split("\n\n")
+// Notices about the window or manual edits stand beside a reply, which is one paragraph of JSON.
+const paragraphs = (state: Completed) =>
+  state.content.flatMap((item) => (item.type === "text" ? item.text.split("\n\n") : []))
+
+function sourceOf(call: Call, state: Completed, packages: ReadonlyMap<string, string>): Source | undefined {
+  if (!/^loginom_dock_node_(?:apply|read|wait|status|resume)$/.test(call.name)) return
+  const receipt = state.metadata?.loginom
+  const reply = paragraphs(state)
     .flatMap((part) => Option.toArray(decodeReply(part)))
     .at(-1)
   if (!reply || !isRecord(receipt) || receipt.operationId !== reply.operation_id) return
@@ -84,10 +102,13 @@ function sourceOf(call: Call): Source | undefined {
     ),
   ]
   if (!tables.length) return
-  const label = isRecord(receipt.node) ? receipt.node.label : undefined
+  const { label, guid } = isRecord(receipt.node) ? receipt.node : {}
+  const path = packages.get(reply.node?.workflow_id ?? "")
   return {
     id: reply.operation_id,
     node: typeof label === "string" && label.trim() ? label : "Результат расчёта",
+    ...(typeof guid === "string" && { guid }),
+    ...(path && { package: path }),
     at: DateTime.toEpochMillis(call.time.completed ?? call.time.created),
     tables,
   }
@@ -108,6 +129,7 @@ function tableOf(port: typeof RawTable.Type): Table[] {
       rows,
       total: port.row_count,
       complete: port.sample_complete && rows.length === port.row_count,
+      run: port.execution_id,
     },
   ]
 }
@@ -123,6 +145,8 @@ function variablesOf(port: typeof RawVariables.Type): Table[] {
       rows: [row],
       total: 1,
       complete: port.complete,
+      run: port.execution_id,
+      variables: true,
     },
   ]
 }

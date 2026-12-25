@@ -99,19 +99,94 @@ test("rows the reply budget dropped make the source partial", async () => {
   expect(source.tables[0].rows[1][1].raw).toBe(String(1 + 1 / 7))
 })
 
-test("the rows of an operation come from its last settled reply", async () => {
-  const one = (value: number) => ({ ports: [tablePort({ N: "integer" }, [[value]])] })
+const one = (value: number) => ({ ports: [tablePort({ N: "integer" }, [[value]])] })
+const at = <T extends { time: object }>(tool: T, completed: number) => ({ ...tool, time: { ...tool.time, completed } })
+
+test("an operation keeps the place and the time of its first settled reply", async () => {
   const sources = await dashboardSources(
     history(
       [message(await call("first", one(1)), await call("long", undefined))],
-      [message(await call("long", one(2), { tool: "dock_node_wait" }))],
-      [message(await call("first", one(3), { tool: "dock_node_status" }))],
+      [message(at(await call("long", one(2), { tool: "dock_node_wait" }), 1_766_669_100_000))],
+      [message(at(await call("first", one(1), { tool: "dock_node_status" }), 1_766_669_200_000))],
     ),
   )
-  expect(sources.map((source) => [source.id, raws(source)])).toEqual([
-    ["long", [["2"]]],
-    ["first", [["3"]]],
+  expect(sources.map((source) => [source.id, raws(source), source.at])).toEqual([
+    ["first", [["1"]], 1_766_669_000_000],
+    ["long", [["2"]], 1_766_669_100_000],
   ])
+})
+
+test("rows of a node that was calculated again are refused, with the newer operation named", async () => {
+  const build = async (...calls: Awaited<ReturnType<typeof call>>[]) => {
+    const sources = await dashboardSources(history([message(...calls)]))
+    return (source: string) => {
+      try {
+        return renderDashboardPage({ title: "Итоги", table: { source } }, sources).sources[0].id
+      } catch (error) {
+        return (error as Error).message.split("\n")[1]
+      }
+    }
+  }
+  const same = { node: "totals" }
+  const again = await build(
+    await call("old", one(1), same),
+    await call("other", one(5)),
+    await call("new", one(2), same),
+  )
+  expect(again("old")).toBe(
+    "- table.source: DASHBOARD_SOURCE_OUTDATED: узел «Итоги» с тех пор посчитан заново, его строки — в операции «new»",
+  )
+  expect(again("new")).toBe("new")
+  expect(again("other")).toBe("other")
+
+  // Reading the same run once more, in part or whole, changes nothing.
+  const run = { ...same, execution: "document:1:7" }
+  const part = { ports: [tablePort({ N: "integer" }, [[1]], 240)] }
+  const read = await build(await call("run", one(1), run), await call("check", part, run))
+  expect(read("run")).toBe("run")
+  // Of the newer run, the operation with all its rows is named.
+  const later = { ...same, execution: "document:1:9" }
+  const whole = await build(
+    await call("run", one(1), run),
+    await call("full", one(2), later),
+    await call("part", part, later),
+  )
+  expect(whole("run")).toContain("«full»")
+})
+
+const prepared = (path: string | null, workflow: string) => ({
+  type: "tool",
+  id: crypto.randomUUID(),
+  name: "loginom_dock_prepare",
+  time: { created: 1, completed: 2 },
+  state: {
+    status: "completed",
+    input: {},
+    content: [
+      {
+        type: "text",
+        text: JSON.stringify({
+          prepared: true,
+          workspace: { package_ref: { path }, workflow_ref: { workflow_id: workflow } },
+        }),
+      },
+    ],
+    metadata: {},
+  },
+})
+
+test("the same node in another package is another node, in the same package opened again it is not", async () => {
+  const january = await call("january", one(1), { node: "totals", workflow: "w-1" })
+  const february = await call("february", one(2), { node: "totals", workflow: "w-2" })
+  const table = (source: string) => ({ title: "Итоги", table: { source } })
+  const packages = await dashboardSources(
+    history([message(prepared("/user/Январь.lgp", "w-1"), january, prepared("/user/Февраль.lgp", "w-2"), february)]),
+  )
+  expect(renderDashboardPage(table("january"), packages).sources[0].id).toBe("january")
+  const reopened = await dashboardSources(
+    history([message(prepared("/user/Январь.lgp", "w-1"), january, prepared("/user/Январь.lgp", "w-2"), february)]),
+  )
+  expect(() => renderDashboardPage(table("january"), reopened)).toThrow("DASHBOARD_SOURCE_OUTDATED")
 })
 
 test("only a successful Loginom reply with a table is a source", async () => {

@@ -41,9 +41,24 @@ export const variablePort = (values: Record<string, [type: string, value: unknow
 export function nodeReply(
   id: string,
   output: object | undefined,
-  { tool = "dock_node_apply", label = "Итоги", status = "SUCCEEDED" } = {},
+  {
+    tool = "dock_node_apply",
+    label = "Итоги",
+    status = "SUCCEEDED",
+    // An operation of its own node and run, unless a test repeats a node or reads the same run again.
+    node: node_id = `node-${id}`,
+    workflow: workflow_id = "workflow",
+    execution = `document:1:${id}`,
+  } = {},
 ) {
-  const node = { document_id: "document", workflow_id: "workflow", node_id: "node" }
+  const node = { document_id: "document", workflow_id, node_id }
+  const run = <P extends object>(ports: P[] | undefined) => ports?.map((port) => ({ ...port, execution_id: execution }))
+  const { ports, variable_ports, ...rest } = (output ?? {}) as { ports?: object[]; variable_ports?: object[] }
+  const read = {
+    ...rest,
+    ...(ports && { ports: run(ports) }),
+    ...(variable_ports && { variable_ports: run(variable_ports) }),
+  }
   const outcome = {
     status,
     action_key: "node.apply",
@@ -52,7 +67,7 @@ export function nodeReply(
     effect_possible: false,
     cleanup_complete: true,
     error: null,
-    output: { node, execution: { status: "completed", execution_id: "execution" }, output, warnings: [] },
+    output: { node, execution: { status: "completed", execution_id: execution }, output: read, warnings: [] },
   }
   const reply = nodeResultReply(
     { operation_id: id, attempt: 1, state: output ? "settled" : "running", outcome: output ? outcome : null },
