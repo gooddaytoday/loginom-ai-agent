@@ -2847,7 +2847,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
   // 6б (owner decision 15.12, A12): a draft is laid out only at its first Save and only if no
   // node apply of the current package asked for an explicit target.position. The bridge clears
   // this when it creates a draft or opens a package (notePackageChange).
-  let explicitPositions = false;
+  let explicitPositions = false, packageEpoch = 0;
   // The agent inserted a node into a chain and the new link runs backward (D76): the next Save lets Loginom order the
   // nodes again, in the agent's own draft or in the agent copy of a package.
   let backwardLinks = false, agentCopyOpen = false;
@@ -4822,7 +4822,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       throw Error('Unknown server download tool');
     },
     cleanupServerCache:()=>serverDownloads?.cleanup(),
-    notePackageChange:()=>{explicitPositions=false;backwardLinks=false;agentCopyOpen=false;},
+    notePackageChange:()=>{packageEpoch++;explicitPositions=false;backwardLinks=false;agentCopyOpen=false;},
     noteAgentCopy:open=>{agentCopyOpen=open===true;},
     startNodeApply:(request,options)=>{
       if(sourceReads.busy||sourceReads.unsettled)throw Error('JavaScript source read retains the Dock browser');
@@ -5816,6 +5816,9 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           // refuses the snapshot taken after that gesture.
           if(retainedWorkspace)operation.refuseRetainedDraft=check=>markEditedDraft(operation.id,check);
           operation.nodeTargetAdapter=targetAdapter(operation);
+          operation.packageEpoch??=packageEpoch;
+          operation.configuredHere=id=>[...operations.values()].some(done=>done!==operation&&done.packageEpoch===operation.packageEpoch
+            &&done.nodeApply?.node?.node_id===id&&done.outcome?.status==='SUCCEEDED'&&![NODE_READ_MODE,NODE_ADD_ONLY_MODE].includes(done.nodeApply.request.mode));
           // Only trusted host code supplies drivers, never a tool request.
           // Internal node readers return both typed action outcomes and plain
           // native observations. The real bridge accepts typed envelopes only;

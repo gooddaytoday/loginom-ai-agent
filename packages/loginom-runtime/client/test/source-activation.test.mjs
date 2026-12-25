@@ -120,6 +120,41 @@ for(const [name,foreign,idle] of [
  assert.deepEqual(f.runs,idle?[]:['middle']);
 });
 
+// The submodel is built with finish done and runs only from outside, so its output is connected to a node that has not run.
+const boundary=node('in','bg-vendor-icon-nullvendor',{boundary_role:'input',label:'Входной узел'});
+for(const origin of ['transform.calculator','integration.rest_request'])
+test('finish done connects the output of a submodel to an inner node that has not run, behind '+origin,async()=>{
+ const f=fixture({nodes:[boundary,node('origin',origin),node('inner'),node('out','control.supernode_output',{boundary_role:'output'})],links:[link('in','origin'),link('origin','inner')],inactive:['inner'],
+  request:{finish:'done',mode:'tabular_boundary',parameters:{},target:{kind:'existing',type:'control.supernode_output',ref:ref('out')},inputs:[{source:ref('inner'),output:0,input:0}]}});
+ await f.run();
+ assert.deepEqual(f.runs,[]);
+});
+test('what feeds the submodel stands outside it: an inner edit behind a node that has not run goes on without running it',async()=>{
+ const run=async(type,placed=[])=>{
+  const f=fixture({nodes:[boundary,node('origin',type),node('inner'),node('edited')],links:[link('in','origin'),link('origin','inner'),link('inner','edited')],inactive:['inner'],request:{finish:'done'}});
+  f.options.operation.configuredHere=id=>placed.includes(id);
+  const error=await f.run().then(()=>null,e=>e);assert.deepEqual(f.runs,[]);return error;
+ };
+ assert.equal(await run('transform.sorting'),null);
+ assert.ok(refused(await run('programming.python'),'inner','«origin»'));
+ // Built in this conversation: Loginom knows the fields of a node that was configured in this window.
+ assert.equal(await run('programming.python',['inner']),null);
+});
+// The order of control.supernode.md in a new draft: a database import placed with Done feeds the submodel, a node follows it.
+test('a scenario built step by step with finish done is not refused for its own steps',async()=>{
+ const nodes=[node('base','imports.database'),node('sub','control.supernode'),node('after')];
+ for(const [target,type,inputs,links] of [
+  ['sub','control.supernode',[{source:ref('base'),output:0,input:0}],[]],
+  ['after','transform.calculator',[{source:ref('sub'),output:0,input:0}],[link('base','sub')]],
+ ]){
+  const f=fixture({nodes,links,inactive:['base','sub'],request:{finish:'done',target:{kind:'existing',type,ref:ref(target)},inputs}});
+  f.options.operation.configuredHere=()=>true;
+  await f.run();assert.deepEqual(f.runs,[],target);
+  f.options.operation.configuredHere=()=>false;
+  await assert.rejects(f.run(),error=>refused(error,target==='sub'?'base':'sub'));
+ }
+});
+
 test('a source that has run needs no second run, whatever stands before it',async()=>{
  const f=fixture({nodes:[node('export','exports.text'),node('middle'),node('edited')],links:[link('middle','edited')],foreign:order('export','middle'),request:{finish:'done'}});
  await f.run();

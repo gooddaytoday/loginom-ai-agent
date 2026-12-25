@@ -96,6 +96,17 @@ test('D76 a replaced link that runs backward is noted for the next Save: '+name,
  assert.equal(await noted('other-package'),false,'another package starts clean');
 });
 
+// Loginom knows the fields of a node configured in this window; the same node of a reopened package shows them only after a run.
+test('a step knows which nodes were configured since the package was opened',async()=>{
+ const known=[],f=fixture({wrapDrivers:({operation},drivers)=>{known.push(operation.configuredHere('new'));return drivers;}});
+ const existing=id=>({...request(),operation_id:id,target:{kind:'existing',type:'imports.text',ref:{document_id:'doc',workflow_id:'wf',node_id:'new'}}});
+ assert.equal((await f.runtime.runNodeApply(request())).status,'SUCCEEDED');
+ await f.runtime.runNodeApply(existing('second'));
+ f.runtime.notePackageChange();
+ await f.runtime.runNodeApply(existing('reopened'));
+ assert.deepEqual(known,[false,true,false]);
+});
+
 for(const variant of ['neighbour','new','during_gesture','changed_again'])test('step check after confirmed creation and manual caption change: '+variant,async()=>{
  const edited=variant==='new'?'new':'neighbour';
  let editedOnce=false;
