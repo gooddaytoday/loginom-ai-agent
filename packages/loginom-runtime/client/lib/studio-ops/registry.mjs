@@ -30,6 +30,7 @@ import {connectionSqliteManageOp} from './connection-sqlite-manage.mjs';
 import {connectionPostgresOp} from './connection-postgres.mjs';
 import {connectionPostgresManageOp} from './connection-postgres-manage.mjs';
 import {connectionRestWizardOp} from './connection-rest-wizard.mjs';
+import {connectionSoapOp} from './connection-soap.mjs';
 import {connectionXsdWizardOp} from './connection-xsd-wizard.mjs';
 import {scenarioPortsOrderOp} from './scenario-ports-order.mjs';
 import {scenarioVariableReadOp} from './scenario-variable-read.mjs';
@@ -148,6 +149,7 @@ export const STUDIO_OPS = Object.freeze([
   visualizerTableDetailOp,
   previewTableOp, previewStructuredOp,
   connectionRestWizardOp,
+  connectionSoapOp,
   connectionXsdWizardOp,
   visualizerCubeLayoutOp,
   visualizerCubeManageOp,

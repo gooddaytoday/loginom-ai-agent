@@ -23,7 +23,7 @@ const guid = STUDIO_GUID_SCHEMA;
 const array = (items, minItems = 0) => ({ type: 'array', minItems, maxItems: 200, items });
 const scope = { document_id: STUDIO_ID_SCHEMA, workflow_id: STUDIO_ID_SCHEMA, action: { enum: Object.keys(argumentsByAction) } };
 const row = {
-  connection_id: guid, provider: { enum: ['sqlite', 'rest', 'xsd', 'other'] }, group: { type: 'string' },
+  connection_id: guid, provider: { enum: ['sqlite', 'rest', 'xsd', 'soap', 'other'] }, group: { type: 'string' },
   label: { type: 'string', maxLength: 5000 }, label_redacted: { const: true }, generated_title: bool,
   active: bool, status: { enum: statuses }, access_modifier: { enum: access }, deletable: bool,
 };
@@ -454,6 +454,7 @@ function openSurface(task, runtime, guid, sensitive, access, statuses, publicNam
   const inventoryError = code => ({ code: 'CONNECTION_' + code });
   const provider = icon => icon === 'bg-vendor-icon-sqliteunidacdbconnection' ? 'sqlite'
     : icon === 'bg-vendor-icon-restclientconnection' ? 'rest'
+    : icon === 'bg-vendor-icon-wsdlclientconnection' ? 'soap'
     : /^bg-vendor-icon-(?:xsdfilesconnection|(?:xsd|xsdschema)(?:connection|set)?)$/.test(icon) ? 'xsd' : 'other';
   const cardGuid = async value => guid(value) ?? guid(await value?.Guid) ?? guid(await value?.FConnectionNode?.Guid);
   const display = ({ record: _record, path, rawLabel, ...data }) => {
