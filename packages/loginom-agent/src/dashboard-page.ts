@@ -116,19 +116,28 @@ const years = (table: Table, index: number) => {
 const months = ["янв", "фев", "мар", "апр", "май", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"]
 const shape = (table: Table, index: number) => {
   const cells = table.rows.map((row) => row[index]).filter((cell) => cell.raw !== null && !cell.hidden)
-  const every = (pattern: RegExp) => cells.length > 1 && cells.every((cell) => pattern.test(cell.raw!))
   const column = table.columns[index]
   const sizes = cells.flatMap((cell) => num(cell) ?? [])
+  const different = (length: number) => new Set(cells.map((cell) => cell.raw!.slice(0, length))).size
   return {
-    date: every(/^\d{4}-01-01T00:00:00/) ? "year" : every(/-01T00:00:00/) ? "month" : "day",
+    // As much of the time as tells the values apart: to the minute, the second or the millisecond.
+    precision: [16, 19].find((length) => different(length) === different(23)) ?? 23,
     // Years and codes are names, not amounts: no digit groups.
     plain: column.type === "integer" && (named(column, "id|код|code|номер|инн|кпп|№") || years(table, index)),
-    // Money columns line up on two digits; a column with values below 0,1 keeps the significant digits of each.
-    fixed: sizes.every((size) => size === 0 || (Math.abs(size) >= 0.1 && Math.abs(size) < 1e15)),
+    // Money columns line up on two digits; fractions and very small values keep the significant digits of each.
+    fixed:
+      sizes.every((size) => size === 0 || (Math.abs(size) >= 0.1 && Math.abs(size) < 1e15)) &&
+      sizes.some((size) => size === 0 || Math.abs(size) >= 1),
     digits: sizes.some((size) => !Number.isInteger(size)) ? 2 : 0,
   }
 }
-type Shape = ReturnType<typeof shape>
+type Shape = ReturnType<typeof shape> & { period?: "year" | "month" }
+/** Only an axis has periods: anywhere else the first of March is a day. */
+function periodOf(table: Table, index: number): Shape["period"] {
+  const dates = table.rows.flatMap((row) => row[index].raw ?? [])
+  const every = (pattern: RegExp) => dates.length > 1 && dates.every((date) => pattern.test(date))
+  return every(/^\d{4}-01-01T00:00:00/) ? "year" : every(/-01T00:00:00/) ? "month" : undefined
+}
 
 /** What a reader sees for a cell; `like` makes a column's values look alike. */
 function shown(cell: Cell, like?: Partial<Shape>) {
@@ -136,11 +145,12 @@ function shown(cell: Cell, like?: Partial<Shape>) {
   if (cell.raw === null) return "—"
   if (cell.type === "boolean") return cell.raw === "true" ? "Да" : "Нет"
   if (cell.type === "datetime") {
-    const [, year, month, day, time] = /^(\d{4})-(\d\d)-(\d\d)T(\d\d:\d\d)/.exec(cell.raw) ?? []
+    const [, year, month, day] = /^(\d{4})-(\d\d)-(\d\d)T/.exec(cell.raw) ?? []
     if (!year) return cell.raw
-    if (like?.date === "year") return year
-    if (like?.date === "month") return `${months[Number(month) - 1]} ${year}`
-    return `${day}.${month}.${year}${time === "00:00" ? "" : ` ${time}`}`
+    if (like?.period === "year") return year
+    if (like?.period === "month") return `${months[Number(month) - 1]} ${year}`
+    const time = cell.raw.slice(11, like?.precision ?? 16)
+    return `${day}.${month}.${year}${/^[0:.]+$/.test(cell.raw.slice(11)) ? "" : ` ${time}`}`
   }
   if (!isNumber(cell.type)) return cell.raw.length > 300 ? `${[...cell.raw].slice(0, 300).join("")}…` : cell.raw
   const value = num(cell)
@@ -501,7 +511,7 @@ export function renderDashboardPage(input: DashboardPageInput, sources: Source[]
     html: html + seal(html),
     partial,
     kpis: kpis.map(({ label, shown, note }) => ({ label, shown, ...(note && { note }) })),
-    charts: charts.map(({ title, points }) => ({ title, points })),
+    charts: charts.map(({ title, series, points }) => ({ title, series, points })),
     sources: [...used.values()],
   }
 }
@@ -526,7 +536,7 @@ function edgeOf(table: Table, take: "first" | "last", index: number) {
   const code = others.find((at) => table.columns[at].type === "integer" && found.row[at].raw !== null)
   const name =
     time >= 0
-      ? shown(found.row[time], { plain: true })
+      ? shown(found.row[time], { ...shape(table, time), plain: true })
       : text !== undefined
         ? shown(found.row[text])
         : code !== undefined
@@ -563,9 +573,17 @@ const scroll = (label: string, html: string) =>
   `<div class="scroll" tabindex="0" role="region" aria-label="${esc(label)}">${html}</div>`
 const none = `<p class="none">Нет данных</p>`
 const label = (column: Column) => column.label.trim() || column.name
+/** The labels of columns shown together; equal ones get the names of their columns. */
+const labelsOf = (table: Table, indexes: number[]) => {
+  const labels = indexes.map((index) => label(table.columns[index]))
+  return labels.map((text, at) =>
+    labels.indexOf(text) === labels.lastIndexOf(text) ? text : `${text} (${table.columns[indexes[at]].name})`,
+  )
+}
 
 function tableCard(title: string, table: Table, columns: number[]) {
   const like = columns.map((index) => shape(table, index))
+  const labels = labelsOf(table, columns)
   const part = table.complete
     ? ""
     : `<p class="part">Показаны не все строки: ${integer(table.rows.length)} из ${integer(table.total)}</p>`
@@ -573,7 +591,7 @@ function tableCard(title: string, table: Table, columns: number[]) {
     ? scroll(
         title,
         rowsTable(
-          columns.map((index) => ({ label: label(table.columns[index]), type: table.columns[index].type })),
+          columns.map((index, at) => ({ label: labels[at], type: table.columns[index].type })),
           table.rows.map((row) => columns.map((index, at) => shown(row[index], like[at]))),
         ),
       )
@@ -581,7 +599,8 @@ function tableCard(title: string, table: Table, columns: number[]) {
   return `<section class="card long"><h2>${esc(title)}</h2>${part}${body}</section>`
 }
 
-type Point = { name: string; at: Cell; cells: Cell[] }
+/** `axis` is the short name of a point under a chart, `name` the exact one everywhere else. */
+type Point = { name: string; axis: string; at: Cell; cells: Cell[] }
 
 function chartCard(chart: Chart, table: Table, category: number, values: number[]) {
   const names = shape(table, category)
@@ -593,19 +612,21 @@ function chartCard(chart: Chart, table: Table, category: number, values: number[
   const points = ordered(
     chart,
     table.columns[category].type,
-    table.rows.map(
-      (row): Point => ({
-        name:
-          (row[category].raw?.trim() !== "" &&
-            row[category].raw !== null &&
-            shown(row[category], { ...names, plain: true })) ||
-          "(пусто)",
+    table.rows.map((row): Point => {
+      const name = (like: Partial<Shape>) =>
+        (row[category].raw !== null &&
+          row[category].raw.trim() !== "" &&
+          shown(row[category], { ...like, plain: true })) ||
+        "(пусто)"
+      return {
+        name: name(names),
+        axis: name({ ...names, period: periodOf(table, category) }),
         at: row[category],
         cells: values.map((index) => row[index]),
-      }),
-    ),
+      }
+    }),
   )
-  const series = values.map((index) => label(table.columns[index]))
+  const series = labelsOf(table, values)
   const filled = points.filter((point) => point.cells.some((cell) => num(cell) !== undefined))
   const legend =
     series.length > 1 && filled.length > 1
@@ -614,6 +635,7 @@ function chartCard(chart: Chart, table: Table, category: number, values: number[
   const gaps = chart.kind === "share" ? empty(table, values[0]) : 0
   const card = (html: string) => ({
     title: chart.title,
+    series: series.length > 1 ? series : [],
     html: `<section class="card"><h2>${esc(chart.title)}</h2>${legend}${html}</section>`,
     points: [
       ...summary(chart, filled).map((point) => `${point.name} — ${point.cells.map(text).join(" / ")}`),
@@ -677,7 +699,7 @@ function chartCard(chart: Chart, table: Table, category: number, values: number[
   const left = rest.reduce((all, point) => all + (num(point.cells[0]) ?? 0), 0)
   const parts = [
     ...cut.map((point) => ({
-      name: point.name,
+      name: point.axis,
       value: num(point.cells[0]),
       title: text(point.cells[0], 0),
       color: "c1",
@@ -738,7 +760,7 @@ function bars(points: Point[], text: (cell: Cell, at: number) => string, unit?: 
   // Letters of a unit are wider than digits.
   const room = width + Math.ceil((unit?.trim().length ?? 0) * 0.4)
   return `<dl class="bars" style="--v:${room}ch;--z:${percent(-low / span)}%">${points
-    .map((point) => `<div><dt>${esc(point.name)}</dt><dd>${point.cells.map(bar).join("")}</dd></div>`)
+    .map((point) => `<div><dt>${esc(point.axis)}</dt><dd>${point.cells.map(bar).join("")}</dd></div>`)
     .join("")}</dl>`
 }
 
@@ -834,7 +856,7 @@ function line(points: Point[], series: string[], text: (cell: Cell, at: number) 
     }),
   )
   const short = placed.map((point) =>
-    point.name.length > 16 ? `${[...point.name].slice(0, 15).join("")}…` : point.name,
+    point.axis.length > 16 ? `${[...point.axis].slice(0, 15).join("")}…` : point.axis,
   )
   const longest = Math.max(...short.map((name) => name.length)) * 6.4 + 12
   const marked = marksOf(x, longest)

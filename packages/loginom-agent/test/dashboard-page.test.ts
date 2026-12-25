@@ -283,28 +283,34 @@ test("a line follows the dates, breaks at a missing value and keeps the distance
   expect(charts[0].points).toEqual(["01.01.2025 — 100", "31.01.2025 — 0"])
 })
 
-test("months and years are named as such", async () => {
+test("only an axis shortens dates to months and years", async () => {
   const at = (text: string) => `${text}T00:00:00.000`
-  const months = render(chart({ kind: "line" }), [
-    pairs(
-      [
-        [at("2025-01-01"), "1"],
-        [at("2025-02-01"), "2"],
-      ],
-      "datetime",
-    ),
-  ]).html
-  expect(await texts(months, "details tbody td:first-child")).toEqual(["янв 2025", "фев 2025"])
-  const years = render(chart({ kind: "line" }), [
-    pairs(
-      [
-        [at("2024-01-01"), "1"],
-        [at("2025-01-01"), "2"],
-      ],
-      "datetime",
-    ),
-  ]).html
-  expect(await texts(years, "details tbody td:first-child")).toEqual(["2024", "2025"])
+  const months = pairs(
+    [
+      [at("2025-03-01"), "1"],
+      [at("2025-05-01"), "2"],
+    ],
+    "datetime",
+  )
+  const line = render({ ...chart({ kind: "line" }), table: { source: "t" } }, [months])
+  expect((await texts(line.html, ".x")).sort()).toEqual(["май 2025", "мар 2025"])
+  // A contract of the first of March stays a contract of that day.
+  expect(await texts(line.html, "tbody td:first-child")).toEqual([
+    "01.03.2025",
+    "01.05.2025",
+    "01.03.2025",
+    "01.05.2025",
+  ])
+  expect(line.charts[0].points[0]).toStartWith("01.03.2025 — ")
+  expect(await texts(render(chart(), [months]).html, ".bars dt")).toEqual(["мар 2025", "май 2025"])
+  const years = pairs(
+    [
+      [at("2024-01-01"), "1"],
+      [at("2025-01-01"), "2"],
+    ],
+    "datetime",
+  )
+  expect((await texts(render(chart({ kind: "line" }), [years]).html, ".x")).sort()).toEqual(["2024", "2025"])
   const numbers = render(chart(), [
     pairs(
       [
@@ -315,6 +321,78 @@ test("months and years are named as such", async () => {
     ),
   ]).html
   expect(await texts(numbers, ".bars dt")).toEqual(["2024", "2025"])
+})
+
+test("times that differ by seconds have different names", async () => {
+  const at = (time: string) => `2025-03-01T${time}`
+  const seconds = pairs(
+    [
+      [at("14:05:10.000"), "1"],
+      [at("14:05:50.000"), "2"],
+    ],
+    "datetime",
+  )
+  const { html } = render({ ...chart(), table: { source: "t" } }, [seconds])
+  expect(await texts(html, ".bars dt")).toEqual(["01.03.2025 14:05:10", "01.03.2025 14:05:50"])
+  expect((await texts(html, ".long tbody td"))[0]).toBe("01.03.2025 14:05:10")
+  const parts = pairs(
+    [
+      [at("14:05:10.250"), "1"],
+      [at("14:05:10.750"), "2"],
+    ],
+    "datetime",
+  )
+  expect((await texts(render(chart(), [parts]).html, ".bars dt"))[1]).toBe("01.03.2025 14:05:10.750")
+  const minutes = pairs(
+    [
+      [at("14:05:10.000"), "1"],
+      [at("14:06:50.000"), "2"],
+    ],
+    "datetime",
+  )
+  expect(await texts(render(chart(), [minutes]).html, ".bars dt")).toEqual(["01.03.2025 14:05", "01.03.2025 14:06"])
+})
+
+test("columns with one label are told apart by their names", async () => {
+  const source = table(
+    "t",
+    [column("Имя", "string"), column("A", "real", "Сумма"), column("B", "real", "Сумма"), column("C", "real", "План")],
+    [
+      ["Урал", "1", "10", "5"],
+      ["Юг", "2", "20", "6"],
+    ],
+  )
+  const { html, charts } = render({ ...chart({ values: ["A", "B"] }), table: { source: "t" } }, [source])
+  expect(await texts(html, ".legend li")).toEqual(["Сумма (A)", "Сумма (B)"])
+  expect(await texts(html, "details th")).toEqual(["Имя", "Сумма (A)", "Сумма (B)"])
+  expect(await texts(html, ".long th")).toEqual(["Имя", "Сумма (A)", "Сумма (B)", "План"])
+  expect(charts[0].series).toEqual(["Сумма (A)", "Сумма (B)"])
+  expect(await texts(render(chart({ values: ["A", "C"] }), [source]).html, ".legend li")).toEqual(["Сумма", "План"])
+})
+
+test("fractions keep three significant digits", async () => {
+  const { html, charts } = render({ ...chart(), table: { source: "t" } }, [
+    pairs([
+      ["А", "0.1534"],
+      ["Б", "0.1549"],
+      ["В", "0.1451"],
+    ]),
+  ])
+  expect(await texts(html, ".bars dd b")).toEqual(["0,155", "0,153", "0,145"])
+  expect(await texts(html, ".long tbody .n")).toEqual(["0,153", "0,155", "0,145"])
+  expect(charts[0].points[0]).toBe("Б — 0,155")
+  // Next to whole numbers two digits are enough.
+  expect(
+    await texts(
+      render(chart(), [
+        pairs([
+          ["А", "0.1534"],
+          ["Б", "12.5"],
+        ]),
+      ]).html,
+      ".bars dd b",
+    ),
+  ).toEqual(["12,50", "0,15"])
 })
 
 test("labels under a line are at equal steps, fewer in a narrow window", async () => {
