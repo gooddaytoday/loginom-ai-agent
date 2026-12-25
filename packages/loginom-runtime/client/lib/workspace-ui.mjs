@@ -710,8 +710,9 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
         if(tids.get(tid).length!==1||!crumb.matches('a,button')||crumb.isContentEditable||crumb.closest('[contenteditable="true"],a[href]'))break;
         if(i<path.length?path[i].tid!==tid||path[i].label!==label
           :!tid.startsWith(getTid(crumbs[i-1])+'>'+label.replace(/\s/g,'_').replace(/,/g,'')))break;
-        if(i===path.length&&!(nodeClass&&native instanceof nodeClass&&native.FGuid===preparedNodeId&&component.el?.dom===crumb
-          &&(!port||port.port_guid&&port.opening_operation_id)))break;
+        // On the graph the native reader has already named this node's breadcrumb.
+        if(i===path.length&&!(preparedGraphTid?preparedNavigationNode?.tid===tid&&preparedNavigationNode.label===label
+          :nodeClass&&native instanceof nodeClass&&native.FGuid===preparedNodeId&&component.el?.dom===crumb&&(!port||port.port_guid&&port.opening_operation_id)))break;
         breadcrumbs.add(crumb);
       }
       return breadcrumbs.has(element);
