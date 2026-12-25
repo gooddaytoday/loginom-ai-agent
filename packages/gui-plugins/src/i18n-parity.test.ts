@@ -33,6 +33,7 @@ const sharedText = {
     "graph.detail.endpoints",
     "loginom",
     "output.count",
+    "packageReview.tidy.done",
     "permissionTitle",
     "title",
     "windows.menu",
