@@ -1,0 +1,437 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { runInNewContext } from 'node:vm';
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createActionRuntime } from '../lib/executor.mjs';
+import { createRedactor } from '../lib/redact.mjs';
+import { findStudioOp } from '../lib/studio-ops/registry.mjs';
+import { createStudioFixture } from './support/studio-fixture.mjs';
+
+const request = { operation_id: 'soap', document_id: 'doc-1', workflow_id: 'wf-1', action: 'create' };
+const soap = () => findStudioOp('dock_connection_soap');
+
+test('Dock admits a SOAP connection with an HTTPS WSDL and journals only its scope', () => {
+  const { workspaceContext } = createStudioFixture();
+  assert.ok(soap(), 'dock_connection_soap is registered');
+  const settings = { wsdl_source: 'https://example.invalid/service.wsdl' };
+  const prepared = soap().prepare({ ...request, settings }, workspaceContext);
+  assert.deepEqual(prepared.browserTask.parameters.settings, settings);
+  assert.deepEqual(prepared.parameters, { document_id: 'doc-1', workflow_id: 'wf-1', action: 'create' });
+});
+
+test('reads the inherited WSDL authentication and returns to the scenario', async () => {
+  const f = soapFixture();
+  const outcome = await f.run('read');
+  assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
+  assert.equal(outcome.output.settings.timeout_ms, 60_000);
+  assert.equal(outcome.output.effective_client_auth_mode, 'basic');
+  assert.equal(outcome.output.client_auth, undefined);
+  assert.equal(outcome.output.package_saved, false);
+  assert.equal(f.controller.Node.data.node, f.workflow);
+  assert.equal(f.secretReads, 0);
+});
+
+test('creates from an absolute FileStorage path and reads the delayed automatic title', async () => {
+  const f = soapFixture({ empty: true });
+  const result = await f.run('create', { settings: { wsdl_source: '/test-user/example.wsdl' } });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.settings.wsdl_source, '/test-user/example.wsdl');
+  assert.equal(result.output.label, 'SOAP: /test-user/example.wsdl');
+  assert.equal(result.output.status, 'untested');
+  assert.equal(f.stored().wsdl_source, '/test-user/example.wsdl');
+  assert.deepEqual(f.saves, []);
+});
+
+test('keeps WSDL Basic distinct from the separate OAuth client and redacts both secrets', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'dock-soap-fixture-'));
+  const previous = process.env.LOGINOM_SOAP_SECRETS_DIR;
+  const previousEnv = process.env.LOGINOM_SOAP_SECRET_FIXTURE;
+  process.env.LOGINOM_SOAP_SECRETS_DIR = dir;
+  const basic = 'fixture-value-file', oauth = 'fixture-value-env';
+  process.env.LOGINOM_SOAP_SECRET_FIXTURE = oauth;
+  t.after(() => {
+    if (previous === undefined) delete process.env.LOGINOM_SOAP_SECRETS_DIR;
+    else process.env.LOGINOM_SOAP_SECRETS_DIR = previous;
+    if (previousEnv === undefined) delete process.env.LOGINOM_SOAP_SECRET_FIXTURE;
+    else process.env.LOGINOM_SOAP_SECRET_FIXTURE = previousEnv;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  writeFileSync(join(dir, 'sample.txt'), basic + '\r\n');
+  writeFileSync(join(dir, 'large.txt'), 'a'.repeat(4097));
+  writeFileSync(join(dir, 'malformed.txt'), Buffer.from([0xc3, 0x28]));
+  if (process.platform !== 'win32') symlinkSync(join(dir, 'sample.txt'), join(dir, 'link.txt'));
+  const f = soapFixture({ stackedAuth: true });
+  for (const file of ['../sample.txt', 'large.txt', 'malformed.txt', ...(process.platform !== 'win32' ? ['link.txt'] : [])]) {
+    await assert.rejects(() => f.run('update', { wsdl_auth: { mode: 'basic', password_ref: { file } } }),
+      { code: 'SOAP_SECRET_REF_UNAVAILABLE' });
+  }
+  assert.equal(f.dispatches(), 0);
+  const result = await f.run('update', {
+    settings: { client_uses_wsdl_auth: false, comment: 'line 1\nline 2' },
+    wsdl_auth: { mode: 'basic', username: 'test-user', password_ref: { file: 'sample.txt' } },
+    client_auth: { mode: 'oauth', token_ref: { env: 'LOGINOM_SOAP_SECRET_FIXTURE' } },
+  });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.effective_client_auth_mode, 'oauth');
+  assert.equal(result.output.wsdl_auth.mode, 'basic');
+  assert.equal(result.output.wsdl_auth.secret_applied, true);
+  assert.equal(result.output.client_auth.secret_applied, true);
+  assert.equal(f.stored().wsdl_auth.mode, 2);
+  assert.equal(f.stored().wsdl_auth.password, basic);
+  assert.equal(f.stored().client_auth.token, oauth);
+  assert.equal(f.secretReads, 0);
+  assert.doesNotMatch(JSON.stringify({ result, journal: f.journal }), /fixture-value-(file|env)|sample\.txt/);
+  assert.deepEqual(f.saves, []);
+});
+
+test('rejects direct credentials, traversal and the unavailable certificate store', () => {
+  const { workspaceContext } = createStudioFixture();
+  for (const patch of [
+    { wsdl_auth: { mode: 'oauth', token: 'direct' } },
+    { wsdl_auth: { mode: 'oauth', token_ref: { env: 'OPENAI_API_KEY' } } },
+    { wsdl_auth: { mode: 'oauth', token_ref: { env: 'LOGINOM_SOAP_SECRET_FIXTURE', file: 'one.txt' } } },
+    { settings: { wsdl_source: 'https://test-user@example.invalid/' } },
+    { settings: { wsdl_source: 'https://example.invalid/?access_token=direct' } },
+    { settings: { wsdl_source: '/test-user/../other.wsdl' } },
+    { settings: { timeout_ms: '5000' } },
+    { settings: { timeout_ms: 1.5 } },
+  ]) assert.throws(() => soap().prepare({ ...request, accept_empty: true, ...patch }, workspaceContext));
+  assert.throws(() => soap().prepare({
+    ...request, accept_empty: true, wsdl_auth: { mode: 'client_cert_store' },
+  }, workspaceContext), { code: 'SOAP_CERT_STORE_UNSUPPORTED' });
+});
+
+test('resets custom title on hover and preserves the timeout and certificate-file semantics', async () => {
+  const f = soapFixture();
+  const result = await f.run('update', {
+    refresh_title: true,
+    settings: { timeout_ms: null, skip_cert_verify: true },
+    wsdl_auth: {
+      mode: 'client_cert_files', cert_path: '/test-user/client.pem', key_path: '/test-user/key.pem',
+    },
+  });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.label, 'SOAP-сервис');
+  assert.equal(result.output.settings.label_mode, 'custom');
+  assert.equal(result.output.settings.timeout_ms, null);
+  assert.equal(result.output.settings.skip_cert_verify, true);
+  assert.equal(result.output.wsdl_auth.client_cert_configured, true);
+  assert.equal(result.output.effective_client_auth_mode, 'client_cert_files');
+  const zero = await f.run('update', { settings: { timeout_ms: 0 } });
+  assert.equal(zero.status, 'SUCCEEDED', JSON.stringify(zero));
+  assert.equal(zero.output.settings.timeout_ms, 0);
+  assert.deepEqual(f.saves, []);
+});
+
+test('requires permission to deactivate and discards trial settings after the confirmed cancel', async () => {
+  const f = soapFixture({ active: true });
+  const refused = await f.run('update', { settings: { timeout_ms: 5000 } });
+  assert.equal(refused.status, 'NOT_APPLIED', JSON.stringify(refused));
+  assert.equal(refused.error.code, 'SOAP_DEACTIVATION_REQUIRED');
+  assert.equal(f.row.data.ConnectionStatus, 1);
+  const cancelled = await f.run('cancel', { allow_deactivate: true, settings: { timeout_ms: 5000 } });
+  assert.equal(cancelled.status, 'SUCCEEDED', JSON.stringify(cancelled));
+  assert.equal(cancelled.output.status, 'off');
+  assert.equal(cancelled.output.settings.timeout_ms, 60_000);
+  assert.equal(f.stored().timeout_ms, 60_000);
+  assert.deepEqual(f.saves, []);
+});
+
+test('checks the reserve draft and handles a masked native error without persisting the trial', async () => {
+  const f = soapFixture();
+  const result = await f.run('test', { source: 'reserve', settings: {
+    reserve_enabled: true, reserve_source: 'https://example.invalid/error.wsdl',
+  } });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.test_passed, false);
+  assert.equal(result.output.diagnostic, 'HTTP 500');
+  assert.equal(result.output.tested_settings.reserve_enabled, true);
+  assert.equal(result.output.settings.reserve_enabled, false);
+  assert.equal(f.stored().reserve_source, '');
+  assert.equal(f.controller.Node.data.node, f.workflow);
+  assert.deepEqual(f.saves, []);
+});
+
+test('tests the configured card, connects and disconnects without saving', async () => {
+  const f = soapFixture();
+  const tested = await f.run('test', { scope: 'list' });
+  assert.equal(tested.status, 'SUCCEEDED', JSON.stringify(tested));
+  assert.equal(tested.output.test_passed, true);
+  assert.equal(tested.output.status, 'off');
+  const connected = await f.run('connect', { scope: 'wizard' });
+  assert.equal(connected.status, 'SUCCEEDED', JSON.stringify(connected));
+  assert.equal(connected.output.active, true);
+  const disconnected = await f.run('disconnect');
+  assert.equal(disconnected.status, 'SUCCEEDED', JSON.stringify(disconnected));
+  assert.equal(disconnected.output.status, 'off');
+  assert.deepEqual(f.saves, []);
+});
+
+function soapFixture({ active = false, empty = false, stackedAuth = false } = {}) {
+  const f = createStudioFixture();
+  const { controller, workflow, pkg, document, globals, components, WindowManager } = f;
+  const ref = f.workspaceContext.studioWorkspace.metadata.workspacePreparation.state.workflow_ref;
+  ref.navigation_path = [{ label: 'Module A' }, { label: 'Scenario' }];
+  const prefix = ref.prefix;
+  const listTid = prefix + ';ConnectionsViewWizard';
+  const wizardTid = prefix + ';WizardModelConnectionForm';
+  const inner = wizardTid + ';ConnectionWizard;';
+  const connections = {};
+  const module = { ParentNode: pkg, FWorkflowNode: workflow, FConnectionsNode: connections };
+  workflow.ParentNode = module;
+
+  const handlers = new Map(), inputs = new Map(), hovers = new Map(), journal = [];
+  const add = (root, tid, options = {}) => f.addElement(root, 'div', { tid, ...options });
+  const control = (root, tid, text, click, ext = {}) => {
+    const el = add(root, tid, { text, ext });
+    handlers.set(el, click);
+    return el;
+  };
+  const cmp = el => components.get(el.id);
+  const view = dom => ({ FView: { el: { dom } } });
+  const moduleRoot = add(document.body, 'module');
+  const listRoot = add(document.body, listTid);
+  class ConnectionsViewWizard {}
+  const row = {
+    data: {
+      Data: { Guid: 'e0000000-0000-4000-8000-000000000001', ParentNode: connections, FConnectionNode: {} },
+      Title: 'SOAP Demo', Group: 'SOAP-сервис', IconCls: 'bg-vendor-icon-wsdlclientconnection',
+      ConnectionStatus: active ? 1 : 0, ConnectionPath: '', Deletable: true, GeneratedTitle: false,
+    },
+  };
+  const rows = empty ? [] : [row];
+  const list = Object.assign(new ConnectionsViewWizard(), view(listRoot), {
+    Store: {},
+    ListView: { getNode: record => record.el, getRecord: el => rows.find(record => record.el === el) },
+  });
+  const scenario = controller.FController;
+  let selected, tick = Date.now(), opId = 0, draft, wizard, pendingTitle, dispatches = 0;
+  let stored = {
+    wsdl_source: 'https://example.invalid/service.wsdl', reserve_enabled: false, reserve_source: '',
+    xslt_enabled: false, xslt_source: '', label_mode: false, title: 'SOAP Demo', comment: '',
+    timeout_ms: 60_000, skip_cert_verify: false, client_uses_wsdl_auth: true,
+    wsdl_auth: { mode: 2, username: 'test-user', password: 'stored-fixture' },
+    client_auth: { mode: 3, token: 'stale-fixture' },
+  };
+  f.secretReads = 0;
+  f.saves = [];
+  globals.Date = { now: () => tick };
+  globals.CSS = { escape: value => value };
+  globals.URL = URL;
+  globals.Ext.Msg = { cfg: {} };
+  const errors = {};
+  globals.bg.ext = {
+    GetStoreSource: store => store === list.Store ? f.makeStore(rows) : store,
+    GetSelectedGridRecords: () => selected ? [selected] : [],
+    errormessage: { ErrorMsg: { FInstance: errors } },
+  };
+
+  function move(node, model) {
+    controller.Node.data.node = node;
+    controller.FController = model;
+    moduleRoot.style.display = node === module ? '' : 'none';
+    listRoot.style.display = node === connections ? '' : 'none';
+  }
+  const toList = () => move(connections, list);
+  for (const name of ['btnSave', 'btnSaveAs']) {
+    control(document.body, 'MF;cntMain;tlbMainToolbar;' + name, name, () => f.saves.push(name));
+  }
+  const crumb = control(document.body, prefix + ';cnrNaviMode;b.s_Demo', 'Module A', () => move(module, view(moduleRoot)));
+  cmp(crumb)._node = { data: { node: module } };
+  control(moduleRoot, prefix + ';ListView;headercontainer;title_Подключения', 'Подключения', toList);
+  control(moduleRoot, prefix + ';ListView;headercontainer;title_Scenario', 'Scenario', () => move(workflow, scenario));
+  row.el = control(listRoot, listTid + ';tile', 'SOAP Demo', () => { selected = row; });
+  control(listRoot, listTid + ';pnlConnectionsTree;headercontainer;text_Источники_данных>Веб-сервисы>SOAP-сервис;TreeText',
+    'SOAP-сервис', () => {
+      assert.equal(rows.length, 0);
+      rows.push(row);
+      Object.assign(row.data, { Title: 'SOAP-сервис', GeneratedTitle: true });
+      Object.assign(stored, { title: 'SOAP-сервис', label_mode: true, wsdl_source: '', wsdl_auth: { mode: 0 } });
+    });
+
+  function dialog(tid, className) {
+    const el = add(document.body, tid, { className: 'x-window', ext: { $className: className, modal: true } });
+    WindowManager.front = cmp(el);
+    return el;
+  }
+  function dismiss(el, front = null) {
+    el.remove();
+    WindowManager.front = front && cmp(front);
+  }
+  function message(text, buttons, failed = false, title = 'Подтвердить') {
+    const tid = failed ? 'msgbox-1' : 'msgbox';
+    const el = dialog(tid, 'Ext.window.MessageBox');
+    const box = cmp(el);
+    box.cfg = { title: failed ? 'Loginom 7.4.2' : title };
+    box.msg = { el: { dom: add(el, tid + ';cnt;cnt;cmp', { text }) } };
+    if (failed && wizard?.isConnected) wizard.setAttribute('class', 'bg-mask-message');
+    if (failed) errors.FMessageBox = box;
+    else globals.Ext.Msg = box;
+    for (const [id, label, action] of buttons) {
+      control(el, tid + ';tlb;' + id, label, () => {
+        dismiss(el);
+        wizard?.setAttribute('class', '');
+        action?.();
+      });
+    }
+  }
+
+  function field(root, tid, model, name, { choices, checkbox, secret, disabled, changed } = {}) {
+    const el = add(root, tid, { ext: { getValue() {
+      if (secret) { f.secretReads++; throw Error('Secret value accessed'); }
+      return model[name];
+    } } });
+    const native = cmp(el);
+    if (disabled) Object.defineProperty(native, 'disabled', { get: disabled });
+    const input = add(el, tid + ';input');
+    const set = value => { model[name] = value; changed?.(); };
+    native.inputEl = { dom: input };
+    inputs.set(input, value => set(name === 'timeout_ms' ? value === '' ? null : Number(value) : value));
+    if (checkbox) control(el, tid + ';DisplayEl', '', () => set(!model[name]));
+    if (choices) {
+      const records = choices.map(value => ({ get: () => value }));
+      Object.assign(native, { valueField: 'id', getStore: () => f.makeStore(records) });
+      control(el, tid + ';trg_picker', '', () => {
+        const picker = add(document.body, tid + ';boundlist');
+        const items = records.map((record, index) => control(picker, tid + ';item-' + index, String(record.get()), () => {
+          set(record.get());
+          native.isExpanded = false;
+          picker.remove();
+        }));
+        Object.assign(native, { isExpanded: true, getPicker: () => ({
+          el: { dom: picker }, getNode: record => items[records.indexOf(record)],
+        }) });
+      });
+    }
+    return el;
+  }
+
+  function openAuth(name) {
+    const base = wizardTid + ';AuthModalWindow';
+    const lower = stackedAuth && name === 'client_auth' ? dialog(base, 'bg.connections.webservice.view.AuthModalWindow') : null;
+    if (lower) control(lower, base + ';btnCancel', 'Отмена', () => dismiss(lower));
+    const tid = base + (name === 'client_auth' ? '-1' : '');
+    const el = dialog(tid, 'bg.connections.webservice.view.AuthModalWindow');
+    const auth = { ...draft[name] };
+    const editor = (id, name, options) => field(el, tid + ';AuthenticationForm;' + id + ';ValueControl', auth, name, options);
+    editor('pedAuthMode', 'mode', { choices: [0, 1, 2, 3, 4, 5] });
+    editor('pedUserName', 'username');
+    for (const [id, name] of [['pedPassword', 'password'], ['pedToken', 'token'], ['pedSSLKeyPassword', 'key_password']]) {
+      editor(id, name, { secret: true });
+    }
+    editor('pedSSLCert', 'cert_path');
+    editor('pedSSLKey', 'key_path');
+    control(el, tid + ';btnOK', 'OK', () => { draft[name] = auth; dismiss(el, lower); });
+    control(el, tid + ';btnCancel', 'Отмена', () => dismiss(el, lower));
+  }
+
+  function openWizard() {
+    draft = structuredClone(stored);
+    wizard = f.addWizard(wizardTid);
+    move({ ParentNode: row.data.Data }, { ...view(wizard), FModelNode: row.data.Data.FConnectionNode });
+    const ed = (tid, name, options) => field(wizard, inner + tid, draft, name, options);
+    ed('cbxConnectionTitleMode', 'label_mode', { choices: [true, false] });
+    const label = ed('fldLabel', 'title');
+    const reset = control(label, inner + 'fldLabel;trg_trgReturnDefaultConnectionTitle', '', () => {
+      pendingTitle = () => { draft.title = 'SOAP-сервис'; };
+    });
+    reset.style.display = 'none';
+    hovers.set(cmp(label).inputEl.dom, () => { reset.style.display = ''; });
+    ed('fldDescription', 'comment');
+    const primary = ed('pedWSDLSource;ValueControl', 'wsdl_source', { changed() {
+      if (draft.label_mode) pendingTitle = () => { draft.title = 'SOAP: ' + draft.wsdl_source; };
+    } });
+    control(primary, inner + 'pedWSDLSource;ValueControl;trg_picker', '', () => {
+      const el = dialog('OpenDialogForm', 'bg.filedialog.view.OpenDialogForm');
+      const file = { path: '' };
+      field(el, 'OpenDialogForm;edtFileName', file, 'path');
+      field(el, 'OpenDialogForm;edtAdjustedFileName', file, 'path');
+      control(el, 'OpenDialogForm;btnCancel', 'Отмена', () => dismiss(el));
+      control(el, 'OpenDialogForm;btnOpen', 'Открыть', () => {
+        draft.wsdl_source = file.path;
+        if (draft.label_mode) pendingTitle = () => { draft.title = 'SOAP: ' + draft.wsdl_source; };
+        dismiss(el);
+      });
+    });
+    ed('pedReserveWSDLSourceOn;ValueControl', 'reserve_enabled', { checkbox: true });
+    ed('pedReserveWSDLSource;ValueControl', 'reserve_source', { disabled: () => !draft.reserve_enabled });
+    ed('pedXSLTOn;ValueControl', 'xslt_enabled', { checkbox: true });
+    ed('pedXSLT;ValueControl', 'xslt_source', { disabled: () => !draft.xslt_enabled });
+    ed('pedTimeOut;ValueControl', 'timeout_ms');
+    ed('pedIgnoreCertificateErrors;ValueControl', 'skip_cert_verify', { checkbox: true });
+    ed('pedClientUsesWSDLAuth;ValueControl', 'client_uses_wsdl_auth', { checkbox: true });
+    control(wizard, inner + 'txtWSDLAuth;trg_triggerWSDLAuthSettings', '', () => openAuth('wsdl_auth'));
+    const client = control(wizard, inner + 'txtAuth;trg_triggerAuthSettings', '', () => openAuth('client_auth'));
+    Object.defineProperty(cmp(client), 'disabled', { get: () => draft.client_uses_wsdl_auth });
+    const close = () => { wizard.remove(); toList(); };
+    control(wizard, wizardTid + ';btnDone', 'Готово', () => {
+      stored = structuredClone(draft);
+      row.data.Title = stored.title;
+      row.data.GeneratedTitle = stored.label_mode;
+      close();
+    });
+    control(wizard, wizardTid + ';btnClose', 'Закрыть', () => {
+      message('Вы действительно хотите закрыть мастер настройки?', [['yes', 'Да', close]]);
+    });
+    control(wizard, inner + 'btnReserveTest', 'Тестировать', () => message(
+      'HTTP 500', [['ok', 'OK']], true,
+    ));
+    control(wizard, wizardTid + ';btnExecute', 'Подключить', () => { row.data.ConnectionStatus = 1; close(); });
+  }
+
+  control(listRoot, listTid + ';tbrActions;btnConfigConnection', 'Настроить', () => {
+    if (row.data.ConnectionStatus !== 1) return openWizard();
+    message('Настройка узла приведет к его деактивации.', [
+      ['yes', 'Да', () => { row.data.ConnectionStatus = 2; openWizard(); }],
+      ['no', 'Да, больше не спрашивать', () => assert.fail('Changed the confirmation preference')],
+      ['cancel', 'Нет'],
+    ]);
+  });
+  control(listRoot, listTid + ';tbrActions;btnTestConnection', 'Тестировать', () => {
+    row.data.ConnectionStatus = 2;
+    message('Тестирование соединения прошло успешно', [['ok', 'OK']], false, 'Loginom 7.4.2');
+  });
+  control(listRoot, listTid + ';tbrActions;btnConnect', 'Подключить', () => {
+    row.data.ConnectionStatus = row.data.ConnectionStatus === 1 ? 2 : 1;
+  });
+  move(workflow, scenario);
+
+  const page = {
+    async evaluateHandle(code) {
+      const dispatch = runInNewContext(code, globals);
+      return { async evaluate(fn, args) { return structuredClone(await fn(dispatch, args)); }, async dispose() {} };
+    },
+    async waitForTimeout(ms) {
+      tick += ms;
+      pendingTitle?.();
+      pendingTitle = undefined;
+    },
+    locator(selector) {
+      const el = selector.startsWith('#')
+        ? [...components.values()].find(cmp => cmp.id === selector.slice(1))?.el.dom
+        : document.querySelectorAll(selector)[0];
+      assert.ok(el?.checkVisibility(), selector);
+      const click = async options => { if (!options.trial) await handlers.get(el)(); };
+      return {
+        click, dblclick: click, fill: async value => inputs.get(el)(value),
+        async press() {}, async hover() { hovers.get(el)?.(); },
+      };
+    },
+  };
+  const runtime = createActionRuntime({
+    ...f.workspaceContext, pinned: { actions: new Map(), selectors: new Map() },
+    now: () => tick, redactor: createRedactor(), onRecord: record => journal.push(record),
+    execute: code => { dispatches++; return runInNewContext(code, { Date: globals.Date })(page); },
+  });
+  return Object.assign(f, {
+    row, journal, stored: () => stored, dispatches: () => dispatches,
+    run(action, args = {}) {
+      return runtime.runStudioOp(soap(), {
+        ...request, operation_id: 'soap-' + ++opId, action,
+        ...(action === 'create' ? {} : { connection_id: row.data.Data.Guid }), ...args,
+      });
+    },
+  });
+}
