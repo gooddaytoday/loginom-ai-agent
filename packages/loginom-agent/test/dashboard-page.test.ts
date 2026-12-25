@@ -429,6 +429,26 @@ test("the last month is the last one of the year, wherever its row stands", asyn
   expect(render({ kpis: [{ label: "Последний", source: "n", column: "V", take: "last" }] }, [numbered]).kpis[0]).toEqual({ label: "Последний", shown: "30", note: "дек" })
 })
 
+test("a month beside its year is not a time by itself: the last row is refused, not guessed", async () => {
+  const across = table(
+    "across",
+    [column("Y", "integer", "Год"), column("M", "integer", "Месяц"), column("V", "real")],
+    [["2025", "11", "100"], ["2025", "12", "200"], ["2026", "1", "300"], ["2026", "2", "400"]],
+  )
+  expect(refusal({ kpis: [{ label: "Последний", source: "across", column: "V", take: "last" }] }, [across])).toContain("DASHBOARD_KPI_NOT_SINGLE")
+})
+
+test("a wrong field of one block does not make conclusions and names of columns look wrong too", async () => {
+  const shops = table("shops", [column("Shop", "string", "Магазин"), column("V", "real", "Сумма")], [["Магазин 12", "1"], ["Магазин 7", "2"]])
+  const message = refusal({
+    conclusions: ["Лучший — Магазин 12."],
+    labels: [{ column: "V", label: "Выручка" }],
+    charts: [{ title: "Т", kind: "bars", source: "shops", category: "Shop", values: ["Нет"] }],
+  }, [shops, totals])
+  expect(message).toContain("charts[0].values[0]")
+  expect(message).not.toMatch(/conclusions|labels/)
+})
+
 test("a conclusion has no numbers of the model's own, and its braces never guess", async () => {
   const say = (text: string, kpis: DashboardPageInput["kpis"] = [{ label: "Выручка", source: "totals", column: "Sum" }]) =>
     ({ conclusions: [text], kpis, table: { source: "shops" } })
