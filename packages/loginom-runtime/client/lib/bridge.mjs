@@ -1,7 +1,7 @@
 import { actionReply } from './action-reply.mjs';
 import {nodeResultReply} from './node-result-reply.mjs';
 import {packageComparisons} from './package-comparison.mjs';
-import { hiddenExports, nodeReadExports, readPackageExports } from './node-read-exports.mjs';
+import { hiddenExports, nodeReadExports, readPackageGraph } from './node-read-exports.mjs';
 import {boundedUserToolReply} from './user-response-budget.mjs';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -686,11 +686,13 @@ export async function createBridge(config, session, { browserTransport: managedB
       const work = { active: actionRuntime.hasActiveWork(), unsettled: actionRuntime.hasUnsettledWork(),
         recovery: recovery.unsettled(), clipboard: clipboardUncertain };
       if (Object.values(work).some(Boolean)) await refuse('LOGINOM_EXPORT_PLAN_BUSY', { work });
+      // The Host waits 20 s for the plan (host-port.ts), so all its looks share one deadline.
+      const deadline = Date.now() + 17000, bounded = AbortSignal.any([AbortSignal.timeout(17000), ...(signal ? [signal] : [])]);
       // Loginom redraws the scheme after a step, so one unready look proves nothing.
       let graph, seen;
       for (let attempt = 0; attempt < 3 && !graph; attempt++) {
         if (attempt) await new Promise(resolve => setTimeout(resolve, 700));
-        const observation = await observeStep(read, signal, true).catch(error => ({ failed: String(error?.message ?? error).slice(0, 200) }));
+        const observation = await observeStep(read, bounded, true).catch(error => ({ failed: String(error?.message ?? error).slice(0, 200) }));
         signal?.throwIfAborted();
         const found = observation?.graph;
         seen = { failed: observation?.failed, status: observation?.status, reason: observation?.reason, same_package: observation?.package_ref?.path === path,
@@ -710,17 +712,17 @@ export async function createBridge(config, session, { browserTransport: managedB
       } catch (error) { await refuse(error.message, { target, nodes: graph.nodes.map(({ type }) => type) }); }
       let found;
       if (plan.hidden.length) {
-        const inside = await readOpenPackageExports(read.document_id, signal);
+        const started = Date.now(), inside = await readOpenPackageGraph(read.document_id, deadline - started - 1000, bounded);
         signal?.throwIfAborted();
         found = inside.failed ? undefined : inside;
         await recordExecution({ phase: 'export_plan_looked_inside', target, hidden: plan.hidden.map(({ guid, type }) => ({ guid, type })),
-          failed: inside.failed ?? null, exports: found?.exports.map(({ guid }) => guid) ?? null, references: found?.references.length ?? null }).catch(() => {});
+          failed: inside.failed ?? null, nodes: found?.nodes.length ?? null, links: found?.links.length ?? null, ms: Date.now() - started }).catch(() => {});
       }
-      return hiddenExports(plan, found).map(({ guid, label, type }) => ({ guid, label: redactor.text(label), type }));
+      return hiddenExports(plan, target, found).map(({ guid, label, type }) => ({ guid, label: redactor.text(label), type }));
     }
-    async function readOpenPackageExports(documentId, signal) {
-      const code = `async page=>({status:'SUCCEEDED',phase:'observed',action_key:'workspace.exports',action_revision:'1',effect_possible:false,error:null,trace:[],
-        output:{found:await page.evaluate(${readPackageExports.toString()},${JSON.stringify({ documentId, budgetMs: 12000 })})}})`;
+    async function readOpenPackageGraph(documentId, budgetMs, signal) {
+      const code = `async page=>({status:'SUCCEEDED',phase:'observed',action_key:'workspace.package_graph',action_revision:'1',effect_possible:false,error:null,trace:[],
+        output:{found:await page.evaluate(${readPackageGraph.toString()},${JSON.stringify({ documentId, budgetMs })})}})`;
       const reply = await browser.callTool({ name: 'browser_run_code_unsafe', arguments: { code } }, undefined, { timeout: 15000, signal })
         .then(value => parseCapabilityResult(value, { redactor }).output).catch(error => ({ found: { failed: String(error?.message ?? error).slice(0, 200) } }));
       return reply?.found ?? { failed: 'No reply' };

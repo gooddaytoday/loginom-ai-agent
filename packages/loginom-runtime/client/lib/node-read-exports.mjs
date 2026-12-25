@@ -1,13 +1,17 @@
+import { NODE_TYPES } from "./node-contracts.mjs";
+
+const icon = "bg-vendor-icon-";
+const types = new Map(Object.values(NODE_TYPES).map(({ type, icon_class }) => [icon_class, type]));
 const bodies = new Set(["control.supernode", "control.loop"]);
 // Node kinds this runtime does not set up arrive as their icon. These compute and touch nothing outside the scenario.
 const quiet = new Set(["1cv8queryimport", "calctree", "classifierneuralnet", "clope", "datatoxml", "ddwimport", "em", "extractxml",
-  "forecast", "importxml", "jointree", "regressionneuralnet", "sonn", "uniontree"].map(name => "bg-vendor-icon-" + name));
+  "forecast", "importxml", "jointree", "regressionneuralnet", "sonn", "uniontree"].map(name => icon + name));
+// A program and an SQL script act outside the scenario too, so they count as exports.
+const exportType = type => type.startsWith("exports.") ? type
+  : /^bg-vendor-icon-(.*export|execcmd$|sqlscript$)/.test(type) ? "exports.native" : null;
+const hides = type => bodies.has(type) || !type.includes(".") && !quiet.has(type) && !/connection(reference)?$/.test(type);
 
-/**
- * What running `target` also runs: the exports the open workflow shows, and the nodes whose exports it cannot show.
- * `scope` says where those may be: inside the node, or anywhere in the package. A program or an SQL script acts outside
- * the scenario too, so it counts as an export.
- */
+/** What running `target` also runs: the exports the open workflow shows, and the nodes whose own work it cannot show. */
 export function nodeReadExports(graph, target) {
   const unavailable = () => Error("LOGINOM_EXPORT_PLAN_UNAVAILABLE");
   if (!graph?.nodes || !graph.links) throw unavailable();
@@ -32,12 +36,10 @@ export function nodeReadExports(graph, target) {
 
     const node = nodes.get(guid);
     if (!node?.type) throw unavailable();
-    if (node.type.startsWith("exports.")) exports.push(node);
-    else if (/^bg-vendor-icon-(.*export|execcmd$|sqlscript$)/.test(node.type)) exports.push({ ...node, type: "exports.native" });
-    else if (bodies.has(node.type)) hidden.push({ ...node, scope: "node" });
-    // A submodel's input goes on in the workflow around it; a reference and «Выполнение узла» run a node somewhere else.
-    else if (node.boundary_role === "input" ||
-      !node.type.includes(".") && !quiet.has(node.type) && !/connection(reference)?$/.test(node.type)) hidden.push({ ...node, scope: "package" });
+    const type = exportType(node.type);
+    if (type) exports.push({ ...node, type });
+    // A submodel's input goes on in the workflow around it.
+    else if (node.boundary_role === "input" || hides(node.type)) hidden.push(node);
 
     for (const source of predecessors.get(guid) ?? []) pending.push(source);
   }
@@ -46,29 +48,46 @@ export function nodeReadExports(graph, target) {
 }
 
 /**
- * The exports behind the hidden nodes. `found` holds every export of the open package and every node that runs another one
- * by reference, each with the nodes around it. Null means it could not be read: then the hidden node itself is named, so
- * that the person decides instead of the check failing.
+ * The exports behind the hidden nodes, found by following the whole package from them. Loginom runs only what the asked
+ * output needs: the nodes its links lead back to, execution-order links included. An export on a side branch stays idle, so
+ * nobody is asked about it. A node that still cannot be told is named itself, and the person decides about it.
  */
-export function hiddenExports({ exports, hidden }, found) {
+export function hiddenExports({ exports, hidden }, target, { nodes, links } = { nodes: [], links: [] }) {
   const named = new Map(exports.map(node => [node.guid, node]));
-  for (const { guid, label, scope } of hidden) {
-    if (!found) named.set(guid, { guid, label, type: "exports.hidden" });
-    else {
-      const whole = scope === "package" || found.references.some(item => item.within.includes(guid));
-      for (const item of found.exports)
-        if ((whole || item.within.includes(guid)) && !named.has(item.guid))
-          named.set(item.guid, { guid: item.guid, label: item.label, type: "exports.native" });
-    }
+  const name = ({ guid, label }, type) => named.has(guid) || named.set(guid, { guid, label, type });
+  const pending = [];
+  const follow = (found, node) => found.length ? pending.push(...found) : name(node, "exports.hidden");
+  // Every submodel has the same ids for its own input and output, so the scenario of the target tells them apart.
+  const scenarios = new Set(nodes.filter(({ guid }) => guid === target).map(({ flow }) => flow));
+  for (const node of hidden) follow(nodes.filter(({ guid, flow }) => guid === node.guid && scenarios.has(flow)), node);
+
+  const visited = new Set();
+  while (pending.length) {
+    const node = pending.pop();
+    if (visited.has(node)) continue;
+    visited.add(node);
+
+    const kind = node.vendor.replace(/^IBG|ComponentVendor$/g, "").toLowerCase();
+    const type = types.get(icon + kind) ?? icon + kind;
+    if (exportType(type)) name(node, exportType(type));
+    else if (node.body !== undefined) {
+      const inside = nodes.filter(({ flow }) => flow === node.body);
+      const outputs = inside.filter(({ vendor }) => vendor === "IBGModelOutputComponentVendor");
+      // A loop, and a submodel without an output, run for what is inside.
+      follow(type === "control.loop" || !outputs.length ? inside : outputs, node);
+    } else if (kind === "modelinput") follow(nodes.filter(({ body }) => body === node.flow), node);
+    else if (kind !== "modeloutput" && hides(type)) follow(nodes.filter(({ guid }) => guid === node.refers), node);
+    for (const [source, target] of links) if (nodes[target] === node) pending.push(nodes[source]);
   }
   return [...named.values()].sort((a, b) => a.guid.localeCompare(b.guid));
 }
 
 /**
- * Runs in the Loginom window: every export of the open package, submodel and loop bodies included, read from the live
- * model. Reads only; `failed` when anything is out of reach, because a partial list must not pass for a whole one.
+ * Runs in the Loginom window: every node of the open package with its links, submodel and loop bodies included, read from
+ * the live model. Reads only; `failed` when anything is out of reach, because a partial package must not pass for a whole one.
+ * A node says its kind by its vendor name: Loginom throws when asked about an interface its server does not know.
  */
-export async function readPackageExports({ documentId, budgetMs }) {
+export async function readPackageGraph({ documentId, budgetMs }) {
   const bg = globalThis.bg, app = bg?.app, form = app?.Application?.FInstance?.FMainForm;
   const card = form?.Items?.Workspace?.getActiveTab(), connection = form?.FMapTree?.FServerConnection, session = connection?.Session;
   let pack = card?.Controller?.Node?.data?.node;
@@ -78,51 +97,58 @@ export async function readPackageExports({ documentId, budgetMs }) {
   const rpc = async read => {
     if (Date.now() >= deadline || !model?.$S || !session || globalThis.__loginomDockPreparationV1?.id !== documentId
       || form.Items.Workspace.getActiveTab() !== card || pack.Package !== model || form.FReconnecting === true
-      || connection.Connected !== true || connection.Session !== session) throw Error('Package export read lost its owner');
+      || connection.Connected !== true || connection.Session !== session) throw Error('Package read lost its owner');
     return read();
   };
-  // The export kinds of package-inspect.mjs: Loginom refuses to be asked about some others (IBGExportTableau).
-  const kinds = ["IBGExportTextFile", "IBGExportExcelFile", "IBGDBExport", "IBGKafkaExport", "IBGExportXML", "IBGExportNative",
-    "IBGExportFileModelComponentEngine", "IBGExportModelComponentEngine",
-    "IBGExecCmdEngine", "IBGSQLScriptEngine"].map(name => bg?.[name]).filter(Boolean);
-  if (!kinds.length || !["IBGModelGenericComponentEngine", "IBGLoopComponent", "IBGReferenceNodeComponentEngine", "IBGExecNodeComponent"]
-    .every(name => bg[name])) return { failed: 'Loginom interfaces are not the expected ones' };
-  const exports = [], references = [];
-  let left = 1000;
+  if (!["IBGClassVendorInfo", "IBGModelGenericComponentEngine", "IBGLoopComponent", "IBGReferenceNodeComponentEngine"].every(name => bg?.[name]))
+    return { failed: 'Loginom interfaces are not the expected ones' };
+  const ask = (object, method, ...args) => rpc(() => object[method](...args));
+  const nodes = [], links = [];
+  let left = 4000, flows = 0;
   const each = async (collection, visit) => {
-    const count = await rpc(() => collection.get_Count());
-    if (!Number.isSafeInteger(count) || count < 0 || (left -= count) < 0) throw Error('Package export inventory outside bound');
-    for (let start = 0; start < count; start += 8)
-      await Promise.all(Array.from({ length: Math.min(count - start, 8) }, async (_, index) =>
-        visit(await rpc(() => collection.getItem(start + index)))));
+    const count = await ask(collection, 'get_Count');
+    if (!Number.isSafeInteger(count) || count < 0 || (left -= count) < 0) throw Error('Package inventory outside bound');
+    for (let start = 0; start < count; start += 16)
+      await Promise.all(Array.from({ length: Math.min(count - start, 16) }, async (_, index) => visit(await ask(collection, 'getItem', start + index))));
   };
-  const walk = async (workflow, within) => {
-    if (within.length > 32) throw Error('Package export depth outside bound');
-    const visit = service => async node => {
-      const component = await rpc(() => node.get_Component?.());
-      const engine = component && await rpc(() => component.get_Engine());
-      if (!engine) { if (service) return; throw Error('Package export engine unavailable'); }
-      const guid = await rpc(() => node.get_Guid());
-      if ((await Promise.all(kinds.map(kind => rpc(() => engine.QueryInterface(kind))))).some(Boolean))
-        exports.push({ guid, within, label: await rpc(() => node.get_DisplayName()) || await rpc(() => node.get_Name()) || '' });
-      if (await rpc(() => engine.QueryInterface(bg.IBGReferenceNodeComponentEngine)) || await rpc(() => component.QueryInterface(bg.IBGExecNodeComponent)))
-        references.push({ guid, within });
-      const generic = await rpc(() => engine.QueryInterface(bg.IBGModelGenericComponentEngine));
-      const loop = !generic && await rpc(() => engine.QueryInterface(bg.IBGLoopComponent));
-      const body = generic ? await rpc(() => generic.get_Model()) : loop ? await rpc(() => loop.get_Model?.()) : null;
-      if (generic && !body) throw Error('Package export submodel unavailable');
-      if (body) await walk(await rpc(() => body.get_WorkFlow()), [...within, guid]);
+  const walk = async (workflow, depth) => {
+    if (depth > 32) throw Error('Package depth outside bound');
+    const flow = flows++, at = new Map();
+    const visit = async native => {
+      const [guid, label, name, vendor, component] = await Promise.all(['get_Guid', 'get_DisplayName', 'get_Name', 'get_Vendor', 'get_Component']
+        .map(method => ask(native, method)));
+      const node = { flow, guid, label: label || name || '', vendor: '' };
+      at.set(guid, nodes.push(node) - 1);
+      const [known, engine] = await Promise.all([vendor && ask(vendor, 'QueryInterface', bg.IBGClassVendorInfo), component && ask(component, 'get_Engine')]);
+      const [title, generic, loop, reference] = await Promise.all([known && ask(known, 'get_Name'),
+        ...['IBGModelGenericComponentEngine', 'IBGLoopComponent', 'IBGReferenceNodeComponentEngine'].map(kind => engine && ask(engine, 'QueryInterface', bg[kind]))]);
+      node.vendor = title || '';
+      const referred = reference && await ask(reference, 'get_ReferencedNode');
+      if (referred) node.refers = await ask(referred, 'get_Guid');
+      const body = generic || loop, inside = body && await ask(body, 'get_Model');
+      if (generic && !inside) throw Error('Package submodel unavailable');
+      if (inside) node.body = await walk(await ask(inside, 'get_WorkFlow'), depth + 1);
     };
-    await each(await rpc(() => workflow.get_Nodes()), visit(false));
-    await each(await rpc(() => workflow.get_ServiceNodes()), visit(true));
+    await each(await ask(workflow, 'get_Nodes'), visit);
+    await each(await ask(workflow, 'get_ServiceNodes'), visit);
+    const connect = async link => {
+      const [source, target] = await Promise.all(['get_SourcePort', 'get_TargetPort'].map(async method =>
+        ask(await ask(await ask(await ask(link, method), 'get_Parent'), 'get_ParentNode'), 'get_Guid')));
+      // A reference is also linked to the node it stands for, in another scenario.
+      if (!at.has(source) && nodes[at.get(target)]?.refers === source) return;
+      if (!at.has(source) || !at.has(target)) throw Error('Package link leads outside its scenario');
+      links.push([at.get(source), at.get(target)]);
+    };
+    await each(await ask(workflow, 'get_Links'), connect);
+    await each(await ask(workflow, 'get_ServiceLinks'), connect);
+    return flow;
   };
   let timer;
   try {
-    const expired = new Promise(resolve => { timer = setTimeout(() => resolve({ failed: 'Package export read timed out' }), budgetMs); });
+    const expired = new Promise(resolve => { timer = setTimeout(() => resolve({ failed: 'Package read timed out' }), budgetMs); });
     return await Promise.race([(async () => {
-      await each(await rpc(() => model.get_ModelUnits()), async item =>
-        walk(await rpc(async () => (await item.get_ModelUnit()).get_WorkFlow()), []));
-      return { exports, references };
+      await each(await ask(model, 'get_ModelUnits'), async item => walk(await ask(await ask(item, 'get_ModelUnit'), 'get_WorkFlow'), 0));
+      return { nodes, links };
     })(), expired]);
   } catch (error) { return { failed: String(error?.message ?? error).slice(0, 200) }; } finally { clearTimeout(timer); }
 }
