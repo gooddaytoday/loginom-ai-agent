@@ -168,9 +168,10 @@ test('dw-firebird-audit CLI reset and snapshot read credentials strictly from en
     const outFile = join(dir, 'snap.json');
     const helper = `#!/usr/bin/env node
 import { appendFileSync, readFileSync } from 'node:fs';
-const stdin = process.argv[1] === '-q' ? readFileSync(0, 'utf8') : '';
-appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ bin: process.argv[1] === '-q' ? 'isql' : 'gbak', argv: process.argv.slice(2), user: process.env.ISC_USER, password: process.env.ISC_PASSWORD, stdin }) + '\\n');
-if (process.argv[1] === '-q') process.stdout.write('B|20\\nA|5\\n');
+const isIsql = process.argv[2] === '-q';
+const stdin = isIsql ? readFileSync(0, 'utf8') : '';
+appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ bin: isIsql ? 'isql' : 'gbak', argv: process.argv.slice(2), user: process.env.ISC_USER, password: process.env.ISC_PASSWORD, stdin }) + '\\n');
+if (isIsql) process.stdout.write('B|20\\nA|5\\n');
 `;
     writeFileSync(fakeGbak, helper, 'utf8');
     writeFileSync(fakeIsql, helper, 'utf8');
