@@ -623,60 +623,63 @@ export function renderDashboardPage(input: DashboardPageInput, read: Source[], c
   if (opened && rows) rows.every((index) => legible("table.source", opened.table, index))
   if (opened && rows?.some((index) => roundsOff(opened.table, index))) rounding = true
 
-  // Texts of the shown tables may have digits of their own: «Магазин 12».
-  const words = [...shownTables.keys()]
-    .flatMap((table) => table.rows.flat())
-    .flatMap((cell) =>
-      cell.type === "string" && cell.raw && /\p{N}/u.test(cell.raw) && /\p{L}/u.test(cell.raw) && !measure.test(cell.raw.trim())
-        ? [cell.raw.trim()]
-        : [],
-    )
-    .toSorted((a, b) => b.length - a.length)
-  const labels = (input.kpis ?? []).map((kpi) => kpi.label.trim())
-  conclusions.forEach((text, index) => {
-    const field = `conclusions[${index}]`
-    for (const [, inside] of text.matchAll(reference)) {
-      const name = inside.trim()
-      const count = labels.filter((item) => item === name).length
-      if (!count)
+  // A refused block has no table here, and what it shows cannot be told from a mistake: its own refusal comes first.
+  if (!problems.length) {
+    // Texts of the shown tables may have digits of their own: «Магазин 12».
+    const words = [...shownTables.keys()]
+      .flatMap((table) => table.rows.flat())
+      .flatMap((cell) =>
+        cell.type === "string" && cell.raw && /\p{N}/u.test(cell.raw) && /\p{L}/u.test(cell.raw) && !measure.test(cell.raw.trim())
+          ? [cell.raw.trim()]
+          : [],
+      )
+      .toSorted((a, b) => b.length - a.length)
+    const labels = (input.kpis ?? []).map((kpi) => kpi.label.trim())
+    conclusions.forEach((text, index) => {
+      const field = `conclusions[${index}]`
+      for (const [, inside] of text.matchAll(reference)) {
+        const name = inside.trim()
+        const count = labels.filter((item) => item === name).length
+        if (!count)
+          refuse(
+            field,
+            "DASHBOARD_CONCLUSION_UNKNOWN",
+            `нет главного числа ${quoted(name)}. В скобках — название из kpis: ${labels.map(quoted).join(", ") || "пока ни одного"}`,
+          )
+        else if (count > 1)
+          refuse(field, "DASHBOARD_CONCLUSION_AMBIGUOUS", `главных чисел с названием ${quoted(name)} несколько, назови их по-разному`)
+        else if (kpis.some((kpi) => kpi.label.trim() === name && kpi.missing))
+          refuse(field, "DASHBOARD_CONCLUSION_EMPTY", `у главного числа ${quoted(name)} нет значения, напиши вывод без него`)
+      }
+      if (/[{}]/.test(text.replace(reference, "")))
+        refuse(field, "DASHBOARD_CONCLUSION_UNKNOWN", "в фигурных скобках стоит только название главного числа: {название}")
+      const own = words.reduce(cut, text.replace(reference, " ")).replace(calendar, "")
+      if (/\p{N}/u.test(own))
         refuse(
           field,
-          "DASHBOARD_CONCLUSION_UNKNOWN",
-          `нет главного числа ${quoted(name)}. В скобках — название из kpis: ${labels.map(quoted).join(", ") || "пока ни одного"}`,
+          "DASHBOARD_CONCLUSION_NUMBER",
+          "числа на странице берутся только из таблиц. Добавь число в kpis и назови его в выводе в скобках: {название}, или напиши вывод словами. Год пиши со словом «год»",
         )
-      else if (count > 1)
-        refuse(field, "DASHBOARD_CONCLUSION_AMBIGUOUS", `главных чисел с названием ${quoted(name)} несколько, назови их по-разному`)
-      else if (kpis.some((kpi) => kpi.label.trim() === name && kpi.missing))
-        refuse(field, "DASHBOARD_CONCLUSION_EMPTY", `у главного числа ${quoted(name)} нет значения, напиши вывод без него`)
-    }
-    if (/[{}]/.test(text.replace(reference, "")))
-      refuse(field, "DASHBOARD_CONCLUSION_UNKNOWN", "в фигурных скобках стоит только название главного числа: {название}")
-    const own = words.reduce(cut, text.replace(reference, " ")).replace(calendar, "")
-    if (/\p{N}/u.test(own))
-      refuse(
-        field,
-        "DASHBOARD_CONCLUSION_NUMBER",
-        "числа на странице берутся только из таблиц. Добавь число в kpis и назови его в выводе в скобках: {название}, или напиши вывод словами. Год пиши со словом «год»",
-      )
-  })
+    })
 
-  input.labels?.forEach((item, index) => {
-    const tables = [...shownTables].flatMap(([table, source]) => ((item.source ?? source.id) === source.id ? [table] : []))
-    const meanings = [...new Set(tables.flatMap((table) => renamed(table, item.column).map(label)))]
-    // Nothing was opened: the refusals of the blocks come first.
-    if (!meanings.length && tables.length)
-      refuse(
-        `labels[${index}]`,
-        "DASHBOARD_LABEL_UNKNOWN",
-        `в таблицах этой страницы нет колонки «${item.column}», есть: ${[...new Set(tables.flatMap((table) => table.columns.map(label)))].map((name) => `«${name}»`).join(", ")}`,
-      )
-    if (meanings.length > 1)
-      refuse(
-        `labels[${index}]`,
-        "DASHBOARD_LABEL_AMBIGUOUS",
-        `колонка «${item.column}» значит в таблицах страницы разное. Назови её в column подписью: ${meanings.map((name) => `«${name}»`).join(" или ")}`,
-      )
-  })
+    input.labels?.forEach((item, index) => {
+      const tables = [...shownTables].flatMap(([table, source]) => ((item.source ?? source.id) === source.id ? [table] : []))
+      const meanings = [...new Set(tables.flatMap((table) => renamed(table, item.column).map(label)))]
+      // Nothing was opened: the refusals of the blocks come first.
+      if (!meanings.length && tables.length)
+        refuse(
+          `labels[${index}]`,
+          "DASHBOARD_LABEL_UNKNOWN",
+          `в таблицах этой страницы нет колонки «${item.column}», есть: ${[...new Set(tables.flatMap((table) => table.columns.map(label)))].map((name) => `«${name}»`).join(", ")}`,
+        )
+      if (meanings.length > 1)
+        refuse(
+          `labels[${index}]`,
+          "DASHBOARD_LABEL_AMBIGUOUS",
+          `колонка «${item.column}» значит в таблицах страницы разное. Назови её в column подписью: ${meanings.map((name) => `«${name}»`).join(" или ")}`,
+        )
+    })
+  }
 
   if (!input.kpis?.length && !input.charts?.length && !wanted)
     refuse("kpis, charts, table", "DASHBOARD_EMPTY", "нечего показать: опиши хотя бы одно число, график или таблицу")
@@ -756,8 +759,12 @@ const without = (rows: number) => `без ${plural(rows, "строки", "стр
 const timeOf = (table: Table) => {
   const dates = table.columns.findIndex((column) => column.type === "datetime")
   if (dates >= 0) return dates
-  const months = table.columns.findIndex((column, at) => column.type !== "datetime" && periodOf(table, at) === "month")
-  return months >= 0 ? months : table.columns.findIndex((_, at) => years(table, at))
+  const year = table.columns.findIndex((_, at) => years(table, at))
+  // The number of a month says nothing without its year.
+  const months = table.columns.findIndex(
+    (column, at) => (column.type === "string" || (column.type === "integer" && year < 0)) && periodOf(table, at) === "month",
+  )
+  return months >= 0 ? months : year
 }
 
 /**
