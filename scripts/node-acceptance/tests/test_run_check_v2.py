@@ -284,7 +284,7 @@ class RunCheckV2Tests(unittest.TestCase):
                 instance.run()
             self.assertEqual(instance.report["runs"][0]["failure_class"], "COLD_EXPORT_REEXECUTION_FORBIDDEN")
 
-    def _run_automated_audit_case(self, *, before_snap, after_snap, after_cold_snap, write_count_query="SELECT 'CNT', COUNT(*) FROM log_tbl;\n", include_config=True, counts=(4, 5, 5), extra_scenarios=(), fail_after_model=False, use_demo_expected=False, post_failure_snap=None, post_failure_count=None):
+    def _run_automated_audit_case(self, *, before_snap, after_snap, after_cold_snap, write_count_query="SELECT 'CNT', COUNT(*) FROM log_tbl;\n", include_config=True, counts=(4, 5, 5), extra_scenarios=(), fail_after_model=False, use_demo_expected=False, post_failure_snap=None, post_failure_count=None, fail_phase=None):
         import time
         from unittest.mock import patch
         with tempfile.TemporaryDirectory() as directory:
@@ -356,6 +356,8 @@ class RunCheckV2Tests(unittest.TestCase):
             def fake_phase(name, command, folder, **kwargs):
                 instance.report["phase"] = name
                 phases.append(name)
+                if fail_phase is not None and name == fail_phase:
+                    raise RuntimeError(f"FAIL_{name}")
                 if name == "setup":
                     (folder / "profile/data").mkdir(parents=True)
                     (folder / "profile/config").mkdir(parents=True)
@@ -485,6 +487,53 @@ class RunCheckV2Tests(unittest.TestCase):
         self.assertEqual(runs_clean[0]["failure_class"], "MODEL_POST_ERROR")
         self.assertIn("dw-count-post-failure", phases_clean)
         self.assertEqual(phases_clean.count("dw-reset"), 2)
+
+        runs_reset_fail, phases_reset_fail, _, _ = self._run_automated_audit_case(
+            before_snap={"A": "10", "B": "20"},
+            after_snap={"A": "5", "B": "20", "C": "7"},
+            after_cold_snap={"A": "5", "B": "20", "C": "7"},
+            fail_phase="dw-reset",
+            post_failure_snap={"A": "10", "B": "20"},
+            post_failure_count=4,
+            extra_scenarios=("dw-export-2",),
+        )
+        self.assertEqual(runs_reset_fail[0]["external_write_audit"], "FAIL")
+        self.assertEqual(runs_reset_fail[1]["status"], "NOT_RUN")
+        self.assertEqual(runs_reset_fail[1]["reason"], "STOP_ON_EXTERNAL_DB_DEFECT")
+        self.assertEqual(phases_reset_fail.count("dw-reset"), 1)
+
+        runs_cnt_fail, phases_cnt_fail, _, _ = self._run_automated_audit_case(
+            before_snap={"A": "10", "B": "20"},
+            after_snap={"A": "5", "B": "20", "C": "7"},
+            after_cold_snap={"A": "5", "B": "20", "C": "7"},
+            fail_phase="dw-count-before",
+            post_failure_snap={"A": "10", "B": "20"},
+            post_failure_count=4,
+            extra_scenarios=("dw-export-2",),
+        )
+        self.assertEqual(runs_cnt_fail[0]["external_write_audit"], "FAIL")
+        self.assertEqual(runs_cnt_fail[1]["status"], "NOT_RUN")
+        self.assertEqual(runs_cnt_fail[1]["reason"], "STOP_ON_EXTERNAL_DB_DEFECT")
+        self.assertEqual(phases_cnt_fail.count("dw-reset"), 1)
+
+    def test_count_model_node_executions_supports_dock_operation_inspect(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stage = Path(directory)
+            events = [
+                {"type": "tool_use", "part": {"tool": "loginom_dock_node_apply", "state": {
+                    "input": {"operation_id": "op-1", "target": {"type": "exports.warehouse"}},
+                    "output": json.dumps({"operation_id": "op-1", "state": "running"}),
+                }}},
+                {"type": "tool_use", "part": {"tool": "loginom_dock_operation_inspect", "state": {
+                    "input": {"operation_id": "op-1"},
+                    "output": json.dumps({"output": {"state": "resolved", "outcome": {
+                        "operation_id": "op-1", "status": "SUCCEEDED",
+                        "execution": {"status": "completed", "execution_id": "ex-1"},
+                    }}}),
+                }}},
+            ]
+            (stage / "model.stdout").write_text("\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8")
+            self.assertEqual(runner.count_model_node_executions(stage, "exports.warehouse"), 1)
 
     def test_count_model_node_executions_ignores_rejected_competing_apply(self):
         with tempfile.TemporaryDirectory() as directory:

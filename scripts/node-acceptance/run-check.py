@@ -181,7 +181,7 @@ def count_model_node_executions(stage_folder, target_node_type):
         return 0
     requests = {}
     completed_ids = set()
-    tracked_tools = {'loginom_dock_node_apply', 'loginom_dock_node_wait', 'loginom_dock_node_status', 'loginom_dock_node_resume', 'loginom_dock_action_run'}
+    tracked_tools = {'loginom_dock_node_apply', 'loginom_dock_node_wait', 'loginom_dock_node_status', 'loginom_dock_node_resume', 'loginom_dock_action_run', 'loginom_dock_operation_inspect'}
     for idx, line in enumerate(log_path.read_text(encoding='utf-8').splitlines(), 1):
         if not line.strip():
             continue
@@ -207,6 +207,10 @@ def count_model_node_executions(stage_folder, target_node_type):
         if tool == 'loginom_dock_action_run':
             if inp.get('action_key') != 'operation.inspect' and reply.get('action_key') != 'operation.inspect':
                 continue
+            reply = (reply.get('output') or {}).get('outcome')
+            if not isinstance(reply, dict):
+                continue
+        elif tool == 'loginom_dock_operation_inspect':
             reply = (reply.get('output') or {}).get('outcome')
             if not isinstance(reply, dict):
                 continue
@@ -3971,6 +3975,8 @@ class Runner:
                                 self.external_secrets.append(audit_password)
                         audit_script = REPO / 'scripts/node-acceptance/dw-firebird-audit.mjs'
                         node_bin = build / 'resources/loginom/bin/node'
+                        (folder / 'dw-audit.sql').write_text(audit_query, encoding='utf-8')
+                        (folder / 'dw-count.sql').write_text(count_query, encoding='utf-8')
                         reset_ran = True
                         self.phase('dw-reset', [
                             node_bin, audit_script, 'reset',
@@ -3979,8 +3985,6 @@ class Runner:
                             '--backup-file', audit_cfg['backup_file'],
                             *(['--gbak-bin', audit_cfg['gbak_bin']] if audit_cfg.get('gbak_bin') else []),
                         ], folder, timeout=180, env=audit_env)
-                        (folder / 'dw-audit.sql').write_text(audit_query, encoding='utf-8')
-                        (folder / 'dw-count.sql').write_text(count_query, encoding='utf-8')
                         isql_args = ['--isql-bin', audit_cfg['isql_bin']] if audit_cfg.get('isql_bin') else []
                         allow_empty_before = bool(pre_external.get('allow_empty_before') or audit_cfg.get('allow_empty_before'))
                         self.phase('dw-snapshot-before', [
@@ -4131,7 +4135,7 @@ class Runner:
                             self.fs_files(spec, folder, login, build, 'fs-cold')
                     r['status'] = 'FAIL' if r.get('failure_class') else (D76_STATUS if r.get('csv') == D76_STATUS else 'PASS')
                 except Exception as error:
-                    if reset_ran and not final_audit_done and audit_cfg is not None and (folder / 'dw-audit.sql').is_file():
+                    if reset_ran and not final_audit_done and audit_cfg is not None:
                         post_db_clean = False
                         try:
                             isql_args = ['--isql-bin', audit_cfg['isql_bin']] if audit_cfg.get('isql_bin') else []
@@ -4159,7 +4163,9 @@ class Runner:
                             post_db_clean = (
                                 before_snap is not None
                                 and post_snap == before_snap
-                                and (before_count is None or post_count == before_count)
+                                and before_count is not None
+                                and post_count is not None
+                                and post_count == before_count
                             )
                         except Exception as snap_error:
                             r['post_failure_snapshot_error'] = redact_secrets(str(snap_error), self.external_secrets)

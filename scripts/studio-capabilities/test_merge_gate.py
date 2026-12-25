@@ -1663,6 +1663,15 @@ class MergeGateTest(unittest.TestCase):
                 {"scenario": "dw-case-1", "status": "FAIL", "model": "openai/gpt-6.1-terra/high", "failure_class": "UI_TIMEOUT"},
             ]}, "NODE_QA_REQUIRED"),
             ("export_database_cannot_narrow_external_write_scenarios", export_db_files, {"evidence_overrides": {"external_write_scenarios": ["other-case"]}}, "NODE_QA_REQUIRED"),
+            ("known_external_scenario_enforced_on_shared_code_path", ["scripts/node-acceptance/run-check.py"], {
+                "external_write": False,
+                "evidence_overrides": {"required_scenarios": ["exports-warehouse"]},
+                "worker_runs": [
+                    pass_row("exports-warehouse"), pass_row("exports-warehouse"),
+                    {"scenario": "exports-warehouse", "status": "FAIL", "model": "openai/gpt-6.1-terra/high", "failure_class": "UI_TIMEOUT"},
+                ],
+                "reviewer_runs": [pass_row("exports-warehouse") for _ in range(3)],
+            }, "NODE_QA_REQUIRED"),
             ("warehouse_export_name_and_ref_reject_external_false", ["packages/loginom-runtime/client/lib/warehouse-export.mjs"], {"external_write": False}, "NODE_QA_REQUIRED"),
             ("exports_warehouse_ref_rejects_external_false", ["packages/product/skills/loginom-automation/references/nodes/exports.warehouse.md"], {"external_write": False}, "NODE_QA_REQUIRED"),
             ("same_scenario_repeated_in_single_file", import_files, {"evidence_overrides": {"keep_single_file": True}}, "NODE_QA_REQUIRED"),

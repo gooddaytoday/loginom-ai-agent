@@ -626,7 +626,11 @@ def verify_node_evidence(evidence_file, reviewed_sha, pr_changed, obligations=No
                 raise RuntimeError(
                     f"NODE_QA_REQUIRED: {expected_role} scenario {scenario} requires at least 3 attempts (got {len(attempts)})"
                 )
-            scenario_is_external = scenario in external_scenarios or (external_write and not raw_ext_scenarios)
+            scenario_is_external = (
+                scenario in external_scenarios
+                or scenario in EXTERNAL_WRITE_SCENARIOS
+                or (external_write and not raw_ext_scenarios)
+            )
             passes = []
             for row, phase_timings in attempts:
                 status = row.get("status")
