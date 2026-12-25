@@ -27,5 +27,5 @@ env = {key: value for key, value in os.environ.items() if not key.startswith("RU
 try:
     os.execve(runner, [runner, *command], env)
 except OSError:
-    print("runner-auth: unverified", file=sys.stderr)
+    print("runner-auth (unverified)", file=sys.stderr)
     sys.exit(75)

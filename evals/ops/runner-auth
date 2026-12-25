@@ -312,7 +312,7 @@ def report_preflight(statuses):
 
 
 def report(status):
-    print(f"runner-auth: {status}", file=sys.stderr)
+    print(f"runner-auth ({status})", file=sys.stderr)
     return 75 if status in ("busy", "enrolling", "unverified") else 2
 
 
