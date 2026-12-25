@@ -51,6 +51,8 @@ type Started = {
   sessions: Set<string>
   packageQuit?: string
   closing?: Promise<void>
+  /** Starts a Host again after the service gave up. */
+  retry?: () => void
   /** Aborts when closing starts, so a pause before the next Host ends with it. */
   stopping: AbortController
 }
@@ -186,6 +188,12 @@ export async function start(input: {
     if (delay === undefined || !(await pause(delay, current.stopping.signal))) return undefined
     return launch(attempt + 1)
   }
+  if (connect)
+    current.retry = () => {
+      if (current.closing || typeof current.startup !== "object") return
+      current.startup = "starting"
+      current.ready = launch(0)
+    }
   current.ready = launch(0)
   state.current = current
   return { recovered, close }
@@ -340,6 +348,8 @@ export const connectionSettings = {
     const current = state.current
     if (!current?.closing) return current?.startup
   },
+  /** A person asks to try again: a Host the service gave up on is started once more. */
+  retry: () => state.current?.retry?.(),
   onApplication(listener: Loginom.ConnectionApplicationListener) {
     applicationListeners.add(listener)
     return () => applicationListeners.delete(listener)

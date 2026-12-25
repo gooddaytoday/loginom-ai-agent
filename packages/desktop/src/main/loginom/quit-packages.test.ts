@@ -49,6 +49,27 @@ test.each(["quitUnchecked", "cancel"] as const)("Desktop honors %s when package 
   expect(allowed).toBe(decision === "quitUnchecked")
 })
 
+test("a state somebody else is reading at that moment is asked for again, not called unknown", async () => {
+  // The first answers come back at once without a state, as while the window of Loginom is being read.
+  const replies = [{ ...conversation(null), state: null }, conversation(null), conversation(true)]
+  const prompts: unknown[] = []
+  const allowed = await confirmPackageQuit({
+    rpc: {
+      call: async ({ method }) => {
+        expect(method).toBe("active")
+        return { output: [replies.length > 1 ? replies.shift() : replies[0]] }
+      },
+    },
+    ask: async (prompt) => {
+      prompts.push(prompt)
+      return "cancel"
+    },
+    failed: async (key) => { throw Error(key) },
+  })
+  expect(allowed).toBe(false)
+  expect(prompts).toEqual([{ kind: "unsaved", name: "package.lgp", conversation: "Test conversation" }])
+})
+
 test.each([
   { name: "cancel", choice: "cancel", newPackage: false, allowed: false },
   { name: "discard and quit unchecked", choice: "discard", newPackage: false, allowed: true },
@@ -213,7 +234,8 @@ test.each([
   const allow = await confirmPackageQuit({
     rpc: {
       call: async (request) => {
-        requests.push(request.method)
+        // An unknown state is read again for a moment.
+        if (request.method !== "active" || requests.at(-1) !== "active") requests.push(request.method)
 
         if (request.method === "active") return { output: [conversation(row.modified)] }
         if (request.method === "prepareQuit") return { output: true }

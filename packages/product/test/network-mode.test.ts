@@ -187,6 +187,9 @@ test("a form offers a new address only where saving it extends the list", () => 
   const own = { mode: "closed", allowed: ["https://loginom.example"], collects: true } as const
   expect(NetworkMode.accepts(own, "https://new.example/app")).toBe(true)
   expect(NetworkMode.accepts(own, "https://app.loginom.ai/")).toBe(false)
+  // A cloud is the Internet however it is entered; only the administrator's list opens one.
+  expect(NetworkMode.accepts(own, "https://api.openai.com/v1")).toBe(false)
+  expect(NetworkMode.accepts({ mode: "closed", allowed: ["https://api.openai.com"] }, "https://api.openai.com/v1")).toBe(true)
   expect(NetworkMode.accepts(own, "ftp://new.example/")).toBe(false)
   const fixed = { mode: "closed", allowed: ["https://loginom.example"] } as const
   expect(NetworkMode.accepts(fixed, "https://loginom.example/app")).toBe(true)

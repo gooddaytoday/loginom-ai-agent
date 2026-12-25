@@ -122,6 +122,9 @@ test("without the administrator's file the contour takes a new address, but not 
   expect(await form.check("https://other.example/app/")).toMatchObject({ ok: true })
   expect(await form.save("http://192.0.2.1:8000/v1")).toMatchObject({ ok: true })
   expect(await form.check("https://app.loginom.ai/")).toEqual({ ok: false, issue: "publicStandClosed" })
+  const refusal = { ok: false, issue: "modelServerAddressNotAllowed", allowed: [] } as const
+  expect(await form.discover("https://api.openai.com/v1")).toEqual(refusal)
+  expect(await form.save("https://api.openai.com/v1")).toEqual(refusal)
 })
 
 test("the administrator's «Интернет» accepts any address", async () => {

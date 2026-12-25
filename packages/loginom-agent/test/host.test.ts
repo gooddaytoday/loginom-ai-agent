@@ -191,6 +191,10 @@ test("a Host that keeps ending is given up with its reason, and closing does not
     expect(await settles(() => typeof ServiceHost.connectionSettings.startup() === "object")).toBe(true)
     expect(ServiceHost.connectionSettings.startup()).toEqual({ reason: "LOGINOM_HOST_CLOSED" })
     await expect(ServiceHost.connectionSettings.request("connection.status", {})).rejects.toThrow("LOGINOM_HOST_NOT_READY")
+    // «Попробовать ещё раз» is worth pressing.
+    ServiceHost.connectionSettings.retry()
+    expect(ServiceHost.connectionSettings.startup()).toBe("starting")
+    expect(await settles(() => ServiceHost.connected())).toBe(true)
   }
   const started = performance.now()
   {
