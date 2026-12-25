@@ -104,10 +104,18 @@ test("a fix owes no report before its work, while it waits for the connection, i
   expect(owed(answer([apply(), says("Готово.")]), asked, answer([apply(), says("Готово.")]))).toBe(false)
 })
 
-test("names that Loginom refused are told in a finished item, and only broken-off work is sent back", () => {
+test("names of nodes are never sent back for a check: nothing is run for them", () => {
   const names = { findingId: "tidy-scheme", checkedBy: "op-read" }
   const refused = { ...names, status: "fixed" as const, text: "13 узлов получили понятные названия, одному Loginom не дал сменить." }
   const broken = { ...names, status: "unchecked" as const, text: "переименовал 9 узлов из 14, дальше связь с Loginom прервалась" }
   expect(uncheckedReport([], { version: 1, items: [refused] })).toBeUndefined()
-  expect(uncheckedReport([], { version: 1, items: [broken] })).toContain("tidy-scheme")
+  expect(uncheckedReport([], { version: 1, items: [broken] })).toBeUndefined()
+
+  const period = { findingId: "period", status: "unchecked" as const, text: "Итог не прочитан" }
+  const back = uncheckedReport([], { version: 1, items: [period, broken] })!
+  expect(back).toContain("period")
+  expect(back).not.toContain("tidy-scheme")
+  // Sent back for the fix, the names finished meanwhile need no step begun after that.
+  const sent = answer([call(packageFixReportTool, { items: [period, broken] }, { status: "error", error: { message: back } })])
+  expect(uncheckedReport([sent] as unknown as Messages, { version: 1, items: [period, refused] })).toBeUndefined()
 })

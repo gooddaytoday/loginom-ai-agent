@@ -6,6 +6,7 @@ import {
   packageFixReportTool,
   packageInspectTool,
   PackageReviewFinding,
+  inspectedDefaults,
   type PackageReviewPlan,
   type PackageReviewReport,
   packageReviewReportTool,
@@ -139,8 +140,8 @@ describe("package review report and plan", () => {
       group: "reading",
       severity: "low",
       title: "Навести порядок в схеме",
-      evidence: "2 узла: «Узел14» → «Выручка по филиалам», «Фильтр 1» → «Продажи за март».",
-      nodes: [{ label: "Узел14" }, { label: "Фильтр 1" }],
+      evidence: "Узел14 → Выручка по филиалам\nФильтр 1 → Продажи за март",
+      nodes: [{ label: "Узел14", guid: "guid-14" }, { label: "Фильтр 1", guid: "guid-1" }],
       approaches: [{ id: "names", label: "Дать узлам понятные названия", description: "Формулы и связи не изменятся." }],
     } satisfies typeof PackageReviewFinding.Type
     const validate = (...findings: (typeof PackageReviewFinding.Type)[]) => validateReviewFindings({ ...report, findings })
@@ -165,6 +166,53 @@ describe("package review report and plan", () => {
       { ...tidy, nodes: [] },
     ])
       expect(validate(wrong as typeof tidy)).toStartWith("Finding tidy-scheme is the offer to tidy the diagram")
+    expect(validate({ ...tidy, id: "names" })).toContain("put all its nodes into the one finding tidy-scheme")
+  })
+
+  test("the offer holds only nodes with default captions and a promised name for each, and a refusal names every wrong one", () => {
+    const node = (label: string, guid?: string) => ({ label, ...(guid && { guid }) })
+    const offer = (nodes: ReturnType<typeof node>[], ...lines: string[]) => ({
+      ...report,
+      findings: [{
+        id: "tidy-scheme", category: "readability" as const, kind: "note" as const, group: "reading" as const, severity: "low" as const,
+        title: "Навести порядок в схеме", evidence: lines.join("\n"), nodes,
+        approaches: [{ id: "names", label: "Дать узлам понятные названия", description: "По настройкам." }],
+      }],
+    })
+    const filter = node("Фильтр 1", "G-1"), other = node("Фильтр 1", "G-2"), person = node("Продажи 2023", "G-9")
+    const inspected = new Set(["g-1", "g-2"])
+    const good = offer([filter, other], "Фильтр 1 → Продажи за март", "Фильтр 1 → Продажи за апрель")
+    expect(validateReviewFindings(good, inspected)).toBeUndefined()
+    // Without an inspection at hand the form alone is checked.
+    expect(validateReviewFindings(good)).toBeUndefined()
+
+    const wrong = validateReviewFindings(
+      offer(
+        [filter, filter, person, node("Слияние"), node("Калькулятор 2", "G-2")],
+        "Фильтр 1 → Сумма > 1000", "Фильтр 1 → Продажи", "Продажи 2023 → Продажи за год", "Слияние → Данные по коду", "Сортировка → По дате",
+      ),
+      inspected,
+    )!
+    expect(wrong).toMatch(/without guid: «Слияние»/)
+    expect(wrong).toMatch(/twice: «Фильтр 1» \(G-1\)/)
+    expect(wrong).toMatch(/not in stats\.genericNamedNodeGuids[^;]*: «Продажи 2023» \(G-9\)/)
+    expect(wrong).toMatch(/no line[^;]*: «Калькулятор 2» \(G-2\)/)
+    expect(wrong).toMatch(/line of no node: «Сортировка → По дате»/)
+    expect(wrong).toMatch(/forbidden sign[^:]*: «Сумма > 1000»/)
+    expect(wrong).not.toMatch(/not in stats[^;]*Фильтр 1/)
+  })
+
+  test("the inspection of this package in the conversation tells which captions are default ones", () => {
+    const inspect = (path: string, guids: string[], status = "completed") => ({
+      type: "assistant" as const,
+      content: [{ type: "tool" as const, name: packageInspectTool, state: {
+        status, input: { path }, content: [{ type: "text", text: JSON.stringify({ path, stats: { genericNamedNodeGuids: guids } }) }],
+      } }],
+    })
+    const messages = [inspect("/user/a.lgp", ["OLD"]), inspect("/user/a.lgp", ["G-1"]), inspect("/user/b.lgp", ["G-7"]), inspect("/user/a.lgp", [], "error")]
+    expect(inspectedDefaults(messages, "/user/a.lgp")).toEqual(new Set(["g-1"]))
+    expect(inspectedDefaults(messages, "/user/c.lgp")).toBeUndefined()
+    expect(inspectedDefaults([{ type: "user" as const }], "/user/a.lgp")).toBeUndefined()
   })
 
   test("a fix report names every sent finding once and proves what it calls fixed", () => {
@@ -247,7 +295,7 @@ describe("package review and workflow refactor skills", () => {
     )
     const offer = readPackageReviewReport({
       ...report,
-      findings: [{ ...told, evidence: "2 узла", nodes: [{ label: "Узел14" }], approaches: [{ id: "names", label, description }] }],
+      findings: [{ ...told, evidence: "Узел14 → Выручка по филиалам", nodes: [{ label: "Узел14", guid: "guid-14" }], approaches: [{ id: "names", label, description }] }],
     })
     expect(offer?.findings).toMatchObject([{ id: tidySchemeFindingId, title: "Навести порядок в схеме" }])
     expect(validateReviewFindings(offer!)).toBeUndefined()
@@ -256,6 +304,10 @@ describe("package review and workflow refactor skills", () => {
     expect(skill).toMatch(/только это предложение[^\n]*«Замечаний нет»/)
     expect(skill).toMatch(/ровно из `stats\.genericNamedNodeGuids`/)
     expect(lines[0]).toMatch(/`evidence` — полный список «было → станет»/)
+    // The rules that the report tool and Loginom hold a name to: a review task cannot open the naming reference.
+    expect(skill).toContain('`; | < > " \' \\`')
+    expect(skill).toMatch(/`last` —[^\n]*`only` —[^\n]*`count`[^\n]*[Сс]реднее от средних/)
+    expect(skill).toMatch(/Узел без `settings` пропусти/)
   })
 
   test("a review needs no file that its own tools cannot open", async () => {
@@ -264,25 +316,26 @@ describe("package review and workflow refactor skills", () => {
     expect(await read("package-review")).not.toContain("](references/")
   })
 
-  test("nodes are named after the fixes are saved, and the same rows are read before and after", async () => {
+  test("nodes are named last, nothing is run for it, and the result adds up", async () => {
     const skill = await read("workflow-refactor")
     const step = skill.slice(skill.indexOf(`Пункт \`${tidySchemeFindingId}\``), skill.indexOf(`через \`${packageFixReportTool}\``))
-    const order = ["копия сохранена", "Прочитай строки", "Переименуй", "те же строки", "Сохрани копию"].map((word) => step.indexOf(word))
+    const order = ["копия сохранена", "ничего не выполняй", "Переименуй", "Сохрани копию"].map((word) => step.indexOf(word))
     expect(order).not.toContain(-1)
     expect(order).toEqual(order.toSorted((a, b) => a - b))
+    // A run takes everything before the node: a REST request, a database query or a script would go out for a caption.
+    expect(step).not.toContain("execute")
+    expect(skill).toMatch(/только `tidy-scheme`[^\n]*сразу к шагу 6/)
     expect(step).toMatch(/`parameters: \{\}`[^\n]*`finish: "done"`/)
     expect(step).toMatch(/внутри Подмодели — раньше самой Подмодели/)
-    // Seen in Loginom 7.4.2: a rename leaves the calculated rows readable, and a visit to a submodel does not.
-    expect(step).toMatch(/ещё не выполнялся[^\n]*`finish: "execute"`[^\n]*`expressions: \[\]`[^\n]*`changes: \[\]`/)
-    expect(step).toMatch(/внутри Подмодели, прежний результат[^\n]*выполни[^\n]*по именам колонок/)
-    expect(step).toMatch(/вместо узла выгрузки — узла перед ним/)
     expect(step).toMatch(/только если его подпись та же, что в пункте/)
-    expect(step).toMatch(/те же строки[^\n]*`loginom_dock_node_read`[^\n]*тем же `source_operation_id`[^\n]*без нового расчёта/)
-    expect(step).toMatch(/вида которого нет среди `target\.type`[^\n]*в число не включай/)
-    // A name that Loginom refuses leaves nothing to check; only work that broke off or a failed read does.
-    expect(step).toMatch(/`fixed`[^\n]*13 узлов получили понятные названия, одному/)
-    expect(step).toMatch(/`unchecked` — только если работа оборвалась или проверка не прошла[^\n]*9 узлов из 14/)
-    expect(skill).toMatch(/«Исправил N из M[^\n]*`tidy-scheme` в N и M не входит/)
+    expect(step).toMatch(/[Дд]оказательство — ответ удавшегося переименования/)
+    // Seen in Loginom 7.4.2: a visit to a submodel, not a rename in it, makes the earlier rows unreadable.
+    expect(step).toMatch(/[Ее]сли ты заходил в Подмодель[^\n]*вернись[^\n]*не читай/)
+    expect(step).toMatch(/назови в итоге[^\n]*в модуле или Подмодели, куда не войти/)
+    expect(step).toMatch(/`fixed`[^\n]*14 узлов получили понятные названия\. Ради них расчёт не запускал, формулы и связи не менял\./)
+    expect(step).toMatch(/12 из 14 узлов получили понятные названия, «Узел14» и «Фильтр 3» остались прежними/)
+    expect(step).toMatch(/`unchecked` — только если работа оборвалась[^\n]*9 узлов из 14/)
+    expect(skill).toMatch(/«Исправил N из M[^\n]*`tidy-scheme` в N и M не входит[^\n]*расчёт не запускал/)
   })
 
   test("the naming reference is short and keeps its own rules", async () => {
