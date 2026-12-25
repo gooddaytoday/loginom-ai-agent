@@ -37,7 +37,7 @@ export const storageBrowseOp = {
   tool: {
     name: 'dock_storage_browse',
     description: 'Browse assigned Studio Files and Favorites, including exact-path bookmarks. '
-      + 'Use open with directory: "/", then use navigate with destination to enter the assigned folder. '
+      + 'Use open with directory: "/", then navigate one level at a time (enter a visible child folder or configured assigned root first, then its subfolder; do not skip levels from /). '
       + 'See references/studio/storage-browse.md.',
     inputSchema: studioObjectSchema({
       operation_id: STUDIO_ID_SCHEMA,
@@ -49,7 +49,7 @@ export const storageBrowseOp = {
       tab_tid: string,
       directory: {...string, description: 'Exact current Files directory. For open, use "/".'},
       name: string,
-      destination: {...string, description: 'Exact target folder for navigate.'},
+      destination: {...string, description: 'Exact target folder for navigate: a visible child folder, a visible ancestor breadcrumb, or a configured assigned root (do not skip levels from / to a nested subfolder).'},
       path: string, confirm: bool, on_missing: {enum: ['keep', 'remove']},
       checked: bool, query: {type: 'string', maxLength: 255},
       group: bool, visible: bool, service: {enum: ['publish', 'job']},

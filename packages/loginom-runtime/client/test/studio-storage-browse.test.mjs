@@ -112,12 +112,16 @@ function storageFixture(assignedDirectories = {inputs: directory, packages: '/te
     loseReply: () => { loseReply = true; }};
 }
 
-test('tool metadata describes opening Files at the root before navigating', () => {
+test('tool metadata describes navigating Files one level at a time from the root', () => {
   const {tool} = findStudioOp('dock_storage_browse');
   const {directory, destination} = tool.inputSchema.properties;
-  assert.match(tool.description, /open.*directory: "\/".*then.*navigate.*destination/);
+  assert.ok(tool.description.includes(
+    'Use open with directory: "/", then navigate one level at a time '
+    + '(enter a visible child folder or configured assigned root first, then its subfolder; do not skip levels from /).',
+  ), tool.description);
   assert.match(directory.description, /current Files directory.*open.*"\/"/);
-  assert.match(destination.description, /target folder.*navigate/);
+  assert.equal(destination.description, 'Exact target folder for navigate: a visible child folder, '
+    + 'a visible ancestor breadcrumb, or a configured assigned root (do not skip levels from / to a nested subfolder).');
 });
 
 for (const [command, args, message] of [
