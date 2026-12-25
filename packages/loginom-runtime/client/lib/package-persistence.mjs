@@ -122,5 +122,5 @@ export function savedPackageStateAdvice(state,outcome) {
   persisted_content_verified:false,
   ...(state.modified?{next_step:{tool:'dock_action_run',arguments:{action_key:'package.save_checkpoint',parameters:{path,conflict_policy:'replace'}},
    instruction:'Loginom reports unsaved changes after this completed save/reopen. Before finishing, save this same owned package using the checkpoint operation with a NEW operation_id. Do not discard the changes or repeat save_as. This read does not audit persisted calculations.'}}
-   :{instruction:'The saved package is clean. If the analysis is complete, report from the verified outcome receipts and exports. Reopening can clear active outputs. Execute again only for a requested fresh calculation.'})};
+   :{instruction:'The saved package is clean. A save does not end the work: if steps of the request or the plan remain, continue with the next one in this workflow now. When all of them are done, report from the verified outcome receipts and exports. Reopening can clear active outputs. Execute again only for a requested fresh calculation.'})};
 }

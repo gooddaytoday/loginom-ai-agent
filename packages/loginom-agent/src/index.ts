@@ -109,6 +109,7 @@ import { ownSkillsProfile, type OwnSkillEditor } from "./own-skills"
 
 export { ownSkillsProfile }
 import { repeatedReadFailed, stepFacts } from "./step-attempts"
+import { unfinishedReminder, unfinishedSource, unfinishedSteps } from "./unfinished"
 import { LoginomWorkRpc } from "./work-contract"
 
 export { Dashboard }
@@ -510,7 +511,18 @@ export default (
     // task and its grant stay. The second end stops the attempt instead of repeating the instruction.
     await ctx.session.hook("experimental.idle", async (event) => {
       const recovery = BrowserRecovery.active(await ctx.session.context({ sessionID: event.sessionID }))
-      if (!recovery) return
+      if (!recovery) {
+        const promptID = dashboard() ? undefined : await task(event.sessionID)
+        const steps =
+          promptID && unfinishedSteps(await ctx.session.turnMessages({ sessionID: event.sessionID, promptID }))
+        if (steps)
+          await ctx.session.synthetic({
+            sessionID: event.sessionID,
+            text: unfinishedReminder(steps),
+            metadata: { source: unfinishedSource },
+          })
+        return
+      }
       if (!recovery.reminded) {
         await ctx.session.synthetic({
           sessionID: event.sessionID,
