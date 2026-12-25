@@ -292,7 +292,16 @@ export function renderDashboardPage(input: DashboardPageInput, sources: Source[]
     }
     const indexes = columns.map(([at, name]) => {
       const index = find(table, name)
-      if (index < 0) refuse(`${field}.${at}`, "DASHBOARD_COLUMN_UNKNOWN", `нет колонки «${name}»`)
+      if (index < 0) {
+        const alike = table.columns.flatMap((column) => (column.label === name ? [column.name] : []))
+        refuse(
+          `${field}.${at}`,
+          "DASHBOARD_COLUMN_UNKNOWN",
+          alike.length
+            ? `подпись «${name}» у нескольких колонок, назови одну по имени: ${alike.join(" или ")}`
+            : `нет колонки «${name}»`,
+        )
+      }
       return index
     })
     if (indexes.includes(-1)) {

@@ -375,6 +375,9 @@ test("columns with one label are told apart by their names", async () => {
   expect(await texts(html, ".long th")).toEqual(["Имя", "Сумма (A)", "Сумма (B)", "План"])
   expect(charts[0].series).toEqual(["Сумма (A)", "Сумма (B)"])
   expect(await texts(render(chart({ values: ["A", "C"] }), [source]).html, ".legend li")).toEqual(["Сумма", "План"])
+  expect(refusal(chart({ values: ["Сумма"] }), [source])).toContain(
+    "- charts[0].values[0]: DASHBOARD_COLUMN_UNKNOWN: подпись «Сумма» у нескольких колонок, назови одну по имени: A или B",
+  )
 })
 
 test("fractions keep three significant digits", async () => {
