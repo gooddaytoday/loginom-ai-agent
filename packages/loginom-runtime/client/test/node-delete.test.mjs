@@ -157,7 +157,7 @@ test('an unverified deletion stays ambiguous and is never repeated',async()=>{
 
 // Native gesture: select exactly the node cell, toolbar Delete, confirm.
 function page({selected=true,alreadySelected=false,text='Удалить выделенный узел?',locked=false,extraEdges=0,
- toolbarHidden=false,toolbarCovered=false,toolbarDisabled=false,toolbarForeign=false,graphFocused=true,editDuringConfirmation=false,advanceClock=()=>{},box='msgbox'}={}) {
+ toolbarHidden=false,toolbarCovered=false,toolbarDisabled=false,toolbarForeign=false,graphFocused=true,graphFocusable=false,editDuringConfirmation=false,advanceClock=()=>{},box='msgbox'}={}) {
  let graph=chain(),selection=alreadySelected?['b']:[],clicks=[],dialog=false;
  const value={graph:()=>graph,clicks,
   evaluate:async(fn,arg)=>{
@@ -189,6 +189,7 @@ function page({selected=true,alreadySelected=false,text='Удалить выде
      if(removeButton&&toolbarCovered)throw Error('Target is covered');
      return {x:10,y:10};
     },waitFor:async()=>{},textContent:async()=>text,
+    focus:async()=>{assert.ok(canvas);if(graphFocusable)graphFocused=true;},
     press:async key=>{assert.ok(canvas);assert.equal(key,'Delete');clicks.push('diagram:Delete');dialog=true;},
     click:async()=>{clicks.push(selector);if(removeButton){
       dialog=true;
@@ -235,6 +236,14 @@ test('hidden owned delete command uses Delete on the focused diagram and confirm
  assert.equal(receipt.status,'SUCCEEDED',receipt.error);
  assert.deepEqual(clicks,['body','diagram:Delete','[data-tid="msgbox;tlb;yes"]']);
  assert.equal(receipt.deletion.confirmation_text,'Удалить выделенный узел?');
+ assert.ok(verifyNodeTargetEffect({kind:'delete_node',parameters:{ref:ref('b')},before},graph));
+});
+// Live 25.12.2026, window 1280x800: the node that has just run stays selected, so nothing clicks the diagram, and the focus
+// is elsewhere. The button is in the toolbar overflow, and the deletion was refused though nothing stood in its way.
+test('a node that is already selected gets the focus of its diagram before the Delete key',async()=>{
+ const {receipt,clicks,graph,before}=await gesture({alreadySelected:true,toolbarHidden:true,graphFocused:false,graphFocusable:true,budget:1500});
+ assert.equal(receipt.status,'SUCCEEDED',receipt.error);
+ assert.deepEqual(clicks,['diagram:Delete','[data-tid="msgbox;tlb;yes"]']);
  assert.ok(verifyNodeTargetEffect({kind:'delete_node',parameters:{ref:ref('b')},before},graph));
 });
 for(const fault of [{toolbarCovered:true},{toolbarHidden:true,toolbarDisabled:true},

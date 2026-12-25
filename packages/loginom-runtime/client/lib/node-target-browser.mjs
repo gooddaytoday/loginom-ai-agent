@@ -476,7 +476,11 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
           &&button.matches('a.x-btn.x-toolbar-item')&&!button.matches('.x-item-disabled,.x-btn-disabled,[aria-disabled="true"]')
           &&button.getAttribute('data-qtip')==='Удалить выбранное... (Delete)'&&box.width===0&&box.height===0;
       },modelTid+';tlbModel',{timeout:remaining()});
-      return hidden&&await canvas.evaluate(element=>element.ownerDocument.activeElement===element,undefined,{timeout:remaining()})?'delete_key':null;
+      if(!hidden)return null;
+      // A node that has just run stays selected, so no click has brought the focus to its diagram.
+      const focused=()=>canvas.evaluate(element=>element.ownerDocument.activeElement===element,undefined,{timeout:remaining()});
+      if(!await focused())await canvas.focus({timeout:remaining()});
+      return await focused()?'delete_key':null;
     };
     const issue=async(chosen,timeout)=>chosen==='delete_key'?canvas.press('Delete',{timeout}):remove.click({timeout});
     return {remove,canvas,command,issue};
