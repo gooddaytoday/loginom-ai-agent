@@ -39,3 +39,18 @@ test("Loginom Studio is only for the dashboard folder", () => {
   expect(skill.indexOf("## Обычный чат")).toBeLessThan(skill.indexOf("## Данные"))
   expect(section("Работа")).toContain("`dashboard_draft`")
 })
+
+test("the final node is found by its guid and output, and the copy is named and used again", () => {
+  const rule = section("Обычный чат")
+  for (const part of ["`guid`", "`port`", "`module`", "`submodel`", "`agent_copy.path`", "«Проверка: …»"])
+    expect(rule).toContain(part)
+  // One conversation needs one copy of a package.
+  expect(rule).toContain("Копия этого пакета в разговоре уже есть")
+  // Rows of a node that ran again are old.
+  expect(rule).toContain("пока узел не посчитан заново")
+})
+
+test("the person reads one word for a dashboard", () => {
+  const quotes = skill.split("\n").filter((line) => line.trimStart().startsWith(">"))
+  expect(quotes.join("\n")).not.toMatch(/dashboard/i)
+})
