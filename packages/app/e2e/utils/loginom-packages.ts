@@ -59,7 +59,11 @@ export function loginomPackages(list: (folder: string) => Promise<void> | void =
 
 export const plus = (page: Page) => page.locator('[data-action="composer-attach"]').filter({ visible: true })
 
-export async function openProduct(page: Page, input: Partial<WorkspaceInput> = {}) {
+/** `window` adds parameters of the fixture page `windows-menu.html`, such as the answer of its save dialog. */
+export async function openProduct(
+  page: Page,
+  { window, ...input }: Partial<WorkspaceInput> & { window?: Record<string, string> } = {},
+) {
   const view = await mockWorkspace(page, {
     name: "Reports",
     sessions: [{ id: "ses_picker", title: "Отчёт" }],
@@ -72,7 +76,7 @@ export async function openProduct(page: Page, input: Partial<WorkspaceInput> = {
   })
 
   await page.goto(`/e2e/utils/windows-menu.html?${new URLSearchParams({
-    server: view.server, os: "macos", path: sessionHref("ses_picker", "sidecar"),
+    server: view.server, os: "macos", path: sessionHref("ses_picker", "sidecar"), ...window,
   })}`)
   await expect(plus(page)).toBeEnabled()
 }

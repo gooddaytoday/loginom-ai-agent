@@ -1,15 +1,15 @@
 import { readFile } from "node:fs/promises"
-import { expect, test } from "@playwright/test"
+import { expect, test, type Page } from "@playwright/test"
 import { openProduct, packageSkills } from "../utils/loginom-packages"
 import { openLoginomProjects } from "../utils/loginom-projects"
 import { assistantMessage, reasoningPart, setupTimeline, textPart, toolPart, userMessage, userText } from "../utils/timeline"
 
 const html = '<!doctype html><html lang="ru"><meta charset="utf-8"><title>Продажи</title><h1>Выручка 11,8 млн ₽</h1></html>'
 
-const page = (id: string, partial = false) =>
-  toolPart(id, "dashboard_page", "completed", { title: "Продажи по филиалам" }, {
+const page = (id: string, partial = false, title = "Продажи по филиалам") =>
+  toolPart(id, "dashboard_page", "completed", { title }, {
     metadata: {
-      loginomDashboardPage: { version: 1, path: "dashboard.html", title: "Продажи по филиалам", partial, created: true, sha256: "a".repeat(64) },
+      loginomDashboardPage: { version: 1, path: "dashboard.html", title, partial, created: true, sha256: "a".repeat(64) },
       createdFiles: ["dashboard.html"],
     },
   })
@@ -42,7 +42,7 @@ for (const width of [1280, 390])
     const saving = window.waitForEvent("download")
     await card.getByRole("button", { name: "Сохранить файл" }).click()
     const saved = await saving
-    expect(saved.suggestedFilename()).toBe("dashboard.html")
+    expect(saved.suggestedFilename()).toBe("Продажи по филиалам.html")
     expect(await readFile(await saved.path(), "utf8")).toBe(html)
 
     await card.getByRole("button", { name: "Открыть дашборд" }).click()
@@ -50,6 +50,44 @@ for (const width of [1280, 390])
     await window.screenshot({ path: testInfo.outputPath(`dashboard-open-${width}.png`), animations: "disabled" })
     expect(read.every((path) => path.endsWith("dashboard.html"))).toBe(true)
   })
+
+const folder = [
+  { name: "dashboard.html", path: "dashboard.html", type: "file" as const },
+  { name: "notes.md", path: "notes.md", type: "file" as const },
+]
+
+/** The product's window with a finished dashboard; `DASHBOARD_HTML` puts a real page in for the pictures. */
+async function openFinished(window: Page, input: Parameters<typeof openProduct>[1] & { title?: string } = {}) {
+  const { title, ...rest } = input
+  const real = process.env.DASHBOARD_HTML
+  const shown = real ? await readFile(real, "utf8") : html
+  await openProduct(window, {
+    fileList: () => folder,
+    fileContent: (path) => (path.endsWith("dashboard.html") ? shown : path.endsWith("notes.md") ? "Заметка" : undefined),
+    pageMessages: () => ({ items: [
+      userMessage([userText("Построй дашборд")]),
+      assistantMessage([page("prt_page", false, title), textPart("prt_answer", "Дашборд готов: [Открыть дашборд](dashboard.html). Ещё есть [заметка](notes.md).")]),
+    ] }),
+    ...rest,
+  })
+
+  return window.getByRole("group", { name: title ?? "Продажи по филиалам" })
+}
+
+test("the saved file is named after the dashboard, and the app says that it is saved", async ({ page: window }) => {
+  const card = await openFinished(window, { title: "Продажи: план/факт", window: { save: "written" } })
+  await card.getByRole("button", { name: "Сохранить файл" }).click()
+  await expect(window.getByLabel("Saved files")).toHaveText('["Продажи- план-факт.html"]')
+  await expect(window.getByText("Файл сохранён", { exact: true })).toBeVisible()
+})
+
+test("a save the person cancelled is not called saved", async ({ page: window }) => {
+  const card = await openFinished(window, { window: { save: "cancelled" } })
+  await card.getByRole("button", { name: "Сохранить файл" }).click()
+  await expect(window.getByLabel("Saved files")).toHaveText('["Продажи по филиалам.html"]')
+  await expect(card.getByRole("button", { name: "Сохранить файл" })).toBeEnabled()
+  await expect(window.getByText("Файл сохранён", { exact: true })).toHaveCount(0)
+})
 
 const failures = [
   {

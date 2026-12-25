@@ -7,6 +7,7 @@ import { isFileNotFoundError } from "@opencode/client/promise"
 import type { MountedSession, Plugin } from "@opencode/plugin/gui"
 import { TurnResultRenderer } from "@opencode/plugin/gui/builtin"
 import { createMemo, createSignal, onCleanup, Show } from "solid-js"
+import { safeName } from "./folders"
 import { readServerFile } from "./local-package"
 import type definition from "./index"
 
@@ -52,7 +53,10 @@ function DashboardCard(props: { ctx: Context; page: DashboardPageRecord; session
     try {
       const path = `${props.session.directory}/${props.page.path}`
       const file = await readServerFile(props.session.server.client, { path }, lifetime.signal)
-      await ctx.system.save({ name: file.name, content: await file.text() })
+      const saved = await ctx.system.save({ name: `${safeName(props.page.title)}.html`, content: await file.text() })
+
+      // A browser shows its own downloads and does not tell whether the person kept the file.
+      if (saved && ctx.desktop) ctx.toast.show({ variant: "success", title: ctx.t("dashboardPage.saved") })
     } catch (error) {
       if (lifetime.signal.aborted) return
       const title = isFileNotFoundError(error) ? "dashboardPage.fileGone" : "dashboardPage.saveFailed"

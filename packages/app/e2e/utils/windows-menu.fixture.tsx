@@ -7,8 +7,8 @@ import { PlatformProvider, type Platform } from "../../src/runtime/platform/plat
 
 // The app on a Windows desktop platform, so the titlebar shows the app menu. Menu actions are listed in an output.
 // `path` opens a route other than Home. `holdOpen` records an opened path but never answers, like an editor that keeps
-// the launch running until it exits.
-export function mount(input: { server: string; path?: string; os?: "macos"; openApps?: boolean; holdOpen?: boolean }) {
+// the launch running until it exits. `save` answers the save dialog; asked file names are listed in an output.
+export function mount(input: { server: string; path?: string; os?: "macos"; openApps?: boolean; holdOpen?: boolean; save?: "written" | "cancelled" }) {
   const root = document.getElementById("root")
 
   if (!root) throw new Error("Missing fixture root")
@@ -19,10 +19,12 @@ export function mount(input: { server: string; path?: string; os?: "macos"; open
     const [store, setStore] = createStore<{
       actions: string[]
       opened: { path: string; app?: string }[]
+      saved: string[]
       trafficLights?: { x: number; y: number }
     }>({
       actions: [],
       opened: [],
+      saved: [],
     })
 
     const unused = async () => {
@@ -63,6 +65,13 @@ export function mount(input: { server: string; path?: string; os?: "macos"; open
       setTrafficLightsPosition: async (position) => void setStore("trafficLights", { x: position.x, y: position.y }),
     }
 
+    if (input.save)
+      platform.saveFile = async (options) => {
+        setStore("saved", (saved) => [...saved, options.defaultPath ?? ""])
+
+        return input.save === "written"
+      }
+
     if (input.openApps) {
       platform.checkAppExists = async (app) => app === "Visual Studio Code" || app === "code"
       platform.openPath = (path, app) => {
@@ -80,6 +89,9 @@ export function mount(input: { server: string; path?: string; os?: "macos"; open
           <output aria-label="Desktop menu actions">{store.actions.join(",")}</output>
           <output aria-label="Opened paths" class="sr-only">
             {JSON.stringify(store.opened)}
+          </output>
+          <output aria-label="Saved files" class="sr-only">
+            {JSON.stringify(store.saved)}
           </output>
           <output aria-label="Traffic lights" class="sr-only">
             {JSON.stringify(store.trafficLights ?? null)}

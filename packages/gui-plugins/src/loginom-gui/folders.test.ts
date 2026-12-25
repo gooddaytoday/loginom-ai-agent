@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test"
 import { mkdtemp, readdir, realpath, rm, rmdir, stat, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
-import { allocateManagedFolder, availableProjectName, conversationTitle, isManagedProject } from "./folders"
+import { allocateManagedFolder, availableProjectName, conversationTitle, isManagedProject, safeName } from "./folders"
 import { managedFolders } from "./folders-main"
 
 const roots: string[] = []
@@ -192,4 +192,15 @@ test("a moved conversation never lands among the project's documents", async () 
       count: 1,
     })
   }
+})
+
+test("a name is accepted by every system and stays readable", () => {
+  expect(safeName("Продажи филиалов")).toBe("Продажи филиалов")
+  expect(safeName("Продажи: план/факт «2026»?")).toBe("Продажи- план-факт «2026»-")
+  expect(safeName("Итоги за год...")).toBe("Итоги за год")
+  expect(safeName("CON")).toBe("_CON")
+  // Linux counts bytes, 255 of them with the extension, and a sign is never cut in half.
+  const long = `${safeName("📊".repeat(100))}.html`
+  expect(new TextEncoder().encode(long).length).toBe(245)
+  expect(long).toBe(`${"📊".repeat(60)}.html`)
 })

@@ -122,6 +122,18 @@ export function conversationTitle(prompt: string, fallback: string) {
   return [...(line.replace(/\s+/g, " ") || fallback)].slice(0, 60).join("").trimEnd()
 }
 
+/** A name for a file or a folder that Windows, macOS and Linux all accept, without an extension. */
+export function safeName(title: string) {
+  const clean = [...title.trim().replace(/[<>:"/\\|?*\x00-\x1f]/g, "-")]
+    .slice(0, 60)
+    .join("")
+    .replace(/[. ]+$/, "")
+
+  if (!clean) return "—"
+
+  return /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(?:\.|$)/i.test(clean) ? `_${clean}` : clean
+}
+
 export function availableProjectName(requested: string, existing: readonly string[]) {
   const names = new Set(existing.map((name) => name.normalize().toLowerCase()))
   let name = requested
