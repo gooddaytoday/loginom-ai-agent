@@ -1,0 +1,26 @@
+{
+  "package_path": "/own/imports-warehouse-draft.lgp",
+  "nodes": [
+    {"type": "imports.warehouse"}
+  ],
+  "outputs": [
+    {
+      "output_node_type": "imports.warehouse",
+      "ordered": true,
+      "column_order": "exact",
+      "columns": [
+        {"name": "Product", "type": "string"},
+        {"name": "AmountSum", "type": "real", "tolerance": {"abs": 0.0001}},
+        {"name": "RowCount", "type": "integer"},
+        {"name": "AmountMin", "type": "real", "tolerance": {"abs": 0.0001}},
+        {"name": "AmountMax", "type": "real", "tolerance": {"abs": 0.0001}},
+        {"name": "AmountAvg", "type": "real", "tolerance": {"abs": 0.0001}}
+      ],
+      "rows": [
+        {"Product": "Alpha", "AmountSum": 30.0, "RowCount": 2, "AmountMin": 10.0, "AmountMax": 20.0, "AmountAvg": 15.0},
+        {"Product": "Beta", "AmountSum": 15.0, "RowCount": 1, "AmountMin": 15.0, "AmountMax": 15.0, "AmountAvg": 15.0},
+        {"Product": "Gamma", "AmountSum": 30.0, "RowCount": 3, "AmountMin": 5.0, "AmountMax": 15.0, "AmountAvg": 10.0}
+      ]
+    }
+  ]
+}

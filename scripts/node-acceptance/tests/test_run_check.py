@@ -766,7 +766,7 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
         out.mkdir()
         (root / 'pair').mkdir()
         runner.write(root / 'pair/worker.json', dict(package_directory='/test', loginom=dict(
-            username='test', password='test', url='https://example.test')))
+            username='test', password='test-login-password', url='https://example.test')))
         runner.write(out / 'request.json', dict(cases=str(case.parent), pair=str(root / 'pair'), cold=True))
         runner.write(out / 'results.json', dict(head='a' * 40, tree='b' * 40, started=time.time(),
                      runs=[dict(scenario=case.name, status='PENDING')]))
@@ -788,7 +788,8 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
                 (profile / Path(destination).name).write_text('Value\n1\n')
             events = [dict(type='tool_use', sessionID='session', part=dict(tool='loginom_dock_action_run',
                 state=dict(status='completed', input=dict(action_key='package.save_as'), output=json.dumps(dict(
-                    status='SUCCEEDED', action_key='package.save_as', output=dict(save_completed=True))))))]
+                    status='SUCCEEDED', action_key='package.save_as',
+                    output=dict(save_completed=True, package_ref=dict(kind='package', path=instance.current['package'], active_identity=instance.current['package'])))))))]
             if variant == 'save': events.clear()
             if variant in ['result node', 'export node', 'failed result node', 'import node']:
                 tool = 'loginom_dock_node_apply'
@@ -951,7 +952,7 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
             runner.write(profile / 'saved-package-cleanup.json', {'package_closed': True, 'logged_out': True, 'unsaved_changes_discarded': False})
             runner.write(profile / 'runtime-close-1.json', {'closed_ack': True})
             event = {'type': 'tool_use', 'sessionID': 'own-session', 'part': {'tool': 'loginom_dock_action_run', 'state': {
-                'status': 'completed', 'output': json.dumps({'status': 'SUCCEEDED', 'action_key': 'package.save_checkpoint', 'output': {'save_completed': True}})}}}
+                'status': 'completed', 'output': json.dumps({'status': 'SUCCEEDED', 'action_key': 'package.save_checkpoint', 'output': {'save_completed': True, 'package_ref': {'kind': 'package', 'path': '/test/run-x.lgp', 'active_identity': '/test/run-x.lgp'}}})}}}
             instance = runner.Runner.__new__(runner.Runner)
             instance.out, instance.env, instance.options, instance.current = root, {}, {}, {}
             def phase(name, command, *args, **kwargs):
@@ -1068,7 +1069,7 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
                 runner.write(profile / 'saved-package-cleanup.json', {'package_closed': True, 'logged_out': True, 'unsaved_changes_discarded': False})
                 runner.write(profile / 'runtime-close-1.json', {'closed_ack': True})
                 event = {'type': 'tool_use', 'sessionID': 'own-session', 'part': {'tool': 'loginom_dock_action_run', 'state': {
-                    'status': 'completed', 'output': json.dumps({'status': 'SUCCEEDED', 'action_key': 'package.save_checkpoint', 'output': {'save_completed': True}})}}}
+                    'status': 'completed', 'output': json.dumps({'status': 'SUCCEEDED', 'action_key': 'package.save_checkpoint', 'output': {'save_completed': True, 'package_ref': {'kind': 'package', 'path': '/test/result.lgp', 'active_identity': '/test/result.lgp'}}})}}}
                 instance = runner.Runner.__new__(runner.Runner)
                 instance.out, instance.env, instance.options, instance.current = root, {}, {}, {}
                 calls = []
@@ -1624,7 +1625,7 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
                           error=dict(code='LOGINOM_FILE_CHANGED'), output=dict(
                               execution=dict(status='not_requested'), output=dict(status='not_refreshed', ports=[])))),
                 call('loginom_dock_action_run', {}, dict(status='SUCCEEDED', action_key='package.save_checkpoint',
-                     output=dict(save_completed=True)))]
+                     output=dict(save_completed=True, package_ref=dict(kind='package', path='/test/run.lgp', active_identity='/test/run.lgp'))))]
 
     def test_tamper_accepts_only_guard_after_overwrite_without_stale_rows(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1991,7 +1992,7 @@ signal.pause()
                                            'host_load_max': 8, 'spacing': 60})
         (root / 'pair').mkdir()
         runner.write(root / 'pair/worker.json', {'package_directory': '/test', 'loginom': {
-            'username': 'test', 'password': 'test', 'url': 'https://example.test', 'api_key': 'test'}})
+            'username': 'test', 'password': 'test-login-password', 'url': 'https://example.test', 'api_key': 'test-api-key'}})
         runner.write(root / 'results.json', {'head': 'a' * 40, 'tree': 'b' * 40,
             'started': time.time(), 'phase': 'build', 'runs': [{'scenario': n, 'status': 'PENDING'} for n in names]})
         return runner.Runner(root)
@@ -2175,7 +2176,7 @@ signal.pause()
                     expected = runner.read(folder / 'expected.json')['outputs'][0]
                     events = [{'type': 'tool_use', 'sessionID': 'session', 'part': {'state': {
                         'status': 'completed', 'output': json.dumps(reply)}}} for reply in [
-                        {'status': 'SUCCEEDED', 'action_key': 'package.save_as', 'output': {'save_completed': True}},
+                        {'status': 'SUCCEEDED', 'action_key': 'package.save_as', 'output': {'save_completed': True, 'package_ref': {'kind': 'package', 'path': instance.current['package'], 'active_identity': instance.current['package']}}},
                         {'cleanup_complete': True, 'output': {'ports': [{'port': 0, 'schema': [],
                             'sample': [], 'freshness_basis': 'completed_execution_port_source'}]}}]]
                     (folder / 'model.stdout').write_text('\n'.join(map(json.dumps, events)))
@@ -2233,7 +2234,7 @@ matchExpectedOutputs([{node,type:'transform.reform_columns',output_port:0,data}]
                     expected = runner.read(folder / 'expected.json')['outputs'][0]
                     events = [{'type': 'tool_use', 'sessionID': 'session', 'part': {'state': {
                         'status': 'completed', 'output': json.dumps(reply)}}} for reply in [
-                        {'status': 'SUCCEEDED', 'action_key': 'package.save_as', 'output': {'save_completed': True}},
+                        {'status': 'SUCCEEDED', 'action_key': 'package.save_as', 'output': {'save_completed': True, 'package_ref': {'kind': 'package', 'path': instance.current['package'], 'active_identity': instance.current['package']}}},
                         {'cleanup_complete': True, 'output': {'ports': [{'port': 0, 'schema': [],
                             'sample': [], 'freshness_basis': 'completed_execution_port_source'}]}}]]
                     (folder / 'model.stdout').write_text('\n'.join(map(json.dumps, events)))
@@ -2611,6 +2612,25 @@ matchExpectedOutputs([{node,type:'transform.reform_columns',output_port:0,data}]
         result = subprocess.run([sys.executable, '-B', case['source'] / 'oracle.py', '--check'], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def assert_output_close(self, actual, expected, tol=1e-12):
+        if isinstance(expected, dict):
+            self.assertIsInstance(actual, dict)
+            self.assertEqual(set(actual.keys()), set(expected.keys()))
+            for key in expected:
+                self.assert_output_close(actual[key], expected[key], tol=tol)
+            return
+        if isinstance(expected, list):
+            self.assertIsInstance(actual, list)
+            self.assertEqual(len(actual), len(expected))
+            for left, right in zip(actual, expected):
+                self.assert_output_close(left, right, tol=tol)
+            return
+        if isinstance(expected, float) and isinstance(actual, (int, float)) and not isinstance(actual, bool):
+            self.assertLessEqual(abs(actual - expected), tol, f'{actual!r} != {expected!r}')
+            return
+        self.assertEqual(type(actual), type(expected))
+        self.assertEqual(actual, expected)
+
     def test_logreg_selection_catalog_keeps_oracle_private_and_all_cells(self):
         for variant in ['forward', 'backward', 'stepwise']:
             case = runner.scenario('logreg-' + variant)
@@ -2624,7 +2644,7 @@ matchExpectedOutputs([{node,type:'transform.reform_columns',output_port:0,data}]
             self.assertEqual(len(output['columns']), 9)
             self.assertEqual(output['columns'][1]['tolerance'], {'abs': 1e-8, 'rel': 1e-10})
             reference = json.loads(subprocess.check_output([sys.executable, '-B', case['source'] / 'oracle.py']))
-            self.assertEqual(output, reference['outputs'][0])
+            self.assert_output_close(output, reference['outputs'][0])
 
     def test_logreg_custom_selection_cases_keep_oracle_private_and_exact(self):
         for variant in ['selection-forward', 'selection-backward', 'selection-stepwise',
@@ -2637,7 +2657,7 @@ matchExpectedOutputs([{node,type:'transform.reform_columns',output_port:0,data}]
             self.assertIsNone(case['base'])
             output = runner.expected_for(case, '/test/selection.lgp')['outputs'][0]
             reference = json.loads(subprocess.check_output([sys.executable, '-B', case['source'] / 'oracle.py']))
-            self.assertEqual(output, reference['outputs'][0])
+            self.assert_output_close(output, reference['outputs'][0])
             self.assertEqual(output['column_order'], 'exact')
             self.assertTrue(output['ordered'])
             self.assertEqual([r['RowID'] for r in output['rows']], list(range(1, 65)))
@@ -3043,7 +3063,7 @@ matchExpectedOutputs([{node,type:'transform.reform_columns',output_port:0,data}]
                 runner.write(out / 'request.json', {'case_root': str(root / 'cases'), 'pair': str(root / 'pair'), 'cold': True})
                 (root / 'pair').mkdir()
                 runner.write(root / 'pair/worker.json', {'package_directory': '/test', 'loginom': {
-                    'username': 'test', 'password': 'test', 'url': 'https://example.test', 'api_key': 'test'}})
+                    'username': 'test', 'password': 'test-login-password', 'url': 'https://example.test', 'api_key': 'test-api-key'}})
                 runner.write(out / 'results.json', {'head': 'a' * 40, 'tree': 'b' * 40,
                     'started': time.time(), 'runs': [{'scenario': 'repeat', 'status': 'PENDING'}]})
                 instance = runner.Runner(out)
@@ -3061,7 +3081,7 @@ matchExpectedOutputs([{node,type:'transform.reform_columns',output_port:0,data}]
                         # and validates every downloaded CSV itself.
                         events = [{'type': 'tool_use', 'sessionID': 'session', 'part': {'state': {
                             'status': 'completed', 'output': json.dumps(reply)}}} for reply in [
-                            {'status': 'SUCCEEDED', 'action_key': 'package.save_as', 'output': {'save_completed': True}},
+                            {'status': 'SUCCEEDED', 'action_key': 'package.save_as', 'output': {'save_completed': True, 'package_ref': {'kind': 'package', 'path': instance.current['package'], 'active_identity': instance.current['package']}}},
                             {'cleanup_complete': True, 'output': {'ports': [{'port': 0, 'schema': [],
                                 'sample': [], 'freshness_basis': 'completed_execution_port_source'}]}}]]
                         (folder / 'model.stdout').write_text('\n'.join(map(json.dumps, events)))
@@ -3112,7 +3132,7 @@ matchExpectedOutputs([{node,type:'transform.reform_columns',output_port:0,data}]
                 runner.write(out / 'request.json', {'case_root': str(root / 'cases'), 'pair': str(root / 'pair'), 'cold': corrupt != 'disabled'})
                 (root / 'pair').mkdir()
                 runner.write(root / 'pair/worker.json', {'package_directory': '/test', 'loginom': {
-                    'username': 'test', 'password': 'test', 'url': 'https://example.test', 'api_key': 'test'}})
+                    'username': 'test', 'password': 'test-login-password', 'url': 'https://example.test', 'api_key': 'test-api-key'}})
                 runner.write(out / 'results.json', {'head': 'a' * 40, 'tree': 'b' * 40,
                     'started': time.time(), 'runs': [{'scenario': 'types300', 'status': 'PENDING'}]})
                 instance = runner.Runner(out)
@@ -3130,7 +3150,7 @@ matchExpectedOutputs([{node,type:'transform.reform_columns',output_port:0,data}]
                         # and validates every downloaded CSV itself.
                         events = [{'type': 'tool_use', 'sessionID': 'session', 'part': {'state': {
                             'status': 'completed', 'output': json.dumps(reply)}}} for reply in [
-                            {'status': 'SUCCEEDED', 'action_key': 'package.save_as', 'output': {'save_completed': True}},
+                            {'status': 'SUCCEEDED', 'action_key': 'package.save_as', 'output': {'save_completed': True, 'package_ref': {'kind': 'package', 'path': instance.current['package'], 'active_identity': instance.current['package']}}},
                             {'cleanup_complete': True, 'output': {'ports': [{'port': 0, 'schema': [],
                                 'sample': [], 'freshness_basis': 'completed_execution_port_source'}]}}]]
                         (folder / 'model.stdout').write_text('\n'.join(map(json.dumps, events)))

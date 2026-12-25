@@ -36,8 +36,24 @@ RULES = (
       C + 'storage-policy.mjs', C + 'imports-database-parameters.mjs', C + 'studio-ops/*'),
      ('main-chat-approval',), ()),
     ((C + 'imports-database-*', C + 'rest-connection*', C + 'studio-ops/connection-*',
-      'scripts/node-acceptance/required-checks.py', 'scripts/studio-capabilities/merge-gate.py'),
+      C + '*warehouse*', 'scripts/node-acceptance/required-checks.py',
+      'scripts/studio-capabilities/merge-gate.py', 'scripts/node-acceptance/run-check.py',
+      'scripts/node-acceptance/cold-check.mjs', 'scripts/node-acceptance/expected-outputs.mjs',
+      'scripts/node-acceptance/dw-firebird-audit.mjs',
+      'docs/node-development/nodes/*warehouse*/acceptance/**',
+      'docs/node-development/nodes/*/acceptance/*expected*.json',
+      'docs/node-development/nodes/*/acceptance/*oracle*.py',
+      'scripts/node-acceptance/scenarios/*expected*.json',
+      'scripts/node-acceptance/scenarios/*oracle*.py'),
      ('owner-approval-always',), ()),
+    ((C + '*imports-warehouse*',
+      'packages/product/skills/loginom-automation/references/nodes/imports.warehouse.md',
+      'docs/node-development/nodes/imports-warehouse/acceptance/**'),
+     ('live-ui',), ('imports-warehouse',)),
+    ((C + '*exports-warehouse*', C + '*warehouse-export*',
+      'packages/product/skills/loginom-automation/references/nodes/exports.warehouse.md',
+      'docs/node-development/nodes/exports-warehouse/acceptance/**'),
+     ('live-ui',), ('exports-warehouse',)),
     ((C + '*read*.mjs', C + '*output*.mjs', C + '*context*.mjs', C + 'node-*.mjs',
       C + 'workspace*.mjs', C + 'ui*.mjs', C + 'observ*.mjs', C + 'native*.mjs',
       C + 'bridge.mjs', 'packages/loginom-runtime/src/connection-check.mjs'), ('live-ui',), ()),
@@ -218,7 +234,7 @@ def changed(start, end):
     return set(git('diff', '--no-renames', '--name-only', '-z', start + '..' + end, '--').split('\0')) - {''}
 
 
-def select(paths):
+def select_with_explicit(paths):
     paths = set(paths)
     checks, cases = {}, set()
     # Legacy globs match across slashes. Studio has its own acceptance scope.
@@ -231,12 +247,25 @@ def select(paths):
             cases.update(scenarios)
             for check in ids:
                 checks.setdefault(check, set()).update(matches)
+    # Case-insensitive protection for frozen expected/oracle fixtures across all acceptance roots.
+    for path in sorted(paths):
+        lower = path.lower()
+        name = Path(lower).name
+        if (lower.startswith(('docs/node-development/', 'scripts/node-acceptance/scenarios/'))
+                and (fnmatchcase(name, '*expected*.json') or fnmatchcase(name, '*oracle*.py') or fnmatchcase(name, '*oracle*.mjs'))):
+            checks.setdefault('owner-approval-always', set()).add(path)
     if studio_paths:
         # The default live-ui scenarios already include s1.
         if cases or 'live-ui' not in checks:
             cases.add('s1')
         checks.setdefault('live-ui', set()).update(studio_paths)
-    return checks, sorted(cases) or ['s1', 's3', 's5', 'n18', 'n19', 'n20']
+    explicit = sorted(cases)
+    return checks, explicit or ['s1', 's3', 's5', 'n18', 'n19', 'n20'], explicit
+
+
+def select(paths):
+    checks, cases, _ = select_with_explicit(paths)
+    return checks, cases
 
 
 def entries(text):
@@ -440,9 +469,11 @@ def main():
                   else 'Все ID отражены (только сверка текста; FAIL и NOT_RUN не означают приёмку).')
             return 1 if missing else 0
         if args.json:
+            _, _, explicit_cases = select_with_explicit(changed(ancestor, head))
             print(json.dumps({
                 'head': head, 'base': base, 'merge_base': ancestor,
                 'paths': {key: paths for key, _, _, paths in checks},
+                'explicit_cases': explicit_cases,
             }))
             return 0
         print(f'head: {head}; base: {base}; merge-base: {ancestor}\n')

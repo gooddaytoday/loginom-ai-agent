@@ -1,5 +1,12 @@
 # Импорт — Deductor Warehouse: подплан для Multica
 
+> **Согласование с конвейером узлов v2 (`studio-capabilities`):**
+> - Подключение `Deductor Warehouse [Firebird]` в `studio-ops` ведётся через `/studio-orchestrator` (`owner-approval-always`), а не через `/node-orchestrator`.
+> - Контракт порта «Подключение» носит имя **`DW-CONNECTION`** (не копия `imports-database-postgres-connection.mjs`: для Firebird нужны пути `.fdb` со знаком `/`). Старый лимит 400 строк вне файлов узла отменён для `DW-CONNECTION`.
+> - Модель живой приёмки: `openai/gpt-6.1-terra` (`high`), предел модельного прогона 7 200 с, `--batch-budget-seconds` расширяется автоматически. Порог: `>= 2/3` PASS у разработчика и проверяющего при 0 дефектах данных.
+> - Временный стенд Firebird 2.5.9 разворачивается на `18530–18599` (с `libfbclient`, без Direct Mode). Пароль изолированной тестовой БД хранится только в приватном конфиге вне Git и вне контекста модели.
+> - Обычный PR узла после полного гейта сливает `Merge Marshal` (по команде старта пилота). `docs/node-development/registry.json` обновляется отдельным PR после слияния.
+
 Статус: `discovery_required`. Редакция 1 от 2026-10-05, автор — переработка подпланов в ветке `node-coverage-plans`.
 Component ID: `component.imports.Warehouse`, slug `imports-warehouse`. Runtime type и режим: `imports.warehouse` / `process` — предложение до конца этапа 0.
 База назначения: ветка задания из карточки; исследованы исходники `loginom@dada8010e`. Loginom: ожидается 7.4.2, фактические версию/редакцию и ОС сервера записать на этапе 0; платформа исполнителя — Linux x64.

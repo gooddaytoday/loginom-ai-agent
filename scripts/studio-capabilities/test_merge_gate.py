@@ -615,11 +615,17 @@ class MergeGateTest(unittest.TestCase):
 
     def test_owner_only_paths_require_an_explicit_pr_decision_even_for_additions(self):
         qa_file = self.write_qa_evidence(SHA)
+        node_file = self.write_node_evidence(SHA)
         for path in (STUDIO_OPS + "connection-card.mjs", "scripts/node-acceptance/required-checks.py",
                      "scripts/studio-capabilities/merge-gate.py"):
             with self.subTest(path=path):
                 obligation = {"main-chat-approval": [path], "owner-approval-always": [path]}
-                qa_args = () if path.startswith(gate.NON_PRODUCT_PREFIXES) else ("--qa-evidence-file", str(qa_file))
+                if path.startswith(gate.NON_PRODUCT_PREFIXES):
+                    qa_args = ()
+                elif path.startswith(gate.NODE_ONLY_PREFIXES):
+                    qa_args = ("--node-evidence-file", str(node_file))
+                else:
+                    qa_args = ("--qa-evidence-file", str(qa_file))
                 for content, expected in (("", 1), ("Одобряю пакет волны.", 1),
                                           ("APPROVED; решение PR #43", 1), ("APPROVED; решение PR #42", 0)):
                     command, _ = self.services(paths=obligation, new_files=[path], content=content)
@@ -1382,3 +1388,391 @@ class MergeGateTest(unittest.TestCase):
             self.assertNotEqual(push_rejected.returncode, 0, "diverged remote push must be rejected without --force")
             remote_after_reject = git_in(bare, "rev-parse", "refs/heads/studio-capabilities").stdout.strip()
             self.assertEqual(remote_after_reject, concurrent_sha)
+
+    def write_node_evidence(self, sha=SHA, *, build_sha256="1" * 64, external_write=False,
+                            worker_overrides=None, reviewer_overrides=None, same_file=False,
+                            copy_bytes=False, worker_runs=None, reviewer_runs=None,
+                            worker_multi=None, reviewer_multi=None, evidence_overrides=None,
+                            relative_paths=False):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+
+        def make_run(scenario="dw-case-1", status="PASS", overrides=None):
+            run = {
+                "scenario": scenario,
+                "status": status,
+                "model": "openai/gpt-6.1-terra/high",
+                "save": "PASS",
+                "cold": "PASS",
+                "cleanup": "both PASS",
+            }
+            if status == "FAIL":
+                run["failure_class"] = "UI_TIMEOUT"
+            if external_write and status == "PASS":
+                run["external_write_audit"] = "PASS"
+                run["cold_exports_executed"] = 0
+                run["external_audit_source"] = "automated"
+            if overrides:
+                run.update(overrides)
+            return run
+
+        def make_report(role, account, runs, started=1700000000.0, overrides=None):
+            timings = []
+            if external_write:
+                for row in runs:
+                    for phase_name in ("dw-reset", "dw-snapshot-before", "model", "dw-snapshot-after", "cold", "dw-snapshot-after-cold"):
+                        timings.append({"name": phase_name, "scenario": row.get("scenario"), "started": started + 1.0})
+            report = {
+                "head": sha,
+                "tree": "c" * 40,
+                "phase": "complete",
+                "started": started,
+                "finished": started + 100.0,
+                "metadata": {"sourceCommit": sha, "sourceDirty": False},
+                "build_sha256": build_sha256,
+                "role": role,
+                "account": account,
+                "runs": runs,
+                "phase_timings": timings,
+            }
+            if overrides:
+                report.update(overrides)
+            return report
+
+        def write_role(role, account, default_runs, multi, overrides):
+            base_ts = 1700000000.0 if role == "worker" else 1700001000.0
+            if multi is not None:
+                paths = []
+                for idx, item in enumerate(multi):
+                    p = root / f"{role}-attempt-{idx + 1}.json"
+                    p.write_text(json.dumps(make_report(role, account, item, started=base_ts + idx * 10.0, overrides=overrides)), encoding="utf-8")
+                    paths.append(p)
+                return paths
+            runs = default_runs if default_runs is not None else [make_run() for _ in range(3)]
+            # Default fixture splits repeated runs for one scenario into 3 distinct attempt files.
+            seen = set()
+            has_dup = any((r.get("scenario") in seen) or (seen.add(r.get("scenario")) and False) for r in runs)
+            if has_dup and not (evidence_overrides or {}).get("keep_single_file"):
+                paths = []
+                for idx, item in enumerate(runs):
+                    p = root / f"{role}-attempt-{idx + 1}.json"
+                    p.write_text(json.dumps(make_report(role, account, [item], started=base_ts + idx * 10.0, overrides=overrides)), encoding="utf-8")
+                    paths.append(p)
+                return paths
+            p = root / f"{role}-results.json"
+            p.write_text(json.dumps(make_report(role, account, runs, started=base_ts, overrides=overrides)), encoding="utf-8")
+            return [p]
+
+        worker_paths = write_role("worker", "worker-acc", worker_runs, worker_multi, worker_overrides)
+        if (evidence_overrides or {}).get("duplicate_within_role"):
+            c2 = root / "worker-copy-2.json"
+            c3 = root / "worker-copy-3.json"
+            c2.write_bytes(worker_paths[0].read_bytes())
+            c3.write_bytes(worker_paths[0].read_bytes())
+            worker_paths = [worker_paths[0], c2, c3]
+        if same_file:
+            reviewer_paths = list(worker_paths)
+        elif copy_bytes:
+            rev_p = root / "reviewer-copy.json"
+            rev_p.write_bytes(worker_paths[0].read_bytes())
+            reviewer_paths = [rev_p]
+        else:
+            reviewer_paths = write_role("reviewer", "reviewer-acc", reviewer_runs, reviewer_multi, reviewer_overrides)
+
+        def encode(paths):
+            if relative_paths:
+                return [p.name for p in paths]
+            return [str(p) for p in paths]
+
+        evidence = {
+            "reviewed_sha": sha,
+            "cli_build_sha256": build_sha256,
+            "external_write": external_write,
+            "required_scenarios": ["dw-case-1"],
+            "worker_results": encode(worker_paths),
+            "reviewer_results": encode(reviewer_paths),
+        }
+        if evidence_overrides:
+            for key, value in evidence_overrides.items():
+                if key in ("keep_single_file", "duplicate_within_role"):
+                    continue
+                evidence[key] = value
+        evidence_path = root / "node-evidence.json"
+        evidence_path.write_text(json.dumps(evidence), encoding="utf-8")
+        return evidence_path
+
+    def test_diff_path_qa_routing_for_studio_node_mixed_and_skill_md(self):
+        node_files = [
+            "packages/loginom-runtime/client/lib/imports-warehouse-node.mjs",
+            "packages/product/skills/loginom-automation/references/nodes/imports.warehouse.md",
+        ]
+        node_ev = self.write_node_evidence(SHA, relative_paths=True)
+        qa_ev = self.write_qa_evidence(SHA)
+
+        with self.subTest(case="node_only_passes_with_node_evidence_only"):
+            command, calls = self.services(new_files=node_files)
+            code, message = self.check_pr(command, "--node-evidence-file", str(node_ev), "--merge")
+            self.assertEqual(code, 0, message)
+            self.assertIn("MERGE_SHA=" + MERGE_SHA, message)
+            self.assertEqual(calls[-3], ("gh", "pr", "merge", "42", "--merge", "--match-head-commit", SHA))
+
+        with self.subTest(case="node_only_fails_without_node_evidence"):
+            command, calls = self.services(new_files=node_files)
+            code, message = self.check_pr(command, "--merge")
+            self.assertEqual(code, 1, message)
+            self.assertIn("NODE_QA_REQUIRED", message)
+            self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
+
+        with self.subTest(case="studio_support_and_test_files_route_to_studio_only"):
+            studio_paths = [
+                "packages/loginom-runtime/client/test/support/studio-live-sqlite-manage.mjs",
+                "packages/loginom-runtime/client/test/support/package-cleanup-bridge.mjs",
+                "packages/loginom-runtime/client/test/scheduler-jobs.test.mjs",
+                "packages/loginom-runtime/client/test/scenario-preview.test.mjs",
+                "packages/loginom-runtime/client/test/no-package-autosave.test.mjs",
+            ]
+            command, _ = self.services(new_files=studio_paths)
+            code, message = self.check_pr(command, "--qa-evidence-file", str(qa_ev), "--merge")
+            self.assertEqual(code, 0, message)
+
+        with self.subTest(case="exports_warehouse_docs_and_test_do_not_trigger_external_write"):
+            for non_handler_files in (
+                ["packages/loginom-runtime/client/test/exports-warehouse-guards.test.mjs"],
+                ["scripts/node-acceptance/dw-firebird-audit.mjs"],
+            ):
+                command, _ = self.services(new_files=non_handler_files)
+                code, message = self.check_pr(command, "--node-evidence-file", str(node_ev), "--merge")
+                self.assertEqual(code, 0, f"{non_handler_files}: {message}")
+
+        with self.subTest(case="mixed_pr_requires_both_studio_and_node_evidence"):
+            mixed_files = [STUDIO_OPS + "connection-dw.mjs", node_files[0]]
+            for label, args, expected_err in (
+                ("missing_studio", ("--node-evidence-file", str(node_ev)), "QA_REQUIRED"),
+                ("missing_node", ("--qa-evidence-file", str(qa_ev)), "NODE_QA_REQUIRED"),
+            ):
+                command, calls = self.services(new_files=mixed_files)
+                code, message = self.check_pr(command, *args, "--merge")
+                self.assertEqual(code, 1, f"{label}: {message}")
+                self.assertIn(expected_err, message)
+                self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
+
+            command, _ = self.services(new_files=mixed_files)
+            code, message = self.check_pr(
+                command, "--qa-evidence-file", str(qa_ev), "--node-evidence-file", str(node_ev), "--merge",
+            )
+            self.assertEqual(code, 0, message)
+
+        with self.subTest(case="unknown_product_path_and_skill_alone_require_studio_qa"):
+            for files in (
+                ["packages/app/index.ts"],
+                [SKILL],
+                ["packages/loginom-runtime/client/lib/workspace-ui.mjs"],
+                ["packages/loginom-runtime/client/lib/package-persistence.mjs"],
+            ):
+                command, _ = self.services(new_files=files)
+                code, message = self.check_pr(command, "--node-evidence-file", str(node_ev), "--merge")
+                self.assertEqual(code, 1, message)
+                self.assertIn("QA_REQUIRED", message)
+
+            for files in (
+                ["packages/loginom-runtime/client/lib/workspace-ui.mjs"],
+                ["packages/loginom-runtime/client/lib/package-persistence.mjs"],
+            ):
+                command, _ = self.services(new_files=files)
+                code, message = self.check_pr(command, "--qa-evidence-file", str(qa_ev), "--merge")
+                self.assertEqual(code, 0, f"{files}: {message}")
+
+        with self.subTest(case="skill_always_requires_studio_qa_even_with_node_changes"):
+            for companion in (node_files[0], "packages/loginom-runtime/client/test/exports-warehouse-guards.test.mjs"):
+                command, _ = self.services(new_files=[SKILL, companion])
+                code, message = self.check_pr(command, "--node-evidence-file", str(node_ev), "--merge")
+                self.assertEqual(code, 1, f"{companion}: {message}")
+                self.assertIn("QA_REQUIRED", message)
+
+                command, _ = self.services(new_files=[SKILL, companion])
+                code, message = self.check_pr(
+                    command, "--qa-evidence-file", str(qa_ev), "--node-evidence-file", str(node_ev), "--merge",
+                )
+                self.assertEqual(code, 0, f"{companion}: {message}")
+
+            command, _ = self.services(new_files=[SKILL, STUDIO_OPS + "feature.mjs"])
+            code, message = self.check_pr(command, "--qa-evidence-file", str(qa_ev), "--merge")
+            self.assertEqual(code, 0, message)
+
+        with self.subTest(case="acceptance_harness_tests_only_skip_live_qa"):
+            command, _ = self.services(new_files=["scripts/node-acceptance/tests/dw-write-audit.test.mjs"])
+            code, message = self.check_pr(command, "--merge")
+            self.assertEqual(code, 0, message)
+
+            command, _ = self.services(new_files=[
+                "scripts/node-acceptance/tests/dw-write-audit.test.mjs",
+                "scripts/node-acceptance/run-check.py",
+            ])
+            code, message = self.check_pr(command, "--merge")
+            self.assertEqual(code, 1, message)
+            self.assertIn("NODE_QA_REQUIRED", message)
+
+            command, _ = self.services(new_files=["scripts/node-acceptance/tests/helper.py"])
+            code, message = self.check_pr(command, "--merge")
+            self.assertEqual(code, 1, message)
+            self.assertIn("NODE_QA_REQUIRED", message)
+
+    def test_node_evidence_rejects_bad_roles_builds_models_thresholds_and_corruption(self):
+        import_files = ["packages/loginom-runtime/client/lib/imports-warehouse-node.mjs"]
+        export_files = ["packages/loginom-runtime/client/lib/exports-warehouse-node.mjs"]
+        export_db_files = ["packages/loginom-runtime/client/lib/exports-database-node.mjs"]
+
+        def pass_row(scenario="dw-case-1", **extra):
+            row = {
+                "scenario": scenario, "status": "PASS", "model": "openai/gpt-6.1-terra/high",
+                "save": "PASS", "cold": "PASS", "cleanup": "both PASS",
+            }
+            row.update(extra)
+            return row
+
+        bad_cases = (
+            ("same_results_file", import_files, {"same_file": True}, "NODE_QA_REQUIRED"),
+            ("copied_bytes", import_files, {"copy_bytes": True}, "NODE_QA_REQUIRED"),
+            ("same_account_case_insensitive", import_files, {"reviewer_overrides": {"account": "Worker-Acc"}}, "NODE_QA_REQUIRED"),
+            ("unfinished_report", import_files, {"worker_overrides": {"phase": "running", "finished": None}}, "NODE_QA_REQUIRED"),
+            ("mismatched_build_sha256", import_files, {"reviewer_overrides": {"build_sha256": "2" * 64}}, "NODE_QA_REQUIRED"),
+            ("dirty_build", import_files, {"worker_overrides": {"metadata": {"sourceCommit": SHA, "sourceDirty": True}}}, "NODE_QA_REQUIRED"),
+            ("wrong_model", import_files, {"worker_runs": [pass_row(model="openai/gpt-6.1-sol/medium") for _ in range(3)]}, "NODE_QA_REQUIRED"),
+            ("missing_save_pass", import_files, {"worker_runs": [pass_row(save="—") for _ in range(3)]}, "NODE_QA_REQUIRED"),
+            ("three_distinct_scenarios_rejected", import_files, {"worker_runs": [pass_row(f"s-{i}") for i in range(3)], "reviewer_runs": [pass_row(f"s-{i}") for i in range(3)]}, "NODE_QA_REQUIRED"),
+            ("mismatched_scenario_sets", import_files, {"reviewer_runs": [pass_row("other-case") for _ in range(3)]}, "NODE_QA_REQUIRED"),
+            ("required_scenario_missing", import_files, {"evidence_overrides": {"required_scenarios": ["dw-missing"]}}, "NODE_QA_REQUIRED"),
+            ("non_final_status_pending", import_files, {"worker_runs": [pass_row(), pass_row(), {"scenario": "dw-case-1", "status": "PENDING"}]}, "NODE_QA_REQUIRED"),
+            ("two_of_ten_ratio_rejected", import_files, {"worker_runs": [
+                pass_row(), pass_row(),
+                *[{"scenario": "dw-case-1", "status": "FAIL", "model": "openai/gpt-6.1-terra/high", "failure_class": "TRANSIENT_UI"} for _ in range(8)],
+            ]}, "NODE_QA_REQUIRED"),
+            ("import_one_of_three", import_files, {"worker_runs": [
+                pass_row(),
+                {"scenario": "dw-case-1", "status": "FAIL", "model": "openai/gpt-6.1-terra/high", "failure_class": "UI_TIMEOUT"},
+                {"scenario": "dw-case-1", "status": "FAIL", "model": "openai/gpt-6.1-terra/high", "failure_class": "UI_TIMEOUT"},
+            ]}, "NODE_QA_REQUIRED"),
+            ("export_two_of_three_rejected", export_files, {"external_write": False, "worker_runs": [
+                pass_row(external_write_audit="PASS", cold_exports_executed=0, external_audit_source="automated"),
+                pass_row(external_write_audit="PASS", cold_exports_executed=0, external_audit_source="automated"),
+                {"scenario": "dw-case-1", "status": "FAIL", "model": "openai/gpt-6.1-terra/high", "failure_class": "UI_TIMEOUT"},
+            ], "reviewer_runs": [pass_row(external_write_audit="PASS", cold_exports_executed=0, external_audit_source="automated") for _ in range(3)]}, "NODE_QA_REQUIRED"),
+            ("export_database_handler_requires_3_of_3", export_db_files, {"external_write": False, "worker_runs": [
+                pass_row(), pass_row(),
+                {"scenario": "dw-case-1", "status": "FAIL", "model": "openai/gpt-6.1-terra/high", "failure_class": "UI_TIMEOUT"},
+            ]}, "NODE_QA_REQUIRED"),
+            ("export_database_cannot_narrow_external_write_scenarios", export_db_files, {"evidence_overrides": {"external_write_scenarios": ["other-case"]}}, "NODE_QA_REQUIRED"),
+            ("known_external_scenario_enforced_on_shared_code_path", ["scripts/node-acceptance/run-check.py"], {
+                "external_write": False,
+                "evidence_overrides": {"required_scenarios": ["exports-warehouse"]},
+                "worker_runs": [
+                    pass_row("exports-warehouse"), pass_row("exports-warehouse"),
+                    {"scenario": "exports-warehouse", "status": "FAIL", "model": "openai/gpt-6.1-terra/high", "failure_class": "UI_TIMEOUT"},
+                ],
+                "reviewer_runs": [pass_row("exports-warehouse") for _ in range(3)],
+            }, "NODE_QA_REQUIRED"),
+            ("warehouse_export_name_and_ref_reject_external_false", ["packages/loginom-runtime/client/lib/warehouse-export.mjs"], {"external_write": False}, "NODE_QA_REQUIRED"),
+            ("exports_warehouse_ref_rejects_external_false", ["packages/product/skills/loginom-automation/references/nodes/exports.warehouse.md"], {"external_write": False}, "NODE_QA_REQUIRED"),
+            ("same_scenario_repeated_in_single_file", import_files, {"evidence_overrides": {"keep_single_file": True}}, "NODE_QA_REQUIRED"),
+            ("missing_required_scenarios_field", import_files, {"evidence_overrides": {"required_scenarios": None}}, "NODE_QA_REQUIRED"),
+            ("csv_row_count_rejected_under_allowlist", import_files, {"worker_runs": [
+                pass_row(), pass_row(),
+                {"scenario": "dw-case-1", "status": "FAIL", "model": "openai/gpt-6.1-terra/high", "failure_class": "CSV_ROW_COUNT"},
+            ]}, "NODE_QA_FAILED"),
+            ("pass_row_with_failure_class_rejected", import_files, {"worker_runs": [
+                pass_row(), pass_row(),
+                pass_row(failure_class="SECRET_IN_RESULT"),
+            ]}, "NODE_QA_FAILED"),
+            ("fail_row_wrong_model_rejected", import_files, {"worker_runs": [
+                pass_row(), pass_row(),
+                {"scenario": "dw-case-1", "status": "FAIL", "model": "openai/gpt-6.1-sol/medium", "failure_class": "UI_TIMEOUT"},
+            ]}, "NODE_QA_REQUIRED"),
+            ("missing_audit_phases_rejected", export_files, {"external_write": True, "worker_overrides": {"phase_timings": []}}, "NODE_QA_REQUIRED"),
+            ("duplicate_report_bytes_within_role", import_files, {"evidence_overrides": {"duplicate_within_role": True}}, "NODE_QA_REQUIRED"),
+            ("export_missing_audit_pass", export_files, {"external_write": True, "worker_runs": [
+                pass_row(external_write_audit="FAIL", cold_exports_executed=0, external_audit_source="automated") for _ in range(3)
+            ]}, "NODE_QA_REQUIRED"),
+            ("export_missing_automated_source", export_files, {"external_write": True, "worker_runs": [
+                pass_row(external_write_audit="PASS", cold_exports_executed=0) for _ in range(3)
+            ]}, "NODE_QA_REQUIRED"),
+            ("export_manual_audit_source_rejected", export_files, {"external_write": True, "worker_runs": [
+                pass_row(external_write_audit="PASS", cold_exports_executed=0, external_audit_source="manual") for _ in range(3)
+            ]}, "NODE_QA_REQUIRED"),
+            ("export_cold_reexecuted", export_files, {"external_write": True, "reviewer_runs": [
+                pass_row(external_write_audit="PASS", cold_exports_executed=1, external_audit_source="automated") for _ in range(3)
+            ]}, "NODE_QA_REQUIRED"),
+            ("data_corruption_stops_immediately", import_files, {"worker_runs": [
+                pass_row(), pass_row(),
+                {"scenario": "dw-case-1", "status": "FAIL", "model": "openai/gpt-6.1-terra/high", "failure_class": "EXTERNAL_WRITE_COUNT_MISMATCH"},
+            ]}, "NODE_QA_FAILED"),
+            ("csv_values_defect_stops_immediately", import_files, {"worker_runs": [
+                pass_row(), pass_row(),
+                {"scenario": "dw-case-1", "status": "FAIL", "model": "openai/gpt-6.1-terra/high", "failure_class": "CSV_VALUES_OR_ORDER"},
+            ]}, "NODE_QA_FAILED"),
+            ("cold_reexecution_forbidden_stops_immediately", import_files, {"worker_runs": [
+                pass_row(), pass_row(),
+                {"scenario": "dw-case-1", "status": "FAIL", "model": "openai/gpt-6.1-terra/high", "failure_class": "COLD_EXPORT_REEXECUTION_FORBIDDEN"},
+            ]}, "NODE_QA_FAILED"),
+        )
+        for label, files, kwargs, err in bad_cases:
+            with self.subTest(case=label):
+                ev = self.write_node_evidence(SHA, **kwargs)
+                command, calls = self.services(new_files=files)
+                code, message = self.check_pr(command, "--node-evidence-file", str(ev), "--merge")
+                self.assertEqual(code, 1, f"{label}: {message}")
+                self.assertIn(err, message)
+                self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
+
+        with self.subTest(case="base_branch_explicit_cases_enforced"):
+            ev = self.write_node_evidence(SHA, evidence_overrides={"required_scenarios": ["dw-case-1"]})
+            with TemporaryDirectory() as directory:
+                p = Path(directory) / "node-evidence.json"
+                p.write_text(ev.read_text(encoding="utf-8"), encoding="utf-8")
+                with self.assertRaisesRegex(RuntimeError, "base-branch scenarios"):
+                    gate.verify_node_evidence(
+                        p, SHA, set(import_files),
+                        obligations={"explicit_cases": ["imports-warehouse"]},
+                    )
+
+        with self.subTest(case="import_multi_report_three_attempts_passes"):
+            ev = self.write_node_evidence(
+                SHA,
+                worker_multi=[[pass_row()], [pass_row()], [{"scenario": "dw-case-1", "status": "FAIL", "model": "openai/gpt-6.1-terra/high", "failure_class": "TRANSIENT_UI"}]],
+                reviewer_multi=[[pass_row()], [pass_row()], [pass_row()]],
+                evidence_overrides={"required_scenarios": ["dw-case-1"]},
+            )
+            command, _ = self.services(new_files=import_files)
+            code, message = self.check_pr(command, "--node-evidence-file", str(ev), "--merge")
+            self.assertEqual(code, 0, message)
+
+        with self.subTest(case="export_three_of_three_passes"):
+            ev = self.write_node_evidence(SHA, external_write=True)
+            command, _ = self.services(new_files=export_files)
+            code, message = self.check_pr(command, "--node-evidence-file", str(ev), "--merge")
+            self.assertEqual(code, 0, message)
+
+        with self.subTest(case="trivial_rebase_never_transfers_node_evidence"):
+            _, git, commit = self.git_fixture()
+            original_base = commit({REGISTRY: SAMPLE_REGISTRY, STUDIO_OPS + "foo.mjs": "export const fooOp = {};"})
+            previous = commit({"packages/loginom-runtime/client/lib/imports-warehouse-node.mjs": "export {};"})
+            git("checkout", "-q", "--detach", original_base)
+            base = commit({REGISTRY: self.append_studio_op(SAMPLE_REGISTRY)})
+            head = commit({"packages/loginom-runtime/client/lib/imports-warehouse-node.mjs": "export {};", SKILL: "Updated"})
+            with TemporaryDirectory() as directory:
+                review_file = Path(directory) / "reviews.txt"
+                review_file.write_text(
+                    f"CURSOR_REVIEW=PASS:{previous}\nCODEX_REVIEW=PASS:{previous}\n", encoding="utf-8",
+                )
+                old_node_ev = self.write_node_evidence(previous)
+                qa_ev_head = self.write_qa_evidence(head)
+                command, _ = self.services(git=git, head=head, base=base)
+                code, message = self.check_pr(
+                    command, "--require-code-review", "--review-evidence-file", str(review_file),
+                    "--allow-trivial-rebase-from", previous,
+                    "--qa-evidence-file", str(qa_ev_head),
+                    "--node-evidence-file", str(old_node_ev),
+                    "--merge", head=head,
+                )
+                self.assertEqual(code, 1, message)
+                self.assertIn("NODE_QA_REQUIRED", message)
