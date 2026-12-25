@@ -648,11 +648,15 @@ function total(table: Table, index: number): Cell {
 }
 
 function origin(sources: Source[]) {
-  const day = { day: "2-digit", month: "2-digit", year: "numeric" } as const
-  const when = (at: number) =>
-    new Date(at).toLocaleString("ru-RU", { ...day, hour: "2-digit", minute: "2-digit", timeZoneName: "shortOffset" })
-  const times = sources.map((source) => source.at).toSorted((a, b) => a - b)
-  const span = [...new Set([when(times[0]), when(times[times.length - 1])])].join(" – ")
+  const times = sources.map((source) => source.at)
+  const span = new Intl.DateTimeFormat("ru-RU", {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    timeZoneName: "shortOffset",
+  }).formatRange(Math.min(...times), Math.max(...times))
   return `Данные Loginom: ${[...new Set(sources.map((source) => `«${source.node}»`))].join(", ")} · получены ${span}`
 }
 
