@@ -274,6 +274,22 @@ test('REST service edge is identified by native node/port types and the exact re
   assert.equal(observed.foreign_links.length,1);assert.equal(observed.rest_connection_links,undefined);
  }
 });
+test('a connection link of any other type names its two native nodes, never its captions',async()=>{
+ for(const icon of ['bg-vendor-icon-postgresqlunidacdbconnection','bg-vendor-icon-1cv8connection','bg-vendor-icon-modelconnectionreference']){
+  const f=fixture(),link=f.restLink();link.source.node.FIconCls=icon;link.native.FCell=link.edge;
+  const g=structuredClone(await f.read());
+  assert.deepEqual(g.foreign_links,[link.tid]);assert.equal(g.rest_connection_links,undefined);
+  assert.deepEqual(g.foreign_link_ends,[{source:'connection',target:'rest'}]);
+ }
+ const typed=fixture(),rest=typed.restLink();rest.native.FCell=rest.edge;
+ assert.deepEqual(structuredClone(await typed.read()).foreign_link_ends,[{source:'connection',target:'rest'}]);
+ assert.equal((await fixture().read()).foreign_link_ends,undefined);
+ for(const change of [l=>{l.native.FCell={...l.edge};},l=>l.detach(),l=>{l.native.FSourcePort={parent:{FGuid:'connection'}};},l=>{l.native.FTargetPort=undefined;}]){
+  const f=fixture(),link=f.restLink();link.source.node.FIconCls='bg-vendor-icon-1cv8connection';link.native.FCell=link.edge;change(link);
+  const g=await f.read();
+  assert.equal(g.foreign_links.length,1);assert.equal(g.foreign_link_ends,undefined);
+ }
+});
 test('outline copies outside the prepared canvas do not replace its port or label bindings',async()=>{
  const f=fixture();f.outline();await f.read();f.alternateShape();assert.deepEqual(Array.from((await f.read()).nodes[0].outputs),[0]);
  f.losePortTid();await assert.rejects(f.read(),/Visible port identity/);

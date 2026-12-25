@@ -676,6 +676,24 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
       if(icons.length!==1)return null;
       return ['importtextfile','joindata','exporttextfile'].map(n=>'bg-vendor-icon-'+n).find(n=>icons[0].classList.contains(n))??null;
     })();
+    // Owner decision 22.12: a name never marks a credential. The caption inside a graph data-tid belongs to the one
+    // native node of this canvas that draws that body; exempt only it, so every other attribute is still checked.
+    let graphCanvas,captionTids;
+    const nativeCaptionTids=()=>{
+      if(captionTids)return captionTids;
+      const app=globalThis.bg?.app,model=app?.Application?.FInstance?.FMainForm?.Items?.Workspace?.getActiveTab?.()?.Controller?.FController;
+      const diagram=app?.ModelForm&&model instanceof app.ModelForm?model.FDiagram:null,graph=diagram?.FmxGraph,nodes=diagram?.FNodes?.FCollection;
+      graphCanvas=graph?.container;captionTids=[];
+      if(!graphCanvas||!Array.isArray(nodes)||nodes.length>200)return captionTids;
+      const guids=new Map();for(const node of nodes){charge();guids.set(node.FGuid,(guids.get(node.FGuid)??0)+1);}
+      for(const node of nodes) {
+        charge();const body=graph.view?.getState?.(node.FCell)?.shape?.node,tid=getTid(body);
+        if(typeof node.FGuid==='string'&&node.FGuid&&guids.get(node.FGuid)===1&&/^MF;TF(?:-\d+)?;Graph;./.test(tid??'')&&graphCanvas.contains(body)
+          &&(tids.get(tid)??[]).filter(e=>graphCanvas.contains(e)).length===1)captionTids.push(tid);
+      }
+      // A caption can itself contain ';': the longest one owns the element.
+      return captionTids.sort((a,b)=>b.length-a.length);
+    };
     const definitionMetadataTid=memoRead(element=>{
       const tid=getTid(element)??'';
       const stem=definitionPrefix+';cnrNaviMode;b.s_';
@@ -692,22 +710,10 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
         if(crumb?.label===element.textContent.trim()&&(tids.get(tid)??[]).length===1&&panels.length===1&&panels[0].contains(element))
           return stem;
       }
-      // Input Done returns to the graph. Its caption remains node metadata,
-      // bound to the prepared GUID and native Calculator shape after repaint.
-      if(preparedNodeId&&preparedGraphTid?.startsWith(definitionPrefix+';Graph;')
-        &&/token|токен/i.test(preparedGraphTid)
-        &&(tid===preparedGraphTid||tid.startsWith(preparedGraphTid+';')
-          &&/^(?:Label;Label|Setting|Visualizers|(?:Input|Output)_(?:Data|Var)-[0-9]+)$/.test(tid.slice(preparedGraphTid.length+1)))) {
-        const app=globalThis.bg?.app,model=app?.Application?.FInstance?.FMainForm?.Items?.Workspace?.getActiveTab?.()?.Controller?.FController;
-        const diagram=model?.FDiagram,graph=diagram?.FmxGraph,nodes=diagram?.FNodes?.FCollection;
-        const owners=Array.isArray(nodes)&&nodes.length<=200?nodes.filter(n=>n.FGuid===preparedNodeId):[];
-        const owner=owners.length===1?owners[0]:null,body=owner&&graph?.view?.getState?.(owner.FCell)?.shape?.node;
-        if(app?.ModelForm&&model instanceof app.ModelForm&&owner?.FIconCls==='bg-vendor-icon-calcdata'
-          &&body&&getTid(body)===preparedGraphTid&&(tids.get(preparedGraphTid)??[]).length===1
-          &&graph.container?.contains(body)&&graph.container.contains(element)&&(tids.get(tid)??[]).length===1
-          &&!element.isContentEditable&&!element.closest('[contenteditable="true"],a[href]'))
-          return definitionPrefix+';Graph;'+preparedGraphTid.slice((definitionPrefix+';Graph;').length).replace(/token|токен/gi,'caption')+tid.slice(preparedGraphTid.length);
-      }
+      const captioned=sensitivePattern.test(tid)&&nativeCaptionTids().find(own=>(tid===own||tid.startsWith(own+';'))&&graphCanvas.contains(element));
+      if(captioned&&!element.isContentEditable&&!element.closest('[contenteditable="true"],a[href]')
+        &&(tids.get(tid)??[]).filter(e=>graphCanvas.contains(e)).length===1)
+        return captioned.slice(0,captioned.indexOf(';Graph;')+7)+tid.slice(captioned.length);
       // D84: "Точные токены товаров" is a node caption in data-tid, not
       // an authentication control. Exempt only its token word, with the exact
       // native Calculator and its opened port/settings still bound.
@@ -1016,9 +1022,9 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
               y:box.y+(geometry.y+translate.y)*scale-(graphContainer.scrollTop??0),
               width:geometry.width*scale,height:geometry.height*scale,
             }:null;
-            if(connected||!shape&&typeof caption==='string'&&caption&&!sensitivePattern.test(caption))
+            if(connected||!shape&&typeof caption==='string'&&caption)
               nativeInventory.set(guid,{key:connected?tid.slice(graphPrefix.length):null,
-                caption:typeof caption==='string'&&!sensitivePattern.test(caption)?caption.slice(0,240):null,bounds,icon});
+                caption:typeof caption==='string'?caption.slice(0,240):null,bounds,icon});
           }
           if(!unique(shape)||!tid?.startsWith(graphPrefix))continue;
           const identity=[model,diagram,graph,view,node,cell];

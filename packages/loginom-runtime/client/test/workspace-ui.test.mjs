@@ -6516,26 +6516,50 @@ test('D84 Calculator token caption retains the native default output socket owne
  }
 });
 
-test('D84 Calculator token graph caption stays visible only for its exact prepared native owner',async()=>{
- for(const fault of ['none','guid','icon','foreign_dom','secret_attribute','unbound','duplicate']) {
-  const page=new Page(),tid='MF;TF-1;Graph;Точные_токены_Bread_и_Milk';
+const credentialCaptions=['Точные токены Bread и Milk','Получение токена','Пароль клиента','Секрет','client secret','credential check','authorization','API key'];
+test('a graph caption with a credential word hides nothing of its exact native node, whatever its type',async()=>{
+ for(const caption of credentialCaptions)for(const fault of ['none','icon','other_prepared','unbound',
+  ...(caption==='Получение токена'?['no_guid','repeated_guid','foreign_dom','secret_attribute','duplicate']:[])]) {
+  const page=new Page(),tid='MF;TF-1;Graph;'+caption.replaceAll(' ','_');
   const body=page.add('g',tid,'',{x:100,y:200,width:150,height:80});
-  page.add('span',tid+';Label;Label','Точные токены Bread и Milk',{x:110,y:220,width:120,height:30},body);
+  page.add('span',tid+';Label;Label',caption,{x:110,y:220,width:120,height:30},body);
   page.add('g',tid+';Input_Data-0','',{x:90,y:220,width:10,height:10},body);
-  const f=page.graphModels.get(body.parentElement),owner=f.byTid.get(tid);
+  const f=page.graphModels.get(body.parentElement),owner=f.byTid.get(tid),nodes=f.model.FDiagram.FNodes.FCollection;
   owner.FGuid='node';owner.FIconCls='bg-vendor-icon-calcdata';
-  if(fault==='guid')owner.FGuid='foreign';if(fault==='icon')owner.FIconCls='bg-vendor-icon-importtext';
+  if(fault==='icon')owner.FIconCls='bg-vendor-icon-restclient';
+  // The prepared node is another one: this one can still be its source.
+  if(fault==='other_prepared')owner.FGuid='source';
+  if(fault==='no_guid')owner.FGuid=null;
+  if(fault==='repeated_guid')nodes.push({...owner,FCell:{}});
   if(fault==='foreign_dom')f.states.set(owner.FCell,{shape:{node:page.document.body}});
   if(fault==='secret_attribute')body.attrs['aria-label']='password';
   if(fault==='duplicate')page.add('g',tid,'',body.box,body.parentElement);
+  const visible=['none','icon','other_prepared','unbound'].includes(fault);
   const result=await vm.runInContext('('+workspaceUiCapability.toString()+')',page.context)(page,
    {expected_build:build,expected_origin:origin,mode:'observe',...(fault==='unbound'?{}:{prepared_node_context:{node:{node_id:'node'},workflow_ref:{prefix:'MF;TF-1',navigation_path:[]}}})},
-   async()=>({verified:true,node_id:'node',surface:'graph',tid}));
+   async()=>({verified:true,node_id:'node',surface:'graph',tid:fault==='other_prepared'?'MF;TF-1;Graph;Other':tid}));
   assert.equal(result.status,'SUCCEEDED',fault);
-  assert.equal(result.output.ui.elements.some(e=>e.tid===tid&&e.graph_node?.part==='body'),fault==='none',fault);
-  assert.equal(result.output.ui.elements.some(e=>e.tid===tid+';Label;Label'),fault==='none',fault);
+  assert.equal(result.output.ui.elements.some(e=>e.tid===tid&&e.graph_node?.part==='body'),visible,caption+':'+fault);
+  for(const part of [';Label;Label',';Input_Data-0'])
+   assert.equal(result.output.ui.elements.some(e=>e.tid===tid+part),visible,caption+':'+fault+part);
   assert.deepEqual(page.events,[]);
  }
+});
+
+test('the model reads a node caption with a credential word, never a password field beside it',async()=>{
+ const {page,tid,node}=scriptGraphFixture('Пароль_клиента','bg-vendor-icon-restclient');
+ node.FGuid='f4e7502e-9fbb-4bff-8188-2e907fed167c';node.FLabel.FRawValue='Пароль клиента';
+ const secret='fixture-field-value';
+ for(const [key,type] of [['MF;TF-1;WizrdMCF;ConnectionWizard;edtPassword','text'],['MF;TF-1;WizrdMCF;ConnectionWizard;edtApi_key','text'],
+  ['MF;TF-1;WizrdMCF;ConnectionWizard;edtValue','password']]){
+  const input=page.add('input',key);input.attrs.type=type;input.value=secret;
+ }
+ const snapshot=await page.observe(),observed=snapshot.nodes.find(n=>n.node_id===node.FGuid);
+ assert.equal(observed.node_ref.node_label,'Пароль_клиента');assert.equal(observed.label_text,'Пароль клиента');
+ assert.ok(snapshot.ui.elements.some(e=>e.tid===tid));
+ assert.deepEqual(snapshot.ui.elements.filter(e=>/;edt/.test(e.tid??'')&&e.allowed_actions.length),[]);
+ assert.equal(snapshot.ui.elements.some(e=>/edtPassword|edtApi_key/.test(e.tid??'')),false);
+ assert.equal(JSON.stringify(snapshot).includes(secret),false);
 });
 
 test('hidden Calculator node refuses foreign native identity, DOM and CSS owners',async()=>{

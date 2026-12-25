@@ -145,7 +145,7 @@ for(const variant of ['neighbour','new','during_gesture','changed_again'])test('
  assert.equal(f.calls.filter(name=>name==='create').length,1);
 });
 
-for(const variant of ['independent','add_only','upstream','verified','reverted_then_changed','changed_during_check'])test('step check after confirmed creation and manual link removal: '+variant,async()=>{
+for(const variant of ['independent','service','add_only','upstream','verified','reverted_then_changed','changed_during_check'])test('step check after confirmed creation and manual link removal: '+variant,async()=>{
  const addOnly=variant==='add_only';
  const removed=['upstream','verified'].includes(variant)?variant:'independent';
  const ref=id=>({document_id:'doc',workflow_id:'wf',node_id:id});
@@ -160,6 +160,7 @@ for(const variant of ['independent','add_only','upstream','verified','reverted_t
   if(!edited&&event.phase==='node_target_checkpoint'&&event.target_state.receipts.some(effect=>effect.kind==='create')){
    edited=true;
    f.graph.links=f.graph.links.filter(link=>link!==deleted);
+   if(variant==='service'){f.graph.foreign_links=[];delete f.graph.rest_connection_links;delete f.graph.foreign_link_ends;}
   }
   return event;
  }});
@@ -170,6 +171,8 @@ for(const variant of ['independent','add_only','upstream','verified','reverted_t
  const retained=[upstream,edge('parent','source')];
  f.graph.links.push(independent,...retained);
  if(variant==='changed_during_check')f.graph.links.push(secondIndependent);
+ if(variant==='service')Object.assign(f.graph,{foreign_links:['rest-edge'],foreign_link_ends:[{source:'other-source',target:'other-target'}],
+  rest_connection_links:[{tid:'rest-edge',source:'other-source',target:'other-target',output:'connection:0',input:'connection:0'}]});
  const mutate=f.adapter.mutate;
  f.adapter.mutate=async effect=>{
   const reply=await mutate(effect);
