@@ -73,9 +73,12 @@ async function refusePartialSubmodelInput(options,ctx,config){
  for(const source of inputSources(graph,request)){
   const found=graph.nodes.find(n=>n.ref.node_id===source.node_id);
   if(source.kind!=='table'||found?.boundary_role!=='input'||!await idle(sourceChannel(options,ctx,config,found),source))continue;
-  const instruction='Leave the submodel with dock_prepare (graph_navigation direction:"leave"). 1) Execute the submodel itself: dock_node_apply on this control.supernode with mode:"tabular_boundary", parameters:{}, inputs:[], mappings:[], finish:"execute"; '
-   +'the application asks the user about exports itself. 2) Only if it cannot run because its output is not connected yet: execute the node that feeds it, then connect that node again by the same dock_node_apply with inputs:[{source,output,input:0,replace_existing:true}] and finish:"done". '
-   +'Then enter the submodel again and repeat this request with the new references and a NEW operation_id.';
+  // The export plan asks about exports, programs and SQL scripts only (node-read-exports.mjs).
+  const instruction='The submodel has to run first. Look at the nodes inside it and at those feeding it: if a REST, SOAP, code (Python, JavaScript) or database import node there sends or changes something outside, ask the user before running, because these run without a question from the application. '
+   +'Then leave the submodel with dock_prepare (graph_navigation direction:"leave"). 1) Execute it: dock_node_apply on this control.supernode with mode:"tabular_boundary", parameters:{}, inputs:[], mappings:[], finish:"execute". '
+   +'2) Only if it cannot run because its output is not connected yet: execute the node that feeds it, then connect that node again by the same dock_node_apply with inputs:[{source,output,input:0,replace_existing:true}] and finish:"done". '
+   +'Then enter the submodel again and repeat this request with the new references and a NEW operation_id. '
+   +'If neither way works (its source fails, or nothing feeds it), this edit has to wait for the user: do not repeat the request, go on with the other work and name it in the summary.';
   const error=Error('This submodel has not run since the package was opened, so its input shows only a part of its fields. No node was created. '+instruction);
   error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,instruction};
   throw error;
