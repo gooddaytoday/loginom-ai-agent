@@ -25,6 +25,7 @@ import {
   setFindingNote,
   splitOffer,
   unanswered,
+  unfinished,
   type ReviewDraftState,
   type ReviewOutcome,
   type ReviewRound,
@@ -123,9 +124,9 @@ export function PackageReviewCard(props: {
   // The numbers are those of the lists; the offer is named in words.
   const submitText = () => {
     const named = !!getFindingSelection(state(), tidySchemeFindingId)
-    const unfinished = outcome()?.items.some((entry) => entry.status !== "fixed")
-    if (named && count() === 1) return ctx.t(unfinished ? "packageReview.tidy.finish" : "packageReview.tidy.offer")
-    const text = ctx.t(unfinished ? "packageReview.finish" : "packageReview.submit", { count: count() - (named ? 1 : 0) })
+    const goesOn = outcome()?.items.some(unfinished)
+    if (named && count() === 1) return ctx.t(goesOn ? "packageReview.tidy.finish" : "packageReview.tidy.offer")
+    const text = ctx.t(goesOn ? "packageReview.finish" : "packageReview.submit", { count: count() - (named ? 1 : 0) })
     return named ? ctx.t("packageReview.tidy.with", { text }) : text
   }
   const edit = () => (props.running ? undefined : editor)
@@ -248,7 +249,7 @@ export function PackageReviewCard(props: {
             <Show when={split().rest.findings.length || count()}>
               <Show when={count()} fallback={
                 <p class="text-v2-text-text-muted">
-                  {ctx.t(outcome() ? "packageReview.allFixed" : lists().note.some((row) => row.approach) || lists().leave.length
+                  {ctx.t(outcome()?.items.every((entry) => entry.status === "fixed") ? "packageReview.allFixed" : lists().note.some((row) => row.approach) || lists().leave.length
                     ? "packageReview.pick" : "packageReview.nothing")}
                 </p>
               }>
@@ -316,7 +317,7 @@ function Disclosure(props: { label: string; id?: string; class?: string }) {
 }
 
 /** A finding is one line and what becomes of it; its title opens the facts. */
-function FindingLine(props: { finding?: Finding; title: string; line?: JSX.Element; editor?: Editor; action?: { label: string; run(): void; disabled?: boolean } }) {
+function FindingLine(props: { finding?: Finding; title: string; line?: JSX.Element; editor?: Editor; names?(finding: Finding): string; action?: { label: string; run(): void; disabled?: boolean } }) {
   const titleID = createUniqueId()
 
   return (
@@ -337,7 +338,7 @@ function FindingLine(props: { finding?: Finding; title: string; line?: JSX.Eleme
           )}
         </Show>
       </div>
-      <Show when={props.finding}>{(finding) => <FindingDetails finding={finding()} editor={props.editor} />}</Show>
+      <Show when={props.finding}>{(finding) => <FindingDetails finding={finding()} editor={props.editor} names={props.names?.(finding())} />}</Show>
     </Collapsible>
   )
 }
@@ -394,8 +395,9 @@ function OutcomeHeadline(props: { outcome: ReviewOutcome }) {
     <Headline title={title()}>
       {ctx.t(
         !props.outcome.reported ? "packageReview.silentHint"
-        : some("unchecked") ? "packageReview.uncheckedHint"
-        : some("fixed") ? "packageReview.copyHint"
+        : props.outcome.items.some((entry) => entry.status === "unchecked" && entry.item.findingId !== tidySchemeFindingId)
+          ? "packageReview.uncheckedHint"
+        : some("fixed") || some("unchecked") ? "packageReview.copyHint"
         : "packageReview.noneHint",
       )}
     </Headline>
@@ -412,16 +414,32 @@ function ReviewResults(props: { outcome: ReviewOutcome; report: PackageReviewRep
   const ids = () => props.outcome.items.map((entry) => entry.item.findingId)
   const findings = () => ids().filter((id) => id !== tidySchemeFindingId)
   const entry = (id: string) => props.outcome.items.find((entry) => entry.item.findingId === id)
-  const line = (id: string, title?: string) => {
+  // What the nodes are called now; without the steps at hand, the list is what it was before: a promise.
+  const names = (finding: Finding) => {
+    if (props.running) return finding.evidence
+    if (!props.outcome.names.size && entry(finding.id)?.status !== "failed")
+      return ctx.t("packageReview.tidy.promised", { list: finding.evidence })
+    return finding.nodes
+      .map((node) => {
+        const name = props.outcome.names.get(node.guid?.toLowerCase() ?? "")
+        return name ? `${node.label} → ${name}` : ctx.t("packageReview.tidy.kept", { name: node.label })
+      })
+      .join("\n")
+  }
+  const line = (id: string) => {
+    const offer = id === tidySchemeFindingId
     const finding = () => props.report.findings.find((finding) => finding.id === id)
+    const title = () => (offer ? ctx.t("packageReview.tidy.title") : (finding()?.title ?? entry(id)?.item.title ?? ""))
+    // Nothing is calculated for a name, so its result is not called checked.
+    const words = { fixed: "packageReview.tidy.done", unchecked: "packageReview.tidy.partly", failed: "packageReview.status.failed" } as const
 
     return (
-      <FindingLine finding={finding()} title={title ?? finding()?.title ?? entry(id)?.item.title ?? ""} line={
+      <FindingLine finding={finding()} title={title()} names={offer ? names : undefined} line={
         <Show when={entry(id)?.status}
           fallback={props.running ? entry(id)?.item.approachLabel : ctx.t("packageReview.status.silent")}>
           {(status) => (
             <span class={tone[status()]}>
-              {ctx.t(`packageReview.status.${status()}`, { text: entry(id)?.text ?? "" })}
+              {ctx.t(offer ? words[status()] : `packageReview.status.${status()}`, { text: entry(id)?.text ?? "" })}
             </span>
           )}
         </Show>
@@ -445,7 +463,7 @@ function ReviewResults(props: { outcome: ReviewOutcome; report: PackageReviewRep
       </Show>
       <Show when={ids().includes(tidySchemeFindingId)}>
         <div data-finding-id={tidySchemeFindingId} data-status={entry(tidySchemeFindingId)?.status} class={ownLine}>
-          {line(tidySchemeFindingId, ctx.t("packageReview.tidy.title"))}
+          {line(tidySchemeFindingId)}
         </div>
       </Show>
     </>
@@ -528,7 +546,7 @@ function FindingRow(props: { row: ReviewRow; editor?: Editor }) {
 }
 
 /** Facts for whoever knows the package; for a finding in the fix, also another way to do it and a word of one's own. */
-function FindingDetails(props: { finding: Finding; editor?: Editor }) {
+function FindingDetails(props: { finding: Finding; editor?: Editor; names?: string }) {
   const ctx = usePlugin<typeof definition>()
   const selection = () => props.editor && getFindingSelection(props.editor.state, props.finding.id)
   const ways = () => props.finding.approaches.filter((item) => !keeps(item))
@@ -541,8 +559,8 @@ function FindingDetails(props: { finding: Finding; editor?: Editor }) {
           {ctx.t("packageReview.nodes", { names: props.finding.nodes.map((node) => node.label).join(", ") })}
         </p>
       </Show>
-      <p class="min-w-0 text-v2-text-text-muted wrap-anywhere whitespace-pre-line">{props.finding.evidence}</p>
-      <For each={props.finding.approaches.filter((item) => !selection() || item.id === selection()?.approachId)}>
+      <p class="min-w-0 text-v2-text-text-muted wrap-anywhere whitespace-pre-line">{props.names ?? props.finding.evidence}</p>
+      <For each={props.names ? [] : props.finding.approaches.filter((item) => !selection() || item.id === selection()?.approachId)}>
         {(item) => <p class="min-w-0 text-v2-text-text-muted wrap-anywhere">{`${item.label}: ${item.description}`}</p>}
       </For>
       <Show when={selection() && props.editor}>

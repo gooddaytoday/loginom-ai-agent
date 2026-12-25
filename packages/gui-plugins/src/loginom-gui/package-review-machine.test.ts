@@ -333,7 +333,7 @@ test("a further round takes what is not fixed, tells how it went before and work
   expect(again.displayText).toBe("Доделать исправления (1): Продажи.lgp")
 
   // The latest word on a finding counts, and a round without a report says that it is not known.
-  const second = [...first, { promptID: "fix_2", plan: again.plan, last: true, begun: true }]
+  const second = [...first, { promptID: "fix_2", plan: again.plan, last: true, begun: true, names: new Map() }]
   expect(reviewOutcome(second)).toMatchObject({ fixed: 1, reported: false, items: [{ status: "fixed" }, { status: undefined }] })
 })
 
@@ -373,7 +373,12 @@ test("the offer is one item of the plan, after the fixes, and outside the number
   const alone = buildReviewSubmission(offered, "msg_review", chooseApproach(initialReviewSelectionState(), tidy, "names"))
   expect(alone.plan.selected.map((item) => item.findingId)).toEqual(["tidy-scheme"])
   expect(alone.prompt).not.toContain("Исправил N из")
-  expect(alone.prompt).toContain("«Навёл порядок в схеме, ваш пакет не тронут»")
+  expect(alone.prompt).toContain("«Навёл порядок в схеме, расчёт не запускал, ваш пакет не тронут»")
+  // A caption is no reason to run anything: a run takes the requests, queries and scripts before the node with it.
+  expect(alone.prompt).toContain("Ради названий узлов ничего не выполняй")
+  expect(alone.prompt).not.toMatch(/проверь результат каждого|Результат отчёта прочитай|Узлы выгрузки/)
+  expect(prompt).toContain("Ради названий узлов ничего не выполняй")
+  expect(prompt).toMatch(/проверь результат каждого[^]*Результат отчёта прочитай/)
   expect(alone.displayText).toBe("Навести порядок в схеме: Продажи.lgp")
 })
 
@@ -387,8 +392,42 @@ test("a result counts the findings, and an unfinished offer goes on in the next 
 
   const again = buildReviewSubmission(offered, "msg_review", retrySelectionState(offered, outcome), outcome)
   expect(again.plan.selected.map((item) => item.findingId)).toEqual(["tidy-scheme"])
-  expect(again.prompt).toContain("   В прошлый раз изменено, но не проверено: переименовал 9 узлов из 14")
+  expect(again.prompt).toContain("   В прошлый раз сделано не всё: переименовал 9 узлов из 14")
   expect(again.displayText).toBe("Навести порядок в схеме: Продажи.lgp")
+  // The copy is as good as it was: a missing name is no reason to hold it back.
+  const history = [said("msg_review"), sent("fix_1", plan), result("told", half, names)]
+  expect(uncheckedEdits(history, report.packagePath)).toEqual([decision.title])
+})
+
+test("names that cannot be given are not offered again after every round", () => {
+  const { plan } = buildReviewSubmission(offered, "msg_review", chooseApproach(initialReviewSelectionState(offered), tidy, "names"))
+  const left = (status: "failed" | "unchecked") => {
+    const names = { findingId: "tidy-scheme", status, text: "узлы лежат в другом модуле" }
+    const outcome = reviewOutcome(reviewRounds([said("msg_review"), sent("fix_1", plan), result("told", done, half, names)], "msg_review"))
+    return Object.keys(retrySelectionState(offered, outcome).selected)
+  }
+  expect(left("failed")).toEqual(["period"])
+  expect(left("unchecked")).toEqual(["period", "tidy-scheme"])
+})
+
+test("the names that nodes got are taken from the steps, over all rounds, and not from the promise", () => {
+  const rename = (id: string, node: string, label: string, status = "SUCCEEDED") => ({
+    type: "tool", id, name: "loginom_dock_node_apply", state: {
+      status: "completed",
+      input: { operation_id: id, target: { kind: "existing", label, ref: { node_id: node } } },
+      metadata: { loginom: { v: 1, operationId: id, state: "settled", status } },
+    },
+  })
+  const turn = (id: string, ...content: ReturnType<typeof rename>[]) => ({ id, type: "assistant" as const, content })
+  const { plan } = buildReviewSubmission(offered, "msg_review", chooseApproach(initialReviewSelectionState(), tidy, "names"))
+  const outcome = reviewOutcome(reviewRounds([
+    said("msg_review"),
+    sent("fix_1", plan), turn("work_1", rename("a", "GUID-14", "Выручка по городам"), rename("b", "guid-1", "Продажи", "FAILED")),
+    sent("fix_2", plan), turn("work_2", rename("c", "guid-7", "Не из списка")),
+  ], "msg_review"))
+  expect(outcome.names.get("guid-14")).toBe("Выручка по городам")
+  expect(outcome.names.has("guid-1")).toBe(false)
+  expect(outcome.names.size).toBe(2)
 })
 
 test("the copy's unchecked edits are named until a later round settles them", () => {

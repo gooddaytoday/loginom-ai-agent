@@ -13,7 +13,9 @@ import {
   type PackageReviewPlan,
   type PackageReviewReport,
 } from "@loginom-ai-agent/loginom-agent/package-review"
+import { stepShown } from "@loginom-ai-agent/loginom-agent/step-attempts"
 import type { SessionMessageInfo, SessionMessageUser } from "@opencode/client/promise"
+import { Option, Schema } from "effect"
 import { uploadName } from "./import-source-label"
 
 type Finding = typeof PackageReviewFinding.Type
@@ -81,7 +83,7 @@ export function retrySelectionState(report: PackageReviewReport, outcome: Review
       outcome.items.flatMap(({ item, status }) => {
         const finding = report.findings.find((finding) => finding.id === item.findingId)
         const approachId = item.approachId ?? (finding && proposedApproach(finding)?.id)
-        return status === "fixed" || !approachId ? [] : [[item.findingId, { approachId, note: item.note ?? "" }] as const]
+        return !unfinished({ item, status }) || !approachId ? [] : [[item.findingId, { approachId, note: item.note ?? "" }] as const]
       }),
     ),
     answered: Object.fromEntries(outcome.items.map(({ item }) => [item.findingId, true as const])),
@@ -287,7 +289,7 @@ export function formatReviewSubmission(
   const prompt = [
     `Внеси выбранные улучшения в пакет «${plan.packageName}» по пути «${plan.packagePath}».`,
     "Активируй навык workflow-refactor и работай на рабочей копии пакета. Решение о сохранении, замене или отмене оставь аналитику.",
-    "Режим «Все выбранные подряд»: выполни все пункты последовательно за один ход и проверь результат каждого.",
+    `Режим «Все выбранные подряд»: выполни все пункты последовательно за один ход${fixes ? " и проверь результат каждого" : ""}.`,
     "Выбор в карточке — согласие аналитика на эти действия в рабочей копии, включая удаление и замену узлов: выполняй их и не переспрашивай.",
   ]
 
@@ -296,7 +298,10 @@ export function formatReviewSubmission(
       "Это продолжение исправления, начатого в этом разговоре: работай в той же рабочей копии и сделанное не повторяй. Прежде чем править снова, посмотри по схеме, что от прошлой попытки уже есть.",
     )
 
-  if (report.exportsPresent.length) {
+  if (tidied)
+    prompt.push("Ради названий узлов ничего не выполняй, ни до, ни после: переименование готовый расчёт не сбрасывает.")
+
+  if (fixes && report.exportsPresent.length) {
     const exports = report.exportsPresent.map((node) => node.label).join(", ")
     prompt.push(`Узлы выгрузки: ${exports}. Перед их запуском приложение само спросит аналитика, в чате о них не спрашивай.`)
   }
@@ -329,7 +334,8 @@ export function formatReviewSubmission(
           : "Уточнение пользователя (имеет приоритет над выбранным подходом)"
         lines.push(`   ${noteLabel}: ${item.note}`)
       }
-      if (before?.status === "unchecked") lines.push(`   В прошлый раз изменено, но не проверено: ${before.text}`)
+      if (before?.status === "unchecked")
+        lines.push(`   В прошлый раз ${offer ? "сделано не всё" : "изменено, но не проверено"}: ${before.text}`)
       if (before?.status === "failed") lines.push(`   В прошлый раз не вышло: ${before.text}`)
 
       return lines.join("\n")
@@ -344,9 +350,11 @@ export function formatReviewSubmission(
 
   const told = fixes
     ? `«Исправил N из ${fixes}, ваш пакет не тронут», где N — только выполненные и проверенные пункты${tidied ? ", порядок в схеме в этот счёт не входит" : ""}; сами пункты не перечисляй`
-    : "«Навёл порядок в схеме, ваш пакет не тронут», а если вышло не со всеми узлами, скажи, сколько названий готово и сколько осталось"
+    : "«Навёл порядок в схеме, расчёт не запускал, ваш пакет не тронут», а если вышло не со всеми узлами, скажи, сколько названий готово и сколько осталось"
+  const rows =
+    " Результат отчёта прочитай на копии до первой правки и после последней; если числа изменились, сразу после этой строки дай таблицу «Было» и «Стало» по строкам отчёта. Ничего ради неё не складывай и не пересчитывай: только прочитанные значения."
   prompt.push(
-    `Итог по каждому findingId сдай через ${packageFixReportTool}: карточка покажет его по пунктам. В чате напиши одной строкой ${told}. Результат отчёта прочитай на копии до первой правки и после последней; если числа изменились, сразу после этой строки дай таблицу «Было» и «Стало» по строкам отчёта. Ничего ради неё не складывай и не пересчитывай: только прочитанные значения.`,
+    `Итог по каждому findingId сдай через ${packageFixReportTool}: карточка покажет его по пунктам. В чате напиши одной строкой ${told}.${fixes ? rows : ""}`,
   )
 
   return {
@@ -366,6 +374,8 @@ export type ReviewRound = {
   last: boolean
   /** The agent did or said something, so the turn has a place for its result. */
   begun: boolean
+  /** The names that the steps of this round gave to nodes, by GUID in lower case. */
+  names: ReadonlyMap<string, string>
 }
 
 /** What is left of a conversation after an undo. */
@@ -377,19 +387,45 @@ function kept(messages: readonly ReviewHistoryMessage[], revertID: string | unde
 /** Every fix sent from a review, in order, with the result the agent handed in for it. */
 export function reviewRounds(messages: readonly ReviewHistoryMessage[], reviewTurnID: string, revertID?: string) {
   const rounds: ReviewRound[] = []
+  const turns = new Map<ReviewRound, ReviewHistoryMessage[]>()
   let current: ReviewRound | undefined
   for (const message of kept(messages, revertID)) {
     if (message.type === "user") {
       if (current) current.last = false
       const plan = readPackageReviewPlan(message.metadata?.[packageReviewPlanMarker])
-      current = plan?.reviewTurnID === reviewTurnID ? { promptID: message.id, plan, last: true, begun: false } : undefined
+      current = plan?.reviewTurnID === reviewTurnID ? { promptID: message.id, plan, last: true, begun: false, names: new Map() } : undefined
       if (current) rounds.push(current)
     }
     if (message.type !== "assistant" || !current || !message.content?.length) continue
     current.begun = true
     current.record = fixRecord(message.content) ?? current.record
+    if (current.plan.selected.some((item) => item.findingId === tidySchemeFindingId))
+      turns.set(current, [...(turns.get(current) ?? []), message])
   }
+  for (const [round, turn] of turns) round.names = givenNames(turn)
   return rounds
+}
+
+const decodeRename = Schema.decodeUnknownOption(
+  Schema.Struct({
+    operation_id: Schema.String,
+    target: Schema.Struct({ kind: Schema.Literal("existing"), label: Schema.String, ref: Schema.Struct({ node_id: Schema.String }) }),
+  }),
+)
+
+function givenNames(turn: readonly ReviewHistoryMessage[]) {
+  const steps = turn as Parameters<typeof stepShown>[0]
+  return new Map(
+    turn.flatMap((message) =>
+      (message.content ?? []).flatMap((part) => {
+        if (part.type !== "tool" || part.name !== "loginom_dock_node_apply" || !part.state || !("input" in part.state)) return []
+        const step = Option.getOrUndefined(decodeRename(part.state.input))
+        return step && stepShown(steps, step.operation_id)
+          ? [[step.target.ref.node_id.toLowerCase(), step.target.label] as const]
+          : []
+      }),
+    ),
+  )
 }
 
 /** The review a fixing turn came from: by its prompt, or by its result while the prompt is not loaded. */
@@ -420,9 +456,15 @@ export type ReviewOutcome = {
   /** «Исправил N из M» is about the findings. The offer to tidy the diagram has a line of its own. */
   fixed: number
   total: number
+  /** What the nodes of the offer are called now, by GUID in lower case. */
+  names: ReadonlyMap<string, string>
   /** Whether the agent handed in the latest round's result. */
   reported: boolean
 }
+
+/** Whether another round could still do it. A name that cannot be given is told once and does not come back. */
+export const unfinished = ({ item, status }: ReviewOutcome["items"][number]) =>
+  status !== "fixed" && !(status === "failed" && item.findingId === tidySchemeFindingId)
 
 export function reviewOutcome(rounds: readonly ReviewRound[]): ReviewOutcome {
   const items = new Map<string, ReviewOutcome["items"][number]>()
@@ -437,6 +479,7 @@ export function reviewOutcome(rounds: readonly ReviewRound[]): ReviewOutcome {
     items: all,
     fixed: findings.filter((entry) => entry.status === "fixed").length,
     total: findings.length,
+    names: new Map(rounds.flatMap((round) => [...round.names])),
     reported: rounds.at(-1)?.record !== undefined,
   }
 }
@@ -458,7 +501,7 @@ export function uncheckedEdits(messages: readonly ReviewHistoryMessage[], packag
     const record = message.type === "assistant" && message.content ? fixRecord(message.content) : undefined
     if (!record || !samePackage(record.packagePath, packagePath)) continue
     for (const item of record.items)
-      if (item.status === "unchecked") open.set(item.findingId, titles.get(item.findingId) ?? item.text)
+      if (item.status === "unchecked" && item.findingId !== tidySchemeFindingId) open.set(item.findingId, titles.get(item.findingId) ?? item.text)
       else open.delete(item.findingId)
   }
   return [...open.values()]

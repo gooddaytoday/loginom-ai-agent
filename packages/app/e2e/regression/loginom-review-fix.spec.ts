@@ -83,7 +83,7 @@ const tidy: PackageReviewReport["findings"][number] = {
   severity: "low",
   title: "Навести порядок в схеме",
   evidence: "Узел14 → Выручка по филиалам\nФильтр 1 → Продажи за март",
-  nodes: [{ label: "Узел14" }, { label: "Фильтр 1" }],
+  nodes: [{ label: "Узел14", guid: "guid-14" }, { label: "Фильтр 1", guid: "guid-1" }],
   approaches: [{ id: "names", label: "Дать узлам понятные названия", description: "Формулы и связи не изменятся." }],
 }
 
@@ -117,7 +117,7 @@ const plan = (...ids: string[]): PackageReviewPlan => ({
 })
 
 const fix = (
-  options: { items?: (typeof PackageFixItem.Type)[]; completed?: boolean; sent?: string[] } = {},
+  options: { items?: (typeof PackageFixItem.Type)[]; completed?: boolean; sent?: string[]; names?: Record<string, string> } = {},
 ): SessionMessageInfo[] => [
   {
     ...userMessage([userText("Внеси выбранные улучшения")], { id: "msg_2000_fix", created: 1700000100000 }),
@@ -125,6 +125,10 @@ const fix = (
   },
   assistantMessage(
     [
+      ...Object.entries(options.names ?? {}).map(([node_id, label]) =>
+        toolPart(`prt_name_${node_id}`, "loginom_dock_node_apply", "completed",
+          { operation_id: node_id, target: { kind: "existing", type: "transform.filter_data", label, ref: { node_id } } },
+          { output: "ok", metadata: { loginom: { v: 1, operationId: node_id, state: "settled", status: "SUCCEEDED" } } })),
       ...(options.items
         ? [toolPart("prt_fix", packageFixReportTool, "completed", {}, { output: "ok", metadata: { [packageFixMarker]: {
             version: 1, reviewTurnID: reviewID, packagePath: report.packagePath, items: options.items,
@@ -280,7 +284,7 @@ test("the offer waits for an open question instead of sending the plan past it",
   expect(prompts).toEqual([])
 })
 
-const named = { findingId: "tidy-scheme", status: "fixed" as const, text: "14 узлов получили понятные названия. Формулы и связи прежние.", checkedBy: "op-2" }
+const named = { findingId: "tidy-scheme", status: "fixed" as const, text: "2 узла получили понятные названия. Ради них расчёт не запускал, формулы и связи не менял.", checkedBy: "op-2" }
 
 test("the names have a result line of their own, outside «Исправил N из M»", async ({ page }) => {
   const { cards } = await open(page, [
@@ -289,12 +293,34 @@ test("the names have a result line of their own, outside «Исправил N и
   ])
   const card = cards.filter({ has: page.getByText("Отправлено · 3") })
   await expect(card.getByRole("heading", { name: "Исправил 1 из 3" })).toBeVisible()
-  await expect(finding(card, "tidy-scheme")).toContainText(
-    "Исправлено и проверено: 14 узлов получили понятные названия. Формулы и связи прежние.",
-  )
+  // Nothing was calculated for the names, so the line does not call them checked.
+  await expect(finding(card, "tidy-scheme")).toContainText(named.text)
+  await expect(finding(card, "tidy-scheme")).not.toContainText("проверено")
   await expect(card.locator('li[data-finding-id="tidy-scheme"]')).toHaveCount(0)
   await expect(card.getByRole("button", { name: "Навести порядок в схеме" })).toHaveCount(0)
   await expect(card.getByRole("button", { name: "Доделать 2" })).toBeEnabled()
+})
+
+test("the opened result shows the names that nodes have now, not the promised ones", async ({ page }) => {
+  const text = "1 из 2 узлов получил понятное название, «Фильтр 1» остался прежним: Loginom не дал его сменить."
+  const { cards } = await open(page, [
+    ...reviewOf({ ...report, findings: [tidy] }),
+    ...fix({ items: [{ ...named, text }], sent: ["tidy-scheme"], names: { "guid-14": "Выручка по городам" } }),
+  ])
+  const card = cards.last()
+  await expect(finding(card, "tidy-scheme")).toContainText(text)
+  await card.getByRole("button", { name: "Порядок в схеме", exact: true }).click()
+  await expect(card.getByText("Узел14 → Выручка по городам")).toBeVisible()
+  await expect(card.getByText("Фильтр 1: название прежнее")).toBeVisible()
+  await expect(card.getByText("Продажи за март")).toHaveCount(0)
+})
+
+test("a fix that is not checked still holds the copy back beside the names", async ({ page }) => {
+  const { cards } = await open(page, [
+    ...reviewOf({ ...report, findings: [...report.findings, tidy] }),
+    ...fix({ items: [items[0]!, items[1]!, named], sent: ["period", "returns", "tidy-scheme"] }),
+  ])
+  await expect(cards.last().getByText("Не всё проверено: заменять исходный пакет рано.")).toBeVisible()
 })
 
 test("the top line names the names when nothing else came out", async ({ page }) => {
@@ -322,8 +348,8 @@ test("the numbers agree while the fixes and the names are in work", async ({ pag
 for (const [status, text, heading, hint] of [
   ["fixed", named.text, "Навёл порядок в схеме", "Правки в рабочей копии."],
   ["unchecked", "переименовал 9 узлов из 14, дальше связь с Loginom прервалась", "Навёл порядок не до конца",
-    "Правки в рабочей копии. Не всё проверено: заменять исходный пакет рано."],
-  ["failed", "Loginom не принял ни одного названия", "Порядок навести не вышло", "Правок в рабочей копии нет."],
+    "Правки в рабочей копии."],
+  ["failed", "узлы лежат в другом модуле", "Порядок навести не вышло", "Правок в рабочей копии нет."],
 ] as const)
   test(`a round with nothing but names says what came of them: ${status}`, async ({ page }) => {
     const { prompts, cards } = await open(page, [
@@ -338,7 +364,8 @@ for (const [status, text, heading, hint] of [
     const above = cards.filter({ hasText: "Отправлено: навести порядок в схеме. Итог ниже, под ответом агента." })
     await expect(above).toBeVisible()
     await expect(above.getByRole("button", { name: "Показать замечания" })).toHaveCount(0)
-    if (status === "fixed") return void (await expect(card.getByRole("button", { name: /Доделать|Исправить|Навести/ })).toHaveCount(0))
+    // Names that cannot be given do not come back as work to finish.
+    if (status !== "unchecked") return void (await expect(card.getByRole("button", { name: /Доделать|Исправить|Навести/ })).toHaveCount(0))
     await card.getByRole("button", { name: "Доделать порядок в схеме" }).click()
     await expect.poll(() => prompts.length).toBe(1)
     expect(prompts[0]!.text).toContain(text)
