@@ -5819,17 +5819,19 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           operation.packageEpoch??=packageEpoch;
           // Configured since this package was opened, so Loginom knows its fields without a run. A new caption, a dropped link and
           // Close configure nothing; Save As that reopened the package brought everything back as saved.
-          operation.configuredHere=id=>{
+          const configuredHere=matches=>{
             let configured=false;
             for(const done of operations.values()){
               const step=done.nodeApply,request=step?.request;
               if(done.outcome?.output?.reopened===true)configured=false;
-              else if(done!==operation&&done.packageEpoch===operation.packageEpoch&&done.outcome?.status==='SUCCEEDED'&&step?.node?.node_id===id
+              else if(done!==operation&&done.packageEpoch===operation.packageEpoch&&done.outcome?.status==='SUCCEEDED'&&step?.node&&matches(step)
                 &&request.finish!=='close'&&!request.remove_inputs?.length&&!captionOnlyRename(request)
                 &&![NODE_READ_MODE,NODE_ADD_ONLY_MODE].includes(request.mode))configured=true;
             }
             return configured;
           };
+          operation.configuredHere=id=>configuredHere(step=>step.node.node_id===id);
+          operation.submodelConfiguredHere=()=>configuredHere(step=>step.request.target.type==='control.supernode');
           // Only trusted host code supplies drivers, never a tool request.
           // Internal node readers return both typed action outcomes and plain
           // native observations. The real bridge accepts typed envelopes only;

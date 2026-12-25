@@ -141,6 +141,25 @@ test('in a reopened package an inner edit behind a node that has not run is refu
  assert.deepEqual(await run('programming.python',['inner']),{error:null,skipped:true});
  assert.deepEqual(await run('transform.sorting',['inner']),{error:null,skipped:true});
 });
+// Seen on the stand: the reopened submodel showed a new inner Calculator 4 of 7 fields, all linked, though the outer source had run.
+test('a new node on the input of a reopened submodel is refused before it is created, until the submodel has run',async()=>{
+ const run=async({finish='done',active=false,built=false,source='in',variables=false}={})=>{
+  const input={source:ref(source),output:0,input:0};
+  const f=fixture({nodes:[boundary,node('calc')],inactive:active?[]:['in'],request:{finish,target:{kind:'new',type:'transform.calculator',label:'Итог'},...(variables?{inputs:[],variable_inputs:[{...input,kind:'variables'}]}:{inputs:[input]})}});
+  f.options.operation.submodelConfiguredHere=()=>built;let created=0;
+  const drivers=withSourceActivation({beforeTarget:async()=>{created++;return {verified:true};}},f.options,{...config,...f.runner});
+  const error=await drivers.beforeTarget({deadline:Date.now()+60000}).then(()=>null,e=>e);assert.deepEqual(f.runs,[]);
+  return {error,created};
+ };
+ for(const finish of ['done','execute']){
+  const {error,created}=await run({finish}),{instruction,...refusal}=error.nodePhaseRefusal;
+  assert.equal(created,0);assert.deepEqual(refusal,{phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true});
+  assert.ok(error.message.endsWith(instruction));assert.match(error.message,/shows only a part of its fields.*No node was created/);
+  assert.match(instruction,/direction:"leave".*control\.supernode.*finish:"execute".*output is not connected.*replace_existing:true.*enter it again/);
+ }
+ // Variables of a submodel keep their saved definitions.
+ for(const options of [{active:true},{built:true},{source:'calc'},{variables:true}])assert.deepEqual(await run(options),{error:null,created:1},JSON.stringify(options));
+});
 // The order of control.supernode.md in a new draft: a database import placed with Done feeds the submodel, a node follows it.
 test('a scenario built step by step with finish done is not refused for its own steps',async()=>{
  const nodes=[node('base','imports.database'),node('sub','control.supernode'),node('after')];
