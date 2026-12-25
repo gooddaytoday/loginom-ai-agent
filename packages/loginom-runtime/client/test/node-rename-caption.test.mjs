@@ -24,6 +24,24 @@ test('a caption-only rename passes admission for every registered node type',()=
  assert.deepEqual(refused,[]);
 });
 
+test('a caption-only rename needs no card of its type, any other change of the node still does',()=>{
+ const bindings=createUserWorkflowBindings();
+ for(const type of types){
+  assert.equal(bindings.checkNodeDescription(rename(type)),null,type);
+  for(const change of [r=>{r.finish='execute';},r=>{r.parameters={x:1};},r=>{r.inputs=[{source:ref('source'),output:0,input:0}];},r=>{r.target.kind='new';},r=>{delete r.target.label;}]){
+   const request=rename(type);change(request);
+   assert.equal(bindings.checkNodeDescription(request)?.error.code,'NODE_TYPE_NOT_DESCRIBED',type+change);
+  }
+ }
+});
+
+test('a caption with a forbidden character is refused by a text that names those characters',()=>{
+ const {inputSchema}=userNodeTool(nodeApiTools.find(tool=>tool.name==='dock_node_apply'));
+ for(const character of [';','|','<','>','"',"'",'\\'])
+  assert.throws(()=>validateActionParameters(inputSchema.properties.target.properties.label,'Крупные'+character+' сверху','parameters.target.label'),
+   /parameters\.target\.label: string does not match the required pattern\..*No ; \| < >, single\/double quotes, backslash/);
+});
+
 // Types whose own rules refuse empty parameters: any other change still has to satisfy them.
 const strict=['transform.calculator','transform.reform_columns','transform.union_data','imports.text','imports.excel','integration.soap_request',
  'control.loop','control.condition','control.supernode_output','variables.user','preprocessing.binning','preprocessing.coarse_classes',

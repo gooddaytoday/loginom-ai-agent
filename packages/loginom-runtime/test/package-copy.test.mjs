@@ -1949,6 +1949,15 @@ test('D41 a new agent copy skips names held by unresolved write records', async 
   assert.deepEqual(retry, first);
 });
 
+// Seen live: a copy was deleted, and Loginom still held the lock of its earlier session. The new copy took the free
+// name, opened for reading only, and every way out of it was refused.
+test('a new agent copy skips a name that an earlier Loginom session still locks', async t => {
+  const {server, storage} = await fixture(t, {start:false});
+  const busy = storage.busy;
+  storage.busy = async path => path === '/user/Продажи — правка агента.lgp' || busy(path);
+  assert.equal((await server.execute('begin', {originalPath:original})).path, '/user/Продажи — правка агента 2.lgp');
+});
+
 // D17(в), owner decision 3 (A19 №2/№4, B19 №2): a save of the agent copy under a new name was refused («Save requires
 // the owned agent copy»). The copy is saved under a free name in the user's folder or the original's folder; the
 // original, the open copy and its card stay as they are, the journal records the file, and no existing name is replaced.

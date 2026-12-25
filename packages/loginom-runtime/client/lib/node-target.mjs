@@ -103,6 +103,13 @@ const node = (graph, id) => {
   return matches[0];
 };
 
+// The tid of a foreign link repeats both captions, so a rename changes the text of the links of that node. Compare those
+// by their native ends and ports; every other link, or one whose ends are unknown, still by its text.
+const foreignLinks=(graph,renamed)=>renamed===undefined?graph.foreign_links:graph.foreign_links?.map((tid,i)=>{
+  const end=graph.foreign_link_ends?.[i],ports=/\|(Output_[^;|]+)\|.*\|(Input_[^;|]+)$/.exec(tid);
+  return ports&&(end?.source===renamed||end?.target===renamed)?JSON.stringify([end.source,ports[1],end.target,ports[2]]):tid;
+}).sort();
+
 // One comparison is shared by immediate verification and lost-reply recovery.
 export function verifyNodeTargetEffect(effect, after, positionMatches) {
   const before=effect.before,p=effect.parameters,kind=effect.kind;
@@ -165,7 +172,8 @@ export function verifyNodeTargetEffect(effect, after, positionMatches) {
       &&![...after.links,...after.variable_links??[],...after.rest_connection_links??[]].some(touches)&&same(remaining(before),remaining(after))
       ?{removed_links:before.links.filter(touches),removed_variable_links:(before.variable_links??[]).filter(touches),removed_service_links:service}:null;
   }
-  if(!same(after.foreign_links,before.foreign_links))return null;
+  const [linksAfter,linksBefore]=[after,before].map(g=>foreignLinks(g,kind==='rename'?p.ref.node_id:undefined));
+  if(!same(linksAfter,linksBefore))return null;
   if(kind==='add_variable_input'){
     let current,original;try{current=node(after,p.ref.node_id);original=node(before,p.ref.node_id);}catch{return null;}
     const ports=current.variable_inputs,old=original.variable_inputs;
@@ -468,7 +476,7 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
     }
   };
   const unchangedExcept = (before, after, ids, edges = []) => {
-    const retained = g => ({ nodes: g.nodes.filter(n => !ids.includes(n.ref.node_id)).map(domainNode), links: g.links.filter(e => !edges.includes(edgeKey(e))),variable_links:(g.variable_links??[]).filter(e=>!edges.includes(edgeKey(e))), foreign_links: g.foreign_links });
+    const retained = g => ({ nodes: g.nodes.filter(n => !ids.includes(n.ref.node_id)).map(domainNode), links: g.links.filter(e => !edges.includes(edgeKey(e))),variable_links:(g.variable_links??[]).filter(e=>!edges.includes(edgeKey(e))), foreign_links: foreignLinks(g, ids[0]) });
     return same(retained(before), retained(after));
   };
   if(beforeTarget){

@@ -37,7 +37,7 @@ const unasked=(graph,id)=>[...new Set(chain(graph,id).filter(n=>sideEffects(n?.t
 export const unaskedBefore=(graph,id)=>orderLinks(graph).some(e=>!e||e.target===id&&unasked(graph,e.source).length>0)
  ||(graph.links??[]).some(e=>e.target===id&&graph.nodes.find(n=>n.ref.node_id===e.source)?.boundary_role==='input');
 
-const caption=node=>'«'+String(node.label).slice(0,100)+'»';
+const caption=node=>node.boundary_role==='input'?'what feeds this submodel from outside':'«'+String(node.label).slice(0,100)+'»';
 export function refuseUnasked(request,source,nodes,reason){
  const names=nodes.slice(0,5).map(n=>n?caption(n):'a node placed before them by an execution-order link that could not be read').join(', ')+(nodes.length>5?' and '+(nodes.length-5)+' more':'');
  const silent=nodes.filter(n=>n&&runsWithoutQuestion(n.type)),questions=[
@@ -69,8 +69,17 @@ export async function activateSources(options,ctx,config){
    ready:s=>s.prepared_node_context?.surface==='graph'&&s.wizard?.status==='absent'&&s.node_outputs?.verified===true});
   const ports=source.kind==='table'?state.node_outputs.ports:state.node_outputs.variable_ports??[];
   if(ports.find(p=>p.index===source.output)?.active!==false)continue;
-  const nodes=request.finish==='done'?unasked(graph,source.node_id):[];
-  if(nodes.length)refuseUnasked(request,found,nodes,'The source '+caption(found)+' of this node has not run in this session, so Loginom shows only a part of its fields.');
+  if(request.finish==='done'){
+   const nodes=unasked(graph,source.node_id);
+   if(nodes.length){
+    // Building step by step goes on behind a node configured in this window, and a submodel's output cannot be executed
+    // itself. The check of a union of variables would run the source.
+    if(request.target.type!=='control.supernode_output'&&(!operation.configuredHere?.(source.node_id)||request.target.type==='variables.column_union'))
+     refuseUnasked(request,found,nodes,'The source '+caption(found)+' of this node has not run in this session, so Loginom shows only a part of its fields.');
+    // The later steps may not run it either.
+    operation.skippedSource=true;continue;
+   }
+  }
   const priorEffect=operation.nodeApply?.target_preflight_effect_possible;
   const driver=(config.createDriver??createNodeExecutionProcedure)(channel,found.ref);
   await driver.prepare();

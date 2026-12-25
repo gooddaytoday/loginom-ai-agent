@@ -120,6 +120,42 @@ for(const [name,foreign,idle] of [
  assert.deepEqual(f.runs,idle?[]:['middle']);
 });
 
+// The submodel is built with finish done and runs only from outside, so its output is connected to a node that has not run.
+const boundary=node('in','bg-vendor-icon-nullvendor',{boundary_role:'input',label:'Входной узел'});
+for(const origin of ['transform.calculator','integration.rest_request'])
+test('finish done connects the output of a submodel to an inner node that has not run, behind '+origin,async()=>{
+ const f=fixture({nodes:[boundary,node('origin',origin),node('inner'),node('out','control.supernode_output',{boundary_role:'output'})],links:[link('in','origin'),link('origin','inner')],inactive:['inner'],
+  request:{finish:'done',mode:'tabular_boundary',parameters:{},target:{kind:'existing',type:'control.supernode_output',ref:ref('out')},inputs:[{source:ref('inner'),output:0,input:0}]}});
+ await f.run();
+ assert.deepEqual(f.runs,[]);
+});
+test('in a reopened package an inner edit behind a node that has not run is refused: what the submodel pulls in is unknown',async()=>{
+ const run=async(type,placed=[])=>{
+  const f=fixture({nodes:[boundary,node('origin',type),node('inner'),node('edited')],links:[link('in','origin'),link('origin','inner'),link('inner','edited')],inactive:['inner'],request:{finish:'done'}});
+  f.options.operation.configuredHere=id=>placed.includes(id);
+  const error=await f.run().then(()=>null,e=>e);assert.deepEqual(f.runs,[]);return {error,skipped:f.options.operation.skippedSource};
+ };
+ assert.ok(refused((await run('transform.sorting')).error,'inner','what feeds this submodel from outside'));
+ assert.ok(refused((await run('programming.python')).error,'inner','«origin»'));
+ // Built in this window: the step goes on, and the later steps know that this source has not run.
+ assert.deepEqual(await run('programming.python',['inner']),{error:null,skipped:true});
+ assert.deepEqual(await run('transform.sorting',['inner']),{error:null,skipped:true});
+});
+// The order of control.supernode.md in a new draft: a database import placed with Done feeds the submodel, a node follows it.
+test('a scenario built step by step with finish done is not refused for its own steps',async()=>{
+ const nodes=[node('base','imports.database'),node('sub','control.supernode'),node('after')];
+ for(const [target,type,inputs,links] of [
+  ['sub','control.supernode',[{source:ref('base'),output:0,input:0}],[]],
+  ['after','transform.calculator',[{source:ref('sub'),output:0,input:0}],[link('base','sub')]],
+ ]){
+  const f=fixture({nodes,links,inactive:['base','sub'],request:{finish:'done',target:{kind:'existing',type,ref:ref(target)},inputs}});
+  f.options.operation.configuredHere=()=>true;
+  await f.run();assert.deepEqual(f.runs,[],target);assert.equal(f.options.operation.skippedSource,true);
+  f.options.operation.configuredHere=()=>false;
+  await assert.rejects(f.run(),error=>refused(error,target==='sub'?'base':'sub'));
+ }
+});
+
 test('a source that has run needs no second run, whatever stands before it',async()=>{
  const f=fixture({nodes:[node('export','exports.text'),node('middle'),node('edited')],links:[link('middle','edited')],foreign:order('export','middle'),request:{finish:'done'}});
  await f.run();
@@ -187,6 +223,21 @@ for(const [name,request,runs] of [
   if(runs&&finish==='done'&&origin!=='imports.text'){await assert.rejects(run,error=>refused(error,'middle','«origin»'));assert.equal(checked,0);}
   else{await run;assert.equal(checked,1);}
  }
+});
+
+for(const kind of ['new','existing'])for(const [name,nodes,links] of [
+ ['a REST placed in this window',[node('rest','integration.rest_request'),node('vars','variables.from_table')],[link('rest','vars')]],
+ ['the input of a submodel',[boundary,node('vars','variables.from_table')],[link('in','vars')]],
+])test('finish done and '+kind+' manual union of variables behind '+name+': its check would run the source',async()=>{
+ const f=fixture({nodes:[...nodes,node('edited','variables.column_union')],links,inactive:['vars'],request:{finish:'done',mode:'append_variables',
+  target:kind==='new'?{kind,type:'variables.column_union'}:{kind,type:'variables.column_union',ref:ref('edited')},parameters:{column_union:{mapping:'manual'}},
+  variable_inputs:[{source:ref('vars'),output:0,input:0,kind:'variables'}]}});
+ f.options.operation.configuredHere=()=>true;let checked=0;
+ const run=()=>withSourceActivation({beforeTarget:async()=>{checked++;return {verified:true};}},f.options,{...config,...f.runner}).beforeTarget({deadline:Date.now()+60000});
+ await assert.rejects(run(),error=>refused(error,'vars'));assert.equal(checked,0);assert.deepEqual(f.runs,[]);
+ // The automatic check runs even a source that has run.
+ f.options.operation.parameters.parameters={};
+ await assert.rejects(run(),error=>refused(error,'vars'));assert.equal(checked,0);
 });
 
 test('tree conversions keep their own source route',()=>{

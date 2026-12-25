@@ -45,6 +45,36 @@ function fixture() {
   }};
  return {adapter,operation,calls,events,get graph(){return graph;},run:(r=request())=>prepareNodeTarget({request:r,operation,adapter,record:async e=>{events.push(e);return e;}})};
 }
+// Loginom writes both captions into the tid of a connection and of an execution-order link, and the reader sorts by tid.
+function drawForeign(graph,links){
+ const label=id=>graph.nodes.find(n=>n.ref.node_id===id).label.replaceAll(' ','_');
+ const read=links.map(([source,output,target,input])=>({tid:'MF;TF-1;Graph;'+label(source)+'|'+output+'|'+label(target)+'|'+input,source,target})).sort((a,b)=>a.tid<b.tid?-1:1);
+ graph.foreign_links=read.map(l=>l.tid);graph.foreign_link_ends=read.map(({source,target})=>({source,target}));
+}
+function linkedFixture(){
+ const f=fixture(),links=[['server','Output_Connection-0','import','Input_Connection-0'],['source','Output_Order','import','Input_Order'],['server','Output_Connection-0','other','Input_Connection-0']];
+ for(const [id,label] of [['import','Импорт'],['server','Сервер'],['other','Другой импорт']])f.graph.nodes.push({ref:ref(id),type:'imports.database',label,position:{x:8,y:8},inputs:[],outputs:[0]});
+ drawForeign(f.graph,links);let after=()=>{};
+ f.adapter.mutate=async effect=>{
+  f.calls.push(effect.kind);f.graph.nodes.find(n=>n.ref.node_id===effect.parameters.ref.node_id).label=effect.parameters.label;
+  drawForeign(f.graph,links);after(f.graph,links);return {status:'SUCCEEDED',cleanup_complete:true,effect_possible:true};
+ };
+ return {...f,graph:f.graph,then:change=>{after=change;},rename:(id,label)=>f.run({...request(),inputs:[],target:{kind:'existing',type:'imports.database',ref:ref(id),label}})};
+}
+for(const [id,label] of [['import','Ящик'],['server','Архив продаж'],['other','Архив']])test('a node keeps its connection and order links through a rename: '+id,async()=>{
+ const f=linkedFixture(),result=await f.rename(id,label);
+ assert.equal(result.status,'SUCCEEDED',result.error);assert.deepEqual(f.calls,['rename']);assert.equal(result.node.label,label);
+});
+for(const [name,change] of [
+ ['its own link is gone',(g,links)=>drawForeign(g,links.slice(1))],
+ ['its own link leads elsewhere',(g,links)=>drawForeign(g,[['server','Output_Connection-0','source','Input_Connection-0'],...links.slice(1)])],
+ ['its own link uses another port',(g,links)=>drawForeign(g,[['server','Output_Connection-0','import','Input_Connection-1'],...links.slice(1)])],
+ ['a link of other nodes changed',(g,links)=>drawForeign(g,links.slice(0,2))],
+ ['the ends are unknown',g=>{delete g.foreign_link_ends;}],
+])test('a rename is not confirmed when '+name,async()=>{
+ const f=linkedFixture();f.then(change);const result=await f.rename('import','Ящик');
+ assert.equal(result.status,'AMBIGUOUS');assert.deepEqual(f.calls,['rename']);
+});
 test('manual graph edit after baseline and before the first gesture refuses the step without a write',async()=>{
  const f=fixture();
  const result=await prepareNodeTarget({request:request(),operation:f.operation,adapter:f.adapter,record:async e=>{

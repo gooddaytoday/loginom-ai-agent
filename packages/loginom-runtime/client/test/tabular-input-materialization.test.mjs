@@ -33,7 +33,7 @@ const retypedMapping={...partial,autosync:true,
   target_fields:[typed('margin','integer'),typed('region_code','string',null),typed('revenue','integer'),typed('cost','integer'),
     typed('store_id','string'),{...typed('COL10','integer','region_code')},typed('payroll','integer')]};
 
-function fixture({materialized=false,executionFails=false,mappings=[],finish='execute',python=false,noFields=false,tabular,linked=true,stays=false,initial,failure,timeoutCondition,edits=false,graph={}}={}){
+function fixture({materialized=false,executionFails=false,mappings=[],finish='execute',python=false,noFields=false,tabular,linked=true,stays=false,initial,failure,timeoutCondition,edits=false,graph={},skippedSource}={}){
   const calls=[],records=[];
   let surface='graph',executed=materialized;
   const state=()=>({prepared_node_context:{...node,verified:true,surface,locked:false},
@@ -71,7 +71,7 @@ function fixture({materialized=false,executionFails=false,mappings=[],finish='ex
     configurationObservation:{condition:'node wizard',ready:()=>true}}:undefined);
   const request={operation_id:'calc-apply',contract_revision:'1.0.0',document_id:'doc',workflow_ref:{workflow_id:'flow'},
     target:{kind:'existing',type:'transform.calculator',ref:node},inputs:[],mappings,mode:'expression',parameters:{expressions:[]},finish};
-  const operation={id:'calc-apply',deadline:Date.now()+60000,nodeApply:{request,node,phases:[]},
+  const operation={id:'calc-apply',deadline:Date.now()+60000,skippedSource,nodeApply:{request,node,phases:[]},
     // The graph adapter refuses while a wizard is open (stand: «Workflow navigation changed»).
     nodeTargetAdapter:{observe:async()=>{if(surface!=='graph')throw Error('Workflow navigation changed');return {complete:true,document_id:'doc',workflow_ref:{workflow_id:'flow'},nodes:[],
       links:linked?[{source:'join',output:0,target:node.node_id,input:0}]:[],foreign_links:[],...graph};}}};
@@ -112,6 +112,16 @@ test('a Done-only apply does not run '+name,async()=>{
   for(const options of [{finish:'execute',graph},{finish:'done',graph:{...ordered,nodes:[{...ordered.nodes[0],type:'transform.sorting'}]}}]){
     const g=fixture(options);await g.run();assert.ok(g.calls.includes('execute:execute'));
   }
+});
+
+for(const options of [{},{noFields:true}])
+test('a Done-only apply behind a source that was left idle does not run the node to read '+(options.noFields?'an empty input':'unlinked fields'),async()=>{
+  const f=fixture({...options,finish:'done',skippedSource:true});
+  await assert.rejects(f.run(),error=>error.nodePhaseRefusal?.proof.run_unasked===true&&/finish:"execute" and a NEW operation_id/.test(error.message));
+  assert.deepEqual(f.calls,['openInputPort','close']);
+  // An input that shows all its fields needs no run, and Execute was asked about.
+  const ready=fixture({materialized:true,finish:'done',skippedSource:true});await ready.run();assert.ok(!ready.calls.includes('execute:execute'));
+  const execute=fixture({...options,skippedSource:true});await execute.run();assert.ok(execute.calls.includes('execute:execute'));
 });
 
 test('a materialized input keeps the single read and commit',async()=>{
