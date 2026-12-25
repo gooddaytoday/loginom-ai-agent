@@ -94,6 +94,7 @@ function connectionsTouching(graph, ids) {
     rest_connection_links:(graph.rest_connection_links??[]).filter(touches),
     // An untyped native link does not prove which GUIDs it connects.
     foreign_links:(graph.foreign_links??[]).filter(tid=>!independentNative.has(tid)),
+    foreign_link_ends:(graph.foreign_link_ends??[]).filter(touches),
   };
 }
 const node = (graph, id) => {
