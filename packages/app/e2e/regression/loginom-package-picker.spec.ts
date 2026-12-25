@@ -1,80 +1,5 @@
-import { expect, test, type Page } from "@playwright/test"
-import { provider, sessionHref } from "../utils/app"
-import { loginomProductPlugin } from "../utils/loginom-settings"
-import { MockRpcError } from "../utils/mock-api"
-import { mockWorkspace, type WorkspaceInput } from "../utils/workspace"
-
-// The desktop product with the Loginom field and sidebar. Every package is made up.
-const file = (folder: string, name: string, modifiedAt: string) => ({
-  kind: "package" as const,
-  name: `${name}.lgp`,
-  path: `${folder}/${name}.lgp`,
-  modifiedAt,
-  sizeBytes: 64_000,
-})
-
-const directory = (folder: string, name: string) => ({ kind: "folder" as const, name, path: `${folder}/${name}` })
-
-const stored = {
-  "/user": [
-    directory("/user", "Архив"),
-    directory("/user", "Закрытая"),
-    file("/user", "Выручка", "2026-02-03T12:00:00Z"),
-    file("/user", "Маржа", "2026-01-15T12:00:00Z"),
-  ],
-  "/user/Архив": [file("/user/Архив", "Маржа прошлого года", "2025-03-01T12:00:00Z")],
-  "/common": [file("/common", "Общая маржа", "2026-01-20T12:00:00Z")],
-}
-
-const plus = (page: Page) => page.locator('[data-action="composer-attach"]').filter({ visible: true })
-
-async function openProduct(
-  page: Page,
-  list: (folder: string) => Promise<void> | void = () => {},
-  configEntries: WorkspaceInput["configEntries"] = [],
-) {
-  const onRpc: WorkspaceInput["onRpc"] = async ({ rpcID, method, body }) => {
-    if (rpcID === "loginom.connection" && method === "probe") return { output: { reachable: true } }
-
-    if (rpcID === "loginom.connection")
-      return { output: { ok: true, value: {
-        revision: 1, generation: 1, url: "https://loginom.example/", username: "analyst", folder: "/user",
-        hasPassword: false, failed: false, state: "ready",
-      } } }
-
-    if (rpcID !== "loginom.packages" || method !== "list") return
-    const folder = String(Object(Object(body).input).folder)
-    await list(folder)
-    const entries = Object.entries(stored).find(([path]) => path === folder)?.[1]
-
-    return entries
-      ? { output: { folder, slow: false, entries } }
-      : new MockRpcError({ type: "unavailable", message: "No access" })
-  }
-
-  const view = await mockWorkspace(page, {
-    name: "Reports",
-    sessions: [{ id: "ses_picker", title: "Отчёт" }],
-    seed: { locale: "ru", storage: { "opencode.e2e.loginom-composer": "1", "opencode.e2e.loginom-navigation": "1" } },
-    plugins: [loginomProductPlugin],
-    provider: provider({ id: "sol", name: "Sol", variants: { high: {} } }),
-    onFileWrite: () => {},
-    configEntries,
-    onRpc,
-  })
-
-  await page.goto(`/e2e/utils/windows-menu.html?${new URLSearchParams({
-    server: view.server, os: "macos", path: sessionHref("ses_picker", "sidecar"),
-  })}`)
-  await expect(plus(page)).toBeEnabled()
-}
-
-async function openPicker(page: Page) {
-  await plus(page).click()
-  await page.getByRole("menuitem", { name: "Пакет из Loginom", exact: true }).click()
-
-  return page.getByRole("dialog", { name: "Пакет из Loginom" })
-}
+import { expect, test } from "@playwright/test"
+import { loginomPackages, openPicker, openProduct, packageSkills, plus } from "../utils/loginom-packages"
 
 test("the product's «+» menu says what each entry is for and shows the model", async ({ page }, testInfo) => {
   await openProduct(page)
@@ -97,9 +22,9 @@ test("the product's «+» menu says what each entry is for and shows the model",
 })
 
 test("with the terminal on, the shell row lines up with the rows above it", async ({ page }) => {
-  await openProduct(page, undefined, [
-    { type: "document", info: { permissions: [{ action: "shell", resource: "*", effect: "ask" }] } },
-  ])
+  await openProduct(page, {
+    configEntries: [{ type: "document", info: { permissions: [{ action: "shell", resource: "*", effect: "ask" }] } }],
+  })
   await plus(page).click()
   const rows = page.getByRole("menu").getByRole("menuitem")
   const left = async (name: string) => (await rows.getByText(name, { exact: true }).boundingBox())?.x
@@ -141,7 +66,7 @@ test("a folder without access says so and leaves the rest of the picker working"
 
 test("the picker opens with the folders it saw last while Loginom signs in again", async ({ page }) => {
   let held: Promise<void> | undefined
-  await openProduct(page, () => held)
+  await openProduct(page, { onRpc: loginomPackages(() => held).onRpc })
   const picker = await openPicker(page)
   await expect(picker.getByRole("option")).toHaveCount(2)
   await expect(picker.getByRole("button", { name: "Архив" })).toBeVisible()
@@ -168,3 +93,30 @@ test("the product's «/» list names what each command does, and an empty «@» 
   await page.getByRole("menuitem", { name: "Упомянуть файл или разговор", exact: true }).click()
   await expect(suggestions).toHaveText("Начните вводить имя файла или разговора")
 })
+
+for (const from of ["the field", "the packages page"])
+  test(`«Проверить пакет» on ${from} sends the request at once`, async ({ page }) => {
+    const prompts: unknown[] = []
+    await openProduct(page, { skills: packageSkills, onPrompt: ({ body }) => void prompts.push(body) })
+    const picker = await openPicker(page)
+    await picker.getByRole("option", { name: /^Маржа/ }).click()
+    const actions = page.getByRole("group", { name: "Что сделать с пакетом" })
+    await expect(actions).toBeVisible()
+
+    if (from === "the packages page") {
+      await actions.getByRole("button", { name: "Ещё" }).click()
+      await expect(page.getByRole("heading", { name: "Маржа.lgp" })).toBeVisible()
+    }
+
+    await page.getByRole("button", { name: /^Проверить пакет/ }).click()
+    await expect.poll(() => prompts).toMatchObject([
+      {
+        text: '@package-review Проверь пакет по пути "/user/Маржа.lgp". В пакете ничего не меняй.',
+        skills: [{ id: "package-review" }],
+        metadata: { shownText: "Проверить пакет «Маржа.lgp»", comments: [] },
+      },
+    ])
+    await expect(page.getByText("Проверить пакет «Маржа.lgp»", { exact: true })).toBeVisible()
+    await expect(actions).toHaveCount(0)
+    await expect(page.locator('[data-component="composer-editor"]')).toHaveText("")
+  })

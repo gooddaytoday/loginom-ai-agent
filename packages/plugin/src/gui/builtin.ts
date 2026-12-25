@@ -901,11 +901,12 @@ export interface ComposerSlotInput {
   /**
    * Adds the request as `appendSkillPrompt` does and sends the draft as the person's own message would go: with the
    * model, effort, folder and permissions chosen here. A running turn is not steered: the request waits for it.
-   * @param skill - The skill's stable id.
-   * @param text - The request to send after the mention.
+   * Nothing is sent while one of the skills is missing here.
+   * @param skills - The skills' stable ids.
+   * @param text - The request to send after the mentions.
    * @param shown - A short line the chat shows instead, when the person added nothing of their own.
    */
-  sendSkillPrompt(skill: string, text: string, shown?: string): void
+  sendSkillPrompt(skills: readonly string[], text: string, shown?: string): void
   /**
    * Opens a built-in plugin page without submitting the draft.
    * @param plugin - The id of the built-in plugin that owns the page.

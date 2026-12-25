@@ -28,7 +28,7 @@ import { unwrap } from "solid-js/store"
 import setupAppVerified from "./app-verified"
 import closeConversation from "./close-conversation"
 import { improveAction, reviewAction, stageDEntriesEnabled } from "./catalog"
-import { registerComposer } from "./composer"
+import { registerComposer, reviewRequest } from "./composer"
 import {
   DashboardLink,
   PackagePicker,
@@ -44,6 +44,7 @@ import { registerFilesAndSteps } from "./files-and-steps"
 import type definition from "./index"
 import { restoreLocalPackage, savedLocalPackagePath, saveLocalPackagePath } from "./local-package"
 import { transitionUploadWarning, type UploadWarningEvent, type UploadWarnings } from "./machine"
+import { createMessageRequests } from "./message-request"
 import { openModelServer } from "./model-server-dialog"
 import { modelServerSetupID } from "./model-server-setup"
 import { createNavigationActions } from "./navigation-actions"
@@ -170,16 +171,11 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const [opened, setOpened] = createSignal<{ server: string; sessionID: string; selection: RemotePackageSelection }>()
   const router = builtinContext(ctx).router
   let openingPackageAction = false
-  // A check asked where no message field is: the next field on that server sends it.
-  const [pendingReview, setPendingReview] = createSignal<RemotePackageSelection>()
+  const requests = createMessageRequests(ctx)
 
+  // Asked on a page without a message field: back to the field it was opened from, or a new one.
   const startReview = (selection: RemotePackageSelection) => {
-    setPendingReview(selection)
-    setTimeout(() => {
-      if (pendingReview() !== selection) return
-      setPendingReview(undefined)
-      ctx.toast.show({ variant: "error", title: ctx.t("failed") })
-    }, 15_000)
+    requests.send(reviewRequest(ctx, selection))
 
     // The packages page knows the field it was opened from; opened from the sidebar it has none.
     if (activePackages()?.ownerPath) return ctx.commands.run("common.goBack")
@@ -504,8 +500,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     opened,
     clearOpened: () => setOpened(undefined),
     run,
-    pendingReview,
-    clearPendingReview: () => setPendingReview(undefined),
+    requests,
   })
   registerStartScreen(ctx)
 
