@@ -96,8 +96,11 @@ export function dashboardPage(options: {
           }),
           `Построен по таблицам: ${page.sources.map((source) => `${quoted(source.node)}, строк: ${source.tables.map((table) => table.total).join(" и ")}`).join("; ")}.`,
           ...(page.partial ? ["В таблице на странице показаны не все строки, страница об этом говорит."] : []),
-          `Числа для ответа бери отсюда. Правка: снова ${dashboardPageTool} с page: "${name}" и всем описанием.`,
-        ].join("\n"),
+          `Числа для ответа бери отсюда. Правка: снова ${dashboardPageTool} с page: "${name}" и всем описанием; другие названия столбцов — labels.`,
+        ]
+          // A unit such as «шт.» already ends the sentence.
+          .map((line) => line.replace(/\.\.$/, "."))
+          .join("\n"),
         metadata: { [dashboardPageMarker]: record, createdFiles: created ? [name] : [] },
       }
     },
