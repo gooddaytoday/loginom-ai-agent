@@ -450,6 +450,37 @@ test("unavailable, changed targets and disposal ignore late completions", () => 
   expect(transition(disposed, result).state).toBe(disposed)
 })
 
+test("a connection that worked is not shown as working once its service is gone or starts again", () => {
+  const works = form({ ...fresh, generation: 1, state: "ready", hasPassword: true })
+  expect(view(works).connected).toBeDefined()
+  const polled = transition(works, { type: "refresh", now: 5000, background: true }).state
+  const reply = (result: Extract<Parameters<typeof transition>[1], { type: "status" }>["result"]) =>
+    transition(polled, { type: "status", attempt: polled.attempt, now: 5001, result })
+
+  const restarting = reply({ ok: true, state: "starting" })
+  expect(view(restarting.state)).toMatchObject({ connected: undefined, message: "serviceStarting" })
+  // It keeps asking, and the connection comes back by itself.
+  expect(restarting.effects).toMatchObject([{ type: "status" }])
+  const back = transition(restarting.state, {
+    type: "status",
+    attempt: restarting.state.attempt,
+    now: 6000,
+    result: { ok: true, value: { ...fresh, generation: 1, state: "ready", hasPassword: true } },
+  }).state
+  expect(view(back).connected).toBeDefined()
+
+  const gone = reply({ ok: false, issue: "unavailable", reason: "LOGINOM_HOST_CLOSED" }).state
+  expect(view(gone)).toMatchObject({ connected: undefined, message: "serviceUnavailable", retry: true })
+  // One slow answer of a busy service says nothing about the connection.
+  expect(view(reply({ ok: false, issue: "unavailable" }).state).connected).toBeDefined()
+
+  // What a person is typing is not thrown away.
+  const typed = transition(works, { type: "edit", patch: { username: "analyst2" } }).state
+  const asked = transition(typed, { type: "refresh", now: 5000, background: true, preserveDraft: true }).state
+  const kept = transition(asked, { type: "status", attempt: asked.attempt, now: 5001, result: { ok: true, state: "starting" } }).state
+  expect(view(kept).draft?.username).toBe("analyst2")
+})
+
 test("the form displays the secure storage issue on startup and after Save", () => {
   for (const issue of ["secretServiceUnavailable", "keychainUnavailable"] as const) {
     const result = { ok: false, issue } as const

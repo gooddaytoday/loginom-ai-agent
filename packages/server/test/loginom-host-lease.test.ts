@@ -433,6 +433,39 @@ describe("loginom.product Host lease (G3, spike S2)", () => {
   )
 
   // B2.5d binds the run to the task before reading its catalog (0.4 `session/tools.ts`). The real Host offers
+  ;(process.platform === "win32" ? it.live.skip : it.live)(
+    "a Host killed in the middle of a turn comes back, and the same turn goes on with the new one",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* boot()
+        const id = yield* test.create("killed")
+        yield* test.sessions.setPermissions({
+          sessionID: id,
+          permissions: [{ action: "*", resource: "*", effect: "allow" }],
+        })
+        const hosts = () =>
+          Bun.spawnSync(["pgrep", "-P", String(process.pid), "-f", "node-host.mjs"]).stdout.toString().split("\n").filter(Boolean)
+        const turn = yield* test.prompt(id, script({ tool: "hold" }, { tool: "loginom_dock_diagnostics" }, { text: "end" }))
+        yield* until(() => Effect.succeed(test.holding.length === 1 || undefined))
+        const [first] = hosts()
+        process.kill(Number(first), "SIGKILL")
+        yield* until(() => Effect.succeed(!ServiceHost.connected() || undefined))
+        yield* until(() => Effect.succeed(ServiceHost.connected() || undefined))
+        expect(hosts()).toHaveLength(1)
+        expect(hosts()).not.toEqual([first])
+        yield* test.release
+        yield* Fiber.join(turn)
+
+        const [, next, last] = yield* test.requests(id)
+        expect(next.tools.map((tool) => tool.name)).toContain("loginom_dock_diagnostics")
+        const answer = JSON.stringify(last.messages.at(-1))
+        expect(answer).not.toContain("LOGINOM_HOST")
+        expect(answer).not.toContain('"type":"error"')
+        expect(test.ended(id)).toEqual(["succeeded"])
+        yield* until(() => test.leased.pipe(Effect.map((sessions) => sessions.length === 0 || undefined)))
+      }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
   // `dock_prepare` only to a run bound to `loginom-automation`, and refuses a browser call of an unbound run with
   // LOGINOM_SCOPE_DENIED; this Host has no connection, so a bound call stops at connection preparation instead. Without
   // a browser runtime its catalog describes no Dock actions, so `loginom_file_admit` is not offered (0.4).

@@ -51,7 +51,20 @@ type Started = {
   sessions: Set<string>
   packageQuit?: string
   closing?: Promise<void>
+  /** Aborts when closing starts, so a pause before the next Host ends with it. */
+  stopping: AbortController
 }
+
+/**
+ * A Host that ended by itself (a crash, an antivirus, a closed console) is started again: at once after one that worked
+ * for `steady`, after a longer pause each time while new ones keep ending. Then the failure stays until a restart.
+ */
+const restartDefaults = { delays: [0, 1_000, 5_000, 15_000, 60_000], steady: 60_000 } as const
+type Restart = { readonly delays: readonly number[]; readonly steady: number }
+
+/** Leases of a Host that is gone. */
+const orphaned = new WeakSet<Lease>()
+export const lost = (lease: Lease) => orphaned.has(lease)
 
 const state: { current?: Started } = {}
 const windowsChanged = new Set<() => void>()
@@ -96,6 +109,7 @@ export async function start(input: {
   /** The folders `network` reads, for the page that names the connections. */
   networkProfile?: NetworkMode.Profile
   connect?: () => Promise<Connection>
+  restart?: Restart
 }) {
   if (state.current && !state.current.closing) throw Error("LOGINOM_HOST_ALREADY_STARTED")
   await state.current?.closing
@@ -127,12 +141,16 @@ export async function start(input: {
     startup: connect ? "starting" : undefined,
     held: new Map(),
     sessions: new Set(),
+    stopping: new AbortController(),
   }
-  current.ready = (connect?.() ?? Promise.resolve(undefined)).then(
+  const restart = input.restart ?? restartDefaults
+  // `attempt` counts the Hosts in a row that ended before they were steady.
+  const launch = (attempt: number): Promise<Connection | undefined> => (connect?.() ?? Promise.resolve(undefined)).then(
     (connection) => {
       if (connection && current.closing) return connection.close().then(() => undefined)
       current.startup = connection ? "ready" : undefined
       if (connection) {
+        const since = Date.now()
         LoginomHost.connect(connection.port)
         connection.port.on("message", ({ data }) => {
           if (state.current !== current || current.closing || !data || typeof data !== "object" || !("event" in data)) return
@@ -142,18 +160,33 @@ export async function start(input: {
           if (clicked) void panelClicked(clicked.sessionID, clicked.action)
         })
         connection.port.onClose?.(() => {
-          if (state.current !== current) return
-          current.startup = undefined
+          if (state.current !== current || current.closing) return
+          // The new Host knows none of these runs and windows. It drops the journal entries this one left uncertain
+          // when it opens them, as after a stop of the whole service: nothing is repeated.
+          for (const lease of current.held.keys()) orphaned.add(lease)
+          current.sessions.clear()
+          current.ready = relaunch(connection, Date.now() - since >= restart.steady ? 0 : attempt)
           for (const listener of windowsChanged) listener()
         })
       }
       return connection
     },
     (error: unknown) => {
-      current.startup = { reason: error instanceof NodeHostStartupError ? error.message : hostError(error) }
+      const reason = error instanceof NodeHostStartupError ? error.message : hostError(error)
+      if (attempt && !current.closing) return relaunch(undefined, attempt, reason)
+      current.startup = { reason }
       return undefined
     },
   )
+  const relaunch = async (ended: Connection | undefined, attempt: number, reason = "LOGINOM_HOST_CLOSED") => {
+    const delay = restart.delays[attempt]
+    current.startup = delay === undefined ? { reason } : "starting"
+    // A process can outlive its channel, and two Hosts must not share one profile.
+    await ended?.close().catch(() => undefined)
+    if (delay === undefined || !(await pause(delay, current.stopping.signal))) return undefined
+    return launch(attempt + 1)
+  }
+  current.ready = launch(0)
   state.current = current
   return { recovered, close }
 }
@@ -457,14 +490,17 @@ export async function checkBeforeContinue(input: typeof ResumeWriteCheck.Type, s
 export function close() {
   const current = state.current
   if (!current) return Promise.resolve()
+  current.stopping.abort()
   current.closing ??= (async () => {
     await Promise.all([...current.held.keys()].map(release))
     const connection = await current.ready
     try {
       await connection?.close()
     } catch (error) {
-      if (error instanceof Error && error.message === "LOGINOM_PACKAGE_VIEW_CLOSE_BLOCKED")
+      if (error instanceof Error && error.message === "LOGINOM_PACKAGE_VIEW_CLOSE_BLOCKED") {
         current.closing = undefined
+        current.stopping = new AbortController()
+      }
       throw error
     } finally {
       if (current.closing) LoginomHost.disconnect()
@@ -502,8 +538,27 @@ export async function release(lease: Lease) {
   const current = state.current
   const file = current?.held.get(lease)
   current?.held.delete(lease)
-  await lease.release()
-  if (file) await rm(file, { force: true })
+  try {
+    await lease.release()
+  } finally {
+    if (file) await rm(file, { force: true })
+  }
+}
+
+/** Waits `delay`; false once `signal` aborts. */
+function pause(delay: number, signal: AbortSignal) {
+  if (signal.aborted) return Promise.resolve(false)
+  return new Promise<boolean>((resolve) => {
+    const stop = () => {
+      clearTimeout(timer)
+      resolve(false)
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", stop)
+      resolve(true)
+    }, delay)
+    signal.addEventListener("abort", stop, { once: true })
+  })
 }
 
 export const windows = {

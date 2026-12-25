@@ -677,3 +677,10 @@ test("confirmed upload metadata keeps the transfer identity across tools and com
   expect(result.metadata?.loginom).toHaveProperty("dropped", ["upload"])
   expect(result.metadata?.loginom).not.toHaveProperty("upload")
 })
+
+test("a step cut off by the end of the Host tells the agent to look before it goes on", () => {
+  const { message } = dockHostFailure(new Error("LOGINOM_HOST_CLOSED"), 1)
+  expect(message).toContain("LOGINOM_HOST_CLOSED")
+  expect(message).toContain("могло выполниться")
+  expect(message).toContain("dock_prepare")
+})
