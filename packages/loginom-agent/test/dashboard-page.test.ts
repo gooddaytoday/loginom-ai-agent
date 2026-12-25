@@ -442,7 +442,7 @@ test("a column named as a year is grouped unless it holds years, and an empty ca
   ])
   const input = chart({ values: ["Прошлый год"] })
   const complete = { ...source, tables: [{ ...source.tables[0], total: 2 }] }
-  expect(await texts(render(input, [complete]).html, ".bars dt")).toEqual(["(пусто)", "А"])
+  expect(await texts(render(input, [complete]).html, ".bars dt")).toEqual(["(пустой текст)", "А"])
 })
 
 test("one value is a number, not a chart", async () => {
@@ -804,4 +804,38 @@ test("a wrong port is named as such, and variables beside a table can be reached
   expect(refusal({ table: { source: "regions" } }, [two])).toContain(
     "- table.port: DASHBOARD_PORT_REQUIRED: у операции несколько таблиц, укажи порт: 0 или 1",
   )
+})
+
+test("a unit that already counts thousands or millions is not shortened again", async () => {
+  const source = pairs([
+    ["А", "1500000"],
+    ["Б", "3000000"],
+  ])
+  const { html } = render(
+    {
+      ...chart({ kind: "line", unit: "тыс. ₽" }),
+      kpis: [{ label: "Итог", source: "t", column: "Сумма", take: "sum", unit: "тыс. ₽" }],
+    },
+    [source],
+  )
+  expect(await texts(html, ".kpis dd b")).toEqual(["4 500 000 тыс. ₽"])
+  expect(await texts(html, ".kpis dd small")).toEqual([])
+  expect((await texts(html, ".tick span")).at(-1)).toBe("3 000 000")
+  expect((await texts(render(chart({ kind: "line", unit: "₽" }), [source]).html, ".tick span")).at(-1)).toBe("3 млн")
+})
+
+test("a missing value and an empty text are two categories with two names", async () => {
+  const { html } = render(chart(), [
+    pairs([
+      ["", "2"],
+      [null, "1"],
+    ]),
+  ])
+  expect(await texts(html, ".bars dt")).toEqual(["(пустой текст)", "(нет значения)"])
+})
+
+test("the time of the data names its zone", async () => {
+  const { html } = render({ table: { source: "regions" } })
+
+  expect((await texts(html, "main > .hint")).at(-1)).toMatch(/(?:GMT|UTC)(?:[+-]\d+)?$/)
 })

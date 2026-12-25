@@ -201,6 +201,8 @@ function compact(value: number) {
     ? number(value)
     : `${format({ maximumSignificantDigits: 3 }).format(value / size)} ${name}`
 }
+/** «тыс. ₽» already counts in thousands: «1,5 млн тыс. ₽» would be read wrong. */
+const scaled = (unit?: string | null) => /^(?:тыс|млн|млрд|трлн)/iu.test(unit?.trim() ?? "")
 const withUnit = (text: string, unit?: string | null) => (unit?.trim() ? `${text} ${unit.trim()}` : text)
 /** A cell with its unit; a missing or hidden value has none. */
 const amount = (cell: Cell, like: Partial<Shape> | undefined, unit?: string | null) =>
@@ -436,7 +438,8 @@ export function renderDashboardPage(input: DashboardPageInput, sources: Source[]
       digits: Number.isInteger(value) ? 0 : 2,
     }
     const text = shown(cell, like)
-    const short = value !== undefined && Math.abs(value) >= 1e6 && !like.plain ? compact(value) : text
+    const short =
+      value !== undefined && Math.abs(value) >= 1e6 && !like.plain && !scaled(kpi.unit) ? compact(value) : text
     const note = edge?.name ?? (take === "sum" && empty(table, index) ? without(empty(table, index)) : undefined)
     facts.push({
       block: kpi.label,
@@ -634,7 +637,9 @@ function total(table: Table, index: number): Cell {
 }
 
 function origin(sources: Source[]) {
-  const when = (at: number) => new Date(at).toLocaleString("ru-RU", { dateStyle: "short", timeStyle: "short" })
+  const day = { day: "2-digit", month: "2-digit", year: "numeric" } as const
+  const when = (at: number) =>
+    new Date(at).toLocaleString("ru-RU", { ...day, hour: "2-digit", minute: "2-digit", timeZoneName: "shortOffset" })
   const times = sources.map((source) => source.at).toSorted((a, b) => a - b)
   const span = [...new Set([when(times[0]), when(times[times.length - 1])])].join(" – ")
   return `Данные Loginom: ${[...new Set(sources.map((source) => `«${source.node}»`))].join(", ")} · получены ${span}`
@@ -692,11 +697,9 @@ function chartCard(chart: Chart, table: Table, category: number, values: number[
     chart,
     table.columns[category].type,
     table.rows.map((row): Point => {
-      const name = (like: Partial<Shape>) =>
-        (row[category].raw !== null &&
-          row[category].raw.trim() !== "" &&
-          shown(row[category], { ...like, plain: true })) ||
-        "(пусто)"
+      const { raw } = row[category]
+      const nothing = raw === null ? "(нет значения)" : raw.trim() ? undefined : "(пустой текст)"
+      const name = (like: Partial<Shape>) => nothing ?? shown(row[category], { ...like, plain: true })
       return {
         name: name(names),
         axis: name({ ...names, period: periodOf(table, category) }),
@@ -774,7 +777,7 @@ function chartCard(chart: Chart, table: Table, category: number, values: number[
     ) +
     `</details>`
   if (chart.kind === "line")
-    return card(line(points, series, text, table.columns[category].type === "datetime") + numbers)
+    return card(line(points, series, text, table.columns[category].type === "datetime", scaled(chart.unit)) + numbers)
   if (!shares) {
     const more = rest.length
       ? `<p class="hint">Ещё ${integer(rest.length)} не ${rest.length === 1 ? "показано" : "показаны"} на графике, они есть в «Числах».</p>`
@@ -898,7 +901,13 @@ function marksOf(x: number[], longest: number) {
   return [...marked]
 }
 
-function line(points: Point[], series: string[], text: (cell: Cell, at: number) => string, dated: boolean) {
+function line(
+  points: Point[],
+  series: string[],
+  text: (cell: Cell, at: number) => string,
+  dated: boolean,
+  full: boolean,
+) {
   const placed = points.filter((point) => point.at.raw !== null)
   const values = placed.flatMap((point) => point.cells.flatMap((cell) => num(cell) ?? []))
   if (!values.length) return none
@@ -907,7 +916,7 @@ function line(points: Point[], series: string[], text: (cell: Cell, at: number) 
   const span = marks[marks.length - 1] - low
   const size = Math.max(...marks.map(Math.abs))
   const [scale, name] =
-    size >= 1e15 ? [1, ""] : (scales.find(([scale]) => size >= (scale === 1e3 ? 1e4 : scale)) ?? [1, ""])
+    full || size >= 1e15 ? [1, ""] : (scales.find(([scale]) => size >= (scale === 1e3 ? 1e4 : scale)) ?? [1, ""])
   const mark = (value: number) => (value === 0 ? "0" : scale === 1 ? number(value) : `${number(value / scale)} ${name}`)
   const moments = placed.map((point) => Date.parse(`${point.at.raw}Z`))
   const time = dated && moments.every(Number.isFinite) && moments[moments.length - 1] > moments[0]
