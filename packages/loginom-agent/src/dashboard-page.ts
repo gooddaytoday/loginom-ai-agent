@@ -143,6 +143,8 @@ const describe = (source: Source) =>
 
 export function renderDashboardPage(input: DashboardPageInput, sources: Source[]) {
   const problems: string[] = []
+  // The sources a refusal lists with their columns, once for all wrong fields.
+  const named = new Set<Source>()
   const refuse = (field: string, code: string, text: string) => {
     problems.push(`- ${field}: ${code}: ${text}`)
     return undefined
@@ -158,12 +160,11 @@ export function renderDashboardPage(input: DashboardPageInput, sources: Source[]
   ) => {
     const source = sources.find((item) => item.id === from.source)
     if (!source) {
-      const known = sources.slice(-8).map(describe).join("; ")
-      const next = known ? `Есть: ${known}` : "Сначала прочитай строки узла через loginom_dock_node_read"
+      sources.slice(-8).forEach((item) => named.add(item))
       return refuse(
         `${field}.source`,
         "DASHBOARD_SOURCE_UNKNOWN",
-        `в этом разговоре нет операции «${from.source}» с прочитанной таблицей. ${next}`,
+        `в этом разговоре нет операции «${from.source}» с прочитанной таблицей`,
       )
     }
     const find = (table: Table, name: string) => {
@@ -175,31 +176,27 @@ export function renderDashboardPage(input: DashboardPageInput, sources: Source[]
     const ported = source.tables.filter((table) => from.port == null || table.port === from.port)
     const fitting = ported.filter((table) => columns.every(([, name]) => find(table, name) >= 0))
     const table = ported.length === 1 ? ported[0] : fitting.length === 1 ? fitting[0] : undefined
-    if (!table)
-      return refuse(
-        `${field}.port`,
-        "DASHBOARD_PORT_REQUIRED",
-        `у операции несколько таблиц, укажи порт. Есть: ${describe(source)}`,
-      )
+    if (!table) {
+      named.add(source)
+      return refuse(`${field}.port`, "DASHBOARD_PORT_REQUIRED", "у операции несколько таблиц, укажи порт")
+    }
     const indexes = columns.map(([at, name]) => {
       const index = find(table, name)
-      if (index < 0)
-        refuse(`${field}.${at}`, "DASHBOARD_COLUMN_UNKNOWN", `нет колонки «${name}». Есть: ${list(table.columns)}`)
+      if (index < 0) refuse(`${field}.${at}`, "DASHBOARD_COLUMN_UNKNOWN", `нет колонки «${name}»`)
       return index
     })
-    if (indexes.includes(-1)) return
+    if (indexes.includes(-1)) {
+      named.add(source)
+      return
+    }
     used.set(source.id, source)
     return { source, table, indexes }
   }
-  const numeric = (field: string, table: Table, index: number) => {
+  const numeric = (field: string, source: Source, table: Table, index: number) => {
     const column = table.columns[index]
     if (isNumber(column.type)) return true
-    const numbers = list(table.columns.filter((item) => isNumber(item.type)))
-    refuse(
-      field,
-      "DASHBOARD_COLUMN_NOT_NUMERIC",
-      `в колонке «${column.name}» ${typeNames[column.type]}, а нужно число. Числовые колонки: ${numbers}`,
-    )
+    named.add(source)
+    refuse(field, "DASHBOARD_COLUMN_NOT_NUMERIC", `в колонке «${column.name}» ${typeNames[column.type]}, а нужно число`)
     return false
   }
   /** A number or a chart over a part of the rows would be wrong, so only the table may be partial. */
@@ -224,7 +221,7 @@ export function renderDashboardPage(input: DashboardPageInput, sources: Source[]
     const { source, table, indexes } = found
     const [index] = indexes
     const take = kpi.take ?? "only"
-    if (take === "sum" && !numeric(`${field}.column`, table, index)) return []
+    if (take === "sum" && !numeric(`${field}.column`, source, table, index)) return []
     if (!whole(field, table)) return []
     if (!table.rows.length) return [{ label: kpi.label, shown: "Нет данных", big: "—", small: ["Нет данных"] }]
     if (take === "only" && table.rows.length > 1)
@@ -282,7 +279,7 @@ export function renderDashboardPage(input: DashboardPageInput, sources: Source[]
     const [category, ...values] = indexes
     if (chart.kind === "share" && values.length > 1)
       refuse(`${field}.values`, "DASHBOARD_SHARE_SINGLE", "доли считаются по одной колонке, для нескольких возьми bars")
-    if (!values.map((index, at) => numeric(`${field}.values[${at}]`, table, index)).every(Boolean)) return []
+    if (!values.map((index, at) => numeric(`${field}.values[${at}]`, source, table, index)).every(Boolean)) return []
     if (!whole(field, table)) return []
     if (chart.kind === "share" && table.rows.some((row) => (num(row[values[0]]) ?? 0) < 0))
       refuse(
@@ -338,6 +335,12 @@ export function renderDashboardPage(input: DashboardPageInput, sources: Source[]
       [
         "DASHBOARD_PAGE_REJECTED: страница не записана. Исправь названные поля и вызови dashboard_page снова.",
         ...problems,
+        ...(named.size
+          ? ["Операции с таблицами в этом разговоре:", ...[...named].map((source) => `- ${describe(source)}`)]
+          : []),
+        ...(sources.length
+          ? []
+          : ["Таблиц в разговоре ещё нет. Сначала прочитай строки узла через loginom_dock_node_read."]),
       ].join("\n"),
     )
 
