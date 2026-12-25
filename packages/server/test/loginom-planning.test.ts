@@ -63,7 +63,7 @@ const catalog = [...dockReads, ...dockChanges, "dock_prepare", "dock_node_read",
   inputSchema: { type: "object", properties: {} },
 }))
 
-const boot = Effect.gen(function* () {
+const start = (listed: () => typeof catalog) => Effect.gen(function* () {
   const dir = (yield* tmpdirScoped("loginom-planning-")).path
   const global = path.join(dir, "global")
   const resources = path.join(dir, "resources")
@@ -96,7 +96,7 @@ const boot = Effect.gen(function* () {
   )
   const host = scriptedHost({
     prepared: true,
-    catalog: () => catalog,
+    catalog: listed,
     artifactUploadTarget: { name: "sales.csv", destination: "/user/sales.csv" },
   })
   yield* Effect.acquireRelease(
@@ -243,6 +243,7 @@ const boot = Effect.gen(function* () {
       .map((request) => (request.method === "call" ? String(request.input.name) : request.method))
   return { dir, project, sessions, create, prompt, work, requests, calls, reached, probes, host }
 })
+const boot = start(() => catalog)
 
 describe("planning changes nothing", () => {
   it.live(
@@ -315,6 +316,30 @@ describe("planning changes nothing", () => {
     timeout,
   )
 })
+
+it.live(
+  "planning a new task reads a data file before any package is open",
+  () =>
+    Effect.gen(function* () {
+      // Until a package is prepared the Host lists no Dock actions, and planning may not prepare one.
+      const app = yield* start(() => catalog.filter((tool) => ["dock_prepare", "find"].includes(tool.name)))
+      const session = yield* app.create("plan")
+      yield* app.work(session, script({ tool: "loginom_file_profile", input: { path: "sales.csv" } }, { text: "end" }))
+      const [first] = yield* app.requests(session)
+      const offered = first.tools.map((tool) => tool.name)
+      expect(offered).toEqual(expect.arrayContaining(["loginom_file_profile", "loginom_file_scan"]))
+      expect(offered).not.toContain("loginom_file_admit")
+      const [call] = yield* app.calls(session)
+      expect(call.state).toMatchObject({ status: "completed" })
+      expect(JSON.stringify(call.state)).toContain("Region")
+
+      // A build still gets them beside a prepared Dock, as before.
+      const build = yield* app.create("build")
+      yield* app.work(build, script({ text: "end" }))
+      expect((yield* app.requests(build))[0].tools.map((tool) => tool.name)).not.toContain("loginom_file_profile")
+    }),
+  timeout,
+)
 
 it.live(
   "planning reads data, the package, node descriptions and help",

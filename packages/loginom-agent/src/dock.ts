@@ -179,13 +179,14 @@ export async function dockTools(input: {
   }
 
   // Hides the Dock tools the session's Host run does not offer, and the product's file tools until it offers Dock actions.
-  const hide = (event: Pick<SessionContext, "sessionID" | "tools">) => {
+  // Planning prepares nothing, so for it that moment never comes: it reads the data file without a Dock.
+  const hide = (event: Pick<SessionContext, "sessionID" | "tools">, plans: boolean) => {
     const names = catalogs.get(event.sessionID)?.names ?? new Set<string>()
     Object.keys(event.tools)
       .filter(
         (name) =>
           (registered.has(name) && !names.has(name)) ||
-          (prepared.includes(name) && !names.has("loginom_dock_action_describe")),
+          (!plans && prepared.includes(name) && !names.has("loginom_dock_action_describe")),
       )
       .forEach((name) => delete event.tools[name])
   }

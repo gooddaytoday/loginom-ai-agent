@@ -82,7 +82,7 @@ export const planningStarted = `<system-reminder>
 
 # Изучение
 
-Прочитай то, от чего зависит план: тогда спрашивать останется только о том, чего в данных нет. Файл с данными — loginom_file_profile. Сохранённый пакет — ${packageInspectTool}. Пакет, открытый в этом разговоре, — loginom_dock_workspace_observe. Что умеет узел — loginom_dock_action_describe с его типом и справка Loginom. Эти инструменты открывает skill: loginom-automation для сценария и правки пакета, package-review для разбора чужого. Возьми из skill знания, его шаги сборки оставь на выполнение.
+Прочитай то, от чего зависит план: тогда спрашивать останется только о том, чего в данных нет. Файл с данными — loginom_file_profile. Сохранённый пакет — ${packageInspectTool}. Пакет, открытый в этом разговоре, — loginom_dock_workspace_observe. Что умеет узел — справка Loginom, а пока пакет открыт, ещё и loginom_dock_action_describe с его типом. Эти инструменты открывает skill: loginom-automation для сценария и правки пакета, package-review для разбора чужого. Возьми из skill знания, его шаги сборки оставь на выполнение.
 
 # Интервью
 

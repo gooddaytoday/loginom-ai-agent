@@ -955,7 +955,8 @@ export default (
     // Hide what the task may not use, in every request that offers tools, and reject a call that names it anyway.
     const hide = async (event: SessionContext) => {
       event.messages = planningReminders(event.messages)
-      if (await planning(event.sessionID, event.agent))
+      const plans = await planning(event.sessionID, event.agent)
+      if (plans)
         Object.keys(event.tools)
           .filter((name) => !planningCall(name))
           .forEach((name) => delete event.tools[name])
@@ -964,7 +965,7 @@ export default (
         .filter((name) => !permits(current, name))
         .forEach((name) => delete event.tools[name])
       if (options.networkClosed()) for (const name of ["shell", "webfetch", "websearch"]) delete event.tools[name]
-      dock.hide(event)
+      dock.hide(event, plans)
     }
     await ctx.session.hook("context", async (event) => {
       // After its dashboard's deletion the turn ends, as in 0.4: the request offers no tools, so the model answers once.
