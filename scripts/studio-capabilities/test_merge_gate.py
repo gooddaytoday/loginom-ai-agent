@@ -1412,6 +1412,7 @@ class MergeGateTest(unittest.TestCase):
             if external_write and status == "PASS":
                 run["external_write_audit"] = "PASS"
                 run["cold_exports_executed"] = 0
+                run["external_audit_source"] = "automated"
             if overrides:
                 run.update(overrides)
             return run
@@ -1540,19 +1541,35 @@ class MergeGateTest(unittest.TestCase):
                 self.assertEqual(code, 1, message)
                 self.assertIn("QA_REQUIRED", message)
 
-        with self.subTest(case="skill_inherits_sibling_contour"):
-            command, _ = self.services(new_files=[SKILL, node_files[0]])
-            code, message = self.check_pr(command, "--node-evidence-file", str(node_ev), "--merge")
-            self.assertEqual(code, 0, message)
+        with self.subTest(case="skill_always_requires_studio_qa_even_with_node_changes"):
+            for companion in (node_files[0], "packages/loginom-runtime/client/test/exports-warehouse-guards.test.mjs"):
+                command, _ = self.services(new_files=[SKILL, companion])
+                code, message = self.check_pr(command, "--node-evidence-file", str(node_ev), "--merge")
+                self.assertEqual(code, 1, f"{companion}: {message}")
+                self.assertIn("QA_REQUIRED", message)
+
+                command, _ = self.services(new_files=[SKILL, companion])
+                code, message = self.check_pr(
+                    command, "--qa-evidence-file", str(qa_ev), "--node-evidence-file", str(node_ev), "--merge",
+                )
+                self.assertEqual(code, 0, f"{companion}: {message}")
 
             command, _ = self.services(new_files=[SKILL, STUDIO_OPS + "feature.mjs"])
             code, message = self.check_pr(command, "--qa-evidence-file", str(qa_ev), "--merge")
             self.assertEqual(code, 0, message)
 
-            command, _ = self.services(new_files=[SKILL, STUDIO_OPS + "feature.mjs"])
-            code, message = self.check_pr(command, "--node-evidence-file", str(node_ev), "--merge")
+        with self.subTest(case="acceptance_harness_tests_only_skip_live_qa"):
+            command, _ = self.services(new_files=["scripts/node-acceptance/tests/dw-write-audit.test.mjs"])
+            code, message = self.check_pr(command, "--merge")
+            self.assertEqual(code, 0, message)
+
+            command, _ = self.services(new_files=[
+                "scripts/node-acceptance/tests/dw-write-audit.test.mjs",
+                "scripts/node-acceptance/run-check.py",
+            ])
+            code, message = self.check_pr(command, "--merge")
             self.assertEqual(code, 1, message)
-            self.assertIn("QA_REQUIRED", message)
+            self.assertIn("NODE_QA_REQUIRED", message)
 
     def test_node_evidence_rejects_bad_roles_builds_models_thresholds_and_corruption(self):
         import_files = ["packages/loginom-runtime/client/lib/imports-warehouse-node.mjs"]
@@ -1590,19 +1607,25 @@ class MergeGateTest(unittest.TestCase):
                 {"scenario": "dw-case-1", "status": "FAIL", "failure_class": "UI_TIMEOUT"},
             ]}, "NODE_QA_REQUIRED"),
             ("export_two_of_three_rejected", export_files, {"external_write": False, "worker_runs": [
-                pass_row(external_write_audit="PASS", cold_exports_executed=0),
-                pass_row(external_write_audit="PASS", cold_exports_executed=0),
+                pass_row(external_write_audit="PASS", cold_exports_executed=0, external_audit_source="automated"),
+                pass_row(external_write_audit="PASS", cold_exports_executed=0, external_audit_source="automated"),
                 {"scenario": "dw-case-1", "status": "FAIL", "failure_class": "UI_TIMEOUT"},
-            ], "reviewer_runs": [pass_row(external_write_audit="PASS", cold_exports_executed=0) for _ in range(3)]}, "NODE_QA_REQUIRED"),
+            ], "reviewer_runs": [pass_row(external_write_audit="PASS", cold_exports_executed=0, external_audit_source="automated") for _ in range(3)]}, "NODE_QA_REQUIRED"),
             ("export_database_handler_requires_3_of_3", export_db_files, {"external_write": False, "worker_runs": [
                 pass_row(), pass_row(),
                 {"scenario": "dw-case-1", "status": "FAIL", "failure_class": "UI_TIMEOUT"},
             ]}, "NODE_QA_REQUIRED"),
             ("export_missing_audit_pass", export_files, {"external_write": True, "worker_runs": [
-                pass_row(external_write_audit="FAIL", cold_exports_executed=0) for _ in range(3)
+                pass_row(external_write_audit="FAIL", cold_exports_executed=0, external_audit_source="automated") for _ in range(3)
+            ]}, "NODE_QA_REQUIRED"),
+            ("export_missing_automated_source", export_files, {"external_write": True, "worker_runs": [
+                pass_row(external_write_audit="PASS", cold_exports_executed=0) for _ in range(3)
+            ]}, "NODE_QA_REQUIRED"),
+            ("export_manual_audit_source_rejected", export_files, {"external_write": True, "worker_runs": [
+                pass_row(external_write_audit="PASS", cold_exports_executed=0, external_audit_source="manual") for _ in range(3)
             ]}, "NODE_QA_REQUIRED"),
             ("export_cold_reexecuted", export_files, {"external_write": True, "reviewer_runs": [
-                pass_row(external_write_audit="PASS", cold_exports_executed=1) for _ in range(3)
+                pass_row(external_write_audit="PASS", cold_exports_executed=1, external_audit_source="automated") for _ in range(3)
             ]}, "NODE_QA_REQUIRED"),
             ("data_corruption_stops_immediately", import_files, {"worker_runs": [
                 pass_row(), pass_row(),

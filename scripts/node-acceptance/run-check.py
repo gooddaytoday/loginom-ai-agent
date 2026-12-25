@@ -113,6 +113,60 @@ def should_skip_csv_export(spec, expected):
     return bool(spec.get('no_csv') or (isinstance(expected, dict) and expected.get('external_effects')))
 
 
+def peek_external_effects(spec):
+    source = spec.get('source')
+    if not source:
+        return None
+    expected_path = Path(source) / spec.get('expected_name', 'expected.json')
+    if not expected_path.is_file():
+        return None
+    data = read(expected_path)
+    return data.get('external_effects') if isinstance(data, dict) and isinstance(data.get('external_effects'), dict) else None
+
+
+def count_model_node_executions(stage_folder, target_node_type):
+    log_path = Path(stage_folder) / 'model.stdout'
+    if not log_path.is_file():
+        return 0
+    count = 0
+    for line in log_path.read_text(encoding='utf-8').splitlines():
+        if not line.strip():
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if event.get('type') != 'tool_use':
+            continue
+        part = event.get('part') or {}
+        if part.get('tool') != 'loginom_dock_node_apply':
+            continue
+        state = part.get('state') or {}
+        if (state.get('input') or {}).get('target', {}).get('type') != target_node_type:
+            continue
+        raw = state.get('output') or state.get('error') or ''
+        try:
+            reply = json.JSONDecoder().raw_decode(raw)[0] if isinstance(raw, str) and raw else None
+        except (ValueError, TypeError):
+            reply = None
+        if not isinstance(reply, dict):
+            continue
+        if reply.get('status') == 'NOT_APPLIED' and reply.get('effect_possible') is False:
+            continue
+        if (reply.get('status') == 'SUCCEEDED' and (reply.get('output') or {}).get('execution', {}).get('status') == 'completed') or reply.get('effect_possible') is True:
+            count += 1
+    return count
+
+
+def parse_write_count_snapshot(snapshot):
+    if not isinstance(snapshot, dict) or len(snapshot) != 1:
+        raise RuntimeError('EXTERNAL_AUDIT_INVALID: invalid write_count_query output')
+    raw_value = next(iter(snapshot.values()))
+    if not isinstance(raw_value, str) or not re.fullmatch(r'[0-9]+', raw_value.strip()):
+        raise RuntimeError('EXTERNAL_AUDIT_INVALID: invalid write_count_query output')
+    return int(raw_value.strip())
+
+
 def check_text_secrets(text, secrets):
     active = [s for s in secrets if isinstance(s, str) and s]
     if not active:
@@ -150,7 +204,15 @@ def pair_login(config, source, expected_url=None):
         external_secrets.append(config['dw_password'])
     if isinstance(config.get('external_secrets'), list):
         external_secrets.extend(s for s in config['external_secrets'] if isinstance(s, str) and s)
+    external_audit = config.get('external_audit')
+    if external_audit is not None:
+        if not isinstance(external_audit, dict):
+            raise ValueError(f'{source}: external_audit must be an object')
+        if isinstance(external_audit.get('password'), str) and external_audit['password']:
+            external_secrets.append(external_audit['password'])
     result = dict(login, package_directory=directory)
+    if external_audit is not None:
+        result['external_audit'] = dict(external_audit)
     if external_secrets:
         result['external_secrets'] = list(dict.fromkeys(external_secrets))
     return result
@@ -1749,7 +1811,6 @@ def arguments(argv=None):
     start.add_argument('--expected-url', default=None)
     start.add_argument('--batch-budget-seconds', type=int, default=85 * 60)
     start.add_argument('--model-timeout', type=int, default=None)
-    start.add_argument('--external-audit', type=Path, default=None)
     start.add_argument('--out', type=Path)
     wait = commands.add_parser('wait')
     wait.add_argument('directory', type=Path)
@@ -3736,12 +3797,116 @@ class Runner:
                         write(folder / 'source-config.json', dict(login=login, package=r['package']))
                         self.phase('source-package', [build / 'resources/loginom/bin/node', REPO / 'scripts/node-acceptance/variables-column-union.mjs', 'prepare', build / 'resources/loginom', folder / 'source-config.json', spec['source_package'], folder / 'source'], folder, timeout=300)
                     base = spec['base']
+                    pre_external = peek_external_effects(spec)
+                    audit_cfg = None
+                    audit_env = None
+                    audit_query = None
+                    count_query = None
+                    before_snap = None
+                    before_count = None
+                    if isinstance(pre_external, dict):
+                        if not self.options.get('cold'):
+                            raise RuntimeError('EXTERNAL_AUDIT_COLD_REQUIRED')
+                        raw_audit_cfg = login.get('external_audit')
+                        if not isinstance(raw_audit_cfg, dict):
+                            raise RuntimeError('EXTERNAL_AUDIT_CONFIG_REQUIRED')
+                        audit_query = pre_external.get('audit_query') or raw_audit_cfg.get('query')
+                        if not all(isinstance(v, str) and v.strip() for v in (
+                            raw_audit_cfg.get('db_spec'), raw_audit_cfg.get('db_file'),
+                            raw_audit_cfg.get('backup_file'), audit_query,
+                        )):
+                            raise RuntimeError('EXTERNAL_AUDIT_CONFIG_REQUIRED')
+                        audit_cfg = raw_audit_cfg
+                        audit_env = dict(self.env)
+                        if isinstance(audit_cfg.get('user'), str) and audit_cfg['user']:
+                            audit_env['ISC_USER'] = audit_cfg['user']
+                        audit_password = audit_cfg.get('password') or login.get('dw_password')
+                        if isinstance(audit_password, str) and audit_password:
+                            audit_env['ISC_PASSWORD'] = audit_password
+                        audit_script = REPO / 'scripts/node-acceptance/dw-firebird-audit.mjs'
+                        node_bin = build / 'resources/loginom/bin/node'
+                        self.phase('dw-reset', [
+                            node_bin, audit_script, 'reset',
+                            '--db-file', audit_cfg['db_file'],
+                            '--backup-file', audit_cfg['backup_file'],
+                            *(['--gbak-bin', audit_cfg['gbak_bin']] if audit_cfg.get('gbak_bin') else []),
+                        ], folder, timeout=180, env=audit_env)
+                        (folder / 'dw-audit.sql').write_text(audit_query, encoding='utf-8')
+                        count_query = pre_external.get('write_count_query') or audit_cfg.get('write_count_query')
+                        if count_query:
+                            (folder / 'dw-count.sql').write_text(count_query, encoding='utf-8')
+                        isql_args = ['--isql-bin', audit_cfg['isql_bin']] if audit_cfg.get('isql_bin') else []
+                        allow_empty_before = bool(pre_external.get('allow_empty_before') or audit_cfg.get('allow_empty_before'))
+                        self.phase('dw-snapshot-before', [
+                            node_bin, audit_script, 'snapshot',
+                            '--db-spec', audit_cfg['db_spec'],
+                            '--sql-file', folder / 'dw-audit.sql',
+                            '--output', folder / 'dw-before.json',
+                            *isql_args,
+                            *(['--allow-empty'] if allow_empty_before else []),
+                        ], folder, timeout=60, env=audit_env)
+                        before_snap = read(folder / 'dw-before.json')
+                        if count_query:
+                            self.phase('dw-count-before', [
+                                node_bin, audit_script, 'snapshot',
+                                '--db-spec', audit_cfg['db_spec'],
+                                '--sql-file', folder / 'dw-count.sql',
+                                '--output', folder / 'dw-count-before.json',
+                                *isql_args,
+                            ], folder, timeout=60, env=audit_env)
+                            before_count = parse_write_count_snapshot(read(folder / 'dw-count-before.json'))
+                        if before_snap != pre_external.get('before'):
+                            raise RuntimeError('EXTERNAL_BEFORE_MISMATCH')
                     session = None
                     for step in ([base, case] if base else [case]):
                         r.update(csv='—', save='—', cleanup='—')
                         stage = folder / (step.parent.name if isinstance(step, Path) else step)
                         stage.mkdir()
                         session, expected, actual, delimiter = self.model(step, stage, profile, workspace, r['package'], login, build, session)
+                    external_contract = expected.get('external_effects') if isinstance(expected.get('external_effects'), dict) else None
+                    generated_audit = None
+                    after_snap = None
+                    after_count = None
+                    if external_contract is not None:
+                        if not self.options.get('cold'):
+                            raise RuntimeError('EXTERNAL_AUDIT_COLD_REQUIRED')
+                        if audit_cfg is None or before_snap is None:
+                            raise RuntimeError('EXTERNAL_AUDIT_CONFIG_REQUIRED')
+                        audit_script = REPO / 'scripts/node-acceptance/dw-firebird-audit.mjs'
+                        node_bin = build / 'resources/loginom/bin/node'
+                        isql_args = ['--isql-bin', audit_cfg['isql_bin']] if audit_cfg.get('isql_bin') else []
+                        allow_empty_after = bool(external_contract.get('allow_empty_after') or audit_cfg.get('allow_empty_after'))
+                        self.phase('dw-snapshot-after', [
+                            node_bin, audit_script, 'snapshot',
+                            '--db-spec', audit_cfg['db_spec'],
+                            '--sql-file', folder / 'dw-audit.sql',
+                            '--output', folder / 'dw-after.json',
+                            *isql_args,
+                            *(['--allow-empty'] if allow_empty_after else []),
+                        ], folder, timeout=60, env=audit_env)
+                        after_snap = read(folder / 'dw-after.json')
+                        if count_query:
+                            self.phase('dw-count-after', [
+                                node_bin, audit_script, 'snapshot',
+                                '--db-spec', audit_cfg['db_spec'],
+                                '--sql-file', folder / 'dw-count.sql',
+                                '--output', folder / 'dw-count-after.json',
+                                *isql_args,
+                            ], folder, timeout=60, env=audit_env)
+                            after_count = parse_write_count_snapshot(read(folder / 'dw-count-after.json'))
+                            write_count = after_count - before_count
+                            if write_count < 0:
+                                raise RuntimeError('EXTERNAL_WRITE_COUNT_MISMATCH')
+                        else:
+                            write_count = count_model_node_executions(stage, external_contract['target_node_type'])
+                        generated_audit = folder / 'external-audit.json'
+                        write(generated_audit, {
+                            'before': before_snap,
+                            'after': after_snap,
+                            'write_count': write_count,
+                            'cold_exports_executed': 0,
+                            'source': 'automated',
+                        })
                     if spec.get('fs_case'):
                         self.fs_files(spec, folder, login, build, 'fs-warm')
                     assert case != 'types300' or (self.options['cold'] and not spec.get('upload_only') and not expected.get('rejection')), 'TYPES300_COLD_REQUIRED'
@@ -3765,10 +3930,9 @@ class Runner:
                         if self.external_secrets:
                             cold_config['external_secrets'] = list(self.external_secrets)
                         write(folder / 'cold-config.json', cold_config)
-                        external_audit = self.options.get('external_audit')
                         skip_csv = should_skip_csv_export(spec, expected)
                         try:
-                            self.phase('cold', [build / 'resources/loginom/bin/node', REPO / 'scripts/node-acceptance/cold-check.mjs', '--config', folder / 'cold-config.json', '--resources', build / 'resources/loginom', '--saved', r['package'], '--expected', cold_expected, '--output', folder / 'cold', *(['--xlsx', actual, '--xlsx-expected', stage / 'xlsx-expected.json'] if spec.get('xlsx') else ['--excel-books', actual] if spec.get('excel_mode') else [] if spec.get('variable_only') or spec.get('tree_only') or spec.get('text_folder_masks') or skip_csv else ['--csv', actual, '--csv-delimiter', delimiter, '--csv-header', spec.get('csv_header', 'names')]), *(['--csv-encoding', spec['csv_encoding'], '--text-export-case', spec['text_export_cases'][-1]] if spec.get('text_export_cases') else []), *(['--exact-port-windows'] if case == 'types300' else []), *(['--sampling-baseline', stage / 'sampling-baseline.json'] if expected.get('sampling_modes') else []), *(['--external-audit', external_audit] if external_audit else [])], folder)
+                            self.phase('cold', [build / 'resources/loginom/bin/node', REPO / 'scripts/node-acceptance/cold-check.mjs', '--config', folder / 'cold-config.json', '--resources', build / 'resources/loginom', '--saved', r['package'], '--expected', cold_expected, '--output', folder / 'cold', *(['--xlsx', actual, '--xlsx-expected', stage / 'xlsx-expected.json'] if spec.get('xlsx') else ['--excel-books', actual] if spec.get('excel_mode') else [] if spec.get('variable_only') or spec.get('tree_only') or spec.get('text_folder_masks') or skip_csv else ['--csv', actual, '--csv-delimiter', delimiter, '--csv-header', spec.get('csv_header', 'names')]), *(['--csv-encoding', spec['csv_encoding'], '--text-export-case', spec['text_export_cases'][-1]] if spec.get('text_export_cases') else []), *(['--exact-port-windows'] if case == 'types300' else []), *(['--sampling-baseline', stage / 'sampling-baseline.json'] if expected.get('sampling_modes') else []), *(['--external-audit', generated_audit] if generated_audit else [])], folder)
                         except AssertionError:
                             cold_path = folder / 'cold/result.json'
                             if cold_path.is_file():
@@ -3792,6 +3956,34 @@ class Runner:
                             assert all(observed['variable'].get(k) == main['configuration']['variable'].get(k) for k in ['port_guid', 'definition_id', 'name', 'type']), 'COLD_LOOP_VARIABLE_IDENTITY'
                         if case == 'supernode-vars':
                             assert cold.get('supernode_variable_boundary') == read(stage / 'supernode-audit.json')['variable_boundary'], 'COLD_SUPERNODE_DEFINITION_IDENTITY'
+                        if external_contract is not None:
+                            audit_script = REPO / 'scripts/node-acceptance/dw-firebird-audit.mjs'
+                            node_bin = build / 'resources/loginom/bin/node'
+                            isql_args = ['--isql-bin', audit_cfg['isql_bin']] if audit_cfg.get('isql_bin') else []
+                            allow_empty_after = bool(external_contract.get('allow_empty_after') or audit_cfg.get('allow_empty_after'))
+                            self.phase('dw-snapshot-after-cold', [
+                                node_bin, audit_script, 'snapshot',
+                                '--db-spec', audit_cfg['db_spec'],
+                                '--sql-file', folder / 'dw-audit.sql',
+                                '--output', folder / 'dw-after-cold.json',
+                                *isql_args,
+                                *(['--allow-empty'] if allow_empty_after else []),
+                            ], folder, timeout=60, env=audit_env)
+                            after_cold_count = None
+                            if count_query:
+                                self.phase('dw-count-after-cold', [
+                                    node_bin, audit_script, 'snapshot',
+                                    '--db-spec', audit_cfg['db_spec'],
+                                    '--sql-file', folder / 'dw-count.sql',
+                                    '--output', folder / 'dw-count-after-cold.json',
+                                    *isql_args,
+                                ], folder, timeout=60, env=audit_env)
+                                after_cold_count = parse_write_count_snapshot(read(folder / 'dw-count-after-cold.json'))
+                            if read(folder / 'dw-after-cold.json') != after_snap or (count_query and after_cold_count != after_count):
+                                r['external_write_audit'] = 'FAIL'
+                                r['cold_exports_executed'] = 1
+                                raise RuntimeError('COLD_EXPORT_REEXECUTION_FORBIDDEN')
+                            r['external_audit_source'] = 'automated'
                         r.update(cold='PASS', cleanup='both PASS')
                         if spec.get('fs_case'):
                             self.fs_files(spec, folder, login, build, 'fs-cold')
@@ -3885,7 +4077,6 @@ def main():
     env = {k: v for k, v in os.environ.items() if not k.startswith('CODEX_')}
     env.update(TMPDIR=str(temporary), TMP=str(temporary), TEMP=str(temporary))
     request = vars(args) | {'pair': str(pair), 'build': str(build) if build else None, 'out': str(out),
-                            'external_audit': str(args.external_audit.expanduser().resolve()) if args.external_audit else None,
                             'cases': str(args.cases.expanduser().resolve()) if args.cases else None,
                             'case_root': str(args.case_root.expanduser().resolve()) if args.case_root else None}
     write(out / 'request.json', request)

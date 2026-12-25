@@ -401,7 +401,11 @@ export function parseExpectedExternalEffects(expected){
   &&effect.cold_execute_forbidden===true
   &&Number.isSafeInteger(effect.expected_write_count)&&effect.expected_write_count>0
   &&isPlainObject(effect.before)
-  &&isPlainObject(effect.after),'EXPECTED_EXTERNAL_EFFECTS_INVALID');
+  &&isPlainObject(effect.after)
+  &&(effect.audit_query===undefined||(typeof effect.audit_query==='string'&&effect.audit_query.trim().length>0))
+  &&(effect.write_count_query===undefined||(typeof effect.write_count_query==='string'&&effect.write_count_query.trim().length>0))
+  &&(effect.allow_empty_before===undefined||typeof effect.allow_empty_before==='boolean')
+  &&(effect.allow_empty_after===undefined||typeof effect.allow_empty_after==='boolean'),'EXPECTED_EXTERNAL_EFFECTS_INVALID');
  return effect;
 }
 export function verifyExternalWriteAudit(audit,contract){

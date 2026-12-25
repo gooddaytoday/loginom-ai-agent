@@ -379,3 +379,19 @@ test('warehouse handlers and acceptance harness scripts require owner approval',
  assert.equal(row.split('|')[2].trim(),'—');
  assert.deepEqual(JSON.parse(r.list('--json')).paths['owner-approval-always'],paths.sort());
 });
+
+test('frozen expected.json and oracle.py files require owner approval',t=>{
+ const r=repo(t);
+ const protectedPaths=[
+  'docs/node-development/nodes/imports-warehouse/acceptance/expected.json',
+  'docs/node-development/nodes/exports-warehouse/acceptance/oracle.py',
+  'docs/node-development/nodes/integration-restrequest/acceptance/modes/headers/expected.json',
+  'docs/node-development/nodes/control-loop/acceptance/expected-for-offline.json',
+  'scripts/node-acceptance/scenarios/linreg-lasso/expected.json',
+  'scripts/node-acceptance/scenarios/linreg-lasso/oracle.py',
+ ];
+ for(const path of protectedPaths) r.commit(path);
+ r.commit('docs/node-development/nodes/imports-warehouse/acceptance/task.md');
+ r.commit('docs/node-development/nodes/imports-warehouse/plan.md');
+ assert.deepEqual(JSON.parse(r.list('--json')).paths['owner-approval-always'],protectedPaths.sort());
+});

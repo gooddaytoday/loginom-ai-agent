@@ -272,6 +272,165 @@ class RunCheckV2Tests(unittest.TestCase):
                 instance.run()
             self.assertEqual(instance.report["runs"][0]["failure_class"], "COLD_EXPORT_REEXECUTION_FORBIDDEN")
 
+    def _run_automated_audit_case(self, *, before_snap, after_snap, after_cold_snap, write_count_query=None, include_config=True, counts=None):
+        import time
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            src = root / "cases/dw-export"
+            src.mkdir(parents=True)
+            effect = {
+                "kind": "dw_write",
+                "target_node_type": "exports.warehouse",
+                "cold_execute_forbidden": True,
+                "expected_write_count": 1,
+                "before": {"A": "10", "B": "20"},
+                "after": {"A": "5", "B": "20", "C": "7"},
+                "audit_query": "SELECT k, v FROM t;\n",
+            }
+            if write_count_query:
+                effect["write_count_query"] = write_count_query
+            expected = {"package_path": "/own/dw.lgp", "nodes": [{"type": "exports.warehouse"}], "outputs": [], "external_effects": effect}
+            runner.write(src / "expected.json", expected)
+            (root / "pair").mkdir()
+            worker_cfg = {
+                "package_directory": "/test",
+                "loginom": {"username": "wrk", "password": "worker-secret-login", "url": "http://127.0.0.1:18530/app/"},
+            }
+            if include_config:
+                worker_cfg["external_audit"] = {
+                    "db_spec": "127.0.0.1/18530:/srv/dw.fdb",
+                    "db_file": "/srv/dw.fdb",
+                    "backup_file": "/srv/dw.fbk",
+                    "user": "SYSDBA",
+                    "password": "isolated-dw-password",
+                }
+            runner.write(root / "pair/worker.json", worker_cfg)
+            runner.write(root / "request.json", {
+                "pair": str(root / "pair"), "cold": True, "role": "worker",
+                "model": "openai/gpt-6.1-terra", "variant": "high",
+                "expected_url": "http://127.0.0.1:18530/app/",
+            })
+            runner.write(root / "results.json", {
+                "head": "a" * 40, "tree": "b" * 40, "started": time.time(), "phase": "build",
+                "runs": [{"scenario": "dw-export", "status": "PENDING"}],
+            })
+            instance = runner.Runner(root)
+            fake_build = root / "build"
+            (fake_build / "resources/loginom/bin").mkdir(parents=True)
+            fake_auth = root / "auth.json"
+            fake_auth.write_text("{}", encoding="utf-8")
+            phases = []
+            generated_audit = {}
+            def fake_model(step, stage, *args, **kwargs):
+                phases.append("model")
+                event = {"type": "tool_use", "part": {"tool": "loginom_dock_node_apply", "state": {
+                    "input": {"target": {"type": "exports.warehouse"}},
+                    "output": json.dumps({"status": "SUCCEEDED", "output": {"execution": {"status": "completed"}}}),
+                }}}
+                (stage / "model.stdout").write_text(json.dumps(event) + "\n", encoding="utf-8")
+                return "sid", expected, None, None
+            def fake_phase(name, command, folder, **kwargs):
+                instance.report["phase"] = name
+                phases.append(name)
+                if name == "setup":
+                    (folder / "profile/data").mkdir(parents=True)
+                    (folder / "profile/config").mkdir(parents=True)
+                    runner.write(folder / "setup.stdout", {"browser": {"state": "verified"}})
+                elif name == "dw-reset":
+                    self.assertEqual(kwargs["env"]["ISC_PASSWORD"], "isolated-dw-password")
+                    self.assertNotIn("isolated-dw-password", " ".join(map(str, command)))
+                elif name == "dw-snapshot-before":
+                    runner.write(folder / "dw-before.json", before_snap)
+                elif name == "dw-count-before":
+                    runner.write(folder / "dw-count-before.json", {"CNT": str(counts[0])})
+                elif name == "dw-snapshot-after":
+                    runner.write(folder / "dw-after.json", after_snap)
+                elif name == "dw-count-after":
+                    runner.write(folder / "dw-count-after.json", {"CNT": str(counts[1])})
+                elif name == "cold":
+                    audit_path = Path(command[command.index("--external-audit") + 1])
+                    generated_audit.update(runner.read(audit_path))
+                    (folder / "cold").mkdir(parents=True, exist_ok=True)
+                    runner.write(folder / "cold/result.json", {
+                        "status": "PASS", "settingsReapplied": False,
+                        "cleanup": {"package_closed": True, "logged_out": True},
+                        "external_write_audit": {"status": "PASS", "cold_exports_executed": 0, "write_count": generated_audit["write_count"]},
+                    })
+                elif name == "dw-snapshot-after-cold":
+                    runner.write(folder / "dw-after-cold.json", after_cold_snap)
+                elif name == "dw-count-after-cold":
+                    runner.write(folder / "dw-count-after-cold.json", {"CNT": str(counts[2])})
+            with patch.object(runner, "AUTH", fake_auth), \
+                 patch.object(instance, "build", return_value=fake_build), \
+                 patch.object(instance, "model", side_effect=fake_model), \
+                 patch.object(runner, "scenario", return_value={"source": src, "base": None, "no_csv": True}), \
+                 patch.object(instance, "phase", side_effect=fake_phase):
+                instance.run()
+            return instance.report["runs"][0], phases, generated_audit, instance.external_secrets
+
+    def test_automated_external_audit_cycle_and_write_count_query(self):
+        run, phases, audit, secrets = self._run_automated_audit_case(
+            before_snap={"A": "10", "B": "20"},
+            after_snap={"A": "5", "B": "20", "C": "7"},
+            after_cold_snap={"A": "5", "B": "20", "C": "7"},
+        )
+        self.assertEqual(phases, ["setup", "dw-reset", "dw-snapshot-before", "model", "dw-snapshot-after", "cold", "dw-snapshot-after-cold"])
+        self.assertEqual(run["status"], "PASS")
+        self.assertEqual(run["external_write_audit"], "PASS")
+        self.assertEqual(run["cold_exports_executed"], 0)
+        self.assertEqual(run["external_audit_source"], "automated")
+        self.assertEqual(audit["write_count"], 1)
+        self.assertEqual(audit["source"], "automated")
+        self.assertIn("isolated-dw-password", secrets)
+
+        run_q, phases_q, audit_q, _ = self._run_automated_audit_case(
+            before_snap={"A": "10", "B": "20"},
+            after_snap={"A": "5", "B": "20", "C": "7"},
+            after_cold_snap={"A": "5", "B": "20", "C": "7"},
+            write_count_query="SELECT 'CNT', COUNT(*) FROM log_tbl;\n",
+            counts=(4, 5, 5),
+        )
+        self.assertEqual(phases_q, ["setup", "dw-reset", "dw-snapshot-before", "dw-count-before", "model", "dw-snapshot-after", "dw-count-after", "cold", "dw-snapshot-after-cold", "dw-count-after-cold"])
+        self.assertEqual(run_q["status"], "PASS")
+        self.assertEqual(audit_q["write_count"], 1)
+
+    def test_automated_external_audit_fail_closed_cases(self):
+        run_before, phases_before, _, _ = self._run_automated_audit_case(
+            before_snap={"A": "99", "B": "20"},
+            after_snap={"A": "5", "B": "20", "C": "7"},
+            after_cold_snap={"A": "5", "B": "20", "C": "7"},
+        )
+        self.assertEqual(run_before["failure_class"], "EXTERNAL_BEFORE_MISMATCH")
+        self.assertNotIn("model", phases_before)
+
+        run_cold, _, _, _ = self._run_automated_audit_case(
+            before_snap={"A": "10", "B": "20"},
+            after_snap={"A": "5", "B": "20", "C": "7"},
+            after_cold_snap={"A": "999", "B": "20", "C": "7"},
+        )
+        self.assertEqual(run_cold["failure_class"], "COLD_EXPORT_REEXECUTION_FORBIDDEN")
+        self.assertEqual(run_cold["external_write_audit"], "FAIL")
+        self.assertEqual(run_cold["cold_exports_executed"], 1)
+
+        run_missing, phases_missing, _, _ = self._run_automated_audit_case(
+            before_snap={"A": "10", "B": "20"},
+            after_snap={"A": "5", "B": "20", "C": "7"},
+            after_cold_snap={"A": "5", "B": "20", "C": "7"},
+            include_config=False,
+        )
+        self.assertEqual(run_missing["failure_class"], "EXTERNAL_AUDIT_CONFIG_REQUIRED")
+        self.assertNotIn("model", phases_missing)
+
+    def test_pair_login_adds_external_audit_password_to_secrets(self):
+        login = runner.pair_login({
+            "package_directory": "/own",
+            "loginom": {"username": "wrk", "url": "http://127.0.0.1:18530/app/"},
+            "external_audit": {"db_spec": "127.0.0.1/18530:/srv/dw.fdb", "password": "isolated-audit-secret"},
+        }, "worker.json")
+        with self.assertRaisesRegex(AssertionError, "SECRET_IN_RESULT"):
+            runner.check_result_secrets({"detail": "leaked isolated-audit-secret"}, login["external_secrets"])
+
 
 if __name__ == "__main__":
     unittest.main()

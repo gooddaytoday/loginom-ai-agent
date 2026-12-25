@@ -150,3 +150,51 @@ test('cold-check handles empty outputs with externalEffects without TypeError an
   });
   assert.deepEqual(reads, []);
 });
+
+test('dw-firebird-audit CLI reset and snapshot read credentials strictly from env', async () => {
+  const { mkdtempSync, writeFileSync, readFileSync, chmodSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { spawnSync } = await import('node:child_process');
+  const { fileURLToPath } = await import('node:url');
+
+  const dir = mkdtempSync(join(tmpdir(), 'dw-audit-cli-'));
+  try {
+    const cli = fileURLToPath(new URL('../dw-firebird-audit.mjs', import.meta.url));
+    const logFile = join(dir, 'calls.jsonl');
+    const fakeGbak = join(dir, 'fake-gbak');
+    const fakeIsql = join(dir, 'fake-isql');
+    const sqlFile = join(dir, 'query.sql');
+    const outFile = join(dir, 'snap.json');
+    const helper = `#!/usr/bin/env node
+import { appendFileSync, readFileSync } from 'node:fs';
+const stdin = process.argv[1] === '-q' ? readFileSync(0, 'utf8') : '';
+appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ bin: process.argv[1] === '-q' ? 'isql' : 'gbak', argv: process.argv.slice(2), user: process.env.ISC_USER, password: process.env.ISC_PASSWORD, stdin }) + '\\n');
+if (process.argv[1] === '-q') process.stdout.write('B|20\\nA|5\\n');
+`;
+    writeFileSync(fakeGbak, helper, 'utf8');
+    writeFileSync(fakeIsql, helper, 'utf8');
+    chmodSync(fakeGbak, 0o755);
+    chmodSync(fakeIsql, 0o755);
+    writeFileSync(sqlFile, 'SELECT k, v FROM t;\n', 'utf8');
+
+    const env = { ...process.env, ISC_USER: 'SYSDBA', ISC_PASSWORD: 'isolated-cli-secret' };
+    const r1 = spawnSync(process.execPath, [cli, 'reset', '--db-file', join(dir, 'dw.fdb'), '--backup-file', join(dir, 'dw.fbk'), '--gbak-bin', fakeGbak], { env, encoding: 'utf8' });
+    assert.equal(r1.status, 0, r1.stderr);
+    const r2 = spawnSync(process.execPath, [cli, 'snapshot', '--db-spec', '127.0.0.1/3050:dw.fdb', '--sql-file', sqlFile, '--output', outFile, '--isql-bin', fakeIsql], { env, encoding: 'utf8' });
+    assert.equal(r2.status, 0, r2.stderr);
+
+    assert.deepEqual(JSON.parse(readFileSync(outFile, 'utf8')), { A: '5', B: '20' });
+    const calls = readFileSync(logFile, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].user, 'SYSDBA');
+    assert.equal(calls[0].password, 'isolated-cli-secret');
+    assert.ok(!calls[0].argv.join(' ').includes('isolated-cli-secret'));
+    assert.equal(calls[1].user, 'SYSDBA');
+    assert.equal(calls[1].password, 'isolated-cli-secret');
+    assert.equal(calls[1].stdin, 'SELECT k, v FROM t;\n');
+    assert.ok(!calls[1].argv.join(' ').includes('isolated-cli-secret'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -1,4 +1,7 @@
 import { execFileSync } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { parseArgs } from 'node:util';
 
 export function parseIsqlKeyValueRows(stdout, { allowEmpty = false } = {}) {
   const lines = String(stdout ?? '')
@@ -69,4 +72,53 @@ export function queryFirebirdIsql({
     encoding: 'utf8',
     stdio: ['pipe', 'pipe', 'pipe'],
   });
+}
+
+function runCli(argv) {
+  const { positionals, values } = parseArgs({
+    args: argv,
+    allowPositionals: true,
+    options: {
+      'db-file': { type: 'string' },
+      'backup-file': { type: 'string' },
+      'gbak-bin': { type: 'string' },
+      'db-spec': { type: 'string' },
+      'sql-file': { type: 'string' },
+      output: { type: 'string' },
+      'isql-bin': { type: 'string' },
+      'allow-empty': { type: 'boolean', default: false },
+    },
+  });
+  const command = positionals[0];
+  const user = process.env.ISC_USER;
+  const password = process.env.ISC_PASSWORD;
+  if (command === 'reset') {
+    resetFirebirdDatabase({
+      gbakBin: values['gbak-bin'] || 'gbak',
+      backupFile: values['backup-file'],
+      dbFile: values['db-file'],
+      user,
+      password,
+    });
+    return;
+  }
+  if (command === 'snapshot') {
+    if (!values['sql-file'] || !values.output) throw Error('FIREBIRD_SNAPSHOT_ARGS_REQUIRED');
+    const sql = readFileSync(resolve(values['sql-file']), 'utf8');
+    const stdout = queryFirebirdIsql({
+      isqlBin: values['isql-bin'] || 'isql',
+      dbSpec: values['db-spec'],
+      sql,
+      user,
+      password,
+    });
+    const rows = parseIsqlKeyValueRows(stdout, { allowEmpty: values['allow-empty'] });
+    writeFileSync(resolve(values.output), JSON.stringify(rows, null, 2) + '\n', 'utf8');
+    return;
+  }
+  throw Error(`FIREBIRD_AUDIT_UNKNOWN_COMMAND:${command ?? ''}`);
+}
+
+if (process.argv[1] && import.meta.url === new URL('file://' + resolve(process.argv[1])).href) {
+  runCli(process.argv.slice(2));
 }

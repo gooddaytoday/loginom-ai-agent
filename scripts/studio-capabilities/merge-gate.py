@@ -56,7 +56,7 @@ STUDIO_SCOPED_PREFIXES = (
     "docs/studio-capabilities/",
     ".agents/skills/studio-orchestrator/",
 )
-NON_PRODUCT_PREFIXES = ("docs/", ".agents/skills/", "scripts/studio-capabilities/")
+NON_PRODUCT_PREFIXES = ("docs/", ".agents/skills/", "scripts/studio-capabilities/", "scripts/node-acceptance/tests/")
 NON_PRODUCT_FILES = ("AGENTS.md", "README.md")
 SHARED_QA_FILES = frozenset({SKILL + "SKILL.md"})
 STUDIO_ONLY_PREFIXES = (STUDIO_OPS, SKILL + "references/studio/")
@@ -441,10 +441,9 @@ def classify_pr_qa_modes(obligations, reviewed_sha):
     if not product:
         return frozenset()
     modes = set()
-    has_shared = False
     for path in product:
         if path in SHARED_QA_FILES:
-            has_shared = True
+            modes.add("studio")
         elif path.startswith(STUDIO_ONLY_PREFIXES) or any(pattern.fullmatch(path) for pattern in STUDIO_ONLY_TEST_PATTERNS):
             modes.add("studio")
         elif path.startswith(NODE_ONLY_PREFIXES) or path.startswith(NODE_RUNTIME_TEST_PREFIX):
@@ -454,8 +453,6 @@ def classify_pr_qa_modes(obligations, reviewed_sha):
             modes.add("studio" if name in STUDIO_SHARED_CLIENT_FILES else "node")
         else:
             modes.add("studio")
-    if has_shared and not modes:
-        modes.add("studio")
     return frozenset(modes)
 
 
@@ -587,9 +584,13 @@ def verify_node_evidence(evidence_file, reviewed_sha, pr_changed):
                     raise RuntimeError(f"NODE_QA_REQUIRED: {expected_role} PASS run requires save=PASS")
                 if row.get("cold") != "PASS" or row.get("cleanup") != "both PASS":
                     raise RuntimeError(f"NODE_QA_REQUIRED: {expected_role} PASS run requires cold PASS and both PASS cleanup")
-                if external_write and (row.get("external_write_audit") != "PASS" or row.get("cold_exports_executed") != 0):
+                if external_write and (
+                    row.get("external_write_audit") != "PASS"
+                    or row.get("cold_exports_executed") != 0
+                    or row.get("external_audit_source") != "automated"
+                ):
                     raise RuntimeError(
-                        f"NODE_QA_REQUIRED: {expected_role} export PASS run requires external_write_audit=PASS and cold_exports_executed=0"
+                        f"NODE_QA_REQUIRED: {expected_role} export PASS run requires external_write_audit=PASS, cold_exports_executed=0, and external_audit_source=automated"
                     )
                 passes.append(row)
             if external_write and len(passes) != len(attempts):
