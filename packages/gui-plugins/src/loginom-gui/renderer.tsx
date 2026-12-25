@@ -27,11 +27,12 @@ import { batch, createMemo, createSignal, lazy, onCleanup, Show, Suspense, type 
 import { unwrap } from "solid-js/store"
 import setupAppVerified from "./app-verified"
 import closeConversation from "./close-conversation"
-import { improveAction, reviewAction, stageDEntriesEnabled } from "./catalog"
-import { registerComposer, reviewRequest } from "./composer"
+import { dashboardAction, improveAction, reviewAction, stageDEntriesEnabled } from "./catalog"
+import { packageRequest, registerComposer } from "./composer"
 import {
   DashboardLink,
   PackagePicker,
+  type MessageRequest,
   type PackageAction,
   type PackageInput,
   type PackageSelection,
@@ -174,12 +175,12 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const requests = createMessageRequests(ctx)
 
   // Asked on a page without a message field: back to the field it was opened from, or a new one.
-  const startReview = (selection: RemotePackageSelection) => {
-    requests.send(reviewRequest(ctx, selection))
+  const ask = (request: MessageRequest) => {
+    requests.send(request)
 
     // The packages page knows the field it was opened from; opened from the sidebar it has none.
     if (activePackages()?.ownerPath) return ctx.commands.run("common.goBack")
-    builtinContext(ctx).layout.draft({ server: selection.connection.server, prompt: "" })
+    builtinContext(ctx).layout.draft({ server: request.server, prompt: "" })
   }
 
   const openPackageAction = async (action: typeof improveAction, selection: RemotePackageSelection) => {
@@ -225,7 +226,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   createKeyed(ctx.use(PackagePicker), (picker) => {
     if (!stageDEntriesEnabled()) return
 
-    for (const action of [reviewAction, improveAction]) {
+    for (const action of [reviewAction, dashboardAction, improveAction]) {
       onCleanup(picker.register({
         id: action.id,
         get title() {
@@ -237,8 +238,10 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
         run(input) {
           if (input.kind !== "loginom") return
 
-          if (action.id === reviewAction.id) return startReview(input)
-          void openPackageAction(action, input)
+          const request = packageRequest(ctx, action.id, input)
+
+          if (request) return ask(request)
+          void openPackageAction(improveAction, input)
         },
       }))
     }

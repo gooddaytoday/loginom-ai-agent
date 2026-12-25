@@ -12,7 +12,7 @@ export function createMessageRequests(ctx: Parameters<Plugin.Setup<typeof defini
     setTimeout(() => {
       if (pending() !== request) return
       setPending(undefined)
-      ctx.toast.show({ variant: "error", title: ctx.t("failed") })
+      ctx.toast.show({ variant: "error", title: ctx.t("composerRequestFailed") })
     }, 15_000)
   }
 

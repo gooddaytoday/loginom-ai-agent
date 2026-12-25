@@ -11,7 +11,7 @@ import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
 import { uuid } from "@opencode/util/uuid"
 import { createMemo, createSignal, For, onCleanup, Show, type Accessor, type Signal } from "solid-js"
-import { improveAction, reviewAction, stageDEntriesEnabled } from "./catalog"
+import { dashboardAction, improveAction, reviewAction, stageDEntriesEnabled } from "./catalog"
 import type { MessageRequest, PackageAction, PackageSelection, RemotePackageSelection } from "./contract"
 import type definition from "./index"
 import { readPackageFile } from "./local-package"
@@ -27,13 +27,30 @@ const legacyCatalogActions = ["composerImprove"] as const
 
 type Context = Parameters<Plugin.Setup<typeof definition>>[0]
 
-export function reviewRequest(ctx: Context, entry: RemotePackageSelection): MessageRequest {
-  return {
-    server: entry.connection.server,
-    skills: [reviewAction.id],
-    text: ctx.t("composerReviewPrompt", { path: JSON.stringify(entry.package.path) }),
-    shown: ctx.t("packageReview.request", { name: entry.package.name }),
-  }
+// The dashboard skill alone gives no access to Loginom, so the package would have nothing to open it.
+const dashboardSkills = [dashboardAction.id, "loginom-automation"]
+
+/** The request a package button sends at once. «Улучшить» has none: its text waits for the person's own words. */
+export function packageRequest(ctx: Context, action: string, entry: RemotePackageSelection): MessageRequest | undefined {
+  const { name } = entry.package
+  const { server } = entry.connection
+  const path = JSON.stringify(entry.package.path)
+
+  if (action === reviewAction.id)
+    return {
+      server,
+      skills: [reviewAction.id],
+      text: ctx.t("composerReviewPrompt", { path }),
+      shown: ctx.t("packageReview.request", { name }),
+    }
+
+  if (action === dashboardAction.id)
+    return {
+      server,
+      skills: dashboardSkills,
+      text: ctx.t("composerDashboardPrompt", { path }),
+      shown: ctx.t("composerDashboardShown", { name }),
+    }
 }
 
 export function registerComposer(
@@ -58,6 +75,7 @@ export function registerComposer(
     const existing = drafts.get(draft)
 
     if (existing) return existing
+
     const created = {
       selection: createSignal<RemotePackageSelection>(),
       confirmed: createSignal<RemotePackageSelection>(),
@@ -104,6 +122,12 @@ export function registerComposer(
 
   // The card goes with the send: a request names its own subject, and what was asked is in the conversation now.
   function send(input: ComposerSlotInput, setSelection: (selection: undefined) => void, request: MessageRequest) {
+    if (!request.skills.every(input.hasSkill)) {
+      ctx.toast.show({ variant: "error", title: ctx.t("composerRequestFailed") })
+
+      return
+    }
+
     setSelection(undefined)
     input.sendSkillPrompt(request.skills, request.text, request.shown)
   }
@@ -328,16 +352,10 @@ export function registerComposer(
 
                   if (current && ctx.sessions.current()?.visit !== current.visit) return
 
-                  // The check starts at once, sent by this field like the person's own message.
-                  if (action.id === reviewAction.id) {
-                    const request = reviewRequest(ctx, entry)
+                  const request = packageRequest(ctx, action.id, entry)
 
-                    if (request.skills.every(input.hasSkill)) return send(input, setSelection, request)
-
-                    ctx.toast.show({ variant: "error", title: ctx.t("failed") })
-
-                    return
-                  }
+                  // It starts at once, sent by this field like the person's own message.
+                  if (request) return send(input, setSelection, request)
 
                   if (action.id === improveAction.id) {
                     const prompt = ctx.t("composerImprovePrompt", { path: JSON.stringify(entry.package.path) })
@@ -386,8 +404,21 @@ export function registerComposer(
                   input={input}
                   name={file.filename}
                   source="file"
-                  actions={packages.actions().filter((action) => action.acceptsFile)}
-                  run={(action) => action.run({ kind: "path", name: file.filename, path: file.path, server: input.server })}
+                  actions={packages
+                    .actions()
+                    .filter((action) => action.acceptsFile || action.id === dashboardAction.id)}
+                  run={(action) => {
+                    if (action.id !== dashboardAction.id)
+                      return action.run({ kind: "path", name: file.filename, path: file.path, server: input.server })
+
+                    // The file goes with the message as its attachment.
+                    send(input, setSelection, {
+                      server: input.server,
+                      skills: dashboardSkills,
+                      text: ctx.t("composerDashboardFilePrompt", { name: JSON.stringify(file.filename) }),
+                      shown: ctx.t("composerDashboardShown", { name: file.filename }),
+                    })
+                  }}
                   diagram={() => void showAttached(input, file, lifetime())}
                   remove={() => input.removeFile(file.id)}
                 />

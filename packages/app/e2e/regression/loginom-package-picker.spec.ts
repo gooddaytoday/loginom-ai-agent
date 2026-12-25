@@ -123,38 +123,45 @@ for (const from of ["the field", "the packages page"])
     await expect(page.locator('[data-component="composer-editor"]')).toHaveText("")
   })
 
-test("a selected package goes with the person's own message, once", async ({ page }) => {
-  const prompts: { text?: unknown; metadata?: unknown }[] = []
-  await openProduct(page, { onPrompt: ({ body }) => void prompts.push(body) })
-  const picker = await openPicker(page)
-  await picker.getByRole("button", { name: "Архив" }).click()
-  await picker.getByRole("option", { name: /^Маржа прошлого года/ }).click()
-  const card = page.getByRole("group", { name: "Что сделать с пакетом" })
-  await expect(card).toBeVisible()
+for (const theme of ["light", "dark"] as const)
+  for (const width of [1280, 390])
+    test.describe(`at ${width} px in the ${theme} theme`, () => {
+      test.use({ viewport: { width, height: 844 }, colorScheme: theme })
 
-  const editor = page.locator('[data-component="composer-editor"]')
-  await editor.fill("Сколько здесь филиалов?")
-  await editor.press("Enter")
-  await expect.poll(() => prompts).toHaveLength(1)
-  expect(prompts[0]?.text).toBe(
-    'Сколько здесь филиалов?\nThe user referenced the saved package on the Loginom server {"name":"Маржа прошлого года.lgp","path":"/user/Архив/Маржа прошлого года.lgp"}.',
-  )
-  const [note, ...rest] = (prompts[0]?.metadata as { comments: object[] }).comments
-  expect(rest).toEqual([])
-  expect(note).toMatchObject({ type: "note", origin: "loginom-gui", label: "Маржа прошлого года.lgp" })
-  // The server cancels a note of this plugin whose data is not a node of the conversation.
-  expect(note).not.toHaveProperty("data")
+      test("a selected package goes with the person's own message, once", async ({ page }, info) => {
+        const prompts: { text?: unknown; metadata?: unknown }[] = []
+        await openProduct(page, { onPrompt: ({ body }) => void prompts.push(body) })
+        const picker = await openPicker(page)
+        await picker.getByRole("button", { name: "Архив" }).click()
+        await picker.getByRole("option", { name: /^Маржа прошлого года/ }).click()
+        const card = page.getByRole("group", { name: "Что сделать с пакетом" })
+        await expect(card).toBeVisible()
 
-  // The package is on the message now, not in the field.
-  await expect(card).toHaveCount(0)
-  await expect(page.locator('[data-component="composer-attachments"]')).toHaveCount(0)
-  await expect(page.getByText("Маржа прошлого года.lgp", { exact: true })).toBeVisible()
+        const editor = page.locator('[data-component="composer-editor"]')
+        await editor.fill("Сколько здесь филиалов?")
+        await editor.press("Enter")
+        await expect.poll(() => prompts).toHaveLength(1)
+        expect(prompts[0]?.text).toBe(
+          'Сколько здесь филиалов?\nThe user referenced the saved package on the Loginom server {"name":"Маржа прошлого года.lgp","path":"/user/Архив/Маржа прошлого года.lgp"}.',
+        )
+        const [note, ...rest] = (prompts[0]?.metadata as { comments: object[] }).comments
+        expect(rest).toEqual([])
+        expect(note).toMatchObject({ type: "note", origin: "loginom-gui", label: "Маржа прошлого года.lgp" })
+        // The server cancels a note of this plugin whose data is not a node of the conversation.
+        expect(note).not.toHaveProperty("data")
 
-  await editor.fill("А по регионам?")
-  await editor.press("Enter")
-  await expect.poll(() => prompts).toHaveLength(2)
-  expect(prompts[1]?.text).toBe("А по регионам?")
-})
+        // The package is on the message now, not in the field.
+        await expect(card).toHaveCount(0)
+        await expect(page.locator('[data-component="composer-attachments"]')).toHaveCount(0)
+        await expect(page.getByText("Маржа прошлого года.lgp", { exact: true })).toBeVisible()
+        await page.screenshot({ path: info.outputPath(`entry-own-message-${width}-${theme}.png`), animations: "disabled" })
+
+        await editor.fill("А по регионам?")
+        await editor.press("Enter")
+        await expect.poll(() => prompts).toHaveLength(2)
+        expect(prompts[1]?.text).toBe("А по регионам?")
+      })
+    })
 
 const checked = (page: Page) =>
   page.waitForResponse((response) => /\/api\/rpc\/loginom\.connection\/status(?:\?|$)/.test(response.url()))

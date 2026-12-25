@@ -16,15 +16,16 @@ export interface Item {
   kind: Kind
   installed: boolean
   readiness: "ready" | "soon"
-  packageLabel?: "composerImprove" | "composerReview" | "composerCompare"
+  packageLabel?: "composerImprove" | "composerReview" | "composerDashboard" | "composerCompare"
 }
 
 export const improveAction = { id: "package-improve", tier: "loginom", kind: "action", installed: false, readiness: "ready", packageLabel: "composerImprove" } as const satisfies Item
 export const reviewAction = { id: "package-review", tier: "loginom", kind: "skill", installed: true, readiness: "ready", packageLabel: "composerReview" } as const satisfies Item
+export const dashboardAction = { id: "loginom-dashboard", tier: "loginom", kind: "skill", installed: true, readiness: "ready", packageLabel: "composerDashboard" } as const satisfies Item
 
 export const catalogItems = [
   { id: "loginom-automation", tier: "loginom", kind: "skill", installed: true, readiness: "ready" },
-  { id: "loginom-dashboard", tier: "loginom", kind: "skill", installed: true, readiness: "ready" },
+  dashboardAction,
   reviewAction,
   { id: "workflow-refactor", tier: "loginom", kind: "skill", installed: true, readiness: "ready" },
   improveAction,
