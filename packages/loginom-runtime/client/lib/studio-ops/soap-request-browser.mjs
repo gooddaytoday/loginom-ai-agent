@@ -32,15 +32,15 @@ export function soapWizard(rt, {task, step, arg}, graph, inspectorPanel, inspect
   const xml = [request, response, faults].includes(page);
   const qtip = name => own(name)?.getAttribute('data-qtip')?.trim() ?? '';
   const diagnostic = qtip('btnError');
-  const warning = qtip('btnNext') === 'Всё равно далее' ? 'SOAP_CONTINUE_ANYWAY'
+  const warning = /\b3004\b/.test(diagnostic) ? 'SOAP_XML_3004'
+    : qtip('btnNext') === 'Всё равно далее' ? 'SOAP_CONTINUE_ANYWAY'
     : diagnostic ? 'SOAP_WIZARD_WARNING' : null;
   const warningKind = /не выбрано ни одного узла.*импорт.*ответ/i.test(diagnostic) ? 'response_fields_required'
     : /подключени.{0,30}неактивно|неактивно.{0,30}подключени/i.test(diagnostic) ? 'connection_inactive'
     : /переход запрещен|переход запрещён/i.test(diagnostic) ? 'transition_forbidden'
     : /метод не выбран/i.test(diagnostic) ? 'method_required' : null;
   const overlays = rt.classifyOverlays({prep, ownedWizard:wizard});
-  if (/\b3004\b/.test(diagnostic) ||
-    overlays.dialogs.some(dialog => /\b3004\b/.test(rt.text(dialog)) && /libxml2|schema|схем/i.test(rt.text(dialog)))) {
+  if (overlays.dialogs.some(dialog => /\b3004\b/.test(rt.text(dialog)) && /libxml2|schema|схем/i.test(rt.text(dialog)))) {
     return fail('SOAP_XML_3004');
   }
   const close = rt.findCloseConfirmDialog({prep, ownedWizard:wizard});
@@ -140,11 +140,13 @@ export function soapWizard(rt, {task, step, arg}, graph, inspectorPanel, inspect
     return enabled === false || enabled === true && typeof folder === 'string' && /[^/\\.\s]/.test(folder);
   };
   if (step === 'navigate') {
+    if (q.action === 'next' && warning === 'SOAP_XML_3004') return fail(warning);
     if (q.action === 'next' && page === additional && !dumpSafe()) return fail('SOAP_DUMP_FOLDER_REQUIRED');
     if (q.action === 'next' && warning && q.allow_warning !== true) return fail(warning);
     return rt.hitPoint(own(q.action === 'next' ? 'btnNext' : 'btnPrev'));
   }
   if (step === 'done') {
+    if (warning === 'SOAP_XML_3004') return fail(warning);
     if (page !== done) return fail('SOAP_PAGE_UNAVAILABLE');
     if (!dumpSafe()) return fail('SOAP_DUMP_FOLDER_REQUIRED');
     return rt.hitPoint(own('btnDone'));
@@ -186,6 +188,15 @@ export function soapWizard(rt, {task, step, arg}, graph, inspectorPanel, inspect
   if (step === 'links_snapshot') {
     if (page !== request) return fail('SOAP_PAGE_UNAVAILABLE');
     const treePanel = rt.native(tree);
+    if (q.action === 'auto_link') {
+      const busy = [rt.native(wizard), rt.native(area), treePanel].some(component => {
+        if (!component) return false;
+        const key = Object.getOwnPropertySymbols(component).find(symbol => symbol.description === 'LockQueue');
+        const queue = component[key];
+        return queue?.IsEmpty === false || Boolean(queue?.FLast);
+      });
+      if (busy || !rt.hitPoint(at(area, 'btnAutoLink'))) return null;
+    }
     const store = treePanel?.getStore?.();
     const root = store?.getRoot?.() ?? treePanel?.getRootNode?.();
     const column = treePanel?.getColumnManager?.().getColumns().find(item => (item.getItemId?.() === 'colRequestLink'

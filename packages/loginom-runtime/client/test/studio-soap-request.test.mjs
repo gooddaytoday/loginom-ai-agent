@@ -79,14 +79,63 @@ test('reads the bound SOAP wizard and requires consent before “continue anyway
   assert.equal((await run(f, {action:'next', allow_warning:true})).output.page, 'WSDLRequestWizard');
 });
 
-test('reports SOAP 1.2 schema failure without copying diagnostic text', async () => {
-  const f = wizardFixture('RequestMethodWizard');
-  f.addElement(f.wizard, 'button', {tid:f.base + ';btnError',
+test('reports SOAP 1.2 schema failure and still permits wizard recovery', async () => {
+  const graph = graphFixture();
+  const f = wizardFixture('RequestMethodWizard', graph);
+  const error = f.addElement(f.wizard, 'button', {tid:f.base + ';btnError',
     attrs:{'data-qtip':'libxml2 3004 fixture-specific diagnostic'}});
+  error.rect.y = 48;
+  f.button(f.wizard, f.base + ';btnNext', () => assert.fail('invalid wizard advanced'), {
+    attrs:{'data-qtip':'Всё равно далее'},
+  });
+  f.button(f.wizard, f.base + ';btnPrev', () => {
+    f.show('TuneVariablesMappingWizard').rect.y = 48;
+  });
+  f.button(f.wizard, f.base + ';btnClose', () => {
+    const {dialog, mask, yesButton} = f.showCloseConfirm(f.wizard);
+    dialog.rect.width = 240;
+    const dismiss = () => {
+      dialog.remove();
+      mask.remove();
+      f.wizard.classList.remove('bg-mask-message');
+    };
+    f.place(yesButton);
+    f.clickHandlers.set(yesButton.rect.x + 8, () => {
+      dismiss();
+      f.wizard.remove();
+      f.controller.Node.data.node = f.workflow;
+      f.controller.FController = graph.model;
+    });
+    f.button(dialog, 'msgbox;tlb;no', dismiss, {text:'Нет'});
+  });
+  const tree = f.addElement(f.area, 'div', {tid:'p;trpServices'});
+  const row = f.addElement(tree, 'div', {attrs:{'aria-expanded':'false'}});
+  f.button(row, 'p;colText_0>SOAP 1.1;TreeExpander', () => row.setAttribute('aria-expanded', 'true'));
+  const target = '0>SOAP 1.1>Ping';
+  const operation = f.button(row, 'p;colChecker_' + target, () => {
+    operation.setAttribute('aria-checked', 'true');
+    error.setAttribute('data-qtip', '');
+  });
+
+  const observation = await run(f, {action:'read'});
+  assert.equal(observation.status, 'SUCCEEDED');
+  assert.equal(observation.output.warning, 'SOAP_XML_3004');
+  assert.doesNotMatch(JSON.stringify(observation), /fixture-specific/);
   const result = await run(f, {action:'next', allow_warning:true});
   assert.equal(result.status, 'NOT_APPLIED');
   assert.equal(result.error.code, 'SOAP_XML_3004');
   assert.doesNotMatch(JSON.stringify(result), /fixture-specific/);
+  assert.equal((await run(f, {action:'keep_editing'})).output.warning, 'SOAP_XML_3004');
+  const expanded = await run(f, {action:'expand', target:'0>SOAP 1.1'});
+  assert.equal(expanded.status, 'SUCCEEDED', JSON.stringify(expanded.error));
+  const selected = await run(f, {action:'operation', target});
+  assert.equal(selected.status, 'SUCCEEDED');
+  assert.equal(selected.output.state.entries.find(entry => entry.target === target).checked, true);
+  error.setAttribute('data-qtip', 'libxml2 3004 fixture-specific diagnostic');
+  assert.equal((await run(f, {action:'back'})).output.page, 'TuneVariablesMappingWizard');
+  const cancelled = await run(f, {action:'cancel'});
+  assert.equal(cancelled.status, 'SUCCEEDED', JSON.stringify(cancelled.error));
+  assert.equal(cancelled.output.page, 'graph');
 });
 
 test('rejects dump roots, missing consent and timeouts beyond the range before edits', async () => {
@@ -265,6 +314,12 @@ test('applies Done to the same canvas node with no Save or Save As gesture', asy
     f.controller.Node.data.node = f.workflow;
     f.controller.FController = graph.model;
   });
+  const error = f.addElement(f.wizard, 'button', {tid:f.base + ';btnError', attrs:{'data-qtip':'libxml2 3004'}});
+  const refused = await run(f, {action:'apply'});
+  assert.equal(refused.status, 'NOT_APPLIED');
+  assert.equal(refused.error.code, 'SOAP_XML_3004');
+  assert.deepEqual(gestures, []);
+  error.remove();
   const result = await run(f, {action:'apply'});
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
   assert.equal(result.output.page, 'graph');
@@ -321,6 +376,66 @@ test('commits and clears one named request link through its native cell editor',
   assert.equal(cleared.status, 'SUCCEEDED');
   assert.equal(cleared.output.state.entries[0].column, null);
 });
+
+for (const {name, before, after, confirmation} of [
+  {name:'already matching links', before:'input_a', after:'input_a'},
+  {name:'no matching columns', before:null, after:null},
+  {name:'no matches after overwrite confirmation', before:'input_a', after:null, confirmation:true},
+]) {
+  test('completes auto_link with ' + name, async () => {
+    const f = wizardFixture('WSDLRequestWizard');
+    let linked = before;
+    const record = {getId:() => 'field-a', get:() => linked};
+    const root = {cascadeBy:visit => visit(record)};
+    const tree = f.addElement(f.area, 'div', {tid:'p;trpXmlTree', ext:{
+      getStore:() => ({getRoot:() => root}),
+      getColumnManager:() => ({getColumns:() => [{getItemId:() => 'colRequestLink', dataIndex:'Link'}]}),
+    }});
+    const cell = f.addElement(tree, 'div', {tid:'p;colRequestLink_0>request>a', text:linked ?? ''});
+    let clicks = 0;
+    let confirmations = 0;
+    const queue = {IsEmpty:true};
+    f.components.get(f.wizard.id)[Symbol('LockQueue')] = queue;
+    const completeAutoLink = () => {
+      queue.IsEmpty = false;
+      autoLink.disabled = true;
+      const mask = f.addElement(f.area, 'div', {className:'x-mask'});
+      let settlingPolls = 0;
+      f.page.waitForTimeout = async () => {
+        if (mask.isConnected) {
+          linked = after;
+          cell.textContent = linked ?? '';
+          mask.remove();
+        }
+        else if (autoLink.disabled) autoLink.disabled = false;
+        else if (++settlingPolls === 3) queue.IsEmpty = true;
+      };
+    };
+    const autoLink = f.button(f.area, 'p;btnAutoLink', () => {
+      clicks++;
+      if (!confirmation) return completeAutoLink();
+      const message = 'Выполнить автоматическое связывание?';
+      const {dialog, mask, yesButton} = f.showCloseConfirm(f.wizard, {message});
+      dialog.textContent = message;
+      f.place(yesButton);
+      f.clickHandlers.set(yesButton.rect.x + 8, () => {
+        confirmations++;
+        dialog.remove();
+        mask.remove();
+        f.wizard.classList.remove('bg-mask-message');
+        completeAutoLink();
+      });
+    });
+
+    const result = await run(f, {action:'auto_link', overwrite:true});
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+    assert.equal(result.output.state.entries[0].column, after);
+    assert.equal(result.cleanup_complete, true);
+    assert.equal(queue.IsEmpty, true);
+    assert.equal(clicks, 1);
+    assert.equal(confirmations, confirmation ? 1 : 0);
+  });
+}
 
 test('sets a response stub only after the owned file picker returns the selected XML', async () => {
   const f = wizardFixture('AdditionalParamsWizard');

@@ -57,7 +57,8 @@ const input = {
 };
 const output = {
   ...identity, package_saved:{const:false}, save_count:{const:0}, save_as_count:{const:0},
-  page:{enum:['graph', ...pages]}, warning:{enum:[null, 'SOAP_WIZARD_WARNING', 'SOAP_CONTINUE_ANYWAY']},
+  page:{enum:['graph', ...pages]},
+  warning:{enum:[null, 'SOAP_WIZARD_WARNING', 'SOAP_CONTINUE_ANYWAY', 'SOAP_XML_3004']},
   state:{type:'object', additionalProperties:true},
 };
 
@@ -172,6 +173,7 @@ async function runSoapRequest(page, task, runtime, poll, _evaluate, wizard, grap
       }
       await click('navigate', arg);
       return finish(await wait('read', result => {
+        if (action === 'next' && result.warning === 'SOAP_XML_3004') throw {failure:result.warning};
         if (result.page === current && result.warning === 'SOAP_CONTINUE_ANYWAY'
           && before.warning !== result.warning && action === 'next') return true;
         const index = task.pages.indexOf(result.page);
@@ -200,18 +202,27 @@ async function runSoapRequest(page, task, runtime, poll, _evaluate, wizard, grap
       await click('target', arg);
       await wait('target_verified', Boolean, arg);
     } else if (action === 'auto_link' || action === 'clear_links') {
-      const beforeLinks = await inspect('links_snapshot', arg);
-      if (!beforeLinks) throw {failure:'SOAP_LINKS_UNAVAILABLE'};
+      if (!await inspect('links_snapshot', arg)) throw {failure:'SOAP_LINKS_UNAVAILABLE'};
       await click('links_button', arg);
+      let previousSignature;
+      const autoLinkSettled = async () => {
+        const snapshot = await inspect('links_snapshot', arg);
+        // Two ready samples let a delayed confirmation or busy state appear.
+        const settled = snapshot && snapshot.signature === previousSignature;
+        previousSignature = snapshot?.signature;
+        return settled;
+      };
       const confirm = await poll(page, task.deadline, async () => {
         if (await inspect('links_confirm', arg)) return 'confirm';
-        if (action !== 'auto_link') return null;
-        const after = await inspect('links_snapshot', arg);
-        return after?.linked && after.signature !== beforeLinks.signature ? 'changed' : null;
+        return action === 'auto_link' && await autoLinkSettled();
       }, {label:'SOAP links'});
       if (confirm === 'confirm') {
         await click('links_confirm', arg);
-        await wait('links_snapshot', current => action === 'clear_links' ? current.linked === 0 : current.linked > 0, arg);
+        if (action === 'clear_links') await wait('links_snapshot', current => current.linked === 0, arg);
+        else {
+          previousSignature = undefined;
+          await poll(page, task.deadline, autoLinkSettled, {label:'SOAP links'});
+        }
       }
     } else if (action === 'link') {
       if (await inspect('link_verified', arg)) return finish(before);
