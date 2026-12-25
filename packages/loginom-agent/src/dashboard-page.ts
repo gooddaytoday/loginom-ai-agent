@@ -183,6 +183,8 @@ function shown(cell: Cell, like?: Partial<Shape>) {
     if (like?.period === "year") return year
     if (like?.period === "month") return `${months[Number(month) - 1]} ${year}`
     const time = cell.raw.slice(11, like?.precision ?? 16)
+    // Loginom keeps a time of day as the time of its zero date.
+    if (cell.raw.startsWith("1899-12-30T")) return time
     return `${day}.${month}.${year}${/^[0:.]+$/.test(cell.raw.slice(11)) ? "" : ` ${time}`}`
   }
   if (!isNumber(cell.type)) return cell.raw.length > 300 ? `${[...cell.raw].slice(0, 300).join("")}…` : cell.raw

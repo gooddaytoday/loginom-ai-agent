@@ -360,6 +360,12 @@ test("times that differ by seconds have different names", async () => {
   expect(await texts(render(chart(), [minutes]).html, ".bars dt")).toEqual(["01.03.2025 14:05", "01.03.2025 14:06"])
 })
 
+test("a time of day without a date is only a time", async () => {
+  const opening = table("t", [column("Филиал", "string"), column("Открытие", "datetime")], [["Тула", "1899-12-30T08:00:00.000"], ["Омск", "1899-12-30T09:30:00.000"]])
+  const { html } = render({ kpis: undefined, charts: undefined, table: { source: "t" } }, [opening])
+  expect(await texts(html, "td")).toEqual(["Тула", "08:00", "Омск", "09:30"])
+})
+
 test("columns with one label are told apart by their names", async () => {
   const source = table(
     "t",
