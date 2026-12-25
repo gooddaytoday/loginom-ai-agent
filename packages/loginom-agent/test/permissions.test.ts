@@ -451,6 +451,9 @@ test("the copy question names the original's folder, or «Копии агент�
     loginomQuestion: "Сделать копию «Продажи.lgp» рядом с оригиналом?",
     input: { Пакет: "/user/live-review-demo/Продажи.lgp", Папка: "/soap/live-review-demo", Копия: "Продажи — правка агента.lgp" },
   })
+  // The copy of a copy takes the next number, as the runtime names it.
+  expect(copyQuestion("/soap/Продажи — правка агента.lgp").input.Копия).toBe("Продажи — правка агента 2.lgp")
+  expect(copyQuestion("/soap/Продажи — правка агента 9.lgp").input.Копия).toBe("Продажи — правка агента 10.lgp")
   expect(copyQuestion("/common/Team/План.lgp", "/soap")).toMatchObject({
     loginomQuestion: "Сделать копию «План.lgp» в «Копии агента»?",
     input: { Папка: "/soap/Копии агента" },

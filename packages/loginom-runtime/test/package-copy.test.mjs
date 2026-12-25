@@ -2021,6 +2021,14 @@ test('a next copy whose reply was lost is settled, not doubled', async t => {
   assert.deepEqual([...files.keys()].sort(), [original, copy, next.path].sort());
 });
 
+test('a copy of an earlier conversation\'s copy takes the next number', async t => {
+  const {files, server} = await fixture(t, {start:false});
+  const earlier = '/user/Продажи — правка агента.lgp';
+  files.set(earlier, 'edited earlier');
+  const next = await server.execute('begin', {originalPath:earlier});
+  assert.deepEqual([next.originalPath, next.path], [earlier, '/user/Продажи — правка агента 2.lgp']);
+});
+
 // D17(в), owner decision 3 (A19 №2/№4, B19 №2): a save of the agent copy under a new name was refused («Save requires
 // the owned agent copy»). The copy is saved under a free name in the user's folder or the original's folder; the
 // original, the open copy and its card stay as they are, the journal records the file, and no existing name is replaced.
