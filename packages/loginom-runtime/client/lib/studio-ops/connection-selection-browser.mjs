@@ -34,8 +34,16 @@ export async function runConnectionSelection(page, task, runtime, poll, _evaluat
         await read('deleteNo') ?? (await read('quiet') ? 'quiet' : null));
       if (no !== 'quiet') await click('deleteNo');
     }
-    if (await read('menuEscape')) await press('menuEscape', 'Escape');
-    await until('quiet');
+    let retry = false;
+    await poll(page, deadline(), async () => {
+      if (await read('quiet')) return true;
+      const target = await read('menuEscape', retry);
+      if (target) {
+        await page.locator(target).press('Escape', { timeout: 1700 });
+        retry = !retry;
+      }
+      return null;
+    }, { label: 'close transient' });
     await read('disarm');
   };
   const enterModule = async () => {
@@ -82,7 +90,7 @@ export async function runConnectionSelection(page, task, runtime, poll, _evaluat
       await until('clearSelection');
       const empty = await until('isEmpty');
       const selection = await until('selection');
-      const commands = await menu('background', () => background(right));
+      const { menu: commands } = await menu('background', () => background(right));
       if (!(await until('verifySelection', []))) throw Error('CONNECTION_SELECTION_CHANGED');
       await until('captureTree');
       if (!initial.tree_visible) {
@@ -115,7 +123,11 @@ export async function runConnectionSelection(page, task, runtime, poll, _evaluat
       if (mode === 'ctrl_toggle') {
         for (const id of plan.targets) await click('row', id, { modifiers: ['Control'] });
       }
-      if (mode === 'ctrl_all') await press('listFocus', 'Control+a');
+      if (mode === 'ctrl_all' && plan.expected.length) {
+        await click('row', await until('selectionAnchor'));
+        await until('listHasFocus');
+        await page.keyboard.press('Control+a');
+      }
       if (mode === 'clear') await until('clearSelection');
       if (mode === 'click_empty_bottom') await background();
       const selection = await until('verifySelection', plan.expected);
@@ -126,15 +138,18 @@ export async function runConnectionSelection(page, task, runtime, poll, _evaluat
           ? background(options) : click('row', selection.selected_connection_ids[0], options));
       }
       await until('verifySelection', plan.expected);
+      let inspector_inputs = null;
       let inspector_inputs_toggled = false;
       if (toggle_inspector_inputs) {
         await inspector(true);
-        const before = await until('inputsExpanded');
-        await click('inspectorInputs', undefined, {}, 'dblclick');
-        await until('inputsMatch', !before.value);
-        inspector_inputs_toggled = true;
+        inspector_inputs = await until('inputsExpanded');
+        if (inspector_inputs.present) {
+          await click('inspectorInputs', undefined, {}, 'dblclick');
+          inspector_inputs = await until('inputsMatch', !inspector_inputs.expanded);
+          inspector_inputs_toggled = true;
+        }
       }
-      return { ...selection, menu: commands, view_mode: view_mode ?? initial.view_mode, inspector_inputs_toggled };
+      return { ...selection, ...commands, view_mode: view_mode ?? initial.view_mode, inspector_inputs, inspector_inputs_toggled };
     },
     async inspect_view_controls() {
       const alternate = initial.view_mode === 'table' ? 'tiles' : 'table';
@@ -142,8 +157,11 @@ export async function runConnectionSelection(page, task, runtime, poll, _evaluat
       const groups = await until('compareGroups');
       const selection = await until('selection');
       await setView('table');
-      const column_menu = await menu('column', () => click('labelTrigger'));
-      const sort_menu = await menu('sort', () => until('openSortMenu'));
+      const { menu: column_menu } = await menu('column', async () => {
+        await page.locator(await until('labelHeader')).hover({ timeout: 1700 });
+        await click('labelTrigger');
+      });
+      const { menu: sort_menu } = await menu('sort', () => until('openSortMenu'));
       await setView(initial.view_mode);
       const grouping = await until('grouping');
       const beforeToggle = await until('selection');
@@ -406,7 +424,6 @@ export function bindConnectionSelection(task, runtime, bindUi, guid, sensitive, 
     const selected = () => ext.GetSelectedGridRecords(list) ?? [];
     const tree = () => view.Items?.pnlConnectionsTree ?? view.FCustomItems?.pnlConnectionsTree
       ?? ui.native(ui.inside(root, base + ';pnlConnectionsTree'));
-    const inspectorTree = () => ui.native(ui.inside(root, base + ';PropertyInspector;trpInspector'));
     const groups = () => {
       const grouper = store.getGrouper?.();
       if (!grouper || list.isGrouping === false) return [];
@@ -462,18 +479,20 @@ export function bindConnectionSelection(task, runtime, bindUi, guid, sensitive, 
         activate_pressed: ui.native(toolbar('btnConnect'))?.pressed === true };
     };
 
-    const form = kind => {
-      const caption = kind === 'search' ? 'Найти' : 'Фильтровать';
-      const candidates = ui.all('[data-tid]').filter(el => tid(el).startsWith(base + ';GridMenuItemController')
-        && /^GridMenuItemController(?:-\d+)?$/.test(tid(el).split(';').at(-1)) && ui.text(end(el, 'btnApply')) === caption);
-      return ui.one(candidates);
-    };
-    const searchForm = form('search'), filterForm = form('filter');
-    const activeForm = searchForm ?? filterForm;
+    const formControls = new Map();
+    for (const el of ui.all('[data-tid]')) {
+      if (!tid(el).startsWith(base + ';GridMenuItemController')) continue;
+      const match = /^(GridMenuItemController(?:-\d+)?)(?:;(btnApply|cbxColumns|fldInput|chkItem))?$/
+        .exec(tid(el).slice(base.length + 1));
+      if (!match) continue;
+      if (!formControls.has(match[1])) formControls.set(match[1], []);
+      formControls.get(match[1]).push(el);
+    }
+    const formAnchors = [...formControls.values()].flat();
     const box = globalThis.Ext?.Msg, boxRoot = component(box);
     const title = box?.cfg?.title ?? box?.title;
     const overlay = ui.classifyOverlays({ ownedWizard: root, expectedModal: armed === 'delete' ? boxRoot : null });
-    const quiet = !activeForm && !overlay.dialogs.length && !overlay.menus.length && !overlay.blockingMasks.length;
+    const quiet = !formAnchors.length && !overlay.dialogs.length && !overlay.menus.length && !overlay.blockingMasks.length;
     const ownedDelete = armed === 'delete' && pkg.ReadOnly === false && box?.cfg !== modalBefore
       && title === 'Удаление подключения' && ui.native(boxRoot) === box
       && overlay.dialogs.length === 1 && overlay.dialogs[0] === boxRoot
@@ -501,27 +520,42 @@ export function bindConnectionSelection(task, runtime, bindUi, guid, sensitive, 
       : armed === 'sort' ? ui.one(ui.exact(base + ';tbrActions;btnSortConnections;mn'))
         ?? component(ui.native(toolbar('btnSortConnections'))?.getMenu?.()) : null;
     if (!ui.visible(menuOwner)) menuOwner = null;
-    if (onlyMenu && (expectedMenu === onlyMenu || (['selection', 'background'].includes(armed) && /^mn(?:-\d+)?$/.test(tid(onlyMenu)))
-      || (['filter', 'search'].includes(armed) && onlyMenu.contains(activeForm)))) menuOwner = onlyMenu;
-    const formOwned = activeForm && ['search', 'filter'].includes(armed) && !overlay.dialogs.length && !overlay.blockingMasks.length
-      && ((menuOwner && onlyMenu === menuOwner) || (!overlay.menus.length && root.contains(activeForm)));
+    if (onlyMenu && (expectedMenu === onlyMenu || (['selection', 'background'].includes(armed)
+      && /^mn(?:-\d+)?$/.test(tid(onlyMenu))))) menuOwner = onlyMenu;
+    const formMenus = overlay.menus.filter(menu => formAnchors.some(el => menu.contains(el) || el.contains(menu)));
+    const formOwned = ['search', 'filter'].includes(armed) && formAnchors.length > 0
+      && !overlay.dialogs.length && !overlay.blockingMasks.length && formMenus.length === overlay.menus.length
+      && formAnchors.every(el => root.contains(el) || formMenus.some(menu => menu.contains(el)));
     if (command === 'menuEscape') {
-      if (formOwned) return selector(end(activeForm, 'btnApply'));
+      if (formOwned) {
+        const focus = document.activeElement;
+        const focused = [...formAnchors, ...formMenus].some(el => el.contains(focus)) ? selector(focus) : null;
+        const outerMenu = formMenus.find(menu => !formMenus.some(parent => parent !== menu && parent.contains(menu)));
+        const menuTarget = selector(outerMenu);
+        const control = formAnchors.map(el => tid(el).endsWith(';cbxColumns') ? selector(ui.native(el)?.inputEl?.dom)
+          : tid(el).endsWith(';btnApply') ? selector(el) : null).find(Boolean);
+        return value ? menuTarget ?? focused ?? control : focused ?? menuTarget ?? control;
+      }
       if (menuOwner && menuOwner === onlyMenu) return selector(menuOwner);
       return null;
     }
     if (command === 'menu') {
-      if (!menuOwner || onlyMenu !== menuOwner || armed !== value || activeForm) return null;
+      if (!menuOwner || onlyMenu !== menuOwner || armed !== value || formAnchors.length) return null;
       const commands = menuCommands(menuOwner, value === 'column');
       if (!commands.length || !commands.every(Boolean)) return null;
       if (value === 'background') {
-        const expected = commands.length === groupCommands.length && selected().length > 1 ? groupCommands : backgroundCommands;
         const observed = new Set(commands.map(item => item.command));
-        if (commands.length !== expected.length || !expected.every(name => observed.has(name))) return null;
+        const matches = expected => commands.length === expected.length && expected.every(name => observed.has(name));
+        if (matches(backgroundCommands)) return { menu: commands, menu_kind: 'background' };
+        if (selected().length > 1 && matches(groupCommands)) return { menu: commands, menu_kind: 'group' };
+        return null;
       }
-      if (value === 'selection' && commands.length !== (selected().length === 1 ? 9 : 10)) return null;
+      if (value === 'selection') {
+        const single = selected().length === 1;
+        return commands.length === (single ? 9 : 10) ? { menu: commands, menu_kind: single ? 'single' : 'group' } : null;
+      }
       if (value === 'sort' && (commands.length !== 1 || commands[0].command !== 'reset_sort')) return null;
-      return commands;
+      return { menu: commands };
     }
     if (command === 'arm' && (quiet || formOwned && ['search', 'filter'].includes(value))) {
       armed = value;
@@ -532,9 +566,18 @@ export function bindConnectionSelection(task, runtime, bindUi, guid, sensitive, 
       return true;
     }
     if (formOwned) {
-      const kind = searchForm ? 'search' : 'filter';
-      const combo = ui.native(end(activeForm, 'cbxColumns'));
-      const field = ui.native(end(activeForm, 'fldInput')), check = ui.native(end(activeForm, 'chkItem'));
+      if (command === 'button' && ['btnFindConnection', 'btnFilterConnections'].includes(value)) return selector(toolbar(value));
+      const kind = armed;
+      const caption = kind === 'search' ? 'Найти' : 'Фильтровать';
+      const control = (elements, name) => ui.one(elements.filter(el => tid(el).endsWith(';' + name)));
+      const candidates = [...formControls.values()].filter(elements => {
+        const apply = control(elements, 'btnApply');
+        return normalize(ui.native(apply)?.getText?.() ?? ui.text(apply)) === caption;
+      });
+      if (candidates.length !== 1) return null;
+      const [activeForm] = candidates;
+      const combo = ui.native(control(activeForm, 'cbxColumns'));
+      const field = ui.native(control(activeForm, 'fldInput')), check = ui.native(control(activeForm, 'chkItem'));
       const input = field?.inputEl?.dom, raw = field?.getRawValue?.();
       const scopeFor = caption => Object.keys(spec.captions).find(name => spec.captions[name] === caption);
       const scope = scopeFor(combo?.getRawValue?.() || combo?.getValue?.()?.DisplayText);
@@ -550,7 +593,6 @@ export function bindConnectionSelection(task, runtime, bindUi, guid, sensitive, 
         }
         return null;
       };
-      if (command === 'button' && ['btnFindConnection', 'btnFilterConnections'].includes(value)) return selector(toolbar(value));
       if (command === 'selectionWhileForm') {
         const state = await inventory();
         return state && { ids: state.selection };
@@ -568,7 +610,7 @@ export function bindConnectionSelection(task, runtime, bindUi, guid, sensitive, 
         return chooseScope(value.field);
       }
       if (command === 'formControl' && value.kind === kind) {
-        return selector(value.name === 'fldInput' ? input : end(activeForm, value.name));
+        return selector(value.name === 'fldInput' ? input : control(activeForm, value.name));
       }
       if (command === 'formValueMatches' && value.kind === kind) return { equal: raw === value.value };
       if (kind === 'search' && command === 'rememberSearch') {
@@ -591,9 +633,10 @@ export function bindConnectionSelection(task, runtime, bindUi, guid, sensitive, 
       }
     }
 
-    if (!quiet || activeForm || !idle(view.FView) || !idle(list)) return null;
+    if (!quiet || !idle(view.FView) || !idle(list)) return null;
     if (command === 'armBase') return nav('arm', value);
     if (command === 'button') return selector(toolbar(value));
+    if (command === 'labelHeader') return selector(ui.inside(root, labelHeader) ?? component(labelColumn()));
     if (command === 'labelTrigger') {
       const column = labelColumn();
       return selector(ui.inside(root, labelHeader + ';HeaderTrg')
@@ -660,21 +703,30 @@ export function bindConnectionSelection(task, runtime, bindUi, guid, sensitive, 
       if (command === 'restoreInspectorInputs' && !inspectorInput) return true;
       const property = view.FPropertyInspector;
       if (!idle(property) || !idle(property?.View)) return null;
-      const tree = inspectorTree();
-      const branch = ui.one(treeNodes(tree).filter(record => !record.isLeaf?.() && treeTitle(record) === 'Входы'));
-      const expanded = branch?.isExpanded?.();
+      const tree = property?.Items?.trpInspector ?? ui.native(ui.inside(root, base + ';PropertyInspector;trpInspector'));
+      const store = tree?.getStore?.(), treeRoot = store?.getRoot?.();
+      if (!ui.visible(component(tree))) {
+        return command === 'inputsExpanded' && ui.inside(root, base + ';PropertyInspector;lblStubView')
+          ? { present: false } : null;
+      }
+      if (!treeRoot?.cascadeBy || treeRoot.isLoading?.() || store.isLoading?.() || store.updating) return null;
+      const branch = ui.one(treeNodes(tree).filter(record => !record.isLeaf?.() && normalize(treeTitle(record)) === 'Входы'));
+      const expanded = branch?.isExpanded?.() ?? branch?.get?.('expanded');
       if (command === 'restoreInspectorInputs') {
         const { record, initial } = inspectorInput;
-        if (record.isExpanded() === initial || branch !== record) return true;
-        if (!record.isLoading?.()) record[initial ? 'expand' : 'collapse'](false);
+        if (branch !== record || expanded === initial) return true;
+        if (!record.isLoading?.()) record[initial ? 'expand' : 'collapse']?.(false);
         return null;
       }
+      if (command === 'inputsExpanded' && !branch) return { present: false };
       if (typeof expanded !== 'boolean') return null;
       if (command === 'inputsExpanded') {
         inspectorInput = { record: branch, initial: expanded };
-        return { value: expanded };
+        return { present: true, expanded };
       }
-      if (command === 'inputsMatch') return expanded === value;
+      if (command === 'inputsMatch') {
+        return branch === inspectorInput?.record && expanded === value ? { present: true, expanded } : null;
+      }
       return selector(renderedRow(tree, branch));
     }
     if (command === 'compareGroups' || command === 'restoreGroups') {
@@ -692,8 +744,12 @@ export function bindConnectionSelection(task, runtime, bindUi, guid, sensitive, 
       return null;
     }
 
+    if (command === 'listHasFocus') {
+      const focused = document.activeElement;
+      return listRoot?.contains(focused) && !focused.isContentEditable && !focused.matches('input,textarea');
+    }
     const inventoryCommands = ['capture', 'isEmpty', 'matchesInventory', 'selection', 'verifySelection', 'restoreSelection',
-      'clearSelection', 'selectionPlan', 'targetIds', 'listFocus', 'row', 'armDelete', 'deleteCross'];
+      'clearSelection', 'selectionPlan', 'selectionAnchor', 'targetIds', 'listFocus', 'row', 'armDelete', 'deleteCross'];
     if (!inventoryCommands.includes(command)) return nav(command, value);
     const state = await inventory();
     if (!state) return null;
@@ -738,6 +794,9 @@ export function bindConnectionSelection(task, runtime, bindUi, guid, sensitive, 
         click_empty_bottom: state.selection,
       }[value];
       return { targets, expected };
+    }
+    if (command === 'selectionAnchor') {
+      return state.filtered.find(id => renderedRow(list, state.rows.find(row => row.id === id)?.record));
     }
     if (command === 'listFocus') {
       const focused = document.activeElement;

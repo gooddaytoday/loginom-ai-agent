@@ -48,6 +48,11 @@ const selection = {
   menu,
 };
 const placeholder = 'Выделите узел, чтобы посмотреть его свойства';
+const inspectorInputs = { anyOf: [
+  studioObjectSchema({ present: { const: true }, expanded: boolean }),
+  studioObjectSchema({ present: { const: false } }),
+  { type: 'null' },
+] };
 const outputs = {
   inspect_empty_menus: {
     ...selection, empty: boolean, menu_closed_by_escape: { const: true }, tree_filter_present: { const: false },
@@ -55,7 +60,8 @@ const outputs = {
     inspector_placeholder: { const: placeholder },
   },
   select_and_inspect_menus: {
-    ...selection, view_mode: view, inspector_inputs_toggled: boolean,
+    ...selection, menu_kind: enumOf('background', 'single', 'group'), view_mode: view, inspector_inputs_toggled: boolean,
+    inspector_inputs: inspectorInputs,
   },
   inspect_view_controls: {
     initial_view: view, alternate_view: view, groups_preserved: boolean, selection_preserved: boolean,

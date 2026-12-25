@@ -40,7 +40,8 @@ const backgroundCommands = ['btnShowVendors', 'btnGroupConnections', 'btnMedium'
 const fields = ['Везде', 'Группа', 'Метка', 'Путь подключения'];
 
 function workbench({ titles = ['Alpha', 'Beta', 'Alpha'], promptMismatch = false, noButton = true,
-  foreignModal = false, changesOnCancel = false } = {}) {
+  foreignModal = false, changesOnCancel = false, groupMenuOnBackground = false, incompleteForm = false,
+  inputsBranch = 'expandable' } = {}) {
   const f = createStudioFixture();
   const { globals, document, workflow, pkg, controller, components, workspaceContext } = f;
   const body = document.body, model = controller.FController;
@@ -114,9 +115,9 @@ function workbench({ titles = ['Alpha', 'Beta', 'Alpha'], promptMismatch = false
   const branchNode = add(propTree, 'inspector-inputs');
   let expanded = true;
   const propRoot = {};
-  const branch = { parentNode: propRoot, data: { text: 'Входы' }, isLeaf: () => false, isExpanded: () => expanded,
+  const branch = { parentNode: propRoot, data: { text: 'Входы' }, isLeaf: () => inputsBranch === 'leaf', isExpanded: () => expanded,
     expand: () => { expanded = true; }, collapse: () => { expanded = false; } };
-  propRoot.cascadeBy = visitor => [propRoot, branch].forEach(visitor);
+  propRoot.cascadeBy = visitor => (inputsBranch === 'absent' ? [propRoot] : [propRoot, branch]).forEach(visitor);
   Object.assign(cmp(propTree), { getStore: () => ({ getRoot: () => propRoot }), getNode: () => branchNode, getRecord: () => branch });
   actions.set(branchNode, () => { expanded = !expanded; });
 
@@ -160,8 +161,11 @@ function workbench({ titles = ['Alpha', 'Beta', 'Alpha'], promptMismatch = false
       mask.remove();
     });
   };
+  let updateSelection;
   const keyForList = key => {
-    if (key === 'Control+a') picked = records.slice();
+    if (key === 'Control+a') {
+      if ([...rows.values()].includes(document.activeElement)) updateSelection = () => { picked = records.slice(); };
+    }
     else if (key === 'Delete') openDelete(picked);
     else if (key === 'Control+f') form('search');
     else if (key === 'Control+d') form('filter');
@@ -169,6 +173,7 @@ function workbench({ titles = ['Alpha', 'Beta', 'Alpha'], promptMismatch = false
   };
   for (const record of records) {
     const row = add(listDom, 'card-row', record.data.Title, opts => {
+      document.activeElement = row;
       if (opts.modifiers?.includes('Control') && opts.button !== 'right') {
         picked = picked.includes(record) ? picked.filter(r => r !== record) : [...picked, record];
       } else if (opts.modifiers?.includes('Control') && !picked.includes(record)) {
@@ -189,7 +194,8 @@ function workbench({ titles = ['Alpha', 'Beta', 'Alpha'], promptMismatch = false
   keys.set(listDom, keyForList);
   let columnMenu, sortMenu;
   const titleHeader = base + ';cntTile;ListView;headercontainer;title';
-  const trigger = add(listDom, titleHeader + ';HeaderTrg', '', () => {
+  const header = add(listDom, titleHeader, 'Метка');
+  const trigger = add(header, titleHeader + ';HeaderTrg', '', () => {
     columnMenu = openMenu([
       'ascItem', 'descItem', 'clearItem', 'Показать по группам', 'Группировать по этому полю', 'Фильтр', 'Поиск',
       ['columnItem', 'Столбцы'], ['extraItem', 'Дополнительный пункт'], ['example.invalid/private', 'example.invalid/private'],
@@ -197,6 +203,7 @@ function workbench({ titles = ['Alpha', 'Beta', 'Alpha'], promptMismatch = false
     columnMenu.items.items[2].disabled = true;
     columnMenu.items.items[3].disabled = true;
   });
+  trigger.style.display = 'none';
   list.getColumns = () => [{ dataIndex: 'Title', triggerEl: el(trigger), getOwnerHeaderCt: () => ({ getMenu: () => columnMenu }) }];
   const controls = {
     btnMedium: () => { cmp(toolbar.btnTable).pressed = false; },
@@ -226,12 +233,17 @@ function workbench({ titles = ['Alpha', 'Beta', 'Alpha'], promptMismatch = false
   });
   const form = kind => {
     close();
-    const search = kind === 'search', formTid = base + ';GridMenuItemController';
+    const search = kind === 'search', formTid = base + ';GridMenuItemController-' + (search ? 2 : 3);
     transient = add(body, 'form-menu', '', null, { className: 'x-menu' });
-    const panel = add(transient, formTid);
+    const panel = add(transient, incompleteForm || !search ? formTid : null, '', null, { attrs: { role: 'menu' } });
+    const escape = key => { assert.equal(key, 'Escape'); events.push('Escape'); close(); };
+    keys.set(transient, escape);
+    keys.set(panel, escape);
+    if (incompleteForm) return;
     let scope = search ? fields[0] : fields[1], raw = search ? drafts : '', checked = false;
     const input = add(panel, formTid + ';fldInput');
     const apply = add(panel, formTid + ';btnApply', search ? 'Найти' : 'Фильтровать');
+    apply.disabled = true;
     const setRawValue = value => { raw = value; if (search) drafts = value; };
     Object.assign(cmp(input), { inputEl: el(input), getRawValue: () => raw, setRawValue });
     const sync = () => { input.disabled = !search && !checked; };
@@ -239,8 +251,10 @@ function workbench({ titles = ['Alpha', 'Beta', 'Alpha'], promptMismatch = false
     add(panel, formTid + ';cbxColumns', '', null, { ext: { getRawValue: () => scope,
       getStore: () => ({ getRange: () => (search ? fields : fields.slice(1)).map(DisplayText => ({ data: { DisplayText } })) }),
       select: option => { scope = option.data.DisplayText; if (!search) { checked = false; raw = ''; sync(); } } } });
-    keys.set(apply, key => { assert.equal(key, 'Escape'); close(); });
-    keys.set(input, key => assert.ok(['ArrowUp', 'ArrowDown'].includes(key)));
+    keys.set(input, key => {
+      if (key === 'Escape') escape(key);
+      else assert.ok(['ArrowUp', 'ArrowDown'].includes(key));
+    });
     document.activeElement = input;
     sync();
   };
@@ -254,12 +268,19 @@ function workbench({ titles = ['Alpha', 'Beta', 'Alpha'], promptMismatch = false
       const dispatch = runInNewContext(code, globals);
       return { evaluate: async (cb, arg) => structuredClone(await cb(dispatch, arg)), dispose: async () => {} };
     },
-    async waitForTimeout(ms) { tick += ms; },
+    async waitForTimeout(ms) {
+      tick += ms;
+      updateSelection?.();
+      updateSelection = null;
+    },
     keyboard: {
       async down(key) { assert.equal(key, 'Control'); controlDown = true; },
       async up(key) { assert.equal(key, 'Control'); controlDown = false; },
+      async press(key) { keys.get(document.activeElement)(key); },
     },
-    mouse: { async click(_x, _y, options) { if (options.button === 'right') context(controlDown || picked.length < 2); } },
+    mouse: { async click(_x, _y, options) {
+      if (options.button === 'right') context(controlDown || !groupMenuOnBackground || picked.length < 2);
+    } },
     locator(value) {
       const match = /^#([\w-]+):visible(?: (.*?)[:]visible)?$/.exec(value);
       assert.ok(match, 'Expected a fixture control selector');
@@ -267,7 +288,8 @@ function workbench({ titles = ['Alpha', 'Beta', 'Alpha'], promptMismatch = false
       const node = match[2] ? root.querySelector(match[2]) : root;
       assert.ok(node?.checkVisibility(), 'Expected a visible fixture control');
       const click = async opts => { if (!opts.trial) await actions.get(node)(opts); };
-      return { click, dblclick: click, hover: async () => {}, press: key => keys.get(node)(key),
+      return { click, dblclick: click, hover: async () => { if (node === header) trigger.style.display = ''; },
+        press: key => keys.get(node)(key),
         fill: async value => cmp(node).setRawValue(value) };
     },
   };
@@ -356,7 +378,6 @@ test('exercises selection gestures in both views and restores the inspector bran
     ['right_click', { connection_id: id(2) }, [id(2)]],
     ['ctrl_toggle', { connection_ids: [id(1), id(3)] }, [id(1), id(3)]],
     ['shift_range', { connection_ids: [id(1), id(3)] }, [id(1), id(2), id(3)]],
-    ['ctrl_all', {}, [id(1), id(2), id(3)]],
     ['clear', {}, []],
     ['click_empty_bottom', {}, []],
   ]) {
@@ -365,9 +386,38 @@ test('exercises selection gestures in both views and restores the inspector bran
     assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify({ mode, outcome }));
     assert.deepEqual(outcome.output.selected_connection_ids, selected);
     assert.equal(outcome.output.menu.length, selected.length === 0 ? 8 : selected.length === 1 ? 9 : 10);
+    if (targets.toggle_inspector_inputs) {
+      assert.equal(outcome.output.inspector_inputs_toggled, true);
+      assert.deepEqual(outcome.output.inspector_inputs, { present: true, expanded: false });
+    }
     assert.deepEqual(f.selected(), []);
     assert.equal(f.expandState(), true);
     assert.equal(f.tableState(), false);
+    assert.ok(f.initialScenario());
+  }
+});
+
+test('reports an absent expandable Inputs branch in the inspector and returns to Scenario', async () => {
+  for (const inputsBranch of ['absent', 'leaf']) {
+    const f = workbench({ inputsBranch });
+    const outcome = await f.run('select_and_inspect_menus', {
+      mode: 'single', connection_id: id(1), toggle_inspector_inputs: true,
+    });
+    assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
+    assert.deepEqual(outcome.output.inspector_inputs, { present: false });
+    assert.equal(outcome.output.inspector_inputs_toggled, false);
+    assert.ok(f.initialScenario());
+  }
+});
+
+test('focuses a card before Ctrl+A and waits for the full selection in tiles and table', async () => {
+  for (const view_mode of ['tiles', 'table']) {
+    const f = workbench();
+    const outcome = await f.run('select_and_inspect_menus', { mode: 'ctrl_all', view_mode });
+    assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
+    assert.deepEqual(outcome.output.selected_connection_ids, [id(1), id(2), id(3)]);
+    assert.equal(outcome.output.menu_kind, 'group');
+    assert.deepEqual(f.selected(), []);
     assert.ok(f.initialScenario());
   }
 });
@@ -393,13 +443,31 @@ test('reports mixed active and untested toolbar states and honors the background
   assert.equal(result.output.menu.length, 8);
 });
 
+test('reports the eight background commands with a preserved selection in both views', async () => {
+  for (const view_mode of ['tiles', 'table']) {
+    for (const menu_ctrl of [false, true]) {
+      const f = workbench();
+      f.selectInitial(0, 1);
+      const outcome = await f.run('select_and_inspect_menus', {
+        mode: 'click_empty_bottom', view_mode, menu_target: 'background', menu_ctrl,
+      });
+      assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
+      assert.equal(outcome.output.menu_kind, 'background');
+      assert.deepEqual(outcome.output.menu.map(item => item.command), backgroundCommands);
+      assert.deepEqual(outcome.output.selected_connection_ids, [id(1), id(2)]);
+      assert.ok(f.initialScenario());
+    }
+  }
+});
+
 test('reads the group menu when right-clicking the tile background without Ctrl', async () => {
-  const f = workbench();
+  const f = workbench({ groupMenuOnBackground: true });
   f.selectInitial(0, 1);
   const outcome = await f.run('select_and_inspect_menus', {
     mode: 'click_empty_bottom', view_mode: 'tiles', menu_target: 'background', menu_ctrl: false,
   });
   assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
+  assert.equal(outcome.output.menu_kind, 'group');
   assert.deepEqual(outcome.output.selected_connection_ids, [id(1), id(2)]);
   assert.deepEqual(outcome.output.menu, [
     { command: 'btnRenameConnection', enabled: false },
@@ -457,5 +525,15 @@ test('search and filter draft probes close without apply, expose only observatio
   assert.equal(outcome.output.filter_draft_reset, true);
   assert.equal(outcome.output.applied, false);
   assert.doesNotMatch(JSON.stringify(outcome), /Dock draft/);
+  assert.ok(f.initialScenario());
+});
+
+test('closes an opened form with missing controls and returns to Scenario after a failed read', async () => {
+  const f = workbench({ incompleteForm: true });
+  const outcome = await f.run('inspect_search_filter_dialogs');
+  assert.equal(outcome.status, 'NOT_APPLIED', JSON.stringify(outcome));
+  assert.match(outcome.error.message, /step=form/);
+  assert.equal(outcome.cleanup_complete, true);
+  assert.deepEqual(f.events, ['Escape']);
   assert.ok(f.initialScenario());
 });
