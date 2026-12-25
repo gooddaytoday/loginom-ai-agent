@@ -2361,6 +2361,7 @@ describe("loginom.product refusals that do not end the turn (B2.6b, В-75)", () 
           intent: { type: "string" },
           package_path: { type: "string" },
           copy_for_edit: { type: "boolean" },
+          operation_id: { type: "string" },
         }),
       ],
     })
@@ -2465,6 +2466,33 @@ describe("loginom.product refusals that do not end the turn (B2.6b, В-75)", () 
           { text: "", finish: "tool-calls" },
           { text: "end", finish: "stop" },
         ])
+      }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
+
+  it.live(
+    "the same copy called again after «not ready yet» is not asked about twice, another copy is",
+    () =>
+      Effect.gen(function* () {
+        const host = saving()
+        const test = yield* boot(host)
+        const id = yield* test.create("copy repeated", true)
+        const copy = (operation_id: string) => ({
+          tool: "loginom_dock_prepare",
+          input: { intent: "open_package", package_path: "/user/Демо.lgp", copy_for_edit: true, operation_id },
+        })
+        yield* test.wizard(id, script(copy("prep-1"), copy("prep-1"), copy("prep-2"), { text: "end" }), false)
+        const asked: string[] = []
+        for (const _ of ["prep-1", "prep-2"]) {
+          const pending = yield* until(() =>
+            test.question(id).pipe(Effect.map((value) => (asked.includes((value as { id: string }).id) ? undefined : (value as { id: string })))),
+          )
+          asked.push(pending.id)
+          expect((yield* test.call(`/api/session/${id}/permission/${pending.id}/reply`, { decision: "once" })).status).toBe(204)
+        }
+        yield* test.sessions.wait(id)
+        expect((yield* test.calls(id)).map((part) => part.state.status)).toEqual(["completed", "completed", "completed"])
+        expect(host.requests("call")).toHaveLength(3)
       }).pipe(Effect.provideService(Flag.Overrides, undefined)),
     timeout,
   )
