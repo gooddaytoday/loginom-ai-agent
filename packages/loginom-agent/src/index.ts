@@ -6,7 +6,7 @@ import { join } from "node:path"
 import { LoginomHost } from "@loginom-ai-agent/loginom-host/adapter"
 import { DiagnosticsRpc } from "@loginom-ai-agent/loginom-host/diagnostics-rpc"
 import { PermissionConversation } from "@loginom-ai-agent/loginom-host/permission-rpc"
-import { hostError, scenarioErrorText } from "@loginom-ai-agent/loginom-host/errors"
+import { hostError } from "@loginom-ai-agent/loginom-host/errors"
 import { Definition as NetworkSettingsRpc } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
 import { PackagePath } from "@loginom-ai-agent/loginom-host/package-access"
 import { Package } from "@loginom-ai-agent/loginom-host/package-folder"
@@ -450,12 +450,14 @@ export default (
       const current = runs.get(sessionID)
       if (current) {
         const lease = await current.lease
-        if (!lease || !ServiceHost.lost(lease)) return lease
+        // Another action had its turn, for example the one the person has just stopped: the next call asks again.
+        const again = !lease && refused.get(sessionID) === "LOGINOM_CALL_BUSY"
+        if (!again && (!lease || !ServiceHost.lost(lease))) return lease
         // Its Host ended and another one took over: the turn goes on with a run of the new one. Of two calls that see
         // it at once, the first replaces the run and the second takes that one.
         if (runs.get(sessionID) === current) {
           runs.delete(sessionID)
-          void ServiceHost.release(lease).catch(() => undefined)
+          if (lease) void ServiceHost.release(lease).catch(() => undefined)
           void current.endTurn()
         }
         return hold(sessionID)
@@ -469,7 +471,9 @@ export default (
               return lease
             },
             (error) => {
-              refused.set(sessionID, "acquire: " + scenarioErrorText(error))
+              // No connection was given, so an unknown refusal cannot mean that something was executed.
+              const code = hostError(error)
+              refused.set(sessionID, code === "LOGINOM_HOST_REQUEST_FAILED" ? "LOGINOM_HOST_NOT_READY" : code)
               return undefined
             },
           )
@@ -767,7 +771,7 @@ export default (
           const signal = call.signal
           const host = await hold(call.sessionID)
           signal.throwIfAborted()
-          if (!host) throw dockHostFailure("LOGINOM_HOST_NOT_READY")
+          if (!host) throw dockHostFailure(refused.get(call.sessionID) ?? "LOGINOM_HOST_NOT_READY")
           const inspection = await host.packageInspect(input.path, signal).catch((error: unknown) => {
             signal.throwIfAborted()
             if (hostError(error) === "LOGINOM_CONFIG_REQUIRED") {
@@ -841,7 +845,7 @@ export default (
       lease: hold,
       // Before the Host's handshake every lease, even one already asked for, would wait for it.
       ready: () => ServiceHost.connected(),
-      failure: (sessionID) => refused.get(sessionID),
+      refusal: (sessionID) => refused.get(sessionID),
       task,
       recordExport: receipts.record,
       wrap: repeats.wrap,
@@ -987,12 +991,12 @@ export default (
       // The previous model step's tool results are durable here. Stop before asking the model for another step.
       if ((checkReadFailures.delete(event.sessionID) || failedReads.has(event.sessionID)) && current.task) {
         const messages = await ctx.session.turnMessages({ sessionID: event.sessionID, promptID: current.task })
-        const { read, unheeded } = attemptsIn(messages)
+        const { failedReads: repeated, unheeded } = attemptsIn(messages)
         if (unheeded) {
           await ctx.session.interrupt({ sessionID: event.sessionID })
           return
         }
-        if (read) failedReads.set(event.sessionID, repeatedReadReminder(read))
+        if (repeated.length) failedReads.set(event.sessionID, repeatedReadReminder(repeated))
         else failedReads.delete(event.sessionID)
       }
       if (tasks.get(event.sessionID) !== current.task) {

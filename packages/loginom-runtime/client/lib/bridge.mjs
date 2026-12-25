@@ -1,7 +1,7 @@
 import { actionReply } from './action-reply.mjs';
 import {nodeResultReply} from './node-result-reply.mjs';
 import {packageComparisons} from './package-comparison.mjs';
-import { hiddenExports, nodeReadExports, readPackageExports } from './node-read-exports.mjs';
+import { hiddenExports, nodeReadExports, readPackageGraph } from './node-read-exports.mjs';
 import {boundedUserToolReply} from './user-response-budget.mjs';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -48,7 +48,7 @@ import {makeSavedPackageStateCode,parseSavedPackageState,readSavedPackageState,s
 import {compareSavedPackageGraph,makeSavedPackageGraphCode,makeSavedPackageReleaseCode,parseSavedPackageRead,readSavedPackageFacts,savedGraphMessage,savedNodeSettings,savedPackageReadRejected,savedPackageReleaseState} from './saved-package-graph.mjs';
 import { createStorageBinding, requireStorageDestination, withStorageIdentity,isServerDownloadTool } from './storage-policy.mjs';
 import { createBrowserRecovery, makeRecoveryPageProbeCode, parseRecoveryPageProbe } from './browser-recovery.mjs';
-import {createPackageCopy, packageCopyPath, PackageCopyError} from './package-copy.mjs';
+import {agentCopyAdvice, createPackageCopy, packageCopyPath, PackageCopyError} from './package-copy.mjs';
 import {offersResume,createStepRetry,withStepFields} from './step-retry.mjs';
 import {runtimeCallTimeout} from '../../src/call-timeout.mjs';
 import {awaitDeliveryStep} from './artifact-delivery-timeout.mjs';
@@ -677,50 +677,79 @@ export async function createBridge(config, session, { browserTransport: managedB
       const path = session.metadata.workspacePreparation?.state?.package_ref?.path;
       if (path && await copies?.draftFor(path)) return path;
     }
-    async function plannedExports(read, path, signal) {
-      if (!path || read.finish !== 'execute') return [];
+    // Execute runs the node and all that stands before it. A step on an export has its own question about that export.
+    function runChain(request, step) {
+      if (request.finish !== 'execute') return null;
+      const { document_id, workflow_ref, target } = request, own = target.ref?.node_id;
+      const sources = [...request.inputs ?? [], ...request.variable_inputs ?? []].map(({ source }) => source.node_id);
+      return { document_id, workflow_ref, step, starts: [...new Set([...own ? [own] : [], ...sources])],
+        approved: step && own && target.type.startsWith('exports.') ? [own] : [] };
+    }
+    // The exports that a run of the chain sets off and the person has not agreed to yet.
+    async function plannedExports(chain, signal, agreed = []) {
+      const { starts, ...read } = chain, path = await copyForComparison(), approved = [...chain.approved, ...agreed.map(({ guid }) => guid)];
+      if (!starts.length) return [];
       const refuse = async (code, facts) => {
         await recordExecution({ phase: 'export_plan_refused', code, ...facts }).catch(() => {});
         throw Error(code);
       };
-      const work = { active: actionRuntime.hasActiveWork(), unsettled: actionRuntime.hasUnsettledWork(),
-        recovery: recovery.unsettled(), clipboard: clipboardUncertain };
-      if (Object.values(work).some(Boolean)) await refuse('LOGINOM_EXPORT_PLAN_BUSY', { work });
+      // The Host waits 20 s for the plan (host-port.ts), so all its looks share one deadline.
+      const deadline = Date.now() + 17000, bounded = AbortSignal.any([AbortSignal.timeout(17000), ...(signal ? [signal] : [])]);
       // Loginom redraws the scheme after a step, so one unready look proves nothing.
       let graph, seen;
-      for (let attempt = 0; attempt < 3 && !graph; attempt++) {
+      for (let attempt = 0; attempt < 3 && !graph && Date.now() < deadline - 7000; attempt++) {
         if (attempt) await new Promise(resolve => setTimeout(resolve, 700));
-        const observation = await observeStep(read, signal, true).catch(error => ({ failed: String(error?.message ?? error).slice(0, 200) }));
+        const observation = await observeStep(read, bounded, true).catch(error => ({ failed: String(error?.message ?? error).slice(0, 200) }));
         signal?.throwIfAborted();
         const found = observation?.graph;
-        seen = { failed: observation?.failed, status: observation?.status, reason: observation?.reason, same_package: observation?.package_ref?.path === path,
+        seen = { failed: observation?.failed, status: observation?.status, reason: observation?.reason, same_package: !path || observation?.package_ref?.path === path,
           complete: found?.complete, interaction_ready: found?.interaction_ready, links: found?.native_links?.length ?? null,
           same_workflow: found?.document_id === read.document_id && found?.workflow_ref?.workflow_id === read.workflow_ref.workflow_id };
         if (seen.status === 'READY' && seen.same_package && seen.complete === true && seen.interaction_ready === true && seen.same_workflow && seen.links !== null)
           graph = found;
       }
-      if (!graph) await refuse('LOGINOM_EXPORT_PLAN_UNREAD', { seen });
-      const target = read.target.ref.node_id;
-      let plan;
-      try {
+      // A step on a node that is gone runs nothing and says so itself.
+      if (chain.step && graph && !starts.every(start => graph.nodes.some(({ ref }) => ref.node_id === start))) return [];
+      // A scheme that cannot be read still leaves the package itself.
+      let plan = { exports: [], hidden: starts.map(guid => ({ guid, label: '' })) };
+      if (graph) try {
         plan = nodeReadExports({
           nodes: graph.nodes.map(({ ref, type, label, boundary_role }) => ({ guid: ref.node_id, type, label, boundary_role })),
           links: graph.native_links,
-        }, target);
-      } catch (error) { await refuse(error.message, { target, nodes: graph.nodes.map(({ type }) => type) }); }
+        }, starts);
+      } catch (error) { await refuse(error.message, { starts, nodes: graph.nodes.map(({ type }) => type) }); }
       let found;
       if (plan.hidden.length) {
-        const inside = await readOpenPackageExports(read.document_id, signal);
+        const started = Date.now(), inside = await readOpenPackageGraph(read.document_id, deadline - started - 1000, bounded);
         signal?.throwIfAborted();
         found = inside.failed ? undefined : inside;
-        await recordExecution({ phase: 'export_plan_looked_inside', target, hidden: plan.hidden.map(({ guid, type }) => ({ guid, type })),
-          failed: inside.failed ?? null, exports: found?.exports.map(({ guid }) => guid) ?? null, references: found?.references.length ?? null }).catch(() => {});
+        await recordExecution({ phase: 'export_plan_looked_inside', starts, hidden: plan.hidden.map(({ guid, type }) => ({ guid, type })),
+          failed: inside.failed ?? null, nodes: found?.nodes.length ?? null, links: found?.links.length ?? null, ms: Date.now() - started }).catch(() => {});
+        if (!graph && !starts.every(start => found?.nodes.some(({ guid }) => guid === start))) await refuse('LOGINOM_EXPORT_PLAN_UNREAD', { seen });
       }
-      return hiddenExports(plan, found).map(({ guid, label, type }) => ({ guid, label: redactor.text(label), type }));
+      return hiddenExports(plan, starts, found, approved).map(({ guid, label, type }) => ({ guid, label: redactor.text(label), type }));
     }
-    async function readOpenPackageExports(documentId, signal) {
-      const code = `async page=>({status:'SUCCEEDED',phase:'observed',action_key:'workspace.exports',action_revision:'1',effect_possible:false,error:null,trace:[],
-        output:{found:await page.evaluate(${readPackageExports.toString()},${JSON.stringify({ documentId, budgetMs: 12000 })})}})`;
+    const workInHand = () => actionRuntime.hasActiveWork() || actionRuntime.hasUnsettledWork();
+    async function assertNoUnfinishedWork() {
+      const work = { active: actionRuntime.hasActiveWork(), unsettled: actionRuntime.hasUnsettledWork(),
+        recovery: recovery.unsettled(), clipboard: clipboardUncertain };
+      if (!Object.values(work).some(Boolean)) return;
+      await recordExecution({ phase: 'export_plan_refused', code: 'LOGINOM_EXPORT_PLAN_BUSY', work }).catch(() => {});
+      throw Error('LOGINOM_EXPORT_PLAN_BUSY');
+    }
+    // A run may set off only what the person has agreed to; anything else is a new question. The call that follows a plan
+    // without questions comes at once, so that plan still holds; the answer to a question takes the person's time.
+    let quietPlan;
+    const planKey = (chain, agreed = []) => JSON.stringify([chain.document_id, chain.workflow_ref.workflow_id, chain.starts, chain.approved, agreed.map(({ guid }) => guid)]);
+    async function verifyExports(chain, signal, approved) {
+      const plan = quietPlan;
+      quietPlan = undefined;
+      if (plan?.key === planKey(chain, approved) && Date.now() - plan.at < 5000) return;
+      if ((await plannedExports(chain, signal, approved)).length) throw Error('LOGINOM_EXPORT_PLAN_CHANGED');
+    }
+    async function readOpenPackageGraph(documentId, budgetMs, signal) {
+      const code = `async page=>({status:'SUCCEEDED',phase:'observed',action_key:'workspace.package_graph',action_revision:'1',effect_possible:false,error:null,trace:[],
+        output:{found:await page.evaluate(${readPackageGraph.toString()},${JSON.stringify({ documentId, budgetMs })})}})`;
       const reply = await browser.callTool({ name: 'browser_run_code_unsafe', arguments: { code } }, undefined, { timeout: 15000, signal })
         .then(value => parseCapabilityResult(value, { redactor }).output).catch(error => ({ found: { failed: String(error?.message ?? error).slice(0, 200) } }));
       return reply?.found ?? { failed: 'No reply' };
@@ -939,9 +968,7 @@ export async function createBridge(config, session, { browserTransport: managedB
                   const path = preparationRequest.package_path ?? session.metadata.workspacePreparation?.state?.package_ref?.path;
                   const draft = await copies.guard(path, {readOnly});
                   if (draft && (preparationRequest.intent === 'new_draft' || path !== draft))
-                    throw Error('This conversation works on its agent copy '+draft+'. Other packages, including the original, '
-                      +'are not opened here: continue in the copy with dock_prepare(intent:"open_package", package_path:"'+draft
-                      +'"). The user saves the copy as a new version or replaces the original from the save card, or starts a new conversation.');
+                    throw Error(agentCopyAdvice(draft));
                 }
               }
               // A repeated preparation reconciles its own receipt; only another package needs the open one closed.
@@ -1250,6 +1277,9 @@ export async function createBridge(config, session, { browserTransport: managedB
                     }
                   }
                   extra.signal.throwIfAborted();
+                  // A repeated ID and unfinished work get their own answer from the start below, which then runs nothing.
+                  const chain=!prior&&!workInHand()&&admission.finish==='execute'&&runChain(actionRuntime.nodeApplyPlan(admission),true);
+                  if(chain)await verifyExports(chain,extra.signal,extra.approvedReadExports);
                   return actionRuntime.startNodeApply(admission,options);
                 },
               }:userProfile && request.params.name === 'dock_node_read' && args.execution === 'execute' ? {
@@ -1258,9 +1288,10 @@ export async function createBridge(config, session, { browserTransport: managedB
                   return actionRuntime.startNodeRead(admission, {
                     ...options,
                     async verifyExports(read, signal) {
-                      const plan = await plannedExports(read, await copyForComparison(), signal);
-                      if (!isDeepStrictEqual(plan, extra.approvedReadExports ?? []))
-                        throw Error('LOGINOM_EXPORT_PLAN_CHANGED');
+                      const chain = runChain(read, false);
+                      if (!chain || actionRuntime.nodeApplyWorkflow(read.operation_id)) return;
+                      await assertNoUnfinishedWork();
+                      await verifyExports(chain, signal, extra.approvedReadExports);
                     },
                   });
                 },
@@ -1818,25 +1849,27 @@ export async function createBridge(config, session, { browserTransport: managedB
       || recovery.unsettled() || clipboardUncertain || heldLeases.size;
     const ownedPackage = page => packageTarget(session.metadata, page, config.loginomUrl && new URL(config.loginomUrl).origin);
     return { server, catalog,
-      async planReadExports(args, signal) {
-        return dockGate('dock_node_read', async () => {
-          let read;
-          // The call itself repeats these two checks and answers in its own words.
+      async planReadExports(name, args, approved, signal) {
+        return dockGate(name, async () => {
+          let chain;
+          const reads = name === 'dock_node_read';
+          // The call itself repeats these checks and answers in its own words.
           try {
             requirePreparedWorkspace(session.metadata);
-            ({ read } = actionRuntime.nodeReadPlan(args));
+            if (actionRuntime.nodeApplyWorkflow(args.operation_id) || !reads && workInHand()) return [];
+            chain = runChain(reads ? actionRuntime.nodeReadPlan(args).read : actionRuntime.nodeApplyPlan(userWorkflows.expandNode(args)), !reads);
           } catch { return []; }
-          const path = await copyForComparison();
-          if (!path) return [];
-          const plan = await plannedExports(read, path, signal);
-          if (read.finish === 'execute') comparisons?.forget(path);
+          if (!chain) return [];
+          if (reads) await assertNoUnfinishedWork();
+          const plan = await plannedExports(chain, signal, approved);
+          quietPlan = plan.length ? undefined : { key: planKey(chain, approved), at: Date.now() };
+          const path = reads && await copyForComparison();
+          if (path) comparisons?.forget(path);
           return plan;
         });
       },
-      readApprovedExports(args, approvedReadExports, options) {
-        return deliverCall({ params: { name: 'dock_node_read', arguments: args } }, {
-          ...options, approvedReadExports,
-        });
+      callWithApprovedExports(name, args, approvedReadExports, options) {
+        return deliverCall({ params: { name, arguments: args } }, { ...options, approvedReadExports });
       },
       readNodeOutput(receipt,signal) {
         if(shutdownStarted||!nodeOutputRedactor||!userProfile||packageBusy())return null;

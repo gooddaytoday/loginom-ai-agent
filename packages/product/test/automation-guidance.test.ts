@@ -125,12 +125,13 @@ test("missing Loginom connection directs the user to settings without searching 
   const browser = await Bun.file(new URL("../skills/loginom-automation/references/browser.md", import.meta.url)).text()
   expect(skill).toMatch(/LOGINOM_CONFIG_REQUIRED[\s\S]*?unconfigured[\s\S]*?references\/browser.md/)
   const entry = skill.split("\n## ")[0]
-  expect(entry).toContain("открыть «Loginom»")
-  expect(entry).toContain("адрес, логин и пароль")
+  // The card asks for the address and the account; the model never sends the person to look for the settings.
+  expect(entry).toContain("вызови `loginom_connection_required`")
   expect(entry).toContain("без поиска конфигураций/ключей")
   expect(browser).toContain("LOGINOM_CONFIG_REQUIRED")
   expect(browser).toContain("state=unconfigured")
-  expect(browser).toContain("открыть «Loginom»")
+  expect(browser).toContain("вызови `loginom_connection_required`")
+  expect(browser).toContain("«Настройки → Loginom»")
   expect(browser).toContain("адрес, логин и пароль")
   expect(browser).toContain("повторить запрос")
   expect(browser).toContain("Не ищи причину в файлах")

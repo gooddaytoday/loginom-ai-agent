@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises"
 import { createHash, randomUUID } from "node:crypto"
 import { Product } from "@loginom-ai-agent/product"
 import type { createLoginomHost } from "./host"
@@ -11,7 +12,7 @@ import { executedReadVerdict, isReadCall } from "../../loginom-runtime/client/li
 import { HostTaskScope } from "./task-scope"
 import { DashboardDelete, DashboardRead, DashboardPublish } from "./dashboard"
 import { NodeOutputReceipt } from "./node-output"
-import { ReadExports } from "./node-read-exports"
+import { ReadExports, runsChain } from "./node-read-exports"
 import { PackageRecheck } from "./package-access"
 import { CopyReply, CopyRequest, CopySaveCheck, CopyStatusRequest } from "./package-copy"
 import { PackageInspectRequest } from "./package-inspect"
@@ -506,7 +507,14 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
         run.dispatching = true
         run.calls++
         try {
-          const status = await service.api.status()
+          // The application may still be connecting: wait for it, as opening a package does.
+          const deadline = Date.now() + 60_000
+          let status = await service.api.status()
+          while (status.state === "starting" && Date.now() < deadline) {
+            await delay(200, undefined, { signal: controller.signal }).catch(() => undefined)
+            controller.signal.throwIfAborted()
+            status = await service.api.status()
+          }
           controller.signal.throwIfAborted()
           if (!status.generation) throw Error("LOGINOM_CONFIG_REQUIRED")
           if (run.lease && run.lease.generation !== status.generation) throw Error("LOGINOM_GENERATION_UNAVAILABLE")
@@ -961,18 +969,16 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
         })) throw Error("LOGINOM_INPUT_INVALID")
         if (input.name !== prepareTool.name && !service.hasRuntime(lease.generation, run.chat))
           throw new Error("LOGINOM_SCOPE_DENIED")
-        const exportRead = input.name === "dock_node_read" && args && typeof args === "object" &&
-          "execution" in args && args.execution === "execute"
+        const approvedReadExports = runsChain(input.name, args) && "approvedReadExports" in input
+          ? Schema.decodeUnknownSync(ReadExports)(input.approvedReadExports)
+          : undefined
         if ("planReadExports" in input && input.planReadExports === true) {
-          if (!exportRead || input.userMessage !== run.scope?.taskMessageID) throw Error("LOGINOM_SCOPE_DENIED")
+          if (!runsChain(input.name, args) || input.userMessage !== run.scope?.taskMessageID) throw Error("LOGINOM_SCOPE_DENIED")
           const runtime = await service.runtime(lease.generation, run.chat, run.sessionID)
-          const result = await runtime.request("call", { name: input.name, arguments: args, planReadExports: true }, 20_000)
+          const result = await runtime.request("call", { name: input.name, arguments: args, planReadExports: true, approvedReadExports }, 20_000)
           reply({ id: data.id, result: Schema.decodeUnknownSync(ReadExports)(result) }, lease.generation)
           return
         }
-        const approvedReadExports = exportRead && "approvedReadExports" in input
-          ? Schema.decodeUnknownSync(ReadExports)(input.approvedReadExports)
-          : undefined
         const stepWrite = stepWriteTool(input.name, args)
         const lost = lostStepReplies.get(run.chat)
         if (stepWrite && lost) throw uncertainCall(lost.operationId)

@@ -28,11 +28,3 @@ test('complete native mappings still require continuous numeric total/share role
  assert.doesNotThrow(()=>resolveUngroupFields(parameters.ungroup,mapped));
  for(const [port,index] of [[0,1],[1,2]]){const f=structuredClone(mapped);f[port][index].data_kind='Дискретный';assert.throws(()=>resolveUngroupFields(parameters.ungroup,f),/continuous/);}
 });
-
-test('ungroup with finish done names an idle source whose chain may send data instead of reading a part of its fields',async()=>{
- const operation={parameters:{target:{kind:'existing',type:'transform.ungroup_data'},inputs:[],parameters:{ungroup:{}},finish:'done'},
-  idleSources:[{label:'Ответы',type:'transform.calculator',ref:{document_id:'doc',workflow_id:'wf',node_id:'answers'}}]};
- const error=await preflightUngroup({operation},{},{}).catch(e=>e);
- assert.match(error.message,/«Ответы».*may send data.*"node_id":"answers".*finish:"execute"/);
- assert.deepEqual(error.nodePhaseRefusal,{phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true});
-});

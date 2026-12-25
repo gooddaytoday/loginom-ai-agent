@@ -165,11 +165,22 @@ export const copyQuestion = (packagePath: string, personalFolder?: string) => {
   }
 }
 
-export const exportsQuestion = (nodes: readonly { label: string }[]) => ({
-  [question]: "Запускать сценарии с выгрузками?",
-  loginomExports: nodes.map(({ label }) => label),
-  requireUserDecision: true,
-})
+// A node of the kind `exports.hidden` is not an export: Loginom did not show what it would run. The list stays a list of
+// strings, because an earlier application shows no other kind.
+export const exportsQuestion = (nodes: readonly { label: string; type?: string }[]) => {
+  const unseen = nodes.filter(({ type }) => type === "exports.hidden")
+  const mixed = unseen.length < nodes.length
+  return {
+    [question]: mixed
+      ? "Запускать сценарии с выгрузками?"
+      : "Запустить сценарий? Не удалось увидеть, что выполнится внутри этих узлов: там может быть выгрузка.",
+    loginomExports: nodes.map((node) => {
+      const label = node.label || "Узел без названия"
+      return mixed && unseen.includes(node) ? `${label} — не удалось увидеть, что внутри; там может быть выгрузка` : label
+    }),
+    requireUserDecision: true,
+  }
+}
 
 // A step that sends data outside lost its reply, and the model runs such a step again.
 export const repeatQuestion = {

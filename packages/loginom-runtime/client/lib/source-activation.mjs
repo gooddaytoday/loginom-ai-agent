@@ -19,11 +19,17 @@ function inputSources(graph,request){
  for(const i of request.variable_inputs??[])set(i.kind,i.input,i.source.node_id,i.output);
  return [...inputs.values()].filter(s=>s.node_id!==target);
 }
+// Loginom runs the first node of an execution-order link before the second. One that is not bound to its nodes may stand
+// before any node, so it counts as an unknown type.
+const orderLinks=graph=>(graph.foreign_links??[]).flatMap((tid,i)=>/\|Output_Order\|.*\|Input_Order$/.test(tid)?[graph.foreign_link_ends?.[i]]:[]);
 const chainTypes=(graph,id,seen=new Set())=>{
  if(seen.has(id))return [];seen.add(id);
- return [graph.nodes.find(n=>n.ref.node_id===id)?.type,...[...graph.links??[],...graph.variable_links??[]].filter(e=>e.target===id)
-  .flatMap(e=>chainTypes(graph,e.source,seen))];
+ const order=orderLinks(graph);
+ return [order.every(Boolean)?graph.nodes.find(n=>n.ref.node_id===id)?.type:undefined,...[...graph.links??[],...graph.variable_links??[],...order.filter(Boolean)]
+  .filter(e=>e.target===id).flatMap(e=>chainTypes(graph,e.source,seen))];
 };
+// Whether running this node first runs, by an execution-order link, a node that sends data or runs a program.
+export const orderedSideEffects=(graph,id)=>orderLinks(graph).some(e=>!e||e.target===id&&chainTypes(graph,e.source).some(sideEffects));
 
 // A source that has not run in this session (a reopened package) gives the next node only a part of its fields, all of
 // them linked, so nothing in that node shows the gap. Loginom's own sign is an inactive output. Run each such SOURCE once
@@ -42,7 +48,14 @@ export async function activateSources(options,ctx,config){
    ready:s=>s.prepared_node_context?.surface==='graph'&&s.wizard?.status==='absent'&&s.node_outputs?.verified===true});
   const ports=source.kind==='table'?state.node_outputs.ports:state.node_outputs.variable_ports??[];
   if(ports.find(p=>p.index===source.output)?.active!==false)continue;
-  if(request.finish==='done'&&chainTypes(graph,source.node_id).some(sideEffects)){(operation.idleSources??=[]).push(found);continue;}
+  if(request.finish==='done'&&chainTypes(graph,source.node_id).some(sideEffects)){
+   const error=Error('The source «'+String(found.label).slice(0,100)+'» of this node has not run in this session, so Loginom shows only a part of its fields. '
+    +'Running it may send data or run a program, so finish:"done" does not start it, and nothing was changed. Repeat this request with finish:"execute" and a NEW operation_id: '
+    +'the sources run first, and the application asks the user about exports itself. To leave this node unexecuted, run the source alone first: dock_node_apply with target:'
+    +JSON.stringify({kind:'existing',type:found.type,ref:found.ref})+', inputs:[], parameters:{}, finish:"execute".');
+   error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};
+   throw error;
+  }
   const priorEffect=operation.nodeApply?.target_preflight_effect_possible;
   const driver=(config.createDriver??createNodeExecutionProcedure)(channel,found.ref);
   await driver.prepare();
@@ -80,7 +93,6 @@ export function withSourceActivation(drivers,options,config,{readOnly=false}={})
    catch(error){
     if(error.nodePhaseRefusal?.status!=='NOT_APPLIED'||!/ preflight requires an active source output/.test(error.message))throw error;
     await activateSources(options,ctx,config);
-    // Still idle: the source is one that finish "done" may not start, and the refusal says what to do.
     return drivers.beforeTarget(ctx);
    }
   }};
