@@ -262,6 +262,14 @@ function jsonBytes(value) {
 }
 
 function fitInspection(result) {
+  const cut = new Set();
+  const inspection = trimInspection(result, cut);
+  // A name is proved by the settings of its node, so a node that lost them here is not offered for one.
+  inspection.stats.genericNamedNodeGuids = inspection.stats.genericNamedNodeGuids.filter(guid => !cut.has(guid));
+  return inspection;
+}
+
+function trimInspection(result, cut) {
   const summary = summarize(result.modules);
   const inspection = {...result, stats: summary.stats};
   let excess = jsonBytes(inspection) - MAX_INSPECT_BYTES;
@@ -277,6 +285,7 @@ function fitInspection(result) {
   }
   for (const node of compact) {
     if (excess <= 0) return inspection;
+    if (Object.keys(node.settings).length) cut.add(node.guid);
     excess -= jsonBytes(node.settings) - 2;
     node.settings = {};
   }

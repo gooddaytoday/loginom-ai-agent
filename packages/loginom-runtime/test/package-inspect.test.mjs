@@ -107,6 +107,17 @@ test("validates inspection shape, redacts the payload and computes recursive gra
   assert.throws(() => normalizePackageInspection(inspection([workflow({ nodes: [null] })])))
 })
 
+test("a node whose settings did not fit is not offered for a name that nothing would prove", () => {
+  const settings = { script: "я".repeat(MAX_INSPECT_SCRIPT_CHARS) }
+  const nodes = Array.from({ length: 20 }, (_, index) => node(index + 1, { label: `Фильтр ${index + 1}`, settings }))
+  const result = normalizePackageInspection(inspection([workflow({ nodes: [...nodes, node(30, { label: "Подмодель" })] })]))
+  const kept = result.modules[0].workflow.nodes.filter((item) => Object.keys(item.settings).length)
+  assert.equal(result.truncated, true)
+  assert.ok(kept.length > 0 && kept.length < 20)
+  // A submodel has no settings of its own: its name comes from what is inside.
+  assert.deepEqual(result.stats.genericNamedNodeGuids, [...kept.map((item) => item.guid), guid(30)])
+})
+
 test("finds the captions that Loginom gives a node itself, and leaves the ones a person gave", () => {
   const generic = (...labels) => {
     const nodes = labels.map((label, index) => node(index + 1, { label }))
