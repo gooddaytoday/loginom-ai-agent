@@ -60,12 +60,18 @@ import { decodeLoginomMetadata } from "./loginom-metadata"
 import { packageAccessRpc, visiblePackageAccess } from "./package-access"
 import { registerPackageCopy } from "./package-copy"
 import {
+  type PackageFixRecord,
+  PackageFixReport,
+  type PackageReviewPlan,
   PackageReviewReport,
+  packageFixMarker,
+  packageFixReportTool,
   packageInspectTool,
   packageReviewMarker,
   packageReviewPlanMarker,
   packageReviewReportTool,
   readPackageReviewPlan,
+  validateFixReport,
   validateReviewFindings,
 } from "./package-review-contract"
 import { registerPackageSchema } from "./package-schema"
@@ -108,8 +114,10 @@ import { OwnSkillsRpc } from "./own-skills-contract"
 import { ownSkillsProfile, type OwnSkillEditor } from "./own-skills"
 
 export { ownSkillsProfile }
-import { repeatedReadFailed, stepFacts } from "./step-attempts"
-import { unfinishedReminder, unfinishedSource, unfinishedSteps } from "./unfinished"
+import { repeatedReadFailed, stepFacts, stepShown } from "./step-attempts"
+import {
+  fixReportOwed, fixReportReminder, fixReportSource, unfinishedReminder, unfinishedSource, unfinishedSteps,
+} from "./unfinished"
 import { LoginomWorkRpc } from "./work-contract"
 
 export { Dashboard }
@@ -298,7 +306,8 @@ export default (
       steering: boolean
       inherited: boolean
       skillDraft: boolean
-      refactorRequested: boolean
+      // What the review card sent to fix, in the turn it started.
+      fixPlan: PackageReviewPlan | undefined
       scheduled: boolean
     }
     const turns = new Map<string, Promise<DeliveredTurn>>()
@@ -310,8 +319,9 @@ export default (
         profile: await deliveredProfile(sessionID, active),
         steering: active.steering,
         skillDraft: !active.inherited && active.user?.metadata?.[skillDraftMarker] === true,
-        refactorRequested: !active.inherited && !active.user?.skills?.length &&
-          readPackageReviewPlan(active.user?.metadata?.[packageReviewPlanMarker]) !== undefined,
+        fixPlan: active.inherited || active.user?.skills?.length
+          ? undefined
+          : readPackageReviewPlan(active.user?.metadata?.[packageReviewPlanMarker]),
         inherited: active.inherited,
         scheduled: active.user?.metadata?.schedule !== undefined,
       }))
@@ -384,6 +394,11 @@ export default (
       if (dashboard()) return "loginom-dashboard"
       const current = await turn(sessionID)
       return current.steering && current.profile !== "package-review" ? "default" : current.profile
+    }
+    // The plan a task has to report on: the card sent findings with this turn, and the task may work in Loginom.
+    const fixToReport = async (sessionID: string) => {
+      const plan = (await turn(sessionID)).fixPlan
+      return plan?.selected.length && permits(await profile(sessionID), packageFixReportTool) ? plan : undefined
     }
     // A dashboard session sees none of its Location's MCP servers: no tools, resources or prompts (0.4 `allowsMcp`).
     await ctx.mcp.transform((editor) => {
@@ -513,14 +528,15 @@ export default (
       const recovery = BrowserRecovery.active(await ctx.session.context({ sessionID: event.sessionID }))
       if (!recovery) {
         const promptID = dashboard() ? undefined : await task(event.sessionID)
-        const steps =
-          promptID && unfinishedSteps(await ctx.session.turnMessages({ sessionID: event.sessionID, promptID }))
-        if (steps)
-          await ctx.session.synthetic({
-            sessionID: event.sessionID,
-            text: unfinishedReminder(steps),
-            metadata: { source: unfinishedSource },
-          })
+        if (!promptID) return
+        const messages = await ctx.session.turnMessages({ sessionID: event.sessionID, promptID })
+        const steps = unfinishedSteps(messages)
+        const reminder = steps
+          ? { text: unfinishedReminder(steps), metadata: { source: unfinishedSource } }
+          : fixReportOwed(messages) && (await fixToReport(event.sessionID))
+            ? { text: fixReportReminder, metadata: { source: fixReportSource } }
+            : undefined
+        if (reminder) await ctx.session.synthetic({ sessionID: event.sessionID, ...reminder })
         return
       }
       if (!recovery.reminded) {
@@ -770,6 +786,33 @@ export default (
           }
         },
       })
+      editor.add({
+        name: packageFixReportTool,
+        description:
+          "Report what came of each finding the user sent to this fix, one item per finding, after the last check and the save. fixed: the change is in the copy and a step of this turn showed the expected result; checkedBy is that step's operation_id. unchecked: the change is in the copy, but no step showed its result. failed: the copy has no such change. text: one phrase in the user's language for a person who did not build the package, without codes or node internals.",
+        input: PackageFixReport,
+        options: { codemode: false },
+        execute: async (report, call) => {
+          const plan = await fixToReport(call.sessionID)
+          const promptID = await task(call.sessionID)
+          if (!plan || !promptID)
+            throw new Tool.Error({ message: `LOGINOM_SCOPE_DENIED: tool ${packageFixReportTool} is not available in this task` })
+          const messages = await ctx.session.turnMessages({ sessionID: call.sessionID, promptID })
+          const error = validateFixReport(report, plan, (operationId) => stepShown(messages, operationId))
+          if (error) throw new Tool.Error({ message: error })
+          return {
+            content: "Fix report accepted: the card shows the result of each finding. Do not repeat them in the answer.",
+            metadata: {
+              [packageFixMarker]: {
+                version: 1,
+                reviewTurnID: plan.reviewTurnID,
+                packagePath: plan.packagePath,
+                items: report.items,
+              } satisfies PackageFixRecord,
+            },
+          }
+        },
+      })
       editor.add(
         repeats.wrap(
           files.admitTool(async (sessionID) => {
@@ -963,6 +1006,7 @@ export default (
       Object.keys(event.tools)
         .filter((name) => !permits(current, name))
         .forEach((name) => delete event.tools[name])
+      if (!(await fixToReport(event.sessionID))) delete event.tools[packageFixReportTool]
       if (options.networkClosed()) for (const name of ["shell", "webfetch", "websearch"]) delete event.tools[name]
       dock.hide(event)
     }
@@ -982,7 +1026,7 @@ export default (
         return
       }
       if (
-        !current.steering && current.profile === "default" && current.refactorRequested && event.tools.skill &&
+        !current.steering && current.profile === "default" && current.fixPlan && event.tools.skill &&
         skillAllowed("workflow-refactor") && catalog.some((skill) => skill.id === "workflow-refactor")
       ) {
         event.system.push({
@@ -990,9 +1034,17 @@ export default (
           text: "The user submitted a package review plan. Use the skill tool to activate workflow-refactor before applying the selected improvements in the user prompt.",
         })
       }
+      // The card's prompt has only the titles, and a compaction can take away the report with the IDs.
+      if (current.fixPlan && event.tools[packageFixReportTool]) {
+        const findings = current.fixPlan.selected.map((item) => `${item.findingId} — ${item.title}`)
+        event.system.push({
+          type: "text",
+          text: [`The findings of this fix for ${packageFixReportTool}, as findingId — title:`, ...findings].join("\n"),
+        })
+      }
       // The fallback for a chat without a kept grant, such as one from an earlier version (decision skill-grant-persist-new-client).
       const earlier = !current.steering && !current.inherited && !current.scheduled && current.profile === "default" &&
-        !current.refactorRequested && event.tools.skill ? activatedSkill(event.messages) : undefined
+        !current.fixPlan && event.tools.skill ? activatedSkill(event.messages) : undefined
       if (earlier && skillAllowed(earlier) && catalog.some((skill) => skill.id === earlier)) {
         event.system.push({
           type: "text",

@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test"
-import { attemptsIn, sameStep } from "../src/step-attempts"
+import { withLoginomMetadata } from "../../loginom-runtime/client/lib/loginom-feed-metadata.mjs"
+import { nodeResultReply } from "../../loginom-runtime/client/lib/node-result-reply.mjs"
+import { loginomFeedMetadata } from "../../loginom-runtime/client/lib/user-results.mjs"
+import { decodeLoginomMetadata } from "../src/loginom-metadata"
+import { attemptsIn, sameStep, stepShown } from "../src/step-attempts"
 
 test("an interrupted package open offers a retry after the first failure", () => {
   const tool = { type: "tool", name: "loginom_dock_prepare" } as const
@@ -60,4 +64,59 @@ test("node link removals of different links are different steps", () => {
 
   expect(sameStep(apply("first", "grouping"), apply("retry", "grouping"))).toBe(true)
   expect(sameStep(apply("first", "grouping"), apply("other", "calculator"))).toBe(false)
+})
+
+// A fix is called fixed only by a step of its own turn that ended well.
+test("a step shows a result once it succeeded, in the turn that began it", () => {
+  const call = (name: string, id: string, status: string, loginom?: object, pending = false) => ({
+    type: "tool",
+    id: `${name}-${id}-${status}`,
+    name: `loginom_dock_${name}`,
+    state: {
+      status,
+      input: { operation_id: id },
+      ...(status === "error" && { error: { message: "refused" } }),
+      metadata: { ...(loginom && { loginom: { v: 1, operationId: id, ...loginom } }), ...(pending && { loginomPending: true }) },
+    },
+  })
+  const running = { state: "running" }
+  const succeeded = { state: "settled", status: "SUCCEEDED" }
+  const shown = (...content: unknown[]) =>
+    stepShown([{ type: "assistant", id: "a", time: { completed: 1 }, content }] as Parameters<typeof stepShown>[0], "op")
+
+  expect(shown(call("node_read", "op", "completed", succeeded))).toBe(true)
+  expect(shown(call("node_apply", "op", "completed", running, true), call("node_wait", "op", "completed", succeeded))).toBe(true)
+  expect(shown()).toBe(false)
+  expect(shown(call("node_read", "other", "completed", succeeded))).toBe(false)
+  expect(shown(call("node_apply", "op", "completed", running, true))).toBe(false)
+  expect(shown(call("node_read", "op", "completed"))).toBe(false)
+  expect(shown(call("node_read", "op", "completed", { state: "settled" }))).toBe(false)
+  expect(shown(call("node_read", "op", "error", { state: "settled", status: "FAILED" }))).toBe(false)
+  // A poll also answers for a step of an earlier turn.
+  expect(shown(call("operation_inspect", "op", "completed", succeeded))).toBe(false)
+})
+
+test.each(["dock_node_apply", "dock_node_read"])("the runtime's own receipt of a finished %s shows its result", (tool) => {
+  const job = {
+    operation_id: "check",
+    attempt: 1,
+    state: "settled",
+    outcome: {
+      status: "SUCCEEDED",
+      action_key: "node.apply",
+      phase: "node_ready",
+      effect_possible: true,
+      cleanup_complete: true,
+      output: { execution: { status: "completed", execution_id: "run" }, output: {}, warnings: [] },
+    },
+  }
+  const profile = { userProfile: true, tool }
+  const reply = nodeResultReply(job, profile)
+  const receipt = loginomFeedMetadata(reply, { tool, facts: undefined, inputReceipt: undefined })
+  const loginom = decodeLoginomMetadata(withLoginomMetadata({}, { receipt })._meta?.loginom, { toolCallId: "call" })
+  const state = { status: "completed", input: { operation_id: "check" }, metadata: { loginom } } as const
+  const call = { type: "tool", id: "call", name: `loginom_${tool}`, state } as const
+  const messages = [{ type: "assistant", id: "a", time: { completed: 1 }, content: [call] }] as const
+  expect(stepShown(messages, "check")).toBe(true)
+  expect(stepShown(messages, "call")).toBe(false)
 })

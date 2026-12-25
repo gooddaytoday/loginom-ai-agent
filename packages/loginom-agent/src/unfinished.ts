@@ -1,8 +1,10 @@
 // The end of a turn that left its own to-do list undone. A model, above all at a low effort, may save a draft halfway
 // and report it as the result, although nothing stopped it. The to-do list is what it promised, and the person follows
-// the work by it, so the service keeps the same execution working instead of leaving that to the person.
+// the work by it, so the service keeps the same execution working instead of leaving that to the person. A fix from the
+// review card owes one thing more: what came of each finding.
 import type { SessionDomain } from "@opencode/plugin/promise/session"
 import { isRecord } from "@opencode/util/record"
+import { packageFixReportTool } from "./package-review-contract"
 import { planner, planningCall } from "./planning"
 import { facts } from "./step-attempts"
 
@@ -10,19 +12,25 @@ type Messages = Awaited<ReturnType<SessionDomain["turnMessages"]>>
 type Call = Extract<Extract<Messages[number], { type: "assistant" }>["content"][number], { type: "tool" }>
 
 export const unfinishedSource = "loginom.unfinished"
+export const fixReportSource = "loginom.fix-report"
 const mostRounds = 10
 
 /** Whether the agent has a reason to end the turn: a refusal, a failure, or a card that waits for the person. */
 const blocked = (call: Call) => {
   if (call.state.status !== "completed") return true
   const status = facts(call)?.status
-  return (status !== undefined && status !== "SUCCEEDED") || call.state.metadata?.connectionRequired === true
+  return (status !== undefined && status !== "SUCCEEDED") || awaitsConnection(call)
 }
+
+const awaitsConnection = (call: Call) =>
+  call.state.status === "completed" && call.state.metadata?.connectionRequired === true
+
+const acceptedReport = (call: Call) => call.name === packageFixReportTool && call.state.status === "completed"
 
 /**
  * The steps still to do when a turn ends by the model's own choice, or nothing when the turn may end: it changed
- * nothing, as an answer to a question; its last call says why it stops; it asks the person something; or it was sent
- * back already and has done nothing since.
+ * nothing, as an answer to a question; its last call says why it stops; it asks the person something; it has reported
+ * its fix; or it was sent back already and has done nothing since.
  */
 export function unfinishedSteps(messages: Messages): string[] | undefined {
   let steps: string[] = []
@@ -50,6 +58,9 @@ export function unfinishedSteps(messages: Messages): string[] | undefined {
           )
         continue
       }
+      // A report ends the work. It changes nothing itself, and its refusal is no reason to stop.
+      if (acceptedReport(part)) return
+      if (part.name === packageFixReportTool) continue
       last = part
       if (part.state.status === "completed" && !planningCall(part.name, input)) changed = moved = true
     }
@@ -64,4 +75,31 @@ export const unfinishedReminder = (steps: readonly string[]) => `<system-reminde
 
 Продолжай с первого из них прямо сейчас и доведи работу до конца. Не удаётся одним способом — попробуй другой. Нужно решение пользователя — задай один вопрос через question.
 Шаг уже сделан — отметь его completed. Шаг не нужен, невозможен или правила навыка велят остановиться — отметь его cancelled и объясни в итоге почему. Итог дай, когда открытых шагов не останется.
+</system-reminder>`
+
+/**
+ * Whether a fix from the review card ends without its report. It is asked for once, however the turn ends: a failure or a
+ * question is what the card has to show too. Work that never began has nothing to report, and the connection card
+ * continues this same turn, which a reminder would prevent.
+ */
+export function fixReportOwed(messages: Messages) {
+  if (messages.some((message) => message.type === "synthetic" && message.metadata?.source === fixReportSource)) return false
+  const answers = messages.flatMap((message) => (message.type === "assistant" ? [message] : []))
+  const calls = answers.flatMap((message) =>
+    message.content.flatMap((part) => (part.type === "tool" && part.name !== "todowrite" ? [part] : [])),
+  )
+  const last = calls.at(-1)
+  if ((last && awaitsConnection(last)) || calls.some(acceptedReport) || answers.at(-1)?.agent === planner) return false
+  return calls.some(
+    (call) =>
+      call.name.startsWith("loginom_") &&
+      call.name !== packageFixReportTool &&
+      call.state.status !== "streaming" &&
+      !planningCall(call.name, call.state.input),
+  )
+}
+
+export const fixReportReminder = `<system-reminder>
+Исправление закончено без отчёта: на карточке не видно, что вышло с каждым замечанием. Вызови ${packageFixReportTool} прямо сейчас, по одному пункту на каждое. Правка, результат которой не показал ни один шаг, — unchecked; правки в копии нет — failed.
+Последним сообщением повтори итог для пользователя, а если ждёшь его ответа — вопрос.
 </system-reminder>`

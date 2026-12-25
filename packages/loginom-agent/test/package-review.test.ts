@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test"
 import { next, permits } from "../src/access"
 import {
   type PackageFixItem,
+  PackageFixStatus,
+  packageFixReportTool,
   packageInspectTool,
   PackageReviewFinding,
   type PackageReviewPlan,
@@ -13,6 +15,7 @@ import {
   validateFixReport,
   validateReviewFindings,
 } from "../src/package-review-contract"
+import { planningCall } from "../src/planning"
 
 const approach = {
   id: "hoist-filter",
@@ -181,6 +184,14 @@ describe("package review report and plan", () => {
 describe("package review and workflow refactor skills", () => {
   const read = (name: string) => Bun.file(new URL(`../../product/skills/${name}/SKILL.md`, import.meta.url)).text()
 
+  test("a fix is reported by finding, after the save, and the answer does not repeat it", async () => {
+    const skill = await read("workflow-refactor")
+    expect(skill.indexOf(packageFixReportTool)).toBeGreaterThan(skill.indexOf("package.save_checkpoint"))
+    for (const word of ["findingId", "checkedBy", ...PackageFixStatus.literals]) expect(skill).toContain(`\`${word}\``)
+    expect(skill).toMatch(/продолжает прежнее исправление[^\n]*в той же копии/)
+    expect(Buffer.byteLength(skill)).toBeLessThanOrEqual(40_000)
+  })
+
   test("a review keeps what it did not see out of the findings and promises only edits the agent makes", async () => {
     const skill = await read("package-review")
     expect(skill).toMatch(/«Не видно: [^\n]*`summary`|`summary`[^\n]*«Не видно: /)
@@ -249,6 +260,14 @@ describe("package review and workflow refactor access", () => {
     expect(permits("loginom-automation", packageInspectTool)).toBe(true)
     expect(permits("default", packageInspectTool)).toBe(false)
     expect(permits("loginom-dashboard", packageInspectTool)).toBe(false)
+  })
+
+  test("a fix is reported only by a task that works in Loginom, never by a review, a plan or a dashboard", () => {
+    for (const profile of ["loginom-automation", "workflow-refactor"] as const)
+      expect(permits(profile, packageFixReportTool)).toBe(true)
+    for (const profile of ["default", "package-review", "loginom-dashboard"] as const)
+      expect(permits(profile, packageFixReportTool)).toBe(false)
+    expect(planningCall(packageFixReportTool, {})).toBe(false)
   })
 
   test("only bundled profile names grant review or refactor access outside dashboard sessions", () => {

@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
-import { unfinishedReminder, unfinishedSource, unfinishedSteps } from "../src/unfinished"
+import { packageFixReportTool } from "../src/package-review-contract"
+import { fixReportOwed, fixReportSource, unfinishedReminder, unfinishedSource, unfinishedSteps } from "../src/unfinished"
 
 type Messages = Parameters<typeof unfinishedSteps>[0]
 type Part = Record<string, unknown>
@@ -52,4 +53,36 @@ test("a turn is sent back only while it moves, and not for ever", () => {
   const rounds = (count: number) => Array.from({ length: count }, () => [sentBack, answer([apply()]), stops]).flat()
   expect(steps(answer(open), stops, ...rounds(9))).toBeDefined()
   expect(steps(answer(open), stops, ...rounds(10))).toBeUndefined()
+})
+
+const report = (state?: Part) => call(packageFixReportTool, { version: 1, items: [] }, state)
+const refused = { status: "error", error: { message: "The fix report has no item for: period." } }
+const owed = (...messages: unknown[]) => fixReportOwed([{ type: "user", text: "Исправь" }, ...messages] as Messages)
+
+test("an accepted fix report ends the work, and a refused one changes nothing", () => {
+  const stops = answer([says("Исправил 1 из 2.")])
+  expect(steps(answer([...open, report()]), stops)).toBeUndefined()
+  expect(steps(answer([...open, report(refused)]), stops)).toEqual(["Шаг 2", "Шаг 3"])
+  expect(steps(answer(open), stops, sentBack, answer([report(refused)]), stops)).toBeUndefined()
+  expect(steps(answer([todos("pending"), report(refused)]), stops)).toBeUndefined()
+})
+
+test("a fix that worked in Loginom owes a report, however it ends", () => {
+  const failed = apply({ status: "error", error: { message: "LOGINOM_CALL_UNCERTAIN" } })
+  expect(owed(answer([apply(), says("Готово.")]))).toBe(true)
+  expect(owed(answer([failed, says("Копия не создалась.")]))).toBe(true)
+  expect(owed(answer([apply(), says("Какой порог взять?")]))).toBe(true)
+  expect(owed(answer([apply(), report(refused), says("Готово.")]))).toBe(true)
+  expect(owed(answer([apply(), report(), says("Готово.")]))).toBe(false)
+})
+
+test("a fix owes no report before its work, while it waits for the connection, in planning, or twice", () => {
+  const connection = call("loginom_connection_required", {}, { metadata: { connectionRequired: true } })
+  expect(owed(answer([call("skill", { id: "workflow-refactor" }), call("loginom_dock_workspace_observe"), says("Вот схема.")])))
+    .toBe(false)
+  expect(owed(answer([report(refused), says("Готово.")]))).toBe(false)
+  expect(owed(answer([apply(), connection, todos("pending"), says("Подключите Loginom.")]))).toBe(false)
+  expect(owed(answer([apply(), says("План.")], "plan"))).toBe(false)
+  const asked = { type: "synthetic", text: "", metadata: { source: fixReportSource } }
+  expect(owed(answer([apply(), says("Готово.")]), asked, answer([apply(), says("Готово.")]))).toBe(false)
 })
