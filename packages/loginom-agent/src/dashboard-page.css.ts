@@ -20,7 +20,7 @@ h2{font-size:16px;line-height:1.35;font-weight:600}
 .kpis{--k:var(--n);container-type:inline-size;display:grid;gap:16px;grid-template-columns:repeat(var(--n),minmax(0,1fr))}
 .kpis dt{font-size:14px;color:var(--soft)}
 .kpis dd{margin-top:6px;line-height:1.15}
-.kpis b{display:block;font-size:clamp(12px,calc(((100cqi - (var(--k) - 1)*16px)/var(--k) - 42px)*1.65/var(--c)),28px);font-weight:650;overflow-wrap:break-word}
+.kpis b{display:block;font-size:20px;font-size:clamp(12px,calc(((100cqi - (var(--k) - 1)*16px)/var(--k) - 42px)*1.65/var(--c)),28px);font-weight:650;overflow-wrap:break-word}
 .kpis small{display:block;margin-top:5px;font-size:13px;line-height:1.35;color:var(--soft)}
 .charts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}
 .charts>:last-child:nth-child(odd){grid-column:1/-1}
