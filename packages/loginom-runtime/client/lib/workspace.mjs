@@ -1009,7 +1009,8 @@ async function prepareWorkspace(page, options) {
           &&instance.FErrorMessageInfo!==current.openErrorBefore
           &&(openErrors[0].textContent??'').trim()==="Cannot read properties of undefined (reading 'TestableCellRenderer')")
           current.openError={instance,message,root,messages,info:instance.FErrorMessageInfo,element:openErrors[0]};
-        return {error:options.intent==='new_draft'?'NATIVE_MESSAGE_BOX_BLOCKED':'PACKAGE_OPEN_REJECTED',renderer_error:!!current?.openError,blocking_windows:blockingWindows};
+        return {error:options.intent==='new_draft'?'NATIVE_MESSAGE_BOX_BLOCKED':'PACKAGE_OPEN_REJECTED',renderer_error:!!current?.openError,
+          said:openErrors.map(element=>(element.textContent??'').replace(/\s+/g,' ').trim()).filter(Boolean).join(' ').slice(0,600),blocking_windows:blockingWindows};
       }
       // Only the exact first prompt over this operation's own native session
       // may receive one restore gesture; masks are its backdrop.
@@ -1353,10 +1354,10 @@ async function prepareWorkspace(page, options) {
     if (verified.error) return result('NOT_READY',verified.error,{authenticated:true,
       ...(verified.connection_restore?{}
       :verified.error==='NATIVE_MESSAGE_BOX_BLOCKED'?{message:'Loginom is blocked by a native MessageBox. Report its title, text and buttons from trace.blocking_windows to the user. Preparation is unconfirmed; do not repeat the package gesture or dismiss an unknown dialog.'}:{}),
-      ...(verified.error==='PACKAGE_OPEN_REJECTED' ? {message:(verified.renderer_error
-        ? 'Loginom could not render the opened package (TestableCellRenderer). '
-        : 'Loginom reported an error while opening the saved package. ')
-        +'The package may already be open; do not repeat Open. Reconcile the SAME operation_id and close the owned package/session before trying a new preparation.'} : {})});
+      ...(verified.error==='PACKAGE_OPEN_REJECTED' ? {message:verified.renderer_error
+        ? 'Loginom could not render the opened package (TestableCellRenderer). The package may already be open; do not repeat Open. Reconcile the SAME operation_id and close the owned package/session before trying a new preparation.'
+        : 'Loginom reported errors while opening the saved package'+(verified.said?': «'+verified.said+'»':'')
+          +'. The file opens with the same errors every time: do not repeat this call and do not make another copy. Tell the user what Loginom said and that the package has to be repaired in Loginom first, then go on with what does not need this package. Only if the words say that the package is already open: close it first, then reconcile the SAME operation_id.'} : {})});
     // Start observing saves before the first status poll. This read only
     // registers the observer in the verified page and never confirms a path.
     if (verified.native_step_owner && Date.now() < deadline)
