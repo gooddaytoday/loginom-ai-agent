@@ -74,7 +74,7 @@ export const registerStartScreen: Plugin.Setup<typeof definition> = (ctx) => {
     }).formatRange(new Date(value.from), new Date(value.to))
 
   /** One attached file. Alone it has the room for its facts and for what can be done with it; among others, one line. */
-  const FileFacts = (props: { input: NewSessionSlotInput; name: string; path: string; alone: boolean }) => {
+  const FileFacts = (props: { input: NewSessionSlotInput; name: string; path?: string; alone: boolean }) => {
     const lifetime = new AbortController()
 
     onCleanup(() => lifetime.abort())
@@ -189,8 +189,9 @@ export const registerStartScreen: Plugin.Setup<typeof definition> = (ctx) => {
   }
 
   const FilesCard = (props: { input: NewSessionSlotInput }) => {
-    const names = createMemo(() => new Map(describedFiles(props.input.files()).map((file) => [file.path, file.filename])))
-    const heading = () => ctx.t(names().size === 1 ? "startFile" : "startFiles")
+    // Keyed by id: the list is rebuilt on every change, and a row must not read its file again.
+    const files = createMemo(() => new Map(describedFiles(props.input.files()).map((file) => [file.id, file])))
+    const heading = () => ctx.t(files().size === 1 ? "startFile" : "startFiles")
 
     return (
       <>
@@ -203,9 +204,14 @@ export const registerStartScreen: Plugin.Setup<typeof definition> = (ctx) => {
           class="mt-3 rounded-[10px] border border-t-4 border-v2-border-border-base border-t-v2-text-text-accent px-4 py-1"
         >
           <ul class="max-h-[32vh] overflow-y-auto">
-            <For each={[...names().keys()]}>
-              {(path) => (
-                <FileFacts input={props.input} path={path} name={names().get(path) ?? ""} alone={names().size === 1} />
+            <For each={[...files().keys()]}>
+              {(id) => (
+                <FileFacts
+                  input={props.input}
+                  path={files().get(id)?.path}
+                  name={files().get(id)?.filename ?? ""}
+                  alone={files().size === 1}
+                />
               )}
             </For>
           </ul>

@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test"
 import type { FileSummary } from "../../../loginom-agent/src/file-summary-contract"
+import { provider } from "../utils/app"
 import { openLoginomProjects } from "../utils/loginom-projects"
 
 test.use({ storageState: { cookies: [], origins: [] } })
@@ -19,6 +20,12 @@ async function open(page: Page, width: number) {
   await page.setViewportSize({ width, height: 900 })
   const read: string[] = []
   await openLoginomProjects(page, {
+    // Like the models people use, this one takes pictures and PDFs directly, so they never become files on the server.
+    provider: provider({
+      id: "sol",
+      name: "Sol",
+      capabilities: { tools: true, input: ["text", "image", "pdf"], output: ["text"] },
+    }),
     onFileWrite: () => {},
     onRpc: ({ rpcID, method, body }) => {
       if (rpcID !== "loginom.file-summary" || method !== "read") return
@@ -32,7 +39,13 @@ async function open(page: Page, width: number) {
   await page.keyboard.press("Control+n")
   await expect(page.getByRole("heading", { level: 1, name: "Что сделать в Loginom?" })).toBeVisible()
   const add = (...names: string[]) =>
-    page.locator('input[type="file"]').setInputFiles(names.map((name) => ({ name, mimeType: "application/octet-stream", buffer: Buffer.from(name) })))
+    page.locator('input[type="file"]').setInputFiles(
+      names.map((name) => ({
+        name,
+        mimeType: name.endsWith(".pdf") ? "application/pdf" : "application/octet-stream",
+        buffer: Buffer.from(name),
+      })),
+    )
 
   return { read, add, card: page.locator('[data-slot="start-file"]') }
 }

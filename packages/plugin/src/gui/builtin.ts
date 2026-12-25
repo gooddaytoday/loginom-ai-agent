@@ -1103,12 +1103,14 @@ export interface NewSessionSlotInput {
   readonly server: string
   /** The directory the draft opens in, the location for server calls about it. */
   readonly directory: string
-  /** The draft's attachments that are files on the server, in the order they were added. */
+  /** The draft's attachments, in the order they were added. */
   files(): readonly {
+    /** Tells apart two attachments with the same name. */
+    readonly id: string
     /** The name the user attached. */
     readonly filename: string
-    /** The absolute path on the server. */
-    readonly path: string
+    /** The absolute path on the server; undefined for a picture or PDF the model receives directly. */
+    readonly path?: string
   }[]
 }
 

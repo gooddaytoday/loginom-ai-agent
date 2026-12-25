@@ -227,7 +227,12 @@ export default function NewSessionPage(props: { draftId: string }) {
             get directory() {
               return workspaceLocation().directory
             },
-            files: () => model.attachments().flatMap((item) => (item.type === "path" ? [item] : [])),
+            files: () =>
+              model.attachments().map((item) => ({
+                id: item.id,
+                filename: item.filename,
+                path: item.type === "path" ? item.path : undefined,
+              })),
             conversations: recent.conversations,
             openSession: recent.openSession,
           }}
