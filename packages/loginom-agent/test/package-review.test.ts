@@ -250,6 +250,7 @@ describe("package review and workflow refactor skills", () => {
     // The names used to be ordinary findings, one for each node.
     expect(skill).not.toMatch(/`readability` —[^\n]*Узел14/)
     expect(skill).toMatch(/только это предложение[^\n]*«Замечаний нет»/)
+    expect(skill).toMatch(/Стандартное название —[^\n]*«Переменные сценария»/)
   })
 
   test("nodes are named after the fixes are saved, and the same rows are read before and after", async () => {
@@ -260,6 +261,10 @@ describe("package review and workflow refactor skills", () => {
     expect(order).toEqual(order.toSorted((a, b) => a - b))
     expect(step).toMatch(/`parameters: \{\}`[^\n]*`finish: "done"`/)
     expect(step).toMatch(/внутри Подмодели — раньше самой Подмодели/)
+    // Seen in Loginom 7.4.2: a rename leaves the calculated rows readable, and «Переменные сценария» keeps its name.
+    expect(step).toMatch(/ещё не выполнялся[^\n]*`finish: "execute"`/)
+    expect(step).toMatch(/те же строки[^\n]*`loginom_dock_node_read`[^\n]*тем же `source_operation_id`[^\n]*без нового расчёта/)
+    expect(step).toMatch(/«Переменные сценария»[^\n]*в число не включай/)
     expect(step).toMatch(/`unchecked`[^\n]*9 узлов из 14/)
     expect(skill).toMatch(/«Исправил N из M[^\n]*`tidy-scheme` в N и M не входит/)
   })
