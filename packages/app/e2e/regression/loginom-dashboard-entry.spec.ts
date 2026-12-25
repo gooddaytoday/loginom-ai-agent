@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test"
-import { openLoginomProjects } from "../utils/loginom-projects"
+import { openLoginomProjects, restoredDraft, sales } from "../utils/loginom-projects"
 import { assistantMessage, textPart, toolPart, userMessage, userText } from "../utils/timeline"
 import { loginomPackages, openPicker, openProduct, packageSkills, plus } from "../utils/loginom-packages"
 
@@ -221,6 +221,7 @@ test.describe("a request about something else takes the package on the card alon
     const prompts: Prompt[] = []
     const packages = loginomPackages()
     await openLoginomProjects(page, {
+      ...restoredDraft("draft_table", sales.directory),
       skills: packageSkills,
       onFileWrite: () => {},
       onPrompt: ({ body }) => void prompts.push(body),
@@ -229,8 +230,7 @@ test.describe("a request about something else takes the package on the card alon
           ? { output: { status: "table", rows: 24, columns: [{ name: "Филиал", kind: "text" }, { name: "Сумма", kind: "number" }] } }
           : packages.onRpc(request),
     })
-    await page.keyboard.press("Control+n")
-    await expect(page.getByRole("heading", { level: 1, name: "Что сделать в Loginom?" })).toBeVisible()
+    await expect(plus(page)).toBeEnabled()
     await pick(page)
     await page.locator('input[type="file"]').setInputFiles({ name: "sales.csv", mimeType: "text/csv", buffer: Buffer.from("a;1") })
     await page.locator('[data-slot="start-file"]').getByRole("button", { name: "Построить дашборд" }).click()
@@ -246,13 +246,13 @@ test("clicking a package's button twice sends one request", async ({ page }) => 
   const prompts: Prompt[] = []
   const starting = Promise.withResolvers<void>()
   await openLoginomProjects(page, {
+    ...restoredDraft("draft_twice", sales.directory),
     skills: packageSkills,
     onRpc: loginomPackages().onRpc,
     onPrompt: ({ body }) => void prompts.push(body),
     onSessionCreate: () => starting.promise,
   })
-  await page.keyboard.press("Control+n")
-  await expect(page.getByRole("heading", { level: 1, name: "Что сделать в Loginom?" })).toBeVisible()
+  await expect(plus(page)).toBeEnabled()
   await pick(page)
   const build = card(page).getByRole("button", { name: "Построить дашборд" })
   await build.click()
