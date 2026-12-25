@@ -112,6 +112,15 @@ test('a step knows which nodes were configured since the package was opened',asy
  assert.equal(await next('after-rename'),false);
  assert.equal(await next('after-settings'),true);
 });
+test('a step knows whether a submodel was configured since the package was opened',async()=>{
+ const known=[],f=fixture({wrapDrivers:({operation},drivers)=>{known.push(operation.submodelConfiguredHere());return drivers;}});
+ f.handlers.set('control.supernode',{...f.handler,modes:['tabular_boundary']});
+ const sub={...request(),target:{...request().target,type:'control.supernode'},mode:'tabular_boundary'};
+ assert.equal((await f.runtime.runNodeApply(sub)).status,'SUCCEEDED');
+ const again=id=>f.runtime.runNodeApply({...sub,operation_id:id,target:{kind:'existing',type:'control.supernode',ref:{document_id:'doc',workflow_id:'wf',node_id:'new'}}});
+ await again('second');f.runtime.notePackageChange();await again('reopened');
+ assert.deepEqual(known,[false,true,false]);
+});
 
 for(const variant of ['neighbour','new','during_gesture','changed_again'])test('step check after confirmed creation and manual caption change: '+variant,async()=>{
  const edited=variant==='new'?'new':'neighbour';
