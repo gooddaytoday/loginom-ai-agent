@@ -309,7 +309,7 @@ export function registerComposer(
         const { name, path } = entry.package
 
         const sent = () => {
-          if (selection() === entry) setSelection(undefined)
+          if (selection()?.package === entry.package) setSelection(undefined)
         }
 
         if (text.includes(JSON.stringify(path))) return { sent }
@@ -328,8 +328,8 @@ export function registerComposer(
           sent,
         }
       })
-      // The guard shows a Loginom package once the connection confirms it and drops it on another one.
-      const guard = watchPackageSelection(ctx, selection, () => setSelection(undefined), packages.refresh, confirmed)
+      // The guard shows a Loginom package once the connection confirms it and drops it under another account.
+      const guard = watchPackageSelection(ctx, selection, setSelection, packages.refresh, confirmed)
 
       const remote = () => {
         const entry = guard.visible()

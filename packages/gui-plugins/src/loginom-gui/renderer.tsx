@@ -548,7 +548,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
       const current = () => selected() ?? restored().selection
 
-      const guard = watchPackageSelection(ctx, current, () => selectPackage(undefined), connectionCheck)
+      const guard = watchPackageSelection(ctx, current, (next) => selectPackage(next), connectionCheck)
       const variables = watchPackageVariables(ctx, guard)
 
       return (

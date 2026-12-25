@@ -34,8 +34,13 @@ function toPackage(item: typeof ServerPackage.Type, folder: string): Package {
   return { name: item.name, path: item.path, modified: item.modifiedAt, size: item.sizeBytes, folder }
 }
 
+/** Whether both reach the same packages: one address and user. Saving the settings again starts a new generation. */
+export function samePackageAccount(left: PackageConnectionIdentity, right: PackageConnectionIdentity) {
+  return left.server === right.server && left.key === right.key
+}
+
 export function samePackageConnection(left: PackageConnectionIdentity, right: PackageConnectionIdentity) {
-  return left.server === right.server && left.key === right.key && left.generation === right.generation
+  return samePackageAccount(left, right) && left.generation === right.generation
 }
 
 export async function packageConnection(server: ServerRef, signal: AbortSignal) {

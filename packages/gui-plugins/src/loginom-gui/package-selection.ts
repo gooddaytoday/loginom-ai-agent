@@ -1,16 +1,16 @@
 import { packageVariablesRpc } from "@loginom-ai-agent/loginom-agent/package-variables"
 import { MAX_PACKAGE_BYTES } from "@loginom-ai-agent/loginom-host/package-upload"
 import { createKeyed, type Context } from "@opencode/plugin/gui"
-import { createSignal, onCleanup, type Accessor, type Signal } from "solid-js"
+import { batch, createSignal, onCleanup, type Accessor, type Signal } from "solid-js"
 import type { PackageSelection, RemotePackageSelection } from "./contract"
 import { initialVariables, transitionVariables, type VariablesSnapshot, type VariablesState } from "./machine"
-import { packageConnection, samePackageConnection } from "./package-rpc"
+import { packageConnection, samePackageAccount, samePackageConnection } from "./package-rpc"
 import { profileDirectory, profileService } from "./profile-service"
 
 export function watchPackageSelection(
   ctx: Context,
   selection: Accessor<PackageSelection | undefined>,
-  clear: () => void,
+  change: (next: RemotePackageSelection | undefined) => void,
   refresh: Accessor<number>,
   // Pass one that outlives the guard to keep a confirmed package on screen when its place opens again.
   [confirmed, setConfirmed]: Signal<RemotePackageSelection | undefined> = createSignal(),
@@ -30,11 +30,22 @@ export function watchPackageSelection(
 
       if (signal.aborted || selection() !== entry || server()?.client !== client) return false
 
-      // A connection that is not ready says nothing about the package; only another one drops it.
+      // A connection that is not ready says nothing about the package; only another account drops it.
       if (!current) return false
 
+      if (!samePackageAccount(current.identity, entry.connection)) {
+        change(undefined)
+
+        return false
+      }
+
+      // Every read of the package names the connection's generation, so the choice moves on to the current one.
       if (!samePackageConnection(current.identity, entry.connection)) {
-        clear()
+        const renewed = { ...entry, connection: current.identity }
+        batch(() => {
+          setConfirmed(renewed)
+          change(renewed)
+        })
 
         return false
       }
