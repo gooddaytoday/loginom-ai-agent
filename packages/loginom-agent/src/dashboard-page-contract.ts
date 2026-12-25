@@ -79,6 +79,17 @@ export const DashboardPageInput = Schema.Struct({
       ),
     }),
   ),
+  conclusions: optional(
+    Schema.Array(Schema.String).check(Schema.isMaxLength(5)).annotate({
+      description:
+        "2–4 short conclusions for the reader, under the title, when the user asks what the numbers mean. In words, without figures: the main numbers and charts show them.",
+    }),
+  ),
+  whole_numbers: optional(
+    Schema.Boolean.annotate({
+      description: "true: amounts are shown without digits after the comma, for «без копеек». The values stay exact, Loginom is not needed.",
+    }),
+  ),
   labels: optional(
     Schema.Array(Schema.Struct({ column: text("Column name exactly as in the reply."), label: text("What the page shows instead.") }))
       .annotate({ description: "Other names for columns in charts and the table. Renaming here changes nothing in Loginom." }),
