@@ -1,0 +1,434 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {runInNewContext} from 'node:vm';
+import {findStudioOp} from '../lib/studio-ops/registry.mjs';
+import {createStudioFixture} from './support/studio-fixture.mjs';
+
+const op = findStudioOp('dock_web_services');
+
+async function run(fixture, command, options = {}) {
+  assert.ok(op, 'dock_web_services must be registered');
+  const prepared = op.prepare({
+    operation_id: 'web-services', document_id: 'doc-1', workflow_id: 'wf-1', command, ...options,
+  }, fixture.workspaceContext);
+  const task = {...prepared.browserTask, operationId: 'web-services', deadline: Date.now() + 5000};
+  const page = {async evaluate(expression) {
+    return structuredClone(await runInNewContext(expression, fixture.globals));
+  }};
+  const outcome = await runInNewContext('async page => ' + op.browserCode(task))(page);
+  op.validateReceipt(prepared, outcome);
+  return outcome;
+}
+
+test('Viewer gets a read receipt when the Web Services entry is hidden', async () => {
+  const result = await run(createStudioFixture({readOnly: true}), 'list');
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.web_services_available, false);
+  assert.equal(result.output.package_saved, false);
+  assert.equal(result.effect_possible, false);
+});
+
+const file = '/test-user/tmp-ws-run-пакет.lgp';
+const tid = 'MF;TF-2;PublishedPackagesListForm';
+const keys = ['btnAdd', 'btnRefresh', 'btnEdit', 'btnUpdatePublication', 'btnFinish'];
+const data = {FileName: file, Name: 'tmp_ws_run_пакет', Namespace: 'urn:studio/tmp_ws_run_пакет',
+  leaf: false, FileAge: new Date('2026-01-01'), Version: '1.0.0', PublishMcpServer: false,
+  AutoRefresh: true, IsFileAccess: true, iconCls: 'bg-icon-correspondence', Comment: ''};
+
+function registryFixture(initial = [data], packagePath = file) {
+  const f = createStudioFixture({packagePath});
+  f.globals.setTimeout = setTimeout;
+  let active = f.card;
+  let selected = [];
+  let top = 60;
+  const events = [];
+  const makeRoot = (entry, withMethods = true) => ({
+    data: {...entry}, expanded: false,
+    childNodes: withMethods ? [{data: {leaf: true, GlobalNodeID: 'node-1', Name: 'Method', FileName: 'метка', Label: ''}}] : [],
+    isExpanded() { return this.expanded; },
+    expand() { this.expanded = true; },
+    collapse() { this.expanded = false; },
+  });
+  const roots = initial.map(entry => makeRoot(entry));
+  function button(parent, id, callback, options = {}) {
+    const element = f.addElement(parent, 'button', {tid: id, text: options.text, ext: options.ext});
+    element.rect = {x: 25, y: top, width: 100, height: 18};
+    top += 20;
+    element.click = callback;
+    return element;
+  }
+  const main = f.document.body;
+  const root = f.addElement(main, 'div', {tid});
+  root.style.display = 'none';
+  const reg = {Controller: {FController: {FView: {el: {dom: root}}}}};
+  const workspace = {
+    getActiveTab: () => active, items: {items: [f.card]},
+    setActiveTab(tab) { active = tab; root.style.display = tab === reg ? '' : 'none'; },
+    remove(tab) { this.items.items = this.items.items.filter(item => item !== tab); },
+  };
+  f.main.Items.Workspace = workspace;
+  button(main, 'MF;cntMain;tlbMainToolbar;btnWebService', () => {
+    if (!workspace.items.items.includes(reg)) workspace.items.items.push(reg);
+    workspace.setActiveTab(reg);
+  });
+  const commands = Object.fromEntries(keys.map(key => [key, button(root, tid + ';' + key,
+    () => events.push(key), {ext: {disabled: false}})]));
+  const rows = new Map(roots.map((record, idx) => {
+    const row = f.addElement(root, 'div', {className: 'x-grid-item'});
+    button(row, `colLabel_Root>${idx}`, () => { selected = [record]; });
+    return [record, row];
+  }));
+  const selection = {getSelection: () => selected, select: record => { selected = [record]; }};
+  const store = {isLoading: () => false, getRoot: () => ({childNodes: roots}), getCount: () => roots.length};
+  f.addElement(root, 'div', {tid: tid + ';trpPublishedPackagesList;tree', ext: {
+    getStore: () => store, getSelectionModel: () => selection, getNode: rec => rows.get(rec),
+  }});
+  return {...f, root, roots, rows, store, workspace, reg, commands, events, button, selection, makeRoot};
+}
+
+test('reads tree roots and leaves, expands/collapses and returns to the original workflow', async () => {
+  const f = registryFixture();
+  const listed = await run(f, 'list');
+  assert.equal(listed.status, 'SUCCEEDED', JSON.stringify(listed));
+  assert.equal(listed.output.publications[0].file_name, file);
+  assert.equal(listed.output.publications[0].children[0].label, 'метка');
+  assert.equal(listed.output.publications[0].expanded, false);
+  const expanded = await run(f, 'expand', {file_name: file});
+  assert.equal(expanded.output.publication.expanded, true, JSON.stringify(expanded));
+  const collapsed = await run(f, 'collapse', {file_name: file});
+  assert.equal(collapsed.output.publication.expanded, false, JSON.stringify(collapsed));
+  const refreshed = await run(f, 'refresh');
+  assert.equal(refreshed.output.publication_count, 1, JSON.stringify(refreshed));
+  assert.deepEqual(f.events, ['btnRefresh']);
+  assert.equal(f.workspace.getActiveTab(), f.card);
+});
+
+function message(f, value, actions) {
+  const box = f.addElement(f.document.body, 'div', {className: 'x-window x-message-box'});
+  f.addElement(box, 'div', {tid: 'msgbox-2;cnt;cnt;cmp', text: value});
+  for (const [name, onClick] of Object.entries(actions)) {
+    f.button(box, 'msgbox-2;tlb;' + name, () => { box.remove(); onClick(); });
+  }
+  return box;
+}
+
+function finishFixture(extra = [], prompt = `Завершить публикацию пакета «${data.Name}»?`) {
+  const f = registryFixture([data, ...extra]);
+  f.commands.btnFinish.click = () => message(f, prompt, {
+    yes: () => { f.events.push('yes'); f.roots.splice(f.roots.indexOf(f.selection.getSelection()[0]), 1); },
+    no: () => f.events.push('no'),
+  });
+  return f;
+}
+
+test('finish uses exact file and normalized name/namespace, and keeps the neighbouring publication', async () => {
+  const f = finishFixture([{...data, FileName: '/Temp/neighbour.lgp', Name: 'neighbour'}]);
+  const result = await run(f, 'finish', {file_name: file, name: 'tmp-ws-run-пакет',
+    namespace: 'urn:studio/tmp-ws-run-пакет', confirm: true});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.effect_possible, true);
+  assert.equal(result.output.package_saved, false);
+  assert.equal(result.output.removed, true);
+  assert.equal(result.output.remaining_match_count, 0);
+  assert.deepEqual(result.output.publications.map(row => row.name), ['neighbour']);
+  assert.deepEqual(f.events, ['yes']);
+});
+
+test('both negative finish requests preserve the registry, last finish reports WS-89', async () => {
+  const f = finishFixture();
+  for (const [command, options] of [['cancel_finish', {}], ['finish', {confirm: false}]]) {
+    const result = await run(f, command, {file_name: file, ...options});
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(result.output.cancelled, true);
+    assert.equal(result.output.remaining_match_count, 1);
+    assert.equal(result.effect_possible, false);
+  }
+  const result = await run(f, 'finish', {file_name: file, confirm: true});
+  assert.equal(result.output.empty, true, JSON.stringify(result));
+  assert.equal(result.output.buttons.btnFinish.disabled, false);
+  assert.match(result.output.warning, /target is still required/);
+  const retry = await run(f, 'finish', {file_name: file, confirm: true});
+  assert.equal(retry.error.code, 'PUBLICATION_TARGET_NOT_UNIQUE');
+  assert.deepEqual(f.events, ['no', 'no', 'yes']);
+});
+
+test('finish stops for a foreign confirmation, inaccessible source, mismatched name or ambiguous path', async () => {
+  const f = finishFixture([], 'Сохранить изменения?');
+  const unknown = await run(f, 'finish', {file_name: file, confirm: true});
+  assert.equal(unknown.status, 'AMBIGUOUS');
+  assert.equal(unknown.cleanup_complete, false);
+  assert.deepEqual(f.events, []);
+  for (const [roots, extra, error] of [
+    [[{...data, IsFileAccess: false}], {}, 'PUBLICATION_FILE_NO_ACCESS'],
+    [[data], {name: 'different'}, 'PUBLICATION_IDENTITY_MISMATCH'],
+    [[data, data], {}, 'PUBLICATION_TARGET_NOT_UNIQUE'],
+  ]) {
+    const fixture = registryFixture(roots);
+    const result = await run(fixture, 'finish', {file_name: file, confirm: true, ...extra});
+    assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+    assert.equal(result.error.code, error);
+    assert.deepEqual(fixture.events, []);
+  }
+});
+
+test('update rereads the selected publication without saving the package', async () => {
+  const f = registryFixture();
+  f.commands.btnUpdatePublication.click = () => {
+    f.events.push('update');
+    f.roots[0].data.Comment = 'from the saved package';
+  };
+  const result = await run(f, 'update_publication', {file_name: file});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.publication.comment, 'from the saved package');
+  assert.equal(result.output.package_saved, false);
+  assert.deepEqual(f.events, ['update']);
+});
+
+function formFixture({editing = false, packagePath = file, warning = false, refusal, duplicatePath = false} = {}) {
+  const f = registryFixture(editing || duplicatePath ? [data] : [], packagePath);
+  const namespace = 'http://schemas.loginom.ru/integration';
+  const actions = (root, adding) => {
+    const prefix = 'PublishedPackagesAddForm;';
+    let bound = adding ? null : file;
+    let mode = 'package';
+    let preview = adding ? '' : data.Namespace;
+    let mcp = false;
+    const candidate = {get: key => ({FileName: bound, id: bound})[key]};
+    f.addElement(root, 'div', {tid: prefix + 'cbxPackage', ext: {
+      disabled: !adding, valueField: 'id', getSelection: () => bound && candidate,
+      getValue: () => bound, getRawValue: () => bound, collapse: () => root.querySelectorAll('.x-boundlist')[0]?.remove(),
+    }});
+    const bind = path => {
+      bound = path;
+      mode = 'package';
+      preview = namespace + '/tmp_ws_run_пакет';
+    };
+    f.button(root, prefix + 'cbxPackage;trg_picker', () => {
+      const boundList = f.addElement(root, 'div', {tid: prefix + 'cbxPackage;boundlist', className: 'x-boundlist',
+        ext: {getRecord: () => ({get: key => key === 'FileName' ? file : null})}});
+      f.button(boundList, 'test-option', () => { bind(file); boundList.remove(); }).className = 'x-boundlist-item';
+      f.events.push('picker');
+    });
+    f.button(root, prefix + 'cbxPackage;trg_trgOpen', () => {
+      const picker = f.addElement(f.document.body, 'div', {tid: 'DialogForm', className: 'x-window'});
+      let picked;
+      const field = f.button(picker, 'DialogForm;edtFileName', () => {}, {ext: {
+        setValue: value => { picked = value; }, getValue: () => picked, getRawValue: () => picked,
+      }});
+      f.button(picker, 'DialogForm;btnOpen', () => { bind(picked); picker.remove(); f.events.push('file-open'); });
+      f.button(picker, 'DialogForm;btnCancel', () => picker.remove());
+      assert.ok(field);
+      f.events.push('trg_trgOpen');
+    });
+    for (const [id, name, value] of [
+      ['rdoUseDisNamespace', 'common', namespace], ['rdoGenerateForPackage', 'package', namespace + '/tmp_ws_run_пакет'],
+      ['rdoGenerateForPackageVersion', 'package_version', namespace + '/tmp_ws_run_пакет/1.0.0'],
+      ['rdoCustom', 'custom', null],
+    ]) {
+      f.addElement(root, 'div', {tid: prefix + id, ext: {getValue: () => mode === name}});
+      f.button(root, prefix + id + ';DisplayEl', () => { mode = name; preview = value ?? preview; });
+    }
+    f.button(root, prefix + 'edtNamespace', () => {}, {ext: {
+      getValue: () => preview, setValue: value => { preview = value; },
+    }});
+    f.addElement(root, 'div', {tid: prefix + 'chbRefreshOnSave', ext: {getValue: () => true, disabled: true}});
+    f.addElement(root, 'div', {tid: prefix + 'chbPublishMcpServer', ext: {getValue: () => mcp}});
+    f.button(root, prefix + 'chbPublishMcpServer;DisplayEl', () => { mcp = !mcp; });
+    f.button(root, prefix + 'btnClose', () => { f.events.push('close'); root.remove(); });
+    f.button(root, prefix + 'btnPublish', () => {
+      f.events.push('publish');
+      const error = refusal ?? (!bound ? 'Не указан путь к файлу пакета' :
+        !preview ? 'Пространство имен не может быть пустым' : null);
+      if (error) {
+        message(f, error, {ok: () => f.events.push('ok')});
+        return;
+      }
+      const fields = {...data, FileName: bound, Namespace: preview, PublishMcpServer: mcp};
+      if (adding) f.roots.push(f.makeRoot(fields, !warning));
+      else Object.assign(f.roots[0].data, fields);
+      root.remove();
+      if (warning) message(f, 'Пакет не содержит ни одного опубликованного узла', {ok: () => f.events.push('ok')});
+    });
+  };
+  const makeForm = adding => actions(f.addElement(f.document.body, 'div', {
+    tid: 'PublishedPackagesAddForm', className: 'x-window',
+  }), adding);
+  f.commands.btnAdd.click = () => makeForm(true);
+  f.commands.btnEdit.click = () => makeForm(false);
+  return f;
+}
+
+test('add binds an open package, saves registry settings and acknowledges a no-method warning', async () => {
+  const f = formFixture({warning: true});
+  const result = await run(f, 'add', {file_name: file, publish_mcp_server: true, namespace_mode: 'package_version'});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.warning, 'PUBLICATION_NO_METHODS');
+  const row = result.output.publication;
+  assert.equal(row.file_name, file);
+  assert.equal(row.name, 'tmp_ws_run_пакет');
+  assert.match(row.namespace, /tmp_ws_run_пакет\/1\.0\.0$/);
+  assert.equal(row.publish_mcp_server, true);
+  assert.equal(row.auto_refresh, true);
+  assert.equal(row.child_count, 0);
+  assert.equal(result.output.form.auto_refresh_disabled, true);
+  assert.equal(result.output.package_saved, false);
+  assert.deepEqual(f.events, ['picker', 'publish', 'ok']);
+});
+
+test('add selects a closed .lgp using the file picker and preserves the common namespace', async () => {
+  const f = formFixture({packagePath: '/Temp/controller.lgp'});
+  const result = await run(f, 'add', {file_name: file, package_source: 'file', namespace_mode: 'common'});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.publication.namespace, 'http://schemas.loginom.ru/integration');
+  assert.deepEqual(f.events, ['trg_trgOpen', 'file-open', 'publish']);
+});
+
+test('edit checks the locked package and preserves literal custom namespace text', async () => {
+  const f = formFixture({editing: true});
+  const result = await run(f, 'edit', {file_name: file, namespace_mode: 'custom',
+    custom_namespace: 'not a uri', publish_mcp_server: true});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.form.file_locked, true);
+  assert.equal(result.output.publication.namespace, 'not a uri');
+  assert.equal(result.output.publication.publish_mcp_server, true);
+  assert.deepEqual(f.events, ['publish']);
+});
+
+test('apply:false and cancel_form leave the add/edit registry state intact', async () => {
+  for (const [command, options] of [['add', {apply: false}], ['edit', {apply: false}],
+    ['cancel_form', {form: 'add'}], ['cancel_form', {form: 'edit'}]]) {
+    const editing = command === 'edit' || options.form === 'edit';
+    const f = formFixture({editing});
+    const result = await run(f, command, {file_name: file, ...options, publish_mcp_server: true});
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(result.output.cancelled, true);
+    assert.equal(result.effect_possible, false);
+    assert.equal(f.roots.length, Number(editing));
+    assert.deepEqual(f.events, editing ? ['close'] : ['picker', 'close']);
+  }
+});
+
+test('empty namespace, draft and duplicate publication are settled refusals', async () => {
+  for (const [fixture, options, code, events] of [
+    [formFixture(), {file_name: file, namespace_mode: 'custom', custom_namespace: ''},
+      'PUBLICATION_EMPTY_NAMESPACE', ['picker', 'publish', 'ok', 'close']],
+    [formFixture({packagePath: null}), {}, 'PUBLICATION_DRAFT', ['publish', 'ok', 'close']],
+    [formFixture({refusal: 'Пакет с именем tmp_ws_run_пакет уже опубликован'}), {file_name: file},
+      'PUBLICATION_DUPLICATE', ['picker', 'publish', 'ok', 'close']],
+    [formFixture({duplicatePath: true}), {file_name: file}, 'PUBLICATION_DUPLICATE', []],
+  ]) {
+    const result = await run(fixture, 'add', options);
+    assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+    assert.equal(result.error.code, code);
+    assert.equal(result.effect_possible, false);
+    assert.deepEqual(fixture.events, events);
+    assert.equal(fixture.workspace.getActiveTab(), fixture.card);
+  }
+});
+
+function navigationFixture() {
+  const f = registryFixture();
+  const [record] = f.roots;
+  const [method] = record.childNodes;
+  const methodRow = f.addElement(f.root, 'div', {className: 'x-grid-item x-grid-tree-node-leaf'});
+  const label = f.button(methodRow, 'colLabel_Root>0>0', () => {});
+  f.rows.set(method, methodRow);
+  f.globals.MouseEvent = class { constructor(type) { this.type = type; } };
+  const editorCard = {
+    Controller: {
+      Node: {data: {node: f.workflow}},
+      FController: {FView: {el: {dom: f.addElement(f.document.body, 'div', {tid: 'ModelForm'})}}},
+    },
+  };
+  const filesRoot = f.addElement(f.document.body, 'div', {tid: 'FileStorageForm'});
+  const filesCard = {Controller: {FController: {FView: {el: {dom: filesRoot}}}}};
+  const fileRow = f.addElement(filesRoot, 'div');
+  f.addElement(filesRoot, 'div', {tid: 'FileStorageForm;pnlFileStorage;tbl', ext: {
+    getStore: () => ({isLoading: () => false}), getNode: () => fileRow,
+    getSelectionModel: () => ({getSelection: () => [{data: {FilePath: file}}]}),
+  }});
+  const actions = (el, items) => {
+    el.dispatchEvent = event => {
+      assert.equal(event.type, 'contextmenu');
+      f.events.push(el.getAttribute('data-tid'));
+      const menu = f.addElement(f.document.body, 'div', {tid: 'mn', className: 'x-menu',
+        ext: {$className: 'Ext.menu.Menu', hide: () => menu.remove()}});
+      for (const [name, onClick] of Object.entries(items)) {
+        f.button(menu, 'mn;' + name, () => { menu.remove(); onClick(); }, {ext: {disabled: false}});
+      }
+    };
+  };
+  const to = card => {
+    if (!f.workspace.items.items.includes(card)) f.workspace.items.items.push(card);
+    f.workspace.setActiveTab(card);
+  };
+  actions(f.rows.get(record).children[0], {
+    btnEdit: () => assert.fail('diagnostic should only read the menu'),
+    btnUpdatePublication: () => assert.fail('diagnostic should only read the menu'),
+    btnFinish: () => assert.fail('diagnostic should only read the menu'),
+    pmiOpenPackage: () => to(editorCard), pmiRevealInExplorer: () => to(filesCard),
+  });
+  actions(label, {
+    pmiOpenNode: () => {
+      assert.equal(record.isExpanded(), true);
+      editorCard.Controller.Node.data.node = {
+        ParentNode: f.workflow, FModelNode: {GlobalNodeID: 'node-1'},
+      };
+      to(editorCard);
+    },
+  });
+  const packages = {};
+  f.pkg.ParentNode = packages;
+  const model = f.controller.FController;
+  const packagesRoot = f.addElement(f.document.body, 'div', {tid: 'PackagesListForm'});
+  const packageRecord = {data: {Path: file, PackageNode: f.pkg}};
+  let selection = [];
+  f.addElement(packagesRoot, 'div', {tid: 'PackagesListForm;grdPackagesList', ext: {
+    getStore: () => f.makeStore([packageRecord]),
+    getSelectionModel: () => ({select: record => { selection = [record]; }, getSelection: () => selection}),
+    getView: () => ({getNode: () => fileRow}),
+  }});
+  f.button(packagesRoot, 'PackagesListForm;btnShowInPublished', () => {
+    assert.deepEqual(selection, [packageRecord]);
+    to(f.reg);
+    f.selection.select(record);
+  });
+  f.controller.FMapStore = {GetNodeByRef: node => ({data: {node}})};
+  f.controller.DoShowNode = rec => {
+    f.controller.Node = rec;
+    f.controller.FController = rec.data.node === packages ? {FView: {el: {dom: packagesRoot}}} : model;
+  };
+  return f;
+}
+
+test('reads owned row menu availability without invoking its commands', async () => {
+  const f = navigationFixture();
+  const result = await run(f, 'list', {file_name: file});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(Object.keys(result.output.menu), ['btnEdit', 'btnUpdatePublication', 'btnFinish']);
+  assert.deepEqual(result.output.menu.btnFinish, {visible: true, disabled: false});
+  assert.equal(f.workspace.getActiveTab(), f.card);
+});
+
+test('each navigation command proves its exact destination and restores the workflow', async () => {
+  for (const navigation of ['show_in_published', 'open_package', 'reveal_in_explorer', 'open_node']) {
+    const f = navigationFixture();
+    const options = navigation === 'open_node' ? {global_node_id: 'node-1'} : {};
+    const result = await run(f, 'navigate', {file_name: file, navigation, ...options});
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.deepEqual(result.output.destination, {kind: navigation, file_name: file, ...options});
+    assert.equal(result.output.package_saved, false);
+    assert.equal(f.workspace.getActiveTab(), f.card);
+    assert.equal(f.controller.Node.data.node, f.workflow);
+    if (navigation === 'open_node') assert.deepEqual(f.events, ['colLabel_Root>0>0']);
+    if (navigation === 'reveal_in_explorer') assert.deepEqual(f.workspace.items.items, [f.card]);
+  }
+});
+
+test('rejects implicit finish confirmation and does not navigate to an inaccessible file', async () => {
+  const f = registryFixture([{...data, IsFileAccess: false}]);
+  await assert.rejects(run(f, 'finish', {file_name: file}), /explicit confirm/);
+  const result = await run(f, 'navigate', {file_name: file, navigation: 'open_package'});
+  assert.equal(result.error.code, 'PUBLICATION_FILE_NO_ACCESS');
+  assert.deepEqual(f.events, []);
+});
