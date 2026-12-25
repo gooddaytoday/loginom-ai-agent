@@ -127,6 +127,7 @@ export default function DiagnosticsPage(props: Pick<Parameters<SettingsPage["ren
     switch (id) {
       case "loginom":
         if (item?.loginom === "starting") return
+        if (item?.loginom === "unavailable") return ctx.t("diagnostics.loginomUnavailable")
 
         return item?.address || ctx.t("diagnostics.loginomHint")
       case "model":
@@ -173,7 +174,11 @@ export default function DiagnosticsPage(props: Pick<Parameters<SettingsPage["ren
               <div class="flex max-w-40 shrink-0 flex-col items-end gap-1 text-right">
                 <Show
                   when={row.ok !== null}
-                  fallback={<span class="text-text-weak">{ctx.t("diagnostics.serviceStarting")}</span>}
+                  fallback={
+                    <span class="text-text-weak">
+                      {ctx.t(page().status?.loginom === "starting" ? "diagnostics.serviceStarting" : "diagnostics.unchecked")}
+                    </span>
+                  }
                 >
                   <span class={row.ok ? "text-text-success-base" : "text-text-warning-base"}>
                     {ctx.t(row.ok ? "diagnostics.ok" : page().loading ? "loading" : "diagnostics.attention")}

@@ -214,6 +214,27 @@ test("diagnostics reports a pending Host handshake instead of a connection failu
   }
 })
 
+test("diagnostics tells a Host that did not start from wrong sign-in details", async () => {
+  await using profile = await temporaryData()
+  await ServiceHost.start({ data: profile.directory, connect: () => Promise.reject(new Error("Host unavailable")) })
+  try {
+    const rpc = await diagnostics(models)
+    const call = {
+      signal: new AbortController().signal,
+      error: () => {
+        throw new Error("Unexpected RPC error")
+      },
+    }
+    for (const check of [false, true]) {
+      const result = await rpc.status({ check }, call)
+      expect(result).toMatchObject({ loginom: "unavailable", address: "" })
+      expect(await DiagnosticsRpc.methods.status.output["~standard"].validate(result)).toEqual({ value: result })
+    }
+  } finally {
+    await ServiceHost.close()
+  }
+})
+
 test("cancelling a diagnostics RPC cancels its saved Loginom check", async () => {
   const controller = new AbortController()
   const checking = Promise.withResolvers<AbortSignal | undefined>()

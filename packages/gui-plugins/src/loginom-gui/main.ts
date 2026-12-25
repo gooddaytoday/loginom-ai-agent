@@ -270,6 +270,9 @@ const setupWindow: Plugin.MainSetup = (ctx) => {
   })
 }
 
+// Windows adds the extension to a typed name only when the window names a file type.
+const json = [{ name: "JSON", extensions: ["json"] }]
+
 const setup: Plugin.MainSetup = (ctx) => {
   setupWindow(ctx)
   /** The system's save window, over the window that asked: on its own it can end up behind the application. */
@@ -284,7 +287,7 @@ const setup: Plugin.MainSetup = (ctx) => {
 
   ctx.provide(ReportSave, {
     async write({ title, content }, caller) {
-      const filePath = await saveFile(caller, { title, defaultPath: reportName })
+      const filePath = await saveFile(caller, { title, defaultPath: reportName, filters: json })
 
       if (!filePath) return null
       await writeFile(filePath, content, { mode: 0o600 })
@@ -301,7 +304,7 @@ const setup: Plugin.MainSetup = (ctx) => {
           const filePath = await saveFile(caller, {
             title: ctx.t("network.admin.export"),
             defaultPath: "policy.json",
-            filters: [{ name: "JSON", extensions: ["json"] }],
+            filters: json,
           })
 
           if (!filePath) return false

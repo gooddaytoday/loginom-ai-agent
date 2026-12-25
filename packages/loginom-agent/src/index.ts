@@ -676,6 +676,10 @@ export default (
     const connectionNeeded = (value: Status) =>
       value.state === "unconfigured" || value.browserFailed || value.recoveryPending ||
       (value.state !== "ready" && value.failed)
+    // The service stopped starting the Host: only the user can ask for another try.
+    const loginomGivenUp = () => typeof ServiceHost.connectionSettings.startup() === "object"
+    const givenUp =
+      "Loginom is unavailable: its service stopped, and the application no longer starts it by itself. Tell the user to press «Обновить подключение» («Reload connection» in English) in the settings, section «Loginom», and then to ask again."
     const repeats = repeatGuard({
       ask: ctx.tool.ask,
       interrupt: (sessionID) => ctx.session.interrupt({ sessionID }),
@@ -703,7 +707,11 @@ export default (
           const status = await settledStatus(signal)
           signal.throwIfAborted()
           if (!status.ok)
-            return { content: "Loginom is unavailable. Explain that the Loginom operation could not start and stop." }
+            return {
+              content: loginomGivenUp()
+                ? givenUp + " Stop after that."
+                : "Loginom is unavailable. Explain that the Loginom operation could not start and stop.",
+            }
           if (!connectionNeeded(status.value))
             return { content: "No Loginom setup is required. Continue the task using the Loginom tools now available." }
           return {
@@ -993,6 +1001,11 @@ export default (
           event.system.push({
             type: "text",
             text: `Loginom is not connected. If the current user task needs to open or change a Loginom server package, call ${connectionRequiredTool} first to show the connection card, then stop and wait. Answer other requests normally, without showing the card.`,
+          })
+        } else if (!status.ok && loginomGivenUp()) {
+          event.system.push({
+            type: "text",
+            text: `${givenUp} This matters only if the current user task needs Loginom. Answer other requests normally, without mentioning it.`,
           })
         } else delete event.tools[connectionRequiredTool]
       }

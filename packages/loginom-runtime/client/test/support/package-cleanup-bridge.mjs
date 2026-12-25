@@ -1011,7 +1011,10 @@ test('unknown prepared workflow advises only the last confirmed Save of its own 
     const fresh=await createBridge(config,makeSession()),other=new AgentClient({name:'new-runtime',version:'1'});
     try{
       const [x,y]=InMemoryTransport.createLinkedPair();await fresh.server.connect(y);await other.connect(x);
-      assert.deepEqual((await refusal(other)).arguments,{intent:'open_package'});
+      const lost=await refusal(other);
+      assert.deepEqual(lost.arguments,{intent:'open_package'});
+      // This runtime prepared nothing, so a draft the chat never saved is gone and may be rebuilt.
+      assert.match(lost.instruction,/never confirmed a Save.*new_draft/);
     }finally{await other.close();await fresh.close();}
   }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
 });

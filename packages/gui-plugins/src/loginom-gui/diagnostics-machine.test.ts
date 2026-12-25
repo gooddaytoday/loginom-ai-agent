@@ -24,6 +24,10 @@ test("diagnostics reports only what it checks and points to the settings that he
     { id: "service", ok: true, tab: "servers" },
   ])
 
+  // A service that has just started has checked nothing: that is not a problem. A lost connection is.
+  const loginom = (state: DiagnosticsStatus["loginom"]) => diagnosticsRows({ ...operational, loginom: state })[0].ok
+  expect([loginom("starting"), loginom("unchecked"), loginom("unavailable")]).toEqual([null, null, false])
+
   const issues = diagnosticsRows({
     ...operational,
     loginom: "failed",

@@ -235,6 +235,49 @@ test("diagnostics finds no problem in a working app and treats a starting Logino
   await page.screenshot({ path: testInfo.outputPath("diagnostics-narrow.png") })
 })
 
+test("diagnostics does not alarm before a check and names a lost Loginom connection", async ({ page }, testInfo) => {
+  let loginom = "unchecked"
+  await mockWorkspace(page, {
+    name: "Unchecked Loginom",
+    directory,
+    sessions: [],
+    seed: { locale: "ru" },
+    onRpc: ({ rpcID, method }) => {
+      if (rpcID !== "loginom.diagnostics" || method !== "status") return
+
+      return {
+        output: {
+          loginom,
+          address: loginom === "unchecked" ? "https://loginom.example/" : "",
+          model: { id: "test/test-model", available: true },
+          help: true,
+          catalog: { bundled: true, source: "notConnected" },
+          policy: { state: "absent" },
+          policyFile: "policy.json",
+          network: "closed",
+        },
+      }
+    },
+  })
+  await page.goto("/settings")
+  const screen = page.getByTestId("settings-screen")
+  await screen.getByRole("tab", { name: "Диагностика", exact: true }).click({ timeout: APP_READY_TIMEOUT })
+  const settings = screen.getByRole("tabpanel", { name: "Диагностика" })
+  const row = settings.locator('[data-component="settings-row"]').filter({ has: page.getByText("Loginom", { exact: true }) })
+
+  await expect(row.getByText("Ещё не проверено", { exact: true })).toBeVisible()
+  await expect(row.getByText("https://loginom.example/", { exact: true })).toBeVisible()
+  await expect(settings.getByText("Нужно внимание")).toHaveCount(0)
+  await page.screenshot({ path: testInfo.outputPath("diagnostics-unchecked.png") })
+
+  loginom = "unavailable"
+  await settings.getByRole("button", { name: "Проверить всё", exact: true }).click()
+  await expect(row.getByText("Нужно внимание", { exact: true })).toBeVisible()
+  await expect(row.getByText("Связи с Loginom нет. Откройте раздел «Loginom» и обновите подключение.", { exact: true })).toBeVisible()
+  await expect(row.getByRole("button", { name: "Открыть «Loginom»" })).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath("diagnostics-unavailable.png") })
+})
+
 test("diagnostics keeps the unsent composer model for status and download and explains the policy error", async ({ page }, testInfo) => {
   const sessionID = "ses_diagnostics_model"
   const saved = { providerID: "opencode", modelID: "review-a" }

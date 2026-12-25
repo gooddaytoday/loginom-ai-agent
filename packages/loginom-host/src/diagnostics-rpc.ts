@@ -14,7 +14,7 @@ const Policy = Schema.Union([
 ])
 
 const Status = Schema.Struct({
-  loginom: Schema.Literals(["ready", "failed", "unchecked", "starting"]),
+  loginom: Schema.Literals(["ready", "failed", "unchecked", "starting", "unavailable"]),
   address: Schema.String,
   model: Schema.NullOr(Schema.Struct({ id: Schema.String, available: Schema.Boolean })),
   help: Schema.Boolean,
