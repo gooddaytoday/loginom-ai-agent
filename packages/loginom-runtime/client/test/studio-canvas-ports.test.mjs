@@ -978,7 +978,7 @@ test('A connected table view reads the hidden source store and preserves recipro
   assert.deepEqual(ui.gestures, ['open', 'close']);
 });
 
-for (const hiddenSourceCollision of ['tid', 'component']) {
+for (const hiddenSourceCollision of ['tid', 'store', 'view']) {
   test(`A connected table view refuses a hidden source grid ${hiddenSourceCollision} collision`, async t => {
     t.mock.timers.enable({ apis: ['Date'] });
     const ui = mappingFixture({ hiddenTableSource: true, hiddenSourceCollision });
@@ -1461,9 +1461,15 @@ function mappingFixture({ autosync = true, linked = true, hasSource = true, tree
       };
       const hideSource = side === 'Source' && hiddenTableSource;
       const parent = hideSource ? ui.addElement(form, 'div', { tid, ext }) : form;
-      const grid = ui.addElement(parent, 'div', { tid: tid + ';tbl',
-        ext: !hideSource || hiddenSourceCollision === 'component' ? ext : null });
+      const grid = ui.addElement(parent, 'div', { tid: tid + ';tbl', ext });
       if (hideSource) {
+        const panel = ui.components.get(parent.id);
+        const view = ui.components.get(grid.id);
+        const store = panel.getStore();
+        const viewStore = hiddenSourceCollision === 'store' ? view.getStore() : store;
+        panel.getStore = () => store;
+        panel.getView = () => hiddenSourceCollision === 'view' ? {} : view;
+        view.getStore = () => viewStore;
         hiddenSourceElements = [parent, grid];
         if (hiddenSourceCollision === 'tid') hiddenSourceElements.push(ui.addElement(parent, 'div', { tid }));
         for (const element of hiddenSourceElements) element.style.display = mode === 'table' ? 'none' : '';

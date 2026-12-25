@@ -296,11 +296,18 @@ export async function columnsSurface(rt, { operationId, parameters, step, detail
   const sourceGrid = gridComponent(sourceElements);
   let sourceStore = sourceGrid?.getStore();
   if (hasSource && tableView && !sourceElements.length) {
-    const hiddenComponents = gridTids('Source').map(path =>
-      native(one([...form.querySelectorAll(`[data-tid=${JSON.stringify(path)}]`)]
-        .filter(el => !rt.visible(el)), 'hidden source grid')),
-    ).filter(component => typeof component?.getStore === 'function');
-    sourceStore = one(hiddenComponents, 'hidden source grid component')?.getStore();
+    const [panel, view] = gridTids('Source').map(path => {
+      const component = native(one([...form.querySelectorAll(`[data-tid=${JSON.stringify(path)}]`)]
+        .filter(el => !rt.visible(el)), 'hidden source grid'));
+      return typeof component?.getStore === 'function' ? component : null;
+    });
+    const panelStore = panel?.getStore();
+    const viewStore = view?.getStore();
+    if (panel && view) {
+      need(panelStore === viewStore && (typeof panel.getView !== 'function' || panel.getView() === view),
+        'Ambiguous hidden source grid store');
+    }
+    sourceStore = panelStore ?? viewStore;
   }
   const targetGrid = gridComponent(visibleGridElements('Target'));
   const targetStore = targetGrid?.getStore?.();
