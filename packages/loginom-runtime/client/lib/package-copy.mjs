@@ -46,6 +46,7 @@ function cleanupPath(part, id) {
 const revisionOf = (copy, originalHash, copyHash) =>
   replacementFingerprint({originalPath:copy.original, copyPath:copy.path, originalHash, copyHash, reviewID:copy.reviewID});
 const versionSuffix = / — v\d+$/u;
+const copySuffix = / — правка агента(?: \d+)?$/u;
 const sidecar = path => path.slice(0,-4) + '.~lgp';
 const snapshot = (...entries) => Object.fromEntries(entries);
 const sameRecord = (path, record, recordID) => record && recordID === copyRecordID(path, record);
@@ -446,7 +447,7 @@ export function createPackageCopy({ file, root, storage, checkpoint, record }) {
       // A shared /common package cannot be written beside; its copy goes to the user's private drafts.
       const directory = original.startsWith('/common/') ? drafts : posix.dirname(original);
       const hash = own ? await exact(source) : expected ?? await exact(source);
-      const stem = posix.basename(original).slice(0,-4);
+      const stem = posix.basename(original).slice(0,-4).replace(copySuffix, '');
       const path = await nextPath(directory, n => stem + ' — правка агента' + (n === 1 ? '' : ' ' + n) + '.lgp', 1,
         Array.isArray(reservedPaths) ? reservedPaths : []);
       const part = stage(path);
