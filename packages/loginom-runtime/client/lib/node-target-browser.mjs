@@ -319,7 +319,7 @@ export async function readGraph(page, task) {
         position:{x:n.FCell.geometry.x,y:n.FCell.geometry.y},inputs:inputs.map((_,i)=>i),outputs:outputs.map((_,i)=>i),...kinds,...variablePorts,
         other_ports:allPorts.filter(p=>! /^(Input|Output)_Data(?:Tree)?-\d+$/.test(p)).sort(),locked:n.FLocked===true};
     }).sort((a,b)=>a.ref.node_id.localeCompare(b.ref.node_id));
-    const links=[],variable_links=[],foreign_links=[],foreign_link_ends=[],rest_connection_links=[];
+    const links=[],variable_links=[],foreign_links=[],foreignEnds=new Map(),rest_connection_links=[];
     const linkGuids=new Map();
     const nativeLinks=diagram.FLinks?.FCollection;
     const nativeInputs=capture_input_for&&Array.isArray(nativeLinks)&&nativeLinks.length<=400
@@ -336,8 +336,8 @@ export async function readGraph(page, task) {
     const addForeign=(e,tid)=>{
       const drawn=Array.isArray(nativeLinks)?nativeLinks.filter(link=>link.FCell&&graph.view.getState(link.FCell)?.shape?.node===e):[];
       const [source,target]=drawn.length===1?[drawn[0].FSourcePort?.parent,drawn[0].FTargetPort?.parent]:[];
+      foreignEnds.set(tid,!foreignEnds.has(tid)&&collection.includes(source)&&collection.includes(target)?{source:source.FGuid,target:target.FGuid}:null);
       foreign_links.push(tid);
-      if(collection.includes(source)&&collection.includes(target))foreign_link_ends.push({source:source.FGuid,target:target.FGuid});
     };
     // A '|' in a node caption is data (D12: «Замена (перем.): limit|Единственный»).
     // A link TID splits only where both ends are a known node caption and its own
@@ -390,7 +390,8 @@ export async function readGraph(page, task) {
       }
     }
     links.sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));foreign_links.sort();
-    foreign_link_ends.sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
+    // One entry per foreign link, in the same order: «Порядок выполнения» stays recognizable by its Output_Order tid.
+    const foreign_link_ends=foreign_links.map(tid=>foreignEnds.get(tid));
     variable_links.sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
     if(links.length+variable_links.length+foreign_links.length>400)fail('Graph link bound exceeded');
     rest_connection_links.sort((a,b)=>a.tid.localeCompare(b.tid));
@@ -400,7 +401,7 @@ export async function readGraph(page, task) {
         return source&&target?{source,output:output.FGuid,target,input:input.FGuid}:null;
       }):null;
     for(const [port,identity] of stepPorts)portIdentities.set(port,identity);
-    return {complete:true,document_id:request.document_id,workflow_ref:request.workflow_ref,dom_epoch:domEpoch,nodes,links,foreign_links,...(foreign_links.length&&foreign_link_ends.length===foreign_links.length?{foreign_link_ends}:{}),...(variable_links.length?{variable_links}:{}),...(rest_connection_links.length?{rest_connection_links}:{}),...(read_bindings?{native_bindings:nativeBindings}:{}),
+    return {complete:true,document_id:request.document_id,workflow_ref:request.workflow_ref,dom_epoch:domEpoch,nodes,links,foreign_links,...(foreign_links.length&&foreign_link_ends.every(Boolean)?{foreign_link_ends}:{}),...(variable_links.length?{variable_links}:{}),...(rest_connection_links.length?{rest_connection_links}:{}),...(read_bindings?{native_bindings:nativeBindings}:{}),
       ...(nativeEndpoints?.every(Boolean)?{native_links:nativeEndpoints}:{}),
       ...(inputLink&&links.filter(link=>link.target===capture_input_for).length===1?{input_link:inputLink}:{}),
       interaction_ready:model.FCreateDraggedNodeStarted===false && model.FDraggingOverGraph===false && !model.FDraggedNode};
